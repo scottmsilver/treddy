@@ -78,8 +78,11 @@ static void on_tick(void *arg) {
     uint32_t remaining = atomic_load(&s_expiry_us) - now;
     bool live = armed && remaining != 0 && remaining <= PERMIT_US;
     if (live) {
+        // Retried if a renewal lands in between, as PulseBudget's fetch_update does.
         uint32_t left = atomic_load(&s_edges_left);
-        live = left > 0 && atomic_compare_exchange_strong(&s_edges_left, &left, left - 1);
+        while (left > 0 && !atomic_compare_exchange_weak(&s_edges_left, &left, left - 1)) {
+        }
+        live = left > 0;
     }
     if (!live) atomic_store(&s_armed, false);
     s_level = live && !s_level;

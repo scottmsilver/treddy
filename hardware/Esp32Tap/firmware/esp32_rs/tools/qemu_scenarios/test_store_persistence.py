@@ -9,10 +9,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qemu_harness"))
 from conftest import *  # noqa: F401,F403,E402
 
+# The store mounts after the safety banner, so the banner alone is not the
+# readiness signal for a store verb (see test_store_power_loss.py, where this
+# race was caught).
+STORE_UP = r"store: (mounted|no usable storage)"
+
 
 def test_records_survive_a_reboot(qemu):
     s = qemu()
     s.wait_log(r"esp32tap phase-1 safety core started", timeout=120)
+    s.wait_log(STORE_UP, timeout=60)
 
     # Empty to begin with — otherwise a stale image could fake a pass.
     line = s.cmd_ok("QT store_stat")
@@ -33,6 +39,7 @@ def test_records_survive_a_reboot(qemu):
     before = s.line_count()
     s.cmd("QT reboot")
     s.wait_log(r"esp32tap phase-1 safety core started", timeout=120, since_line=before)
+    s.wait_log(STORE_UP, timeout=60, since_line=before)
     # And the SHIM comes up after the safety banner; it is what answers QT
     # commands, so waiting only for the safety banner sends the next command
     # into a device with nothing listening yet.
@@ -53,6 +60,7 @@ def test_records_survive_a_reboot(qemu):
 def test_resident_memory_does_not_grow_with_stored_volume(qemu):
     s = qemu()
     s.wait_log(r"esp32tap phase-1 safety core started", timeout=120)
+    s.wait_log(STORE_UP, timeout=60)
 
     def resident():
         line = s.cmd_ok("QT store_stat")

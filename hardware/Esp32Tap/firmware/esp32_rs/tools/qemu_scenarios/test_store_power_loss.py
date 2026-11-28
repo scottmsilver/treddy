@@ -55,9 +55,20 @@ CUTS = [
 ]
 
 
+# The store mounts AFTER the safety banner (main.rs brings the persistence tier
+# up once the supervised tasks exist), and a first mount on blank flash formats
+# the partition first. A `QT store_*` verb sent in that window is answered
+# `QTERR ... no_partition`, which `cmd_ok` then waits 15 s for and fails on —
+# the intermittent this suite had under load. The mount line is the readiness
+# signal for every store verb; the "no usable" spelling is matched too so a
+# mount that really failed is reported by the assertion that follows, at once.
+_STORE_UP = r"store: (mounted|no usable storage)"
+
+
 def _boot(s):
     s.wait_log(r"esp32tap phase-1 safety core started", timeout=120)
     s.wait_log(r"qemu_test task started", timeout=60)
+    s.wait_log(_STORE_UP, timeout=60)
 
 
 def _body(s):
@@ -77,6 +88,7 @@ def _reboot_after_cut(s, point, off):
     s.cmd(f"QT store_tear {point} {off} 0 {NEW}")
     s.wait_log(r"esp32tap phase-1 safety core started", timeout=120, since_line=before)
     s.wait_log(r"qemu_test task started", timeout=60, since_line=before)
+    s.wait_log(_STORE_UP, timeout=60, since_line=before)
 
 
 def test_an_uninterrupted_in_place_write_is_the_baseline(qemu):

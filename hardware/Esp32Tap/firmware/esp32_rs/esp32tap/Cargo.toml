@@ -114,6 +114,18 @@ remote_component = { name = "joltwallet/littlefs", version = "^1.14" }
 bindings_header = "bindings/littlefs.h"
 bindings_module = "littlefs"
 
+# --- Flash-erase pacer: a LOCAL component, linked by --wrap ---------------
+#
+# Every flash erase freezes the RELAY_PULSE toggler (hal/pulse.rs) for
+# 20-26 ms, and a burst of them drops the relay (bd precor-9_3x-dh2, measured
+# on Rev E board 1). components/flash_pace/flash_pace.c erases one sector at a
+# time and pauses after each. Its CMakeLists adds
+# -Wl,--wrap=esp_partition_erase_range, so LittleFS, NVS and OTA are paced
+# without a line of Rust; no bindings are needed. tools/check_flash_pace.py
+# fails the build if the wrap did not reach the final link.
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["../components/flash_pace"]
+
 
 [features]
 default = []

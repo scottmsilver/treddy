@@ -1,0 +1,6 @@
+# The emulator has no USB serial port: use UART0 for the command console. It
+# also emulates a 4 MB flash by default in our smoke run.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+# CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG is not set
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+# CONFIG_ESPTOOLPY_FLASHSIZE_8MB is not set

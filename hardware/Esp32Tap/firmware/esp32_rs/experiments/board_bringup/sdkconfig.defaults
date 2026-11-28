@@ -1,0 +1,15 @@
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_FREERTOS_HZ=1000
+# The board carries an ESP32-S3-WROOM-1-N8: 8 MB flash, no PSRAM.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# One cable: the command console is the native USB port (J3), which is also
+# what proves the USB data pair.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# Command replies must be the only thing on the console.
+CONFIG_LOG_DEFAULT_LEVEL_NONE=y
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+# Timing commands poll in a tight loop on core 1.
+CONFIG_ESP_TASK_WDT_EN=n
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

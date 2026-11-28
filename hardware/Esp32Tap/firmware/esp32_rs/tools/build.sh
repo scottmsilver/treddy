@@ -143,12 +143,19 @@ build_one() {
     [ -n "$FLASH_SIZE" ] || { echo "FATAL: CONFIG_ESPTOOLPY_FLASHSIZE missing from $sdk"; exit 1; }
     echo "flash size (from generated sdkconfig): $FLASH_SIZE"
 
+    # Every flash erase must go through components/flash_pace, or a burst of
+    # them drops the relay (bd precor-9_3x-dh2). The wrap is a link option, so
+    # check the linked image, not the build files, and before any output is
+    # written: a failed check must not leave a fresh image behind.
+    python3 "$RS_DIR/tools/check_flash_pace.py" "$T/esp32tap"
+
     rm -rf "$outdir"; mkdir -p "$outdir"
     cp "$T/bootloader.bin"      "$outdir/bootloader.bin"
     cp "$T/partition-table.bin" "$outdir/partition-table.bin"
     python -m esptool --chip esp32s3 elf2image \
         --flash_mode dio --flash_freq 80m --flash_size "$FLASH_SIZE" \
         -o "$outdir/esp32tap.bin" "$T/esp32tap"
+
 
     cat > "$outdir/flash_args" <<ARGS
 --flash_mode dio --flash_freq 80m --flash_size $FLASH_SIZE

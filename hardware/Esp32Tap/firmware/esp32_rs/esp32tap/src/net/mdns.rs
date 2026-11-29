@@ -148,5 +148,61 @@ pub fn advertise(port: u16) -> NetResult {
     check(netif_action(
         netif,
         sys::mdns_event_actions_t_MDNS_EVENT_ANNOUNCE_IP4,
-    ))
+    ))?;
+
+    // AND AGAIN ON EVERY NEW LEASE. With the predefined netifs off (see the
+    // module header) the responder never sees a GOT_IP, so it announced once
+    // at boot and never again: a board whose DHCP lease moved
+    // (192.168.1.84 -> .194 was seen on Rev E board 1), or that rejoined after
+    // a Wi-Fi drop, stayed cached at its old address in every browsing client
+    // until the record's TTL ran out. The A record itself is answered from the
+    // netif's live address; what was missing is the unsolicited announcement
+    // that tells caches to flush. Registered here, after the first announce,
+    // because a lease before this point is announced by the call above.
+    check(on_got_ip_register(sys::ip_event_t_IP_EVENT_STA_GOT_IP))?;
+    check(on_got_ip_register(sys::ip_event_t_IP_EVENT_ETH_GOT_IP))
+}
+
+fn on_got_ip_register(id: sys::ip_event_t) -> sys::esp_err_t {
+    // SAFETY: `IP_EVENT` is an immutable base-name pointer exported by
+    // esp_netif, read by value. The handler is a `'static` fn and the argument
+    // is null, so nothing of ours has to outlive the registration (which lasts
+    // for the life of the device).
+    unsafe { sys::esp_event_handler_register(sys::IP_EVENT, id as i32, Some(on_got_ip), core::ptr::null_mut()) }
+}
+
+/// `IP_EVENT_*_GOT_IP` handler: re-enable (a no-op if already enabled) and
+/// re-announce on the link's netif. Runs on the default event loop task, so it
+/// only queues the action for the responder task and logs a fixed line.
+///
+/// SAFETY: called by the IDF event loop with the null argument registered
+/// above; it reads none of its arguments and delegates at once.
+unsafe extern "C" fn on_got_ip(
+    _arg: *mut core::ffi::c_void,
+    _base: sys::esp_event_base_t,
+    _id: i32,
+    _data: *mut core::ffi::c_void,
+) {
+    reannounce()
+}
+
+fn reannounce() {
+    let netif = netif();
+    if netif.is_null() {
+        return;
+    }
+    let rc = netif_action(
+        netif,
+        sys::mdns_event_actions_t_MDNS_EVENT_ENABLE_IP4 | sys::mdns_event_actions_t_MDNS_EVENT_ANNOUNCE_IP4,
+    );
+    // A fixed string, not a formatted one: this runs on the event loop task,
+    // whose stack is IDF's to size. EXACT TEXT: test_mdns.py waits on it.
+    crate::log::write_line(
+        crate::log::LEVEL_INFO,
+        if rc == sys::ESP_OK {
+            "mdns: re-announced on a new lease"
+        } else {
+            "mdns: re-announce on a new lease failed"
+        },
+    );
 }

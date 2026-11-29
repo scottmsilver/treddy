@@ -1,0 +1,94 @@
+"""The field supervisor restarts a wedged tier only with the belt idle (gap #35).
+
+`QT sup_wedge <tier>` makes a tier look as if it stopped stamping
+`tasks::supervisor::STALE` ago; the decision that follows is the firmware's
+own. The two halves are the contract:
+
+* idle (Proxy, belt at 0, no program): the device restarts;
+* the same wedge with a program driving the belt: it does NOT restart, it
+  says why, and the belt keeps running.
+
+Waits are on the guest (log lines, its 5 s heartbeat), never on host time.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import urllib.error
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "qemu_harness"))
+import httpc  # noqa: E402
+import synth  # noqa: E402
+from conftest import *  # noqa: F401,F403,E402
+
+BOOTED = r"esp32tap phase-1 safety core started"
+RESTARTING = r"supervisor: coach quiet for \d+ s with the belt idle; restarting"
+REFUSED = r"supervisor: coach quiet for \d+ s; NOT restarting: "
+PACER_INTERVAL = 0.10
+WIRE_3 = b"[hmph:12C]"  # 3.00 mph
+PROGRAM = {
+    "name": "Supervised",
+    "intervals": [{"name": "A", "duration": 600, "speed": 3.0, "incline": 0}],
+}
+# SETTLE (10 s) plus the 1 s check, twice over: a supervisor without the guard
+# would have restarted well inside this much guest time.
+NO_RESTART_WINDOW_S = 25
+
+
+def http(s, method, path, body=None, timeout=20):
+    try:
+        return httpc.request(s, method, path, body, timeout)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode()
+        try:
+            return e.code, json.loads(raw)
+        except ValueError:
+            return e.code, {"raw": raw}
+
+
+def boots(s):
+    return sum(1 for ln in s.lines() if "esp32tap phase-1 safety core started" in ln)
+
+
+def test_a_wedged_coach_with_the_belt_idle_restarts_the_device(qemu):
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    assert boots(s) == 1
+    mark = s.line_count()
+    s.cmd_ok("QT sup_wedge coach")
+    s.wait_log(RESTARTING, timeout=120, since_line=mark)
+    s.wait_log(BOOTED, timeout=120, since_line=mark)
+    assert boots(s) == 2
+    # And it comes back as itself: Proxy, server up.
+    s.wait_log(r"https server up on :8000", timeout=180, since_line=mark)
+
+
+def test_a_wedged_coach_with_the_belt_moving_does_not_restart(qemu):
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    s.cmd_ok("QT tread 1")
+    s.cmd_ok("QT k1 auto")
+    s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
+    s.wait_audit("complete_console_frame", timeout=30)
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(WIRE_3, timeout=60)
+
+    mark = s.line_count()
+    s.cmd_ok("QT sup_wedge coach")
+    # The supervisor saw the stale tier and refused, and said why.
+    line = s.wait_log(REFUSED, timeout=60, since_line=mark)
+    assert "emulating" in line or "program is running" in line, line
+    s.wait_guest_uptime_delta(NO_RESTART_WINDOW_S, timeout=180)
+
+    assert boots(s) == 1, "the device restarted with the belt moving"
+    assert not [ln for ln in s.lines()[mark:] if "restarting" in ln and "supervisor" in ln]
+    st, prog = http(s, "GET", "/api/program")
+    assert st == 200 and prog["running"] is True, prog
+    st, status = http(s, "GET", "/api/status")
+    assert st == 200 and status["speed"] > 0, status
+    s.stop_pacer()

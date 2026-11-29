@@ -236,6 +236,15 @@ fn main() {
             net::coach::PRIORITY,
             net::coach::run,
         );
+        // The field supervisor: restarts the device when the coach, the radio
+        // or httpd has wedged, and only with the belt idle and the controller
+        // in Proxy. NOT WDT-supervised; see tasks/supervisor.rs.
+        spawn_pinned(
+            c"supervisor",
+            tasks::supervisor::STACK_BYTES,
+            tasks::supervisor::PRIORITY,
+            tasks::supervisor::run,
+        );
 
         match net::bring_up() {
             Ok(()) => {

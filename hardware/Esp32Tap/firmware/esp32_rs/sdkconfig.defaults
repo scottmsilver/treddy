@@ -104,6 +104,11 @@ CONFIG_APP_REPRODUCIBLE_BUILD=y
 # Slice 1: /ws is part of the app-facing contract (status stream), so the
 # WebSocket support in esp_http_server is a production feature, not test-only.
 CONFIG_HTTPD_WS_SUPPORT=y
+# The socket table behind net::http::MAX_SESSIONS (8, sized for two apps and
+# one more client): httpd needs max_open_sockets + 3 (listener, control, and
+# its work-queue sender) and the coach's client needs one more. The default 10
+# would refuse httpd_start at 8. Each lwIP socket slot is a few dozen bytes.
+CONFIG_LWIP_MAX_SOCKETS=12
 
 # --- Slice 3: TLS. THIS ONE KEY IS THE WHOLE "httpd_ssl_* is uncallable" BUG.
 #

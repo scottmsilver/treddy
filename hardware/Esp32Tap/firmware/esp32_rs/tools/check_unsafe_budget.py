@@ -93,6 +93,10 @@ QEMU_UNSAFE = {
     # asserted from a return code. Test-image only — `feature = "qemu-test"`
     # is never enabled in the flashed build, so nothing can reboot a treadmill.
     "qemu_test/shim_task.rs": 11,
+    # WP-I2: `QT got_ip` posts the IP_EVENT_ETH_GOT_IP a new DHCP lease posts
+    # (esp_netif_get_ip_info + esp_event_post), the only way to reach the mDNS
+    # re-announce under slirp. Test-image only.
+    "qemu_test/ext/i2.rs": 15,
     # Slice 1 network foundation. Behind `feature = "net"`, which the
     # production image does NOT enable, so none of this is flashed to a
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier
@@ -102,7 +106,9 @@ QEMU_UNSAFE = {
     "net/api.rs": 50,
     "net/store.rs": 7,
     "net/tls.rs": 140,
-    "net/mdns.rs": 15,
+    # +5 (WP-I2): the GOT_IP handler registration and the `unsafe extern "C"`
+    # handler, a one-line wrapper that delegates to safe code (re-announce).
+    "net/mdns.rs": 20,
     "net/program.rs": 34,
     # Slice 5 persistence tier. `net/session.rs` is deliberately ABSENT: the
     # session recorder reaches flash through `net::store` and NVS through
@@ -408,7 +414,7 @@ PRODUCTION_UNSAFE_LINES = sum(PRODUCTION_UNSAFE.values())  # 76
 #                         out, two in).
 #   + net/ws.rs       +1  the supervisor's liveness `stamp` inside `push_work`,
 #                         an `unsafe extern "C"` callback the rule counts whole.
-QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1121
+QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1141 (+5 net/mdns.rs, +15 qemu_test/ext/i2.rs: WP-I2)
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

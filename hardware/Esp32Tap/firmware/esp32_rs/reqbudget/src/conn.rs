@@ -43,10 +43,11 @@
 //!
 //! # 2. Idle sessions fill the table (sweep H6)
 //!
-//! `max_open_sockets` is 4 and LRU purge is off, so the app's /ws is never
-//! evicted to admit a burst. But nothing ever closed an idle keep-alive
-//! session either. Four of them (a hostile peer, or the stale sockets a Wi-Fi
-//! blip leaves behind) took every slot. httpd then stopped selecting on the
+//! `max_open_sockets` was 4 then (it is `net::http::MAX_SESSIONS`, 8, now)
+//! and LRU purge is off, so the app's /ws is never evicted to admit a burst.
+//! But nothing ever closed an idle keep-alive session either. Four of them (a
+//! hostile peer, or the stale sockets a Wi-Fi blip leaves behind) took every
+//! slot. httpd then stopped selecting on the
 //! listener, and Stop sat in the TCP backlog until the client gave up.
 //!
 //! [`reap`] decides, once a second, which sessions to close. It NEVER picks a

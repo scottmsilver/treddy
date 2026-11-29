@@ -9,6 +9,7 @@
 //! | shim_task      | 0    | 4    | 6144  | subscribe, ABORT on fail  | 100 ms  | qemu_test/shim_task (feature `qemu-test`, NEVER flashed) |
 //! | coach          | 0    | 3    | 12288 | EXEMPT, argued below      | idle    | net/coach (feature `net`) |
 //! | ble            | 0    | 3    | 4096  | EXEMPT, argued below      | 1 s     | ble (feature `ble`) |
+//! | supervisor     | 0    | 4    | 4096  | EXEMPT, argued below      | 1 s     | tasks/supervisor (feature `net`) |
 //!
 //! THE TABLE IS THE ONLY SOURCE OF THESE NUMBERS, and it is CHECKED.
 //! `tools/check_wdt_chain.py` reads every `spawn_pinned` call site in `main.rs`
@@ -31,9 +32,11 @@
 //! budgets instead (`HTTP_TIMEOUT_MS` per socket operation, `TURN_BUDGET` over
 //! the whole turn), and a turn that overruns is abandoned and reported.
 //!
-//! What that costs, stated plainly: a wedged coach task is NOT detected or
-//! recovered, and the symptom is that `POST /api/chat` starts answering 429
-//! ("still working on the last one") forever. The belt, the console, the HTTPS
+//! What that costs, stated plainly: the watchdog does not catch a wedged coach
+//! task, whose symptom is `POST /api/chat` answering 429 ("still working on
+//! the last one"). The SUPERVISOR does (`tasks/supervisor.rs`): a coach that
+//! has not polled its mailbox for 180 s restarts the device, but only once the
+//! belt is idle and the controller is in Proxy. The belt, the console, the HTTPS
 //! server and `/ws` are all unaffected — the coach task holds NO LOCK ANY
 //! OTHER TASK CAN ACQUIRE across its network call, and touches the belt only
 //! through `control::command`.
@@ -59,10 +62,17 @@
 //! asserted rather than assumed. The argument lives here so the reasoning is
 //! findable, and so the next person does not "fix" it.
 //!
-//! What that costs, stated plainly: a wedged NimBLE host is NOT detected or
-//! recovered. The observable symptom is Bluetooth going quiet; the belt, the
-//! console, the HTTPS server and `/ws` are all unaffected, because nothing
-//! above them waits on the radio (see the spawn ordering in `main`).
+//! What that costs, stated plainly: the watchdog does not catch a wedged
+//! NimBLE host, whose symptom is Bluetooth going quiet; the belt, the console,
+//! the HTTPS server and `/ws` are all unaffected, because nothing above them
+//! waits on the radio (see the spawn ordering in `main`). The supervisor
+//! restarts the device once the radio's 1 s tick has been missing for 180 s,
+//! under the same idle-belt rule as the coach.
+//!
+//! THE SUPERVISOR IS EXEMPT TOO, because its only action is a reboot and its
+//! one rule is "never with the belt moving". Subscribing it would add a reboot
+//! path (a starved supervisor panicking) that skips that rule. The argument is
+//! in `tasks/supervisor.rs`.
 //!
 //! THE SESSION RECORDER IS IN THE MATRIX EVEN THOUGH IT LIVES IN `net`. It was
 //! absent from this table for a whole slice while being a fourth

@@ -830,7 +830,7 @@ uv run hardware/Esp32Tap/tools/ota_deploy.py --host <device> restore records.jso
 ```
 
 `deploy` refuses while the belt moves or a program runs, takes a backup,
-uploads in chunks of at most 8 KB (one request each, so the single httpd worker
+uploads in chunks of at most 2 KB (one request each, so the single httpd worker
 is free for Stop between chunks), commits, and polls `GET /api/ota` until the
 new build id (the ELF SHA-256 in the app descriptor) is running and confirmed.
 The device's certificate is pinned on first use.

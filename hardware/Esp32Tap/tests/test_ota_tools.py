@@ -124,7 +124,7 @@ class FakeDevice:
             self.received += len(body)
             return 200, {"received": self.received}
         if path == "/api/ota?op=commit":
-            return 200, {"ok": True, "restarting": True}
+            return 202, {"ok": True, "restarting": True}
         if path.startswith("/api/restore"):
             self.restored.append((path.split("=", 1)[1], body))
             return 200, {"result": "added"}

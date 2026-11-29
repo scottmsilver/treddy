@@ -52,10 +52,14 @@
 //! device's own sequence), and two records with one id is one unreachable
 //! record.
 //!
-//! Strings are checked on the way in exactly as the JSON boundary sanitises
-//! them (`program_core::json`): a record carrying a control byte, `"` or `\`
-//! was not written by this firmware and is refused, because the list
-//! renderers emit stored names verbatim.
+//! A record must RE-ENCODE TO EXACTLY ITS OWN BYTES. The decoder is lenient
+//! on purpose for the store (it truncates an over-long label, and names pass
+//! through `as_str()`, which keeps only a valid-UTF-8 prefix), so a decoded
+//! value can be a lossy view of what was sent; a record that does not round
+//! trip was not written by this firmware and is refused (codex review). Its
+//! strings are then checked exactly as the JSON boundary sanitises them
+//! (`program_core::json`): a control byte, `"` or `\` is refused, because the
+//! list renderers emit stored names verbatim.
 
 use crate::net::api::{abandon_body, reject_unexpected_body, request_content_len, respond, respond_and_close, Deadline};
 use crate::net::ota::{authorized, busy};
@@ -274,6 +278,11 @@ fn same_run(a: &Run, b: &Run) -> bool {
         && a.is_manual == b.is_manual
 }
 
+/// Room to re-encode one run: 4 flag bytes, four u32s and a u64, then the id
+/// and the name with their length bytes. A run that does not fit is not one
+/// this firmware wrote.
+const RUN_BYTES_MAX: usize = 4 + 16 + 8 + (1 + record::MAX_ID) + (1 + program_core::MAX_PROGRAM_NAME);
+
 enum Outcome {
     Added(FixedStr<{ record::MAX_ID }>),
     Present,
@@ -287,7 +296,9 @@ fn restore_record(set: Set, len: usize, lease: &mut reqbudget::Lease) -> Option<
             let Some(mut e) = record::decode_entry(&lease.buf()[..len]) else {
                 return Some(Outcome::Invalid);
             };
-            if !entry_clean(&e) {
+            let mut again = [0u8; record::max_entry_bytes()];
+            let exact = record::encode_entry(&e, &mut again).is_some_and(|n| again[..n] == lease.buf()[..len]);
+            if !exact || !entry_clean(&e) {
                 return Some(Outcome::Invalid);
             }
             store::with(|st| {
@@ -315,7 +326,9 @@ fn restore_record(set: Set, len: usize, lease: &mut reqbudget::Lease) -> Option<
             let Some(mut r) = record::decode_run(&lease.buf()[..len]) else {
                 return Some(Outcome::Invalid);
             };
-            if !clean(r.id.as_bytes()) || !clean(r.program_name.as_bytes()) {
+            let mut again = [0u8; RUN_BYTES_MAX];
+            let exact = record::encode_run(&r, &mut again).is_some_and(|n| again[..n] == lease.buf()[..len]);
+            if !exact || !clean(r.id.as_bytes()) || !clean(r.program_name.as_bytes()) {
                 return Some(Outcome::Invalid);
             }
             store::with(|st| {
@@ -428,6 +441,8 @@ fn restore_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
 }
 
 pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
+    // Before the routes exist: see `net::ota::preload_token`.
+    crate::net::ota::preload_token();
     // SAFETY: a type alias only (see net::records::register).
     type H = unsafe extern "C" fn(*mut sys::httpd_req_t) -> sys::esp_err_t;
     let routes: [(&CStr, u32, H); 2] = [

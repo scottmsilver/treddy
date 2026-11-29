@@ -209,8 +209,8 @@ def test_belt_refusals_then_backup_restore_round_trip(qemu, _verified_test_bundl
     # An upload started while idle...
     st, body = dev.json("POST", f"/api/ota?op=begin&size={len(image)}")
     assert st == 200, body
-    st, body = dev.json("POST", "/api/ota?op=chunk&offset=0", image[:4096])
-    assert st == 200 and body["received"] == 4096, body
+    st, body = dev.json("POST", "/api/ota?op=chunk&offset=0", image[:2048])
+    assert st == 200 and body["received"] == 2048, body
 
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
@@ -219,7 +219,7 @@ def test_belt_refusals_then_backup_restore_round_trip(qemu, _verified_test_bundl
         s.wait_tx_contains(WIRE_3, timeout=60)
 
         # ...is dropped by the first chunk that arrives with the belt moving.
-        st, body = dev.json("POST", "/api/ota?op=chunk&offset=4096", image[4096:8192])
+        st, body = dev.json("POST", "/api/ota?op=chunk&offset=2048", image[2048:4096])
         assert st == 409 and "moving" in body["error"], body
         st, body = dev.json("GET", "/api/ota")
         assert st == 200 and body["state"] == "idle", body
@@ -353,15 +353,12 @@ def test_an_image_that_never_confirms_is_rolled_back(qemu, _verified_test_bundle
     head = image.data[: 64 * 1024]
     st, body = dev.json("POST", f"/api/ota?op=begin&size={len(head)}")
     assert st == 200 and body["slot"] == "ota_0", body
-    for off in range(0, len(head), ota_deploy_chunk(body)):
-        st, body = dev.json("POST", f"/api/ota?op=chunk&offset={off}", head[off : off + 8192])
+    step = body["chunk_max"]
+    for off in range(0, len(head), step):
+        st, body = dev.json("POST", f"/api/ota?op=chunk&offset={off}", head[off : off + step])
         assert st == 200, body
     st, body = dev.json("POST", "/api/ota?op=commit")
     assert st == 422, body
     st, body = dev.json("GET", "/api/ota")
     assert body["running"] == "factory" and body["state"] == "idle", body
 
-
-def ota_deploy_chunk(begin_body: dict) -> int:
-    assert begin_body["chunk_max"] == 8192, begin_body
-    return 8192

@@ -354,7 +354,9 @@ def upload(dev: Device, image: Image, progress=print) -> dict:
             raise DeployError(f"chunk at {offset} refused ({st}): {body.get('error', body)}")
         offset = int(s["received"])
     st, body = dev.json("POST", "/api/ota?op=commit")
-    if st != 200:
+    # 202: the device restarts after answering, and may still refuse to (the
+    # poll in wait_for_build reports that outcome).
+    if st not in (200, 202):
         raise DeployError(f"commit refused ({st}): {body.get('error', body)}")
     return body
 

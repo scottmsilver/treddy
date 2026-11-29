@@ -13,14 +13,21 @@
 //!   POST /api/ota?op=abort               drop the upload
 //!   GET  /api/ota                        build id, slot, upload progress
 //!
-//! Each chunk is read under the same 2.5 s body deadline every other handler
-//! uses (`net::api::Deadline`) and the connection's own per-phase budget
-//! (`reqbudget::conn`), and writes at most two 4 KB sectors (each erase paced by
-//! components/flash_pace), so one chunk holds the worker for tens of
-//! milliseconds on a healthy LAN. Between chunks the worker is free and a Stop
-//! on another connection is served. Chunks must arrive in order (`offset` is
-//! checked against what was written); a short or late chunk leaves the upload
-//! where it got to, and `GET /api/ota` says where to resume.
+//! A chunk is ONE `reqbudget` slot (2 KB), read COMPLETELY, under the same
+//! 2.5 s body deadline every other handler uses (`net::api::Deadline`) and the
+//! connection's own per-phase budget (`reqbudget::conn`), and only then
+//! written to flash. Between chunks the worker is free and a Stop on another
+//! connection is served. Chunks must arrive in order (`offset` is checked
+//! against what was written); a chunk that is short or late writes nothing,
+//! and `GET /api/ota` says where to resume.
+//!
+//! WHY NO FLASH WORK WHILE A BODY IS STILL ARRIVING. The first version read
+//! 8 KB chunks in 2 KB pieces and wrote each piece as it came. A sector erase
+//! stalls the cache, the network stack cannot drain the NIC meanwhile, and on
+//! the QEMU NIC the frames still in flight were DROPPED (`RX frame dropped`);
+//! the retransmit then outlasted the one-second silence bound and the session
+//! died, every chunk. With the whole body in hand before the write, the client
+//! is waiting for the answer during the erase and nothing is in flight.
 //!
 //! The slot is opened with `OTA_WITH_SEQUENTIAL_WRITES`, so nothing is erased
 //! up front: erasing a 2 MB slot in `begin` is ~400 paced sector erases, about
@@ -84,10 +91,11 @@ use esp_idf_sys as sys;
 use safety_core::FixedStr;
 use std::sync::Mutex;
 
-/// Largest chunk body accepted, in bytes. Two flash sectors: small enough that
-/// one chunk holds the worker for tens of milliseconds, large enough that a
-/// 1.6 MB image is ~200 requests on one keep-alive connection.
-pub(crate) const CHUNK_MAX: usize = 8192;
+/// Largest chunk body accepted, in bytes: one `reqbudget` slot, so a whole
+/// chunk is in RAM before it is written (see the module note). A 1.6 MB image
+/// is ~800 short requests on one keep-alive connection, each holding the
+/// worker for at most one paced sector erase plus the write.
+pub(crate) const CHUNK_MAX: usize = reqbudget::SLOT_BYTES;
 
 /// Smallest image `begin` accepts. A real app image is over a megabyte; this
 /// only stops an obviously wrong upload from opening a slot.
@@ -277,6 +285,17 @@ fn token_digest() -> Option<[u8; 32]> {
         Token::Present(d) => Some(d),
         _ => None,
     }
+}
+
+/// Read the token now, on `main`, before any route that checks it exists.
+///
+/// Both `net::backup::register` and [`register`] call it, because `main`
+/// registers backup first and the server is already accepting by then (codex
+/// review). Reading it lazily let the first unauthenticated request bring the
+/// NVS partition up, and NVS init can erase and rewrite pages to recover them:
+/// flash work a remote peer must not be able to start. Idempotent.
+pub(crate) fn preload_token() {
+    let _ = token_digest();
 }
 
 fn hex_val(c: u8) -> Option<u8> {
@@ -721,55 +740,51 @@ fn chunk(req: *mut sys::httpd_req_t, st: &mut State, offset: Option<u32>) -> sys
     if declared == 0 || declared > CHUNK_MAX || declared as u64 + u64::from(u.received) > u64::from(u.size) {
         return bad(req, c"413 Payload Too Large", br#"{"ok":false,"error":"chunk empty, over chunk_max, or past the declared size"}"#);
     }
-    let Ok(mut lease) = reqbudget::admit(reqbudget::SLOT_BYTES) else {
+    let Ok(mut lease) = reqbudget::admit(declared) else {
         return bad(req, c"503 Service Unavailable", br#"{"ok":false,"error":"server busy"}"#);
     };
     let deadline = Deadline::start();
     let mut got = 0usize;
     while got < declared {
         if deadline.expired() {
-            u.last_us = now_us();
-            st.phase = Phase::Receiving(u);
             drop(lease);
             return abandon_body(req);
         }
         let buf = lease.buf();
-        let want = (declared - got).min(buf.len());
-        // SAFETY: `buf` is the lease's live slot with room for `want` bytes.
-        let n = unsafe { sys::httpd_req_recv(req, buf.as_mut_ptr() as *mut core::ffi::c_char, want) };
+        // SAFETY: `buf` is the lease's live slot of exactly `declared` bytes,
+        // so `declared - got` bytes from `got` are inside it.
+        let n = unsafe {
+            sys::httpd_req_recv(req, buf.as_mut_ptr().add(got) as *mut core::ffi::c_char, declared - got)
+        };
         if n <= 0 {
-            u.last_us = now_us();
-            st.phase = Phase::Receiving(u);
             drop(lease);
             return bad(req, c"400 Bad Request", br#"{"ok":false,"error":"short body"}"#);
         }
-        // Checked again before EVERY write, not only at the top: the recv
-        // above can wait, and the belt may have started meanwhile. Flash
-        // work stops the moment it has (codex review).
-        if let Some(b) = busy() {
-            crate::logw!("ota: upload dropped mid-chunk ({})", b.word());
-            st.phase = Phase::Receiving(u);
-            abort_upload(st);
-            drop(lease);
-            return bad(req, c"409 Conflict", b.body());
-        }
-        let piece = &buf[..n as usize];
-        for &b in piece {
-            u.mark = mark_step(u.mark, b);
-        }
-        // SAFETY: `u.handle` is the open upload's; `piece` is a live borrow of
-        // exactly `n` bytes that IDF writes to flash before returning.
-        let rc = unsafe { sys::esp_ota_write(u.handle, piece.as_ptr() as *const core::ffi::c_void, piece.len()) };
-        if rc != sys::ESP_OK {
-            crate::logw!("ota: write failed at {} (err {}); upload dropped", u.received, rc);
-            st.phase = Phase::Receiving(u);
-            abort_upload(st);
-            drop(lease);
-            return bad(req, c"422 Unprocessable Entity", br#"{"ok":false,"error":"the slot refused the image bytes"}"#);
-        }
         got += n as usize;
-        u.received += n as u32;
     }
+    // Checked again now that the body is in, immediately before the write:
+    // the recv above can wait, and the belt may have started meanwhile
+    // (codex review).
+    if let Some(b) = busy() {
+        crate::logw!("ota: upload dropped ({})", b.word());
+        abort_upload(st);
+        drop(lease);
+        return respond(req, c"409 Conflict", b.body());
+    }
+    let piece = &lease.buf()[..declared];
+    for &b in piece {
+        u.mark = mark_step(u.mark, b);
+    }
+    // SAFETY: `u.handle` is the open upload's; `piece` is a live borrow of
+    // exactly `declared` bytes that IDF writes to flash before returning.
+    let rc = unsafe { sys::esp_ota_write(u.handle, piece.as_ptr() as *const core::ffi::c_void, piece.len()) };
+    if rc != sys::ESP_OK {
+        crate::logw!("ota: write failed at {} (err {}); upload dropped", u.received, rc);
+        abort_upload(st);
+        drop(lease);
+        return respond(req, c"422 Unprocessable Entity", br#"{"ok":false,"error":"the slot refused the image bytes"}"#);
+    }
+    u.received += declared as u32;
     drop(lease);
     u.last_us = now_us();
     st.phase = Phase::Receiving(u);
@@ -851,7 +866,9 @@ fn commit(req: *mut sys::httpd_req_t, mut st: std::sync::MutexGuard<'_, State>) 
     }
     st.refusal = None;
     drop(st);
-    respond(req, c"200 OK", out.as_bytes());
+    // 202, not 200: the selection and the restart happen after this answer,
+    // and either can still be refused (`GET /api/ota` reports the outcome).
+    respond(req, c"202 Accepted", out.as_bytes());
     crate::tasks::delay_ms(RESTART_DRAIN_MS);
     restart_into(slot);
     sys::ESP_OK
@@ -1004,11 +1021,7 @@ fn qt_take_noconfirm() -> bool {
 // ---------------------------------------------------------------------------
 
 pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
-    // The token is read HERE, on `main`, before any route exists (codex
-    // review). Reading it lazily let the first unauthenticated request bring
-    // the NVS partition up, and NVS init can erase and rewrite pages to
-    // recover them: flash work a remote peer should not be able to start.
-    let _ = token_digest();
+    preload_token();
     // SAFETY: a type alias only (see net::records::register).
     type H = unsafe extern "C" fn(*mut sys::httpd_req_t) -> sys::esp_err_t;
     let routes: [(&CStr, u32, H); 2] = [

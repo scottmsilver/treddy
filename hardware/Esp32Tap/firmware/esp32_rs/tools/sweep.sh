@@ -105,6 +105,8 @@ run otabackup  env -C tools/qemu_scenarios python3 -m pytest test_ota_backup.py 
 # speaks again looks completely healthy from the HTTP side and shows the user a
 # frozen screen for the whole workout. That is what it did.
 run wspush     env -C tools/qemu_scenarios python3 -m pytest test_ws.py -q -n 3
+# How long a manual run outlives its /ws, per way an app can leave (bd 8hri).
+run wslive     env -C tools/qemu_scenarios python3 -m pytest test_ws_liveness.py -q -n 2
 # The reviewer's adversarial repros. Three of these were RED when written and
 # name real belt-availability defects (a dribbling client holding the ONE httpd
 # worker with the belt moving; Quick Start writing its progress into another

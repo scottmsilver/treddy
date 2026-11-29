@@ -214,6 +214,60 @@ pub fn on_timeout(now: i64, deadline: i64) -> Timeout {
     }
 }
 
+/// How long a WebSocket may leave a PING unanswered before its app is
+/// presumed gone (bd precor-9_3x-8hri), in microseconds.
+///
+/// `/ws` is what renews the app's 4 s manual lease, and an open socket is not
+/// evidence of an app: one that vanishes without a FIN (power loss, out of
+/// range) or stops reading stays open, so the lease was renewed for as long as
+/// pushes still fit its send buffer. The device PINGs every `/ws` on each push
+/// (about 1 Hz) and every stack the apps use answers (OkHttp, URLSession,
+/// websocket-client; the Pi's uvicorn pings too). A client that has left a
+/// PING unanswered for this long renews nothing until it is heard from again.
+/// It is not closed for it: a live app back from a Wi-Fi gap carries on
+/// without a reconnect.
+///
+/// Two seconds is two push periods. Renewal stops at the window, but the belt
+/// stops only when the 4 s lease then runs out with nothing heard, so a live
+/// app must go unheard for about 5 s before its run stops. A client gone
+/// silent stops the belt within one push period + this window + the lease,
+/// ~7 s.
+pub const WS_ANSWER_US: i64 = 2_000_000;
+
+/// Whether a WebSocket's peer is still answering. See [`WS_ANSWER_US`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WsLiveness {
+    /// When the OLDEST PING nothing has been heard since was sent.
+    unanswered_since: Option<i64>,
+}
+
+impl WsLiveness {
+    pub const fn new() -> WsLiveness {
+        WsLiveness { unanswered_since: None }
+    }
+
+    /// A PING was sent. Only the first unanswered one starts the clock, so a
+    /// silent peer cannot be kept alive by the device pinging it again.
+    pub fn pinged(&mut self, now: i64) {
+        if self.unanswered_since.is_none() {
+            self.unanswered_since = Some(now);
+        }
+    }
+
+    /// A frame arrived from the peer (a PONG, or anything else it sent).
+    pub fn heard(&mut self) {
+        self.unanswered_since = None;
+    }
+
+    /// The peer has left a PING unanswered for longer than [`WS_ANSWER_US`].
+    pub const fn silent(&self, now: i64) -> bool {
+        match self.unanswered_since {
+            Some(t) => now - t > WS_ANSWER_US,
+            None => false,
+        }
+    }
+}
+
 /// One open session, as the reaper sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Session {
@@ -277,6 +331,41 @@ mod tests {
     }
     fn rest(idle_us: i64) -> Session {
         Session { websocket: false, idle_us, doomed: false }
+    }
+
+    // --- WebSocket liveness --------------------------------------------
+
+    #[test]
+    fn a_websocket_never_pinged_is_not_silent() {
+        assert!(!WsLiveness::new().silent(1_000 * S));
+    }
+
+    #[test]
+    fn an_unanswered_ping_is_silent_only_after_the_window() {
+        let mut l = WsLiveness::new();
+        l.pinged(10 * S);
+        assert!(!l.silent(10 * S + WS_ANSWER_US));
+        assert!(l.silent(10 * S + WS_ANSWER_US + 1));
+    }
+
+    #[test]
+    fn pinging_again_does_not_restart_the_window() {
+        let mut l = WsLiveness::new();
+        l.pinged(10 * S);
+        l.pinged(11 * S);
+        l.pinged(12 * S);
+        assert!(l.silent(10 * S + WS_ANSWER_US + 1));
+    }
+
+    #[test]
+    fn hearing_the_peer_clears_the_ping_and_the_next_one_starts_afresh() {
+        let mut l = WsLiveness::new();
+        l.pinged(10 * S);
+        l.heard();
+        assert!(!l.silent(100 * S));
+        l.pinged(100 * S);
+        assert!(!l.silent(100 * S + WS_ANSWER_US));
+        assert!(l.silent(100 * S + WS_ANSWER_US + 1));
     }
 
     // --- phases --------------------------------------------------------

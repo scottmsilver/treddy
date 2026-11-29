@@ -60,7 +60,7 @@
 use crate::context::lock;
 use crate::net::tls::Identity;
 use esp_idf_sys as sys;
-use reqbudget::conn::{self, Io, IoClock, Timeout};
+use reqbudget::conn::{self, Io, IoClock, Timeout, WsLiveness};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -237,6 +237,8 @@ const KEEPALIVE_COUNT: i32 = 3;
 struct Conn {
     tls: usize,
     clock: IoClock,
+    /// Whether a `/ws` peer still answers its PINGs (`conn::WS_ANSWER_US`).
+    ws: WsLiveness,
 }
 
 /// The sessions, by slot. A session's IDF transport context is its slot index
@@ -302,6 +304,26 @@ fn wait(fd: core::ffi::c_int, events: u32, deadline: i64) -> Waited {
         return Waited::Timeout(conn::on_timeout(now_us(), deadline));
     }
     Waited::Failed
+}
+
+/// Run `f` on the `/ws` liveness of the session on `fd`; `None` if the session
+/// has no slot of ours.
+fn with_ws<R>(hd: sys::httpd_handle_t, fd: core::ffi::c_int, f: impl FnOnce(&mut WsLiveness) -> R) -> Option<R> {
+    let i = slot_of(hd, fd)?;
+    lock(&CONNS)[i].as_mut().map(|c| f(&mut c.ws))
+}
+
+/// A PING was just sent to the WebSocket on `fd` (`net::ws::send_all`).
+pub(crate) fn ws_pinged(hd: sys::httpd_handle_t, fd: core::ffi::c_int) {
+    let now = now_us();
+    with_ws(hd, fd, |l| l.pinged(now));
+}
+
+/// Whether the WebSocket on `fd` still answers its PINGs. A session with no
+/// slot of ours is not answering: it renews nothing.
+pub(crate) fn ws_answering(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> bool {
+    let now = now_us();
+    with_ws(hd, fd, |l| !l.silent(now)).unwrap_or(false)
 }
 
 /// The slot a session's transport context names, if it names one.
@@ -488,7 +510,7 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
             let mut conns = lock(&CONNS);
             let free = conns.iter().position(|c| c.is_none());
             if let Some(i) = free {
-                conns[i] = Some(Conn { tls: tls as usize, clock: IoClock::opened(now_us()) });
+                conns[i] = Some(Conn { tls: tls as usize, clock: IoClock::opened(now_us()), ws: WsLiveness::new() });
             }
             free
         }
@@ -650,6 +672,11 @@ fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> co
             c.clock.doom();
         }
         c.clock.exit(now_us());
+        // Bytes from the peer: on a /ws, a PONG or anything else it sent, so
+        // it is still there (`conn::WS_ANSWER_US`).
+        if matches!(dir, Dir::Recv(_)) && rc > 0 {
+            c.ws.heard();
+        }
     }
     rc
 }

@@ -11,6 +11,15 @@ frames that ARRIVE.
 Deliberately minimal and deliberately strict: server-to-client frames must be
 UNMASKED (RFC6455 §5.1), and anything that is not a text or close frame is a
 protocol error here rather than something to skip past.
+
+IT READS ON A THREAD AND ANSWERS PINGS, like the app's OkHttp reader. The
+device PINGs every `/ws` once a second and stops renewing the app's leases for
+a client that leaves one unanswered (bd precor-9_3x-8hri), so a test that holds
+the socket while it does other things must still answer, exactly as the app
+does while its UI does other things. Text frames queue for `frame()`.
+`stop_reading()` makes it a client that went silent; `background=False` is a
+client that never reads at all. Every TLS call is made under one lock, so the
+reader and a sender never use the SSL object at once.
 """
 
 from __future__ import annotations
@@ -18,8 +27,10 @@ from __future__ import annotations
 import base64
 import json
 import os
+import queue
 import socket
 import ssl
+import threading
 import time
 
 import httpc
@@ -33,15 +44,27 @@ _OP_PONG = 0xA
 class WsClient:
     """One open WebSocket against the guest. Use as a context manager."""
 
-    def __init__(self, sess, path: str = "/ws", timeout: float = 30, rcvbuf: int | None = None):
+    def __init__(
+        self,
+        sess,
+        path: str = "/ws",
+        timeout: float = 30,
+        rcvbuf: int | None = None,
+        background: bool = True,
+    ):
         self.sess = sess
         self.path = path
         self.timeout = timeout
         # SO_RCVBUF before connect: a client that stops reading then fills up
         # in kilobytes rather than megabytes.
         self.rcvbuf = rcvbuf
+        self.background = background
         self.tls: ssl.SSLSocket | None = None
         self._buf = b""
+        self._io = threading.Lock()
+        self._q: queue.Queue | None = None
+        self._halt = threading.Event()
+        self._reader: threading.Thread | None = None
 
     def __enter__(self) -> "WsClient":
         raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -67,9 +90,37 @@ class WsClient:
         status = head.split(b"\r\n", 1)[0]
         if b"101" not in status:
             raise AssertionError(f"/ws did not upgrade: {head!r}")
+        if self.background:
+            self._q = queue.Queue()
+            self._reader = threading.Thread(target=self._read_loop, daemon=True)
+            self._reader.start()
         return self
 
+    def _read_loop(self) -> None:
+        assert self._q is not None
+        while not self._halt.is_set():
+            try:
+                f = self._parse(0.1)
+            except TimeoutError:
+                continue
+            except Exception as e:  # noqa: BLE001 - handed to the test as-is
+                if not self._halt.is_set():
+                    self._q.put(e)
+                return
+            self._q.put(f)
+            if f is None:
+                return
+
+    def stop_reading(self) -> None:
+        """From now on nothing reads this socket and no PING is answered: a
+        client that went silent. Frames already queued stay readable."""
+        self._halt.set()
+        if self._reader is not None:
+            self._reader.join(5)
+            self._reader = None
+
     def __exit__(self, *exc):
+        self.stop_reading()
         try:
             if self.tls is not None:
                 self.tls.close()
@@ -90,16 +141,29 @@ class WsClient:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise TimeoutError("no frame in time")
-            self.tls.settimeout(min(left, 1.0))
             try:
-                self._buf += self._recv()
+                with self._io:
+                    self.tls.settimeout(min(left, 1.0))
+                    self._buf += self._recv()
             except (socket.timeout, ssl.SSLError):
                 continue
         out, self._buf = self._buf[:n], self._buf[n:]
         return out
 
     def frame(self, timeout: float = 5):
-        """The next TEXT frame's payload as parsed JSON, or None on close.
+        """The next TEXT frame's payload as parsed JSON, or None on close."""
+        if self._q is None:
+            return self._parse(timeout)
+        try:
+            item = self._q.get(timeout=max(0.0, timeout))
+        except queue.Empty:
+            raise TimeoutError("no frame in time") from None
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def _parse(self, timeout: float):
+        """Read the next TEXT frame off the socket, answering PINGs.
 
         A deadline that expires part-way through a frame gives back every byte
         of it, so the next call starts on the frame header again. Without that
@@ -155,11 +219,13 @@ class WsClient:
         else:
             head = bytes([0x80 | op, 0x80 | 126]) + len(payload).to_bytes(2, "big")
         key = os.urandom(4)
-        self.tls.sendall(head + key + bytes(b ^ key[i % 4] for i, b in enumerate(payload)))
+        with self._io:
+            self.tls.settimeout(self.timeout)
+            self.tls.sendall(head + key + bytes(b ^ key[i % 4] for i, b in enumerate(payload)))
 
     def pump(self, seconds: float) -> None:
-        """Read and discard frames for `seconds`, answering PINGs. What a
-        test that only needs the socket open and healthy calls."""
+        """Discard frames for `seconds`, failing if the device closes the
+        socket. What a test that only needs the socket open and healthy calls."""
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             try:

@@ -224,14 +224,21 @@ fn ws_clients(out: &mut [core::ffi::c_int; MAX_CLIENTS]) -> usize {
     k
 }
 
-/// Whether any WebSocket is open. Httpd-task only, like everything else here.
+/// Whether any WebSocket is open AND still answers its PINGs.
 ///
-/// Exists so [`crate::net::session::push_frames`] can skip RENDERING when
+/// Two callers. [`crate::net::session::push_frames`] skips RENDERING when
 /// nobody is listening: the program frame alone is a ~2 KB stack buffer and a
-/// full serialisation of the workout.
+/// full serialisation of the workout. And the session recorder renews the
+/// app's leases only while this is true (`control::keep_app_leases`), which is
+/// why an open socket is not enough (bd precor-9_3x-8hri): a client that
+/// vanished without a FIN, or stopped reading, kept the socket open, and the
+/// lease was renewed until a push to it finally failed. One that has left a
+/// PING unanswered for `reqbudget::conn::WS_ANSWER_US` renews nothing.
 pub fn any_client() -> bool {
     let mut fds = [0; MAX_CLIENTS];
-    ws_clients(&mut fds) > 0
+    let n = ws_clients(&mut fds);
+    let h = server();
+    fds.iter().take(n).any(|fd| crate::net::http::ws_answering(h, *fd))
 }
 
 /// Send every frame to every open WebSocket. ONE enumeration, ONE budget.
@@ -256,7 +263,12 @@ pub fn send_all(frames: &[&[u8]]) {
         }
         let began = crate::CTX.clock.now();
         let mut alive = true;
-        for payload in frames {
+        // ONE PING PER PUSH, after the frames. The app's stack answers it, and
+        // a client that stops answering stops renewing the app's leases
+        // ([`any_client`]). An empty PING carries no payload.
+        let ping = [(sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING, &[][..])];
+        let text = frames.iter().map(|p| (sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, *p));
+        for (kind, payload) in text.chain(ping) {
             // SAFETY: `frame` is a bindgen POD; all-zero is a valid initial
             // value and every field IDF reads is set below. `payload` outlives
             // the call and IDF only READS it (the `*mut` is the C API's
@@ -265,7 +277,7 @@ pub fn send_all(frames: &[&[u8]]) {
             // names cannot be closed or reused underneath the call.
             let rc = unsafe {
                 let mut frame: sys::httpd_ws_frame_t = core::mem::zeroed();
-                frame.type_ = sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT;
+                frame.type_ = kind;
                 frame.payload = payload.as_ptr() as *mut u8;
                 frame.len = payload.len();
                 sys::httpd_ws_send_frame_async(h, *fd, &mut frame)
@@ -286,7 +298,9 @@ pub fn send_all(frames: &[&[u8]]) {
                 break;
             }
         }
-        if !alive {
+        if alive {
+            crate::net::http::ws_pinged(h, *fd);
+        } else {
             // A SHUTDOWN, NOT `httpd_sess_trigger_close`. This used to queue
             // the close, on the claim that `httpd_server` drains the control
             // socket and RETURNS before it accepts again. IDF v5.5.4 does not

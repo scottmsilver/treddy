@@ -437,6 +437,21 @@
       ]
     },
     {
+      "name": "wslive",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_ws_liveness.py",
+        "-q",
+        "-n",
+        "2"
+      ]
+    },
+    {
       "name": "memreview",
       "argv": [
         "env",
@@ -609,5 +624,5 @@
   ],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "0dbc355468d708e5712983f6c02a638f1b2c005bb86f87c049a4c06e25fee57c"
+  "sweep_sha256": "cc5b6c044b33d05ed18fa281ce1d7eb07b737f2b86b5a19822e54deacc2d59fa"
 }

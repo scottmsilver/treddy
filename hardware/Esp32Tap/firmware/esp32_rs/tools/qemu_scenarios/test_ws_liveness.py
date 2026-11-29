@@ -18,7 +18,8 @@ renewal tick:
 * `rst`: an abortive close (SO_LINGER 0);
 * `silent`: the client stops reading and never closes: no FIN, no RST. The
   kernel under it still ACKs, so nothing at the TCP layer can tell; only the
-  app protocol can. Its bound is `SILENT_BOUND_US`.
+  app protocol can (the device PINGs, `reqbudget::conn::WS_ANSWER_US`). Its
+  bound is `SILENT_BOUND_US`.
 
 Every renewal the controller records after the client left (`owner_heartbeat`)
 is printed with its offset, which is the mechanism when a trial runs long.
@@ -53,7 +54,9 @@ WIRE_3 = b"[hmph:12C]"  # 3.00 mph
 TRIALS = 10
 #: The 4 s lease plus one 1 s renewal period.
 BOUND_US = 5_000_000
-#: A client that goes silent: the liveness window plus the lease plus a tick.
+#: A client that goes silent: the PING it leaves unanswered goes out within a
+#: push period (1 s), renewal stops once it is `WS_ANSWER_US` (2 s) old, and the
+#: 4 s lease then runs out; plus 1 s for a push the busy worker skips.
 SILENT_BOUND_US = 8_000_000
 HOLDS = ("hold_zero:lease_expired", "hold_zero:owner_disconnect")
 
@@ -175,6 +178,7 @@ def test_the_manual_run_stops_within_the_lease_of_the_app_leaving(qemu, how):
             idx = next_index(s)
             t0 = s.state()["t_us"]
             h0 = time.monotonic()
+            ws.stop_reading()
             leave(ws, how)
             deadline = time.monotonic() + 60
             hold = None

@@ -407,6 +407,15 @@ def test_an_ftms_write_during_a_console_takeover_hold_is_refused(qemu):
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_FAILED), result
     op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x32, 0x00)  # 5.0 %
     assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_FAILED), result
+    # A ZERO target is a write too (codex): it must not end the held program,
+    # or the next positive write would take the belt on BLE's own lease
+    # without any Resume. The Stop opcode is the undeniable stop, not this.
+    op, result = ble_cp(s, OP_SET_TARGET_SPEED, 0x00, 0x00)
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_FAILED), result
+    _, held = http(s, "GET", "/api/program")
+    assert held["running"] is True and held["paused"] is True, f"a zero write ended the held run: {held}"
+    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[4.0])
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_FAILED), result
     audit_from = next_index(s)
     s.wait_audit("complete_console_frame", since=audit_from, timeout=15)
     s.wait_audit("complete_console_frame", since=next_index(s), timeout=15)
@@ -420,6 +429,27 @@ def test_an_ftms_write_during_a_console_takeover_hold_is_refused(qemu):
     assert b"[hmph:" not in s.tx_bytes()[tx0:], "the device drove the motor"
     st, prog = http(s, "GET", "/api/program")
     assert prog["running"] is True and prog["paused"] is True, prog
+    http(s, "POST", "/api/program/stop")
+    s.stop_pacer()
+
+
+def test_the_advertised_minimum_speed_is_accepted_during_a_program(qemu):
+    """Speed Range advertises 0.80 km/h, which decodes (truncating, as the
+    daemon does) to 0.4 mph, below the 0.5 mph a program interval holds. It
+    is accepted with no program running, so during one it must not become
+    INVALID_PARAM (codex): it runs at the program's minimum, 0.5 mph."""
+    s = armed(qemu)
+    program = {
+        "name": "FTMS Minimum",
+        "intervals": [{"name": "Run", "duration": 600, "speed": 3.0, "incline": 0}],
+    }
+    st, body = http(s, "POST", "/api/program/start", program)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(b"[hmph:12C]", timeout=60)
+    op, result = ble_cp(s, OP_SET_TARGET_SPEED, 0x50, 0x00)  # 80 = 0.80 km/h
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS), result
+    s.wait_tx_contains(b"[hmph:32]", timeout=60)  # 0.50 mph
+    wait_for(s, lambda x: x["speed"] == 0.5, "the program's minimum speed")
     http(s, "POST", "/api/program/stop")
     s.stop_pacer()
 

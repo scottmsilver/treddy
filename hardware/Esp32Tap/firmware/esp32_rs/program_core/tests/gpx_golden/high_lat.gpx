@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="t" xmlns="http://www.topografix.com/GPX/1/1">
+<trk><name>t</name><trkseg><trkpt lat="69.5" lon="18.9"><ele>0</ele></trkpt>
+<trkpt lat="69.5017984" lon="18.8911035"><ele>5</ele></trkpt>
+<trkpt lat="69.5035968" lon="18.8822063"><ele>10</ele></trkpt>
+<trkpt lat="69.5053952" lon="18.8733084"><ele>15</ele></trkpt>
+<trkpt lat="69.5071937" lon="18.8644097"><ele>0</ele></trkpt>
+<trkpt lat="69.5089921" lon="18.8555103"><ele>5</ele></trkpt>
+<trkpt lat="69.5107905" lon="18.8466101"><ele>10</ele></trkpt>
+<trkpt lat="69.5125889" lon="18.8377091"><ele>15</ele></trkpt>
+<trkpt lat="69.5143873" lon="18.8288075"><ele>0</ele></trkpt>
+<trkpt lat="69.5161857" lon="18.819905"><ele>5</ele></trkpt>
+<trkpt lat="69.5179842" lon="18.8110019"><ele>10</ele></trkpt>
+<trkpt lat="69.5197826" lon="18.8020979"><ele>15</ele></trkpt></trkseg></trk>
+</gpx>

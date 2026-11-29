@@ -104,14 +104,16 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/tool"),
     ("POST", "/api/voice/extract-intent"),
     ("POST", "/api/program/generate"),
+    # net/gpx.rs
+    ("POST", "/api/gpx/upload"),
 )
 # `/ws`, registered in net/http.rs next to the banner.
 WS_ROUTES = 1
 
-# Routes the Pi-parity plan (v2, section 5) still adds: WP-H 1, WP-I1 3,
-# WP-E 0-1 (counted as 1). WP-D's five and WP-F's four are listed above. The
-# table must already have room for all of them.
-PLANNED_ROUTES = 5
+# Routes the Pi-parity plan (v2, section 5) still adds: WP-I1 3, WP-E 0-1
+# (counted as 1). WP-D, WP-F and WP-H routes are listed above. The table must
+# already have room for all of them.
+PLANNED_ROUTES = 4
 
 # IDF's own answers (esp_http_server, httpd_txrx.c `httpd_resp_send_err`).
 IDF_404 = "Nothing matches the given URI"

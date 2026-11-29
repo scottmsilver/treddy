@@ -146,6 +146,9 @@ QEMU_UNSAFE = {
     # /api/voice/extract-intent and /api/program/generate (3 each), which
     # delegate at once to safe code.
     "net/coach.rs": 81,
+    # WP-H: `POST /api/gpx/upload`. One `unsafe extern "C"` handler, the
+    # Content-Type header read (two calls) and the chunked `httpd_req_recv`.
+    "net/gpx.rs": 15,
 }
 UNSAFE_ALLOWLIST = set(PRODUCTION_UNSAFE) | set(QEMU_UNSAFE)
 
@@ -418,7 +421,7 @@ PRODUCTION_UNSAFE_LINES = sum(PRODUCTION_UNSAFE.values())  # 76
 #                         out, two in).
 #   + net/ws.rs       +1  the supervisor's liveness `stamp` inside `push_work`,
 #                         an `unsafe extern "C"` callback the rule counts whole.
-QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1122
+QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1190 (after WP-D, WP-F, WP-G, WP-H)
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

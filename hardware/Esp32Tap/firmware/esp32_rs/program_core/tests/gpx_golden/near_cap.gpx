@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="t" xmlns="http://www.topografix.com/GPX/1/1">
+<trk><name>t</name><trkseg><trkpt lat="45.0" lon="7.0"><ele>300.0</ele></trkpt>
+<trkpt lat="45.0009299" lon="7.0002319"><ele>358.9</ele></trkpt>
+<trkpt lat="45.0018599" lon="7.0004638"><ele>363.65</ele></trkpt>
+<trkpt lat="45.0027898" lon="7.0006957"><ele>309.88</ele></trkpt>
+<trkpt lat="45.0037198" lon="7.0009276"><ele>247.02</ele></trkpt>
+<trkpt lat="45.0046497" lon="7.0011595"><ele>232.88</ele></trkpt>
+<trkpt lat="45.0055796" lon="7.0013914"><ele>280.44</ele></trkpt>
+<trkpt lat="45.0065096" lon="7.0016234"><ele>345.99</ele></trkpt>
+<trkpt lat="45.0074395" lon="7.0018553"><ele>369.26</ele></trkpt>
+<trkpt lat="45.0083695" lon="7.0020872"><ele>328.85</ele></trkpt>
+<trkpt lat="45.0092994" lon="7.0023191"><ele>261.92</ele></trkpt>
+<trkpt lat="45.0102294" lon="7.0025511"><ele>230.0</ele></trkpt>
+<trkpt lat="45.0111593" lon="7.002783"><ele>262.44</ele></trkpt>
+<trkpt lat="45.0120892" lon="7.003015"><ele>329.41</ele></trkpt>
+<trkpt lat="45.0130192" lon="7.0032469"><ele>369.34</ele></trkpt>
+<trkpt lat="45.0139491" lon="7.0034789"><ele>345.52</ele></trkpt>
+<trkpt lat="45.0148791" lon="7.0037108"><ele>279.85</ele></trkpt>
+<trkpt lat="45.015809" lon="7.0039428"><ele>232.7</ele></trkpt>
+<trkpt lat="45.0167389" lon="7.0041747"><ele>247.43</ele></trkpt>
+<trkpt lat="45.0176689" lon="7.0044067"><ele>310.49</ele></trkpt>
+<trkpt lat="45.0185988" lon="7.0046387"><ele>363.91</ele></trkpt>
+<trkpt lat="45.0195288" lon="7.0048706"><ele>358.57</ele></trkpt>
+<trkpt lat="45.0204587" lon="7.0051026"><ele>299.38</ele></trkpt>
+<trkpt lat="45.0213887" lon="7.0053346"><ele>240.76</ele></trkpt>
+<trkpt lat="45.0223186" lon="7.0055666"><ele>236.61</ele></trkpt></trkseg></trk>
+</gpx>

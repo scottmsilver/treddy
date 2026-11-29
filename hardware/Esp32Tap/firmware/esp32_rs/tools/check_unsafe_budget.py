@@ -136,6 +136,9 @@ QEMU_UNSAFE = {
     # delegates. `coach_core` — where every decision about what a model reply
     # MEANS is made — is forbid + unsafe-free and adds nothing.
     "net/coach.rs": 68,
+    # WP-H: `POST /api/gpx/upload`. One `unsafe extern "C"` handler, the
+    # Content-Type header read (two calls) and the chunked `httpd_req_recv`.
+    "net/gpx.rs": 15,
 }
 UNSAFE_ALLOWLIST = set(PRODUCTION_UNSAFE) | set(QEMU_UNSAFE)
 
@@ -408,7 +411,7 @@ PRODUCTION_UNSAFE_LINES = sum(PRODUCTION_UNSAFE.values())  # 76
 #                         out, two in).
 #   + net/ws.rs       +1  the supervisor's liveness `stamp` inside `push_work`,
 #                         an `unsafe extern "C"` callback the rule counts whole.
-QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1121
+QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1136 (+15: WP-H net/gpx.rs)
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

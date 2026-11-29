@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="t" xmlns="http://www.topografix.com/GPX/1/1">
+<trk><name>t</name><trkseg><trkpt lat="47.6062" lon="-122.3321"><ele>0</ele></trkpt>
+<trkpt lat="47.6062" lon="-122.326"><ele>50</ele></trkpt>
+<trkpt lat="47.6062" lon="-122.32"><ele>100</ele></trkpt>
+<trkpt lat="47.6062" lon="-122.314"><ele>50</ele></trkpt></trkseg></trk>
+</gpx>

@@ -918,6 +918,7 @@ pub fn start_advertising() {
         let rc = sys::ble_gap_adv_set_fields(&fields);
         if rc != 0 {
             logw!("ble: advertisement payload rejected ({})", rc);
+            super::report_heap("advertising failed");
             return;
         }
 
@@ -945,8 +946,10 @@ pub fn start_advertising() {
         );
         if rc != 0 {
             logw!("ble: advertising failed to start ({})", rc);
+            super::report_heap("advertising failed");
         } else {
             logi!("ble: advertising FTMS as {:?}", super::DEVICE_NAME);
+            super::report_heap("advertising");
         }
     }
 }

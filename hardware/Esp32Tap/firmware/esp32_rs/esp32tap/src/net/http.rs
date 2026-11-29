@@ -430,11 +430,18 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
     // SAFETY: no arguments; returns a fresh heap context or null.
     let tls = unsafe { sys::esp_tls_init() };
     if tls.is_null() {
+        // Said, not silent: this is the heap, and the client only sees EOF.
+        // SAFETY: an argument-free IDF accessor returning an integer.
+        let free = unsafe { sys::esp_get_free_heap_size() };
+        crate::logw!("tls: no memory for a session (fd {}, heap free {} B)", fd, free);
         return sys::ESP_ERR_NO_MEM;
     }
     // SAFETY: `cfg` is the leaked, never-freed server config; `tls` is ours
     // and unshared.
     let init = unsafe { sys::esp_tls_server_session_init(cfg, fd, tls) };
+    // The mbedtls code of a failed handshake, for the refusal line: -0x7F00
+    // (MBEDTLS_ERR_SSL_ALLOC_FAILED) is the heap running out mid-handshake.
+    let mut hs_rc = init;
     let refused = if init != sys::ESP_OK {
         Some("session init failed")
     } else {
@@ -457,6 +464,7 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
         // only ever stops at the end or on an error.
         // SAFETY: `tls` was initialised above and is used by this task only.
         let rc = unsafe { sys::esp_tls_server_session_continue_async(tls) };
+        hs_rc = rc;
         match (rc, IO_OUTCOME.load(Ordering::Relaxed)) {
             (0, _) => None,
             (_, OUT_SILENCE) => Some("client silent"),
@@ -481,7 +489,15 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
     let Some(i) = slot else {
         // The silent case is the one the scenario client attributes
         // (tools/qemu_scenarios/httpc.py); keep the wording in step.
-        crate::logw!("tls: handshake refused: {} (fd {})", refused.unwrap_or("no slot"), fd);
+        // SAFETY: an argument-free IDF accessor returning an integer.
+        let free = unsafe { sys::esp_get_free_heap_size() };
+        crate::logw!(
+            "tls: handshake refused: {} (fd {}, rc {}, heap free {} B)",
+            refused.unwrap_or("no slot"),
+            fd,
+            hs_rc,
+            free
+        );
         // SAFETY: `tls` is ours, unshared, and not used again.
         unsafe { sys::esp_tls_server_session_delete(tls) };
         return sys::ESP_FAIL;

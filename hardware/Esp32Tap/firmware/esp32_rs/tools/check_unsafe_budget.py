@@ -100,7 +100,7 @@ QEMU_UNSAFE = {
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier
     # ships — deliberately, with the budget re-counted at that point.
     "net/mod.rs": 22,
-    "net/http.rs": 106,
+    "net/http.rs": 108,
     "net/api.rs": 50,
     "net/store.rs": 7,
     "net/tls.rs": 140,
@@ -130,8 +130,8 @@ QEMU_UNSAFE = {
     # `hr.rs` — the shared state a peer's bytes actually land in — contains no
     # FFI at all and is `#![forbid(unsafe_code)]`, which is why it is in
     # FORBID_MODULES instead.
-    "ble/mod.rs": 37,
-    "ble/ftms.rs": 181,
+    "ble/mod.rs": 44,
+    "ble/ftms.rs": 184,
     "ble/central.rs": 233,  # WP-G: on_advert merges names across packets (+1)
     "net/hrm.rs": 65,
     # Slice 7 the coach tier, behind `feature = "net"` like the rest of it. The
@@ -145,7 +145,7 @@ QEMU_UNSAFE = {
     # thin `unsafe extern "C"` handlers for /api/config, /api/tool,
     # /api/voice/extract-intent and /api/program/generate (3 each), which
     # delegate at once to safe code.
-    "net/coach.rs": 81,
+    "net/coach.rs": 82,
     # WP-H: `POST /api/gpx/upload`. One `unsafe extern "C"` handler, the
     # Content-Type header read (two calls) and the chunked `httpd_req_recv`.
     "net/gpx.rs": 15,
@@ -421,7 +421,16 @@ PRODUCTION_UNSAFE_LINES = sum(PRODUCTION_UNSAFE.values())  # 76
 #                         out, two in).
 #   + net/ws.rs       +1  the supervisor's liveness `stamp` inside `push_work`,
 #                         an `unsafe extern "C"` callback the rule counts whole.
-QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1190 (after WP-D, WP-F, WP-G, WP-H)
+#
+# 1190 -> 1203, +13, the boot heap (b210129 left BLE 20 KB on board 1 and the
+# controller refused to advertise). All of it reads a heap counter, no pointer:
+#   + ble/mod.rs     +7  `report_heap`: free, lowest and largest block, logged
+#                        after every advertising attempt against the floor.
+#   + ble/ftms.rs    +3  its three calls, inside `start_advertising`'s block.
+#   + net/http.rs    +2  free heap on a refused handshake and on a failed
+#                        `esp_tls_init`, which used to return silently.
+#   + net/coach.rs   +1  free heap when a job cannot borrow its buffers.
+QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1203 (after WP-D, WP-F, WP-G, WP-H, heap fix)
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

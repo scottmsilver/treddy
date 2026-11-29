@@ -123,9 +123,9 @@
 //! an already-validated, already-clamped action, for microseconds, exactly as
 //! the interval executor does. It DOES hold its own `WORK` lock across the
 //! round trip — stated rather than glossed, because "holds no lock" would be
-//! false. `WORK` is the coach's own request buffer, scanner and history ring,
-//! and this task is the only code that can name it, so nothing else can ever
-//! wait on it.
+//! false. `WORK` is the coach's own history ring and turn copies (a job's big
+//! buffers are on the heap, see `TurnMem`), and this task is the only code
+//! that can name it, so nothing else can ever wait on it.
 //!
 //! # THE KEY IS A PER-DEVICE SECRET
 //!
@@ -173,7 +173,7 @@
 //!
 //! `coach_core::resident_bytes()` plus this module's mailbox and reply slot.
 //! Nothing here grows with conversation length, with the number of requests, or
-//! with how large a model reply is: the request body is a fixed static buffer
+//! with how large a model reply is: the request body is a fixed-size buffer (borrowed per job)
 //! whose worst case is a compile-time assertion, the reply is streamed through
 //! a [`CHUNK_BYTES`] buffer and never held whole, the conversation is a
 //! 6-turn ring, and the published answer is two fixed strings.
@@ -472,12 +472,12 @@ static REPLY: Mutex<Reply> = Mutex::new(Reply {
 /// generation, the state line and the endpoint/key copies used to be locals of
 /// `turn_impl`, which is inlined into `run`, so ~7 KB of them sat underneath
 /// every call the task makes.
+///
+/// THE BIG ONES ARE NOT HERE: they are in [`TurnMem`], on the heap for the
+/// length of one job. What stays is what must outlive a job (the history
+/// ring) and the small copies.
 struct Work {
     history: History,
-    scanner: ReplyScanner,
-    /// The request body. Also the CAPTURE buffer for a token mint, whose
-    /// request body is a constant and so leaves this free.
-    req: [u8; req::REQ_BYTES],
     /// This turn's copy of the configuration. Copied, not borrowed: `CONFIG`
     /// is taken by the httpd worker, and holding it across a network call
     /// would park every request on the device, Stop included.
@@ -488,8 +488,6 @@ struct Work {
     job_text: FixedStr<{ req::JOB_BYTES }>,
     job_aux: FixedStr<{ req::ALREADY_BYTES }>,
     state: FixedStr<{ req::STATE_BYTES }>,
-    text: FixedStr<REPLY_BYTES>,
-    actions: coach_core::render::Actions,
     /// A generation the chat reply asked for, DEFERRED until its loop is done
     /// with the scanner. `gen_args` is echoed in the transcript only when it
     /// came from a model reply that `validate` accepted (`gen_echo`).
@@ -497,15 +495,79 @@ struct Work {
     gen_echo: bool,
     gen_desc: FixedStr<{ coach_core::tool::DESC_BYTES }>,
     gen_args: FixedStr<{ coach_core::scan::ARGS_BYTES }>,
+    mint_url: FixedStr<MAX_URL>,
+}
+
+/// One job's big buffers: ~12.7 KB that a `static` held for the whole boot
+/// although only a running job touches them.
+///
+/// ON THE HEAP, FOR ONE JOB. This device has no PSRAM, and internal RAM held
+/// by statics is RAM the radio and the TLS sessions do not get: with these in
+/// `Work` (and the `GET /api/config` body in a static) board 1 was left 20 KB
+/// after NimBLE and the controller refused to advertise
+/// (`tools/check_ram_budget.py`). A job now borrows them and gives them back,
+/// so an idle coach costs its stack and its history ring and nothing else.
+///
+/// FALLIBLE, NEVER ABORTING: an allocation that fails ends the job with a
+/// sentence ([`TurnMem::try_new`] returns `None`), because an aborting
+/// allocation reboots the device and a reboot drops the relay mid-run. The
+/// peak is unchanged: a job holds what the static held, plus the TLS session
+/// it always needed.
+struct Scratch {
+    scanner: ReplyScanner,
+    text: FixedStr<REPLY_BYTES>,
+    actions: coach_core::render::Actions,
     /// A generated program between its parse and its load (see `generate`).
     landing: Option<program_core::model::Program>,
-    mint_url: FixedStr<MAX_URL>,
+}
+
+/// The value a job's [`Scratch`] starts as. A `const`, so the push in
+/// [`TurnMem::try_new`] copies it straight into the heap block.
+const SCRATCH_INIT: Scratch = Scratch {
+    scanner: ReplyScanner::new(),
+    text: FixedStr::new(),
+    actions: coach_core::render::Actions::new(),
+    landing: None,
+};
+
+struct TurnMem {
+    /// The request body. Its own block (zero-filled in place, no temporary).
+    req: Vec<u8>,
+    /// Exactly one [`Scratch`]. A `Vec` because `try_reserve_exact` is the
+    /// fallible allocation safe Rust has.
+    s: Vec<Scratch>,
+}
+
+impl TurnMem {
+    /// Borrow one job's buffers, or `None` if the heap cannot spare them.
+    ///
+    /// NEVER INLINED: if the compiler stages `SCRATCH_INIT` on the stack
+    /// before copying it, that copy sits in THIS frame, at the top of the
+    /// task, and is gone before `post` and the parse go deep.
+    #[inline(never)]
+    fn try_new() -> Option<TurnMem> {
+        let mut req = Vec::new();
+        req.try_reserve_exact(req::REQ_BYTES).ok()?;
+        req.resize(req::REQ_BYTES, 0);
+        let mut s = Vec::new();
+        s.try_reserve_exact(1).ok()?;
+        s.push(SCRATCH_INIT);
+        Some(TurnMem { req, s })
+    }
+
+    fn s(&mut self) -> &mut Scratch {
+        &mut self.s[0]
+    }
+}
+
+/// Free heap, logged when a job could not borrow its buffers.
+fn free_heap() -> u32 {
+    // SAFETY: an argument-free IDF accessor that returns an integer by value.
+    unsafe { sys::esp_get_free_heap_size() }
 }
 
 static WORK: Mutex<Work> = Mutex::new(Work {
     history: History::new(),
-    scanner: ReplyScanner::new(),
-    req: [0u8; req::REQ_BYTES],
     url: FixedStr::new(),
     key: FixedStr::new(),
     send_key: false,
@@ -513,13 +575,10 @@ static WORK: Mutex<Work> = Mutex::new(Work {
     job_text: FixedStr::new(),
     job_aux: FixedStr::new(),
     state: FixedStr::new(),
-    text: FixedStr::new(),
-    actions: coach_core::render::Actions::new(),
     gen: false,
     gen_echo: false,
     gen_desc: FixedStr::new(),
     gen_args: FixedStr::new(),
-    landing: None,
     mint_url: FixedStr::new(),
 });
 
@@ -741,7 +800,8 @@ fn load_turn_config(w: &mut Work) {
 ///
 /// `accepted` is the stop epoch the job was queued in; every action is
 /// checked against it as it is applied (see [`apply`]). NEVER INLINED, and
-/// it keeps no buffer of its own: everything it builds lives in [`Work`].
+/// it keeps no buffer of its own: everything it builds lives in [`Work`] or
+/// in the job's [`TurnMem`], which it borrows here and frees on return.
 #[inline(never)]
 fn turn_impl(turn: u32, accepted: control::StopEpoch) {
     let started = crate::CTX.clock.now();
@@ -752,8 +812,11 @@ fn turn_impl(turn: u32, accepted: control::StopEpoch) {
         publish(turn, "The coach is not set up on this machine yet.", "");
         return;
     }
-    w.text.clear();
-    w.actions.clear();
+    let Some(mut m) = TurnMem::try_new() else {
+        logw!("coach: turn {} has no memory for its buffers (heap free {})", turn, free_heap());
+        publish(turn, "The coach is short of memory just now. Try again in a moment.", "");
+        return;
+    };
     w.gen = false;
     let job = w.job.take().unwrap_or(Job::Chat);
 
@@ -766,20 +829,20 @@ fn turn_impl(turn: u32, accepted: control::StopEpoch) {
         for b in w.job_text.as_bytes().iter().take(coach_core::tool::DESC_BYTES) {
             w.gen_desc.push_byte(coach_core::tool::sanitise(*b));
         }
-    } else if !ask(w, job, turn, accepted, started) {
+    } else if !ask(w, &mut m, job, turn, accepted, started) {
         return;
     }
 
     // The generation is a SECOND call, made once the reply's own loop is done
     // with the scanner, which it reuses.
     if w.gen {
-        let outcome = generate(w, started);
+        let outcome = generate(w, &mut m, started);
         let args = if w.gen_echo { Some(&w.gen_args) } else { None };
         // `Some(&args)` only when this call reached `validate` from a model
         // reply and was ACCEPTED, and `validate` refuses anything that is not
         // `is_intact()`, so the object is balanced by the same predicate
         // `push_call` uses.
-        w.actions.push("generate_workout", args, outcome);
+        m.s().actions.push("generate_workout", args, outcome);
     }
 
     // COMMITTED ONLY NOW, and only for a conversation. Nothing was written to
@@ -788,11 +851,13 @@ fn turn_impl(turn: u32, accepted: control::StopEpoch) {
     if job == Job::Chat {
         let msg = truncated(w.job_text.as_str(), req::MSG_BYTES);
         w.history.push(Role::User, msg);
-        if !w.text.is_empty() {
-            w.history.push(Role::Model, w.text.as_str());
+        let text = &m.s().text;
+        if !text.is_empty() {
+            w.history.push(Role::Model, text.as_str());
         }
     }
-    publish(turn, w.text.as_str(), w.actions.as_str());
+    let s = m.s();
+    publish(turn, s.text.as_str(), s.actions.as_str());
 }
 
 /// The model round trip of a Chat or Extract job: build, post, read, apply.
@@ -802,13 +867,20 @@ fn turn_impl(turn: u32, accepted: control::StopEpoch) {
 /// state line inline into whoever calls them, and in `turn_impl` they sat
 /// under the generation's parse as well.
 #[inline(never)]
-fn ask(w: &mut Work, job: Job, turn: u32, accepted: control::StopEpoch, started: Micros) -> bool {
+fn ask(
+    w: &mut Work,
+    m: &mut TurnMem,
+    job: Job,
+    turn: u32,
+    accepted: control::StopEpoch,
+    started: Micros,
+) -> bool {
     let built = if job == Job::Chat {
         render_state_line(&mut w.state);
         let msg = truncated(w.job_text.as_str(), req::MSG_BYTES);
-        req::build_chat(&mut w.req[..], &w.history, w.state.as_str(), msg)
+        req::build_chat(&mut m.req[..], &w.history, w.state.as_str(), msg)
     } else {
-        req::build_extract(&mut w.req[..], w.job_text.as_str(), w.job_aux.as_str())
+        req::build_extract(&mut m.req[..], w.job_text.as_str(), w.job_aux.as_str())
     };
     let Some(n) = built else {
         // Cannot happen without a cap changing (the worst case is a
@@ -817,9 +889,10 @@ fn ask(w: &mut Work, job: Job, turn: u32, accepted: control::StopEpoch, started:
         publish(turn, "I could not put that message together.", "");
         return false;
     };
-    w.scanner.reset();
+    let s = &mut m.s[0];
+    s.scanner.reset();
     let key = if w.send_key { Some(&w.key) } else { None };
-    let outcome = post(w.url.as_str(), key, &w.req[..n], &mut w.scanner, started);
+    let outcome = post(w.url.as_str(), key, &m.req[..n], &mut s.scanner, started);
     match outcome {
         Err(e) => {
             // NAMES THE FAILURE, NOT THE ENDPOINT AND NEVER THE KEY.
@@ -834,18 +907,18 @@ fn ask(w: &mut Work, job: Job, turn: u32, accepted: control::StopEpoch, started:
         }
         Ok(_) => {}
     }
-    if w.scanner.malformed && w.scanner.text.is_empty() && w.scanner.n_calls == 0 {
+    if s.scanner.malformed && s.scanner.text.is_empty() && s.scanner.n_calls == 0 {
         publish(turn, "The coach sent something I could not read.", "");
         return false;
     }
     if job == Job::Chat {
-        for b in w.scanner.text.as_bytes().iter().take(REPLY_BYTES) {
-            w.text.push_byte(*b);
+        for b in s.scanner.text.as_bytes().iter().take(REPLY_BYTES) {
+            s.text.push_byte(*b);
         }
     }
     // An extraction's prose is the model talking to itself about a
     // narration; only its calls mean anything, so its text is dropped.
-    apply_calls(w, accepted, job == Job::Extract);
+    apply_calls(w, s, accepted, job == Job::Extract);
     true
 }
 
@@ -869,12 +942,12 @@ fn truncated(s: &str, n: usize) -> &str {
 /// sentence and returned the `skip_interval` Live already made would skip a
 /// second interval.
 #[inline(never)]
-fn apply_calls(w: &mut Work, accepted: control::StopEpoch, exclude_done: bool) {
-    for i in 0..w.scanner.n_calls {
-        let call = &w.scanner.calls[i];
+fn apply_calls(w: &mut Work, s: &mut Scratch, accepted: control::StopEpoch, exclude_done: bool) {
+    for i in 0..s.scanner.n_calls {
+        let call = &s.scanner.calls[i];
         let mut result: FixedStr<{ coach_core::render::RESULT_BYTES }> = FixedStr::new();
         if exclude_done && req::is_listed(w.job_aux.as_str(), call.name.as_str()) {
-            w.actions
+            s.actions
                 .push_call(call, "already done by the voice assistant, so not repeated");
             continue;
         }
@@ -909,10 +982,10 @@ fn apply_calls(w: &mut Work, accepted: control::StopEpoch, exclude_done: bool) {
         // argument object may be echoed verbatim is `ToolCall::is_intact()`,
         // and it belongs next to the flags that set it rather than at each
         // call site.
-        w.actions.push_call(call, result.as_str());
+        s.actions.push_call(call, result.as_str());
     }
-    if w.scanner.too_many_calls {
-        w.actions.push(
+    if s.scanner.too_many_calls {
+        s.actions.push(
             "ignored",
             None,
             "the coach asked for more changes than one turn may make",
@@ -1156,22 +1229,23 @@ fn disarm_entry_fence() -> Option<&'static str> {
 /// a `Program` held BY VALUE here — the parse result, its salvage re-parse,
 /// the moved binding, the copy into `load` — made this frame 4 KB on top of
 /// them. So nothing here holds a `Program`: [`parse_into`] writes it straight
-/// into `w.landing`, and [`install`] moves it into the engine from a frame
+/// into the job's `landing`, and [`install`] moves it into the engine from a frame
 /// that is not underneath the parse.
 #[inline(never)]
-fn generate(w: &mut Work, started: Micros) -> &'static str {
-    if let Some(why) = fetch_program(w, started) {
+fn generate(w: &mut Work, m: &mut TurnMem, started: Micros) -> &'static str {
+    if let Some(why) = fetch_program(w, m, started) {
         return why;
     }
+    let s = m.s();
 
     // Truncation repair — `program_engine.generate_program`'s brace salvage.
     // Tried ONLY after the honest parse has failed, so a well-formed reply is
     // never "repaired".
-    w.landing = None;
-    if !parse_into(w.scanner.text.as_bytes(), &mut w.landing) && repair(&mut w.scanner.text) {
-        parse_into(w.scanner.text.as_bytes(), &mut w.landing);
+    s.landing = None;
+    if !parse_into(s.scanner.text.as_bytes(), &mut s.landing) && repair(&mut s.scanner.text) {
+        parse_into(s.scanner.text.as_bytes(), &mut s.landing);
     }
-    let Some(program) = w.landing.as_ref() else {
+    let Some(program) = s.landing.as_ref() else {
         return "the coach did not send a workout I could use";
     };
 
@@ -1179,7 +1253,7 @@ fn generate(w: &mut Work, started: Micros) -> &'static str {
     // so a 4 KB sector erase never sits inside the section the interval
     // executor contends for.
     let history_id = crate::net::records::record_loaded(program, w.gen_desc.as_str());
-    install(&mut w.landing, history_id.as_ref());
+    install(&mut s.landing, history_id.as_ref());
     "workout ready — say start when you are"
 }
 
@@ -1193,13 +1267,14 @@ fn repair(text: &mut FixedStr<{ coach_core::scan::TEXT_BYTES }>) -> bool {
 /// The generation round trip, in a frame of its own so the request builder
 /// is not underneath the parse. `Some(reason)` on failure.
 #[inline(never)]
-fn fetch_program(w: &mut Work, started: Micros) -> Option<&'static str> {
-    let Some(n) = req::build_program(&mut w.req[..], w.gen_desc.as_str()) else {
+fn fetch_program(w: &mut Work, m: &mut TurnMem, started: Micros) -> Option<&'static str> {
+    let Some(n) = req::build_program(&mut m.req[..], w.gen_desc.as_str()) else {
         return Some("I could not put that workout request together");
     };
-    w.scanner.reset();
+    let s = &mut m.s[0];
+    s.scanner.reset();
     let key = if w.send_key { Some(&w.key) } else { None };
-    match post(w.url.as_str(), key, &w.req[..n], &mut w.scanner, started) {
+    match post(w.url.as_str(), key, &m.req[..n], &mut s.scanner, started) {
         Err(_) => Some("I could not reach the coach to build that workout"),
         Ok(s) if !(200..300).contains(&s) => {
             Some("the coach service turned the workout request down")
@@ -1366,8 +1441,18 @@ fn mint_token() {
         return;
     }
     let key = if send_key { Some(&w.key) } else { None };
+    // The capture borrows its 1 KB for this mint only, like a turn's buffers
+    // (see `TurnMem`). No memory: the mint fails and is retried after
+    // `TOKEN_RETRY`, exactly as an unreachable service is.
+    let mut buf = Vec::new();
+    if buf.try_reserve_exact(MINT_CAPTURE_BYTES).is_err() {
+        lock(&TOKEN).failed_at = Some(started);
+        logw!("coach: live token mint has no memory (heap free {})", free_heap());
+        return;
+    }
+    buf.resize(MINT_CAPTURE_BYTES, 0);
     let mut cap = Capture {
-        buf: &mut w.req[..MINT_CAPTURE_BYTES],
+        buf: &mut buf[..],
         len: 0,
     };
     let outcome = post(
@@ -1381,7 +1466,7 @@ fn mint_token() {
     let now = crate::CTX.clock.now();
     let mut minted: FixedStr<{ coach_core::token::TOKEN_BYTES }> = FixedStr::new();
     let ok = matches!(outcome, Ok(s) if (200..300).contains(&s))
-        && coach_core::token::parse_token(&w.req[..got], &mut minted);
+        && coach_core::token::parse_token(&buf[..got], &mut minted);
     let mut t = lock(&TOKEN);
     if t.config_gen != gen {
         // The key or endpoint changed while this was in flight: whatever it
@@ -1953,10 +2038,21 @@ unsafe extern "C" fn generate_handler(req: *mut sys::httpd_req_t) -> sys::esp_er
     generate_impl(req)
 }
 
-/// The `GET /api/config` body. STATIC rather than on the httpd stack (~3.4 KB),
-/// and only the httpd worker ever takes it — there is one worker.
-static CONFIG_OUT: Mutex<FixedStr<{ coach_core::render::CONFIG_BYTES }>> =
-    Mutex::new(FixedStr::new());
+/// Bytes the mbedtls record layer may use under `respond`, as `net::program`
+/// and `net::gpx` reserve it.
+const CONFIG_MBEDTLS_HEADROOM_BYTES: usize = 4096;
+
+// The `GET /api/config` body is built ON THE HTTPD STACK, not in a static.
+// That stack is already sized for the deepest handler (`HTTPD_STACK_BYTES`,
+// ~10 KB of frames under ~10 KB of margin) and only one handler runs on it at
+// a time, so a 3.4 KB frame here costs nothing extra. A static cost 3,460 B of
+// internal RAM for the whole boot, and statics are what pushed BLE out of
+// heap on board 1 (tools/check_ram_budget.py).
+const _: () = assert!(
+    coach_core::render::CONFIG_BYTES + CONFIG_MBEDTLS_HEADROOM_BYTES
+        < crate::net::http::HTTPD_STACK_BYTES as usize,
+    "the GET /api/config body no longer fits the httpd task stack"
+);
 
 const _: () = assert!(
     CHAT_MODEL.len() <= coach_core::render::MODEL_ID_BYTES
@@ -1980,7 +2076,7 @@ fn app_config_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     if ready {
         take_token(crate::CTX.clock.now(), &mut token);
     }
-    let mut out = lock(&CONFIG_OUT);
+    let mut out: FixedStr<{ coach_core::render::CONFIG_BYTES }> = FixedStr::new();
     coach_core::render::config(
         &mut out,
         token.as_str(),

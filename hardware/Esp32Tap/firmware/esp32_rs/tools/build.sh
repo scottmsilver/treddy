@@ -735,6 +735,12 @@ if [ "$ARTIFACT_KIND" != devkit-bringup ]; then
     # written: a failed check must not leave a fresh image behind.
     python3 "$RS_DIR/tools/check_flash_pace.py" "$T/$APP_NAME"
 fi
+if [ "$ARTIFACT_KIND" = hardware ] || [ "$ARTIFACT_KIND" = hardware-proxy ]; then
+    # No PSRAM on the N8 module: a static is heap the radio and TLS never get.
+    # b210129 grew them ~15 KB and the BLE controller refused to advertise
+    # (HCI 0x07) on board 1. Fail the build instead of the advertisement.
+    python3 "$RS_DIR/tools/check_ram_budget.py" "$T/$APP_NAME"
+fi
 if [ "$ARTIFACT_KIND" = hardware-proxy ]; then
     # The proxy-only image must not contain the RELAY_PULSE tick at all: with
     # no callback there are no edges and K1 cannot close. Checked in the

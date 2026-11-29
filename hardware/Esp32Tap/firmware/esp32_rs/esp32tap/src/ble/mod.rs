@@ -133,6 +133,57 @@ fn free_heap() -> u32 {
     unsafe { sys::esp_get_free_heap_size() }
 }
 
+/// Internal heap that must still be FREE once the radio is advertising.
+///
+/// What has to fit after it: the app's two TLS sessions (REST and `/ws`) and
+/// one more handshake on top (a reconnect, or a probe), plus the radio's own
+/// re-advertise and GATT traffic. Under `CONFIG_MBEDTLS_DYNAMIC_BUFFER` a
+/// session at rest is its context and transform, ~3 KB; a handshake adds the
+/// 4,437 B record buffer board 1 once failed to allocate plus the P-256 key
+/// exchange, ~12 KB. 2 x 3 + 12 + 6 of slack for fragmentation = 24 KB.
+///
+/// ESTIMATED from that configuration, NOT MEASURED: the lowest figure
+/// [`report_heap`] logs on board 1 under the app and `ship_check --nobelt` is
+/// the number that should replace it. The point of logging it as a warning is
+/// that the failure this exists for (b210129: the controller refused the
+/// advertisement with HCI 0x07, Memory Capacity Exceeded) was otherwise one
+/// line nobody read.
+pub const HEAP_FLOOR_BYTES: u32 = 24 * 1024;
+
+/// One line: the heap as the radio leaves it. Called after every advertising
+/// attempt (boot, and every reconnect), so it is bounded by connection events.
+/// EXACT PREFIX `heap: ` — board checks grep it.
+pub(crate) fn report_heap(after: &str) {
+    // SAFETY: argument-free IDF accessors, and one that takes integer
+    // capability flags; all return integers by value and touch no Rust memory.
+    let (free, lowest, largest) = unsafe {
+        (
+            sys::esp_get_free_heap_size(),
+            sys::esp_get_minimum_free_heap_size(),
+            sys::heap_caps_get_largest_free_block(sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT),
+        )
+    };
+    if free < HEAP_FLOOR_BYTES {
+        logw!(
+            "heap: BELOW FLOOR after {}: free {} B < {} B (largest block {} B, lowest {} B)",
+            after,
+            free,
+            HEAP_FLOOR_BYTES,
+            largest,
+            lowest
+        );
+    } else {
+        logi!(
+            "heap: after {}: free {} B, largest block {} B, lowest {} B (floor {} B)",
+            after,
+            free,
+            largest,
+            lowest,
+            HEAP_FLOOR_BYTES
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Bring-up
 // ---------------------------------------------------------------------------

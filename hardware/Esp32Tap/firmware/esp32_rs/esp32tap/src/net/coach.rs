@@ -349,6 +349,10 @@ struct Mailbox {
     /// Submitted and not yet picked up. `None` when idle.
     queued: Option<FixedStr<{ req::MSG_BYTES }>>,
     queued_turn: u32,
+    /// The STOP EPOCH the queued message was accepted in. Its tool calls are
+    /// applied seconds later, and any of them that could move the belt is
+    /// dropped if a Stop, reset or takeover happened in between (sweep M2).
+    queued_epoch: control::StopEpoch,
     /// The turn the task is working on; 0 = none.
     in_flight: u32,
 }
@@ -357,6 +361,7 @@ static MAILBOX: Mutex<Mailbox> = Mutex::new(Mailbox {
     next_turn: 1,
     queued: None,
     queued_turn: 0,
+    queued_epoch: control::StopEpoch::BOOT,
     in_flight: 0,
 });
 
@@ -409,14 +414,14 @@ pub fn run(_ctx: &'static crate::context::FirmwareContext) -> ! {
             match m.queued.take() {
                 Some(msg) => {
                     m.in_flight = m.queued_turn;
-                    Some((m.queued_turn, msg))
+                    Some((m.queued_turn, msg, m.queued_epoch))
                 }
                 None => None,
             }
         };
         match taken {
-            Some((turn, msg)) => {
-                turn_impl(turn, msg.as_str());
+            Some((turn, msg, accepted)) => {
+                turn_impl(turn, msg.as_str(), accepted);
                 lock(&MAILBOX).in_flight = 0;
                 // Tell every `/ws` client the answer (and any belt change it
                 // caused) is available. Asking is all a non-httpd task may do.
@@ -428,7 +433,10 @@ pub fn run(_ctx: &'static crate::context::FirmwareContext) -> ! {
 }
 
 /// One complete turn: ask, validate, apply, publish.
-fn turn_impl(turn: u32, msg: &str) {
+///
+/// `accepted` is the stop epoch `POST /api/chat` saw when it queued `msg`;
+/// every action is checked against it as it is applied (see [`apply`]).
+fn turn_impl(turn: u32, msg: &str, accepted: control::StopEpoch) {
     let started = crate::CTX.clock.now();
     let (url, key_hdr) = {
         let cfg = lock(&CONFIG);
@@ -516,7 +524,9 @@ fn turn_impl(turn: u32, msg: &str) {
                         pending_gen = Some((d, call.args));
                         continue; // its entry is pushed with its OUTCOME, below
                     }
-                    if let Some(why) = apply(&action) {
+                    // A DEFERRED COMMAND MAY HAVE GONE STALE: `apply` checks
+                    // `accepted` against the device's stop epoch.
+                    if let Some(why) = apply(&action, accepted) {
                         result = FixedStr::from_str_truncating(why);
                     }
                 }
@@ -566,11 +576,35 @@ fn turn_impl(turn: u32, msg: &str) {
 /// path to the belt and `ProgramState` is the one interval executor; the coach
 /// is just another owner. There is no code here that decides whether a motion
 /// is safe.
-fn apply(action: &Action) -> Option<&'static str> {
+///
+/// STALENESS (sweep M2). `accepted` is the stop epoch the message was queued
+/// in. Motion is refused, under the same guarded hold that would command it,
+/// if a Stop, reset or console takeover has happened since; Start/Resume arm
+/// the entry fence so the check sits inside their own transaction. Skip relies
+/// on the caller's precheck plus the executor's own rule that an ordinary
+/// command never mints a lease (`control::hold_lease`), and on a Stop having
+/// ended the program.
+///
+/// NEVER INLINED: `turn_impl` is inlined into `run`, and the generation path
+/// (`generate` -> `post` -> `parse_program`) runs from that same frame after
+/// the apply loop. Folded in, every lock guard and plan `apply` holds would be
+/// reserved underneath the deepest call this task makes, against a fixed
+/// `STACK_BYTES`; a QEMU run of the generation scenario hit
+/// `stack overflow in task coach` with it inlined.
+#[inline(never)]
+fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> {
+    // The precheck every action gets. Motion repeats it atomically with the
+    // command below; for Skip it is the whole check.
+    if let Some(why) = stale_now(action, accepted) {
+        return Some(why);
+    }
     let now = crate::CTX.clock.now();
     match action {
         Action::SetSpeed(s) => {
             let mut g = lock(&crate::CTX.guarded);
+            if let Some(why) = stale_under_lock(&mut g, action, accepted) {
+                return Some(why);
+            }
             let inc = g.controller.incline_half_percent();
             match control::command(&mut g, Surface::Http, *s, inc, now) {
                 Ok(()) => None,
@@ -583,6 +617,9 @@ fn apply(action: &Action) -> Option<&'static str> {
         }
         Action::SetIncline(i) => {
             let mut g = lock(&crate::CTX.guarded);
+            if let Some(why) = stale_under_lock(&mut g, action, accepted) {
+                return Some(why);
+            }
             let sp = g.controller.speed_tenths();
             match control::command(&mut g, Surface::Http, sp, *i, now) {
                 Ok(()) => None,
@@ -601,9 +638,14 @@ fn apply(action: &Action) -> Option<&'static str> {
             if p.program().is_none() {
                 return Some("there is no workout loaded to start");
             }
-            match start_transaction(&mut p, now, 0, 0) {
-                Ok(()) => None,
-                Err(_) => Some("the treadmill refused to start the workout"),
+            if let Some(why) = arm_entry_fence(action, accepted) {
+                return Some(why);
+            }
+            let started = start_transaction(&mut p, now, 0, 0);
+            match (started, disarm_entry_fence()) {
+                (Ok(()), _) => None,
+                (Err(_), Some(why)) => Some(why),
+                (Err(_), None) => Some("the treadmill refused to start the workout"),
             }
         }
         Action::StopTreadmill => {
@@ -642,9 +684,14 @@ fn apply(action: &Action) -> Option<&'static str> {
             if !p.running() || !p.paused() {
                 return Some("no workout is paused");
             }
-            match resume_transaction(&mut p, now) {
-                Ok(()) => None,
-                Err(_) => Some("the treadmill refused to resume the workout"),
+            if let Some(why) = arm_entry_fence(action, accepted) {
+                return Some(why);
+            }
+            let resumed = resume_transaction(&mut p, now);
+            match (resumed, disarm_entry_fence()) {
+                (Ok(()), _) => None,
+                (Err(_), Some(why)) => Some(why),
+                (Err(_), None) => Some("the treadmill refused to resume the workout"),
             }
         }
         Action::SkipInterval => {
@@ -667,6 +714,63 @@ fn apply(action: &Action) -> Option<&'static str> {
         }
         // Handled by the caller: it is a second model call, not a local effect.
         Action::GenerateWorkout(_) => None,
+    }
+}
+
+/// The stale refusal for `action`, decided under the safety lock.
+///
+/// `None` while a relay fault is latched: the controller refuses every motion
+/// and entry then, and a latched fault can re-log its record every sample
+/// (moving the epoch), so its own answer is the truthful one to report.
+///
+/// Due safety deadlines are advanced first (`control::stop_epoch_after_due`),
+/// with the clock read INSIDE the hold, so an emergency the command itself
+/// would have fired lands before the comparison rather than after it.
+fn stale_under_lock(
+    g: &mut crate::context::Guarded,
+    action: &Action,
+    accepted: control::StopEpoch,
+) -> Option<&'static str> {
+    let now = crate::CTX.clock.now();
+    let epoch = control::stop_epoch_after_due(g, now);
+    if g.controller.fault_latched() {
+        return None;
+    }
+    coach_core::stale::refuse_if_stale(action, &accepted, &epoch)
+}
+
+/// The precheck at the top of `apply`. For motion it is repeated atomically
+/// with the command; for the rest it is the whole check.
+fn stale_now(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> {
+    if !coach_core::stale::needs_fresh_epoch(action) {
+        return None;
+    }
+    let mut g = lock(&crate::CTX.guarded);
+    stale_under_lock(&mut g, action, accepted)
+}
+
+/// Check, then arm the entry fence for a deferred Start/Resume. Called with
+/// the PROGRAM lock held, which the caller keeps until [`disarm_entry_fence`]:
+/// that is what makes the fence this transaction's alone.
+fn arm_entry_fence(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> {
+    let mut g = lock(&crate::CTX.guarded);
+    if let Some(why) = stale_under_lock(&mut g, action, accepted) {
+        return Some(why);
+    }
+    control::fence_program_entry(&mut g, accepted);
+    None
+}
+
+/// Disarm the fence (a refusal before entry leaves it armed) and say whether
+/// the transaction failed BECAUSE the fence found the turn stale. Asking the
+/// fence rather than re-comparing epochs matters: a refused entry's own
+/// rollback records an emergency and moves the epoch.
+fn disarm_entry_fence() -> Option<&'static str> {
+    let mut g = lock(&crate::CTX.guarded);
+    if control::clear_program_entry_fence(&mut g) {
+        Some(coach_core::stale::STALE_REASON)
+    } else {
+        None
     }
 }
 
@@ -1056,6 +1160,13 @@ fn chat_post_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         );
     }
 
+    // THE EPOCH THIS MESSAGE IS ASKED IN, read before MAILBOX is taken (no
+    // guarded-inside-MAILBOX nesting). Reading it a moment early is the
+    // conservative direction: a Stop in between makes the turn stale.
+    let accepted = {
+        let g = lock(&crate::CTX.guarded);
+        control::stop_epoch(&g)
+    };
     let turn = {
         let mut m = lock(&MAILBOX);
         if m.queued.is_some() || m.in_flight != 0 {
@@ -1072,6 +1183,7 @@ fn chat_post_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         m.next_turn = m.next_turn.wrapping_add(1).max(1);
         m.queued = Some(FixedStr::from_str_truncating(text));
         m.queued_turn = t;
+        m.queued_epoch = accepted;
         t
     };
 

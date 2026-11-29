@@ -126,6 +126,10 @@ class Stub:
         self.seen: list[dict] = []
         self._lock = threading.Lock()
         self._counters: dict[str, int] = {}
+        # The HELD paths answer only once the test sets this: the model reply
+        # is in flight for exactly as long as the scenario needs, and no
+        # wall-clock sleep decides when it lands.
+        self.release = threading.Event()
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -204,6 +208,13 @@ class Stub:
             return self.send(h, 200, candidate([fn_call("start_workout", {})]))
         if path == "/resume-program":
             return self.send(h, 200, candidate([fn_call("resume_program", {})]))
+        if path in HELD:
+            # A DEFERRED COMMAND. The device has accepted the message and sent
+            # it; the reply carrying the tool call lands only after the test has
+            # done something in between (a Stop, a console takeover). Bounded so
+            # a failing test cannot hang the stub thread forever.
+            self.release.wait(timeout=HELD_MAX_SECONDS)
+            return self.send(h, 200, candidate(HELD[path]))
         if path == "/slow":
             # HOLDS THE DEVICE'S REQUEST OPEN. This is the whole point of the
             # tier's headline test: while this is in flight, the httpd worker
@@ -263,6 +274,19 @@ class Stub:
 
 
 SLOW_SECONDS = 8.0
+
+# Well inside the device's per-socket HTTP_TIMEOUT_MS (15 s): the reply must
+# arrive as a reply, not as a timeout the device would report as unreachable.
+HELD_MAX_SECONDS = 12.0
+# 6.0 mph = 600 hundredths = 0x258.
+WIRE_6 = b"[hmph:258]"
+HELD = {
+    "/held-set-speed": [{"text": "Speeding you up."}, fn_call("set_speed", {"mph": 6})],
+    "/held-resume": [{"text": "Back to it."}, fn_call("resume_program", {})],
+}
+# The device's answer for a tool call made stale by a Stop or a takeover that
+# happened after the message was accepted (coach_core::stale::STALE_REASON).
+STALE = "the belt was stopped after you asked, so I left it alone; ask again"
 
 
 @pytest.fixture
@@ -424,6 +448,136 @@ def test_stop_stays_responsive_while_a_coach_call_is_in_flight(qemu, stub):
 # ---------------------------------------------------------------------------
 # A model reply is untrusted input.
 # ---------------------------------------------------------------------------
+
+
+def mark(s) -> int:
+    """The next absolute audit index: `since=` for "after this point"."""
+    events = s.audit_events()
+    return events[-1][0] + 1 if events else 0
+
+
+def wait_requested(stub, path, timeout=90):
+    """The device has SENT the turn, so the reply is now genuinely in flight."""
+    deadline = time.monotonic() + timeout
+    while not stub.requests_to(path):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"the device never called the model at {path}")
+        time.sleep(0.05)
+
+
+def assert_belt_left_alone(s, since: int, tx0: int, got):
+    """The stale call was refused, and nothing moved: the device stayed in
+    Proxy at zero with no new owner and no relay transfer. Every check is a
+    synchronous read of guest state, taken after the turn was published (the
+    coach applies before it publishes)."""
+    results = [a["result"] for a in got["actions"]]
+    assert STALE in results, got
+    st, status = http(s, "GET", "/api/status")
+    assert st == 200, status
+    assert status["mode"] == "proxy" and status["relay"] is False, status
+    assert status["speed"] == 0.0, status
+    # A guest-observed fact AFTER the publish: one more console frame. Every
+    # audit line the turn produced precedes it.
+    s.wait_audit("complete_console_frame", since=mark(s), timeout=30)
+    after = [t for i, t in s.audit_events() if i >= since]
+    assert not any(t.startswith("lease_acquired:") for t in after), after
+    assert "relay_cmd_on" not in after, after
+    assert WIRE_6 not in s.tx_bytes()[tx0:]
+
+
+def test_a_coach_speed_asked_for_before_a_stop_does_not_restart_the_belt(qemu, stub):
+    """Sweep M2 (and finding 19): a deferred coach call outlives the Stop.
+
+    The user asks the coach to speed up and, while the model is thinking,
+    presses Stop. The Stop hands the lease back; the reply's `set_speed` then
+    minted a NEW HTTP lease, auto-entered emulate and ramped the belt to 6 mph
+    seconds after the user was told it had stopped. The request predates the
+    Stop, so the Stop wins.
+    """
+    s = armed(qemu)
+    point_at(s, stub, "/held-set-speed")
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(WIRE_3, timeout=60)
+
+    st, chat = ask(s, "speed up to six")
+    assert st == 202, chat
+    wait_requested(stub, "/held-set-speed")
+
+    n0 = mark(s)
+    st, body = http(s, "POST", "/api/program/stop")
+    assert st == 200 and body["running"] is False, body
+    s.wait_audit("lease_released", since=n0, timeout=45)
+
+    since, tx0 = mark(s), len(s.tx_bytes())
+    stub.release.set()
+    got = await_reply(s, chat["turn"])
+    assert_belt_left_alone(s, since, tx0, got)
+    s.stop_pacer()
+
+
+def test_a_coach_speed_asked_for_before_a_console_takeover_does_not_retake_the_belt(qemu, stub):
+    """Sweep M2: the human took the belt at the console while the model was
+    thinking. The reply's `set_speed` re-acquired (the takeover freed the
+    lease and the inhibit guards only the executor) and took the belt back
+    from the person standing on it."""
+    s = armed(qemu)
+    point_at(s, stub, "/held-set-speed")
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(WIRE_3, timeout=60)
+
+    st, chat = ask(s, "speed up to six")
+    assert st == 202, chat
+    wait_requested(stub, "/held-set-speed")
+
+    n0 = mark(s)
+    s.set_pacer_payload(synth.console_cycle_bytes(20, 0))
+    s.wait_audit("emergency:console_takeover", since=n0, timeout=20)
+
+    since, tx0 = mark(s), len(s.tx_bytes())
+    stub.release.set()
+    got = await_reply(s, chat["turn"])
+    assert_belt_left_alone(s, since, tx0, got)
+    s.stop_pacer()
+
+
+def test_a_coach_resume_asked_for_before_a_console_takeover_does_not_clear_the_inhibit(qemu, stub):
+    """Sweep M2: a coach `resume_program` that predates a takeover found the
+    program safety-paused by it, ran `resume_transaction`, cleared the sticky
+    executor inhibit and re-entered emulate at the interval's speed. The
+    inhibit exists so only a FRESH explicit Start/Resume may do that."""
+    s = armed(qemu)
+    point_at(s, stub, "/held-resume")
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(WIRE_3, timeout=60)
+
+    st, chat = ask(s, "resume my workout")
+    assert st == 202, chat
+    wait_requested(stub, "/held-resume")
+
+    n0 = mark(s)
+    s.set_pacer_payload(synth.console_cycle_bytes(20, 0))
+    s.wait_audit("emergency:console_takeover", since=n0, timeout=20)
+
+    # The executor's next tick safety-pauses the program; that is the state a
+    # stale Resume used to "resume".
+    deadline = time.monotonic() + 60
+    while True:
+        st, state = http(s, "GET", "/api/program")
+        if state.get("paused") is True:
+            break
+        assert time.monotonic() < deadline, f"never safety-paused: {state}"
+        time.sleep(0.2)
+
+    since, tx0 = mark(s), len(s.tx_bytes())
+    stub.release.set()
+    got = await_reply(s, chat["turn"])
+    assert_belt_left_alone(s, since, tx0, got)
+    st, state = http(s, "GET", "/api/program")
+    assert state["running"] is True and state["paused"] is True, state
+    s.stop_pacer()
 
 
 def test_a_hostile_speed_is_clamped_before_it_reaches_the_belt(qemu, stub):

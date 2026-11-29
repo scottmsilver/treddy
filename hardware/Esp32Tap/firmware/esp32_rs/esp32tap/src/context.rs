@@ -96,6 +96,17 @@ pub struct Guarded {
     /// (that would invert program→guarded), so it leaves this bounded marker
     /// for the executor to consume on its next tick.
     pub executor_inhibited_at: Option<Micros>,
+    /// Stops, resets and belt hand-backs since boot: one half of the STOP
+    /// EPOCH a deferred command is checked against (`control::stop_epoch`).
+    /// Written only by `control::stop_belt` and `control::release`.
+    pub stop_events: u64,
+    /// The epoch the NEXT program entry must still be in, armed by a deferred
+    /// Start/Resume (the coach) and checked inside the entry's own guarded
+    /// hold (`control::command_program_entry`). Only `control` writes it.
+    pub program_entry_fence: Option<crate::control::StopEpoch>,
+    /// Set when that fence refused the entry; read and cleared by
+    /// `control::clear_program_entry_fence`.
+    pub program_entry_fence_tripped: bool,
 }
 
 pub const SCRATCH_RAW_BYTES: usize = 512;
@@ -120,6 +131,9 @@ impl Guarded {
             executor_owner: crate::control::Owner::new(),
             executor_inhibited: false,
             executor_inhibited_at: None,
+            stop_events: 0,
+            program_entry_fence: None,
+            program_entry_fence_tripped: false,
         }
     }
 

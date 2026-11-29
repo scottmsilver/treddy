@@ -216,6 +216,28 @@ start_ok={} running={} paused={} current={} active={} owns={}",
             qt!("QTOK executor_inhibit v={}", v);
         }
 
+        // Freeze the 1 s executor WITHOUT touching the sticky inhibit. This is
+        // the window `executor_inhibit 1` deliberately papers over: a
+        // non-console safety stop (tread_not_ok, console_stale) drops the
+        // executor's lease and leaves the inhibit CLEAR until the next tick
+        // notices. Holding the tick makes that window deterministic instead of
+        // a <=1 s race (sweep L2). Same program-lock drain as above.
+        "executor_hold" => {
+            let Some(v) = parse_int(args) else {
+                qt!("QTERR executor_hold_args");
+                return;
+            };
+            if v != 0 && v != 1 {
+                qt!("QTERR executor_hold_args");
+                return;
+            }
+            {
+                let _p = lock(&ctx.program);
+                crate::qemu_test::set_executor_held(v == 1);
+            }
+            qt!("QTOK executor_hold v={}", v);
+        }
+
         "lease" => {
             let (connected, acquired, gen) = {
                 let mut g = lock(&ctx.guarded);

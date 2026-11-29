@@ -61,6 +61,9 @@ pub mod render;
 pub mod req;
 pub mod salvage;
 pub mod scan;
+/// Which actions of a DEFERRED turn may still run once a Stop, reset or
+/// console takeover has happened since it was accepted (sweep M2).
+pub mod stale;
 pub mod tool;
 
 pub use hist::{History, Role};

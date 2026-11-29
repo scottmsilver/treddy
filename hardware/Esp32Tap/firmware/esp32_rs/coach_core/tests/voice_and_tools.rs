@@ -139,6 +139,50 @@ fn valid_json(s: &str) -> bool {
     i == b.len()
 }
 
+// ---------------------------------------------------------------------------
+// Review round 1 (codex)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_call_with_no_args_member_renders_as_empty_args_not_a_hole() {
+    // `{"functionCall":{"name":"stop_treadmill"}}` — no `args` at all. The
+    // call is intact (it names a tool and nothing was cut), so it runs; its
+    // transcript entry must still be valid JSON.
+    let mut c = coach_core::ToolCall::new();
+    c.name = FixedStr::from_str_truncating("stop_treadmill");
+    assert!(c.is_intact());
+    let mut a = render::Actions::new();
+    a.push_call(&c, "treadmill stopped");
+    let arr = format!("[{}]", a.as_str());
+    assert!(valid_json(&arr), "{arr}");
+    assert!(arr.contains(r#""args":{}"#), "{arr}");
+}
+
+#[test]
+fn a_tool_request_cut_off_after_its_args_is_refused() {
+    // Both members are complete, but the envelope never closed: a cut-off
+    // request is not a smaller request, so it does not move the belt.
+    assert_eq!(
+        call_from_request(br#"{"name":"set_speed","args":{"mph":3}"#).err(),
+        Some(Reject::Damaged)
+    );
+    assert_eq!(
+        call_from_request(br#"{"name":"set_speed","args":{"mph":3}} trailing"#).err(),
+        Some(Reject::Damaged)
+    );
+    assert!(call_from_request(b" {\"name\":\"set_speed\",\"args\":{\"mph\":3}}\r\n").is_ok());
+}
+
+#[test]
+fn a_call_the_voice_assistant_already_made_is_recognised() {
+    assert!(req::is_listed("set_speed, skip_interval", "skip_interval"));
+    assert!(req::is_listed("set_speed, skip_interval", "set_speed"));
+    assert!(!req::is_listed("set_speed, skip_interval", "speed"));
+    assert!(!req::is_listed("set_speed_v2", "set_speed"));
+    assert!(!req::is_listed("", "set_speed"));
+    assert!(!req::is_listed("set_speed", ""));
+}
+
 #[test]
 fn a_reused_actions_buffer_clears_to_an_empty_array() {
     let mut a = render::Actions::new();

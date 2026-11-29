@@ -250,6 +250,14 @@ pub fn build_extract(buf: &mut [u8], text: &str, already: &str) -> Option<usize>
     w.finish()
 }
 
+/// Whether `name` is one of the comma-separated names in `list` (as rendered
+/// by [`already_executed`]). Exact, whole-name match. The firmware ENFORCES
+/// the exclusion with this rather than trusting the model to honour the
+/// sentence in the prompt: a second `skip_interval` would skip twice.
+pub fn is_listed(list: &str, name: &str) -> bool {
+    !name.is_empty() && list.split(", ").any(|n| n == name)
+}
+
 /// Read `already_executed` (an array of tool names) out of an extract-intent
 /// body into `out` as `a, b, c`. Absent, damaged or not an array: empty, which
 /// excludes nothing — the device's own staleness and clamps still apply to

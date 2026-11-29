@@ -596,7 +596,13 @@ const TOKEN_FRESH: Micros = Micros::from_secs(coach_core::token::FRESH_SECS as i
 struct TokenSlot {
     /// The minted token, or empty. Handed out ONCE (`take_token`).
     token: FixedStr<{ coach_core::token::TOKEN_BYTES }>,
+    /// When the mint STARTED: the service minted it no earlier, so freshness
+    /// counted from here is conservative however slow the reply was.
     minted_at: Micros,
+    /// Bumped by every key or endpoint change. A token is only ever issued
+    /// under the configuration it was minted with: a change clears the slot,
+    /// and a mint that was in flight across one is discarded.
+    config_gen: u32,
     /// The last `GET /api/config`; `None` until the first.
     wanted_at: Option<Micros>,
     failed_at: Option<Micros>,
@@ -605,9 +611,19 @@ struct TokenSlot {
 static TOKEN: Mutex<TokenSlot> = Mutex::new(TokenSlot {
     token: FixedStr::new(),
     minted_at: Micros::ZERO,
+    config_gen: 0,
     wanted_at: None,
     failed_at: None,
 });
+
+/// The key or endpoint changed: drop the cached token and orphan any mint in
+/// flight.
+fn invalidate_token() {
+    let mut t = lock(&TOKEN);
+    t.token.clear();
+    t.config_gen = t.config_gen.wrapping_add(1);
+    t.failed_at = None;
+}
 
 /// Take the cached token if it is still fresh (handing it out at most once,
 /// since a Live token is single-use to the client), and note that one is
@@ -790,7 +806,7 @@ fn turn_impl(turn: u32, accepted: control::StopEpoch) {
         }
         // An extraction's prose is the model talking to itself about a
         // narration; only its calls mean anything, so its text is dropped.
-        apply_calls(w, accepted);
+        apply_calls(w, accepted, job == Job::Extract);
     }
 
     // The generation is a SECOND call, made once the reply's own loop is done
@@ -832,11 +848,21 @@ fn truncated(s: &str, n: usize) -> &str {
 
 /// Validate and apply the reply's tool calls, in the order the model emitted
 /// them. A `generate_workout` is DEFERRED into `w.gen`.
+///
+/// `exclude_done`: an extraction's `already_executed` list (in `w.job_aux`)
+/// is ENFORCED here, not left to the prompt — a model that ignored the
+/// sentence and returned the `skip_interval` Live already made would skip a
+/// second interval.
 #[inline(never)]
-fn apply_calls(w: &mut Work, accepted: control::StopEpoch) {
+fn apply_calls(w: &mut Work, accepted: control::StopEpoch, exclude_done: bool) {
     for i in 0..w.scanner.n_calls {
         let call = &w.scanner.calls[i];
         let mut result: FixedStr<{ coach_core::render::RESULT_BYTES }> = FixedStr::new();
+        if exclude_done && req::is_listed(w.job_aux.as_str(), call.name.as_str()) {
+            w.actions
+                .push_call(call, "already done by the voice assistant, so not repeated");
+            continue;
+        }
         match validate(call) {
             Ok(action) => {
                 // THE SAME CLAMPED VALUE IS DESCRIBED AND APPLIED. One
@@ -991,6 +1017,12 @@ fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> 
         }
         Action::SkipInterval => {
             let mut p = lock(&crate::CTX.program);
+            // REPEATED UNDER THE PROGRAM LOCK (program then guarded): a Stop
+            // and a fresh Start between the precheck and here would otherwise
+            // let this Skip advance a workout it was never about.
+            if let Some(why) = stale_now(action, accepted) {
+                return Some(why);
+            }
             if !p.running() {
                 return Some("no workout is running");
             }
@@ -1174,21 +1206,22 @@ fn install(
         return;
     };
     let mut p = lock(&crate::CTX.program);
+    // Loading over a RUNNING program stops it first, belt and all — the same
+    // rule `POST /api/program/load` follows, and for the same reason: a moving
+    // belt under a program that no longer exists is not a state this device
+    // will hold. DRIVEN UNDER THE PROGRAM LOCK, before the load, as
+    // `records::install` does (`drive`'s own contract): driven after the lock
+    // was dropped, a Start landing in between could be zeroed and released by
+    // the OLD program's stop plan while the new one reported itself running.
+    let stop = p.stop();
+    if !stop.is_empty() {
+        let _ = drive(stop, true);
+    }
     match history_id {
         Some(id) => crate::net::session::set_current(id),
         None => crate::net::session::set_current(&safety_core::FixedStr::new()),
     }
-    // Loading over a RUNNING program stops it first, belt and all — the same
-    // rule `POST /api/program/load` follows, and for the same reason: a moving
-    // belt under a program that no longer exists is not a state this device
-    // will hold.
-    let stop = p.stop();
-    let stopping = !stop.is_empty();
     p.load(program);
-    drop(p);
-    if stopping {
-        let _ = drive(stop, true);
-    }
 }
 
 /// The device-state sentence handed to the model (`coach_core::state`). NO
@@ -1292,6 +1325,9 @@ const MINT_CAPTURE_BYTES: usize = 1024;
 #[inline(never)]
 fn mint_token() {
     let started = crate::CTX.clock.now();
+    // Read BEFORE the configuration is copied, so a change racing this mint
+    // can only orphan it, never be missed.
+    let gen = lock(&TOKEN).config_gen;
     let mut guard = lock(&WORK);
     let w = &mut *guard;
     load_turn_config(w);
@@ -1323,9 +1359,14 @@ fn mint_token() {
     let ok = matches!(outcome, Ok(s) if (200..300).contains(&s))
         && coach_core::token::parse_token(&w.req[..got], &mut minted);
     let mut t = lock(&TOKEN);
+    if t.config_gen != gen {
+        // The key or endpoint changed while this was in flight: whatever it
+        // brought back belongs to the old configuration.
+        return;
+    }
     if ok {
         t.token = minted;
-        t.minted_at = now;
+        t.minted_at = started;
         t.failed_at = None;
         drop(t);
         logi!("coach: live token ready");
@@ -1807,6 +1848,7 @@ fn config_post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
         let ok = store(NVS_KEY_API, text);
         if ok {
             lock(&CONFIG).key = FixedStr::from_str_truncating(text);
+            invalidate_token();
         }
         // NOTHING ABOUT THE VALUE IS RETURNED OR LOGGED — not an echo, not a
         // length, not a masked prefix.
@@ -1835,6 +1877,7 @@ fn config_post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
     let ok = store(NVS_KEY_URL, text);
     if ok {
         lock(&CONFIG).url = FixedStr::from_str_truncating(text);
+        invalidate_token();
     }
     let pinned = key_allowed(text);
     // SAYS WHETHER THE KEY WILL BE SENT, because that is the consequence the
@@ -1943,6 +1986,13 @@ const TOOL_BODY_BYTES: usize = 1024;
 /// `context` (why the client called it) is NOT logged or stored: it is the
 /// user's words.
 fn tool_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    // THE EPOCH THE REQUEST ARRIVED IN, read before the body: a Stop (BLE, or
+    // a console takeover) that lands while the body is still being received
+    // makes this call stale rather than letting it command after the Stop.
+    let accepted = {
+        let g = lock(&crate::CTX.guarded);
+        control::stop_epoch(&g)
+    };
     let mut body = [0u8; TOOL_BODY_BYTES];
     let Some(n) = read_body_into(req, &mut body) else {
         return sys::ESP_OK; // already answered
@@ -1984,12 +2034,7 @@ fn tool_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
             ),
         };
     }
-    // Accepted NOW, so the fence is the current epoch: a Stop that lands
-    // between this read and the command still wins.
-    let accepted = {
-        let g = lock(&crate::CTX.guarded);
-        control::stop_epoch(&g)
-    };
+    // Fenced on the arrival epoch above: a Stop since then wins.
     let mut result: FixedStr<{ coach_core::render::RESULT_BYTES }> = FixedStr::new();
     describe(&action, &mut result);
     let refused = apply(&action, accepted);

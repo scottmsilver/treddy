@@ -168,7 +168,10 @@ impl Actions {
     /// Append the entry for one scanned call, with the intactness rule applied
     /// in ONE place rather than at each call site.
     pub fn push_call(&mut self, call: &ToolCall, result: &str) {
-        let args = if call.is_intact() {
+        // A call whose reply carried NO `args` member is intact (nothing was
+        // cut) but its buffer is empty, and an empty buffer written verbatim
+        // is `"args":,` — invalid JSON for the whole frame. It renders `{}`.
+        let args = if call.is_intact() && !call.args.is_empty() {
             Some(&call.args)
         } else {
             None

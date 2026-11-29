@@ -410,6 +410,14 @@ pub const fn sanitise(b: u8) -> u8 {
 /// missing or empty `name` is [`Reject::MissingArg`].
 pub fn call_from_request(body: &[u8]) -> Result<ToolCall, Reject> {
     let mut call = ToolCall::new();
+    // The ENVELOPE must be whole, not just the two members read from it: a
+    // body cut off after a complete `args` would otherwise still command.
+    // (A body with no readable `name` at all is still MissingArg, below.)
+    if matches!(crate::json::lookup(body, b"name"), crate::json::Lookup::Found(..))
+        && !crate::json::is_complete_object(body)
+    {
+        return Err(Reject::Damaged);
+    }
     let name_span = crate::json::top_member(body, b"name").ok_or(Reject::MissingArg)?;
     let raw = crate::json::str_contents(body, name_span).ok_or(Reject::MissingArg)?;
     if raw.is_empty() || raw.len() > NAME_BYTES {

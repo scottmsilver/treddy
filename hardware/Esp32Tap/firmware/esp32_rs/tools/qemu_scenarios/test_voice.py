@@ -153,6 +153,24 @@ def test_config_answers_at_once_and_hands_a_minted_token_out_once(qemu, stub):
     assert "coach: live token ready" in log
 
 
+def test_a_token_minted_under_an_old_endpoint_is_never_handed_out(qemu, stub):
+    """Review finding: a token belongs to the configuration it was minted
+    under. Changing the endpoint (or the key) drops it, so a stub's token is
+    never handed to a client that will now talk to the real service."""
+    s = booted(qemu)
+    point_at(s, stub, "/plain")
+    st, cfg = http(s, "GET", "/api/config")  # wanted: the coach mints one
+    assert cfg["gemini_api_key"] == "", cfg
+    s.wait_log(r"coach: live token ready", timeout=60)
+    old = f"auth_tokens/stub-token-{stub.minted}"
+    point_at(s, stub, "/extract")  # the configuration changes
+    st, cfg = http(s, "GET", "/api/config")
+    assert st == 200, cfg
+    # The coach may legitimately have minted a NEW one under the new
+    # configuration already; what must never come back is the old one.
+    assert cfg["gemini_api_key"] != old, f"a token from the old endpoint was handed out: {cfg}"
+
+
 def test_config_without_a_key_mints_nothing(qemu):
     s = booted(qemu)
     st, cfg = http(s, "GET", "/api/config")
@@ -241,6 +259,29 @@ def test_extract_intent_is_queued_and_its_calls_go_through_the_coach_path(qemu, 
     assert "taking you to three mph now" in sent
     assert "ALREADY executed" in sent and "set_incline" in sent
     assert '"functionDeclarations"' in sent
+    s.stop_pacer()
+
+
+def test_an_extracted_call_live_already_made_is_not_made_twice(qemu, stub):
+    """Review finding: `already_executed` is ENFORCED, not only asked for in
+    the prompt. The stub ignores the exclusion (as a model may) and returns the
+    very call Live already made; the device must not apply it again."""
+    s = armed(qemu)
+    point_at(s, stub, "/extract")
+    tx0 = len(s.tx_bytes())
+    st, got = http(
+        s,
+        "POST",
+        "/api/voice/extract-intent",
+        {"text": "taking you to three mph", "already_executed": ["set_speed"]},
+    )
+    assert st == 202, got
+    done = await_reply(s, got["turn"], timeout=90)
+    a = done["actions"][0]
+    assert a["name"] == "set_speed" and "already done" in a["result"], done
+    st, status = http(s, "GET", "/api/status")
+    assert status["emu_speed"] == 0, status
+    assert WIRE_3 not in s.tx_bytes()[tx0:]
     s.stop_pacer()
 
 

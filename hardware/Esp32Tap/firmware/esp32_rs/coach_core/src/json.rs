@@ -78,6 +78,20 @@ pub fn lookup(body: &[u8], key: &[u8]) -> Lookup {
     }
 }
 
+/// Whether `body` is exactly one complete object, optionally surrounded by
+/// whitespace. A request that is cut off, or carries trailing bytes, is not a
+/// smaller request; for one that can move the belt, it is refused.
+pub fn is_complete_object(body: &[u8]) -> bool {
+    let i = skip_ws(body, 0);
+    if body.get(i) != Some(&b'{') {
+        return false;
+    }
+    match value_end(body, i) {
+        Some(end) => skip_ws(body, end) == body.len(),
+        None => false,
+    }
+}
+
 /// The contents of a string value span (quotes stripped, escapes left as
 /// sent), or `None` if the span is not a string.
 pub fn str_contents(body: &[u8], span: (usize, usize)) -> Option<&[u8]> {

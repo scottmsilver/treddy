@@ -164,7 +164,7 @@ def start_run(s, first: bool) -> None:
 
 
 @pytest.mark.parametrize("how", ["close", "fin", "rst", "silent"])
-def test_the_manual_run_stops_within_the_lease_of_the_app_leaving(qemu, how):
+def test_the_manual_run_stops_within_the_lease_of_the_app_leaving(qemu, how, record_property):
     s = armed(qemu)
     seen = Seen(s)
     bound = SILENT_BOUND_US if how == "silent" else BOUND_US
@@ -199,6 +199,8 @@ def test_the_manual_run_stops_within_the_lease_of_the_app_leaving(qemu, how):
     finally:
         seen.close()
         s.stop_pacer()
+    # In the junit report too, which keeps the numbers of a passing run.
+    record_property("close_to_hold_s", " ".join(f"{r / 1e6:.2f}" for r in results))
     print(f"\n{how}: close-to-hold over {len(results)} trials: "
           f"min {min(results) / 1e6:.2f} max {max(results) / 1e6:.2f} s (bound {bound / 1e6:.1f} s)")
     assert max(results) <= bound, f"{how}: the run outlived the app by {max(results)} us: {results}"

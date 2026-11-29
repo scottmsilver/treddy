@@ -370,6 +370,24 @@ def test_a_scan_that_finishes_with_nobody_listening_is_delivered_to_the_next_cli
     assert [f for f in frames if f.get("type") == "scan_result"], frames
 
 
+def test_an_uncollected_result_is_superseded_by_the_next_scan_not_replayed_partial(qemu):
+    """codex review: a finished scan nobody collected stays owed only until the
+    next scan begins; it must not be rendered from that scan's partial list."""
+    s = served(qemu)
+    s.wait_log(UNAVAILABLE.pattern, timeout=60)
+    scan(s, (STRAP_A, -60, "hr", "Polar H10"))
+    s.cmd_ok("QT hrm_scan_begin")  # a second scan starts, nobody connected yet
+    s.cmd_ok(f"QT hrm_scan {STRAP_B} -70 hr Wahoo TICKR")
+    with wsc.WsClient(s) as ws:
+        mid = ws.collect(3.0)
+        s.cmd_ok("QT hrm_scan_done")
+        end = ws.collect(4.0)
+    assert not [f for f in mid if f.get("type") == "scan_result"], mid
+    got = [f for f in end if f.get("type") == "scan_result"]
+    assert len(got) == 1, end
+    assert [d["address"] for d in got[0]["devices"]] == [STRAP_B], got
+
+
 def hrm_state(s) -> dict:
     line = s.cmd_ok("QT hrm_state")
     return dict(tok.split("=", 1) for tok in line.split() if "=" in tok)

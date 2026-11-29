@@ -42,7 +42,7 @@ pub fn load() {
         if let Some(addr) = n.and_then(|n| Addr::from_record(&buf[..n])) {
             hr::with(|s| {
                 s.saved = addr;
-                s.persisted = addr;
+                s.persisted = Some(addr);
             });
             if addr.present {
                 crate::logi!("ble: remembered heart-rate strap loaded from NVS");
@@ -54,7 +54,7 @@ pub fn load() {
 /// Persist the user's choice (`Addr::NONE` = forget). A no-op when flash
 /// already holds it.
 pub fn persist(addr: Addr) {
-    if hr::with(|s| s.persisted == addr) {
+    if hr::with(|s| s.persisted == Some(addr)) {
         return;
     }
     #[cfg(feature = "net")]
@@ -73,10 +73,13 @@ pub fn persist(addr: Addr) {
         }
         nvs_close(h);
         if rc != sys::ESP_OK {
+            // A failed write may have left either value in flash, so what it
+            // holds is UNKNOWN: the next choice must write, whatever it is.
+            hr::with(|s| s.persisted = None);
             crate::logw!("ble: strap not persisted (nvs write {})", rc);
             return;
         }
-        hr::with(|s| s.persisted = addr);
+        hr::with(|s| s.persisted = Some(addr));
         crate::logi!("ble: heart-rate strap choice persisted");
     }
 }

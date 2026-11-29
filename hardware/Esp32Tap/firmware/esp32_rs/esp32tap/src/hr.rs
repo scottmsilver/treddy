@@ -63,9 +63,10 @@ pub struct State {
     /// neighbour's strap is never written to flash on the user's behalf and an
     /// ordinary connect costs no flash erase.
     pub saved: Addr,
-    /// What flash currently holds, so re-selecting the same strap writes
+    /// What flash currently holds (`None` = unknown: nothing loaded yet, or the
+    /// last write FAILED and may have left either value), so re-selecting the same strap writes
     /// nothing (a flash write must be worth its erase).
-    pub persisted: Addr,
+    pub persisted: Option<Addr>,
 }
 
 impl State {
@@ -78,7 +79,7 @@ impl State {
             scan: ScanList::new(),
             scan_pending: false,
             saved: Addr::NONE,
-            persisted: Addr::NONE,
+            persisted: None,
         }
     }
 }
@@ -141,6 +142,9 @@ pub fn set_scanning(on: bool) {
     with(|s| {
         if on {
             s.scan.clear();
+            // The previous result nobody collected is SUPERSEDED: leaving it
+            // owed would render it from this scan's partial list.
+            s.scan_pending = false;
         } else if s.scanning {
             s.scan_pending = true;
         }

@@ -122,7 +122,7 @@ fn hrm_state() {
     qt!(
         "QTOK hrm_state saved={} persisted={}",
         addr_text(saved, &mut a),
-        addr_text(persisted, &mut b)
+        addr_text(persisted.unwrap_or(Addr::NONE), &mut b)
     );
 }
 

@@ -314,6 +314,15 @@ pub(crate) fn route_motion_in(
     if control::PROXY_ONLY {
         return Err(MotionReject::Control(control::Reject::ProxyOnly));
     }
+    // BLE DURING A CONSOLE TAKEOVER HOLD: refused outright, a zero target
+    // included. The device is not driving (the console is), so a zero stops
+    // nothing; ending the held program would only let the peer's next
+    // positive write take the belt on its own lease without a Resume (codex).
+    // The FTMS Stop opcode (`ble::ftms::stop_the_belt`) is the undeniable
+    // stop and never comes here.
+    if origin == MotionOrigin::Ble && p.running() && console_has_belt(g) {
+        return Err(MotionReject::ConsoleHasBelt);
+    }
     // A zero is a Stop, and a Stop is never stale and never denied: applying
     // one late can only stop a belt, so the fence does not apply to it.
     if speed == Some(SpeedTenths::ZERO) {

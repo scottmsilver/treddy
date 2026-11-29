@@ -723,7 +723,19 @@ fn program_motion(
 ) -> u8 {
     use crate::net::program::{route_motion_in, MotionOrigin, MotionReject};
     let (speed, incline) = match effect {
-        proto::CpEffect::SetSpeed(s) => (Some(s), None),
+        // The advertised Speed Range minimum (0.80 km/h) decodes to 0.4 mph,
+        // below the 0.5 mph a program interval holds: a positive target
+        // under it runs at the program's minimum rather than being refused
+        // (codex). Zero stays zero, the Stop.
+        proto::CpEffect::SetSpeed(s) => {
+            use program_core::model::MIN_SPEED_TENTHS;
+            let s = if s.get() > 0 && s.get() < MIN_SPEED_TENTHS {
+                safety_core::units::SpeedTenths::new(MIN_SPEED_TENTHS)
+            } else {
+                s
+            };
+            (Some(s), None)
+        }
         proto::CpEffect::SetIncline(i) => (None, Some(i)),
         proto::CpEffect::AckOnly => return proto::RESULT_SUCCESS,
         proto::CpEffect::Start | proto::CpEffect::Stop { .. } => {

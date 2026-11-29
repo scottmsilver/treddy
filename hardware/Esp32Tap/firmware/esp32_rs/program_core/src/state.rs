@@ -475,26 +475,43 @@ impl ProgramState {
         self.interval_elapsed = 0;
     }
 
-    /// `ProgramState.skip`.
+    /// The motion a reposition (skip/prev) owes the belt: the new interval's,
+    /// unless the program is PAUSED. A paused belt is held at zero, and a
+    /// skip or prev during the pause only moves the cursor; the motion
+    /// arrives with the explicit Resume (`prepare_resume` re-commands the
+    /// current interval). Returning the motion here is what let Next on a
+    /// paused workout start the belt at the next interval's speed while the
+    /// program, and the app, still said paused (sweep H2). This is a
+    /// deliberate departure from Python, whose `skip`/`prev` call
+    /// `on_change` regardless of `paused`.
+    fn reposition_plan(&self) -> Plan {
+        match self.motion_of_current() {
+            Some((s, i)) if !self.paused => Plan::one(s, i),
+            _ => Plan::none(),
+        }
+    }
+
+    /// `ProgramState.skip`. While paused it repositions only; see
+    /// [`Self::reposition_plan`].
     pub fn skip(&mut self, now: Micros) -> Plan {
         if !self.running {
             return Plan::none();
         }
         self.current_interval += 1;
-        match self.motion_of_current() {
-            Some((s, i)) => {
-                let target = self.cumulative_at(self.current_interval);
-                self.seek(now, target);
-                Plan::one(s, i)
-            }
-            // Skipping the last interval FINISHES the program. Python leaves
+        if self.motion_of_current().is_none() {
+            // Skipping the last interval FINISHES the program, paused or not:
+            // the finish plan is zero, never motion. Python leaves
             // `current_interval == len` here; so do we.
-            None => self.finish(),
+            return self.finish();
         }
+        let target = self.cumulative_at(self.current_interval);
+        self.seek(now, target);
+        self.reposition_plan()
     }
 
     /// `ProgramState.prev`. At the first interval it RESTARTS it rather than
-    /// doing nothing — `test_prev_at_first_stays` pins that.
+    /// doing nothing — `test_prev_at_first_stays` pins that. While paused it
+    /// repositions only; see [`Self::reposition_plan`].
     pub fn prev(&mut self, now: Micros) -> Plan {
         if !self.running {
             return Plan::none();
@@ -504,10 +521,7 @@ impl ProgramState {
         }
         let target = self.cumulative_at(self.current_interval);
         self.seek(now, target);
-        match self.motion_of_current() {
-            Some((s, i)) => Plan::one(s, i),
-            None => Plan::none(),
-        }
+        self.reposition_plan()
     }
 
     /// `ProgramState.extend_current` — add or subtract seconds from the
@@ -1070,6 +1084,77 @@ mod tests {
         // Immediately after resume the clock must read exactly the seek target.
         s.tick(at(30));
         assert_eq!(s.total_elapsed(), 60);
+    }
+
+    // --- Skip/Prev while paused only REPOSITION (sweep H2) ----------------
+    //
+    // A paused belt is held at zero. Skip and Prev move the cursor; they must
+    // not command the new interval's motion, or the belt starts at the next
+    // interval's speed while the program (and the app) still report paused.
+    // The motion arrives with the explicit Resume, and only then.
+
+    #[test]
+    fn skip_while_paused_repositions_without_commanding_motion() {
+        let mut s = loaded();
+        s.start(at(0), 0, 0);
+        run_secs(&mut s, 1, 10);
+        assert_eq!(cmds(s.toggle_pause(at(10))), vec![(0, 0)]);
+        assert!(
+            s.skip(at(15)).is_empty(),
+            "a skip during a pause must not drive the belt"
+        );
+        assert!(s.running() && s.paused(), "the program stays paused");
+        assert_eq!(s.current_interval(), 1);
+        assert_eq!(s.total_elapsed(), 60);
+        assert_eq!(s.interval_elapsed(), 0);
+        assert!(s.tick(at(16)).is_empty(), "a paused tick stays silent");
+        // Resume is what commands the interval skipped to.
+        assert_eq!(cmds(s.toggle_pause(at(20))), vec![(60, 6)]);
+    }
+
+    #[test]
+    fn prev_while_paused_repositions_without_commanding_motion() {
+        let mut s = loaded();
+        s.start(at(0), 0, 0);
+        s.skip(at(1)); // interval 1 (6.0 mph)
+        run_secs(&mut s, 2, 10);
+        s.toggle_pause(at(10));
+        assert!(
+            s.prev(at(12)).is_empty(),
+            "a prev during a pause must not drive the belt"
+        );
+        assert!(s.running() && s.paused());
+        assert_eq!(s.current_interval(), 0);
+        assert_eq!(s.total_elapsed(), 0);
+        assert_eq!(cmds(s.toggle_pause(at(14))), vec![(20, 0)]);
+    }
+
+    #[test]
+    fn skip_and_prev_while_safety_paused_command_nothing() {
+        let mut s = loaded();
+        s.start(at(0), 0, 0);
+        run_secs(&mut s, 1, 5);
+        assert!(s.pause_due_to_safety(at(5)).is_empty());
+        assert!(s.skip(at(6)).is_empty());
+        assert_eq!(s.current_interval(), 1);
+        assert!(s.prev(at(7)).is_empty());
+        assert_eq!(s.current_interval(), 0);
+        assert!(s.paused(), "repositioning never resumes");
+    }
+
+    #[test]
+    fn skip_past_the_last_interval_while_paused_still_finishes_at_zero() {
+        let mut s = loaded();
+        s.start(at(0), 0, 0);
+        s.skip(at(1));
+        s.skip(at(2)); // last interval
+        s.toggle_pause(at(3));
+        assert_eq!(
+            cmds(s.skip(at(4))),
+            vec![(0, 0)],
+            "finishing commands only zero, never motion"
+        );
+        assert!(s.completed() && !s.running() && !s.paused());
     }
 
     // --- TestExtend -------------------------------------------------------

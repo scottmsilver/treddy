@@ -575,6 +575,16 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
             match result {
                 Ok(PauseOutcome::Paused) => {}
                 Ok(PauseOutcome::NotRunning) => {
+                    // NO PROGRAM TO PAUSE STILL OWES THE BELT A STOP (sweep
+                    // H1). The app's Stop button sends THIS verb, and with no
+                    // program running it was a no-op: a manual belt
+                    // (`/api/speed`, BLE) kept its speed while the connected
+                    // /ws client renewed its lease every second, indefinitely.
+                    // The Pi's `_apply_pause_toggle` always ends in
+                    // `_hw_set_speed(0)`, so this does what Stop does, through
+                    // the same function. The body keeps its 200 `ok:false`
+                    // shape: no program was paused, and the app ignores it.
+                    drive_stop(Plan::none());
                     drop(p);
                     return respond(
                         req,

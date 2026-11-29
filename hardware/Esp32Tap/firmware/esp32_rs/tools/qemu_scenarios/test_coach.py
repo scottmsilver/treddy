@@ -204,6 +204,8 @@ class Stub:
             return self.send(h, 200, candidate([fn_call("start_workout", {})]))
         if path == "/resume-program":
             return self.send(h, 200, candidate([fn_call("resume_program", {})]))
+        if path == "/skip-interval":
+            return self.send(h, 200, candidate([fn_call("skip_interval", {})]))
         if path == "/slow":
             # HOLDS THE DEVICE'S REQUEST OPEN. This is the whole point of the
             # tier's headline test: while this is in flight, the httpd worker
@@ -625,6 +627,36 @@ def test_coach_resume_uses_the_same_successful_transaction_as_http(qemu, stub):
     assert got["actions"] and "resumed" in got["actions"][0]["result"], got
     st, state = http(s, "GET", "/api/program")
     assert st == 200 and state["running"] is True and state["paused"] is False, state
+    s.stop_pacer()
+
+
+def test_coach_skip_while_paused_repositions_without_driving_the_belt(qemu, stub):
+    """Sweep H2, coach half: `skip_interval` on a PAUSED workout moves the
+    cursor and leaves the belt at zero. Before the fix it commanded interval
+    B's 4.0 mph while the program still reported paused."""
+    s = armed(qemu)
+    s.cmd_ok("QT tread 1")
+    s.cmd_ok("QT k1 auto")
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(WIRE_3, timeout=60)
+    st, body = http(s, "POST", "/api/program/pause")
+    assert st == 200 and body["paused"] is True, body
+    s.wait_tx_contains(b"[hmph:0]", timeout=30, offset=len(s.tx_bytes()))
+    tx0 = len(s.tx_bytes())
+    point_at(s, stub, "/skip-interval")
+
+    st, chat = ask(s, "next interval")
+    assert st == 202, chat
+    got = await_reply(s, chat["turn"], timeout=90)
+    assert got["actions"] and "skipped" in got["actions"][0]["result"], got
+    st, state = http(s, "GET", "/api/program")
+    assert st == 200 and state["current_interval"] == 1, state
+    assert state["running"] is True and state["paused"] is True, state
+    st, belt = http(s, "GET", "/api/status")
+    assert st == 200 and belt["speed"] == 0.0, f"coach skip while paused moved the belt: {belt}"
+    assert b"[hmph:190]" not in s.tx_bytes()[tx0:], "4.0 mph reached the motor while paused"
+    http(s, "POST", "/api/program/stop")
     s.stop_pacer()
 
 

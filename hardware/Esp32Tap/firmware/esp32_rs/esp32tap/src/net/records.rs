@@ -91,6 +91,7 @@ const CHUNK: usize = 512;
 const WORST_FRAME_BYTES: usize = core::mem::size_of::<Option<Program>>()
     + 2 * core::mem::size_of::<Entry>()
     + core::mem::size_of::<SavedIndex>()
+    + core::mem::size_of::<RunIndex>()
     + CHUNK
     + 1024;
 
@@ -458,28 +459,38 @@ fn saved_id_for(
 
 /// The newest run per program fingerprint — `server.py::_last_run_by_fingerprint`.
 ///
-/// Four slots, so this is four `Run` decodes (~100 bytes each, no `Program`
+/// [`store::RUN_SLOTS`] (50) `Run` decodes (~100 bytes each, no `Program`
 /// inside one) and no scan at render time. Built once per list request, exactly
 /// as the Pi builds its dict once per request.
+///
+/// THE COST OF 50 RATHER THAN 4, stated: building this reads every stored run
+/// head once per request (one small file open + read each), where it used to
+/// read four, and the index itself is 9 bytes a slot (two parallel arrays, not
+/// an array of padded pairs, so it is 450 bytes of stack instead of 800).
+/// `last_run_for` afterwards is a RAM scan plus ONE file read per row.
+/// `test_records_parity.py` measures the list latency with the set full.
 struct RunIndex {
     n: usize,
-    items: [(u64, u8); store::RUN_SLOTS],
+    fps: [u64; store::RUN_SLOTS],
+    pos: [u8; store::RUN_SLOTS],
 }
 
 fn build_run_index(st: &store::Stores, scratch: &mut [u8]) -> RunIndex {
     let mut idx = RunIndex {
         n: 0,
-        items: [(0, 0); store::RUN_SLOTS],
+        fps: [0; store::RUN_SLOTS],
+        pos: [0; store::RUN_SLOTS],
     };
     for n in 0..store::RUN_SLOTS {
         if let Some(r) = st.run_at(n, scratch) {
             // Ring order is newest-first, so the FIRST fingerprint seen wins —
             // the same rule the Pi's `by_fp` dict uses over its newest-first
             // rows.
-            if idx.items[..idx.n].iter().any(|(fp, _)| *fp == r.fp) {
+            if idx.fps[..idx.n].contains(&r.fp) {
                 continue;
             }
-            idx.items[idx.n] = (r.fp, n as u8);
+            idx.fps[idx.n] = r.fp;
+            idx.pos[idx.n] = n as u8;
             idx.n += 1;
         }
     }
@@ -506,9 +517,8 @@ fn last_run_for(
 ) -> Option<record::Run> {
     let want = record::fingerprint(program);
     for k in 0..idx.n {
-        let (fp, pos) = idx.items[k];
-        if fp == want {
-            return st.run_at(pos as usize, scratch);
+        if idx.fps[k] == want {
+            return st.run_at(idx.pos[k] as usize, scratch);
         }
     }
     None
@@ -769,21 +779,30 @@ fn history_load(req: *mut sys::httpd_req_t, id: &str, resume: bool) -> sys::esp_
         // and this device has one profile, so it cannot arise.
         return respond(req, c"200 OK", NOT_FOUND);
     };
-    if resume && e.completed {
-        return respond(
-            req,
-            c"200 OK",
-            br#"{"ok":false,"error":"Program already completed - use load to start over"}"#,
-        );
-    }
+    // THE INTERVAL COMES FROM THE ELAPSED TIME, not from `last_interval`
+    // (`record::resume_point`). A program mutated mid-run is written back
+    // (`write_back_program`), and the stored index can then point at a
+    // different interval than the clock lands in, or past the end. An elapsed
+    // time at or beyond the program's total counts as COMPLETED even when the
+    // `completed` flag was never set (a run stopped in its last second).
+    let point = if resume {
+        match record::resume_point(&e.program, e.last_elapsed_s) {
+            Some(p) if !e.completed => Some(p),
+            _ => {
+                return respond(
+                    req,
+                    c"200 OK",
+                    br#"{"ok":false,"error":"Program already completed - use load to start over"}"#,
+                );
+            }
+        }
+    } else {
+        None
+    };
     // The session recorder writes this entry's progress back as the program
     // runs, so it has to know which one is playing — set inside `install`,
     // under the program lock, so the two can never disagree.
-    let installed = install(
-        e.program,
-        resume.then_some((e.last_interval as usize, e.last_elapsed_s as i64)),
-        &e.id,
-    );
+    let installed = install(e.program, point, &e.id);
     drop(lease);
     if let Err(reject) = installed {
         return crate::net::program::respond_reject(req, reject);
@@ -804,50 +823,80 @@ fn history_load(req: *mut sys::httpd_req_t, id: &str, resume: bool) -> sys::esp_
     reply_program(req, &e.program)
 }
 
-fn workout_load(req: *mut sys::httpd_req_t, id: &str) -> sys::esp_err_t {
-    let Some(mut lease) = scratch(req) else {
-        return sys::ESP_OK;
-    };
+/// How a saved workout is picked: the id the app holds, or the name the coach
+/// heard.
+enum Sel<'a> {
+    Id(&'a str),
+    Name(&'a str),
+}
+
+enum Loaded {
+    NoStore,
+    Missing,
+    WriteFailed,
+    Ok(Program, FixedStr<{ record::MAX_ID }>),
+}
+
+/// The ONE implementation of "load a saved workout": bump its use count, record
+/// it in history under a new entry, and make it the loaded program. Both
+/// `POST /api/workouts/{id}/load` and the coach's `load_workout` go through it,
+/// so the two cannot drift (the DRY rule `_exec_fn` and the REST handlers
+/// follow on the Pi).
+///
+/// STACK: holds the same two `Entry` copies the handler always did (the saved
+/// one and the history one) plus the `Program` it returns; a caller on a task
+/// with a smaller stack than httpd's must account for that.
+fn load_workout(lease: &mut reqbudget::Lease, sel: Sel) -> Loaded {
     let outcome = store::with(|st| {
         let buf = lease.buf();
-        let (n, mut e) = st.find(Which::Workouts, id, buf)?;
-        // `db.update_workout_usage` — in place, so the record keeps its slot.
+        let n = match sel {
+            Sel::Id(id) => st.find_by_id(Which::Workouts, id, buf)?,
+            Sel::Name(name) => {
+                st.find_pos(Which::Workouts, buf, |h| h.name.as_str().eq_ignore_ascii_case(name))?
+                    .0
+            }
+        };
+        let mut e = st.entry_at(Which::Workouts, n, buf)?;
         e.times_used = e.times_used.saturating_add(1);
         let mut ok = st.put(Which::Workouts, Some(n), &e, buf);
-        // `server.py` ALSO writes a history entry when a workout is loaded,
-        // which is what puts it back at the top of the lobby's recent list.
+        // A history entry is a fresh row: no use count, no progress.
         let mut h = e;
         h.times_used = 0;
         h.completed = false;
         h.last_interval = 0;
         h.last_elapsed_s = 0;
+        h.created = 0;
         ok = st.add_history(&mut h, buf) && ok;
-        // A FLASH WRITE THAT FAILED IS NOT A SUCCESS. Returning `ok:true` here
-        // would leave the app showing a use count and a lobby entry that do
-        // not exist, and would point the session recorder at a history id that
-        // was never written.
         Some((e.program, h.id, ok))
     });
-    let Some(outcome) = outcome else {
-        return no_store(req);
+    match outcome {
+        None => Loaded::NoStore,
+        Some(None) => Loaded::Missing,
+        Some(Some((_, _, false))) => Loaded::WriteFailed,
+        Some(Some((program, hid, true))) => Loaded::Ok(program, hid),
+    }
+}
+
+fn workout_load(req: *mut sys::httpd_req_t, id: &str) -> sys::esp_err_t {
+    let Some(mut lease) = scratch(req) else {
+        return sys::ESP_OK;
     };
-    let Some((program, hid, stored)) = outcome else {
-        return respond(req, c"200 OK", NOT_FOUND);
-    };
-    if !stored {
-        return respond(
+    match load_workout(&mut lease, Sel::Id(id)) {
+        Loaded::NoStore => no_store(req),
+        Loaded::Missing => respond(req, c"200 OK", NOT_FOUND),
+        Loaded::WriteFailed => respond(
             req,
             c"500 Internal Server Error",
             br#"{"ok":false,"error":"could not write to storage"}"#,
-        );
+        ),
+        Loaded::Ok(program, hid) => {
+            let _ = install(program, None, &hid);
+            drop(lease);
+            reply_program(req, &program)
+        }
     }
-    let _ = install(program, None, &hid);
-    drop(lease);
-    reply_program(req, &program)
 }
 
-/// `{"ok":true,"program":{…}}` — the shape `server.py` returns from both load
-/// endpoints, and the one the app's `LoadHistoryResponse` decodes.
 fn reply_program(req: *mut sys::httpd_req_t, p: &Program) -> sys::esp_err_t {
     use core::fmt::Write;
     begin_json(req);
@@ -880,6 +929,19 @@ fn workout_save(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
             req,
             c"200 OK",
             br#"{"ok":false,"error":"Provide history_id or program"}"#,
+        );
+    }
+
+    // AT CAPACITY THE SAVE IS REFUSED, never satisfied by evicting. Saved
+    // workouts are the ones the user chose to keep; dropping the oldest to make
+    // room would delete one silently. The app renders `error`. (The store's own
+    // insert path also refuses to evict, so this is the readable answer, not
+    // the only guard.)
+    if store::with(|st| st.workouts_full()) == Some(true) {
+        return respond(
+            req,
+            c"200 OK",
+            br#"{"ok":false,"error":"Saved workouts are full. Delete one to save another."}"#,
         );
     }
 
@@ -923,6 +985,8 @@ fn workout_save(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         e.last_interval = 0;
         e.last_elapsed_s = 0;
         e.id = st.next_id(Which::Workouts);
+        e.created = 0;
+        st.stamp_new(&mut e);
         if !st.put(Which::Workouts, None, &e, buf) {
             return None;
         }
@@ -1063,9 +1127,24 @@ pub fn record_loaded(
 /// (WP-B) calls it, WP-E implements it. Returns whether the entry was
 /// rewritten; always `false` today, which is what happens now (the entry keeps
 /// the program as loaded).
-#[allow(dead_code)] // WP0 contract hook: WP-B is the caller.
-pub fn write_back_program(_id: &str, _program: &Program) -> bool {
-    false
+pub fn write_back_program(id: &str, program: &Program) -> bool {
+    let Ok(mut lease) = reqbudget::admit(reqbudget::SLOT_BYTES) else {
+        return false;
+    };
+    store::with(|st| {
+        let buf = lease.buf();
+        let Some((pos, mut e)) = st.find(Which::History, id, buf) else {
+            return false;
+        };
+        // ONLY the program is replaced. Progress (`last_interval`,
+        // `last_elapsed_s`, `completed`) is `persist_progress`'s to write, and
+        // the identity (id, prompt, source, created) is the entry's. The
+        // in-place put skips the write when nothing changed, so a program that
+        // was not actually mutated costs no flash.
+        e.program = *program;
+        st.put(Which::History, Some(pos), &e, buf)
+    })
+    .unwrap_or(false)
 }
 
 /// Load the saved workout named `name` into the program engine, as
@@ -1073,9 +1152,14 @@ pub fn write_back_program(_id: &str, _program: &Program) -> bool {
 ///
 /// WP0 CONTRACT STUB (H9): the coach's `load_workout` tool (WP-F) calls it,
 /// WP-E implements it. Always `false` (nothing loaded) today.
-#[allow(dead_code)] // WP0 contract hook: WP-F is the caller.
-pub fn load_saved_workout(_name: &str) -> bool {
-    false
+pub fn load_saved_workout(name: &str) -> bool {
+    let Ok(mut lease) = reqbudget::admit(reqbudget::SLOT_BYTES) else {
+        return false;
+    };
+    match load_workout(&mut lease, Sel::Name(name)) {
+        Loaded::Ok(program, hid) => install(program, None, &hid).is_ok(),
+        _ => false,
+    }
 }
 
 /// Register every record route on the already-started server.

@@ -71,7 +71,8 @@ const VERSION: u8 = 1;
 /// `DEFAULT_WEIGHT_LBS` in `python/server.py`.
 const DEFAULT_WEIGHT_LBS: u16 = 154;
 
-const MAX_NAME: usize = 24;
+/// The Pi's `profiles.name` limit. Was 24 here.
+const MAX_NAME: usize = 50;
 const MAX_COLOR: usize = 8;
 const MAX_INITIALS: usize = 3;
 
@@ -123,6 +124,22 @@ impl Profile {
         let lbs = self.weight_lbs as u64 + self.vest_lbs as u64;
         lbs * 45359 / 100
     }
+}
+
+/// The first letter of `name`, upper-cased: `name[0].upper()`. Empty when it
+/// does not fit [`MAX_INITIALS`] bytes (a rare four-byte code point), which the
+/// callers treat as "keep what was there".
+fn initials_of(name: &str) -> FixedStr<MAX_INITIALS> {
+    let mut out: FixedStr<MAX_INITIALS> = FixedStr::new();
+    if let Some(c) = name.chars().next() {
+        let up = c.to_uppercase().next().unwrap_or(c);
+        let mut buf = [0u8; 4];
+        let t = up.encode_utf8(&mut buf);
+        if t.len() <= MAX_INITIALS {
+            out.push_str(t);
+        }
+    }
+    out
 }
 
 static PROFILE: Mutex<Profile> = Mutex::new(Profile::default_profile());
@@ -376,7 +393,8 @@ fn update_impl(req: *mut sys::httpd_req_t, uri: &str) -> sys::esp_err_t {
 
     let mut p = current();
     let mut name: FixedStr<MAX_NAME> = FixedStr::new();
-    if crate::net::records::extract_str(body, "name", &mut name) && !name.is_empty() {
+    let renamed = crate::net::records::extract_str(body, "name", &mut name) && !name.is_empty();
+    if renamed {
         p.name = name;
     }
     let mut color: FixedStr<MAX_COLOR> = FixedStr::new();
@@ -392,6 +410,14 @@ fn update_impl(req: *mut sys::httpd_req_t, uri: &str) -> sys::esp_err_t {
     // nobody finds by reading.
     if crate::net::records::extract_str(body, "initials", &mut initials) && !initials.is_empty() {
         p.initials = initials;
+    } else if renamed {
+        // A rename that names no initials re-derives them from the new name,
+        // as `server.py` does, so the avatar fallback does not keep showing the
+        // old name's letter.
+        let derived = initials_of(p.name.as_str());
+        if !derived.is_empty() {
+            p.initials = derived;
+        }
     }
     // `Field(ge=0, le=500)` on the Pi. Clamped rather than refused: the app
     // has no client-side bound, and a refusal would lose a rename that came in

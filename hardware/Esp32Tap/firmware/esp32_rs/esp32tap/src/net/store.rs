@@ -113,8 +113,11 @@
 //!   `mtime` — see the sdkconfig note). Updating a record makes it newest, so
 //!   "most recently touched first" is what a client sees.
 //! * **Caps are the indexes'.** History's 20 matches `db.MAX_HISTORY`;
-//!   workouts are capped at 20 where the Pi has no cap, and runs at 4 where
-//!   the Pi keeps 200.
+//!   workouts are capped at 20 where the Pi has no cap, and runs at 50 where
+//!   the Pi keeps 200. History evicts its oldest when full, as the Pi does; a
+//!   FULL WORKOUT SET REFUSES the next save instead (see
+//!   [`Stores::workouts_full`]): saved workouts are deliberately kept, so a
+//!   silent eviction would delete the one thing the user chose to keep.
 //! * **One profile**, so every ownership check in `server.py` is vacuous and
 //!   none is ported.
 
@@ -129,8 +132,13 @@ use std::sync::Mutex;
 /// Records per index. Program history matches python/db.py's MAX_HISTORY (20).
 pub const HISTORY_SLOTS: usize = 20;
 pub const WORKOUT_SLOTS: usize = 20;
-/// Run records: fewer than the Pi keeps (it has a real disk).
-pub const RUN_SLOTS: usize = 4;
+/// Run records: fewer than the Pi keeps (it has a real disk). 4 until the
+/// store was measured to carry more: a run file is ~60 bytes, one littlefs
+/// block each, so 50 runs is 50 of the partition's 256 blocks and 50 four-byte
+/// index entries. The cost that grows is the per-list scan (`last_run_for`
+/// reads every run head once per list request), which `tools/qemu_scenarios/
+/// test_records_parity.py` measures and bounds.
+pub const RUN_SLOTS: usize = 50;
 
 /// The VFS mount point. Short on purpose: it is a prefix on every path this
 /// module builds into a fixed-size stack buffer.
@@ -582,6 +590,14 @@ impl<const SLOTS: usize> Index<SLOTS> {
         self.write_at(slot, payload)
     }
 
+    /// Append into a FREE slot only. `None` when the set is full: the caller
+    /// reports it, nothing is evicted. For sets whose records are kept on
+    /// purpose (saved workouts).
+    fn append_no_evict(&mut self, payload: &[u8]) -> Option<u32> {
+        let slot = self.seqs.iter().position(|s| *s == 0)?;
+        self.write_at(slot, payload)
+    }
+
     /// Overwrite the record with the nth-highest sequence, IN ITS OWN SLOT.
     ///
     /// It becomes the newest record: this tier has no notion of created-at,
@@ -746,7 +762,50 @@ pub fn with<R>(f: impl FnOnce(&mut Stores) -> R) -> Option<R> {
 /// WP0 CONTRACT STUB (Pi-parity plan v2, H9): `net::backup` (WP-I1) calls it,
 /// WP-E implements it. Visits nothing today.
 #[allow(dead_code)] // WP0 contract hook: WP-I1 is the caller.
-pub fn export_all(_f: &mut dyn FnMut(Which, &[u8])) {}
+pub fn export_all(f: &mut dyn FnMut(Which, &[u8])) {
+    for w in [Which::History, Which::Workouts] {
+        export_set(w, &mut |b| f(w, b));
+    }
+}
+
+/// The run records, for the same walk. A separate function rather than a third
+/// [`Which`] variant: `Which` is matched exhaustively by callers outside this
+/// module, and a new variant would break them.
+#[allow(dead_code)] // WP-I1 is the caller.
+pub fn export_runs(f: &mut dyn FnMut(&[u8])) {
+    export_set_runs(f);
+}
+
+/// Each record is read under the store lock and handed to `f` OUTSIDE it: `f`
+/// is a network write, and a stalled client must never hold up the session
+/// recorder behind this lock. The cost is that a write landing mid-export can
+/// shift positions; a backup is a snapshot of a store in use, not a
+/// transaction, and a record is never torn (every read is one atomic file).
+fn export_set(w: Which, f: &mut dyn FnMut(&[u8])) {
+    let Ok(mut lease) = reqbudget::admit(reqbudget::SLOT_BYTES) else {
+        return;
+    };
+    for n in 0..slots(w) {
+        let len = with(|st| st.raw_read(w, n, lease.buf())).flatten();
+        match len {
+            Some(len) => f(&lease.buf()[..len]),
+            None => break,
+        }
+    }
+}
+
+fn export_set_runs(f: &mut dyn FnMut(&[u8])) {
+    let Ok(mut lease) = reqbudget::admit(reqbudget::SLOT_BYTES) else {
+        return;
+    };
+    for n in 0..RUN_SLOTS {
+        let len = with(|st| st.runs.read_nth(n, lease.buf())).flatten();
+        match len {
+            Some(len) => f(&lease.buf()[..len]),
+            None => break,
+        }
+    }
+}
 
 /// Which record set an operation addresses. An enum rather than three copies
 /// of every helper: the two entry sets differ only in their slot count, and a
@@ -873,6 +932,21 @@ impl Stores {
         }
     }
 
+    /// Whether the saved-workout set has no free slot. A save at capacity is
+    /// REFUSED by the caller (`{"ok":false,"error":...}`), never satisfied by
+    /// evicting a workout the user chose to keep.
+    pub fn workouts_full(&self) -> bool {
+        self.workouts.len() >= WORKOUT_SLOTS
+    }
+
+    /// Stamp a record that is about to be INSERTED: its creation time, when the
+    /// wall clock is synced (0 otherwise, which the wire renders as no date).
+    pub fn stamp_new(&self, e: &mut Entry) {
+        if e.created == 0 {
+            e.created = crate::net::time::now_epoch().unwrap_or(0);
+        }
+    }
+
     fn put_at(&mut self, w: Which, n: Option<usize>, payload: &[u8]) -> bool {
         if let Some(n) = n {
             if self.unchanged(w, n, payload) {
@@ -882,7 +956,7 @@ impl Stores {
         match (w, n) {
             (Which::History, None) => self.history.append(payload).is_some(),
             (Which::History, Some(n)) => self.history.replace_nth(n, payload),
-            (Which::Workouts, None) => self.workouts.append(payload).is_some(),
+            (Which::Workouts, None) => self.workouts.append_no_evict(payload).is_some(),
             (Which::Workouts, Some(n)) => self.workouts.replace_nth(n, payload),
         }
     }
@@ -917,10 +991,12 @@ impl Stores {
                 // Keep the id so a client holding it still resolves — the Pi
                 // mints a new one here, and a stale id 404s on its next tap.
                 e.id = old.id;
+                self.stamp_new(e);
                 self.put(Which::History, Some(n), e, scratch)
             }
             None => {
                 e.id = self.next_id(Which::History);
+                self.stamp_new(e);
                 self.put(Which::History, None, e, scratch)
             }
         }
@@ -955,7 +1031,19 @@ impl Stores {
     /// the SAME slot is rewritten, so a 30-second checkpoint cadence cannot
     /// evict the other three runs (it would empty the set in two minutes).
     pub fn put_run(&mut self, at: Option<usize>, r: &Run, scratch: &mut [u8]) -> bool {
-        let Some(n) = record::encode_run(r, scratch) else {
+        // THE WALL STAMPS ARE THIS TIER'S, not the recorder's: the session
+        // rebuilds its `Run` from scratch for every checkpoint, so it cannot
+        // know when the run began. The start is kept from the stored record
+        // across checkpoints; the end is stamped once, when the run stops
+        // being `in_progress`.
+        let mut r = *r;
+        let now = crate::net::time::now_epoch().unwrap_or(0);
+        r.started = match at.and_then(|pos| self.run_at(pos, scratch)) {
+            Some(old) if old.started != 0 => old.started,
+            _ => now,
+        };
+        r.ended = if r.end_reason == record::EndReason::InProgress { 0 } else { now };
+        let Some(n) = record::encode_run(&r, scratch) else {
             return false;
         };
         match at {

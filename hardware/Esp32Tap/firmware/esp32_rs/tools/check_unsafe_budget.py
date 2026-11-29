@@ -60,10 +60,10 @@ FORBID_MODULES = (
     "pins.rs",
     "control.rs",
     "hr.rs",
-    # Pi-parity WP0 stubs that must stay FFI-free: bus observation decodes
-    # untrusted bytes, and wall-clock time has no business in an unsafe block.
+    # Pi-parity WP0 stub that must stay FFI-free: bus observation decodes
+    # untrusted bytes. (`net/time.rs` was here too; it left deliberately when
+    # WP-E gave it the one SNTP start-up block, see its row below.)
     "bus.rs",
-    "net/time.rs",
 )
 
 # Production (flashed) unsafe-bearing files, each with its OWN line budget.
@@ -101,6 +101,9 @@ QEMU_UNSAFE = {
     "net/http.rs": 106,
     "net/api.rs": 50,
     "net/store.rs": 7,
+    # WP-E: starting lwIP's SNTP client (one block, three IDF calls). Reading
+    # the clock is `std::time`, so there is no other FFI in the file.
+    "net/time.rs": 5,
     "net/tls.rs": 140,
     "net/mdns.rs": 15,
     "net/program.rs": 34,

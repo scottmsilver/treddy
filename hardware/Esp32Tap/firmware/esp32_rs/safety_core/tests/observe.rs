@@ -341,3 +341,22 @@ fn read_at_samples_the_clock_after_the_snapshot() {
     });
     assert!(called);
 }
+
+/// Board 1 (real motor): while the belt runs with the deck at the bottom the
+/// motor reports `inc:FF`, a sentinel, not 127.5%. It must read as "no
+/// reading", and it must clear an earlier value rather than leave it standing.
+#[test]
+fn motor_inc_sentinel_reads_as_no_reading() {
+    let cell = ObsCell::new();
+    let mut ring = KvRing::new();
+    pair(Source::Motor, "inc", "2", 1000, &cell, &mut ring);
+    assert_eq!(cell.read(1100).incline, Some(InclineHalfPct::new(2)));
+    pair(Source::Motor, "inc", "FF", 1200, &cell, &mut ring);
+    assert_eq!(cell.read(1300).incline, None, "FF is a sentinel, not 127.5%");
+    // Anything past the hardware guard is no reading too.
+    pair(Source::Motor, "inc", "C7", 1400, &cell, &mut ring);
+    assert_eq!(cell.read(1500).incline, None);
+    // The hardware maximum itself is a real reading.
+    pair(Source::Motor, "inc", "C6", 1600, &cell, &mut ring);
+    assert_eq!(cell.read(1700).incline, Some(InclineHalfPct::ABS_MAX));
+}

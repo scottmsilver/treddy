@@ -112,6 +112,16 @@ impl ObsCell {
         });
     }
 
+    /// The motor said it has no incline reading (its `inc:FF` sentinel, or
+    /// anything past the hardware guard): forget the last value now rather
+    /// than show it until it goes stale.
+    pub fn clear_incline(&self, now_ms: u32) {
+        self.write_with(|| {
+            self.incline.store(NONE, Ordering::Relaxed);
+            self.incline_ms.store(now_ms, Ordering::Relaxed);
+        });
+    }
+
     pub fn publish_incline(&self, v: InclineHalfPct, now_ms: u32) {
         let raw = v.get().max(0) as u32;
         self.write_with(|| {
@@ -382,8 +392,12 @@ pub fn observe_pair(
                 }
             }
             "inc" => {
-                if let Some(v) = decode_incline_hex(value) {
-                    cell.publish_incline(v, now_ms);
+                // `inc:FF` (seen on board 1's motor while the belt runs with
+                // the deck at the bottom) is a sentinel, not 127.5%.
+                match decode_incline_hex(value) {
+                    Some(v) if v.get() <= InclineHalfPct::ABS_MAX.get() => cell.publish_incline(v, now_ms),
+                    Some(_) => cell.clear_incline(now_ms),
+                    None => {}
                 }
             }
             _ => {}

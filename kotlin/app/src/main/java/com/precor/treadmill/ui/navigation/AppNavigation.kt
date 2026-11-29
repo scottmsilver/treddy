@@ -436,6 +436,7 @@ fun AppNavigation(
             sheetState = chatSheetState,
             onDismiss = { showChat = false },
             onToast = showToast,
+            onSend = viewModel::sendChat,
         )
     }
 }

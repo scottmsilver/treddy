@@ -3,7 +3,10 @@ package com.precor.treadmill.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.remote.CoachChat
 import com.precor.treadmill.data.remote.TreadmillApi
+import com.precor.treadmill.data.remote.toastText
+import com.precor.treadmill.di.AppJson
 import com.precor.treadmill.data.remote.TreadmillWebSocket
 import com.precor.treadmill.data.remote.models.*
 import com.precor.treadmill.data.remote.models.Profile
@@ -180,6 +183,12 @@ class TreadmillViewModel(
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
+    // --- AI coach chat ---
+    private val coachChat = CoachChat(api, AppJson)
+
+    /** Send [message] to the coach; returns what to show now. A deferred (ESP32) answer is toasted when its /ws frame lands. */
+    suspend fun sendChat(message: String): String = coachChat.send(message).toastText()
+
     // --- Encouragement (bounce animation in timer area) ---
     private val _encouragement = MutableStateFlow<String?>(null)
     val encouragement: StateFlow<String?> = _encouragement.asStateFlow()
@@ -320,6 +329,7 @@ class TreadmillViewModel(
             is HRMessage -> handleHRUpdate(msg)
             is ScanResultMessage -> handleScanResult(msg)
             is ProfileChangedMessage -> handleProfileChanged(msg)
+            is CoachMessage -> coachChat.onFrame(msg)?.let { _toast.tryEmit(it.toastText()) }
             is UnknownMessage -> {} // ignored
         }
     }

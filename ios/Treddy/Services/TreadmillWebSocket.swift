@@ -48,6 +48,10 @@ final class TreadmillWebSocket: TreadmillWebSocketClient {
     var onHR: ((HeartRateMessage) -> Void)?
     var onScanResult: ((ScanResultMessage) -> Void)?
     var onProfileChanged: ((ProfileChangedMessage) -> Void)?
+    /// The ESP32's coach answer (`{"type":"coach",...}`). Not part of
+    /// `TreadmillWebSocketClient`, so existing conformers need no change; the
+    /// Pi never sends this frame.
+    var onCoach: ((CoachMessage) -> Void)?
     var onConnect: (() -> Void)?
     var onDisconnect: (() -> Void)?
 
@@ -146,6 +150,10 @@ final class TreadmillWebSocket: TreadmillWebSocketClient {
             case "profile_changed":
                 if let msg = try? decoder.decode(ProfileChangedMessage.self, from: data) {
                     self.onProfileChanged?(msg)
+                }
+            case "coach":
+                if let msg = try? decoder.decode(CoachMessage.self, from: data) {
+                    self.onCoach?(msg)
                 }
             default:
                 break

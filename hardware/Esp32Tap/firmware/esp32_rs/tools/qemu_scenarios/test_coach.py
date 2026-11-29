@@ -802,6 +802,44 @@ def test_a_generated_workout_lands_through_the_existing_program_path(qemu, stub)
     assert entry["prompt"] == "hills", entry
 
 
+# The coach task's stack must keep this much FREE after its deepest QEMU path.
+# QEMU's stub is plain HTTP; on hardware the same call is HTTPS, and the
+# mbedtls client handshake (certificate parse + bundle verify) sits underneath
+# `post` where QEMU's lwip path sits. Measured statically from the hw image,
+# that handshake is ~3.5 KB deeper than the plain-HTTP path, plus a level-1
+# interrupt frame on top: 4096 is that reserve, not a guess at a margin.
+COACH_STACK_FLOOR = 4096
+STACK_LINE = re.compile(r"coach: task stack low-water (\d+) bytes free of (\d+)")
+
+
+def coach_stack_low_water(s) -> int:
+    s.wait_log(STACK_LINE.pattern, timeout=60)
+    seen = [int(m.group(1)) for ln in s.lines() if (m := STACK_LINE.search(ln))]
+    assert seen, "the coach task never reported its stack"
+    return min(seen)
+
+
+def test_the_coach_task_keeps_stack_headroom_on_its_deepest_path(qemu, stub, record_property):
+    """A coach-task stack overflow REBOOTS the device, which drops the relay
+    mid-run. It was seen once in the generation scenario under load. The
+    deepest path the guest can drive is a chat turn whose tool call generates
+    a workout: the chat round trip, the generation round trip, parse_program,
+    the history write, and the first publish (which lazily creates its mutex).
+    Measured, not inferred: the task reports its own watermark."""
+    s = armed(qemu)
+    point_at(s, stub, "/generate")
+    st, chat = ask(s, "give me a hill workout")
+    assert st == 202, chat
+    got = await_reply(s, chat["turn"], timeout=90)
+    assert any("workout ready" in a["result"] for a in got["actions"]), got
+    free = coach_stack_low_water(s)
+    # In the junit report, so a passing run still states the number.
+    record_property("coach_stack_free_bytes", free)
+    assert free >= COACH_STACK_FLOOR, (
+        f"coach task stack low-water {free} B free, floor {COACH_STACK_FLOOR} B"
+    )
+
+
 def test_coach_start_reports_safety_refusal_without_committing_running(qemu, stub):
     s = armed(qemu)
     st, loaded = http(s, "POST", "/api/program/load", json.loads(PROGRAM_JSON))
@@ -965,10 +1003,32 @@ def test_the_request_carries_the_prompt_the_history_and_no_timestamp(qemu, stub)
     assert "NO CLOCK" in sysi.upper(), sysi
     assert "Right now: belt" in sysi, sysi
 
-    # NINE tools, and none of them is the Pi's SQL surface.
+    # TEN tools, and none of them is the Pi's SQL surface.
     names = [d["name"] for t in second["tools"] for d in t["functionDeclarations"]]
     assert "query_workout_data" not in names, names
     assert "set_speed" in names and "generate_workout" in names, names
+    assert "load_workout" in names, names
+
+
+def test_the_coach_is_told_the_interval_and_the_time_left(qemu, stub):
+    """Gap #42: the Pi tells Gemini the interval's NAME and the time remaining
+    (and the heart rate, which needs a strap QEMU does not have; its wording
+    is a host test in coach_core). This device used to give the index and the
+    elapsed time only."""
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    point_at(s, stub, "/plain")
+    st, chat = ask(s, "how long is left?")
+    await_reply(s, chat["turn"])
+    sent = json.loads(stub.requests_to("/plain")[0]["body"])
+    sysi = sent["systemInstruction"]["parts"][0]["text"]
+    assert "on interval 1 of 2 (A)" in sysi, sysi
+    assert "s left in this interval" in sysi, sysi
+    assert re.search(r"\b\d+s left in the workout\.", sysi), sysi
+    assert "heart rate" not in sysi, "no strap, so no heart rate is claimed"
+    http(s, "POST", "/api/program/stop")
+    s.stop_pacer()
 
 
 def test_a_second_message_while_busy_is_refused_rather_than_queued(qemu, stub):

@@ -30,6 +30,14 @@ fn every_action() -> Vec<Action> {
         Action::SkipInterval,
         Action::ExtendInterval(60),
         Action::GenerateWorkout(FixedStr::from_str_truncating("hills")),
+        Action::LoadWorkout {
+            id: FixedStr::from_str_truncating("w"),
+            start: true,
+        },
+        Action::LoadWorkout {
+            id: FixedStr::from_str_truncating("w"),
+            start: false,
+        },
     ];
     for a in &all {
         // Exhaustiveness tripwire: adding a variant fails to compile here.
@@ -42,7 +50,8 @@ fn every_action() -> Vec<Action> {
             | Action::ResumeProgram
             | Action::SkipInterval
             | Action::ExtendInterval(_)
-            | Action::GenerateWorkout(_) => {}
+            | Action::GenerateWorkout(_)
+            | Action::LoadWorkout { .. } => {}
         }
     }
     all
@@ -67,6 +76,11 @@ fn every_action_that_can_move_the_belt_is_dropped_when_the_epoch_moved() {
         Action::ResumeProgram,
         // Moves the belt to the next interval's speed.
         Action::SkipInterval,
+        // Loads AND starts: a Start by another name.
+        Action::LoadWorkout {
+            id: FixedStr::from_str_truncating("w"),
+            start: true,
+        },
     ] {
         assert_eq!(
             refuse_if_stale(&a, &7u64, &8u64),
@@ -94,6 +108,11 @@ fn stopping_is_never_refused_however_stale() {
         Action::PauseProgram,
         Action::ExtendInterval(60),
         Action::GenerateWorkout(FixedStr::from_str_truncating("hills")),
+        // Replaces the program (stopping one that runs) and starts nothing.
+        Action::LoadWorkout {
+            id: FixedStr::from_str_truncating("w"),
+            start: false,
+        },
     ] {
         assert_eq!(refuse_if_stale(&a, &7u64, &8u64), None, "{a:?}");
     }

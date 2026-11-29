@@ -86,7 +86,10 @@ final class VoiceCoordinator: GeminiLiveCallbacks {
         Task {
             guard let store = store else { return }
 
-            if config == nil {
+            // Refetch when the cached config carried no key: the ESP32 answers
+            // "" (token_pending) on a cold fetch while it mints a Live token,
+            // and caching that would leave voice dead until relaunch.
+            if config == nil || config?.geminiApiKey.isEmpty == true {
                 config = try? await store.api.getConfig()
             }
             guard let cfg = config, !cfg.geminiApiKey.isEmpty else {

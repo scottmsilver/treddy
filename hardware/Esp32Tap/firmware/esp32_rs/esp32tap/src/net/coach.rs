@@ -84,6 +84,28 @@
 //! user sees the sentence and can ask again, which is one message instead of
 //! several seconds on every message.
 //!
+//! # THE VOICE SURFACE (Pi-parity WP-F)
+//!
+//! Four more routes, all on the same rule — the httpd worker waits for no
+//! network call:
+//!
+//! * `GET /api/config` answers at once with the Live model, the voice, the
+//!   tool declarations (`[{functionDeclarations:[...]}]`, the SAME constant
+//!   the coach sends) and the coach's system prompt, plus an EPHEMERAL Live
+//!   token the coach task minted beforehand. When none is fresh it answers
+//!   `""` with `token_pending:true` and the coach mints one for the next
+//!   fetch. The token is handed out once and never logged; the device key is
+//!   never in that body.
+//! * `POST /api/tool` is the Pi's `_exec_fn`: the body becomes the same
+//!   `ToolCall` a model reply produces, goes through `tool::validate` (same
+//!   clamps) and the same [`apply`] (motion via `route_motion` with the epoch
+//!   fence, Stop via `drive_stop`). It is applied on the httpd worker, as the
+//!   program endpoints are; only `generate_workout` is queued.
+//! * `POST /api/voice/extract-intent` and `POST /api/program/generate` are
+//!   QUEUED jobs, answered 202 with a `turn`, delivered like a chat answer.
+//!   The extraction is asked in function-calling mode, so its answer goes
+//!   through the same scanner, gate and apply path as a chat reply's.
+//!
 //! # THE COACH TASK IS NOT WDT-SUPERVISED, and that is deliberate
 //!
 //! Same argument as `ble::run`, for the same reason: the task watchdog's remedy
@@ -214,13 +236,33 @@ const CHUNK_BYTES: usize = 512;
 
 /// The coach task's stack.
 ///
-/// Derived: `CHUNK_BYTES` + one `Program` (~900 B) materialised by
-/// `parse_program` on the generation path + the `record_loaded` write frame +
-/// mbedtls' own frames underneath `esp_http_client_read`, which are the largest
-/// term and are reserved rather than hoped for. The big buffers — the request
-/// body, the scanner, the history — are STATIC, deliberately: 6 KB of request
-/// buffer on a stack that also carries an mbedtls session is how `net::session`
-/// got an intermittent overflow, and an intermittent reboot drops the relay.
+/// MEASURED, not derived by hand, because the hand derivation was wrong. The
+/// generation scenario once died with `stack overflow in task coach` (a reboot,
+/// which drops the relay mid-run). A static call-graph walk of the qemu-test
+/// ELF (each function's `entry a1, N` plus its direct callees) put the
+/// deepest path at 11,984 B of these 12,288: `turn_impl` was inlined into
+/// `run` with ~7 KB of turn buffers as locals (the answer, the rendered
+/// actions, the deferred generation, the state line, the endpoint and key
+/// copies), `publish` built a 1.6 KB temporary on top of that, and
+/// `generate` held the parsed `Program` by value under `parse_program`
+/// (itself ~4.3 KB with `Program::new`). Add a level-1 interrupt frame and
+/// FreeRTOS's own reservation and it overflowed. Over HTTPS on hardware the
+/// mbedtls client handshake sits under `post`, where it would have
+/// overflowed on the FIRST call.
+///
+/// Now every turn buffer is in [`Work`] (static), and `turn_impl`, `ask`,
+/// `generate`, `fetch_program`, `parse_into`, `repair` and `install` are each
+/// `#[inline(never)]` so no frame sits under one it does not need. The same
+/// walk gives 5,536 B for the deepest path (`run` -> `turn_impl` -> `generate`
+/// -> `parse_into` -> `parse_program`). The RUNTIME watermark
+/// ([`sample_stack`]) runs ~700 B above the static figure (the task's own
+/// start frame, interrupt frames, calls the walk cannot follow): at 7,552 B
+/// static it measured 4,008 B free under QEMU, and on the unchanged code
+/// 16 B. `test_the_coach_task_keeps_stack_headroom_on_its_deepest_path`
+/// asserts 4 KB stays free on that path, the reserve for the TLS handshake
+/// QEMU's plain-HTTP stub does not exercise. The big buffers stay STATIC, deliberately: 6 KB of
+/// request buffer on a stack that also carries an mbedtls session is how
+/// `net::session` got an intermittent overflow.
 pub const STACK_BYTES: usize = 12_288;
 
 /// Lowest priority in the system alongside the radio. It must never delay the
@@ -244,17 +286,38 @@ const MAX_URL: usize = 192;
 /// The ONLY host the API key is ever sent to. See the module header.
 const PINNED_PREFIX: &str = "https://generativelanguage.googleapis.com/";
 
+/// THE chat model id, defined once: `DEFAULT_URL` is built from it and
+/// `GET /api/config` reports it. A macro only because `concat!` takes
+/// literals.
+macro_rules! chat_model_id {
+    () => {
+        "gemini-2.5-flash"
+    };
+}
+
 /// The default endpoint, used when NVS holds no override.
 ///
-/// It is the vendor's published `generateContent` URL for the model
-/// `python/program_engine.py` uses (`gemini-2.5-flash`), and it is a DEFAULT
-/// rather than a constant in the code path: `POST /api/coach/url` overrides it,
-/// which is what lets the QEMU scenarios point the device at a stub they
-/// control without a live key ever existing.
+/// It is the vendor's published `generateContent` URL for [`CHAT_MODEL`], and
+/// it is a DEFAULT rather than a constant in the code path:
+/// `POST /api/coach/url` overrides it, which is what lets the QEMU scenarios
+/// point the device at a stub they control without a live key ever existing.
+/// The Live token is minted on the SAME origin (`coach_core::token`), so this
+/// stays the one configurable endpoint.
 const DEFAULT_URL: &str = concat!(
     "https://generativelanguage.googleapis.com/v1beta/models/",
-    "gemini-2.5-flash:generateContent"
+    chat_model_id!(),
+    ":generateContent"
 );
+
+/// The chat model, as `GET /api/config` reports it (`gemini_model`).
+pub const CHAT_MODEL: &str = chat_model_id!();
+
+/// The Gemini Live model the voice client opens (`gemini_live_model`): the
+/// Pi's `GEMINI_LIVE_MODEL`, in one named constant.
+pub const LIVE_MODEL: &str = "gemini-3.1-flash-live-preview";
+
+/// The Live voice (`gemini_voice`), the Pi's.
+pub const LIVE_VOICE: &str = "Kore";
 
 struct Config {
     key: FixedStr<MAX_KEY>,
@@ -324,7 +387,7 @@ fn store(key: &core::ffi::CStr, value: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// The mailbox and the published reply. ONE turn in flight, by construction.
+// The mailbox and the published reply. ONE job in flight, by construction.
 // ---------------------------------------------------------------------------
 
 /// Bytes of coach answer published to clients.
@@ -344,13 +407,32 @@ pub const REPLY_BYTES: usize = 480;
 /// frame invalid JSON on the happy path.
 const ACTIONS_BYTES: usize = coach_core::render::ACTIONS_BYTES;
 
+/// What the coach task is asked to do. Every kind is one turn: it gets a turn
+/// number, is answered on `/ws` as a `coach` frame and at `GET /api/chat`, and
+/// is the ONE job in flight while it runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Job {
+    /// `POST /api/chat`: a conversation turn (and possibly a generation).
+    Chat,
+    /// `POST /api/voice/extract-intent`: recover the tool calls Gemini Live
+    /// narrated instead of making.
+    Extract,
+    /// `POST /api/program/generate`, or `generate_workout` through
+    /// `POST /api/tool`: design a workout from a description and load it.
+    Generate,
+}
+
 struct Mailbox {
-    /// Handed out by `POST /api/chat`, monotonic, never reused.
+    /// Handed out by every enqueue, monotonic, never reused.
     next_turn: u32,
     /// Submitted and not yet picked up. `None` when idle.
-    queued: Option<FixedStr<{ req::MSG_BYTES }>>,
+    queued: Option<Job>,
+    /// The job's text: the chat message, the narration, or the description.
+    text: FixedStr<{ req::JOB_BYTES }>,
+    /// Extract only: the `already_executed` list, rendered.
+    aux: FixedStr<{ req::ALREADY_BYTES }>,
     queued_turn: u32,
-    /// The STOP EPOCH the queued message was accepted in. Its tool calls are
+    /// The STOP EPOCH the queued job was accepted in. Its tool calls are
     /// applied seconds later, and any of them that could move the belt is
     /// dropped if a Stop, reset or takeover happened in between (sweep M2).
     queued_epoch: control::StopEpoch,
@@ -361,6 +443,8 @@ struct Mailbox {
 static MAILBOX: Mutex<Mailbox> = Mutex::new(Mailbox {
     next_turn: 1,
     queued: None,
+    text: FixedStr::new(),
+    aux: FixedStr::new(),
     queued_turn: 0,
     queued_epoch: control::StopEpoch::BOOT,
     in_flight: 0,
@@ -379,25 +463,201 @@ static REPLY: Mutex<Reply> = Mutex::new(Reply {
     actions: FixedStr::new(),
 });
 
-/// The conversation and the two big buffers. STATIC, not stack — see
-/// `STACK_BYTES`. Only the coach task touches them, and it is the only task
-/// that ever will, so one mutex over the set is honest rather than coarse.
+/// Everything one turn works in. STATIC, not stack — see `STACK_BYTES`. Only
+/// the coach task touches it, and it is the only task that ever will, so one
+/// mutex over the set is honest rather than coarse.
+///
+/// THE TURN'S OWN BUFFERS LIVE HERE TOO, and that is the stack-overflow fix
+/// (see `STACK_BYTES`): the answer text, the rendered actions, the deferred
+/// generation, the state line and the endpoint/key copies used to be locals of
+/// `turn_impl`, which is inlined into `run`, so ~7 KB of them sat underneath
+/// every call the task makes.
 struct Work {
     history: History,
     scanner: ReplyScanner,
+    /// The request body. Also the CAPTURE buffer for a token mint, whose
+    /// request body is a constant and so leaves this free.
     req: [u8; req::REQ_BYTES],
+    /// This turn's copy of the configuration. Copied, not borrowed: `CONFIG`
+    /// is taken by the httpd worker, and holding it across a network call
+    /// would park every request on the device, Stop included.
+    url: FixedStr<MAX_URL>,
+    key: FixedStr<MAX_KEY>,
+    send_key: bool,
+    job: Option<Job>,
+    job_text: FixedStr<{ req::JOB_BYTES }>,
+    job_aux: FixedStr<{ req::ALREADY_BYTES }>,
+    state: FixedStr<{ req::STATE_BYTES }>,
+    text: FixedStr<REPLY_BYTES>,
+    actions: coach_core::render::Actions,
+    /// A generation the chat reply asked for, DEFERRED until its loop is done
+    /// with the scanner. `gen_args` is echoed in the transcript only when it
+    /// came from a model reply that `validate` accepted (`gen_echo`).
+    gen: bool,
+    gen_echo: bool,
+    gen_desc: FixedStr<{ coach_core::tool::DESC_BYTES }>,
+    gen_args: FixedStr<{ coach_core::scan::ARGS_BYTES }>,
+    /// A generated program between its parse and its load (see `generate`).
+    landing: Option<program_core::model::Program>,
+    mint_url: FixedStr<MAX_URL>,
 }
 
 static WORK: Mutex<Work> = Mutex::new(Work {
     history: History::new(),
     scanner: ReplyScanner::new(),
     req: [0u8; req::REQ_BYTES],
+    url: FixedStr::new(),
+    key: FixedStr::new(),
+    send_key: false,
+    job: None,
+    job_text: FixedStr::new(),
+    job_aux: FixedStr::new(),
+    state: FixedStr::new(),
+    text: FixedStr::new(),
+    actions: coach_core::render::Actions::new(),
+    gen: false,
+    gen_echo: false,
+    gen_desc: FixedStr::new(),
+    gen_args: FixedStr::new(),
+    landing: None,
+    mint_url: FixedStr::new(),
 });
 
-/// Whether a coach turn is queued or running.
+/// Whether a coach job is queued or running.
 fn busy() -> bool {
     let m = lock(&MAILBOX);
     m.queued.is_some() || m.in_flight != 0
+}
+
+/// Whether the coach can make a call at all: a key is stored, or the endpoint
+/// is overridden (a stub, to which no key is ever sent).
+fn configured() -> bool {
+    let cfg = lock(&CONFIG);
+    !(cfg.key.is_empty() && key_allowed(cfg.url.as_str()))
+}
+
+/// Why a job was not queued.
+enum Refused {
+    /// No key and the pinned endpoint: nothing could answer.
+    Unconfigured,
+    /// One job is already queued or running.
+    Busy,
+}
+
+/// Queue one job. The ONLY way work reaches the coach task.
+///
+/// The stop epoch is read BEFORE `MAILBOX` is taken (no guarded-inside-MAILBOX
+/// nesting); reading it a moment early is the conservative direction, since a
+/// Stop in between makes the job stale.
+fn enqueue(job: Job, text: &str, aux: &str) -> Result<u32, Refused> {
+    if !configured() {
+        return Err(Refused::Unconfigured);
+    }
+    let accepted = {
+        let g = lock(&crate::CTX.guarded);
+        control::stop_epoch(&g)
+    };
+    let mut m = lock(&MAILBOX);
+    if m.queued.is_some() || m.in_flight != 0 {
+        // ONE job in flight, by construction. Queueing would make memory a
+        // function of how fast somebody types, and a queue of stale questions
+        // answered minutes later is worse than a refusal.
+        return Err(Refused::Busy);
+    }
+    let t = m.next_turn;
+    m.next_turn = m.next_turn.wrapping_add(1).max(1);
+    m.queued = Some(job);
+    m.text = FixedStr::from_str_truncating(text);
+    m.aux = FixedStr::from_str_truncating(aux);
+    m.queued_turn = t;
+    m.queued_epoch = accepted;
+    Ok(t)
+}
+
+// ---------------------------------------------------------------------------
+// The ephemeral Live token (`GET /api/config`).
+// ---------------------------------------------------------------------------
+
+/// How long after a `GET /api/config` the coach keeps ONE fresh token ready.
+///
+/// The voice client fetches a fresh config for every Live connection (they are
+/// single-use), and the first fetch after an idle spell cannot be answered
+/// with one: minting is a network call and the httpd worker waits for nothing.
+/// So a fetch that finds none gets `""` plus `token_pending` and starts a
+/// mint, and for this window afterwards the coach keeps one minted — which is
+/// what the client's next attempt (a reconnect, a mic tap) collects. Bounded:
+/// a token is good for `token::FRESH_SECS`, so this is at most a handful of
+/// mints per fetch, and none at all on a device nobody is talking to.
+const TOKEN_WARM: Micros = Micros::from_secs(120);
+
+/// After a failed mint, wait this long before the next: a service that is
+/// refusing must not be hammered once per idle poll.
+const TOKEN_RETRY: Micros = Micros::from_secs(15);
+
+const TOKEN_FRESH: Micros = Micros::from_secs(coach_core::token::FRESH_SECS as i64);
+
+struct TokenSlot {
+    /// The minted token, or empty. Handed out ONCE (`take_token`).
+    token: FixedStr<{ coach_core::token::TOKEN_BYTES }>,
+    /// When the mint STARTED: the service minted it no earlier, so freshness
+    /// counted from here is conservative however slow the reply was.
+    minted_at: Micros,
+    /// Bumped by every key or endpoint change. A token is only ever issued
+    /// under the configuration it was minted with: a change clears the slot,
+    /// and a mint that was in flight across one is discarded.
+    config_gen: u32,
+    /// The last `GET /api/config`; `None` until the first.
+    wanted_at: Option<Micros>,
+    failed_at: Option<Micros>,
+}
+
+static TOKEN: Mutex<TokenSlot> = Mutex::new(TokenSlot {
+    token: FixedStr::new(),
+    minted_at: Micros::ZERO,
+    config_gen: 0,
+    wanted_at: None,
+    failed_at: None,
+});
+
+/// The key or endpoint changed: drop the cached token and orphan any mint in
+/// flight.
+fn invalidate_token() {
+    let mut t = lock(&TOKEN);
+    t.token.clear();
+    t.config_gen = t.config_gen.wrapping_add(1);
+    t.failed_at = None;
+}
+
+/// Take the cached token if it is still fresh (handing it out at most once,
+/// since a Live token is single-use to the client), and note that one is
+/// wanted so the coach keeps one ready. Never blocks on the network.
+fn take_token(now: Micros, out: &mut FixedStr<{ coach_core::token::TOKEN_BYTES }>) {
+    out.clear();
+    let mut t = lock(&TOKEN);
+    if !t.token.is_empty() && now - t.minted_at < TOKEN_FRESH {
+        *out = t.token;
+    }
+    t.token.clear();
+    t.wanted_at = Some(now);
+}
+
+/// Whether the coach should mint now: one is wanted, none fresh is held, and
+/// the last failure (if any) is old enough.
+fn mint_due(now: Micros) -> bool {
+    let t = lock(&TOKEN);
+    let Some(w) = t.wanted_at else {
+        return false;
+    };
+    if now - w > TOKEN_WARM {
+        return false;
+    }
+    if !t.token.is_empty() && now - t.minted_at < TOKEN_FRESH {
+        return false;
+    }
+    match t.failed_at {
+        Some(f) => now - f > TOKEN_RETRY,
+        None => true,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -411,164 +671,253 @@ pub fn run(_ctx: &'static crate::context::FirmwareContext) -> ! {
     logi!("coach task started (not WDT-supervised — see net/coach.rs)");
     loop {
         crate::tasks::supervisor::stamp(crate::tasks::supervisor::Tier::Coach);
-        let taken = {
-            let mut m = lock(&MAILBOX);
-            match m.queued.take() {
-                Some(msg) => {
-                    m.in_flight = m.queued_turn;
-                    Some((m.queued_turn, msg, m.queued_epoch))
-                }
-                None => None,
-            }
-        };
-        match taken {
-            Some((turn, msg, accepted)) => {
-                turn_impl(turn, msg.as_str(), accepted);
-                lock(&MAILBOX).in_flight = 0;
-                // Tell every `/ws` client the answer (and any belt change it
-                // caused) is available. Asking is all a non-httpd task may do.
-                crate::net::ws::request_push();
-            }
-            None => crate::tasks::delay_ms(IDLE_MS),
+        if let Some((turn, accepted)) = take_job() {
+            turn_impl(turn, accepted);
+            sample_stack();
+            lock(&MAILBOX).in_flight = 0;
+            // Tell every `/ws` client the answer (and any belt change it
+            // caused) is available. Asking is all a non-httpd task may do.
+            crate::net::ws::request_push();
+        } else if configured() && mint_due(crate::CTX.clock.now()) {
+            mint_token();
+            sample_stack();
+        } else {
+            crate::tasks::delay_ms(IDLE_MS);
         }
     }
 }
 
-/// One complete turn: ask, validate, apply, publish.
+/// Move the queued job (if any) into `WORK`. `WORK` is taken outside
+/// `MAILBOX`, never the reverse; the httpd worker takes only `MAILBOX`.
+#[inline(never)]
+fn take_job() -> Option<(u32, control::StopEpoch)> {
+    let mut w = lock(&WORK);
+    let mut m = lock(&MAILBOX);
+    let job = m.queued.take()?;
+    m.in_flight = m.queued_turn;
+    w.job = Some(job);
+    w.job_text = m.text;
+    w.job_aux = m.aux;
+    Some((m.queued_turn, m.queued_epoch))
+}
+
+/// Smallest free stack ever seen on this task, in bytes; `u32::MAX` before
+/// the first sample. Only the coach task writes it.
+static STACK_LOW: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Replace the `STACK_BYTES` arithmetic with a measurement, taken after each
+/// job has unwound (the watermark is the deepest point ever reached, so the
+/// sample can be taken late). LOGS ONLY ON A NEW MINIMUM: the watermark only
+/// falls, so the lines this can ever emit are bounded by the distinct minima.
+/// `test_coach.py` asserts the floor from this line. Same pattern, and the
+/// same plain load/compare/store, as `ble::ftms::sample_host_stack`.
+#[inline(never)]
+fn sample_stack() {
+    use core::sync::atomic::Ordering;
+    // SAFETY: `uxTaskGetStackHighWaterMark(NULL)` reads the calling task's own
+    // TCB and returns a byte count. No pointer is dereferenced by us and
+    // nothing is retained.
+    let free = unsafe { sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) } as u32;
+    if free < STACK_LOW.load(Ordering::Relaxed) {
+        STACK_LOW.store(free, Ordering::Relaxed);
+        logi!("coach: task stack low-water {} bytes free of {}", free, STACK_BYTES);
+    }
+}
+
+/// Copy the configuration into `w` for one round trip. Returns false when the
+/// pinned endpoint has no key to send — nothing could answer.
+fn load_turn_config(w: &mut Work) {
+    let cfg = lock(&CONFIG);
+    w.url = cfg.url;
+    w.send_key = key_allowed(cfg.url.as_str()) && !cfg.key.is_empty();
+    if w.send_key {
+        w.key = cfg.key;
+    } else {
+        w.key.clear();
+    }
+}
+
+/// One complete job: ask, validate, apply, publish.
 ///
-/// `accepted` is the stop epoch `POST /api/chat` saw when it queued `msg`;
-/// every action is checked against it as it is applied (see [`apply`]).
-fn turn_impl(turn: u32, msg: &str, accepted: control::StopEpoch) {
+/// `accepted` is the stop epoch the job was queued in; every action is
+/// checked against it as it is applied (see [`apply`]). NEVER INLINED, and
+/// it keeps no buffer of its own: everything it builds lives in [`Work`].
+#[inline(never)]
+fn turn_impl(turn: u32, accepted: control::StopEpoch) {
     let started = crate::CTX.clock.now();
-    let (url, key_hdr) = {
-        let cfg = lock(&CONFIG);
-        let send_key = key_allowed(cfg.url.as_str()) && !cfg.key.is_empty();
-        (cfg.url, if send_key { Some(cfg.key) } else { None })
-    };
-    if key_hdr.is_none() && key_allowed(url.as_str()) {
+    let mut guard = lock(&WORK);
+    let w = &mut *guard;
+    load_turn_config(w);
+    if !w.send_key && key_allowed(w.url.as_str()) {
         publish(turn, "The coach is not set up on this machine yet.", "");
         return;
     }
+    w.text.clear();
+    w.actions.clear();
+    w.gen = false;
+    let job = w.job.take().unwrap_or(Job::Chat);
 
-    let mut text: FixedStr<REPLY_BYTES> = FixedStr::new();
-    let mut actions = coach_core::render::Actions::new();
-    // A generation is DEFERRED, not executed in the loop, because it is a
-    // second model call and the loop is holding the work buffers it needs. The
-    // call's own arguments ride along so the transcript still shows what the
-    // model asked for — pushing an entry in the loop AND another after the
-    // generation gave the user two `generate_workout` lines for one request.
-    let mut pending_gen: Option<(
-        FixedStr<{ coach_core::tool::DESC_BYTES }>,
-        FixedStr<{ coach_core::scan::ARGS_BYTES }>,
-    )> = None;
-
-    {
-        let mut w = lock(&WORK);
-        let mut state: FixedStr<{ req::STATE_BYTES }> = FixedStr::new();
-        render_state_line(&mut state);
-        let built = {
-            let Work {
-                history, req: buf, ..
-            } = &mut *w;
-            req::build_chat(&mut buf[..], history, state.as_str(), msg)
-        };
-        let Some(n) = built else {
-            // Cannot happen without a cap changing (the worst case is a
-            // compile-time assertion), and is still handled: a truncated body
-            // would cost a round trip to be told it was invalid.
-            publish(turn, "I could not put that message together.", "");
-            return;
-        };
-        w.scanner.reset();
-        let outcome = {
-            let Work {
-                scanner, req: buf, ..
-            } = &mut *w;
-            post(url.as_str(), key_hdr.as_ref(), &buf[..n], scanner, started)
-        };
-        match outcome {
-            Err(e) => {
-                // NAMES THE FAILURE, NOT THE ENDPOINT AND NEVER THE KEY.
-                logw!("coach: turn {} failed (err {})", turn, e);
-                publish(turn, "I could not reach the coach just now.", "");
-                return;
-            }
-            Ok(status) if !(200..300).contains(&status) => {
-                logw!("coach: turn {} answered {}", turn, status);
-                publish(turn, "The coach service turned that request down.", "");
-                return;
-            }
-            Ok(_) => {}
+    if job == Job::Generate {
+        // A description straight from a client, not from a model reply: its
+        // `args` are not echoed, because nothing vouches for their shape.
+        w.gen = true;
+        w.gen_echo = false;
+        w.gen_desc.clear();
+        for b in w.job_text.as_bytes().iter().take(coach_core::tool::DESC_BYTES) {
+            w.gen_desc.push_byte(coach_core::tool::sanitise(*b));
         }
-        if w.scanner.malformed && w.scanner.text.is_empty() && w.scanner.n_calls == 0 {
-            publish(turn, "The coach sent something I could not read.", "");
-            return;
-        }
-        for b in w.scanner.text.as_bytes().iter().take(REPLY_BYTES) {
-            text.push_byte(*b);
-        }
-        // Validate and apply, in the order the model emitted them.
-        for i in 0..w.scanner.n_calls {
-            let call = w.scanner.calls[i];
-            let mut result: FixedStr<{ coach_core::render::RESULT_BYTES }> = FixedStr::new();
-            match validate(&call) {
-                Ok(action) => {
-                    // THE SAME CLAMPED VALUE IS DESCRIBED AND APPLIED. One
-                    // rendering, so what the user is told and what the belt was
-                    // asked for cannot diverge — WHICH REQUIRES EVERY ACTION TO
-                    // HAVE A FAILURE BRANCH. `describe` runs first and `apply`
-                    // overrides it only on failure, so an action that cannot
-                    // report failure reports success unconditionally. That is
-                    // exactly what `stop_treadmill` did: it said "treadmill
-                    // stopped" for a manually commanded belt it never touched.
-                    describe(&action, &mut result);
-                    if let Action::GenerateWorkout(d) = action {
-                        pending_gen = Some((d, call.args));
-                        continue; // its entry is pushed with its OUTCOME, below
-                    }
-                    // A DEFERRED COMMAND MAY HAVE GONE STALE: `apply` checks
-                    // `accepted` against the device's stop epoch.
-                    if let Some(why) = apply(&action, accepted) {
-                        result = FixedStr::from_str_truncating(why);
-                    }
-                }
-                Err(r) => result = FixedStr::from_str_truncating(r.message()),
-            }
-            // `push_call` — not `push` — because the decision about whether the
-            // argument object may be echoed verbatim is `ToolCall::is_intact()`,
-            // and it belongs next to the flags that set it rather than at each
-            // call site.
-            actions.push_call(&call, result.as_str());
-        }
-        if w.scanner.too_many_calls {
-            actions.push(
-                "ignored",
-                None,
-                "the coach asked for more changes than one turn may make",
-            );
-        }
+    } else if !ask(w, job, turn, accepted, started) {
+        return;
     }
 
-    // The generation is a SECOND call and happens outside the borrow above so
-    // the work buffers can be reused for it.
-    if let Some((desc, args)) = pending_gen {
-        let outcome = generate(desc.as_str(), &url, key_hdr.as_ref(), started);
-        // `Some(&args)`: this call reached `validate` and was ACCEPTED, and
-        // `validate` refuses anything that is not `is_intact()`, so the object
-        // is balanced by the same predicate `push_call` uses.
-        actions.push("generate_workout", Some(&args), outcome);
+    // The generation is a SECOND call, made once the reply's own loop is done
+    // with the scanner, which it reuses.
+    if w.gen {
+        let outcome = generate(w, started);
+        let args = if w.gen_echo { Some(&w.gen_args) } else { None };
+        // `Some(&args)` only when this call reached `validate` from a model
+        // reply and was ACCEPTED, and `validate` refuses anything that is not
+        // `is_intact()`, so the object is balanced by the same predicate
+        // `push_call` uses.
+        w.actions.push("generate_workout", args, outcome);
     }
 
-    // COMMITTED ONLY NOW. Nothing was written to the ring while the turn could
-    // still fail — see `coach_core::hist` for why a ring cannot be rolled back.
-    {
-        let mut w = lock(&WORK);
+    // COMMITTED ONLY NOW, and only for a conversation. Nothing was written to
+    // the ring while the turn could still fail — see `coach_core::hist` for
+    // why a ring cannot be rolled back.
+    if job == Job::Chat {
+        let msg = truncated(w.job_text.as_str(), req::MSG_BYTES);
         w.history.push(Role::User, msg);
-        if !text.is_empty() {
-            w.history.push(Role::Model, text.as_str());
+        if !w.text.is_empty() {
+            w.history.push(Role::Model, w.text.as_str());
         }
     }
-    publish(turn, text.as_str(), actions.as_str());
+    publish(turn, w.text.as_str(), w.actions.as_str());
+}
+
+/// The model round trip of a Chat or Extract job: build, post, read, apply.
+/// Returns false when it has already published a failure.
+///
+/// A FRAME OF ITS OWN (see `STACK_BYTES`): the request builders and the
+/// state line inline into whoever calls them, and in `turn_impl` they sat
+/// under the generation's parse as well.
+#[inline(never)]
+fn ask(w: &mut Work, job: Job, turn: u32, accepted: control::StopEpoch, started: Micros) -> bool {
+    let built = if job == Job::Chat {
+        render_state_line(&mut w.state);
+        let msg = truncated(w.job_text.as_str(), req::MSG_BYTES);
+        req::build_chat(&mut w.req[..], &w.history, w.state.as_str(), msg)
+    } else {
+        req::build_extract(&mut w.req[..], w.job_text.as_str(), w.job_aux.as_str())
+    };
+    let Some(n) = built else {
+        // Cannot happen without a cap changing (the worst case is a
+        // compile-time assertion), and is still handled: a truncated body
+        // would cost a round trip to be told it was invalid.
+        publish(turn, "I could not put that message together.", "");
+        return false;
+    };
+    w.scanner.reset();
+    let key = if w.send_key { Some(&w.key) } else { None };
+    let outcome = post(w.url.as_str(), key, &w.req[..n], &mut w.scanner, started);
+    match outcome {
+        Err(e) => {
+            // NAMES THE FAILURE, NOT THE ENDPOINT AND NEVER THE KEY.
+            logw!("coach: turn {} failed (err {})", turn, e);
+            publish(turn, "I could not reach the coach just now.", "");
+            return false;
+        }
+        Ok(status) if !(200..300).contains(&status) => {
+            logw!("coach: turn {} answered {}", turn, status);
+            publish(turn, "The coach service turned that request down.", "");
+            return false;
+        }
+        Ok(_) => {}
+    }
+    if w.scanner.malformed && w.scanner.text.is_empty() && w.scanner.n_calls == 0 {
+        publish(turn, "The coach sent something I could not read.", "");
+        return false;
+    }
+    if job == Job::Chat {
+        for b in w.scanner.text.as_bytes().iter().take(REPLY_BYTES) {
+            w.text.push_byte(*b);
+        }
+    }
+    // An extraction's prose is the model talking to itself about a
+    // narration; only its calls mean anything, so its text is dropped.
+    apply_calls(w, accepted, job == Job::Extract);
+    true
+}
+
+/// `s` cut to at most `n` bytes on a character boundary.
+fn truncated(s: &str, n: usize) -> &str {
+    if s.len() <= n {
+        return s;
+    }
+    let mut end = n;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Validate and apply the reply's tool calls, in the order the model emitted
+/// them. A `generate_workout` is DEFERRED into `w.gen`.
+///
+/// `exclude_done`: an extraction's `already_executed` list (in `w.job_aux`)
+/// is ENFORCED here, not left to the prompt — a model that ignored the
+/// sentence and returned the `skip_interval` Live already made would skip a
+/// second interval.
+#[inline(never)]
+fn apply_calls(w: &mut Work, accepted: control::StopEpoch, exclude_done: bool) {
+    for i in 0..w.scanner.n_calls {
+        let call = &w.scanner.calls[i];
+        let mut result: FixedStr<{ coach_core::render::RESULT_BYTES }> = FixedStr::new();
+        if exclude_done && req::is_listed(w.job_aux.as_str(), call.name.as_str()) {
+            w.actions
+                .push_call(call, "already done by the voice assistant, so not repeated");
+            continue;
+        }
+        match validate(call) {
+            Ok(action) => {
+                // THE SAME CLAMPED VALUE IS DESCRIBED AND APPLIED. One
+                // rendering, so what the user is told and what the belt was
+                // asked for cannot diverge — WHICH REQUIRES EVERY ACTION TO
+                // HAVE A FAILURE BRANCH. `describe` runs first and `apply`
+                // overrides it only on failure, so an action that cannot
+                // report failure reports success unconditionally. That is
+                // exactly what `stop_treadmill` did: it said "treadmill
+                // stopped" for a manually commanded belt it never touched.
+                describe(&action, &mut result);
+                if let Action::GenerateWorkout(d) = action {
+                    // Its entry is pushed with its OUTCOME, after the loop.
+                    w.gen = true;
+                    w.gen_echo = true;
+                    w.gen_desc = d;
+                    w.gen_args = call.args;
+                    continue;
+                }
+                // A DEFERRED COMMAND MAY HAVE GONE STALE: `apply` checks
+                // `accepted` against the device's stop epoch.
+                if let Some(why) = apply(&action, accepted) {
+                    result = FixedStr::from_str_truncating(why);
+                }
+            }
+            Err(r) => result = FixedStr::from_str_truncating(r.message()),
+        }
+        // `push_call` — not `push` — because the decision about whether the
+        // argument object may be echoed verbatim is `ToolCall::is_intact()`,
+        // and it belongs next to the flags that set it rather than at each
+        // call site.
+        w.actions.push_call(call, result.as_str());
+    }
+    if w.scanner.too_many_calls {
+        w.actions.push(
+            "ignored",
+            None,
+            "the coach asked for more changes than one turn may make",
+        );
+    }
 }
 
 /// Apply one already-clamped action. Returns an override message when the
@@ -587,12 +936,13 @@ fn turn_impl(turn: u32, msg: &str, accepted: control::StopEpoch) {
 /// command never mints a lease (`control::hold_lease`), and on a Stop having
 /// ended the program.
 ///
-/// NEVER INLINED: `turn_impl` is inlined into `run`, and the generation path
-/// (`generate` -> `post` -> `parse_program`) runs from that same frame after
-/// the apply loop. Folded in, every lock guard and plan `apply` holds would be
-/// reserved underneath the deepest call this task makes, against a fixed
-/// `STACK_BYTES`; a QEMU run of the generation scenario hit
-/// `stack overflow in task coach` with it inlined.
+/// CALLED FROM TWO PLACES: the coach task (a model reply's calls, fenced on
+/// the epoch the job was queued in) and `POST /api/tool` on the httpd worker
+/// (fenced on the epoch read as the request arrived). Neither holds a lock
+/// when it calls this; this takes `program` then `guarded`, never the reverse.
+///
+/// NEVER INLINED, so its lock guards and plans are never reserved underneath
+/// the deepest call the coach task makes (see `STACK_BYTES`).
 #[inline(never)]
 fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> {
     // The precheck every action gets. Motion repeats it atomically with the
@@ -682,6 +1032,12 @@ fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> 
         }
         Action::SkipInterval => {
             let mut p = lock(&crate::CTX.program);
+            // REPEATED UNDER THE PROGRAM LOCK (program then guarded): a Stop
+            // and a fresh Start between the precheck and here would otherwise
+            // let this Skip advance a workout it was never about.
+            if let Some(why) = stale_now(action, accepted) {
+                return Some(why);
+            }
             if !p.running() {
                 return Some("no workout is running");
             }
@@ -696,6 +1052,19 @@ fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> 
                 None
             } else {
                 Some("no workout is running")
+            }
+        }
+        // THE RECORDS TIER'S OWN LOAD (`POST /api/workouts/{id}/load`'s
+        // path), then — only when asked, and only through the Start branch
+        // above with its own fence — a start.
+        Action::LoadWorkout { id, start } => {
+            if !crate::net::records::load_saved_workout(id.as_str()) {
+                return Some("I could not find a saved workout by that name");
+            }
+            if *start {
+                apply(&Action::StartWorkout, accepted)
+            } else {
+                None
             }
         }
         // Handled by the caller: it is a second model call, not a local effect.
@@ -781,75 +1150,112 @@ fn disarm_entry_fence() -> Option<&'static str> {
 /// Loaded, NOT started: the Pi's `generate_workout` does not start either, and
 /// a belt that starts because a sentence was ambiguous is not a thing this
 /// device will do.
-fn generate(
-    description: &str,
-    url: &FixedStr<MAX_URL>,
-    key: Option<&FixedStr<MAX_KEY>>,
-    started: Micros,
-) -> &'static str {
-    let mut w = lock(&WORK);
-    let built = {
-        let Work { req: buf, .. } = &mut *w;
-        req::build_program(&mut buf[..], description)
-    };
-    let Some(n) = built else {
-        return "I could not put that workout request together";
-    };
-    w.scanner.reset();
-    let outcome = {
-        let Work {
-            scanner, req: buf, ..
-        } = &mut *w;
-        post(url.as_str(), key, &buf[..n], scanner, started)
-    };
-    match outcome {
-        Err(_) => return "I could not reach the coach to build that workout",
-        Ok(s) if !(200..300).contains(&s) => {
-            return "the coach service turned the workout request down"
-        }
-        Ok(_) => {}
+///
+/// THE STACK SHAPE IS DELIBERATE (see `STACK_BYTES`). `parse_program` and the
+/// `Program::new` under it are ~4.3 KB of frames on their own (measured), and
+/// a `Program` held BY VALUE here — the parse result, its salvage re-parse,
+/// the moved binding, the copy into `load` — made this frame 4 KB on top of
+/// them. So nothing here holds a `Program`: [`parse_into`] writes it straight
+/// into `w.landing`, and [`install`] moves it into the engine from a frame
+/// that is not underneath the parse.
+#[inline(never)]
+fn generate(w: &mut Work, started: Micros) -> &'static str {
+    if let Some(why) = fetch_program(w, started) {
+        return why;
     }
 
     // Truncation repair — `program_engine.generate_program`'s brace salvage.
     // Tried ONLY after the honest parse has failed, so a well-formed reply is
     // never "repaired".
-    let mut program = program_core::json::parse_program(w.scanner.text.as_bytes());
-    if program.is_err() && salvage::repair_program(&mut w.scanner.text) {
-        program = program_core::json::parse_program(w.scanner.text.as_bytes());
+    w.landing = None;
+    if !parse_into(w.scanner.text.as_bytes(), &mut w.landing) && repair(&mut w.scanner.text) {
+        parse_into(w.scanner.text.as_bytes(), &mut w.landing);
     }
-    let Ok(program) = program else {
+    let Some(program) = w.landing.as_ref() else {
         return "the coach did not send a workout I could use";
     };
-    drop(w);
 
     // History write BEFORE the program lock, exactly as `net::program` does it,
     // so a 4 KB sector erase never sits inside the section the interval
     // executor contends for.
-    let history_id = crate::net::records::record_loaded(&program, description);
-    let mut p = lock(&crate::CTX.program);
-    match history_id.as_ref() {
-        Some(id) => crate::net::session::set_current(id),
-        None => crate::net::session::set_current(&safety_core::FixedStr::new()),
-    }
-    // Loading over a RUNNING program stops it first, belt and all — the same
-    // rule `POST /api/program/load` follows, and for the same reason: a moving
-    // belt under a program that no longer exists is not a state this device
-    // will hold.
-    let stop = p.stop();
-    let stopping = !stop.is_empty();
-    p.load(program);
-    drop(p);
-    if stopping {
-        let _ = drive(stop, true);
-    }
+    let history_id = crate::net::records::record_loaded(program, w.gen_desc.as_str());
+    install(&mut w.landing, history_id.as_ref());
     "workout ready — say start when you are"
 }
 
-/// The device-state sentence handed to the model. NO WALL-CLOCK TIME: this
-/// device has no RTC and no SNTP, so the only time it can honestly offer is the
-/// running session's own elapsed tick.
+/// The salvage, in a frame of its own: it rebuilds the text through a
+/// full-size `FixedStr` copy (~2 KB), which must be gone before the parse.
+#[inline(never)]
+fn repair(text: &mut FixedStr<{ coach_core::scan::TEXT_BYTES }>) -> bool {
+    salvage::repair_program(text)
+}
+
+/// The generation round trip, in a frame of its own so the request builder
+/// is not underneath the parse. `Some(reason)` on failure.
+#[inline(never)]
+fn fetch_program(w: &mut Work, started: Micros) -> Option<&'static str> {
+    let Some(n) = req::build_program(&mut w.req[..], w.gen_desc.as_str()) else {
+        return Some("I could not put that workout request together");
+    };
+    w.scanner.reset();
+    let key = if w.send_key { Some(&w.key) } else { None };
+    match post(w.url.as_str(), key, &w.req[..n], &mut w.scanner, started) {
+        Err(_) => Some("I could not reach the coach to build that workout"),
+        Ok(s) if !(200..300).contains(&s) => {
+            Some("the coach service turned the workout request down")
+        }
+        Ok(_) => None,
+    }
+}
+
+/// `parse_program` into `slot`, so the caller's frame holds no `Program`.
+#[inline(never)]
+fn parse_into(text: &[u8], slot: &mut Option<program_core::model::Program>) -> bool {
+    match program_core::json::parse_program(text) {
+        Ok(p) => {
+            *slot = Some(p);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Move the landed program into the engine, as `POST /api/program/load` does.
+#[inline(never)]
+fn install(
+    slot: &mut Option<program_core::model::Program>,
+    history_id: Option<&FixedStr<{ program_core::record::MAX_ID }>>,
+) {
+    let Some(program) = slot.take() else {
+        return;
+    };
+    let mut p = lock(&crate::CTX.program);
+    // Loading over a RUNNING program stops it first, belt and all — the same
+    // rule `POST /api/program/load` follows, and for the same reason: a moving
+    // belt under a program that no longer exists is not a state this device
+    // will hold. DRIVEN UNDER THE PROGRAM LOCK, before the load, as
+    // `records::install` does (`drive`'s own contract): driven after the lock
+    // was dropped, a Start landing in between could be zeroed and released by
+    // the OLD program's stop plan while the new one reported itself running.
+    let stop = p.stop();
+    if !stop.is_empty() {
+        let _ = drive(stop, true);
+    }
+    match history_id {
+        Some(id) => crate::net::session::set_current(id),
+        None => crate::net::session::set_current(&safety_core::FixedStr::new()),
+    }
+    p.load(program);
+}
+
+/// The device-state sentence handed to the model (`coach_core::state`). NO
+/// WALL-CLOCK TIME: this device has no RTC and no SNTP, so the only times it
+/// can honestly offer are the ones the session counted.
+///
+/// Three locks, taken one after another and NEVER nested (`guarded`, then the
+/// heart-rate state, then `program`), so this adds no lock-order pair.
 fn render_state_line(out: &mut FixedStr<{ req::STATE_BYTES }>) {
-    use core::fmt::Write;
+    use coach_core::state::{Program as P, Running, Snapshot};
     let (speed, incline) = {
         let g = lock(&crate::CTX.guarded);
         (
@@ -857,31 +1263,47 @@ fn render_state_line(out: &mut FixedStr<{ req::STATE_BYTES }>) {
             g.controller.incline_half_percent().get(),
         )
     };
-    let p = lock(&crate::CTX.program);
-    let _ = write!(
-        out,
-        "Right now: belt {}.{} mph, incline {}.{}%.",
-        speed / 10,
-        speed % 10,
-        incline / 2,
-        if incline % 2 == 0 { 0 } else { 5 }
-    );
-    if p.running() {
-        let _ = write!(
-            out,
-            " A workout is {}, on interval {} of {}, {}s elapsed in this session.",
-            if p.paused() { "paused" } else { "running" },
-            p.current_interval() + 1,
-            p.program().map(|x| x.len()).unwrap_or(0),
-            p.total_elapsed()
-        );
-    } else if p.program().is_some() {
-        let _ = write!(out, " A workout is loaded but not started.");
+    let reading = crate::hr::with(|s| s.reading);
+    let heart_rate = if reading.is_displayable() {
+        Some(reading.bpm)
     } else {
-        let _ = write!(out, " No workout is loaded.");
-    }
+        None
+    };
+    let p = lock(&crate::CTX.program);
+    let program = match p.program() {
+        Some(prog) if p.running() => {
+            let cur = p.current_interval();
+            let iv = prog.intervals().get(cur);
+            P::Running(Running {
+                paused: p.paused(),
+                interval: cur,
+                intervals: prog.len(),
+                interval_name: iv.map(|i| i.name.as_str()).unwrap_or(""),
+                interval_remaining_s: iv.map(|i| i64::from(i.duration_s())).unwrap_or(0)
+                    - p.interval_elapsed(),
+                elapsed_s: p.total_elapsed(),
+                remaining_s: p.total_duration() - p.total_elapsed(),
+            })
+        }
+        Some(_) => P::Loaded,
+        None => P::None,
+    };
+    coach_core::state::render(
+        &Snapshot {
+            speed_tenths: speed,
+            incline_half: incline,
+            heart_rate,
+            program,
+        },
+        out,
+    );
 }
 
+/// Publish a finished turn.
+///
+/// IN PLACE, with no temporary: `r.actions = FixedStr::from_str_truncating(..)`
+/// built a ~1.6 KB `FixedStr` on this frame and moved it, which made `publish`
+/// a 3.3 KB frame on top of `run`'s — the deepest path the task had, measured.
 fn publish(turn: u32, text: &str, actions: &str) {
     let mut r = lock(&REPLY);
     r.turn = turn;
@@ -892,14 +1314,117 @@ fn publish(turn: u32, text: &str, actions: &str) {
     for b in text.as_bytes() {
         r.text.push_byte(coach_core::tool::sanitise(*b));
     }
-    r.actions = FixedStr::from_str_truncating(actions);
+    r.actions.clear();
+    r.actions.push_str(actions);
+}
+
+// ---------------------------------------------------------------------------
+// The token mint.
+// ---------------------------------------------------------------------------
+
+/// A response sink that keeps the first bytes of a small reply. The token
+/// response is a few hundred bytes; anything past the buffer is dropped and
+/// `parse_token` then refuses the truncated object.
+struct Capture<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl Sink for Capture<'_> {
+    fn take(&mut self, chunk: &[u8]) {
+        let room = self.buf.len() - self.len;
+        let n = chunk.len().min(room);
+        self.buf[self.len..self.len + n].copy_from_slice(&chunk[..n]);
+        self.len += n;
+    }
+    fn done(&mut self) {}
+}
+
+/// Bytes of a mint response we keep. Well over a real one.
+const MINT_CAPTURE_BYTES: usize = 1024;
+
+/// Mint one ephemeral Live token and cache it. On the coach task, never on
+/// httpd. THE TOKEN IS NEVER LOGGED, and neither is the key: the lines below
+/// say whether, never what.
+#[inline(never)]
+fn mint_token() {
+    let started = crate::CTX.clock.now();
+    // Read BEFORE the configuration is copied, so a change racing this mint
+    // can only orphan it, never be missed.
+    let gen = lock(&TOKEN).config_gen;
+    let mut guard = lock(&WORK);
+    let w = &mut *guard;
+    load_turn_config(w);
+    if !coach_core::token::endpoint_for(w.url.as_str(), &mut w.mint_url) {
+        lock(&TOKEN).failed_at = Some(started);
+        return;
+    }
+    // The key goes only where `key_allowed` says, exactly as for a turn: the
+    // DERIVED mint URL of the pinned chat URL is the pinned host.
+    let send_key = key_allowed(w.mint_url.as_str()) && !w.key.is_empty();
+    if !send_key && key_allowed(w.mint_url.as_str()) {
+        return;
+    }
+    let key = if send_key { Some(&w.key) } else { None };
+    let mut cap = Capture {
+        buf: &mut w.req[..MINT_CAPTURE_BYTES],
+        len: 0,
+    };
+    let outcome = post(
+        w.mint_url.as_str(),
+        key,
+        coach_core::token::TOKEN_REQUEST.as_bytes(),
+        &mut cap,
+        started,
+    );
+    let got = cap.len;
+    let now = crate::CTX.clock.now();
+    let mut minted: FixedStr<{ coach_core::token::TOKEN_BYTES }> = FixedStr::new();
+    let ok = matches!(outcome, Ok(s) if (200..300).contains(&s))
+        && coach_core::token::parse_token(&w.req[..got], &mut minted);
+    let mut t = lock(&TOKEN);
+    if t.config_gen != gen {
+        // The key or endpoint changed while this was in flight: whatever it
+        // brought back belongs to the old configuration.
+        return;
+    }
+    if ok {
+        t.token = minted;
+        t.minted_at = started;
+        t.failed_at = None;
+        drop(t);
+        logi!("coach: live token ready");
+    } else {
+        t.failed_at = Some(now);
+        drop(t);
+        match outcome {
+            Err(e) => logw!("coach: live token mint failed (err {})", e),
+            Ok(s) => logw!("coach: live token mint answered {}", s),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // The HTTP client. The ONLY FFI in this file.
 // ---------------------------------------------------------------------------
 
-/// POST `body`, stream the response through `scanner`, return the status code.
+/// Where a streamed response goes: the reply scanner for a model call, a small
+/// capture buffer for a token mint. Both are bounded by their own caps.
+trait Sink {
+    fn take(&mut self, chunk: &[u8]);
+    fn done(&mut self);
+}
+
+impl Sink for ReplyScanner {
+    fn take(&mut self, chunk: &[u8]) {
+        self.push_all(chunk);
+    }
+    fn done(&mut self) {
+        self.finish_stream();
+    }
+}
+
+/// POST `body`, stream the response through `sink`, return the status code.
 ///
 /// Streaming rather than `esp_http_client_perform`: `perform` hands the whole
 /// body to a callback (or buffers it), and the whole body is a remote server's
@@ -910,7 +1435,7 @@ fn post(
     url: &str,
     key: Option<&FixedStr<MAX_KEY>>,
     body: &[u8],
-    scanner: &mut ReplyScanner,
+    sink: &mut dyn Sink,
     started: Micros,
 ) -> Result<i32, i32> {
     // Both must be NUL-terminated for the C API, and both are bounded.
@@ -948,7 +1473,7 @@ fn post(
     if client.is_null() {
         return Err(sys::ESP_FAIL);
     }
-    let rc = post_inner(client, key.map(|_| &key_c), body, scanner, started);
+    let rc = post_inner(client, key.map(|_| &key_c), body, sink, started);
     // SAFETY: `client` is the live handle from `init`, used for the last time
     // here. `cleanup` closes the connection and frees IDF's own state.
     unsafe {
@@ -962,7 +1487,7 @@ fn post_inner(
     client: sys::esp_http_client_handle_t,
     key_c: Option<&[u8; MAX_KEY + 1]>,
     body: &[u8],
-    scanner: &mut ReplyScanner,
+    sink: &mut dyn Sink,
     started: Micros,
 ) -> Result<i32, i32> {
     // SAFETY: `client` is live; both arguments are NUL-terminated byte strings
@@ -1062,13 +1587,13 @@ fn post_inner(
         if n <= 0 {
             break;
         }
-        scanner.push_all(&chunk[..n as usize]);
+        sink.take(&chunk[..n as usize]);
         total += n as usize;
         if total >= MAX_RESPONSE_BYTES {
             break;
         }
     }
-    scanner.finish_stream();
+    sink.done();
     Ok(status)
 }
 
@@ -1143,47 +1668,27 @@ fn chat_post_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         );
     };
 
-    // ONE guard. `lock(&CONFIG).key... && key_allowed(lock(&CONFIG).url...)`
-    // takes the same non-reentrant mutex twice in one expression, and the first
-    // temporary is still alive when the second is taken — a self-deadlock on
-    // the httpd worker, which is every request on the device including Stop.
-    let unconfigured = {
-        let cfg = lock(&CONFIG);
-        cfg.key.is_empty() && key_allowed(cfg.url.as_str())
-    };
-    if unconfigured {
-        return respond(
-            req,
-            c"200 OK",
-            br#"{"text":"The coach is not set up on this machine yet.","actions":[],"pending":false,"turn":0}"#,
-        );
-    }
-
-    // THE EPOCH THIS MESSAGE IS ASKED IN, read before MAILBOX is taken (no
-    // guarded-inside-MAILBOX nesting). Reading it a moment early is the
-    // conservative direction: a Stop in between makes the turn stale.
-    let accepted = {
-        let g = lock(&crate::CTX.guarded);
-        control::stop_epoch(&g)
-    };
-    let turn = {
-        let mut m = lock(&MAILBOX);
-        if m.queued.is_some() || m.in_flight != 0 {
-            // ONE turn in flight, by construction. Queueing would make memory a
-            // function of how fast somebody types, and a queue of stale
-            // questions answered minutes later is worse than a refusal.
+    // `configured()` takes CONFIG ONCE: `lock(&CONFIG).key... &&
+    // key_allowed(lock(&CONFIG).url...)` took the same non-reentrant mutex
+    // twice in one expression, a self-deadlock on the httpd worker, which is
+    // every request on the device including Stop.
+    let turn = match enqueue(Job::Chat, text, "") {
+        Ok(t) => t,
+        Err(Refused::Unconfigured) => {
+            return respond(
+                req,
+                c"200 OK",
+                br#"{"text":"The coach is not set up on this machine yet.","actions":[],"pending":false,"turn":0}"#,
+            )
+        }
+        Err(Refused::Busy) => {
+            // ONE turn in flight, by construction (see `enqueue`).
             return respond(
                 req,
                 c"429 Too Many Requests",
                 br#"{"ok":false,"text":"I am still working on the last one.","actions":[]}"#,
-            );
+            )
         }
-        let t = m.next_turn;
-        m.next_turn = m.next_turn.wrapping_add(1).max(1);
-        m.queued = Some(FixedStr::from_str_truncating(text));
-        m.queued_turn = t;
-        m.queued_epoch = accepted;
-        t
     };
 
     // AND THAT IS THE WHOLE HANDLER. The worker is free from here; the round
@@ -1367,6 +1872,7 @@ fn config_post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
         let ok = store(NVS_KEY_API, text);
         if ok {
             lock(&CONFIG).key = FixedStr::from_str_truncating(text);
+            invalidate_token();
         }
         // NOTHING ABOUT THE VALUE IS RETURNED OR LOGGED — not an echo, not a
         // length, not a masked prefix.
@@ -1395,6 +1901,7 @@ fn config_post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
     let ok = store(NVS_KEY_URL, text);
     if ok {
         lock(&CONFIG).url = FixedStr::from_str_truncating(text);
+        invalidate_token();
     }
     let pinned = key_allowed(text);
     // SAYS WHETHER THE KEY WILL BE SENT, because that is the consequence the
@@ -1420,13 +1927,266 @@ fn config_post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
     )
 }
 
+// ---------------------------------------------------------------------------
+// The voice surface: GET /api/config, POST /api/tool,
+// POST /api/voice/extract-intent, POST /api/program/generate.
+// ---------------------------------------------------------------------------
+
+/// SAFETY: `req` is a live IDF request pointer valid for the call; nothing
+/// derived from it is retained.
+unsafe extern "C" fn app_config_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    app_config_impl(req)
+}
+
+/// SAFETY: as above.
+unsafe extern "C" fn tool_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    tool_impl(req)
+}
+
+/// SAFETY: as above.
+unsafe extern "C" fn extract_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    extract_impl(req)
+}
+
+/// SAFETY: as above.
+unsafe extern "C" fn generate_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    generate_impl(req)
+}
+
+/// The `GET /api/config` body. STATIC rather than on the httpd stack (~3.4 KB),
+/// and only the httpd worker ever takes it — there is one worker.
+static CONFIG_OUT: Mutex<FixedStr<{ coach_core::render::CONFIG_BYTES }>> =
+    Mutex::new(FixedStr::new());
+
+const _: () = assert!(
+    CHAT_MODEL.len() <= coach_core::render::MODEL_ID_BYTES
+        && LIVE_MODEL.len() <= coach_core::render::MODEL_ID_BYTES
+        && LIVE_VOICE.len() <= coach_core::render::VOICE_BYTES,
+    "a model id or voice outgrew the /api/config body's derivation"
+);
+
+/// `GET /api/config` — what the voice client needs to open Gemini Live.
+///
+/// WAITS FOR NOTHING. The token is whatever the coach task already minted;
+/// when none is fresh this answers `""` with `token_pending:true` and the
+/// coach mints one for the next fetch (see [`TOKEN_WARM`]). The DEVICE KEY is
+/// never in this body: `render::config` is not given it.
+fn app_config_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    if crate::net::api::reject_unexpected_body(req) {
+        return sys::ESP_OK;
+    }
+    let mut token: FixedStr<{ coach_core::token::TOKEN_BYTES }> = FixedStr::new();
+    let ready = configured();
+    if ready {
+        take_token(crate::CTX.clock.now(), &mut token);
+    }
+    let mut out = lock(&CONFIG_OUT);
+    coach_core::render::config(
+        &mut out,
+        token.as_str(),
+        ready && token.is_empty(),
+        CHAT_MODEL,
+        LIVE_MODEL,
+        LIVE_VOICE,
+    );
+    respond(req, c"200 OK", out.as_bytes())
+}
+
+/// Largest `POST /api/tool` body: a 192-byte `args` object, the name, and a
+/// free-text `context` the device reads past.
+const TOOL_BODY_BYTES: usize = 1024;
+
+/// `POST /api/tool` — one tool call from the voice client, the Pi's
+/// `_exec_fn`: parse, [`validate`] (the same gate and the same clamps as a
+/// model reply — out-of-range speed CLAMPS to 12 mph), then the same
+/// [`apply`] the coach task uses. Motion therefore goes through
+/// `program::route_motion` with the epoch fence; Stop through `drive_stop`.
+///
+/// Applied HERE, on the httpd worker: every branch of `apply` is a
+/// microseconds-long locked transaction, like the program endpoints. The one
+/// call that is a network round trip, `generate_workout`, is queued for the
+/// coach task instead and answers 202.
+///
+/// `context` (why the client called it) is NOT logged or stored: it is the
+/// user's words.
+fn tool_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    // THE EPOCH THE REQUEST ARRIVED IN, read before the body: a Stop (BLE, or
+    // a console takeover) that lands while the body is still being received
+    // makes this call stale rather than letting it command after the Stop.
+    let accepted = {
+        let g = lock(&crate::CTX.guarded);
+        control::stop_epoch(&g)
+    };
+    let mut body = [0u8; TOOL_BODY_BYTES];
+    let Some(n) = read_body_into(req, &mut body) else {
+        return sys::ESP_OK; // already answered
+    };
+    let call = match coach_core::tool::call_from_request(&body[..n]) {
+        Ok(c) => c,
+        Err(coach_core::Reject::MissingArg) => {
+            return respond(
+                req,
+                c"400 Bad Request",
+                br#"{"ok":false,"error":"missing tool name"}"#,
+            )
+        }
+        Err(r) => return tool_answer(req, c"200 OK", false, r.message()),
+    };
+    let action = match validate(&call) {
+        Ok(a) => a,
+        Err(r) => return tool_answer(req, c"200 OK", false, r.message()),
+    };
+    if let Action::GenerateWorkout(d) = action {
+        return match enqueue(Job::Generate, d.as_str(), "") {
+            Ok(_) => tool_answer(
+                req,
+                c"202 Accepted",
+                true,
+                "building a workout; it will be loaded when it is ready",
+            ),
+            Err(Refused::Busy) => tool_answer(
+                req,
+                c"200 OK",
+                false,
+                "the coach is busy with another request; try again",
+            ),
+            Err(Refused::Unconfigured) => tool_answer(
+                req,
+                c"200 OK",
+                false,
+                "the coach is not set up on this machine yet",
+            ),
+        };
+    }
+    // Fenced on the arrival epoch above: a Stop since then wins.
+    let mut result: FixedStr<{ coach_core::render::RESULT_BYTES }> = FixedStr::new();
+    describe(&action, &mut result);
+    let refused = apply(&action, accepted);
+    crate::net::ws::request_push();
+    match refused {
+        Some(why) => tool_answer(req, c"200 OK", false, why),
+        None => tool_answer(req, c"200 OK", true, result.as_str()),
+    }
+}
+
+/// `{"ok":true,"result":"..."}` or `{"ok":false,"error":"..."}` — the Pi's
+/// `/api/tool` shape, which `FunctionBridge` reads.
+fn tool_answer(
+    req: *mut sys::httpd_req_t,
+    status: &core::ffi::CStr,
+    ok: bool,
+    text: &str,
+) -> sys::esp_err_t {
+    let mut s: FixedStr<256> = FixedStr::new();
+    s.push_str(if ok {
+        r#"{"ok":true,"result":""#
+    } else {
+        r#"{"ok":false,"error":""#
+    });
+    for b in text.bytes().take(192) {
+        s.push_byte(coach_core::tool::sanitise(b));
+    }
+    s.push_str(r#""}"#);
+    respond(req, status, s.as_bytes())
+}
+
+/// Largest extract-intent body: the narration (cut to `req::JOB_BYTES` at
+/// ingest, not refused) and the `already_executed` list.
+const EXTRACT_BODY_BYTES: usize = 2048;
+
+/// `POST /api/voice/extract-intent` — the voice fallback for a Live turn that
+/// narrated a change instead of calling the tool.
+///
+/// QUEUED, answered 202: recovering the intent is a model call, and the
+/// httpd worker waits for nothing. The extracted calls are validated,
+/// fenced and applied on the coach task exactly like a chat reply's, and the
+/// result arrives as a `coach` frame on `/ws` (and at `GET /api/chat`) under
+/// the returned `turn`. The 202 body is `ExtractIntentResponse`'s shape
+/// (`actions`, `text`), so an unchanged client decodes it.
+fn extract_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    // A static would serve as well; 2 KB on the 20 KB httpd stack is inside
+    // `HTTPD_STACK_BYTES`'s stated headroom and keeps this handler simple.
+    let mut body = [0u8; EXTRACT_BODY_BYTES];
+    let Some(n) = read_body_into(req, &mut body) else {
+        return sys::ESP_OK;
+    };
+    let mut text: FixedStr<{ req::JOB_BYTES }> = FixedStr::new();
+    if !coach_core::json::string_member(&body[..n], b"text", &mut text) || text.is_empty() {
+        return respond(
+            req,
+            c"400 Bad Request",
+            br#"{"actions":[],"text":"","error":"missing text"}"#,
+        );
+    }
+    let mut already: FixedStr<{ req::ALREADY_BYTES }> = FixedStr::new();
+    req::already_executed(&body[..n], &mut already);
+    match enqueue(Job::Extract, text.as_str(), already.as_str()) {
+        Ok(turn) => {
+            let mut s: FixedStr<96> = FixedStr::new();
+            s.push_str(r#"{"actions":[],"text":"","pending":true,"turn":"#);
+            s.push_i64(turn as i64);
+            s.push_str("}");
+            respond(req, c"202 Accepted", s.as_bytes())
+        }
+        Err(Refused::Busy) => respond(
+            req,
+            c"429 Too Many Requests",
+            br#"{"actions":[],"text":"I am still working on the last one."}"#,
+        ),
+        Err(Refused::Unconfigured) => respond(
+            req,
+            c"200 OK",
+            br#"{"actions":[],"text":"The coach is not set up on this machine yet."}"#,
+        ),
+    }
+}
+
+/// `POST /api/program/generate` — `{"prompt":"..."}`, the Pi's
+/// `generate_program` + load. QUEUED and answered 202 for the same reason as
+/// everything else here; the workout is LOADED (not started) through the same
+/// path as the coach's `generate_workout`, so it shows up in the `program`
+/// frame, in history, and as a `coach` frame under the returned `turn`.
+fn generate_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    let mut body = [0u8; CHAT_BODY_BYTES];
+    let Some(n) = read_body_into(req, &mut body) else {
+        return sys::ESP_OK;
+    };
+    let mut prompt: FixedStr<{ coach_core::tool::DESC_BYTES }> = FixedStr::new();
+    if !coach_core::json::string_member(&body[..n], b"prompt", &mut prompt) || prompt.is_empty() {
+        return respond(
+            req,
+            c"400 Bad Request",
+            br#"{"ok":false,"error":"missing prompt"}"#,
+        );
+    }
+    match enqueue(Job::Generate, prompt.as_str(), "") {
+        Ok(turn) => {
+            let mut s: FixedStr<64> = FixedStr::new();
+            s.push_str(r#"{"ok":true,"pending":true,"turn":"#);
+            s.push_i64(turn as i64);
+            s.push_str("}");
+            respond(req, c"202 Accepted", s.as_bytes())
+        }
+        Err(Refused::Busy) => respond(
+            req,
+            c"429 Too Many Requests",
+            br#"{"ok":false,"error":"the coach is busy with another request"}"#,
+        ),
+        Err(Refused::Unconfigured) => respond(
+            req,
+            c"200 OK",
+            br#"{"ok":false,"error":"the coach is not set up on this machine yet"}"#,
+        ),
+    }
+}
+
 /// Register the coach routes on an already-started server.
 pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
     // SAFETY: a type alias only. IDF handlers are `unsafe extern "C"` by
     // signature; naming that type lets the table below hold them uniformly and
     // introduces no unsafe operation of its own.
     type H = unsafe extern "C" fn(*mut sys::httpd_req_t) -> sys::esp_err_t;
-    let routes: [(&core::ffi::CStr, u32, H, usize); 5] = [
+    let routes: [(&core::ffi::CStr, u32, H, usize); 9] = [
         (
             c"/api/chat",
             sys::http_method_HTTP_POST,
@@ -1456,6 +2216,31 @@ pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
             sys::http_method_HTTP_POST,
             config_post_handler,
             V_URL,
+        ),
+        // The voice surface (Pi-parity WP-F).
+        (
+            c"/api/config",
+            sys::http_method_HTTP_GET,
+            app_config_handler,
+            usize::MAX,
+        ),
+        (
+            c"/api/tool",
+            sys::http_method_HTTP_POST,
+            tool_handler,
+            usize::MAX,
+        ),
+        (
+            c"/api/voice/extract-intent",
+            sys::http_method_HTTP_POST,
+            extract_handler,
+            usize::MAX,
+        ),
+        (
+            c"/api/program/generate",
+            sys::http_method_HTTP_POST,
+            generate_handler,
+            usize::MAX,
         ),
     ];
     for (path, method, handler, ctx) in routes {

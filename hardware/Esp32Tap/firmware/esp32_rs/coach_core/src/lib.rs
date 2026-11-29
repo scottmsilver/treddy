@@ -54,6 +54,8 @@
 #![forbid(unsafe_code)]
 
 pub mod hist;
+/// Top-level member lookup for small request envelopes (`POST /api/tool`).
+pub mod json;
 pub mod prompt;
 /// Rendering the transcript a client is shown. Pure, so every shape that used
 /// to produce invalid JSON is a host test rather than a booted guest.
@@ -64,6 +66,10 @@ pub mod scan;
 /// Which actions of a DEFERRED turn may still run once a Stop, reset or
 /// console takeover has happened since it was accepted (sweep M2).
 pub mod stale;
+/// The device-state sentence: belt, heart rate, interval, time remaining.
+pub mod state;
+/// The ephemeral Gemini Live token (`GET /api/config`).
+pub mod token;
 pub mod tool;
 
 pub use hist::{History, Role};

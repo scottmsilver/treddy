@@ -68,7 +68,7 @@ esp32_rs/
     │                             ../../esp32/tools/qemu_smoke.sh
     ├── check_pins.py          -> ../../esp32/tools/check_pins.py    (symlink)
     ├── run_harness.sh            runs the COMMITTED harness against this image
-    ├── check_case_parity.py      GATE: 153 cases, 1:1 names, 3-way chain
+    ├── check_case_parity.py      GATE: 159 cases, 1:1 names, 3-way chain
     ├── check_log_contract.sh     GATE: exact harness log strings
     ├── check_sdkconfig.py        GATE: build_safety_manifest.py's own rules
     └── dump_capture_fixtures.py  real capture data -> difftest/fixtures/
@@ -115,7 +115,7 @@ Split, each crate gets its own `.cargo/config.toml` and its own `Cargo.lock`.
 ## Commands
 
 ```bash
-# Host — no Docker, no espup, plain stable rustc. The 153 ported cases.
+# Host — no Docker, no espup, plain stable rustc. The 159 ported cases.
 cd safety_core && cargo test
 
 # Host — the interval executor (86 cases) and the request budget. Sub-second;
@@ -141,7 +141,7 @@ cd difftest && cargo test
 # Language-agnostic gates. All four are REQUIRED and run automatically at the
 # top of tools/build.sh, before the container starts.
 python3 tools/check_pins.py            # GPIO map vs design.py
-python3 tools/check_case_parity.py     # 153/153 + the 3-way model chain
+python3 tools/check_case_parity.py     # 159/159 + the 3-way model chain
 python3 tools/check_unsafe_budget.py   # the REAL unsafe containment (see below)
 python3 tools/check_wdt_chain.py       # every checkable link of the WDT chain
 
@@ -350,7 +350,7 @@ reference/fallback and is not modified by this port); filed as a defect against
 it. Note what this says about the honest-limits table: Rust did not PREVENT
 this class — a test and a newtype did.
 
-Uncheckable by any compiler and carried entirely by the model, the 153 cases and
+Uncheckable by any compiler and carried entirely by the model, the 159 cases and
 the harness: relay entry/exit ordering, fail-closed on unknown feedback,
 `BOTH_CLOSED` as a latched fault in every mode, `BOTH_OPEN` as transit-only, the
 50 ms relay release settle window and the `clear_fault` preconditions, the

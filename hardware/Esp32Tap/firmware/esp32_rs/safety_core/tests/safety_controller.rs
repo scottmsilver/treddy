@@ -1,4 +1,4 @@
-//! Port of `host/tests/test_safety_controller.cpp` — 61 cases, 1:1 by name.
+//! Port of `host/tests/test_safety_controller.cpp` — 68 cases, 1:1 by name.
 //!
 //! Each case also names its counterpart in
 //! `hardware/Esp32Tap/tests/test_firmware_safety_model.py`; the numeric
@@ -12,7 +12,7 @@ mod common;
 use common::*;
 use safety_core::safety::constants::*;
 use safety_core::safety::controller::{
-    feedback_from_gpio, Feedback, SafeMode, SafetyController, Transport,
+    feedback_from_gpio, ConnectionIdentity, Feedback, SafeMode, SafetyController, Transport,
 };
 use safety_core::units::*;
 
@@ -86,10 +86,12 @@ fn unrelated_transport_drop_still_enforces_exact_lease_deadline() {
     }
 
     assert!(!c.disconnect_transport(Transport::Wss, us(4 * S)));
-    assert_eq!(c.mode(), SafeMode::Proxy);
+    // H4: the expiry fires at the exact deadline but HOLDS the belt at zero.
+    assert_eq!(c.mode(), SafeMode::Emulating);
     assert!(c.owner().is_none());
-    assert!(!c.relay_cmd().get());
-    assert!(has_event(&c, "emergency:lease_expired", 0));
+    assert_eq!(c.speed_tenths(), tenths(0));
+    assert!(c.relay_cmd().get());
+    assert!(has_event(&c, "hold_zero:lease_expired", 0));
 }
 
 // py: test_owner_disconnect_is_immediate_but_non_owner_disconnect_is_ignored
@@ -108,13 +110,14 @@ fn owner_disconnect_immediate_non_owner_disconnect_ignored() {
     assert_eq!(c.speed_tenths(), tenths(30));
     assert_eq!(c.incline_half_percent(), half(4));
     assert!(c.disconnect(&owner, ms(600)));
-    assert_eq!(c.mode(), SafeMode::Proxy);
+    // H4: immediate zero and release, K1 held closed until a console press.
+    assert_eq!(c.mode(), SafeMode::Emulating);
     assert!(c.owner().is_none());
     assert_eq!(c.speed_tenths(), tenths(0));
     assert_eq!(c.incline_half_percent(), half(0));
-    assert!(!c.relay_cmd().get());
-    assert!(!c.tx_enable().get());
-    assert_eq!(last_event(&c), "emergency:owner_disconnect");
+    assert!(c.relay_cmd().get());
+    assert!(c.tx_enable().get());
+    assert_eq!(last_event(&c), "hold_zero:owner_disconnect");
 }
 
 // py: test_reconnect_and_handle_reuse_cannot_inherit_an_old_lease
@@ -143,10 +146,12 @@ fn new_generation_invalidates_and_safely_stops_superseded_owner() {
 
     let fresh = identity(Transport::Ble, 23, 11);
     assert!(c.connect(&fresh));
-    assert_eq!(c.mode(), SafeMode::Proxy);
+    assert_eq!(c.mode(), SafeMode::Emulating);
     assert!(c.owner().is_none());
-    assert!(!c.relay_cmd().get());
-    assert!(!c.tx_enable().get());
+    assert_eq!(c.speed_tenths(), tenths(0));
+    assert!(c.relay_cmd().get());
+    assert!(c.tx_enable().get());
+    assert!(has_event(&c, "hold_zero:owner_superseded", 0));
     assert!(!c.acquire(&old, ms(200)));
     assert!(c.acquire(&fresh, ms(200)));
 }
@@ -183,7 +188,7 @@ fn network_failure_matrix() {
         (Transport::Executor, "wss_drop", false),
         (Transport::Executor, "ble_drop", false),
     ];
-    for &(source, failure, must_proxy) in rows {
+    for &(source, failure, owner_lost) in rows {
         let owner = identity(source, 17, 1);
         let mut c = connected_controller(&owner);
         enter_emulate(&mut c, &owner, Micros::ZERO);
@@ -203,12 +208,14 @@ fn network_failure_matrix() {
             }
         }
 
-        assert_eq!(
-            c.mode() == SafeMode::Proxy,
-            must_proxy,
-            "{source:?}/{failure}"
-        );
-        assert_eq!(c.relay_cmd().get(), !must_proxy, "{source:?}/{failure}");
+        // H4: losing the owner never hands the belt back.
+        assert_eq!(c.mode(), SafeMode::Emulating, "{source:?}/{failure}");
+        assert!(c.relay_cmd().get(), "{source:?}/{failure}");
+        assert_eq!(c.owner().is_none(), owner_lost, "{source:?}/{failure}");
+        if owner_lost {
+            assert_eq!(c.speed_tenths(), tenths(0), "{source:?}/{failure}");
+            assert_eq!(c.incline_half_percent(), half(0), "{source:?}/{failure}");
+        }
     }
 }
 
@@ -1035,10 +1042,12 @@ fn reset_requires_an_actual_bypass_feedback_sample_before_entry() {
 
 // ── Relay release settle window and fault clearing (precor-9_3x-3yk) ──
 
-// Measured on the real treadmill (Rev E board 1): a lease-expiry emergency stop
-// de-asserts RELAY_CMD correctly, but the contacts take ~1 ms to release, so
-// the next feedback sample still reads EMULATE. Before the settle window that
-// sample latched `proxy_feedback_invalid`, permanently disabling emulate.
+// Measured on the real treadmill (Rev E board 1): a stop with K1 energised (a
+// lease expiry then; since H4 a lease expiry holds the belt, and the console
+// takeover is the stop that releases K1) de-asserts RELAY_CMD correctly, but
+// the contacts take ~1 ms to release, so the next feedback sample still reads
+// EMULATE. Before the settle window that sample latched
+// `proxy_feedback_invalid`, permanently disabling emulate.
 // py: test_relay_release_settle_does_not_latch_a_lingering_contact
 #[test]
 fn relay_release_settle_does_not_latch_a_lingering_contact() {
@@ -1049,19 +1058,19 @@ fn relay_release_settle_does_not_latch_a_lingering_contact() {
         c.observe_console_bytes(b"[loop:5550]", ms(t));
     }
 
-    c.tick(us(4 * S)); // the manual lease expires
-    assert_eq!(last_event(&c), "emergency:lease_expired");
+    assert!(c.console_takeover(ms(3_950))); // a console button press
+    assert_eq!(last_event(&c), "emergency:console_takeover");
     assert_eq!(c.mode(), SafeMode::Proxy);
     assert!(!c.relay_cmd().get());
 
     // The contacts have not physically released yet.
-    assert_eq!(fb(&mut c, true, false, us(4 * S)), Feedback::Emulate);
+    assert_eq!(fb(&mut c, true, false, ms(3_950)), Feedback::Emulate);
     assert!(!c.fault_latched());
     assert_eq!(last_event(&c), "proxy_feedback_settling");
-    assert_eq!(fb(&mut c, true, true, us(4 * S + 500)), Feedback::BothOpen);
+    assert_eq!(fb(&mut c, true, true, ms(3_950) + us(500)), Feedback::BothOpen);
     assert!(!c.fault_latched());
     assert_eq!(last_event(&c), "proxy_feedback_settling");
-    assert_eq!(fb(&mut c, false, true, us(4 * S + 1_000)), Feedback::Bypass);
+    assert_eq!(fb(&mut c, false, true, ms(3_950) + us(1_000)), Feedback::Bypass);
     assert!(!c.fault_latched());
 
     // Emulate is still available to the user.
@@ -1305,6 +1314,201 @@ fn clear_fault_needs_a_qualified_bypass_run_and_a_healthy_machine() {
     fb(&mut boundary, false, true, us(i64::MIN));
     fb(&mut boundary, false, true, us(i64::MAX));
     assert!(boundary.clear_fault(us(i64::MAX), true));
+}
+
+// ── Hand-back hold and console takeover (sweep H4/M5, owner decision 3) ──
+//
+// The console keeps transmitting its last setpoint while K1 cuts it off, so
+// returning K1 to copper after the owner goes away hands the motor that
+// stale, typically nonzero, speed. Owner loss while EMULATING therefore HOLDS
+// the belt at zero; only a console press (`console_takeover`) hands it back.
+
+/// Lose `owner` while EMULATING the way `how` names; returns the reason and
+/// when it happened.
+fn hold_by(
+    c: &mut SafetyController,
+    owner: &ConnectionIdentity,
+    how: &str,
+) -> (&'static str, Micros) {
+    match how {
+        "silence" => {
+            for now in [ms(1_400), ms(2_800), ms(3_900)] {
+                c.observe_console_bytes(b"[loop:5550]", now);
+            }
+            c.tick(ms(4_200)); // the motion at 200 ms renewed the lease
+            ("lease_expired", ms(4_200))
+        }
+        "disconnect" => {
+            assert!(c.disconnect(owner, ms(400)));
+            ("owner_disconnect", ms(400))
+        }
+        "transport_drop" => {
+            assert!(c.disconnect_transport(owner.transport, ms(400)));
+            ("ble_disconnect", ms(400))
+        }
+        _ => {
+            assert!(c.connect(&identity(
+                owner.transport,
+                owner.handle.0,
+                owner.generation.get() + 1
+            )));
+            ("owner_superseded", ms(400))
+        }
+    }
+}
+
+// py: test_owner_loss_while_emulating_holds_the_belt_at_zero
+#[test]
+fn owner_loss_while_emulating_holds_the_belt_at_zero() {
+    for how in ["silence", "disconnect", "transport_drop", "superseded"] {
+        let owner = identity(Transport::Ble, 23, 1);
+        let mut c = connected_controller(&owner);
+        enter_emulate(&mut c, &owner, Micros::ZERO);
+        assert!(c.command_motion(&owner, tenths(30), half(4), ms(200)));
+
+        let (reason, lost_at) = hold_by(&mut c, &owner, how);
+
+        assert_eq!(c.mode(), SafeMode::Emulating, "{how}");
+        assert!(c.relay_cmd().get(), "{how}");
+        assert!(c.tx_enable().get(), "{how}");
+        assert!(c.owner().is_none(), "{how}");
+        assert!(c.lease_expires_at().is_none(), "{how}");
+        assert_eq!(c.speed_tenths(), tenths(0), "{how}");
+        assert_eq!(c.incline_half_percent(), half(0), "{how}");
+        assert!(!c.fault_latched(), "{how}");
+        assert!(has_event(&c, &format!("hold_zero:{reason}"), 0), "{how}");
+        for i in 0..c.event_count() {
+            assert!(!c.event_at(i).unwrap_or("").starts_with("emergency:"), "{how}");
+        }
+
+        // The hold has no deadline of its own.
+        for step in [1, 2, 3, 4] {
+            c.observe_console_bytes(b"[loop:5550]", lost_at + us(step * S));
+        }
+        c.tick(lost_at + ms(4_500));
+        assert_eq!(c.mode(), SafeMode::Emulating, "{how}");
+        assert!(c.relay_cmd().get(), "{how}");
+    }
+}
+
+// py: test_held_belt_returns_to_the_console_only_on_a_console_takeover
+#[test]
+fn held_belt_returns_to_the_console_only_on_a_console_takeover() {
+    let owner = default_identity();
+    let mut c = connected_controller(&owner);
+    enter_emulate(&mut c, &owner, Micros::ZERO);
+    assert!(c.disconnect(&owner, ms(500)));
+    assert_eq!(c.mode(), SafeMode::Emulating);
+
+    assert!(c.console_takeover(ms(600)));
+    assert_eq!(c.mode(), SafeMode::Proxy);
+    assert!(!c.relay_cmd().get());
+    assert!(!c.tx_enable().get());
+    assert!(c.owner().is_none());
+    assert_eq!(c.speed_tenths(), tenths(0));
+    assert!(!c.fault_latched());
+    assert_eq!(last_event(&c), "emergency:console_takeover");
+}
+
+// py: test_a_held_belt_still_fails_closed
+#[test]
+fn a_held_belt_still_fails_closed() {
+    let owner = default_identity();
+    let mut stale = connected_controller(&owner);
+    enter_emulate(&mut stale, &owner, Micros::ZERO);
+    assert!(stale.disconnect(&owner, ms(500)));
+    stale.tick(ms(1_500)); // the last console frame was at 0
+    assert_eq!(stale.mode(), SafeMode::Proxy);
+    assert!(!stale.relay_cmd().get());
+    assert_eq!(last_event(&stale), "emergency:console_stale");
+
+    let mut tread = connected_controller(&owner);
+    enter_emulate(&mut tread, &owner, Micros::ZERO);
+    assert!(tread.disconnect(&owner, ms(500)));
+    tread.set_tread_ok(TreadOk(false), ms(600));
+    assert_eq!(tread.mode(), SafeMode::Proxy);
+    assert!(!tread.relay_cmd().get());
+    assert_eq!(last_event(&tread), "emergency:tread_not_ok");
+}
+
+// py: test_a_new_owner_drives_a_held_belt_without_a_relay_transfer
+#[test]
+fn a_new_owner_drives_a_held_belt_without_a_relay_transfer() {
+    let owner = default_identity();
+    let mut c = connected_controller(&owner);
+    enter_emulate(&mut c, &owner, Micros::ZERO);
+    assert!(c.disconnect(&owner, ms(500)));
+
+    let fresh = identity(Transport::Wss, 101, 1);
+    assert!(c.connect(&fresh));
+    assert!(c.acquire(&fresh, ms(600)));
+    assert_eq!(c.lease_expires_at(), Some(ms(4_600)));
+    assert!(c.command_motion(&fresh, tenths(20), half(2), ms(700)));
+    assert_eq!(c.mode(), SafeMode::Emulating);
+    assert!(c.relay_cmd().get());
+    assert_eq!(c.speed_tenths(), tenths(20));
+    assert!(!c.request_emulate(&fresh, ms(800), true));
+    assert_eq!(last_event(&c), "entry_rejected:not_proxy");
+    for i in 0..c.event_count() {
+        assert!(!c.event_at(i).unwrap_or("").starts_with("relay_cmd_off"));
+    }
+}
+
+// py: test_console_takeover_aborts_any_relay_transfer_in_flight
+#[test]
+fn console_takeover_aborts_any_relay_transfer_in_flight() {
+    for phase in ["entry_gap", "entry_feedback", "emulating", "exit_gap"] {
+        let owner = default_identity();
+        let mut c = connected_controller(&owner);
+        c.observe_console_bytes(b"[hmph:0000]", Micros::ZERO);
+        assert!(c.request_emulate(&owner, Micros::ZERO, true));
+        assert!(c.command_motion(&owner, tenths(50), half(0), ms(1)));
+        if phase != "entry_gap" {
+            assert!(c.observe_interframe_gap(ms(20)));
+            assert_eq!(c.mode(), SafeMode::EntryWaitFeedback);
+        }
+        if phase == "emulating" || phase == "exit_gap" {
+            fb(&mut c, true, false, ms(25));
+            fb(&mut c, true, false, ms(26));
+            assert_eq!(c.mode(), SafeMode::Emulating);
+        }
+        if phase == "exit_gap" {
+            assert!(c.request_normal_exit(&owner, ms(27)));
+            assert_eq!(c.mode(), SafeMode::ExitWaitGap);
+        }
+
+        assert!(c.console_takeover(ms(28)), "{phase}");
+
+        assert_eq!(c.mode(), SafeMode::Proxy, "{phase}");
+        assert!(!c.relay_cmd().get(), "{phase}");
+        assert!(!c.tx_enable().get(), "{phase}");
+        assert!(c.owner().is_none(), "{phase}");
+        assert_eq!(c.speed_tenths(), tenths(0), "{phase}");
+        assert!(!c.fault_latched(), "{phase}");
+        assert_eq!(last_event(&c), "emergency:console_takeover", "{phase}");
+        if phase == "entry_gap" {
+            assert!(!has_event(&c, "relay_cmd_on", 0));
+        }
+    }
+}
+
+// py: test_console_takeover_in_proxy_changes_nothing
+#[test]
+fn console_takeover_in_proxy_changes_nothing() {
+    let owner = default_identity();
+    let mut c = connected_controller(&owner);
+    c.observe_console_bytes(b"[hmph:0000]", Micros::ZERO);
+    let before = c.event_count();
+
+    assert!(!c.console_takeover(ms(100)));
+    assert_eq!(c.event_count(), before);
+    assert_eq!(c.mode(), SafeMode::Proxy);
+    assert_eq!(c.owner(), Some(owner));
+
+    // Like every timed operation it advances due deadlines first.
+    assert!(!c.console_takeover(us(4 * S)));
+    assert!(c.owner().is_none());
+    assert_eq!(last_event(&c), "emergency:lease_expired");
 }
 
 // py: test_model_constants_are_the_normative_deadlines

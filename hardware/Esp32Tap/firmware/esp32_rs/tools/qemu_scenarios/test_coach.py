@@ -397,14 +397,12 @@ def test_stop_stays_responsive_while_a_coach_call_is_in_flight(qemu, stub):
     assert st == 200 and body["running"] is False, body
 
     # THE BELT REALLY STOPPED, waited for on a GUEST-OBSERVED fact rather than a
-    # wall-clock sleep: PLAN's polite exit sends a complete zero frame and then
-    # releases the lease, and `emu_speed` reads the commanded value until that
-    # sequence has run. Asserting the status the instant the 200 came back read
-    # the pre-exit value and looked like a Stop that did nothing.
-    s.wait_audit("send_and_finish_complete_zero_frame", since=n0, timeout=30)
-    s.wait_audit("lease_released", since=n0, timeout=45)
+    # wall-clock sleep: the Stop releases the lease and HOLDS the belt at zero
+    # in emulate (safety sweep H4), with K1 still closed so the console's own
+    # stale setpoint cannot restart it.
+    s.wait_audit("hold_zero:owner_disconnect", since=n0, timeout=30)
     st, status = http(s, "GET", "/api/status")
-    assert status["speed"] == 0.0 and status["relay"] is False, status
+    assert status["speed"] == 0.0 and status["relay"] is True, status
 
     print(f"\nSTOP LATENCY  baseline={baseline:.2f}s  during-coach-call={blocked:.2f}s")
     assert blocked < baseline + 2.0, (

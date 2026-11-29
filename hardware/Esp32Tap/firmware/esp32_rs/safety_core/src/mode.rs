@@ -38,6 +38,20 @@ pub const MAX_SPEED_TENTHS: i32 = SpeedTenths::MAX.get();
 /// `MAX_INCLINE` — 99% in half-pct units. The ABSOLUTE hardware guard.
 pub const MAX_INCLINE: i32 = InclineHalfPct::ABS_MAX.get();
 
+/// Is this console KV a button press? A changed `hmph`/`inc` value against a
+/// known previous one. A first-ever value (empty `old`), an unchanged one and
+/// any other key are not.
+///
+/// This is the ONE definition of a console press. The cycle engine's
+/// `auto_proxy_on_console_change` uses it, and so does the serial engine to
+/// call `SafetyController::console_takeover` — keyed to the CONTROLLER's mode
+/// rather than this engine's, which only becomes Emulating once the emulate
+/// task arms it. A press during the entry window used to become the new
+/// baseline silently (safety sweep M5).
+pub fn console_value_changed(key: &str, old_val: &str, new_val: &str) -> bool {
+    !old_val.is_empty() && old_val != new_val && (key == "hmph" || key == "inc")
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     /// Neither proxy nor emulate active.
@@ -179,10 +193,7 @@ impl ModeStateMachine {
         new_val: &str,
     ) -> TransitionResult {
         let mut r = TransitionResult::default();
-        if old_val.is_empty() || old_val == new_val {
-            return r;
-        }
-        if key != "hmph" && key != "inc" {
+        if !console_value_changed(key, old_val, new_val) {
             return r;
         }
         if self.mode != Mode::Emulating {

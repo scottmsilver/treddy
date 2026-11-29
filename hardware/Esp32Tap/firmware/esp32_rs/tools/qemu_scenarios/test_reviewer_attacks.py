@@ -45,16 +45,6 @@ ENTRY_SEQUENCE = [
     "feedback_emulate_stable",
 ]
 
-EXIT_SEQUENCE = [
-    "send_and_finish_complete_zero_frame",
-    "wait_exit_gap",
-    "relay_cmd_off",
-    "feedback_candidate",
-    "feedback_bypass_stable",
-    "tx_enable_off",
-    "lease_released",
-]
-
 ROUTE_SOURCE_FILES = ("http.rs", "api.rs", "program.rs", "profile.rs", "records.rs", "hrm.rs", "coach.rs")
 BODY_READER_ROUTES = {
     # Wildcard registrations need branch-level coverage too: a route can have
@@ -293,7 +283,8 @@ def test_a_manual_speed_survives_ten_seconds_while_the_app_is_connected(qemu):
 def test_a_with_no_app_connected_the_lease_still_stops_the_belt(qemu):
     # The deadman half of the same decision: renewal is tied to a connected
     # app, not unconditional. No /ws client, no renewal, and the belt stops
-    # within the lease.
+    # within the lease. It is HELD at zero in emulate rather than handed back
+    # to the console's own stale setpoint (safety sweep H4).
     s = armed(qemu)
     st, body = http(s, "POST", "/api/speed", {"value": 3.0})
     assert st == 200, body
@@ -311,9 +302,10 @@ def test_a_with_no_app_connected_the_lease_still_stops_the_belt(qemu):
     events = [t for _, t in s.audit_events()[n0:] if t != "complete_console_frame"]
     print(f"\nATTACK A': 8 guest seconds ({time.monotonic()-t0:.1f}s wall) with no app -> status={after}")
     print(f"           audit(non-frame): {events[:40]}")
-    assert any("lease_expired" in e for e in events), events
-    assert after["mode"] == "proxy", after
-    assert after["relay"] is False, after
+    assert "hold_zero:lease_expired" in events, events
+    assert after["mode"] == "emulate", after
+    assert after["relay"] is True, after
+    assert after["speed"] == 0.0, after
     s.stop_pacer()
 
 
@@ -321,9 +313,11 @@ def test_a_with_no_app_connected_the_lease_still_stops_the_belt(qemu):
 # ATTACK B — STOP MUST STOP.
 #
 # Stop is one public contract regardless of who owns the belt: command BOTH
-# axes to zero, put those zeros on the motor wire, complete the normal relay
-# exit to Proxy, and release ownership. This exercises the easy-to-miss manual
-# case where ProgramState itself has no running plan to stop.
+# axes to zero, put those zeros on the motor wire, release ownership, and HOLD
+# the belt at zero in emulate (safety sweep H4: handing K1 back to the console
+# would restart the belt at the console's stale setpoint). This exercises the
+# easy-to-miss manual case where ProgramState itself has no running plan to
+# stop.
 #
 # repro: ...::test_b_program_stop_zeroes_a_manually_commanded_belt -q -s
 # ---------------------------------------------------------------------------
@@ -342,17 +336,20 @@ def test_b_program_stop_zeroes_a_manually_commanded_belt(qemu):
     tx_from = len(s.tx_bytes())
     st, body = http(s, "POST", "/api/program/stop")
     assert st == 200, body
-    s.wait_audit_sequence(EXIT_SEQUENCE, since=audit_from, timeout=45)
+    # The Stop, or the 4 s manual lease if it ran out first: either way HELD.
+    s.wait_audit("hold_zero:", since=audit_from, timeout=45, prefix=True)
     s.wait_tx_contains(WIRE_0, timeout=20, offset=tx_from)
     s.wait_tx_contains(WIRE_INC_0, timeout=20, offset=tx_from)
     after = status(s)
     print(f"\nATTACK B: after /api/program/stop -> {after}")
     assert after["speed"] == 0.0 and after["incline"] == 0.0, after
-    assert after["mode"] == "proxy" and after["relay"] is False, after
+    assert after["mode"] == "emulate" and after["relay"] is True, after
     hardware = s.state()
-    assert hardware["mode"] == "PROXY", hardware
-    assert hardware["relay"] == 0 and hardware["tx"] == 0, hardware
-    assert hardware["io_relay"] == 0 and hardware["io_tx"] == 0, hardware
+    assert hardware["mode"] == "EMULATING", hardware
+    assert hardware["relay"] == 1 and hardware["tx"] == 1, hardware
+    assert hardware["io_relay"] == 1 and hardware["io_tx"] == 1, hardware
+    assert hardware["speed"] == 0 and hardware["incline"] == 0, hardware
+    s.assert_no_audit(lambda t: t.startswith("relay_cmd_off"), since=audit_from, label="after Stop")
     s.stop_pacer()
 
 
@@ -666,7 +663,8 @@ def test_e_a_lease_expiry_does_not_latch_a_fault(qemu):
     after = status(s)
     events = [t for i, t in s.audit_events() if i > idx0 and t != "complete_console_frame"]
     print(f"\nATTACK E-A: status={after}\n            audit(non-frame)={events[:30]}")
-    assert any("lease_expired" in e for e in events), events
+    # Since safety sweep H4 the expiry HOLDS the belt at zero with K1 closed.
+    assert "hold_zero:lease_expired" in events, events
     assert "proxy_feedback_invalid" not in events, events
     assert after["fault"] is False, after
 
@@ -685,8 +683,13 @@ def test_e_b_a_welded_relay_stays_latched_until_it_releases_then_reset_clears_it
     s.wait_tx_contains(WIRE_3, timeout=60)
     s.cmd_ok("QT k1 stuck")  # the contacts weld where they are: energised
 
-    # The lease expires; the relay is commanded off but stays closed.
-    wait_guest_time_delta(s, 6_000_000, timeout=90)
+    # A console press releases K1 (a lease expiry now HOLDS the belt with K1
+    # closed, safety sweep H4, so it no longer exercises a release): the relay
+    # is commanded off but stays closed.
+    idx0 = s.audit_events()[-1][0] + 1
+    s.set_pacer_payload(synth.console_cycle_bytes(20, 0))
+    s.wait_audit("emergency:console_takeover", since=idx0, timeout=30)
+    s.wait_audit("proxy_feedback_invalid", since=idx0, timeout=30)
     latched = status(s)
     assert latched["fault"] is True, latched
     assert "proxy_feedback_invalid" in [t for _, t in s.audit_events()], "a weld must still latch"

@@ -209,10 +209,11 @@ def test_stop_zeroes_the_belt_while_a_program_owns_the_lease(qemu):
 def test_stop_hands_the_belt_back_so_a_manual_command_works_again(qemu):
     """The stop RELEASES, so the surface a user reaches for next is not stuck.
 
-    On the Pi, `send_stop`'s third command is `emulate:false` — it returns the
-    bridge to copper so the physical console buttons work. Here the equivalent
-    is the lease release inside `stop_the_belt`; what is observable from the
-    outside is that the belt can be commanded again afterwards.
+    The lease is released and the belt is HELD at zero in emulate (safety
+    sweep H4): the bridge is NOT returned to copper, because the console is
+    still sending its own last setpoint and would restart the belt. A console
+    button press hands it back. What is observable here is that the belt can
+    be commanded again afterwards, without a relay transfer.
     """
     s = armed(qemu)
     program = {
@@ -227,10 +228,13 @@ def test_stop_hands_the_belt_back_so_a_manual_command_works_again(qemu):
     assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
     wait_for(s, lambda x: x["speed"] == 0.0, "the belt at zero")
 
-    # The release is a GAP-SAFE EXIT, not an instant handover: the controller
-    # holds the lease until the exit completes and the relay is back on copper.
-    # Waiting for the guest's own reported mode is the fact that says it did.
-    wait_for(s, lambda x: x["mode"] == "proxy", "the controller back in proxy")
+    # The release HOLDS: K1 stays closed and the wire carries zero.
+    wait_for(
+        s,
+        lambda x: x["mode"] == "emulate" and x["relay"] is True and x["speed"] == 0.0,
+        "the belt held at zero in emulate",
+    )
+    s.wait_audit("hold_zero:owner_disconnect", timeout=30)
 
     # The lease came back: a manual command is accepted where it was 409 above.
     st, body = http(s, "POST", "/api/speed", {"value": 2.0})

@@ -182,7 +182,7 @@ class Controller:
             and self.owner.connection_key == key
             and self.owner.generation < connection.generation
         ):
-            self.emergency_stop(reason="owner_superseded", now=0.0)
+            self._lose_owner(reason="owner_superseded", now=0.0)
         self._highest_generation[key] = connection.generation
         self._active_connections.add(connection)
         self.events.append(
@@ -221,7 +221,7 @@ class Controller:
             or now < self._lease.expires_at
         ):
             return False
-        self.emergency_stop(reason="lease_expired", now=now)
+        self._lose_owner(reason="lease_expired", now=now)
         return True
 
     def _authorize_owner(
@@ -292,7 +292,7 @@ class Controller:
         if not self._is_owner(connection):
             self.events.append("ignored_non_owner_disconnect")
             return False
-        self.emergency_stop(reason="owner_disconnect", now=now)
+        self._lose_owner(reason="owner_disconnect", now=now)
         return True
 
     def disconnect_transport(self, transport: Transport, *, now: float) -> bool:
@@ -305,7 +305,7 @@ class Controller:
         if self.owner is None or self.owner.transport is not transport:
             self.events.append(f"ignored_{transport.value.lower()}_drop")
             return False
-        self.emergency_stop(
+        self._lose_owner(
             reason=f"{transport.value.lower()}_disconnect",
             now=now,
         )
@@ -751,6 +751,42 @@ class Controller:
             self._relay_released_at = now
             self._break_bypass_run()
         self.relay_cmd = False
+
+    def _lose_owner(self, *, reason: str, now: float) -> None:
+        """The lease owner is gone: expiry, disconnect, drop or supersession.
+
+        Hand-back hold (PLAN): while EMULATING the console still transmits its
+        own last setpoint, so releasing K1 to the copper bridge would hand the
+        motor that stale speed and restart the belt. The belt is HELD instead:
+        motion zero, the lease released silently, K1/TX/mode kept, and
+        ``hold_zero:<reason>`` recorded. Only a console press, a fault, a stale
+        console or TREAD_OK loss ends the hold; a new owner may command it.
+        Anywhere else this is the emergency stop it always was.
+        """
+
+        if self.mode is not Mode.EMULATING:
+            self.emergency_stop(reason=reason, now=now)
+            return
+        self.speed_tenths = 0
+        self.incline_half_percent = 0
+        self._release_lease(log=False)
+        self.events.append(f"hold_zero:{reason}")
+
+    def console_takeover(self, *, now: float) -> bool:
+        """A console button press: the console's hmph/inc value CHANGED.
+
+        Outside Proxy (or with RELAY_CMD/TX still asserted) the human takes
+        over at once with ``emergency:console_takeover``, latching nothing:
+        an entry in flight is aborted rather than absorbing the press, and the
+        hand-back hold ends. In Proxy nothing changes and nothing is logged.
+        """
+
+        if self._enforce_due_safety(now=now):
+            return False
+        if self.mode is Mode.PROXY and not self.relay_cmd and not self.tx_enable:
+            return False
+        self.emergency_stop(reason="console_takeover", now=now)
+        return True
 
     def emergency_stop(self, *, reason: str, now: float) -> None:
         self.speed_tenths = 0

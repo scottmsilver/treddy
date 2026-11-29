@@ -144,10 +144,12 @@ TEST_CASE("unrelated transport drop still enforces exact lease deadline") {
     }
 
     CHECK_FALSE(c.disconnect_transport(Transport::WSS, 4 * S));
-    CHECK(c.mode() == SafeMode::PROXY);
+    // H4: the expiry fires at the exact deadline but HOLDS the belt at zero.
+    CHECK(c.mode() == SafeMode::EMULATING);
     CHECK_FALSE(c.owner().has_value());
-    CHECK_FALSE(c.relay_cmd());
-    CHECK(has_event(c, "emergency:lease_expired"));
+    CHECK(c.speed_tenths() == 0);
+    CHECK(c.relay_cmd());
+    CHECK(has_event(c, "hold_zero:lease_expired"));
 }
 
 // py: test_owner_disconnect_is_immediate_but_non_owner_disconnect_is_ignored
@@ -166,13 +168,14 @@ TEST_CASE("owner disconnect immediate, non-owner disconnect ignored") {
     CHECK(c.speed_tenths() == 30);
     CHECK(c.incline_half_percent() == 4);
     CHECK(c.disconnect(owner, 600 * MS));
-    CHECK(c.mode() == SafeMode::PROXY);
+    // H4: immediate zero and release, K1 held closed until a console press.
+    CHECK(c.mode() == SafeMode::EMULATING);
     CHECK_FALSE(c.owner().has_value());
     CHECK(c.speed_tenths() == 0);
     CHECK(c.incline_half_percent() == 0);
-    CHECK_FALSE(c.relay_cmd());
-    CHECK_FALSE(c.tx_enable());
-    CHECK(last_event(c) == "emergency:owner_disconnect");
+    CHECK(c.relay_cmd());
+    CHECK(c.tx_enable());
+    CHECK(last_event(c) == "hold_zero:owner_disconnect");
 }
 
 // py: test_reconnect_and_handle_reuse_cannot_inherit_an_old_lease
@@ -200,10 +203,12 @@ TEST_CASE("new generation invalidates and safely stops superseded owner") {
 
     auto fresh = identity(Transport::BLE, 23, 11);
     CHECK(c.connect(fresh));
-    CHECK(c.mode() == SafeMode::PROXY);
+    CHECK(c.mode() == SafeMode::EMULATING);
     CHECK_FALSE(c.owner().has_value());
-    CHECK_FALSE(c.relay_cmd());
-    CHECK_FALSE(c.tx_enable());
+    CHECK(c.speed_tenths() == 0);
+    CHECK(c.relay_cmd());
+    CHECK(c.tx_enable());
+    CHECK(has_event(c, "hold_zero:owner_superseded"));
     CHECK_FALSE(c.acquire(old, 200 * MS));
     CHECK(c.acquire(fresh, 200 * MS));
 }
@@ -231,7 +236,7 @@ TEST_CASE("network failure matrix") {
     struct Row {
         Transport source;
         const char* failure;
-        bool must_proxy;
+        bool owner_lost;
     };
     const Row rows[] = {
         {Transport::WSS, "silence", true},
@@ -262,8 +267,14 @@ TEST_CASE("network failure matrix") {
             c.disconnect_transport(Transport::BLE, 1 * S);
         }
 
-        CHECK((c.mode() == SafeMode::PROXY) == row.must_proxy);
-        CHECK(c.relay_cmd() == !row.must_proxy);
+        // H4: losing the owner never hands the belt back.
+        CHECK(c.mode() == SafeMode::EMULATING);
+        CHECK(c.relay_cmd());
+        CHECK(c.owner().has_value() == !row.owner_lost);
+        if (row.owner_lost) {
+            CHECK(c.speed_tenths() == 0);
+            CHECK(c.incline_half_percent() == 0);
+        }
     }
 }
 
@@ -1035,11 +1046,12 @@ TEST_CASE("reset requires an actual bypass feedback sample before entry") {
 
 // ── Relay release settle window and fault clearing (precor-9_3x-3yk) ──
 
-// Measured on the real treadmill (Rev E board 1): a lease-expiry emergency
-// stop de-asserts RELAY_CMD correctly, but the contacts take ~1 ms to
-// release, so the next feedback sample still reads EMULATE. Before the
-// settle window that sample latched proxy_feedback_invalid, permanently
-// disabling emulate.
+// Measured on the real treadmill (Rev E board 1): a stop with K1 energised
+// (a lease expiry then; since H4 a lease expiry holds the belt, and the
+// console takeover is the stop that releases K1) de-asserts RELAY_CMD
+// correctly, but the contacts take ~1 ms to release, so the next feedback
+// sample still reads EMULATE. Before the settle window that sample latched
+// proxy_feedback_invalid, permanently disabling emulate.
 // py: test_relay_release_settle_does_not_latch_a_lingering_contact
 TEST_CASE("relay release settle does not latch a lingering contact") {
     auto owner = identity();
@@ -1049,20 +1061,21 @@ TEST_CASE("relay release settle does not latch a lingering contact") {
         c.observe_console_bytes(bytes("[loop:5550]"), t * MS);
     }
 
-    c.tick(4 * S);  // the manual lease expires
-    CHECK(last_event(c) == "emergency:lease_expired");
+    CHECK(c.console_takeover(3'950 * MS));  // a console button press
+    CHECK(last_event(c) == "emergency:console_takeover");
     CHECK(c.mode() == SafeMode::PROXY);
     CHECK_FALSE(c.relay_cmd());
 
     // The contacts have not physically released yet.
-    CHECK(c.observe_relay_feedback(true, false, 4 * S) == Feedback::EMULATE);
+    CHECK(c.observe_relay_feedback(true, false, 3'950 * MS) ==
+          Feedback::EMULATE);
     CHECK_FALSE(c.fault_latched());
     CHECK(last_event(c) == "proxy_feedback_settling");
-    CHECK(c.observe_relay_feedback(true, true, 4 * S + 500) ==
+    CHECK(c.observe_relay_feedback(true, true, 3'950 * MS + 500) ==
           Feedback::BOTH_OPEN);
     CHECK_FALSE(c.fault_latched());
     CHECK(last_event(c) == "proxy_feedback_settling");
-    CHECK(c.observe_relay_feedback(false, true, 4 * S + 1'000) ==
+    CHECK(c.observe_relay_feedback(false, true, 3'950 * MS + 1'000) ==
           Feedback::BYPASS);
     CHECK_FALSE(c.fault_latched());
 
@@ -1305,6 +1318,196 @@ TEST_CASE("clear_fault needs a qualified bypass run and a healthy machine") {
     boundary.observe_relay_feedback(false, true, MIN);
     boundary.observe_relay_feedback(false, true, MAX);
     CHECK(boundary.clear_fault(MAX, true));
+}
+
+// ── Hand-back hold and console takeover (sweep H4/M5, owner decision 3) ──
+//
+// The console keeps transmitting its last setpoint while K1 cuts it off, so
+// returning K1 to copper after the owner goes away hands the motor that
+// stale, typically nonzero, speed. Owner loss while EMULATING therefore HOLDS
+// the belt at zero; only a console press (console_takeover) hands it back.
+
+namespace {
+
+// Lose `owner` while EMULATING the way `how` names; returns the reason and
+// when it happened.
+std::pair<std::string, int64_t> hold_by(SafetyController& c,
+                                        const ConnectionIdentity& owner,
+                                        std::string_view how) {
+    if (how == "silence") {
+        for (int64_t now : {1'400 * MS, 2'800 * MS, 3'900 * MS}) {
+            c.observe_console_bytes(bytes("[loop:5550]"), now);
+        }
+        c.tick(4'200 * MS);  // the motion at 200 ms renewed the lease
+        return {"lease_expired", 4'200 * MS};
+    }
+    if (how == "disconnect") {
+        REQUIRE(c.disconnect(owner, 400 * MS));
+        return {"owner_disconnect", 400 * MS};
+    }
+    if (how == "transport_drop") {
+        REQUIRE(c.disconnect_transport(owner.transport, 400 * MS));
+        return {"ble_disconnect", 400 * MS};
+    }
+    REQUIRE(c.connect(
+        identity(owner.transport, owner.handle, owner.generation + 1)));
+    return {"owner_superseded", 400 * MS};
+}
+
+}  // namespace
+
+// py: test_owner_loss_while_emulating_holds_the_belt_at_zero
+TEST_CASE("owner loss while emulating holds the belt at zero") {
+    for (std::string_view how :
+         {"silence", "disconnect", "transport_drop", "superseded"}) {
+        CAPTURE(how);
+        auto owner = identity(Transport::BLE, 23, 1);
+        auto c = connected_controller(owner);
+        enter_emulate(c, owner);
+        REQUIRE(c.command_motion(owner, 30, 4, 200 * MS));
+
+        auto [reason, lost_at] = hold_by(c, owner, how);
+
+        CHECK(c.mode() == SafeMode::EMULATING);
+        CHECK(c.relay_cmd());
+        CHECK(c.tx_enable());
+        CHECK_FALSE(c.owner().has_value());
+        CHECK_FALSE(c.lease_expires_at().has_value());
+        CHECK(c.speed_tenths() == 0);
+        CHECK(c.incline_half_percent() == 0);
+        CHECK_FALSE(c.fault_latched());
+        CHECK(has_event(c, "hold_zero:" + reason));
+        for (uint64_t i = 0; i < c.event_count(); i++) {
+            CHECK_FALSE(c.event_at(i).starts_with("emergency:"));
+        }
+
+        // The hold has no deadline of its own.
+        for (int64_t step : {1, 2, 3, 4}) {
+            c.observe_console_bytes(bytes("[loop:5550]"), lost_at + step * S);
+        }
+        c.tick(lost_at + 4'500 * MS);
+        CHECK(c.mode() == SafeMode::EMULATING);
+        CHECK(c.relay_cmd());
+    }
+}
+
+// py: test_held_belt_returns_to_the_console_only_on_a_console_takeover
+TEST_CASE("held belt returns to the console only on a console takeover") {
+    auto owner = identity();
+    auto c = connected_controller(owner);
+    enter_emulate(c, owner);
+    REQUIRE(c.disconnect(owner, 500 * MS));
+    REQUIRE(c.mode() == SafeMode::EMULATING);
+
+    CHECK(c.console_takeover(600 * MS));
+    CHECK(c.mode() == SafeMode::PROXY);
+    CHECK_FALSE(c.relay_cmd());
+    CHECK_FALSE(c.tx_enable());
+    CHECK_FALSE(c.owner().has_value());
+    CHECK(c.speed_tenths() == 0);
+    CHECK_FALSE(c.fault_latched());
+    CHECK(last_event(c) == "emergency:console_takeover");
+}
+
+// py: test_a_held_belt_still_fails_closed
+TEST_CASE("a held belt still fails closed") {
+    auto owner = identity();
+    auto stale = connected_controller(owner);
+    enter_emulate(stale, owner);
+    REQUIRE(stale.disconnect(owner, 500 * MS));
+    stale.tick(1'500 * MS);  // the last console frame was at 0
+    CHECK(stale.mode() == SafeMode::PROXY);
+    CHECK_FALSE(stale.relay_cmd());
+    CHECK(last_event(stale) == "emergency:console_stale");
+
+    auto tread = connected_controller(owner);
+    enter_emulate(tread, owner);
+    REQUIRE(tread.disconnect(owner, 500 * MS));
+    tread.set_tread_ok(false, 600 * MS);
+    CHECK(tread.mode() == SafeMode::PROXY);
+    CHECK_FALSE(tread.relay_cmd());
+    CHECK(last_event(tread) == "emergency:tread_not_ok");
+}
+
+// py: test_a_new_owner_drives_a_held_belt_without_a_relay_transfer
+TEST_CASE("a new owner drives a held belt without a relay transfer") {
+    auto owner = identity();
+    auto c = connected_controller(owner);
+    enter_emulate(c, owner);
+    REQUIRE(c.disconnect(owner, 500 * MS));
+
+    auto fresh = identity(Transport::WSS, 101, 1);
+    REQUIRE(c.connect(fresh));
+    CHECK(c.acquire(fresh, 600 * MS));
+    REQUIRE(c.lease_expires_at().has_value());
+    CHECK(*c.lease_expires_at() == 4'600 * MS);
+    CHECK(c.command_motion(fresh, 20, 2, 700 * MS));
+    CHECK(c.mode() == SafeMode::EMULATING);
+    CHECK(c.relay_cmd());
+    CHECK(c.speed_tenths() == 20);
+    CHECK_FALSE(c.request_emulate(fresh, 800 * MS, true));
+    CHECK(last_event(c) == "entry_rejected:not_proxy");
+    for (uint64_t i = 0; i < c.event_count(); i++) {
+        CHECK_FALSE(c.event_at(i).starts_with("relay_cmd_off"));
+    }
+}
+
+// py: test_console_takeover_aborts_any_relay_transfer_in_flight
+TEST_CASE("console takeover aborts any relay transfer in flight") {
+    for (std::string_view phase :
+         {"entry_gap", "entry_feedback", "emulating", "exit_gap"}) {
+        CAPTURE(phase);
+        auto owner = identity();
+        auto c = connected_controller(owner);
+        c.observe_console_bytes(bytes("[hmph:0000]"), 0);
+        REQUIRE(c.request_emulate(owner, 0, true));
+        REQUIRE(c.command_motion(owner, 50, 0, 1 * MS));
+        if (phase != "entry_gap") {
+            REQUIRE(c.observe_interframe_gap(20 * MS));
+            REQUIRE(c.mode() == SafeMode::ENTRY_WAIT_FEEDBACK);
+        }
+        if (phase == "emulating" || phase == "exit_gap") {
+            c.observe_relay_feedback(true, false, 25 * MS);
+            c.observe_relay_feedback(true, false, 26 * MS);
+            REQUIRE(c.mode() == SafeMode::EMULATING);
+        }
+        if (phase == "exit_gap") {
+            REQUIRE(c.request_normal_exit(owner, 27 * MS));
+            REQUIRE(c.mode() == SafeMode::EXIT_WAIT_GAP);
+        }
+
+        CHECK(c.console_takeover(28 * MS));
+
+        CHECK(c.mode() == SafeMode::PROXY);
+        CHECK_FALSE(c.relay_cmd());
+        CHECK_FALSE(c.tx_enable());
+        CHECK_FALSE(c.owner().has_value());
+        CHECK(c.speed_tenths() == 0);
+        CHECK_FALSE(c.fault_latched());
+        CHECK(last_event(c) == "emergency:console_takeover");
+        if (phase == "entry_gap") {
+            CHECK_FALSE(has_event(c, "relay_cmd_on"));
+        }
+    }
+}
+
+// py: test_console_takeover_in_proxy_changes_nothing
+TEST_CASE("console takeover in proxy changes nothing") {
+    auto owner = identity();
+    auto c = connected_controller(owner);
+    c.observe_console_bytes(bytes("[hmph:0000]"), 0);
+    uint64_t before = c.event_count();
+
+    CHECK_FALSE(c.console_takeover(100 * MS));
+    CHECK(c.event_count() == before);
+    CHECK(c.mode() == SafeMode::PROXY);
+    REQUIRE(c.owner().has_value());
+    CHECK(*c.owner() == owner);
+
+    // Like every timed operation it advances due deadlines first.
+    CHECK_FALSE(c.console_takeover(4 * S));
+    CHECK_FALSE(c.owner().has_value());
+    CHECK(last_event(c) == "emergency:lease_expired");
 }
 
 // py: test_model_constants_are_the_normative_deadlines

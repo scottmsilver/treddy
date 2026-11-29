@@ -99,21 +99,23 @@ fn drain_console(g: &mut Guarded, now: Micros) {
         // auto_proxy call by construction. The C++ needs a caller-supplied
         // buffer plus a lifetime contract enforced by a test to get here.
         let prev = key_cache.exchange(key, value);
-        let result = mode.auto_proxy_on_console_change(key, prev.as_str(), value);
-        if result.emulate_stopped {
-            // Console button pressed while emulating: the user takes over.
-            // Immediate stop is never less safe than staying in Emulate.
-            //
-            // NOTE: `emergency:console_takeover` does NOT exist in
-            // safety_model.py — it is a firmware-only reason token that QEMU
-            // scenario S4 asserts by exact string (and asserts is NOT a
-            // latched fault). Documented divergence; carried verbatim.
-            //
-            // TODO(M3): use the gap-safe normal exit when the console is
-            // healthy and an owner is present.
+        // Keeps the cycle engine's own mode consistent; NOT the takeover gate.
+        let _ = mode.auto_proxy_on_console_change(key, prev.as_str(), value);
+        // Console button pressed: the user takes over. Keyed to the
+        // CONTROLLER (`console_takeover` acts in every mode but Proxy), not to
+        // the cycle engine above, which only becomes Emulating once the
+        // emulate task arms it after the entry has completed. Keyed to the
+        // cycle engine, a press during the entry window became the new
+        // baseline silently and the entry went on to drive the belt against
+        // the console (safety sweep M5). It is also the only voluntary way out
+        // of the hand-back hold. Immediate stop is never less safe than
+        // staying in Emulate; `emergency:console_takeover` latches no fault
+        // (S4 asserts both).
+        if safety_core::mode::console_value_changed(key, prev.as_str(), value)
+            && controller.console_takeover(now)
+        {
             *executor_inhibited = true;
             *executor_inhibited_at = Some(now);
-            controller.emergency_stop("console_takeover", now);
         }
     }
     console_parse.consume(r.consumed);
@@ -228,10 +230,16 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
                 pulse::cancel();
             }
             let entry_precharging = m == SafeMode::EntryWaitGap && !pulse::precharged();
+            // QEMU scenario hook (test image only): hold the entry window open.
+            #[cfg(feature = "qemu-test")]
+            let entry_gap_held = m == SafeMode::EntryWaitGap && crate::qemu_test::entry_gap_held();
+            #[cfg(not(feature = "qemu-test"))]
+            let entry_gap_held = false;
 
             if (m == SafeMode::EntryWaitGap || m == SafeMode::ExitWaitGap)
                 && !exit_frame_owed
                 && !entry_precharging
+                && !entry_gap_held
                 && now - g.last_console_rx >= GAP_QUALIFY_US
             {
                 g.controller.observe_interframe_gap(now);

@@ -696,7 +696,7 @@ const CP_LOG_EVERY: u32 = 64;
 /// A first version of this function drove the plan and then commanded zero
 /// again as `Surface::Http`, on the theory that the release had handed the
 /// lease back. IT HAD NOT, and the QEMU scenario caught it: `control::release`
-/// on an emulating controller calls `request_normal_exit`, which begins a
+/// on an emulating controller then called `request_normal_exit`, which began a
 /// gap-safe exit and holds the lease until that exit COMPLETES. The follow-up
 /// command therefore arrived while the executor still owned the belt and was
 /// answered `NotOwner` — the very defect this function exists to fix, moved

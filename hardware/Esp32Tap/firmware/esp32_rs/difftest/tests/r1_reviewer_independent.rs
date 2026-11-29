@@ -401,6 +401,7 @@ enum Op {
     Vbus { hi: bool },
     Tick { now: i64 },
     ClearFault { now: i64, idle_low: bool },
+    ConsoleTakeover { now: i64 },
     Emergency { which: usize, now: i64 },
     Watchdog { now: i64 },
     Reset { which: usize, now: i64 },
@@ -529,6 +530,9 @@ fn gen_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
                     idle_low: now % 7 != 0,
                 },
             },
+            // Sweep M5/H4. Takes an old Tick slot, so the RNG stream is
+            // unchanged and no extra draw shifts the other ops.
+            18 => Op::ConsoleTakeover { now },
             _ => Op::Tick { now },
         };
         ops.push(op);
@@ -631,6 +635,10 @@ fn step(r: &mut SafetyController, c: &mut CppController, op: &Op) -> Result<(), 
         Op::ClearFault { now, idle_low } => (
             r.clear_fault(Micros::new(now), idle_low) as i64,
             c.clear_fault(now, idle_low) as i64,
+        ),
+        Op::ConsoleTakeover { now } => (
+            r.console_takeover(Micros::new(now)) as i64,
+            c.console_takeover(now) as i64,
         ),
         Op::Emergency { which, now } => {
             r.emergency_stop(REASONS[which], Micros::new(now));

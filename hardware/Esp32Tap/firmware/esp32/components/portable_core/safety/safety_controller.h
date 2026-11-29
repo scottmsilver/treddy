@@ -130,6 +130,13 @@ public:
     bool observe_interframe_gap(int64_t now);
     Feedback observe_relay_feedback(bool nc_high, bool no_high, int64_t now);
     bool request_normal_exit(const ConnectionIdentity& connection, int64_t now);
+    // A console button press (a CHANGED console hmph/inc value; detection is
+    // the task layer's). Outside Proxy (or with RELAY_CMD/TX still asserted)
+    // the human takes over at once: emergency:console_takeover, nothing
+    // latched. That covers an entry in flight (sweep M5) and the hand-back
+    // hold, which only a press ends. In Proxy: no change, no event. Advances
+    // due safety first and returns false when that fired a stop.
+    bool console_takeover(int64_t now);
     void set_tread_ok(bool value, int64_t now);
     void set_vbus_present_n(bool level_high);
     void tick(int64_t now);
@@ -172,6 +179,7 @@ private:
     void deassert_relay(int64_t now);
     void break_bypass_run();
     void release_lease(bool log);
+    void lose_owner(std::string_view reason, int64_t now);
     void reset_class_stop(std::string_view reason, int64_t now);
 
     void push_event(std::string_view text);

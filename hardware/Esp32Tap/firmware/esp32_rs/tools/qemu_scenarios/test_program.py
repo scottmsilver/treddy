@@ -303,6 +303,7 @@ def test_failed_start_is_rolled_back_and_does_not_strand_the_executor_lease(qemu
 
 def test_start_ownership_conflict_cleans_attempted_executor_identity(qemu):
     s = armed(qemu)
+    n_manual = len(s.audit_events())
     st, body = http(s, "POST", "/api/speed", {"value": 2.0})
     assert st == 200 and body["ok"] is True, body
     s.wait_tx_contains(WIRE[2.0], timeout=45)
@@ -317,12 +318,13 @@ def test_start_ownership_conflict_cleans_attempted_executor_identity(qemu):
     st, state = http(s, "GET", "/api/status")
     assert state["speed"] == 2.0, state
 
-    # Stop releases the unrelated manual owner. A new explicit Start must mint
-    # generation 2 (never reuse the cleaned generation 1) and then succeed.
-    n0 = len(s.audit_events())
+    # Stop releases the unrelated manual owner (or its 4 s lease already ran
+    # out: either way the belt is HELD at zero, safety sweep H4). A new
+    # explicit Start must mint generation 2 (never reuse the cleaned
+    # generation 1) and then succeed.
     st, body = http(s, "POST", "/api/program/stop")
     assert st == 200, body
-    s.wait_audit("lease_released", since=n0, timeout=45)
+    s.wait_audit("hold_zero:", since=n_manual, timeout=45, prefix=True)
     st, body = http(s, "POST", "/api/program/start")
     assert st == 200 and body["running"] is True, body
     owner = s.cmd_ok("QT program_owner")
@@ -514,13 +516,14 @@ def test_stop_ends_the_program_zeroes_the_belt_and_returns_the_lease(qemu):
     st, body = http(s, "POST", "/api/program/stop")
     assert st == 200 and body["running"] is False, body
 
-    # PLAN's polite exit ran, so the belt was told zero BEFORE the bridge went
-    # back to copper, and ownership was released.
-    s.wait_audit("send_and_finish_complete_zero_frame", since=n0, timeout=30)
-    s.wait_audit("lease_released", since=n0, timeout=45)
+    # The belt is HELD at zero in emulate and ownership was released. It is
+    # NOT handed back to the console, whose own last setpoint would restart
+    # it (safety sweep H4): only a console press does that.
+    s.wait_audit("hold_zero:owner_disconnect", since=n0, timeout=30)
     st, status = http(s, "GET", "/api/status")
-    assert status["speed"] == 0.0 and status["mode"] == "proxy", status
-    assert status["relay"] is False, status
+    assert status["speed"] == 0.0 and status["mode"] == "emulate", status
+    assert status["relay"] is True, status
+    s.assert_no_audit(lambda t: t.startswith("relay_cmd_off"), since=n0, label="after Stop")
 
     # THE LEASE REALLY CAME BACK: a manual command works again. Without
     # `control::release` the executor's NoDeadline lease would be held forever
@@ -530,66 +533,44 @@ def test_stop_ends_the_program_zeroes_the_belt_and_returns_the_lease(qemu):
     s.stop_pacer()
 
 
-def test_stop_then_immediate_start_is_rejected_until_normal_exit_finishes(qemu):
+def _end_then_start_in_one_hold(qemu, kind):
+    """A program ends and a new one starts with no scheduler gap between.
+
+    Since the hand-back hold (safety sweep H4) ending a program holds the belt
+    at zero in EMULATING rather than starting a normal exit, so there is no
+    exit in flight to wait for and nothing to race: the Start takes the held
+    belt directly, without a relay transfer, under a fresh executor lease.
+    """
     s = armed(qemu)
     st, body = http(s, "POST", "/api/program/start", ONE_INTERVAL_PROGRAM)
     assert st == 200 and body["running"] is True, body
     s.wait_tx_contains(WIRE[1.0], timeout=60)
 
     n0 = len(s.audit_events())
-    race = s.cmd_ok("QT program_exit_race stop_gap")
-    assert "exit_ok=1" in race and "before=EXIT_WAIT_GAP" in race, race
-    assert "after=EXIT_WAIT_GAP" in race, race
-    assert "start_ok=0" in race and "running=0" in race and "paused=0" in race, race
-    state = prog(s)
-    assert state["running"] is False and state["paused"] is False, state
-
-    s.wait_audit("lease_released", since=n0, timeout=45)
+    race = s.cmd_ok(f"QT program_exit_race {kind}")
+    assert "exit_ok=1" in race and "before=EMULATING" in race, race
+    assert "after=EMULATING" in race, race
+    assert "start_ok=1" in race and "running=1" in race and "paused=0" in race, race
+    assert "owns=1" in race, race
+    s.wait_audit("hold_zero:owner_disconnect", since=n0, timeout=15)
     s.assert_no_audit(
-        lambda text: text.startswith("emergency:"),
+        lambda text: text.startswith("emergency:") or text.startswith("relay_cmd"),
         since=n0,
-        label="while rejecting Start during stop exit",
+        label="ending a program and starting the next",
     )
-    owner = s.cmd_ok("QT program_owner")
-    assert "owns=0" in owner, owner
-
-    # The rejection neither committed a false run nor stranded the lease.
-    st, body = http(s, "POST", "/api/program/start")
-    assert st == 200 and body["running"] is True, body
-    owner = s.cmd_ok("QT program_owner")
-    assert "owns=1" in owner, owner
+    state = prog(s)
+    assert state["running"] is True and state["paused"] is False, state
+    tx0 = len(s.tx_bytes())
+    s.wait_tx_contains(WIRE[1.0], timeout=60, offset=tx0)
     s.stop_pacer()
 
 
-def test_natural_completion_then_immediate_start_is_rejected_until_exit_finishes(qemu):
-    s = armed(qemu)
-    st, body = http(s, "POST", "/api/program/start", ONE_INTERVAL_PROGRAM)
-    assert st == 200 and body["running"] is True, body
-    s.wait_tx_contains(WIRE[1.0], timeout=60)
+def test_stop_then_immediate_start_takes_the_held_belt(qemu):
+    _end_then_start_in_one_hold(qemu, "stop")
 
-    n0 = len(s.audit_events())
-    race = s.cmd_ok("QT program_exit_race natural_feedback")
-    assert "exit_ok=1" in race and "before=EXIT_WAIT_FEEDBACK" in race, race
-    assert "after=EXIT_WAIT_FEEDBACK" in race, race
-    assert "start_ok=0" in race and "running=0" in race and "paused=0" in race, race
-    state = prog(s)
-    assert state["running"] is False and state["paused"] is False, state
-    assert state["completed"] is True, state
 
-    s.wait_audit("lease_released", since=n0, timeout=45)
-    s.assert_no_audit(
-        lambda text: text.startswith("emergency:"),
-        since=n0,
-        label="while rejecting Start during natural-completion exit",
-    )
-    owner = s.cmd_ok("QT program_owner")
-    assert "owns=0" in owner, owner
-
-    st, body = http(s, "POST", "/api/program/start")
-    assert st == 200 and body["running"] is True, body
-    owner = s.cmd_ok("QT program_owner")
-    assert "owns=1" in owner, owner
-    s.stop_pacer()
+def test_natural_completion_then_immediate_start_takes_the_held_belt(qemu):
+    _end_then_start_in_one_hold(qemu, "finish")
 
 
 def test_zero_then_motion_start_may_continue_through_legitimate_entry_phase(qemu):

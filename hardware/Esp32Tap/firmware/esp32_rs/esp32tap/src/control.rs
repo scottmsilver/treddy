@@ -278,9 +278,9 @@ pub fn rollback_program_entry(g: &mut Guarded, now: Micros) {
     // `disconnect` removes the active identity even when it is not the lease
     // owner. That non-owner case is the ownership-conflict hole: connect
     // succeeded, acquire failed, and the attempted identity otherwise stayed
-    // active forever. If it DOES own (including a partially entered transfer),
-    // disconnect is the immediate fail-safe release rather than a delayed
-    // normal exit.
+    // active forever. If it DOES own, disconnect releases at once: an entry
+    // still in flight is aborted, and an EMULATING belt is held at zero
+    // (the hand-back hold, see `release`).
     let _ = g.controller.disconnect(&id, now);
     owner_mut(g, Surface::Executor).current = None;
     g.apply_outputs();
@@ -388,7 +388,8 @@ fn command_as(
 /// decision: the device renews the lease itself, once a second, for as long
 /// as at least one `/ws` client is connected (net/session.rs). The app holds
 /// `/ws` open for its whole life, so the belt keeps running while it is there
-/// and stops within the 4 s lease once every app connection has closed.
+/// and stops within the 4 s lease once every app connection has closed (held
+/// at zero in emulate, see [`release`]).
 ///
 /// HONEST LIMIT: "connected" is the device's view of the socket. A tablet that
 /// vanishes without closing it (power loss, out of range) keeps the socket
@@ -414,23 +415,35 @@ pub fn keep_http_lease(g: &mut Guarded, now: Micros) -> bool {
     renewed
 }
 
-/// Give the belt back: PLAN normal exit (zero frame, gap, relay off, TX off,
-/// lease released) when emulating, a plain lease drop when not.
+/// Give up the belt: the owner goes away, and the controller decides what
+/// that means (`SafetyController::disconnect`).
 ///
-/// Called when a program ends — completed, stopped or reset. Without it the
-/// executor's `NoDeadline` lease would be held forever and no HTTP request
-/// could ever command the belt again.
+/// Called when a program ends (completed, stopped or reset) and by Stop.
+/// Without it the executor's `NoDeadline` lease would be held forever and no
+/// HTTP request could ever command the belt again.
+///
+/// * EMULATING: the HAND-BACK HOLD (safety sweep H4, owner decision). The
+///   belt is held at zero in emulate, K1 stays closed and the lease is
+///   released. It is NOT handed back to the console: the console is still
+///   transmitting its own last setpoint, so releasing K1 used to restart the
+///   belt at that speed after the user was told it had stopped. A console
+///   button press (`console_takeover`) hands it back; a new owner may command
+///   the held belt directly, without a relay transfer.
+/// * PROXY: nominal. The relay is already open, so this only zeroes commanded
+///   motion and releases ownership (`emergency:owner_disconnect`).
+/// * An ENTRY still in flight is aborted the same way: zero, relay off, TX
+///   off, lease released. A Stop during the entry gap used to answer as done
+///   while the transfer went on to complete with the pre-Stop motion (codex,
+///   merge review).
+///
+/// The PLAN normal exit (`request_normal_exit`) is no longer used here: it is
+/// precisely the hand-back to a stale console setpoint the hold replaces.
 ///
 /// A no-op unless this surface actually owns the lease right now, so calling
 /// it twice, or after a fail-closed stop already took the belt away, is safe.
-///
-/// THE IDENTITY IS DELIBERATELY NOT FORGOTTEN. `hold_lease`'s reuse check
-/// (`controller.owner() == Some(id)`) is the single source of truth about
-/// whether this surface still owns the belt, and it is correct in both
-/// outcomes: if the exit completed the lease is gone and the next command
-/// mints a fresh generation against a free lease; if the exit is still in
-/// flight the lease is still ours and the next command reuses the identity
-/// instead of superseding it — which would emergency-stop mid-exit.
+/// The identity is kept: `hold_lease`'s reuse check (`controller.owner() ==
+/// Some(id)`) is the single source of truth, and the lease is gone, so the
+/// next command mints a fresh generation against a free lease.
 pub fn release(g: &mut Guarded, surface: Surface, now: Micros) -> bool {
     let Some(id) = owner(g, surface).identity() else {
         return false;
@@ -438,25 +451,7 @@ pub fn release(g: &mut Guarded, surface: Surface, now: Micros) -> bool {
     if g.controller.owner() != Some(id) {
         return false;
     }
-    let released = match g.controller.mode() {
-        // `request_normal_exit` refuses when not Emulating, and there is no
-        // other non-emergency way to drop a lease. In Proxy the "emergency" is
-        // nominal — the relay is already open and TX already silent, so this
-        // only zeroes commanded motion and releases ownership. The audit line
-        // reads `emergency:owner_disconnect`, which is the honest description
-        // of what happened: the owner went away.
-        //
-        // An ENTRY still in flight is aborted the same way. `request_normal_exit`
-        // refuses outside Emulating and does not cancel the entry, so a Stop or
-        // a reset during the entry gap used to answer as done while the
-        // transfer went on to complete, carrying the motion commanded before
-        // the Stop to the motor (codex, merge review). The disconnect is the
-        // fail-safe abort: zero, relay off, TX off, lease released.
-        SafeMode::Proxy | SafeMode::EntryWaitGap | SafeMode::EntryWaitFeedback => {
-            g.controller.disconnect(&id, now)
-        }
-        _ => g.controller.request_normal_exit(&id, now),
-    };
+    let released = g.controller.disconnect(&id, now);
     g.apply_outputs();
     released
 }
@@ -522,8 +517,9 @@ pub fn reassert(
 /// to mean two different things by "stop".
 ///
 /// Zeroing goes through [`command`] like everything else — same clamps, same
-/// lease, same `apply_outputs` — and then the lease is handed back so the next
-/// owner does not have to wait for a deadman.
+/// lease, same `apply_outputs` — and then the lease is released ([`release`]:
+/// the belt is held at zero until a console press) so the next owner does
+/// not have to wait for a deadman.
 ///
 /// Returns whether the belt is now commanded to zero, so a caller can tell the
 /// user what actually happened instead of what was asked for.

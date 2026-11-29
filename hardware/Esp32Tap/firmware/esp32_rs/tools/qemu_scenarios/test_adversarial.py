@@ -515,11 +515,12 @@ def test_a_program_owns_the_belt_and_a_manual_command_cannot_steal_it(qemu):
     assert st["mode"] == "emulate" and st["relay"] is True and st["fault"] is False, st
     assert st["speed"] == 3.0, st
 
-    # ...and stopping the program HANDS THE BELT BACK.
+    # ...and stopping the program HANDS THE LEASE BACK, with the belt held at
+    # zero in emulate (safety sweep H4).
     assert http(s, "POST", "/api/program/stop")[0] == 200
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        if status(s)["mode"] == "proxy":
+        if status(s)["speed"] == 0.0:
             break
         time.sleep(0.2)
     st, body = http(s, "POST", "/api/speed", {"value": 2.0})

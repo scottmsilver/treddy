@@ -71,10 +71,12 @@ pub fn apply_plan(
         accepted += 1;
     }
     if release_belt {
-        // The program is over — completed, stopped or reset. Hand the belt
-        // back with PLAN's polite exit so a manual command can take it again.
-        // Without this the executor's `NoDeadline` lease is held forever and
-        // no HTTP request could ever command the belt after one workout.
+        // The program is over — completed, stopped or reset. Release the
+        // lease so a manual command can take the belt again; the belt is held
+        // at zero in emulate until a console press hands it back (see
+        // `control::release`). Without this the executor's `NoDeadline` lease
+        // is held forever and no HTTP request could ever command the belt
+        // after one workout.
         control::release(g, Surface::Executor, now);
     }
     Ok(accepted)

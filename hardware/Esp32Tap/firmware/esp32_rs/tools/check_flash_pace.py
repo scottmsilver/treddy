@@ -99,7 +99,11 @@ def references(disassembly: str, words: dict[int, list[int]], suspect: list[str]
                 # `call12 <esp_flash_erase_region+0x34>` (safety integration)
                 # and a rodata pointer 0x3c126605 decoding as `call0 <+0x38>`
                 # (the R7 TLS glue).
+                # Only for a WINDOWED guarded function (its first instruction
+                # is `entry`): a call0 into the middle of a call0-ABI function
+                # could be real code (codex review).
                 decoded = offset and UNOWNED.fullmatch(current) \
+                    and f"{targets[named]:x}" in entries \
                     and m.group(0).split()[1] not in entries
                 if (op.startswith("call") and not decoded) or not offset:
                     found[named].add(current)

@@ -111,13 +111,20 @@ def test_a_mid_function_call_decoded_from_unsymbolled_bytes_is_reported_not_coun
     # words as instructions; one decoded as `call12 <esp_flash_erase_region+0x34>`.
     # A windowed call cannot land past `entry`, and no function owns the bytes.
     suspect: list[str] = []
-    image = add(PACED, "ipc_task-0xf24", "call12\t4200c034 <esp_flash_erase_region+0x34>")
+    windowed = PACED.replace("4200c010:\tretw.n", "4200c000:\tentry\ta1, 80\n4200c010:\tretw.n")
+    image = add(windowed, "ipc_task-0xf24", "call12\t4200c034 <esp_flash_erase_region+0x34>")
     found = check_flash_pace.references(image, {}, suspect)
     assert check_flash_pace.check(found) == [] and len(suspect) == 1 and "ipc_task-0xf24" in suspect[0]
 
 
 def test_an_entry_call_from_unsymbolled_bytes_is_still_a_caller() -> None:
     assert problems(add(PACED, "ipc_task-0xf24", "call8\t4200c000 <esp_flash_erase_region>"))
+
+
+def test_a_mid_call_from_unsymbolled_bytes_into_a_non_windowed_function_is_a_caller() -> None:
+    # PACED's erase function has no `entry`: a call0-ABI body may be entered
+    # anywhere a real call lands, so the call counts.
+    assert problems(add(PACED, "ipc_task-0xf24", "call0\t4200c010 <esp_flash_erase_region+0x10>"))
 
 
 def test_a_call_from_unsymbolled_bytes_to_an_alternate_entry_is_still_a_caller() -> None:

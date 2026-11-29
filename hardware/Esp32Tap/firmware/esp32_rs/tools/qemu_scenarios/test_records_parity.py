@@ -32,9 +32,10 @@ from test_records import armed, booted, http, poll, program  # noqa: E402
 WORKOUT_CAP = 20
 RUN_CAP = 50
 # The mount's price tag, `QT store_stat resident=`: index arrays + what
-# esp_vfs_littlefs_register took. Was 992 bytes with 4 run slots; the index is
-# the only term that moves with RUN_SLOTS (4 bytes a slot).
-RESIDENT_BOUND = 1600
+# esp_vfs_littlefs_register took. Was 992 bytes with 4 run slots and no
+# profiles; the index is the only term that moves (5 bytes a slot now: a
+# sequence and an owner), so 130 slots is about 650 + 792 mount.
+RESIDENT_BOUND = 2000
 
 
 def two_interval(name):

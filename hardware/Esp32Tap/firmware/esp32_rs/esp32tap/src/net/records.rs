@@ -417,17 +417,20 @@ const NOT_FOUND: &[u8] = br#"{"ok":false,"error":"Not found"}"#;
 /// scan from being 20x20 record reads.
 struct SavedIndex {
     n: usize,
-    items: [(u64, u8); store::WORKOUT_SLOTS],
+    fps: [u64; store::WORKOUT_SLOTS],
+    pos: [u8; store::WORKOUT_SLOTS],
 }
 
 fn build_saved_index(st: &store::Stores, scratch: &mut [u8]) -> SavedIndex {
     let mut idx = SavedIndex {
         n: 0,
-        items: [(0, 0); store::WORKOUT_SLOTS],
+        fps: [0; store::WORKOUT_SLOTS],
+        pos: [0; store::WORKOUT_SLOTS],
     };
     for n in 0..store::WORKOUT_SLOTS {
         if let Some(h) = st.head_at(Which::Workouts, n, scratch) {
-            idx.items[idx.n] = (h.fp, n as u8);
+            idx.fps[idx.n] = h.fp;
+            idx.pos[idx.n] = n as u8;
             idx.n += 1;
         }
     }
@@ -446,11 +449,10 @@ fn saved_id_for(
 ) -> Option<FixedStr<{ record::MAX_ID }>> {
     let want = record::fingerprint(program);
     for k in 0..idx.n {
-        let (fp, pos) = idx.items[k];
-        if fp != want {
+        if idx.fps[k] != want {
             continue;
         }
-        if let Some(id) = st.match_at(Which::Workouts, pos as usize, program, scratch) {
+        if let Some(id) = st.match_at(Which::Workouts, idx.pos[k] as usize, program, scratch) {
             return Some(id);
         }
     }

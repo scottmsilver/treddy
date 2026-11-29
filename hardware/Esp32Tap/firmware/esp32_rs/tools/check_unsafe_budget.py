@@ -112,7 +112,9 @@ QEMU_UNSAFE = {
     # `net::profile`, so the task that runs every second on its own contains no
     # FFI at all.
     "net/records.rs": 48,
-    "net/profile.rs": 66,
+    # WP-E multi-user: eleven thin `unsafe extern "C"` wrappers (was nine plus a
+    # longer body each); the multi-profile logic is all safe code behind them.
+    "net/profile.rs": 55,
     # The `/ws` push. See net/ws.rs — the FFI is socket enumeration plus one
     # frame send; `net/session.rs` still contains no FFI at all.
     "net/ws.rs": 17,

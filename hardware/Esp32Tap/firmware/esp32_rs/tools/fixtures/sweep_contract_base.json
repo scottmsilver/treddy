@@ -154,6 +154,36 @@
       ]
     },
     {
+      "name": "progmotion",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_program_motion.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
+      "name": "deadman",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_deadman.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
       "name": "reviewer",
       "argv": [
         "env",
@@ -399,5 +429,5 @@
   ],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "c5992e65d40b9be8860ad4b287e5b20c536d7901332703f440ae22846dac0249"
+  "sweep_sha256": "d54d5502ea96fdc7fb804c41123a1fc4f462927b4d467b6211aeff07911349ed"
 }

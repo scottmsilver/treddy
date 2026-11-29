@@ -293,8 +293,9 @@ def test_failed_start_is_rolled_back_and_does_not_strand_the_executor_lease(qemu
     assert loaded["running"] is False and loaded["paused"] is False, loaded
 
     # Restore health and prove the failed transaction did not leave the
-    # executor owning the lease. This is deliberately a MANUAL positive-speed
-    # command: success means there is no hidden executor owner to fight.
+    # executor owning the lease. This is deliberately a positive-speed app
+    # command, which (WP-A) replaces the loaded program with a 60-Min Manual
+    # run and STARTS it: success means there is no hidden owner to fight.
     s.cmd_ok("QT tread 1")
     st, body = http(s, "POST", "/api/speed", {"value": 2.0})
     assert st == 200 and body["ok"] is True, body
@@ -303,11 +304,15 @@ def test_failed_start_is_rolled_back_and_does_not_strand_the_executor_lease(qemu
 
 
 def test_start_ownership_conflict_cleans_attempted_executor_identity(qemu):
+    # The app's manual lease, taken by an INCLINE: since WP-A a positive speed
+    # with nothing running starts a 60-Min Manual program instead (the Pi's
+    # `ensure_manual`), and an incline is the app command that still takes
+    # the manual lease, exactly as on the Pi.
     s = armed(qemu)
     n_manual = len(s.audit_events())
-    st, body = http(s, "POST", "/api/speed", {"value": 2.0})
+    st, body = http(s, "POST", "/api/incline", {"value": 2.0})
     assert st == 200 and body["ok"] is True, body
-    s.wait_tx_contains(WIRE[2.0], timeout=45)
+    s.wait_tx_contains(b"[inc:4]", timeout=45)
     st, body = http(s, "POST", "/api/program/load", PROGRAM)
     assert st == 200 and body["running"] is False, body
 
@@ -317,7 +322,7 @@ def test_start_ownership_conflict_cleans_attempted_executor_identity(qemu):
     assert "generation=1" in owner, owner
     assert "current=0" in owner and "active=0" in owner and "owns=0" in owner, owner
     st, state = http(s, "GET", "/api/status")
-    assert state["speed"] == 2.0, state
+    assert state["incline"] == 2.0, state
 
     # Stop releases the unrelated manual owner (or its 4 s lease already ran
     # out: either way the belt is HELD at zero, safety sweep H4). A new
@@ -458,19 +463,25 @@ def test_failed_resume_stays_paused_and_does_not_strand_the_executor_lease(qemu)
     assert after["total_elapsed"] == held, (held, after)
 
     # Restore health. The BOTH_CLOSED sample latched a fault, and a motion
-    # command never acknowledges one (POST /api/reset is the only path). So a
-    # manual positive command now takes the lease and is refused BY THE
-    # CONTROLLER (fault latched), not as NotOwner: that already proves the
-    # failed Resume left no delayed executor acquisition behind, before the
-    # reset below could release one.
+    # command never acknowledges one (POST /api/reset is the only path). The
+    # failed Resume left no delayed executor acquisition behind: the program
+    # owner is visible directly, before the reset below could release one.
     s.cmd_ok("QT k1 auto")
     s.set_pacer_payload(synth.console_cycle_bytes(0, 0))
     s.wait_audit("complete_console_frame", timeout=20)
+    owner = s.cmd_ok("QT program_owner")
+    assert "owns=0" in owner, owner
+    # A speed for a PAUSED program (WP-A) is recorded and moves nothing; the
+    # Resume is what would apply it. It must not acquire anything either.
     request_from = s.audit_events()[-1][0] + 1
     st, body = http(s, "POST", "/api/speed", {"value": 2.0})
-    assert st == 409 and body["error"] == "rejected by safety controller", (st, body)
-    s.wait_audit("lease_acquired:WSS:", since=request_from, timeout=15, prefix=True)
-    s.wait_audit("entry_rejected:fault_latched", since=request_from, timeout=15)
+    assert st == 200 and body["ok"] is True and body["speed"] == 0.0, (st, body)
+    assert "owns=0" in s.cmd_ok("QT program_owner")
+    s.assert_no_audit(
+        lambda t: t.startswith("lease_acquired:") or t == "relay_cmd_on",
+        since=request_from,
+        label="a speed for a safety-paused program",
+    )
 
     st, body = http(s, "POST", "/api/reset")
     assert st == 200 and body.get("ok") is True, (st, body)
@@ -490,9 +501,12 @@ def test_skip_advances_immediately_and_the_belt_follows(qemu):
     assert st == 200, body
     assert body["current_interval"] == 1, body
     assert body["interval_elapsed"] == 0, body
-    # ProgramState.skip jumps total_elapsed to the cumulative duration of what
-    # was skipped — 10 s of Warmup.
-    assert body["total_elapsed"] == 10, body
+    # PROGRAM TIME IS REAL TIME (Pi parity): skip truncates Warmup to the time
+    # it actually ran rather than jumping the clock to its planned 10 s.
+    ran = body["program"]["intervals"][0]["duration"]
+    assert 1 <= ran <= 10, body
+    assert body["total_elapsed"] == ran, body
+    assert body["total_duration"] == 620 - (10 - ran), body
 
     s.wait_tx_contains(WIRE[4.0], timeout=60, offset=tx0)
 
@@ -534,7 +548,9 @@ def test_skip_and_prev_while_paused_only_reposition_and_keep_the_belt_at_zero(qe
     st, body = http(s, "POST", "/api/program/skip")
     assert st == 200, body
     assert body["current_interval"] == 1 and body["paused"] is True, body
-    assert body["running"] is True and body["total_elapsed"] == 10, body
+    # Truncated to the Warmup actually run before the pause (Pi parity).
+    ran = body["program"]["intervals"][0]["duration"]
+    assert body["running"] is True and 1 <= ran <= 10 and body["total_elapsed"] == ran, body
     st, belt = http(s, "GET", "/api/status")
     assert st == 200 and belt["speed"] == 0.0, f"skip while paused moved the belt: {belt}"
 
@@ -562,14 +578,13 @@ def test_skip_and_prev_while_paused_only_reposition_and_keep_the_belt_at_zero(qe
     s.stop_pacer()
 
 
-def test_pause_with_no_program_stops_a_manual_belt_while_the_app_is_connected(qemu):
-    """Sweep H1: the app's Stop button sends `/api/program/pause`.
+def test_pause_of_an_app_manual_run_holds_zero_while_the_app_is_connected(qemu):
+    """Sweep H1, after WP-A: the app's Stop button sends `/api/program/pause`.
 
-    With no program, pause was a 200 `ok:false` no-op that commanded nothing,
-    while the connected /ws client renewed the manual lease every second: the
-    belt kept running indefinitely. Pause with nothing running now stops the
-    belt exactly as Stop does (Pi parity: `_apply_pause_toggle` always sends
-    `_hw_set_speed(0)`).
+    An app speed with nothing running is a 60-Min Manual PROGRAM now (the Pi's
+    `ensure_manual`), so the app's Stop pauses it. The connected /ws client
+    renews the run's deadman every second; that must keep the PAUSED run
+    paused, never bring the belt back.
     """
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
@@ -578,18 +593,17 @@ def test_pause_with_no_program_stops_a_manual_belt_while_the_app_is_connected(qe
         st, body = http(s, "POST", "/api/speed", {"value": 3.0})
         assert st == 200, body
         s.wait_tx_contains(b"[hmph:12C]", timeout=60)
-        assert prog(s)["running"] is False
+        run = prog(s)
+        assert run["running"] is True and run["program"]["manual"] is True, run
+        assert run["program"]["name"] == "60-Min Manual", run
 
         tx0 = len(s.tx_bytes())
         st, body = http(s, "POST", "/api/program/pause")
-        assert st == 200, body
+        assert st == 200 and body["paused"] is True, body
         st, belt = http(s, "GET", "/api/status")
         assert st == 200 and belt["speed"] == 0.0, f"pause left a manual belt running: {belt}"
         s.wait_tx_contains(b"[hmph:0]", timeout=30, offset=tx0)
 
-        # Stay connected (the app does, and the device renews a manual lease
-        # every second while it is) for more than one 4 s manual lease of
-        # GUEST time: the belt must not come back.
         start = _guest_us(s)
         deadline = time.monotonic() + 90
         while _guest_us(s) - start < 5_000_000:
@@ -600,6 +614,27 @@ def test_pause_with_no_program_stops_a_manual_belt_while_the_app_is_connected(qe
         assert b"[hmph:12C]" not in after_zero[first_zero:], "3.0 mph came back after the pause"
         st, belt = http(s, "GET", "/api/status")
         assert st == 200 and belt["speed"] == 0.0, belt
+        assert prog(s)["paused"] is True
+    s.stop_pacer()
+
+
+def test_pause_with_no_program_stops_a_ble_belt(qemu):
+    """Sweep H1: with NO program, pause stops the belt exactly as Stop does
+    (Pi parity: `_apply_pause_toggle` always sends `_hw_set_speed(0)`). The
+    one manual belt with no program left is a BLE peer's (an FTMS write never
+    creates a program)."""
+    s = armed(qemu)
+    line = s.cmd_ok("QT ble_cp 02 E3 01", timeout=30)  # Set Target Speed 3.0 mph
+    assert "result=1" in line, line
+    s.wait_tx_contains(b"[hmph:12C]", timeout=60)
+    assert prog(s)["running"] is False
+
+    tx0 = len(s.tx_bytes())
+    st, body = http(s, "POST", "/api/program/pause")
+    assert st == 200 and body["ok"] is False, body
+    st, belt = http(s, "GET", "/api/status")
+    assert st == 200 and belt["speed"] == 0.0, f"pause left a manual belt running: {belt}"
+    s.wait_tx_contains(b"[hmph:0]", timeout=30, offset=tx0)
     s.stop_pacer()
 
 
@@ -608,10 +643,20 @@ def test_stop_ends_the_program_zeroes_the_belt_and_returns_the_lease(qemu):
     http(s, "POST", "/api/program/start", PROGRAM)
     s.wait_tx_contains(WIRE[1.0], timeout=60)
 
-    # While a program owns the belt, a manual command is REFUSED rather than
-    # fighting it for the lease (which would emergency-stop the executor).
+    # While a program owns the belt, an app speed OVERRIDES the interval
+    # under the executor's own lease (WP-A, Pi parity: `_apply_speed` sets the
+    # hardware speed and the next boundary replaces it). It neither fights for
+    # the lease nor cycles the relay.
+    n_override = len(s.audit_events())
     st, body = http(s, "POST", "/api/speed", {"value": 7.0})
-    assert st == 409 and body["ok"] is False, body
+    assert st == 200 and body["ok"] is True and body["speed"] == 7.0, body
+    s.wait_tx_contains(b"[hmph:2BC]", timeout=60)
+    assert prog(s)["running"] is True
+    s.assert_no_audit(
+        lambda t: t.startswith("emergency:") or t.startswith("relay_cmd"),
+        since=n_override,
+        label="an app speed over a running program",
+    )
 
     n0 = len(s.audit_events())
     st, body = http(s, "POST", "/api/program/stop")

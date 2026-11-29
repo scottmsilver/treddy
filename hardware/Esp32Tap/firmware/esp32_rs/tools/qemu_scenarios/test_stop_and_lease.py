@@ -192,7 +192,9 @@ def test_a_stop_during_a_normal_exit_zeroes_motion_accepted_mid_exit(qemu):
     HTTP identity still owns the lease. It must be refused, and a second Stop
     must zero whatever motion is recorded, in the exit phase, and say so."""
     s = armed(qemu)
-    st, body = http(s, "POST", "/api/speed", {"value": 2.0})
+    # The HTTP (app manual) lease: an incline with nothing running. A speed
+    # would start a 60-Min Manual program under the executor instead (WP-A).
+    st, body = http(s, "POST", "/api/incline", {"value": 2.0})
     assert st == 200, body
     wait_mode(s, "emulate")
     r = stop_race(s, "exit_http")
@@ -258,12 +260,19 @@ def test_ws_does_not_renew_a_lease_a_ble_peer_took(qemu):
 
 def test_ws_does_not_renew_an_http_lease_held_in_proxy(qemu):
     """L3. A refused entry leaves the HTTP lease in PROXY; with the app open it
-    must still lapse, so the next program start is not refused NotOwner."""
+    must still lapse, so the next program start is not refused NotOwner.
+
+    An app SPEED is a program entry now (WP-A `ensure_manual`), and a refused
+    entry is rolled back on the spot, so it leaves no lease at all. The
+    incline, which still takes the app's manual lease, is the L3 case."""
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
         s.cmd_ok("QT tread 0")  # entry refuses tread_not_ok; Proxy is unaffected
         st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+        assert st == 409, (st, body)
+        assert "owns=0" in s.cmd_ok("QT program_owner"), "a refused ensure_manual kept a lease"
+        st, body = http(s, "POST", "/api/incline", {"value": 2.0})
         assert st == 409, (st, body)
         assert status(s)["mode"] == "proxy"
         idx0 = next_index(s)
@@ -332,9 +341,10 @@ def test_a_refused_ble_write_does_not_cost_the_app_its_renewal(qemu):
     s.stop_pacer()
 
 
-def test_an_accepted_ble_write_takes_the_lease_off_ws_renewal(qemu):
-    """App lease, then an ACCEPTED BLE incline: BLE commanded last, so the
-    app's open /ws no longer renews it and the 4 s deadline fires."""
+def test_a_ble_write_cannot_take_an_app_started_run(qemu):
+    """WP-A: an app speed starts a 60-Min Manual PROGRAM, and with a program
+    running an FTMS write is refused (Pi parity: FTMS never adjusts a running
+    program). The run stays the app's, and /ws keeps its deadman renewed."""
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
@@ -342,16 +352,20 @@ def test_an_accepted_ble_write_takes_the_lease_off_ws_renewal(qemu):
         assert st == 200, body
         s.wait_tx_contains(WIRE_3, timeout=60)
         op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x14, 0x00)  # 2.0 %
-        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_SUCCESS)
+        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_INVALID_PARAM)
         events, after = _lease_over_8s(s, ws)
-    assert "hold_zero:lease_expired" in events, events[:30]
-    assert after["speed"] == 0.0 and after["mode"] == "emulate", after
+    assert not [e for e in events if "lease_expired" in e], events[:30]
+    assert after["mode"] == "emulate" and after["speed"] == 3.0, after
+    assert after["incline"] == 0.0, after
+    st, body = http(s, "POST", "/api/program/stop")
+    assert st == 200, body
     s.stop_pacer()
 
 
 def test_an_accepted_app_command_puts_a_ble_lease_back_on_ws_renewal(qemu):
     """BLE lease, then an accepted app speed: the app commanded last, so /ws
-    renews it again."""
+    renews it again. Since WP-A the app speed hands the BLE lease to a
+    60-Min Manual program (`ensure_manual`), whose deadman /ws renews."""
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}

@@ -59,6 +59,10 @@ run httpentry  env -C tools/qemu_scenarios python3 -m pytest test_http_entry.py 
 run routetable env -C tools/qemu_scenarios python3 -m pytest test_route_table.py -q -n 2
 run profiles   env -C tools/qemu_scenarios python3 -m pytest test_profiles.py -q -n 4
 run program    env -C tools/qemu_scenarios python3 -m pytest test_program.py -q -n 4
+# Pi-parity WP-A: the program owns app motion (ensure_manual, split, override,
+# speed 0 = Stop), and app-started manual runs keep the 4 s app deadman.
+run progmotion env -C tools/qemu_scenarios python3 -m pytest test_program_motion.py -q -n 3
+run deadman    env -C tools/qemu_scenarios python3 -m pytest test_deadman.py -q -n 3
 # Mandatory Pi-parity adversarial gate: all attacks A-G, including deliberate
 # relay fault injection/recovery and sticky physical-console takeover.
 run reviewer   env -C tools/qemu_scenarios python3 -m pytest test_reviewer_attacks.py -q -n 3

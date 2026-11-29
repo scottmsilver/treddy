@@ -124,7 +124,8 @@ def test_quick_start_over_a_running_program_actually_moves_the_belt(qemu):
     assert st == 200, body
     assert body["running"] is True, body
     assert body.get("ok") is True, body
-    assert body["program"]["name"] == "Quick Start", body
+    # The Pi's `ensure_manual` name (#40), not "Quick Start".
+    assert body["program"]["name"] == "60-Min Manual", body
 
     # THE CLAIM UNDER TEST: a program the device reports as RUNNING must
     # actually be driving the belt.
@@ -166,7 +167,8 @@ def test_hammering_accepted_and_rejected_writes_does_not_degrade_the_device(qemu
     assert len(big) > 2048
 
     for i in range(60):
-        # a) manual motion refused because the executor owns the belt (409)
+        # a) app speed during a structured program: an override under the
+        #    executor's own lease (WP-A), accepted every time, never a fight
         st, _ = http(s, "POST", "/api/speed", {"value": 5.0})
         bump(("speed", st))
         # b) oversized program -> 413 at admission, before parsing
@@ -198,7 +200,7 @@ def test_hammering_accepted_and_rejected_writes_does_not_degrade_the_device(qemu
     # Refusals must be refusals, not 500s or hangs.
     assert codes.get(("big", 413), 0) == 60, codes
     assert codes.get(("malformed", 400), 0) == 60, codes
-    assert codes.get(("speed", 409), 0) == 60, codes
+    assert codes.get(("speed", 200), 0) == 60, codes
     s.stop_pacer()
 
 
@@ -496,7 +498,10 @@ def test_clamps_are_the_controllers_and_are_not_pre_validated_away(qemu):
     s.stop_pacer()
 
 
-def test_a_program_owns_the_belt_and_a_manual_command_cannot_steal_it(qemu):
+def test_a_manual_command_during_a_program_overrides_without_stealing_the_lease(qemu):
+    """WP-A (Pi parity): an app speed during a structured program overrides
+    the current interval under the EXECUTOR's lease. It never takes the lease
+    (which would emergency-stop the program) and the program keeps running."""
     s = armed(qemu)
     st, body = http(s, "POST", "/api/program/start", PROGRAM)
     assert st == 200 and body["running"] is True
@@ -505,15 +510,18 @@ def test_a_program_owns_the_belt_and_a_manual_command_cannot_steal_it(qemu):
     n0 = len(s.audit_events())
     for _ in range(20):
         st, body = http(s, "POST", "/api/speed", {"value": 9.0})
-        assert st == 409, f"a manual command STOLE the belt from a program: {st} {body}"
+        assert st == 200, f"an app override was refused: {st} {body}"
 
-    # Refusing must be cheap: no emergency stop, no relay cycle, no fault.
+    # Cheap: no emergency stop, no relay cycle, no new lease, no fault.
     events = [t for _, t in s.audit_events()[n0:]]
     assert not [e for e in events if e.startswith("emergency:")], events[:40]
     assert not [e for e in events if e == "relay_cmd_off"], events[:40]
+    assert not [e for e in events if e.startswith("lease_acquired:")], events[:40]
     st = status(s)
     assert st["mode"] == "emulate" and st["relay"] is True and st["fault"] is False, st
-    assert st["speed"] == 3.0, st
+    assert st["speed"] == 9.0, st
+    p = prog(s)
+    assert p["running"] is True and p["program"]["name"] == "Adversarial", p
 
     # ...and stopping the program HANDS THE LEASE BACK, with the belt held at
     # zero in emulate (safety sweep H4).

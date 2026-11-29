@@ -36,17 +36,18 @@
  *    is a fixed-size value with no indirection, and an oversized submission is
  *    REJECTED rather than truncated (truncating would silently run a different
  *    workout than the one the user built).
- * 2. **No encouragement engine.** `_check_encouragement` — milestones, the
- *    every-3-intervals random message, and the `<<30>>s til the end` countdown
- *    — is not ported. It is a coaching-tier concern with no consumer on this
- *    device (there is no Gemini here and no TTS), it needs a random source in
- *    the tick loop, and its output is advisory text that cannot affect the
- *    belt. Porting it would be work with no observable effect; leaving it out
- *    is stated here rather than discovered later.
- * 3. **No `split_for_manual` and no `add_intervals`.** Both mutate a running
- *    program from the AI/manual-course tier, which does not exist here.
- *    `adjust_duration` IS ported because the app's manual-workout screen calls
- *    it directly.
+ * 2. **Encouragement is deterministic and lives one tick.** The milestones,
+ *    the every-3-intervals cheer and the countdown are ported term for term
+ *    (`state::ProgramState::encouragement`), but the cheer ROTATES rather than
+ *    being `random.choice` (the tick has no random source), and the pending
+ *    message is cleared by the next tick rather than drained after a
+ *    broadcast (the push and the HTTP replies run on other tasks).
+ * 3. **`split_for_manual` and `add_intervals` are bounded.** A full manual
+ *    program merges its two oldest completed segments instead of growing,
+ *    the new segment is anchored where the old one stopped (the Pi ends it
+ *    early by the time already run), and a change inside a segment's first
+ *    second edits it in place. `add_intervals` is all-or-nothing against
+ *    [`MAX_INTERVALS`].
  * 4. **No `_task`.** Python cancels an asyncio task; the tick is a real
  *    1 s FreeRTOS task that runs whether or not a program is loaded, so
  *    "cancel" is just `running = false`.
@@ -81,7 +82,7 @@ pub mod state;
 pub use model::{
     Interval, Program, MAX_DURATION_S, MAX_INTERVALS, MAX_NAME, MAX_PROGRAM_NAME, MIN_DURATION_S,
 };
-pub use state::{Plan, ProgramState};
+pub use state::{Encouragement, LeaseKind, Plan, ProgramState};
 
 /// The largest request body a program submission may occupy, in bytes.
 ///

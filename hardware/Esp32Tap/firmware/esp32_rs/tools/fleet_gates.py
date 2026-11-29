@@ -123,6 +123,8 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     _scenario("routetable", "test_route_table.py", 2, weight=30),
     _scenario("profiles", "test_profiles.py", 4, weight=60),
     _scenario("program", "test_program.py", 4, weight=150),
+    _scenario("progmotion", "test_program_motion.py", 3, weight=90),
+    _scenario("deadman", "test_deadman.py", 3, weight=120),
     _scenario("records", "test_records.py", 4, weight=150),
     _scenario("storepers", "test_store_persistence.py", weight=40),
     _scenario("storetorn", "test_store_power_loss.py", 4, weight=90),
@@ -141,7 +143,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
 ]}
 
 HOST = ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "difftest", "cpphost", "boardtests"]
-QEMU = ["logcontr", "normalexit", "httpentry", "routetable", "profiles", "program", "records", "storepers", "storetorn", "wspush",
+QEMU = ["logcontr", "normalexit", "httpentry", "routetable", "profiles", "program", "progmotion", "deadman", "records", "storepers", "storetorn", "wspush",
         "memreview", "coach", "tls", "tlspersist", "mdns", "bledegrade", "blecp", "smoke", "harness"]
 DEEP = ["adversar", "memheap", "coachrev"]
 GROUPS = {

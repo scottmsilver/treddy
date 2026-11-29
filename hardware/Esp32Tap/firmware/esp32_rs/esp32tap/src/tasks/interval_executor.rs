@@ -211,6 +211,14 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
 
         let mut g = lock(&ctx.guarded);
 
+        // THE APP DEADMAN of an app-started manual run (`control::LeaseKind::
+        // AppDeadman`). Checked here, every tick, because this task's own
+        // boundary commands renew the CONTROLLER's lease and so cannot be
+        // what keeps the run alive. An expiry drops the lease exactly as the
+        // controller's own would, and the ownership check below then
+        // safety-pauses the program.
+        control::expire_app_deadman(&mut g, now);
+
         // OWNERSHIP LOSS IS A STICKY PROGRAM EVENT, not merely a failed belt
         // command. The remembered identity must still own the controller lease
         // before every tick. Console takeover sets the inhibit in the serial

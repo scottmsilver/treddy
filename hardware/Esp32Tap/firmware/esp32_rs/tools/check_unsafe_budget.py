@@ -82,7 +82,8 @@ PRODUCTION_UNSAFE = {
     "hal/pulse.rs": 7,
     "hal/uart.rs": 49,
     "hal/wdt.rs": 7,
-    "log.rs": 8,
+    # 8 -> 9: one `esp_reset_reason()` read that seeds the /api/log ring (WP-D).
+    "log.rs": 9,
 }
 # Test-image-only (feature = "qemu-test"), never flashed to a treadmill.
 QEMU_UNSAFE = {
@@ -104,6 +105,10 @@ QEMU_UNSAFE = {
     "net/tls.rs": 140,
     "net/mdns.rs": 15,
     "net/program.rs": 34,
+    # The debug surface (WP-D): five thin `unsafe extern "C"` handlers plus the
+    # chunked-send, uri-read and content-type calls. The ring, the parsers and
+    # every decision are in safe code.
+    "net/debug.rs": 40,
     # Slice 5 persistence tier. `net/session.rs` is deliberately ABSENT: the
     # session recorder reaches flash through `net::store` and NVS through
     # `net::profile`, so the task that runs every second on its own contains no

@@ -452,11 +452,15 @@ pub(crate) fn render_status(buf: &mut [u8; STATUS_BUF], lead: &str) -> usize {
             connected,
         )
     };
+    // Read AFTER the safety hold is released: the observation lives behind its
+    // own lock, and nothing here may nest it inside `guarded`.
+    let observed = crate::bus::observed().map(|(s, i)| (s.get(), i.get()));
     format_status(
         buf,
         lead,
         speed_tenths,
         incline_half,
+        observed,
         mode,
         relay,
         fault,
@@ -503,15 +507,27 @@ pub(crate) fn treadmill_connected() -> bool {
 /// mph as an integer (the app divides by 10 in three places), while
 /// `emu_speed_mph`, `speed`, `incline` and `emu_incline` are decimal mph/percent.
 ///
-/// `speed` here is the COMMANDED speed, not a decoded motor reading: the Pi
-/// fills it from the motor tap's `hmph` and this firmware's safety core does
-/// not consume motor KV. Stated rather than silently different.
+/// `speed` and `incline` are the Pi's too: the MOTOR'S own report (`hmph`,
+/// `inc` decoded off the motor tap, `bus::observed`), and JSON `null` when
+/// none has been decoded — the Pi's value for "unknown", which the app already
+/// handles (nullable, default 0). They are NEVER the commanded number while
+/// the console drives the belt: a display of what was asked of a belt that is
+/// not obeying is the lie this field exists to avoid. While this device itself
+/// drives (emulate), the motor is doing what was commanded, and the commanded
+/// value is the answer (`emu_speed` keeps carrying it either way).
+///
+/// `motor` is the decoded KV map (`bus::write_motor_map`, WP-C). That hook
+/// writes the INNER members only (`"hmph":"78","inc":"A"`, comma-separated, no
+/// braces) and is responsible for escaping what the motor sent; an empty map
+/// is `{}`. If the map does not fit, the member degrades to `{}` rather than
+/// truncating the body.
 #[allow(clippy::too_many_arguments)]
 fn format_status(
     buf: &mut [u8; STATUS_BUF],
     lead: &str,
     speed_tenths: i32,
     incline_half: i32,
+    observed: Option<(i32, i32)>,
     mode: safety_core::safety::controller::SafeMode,
     relay: bool,
     fault: bool,
@@ -539,14 +555,27 @@ fn format_status(
     // The device name came off the air from a stranger; it is safe between
     // two `"` because `ble_core::peer::FixedName` made it safe at ingest.
     let hr = crate::hr::snapshot();
+    // What the belt is DOING: the commanded value while we drive it, the
+    // motor's own report (or null) while the console does.
+    let shown = if emulating {
+        Some((speed_tenths, incline_half))
+    } else {
+        observed
+    };
+    let shown_speed = match shown {
+        Some((s, _)) => OptDec::Some(s / 10, s % 10),
+        None => OptDec::Null,
+    };
+    let shown_incline = match shown {
+        Some((_, i)) => OptDec::Some(i / 2, if i % 2 == 0 { 0 } else { 5 }),
+        None => OptDec::Null,
+    };
     let _ = write!(
         w,
         concat!(
             r#"{{{}"type":"status","proxy":{},"emulate":{},"emu_speed":{},"#,
-            r#""emu_speed_mph":{}.{},"emu_incline":{}.{},"speed":{}.{},"#,
-            r#""incline":{}.{},"treadmill_connected":{},"mode":"{}","#,
-            r#""relay":{},"fault":{},"heart_rate":{},"hrm_connected":{},"#,
-            r#""hrm_device":"{}"}}"#
+            r#""emu_speed_mph":{}.{},"emu_incline":{}.{},"speed":{},"#,
+            r#""incline":{},"#
         ),
         lead,
         !emulating,
@@ -556,10 +585,24 @@ fn format_status(
         sf,
         iw,
         if_,
-        sw,
-        sf,
-        iw,
-        if_,
+        shown_speed,
+        shown_incline,
+    );
+    let mark = w.len;
+    let motor_ok = w.write_str(r#""motor":{"#).is_ok()
+        && crate::bus::write_motor_map(&mut w).is_ok()
+        && w.write_str("},").is_ok();
+    if !motor_ok {
+        w.len = mark;
+        let _ = w.write_str(r#""motor":{},"#);
+    }
+    let _ = write!(
+        w,
+        concat!(
+            r#""treadmill_connected":{},"mode":"{}","#,
+            r#""relay":{},"fault":{},"heart_rate":{},"hrm_connected":{},"#,
+            r#""hrm_device":"{}"}}"#
+        ),
         connected,
         mode_name(mode),
         relay,
@@ -569,6 +612,21 @@ fn format_status(
         hr.name.as_str(),
     );
     w.len
+}
+
+/// A decimal with one fractional digit, or JSON `null`.
+enum OptDec {
+    Some(i32, i32),
+    Null,
+}
+
+impl core::fmt::Display for OptDec {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            OptDec::Some(w, d) => write!(f, "{w}.{d}"),
+            OptDec::Null => f.write_str("null"),
+        }
+    }
 }
 
 const fn mode_name(m: safety_core::safety::controller::SafeMode) -> &'static str {
@@ -586,8 +644,13 @@ const fn mode_name(m: safety_core::safety::controller::SafeMode) -> &'static str
 /// failure rather than smashing the httpd task's stack. Measured longest
 /// rendering (`"ok":true,` lead, negative-free maxima) was ~215 bytes before
 /// the three heart-rate fields; those add at most 24 (`MAX_NAME`) + 46 for the
-/// keys and a five-digit bpm, so ~285. 448 keeps the same margin the 320 had.
-pub(crate) const STATUS_BUF: usize = 448;
+/// keys and a five-digit bpm, so ~285. 448 kept the same margin the 320 had.
+///
+/// 704 since the `motor` map: the Pi's fourteen KV keys (`inc hmph amps err
+/// belt vbus lift lfts lftg part ver type diag loop`) as `"key":"value",` with
+/// short hex values are ~200 bytes, and a map that still did not fit degrades
+/// to `{}` instead of truncating the body.
+pub(crate) const STATUS_BUF: usize = 704;
 
 struct BufWriter<'a> {
     buf: &'a mut [u8; STATUS_BUF],
@@ -655,6 +718,12 @@ fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
         // as well: it costs 12 bytes, it is what the QEMU scenarios assert on,
         // and an unknown key is ignored by every client here.
         Ok(()) => {
+            // Tell every open `/ws` now, not at the next one-second tick: the
+            // app's Running screen is fed only by that socket, and a speed
+            // change that shows up a second late reads as a button that did
+            // not work. Asked once the command is accepted; the push itself
+            // runs later on this same task.
+            crate::net::ws::request_push();
             let mut buf = [0u8; STATUS_BUF];
             let n = render_status(&mut buf, r#""ok":true,"#);
             respond(req, c"200 OK", &buf[..n])

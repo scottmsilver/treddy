@@ -356,6 +356,11 @@ fn get_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
 }
 
 fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
+    // The proxy-only build: a workout timer may not run while the console
+    // drives the belt. Refused before the body is read or anything is loaded.
+    if !crate::control::may_start_program() && matches!(verb, V_START | V_QUICK) {
+        return respond(req, c"409 Conflict", crate::net::api::PROXY_ONLY_BODY);
+    }
 
     // Bodies are read BEFORE the program lock is taken. `httpd_req_recv` can
     // block on a dribbling client for up to `recv_wait_timeout`, and holding

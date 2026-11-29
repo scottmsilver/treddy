@@ -646,6 +646,9 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
         Err(control::Reject::GenerationExhausted) => {
             proto::result_for_reject(proto::CpReject::Other)
         }
+        // The proxy-only build cannot drive the belt; an FTMS client is told
+        // the write failed rather than that the belt changed.
+        Err(control::Reject::ProxyOnly) => proto::result_for_reject(proto::CpReject::Refused),
     }
 }
 

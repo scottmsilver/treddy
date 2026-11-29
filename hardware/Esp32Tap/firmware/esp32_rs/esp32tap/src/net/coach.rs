@@ -571,6 +571,7 @@ fn apply(action: &Action) -> Option<&'static str> {
                 Err(control::Reject::NotOwner) => {
                     Some("a workout is running, so I left the belt alone")
                 }
+                Err(control::Reject::ProxyOnly) => Some(control::PROXY_ONLY_REASON),
                 Err(_) => Some("the treadmill refused that change"),
             }
         }
@@ -582,10 +583,14 @@ fn apply(action: &Action) -> Option<&'static str> {
                 Err(control::Reject::NotOwner) => {
                     Some("a workout is running, so I left the belt alone")
                 }
+                Err(control::Reject::ProxyOnly) => Some(control::PROXY_ONLY_REASON),
                 Err(_) => Some("the treadmill refused that change"),
             }
         }
         Action::StartWorkout => {
+            if !control::may_start_program() {
+                return Some(control::PROXY_ONLY_REASON);
+            }
             let mut p = lock(&crate::CTX.program);
             if p.program().is_none() {
                 return Some("there is no workout loaded to start");

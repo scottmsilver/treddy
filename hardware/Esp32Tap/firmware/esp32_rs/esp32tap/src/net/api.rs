@@ -133,6 +133,10 @@ pub(crate) fn respond_and_close(
     sys::ESP_OK
 }
 
+/// The 409 body every refused start or motion carries in the proxy-only build.
+pub(crate) const PROXY_ONLY_BODY: &[u8] =
+    br#"{"ok":false,"error":"this board only listens (proxy-only build); use the treadmill console"}"#;
+
 pub(crate) fn respond(
     req: *mut sys::httpd_req_t,
     status: &core::ffi::CStr,
@@ -641,6 +645,7 @@ unsafe extern "C" fn motion_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_
             c"503 Service Unavailable",
             br#"{"ok":false,"error":"generation exhausted"}"#,
         ),
+        Err(control::Reject::ProxyOnly) => respond(req, c"409 Conflict", PROXY_ONLY_BODY),
     }
 }
 

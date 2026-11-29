@@ -26,6 +26,10 @@ CARGO_CACHE="${CARGO_CACHE:-/tmp/rustcargo}"
 PROFILE="${PROFILE:-release}"
 # ONLY=prod, ONLY=qemu, ONLY=hw or ONLY=hwproxy to build a single image.
 ONLY="${ONLY:-both}"
+case "$ONLY" in
+    both|prod|qemu|hw|hwproxy) ;;
+    *) echo "build.sh: unknown ONLY=$ONLY (both, prod, qemu, hw, hwproxy)" >&2; exit 2 ;;
+esac
 
 # EXCLUSIVE BUILD LOCK. Sessions in tools/qemu_harness/qemu_session.py read
 # build_qemu_test/ off the bind-mounted repo to merge their flash images, and
@@ -188,6 +192,15 @@ build_one() {
     # check the linked image, not the build files, and before any output is
     # written: a failed check must not leave a fresh image behind.
     python3 "$RS_DIR/tools/check_flash_pace.py" "$T/esp32tap"
+    # The proxy-only image must not contain the RELAY_PULSE tick at all: with
+    # no callback there are no edges and K1 cannot close. Checked in the linked
+    # image, so a cfg typo that silently built the full branch cannot pass.
+    if [ "$outdir" = "../build_hw_proxy" ]; then
+        if xtensa-esp32s3-elf-nm -C "$T/esp32tap" | grep -q "hal::pulse::on_tick"; then
+            echo "FATAL: the proxy-only image contains the RELAY_PULSE tick (hal::pulse::on_tick)"; exit 1
+        fi
+        echo "proxy-only: no RELAY_PULSE tick in the image"
+    fi
 
     rm -rf "$outdir"; mkdir -p "$outdir"
     cp "$T/bootloader.bin"      "$outdir/bootloader.bin"

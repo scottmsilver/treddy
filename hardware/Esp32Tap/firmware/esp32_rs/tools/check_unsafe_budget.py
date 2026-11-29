@@ -330,7 +330,11 @@ PRODUCTION_UNSAFE_LINES = 76
 # before host sync (a LoadProhibited panic on Rev E board 1). The Wi-Fi
 # bring-up that came with it is net zero: net/mod.rs gained one
 # `esp32tap_wifi_start` call and lost the tick-rate `vTaskDelay`.
-QEMU_UNSAFE_LINES = 1184
+#
+# 1184 -> 1185, +1, no new FFI: the `Reject::ProxyOnly` arm in net/api.rs's
+# speed/incline handler, an `unsafe extern "C"` fn the rule counts whole. The
+# proxy-only build answers 409 there instead of claiming the belt moved.
+QEMU_UNSAFE_LINES = 1185
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

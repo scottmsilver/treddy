@@ -709,6 +709,10 @@ fn install(program: Program, resume: Option<(usize, i64)>, history: &FixedStr<{ 
 }
 
 fn history_load(req: *mut sys::httpd_req_t, id: &str, resume: bool) -> sys::esp_err_t {
+    // The proxy-only build: a resume starts a workout, which it may not.
+    if resume && !crate::control::may_start_program() {
+        return respond(req, c"409 Conflict", crate::net::api::PROXY_ONLY_BODY);
+    }
     let Some(mut lease) = scratch(req) else {
         return sys::ESP_OK;
     };

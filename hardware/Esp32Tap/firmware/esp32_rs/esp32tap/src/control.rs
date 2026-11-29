@@ -108,6 +108,24 @@ impl Default for Owner {
     }
 }
 
+/// The proxy-only build (first treadmill contact, feature `proxy-only`). The
+/// relay and the transmitter are compiled out in hal/gpio.rs and hal/pulse.rs,
+/// so this board can never take the belt, and so nothing it says may imply it
+/// did: every motion is refused with [`Reject::ProxyOnly`] and no program may
+/// start ([`may_start_program`]). Otherwise a Stop or a speed change would be
+/// acknowledged while the console goes on driving the belt (codex review).
+pub const PROXY_ONLY: bool = cfg!(feature = "proxy-only");
+
+/// What every surface says when [`PROXY_ONLY`] refuses it.
+pub const PROXY_ONLY_REASON: &str = "this board only listens (proxy-only build); use the treadmill console";
+
+/// Whether a workout may start: false in the proxy-only build, where the
+/// timer would run while the console drives the belt. Every start path asks:
+/// program start and quick-start, history resume, and the coach.
+pub const fn may_start_program() -> bool {
+    !PROXY_ONLY
+}
+
 /// Why a command could not be issued. Maps onto an HTTP status so a handler
 /// cannot invent a fourth outcome.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -122,6 +140,8 @@ pub enum Reject {
     /// handled, because unreachable is not the same as cannot-panic under
     /// `panic = "abort"`.
     GenerationExhausted,
+    /// The proxy-only build: this board cannot drive the belt at all.
+    ProxyOnly,
 }
 
 fn owner_mut(g: &mut Guarded, surface: Surface) -> &mut Owner {
@@ -183,6 +203,9 @@ pub fn command(
     incline: InclineHalfPct,
     now: Micros,
 ) -> Result<(), Reject> {
+    if PROXY_ONLY {
+        return Err(Reject::ProxyOnly);
+    }
     let id = hold_lease(g, surface, now)?;
     command_as(g, surface, &id, speed, incline, now)
 }

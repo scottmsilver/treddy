@@ -61,6 +61,7 @@ BASE_TAG = "espressif/idf:release-v5.5"
 # the QEMU binary inside it match the one every local gate run uses. Bump it
 # deliberately, together with a local rebuild.
 BASE_IMAGE = "espressif/idf@sha256:6b04d3fcc57c342f485bb07286f78d23ec5f2373993b135ca719af8b39296d6b"
+ATTEST = ESP / "tools" / "build_image.sh"  # present on refs with toolchain provenance
 # jsonschema: firmware/build_safety_manifest.py, imported by the boardtests safety-model tests.
 PYTEST_PINS = ["pytest==8.4.2", "pytest-xdist==3.8.0", "jsonschema==4.26.0"]
 LABEL_DOCKERFILE = "org.precor.esp32tap.dockerfile-sha256"
@@ -459,6 +460,12 @@ def toolchain_plan(r: Runner, policy: str) -> str:
     have = image_info(r, TOOLCHAIN_TAG)
     if have is None:
         return "reuse-missing" if policy == "reuse" else "build"
+    if policy == "auto" and ATTEST.exists():
+        # This ref's build refuses any image tools/build_image.sh did not
+        # attest for its exact recipe, so that check, not our label, decides.
+        rc, _ = r.run([str(ATTEST), "--check", "--kind", "qemu-test"], log=r.out / "logs" / "toolchain.log",
+                      env={"RUST_IMAGE": TOOLCHAIN_TAG}, timeout=120)
+        return "reuse" if rc == 0 else "build"
     label = have["labels"].get(LABEL_DOCKERFILE)
     if policy == "auto" and label is not None and label != sha256(ESP / "Dockerfile"):
         return "build"
@@ -512,6 +519,20 @@ def obtain_toolchain(r: Runner, args, need_toolchain: bool) -> dict:
         return result
 
     t0 = time.monotonic()
+    if ATTEST.exists():
+        # Refs with build provenance: only an image built and labelled by
+        # tools/build_image.sh passes build.sh. It builds FROM the
+        # espressif/idf:release-v5.5 tag, which now points at the pinned digest.
+        if not result["base_is_pinned"]:
+            r.say(f"toolchain: WARNING building on a local {BASE_TAG} that is not the pinned digest")
+        r.say(f"toolchain: building {TOOLCHAIN_TAG} with tools/build_image.sh; log {log}")
+        rc, secs = r.run([str(ATTEST)], log=log, env={"RUST_IMAGE": TOOLCHAIN_TAG},
+                         timeout=args.toolchain_timeout)
+        if rc:
+            raise PrereqError(f"tools/build_image.sh failed (exit {rc}); see {log}")
+        result.update(source="built (build_image.sh, attested)", image=image_info(r, TOOLCHAIN_TAG),
+                      build_s=round(time.monotonic() - t0, 1), docker_build_s=round(secs, 1), matches_dockerfile=True)
+        return result
     buildkit = bool(r.capture(["docker", "buildx", "version"]))
     with tempfile.TemporaryDirectory(prefix="esp32tap-ctx-") as ctx:  # the Dockerfile COPYs nothing
         shutil.copy(dockerfile, Path(ctx) / "Dockerfile")

@@ -31,18 +31,19 @@ import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
+/** The one lenient decoder for every server payload (Postel's law); tests decode with it too. */
+val AppJson: Json = Json {
+    ignoreUnknownKeys = true   // don't crash on new server fields
+    isLenient = true           // tolerate unquoted strings, trailing commas
+    coerceInputValues = true   // null → default value for non-nullable fields
+    explicitNulls = false      // omit nulls in output, tolerate missing fields
+}
+
 val appModule = module {
 
     single { ServerPreferences(androidContext()) }
 
-    single {
-        Json {
-            ignoreUnknownKeys = true   // don't crash on new server fields
-            isLenient = true           // tolerate unquoted strings, trailing commas
-            coerceInputValues = true   // null → default value for non-nullable fields
-            explicitNulls = false      // omit nulls in output, tolerate missing fields
-        }
-    }
+    single { AppJson }
 
     single {
         // The treadmill is a personal LAN appliance serving a per-device

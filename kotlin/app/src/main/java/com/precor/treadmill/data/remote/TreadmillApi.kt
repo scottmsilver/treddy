@@ -3,6 +3,7 @@ package com.precor.treadmill.data.remote
 import com.precor.treadmill.data.remote.models.*
 import okhttp3.MultipartBody
 import retrofit2.Call
+import retrofit2.Response
 import retrofit2.http.*
 
 interface TreadmillApi {
@@ -96,7 +97,8 @@ interface TreadmillApi {
     // --- Chat ---
 
     @POST("/api/chat")
-    suspend fun sendChat(@Body request: ChatRequest): ChatResponse
+    // Response<>, not the body: the ESP32 answers 202 (reply comes on /ws) or 429 (busy).
+    suspend fun sendChat(@Body request: ChatRequest): Response<ChatResponse>
 
     @POST("/api/chat/voice")
     suspend fun sendVoiceChat(@Body request: VoiceChatRequest): ChatResponse

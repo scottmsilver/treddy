@@ -23,6 +23,7 @@ object ServerMessageSerializer : JsonContentPolymorphicSerializer<ServerMessage>
             "hr" -> HRMessage.serializer()
             "scan_result" -> ScanResultMessage.serializer()
             "profile_changed" -> ProfileChangedMessage.serializer()
+            "coach" -> CoachMessage.serializer()
             else -> {
                 Log.w("ServerMsg", "Unknown message type: ${element.jsonObject["type"]}")
                 UnknownMessage.serializer()
@@ -131,6 +132,16 @@ data class ProfileChangedMessage(
     val type: String = "profile_changed",
     val profile: Profile? = null,
     @Serializable(with = LenientBoolSerializer::class) @SerialName("guest_mode") val guestMode: Boolean = false,
+) : ServerMessage
+
+/** ESP32 only: the coach's answer to a 202-accepted POST /api/chat, pushed once per turn. */
+@Serializable
+data class CoachMessage(
+    val type: String = "coach",
+    val text: String = "",
+    val actions: List<ChatAction> = emptyList(),
+    val turn: Long? = null,
+    @Serializable(with = LenientNullableBoolSerializer::class) val pending: Boolean? = null,
 ) : ServerMessage
 
 @Serializable

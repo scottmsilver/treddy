@@ -17,12 +17,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.precor.treadmill.data.remote.TreadmillApi
-import com.precor.treadmill.data.remote.models.ChatRequest
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.haptic
 import kotlinx.coroutines.launch
-import org.koin.compose.koinInject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -30,7 +27,8 @@ fun ChatSheet(
     sheetState: SheetState,
     onDismiss: () -> Unit,
     onToast: (String) -> Unit,
-    api: TreadmillApi = koinInject(),
+    /** Sends a message and returns what to show now (the reply, or "Thinking..." until it lands). */
+    onSend: suspend (String) -> String,
 ) {
     val colors = LocalPrecorColors.current
     val context = LocalContext.current
@@ -52,12 +50,7 @@ fun ChatSheet(
             chatMsg = ""
             thinking = true
             scope.launch {
-                runCatching {
-                    val res = api.sendChat(ChatRequest(msg))
-                    onToast(res.text.ifBlank { "No response" })
-                }.onFailure {
-                    onToast("Error connecting to AI")
-                }
+                onToast(onSend(msg))
                 thinking = false
                 haptic(context, 15)
                 onDismiss()

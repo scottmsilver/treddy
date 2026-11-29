@@ -127,6 +127,9 @@ data class ChatResponse(
     val text: String = "",
     val actions: List<ChatAction> = emptyList(),
     val transcription: String? = null,
+    // ESP32 only: its 202 says pending=true and names the turn its /ws coach frame will carry.
+    @Serializable(with = LenientNullableBoolSerializer::class) val pending: Boolean? = null,
+    val turn: Long? = null,
 )
 
 @Serializable

@@ -580,10 +580,12 @@ fn a_descent_flattens_the_belt_rather_than_leaving_it_on_the_last_hill() {
 }
 
 #[test]
-fn above_the_range_is_still_refused_rather_than_silently_substituted() {
-    // The other half of the asymmetry, pinned so a future "just clamp both
-    // ends" cannot land quietly: 40.0% stays 40.0% and the controller refuses
-    // it, where the daemon would have moved the belt at 15%.
+fn above_the_range_converts_faithfully_and_the_controller_path_clamps_it() {
+    // OWNER DECISION (Pi parity): FTMS incline above 15% CLAMPS to 15% and
+    // answers SUCCESS, like the daemon. The clamp is NOT here — this crate
+    // converts faithfully (40.0% stays 40.0%) and `control::command_ble`
+    // clamps it to `InclineHalfPct::APP_MAX`; pinned so a clamp never lands in
+    // this crate as a second opinion about what is safe.
     let cmd = parse_control_point(&[0x03, 0x90, 0x01]).expect("well-formed");
     assert_eq!(cmd, ControlCommand::SetTargetInclination(400));
     assert_eq!(
@@ -1152,4 +1154,34 @@ fn the_default_status_reads_are_the_daemons_and_are_never_zero_length() {
         Some(encode_training_status_idle()),
         "a Stop notification and the idle read must agree"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Treadmill Data source (gap #17): the bus when the console drives
+// ---------------------------------------------------------------------------
+
+#[test]
+fn treadmill_data_shows_the_bus_while_the_console_drives() {
+    let commanded = (SpeedTenths::new(30), InclineHalfPct::new(4));
+    let bus = (SpeedTenths::new(55), InclineHalfPct::new(10));
+    assert_eq!(display_motion(Driver::Console, commanded, Some(bus)), bus);
+}
+
+#[test]
+fn treadmill_data_is_zero_not_stale_when_the_console_drives_and_nothing_is_observed() {
+    let commanded = (SpeedTenths::new(30), InclineHalfPct::new(4));
+    assert_eq!(
+        display_motion(Driver::Console, commanded, None),
+        (SpeedTenths::ZERO, InclineHalfPct::ZERO)
+    );
+}
+
+#[test]
+fn treadmill_data_shows_the_commanded_motion_while_emulating_or_exiting() {
+    let commanded = (SpeedTenths::new(30), InclineHalfPct::new(4));
+    let bus = (SpeedTenths::new(55), InclineHalfPct::new(10));
+    for d in [Driver::Device, Driver::Exiting] {
+        assert_eq!(display_motion(d, commanded, Some(bus)), commanded);
+        assert_eq!(display_motion(d, commanded, None), commanded);
+    }
 }

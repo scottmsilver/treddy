@@ -60,6 +60,7 @@ FORBID_MODULES = (
     "pins.rs",
     "control.rs",
     "hr.rs",
+    "ble/strap.rs",  # WP-G: the saved-strap NVS record; no FFI of its own
     # Pi-parity WP0 stubs that must stay FFI-free: bus observation decodes
     # untrusted bytes, and wall-clock time has no business in an unsafe block.
     "bus.rs",
@@ -126,7 +127,7 @@ QEMU_UNSAFE = {
     # FORBID_MODULES instead.
     "ble/mod.rs": 37,
     "ble/ftms.rs": 181,
-    "ble/central.rs": 232,
+    "ble/central.rs": 233,  # WP-G: on_advert merges names across packets (+1)
     "net/hrm.rs": 65,
     # Slice 7 the coach tier, behind `feature = "net"` like the rest of it. The
     # ONLY unsafe here is the `esp_http_client` boundary (init/set_header/open/
@@ -408,7 +409,7 @@ PRODUCTION_UNSAFE_LINES = sum(PRODUCTION_UNSAFE.values())  # 76
 #                         out, two in).
 #   + net/ws.rs       +1  the supervisor's liveness `stamp` inside `push_work`,
 #                         an `unsafe extern "C"` callback the rule counts whole.
-QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1121
+QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1122
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

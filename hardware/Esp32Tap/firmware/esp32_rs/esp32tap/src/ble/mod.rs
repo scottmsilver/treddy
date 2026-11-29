@@ -68,6 +68,7 @@
 
 pub mod central;
 pub mod ftms;
+pub mod strap;
 
 use crate::{logi, logw};
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -329,7 +330,7 @@ unsafe extern "C" fn on_sync() {
     }
     SYNCED.store(true, Ordering::Release);
     ftms::start_advertising();
-    central::start_scan();
+    central::on_sync();
 }
 
 /// The controller reset. NimBLE re-syncs on its own; log the reason.
@@ -373,6 +374,8 @@ const TICK_MS: u32 = 1000;
 /// that its failure is survivable, and the task watchdog's remedy (reboot)
 /// is not survivable for a run in progress.
 pub fn run(_ctx: &'static crate::context::FirmwareContext) -> ! {
+    // The strap the user chose last time, before the radio can use it.
+    strap::load();
     match bring_up() {
         Ok(()) => {
             STATUS.store(sys::ESP_OK, Ordering::Relaxed);

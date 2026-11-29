@@ -23,6 +23,13 @@ pub const MAX_NAME: usize = 24;
 /// `"AA:BB:CC:DD:EE:FF"` — 17 bytes.
 pub const ADDR_TEXT_LEN: usize = 17;
 
+/// Bytes of the on-flash strap record (`hrm_strap` in NVS).
+pub const STRAP_RECORD_LEN: usize = 9;
+
+/// Record layout version. A record of any other version is IGNORED, never
+/// guessed at: a future layout must not be half-read as this one.
+const STRAP_RECORD_VERSION: u8 = 1;
+
 /// A bounded, JSON-safe, NUL-free name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FixedName {
@@ -136,6 +143,37 @@ impl Addr {
     /// anywhere. TOTAL — any malformed input yields `None` rather than a
     /// partially parsed address, because a partially parsed address is a
     /// connection attempt to a device the user did not choose.
+    /// `[version, present, kind, val0..val5]`. "No strap" (a forget) is a
+    /// record too, so persisting it needs a write and not an erase API.
+    pub fn to_record(&self) -> [u8; STRAP_RECORD_LEN] {
+        let mut r = [0u8; STRAP_RECORD_LEN];
+        r[0] = STRAP_RECORD_VERSION;
+        if self.present {
+            r[1] = 1;
+            r[2] = self.kind;
+            r[3..9].copy_from_slice(&self.val);
+        }
+        r
+    }
+
+    /// Inverse of [`to_record`](Self::to_record). TOTAL over arbitrary bytes:
+    /// flash is untrusted after a torn write or a layout change, and an
+    /// address read from it is a connection target.
+    pub fn from_record(rec: &[u8]) -> Option<Addr> {
+        if rec.len() != STRAP_RECORD_LEN || rec[0] != STRAP_RECORD_VERSION {
+            return None;
+        }
+        match rec[1] {
+            0 => Some(Addr::NONE),
+            1 if rec[2] <= 3 => {
+                let mut val = [0u8; 6];
+                val.copy_from_slice(&rec[3..9]);
+                Some(Addr::new(val, rec[2]))
+            }
+            _ => None,
+        }
+    }
+
     pub fn parse(text: &[u8]) -> Option<[u8; 6]> {
         let mut nib = [0u8; 12];
         let mut n = 0usize;

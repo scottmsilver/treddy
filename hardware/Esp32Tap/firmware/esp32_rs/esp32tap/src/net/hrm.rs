@@ -19,6 +19,7 @@
 //! take seconds — and the Stop button is behind that worker.
 
 use crate::hr;
+use core::fmt::Write as _;
 use crate::net::api::{
     parse_key_str, read_body, respond, respond_and_close, MAX_CMD_BODY,
 };
@@ -165,8 +166,8 @@ unsafe extern "C" fn select_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_
     };
 
     let known = hr::with(|s| {
-        (0..s.found)
-            .map(|i| s.devices[i].addr)
+        (0..s.scan.found)
+            .map(|i| s.scan.devices[i].addr)
             .find(|a| a.val == val)
     });
     let Some(addr) = known else {
@@ -305,13 +306,52 @@ pub fn render_ws(buf: &mut [u8; HR_FRAME_BUF]) -> usize {
 // The `/ws` `scan_result` frame (WP0 contract hook, Pi-parity plan v2 H7)
 // ---------------------------------------------------------------------------
 
-/// Bytes a `scan_result` frame renders into. ZERO until WP-G adds the frame,
-/// so the hook in `net::session::push_frames` costs no httpd stack.
-pub const SCAN_FRAME_BUF: usize = 0;
+/// Longest `scan_result` frame, term by term, compile-asserted against
+/// [`SCAN_FRAME_BUF`] for the same reason `HRM_BUF` is: a truncated frame is a
+/// parse error in the client and loses the whole picker list.
+const SCAN_HEAD: &str = r#"{"type":"scan_result","devices":["#;
+const SCAN_WORST: usize = SCAN_HEAD.len()
+    + hr::MAX_DEVICES
+        * (1 + 12 + hr::ADDR_TEXT_LEN + 10 + ble_core::peer::MAX_NAME + 9 + 4 + 1)
+    + 2; // `]}`
 
-/// Render the pending `{"type":"scan_result",...}` frame (the HRM device
-/// picker's list), if a scan produced one since the last push. Writes nothing
-/// today; WP-G implements it from `crate::hr`.
-pub fn write_scan_result<W: core::fmt::Write>(_out: &mut W) -> core::fmt::Result {
-    Ok(())
+/// Bytes a `scan_result` frame renders into (also counted in
+/// `net::session::PUSH_FRAME_BYTES`).
+pub const SCAN_FRAME_BUF: usize = 512;
+
+const _: () = assert!(
+    SCAN_WORST <= SCAN_FRAME_BUF,
+    "the /ws `scan_result` frame can now exceed SCAN_FRAME_BUF — raise it"
+);
+
+/// Render the `{"type":"scan_result","devices":[...]}` frame (`ScanResultMessage`
+/// in `ServerMessages.kt`, the Pi daemon's message) when a scan finished since
+/// the last push. Writes nothing otherwise.
+///
+/// ONE-SHOT, like the coach frame: the list is an EVENT the picker is waiting
+/// on, and a late client reads the same list from `GET /api/hrm`
+/// (`available_devices`). The flag is consumed only when this is actually
+/// called, and `push_frames` calls it only while a socket is open, so a scan
+/// that finished with nobody listening is delivered to the next client.
+pub fn write_scan_result<W: core::fmt::Write>(out: &mut W) -> core::fmt::Result {
+    if !hr::take_scan_pending() {
+        return Ok(());
+    }
+    let s = hr::snapshot();
+    out.write_str(SCAN_HEAD)?;
+    for i in 0..s.found {
+        let d = &s.devices[i];
+        let mut txt = [0u8; hr::ADDR_TEXT_LEN];
+        let n = d.addr.text(&mut txt);
+        let addr = core::str::from_utf8(&txt[..n]).unwrap_or("");
+        write!(
+            out,
+            r#"{}{{"address":"{}","name":"{}","rssi":{}}}"#,
+            if i == 0 { "" } else { "," },
+            addr,
+            d.name.as_str(),
+            d.rssi
+        )?;
+    }
+    out.write_str("]}")
 }

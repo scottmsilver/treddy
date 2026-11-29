@@ -40,25 +40,7 @@ use std::sync::Mutex;
 
 pub use ble_core::peer::{Addr, FixedName, ADDR_TEXT_LEN};
 
-/// Scan results retained. Six is more straps than a room has; the seventh is
-/// dropped rather than allowed to grow the record.
-pub const MAX_DEVICES: usize = 6;
-
-/// One entry of the scan list.
-#[derive(Clone, Copy)]
-pub struct Device {
-    pub addr: Addr,
-    pub name: FixedName,
-    pub rssi: i8,
-}
-
-impl Device {
-    pub const EMPTY: Device = Device {
-        addr: Addr::NONE,
-        name: FixedName::EMPTY,
-        rssi: 0,
-    };
-}
+pub use ble_core::scan::{Device, ScanList, MAX_DEVICES};
 
 /// Everything the app can learn about heart rate on this device.
 pub struct State {
@@ -66,18 +48,24 @@ pub struct State {
     pub device_name: FixedName,
     pub device_addr: Addr,
     pub scanning: bool,
-    /// Bounded scan list; `found` entries of `devices` are live.
-    pub devices: [Device; MAX_DEVICES],
-    pub found: usize,
+    /// The bounded scan list (and the names parked for devices that have not
+    /// yet offered Heart Rate). `scan.found` entries of `scan.devices` are live.
+    pub scan: ScanList,
+    /// A scan finished since the last `/ws` push: the `scan_result` frame the
+    /// app's picker waits for is owed. Cleared by [`take_scan_pending`].
+    pub scan_pending: bool,
     /// The strap the user picked, remembered across disconnects so the central
     /// re-connects without asking again. Cleared by `forget`.
     ///
-    /// IN RAM ONLY, deliberately. The Pi persists it to `hrm_config.json`;
-    /// doing the same here means an NVS write on every pairing, and the
-    /// persistence tier's own rule is that a write must be worth a flash
-    /// erase. Re-picking a strap after a power cycle is one tap. Stated so it
-    /// is a known difference from the Pi rather than a surprise.
+    /// PERSISTED ONLY ON AN EXPLICIT select/forget (`ble::strap`), exactly as
+    /// the Pi's `hrm_config.json` is written: a strap the central auto-picked
+    /// (the one-device rule) lives in RAM until the user chooses one, so a
+    /// neighbour's strap is never written to flash on the user's behalf and an
+    /// ordinary connect costs no flash erase.
     pub saved: Addr,
+    /// What flash currently holds, so re-selecting the same strap writes
+    /// nothing (a flash write must be worth its erase).
+    pub persisted: Addr,
 }
 
 impl State {
@@ -87,9 +75,10 @@ impl State {
             device_name: FixedName::EMPTY,
             device_addr: Addr::NONE,
             scanning: false,
-            devices: [Device::EMPTY; MAX_DEVICES],
-            found: 0,
+            scan: ScanList::new(),
+            scan_pending: false,
             saved: Addr::NONE,
+            persisted: Addr::NONE,
         }
     }
 }
@@ -139,39 +128,29 @@ pub fn on_connected(addr: Addr, name: &[u8]) {
     });
 }
 
-/// Record a scan hit. Existing entries are UPDATED, never duplicated, and the
-/// list never grows past [`MAX_DEVICES`].
-pub fn on_scan_result(addr: Addr, name: &[u8], rssi: i8) {
-    with(|s| {
-        for i in 0..s.found {
-            if s.devices[i].addr == addr {
-                s.devices[i].rssi = rssi;
-                if !name.is_empty() {
-                    s.devices[i].name.set(name);
-                }
-                return;
-            }
-        }
-        if s.found == MAX_DEVICES {
-            return; // full: drop the newcomer rather than grow
-        }
-        let mut d = Device::EMPTY;
-        d.addr = addr;
-        d.rssi = rssi;
-        d.name.set(name);
-        s.devices[s.found] = d;
-        s.found += 1;
-    });
+/// Record one received packet. See `ble_core::scan::ScanList::observe`: the
+/// name and the Heart Rate UUID may arrive in different packets, so a packet
+/// that is not an HR offer still contributes its name.
+pub fn on_scan_result(addr: Addr, name: &[u8], rssi: i8, offers_hr: bool) {
+    with(|s| s.scan.observe(addr, name, rssi, offers_hr));
 }
 
-/// A scan started (clearing the previous results) or finished.
+/// A scan started (clearing the previous results) or finished. A finish owes
+/// the app a `scan_result` frame (see [`take_scan_pending`]).
 pub fn set_scanning(on: bool) {
     with(|s| {
         if on {
-            s.found = 0;
+            s.scan.clear();
+        } else if s.scanning {
+            s.scan_pending = true;
         }
         s.scanning = on;
     });
+}
+
+/// Is a `scan_result` frame owed? Clears the flag.
+pub fn take_scan_pending() -> bool {
+    with(|s| core::mem::replace(&mut s.scan_pending, false))
 }
 
 // ---------------------------------------------------------------------------
@@ -227,8 +206,8 @@ pub fn snapshot() -> Snapshot {
             addr_text,
             addr_len,
             scanning: s.scanning,
-            devices: s.devices,
-            found: s.found,
+            devices: s.scan.devices,
+            found: s.scan.found,
         }
     })
 }

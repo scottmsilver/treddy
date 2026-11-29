@@ -105,6 +105,12 @@ pub struct Guarded {
     /// Written only by `control::stop_belt`, `control::release` and
     /// `control::note_user_pause`.
     pub stop_events: u64,
+    /// App deadmans that ran out since boot (`control::expire_app_deadman`).
+    /// The controller records that hold as `hold_zero:owner_disconnect`, the
+    /// same text an owner's own Stop records, so the session recorder reads
+    /// THIS to know the app went away (`net::session`, end reason
+    /// `disconnect`). Only `control` writes it.
+    pub app_deadman_expiries: u32,
     /// The epoch the NEXT program entry must still be in, armed by a deferred
     /// Start/Resume (the coach) and checked inside the entry's own guarded
     /// hold (`control::command_program_entry`). Only `control` writes it.
@@ -137,6 +143,7 @@ impl Guarded {
             executor_inhibited: false,
             executor_inhibited_at: None,
             stop_events: 0,
+            app_deadman_expiries: 0,
             program_entry_fence: None,
             program_entry_fence_tripped: false,
         }

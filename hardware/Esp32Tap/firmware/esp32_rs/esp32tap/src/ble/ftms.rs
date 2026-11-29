@@ -730,7 +730,7 @@ fn program_motion(
             };
             (Some(s), None)
         }
-        proto::CpEffect::SetIncline(i) => (None, Some(i)),
+        proto::CpEffect::SetIncline(i) => (None, Some(control::ftms_incline(i))),
         proto::CpEffect::AckOnly => return proto::RESULT_SUCCESS,
         proto::CpEffect::Start | proto::CpEffect::Stop { .. } => {
             return proto::result_for_reject(proto::CpReject::NotOwner);

@@ -554,6 +554,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
     let mut prev_speed = 0i32;
     let mut prev_paused = false;
     // One past the newest critical event already seen, by controller event index.
+    let mut deadman_seen: u32 = lock(&ctx.guarded).app_deadman_expiries;
     let mut crit_next: u64 = lock(&ctx.guarded)
         .controller
         .critical_events()
@@ -626,6 +627,14 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
                     recorded |= !metrics::is_owner_release(text);
                     crit_next = crit_next.max(idx + 1);
                 }
+            }
+            // An app deadman that ran out is recorded with the owner-release
+            // text (`hold_zero:owner_disconnect`) when an executor boundary
+            // had pushed the controller's own lease later; the app going away
+            // is still the safety side ending the run (`disconnect`).
+            if g.app_deadman_expiries != deadman_seen {
+                deadman_seen = g.app_deadman_expiries;
+                recorded = true;
             }
             (
                 g.controller.speed_tenths().get(),

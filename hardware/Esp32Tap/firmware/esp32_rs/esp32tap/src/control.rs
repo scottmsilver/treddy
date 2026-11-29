@@ -435,15 +435,24 @@ pub fn command_ble(
     incline: InclineHalfPct,
     now: Micros,
 ) -> Result<(), Reject> {
-    // FTMS INCLINE ABOVE THE APPLICATION RANGE CLAMPS TO IT (owner decision,
-    // Pi parity): the daemon clamps an out-of-range SetTargetInclination to
-    // 15% and answers SUCCESS, and a Zwift/Kinomap grade above 15% is a
-    // normal terrain value. The clamp lives HERE, in the command path, and not
-    // in `ble_core` (which converts faithfully and stays clamp-free), so it is
-    // the same `INCLINE_APP_MAX` the HTTP surface is refused at. SPEED is NOT
-    // clamped: an out-of-range speed stays refused (INVALID_PARAM).
-    let incline = incline.min(InclineHalfPct::APP_MAX);
+    let incline = ftms_incline(incline);
     command_via(g, Surface::Http, Via::Ble, speed, incline, now)
+}
+
+/// FTMS INCLINE ABOVE THE APPLICATION RANGE CLAMPS TO IT (owner decision, Pi
+/// parity): the daemon clamps an out-of-range SetTargetInclination to 15% and
+/// answers SUCCESS, and a Zwift/Kinomap grade above 15% is a normal terrain
+/// value. The clamp lives HERE, in the command path, and not in `ble_core`
+/// (which converts faithfully and stays clamp-free), so it is the same
+/// `INCLINE_APP_MAX` the HTTP surface is refused at. SPEED is NOT clamped: an
+/// out-of-range speed stays refused (INVALID_PARAM).
+///
+/// The ONE clamp for both FTMS motion paths: a BLE-owned belt
+/// ([`command_ble`]) and a write through a running program
+/// (`ble::ftms::program_motion`, WP-A), which would otherwise be judged
+/// against the program's 0-15% range and refused.
+pub fn ftms_incline(incline: InclineHalfPct) -> InclineHalfPct {
+    incline.min(InclineHalfPct::APP_MAX)
 }
 
 fn command_via(
@@ -623,6 +632,7 @@ pub fn expire_app_deadman(g: &mut Guarded, now: Micros) -> bool {
     }
     logi!("control: app deadman expired; holding the manual run at zero");
     g.stop_events = g.stop_events.wrapping_add(1);
+    g.app_deadman_expiries = g.app_deadman_expiries.wrapping_add(1);
     owner_mut(g, Surface::Executor).deadman_until = None;
     let _ = g.controller.disconnect(&id, now);
     g.apply_outputs();

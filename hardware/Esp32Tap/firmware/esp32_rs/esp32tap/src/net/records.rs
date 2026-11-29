@@ -1151,19 +1151,42 @@ pub fn write_back_program(id: &str, program: &Program) -> bool {
     .unwrap_or(false)
 }
 
-/// Load the saved workout named `name` into the program engine, as
-/// `POST /api/workouts/{id}/load` does by id.
+/// The coach's `load_workout` tool: load what `r` names into the program
+/// engine, without starting it.
 ///
-/// WP0 CONTRACT STUB (H9): the coach's `load_workout` tool (WP-F) calls it,
-/// WP-E implements it. Always `false` (nothing loaded) today.
-pub fn load_saved_workout(name: &str) -> bool {
+/// `r` is the Pi's `id` argument, so it is resolved the way `server.py`'s
+/// `_exec_fn` resolves it: a saved workout by id (counted as a use, as
+/// `POST /api/workouts/{id}/load` counts it), then a history entry by id. A
+/// saved workout by NAME is tried between the two, because this device's coach
+/// is not given an id list and the user says the name.
+pub fn load_saved_workout(r: &str) -> bool {
     let Ok(mut lease) = reqbudget::admit(reqbudget::SLOT_BYTES) else {
         return false;
     };
-    match load_workout(&mut lease, Sel::Name(name)) {
+    let loaded = match load_workout(&mut lease, Sel::Id(r)) {
+        Loaded::Missing => load_workout(&mut lease, Sel::Name(r)),
+        other => other,
+    };
+    match loaded {
         Loaded::Ok(program, hid) => install(program, None, &hid).is_ok(),
+        Loaded::Missing => match history_program(&mut lease, r) {
+            Some((program, hid)) => install(program, None, &hid).is_ok(),
+            None => false,
+        },
         _ => false,
     }
+}
+
+/// The program and id of history entry `id`. Its own frame, so the `Entry` it
+/// decodes is paid only on this path.
+#[inline(never)]
+fn history_program(
+    lease: &mut reqbudget::Lease,
+    id: &str,
+) -> Option<(Program, FixedStr<{ record::MAX_ID }>)> {
+    store::with(|st| st.find(Which::History, id, lease.buf()))
+        .flatten()
+        .map(|(_, e)| (e.program, e.id))
 }
 
 /// Register every record route on the already-started server.

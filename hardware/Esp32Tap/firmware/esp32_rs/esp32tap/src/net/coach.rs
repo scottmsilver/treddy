@@ -1141,7 +1141,7 @@ fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> 
         // above with its own fence — a start.
         Action::LoadWorkout { id, start } => {
             if !crate::net::records::load_saved_workout(id.as_str()) {
-                return Some("I could not find a saved workout by that name");
+                return Some("I could not find a saved workout by that name or id");
             }
             if *start {
                 apply(&Action::StartWorkout, accepted)

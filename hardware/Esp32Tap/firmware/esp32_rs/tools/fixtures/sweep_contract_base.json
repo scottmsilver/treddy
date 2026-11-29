@@ -304,6 +304,36 @@
       ]
     },
     {
+      "name": "recparity",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_records_parity.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
+      "name": "profmulti",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_profiles_multi.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
       "name": "records",
       "argv": [
         "env",
@@ -534,5 +564,5 @@
   ],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "aebc78de5ec4f1092c74802bbb588e5a5596b192f3181a4cf82a6d4a759337f0"
+  "sweep_sha256": "dd41385a468c618c08090ad26173d2fa813f4784ab6f98a4ffef027b4e6061f8"
 }

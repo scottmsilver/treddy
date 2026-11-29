@@ -112,7 +112,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     # directory is the PCB/enclosure suite (KiCad pcbnew, trimesh): "boardall".
     Gate("boardtests", "host", BOARD, ["{py}", "-m", "pytest", "-q", "tests/test_firmware_pins.py",
          "tests/test_firmware_safety_model.py", "tests/test_flash_pace.py", "tests/test_provision_wifi.py",
-         "tests/test_bringup.py"], pytest=True, weight=15, env={"PYTHONPATH": str(REPO)}),
+         "tests/test_bringup.py", "tests/test_ota_tools.py"], pytest=True, weight=15, env={"PYTHONPATH": str(REPO)}),
     Gate("boardall", "host", BOARD, ["{py}", "-m", "pytest", "-q", "tests"], pytest=True, weight=120,
          env={"PYTHONPATH": str(REPO)}),
     Gate("logcontr", "docker", ESP, ["bash", "tools/check_log_contract.sh"], needs=("prod", "qemu"), weight=5),
@@ -140,6 +140,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     _scenario("records", "test_records.py", 4, weight=150),
     _scenario("storepers", "test_store_persistence.py", weight=40),
     _scenario("storetorn", "test_store_power_loss.py", 4, weight=90),
+    _scenario("otabackup", "test_ota_backup.py", 4, weight=240),
     _scenario("wspush", "test_ws.py", 3, weight=90),
     _scenario("memreview", "test_mem_review.py", 4, k="not storm and not rejected", weight=150),
     _scenario("coach", "test_coach.py", 4, weight=180),
@@ -157,7 +158,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
 HOST = ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "difftest", "cpphost", "boardtests"]
 QEMU = ["logcontr", "normalexit", "httpentry", "routetable", "profiles", "program", "progmotion", "deadman",
         "reviewer", "stoplease", "handback", "sockreap", "sesslife", "debugsurf", "busobs", "voice", "gpx", "bleident",
-        "recparity", "profmulti", "records", "storepers", "storetorn", "wspush",
+        "recparity", "profmulti", "records", "storepers", "storetorn", "otabackup", "wspush",
         "memreview", "coach", "tls", "tlspersist", "mdns", "bledegrade", "blecp", "smoke", "harness"]
 DEEP = ["adversar", "memheap", "coachrev"]
 GROUPS = {

@@ -60,11 +60,16 @@ const KEY_PEM_MAX: usize = 512;
 /// | `coach_key`  | `net::coach`           | the model API key              |
 /// | `coach_url`  | `net::coach`           | the model endpoint override    |
 /// | `hrm_strap`  | `ble::strap` (WP-G)    | the chosen HR strap (9 B)      |
-/// | `ota_token`  | `net::ota` (WP-I1)     | reserved: the update token     |
+/// | `ota_token`  | `net::ota` (WP-I1)     | NOT HERE: see below            |
 /// | `time_*`     | `net::time` (WP-E)     | reserved: wall-clock state     |
 ///
 /// Wi-Fi credentials are NOT here: `components/wifi_sta` reads namespace
 /// `net` (keys `ssid`, `pass`), written by `tools/provision_wifi.py`.
+///
+/// The update token is NOT here either: `net::ota` reads namespace
+/// `esp32tap`, key `ota_token`, from its OWN partition (`otatok`), so that
+/// provisioning it over USB rewrites that partition and leaves this one (the
+/// TLS identity, the profile, the coach key) untouched.
 const NVS_NAMESPACE: &core::ffi::CStr = c"esp32tap";
 const NVS_KEY_CERT: &core::ffi::CStr = c"tls_cert";
 const NVS_KEY_KEY: &core::ffi::CStr = c"tls_key";

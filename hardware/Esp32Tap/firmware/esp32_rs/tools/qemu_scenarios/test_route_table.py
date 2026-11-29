@@ -106,15 +106,22 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/program/generate"),
     # net/gpx.rs
     ("POST", "/api/gpx/upload"),
+    # net/backup.rs, net/ota.rs (WP-I1). Token-gated: unauthenticated probes
+    # get the firmware's own 403/401, which is what this file checks for.
+    ("GET", "/api/backup"),
+    ("POST", "/api/restore"),
+    ("GET", "/api/ota"),
+    ("POST", "/api/ota"),
 )
 # `/ws`, registered in net/http.rs next to the banner.
 WS_ROUTES = 1
 
-# Routes the Pi-parity plan (v2, section 5) still adds: WP-I1 3, WP-E 0-1
-# (counted as 1). WP-B, WP-D, WP-F and WP-H routes are listed above (WP-B's
-# GET /api/session is the one WP-D registers in net/debug.rs). The table must
-# already have room for all of them.
-PLANNED_ROUTES = 4
+# Routes the Pi-parity plan (v2, section 5) still adds: WP-E 0-1 (counted as
+# 1). Every other package's routes are listed above: WP-B's GET /api/session is
+# the one WP-D registers in net/debug.rs, and WP-I1 registered 4 for its
+# planned 3 (`GET /api/ota` reports the build id the update tool polls for).
+# The table must already have room for all of them.
+PLANNED_ROUTES = 1
 
 # IDF's own answers (esp_http_server, httpd_txrx.c `httpd_resp_send_err`).
 IDF_404 = "Nothing matches the given URI"

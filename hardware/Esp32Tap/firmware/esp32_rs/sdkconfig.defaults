@@ -345,3 +345,23 @@ CONFIG_LITTLEFS_BLOCK_CYCLES=512
 CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
 CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
 CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
+
+# --- Over-the-air update with rollback (Pi-parity WP-I1, net/ota.rs) --------
+#
+# THIS IS A BOOTLOADER KEY, which is why an existing board needs one USB flash
+# before its first update (hardware/Esp32Tap/tools/migrate_partitions.py): the
+# rollback decision is made by the second-stage bootloader, and the bootloader
+# is never written over the air.
+#
+# What it buys: an image written by `POST /api/ota` boots ONCE in the
+# PENDING_VERIFY state. `net::ota::confirm_boot` marks it valid only after the
+# safety tasks are running and the HTTPS server is up (the call site in
+# main.rs). An image that resets before that point, for any reason (a panic, a
+# watchdog, a stack overflow, or simply never reaching the network), is marked
+# ABORTED by the bootloader on the next boot and the previous image runs again.
+# Without this key a bad update is a board that needs a USB cable.
+#
+# The partition table (partitions_esp32tap.csv) carries the otadata partition
+# this needs. Anti-rollback (secure_version) is NOT enabled: it needs eFuses
+# burned, which is irreversible and out of scope for this package.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

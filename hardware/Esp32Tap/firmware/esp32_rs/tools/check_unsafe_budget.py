@@ -154,6 +154,15 @@ QEMU_UNSAFE = {
     # WP-H: `POST /api/gpx/upload`. One `unsafe extern "C"` handler, the
     # Content-Type header read (two calls) and the chunked `httpd_req_recv`.
     "net/gpx.rs": 15,
+    # Pi-parity WP-I1, update and backup, behind `feature = "net"`. `ota.rs`:
+    # esp_ota_* (begin/write/end/abort/set_boot/state/mark-valid), the token
+    # partition's NVS init/open/deinit, one mbedtls_sha256, the Authorization
+    # header and query-string reads, esp_restart, and two `unsafe extern "C"`
+    # handlers the rule attributes whole. `backup.rs`: the chunked send, the
+    # query read and the body recv, plus its two handlers. Record decoding and
+    # validation are in `program_core` (forbid + unsafe-free).
+    "net/ota.rs": 80,
+    "net/backup.rs": 42,
 }
 UNSAFE_ALLOWLIST = set(PRODUCTION_UNSAFE) | set(QEMU_UNSAFE)
 

@@ -13,6 +13,7 @@ mod ble;
 mod bus;
 mod debug;
 mod records;
+mod ota;
 
 /// Run `verb` if a package owns it. Returns whether it was handled (and so
 /// answered); `false` leaves the answer to the caller.
@@ -21,4 +22,5 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
         || ble::dispatch(verb, args)
         || debug::dispatch(verb, args)
         || records::dispatch(verb, args)
+        || ota::dispatch(verb, args)
 }

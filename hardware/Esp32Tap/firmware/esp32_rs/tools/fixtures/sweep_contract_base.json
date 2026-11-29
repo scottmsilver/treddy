@@ -407,6 +407,21 @@
       ]
     },
     {
+      "name": "otabackup",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_ota_backup.py",
+        "-q",
+        "-n",
+        "4"
+      ]
+    },
+    {
       "name": "wspush",
       "argv": [
         "env",
@@ -594,5 +609,5 @@
   ],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "9a97421514ec11507f9788e941d2c1a75c69bcceaf3aec53c830c9ffff551555"
+  "sweep_sha256": "0dbc355468d708e5712983f6c02a638f1b2c005bb86f87c049a4c06e25fee57c"
 }

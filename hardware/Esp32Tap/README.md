@@ -159,6 +159,9 @@ The exact unsupported harness claims are `RJ45_SINGLE_OPEN_2A`,
 - The buck input capacitor C3 was not moved closer to U2 (low-severity review
   note).
 - `firmware/esp32_rs/partitions_esp32tap.csv` (nvs 24K, phy_init 4K, factory
-  2 MB, storage LittleFS 1 MB) has not been verified against a real build.
+  2 MB, storage LittleFS 1 MB, then otadata, otatok and the two 2 MB OTA
+  slots) has not been verified on a real board. A board flashed before the OTA
+  slots needs the one-time USB step in `tools/migrate_partitions.py`, which has
+  not been run on hardware either.
 
 The correct decision remains HOLD.

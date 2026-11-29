@@ -797,6 +797,82 @@ Not proven, and not claimed:
   says so.
 * **Real hardware.** Everything above is QEMU.
 
+### Over-the-air update and backup (WP-I1) — how to use it, and what is proven
+
+`esp32tap/src/net/ota.rs` and `net/backup.rs`; the operator tools are
+`hardware/Esp32Tap/tools/ota_deploy.py` and `migrate_partitions.py`.
+
+**The flash layout.** `partitions_esp32tap.csv` keeps nvs, phy_init, factory
+and storage exactly where they were and appends `otadata` (0x310000),
+`otatok` (0x312000, a 3-page NVS partition holding only the update token),
+`ota_0` (0x320000) and `ota_1` (0x520000), each slot the size of factory.
+`factory` stays as the USB image and the bootloader's last resort.
+`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`: a new image boots once as
+PENDING_VERIFY and `ota::confirm_boot` (called in `main` after the HTTPS server
+is up) marks it valid; one that resets first is rolled back.
+
+**One-time migration of a board flashed before OTA** (bootloader, table and
+token all have to arrive over USB; the bootloader is never updated over the
+air). Build the hardware bundle, then:
+
+```bash
+ONLY=hw tools/build.sh
+uv run hardware/Esp32Tap/tools/migrate_partitions.py plan    --port /dev/ttyACM0 --bundle build_hw
+uv run hardware/Esp32Tap/tools/migrate_partitions.py migrate --port /dev/ttyACM0 --bundle build_hw
+```
+
+`migrate` refuses unless the board carries exactly the pre-OTA table, copies
+nvs and storage to `~/esp32tap-backups` first, writes the app into factory,
+erases otadata, writes the token into otatok, then the table, then the
+bootloader (the board is bootable after each step), and requires nvs and
+storage to read back byte-identical. The token (32 random bytes) is kept in
+`~/.config/esp32tap/ota_token`, mode 0600, and never printed. `token
+--port ...` (re)provisions only the token partition. **This tool has not been
+run against a real board.**
+
+**Updates.**
+
+```bash
+uv run hardware/Esp32Tap/tools/ota_deploy.py --host <device> deploy build_hw/esp32tap.bin
+uv run hardware/Esp32Tap/tools/ota_deploy.py --host <device> backup -o records.json
+uv run hardware/Esp32Tap/tools/ota_deploy.py --host <device> restore records.json
+```
+
+`deploy` refuses while the belt moves or a program runs, takes a backup,
+uploads in chunks of at most 2 KB (one request each, so the single httpd worker
+is free for Stop between chunks), commits, and polls `GET /api/ota` until the
+new build id (the ELF SHA-256 in the app descriptor) is running and confirmed.
+The device's certificate is pinned on first use.
+
+**Device rules.** Every OTA/backup/restore request needs `Authorization:
+Bearer <token>`, checked before any body is read (401; 403 when no token is
+provisioned). `begin`, each chunk, `commit`, backup and restore answer 409
+while the belt moves (commanded speed, or the motor's own report) or a program
+runs; a chunk refused that way drops the upload (it is checked again before
+every flash write). The restart also needs the relay released, so the console
+and not this device is in the belt path; that check runs under the program and
+safety locks, and the boot selection and `esp_restart` happen inside the same
+hold, so a refusal leaves otadata untouched. The verified image must lie
+inside the uploaded bytes. A QEMU test image is refused by any non-test image.
+The token is read once at boot, before any route exists.
+Restore takes one record per request (`POST /api/restore?set=...`, raw
+codec bytes), re-mints ids and skips records already present, so replaying a
+backup twice adds nothing.
+
+**USB flashing after an update.** Once a board has booted an OTA slot,
+otadata points at it, and a plain USB flash of factory is NOT what boots.
+Erase otadata as part of any USB flash: `esptool.py erase_region 0x310000
+0x2000`.
+
+**What QEMU proves** (`tools/qemu_scenarios/test_ota_backup.py`): token
+refusals on every route (and that a refusal does not wait for a declared
+body), the belt refusals and the dropped upload, an image that applies and
+reports the new build id (driven through `ota_deploy.py` itself), an image that
+never confirms and is rolled back by the real bootloader, and a backup that
+restores idempotently. **What it does not**: Wi-Fi throughput and heap
+pressure with BLE up (QEMU has neither), flash timing on the real part, and the
+migration itself.
+
 ### BLE (`ble_core`) — what is proven, and what is not
 
 `ble_core` is the FTMS and Heart Rate **protocol** tier: characteristic

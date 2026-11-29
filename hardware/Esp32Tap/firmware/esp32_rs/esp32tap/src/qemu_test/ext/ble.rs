@@ -50,14 +50,14 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
 #[inline(never)]
 fn hrm_scan_begin() {
     crate::hr::set_scanning(true);
-    qt!("QTOK hrm_scan_begin");
+    qt!("QTOK hrm_scan_begin ok");
 }
 
 #[cfg(feature = "ble")]
 #[inline(never)]
 fn hrm_scan_done() {
     crate::hr::set_scanning(false);
-    qt!("QTOK hrm_scan_done");
+    qt!("QTOK hrm_scan_done ok");
 }
 
 /// `QT hrm_scan AA:BB:CC:DD:EE:FF <rssi> <hr|nohr> [name...]`
@@ -84,7 +84,7 @@ fn hrm_scan(args: &str) {
     };
     // Address type 1 (random), the common case for a strap.
     crate::hr::on_scan_result(Addr::new(val, 1), name.as_bytes(), rssi, offers);
-    qt!("QTOK hrm_scan");
+    qt!("QTOK hrm_scan ok");
 }
 
 #[cfg(feature = "ble")]

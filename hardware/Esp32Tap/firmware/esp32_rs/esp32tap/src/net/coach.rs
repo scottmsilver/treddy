@@ -250,14 +250,17 @@ const CHUNK_BYTES: usize = 512;
 /// mbedtls client handshake sits under `post`, where it would have
 /// overflowed on the FIRST call.
 ///
-/// Now every turn buffer is in [`Work`] (static), `turn_impl`, `generate`,
-/// `parse_into`, `repair` and `install` are each `#[inline(never)]` so no
-/// frame sits under one it does not need, and the same walk gives 7,552 B for
-/// the deepest path (`run` -> `turn_impl` -> `generate` -> `parse_into` ->
-/// `parse_program`). `test_the_coach_task_keeps_stack_headroom_on_its_deepest_path`
-/// asserts the RUNTIME watermark ([`sample_stack`]) keeps 4 KB free on that
-/// path, which is the reserve for the TLS handshake QEMU's plain-HTTP stub
-/// does not exercise. The big buffers stay STATIC, deliberately: 6 KB of
+/// Now every turn buffer is in [`Work`] (static), and `turn_impl`, `ask`,
+/// `generate`, `fetch_program`, `parse_into`, `repair` and `install` are each
+/// `#[inline(never)]` so no frame sits under one it does not need. The same
+/// walk gives 5,536 B for the deepest path (`run` -> `turn_impl` -> `generate`
+/// -> `parse_into` -> `parse_program`). The RUNTIME watermark
+/// ([`sample_stack`]) runs ~700 B above the static figure (the task's own
+/// start frame, interrupt frames, calls the walk cannot follow): at 7,552 B
+/// static it measured 4,008 B free under QEMU, and on the unchanged code
+/// 16 B. `test_the_coach_task_keeps_stack_headroom_on_its_deepest_path`
+/// asserts 4 KB stays free on that path, the reserve for the TLS handshake
+/// QEMU's plain-HTTP stub does not exercise. The big buffers stay STATIC, deliberately: 6 KB of
 /// request buffer on a stack that also carries an mbedtls session is how
 /// `net::session` got an intermittent overflow.
 pub const STACK_BYTES: usize = 12_288;
@@ -759,54 +762,12 @@ fn turn_impl(turn: u32, accepted: control::StopEpoch) {
         // `args` are not echoed, because nothing vouches for their shape.
         w.gen = true;
         w.gen_echo = false;
-        w.gen_desc = FixedStr::new();
+        w.gen_desc.clear();
         for b in w.job_text.as_bytes().iter().take(coach_core::tool::DESC_BYTES) {
             w.gen_desc.push_byte(coach_core::tool::sanitise(*b));
         }
-    } else {
-        let built = if job == Job::Chat {
-            render_state_line(&mut w.state);
-            let msg = truncated(w.job_text.as_str(), req::MSG_BYTES);
-            req::build_chat(&mut w.req[..], &w.history, w.state.as_str(), msg)
-        } else {
-            req::build_extract(&mut w.req[..], w.job_text.as_str(), w.job_aux.as_str())
-        };
-        let Some(n) = built else {
-            // Cannot happen without a cap changing (the worst case is a
-            // compile-time assertion), and is still handled: a truncated body
-            // would cost a round trip to be told it was invalid.
-            publish(turn, "I could not put that message together.", "");
-            return;
-        };
-        w.scanner.reset();
-        let key = if w.send_key { Some(&w.key) } else { None };
-        let outcome = post(w.url.as_str(), key, &w.req[..n], &mut w.scanner, started);
-        match outcome {
-            Err(e) => {
-                // NAMES THE FAILURE, NOT THE ENDPOINT AND NEVER THE KEY.
-                logw!("coach: turn {} failed (err {})", turn, e);
-                publish(turn, "I could not reach the coach just now.", "");
-                return;
-            }
-            Ok(status) if !(200..300).contains(&status) => {
-                logw!("coach: turn {} answered {}", turn, status);
-                publish(turn, "The coach service turned that request down.", "");
-                return;
-            }
-            Ok(_) => {}
-        }
-        if w.scanner.malformed && w.scanner.text.is_empty() && w.scanner.n_calls == 0 {
-            publish(turn, "The coach sent something I could not read.", "");
-            return;
-        }
-        if job == Job::Chat {
-            for b in w.scanner.text.as_bytes().iter().take(REPLY_BYTES) {
-                w.text.push_byte(*b);
-            }
-        }
-        // An extraction's prose is the model talking to itself about a
-        // narration; only its calls mean anything, so its text is dropped.
-        apply_calls(w, accepted, job == Job::Extract);
+    } else if !ask(w, job, turn, accepted, started) {
+        return;
     }
 
     // The generation is a SECOND call, made once the reply's own loop is done
@@ -832,6 +793,60 @@ fn turn_impl(turn: u32, accepted: control::StopEpoch) {
         }
     }
     publish(turn, w.text.as_str(), w.actions.as_str());
+}
+
+/// The model round trip of a Chat or Extract job: build, post, read, apply.
+/// Returns false when it has already published a failure.
+///
+/// A FRAME OF ITS OWN (see `STACK_BYTES`): the request builders and the
+/// state line inline into whoever calls them, and in `turn_impl` they sat
+/// under the generation's parse as well.
+#[inline(never)]
+fn ask(w: &mut Work, job: Job, turn: u32, accepted: control::StopEpoch, started: Micros) -> bool {
+    let built = if job == Job::Chat {
+        render_state_line(&mut w.state);
+        let msg = truncated(w.job_text.as_str(), req::MSG_BYTES);
+        req::build_chat(&mut w.req[..], &w.history, w.state.as_str(), msg)
+    } else {
+        req::build_extract(&mut w.req[..], w.job_text.as_str(), w.job_aux.as_str())
+    };
+    let Some(n) = built else {
+        // Cannot happen without a cap changing (the worst case is a
+        // compile-time assertion), and is still handled: a truncated body
+        // would cost a round trip to be told it was invalid.
+        publish(turn, "I could not put that message together.", "");
+        return false;
+    };
+    w.scanner.reset();
+    let key = if w.send_key { Some(&w.key) } else { None };
+    let outcome = post(w.url.as_str(), key, &w.req[..n], &mut w.scanner, started);
+    match outcome {
+        Err(e) => {
+            // NAMES THE FAILURE, NOT THE ENDPOINT AND NEVER THE KEY.
+            logw!("coach: turn {} failed (err {})", turn, e);
+            publish(turn, "I could not reach the coach just now.", "");
+            return false;
+        }
+        Ok(status) if !(200..300).contains(&status) => {
+            logw!("coach: turn {} answered {}", turn, status);
+            publish(turn, "The coach service turned that request down.", "");
+            return false;
+        }
+        Ok(_) => {}
+    }
+    if w.scanner.malformed && w.scanner.text.is_empty() && w.scanner.n_calls == 0 {
+        publish(turn, "The coach sent something I could not read.", "");
+        return false;
+    }
+    if job == Job::Chat {
+        for b in w.scanner.text.as_bytes().iter().take(REPLY_BYTES) {
+            w.text.push_byte(*b);
+        }
+    }
+    // An extraction's prose is the model talking to itself about a
+    // narration; only its calls mean anything, so its text is dropped.
+    apply_calls(w, accepted, job == Job::Extract);
+    true
 }
 
 /// `s` cut to at most `n` bytes on a character boundary.
@@ -1145,17 +1160,8 @@ fn disarm_entry_fence() -> Option<&'static str> {
 /// that is not underneath the parse.
 #[inline(never)]
 fn generate(w: &mut Work, started: Micros) -> &'static str {
-    let Some(n) = req::build_program(&mut w.req[..], w.gen_desc.as_str()) else {
-        return "I could not put that workout request together";
-    };
-    w.scanner.reset();
-    let key = if w.send_key { Some(&w.key) } else { None };
-    match post(w.url.as_str(), key, &w.req[..n], &mut w.scanner, started) {
-        Err(_) => return "I could not reach the coach to build that workout",
-        Ok(s) if !(200..300).contains(&s) => {
-            return "the coach service turned the workout request down"
-        }
-        Ok(_) => {}
+    if let Some(why) = fetch_program(w, started) {
+        return why;
     }
 
     // Truncation repair — `program_engine.generate_program`'s brace salvage.
@@ -1182,6 +1188,24 @@ fn generate(w: &mut Work, started: Micros) -> &'static str {
 #[inline(never)]
 fn repair(text: &mut FixedStr<{ coach_core::scan::TEXT_BYTES }>) -> bool {
     salvage::repair_program(text)
+}
+
+/// The generation round trip, in a frame of its own so the request builder
+/// is not underneath the parse. `Some(reason)` on failure.
+#[inline(never)]
+fn fetch_program(w: &mut Work, started: Micros) -> Option<&'static str> {
+    let Some(n) = req::build_program(&mut w.req[..], w.gen_desc.as_str()) else {
+        return Some("I could not put that workout request together");
+    };
+    w.scanner.reset();
+    let key = if w.send_key { Some(&w.key) } else { None };
+    match post(w.url.as_str(), key, &w.req[..n], &mut w.scanner, started) {
+        Err(_) => Some("I could not reach the coach to build that workout"),
+        Ok(s) if !(200..300).contains(&s) => {
+            Some("the coach service turned the workout request down")
+        }
+        Ok(_) => None,
+    }
 }
 
 /// `parse_program` into `slot`, so the caller's frame holds no `Program`.

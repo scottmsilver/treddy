@@ -43,8 +43,8 @@
 //! front of the Stop button, which is the same class of defect as the dribbling
 //! writer `net::api::Deadline` exists to stop. It is bounded three ways:
 //!
-//! * one `send_fn` call is bounded by `SO_SNDTIMEO = send_wait_timeout` (1 s,
-//!   see `net::http`) — mbedtls returns the WANT_WRITE up rather than retrying;
+//! * one `send_fn` call gives up after 1 s with no progress, and a run of them
+//!   after the 3 s phase budget (`net::http`'s session glue);
 //! * [`PUSH_BUDGET`] abandons the remaining frames once the push as a whole has
 //!   run long, so a tick costs at most one blocked call plus change;
 //! * a socket whose frame FAILED is closed. A client that cannot absorb ~200
@@ -64,10 +64,10 @@ use esp_idf_sys as sys;
 use safety_core::units::Micros;
 use std::sync::Mutex;
 
-/// The most sockets the server will ever hold open — `net::http` sets
-/// `max_open_sockets = 4`. Passed to IDF as the capacity of the array below, so
-/// it cannot be overflowed even if the two ever disagree.
-const MAX_CLIENTS: usize = 4;
+/// The most sessions the server will ever hold open: `net::http`'s
+/// `max_open_sockets`, the same constant. Passed to IDF as the capacity of the
+/// array below, so it cannot be overflowed.
+const MAX_CLIENTS: usize = crate::net::http::MAX_SESSIONS;
 
 /// How long one push may occupy the single httpd worker.
 ///
@@ -117,9 +117,14 @@ pub fn request_push() {
 
 /// The queued work item. RUNS ON THE HTTPD TASK — that is the entire point.
 ///
+/// It closes idle sessions first (`net::http::reap_idle`, sweep H6), which
+/// needs what the push needs: a once-a-second tick, and a moment when no
+/// request is in progress on any session.
+///
 /// SAFETY: invoked by IDF on the server task with the null argument
 /// `request_push` supplied; it dereferences nothing and retains nothing.
 unsafe extern "C" fn push_work(_arg: *mut core::ffi::c_void) {
+    crate::net::http::reap_idle(server());
     crate::net::session::push_frames();
 }
 
@@ -222,17 +227,16 @@ pub fn send_all(frames: &[&[u8]]) {
             }
         }
         if !alive {
-            // SAFETY: scalars only; IDF queues the close on its own control
-            // socket and reaps the session itself.
-            //
-            // THE QUEUED CLOSE CANNOT HIT A REUSED DESCRIPTOR, and that is a
-            // property of `httpd_server`'s loop rather than luck: it tests the
-            // control fd FIRST and RETURNS, so every queued message is drained
-            // before the listener is ever accepted from again. The descriptor
-            // this names is still the session it named when we read it.
-            unsafe {
-                sys::httpd_sess_trigger_close(h, *fd);
-            }
+            // A SHUTDOWN, NOT `httpd_sess_trigger_close`. This used to queue
+            // the close, on the claim that `httpd_server` drains the control
+            // socket and RETURNS before it accepts again. IDF v5.5.4 does not
+            // return there: one loop pass handles the control message, then
+            // the readable sessions, then the listener. The trigger queues a
+            // pointer to the session's table ENTRY, so a peer that closed in
+            // that pass, plus a new connection accepted into the freed entry,
+            // would have had the NEW session closed. A shutdown names this
+            // socket; IDF finds it readable at its next `select` and reaps it.
+            crate::net::http::shutdown(*fd);
         }
     }
 }

@@ -12,13 +12,12 @@ If the handshake breaks, these tests must go red.
 
 WHEN THE HANDSHAKE BREAKS, IT SAYS WHOSE FAULT IT WAS. A refused handshake
 reaches Python as `SSL: UNEXPECTED_EOF_WHILE_READING`, which reads like a
-broken or crashed server and is often neither: the device runs
-`esp_tls_create_server_session` on its single httpd worker under a deliberate
-`tls_handshake_timeout_ms = 500` budget, so a CLIENT that goes silent for
-longer than one `recv_wait_timeout` mid-handshake is dropped ON PURPOSE — that
-budget is what keeps a half-open peer from parking the worker with the belt
-moving, and raising it to the IDF default took `POST /api/program/stop` from
-0.25 s to 15.25 s. `request` therefore reads the guest console on failure and,
+broken or crashed server and is often neither: the device runs the TLS
+handshake on its single httpd worker (net/http.rs `conn_open`), so a CLIENT
+that goes silent for one second mid-handshake is dropped ON PURPOSE. That
+bound is what keeps a half-open peer from parking the worker with the belt
+moving; at the IDF default it took `POST /api/program/stop` from 0.25 s to
+15.25 s. `request` therefore reads the guest console on failure and,
 if the device logged that exact refusal, re-raises saying so.
 
 That is ATTRIBUTION, not tolerance: nothing is retried, no assertion is
@@ -42,10 +41,9 @@ def tls_context() -> ssl.SSLContext:
     return ctx
 
 
-# The device's own words for "I dropped your handshake because you went quiet".
-# `esp_tls_create_server_session failed, 0xffff7ff7` is -0x8009, i.e.
-# -ESP_ERR_ESP_TLS_SERVER_HANDSHAKE_TIMEOUT (32777).
-_HANDSHAKE_REFUSED = "esp_tls_create_server_session failed, 0xffff7ff7"
+# The device's own words for "I dropped your handshake because you went quiet"
+# (net/http.rs `open_impl`; keep the two in step).
+_HANDSHAKE_REFUSED = "tls: handshake refused: client silent"
 
 
 def request(sess, method: str, path: str, body=None, timeout: float = 20):
@@ -77,11 +75,10 @@ def _attributed(sess, exc: BaseException) -> BaseException:
         return exc
     return AssertionError(
         f"the DEVICE refused this TLS handshake: {exc!r}\n"
-        "  It logged `esp_tls_create_server_session failed, 0xffff7ff7` = "
-        "-ESP_ERR_ESP_TLS_SERVER_HANDSHAKE_TIMEOUT.\n"
-        "  That is the deliberate `tls_handshake_timeout_ms = 500` budget in "
-        "net/http.rs firing, which grants a peer exactly ONE "
-        "`recv_wait_timeout` of silence mid-handshake. The usual cause under "
+        f"  It logged `{_HANDSHAKE_REFUSED}`.\n"
+        "  That is the deliberate one-second silence bound in net/http.rs "
+        "`conn_open` firing (reqbudget::conn::SILENCE_US), which grants a "
+        "peer exactly ONE second of silence mid-handshake. The usual cause under "
         "QEMU is the PYTHON CLIENT being descheduled on a loaded host, not a "
         "device fault — see bead precor-9_3x-9aj.\n"
         "  DO NOT raise that budget to make this pass: at the IDF default it "

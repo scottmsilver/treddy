@@ -361,7 +361,21 @@ PRODUCTION_UNSAFE_LINES = 76
 # 1150 -> 1151, +1, no new FFI: net/api.rs's `unsafe extern "C"`
 # `motion_handler` answers ExitInProgress with `program::respond_reject`'s
 # honest text instead of "rejected by safety controller" (integration nit).
-QEMU_UNSAFE_LINES = 1151
+# then +68 (measured against the 1157 base; integrated 1151 -> 1219), for the httpd worker bounds (safety sweep root R7: H6,
+# M3, M7). net/http.rs now owns the TLS session glue that esp_https_server
+# used to install, because no IDF hook runs before that handshake and its
+# loops had no total time bound. The new C boundary is the esp-tls server
+# session calls (init, continue_async, read, write, bytes_avail, delete,
+# get_ssl_context) plus mbedtls_ssl_set_bio, the four session override
+# setters, recv/send/poll/fcntl/shutdown/errno on the session socket (plus a
+# zero-timeout poll so a session with a request waiting is not reaped) and the
+# client-list walk for idle reaping, each its own short block. Seven
+# `unsafe extern "C"` callbacks (open, free, recv, send, pending and the two
+# mbedtls transport callbacks) are one-line delegations to safe fns. Every
+# DECISION (phase, deadline, doom, which session to reap) lives in
+# reqbudget::conn and is host-tested. net/ws.rs lost its
+# `httpd_sess_trigger_close` block, which is now that shutdown.
+QEMU_UNSAFE_LINES = 1219
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

@@ -11,8 +11,9 @@ files, and allows each erase entry point exactly one set of users:
   esp_flash_erase_region      only from esp_partition_erase_range
   esp_flash_erase_chip        from nothing
 
-A reference is any of: an instruction naming the function (call0/4/8/12,
-callx after l32r, j, any +offset), or the function's address stored as a 32-bit
+A reference is any of: an instruction naming the function's entry (call0/4/8/12,
+callx after l32r, j; a transfer into its middle is decoded data and is printed
+for review instead), or the function's address stored as a 32-bit
 word anywhere in the loaded image (a long-call literal, a function-pointer
 table). A literal loaded by l32r is credited to the function that loads it; one
 that nothing loads is reported as data, and fails like any other caller.
@@ -48,7 +49,6 @@ TRANSFER = re.compile(r"\b(call\w*|j|b\w+)\s+(?:\w+,\s*)*[0-9a-f]+ <([^>+]+)(\+0
 L32R = re.compile(r"\bl32r\s+\w+,\s*([0-9a-f]+)\b")
 # objdump's label for bytes that precede every symbol in their section.
 UNOWNED = re.compile(r".+-0x[0-9a-f]+")
-WINDOWED = re.compile(r"call(4|8|12)")
 ENTRY = re.compile(r"^\s*([0-9a-f]+):\s.*\bentry\s")
 
 
@@ -91,12 +91,15 @@ def references(disassembly: str, words: dict[int, list[int]], suspect: list[str]
                 # A call into the middle from a NAMED function is counted (it
                 # is code). From bytes no function symbol covers (objdump's
                 # `<next_symbol-0x...>` label, e.g. the IRAM literal pool before
-                # the first function), a mid-function WINDOWED call whose
-                # target is not an `entry` instruction is data decoded as an
-                # instruction (a windowed callee must begin with `entry`):
-                # reviewed, like a mid-function jump. call0, or a target that
-                # is an alternate `entry`, still counts (codex review).
-                decoded = offset and UNOWNED.fullmatch(current) and WINDOWED.fullmatch(op) \
+                # the first function), a mid-function call whose target is not
+                # an `entry` instruction is data decoded as an instruction: the
+                # erase functions are windowed and cannot be entered past
+                # `entry`. Reviewed, like a mid-function jump. A target that is
+                # an alternate `entry` still counts (codex review). Seen twice:
+                # `call12 <esp_flash_erase_region+0x34>` (safety integration)
+                # and a rodata pointer 0x3c126605 decoding as `call0 <+0x38>`
+                # (the R7 TLS glue).
+                decoded = offset and UNOWNED.fullmatch(current) \
                     and m.group(0).split()[1] not in entries
                 if (op.startswith("call") and not decoded) or not offset:
                     found[named].add(current)

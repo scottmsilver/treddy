@@ -42,6 +42,8 @@
 //! bounded region back into an allocator with lifetime questions, which is the
 //! bug we are designing away.
 
+pub mod conn;
+
 use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Concurrent in-flight requests that can hold a buffer.

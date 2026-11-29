@@ -125,10 +125,6 @@ def test_a_call_from_unsymbolled_bytes_to_an_alternate_entry_is_still_a_caller()
     assert problems(add(image, "ipc_task-0xf24", "call8\t4200c008 <esp_flash_erase_region+0x8>"))
 
 
-def test_a_call0_from_unsymbolled_bytes_into_the_middle_is_still_a_caller() -> None:
-    assert problems(add(PACED, "ipc_task-0xf24", "call0\t4200c010 <esp_flash_erase_region+0x10>"))
-
-
 def test_a_long_call_through_a_literal_is_credited_to_its_loader() -> None:
     image = add(PACED, "erase_long", "l32r\ta8, 42029ff0 <_stext+0x1ff0>\n42030013:\tcallx8\ta8")
     found = problems(image, {REAL_AT: [0x42029FF0]})

@@ -473,17 +473,15 @@ def test_failed_resume_stays_paused_and_does_not_strand_the_executor_lease(qemu)
     s.wait_audit("complete_console_frame", timeout=20)
     owner = s.cmd_ok("QT program_owner")
     assert "owns=0" in owner, owner
-    # A speed for a PAUSED program (WP-A) is recorded and moves nothing; the
-    # Resume is what would apply it. It must not acquire anything either.
+    # A positive speed for a PAUSED program resumes it (WP-A, Pi parity), so
+    # it is an entry, and an entry against a latched fault is refused BY THE
+    # CONTROLLER, not as NotOwner.
     request_from = s.audit_events()[-1][0] + 1
     st, body = http(s, "POST", "/api/speed", {"value": 2.0})
-    assert st == 200 and body["ok"] is True and body["speed"] == 0.0, (st, body)
+    assert st == 409 and body["error"] == "rejected by safety controller", (st, body)
+    s.wait_audit("lease_acquired:EXECUTOR:", since=request_from, timeout=15, prefix=True)
+    s.wait_audit("entry_rejected:fault_latched", since=request_from, timeout=15)
     assert "owns=0" in s.cmd_ok("QT program_owner")
-    s.assert_no_audit(
-        lambda t: t.startswith("lease_acquired:") or t == "relay_cmd_on",
-        since=request_from,
-        label="a speed for a safety-paused program",
-    )
 
     st, body = http(s, "POST", "/api/reset")
     assert st == 200 and body.get("ok") is True, (st, body)

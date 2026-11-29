@@ -302,19 +302,29 @@ pub(crate) fn route_motion(
         if !in_program_range(sp, inc) {
             return Err(MotionReject::Control(control::Reject::Refused));
         }
-        if !p.paused() {
-            // Only the APP's own command is evidence the app is there. A
-            // coach reply runs up to 45 s after the turn was accepted, so it
-            // must not extend the deadman from the time it happens to run.
-            let renew = origin == MotionOrigin::App;
-            control::command_program_motion(&mut g, sp, inc, now, renew)
-                .map_err(MotionReject::Control)?;
+        if p.paused() {
+            // Recorded first, so the Resume below commands it. An incline
+            // alone stops there: it does not start a held belt.
+            record_motion(&mut p, now, sp, inc);
+            if speed.is_none() {
+                return Ok(());
+            }
+            // A POSITIVE SPEED IS "GO": it resumes the paused run at that
+            // speed, through the ordinary entry (fenced above, refused by a
+            // latched fault, re-minting the program's own lease kind). That
+            // is the Pi (`_apply_speed` while paused drives the belt) and what
+            // an app speed did here before WP-A after any safety stop or
+            // deadman expiry: a new command takes the held belt.
+            return resume_transaction_in(&mut p, &mut g, now, LeaseKind::NoDeadline)
+                .map_err(MotionReject::Control);
         }
-        // A split that cannot record it (the segment ends this second, or a
-        // structured program) falls back to the override: never dropped.
-        if !p.split_for_manual(now, sp, inc) {
-            p.set_override(sp, inc);
-        }
+        // Only the APP's own command is evidence the app is there. A coach
+        // reply runs up to 45 s after the turn was accepted, so it must not
+        // extend the deadman from the time it happens to run.
+        let renew = origin == MotionOrigin::App;
+        control::command_program_motion(&mut g, sp, inc, now, renew)
+            .map_err(MotionReject::Control)?;
+        record_motion(&mut p, now, sp, inc);
         return Ok(());
     }
 
@@ -332,6 +342,15 @@ pub(crate) fn route_motion(
             control::command(&mut g, control::Surface::Http, sp, inc, now)
                 .map_err(MotionReject::Control)
         }
+    }
+}
+
+/// Record an app/coach motion in the running program: a manual run is split,
+/// and a split that cannot record it (the segment ends this second, or a
+/// structured program) falls back to the override, so it is never dropped.
+fn record_motion(p: &mut ProgramState, now: Micros, speed: SpeedTenths, incline: InclineHalfPct) {
+    if !p.split_for_manual(now, speed, incline) {
+        p.set_override(speed, incline);
     }
 }
 
@@ -448,13 +467,23 @@ pub(crate) fn resume_transaction(
     now: Micros,
     kind: LeaseKind,
 ) -> Result<(), control::Reject> {
+    let mut g = lock(&crate::CTX.guarded);
+    resume_transaction_in(p, &mut g, now, kind)
+}
+
+/// [`resume_transaction`] inside a guarded hold the caller already has.
+fn resume_transaction_in(
+    p: &mut ProgramState,
+    g: &mut Guarded,
+    now: Micros,
+    kind: LeaseKind,
+) -> Result<(), control::Reject> {
     let prepared = p.prepare_resume(now);
     if prepared.plan().is_empty() {
         return Err(control::Reject::Refused);
     }
     let kind = p.entry_lease_kind(kind);
-    let mut g = lock(&crate::CTX.guarded);
-    match apply_program_entry(&mut g, prepared.plan(), now, kind) {
+    match apply_program_entry(g, prepared.plan(), now, kind) {
         Ok(_) => {
             g.executor_inhibited = false;
             g.executor_inhibited_at = None;

@@ -198,9 +198,11 @@ def test_speed_out_of_the_program_range_changes_nothing(qemu):
     s.stop_pacer()
 
 
-def test_a_speed_while_paused_is_recorded_not_driven(qemu):
-    """Paused means held at zero: a speed is recorded into the run and the
-    explicit Resume applies it (the skip/prev rule, sweep H2)."""
+def test_while_paused_an_incline_is_recorded_and_a_speed_resumes(qemu):
+    """Paused means held at zero. An incline is recorded into the run and
+    moves nothing; a positive speed is "go" (the Pi's `_apply_speed` drives a
+    paused belt): it resumes the run at that speed, with the recorded
+    incline, through the ordinary entry."""
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
@@ -211,12 +213,16 @@ def test_a_speed_while_paused_is_recorded_not_driven(qemu):
         st, body = http(s, "POST", "/api/program/pause")
         assert st == 200 and body["paused"] is True, body
         tx0 = len(s.tx_bytes())
-        st, body = http(s, "POST", "/api/speed", {"value": 4.5})
-        assert st == 200 and body["speed"] == 0.0, f"a paused run moved: {body}"
+        st, body = http(s, "POST", "/api/incline", {"value": 2.0})
+        assert st == 200 and body["speed"] == 0.0, f"an incline moved a paused run: {body}"
         ws.collect(2.0)
-        assert wire(4.5) not in s.tx_bytes()[tx0:], "4.5 mph reached the motor while paused"
-        st, body = http(s, "POST", "/api/program/pause")
-        assert st == 200 and body["paused"] is False, body
+        assert wire(3.0) not in s.tx_bytes()[tx0:], "the belt moved while paused"
+        assert prog(s)["paused"] is True
+        st, body = http(s, "POST", "/api/speed", {"value": 4.5})
+        assert st == 200 and body["ok"] is True, body
         s.wait_tx_contains(wire(4.5), timeout=60, offset=tx0)
+        s.wait_tx_contains(b"[inc:4]", timeout=60, offset=tx0)
+        p = prog(s)
+        assert p["running"] is True and p["paused"] is False, p
         http(s, "POST", "/api/program/stop")
     s.stop_pacer()

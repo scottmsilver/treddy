@@ -387,7 +387,8 @@ def test_positive_speed_reports_failed_recovery_while_feedback_is_invalid(qemu):
     after = status(s)
     assert after["mode"] == "proxy", after
     assert after["relay"] is False, after
-    assert after["speed"] == 0.0, after
+    # The COMMANDED speed: in Proxy `speed` is the motor's report (null here).
+    assert after["emu_speed_mph"] == 0.0, after
     audit0 = s.audit_events()[-1][0] + 1
     s.wait_audit("complete_console_frame", since=audit0, timeout=5)
     assert b"[hmph:C8]" not in s.tx_bytes()[tx0:]

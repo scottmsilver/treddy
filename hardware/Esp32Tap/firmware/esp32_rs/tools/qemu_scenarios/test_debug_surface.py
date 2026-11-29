@@ -25,7 +25,7 @@ it does:
 
 from __future__ import annotations
 
-import http.client
+import http.client as httpclient
 import json
 import sys
 import time
@@ -322,7 +322,7 @@ def test_speed_and_incline_posts_push_status_without_waiting_for_the_tick(qemu):
         ):
             # Handshake FIRST, so the request itself takes milliseconds and not
             # a TLS setup that would swallow the window.
-            conn = http.client.HTTPSConnection(
+            conn = httpclient.HTTPSConnection(
                 "127.0.0.1", s.http_port, timeout=20, context=httpc.tls_context()
             )
             conn.connect()

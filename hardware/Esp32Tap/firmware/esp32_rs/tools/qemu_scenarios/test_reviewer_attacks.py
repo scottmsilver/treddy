@@ -199,8 +199,10 @@ def assert_proxy_fault_stop(s):
     belt = status(s)
     assert belt["mode"] == "proxy", belt
     assert belt["relay"] is False, belt
-    assert belt["speed"] == 0.0, belt
-    assert belt["incline"] == 0.0, belt
+    # The COMMANDED motion: in Proxy `speed`/`incline` are the motor's report
+    # (null here, nothing decoded).
+    assert belt["emu_speed_mph"] == 0.0, belt
+    assert belt["emu_incline"] == 0.0, belt
     assert belt["fault"] is True, belt
 
     hardware = s.state()

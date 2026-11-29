@@ -668,11 +668,12 @@ unsafe extern "C" fn motion_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_
         // The controller refused — clamp violation, wrong mode, or a latched
         // fault. It has already recorded WHY in the audit ring; the handler
         // does not second-guess or paraphrase it.
-        Err(control::Reject::Refused | control::Reject::ExitInProgress) => respond(
+        Err(control::Reject::Refused) => respond(
             req,
             c"409 Conflict",
             br#"{"ok":false,"error":"rejected by safety controller"}"#,
         ),
+        Err(r @ control::Reject::ExitInProgress) => crate::net::program::respond_reject(req, r),
         Err(control::Reject::GenerationExhausted) => respond(
             req,
             c"503 Service Unavailable",

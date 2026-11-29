@@ -276,6 +276,11 @@ pub(crate) fn pause_transaction(
 /// ONCE for both halves so nothing can command the belt in between.
 ///
 /// Returns whether the belt is now commanded to zero.
+/// The answer to a Stop (or the app's pause-as-Stop) that left motion
+/// commanded.
+const STOP_FAILED_BODY: &[u8] =
+    br#"{"ok":false,"error":"the belt could not be stopped; use the treadmill console"}"#;
+
 pub(crate) fn drive_stop(plan: Plan) -> bool {
     let now = crate::CTX.clock.now();
     let mut g = lock(&crate::CTX.guarded);
@@ -583,8 +588,13 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
                     // `_hw_set_speed(0)`, so this does what Stop does, through
                     // the same function. The body keeps its 200 `ok:false`
                     // shape: no program was paused, and the app ignores it.
-                    drive_stop(Plan::none());
+                    // Like V_STOP/V_RESET, a Stop that left motion commanded
+                    // never answers as if it worked (safety sweep H3).
+                    let stopped = drive_stop(Plan::none());
                     drop(p);
+                    if !stopped {
+                        return respond(req, c"409 Conflict", STOP_FAILED_BODY);
+                    }
                     return respond(
                         req,
                         c"200 OK",
@@ -686,11 +696,7 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
         // left motion commanded must not answer 200 / `{"ok":true}`.
         if !drive_stop(plan) {
             drop(p);
-            return respond(
-                req,
-                c"409 Conflict",
-                br#"{"ok":false,"error":"the belt could not be stopped; use the treadmill console"}"#,
-            );
+            return respond(req, c"409 Conflict", STOP_FAILED_BODY);
         }
     } else {
         let _ = drive(plan, release_belt);

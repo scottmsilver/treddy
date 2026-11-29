@@ -358,7 +358,10 @@ PRODUCTION_UNSAFE_LINES = 76
 # 1149 -> 1150, +1, no new FFI: ble/mod.rs's `unsafe extern "C"` `on_reset`
 # now calls the safe `ftms::peer_disconnected`, so a host reset counts as the
 # BLE peer leaving and stops a belt it commanded.
-QEMU_UNSAFE_LINES = 1150
+# 1150 -> 1151, +1, no new FFI: net/api.rs's `unsafe extern "C"`
+# `motion_handler` answers ExitInProgress with `program::respond_reject`'s
+# honest text instead of "rejected by safety controller" (integration nit).
+QEMU_UNSAFE_LINES = 1151
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

@@ -43,8 +43,11 @@ PACER_INTERVAL = 0.10
 WIRE_3 = b"[hmph:12C]"  # 3.00 mph
 
 OP_SET_TARGET_SPEED = 0x02
+OP_SET_TARGET_INCLINATION = 0x03
 OP_STOP_OR_PAUSE = 0x08
 RESULT_SUCCESS = 1
+RESULT_INVALID_PARAM = 3
+WIRE_4 = b"[hmph:190]"  # 4.00 mph
 KMH_3 = (0xE3, 0x01)  # 4.83 km/h, decodes to exactly 3.0 mph (see test_ble_control_point)
 
 ONE_INTERVAL = {
@@ -289,6 +292,76 @@ def test_ws_still_renews_the_apps_own_manual_lease(qemu):
         after = status(s)
     assert "emergency:lease_expired" not in events, events
     assert after["mode"] == "emulate" and after["speed"] == 3.0, after
+    st, body = http(s, "POST", "/api/program/stop")
+    assert st == 200, body
+    s.stop_pacer()
+
+
+# ---------------------------------------------------------------------------
+# R4/M4 integration: ONE record of who commanded the shared lease last
+# (`control::Owner::via`). The app and BLE share the HTTP identity; only the
+# last ACCEPTED commander's liveness keeps it. No `QT ble_link up` / `QT
+# ble_tick` here, so nothing but /ws could renew a BLE-commanded lease.
+# ---------------------------------------------------------------------------
+
+
+def _lease_over_8s(s, ws) -> tuple[list[str], dict]:
+    idx0 = next_index(s)
+    wait_guest(s, 8_000_000, ws=ws)
+    return texts_since(s, idx0), status(s)
+
+
+def test_a_refused_ble_write_does_not_cost_the_app_its_renewal(qemu):
+    """App lease, then an out-of-clamp BLE incline the controller refuses: the
+    lease is still the app's, and /ws keeps renewing it."""
+    s = armed(qemu)
+    with wsc.WsClient(s) as ws:
+        assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+        assert st == 200, body
+        s.wait_tx_contains(WIRE_3, timeout=60)
+        op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x90, 0x01)  # 40.0 %
+        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_INVALID_PARAM)
+        events, after = _lease_over_8s(s, ws)
+    assert "emergency:lease_expired" not in events, events[:30]
+    assert after["mode"] == "emulate" and after["speed"] == 3.0, after
+    st, body = http(s, "POST", "/api/program/stop")
+    assert st == 200, body
+    s.stop_pacer()
+
+
+def test_an_accepted_ble_write_takes_the_lease_off_ws_renewal(qemu):
+    """App lease, then an ACCEPTED BLE incline: BLE commanded last, so the
+    app's open /ws no longer renews it and the 4 s deadline fires."""
+    s = armed(qemu)
+    with wsc.WsClient(s) as ws:
+        assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+        assert st == 200, body
+        s.wait_tx_contains(WIRE_3, timeout=60)
+        op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x14, 0x00)  # 2.0 %
+        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_SUCCESS)
+        events, after = _lease_over_8s(s, ws)
+    assert "emergency:lease_expired" in events, events[:30]
+    assert after["speed"] == 0.0, after
+    s.stop_pacer()
+
+
+def test_an_accepted_app_command_puts_a_ble_lease_back_on_ws_renewal(qemu):
+    """BLE lease, then an accepted app speed: the app commanded last, so /ws
+    renews it again."""
+    s = armed(qemu)
+    with wsc.WsClient(s) as ws:
+        assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+        op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH_3)
+        assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
+        s.wait_tx_contains(WIRE_3, timeout=60)
+        st, body = http(s, "POST", "/api/speed", {"value": 4.0})
+        assert st == 200, body
+        s.wait_tx_contains(WIRE_4, timeout=60)
+        events, after = _lease_over_8s(s, ws)
+    assert "emergency:lease_expired" not in events, events[:30]
+    assert after["mode"] == "emulate" and after["speed"] == 4.0, after
     st, body = http(s, "POST", "/api/program/stop")
     assert st == 200, body
     s.stop_pacer()

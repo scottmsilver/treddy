@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -203,45 +204,58 @@ class Runner:
     def run(self, argv, *, cwd=None, log: Path | None = None, env=None, timeout=None) -> tuple[int, float]:
         """Run argv in its own process group, teeing output to stdout and `log`.
         On timeout: SIGINT first (pytest then tears its QEMU containers down),
-        SIGKILL 60 s later. Output keeps draining throughout, and a grandchild
-        still holding the pipe after the child exits cannot hang the runner."""
+        SIGKILL 60 s later. Deadlines are checked on every pass, output or not.
+        After the leader exits, the pipe is drained for at most 5 s and the
+        group's leftovers are killed, so a straggler can neither hang the runner
+        nor outlive the gate."""
         t0 = time.monotonic()
-        full_env = dict(os.environ, **(env or {}))
         with (log.open("ab") if log else open(os.devnull, "wb")) as sink:
-            proc = subprocess.Popen(argv, cwd=cwd, env=full_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, start_new_session=True)
+            proc = subprocess.Popen(argv, cwd=cwd, env=child_env(env), stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
             assert proc.stdout is not None
             fd = proc.stdout.fileno()
             deadline = None if timeout is None else t0 + timeout
-            kill_at = None
-            timed_out = False
+            kill_at = drain_until = None
+            timed_out = eof = False
 
             def emit(data: bytes) -> None:
                 sink.write(data)
                 sys.stdout.buffer.write(data)
                 sys.stdout.buffer.flush()
 
-            while True:
-                ready, _, _ = select.select([fd], [], [], 0.2)
-                if ready:
-                    data = os.read(fd, 65536)
-                    if not data:
-                        break  # EOF: every writer closed
-                    emit(data)
-                    continue
-                if proc.poll() is not None:
-                    break  # exited and nothing left to read right now
-                now = time.monotonic()
-                if deadline and now > deadline and not timed_out:
-                    timed_out = True
-                    kill_at = now + 60
-                    emit(f"\nfleet_gates: TIMEOUT after {timeout:.0f}s, interrupting\n".encode())
-                    _signal_group(proc, signal.SIGINT)
-                elif kill_at and now > kill_at:
-                    kill_at = None
+            try:
+                while True:
+                    if not eof:
+                        ready, _, _ = select.select([fd], [], [], 0.2)
+                        if ready:
+                            data = os.read(fd, 65536)
+                            if data:
+                                emit(data)
+                            else:
+                                eof = True
+                    else:
+                        time.sleep(0.2)
+                    now = time.monotonic()
+                    if proc.poll() is not None:
+                        if eof:
+                            break
+                        drain_until = drain_until or now + 5
+                        if now > drain_until:
+                            break
+                    if deadline and now > deadline and not timed_out:
+                        timed_out = True
+                        kill_at = now + 60
+                        emit(f"\nfleet_gates: TIMEOUT after {timeout:.0f}s, interrupting\n".encode())
+                        _signal_group(proc, signal.SIGINT)
+                    elif kill_at and now > kill_at:
+                        kill_at = None
+                        _signal_group(proc, signal.SIGKILL)
+            finally:
+                if proc.poll() is None:
                     _signal_group(proc, signal.SIGKILL)
-            rc = proc.wait()
-            proc.stdout.close()
+                rc = proc.wait()
+                _signal_group(proc, signal.SIGKILL)  # stragglers still in the group
+                proc.stdout.close()
         return (124 if timed_out else rc), time.monotonic() - t0
 
     def capture(self, argv, **kw) -> str:
@@ -251,10 +265,22 @@ class Runner:
             return ""
 
 
+# Gates and their logs return to the controller (and test output can echo its
+# environment), so credentials never reach a child unless explicitly passed.
+_SECRET_ENV = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|API_?KEY|AUTH|_KEY$|^GEMINI|^COACH_LIVE", re.I)
+PASS_ENV: set[str] = set()
+
+
+def child_env(extra: dict | None = None) -> dict:
+    env = {k: v for k, v in os.environ.items() if k in PASS_ENV or not _SECRET_ENV.search(k)}
+    env.update(extra or {})
+    return env
+
+
 def _signal_group(proc: subprocess.Popen, sig: int) -> None:
     try:
         os.killpg(proc.pid, sig)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 
@@ -295,6 +321,24 @@ def parse_junit(path: Path) -> dict:
     return counts
 
 
+def log_counts(log: Path) -> dict | None:
+    """Real test counts from cargo ("test result: ok. N passed; M failed;
+    K ignored") and doctest ("test cases: T | P passed | F failed | S skipped")."""
+    try:
+        text = log.read_text(errors="replace")
+    except OSError:
+        return None
+    p = f = sk = 0
+    found = False
+    for m in re.finditer(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", text):
+        found = True
+        p, f, sk = p + int(m[1]), f + int(m[2]), sk + int(m[3])
+    for m in re.finditer(r"test cases:\s*\d+ \|\s*(\d+) passed \|\s*(\d+) failed \|\s*(\d+) skipped", text):
+        found = True
+        p, f, sk = p + int(m[1]), f + int(m[2]), sk + int(m[3])
+    return dict(tests=p + f + sk, passed=p, failures=f, errors=0, skipped=sk) if found else None
+
+
 def synth_junit(path: Path, name: str, rc: int, seconds: float, log: Path) -> None:
     suite = ET.Element("testsuite", name=name, tests="1", failures="0" if rc == 0 else "1", errors="0",
                        skipped="0", time=f"{seconds:.3f}")
@@ -308,30 +352,46 @@ def synth_junit(path: Path, name: str, rc: int, seconds: float, log: Path) -> No
 
 # ------------------------------------------------------------------ phases
 
+def _has_pins(py: str) -> bool:
+    probe = ("import importlib.metadata as m, sys; pins = dict(x.split('==') for x in sys.argv[1:]); "
+             "sys.exit(0 if all(m.version(k) == v for k, v in pins.items()) else 1)")
+    try:
+        return subprocess.run([py, "-c", probe, *PYTEST_PINS], capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def ensure_pytest(r: Runner, cache: Path) -> str:
-    """An interpreter with the pinned pytest + xdist. System python if it
-    already has them, else a cached venv (uv when present, else stdlib venv)."""
-    probe = "import pytest, xdist, jsonschema"
-    if subprocess.run([sys.executable, "-c", probe], capture_output=True).returncode == 0:
+    """An interpreter with exactly the pinned pytest, xdist and jsonschema:
+    system python if it has those versions, else a cached venv (uv when
+    present, else stdlib venv), created under a lock so concurrent shards on
+    one host neither race nor use a half-installed environment."""
+    if _has_pins(sys.executable):
         return sys.executable
+    cache = cache.resolve()
+    cache.mkdir(parents=True, exist_ok=True)
     tag = hashlib.sha256((sys.version + " ".join(PYTEST_PINS)).encode()).hexdigest()[:12]
     venv = cache / f"venv-{tag}"
     py = venv / "bin" / "python"
-    if py.exists() and subprocess.run([str(py), "-c", probe], capture_output=True).returncode == 0:
-        return str(py)
-    shutil.rmtree(venv, ignore_errors=True)
-    cache.mkdir(parents=True, exist_ok=True)
-    log = r.out / "logs" / "python-env.log"
-    if shutil.which("uv"):
-        steps = [["uv", "venv", "-q", "--python", sys.executable, str(venv)],
-                 ["uv", "pip", "install", "-q", "--python", str(py), *PYTEST_PINS]]
-    else:
-        steps = [[sys.executable, "-m", "venv", str(venv)],
-                 [str(py), "-m", "pip", "install", "-q", "--disable-pip-version-check", *PYTEST_PINS]]
-    for argv in steps:
-        rc, _ = r.run(argv, log=log, timeout=600)
-        if rc:
-            raise PrereqError(f"could not create the pytest environment ({' '.join(argv[:3])} exit {rc}); see {log}")
+    with (cache / f"venv-{tag}.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if py.exists() and _has_pins(str(py)):
+            return str(py)
+        shutil.rmtree(venv, ignore_errors=True)
+        log = r.out / "logs" / "python-env.log"
+        if shutil.which("uv"):
+            steps = [["uv", "venv", "-q", "--python", sys.executable, str(venv)],
+                     ["uv", "pip", "install", "-q", "--python", str(py), *PYTEST_PINS]]
+        else:
+            steps = [[sys.executable, "-m", "venv", str(venv)],
+                     [str(py), "-m", "pip", "install", "-q", "--disable-pip-version-check", *PYTEST_PINS]]
+        for argv in steps:
+            rc, _ = r.run(argv, log=log, timeout=600)
+            if rc:
+                raise PrereqError(f"could not create the pytest environment ({' '.join(argv[:3])} exit {rc}); "
+                                  f"see {log}")
+        if not _has_pins(str(py)):
+            raise PrereqError(f"the pytest environment at {venv} does not have {PYTEST_PINS}")
     return str(py)
 
 
@@ -390,31 +450,34 @@ def image_info(r: Runner, ref: str) -> dict | None:
                                                                      if k.startswith("org.precor.")})
 
 
+def toolchain_plan(r: Runner, policy: str) -> str:
+    """'reuse' or 'build'. auto reuses a local image unless its label proves it
+    was built from a different Dockerfile; an unlabeled image (built by hand
+    or by tools/ outside this runner) is reused and reported as unverified."""
+    if policy == "build":
+        return "build"
+    have = image_info(r, TOOLCHAIN_TAG)
+    if have is None:
+        return "reuse-missing" if policy == "reuse" else "build"
+    label = have["labels"].get(LABEL_DOCKERFILE)
+    if policy == "auto" and label is not None and label != sha256(ESP / "Dockerfile"):
+        return "build"
+    return "reuse"
+
+
 def obtain_toolchain(r: Runner, args, need_toolchain: bool) -> dict:
-    """Reuse the local esp32tap-rust:build if present (policy auto|reuse), else
-    build it on the pinned base. The decision and its cost go in the summary."""
+    """Reuse or build esp32tap-rust:build (see toolchain_plan), make sure the
+    espressif/idf:release-v5.5 tag the harness insists on exists (the pinned
+    digest on a fresh worker), and return the exact image IDs the build and the
+    QEMU gates are then pinned to. The decision and its cost go in the summary."""
     dockerfile = ESP / "Dockerfile"
     want = sha256(dockerfile)
     result: dict = dict(tag=TOOLCHAIN_TAG, dockerfile_sha256=want, policy=args.toolchain, pinned_base=BASE_IMAGE)
     if not need_toolchain:
         result["source"] = "not needed"
         return result
-    have = image_info(r, TOOLCHAIN_TAG)
-    if have and args.toolchain in ("auto", "reuse"):
-        result.update(source="reused", image=have, build_s=0.0)
-        label = have["labels"].get(LABEL_DOCKERFILE)
-        result["matches_dockerfile"] = None if label is None else label == want
-        if label is None:
-            r.say(f"toolchain: reusing local {TOOLCHAIN_TAG} (built outside this runner; cannot prove it matches the "
-                  f"Dockerfile at this ref)")
-        elif label != want:
-            r.say(f"toolchain: WARNING local {TOOLCHAIN_TAG} was built from a different Dockerfile; pass "
-                  f"--toolchain build to rebuild")
-        return result
-    if args.toolchain == "reuse":
-        raise PrereqError(f"{TOOLCHAIN_TAG} is not present and --toolchain reuse forbids building it")
     log = r.out / "logs" / "toolchain.log"
-    t0 = time.monotonic()
+    pinned = BASE_IMAGE.split("@", 1)[1]
     base = image_info(r, BASE_TAG)
     if base is None:
         r.say(f"toolchain: pulling pinned base {BASE_IMAGE}")
@@ -422,24 +485,46 @@ def obtain_toolchain(r: Runner, args, need_toolchain: bool) -> dict:
         if rc:
             raise PrereqError(f"docker pull of the pinned base failed (exit {rc}); see {log}")
         result["base_pull_s"] = round(secs, 1)
-        rc, _ = r.run(["docker", "tag", BASE_IMAGE, BASE_TAG], log=log, timeout=60)
-        if rc:
+        if r.run(["docker", "tag", BASE_IMAGE, BASE_TAG], log=log, timeout=60)[0]:
             raise PrereqError("docker tag of the pinned base failed")
         base = image_info(r, BASE_TAG)
         result["base_source"] = "pulled pinned digest"
     else:
-        pinned = BASE_IMAGE.split("@", 1)[1]
         result["base_source"] = "local tag"
-        if not any(d.endswith(pinned) for d in base["repo_digests"]):
-            r.say(f"toolchain: WARNING local {BASE_TAG} is not the pinned digest {pinned[:19]}...; building on it")
     result["base_image"] = base
+    result["base_is_pinned"] = any(d.endswith(pinned) for d in (base or {}).get("repo_digests", []))
+    if not result["base_is_pinned"]:
+        r.say(f"toolchain: WARNING local {BASE_TAG} is not the pinned digest {pinned[:19]}...; the QEMU gates run on it")
+
+    plan = toolchain_plan(r, args.toolchain)
+    if plan == "reuse-missing":
+        raise PrereqError(f"{TOOLCHAIN_TAG} is not present and --toolchain reuse forbids building it")
+    if plan == "reuse":
+        have = image_info(r, TOOLCHAIN_TAG)
+        label = have["labels"].get(LABEL_DOCKERFILE)
+        result.update(source="reused", image=have, build_s=0.0,
+                      matches_dockerfile=None if label is None else label == want)
+        if label is None:
+            r.say(f"toolchain: reusing local {TOOLCHAIN_TAG} {have['id'][:19]} (built outside this runner; cannot "
+                  f"prove it matches the Dockerfile at this ref)")
+        elif label != want:
+            r.say(f"toolchain: WARNING reusing {TOOLCHAIN_TAG} built from a different Dockerfile (--toolchain reuse)")
+        return result
+
+    t0 = time.monotonic()
+    buildkit = bool(r.capture(["docker", "buildx", "version"]))
     with tempfile.TemporaryDirectory(prefix="esp32tap-ctx-") as ctx:  # the Dockerfile COPYs nothing
         shutil.copy(dockerfile, Path(ctx) / "Dockerfile")
         argv = ["docker", "build", "-t", TOOLCHAIN_TAG, "--label", f"{LABEL_DOCKERFILE}={want}",
-                "--label", f"{LABEL_BASE}={(base or {}).get('id', '')}", ctx]
-        env = {"DOCKER_BUILDKIT": "1"} if r.capture(["docker", "buildx", "version"]) else {"DOCKER_BUILDKIT": "0"}
-        r.say(f"toolchain: building {TOOLCHAIN_TAG} (BuildKit={env['DOCKER_BUILDKIT']}); log {log}")
-        rc, secs = r.run(argv + ["--progress=plain"] if env["DOCKER_BUILDKIT"] == "1" else argv, log=log, env=env,
+                "--label", f"{LABEL_BASE}={BASE_IMAGE}"]
+        if buildkit:
+            # Resolve the Dockerfile's floating FROM to the pinned digest, whatever
+            # the local espressif/idf:release-v5.5 tag points at.
+            argv += ["--progress=plain", "--build-context", f"{BASE_TAG}=docker-image://{BASE_IMAGE}"]
+        elif not result["base_is_pinned"]:
+            raise PrereqError(f"cannot pin the base without BuildKit and the local {BASE_TAG} is not {pinned[:19]}...")
+        r.say(f"toolchain: building {TOOLCHAIN_TAG} on {BASE_IMAGE} (BuildKit={int(buildkit)}); log {log}")
+        rc, secs = r.run(argv + [ctx], log=log, env={"DOCKER_BUILDKIT": "1" if buildkit else "0"},
                          timeout=args.toolchain_timeout)
     if rc:
         raise PrereqError(f"docker build of {TOOLCHAIN_TAG} failed (exit {rc}); see {log}")
@@ -453,7 +538,7 @@ def build_firmware(r: Runner, args, images: list[str]) -> tuple[list[dict], dict
     for image in images:
         log = r.out / "logs" / f"build-{image}.log"
         r.say(f"build: tools/build.sh ONLY={image}")
-        env = {"ONLY": image}
+        env = {"ONLY": image, "RUST_IMAGE": args.rust_image_id}
         if args.cargo_cache:
             env["CARGO_CACHE"] = args.cargo_cache
         rc, secs = r.run(["bash", str(HERE / "build.sh")], cwd=ESP, log=log, env=env, timeout=args.build_timeout)
@@ -483,10 +568,11 @@ def run_gate(r: Runner, gate: Gate, py: str, args) -> dict:
         argv += ["-p", "no:cacheprovider", f"--junitxml={junit}", "-o", "junit_family=xunit2"]
         if args.xdist is not None:
             argv = [a for i, a in enumerate(argv) if not (a == "-n" or (i and argv[i - 1] == "-n"))]
-            if args.xdist > 1:
-                argv += ["-n", str(args.xdist)]
+            argv += ["-n", str(args.xdist) if args.xdist > 1 else "0"]
     r.say(f"gate {gate.name}: {' '.join(argv)}  (cwd {gate.cwd.relative_to(REPO)})")
     env = dict(gate.env, PYTHONDONTWRITEBYTECODE="1")
+    if args.idf_image_id:
+        env["IDF_IMAGE"] = args.idf_image_id
     rc, secs = r.run(argv, cwd=gate.cwd, log=log, env=env, timeout=args.gate_timeout)
     rec = dict(name=gate.name, kind=gate.kind, command=argv, cwd=str(gate.cwd.relative_to(REPO)), exit_code=rc,
                duration_s=round(secs, 1), log=str(log.relative_to(r.out)), junit=str(junit.relative_to(r.out)))
@@ -498,11 +584,16 @@ def run_gate(r: Runner, gate: Gate, py: str, args) -> dict:
         rc = rc or 1
     elif not gate.pytest:
         synth_junit(junit, gate.name, rc, secs, log)
-        counts = dict(tests=1, failures=int(rc != 0), errors=0, skipped=0, passed=int(rc == 0))
+        counts = log_counts(log) or dict(tests=1, failures=int(rc != 0), errors=0, skipped=0, passed=int(rc == 0))
     rec.update(counts)
     status = "pass" if rc == 0 else ("timeout" if rc == 124 else "fail")
-    if status == "pass" and gate.pytest and counts.get("passed", 0) == 0:
+    if status == "pass" and (counts.get("failures", 0) or counts.get("errors", 0)):
+        status, rec["note"] = "fail", "exit status 0 but the report records failures"
+    elif status == "pass" and gate.pytest and counts.get("passed", 0) == 0:
         status, rec["note"] = "fail", "no test passed (all skipped): a gate that runs nothing is not green"
+    if status != "pass" and gate.pytest and not (counts.get("failures", 0) or counts.get("errors", 0)):
+        # Keep junit.xml consistent with the verdict (an all-skipped or timed-out run).
+        synth_junit(junit, gate.name, rc or 1, secs, log)
     rec["status"] = status
     r.say(f"gate {gate.name}: {status.upper()} in {secs:.0f}s "
           f"({counts.get('passed', 0)} passed, {counts.get('failures', 0)} failed, {counts.get('errors', 0)} errors, "
@@ -535,11 +626,26 @@ def git_info() -> dict:
                 subject=g("log", "-1", "--format=%s"), tracked_changes=bool(status))
 
 
+OUTPUT_ENTRIES = ("logs", "junit", "images", "summary.json", "junit.xml", "runner.log", ".gitignore", OUTPUT_MARKER)
+
+
 def prepare_out(out: Path) -> None:
-    if out.exists() and any(out.iterdir()):
-        if not (out / OUTPUT_MARKER).exists():
+    """Never follows a symlink and only ever removes this runner's own entries."""
+    if out.is_symlink() or any(p.is_symlink() for p in out.parents if p.exists() and p != Path("/") and
+                               p.is_relative_to(REPO)):
+        raise SystemExit(f"fleet_gates: refusing a symlinked --out {out}")
+    if out.exists():
+        entries = list(out.iterdir())
+        if entries and not (out / OUTPUT_MARKER).is_file():
             raise SystemExit(f"fleet_gates: {out} is not empty and is not a previous fleet_gates output; refusing")
-        shutil.rmtree(out)
+        for entry in entries:
+            if entry.name not in OUTPUT_ENTRIES:
+                raise SystemExit(f"fleet_gates: {out} holds {entry.name!r}, which this runner did not write; refusing")
+        for entry in entries:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
     for sub in ("logs", "junit", "images"):
         (out / sub).mkdir(parents=True, exist_ok=True)
     (out / OUTPUT_MARKER).write_text("written by tools/fleet_gates.py; replaced on the next run\n")
@@ -569,7 +675,11 @@ def main(argv=None) -> int:
     ap.add_argument("--toolchain-timeout", type=float, default=3600)
     ap.add_argument("--list", action="store_true", help="print gates and groups, then exit")
     ap.add_argument("--plan", action="store_true", help="print this shard's gates and images as JSON, then exit")
+    ap.add_argument("--pass-env", action="append", default=[], metavar="NAME",
+                    help="let a credential-looking variable reach the gates (they are scrubbed by default)")
     args = ap.parse_args(argv)
+    args.rust_image_id = TOOLCHAIN_TAG
+    args.idf_image_id = None
 
     if args.list:
         for name, g in GATES.items():
@@ -579,6 +689,9 @@ def main(argv=None) -> int:
             print(f"group {name}: {','.join(members)}")
         return 0
 
+    if args.xdist is not None and args.xdist < 0:
+        raise SystemExit("fleet_gates: --xdist must be >= 0")
+    PASS_ENV.update(args.pass_env)
     m = re.fullmatch(r"(\d+)/(\d+)", args.shard)
     if not m or not 1 <= int(m[1]) <= int(m[2]):
         raise SystemExit("fleet_gates: --shard must be K/N with 1 <= K <= N")
@@ -593,11 +706,13 @@ def main(argv=None) -> int:
             raise SystemExit(f"fleet_gates: unknown image(s) {bad}; choose from {list(BUILD_DIRS)}")
     else:
         images = [i for i in BUILD_DIRS if any(i in g.needs for g in gates)]
+    if not selected and args.images is None:
+        raise SystemExit("fleet_gates: empty selection (use --gates none --images ... for a build-only run)")
     if args.plan:
         print(json.dumps(dict(shard=args.shard, gates=names, images=images)))
         return 0
 
-    out = args.out.resolve()
+    out = Path(os.path.abspath(args.out))
     prepare_out(out)
     r = Runner(out)
     started = time.time()
@@ -611,8 +726,8 @@ def main(argv=None) -> int:
     try:
         tp = time.monotonic()
         need_toolchain = bool(images)
-        will_build = need_toolchain and (args.toolchain == "build" or (
-            args.toolchain == "auto" and shutil.which("docker") is not None and image_info(r, TOOLCHAIN_TAG) is None))
+        will_build = need_toolchain and shutil.which("docker") is not None and \
+            toolchain_plan(r, args.toolchain) == "build"
         host = check_prereqs(r, args, gates, images, will_build_toolchain=will_build)
         summary["host"] = host
         if host["problems"]:
@@ -625,7 +740,9 @@ def main(argv=None) -> int:
               f"{host.get('docker_server', '-')}")
 
         tp = time.monotonic()
-        summary["toolchain"] = obtain_toolchain(r, args, need_toolchain)
+        summary["toolchain"] = tc = obtain_toolchain(r, args, need_toolchain)
+        args.rust_image_id = (tc.get("image") or {}).get("id") or TOOLCHAIN_TAG
+        args.idf_image_id = (tc.get("base_image") or {}).get("id")
         summary["phases"]["toolchain_s"] = round(time.monotonic() - tp, 1)
 
         tp = time.monotonic()
@@ -650,10 +767,16 @@ def main(argv=None) -> int:
             if rec["status"] != "pass" and not args.keep_going:
                 stop = True
         summary["phases"]["gates_s"] = round(time.monotonic() - tp, 1)
-    except PrereqError as exc:
-        summary["error"] = str(exc)
-        r.say(f"ERROR: {exc}")
+    except BaseException as exc:  # noqa: BLE001 — recorded, then the verdict below is FAIL
+        summary["error"] = f"{type(exc).__name__}: {exc}"
+        r.say(f"ERROR: {summary['error']}")
+        (r.out / "logs" / "runner-error.log").write_text(summary["error"] + "\n")
+        synth_junit(r.out / "junit" / "runner.xml", "runner", 3, time.monotonic() - t0, r.out / "logs" / "runner-error.log")
+        summary["steps"].append(dict(name="runner", kind="runner", status="fail", exit_code=3, duration_s=0,
+                                     log="logs/runner-error.log"))
         exit_code = 3
+        if not isinstance(exc, (PrereqError, Exception)):
+            raise
     finally:
         summary["totals"] = dict(
             gates=len(summary["gates"]),

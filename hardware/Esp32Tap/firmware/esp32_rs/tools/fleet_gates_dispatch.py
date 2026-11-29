@@ -55,8 +55,15 @@ def say(msg: str) -> None:
         print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+# Inherited repository overrides would redirect `git -C` (and the forced
+# checkout/clean below) at some other repository.
+_GIT_ENV = {k: v for k, v in os.environ.items()
+            if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")}
+
+
 def git(*args: str, cwd: Path = REPO) -> str:
-    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
+                          env=_GIT_ENV).stdout.strip()
 
 
 def fleet_ledger(run_id: str) -> dict:
@@ -92,7 +99,13 @@ def run_fleet(args, commit: str, k: int, n: int, logdir: Path) -> dict:
         rc = subprocess.run(cmd, stdout=sink, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
     wall = time.time() - t0
     text = log.read_text(errors="replace")
-    m = re.search(r"^Run (\w+) on (\S+); results: (\S+)$", text, re.M)
+    # The dispatcher prints this line after the job's own output, so the LAST
+    # well-formed match whose directory is a real fleet run directory is it.
+    runs_root = (FLEET_CLI.parents[1] / ".state" / "fleet" / "runs").resolve()
+    m = None
+    for cand in re.finditer(r"^Run ([0-9a-f]{24}) on (fleet-[0-9a-f]{24}|[\w.-]+); results: (.+)$", text, re.M):
+        if Path(cand.group(3)).resolve() == runs_root / cand.group(1):
+            m = cand
     res = dict(shard=f"{k}/{n}", lane="fleet", rc=rc, wall_s=round(wall, 1), controller_log=str(log))
     if not m:
         tail = "\n".join(text.splitlines()[-15:])
@@ -123,8 +136,13 @@ def run_here(args, commit: str, k: int, n: int, slot: int, logdir: Path) -> dict
     say(f"shard {k}/{n}: waiting for local checkout slot {slot}")
     fcntl.flock(lock, fcntl.LOCK_EX)
     try:
+        if co.is_symlink() or (co / ".git").is_symlink() or (co / ".git").is_file():
+            raise SystemExit(f"{co} is a symlink or a linked worktree; refusing to force-checkout it")
         if not (co / ".git").exists():
-            subprocess.run(["git", "clone", "-q", "--no-checkout", str(REPO), str(co)], check=True)
+            subprocess.run(["git", "clone", "-q", "--no-checkout", str(REPO), str(co)], check=True, env=_GIT_ENV)
+        if Path(git("rev-parse", "--show-toplevel", cwd=co)).resolve() != co.resolve() or \
+                Path(git("rev-parse", "--absolute-git-dir", cwd=co)).resolve() != (co / ".git").resolve():
+            raise SystemExit(f"{co} does not resolve to its own repository; refusing to force-checkout it")
         git("fetch", "-q", str(REPO), commit, cwd=co)
         git("checkout", "-q", "--detach", "-f", commit, cwd=co)
         git("clean", "-fdq", cwd=co)  # untracked, NOT ignored: target/ and build_*/ caches survive
@@ -134,7 +152,8 @@ def run_here(args, commit: str, k: int, n: int, slot: int, logdir: Path) -> dict
         t0 = time.time()
         with log.open("w") as sink:
             rc = subprocess.run([sys.executable, str(co / RUNNER_REL), *runner_args(args, k, n), "--out", str(out)],
-                                cwd=co, stdout=sink, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
+                                cwd=co, stdout=sink, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                env=_GIT_ENV).returncode
         return dict(shard=f"{k}/{n}", lane="here", rc=rc, wall_s=round(time.time() - t0, 1), controller_log=str(log),
                     workspace="this machine", artifacts=str(out), summary=_load(out / "summary.json"))
     finally:
@@ -148,12 +167,24 @@ def _load(path: Path) -> dict:
         return {}
 
 
+def verify(r: dict, commit: str, plan: dict) -> list[str]:
+    """A shard is green only if it ran the commit and the gates it was sent."""
+    s = r.get("summary") or {}
+    problems = []
+    if s and s.get("git", {}).get("commit") != commit:
+        problems.append(f"ran commit {s.get('git', {}).get('commit')!r}, expected {commit}")
+    ran = (s.get("selection") or {}).get("gates")
+    if s and ran != plan["gates"]:
+        problems.append(f"ran gates {ran}, planned {plan['gates']}")
+    return problems
+
+
 def report(results: list[dict], wall: float) -> int:
     ok = True
     print()
     for r in sorted(results, key=lambda x: x["shard"]):
         s = r.get("summary") or {}
-        state = "PASS" if (r["rc"] == 0 and s.get("ok")) else "FAIL"
+        state = "PASS" if (r["rc"] == 0 and s.get("ok") and not r.get("mismatch")) else "FAIL"
         ok &= state == "PASS"
         where = r.get("workspace", "?") + (f" ({r['placement_kind']})" if r.get("placement_kind") else "")
         cost = f", ~USD {r['cost_usd_prorated']:.3f} at {r['hourly_usd']}/h" if r.get("cost_usd_prorated") else ""
@@ -162,6 +193,8 @@ def report(results: list[dict], wall: float) -> int:
             print("   " + r["error"].replace("\n", "\n   "))
         if r.get("fleet_error"):
             print(f"   fleet: {r['fleet_error']}")
+        for problem in r.get("mismatch", []):
+            print(f"   MISMATCH {problem}")
         if not s:
             print(f"   no summary.json; see {r['controller_log']}")
             continue
@@ -231,8 +264,8 @@ def main(argv=None) -> int:
         say(f"  shard {k}/{n} [{lane}]: gates {','.join(plan['gates']) or '-'}; images {','.join(plan['images']) or '-'}")
     if args.dry_run:
         return 0
-    logdir = CACHE / "dispatch" / f"{time.strftime('%Y%m%d-%H%M%S')}-{commit[:12]}"
-    logdir.mkdir(parents=True, exist_ok=True)
+    logdir = CACHE / "dispatch" / f"{time.strftime('%Y%m%d-%H%M%S')}-{commit[:12]}-{os.getpid()}"
+    logdir.mkdir(parents=True, exist_ok=False)
     fleet_gate = threading.Semaphore(max(1, args.max_fleet_parallel))
 
     def one(k: int, lane: str) -> dict:
@@ -248,6 +281,7 @@ def main(argv=None) -> int:
         results = []
         for f in cf.as_completed(futures):
             r = f.result()
+            r["mismatch"] = verify(r, commit, plans[int(r["shard"].split("/")[0]) - 1])
             say(f"shard {r['shard']} [{r['lane']}] finished rc={r['rc']} in {r['wall_s']:.0f}s")
             results.append(r)
     rc = report(results, time.time() - t0)

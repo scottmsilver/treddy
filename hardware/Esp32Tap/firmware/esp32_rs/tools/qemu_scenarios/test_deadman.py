@@ -21,8 +21,6 @@ repro: env -C tools/qemu_scenarios python3 -m pytest test_deadman.py -q -s
 from __future__ import annotations
 
 import json
-import socket
-import ssl
 import sys
 import time
 import urllib.error
@@ -98,15 +96,9 @@ def texts_since(s, idx: int) -> list[str]:
 
 
 def drain(ws, seconds: float) -> None:
-    """Read and discard raw bytes so the device never sees a stalled client."""
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        ws.tls.settimeout(max(0.05, end - time.monotonic()))
-        try:
-            if not ws.tls.recv(4096):
-                raise AssertionError("the device closed the app's /ws")
-        except (socket.timeout, ssl.SSLError):
-            pass
+    """Discard frames for `seconds`; the client's reader answers the device's
+    PINGs meanwhile, as the app's does."""
+    ws.pump(seconds)
 
 
 def wait_guest(s, delta_us: int, timeout: float = 120.0, ws=None, each=None):

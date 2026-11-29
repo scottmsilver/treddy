@@ -92,7 +92,7 @@ pub fn set_server(h: sys::httpd_handle_t) {
     *lock(&SERVER) = h as usize;
 }
 
-fn server() -> sys::httpd_handle_t {
+pub(crate) fn server() -> sys::httpd_handle_t {
     *lock(&SERVER) as sys::httpd_handle_t
 }
 
@@ -224,21 +224,29 @@ fn ws_clients(out: &mut [core::ffi::c_int; MAX_CLIENTS]) -> usize {
     k
 }
 
-/// Whether any WebSocket is open AND still answers its PINGs.
+/// Whether any WebSocket is open. Httpd-task only, like everything else here.
 ///
-/// Two callers. [`crate::net::session::push_frames`] skips RENDERING when
+/// Exists so [`crate::net::session::push_frames`] can skip RENDERING when
 /// nobody is listening: the program frame alone is a ~2 KB stack buffer and a
-/// full serialisation of the workout. And the session recorder renews the
-/// app's leases only while this is true (`control::keep_app_leases`), which is
-/// why an open socket is not enough (bd precor-9_3x-8hri): a client that
-/// vanished without a FIN, or stopped reading, kept the socket open, and the
-/// lease was renewed until a push to it finally failed. One that has left a
-/// PING unanswered for `reqbudget::conn::WS_ANSWER_US` renews nothing.
+/// full serialisation of the workout. Deliberately NOT liveness: every open
+/// socket keeps being pushed to and PINGed, so a client that went quiet is
+/// heard again the moment it answers.
 pub fn any_client() -> bool {
     let mut fds = [0; MAX_CLIENTS];
-    let n = ws_clients(&mut fds);
-    let h = server();
-    fds.iter().take(n).any(|fd| crate::net::http::ws_answering(h, *fd))
+    ws_clients(&mut fds) > 0
+}
+
+/// Whether the app is there: an open WebSocket heard from within
+/// `reqbudget::conn::WS_HEARD_US`. What the session recorder renews the
+/// app's leases on (`control::keep_app_leases`), from its own task.
+///
+/// AN OPEN SOCKET IS NOT ENOUGH (bd precor-9_3x-8hri). A client that vanished
+/// without a FIN, or stopped reading, kept its socket open, and the lease was
+/// renewed until a push to it finally failed. Every push PINGs every socket
+/// ([`send_all`]) and the app's stack answers, so a live app is heard about
+/// once a second. Safe from any task: see `net::http::any_ws_live`.
+pub fn any_live_client() -> bool {
+    crate::net::http::any_ws_live()
 }
 
 /// Send every frame to every open WebSocket. ONE enumeration, ONE budget.
@@ -264,8 +272,8 @@ pub fn send_all(frames: &[&[u8]]) {
         let began = crate::CTX.clock.now();
         let mut alive = true;
         // ONE PING PER PUSH, after the frames. The app's stack answers it, and
-        // a client that stops answering stops renewing the app's leases
-        // ([`any_client`]). An empty PING carries no payload.
+        // a client that is not heard from stops renewing the app's leases
+        // ([`any_live_client`]). An empty PING carries no payload.
         let ping = [(sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING, &[][..])];
         let text = frames.iter().map(|p| (sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, *p));
         for (kind, payload) in text.chain(ping) {
@@ -298,9 +306,8 @@ pub fn send_all(frames: &[&[u8]]) {
                 break;
             }
         }
-        if alive {
-            crate::net::http::ws_pinged(h, *fd);
-        } else {
+        if !alive {
+            crate::net::http::ws_closed(*fd);
             // A SHUTDOWN, NOT `httpd_sess_trigger_close`. This used to queue
             // the close, on the claim that `httpd_server` drains the control
             // socket and RETURNS before it accepts again. IDF v5.5.4 does not

@@ -149,9 +149,14 @@ fn ws_handshake(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     frame.payload = hello.as_ptr() as *mut u8;
     frame.len = hello.len();
     // SAFETY: `req` is live for the callback and `frame` borrows the static
-    // `hello` payload for this synchronous send only.
-    let rc = unsafe { sys::httpd_ws_send_frame(req, &mut frame) };
+    // `hello` payload for this synchronous send only; the descriptor is a
+    // scalar read off the same live request.
+    let (rc, fd) = unsafe { (sys::httpd_ws_send_frame(req, &mut frame), sys::httpd_req_to_sockfd(req)) };
     if rc == sys::ESP_OK {
+        // From now on this session counts as the app while it is heard from
+        // (`conn::WS_HEARD_US`).
+        let now = now_us();
+        with_ws(fd, |l| l.opened(now));
         // The Pi's handshake sends status, session and program at once. Queue
         // a push (it runs on this task right after this handler returns, so
         // the greeting stays first) and have it carry the `connection` truth.
@@ -182,7 +187,7 @@ unsafe extern "C" fn ws_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     if err != sys::ESP_OK {
         return err;
     }
-    if frame.len > MAX_WS_FRAME {
+    if !ws_admissible(&frame) {
         // Refuse at admission rather than allocating for a hostile frame.
         return sys::ESP_ERR_INVALID_SIZE;
     }
@@ -195,7 +200,7 @@ unsafe extern "C" fn ws_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         }
     }
     // Slice 1 has no command vocabulary yet — later slices dispatch here.
-    if ws_reply(&mut frame) {
+    if ws_reply(&mut frame, sys::httpd_req_to_sockfd(req)) {
         return sys::httpd_ws_send_frame(req, &mut frame);
     }
     sys::ESP_OK
@@ -213,15 +218,30 @@ unsafe extern "C" fn ws_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
 /// PONG hit that. Taking control frames means answering the other two as IDF
 /// did: a PING with a PONG carrying its payload, a CLOSE with an empty CLOSE.
 /// IDF still marks the session closed on a CLOSE and closes it once this
-/// handler returns. A PONG, and every data frame, is read and needs no answer.
-fn ws_reply(frame: &mut sys::httpd_ws_frame_t) -> bool {
+/// handler returns; it stops counting as the app at once. A PONG, and every
+/// data frame, is read and needs no answer.
+fn ws_reply(frame: &mut sys::httpd_ws_frame_t, fd: core::ffi::c_int) -> bool {
     match frame.type_ {
         // The payload already read stays where it is, echoed.
         sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING => frame.type_ = sys::httpd_ws_type_t_HTTPD_WS_TYPE_PONG,
-        sys::httpd_ws_type_t_HTTPD_WS_TYPE_CLOSE => frame.len = 0,
+        sys::httpd_ws_type_t_HTTPD_WS_TYPE_CLOSE => {
+            with_ws(fd, |l| l.closed());
+            frame.len = 0;
+        }
         _ => return false,
     }
     true
+}
+
+/// Whether an inbound frame may be read at all: data frames up to
+/// [`MAX_WS_FRAME`], and control frames as RFC 6455 5.5 has them, unfragmented
+/// and at most 125 bytes (so a PONG never echoes more than a PING may carry).
+fn ws_admissible(frame: &sys::httpd_ws_frame_t) -> bool {
+    let control = frame.type_ >= sys::httpd_ws_type_t_HTTPD_WS_TYPE_CLOSE;
+    match control {
+        true => frame.final_ && frame.len <= 125,
+        false => frame.len <= MAX_WS_FRAME,
+    }
 }
 
 fn zeroed<T>() -> T {
@@ -264,7 +284,7 @@ const KEEPALIVE_COUNT: i32 = 3;
 struct Conn {
     tls: usize,
     clock: IoClock,
-    /// Whether a `/ws` peer still answers its PINGs (`conn::WS_ANSWER_US`).
+    /// Whether this is a `/ws` heard from recently (`conn::WS_HEARD_US`).
     ws: WsLiveness,
 }
 
@@ -333,24 +353,33 @@ fn wait(fd: core::ffi::c_int, events: u32, deadline: i64) -> Waited {
     Waited::Failed
 }
 
-/// Run `f` on the `/ws` liveness of the session on `fd`; `None` if the session
-/// has no slot of ours.
-fn with_ws<R>(hd: sys::httpd_handle_t, fd: core::ffi::c_int, f: impl FnOnce(&mut WsLiveness) -> R) -> Option<R> {
-    let i = slot_of(hd, fd)?;
-    lock(&CONNS)[i].as_mut().map(|c| f(&mut c.ws))
+/// Apply `f` to the `/ws` liveness of the session on `fd`, if it has a slot
+/// of ours. Httpd task only: it resolves `fd` through IDF's session table.
+fn with_ws(fd: core::ffi::c_int, f: impl FnOnce(&mut WsLiveness)) {
+    if let Some(i) = slot_of(crate::net::ws::server(), fd) {
+        if let Some(c) = lock(&CONNS)[i].as_mut() {
+            f(&mut c.ws);
+        }
+    }
 }
 
-/// A PING was just sent to the WebSocket on `fd` (`net::ws::send_all`).
-pub(crate) fn ws_pinged(hd: sys::httpd_handle_t, fd: core::ffi::c_int) {
-    let now = now_us();
-    with_ws(hd, fd, |l| l.pinged(now));
+/// The WebSocket on `fd` is being shut down for a failed push
+/// (`net::ws::send_all`): it stops counting as the app now. Httpd task only.
+pub(crate) fn ws_closed(fd: core::ffi::c_int) {
+    with_ws(fd, |l| l.closed());
 }
 
-/// Whether the WebSocket on `fd` still answers its PINGs. A session with no
-/// slot of ours is not answering: it renews nothing.
-pub(crate) fn ws_answering(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> bool {
+/// Whether any open WebSocket has been heard from within
+/// `conn::WS_HEARD_US`: what renews the app's leases (`net::ws::any_live_client`).
+///
+/// SAFE FROM ANY TASK, which is why it exists: it reads only this module's own
+/// session table, under its lock, and never IDF's. Every write to it is made
+/// on the httpd task (the handshake, each read, a CLOSE, a failed push, and
+/// the session's free, which empties the slot), so a slot IDF reuses starts
+/// from `WsLiveness::new()`, not from the session it replaced.
+pub(crate) fn any_ws_live() -> bool {
     let now = now_us();
-    with_ws(hd, fd, |l| !l.silent(now)).unwrap_or(false)
+    lock(&CONNS).iter().flatten().any(|c| c.ws.live(now))
 }
 
 /// The slot a session's transport context names, if it names one.
@@ -695,14 +724,18 @@ fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> co
     };
     let mut conns = lock(&CONNS);
     if let Some(c) = conns[i].as_mut() {
+        let now = now_us();
         if outcome != OUT_NONE || rc == sys::HTTPD_SOCK_ERR_FAIL {
             c.clock.doom();
         }
-        c.clock.exit(now_us());
-        // Bytes from the peer: on a /ws, a PONG or anything else it sent, so
-        // it is still there (`conn::WS_ANSWER_US`).
-        if matches!(dir, Dir::Recv(_)) && rc > 0 {
-            c.ws.heard();
+        c.clock.exit(now);
+        // On a /ws: bytes from the peer (a PONG or anything else it sent) are
+        // the app being there; EOF or a doomed session is the app gone
+        // (`conn::WS_HEARD_US`).
+        if c.clock.doomed() || (matches!(dir, Dir::Recv(_)) && rc == 0) {
+            c.ws.closed();
+        } else if matches!(dir, Dir::Recv(_)) && rc > 0 {
+            c.ws.heard(now);
         }
     }
     rc

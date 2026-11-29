@@ -24,6 +24,7 @@ tick; see that test.
 from __future__ import annotations
 
 import json
+import statistics
 import sys
 import time
 import urllib.error
@@ -186,10 +187,16 @@ def test_a_state_change_is_pushed_at_once_not_on_the_next_tick(qemu):
         wait_frame(ws, "program", lambda f: f["running"] and not f["paused"], 30)
         rd = Reader(ws)
         try:
+            # The tick period in WALL seconds: QEMU does not run the guest at
+            # wall speed, so "1 s" is measured, not assumed.
+            time.sleep(8)
+            quiet = rd.stamps("program", 0, float("inf"))
+            tick = statistics.median([b - a for a, b in zip(quiet, quiet[1:])])
+            assert len(quiet) >= 4 and tick > 0.2, (tick, quiet)
             off_cadence = 0
             want_paused = True
             for _ in range(8):
-                time.sleep(1.3)  # land at a different tick phase each time (cadence only)
+                time.sleep(1.3 * tick)  # land at a different tick phase each time (cadence only)
                 t0 = time.monotonic()
                 st, _b = http(s, "POST", "/api/program/pause")
                 assert st == 200
@@ -205,10 +212,10 @@ def test_a_state_change_is_pushed_at_once_not_on_the_next_tick(qemu):
                         f.get("type") == "program" and f["paused"] is want_paused and t >= t0
                         for t, f in list(rd.frames)
                     ), "the new paused state never reached /ws"
-                time.sleep(1.2)
-                stamps = rd.stamps("program", t0 - 1.5, t1 + 1.2)
+                time.sleep(1.2 * tick)
+                stamps = rd.stamps("program", t0 - 1.5 * tick, t1 + 1.2 * tick)
                 gaps = [b - a for a, b in zip(stamps, stamps[1:])]
-                if gaps and min(gaps) < 0.6:
+                if gaps and min(gaps) < 0.6 * tick:
                     off_cadence += 1
                 want_paused = not want_paused
         finally:

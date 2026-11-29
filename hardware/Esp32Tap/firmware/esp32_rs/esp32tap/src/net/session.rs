@@ -675,8 +675,10 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         }
 
         // A Resume after a safety pause is the user taking the run back: what
-        // ends the session next is theirs, not the earlier cut.
-        if active && prev_paused && !paused {
+        // ends the session next is theirs, not the earlier cut. `running` is
+        // required: a program that ENDED also clears `paused`, and that is the
+        // safety pause finishing, not a Resume.
+        if active && running && prev_paused && !paused {
             s.cut_by_safety = false;
         }
         prev_paused = paused;
@@ -714,6 +716,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             active = false;
             let reason = metrics::end_reason(completed, s.cut_by_safety);
             final_reason = Some(reason);
+            crate::logi!("session: ended {} (safety cut: {})", reason.as_str(), s.cut_by_safety);
             // A session that never reached the floor never existed, exactly as
             // on the Pi: `_save_run_record` is a no-op without a row.
             if s.run_pos.is_some() {

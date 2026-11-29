@@ -48,6 +48,9 @@ import synth  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
 
 PACER_INTERVAL = 0.10
+INTERVAL_EXECUTOR_RS = (
+    HERE.parents[1] / "esp32tap" / "src" / "tasks" / "interval_executor.rs"
+)
 
 
 def http(s, method, path, body=None, timeout=20):
@@ -78,6 +81,29 @@ PROGRAM = {
         {"name": "Cooldown", "duration": 600, "speed": 2.0, "incline": 0},
     ],
 }
+
+ONE_INTERVAL_PROGRAM = {
+    "name": "QEMU One Interval",
+    "intervals": [
+        {"name": "Only", "duration": 10, "speed": 1.0, "incline": 0},
+    ],
+}
+
+
+def test_executor_hold_is_rechecked_after_acquiring_program_lock():
+    """The QEMU hold must close the pre-lock check/use race.
+
+    A tick can pass the cheap pre-lock check, wait behind the test shim's
+    program lock, and wake only after the shim has set the hold. Rechecking
+    while owning that lock ensures the shim's lock drain is a real barrier.
+    """
+    source = INTERVAL_EXECUTOR_RS.read_text()
+    lock_at = source.index("let mut p = lock(&ctx.program);")
+    first_mutation = source.index("if !p.running()", lock_at)
+    post_lock_gate = source[lock_at:first_mutation]
+    assert "executor_held()" in post_lock_gate, post_lock_gate
+    assert "drop(p);" in post_lock_gate, post_lock_gate
+    assert "continue;" in post_lock_gate, post_lock_gate
 
 # hmph is mph*100 in uppercase hex — the wire encoding the motor sees.
 WIRE = {1.0: b"[hmph:64]", 4.0: b"[hmph:190]", 2.0: b"[hmph:C8]"}
@@ -254,6 +280,57 @@ def test_starting_a_program_drives_a_real_relay_transfer_and_enters_at_zero(qemu
     s.stop_pacer()
 
 
+def test_failed_start_is_rolled_back_and_does_not_strand_the_executor_lease(qemu):
+    """A safety refusal is a failed transaction, not a running workout."""
+    s = armed(qemu)
+    s.cmd_ok("QT tread 0")
+
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 409 and body["ok"] is False, body
+    loaded = prog(s)
+    assert loaded["program"]["name"] == PROGRAM["name"], loaded
+    assert loaded["running"] is False and loaded["paused"] is False, loaded
+
+    # Restore health and prove the failed transaction did not leave the
+    # executor owning the lease. This is deliberately a MANUAL positive-speed
+    # command: success means there is no hidden executor owner to fight.
+    s.cmd_ok("QT tread 1")
+    st, body = http(s, "POST", "/api/speed", {"value": 2.0})
+    assert st == 200 and body["ok"] is True, body
+    s.wait_tx_contains(WIRE[2.0], timeout=45)
+    s.stop_pacer()
+
+
+def test_start_ownership_conflict_cleans_attempted_executor_identity(qemu):
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/speed", {"value": 2.0})
+    assert st == 200 and body["ok"] is True, body
+    s.wait_tx_contains(WIRE[2.0], timeout=45)
+    st, body = http(s, "POST", "/api/program/load", PROGRAM)
+    assert st == 200 and body["running"] is False, body
+
+    st, body = http(s, "POST", "/api/program/start")
+    assert st == 409 and body["ok"] is False, body
+    owner = s.cmd_ok("QT program_owner")
+    assert "generation=1" in owner, owner
+    assert "current=0" in owner and "active=0" in owner and "owns=0" in owner, owner
+    st, state = http(s, "GET", "/api/status")
+    assert state["speed"] == 2.0, state
+
+    # Stop releases the unrelated manual owner. A new explicit Start must mint
+    # generation 2 (never reuse the cleaned generation 1) and then succeed.
+    n0 = len(s.audit_events())
+    st, body = http(s, "POST", "/api/program/stop")
+    assert st == 200, body
+    s.wait_audit("lease_released", since=n0, timeout=45)
+    st, body = http(s, "POST", "/api/program/start")
+    assert st == 200 and body["running"] is True, body
+    owner = s.cmd_ok("QT program_owner")
+    assert "generation=2" in owner, owner
+    assert "current=1" in owner and "active=1" in owner and "owns=1" in owner, owner
+    s.stop_pacer()
+
+
 def test_intervals_advance_on_the_guest_clock_with_no_client(qemu):
     s = armed(qemu)
     st, body = http(s, "POST", "/api/program/start", PROGRAM)
@@ -307,6 +384,99 @@ def test_pause_holds_the_program_and_zeroes_the_belt_then_resume_restores_it(qem
     s.stop_pacer()
 
 
+def test_pause_of_stopped_program_is_a_semantic_noop(qemu):
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/program/load", PROGRAM)
+    assert st == 200 and body["running"] is False and body["paused"] is False, body
+    st, body = http(s, "POST", "/api/program/pause")
+    assert st == 200 and body["ok"] is False, body
+    state = prog(s)
+    assert state["running"] is False and state["paused"] is False, state
+    s.stop_pacer()
+
+
+def test_rejected_pause_does_not_publish_paused_while_motion_remains_nonzero(qemu):
+    """Isolate the pre-executor-sync interlock window deterministically.
+
+    Production sets this sticky bit during ownership loss and the 1 s executor
+    consumes it later. The test-image command sets only that application gate,
+    intentionally preserving the nonzero controller command so this asserts
+    the stronger atomicity property: a rejected zero can never commit Pause.
+    """
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 200 and body["running"] is True and body["paused"] is False, body
+    s.wait_tx_contains(WIRE[1.0], timeout=60)
+    s.cmd_ok("QT executor_inhibit 1")
+
+    # Hold for more than one complete executor tick. QTOK is emitted only
+    # after the shim has set the hold while owning and then releasing the
+    # program lock; no already-in-flight tick may mutate program state after
+    # that acknowledgement.
+    s.wait_guest_uptime_delta(2, timeout=90)
+    held = prog(s)
+    assert held["running"] is True and held["paused"] is False, held
+    st, held_belt = http(s, "GET", "/api/status")
+    assert (
+        st == 200
+        and held_belt["speed"] == 1.0
+        and held_belt["mode"] == "emulate"
+    ), held_belt
+
+    st, body = http(s, "POST", "/api/program/pause")
+    assert st == 409 and body["ok"] is False, body
+    state = prog(s)
+    assert state["running"] is True and state["paused"] is False, state
+    st, belt = http(s, "GET", "/api/status")
+    assert st == 200 and belt["speed"] == 1.0 and belt["mode"] == "emulate", belt
+    s.cmd_ok("QT executor_inhibit 0")
+    http(s, "POST", "/api/program/stop")
+    s.stop_pacer()
+
+
+def test_failed_resume_stays_paused_and_does_not_strand_the_executor_lease(qemu):
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(WIRE[1.0], timeout=60)
+    st, body = http(s, "POST", "/api/program/pause")
+    assert st == 200 and body["paused"] is True, body
+    held = body["total_elapsed"]
+
+    # Physical takeover makes the executor inhibit sticky and releases its
+    # controller lease. Then make relay feedback unqualified for recovery.
+    s.set_pacer_payload(synth.console_cycle_bytes(20, 0))
+    s.wait_audit("emergency:console_takeover", timeout=20)
+    s.cmd_ok("QT k1 closed")
+    st, body = http(s, "POST", "/api/program/pause")
+    assert st == 409 and body["ok"] is False, body
+    after = prog(s)
+    assert after["running"] is True and after["paused"] is True, after
+    assert after["total_elapsed"] == held, (held, after)
+
+    # Restore health. The BOTH_CLOSED sample latched a fault, and a motion
+    # command never acknowledges one (POST /api/reset is the only path). So a
+    # manual positive command now takes the lease and is refused BY THE
+    # CONTROLLER (fault latched), not as NotOwner: that already proves the
+    # failed Resume left no delayed executor acquisition behind, before the
+    # reset below could release one.
+    s.cmd_ok("QT k1 auto")
+    s.set_pacer_payload(synth.console_cycle_bytes(0, 0))
+    s.wait_audit("complete_console_frame", timeout=20)
+    request_from = s.audit_events()[-1][0] + 1
+    st, body = http(s, "POST", "/api/speed", {"value": 2.0})
+    assert st == 409 and body["error"] == "rejected by safety controller", (st, body)
+    s.wait_audit("lease_acquired:WSS:", since=request_from, timeout=15, prefix=True)
+    s.wait_audit("entry_rejected:fault_latched", since=request_from, timeout=15)
+
+    st, body = http(s, "POST", "/api/reset")
+    assert st == 200 and body.get("ok") is True, (st, body)
+    st, body = http(s, "POST", "/api/speed", {"value": 2.0})
+    assert st == 200 and body["ok"] is True, body
+    s.wait_tx_contains(WIRE[2.0], timeout=45)
+    s.stop_pacer()
+
+
 def test_skip_advances_immediately_and_the_belt_follows(qemu):
     s = armed(qemu)
     http(s, "POST", "/api/program/start", PROGRAM)
@@ -357,6 +527,95 @@ def test_stop_ends_the_program_zeroes_the_belt_and_returns_the_lease(qemu):
     # and the device would be unusable after one workout.
     st, body = http(s, "POST", "/api/speed", {"value": 2.0})
     assert st == 200 and body["ok"] is True, body
+    s.stop_pacer()
+
+
+def test_stop_then_immediate_start_is_rejected_until_normal_exit_finishes(qemu):
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/program/start", ONE_INTERVAL_PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(WIRE[1.0], timeout=60)
+
+    n0 = len(s.audit_events())
+    race = s.cmd_ok("QT program_exit_race stop_gap")
+    assert "exit_ok=1" in race and "before=EXIT_WAIT_GAP" in race, race
+    assert "after=EXIT_WAIT_GAP" in race, race
+    assert "start_ok=0" in race and "running=0" in race and "paused=0" in race, race
+    state = prog(s)
+    assert state["running"] is False and state["paused"] is False, state
+
+    s.wait_audit("lease_released", since=n0, timeout=45)
+    s.assert_no_audit(
+        lambda text: text.startswith("emergency:"),
+        since=n0,
+        label="while rejecting Start during stop exit",
+    )
+    owner = s.cmd_ok("QT program_owner")
+    assert "owns=0" in owner, owner
+
+    # The rejection neither committed a false run nor stranded the lease.
+    st, body = http(s, "POST", "/api/program/start")
+    assert st == 200 and body["running"] is True, body
+    owner = s.cmd_ok("QT program_owner")
+    assert "owns=1" in owner, owner
+    s.stop_pacer()
+
+
+def test_natural_completion_then_immediate_start_is_rejected_until_exit_finishes(qemu):
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/program/start", ONE_INTERVAL_PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(WIRE[1.0], timeout=60)
+
+    n0 = len(s.audit_events())
+    race = s.cmd_ok("QT program_exit_race natural_feedback")
+    assert "exit_ok=1" in race and "before=EXIT_WAIT_FEEDBACK" in race, race
+    assert "after=EXIT_WAIT_FEEDBACK" in race, race
+    assert "start_ok=0" in race and "running=0" in race and "paused=0" in race, race
+    state = prog(s)
+    assert state["running"] is False and state["paused"] is False, state
+    assert state["completed"] is True, state
+
+    s.wait_audit("lease_released", since=n0, timeout=45)
+    s.assert_no_audit(
+        lambda text: text.startswith("emergency:"),
+        since=n0,
+        label="while rejecting Start during natural-completion exit",
+    )
+    owner = s.cmd_ok("QT program_owner")
+    assert "owns=0" in owner, owner
+
+    st, body = http(s, "POST", "/api/program/start")
+    assert st == 200 and body["running"] is True, body
+    owner = s.cmd_ok("QT program_owner")
+    assert "owns=1" in owner, owner
+    s.stop_pacer()
+
+
+def test_zero_then_motion_start_may_continue_through_legitimate_entry_phase(qemu):
+    """Reject normal EXIT phases without confusing them with safe ENTRY."""
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/program/start", ONE_INTERVAL_PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(WIRE[1.0], timeout=60)
+
+    # Keep ProgramState running while a hardware permission loss returns the
+    # controller to Proxy. The fresh Start now prepares zero-then-motion:
+    # command one begins entry, command two arrives in EntryWaitGap.
+    s.cmd_ok("QT executor_inhibit 1")
+    s.cmd_ok("QT tread 0")
+    s.wait_audit("emergency:tread_not_ok", timeout=30)
+    s.cmd_ok("QT tread 1")
+    s.wait_audit("complete_console_frame", timeout=30)
+
+    n0 = len(s.audit_events())
+    st, body = http(s, "POST", "/api/program/start")
+    assert st == 200 and body["running"] is True and body["paused"] is False, body
+    s.cmd_ok("QT executor_inhibit 0")
+    assert_emulate_entry_completed(s, since=n0)
+    s.wait_tx_contains(WIRE[1.0], timeout=45)
+    owner = s.cmd_ok("QT program_owner")
+    assert "owns=1" in owner, owner
     s.stop_pacer()
 
 
@@ -474,30 +733,16 @@ def test_program_storage_is_bounded_and_refusal_is_clean(qemu):
 
 
 # ---------------------------------------------------------------------------
-# A DECLINED MODE TRANSITION IS ASKED AGAIN.
+# A DECLINED START IS ROLLED BACK UNTIL A FRESH EXPLICIT START.
 #
-# `control::command` ATTEMPTS auto-emulate and `request_emulate` enforces six
-# preconditions of its own; a console frame older than 1.5 s fails one of them.
-# The executor commands only at interval BOUNDARIES, so before
-# `control::reassert` existed a single refusal cost the WHOLE interval — up to
-# MAX_DURATION_S of a motionless belt while `GET /api/program` reported
-# `running: true` and nothing, anywhere, said why.
-#
-# It was found as an INTERMITTENT in the coach gate (a loaded host delays the
-# console pacer past 1.5 s at exactly the wrong moment) and the audit ring named
-# it exactly: `lease_acquired:EXECUTOR:2:1` -> `owner_motion` ->
-# `entry_rejected:console_not_fresh`, then 25 s with ZERO bytes on the motor
-# UART. This reproduces that DETERMINISTICALLY by taking the console away on
-# purpose, so the mechanism is a gate rather than a race.
-#
-# The pair of it — that a running program must NOT take the belt back from a
-# human who grabbed the physical console — is `test_reviewer_attacks.py`'s
-# attack D, and `control::reassert` is written to satisfy both: it re-asks only
-# while the executor STILL OWNS the lease, and a console takeover drops it.
+# Start is a user-visible transaction now. A stale console is an unsafe entry,
+# so the request reports 409 and leaves the loaded workout stopped. No
+# background retry may convert that refusal into motion later; restoring health
+# only makes a NEW explicit Start eligible to recover.
 # ---------------------------------------------------------------------------
 
 
-def test_an_emulate_entry_declined_for_a_stale_console_is_asked_again(qemu):
+def test_stale_console_start_rolls_back_until_a_fresh_explicit_start(qemu):
     s = armed(qemu)
 
     # Take the console away. The staleness threshold is 1.5 s of GUEST time, so
@@ -510,17 +755,26 @@ def test_an_emulate_entry_declined_for_a_stale_console_is_asked_again(qemu):
 
     idx0 = s.audit_events()[-1][0] if s.audit_events() else 0
     st, body = http(s, "POST", "/api/program/start", PROGRAM)
-    assert st == 200 and body["running"] is True, body
+    assert st == 409 and body["ok"] is False, body
+    state = prog(s)
+    assert state["running"] is False and state["paused"] is False, state
 
     # The entry IS refused, and for the reason this test is about.
-    s.wait_audit("entry_rejected:console_not_fresh", timeout=30, since=idx0)
+    rollback = s.wait_audit("emergency:owner_disconnect", timeout=30, since=idx0)
     assert b"[hmph:" not in s.tx_bytes(), "the belt moved with a stale console"
+    s.wait_guest_uptime_delta(6, timeout=90)
+    s.assert_no_audit(
+        lambda t: t.startswith("lease_acquired:EXECUTOR"),
+        since=rollback + 1,
+        label="after a rejected transactional Start",
+    )
 
-    # Now give the console back. NO further request is made — the device must
-    # complete the transition on its own, because a user who started a workout
-    # is not going to press start again.
+    # Restored health is necessary but not sufficient. The fresh explicit
+    # Start is the sole event allowed to clear the sticky executor inhibit.
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
     s.wait_audit("complete_console_frame", timeout=30)
+    st, body = http(s, "POST", "/api/program/start")
+    assert st == 200 and body["running"] is True, body
     s.wait_tx_contains(WIRE[1.0], timeout=45)
 
     st, state = http(s, "GET", "/api/status")

@@ -83,7 +83,7 @@ enum Op {
     SetTreadOk { v: bool, now: i64 },
     SetVbusPresentN { level_high: bool },
     Tick { now: i64 },
-    ClearFault { now: i64 },
+    ClearFault { now: i64, idle_low: bool },
     SafetyTimeoutZeroMotion { now: i64 },
     EmergencyStop { which: usize, now: i64 },
     WatchdogStall { now: i64 },
@@ -348,7 +348,10 @@ fn gen_guided_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
                         g: g + 1 + rng.below(3) as i64,
                     });
                 }
-                5 => ops.push(Op::ClearFault { now }),
+                5 => ops.push(Op::ClearFault {
+                    now,
+                    idle_low: rng.below(8) != 0,
+                }),
                 6 | 7 => {
                     push_release_settle_scenario(rng, &mut ops, &mut now);
                     relay_on = false;
@@ -371,11 +374,17 @@ fn gen_guided_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
 /// releasing — or never release (welded) — and then attempts to clear the
 /// fault. Offsets straddle the 50 ms settle deadline at ±1 µs, so
 /// `clear_fault` is compared both where it must refuse (not_proxy / settling /
-/// feedback_not_bypass / not_latched) and where it must succeed.
+/// feedback_not_bypass / bypass_not_qualified / not_latched) and where it must
+/// succeed; a tail then makes the machine unhealthy (TREAD_OK low, a stale
+/// console, a UART that is not idle-low) so the health refusals are compared
+/// from a state where the contacts are otherwise proven at rest.
 fn push_release_settle_scenario(rng: &mut Rng, ops: &mut Vec<Op>, now: &mut i64) {
     let t0 = *now;
     // Often emulating here, so this is the not_proxy refusal.
-    ops.push(Op::ClearFault { now: t0 });
+    ops.push(Op::ClearFault {
+        now: t0,
+        idle_low: true,
+    });
     ops.push(Op::EmergencyStop {
         which: rng.below(EMERGENCY_REASONS.len()),
         now: t0,
@@ -392,10 +401,14 @@ fn push_release_settle_scenario(rng: &mut Rng, ops: &mut Vec<Op>, now: &mut i64)
     });
     let mut at = released;
     // A clear with only the in-window sample must refuse; a fresh sample at
-    // or after the settle deadline is what proves the release.
-    ops.push(Op::ClearFault { now: t0 + at });
+    // or after the settle deadline is what proves the release, and only a
+    // SECOND bypass sample at least 1 ms into the run qualifies it.
+    ops.push(Op::ClearFault {
+        now: t0 + at,
+        idle_low: true,
+    });
     for _ in 0..2 {
-        at = at.max(*rng.pick(&[0i64, 1, 49_999, 50_000, 50_001, 100_000]));
+        at = at.max(*rng.pick(&[0i64, 1, 49_999, 50_000, 50_001, 51_000, 100_000]));
         if rng.bool() {
             ops.push(Op::ObserveFeedback {
                 nc: welded,
@@ -403,7 +416,63 @@ fn push_release_settle_scenario(rng: &mut Rng, ops: &mut Vec<Op>, now: &mut i64)
                 now: t0 + at,
             });
         }
-        ops.push(Op::ClearFault { now: t0 + at });
+        ops.push(Op::ClearFault {
+            now: t0 + at,
+            idle_low: true,
+        });
+    }
+    // Health tail: contacts proven at rest (two samples spanning the stable
+    // interval, both past any settle deadline) unless welded, then ONE
+    // health precondition broken.
+    let unhealthy = rng.below(4);
+    if unhealthy < 3 {
+        at = at.max(50_000);
+        for step in [0i64, *rng.pick(&[999i64, 1_000, 1_001])] {
+            ops.push(Op::ObserveFeedback {
+                nc: welded,
+                no: !welded,
+                now: t0 + at + step,
+            });
+        }
+        at += 1_001;
+        match unhealthy {
+            0 => {
+                ops.push(Op::SetTreadOk { v: false, now: t0 + at });
+                ops.push(Op::ClearFault {
+                    now: t0 + at,
+                    idle_low: true,
+                });
+                ops.push(Op::SetTreadOk { v: true, now: t0 + at });
+            }
+            1 => {
+                // The generators never observe the console after `t0` here,
+                // so the freshness deadline is measured from at most `t0`.
+                let stale = t0 + 1_500_000 + *rng.pick(&[0i64, 1, 1_000]);
+                at = at.max(stale - t0);
+                ops.push(Op::ObserveFeedback {
+                    nc: welded,
+                    no: !welded,
+                    now: t0 + at,
+                });
+                ops.push(Op::ClearFault {
+                    now: t0 + at,
+                    idle_low: true,
+                });
+            }
+            _ => ops.push(Op::ClearFault {
+                now: t0 + at,
+                idle_low: false,
+            }),
+        }
+        // And the same contacts on a healthy machine: the clear goes through.
+        ops.push(Op::ObserveConsole {
+            which: 1,
+            now: t0 + at,
+        });
+        ops.push(Op::ClearFault {
+            now: t0 + at,
+            idle_low: true,
+        });
     }
     *now = t0 + at;
 }
@@ -473,7 +542,10 @@ fn gen_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
                     which: rng.below(RESET_REASONS.len()),
                     now,
                 },
-                4 => Op::ClearFault { now },
+                4 => Op::ClearFault {
+                    now,
+                    idle_low: rng.below(4) != 0,
+                },
                 _ => Op::Tick { now },
             },
             _ => Op::Tick { now },
@@ -634,9 +706,9 @@ fn step(r: &mut SafetyController, c: &mut CppController, op: &Op) -> Result<(), 
             c.tick(now);
             (0, 0)
         }
-        Op::ClearFault { now } => (
-            r.clear_fault(Micros::new(now)) as i64,
-            c.clear_fault(now) as i64,
+        Op::ClearFault { now, idle_low } => (
+            r.clear_fault(Micros::new(now), idle_low) as i64,
+            c.clear_fault(now, idle_low) as i64,
         ),
         Op::SafetyTimeoutZeroMotion { now } => {
             // `safety_timeout_zero_motion` is the ONE fork extension with no
@@ -727,15 +799,19 @@ struct Coverage {
     feedback_invalid: u64,
     /// `clear_fault` calls that cleared a latch.
     clear_fault_ok: u64,
-    /// `clear_fault` refusals, by reason: not_proxy, feedback_not_bypass,
-    /// settling, not_latched, and "deadline" (a due deadline fired first).
-    clear_fault_refused: [u64; 5],
+    /// `clear_fault` refusals, by reason, in `CLEAR_REFUSALS` order; the last
+    /// slot is "deadline" (a due deadline fired first).
+    clear_fault_refused: [u64; CLEAR_REFUSALS.len()],
 }
 
-const CLEAR_REFUSALS: [&str; 5] = [
+const CLEAR_REFUSALS: [&str; 9] = [
     "fault_clear_refused:not_proxy",
     "fault_clear_refused:feedback_not_bypass",
     "fault_clear_refused:settling",
+    "fault_clear_refused:bypass_not_qualified",
+    "fault_clear_refused:tread_not_ok",
+    "fault_clear_refused:console_not_fresh",
+    "fault_clear_refused:uart_not_idle_low",
     "fault_clear_refused:not_latched",
     "deadline",
 ];
@@ -828,7 +904,7 @@ fn replay_covered(ops: &[Op], cov: &mut Coverage) -> Option<(usize, String)> {
             } else if let Some(k) = CLEAR_REFUSALS.iter().position(|n| *n == last) {
                 cov.clear_fault_refused[k] += 1;
             } else {
-                cov.clear_fault_refused[4] += 1;
+                cov.clear_fault_refused[CLEAR_REFUSALS.len() - 1] += 1;
             }
         }
         let after_mode = r.mode();
@@ -1005,7 +1081,9 @@ fn d3_guided_safety_transfer_sequences_match_cpp() {
         "clear_fault succeeded only {} times",
         cov.clear_fault_ok
     );
-    for (i, floor) in [50u64, 100, 50, 100].iter().enumerate() {
+    // The last slot is the stop-only outcome (a due deadline fired inside the
+    // clear and was its only record). Rare by construction, but it must occur.
+    for (i, floor) in [500u64, 1_000, 500, 1_000, 500, 500, 500, 1_000, 1].iter().enumerate() {
         assert!(
             cov.clear_fault_refused[i] >= *floor,
             "clear_fault refusal {} reached only {} times",

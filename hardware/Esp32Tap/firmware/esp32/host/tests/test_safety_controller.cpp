@@ -10,6 +10,7 @@
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
 #include <doctest.h>
 
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -156,12 +157,19 @@ TEST_CASE("owner disconnect immediate, non-owner disconnect ignored") {
     auto c = connected_controller(owner);
     REQUIRE(c.connect(other));
     enter_emulate(c, owner);
+    REQUIRE(c.command_motion(owner, 30, 4, 200 * MS));
 
     CHECK_FALSE(c.disconnect(other, 500 * MS));
     CHECK(c.mode() == SafeMode::EMULATING);
+    REQUIRE(c.owner().has_value());
+    CHECK(*c.owner() == owner);
+    CHECK(c.speed_tenths() == 30);
+    CHECK(c.incline_half_percent() == 4);
     CHECK(c.disconnect(owner, 600 * MS));
     CHECK(c.mode() == SafeMode::PROXY);
     CHECK_FALSE(c.owner().has_value());
+    CHECK(c.speed_tenths() == 0);
+    CHECK(c.incline_half_percent() == 0);
     CHECK_FALSE(c.relay_cmd());
     CHECK_FALSE(c.tx_enable());
     CHECK(last_event(c) == "emergency:owner_disconnect");
@@ -267,6 +275,7 @@ TEST_CASE("reset and watchdog matrix always returns hardware to proxy") {
             auto owner = identity(source, 17, 1);
             auto c = connected_controller(owner);
             enter_emulate(c, owner);
+            REQUIRE(c.command_motion(owner, 30, 4, 500 * MS));
 
             if (watchdog) {
                 c.watchdog_stall(1 * S);
@@ -276,6 +285,8 @@ TEST_CASE("reset and watchdog matrix always returns hardware to proxy") {
 
             CHECK(c.mode() == SafeMode::PROXY);
             CHECK_FALSE(c.owner().has_value());
+            CHECK(c.speed_tenths() == 0);
+            CHECK(c.incline_half_percent() == 0);
             CHECK_FALSE(c.relay_cmd());
             CHECK_FALSE(c.tx_enable());
         }
@@ -941,11 +952,15 @@ TEST_CASE("emergency paths never wait for a gap") {
         auto owner = identity();
         auto c = connected_controller(owner);
         enter_emulate(c, owner);
+        REQUIRE(c.command_motion(owner, 30, 4, 200 * MS));
         uint64_t before = c.event_count();
 
         c.emergency_stop(reason, 500 * MS);
 
         CHECK(c.mode() == SafeMode::PROXY);
+        CHECK_FALSE(c.owner().has_value());
+        CHECK(c.speed_tenths() == 0);
+        CHECK(c.incline_half_percent() == 0);
         CHECK_FALSE(c.relay_cmd());
         CHECK_FALSE(c.tx_enable());
         for (uint64_t i = before; i < c.event_count(); i++) {
@@ -1088,28 +1103,28 @@ TEST_CASE("clear fault refuses until proxy, bypass and settled") {
     auto c = connected_controller(owner);
     enter_emulate(c, owner);
 
-    CHECK_FALSE(c.clear_fault(200 * MS));
+    CHECK_FALSE(c.clear_fault(200 * MS, true));
     CHECK(last_event(c) == "fault_clear_refused:not_proxy");
     CHECK(c.mode() == SafeMode::EMULATING);
 
     c.observe_relay_feedback(false, false, 300 * MS);  // BOTH_CLOSED
     CHECK(c.fault_latched());
-    CHECK_FALSE(c.clear_fault(310 * MS));
+    CHECK_FALSE(c.clear_fault(310 * MS, true));
     CHECK(last_event(c) == "fault_clear_refused:feedback_not_bypass");
     c.observe_relay_feedback(false, true, 320 * MS);
-    CHECK_FALSE(c.clear_fault(300 * MS + RELAY_RELEASE_SETTLE_US - 1));
+    CHECK_FALSE(c.clear_fault(300 * MS + RELAY_RELEASE_SETTLE_US - 1, true));
     CHECK(last_event(c) == "fault_clear_refused:settling");
     CHECK(c.fault_latched());
 
     // A welded contact keeps the latch.
     c.observe_relay_feedback(true, false, 400 * MS);
-    CHECK_FALSE(c.clear_fault(450 * MS));
+    CHECK_FALSE(c.clear_fault(450 * MS, true));
     CHECK(last_event(c) == "fault_clear_refused:feedback_not_bypass");
     CHECK(c.fault_latched());
 
     // After a reset-class stop the feedback is UNKNOWN until sampled.
     c.reset(500 * MS, "reset");
-    CHECK_FALSE(c.clear_fault(600 * MS));
+    CHECK_FALSE(c.clear_fault(600 * MS, true));
     CHECK(last_event(c) == "fault_clear_refused:feedback_not_bypass");
     CHECK(c.fault_latched());
 
@@ -1122,7 +1137,7 @@ TEST_CASE("clear fault refuses until proxy, bypass and settled") {
     c2.tick(110 * MS);  // entry_feedback_timeout: latch + release at 110 ms
     CHECK(c2.fault_latched());
     CHECK(c2.feedback() == Feedback::BYPASS);  // the stale t=0 sample
-    CHECK_FALSE(c2.clear_fault(110 * MS + RELAY_RELEASE_SETTLE_US));
+    CHECK_FALSE(c2.clear_fault(110 * MS + RELAY_RELEASE_SETTLE_US, true));
     CHECK(last_event(c2) == "fault_clear_refused:settling");
     CHECK(c2.fault_latched());
 }
@@ -1137,19 +1152,159 @@ TEST_CASE("clear fault after settled bypass restores emulate entry") {
     CHECK(c.fault_latched());
 
     // A bypass sample inside the settle window is not yet proof of release.
-    CHECK_FALSE(c.clear_fault(360 * MS));
+    CHECK_FALSE(c.clear_fault(360 * MS, true));
     CHECK(last_event(c) == "fault_clear_refused:settling");
     // A sample AT the settle deadline is (the deadline is outside the window).
     c.observe_relay_feedback(false, true, 300 * MS + RELAY_RELEASE_SETTLE_US);
-    CHECK(c.clear_fault(300 * MS + RELAY_RELEASE_SETTLE_US));
+    CHECK(c.clear_fault(300 * MS + RELAY_RELEASE_SETTLE_US, true));
     CHECK(last_event(c) == "fault_cleared");
     CHECK_FALSE(c.fault_latched());
-    CHECK_FALSE(c.clear_fault(360 * MS));
+    CHECK_FALSE(c.clear_fault(360 * MS, true));
     CHECK(last_event(c) == "fault_clear_refused:not_latched");
 
     CHECK(c.acquire(owner, 400 * MS));
     c.observe_console_bytes(bytes("[hmph:0000]"), 400 * MS);
     CHECK(c.request_emulate(owner, 400 * MS, true));
+}
+
+// The ONE fault-recovery design (precor-9_3x-3yk + the health gating and
+// observed-run qualification of the earlier recovery-entry draft): the bypass
+// run must be begun after the last release and SEEN by a later sample to hold
+// for the stable interval, and the machine must pass emulate entry's own
+// health checks. Clearing never enters emulate.
+// py: test_clear_fault_needs_a_qualified_bypass_run_and_a_healthy_machine
+TEST_CASE("clear_fault needs a qualified bypass run and a healthy machine") {
+    auto owner = identity();
+    constexpr int64_t MAX = std::numeric_limits<int64_t>::max();
+    constexpr int64_t MIN = std::numeric_limits<int64_t>::min();
+    // Latched by BOTH_CLOSED at 300 ms, which also released K1; console
+    // fresh at 400 ms, past the settle deadline.
+    auto latched = [&] {
+        auto c = connected_controller(owner);
+        enter_emulate(c, owner);
+        c.observe_relay_feedback(false, false, 300 * MS);
+        REQUIRE(c.fault_latched());
+        c.observe_console_bytes(bytes("[loop:5550]"), 400 * MS);
+        return c;
+    };
+    auto refused = [](SafetyController& c, int64_t now, bool idle_low,
+                      std::string_view event) {
+        CHECK_FALSE(c.clear_fault(now, idle_low));
+        CHECK(last_event(c) == event);
+        CHECK(c.fault_latched());
+        CHECK(c.mode() == SafeMode::PROXY);
+        CHECK_FALSE(c.relay_cmd());
+        CHECK_FALSE(c.tx_enable());
+    };
+    auto settled_run = [](SafetyController& c) {
+        c.observe_relay_feedback(false, true, 400 * MS);
+        c.observe_relay_feedback(false, true, 401 * MS);
+    };
+
+    // One settled bypass sample is not a qualified run; nor is 999 us of
+    // run; nor does elapsed time alone qualify it. Only a later SAMPLE does.
+    auto single = latched();
+    single.observe_relay_feedback(false, true, 400 * MS);
+    refused(single, 400 * MS, true, "fault_clear_refused:bypass_not_qualified");
+    single.observe_relay_feedback(false, true, 400 * MS + 999);
+    refused(single, 400 * MS + 999, true,
+            "fault_clear_refused:bypass_not_qualified");
+    refused(single, 405 * MS, true, "fault_clear_refused:bypass_not_qualified");
+    single.observe_relay_feedback(false, true,
+                                  400 * MS + RELAY_FEEDBACK_STABLE_US);
+    CHECK(single.clear_fault(405 * MS, true));
+    CHECK(last_event(single) == "fault_cleared");
+    CHECK_FALSE(single.fault_latched());
+    CHECK(single.mode() == SafeMode::PROXY);
+    CHECK_FALSE(single.owner().has_value());
+    CHECK_FALSE(single.relay_cmd());
+    CHECK_FALSE(single.tx_enable());
+
+    // A BOTH_OPEN sample breaks the run; it is re-observed from the start.
+    auto interrupted = latched();
+    interrupted.observe_relay_feedback(false, true, 400 * MS);
+    interrupted.observe_relay_feedback(true, true, 401 * MS);
+    interrupted.observe_relay_feedback(false, true, 402 * MS);
+    refused(interrupted, 402 * MS, true,
+            "fault_clear_refused:bypass_not_qualified");
+    interrupted.observe_relay_feedback(false, true, 403 * MS);
+    CHECK(interrupted.clear_fault(403 * MS, true));
+
+    // A relay release breaks the run too, so a run observed BEFORE an entry
+    // whose feedback timed out unsampled proves nothing about the release.
+    auto released = connected_controller(owner);  // BYPASS at 0
+    released.observe_relay_feedback(false, true, 1 * MS);  // qualified run
+    released.observe_console_bytes(bytes("[hmph:0000]"), 1 * MS);
+    REQUIRE(released.request_emulate(owner, 1 * MS, true));
+    REQUIRE(released.observe_interframe_gap(100 * MS));
+    released.tick(110 * MS);  // entry_feedback_timeout: latch + release
+    REQUIRE(released.fault_latched());
+    int64_t settled = 110 * MS + RELAY_RELEASE_SETTLE_US;
+    released.observe_relay_feedback(false, true, settled);
+    refused(released, settled, true,
+            "fault_clear_refused:bypass_not_qualified");
+    released.observe_relay_feedback(false, true,
+                                    settled + RELAY_FEEDBACK_STABLE_US);
+    CHECK(released.clear_fault(settled + RELAY_FEEDBACK_STABLE_US, true));
+
+    // ...and so does a release made by the due-safety pass of the SAME call:
+    // the sample supplied with it was read before that release.
+    auto same_call = connected_controller(owner);
+    same_call.observe_console_bytes(bytes("[hmph:0000]"), 1 * MS);
+    REQUIRE(same_call.request_emulate(owner, 1 * MS, true));
+    REQUIRE(same_call.observe_interframe_gap(100 * MS));
+    same_call.observe_relay_feedback(false, true, 110 * MS);  // timeout first
+    REQUIRE(same_call.fault_latched());
+    REQUIRE_FALSE(same_call.relay_cmd());
+    same_call.observe_relay_feedback(false, true, settled);
+    refused(same_call, settled, true,
+            "fault_clear_refused:bypass_not_qualified");
+    same_call.observe_relay_feedback(false, true,
+                                     settled + RELAY_FEEDBACK_STABLE_US);
+    CHECK(same_call.clear_fault(settled + RELAY_FEEDBACK_STABLE_US, true));
+
+    // Emulate entry's own health gates the clear: the latch outlives an
+    // unhealthy machine, and the same contacts clear once it is healthy.
+    auto tread = latched();
+    settled_run(tread);
+    tread.set_tread_ok(false, 401 * MS);
+    refused(tread, 401 * MS, true, "fault_clear_refused:tread_not_ok");
+    tread.set_tread_ok(true, 402 * MS);
+    CHECK(tread.clear_fault(402 * MS, true));
+
+    auto stale = latched();
+    settled_run(stale);
+    refused(stale, 400 * MS + CONSOLE_FRESH_US, true,
+            "fault_clear_refused:console_not_fresh");
+    stale.observe_console_bytes(bytes("[loop:5550]"), 1'900 * MS);
+    CHECK(stale.clear_fault(1'900 * MS, true));
+
+    auto busy = latched();
+    settled_run(busy);
+    refused(busy, 401 * MS, false, "fault_clear_refused:uart_not_idle_low");
+    CHECK(busy.clear_fault(401 * MS, true));
+
+    // TX on without the relay is still not Proxy.
+    auto entering = connected_controller(owner);
+    entering.observe_console_bytes(bytes("[hmph:0000]"), 1 * MS);
+    REQUIRE(entering.request_emulate(owner, 1 * MS, true));
+    REQUIRE(entering.tx_enable());
+    REQUIRE_FALSE(entering.relay_cmd());
+    CHECK_FALSE(entering.clear_fault(2 * MS, true));
+    CHECK(last_event(entering) == "fault_clear_refused:not_proxy");
+
+    // The run arithmetic is overflow-free across the whole int64 clock.
+    auto boundary = connected_controller(owner);  // K1 never energised
+    boundary.observe_relay_feedback(true, true, 100);  // BOTH_OPEN: latched
+    REQUIRE(boundary.fault_latched());
+    boundary.observe_relay_feedback(false, true, MAX - 999);
+    boundary.observe_relay_feedback(false, true, MAX);
+    boundary.observe_console_bytes(bytes("[hmph:0000]"), MAX);
+    refused(boundary, MAX, true, "fault_clear_refused:bypass_not_qualified");
+    boundary.observe_relay_feedback(true, true, MIN);
+    boundary.observe_relay_feedback(false, true, MIN);
+    boundary.observe_relay_feedback(false, true, MAX);
+    CHECK(boundary.clear_fault(MAX, true));
 }
 
 // py: test_model_constants_are_the_normative_deadlines

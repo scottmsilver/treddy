@@ -9,9 +9,10 @@
 //!
 //! # It never blocks on the network or on flash
 //!
-//! Not by care, by construction: this module does not name the network tier or
-//! NVS, and cannot reach either. The only things it touches are the program
-//! mutex, the safety mutex and `esp_timer`. A wedged socket, an unreachable
+//! Not by care, by construction: the tick touches only the program mutex, the
+//! safety mutex and `esp_timer`. After releasing both locks, a network build
+//! may queue a non-blocking WebSocket push when safety pauses a program; it
+//! never renders or writes a frame here. A wedged socket, an unreachable
 //! tablet, a full flash — none of them can stall the tick, so none of them can
 //! stall the WDT and reboot the device mid-run.
 //!
@@ -58,12 +59,16 @@ use safety_core::units::Micros;
 /// the console frame is 1.6 s old is not the safety layer saying no to a
 /// motion; it is the safety layer saying "not yet", and treating the two the
 /// same cost a whole interval of a motionless belt under a running program.
-pub fn apply_plan(g: &mut Guarded, plan: Plan, release_belt: bool, now: Micros) -> usize {
+pub fn apply_plan(
+    g: &mut Guarded,
+    plan: Plan,
+    release_belt: bool,
+    now: Micros,
+) -> Result<usize, control::Reject> {
     let mut accepted = 0usize;
     for (speed, incline) in plan.commands() {
-        if control::command(g, Surface::Executor, *speed, *incline, now).is_ok() {
-            accepted += 1;
-        }
+        control::command(g, Surface::Executor, *speed, *incline, now)?;
+        accepted += 1;
     }
     if release_belt {
         // The program is over — completed, stopped or reset. Hand the belt
@@ -72,7 +77,35 @@ pub fn apply_plan(g: &mut Guarded, plan: Plan, release_belt: bool, now: Micros) 
         // no HTTP request could ever command the belt after one workout.
         control::release(g, Surface::Executor, now);
     }
-    accepted
+    Ok(accepted)
+}
+
+/// Apply a prepared Start/Resume plan as one safety transaction.
+///
+/// The first refusal aborts the plan, zeros/releases any executor ownership
+/// created by the attempt, and is returned verbatim to the API tier. The
+/// caller still holds the program lock and therefore commits lifecycle state
+/// only after this returns `Ok`.
+pub fn apply_program_entry(
+    g: &mut Guarded,
+    plan: Plan,
+    now: Micros,
+) -> Result<usize, control::Reject> {
+    let mut accepted = 0usize;
+    for (speed, incline) in plan.commands() {
+        if let Err(reject) = control::command_program_entry(g, *speed, *incline, now) {
+            // ExitInProgress is a read-only preflight refusal. Disconnecting
+            // its still-owning executor identity here would turn the required
+            // gap-safe normal exit into an emergency stop. Every other error
+            // may follow partial acquisition and must still be rolled back.
+            if reject != control::Reject::ExitInProgress {
+                control::rollback_program_entry(g, now);
+            }
+            return Err(reject);
+        }
+        accepted += 1;
+    }
+    Ok(accepted)
 }
 
 pub fn run(ctx: &'static FirmwareContext) -> ! {
@@ -93,6 +126,14 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         delay_ms(EXECUTOR_TICK_MS);
         seconds = seconds.wrapping_add(1);
 
+        #[cfg(feature = "qemu-test")]
+        if crate::qemu_test::executor_held() {
+            if seconds % 5 == 0 {
+                logi!("heartbeat uptime={}s", seconds);
+            }
+            continue;
+        }
+
         // ONE tick, decided and commanded atomically under both locks.
         //
         // `tick` reads the clock rather than counting ticks, so a late wake-up
@@ -101,59 +142,122 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         // is the 59:18 fix from the Python, and it matters more here than it
         // did there.
         let now = ctx.clock.now();
+        let mut interval_log = None;
+        let mut ended_log = false;
         let mut p = lock(&ctx.program);
-        let plan = p.tick(now);
-        let running = p.running();
-        let ended = was_running && !running;
-        was_running = running;
 
-        if !plan.is_empty() || ended {
-            let (current, elapsed) = (p.current_interval(), p.total_elapsed());
-            let n = {
-                let mut g = lock(&ctx.guarded);
-                apply_plan(&mut g, plan, ended, now)
-            };
-            if !plan.is_empty() {
-                logi!(
-                    "program: interval {} at {}s ({}/{} accepted)",
-                    current,
-                    elapsed,
-                    n,
-                    plan.commands().len()
-                );
+        // Test-shim barrier: a tick may have passed the cheap check above and
+        // then blocked behind the shim while it acquired this lock and set
+        // the hold. Recheck under the same lock before observing or mutating
+        // program state so QTOK means all earlier ticks are drained.
+        #[cfg(feature = "qemu-test")]
+        if crate::qemu_test::executor_held() {
+            drop(p);
+            if seconds % 5 == 0 {
+                logi!("heartbeat uptime={}s", seconds);
             }
-            if ended {
-                logi!("program: ended, belt released");
-            }
+            continue;
         }
 
-        // WHAT THE PROGRAM WANTS RIGHT NOW, read from the program itself
-        // rather than remembered from the last plan — because a program can be
-        // started by `POST /api/program/start`, by quick-start, or by the
-        // coach, and every one of those commands the belt from the HTTP task,
-        // so the executor never sees a plan for it at all. Reading the state is
-        // also less code than tracking a copy of it, and a copy is a second
-        // fact that can disagree with the first.
-        //
-        // Paused is excluded: a paused program wants ZERO, which is what the
-        // pause plan already commanded, and re-asserting the interval's speed
-        // over it would un-pause the belt.
-        let owed = if running && !p.paused() {
-            p.motion_of_current()
-        } else {
-            None
-        };
-        drop(p);
+        // Steady idle is program-lock-only. The safety lock is taken once on
+        // the running→ended edge (a no-op if the endpoint already released
+        // it), never once per second for an idle device.
+        if !p.running() {
+            let ended = was_running;
+            was_running = false;
+            drop(p);
+            if ended {
+                let mut g = lock(&ctx.guarded);
+                control::release(&mut g, Surface::Executor, now);
+                logi!("program: ended, belt released");
+            }
+            if seconds % 5 == 0 {
+                logi!("heartbeat uptime={}s", seconds);
+            }
+            continue;
+        }
 
-        // ASK AGAIN FOR A TRANSITION THAT DID NOT HAPPEN. `control::reassert`
-        // returns immediately unless the executor still owns the lease AND the
-        // controller is still in Proxy — so in the normal case (emulating) this
-        // is one uncontended lock and three comparisons per second, and in the
-        // console-takeover case it does nothing at all, which is attack D's
-        // requirement.
-        if let Some((speed, incline)) = owed {
-            let mut g = lock(&ctx.guarded);
-            control::reassert(&mut g, Surface::Executor, speed, incline, now);
+        let mut g = lock(&ctx.guarded);
+
+        // OWNERSHIP LOSS IS A STICKY PROGRAM EVENT, not merely a failed belt
+        // command. The remembered identity must still own the controller lease
+        // before every tick. Console takeover sets the inhibit in the serial
+        // task's existing guarded hold; other asynchronous lease losses are
+        // detected here. In either case, set the interlock before touching the
+        // program state so no later background command can reacquire.
+        let executor_owns = control::owner(&g, Surface::Executor)
+            .identity()
+            .is_some_and(|id| g.controller.owner() == Some(id));
+        let safety_blocked = p.running() && (g.executor_inhibited || !executor_owns);
+        let newly_paused = if safety_blocked {
+            g.executor_inhibited = true;
+            let changed = !p.paused();
+            let pause_at = g.executor_inhibited_at.take().unwrap_or(now);
+            if changed {
+                // Advance the wall-clock state to the exact takeover instant
+                // before freezing it. Any boundary plan is intentionally
+                // discarded: the takeover already stopped/released the belt.
+                let _ = p.tick(pause_at);
+            }
+            let plan = p.pause_due_to_safety(pause_at);
+            debug_assert!(plan.is_empty());
+            was_running = p.running();
+            changed
+        } else {
+            let plan = p.tick(now);
+            let running = p.running();
+            let ended = was_running && !running;
+            was_running = running;
+
+            if !plan.is_empty() || ended {
+                let (current, elapsed) = (p.current_interval(), p.total_elapsed());
+                let n = apply_plan(&mut g, plan, ended, now).unwrap_or(0);
+                if !plan.is_empty() {
+                    interval_log = Some((current, elapsed, n, plan.commands().len()));
+                }
+                ended_log = ended;
+            }
+
+            // WHAT THE PROGRAM WANTS RIGHT NOW, read from the program itself
+            // rather than remembered from the last plan — because a program
+            // can be started by HTTP, quick-start, or coach. A copy would be a
+            // second fact that can disagree with the first.
+            //
+            // Paused is excluded: a paused program wants ZERO, which is what
+            // the pause plan already commanded, and re-asserting the
+            // interval's speed over it would un-pause the belt.
+            if running && !p.paused() {
+                if let Some((speed, incline)) = p.motion_of_current() {
+                    // ASK AGAIN FOR A TRANSITION THAT DID NOT HAPPEN.
+                    // `reassert` never mints a lease, and this guarded hold
+                    // prevents console takeover from landing between the
+                    // ownership check and the request.
+                    control::reassert(&mut g, Surface::Executor, speed, incline, now);
+                }
+            }
+            false
+        };
+
+        // The network notification is deliberately outside BOTH locks. The
+        // queued work renders and writes on the HTTP task, so the executor
+        // never blocks on a client and the non-network build never names net.
+        drop(g);
+        drop(p);
+        if let Some((current, elapsed, accepted, commands)) = interval_log {
+            logi!(
+                "program: interval {} at {}s ({}/{} accepted)",
+                current,
+                elapsed,
+                accepted,
+                commands
+            );
+        }
+        if ended_log {
+            logi!("program: ended, belt released");
+        }
+        if newly_paused {
+            #[cfg(feature = "net")]
+            crate::net::ws::request_push();
         }
 
         if seconds % 5 == 0 {

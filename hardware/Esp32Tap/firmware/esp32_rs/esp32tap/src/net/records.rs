@@ -297,18 +297,31 @@ pub(crate) fn extract_str<const N: usize>(body: &[u8], key: &str, out: &mut Fixe
     i < body.len()
 }
 
-/// Read a body of up to one request slot, admitted before anything is read.
+/// Admit and read a body of up to one request slot before anything is parsed.
 ///
-/// Returns the length read into `lease`, or `None` when the request has
-/// already been answered.
-fn read_slot_body(req: *mut sys::httpd_req_t, lease: &mut reqbudget::Lease) -> Option<usize> {
+/// Ownership of the lease stays here until a complete body exists. Every
+/// refusal therefore drops the slot before answering and closing the read
+/// side; no failure can strand either the fixed pool or IDF's sole worker.
+fn read_slot_body(req: *mut sys::httpd_req_t) -> Option<(reqbudget::Lease, usize)> {
+    let mut lease = match reqbudget::admit(reqbudget::SLOT_BYTES) {
+        Ok(lease) => lease,
+        Err(_) => {
+            crate::net::api::respond_and_close(
+                req,
+                c"503 Service Unavailable",
+                br#"{"ok":false,"error":"server busy"}"#,
+            );
+            return None;
+        }
+    };
     // SAFETY: reading a scalar field of a live request.
     let declared = unsafe { (*req).content_len };
     if declared == 0 {
-        return Some(0);
+        return Some((lease, 0));
     }
     if declared > lease.capacity() {
-        respond(
+        drop(lease);
+        crate::net::api::respond_and_close(
             req,
             c"413 Payload Too Large",
             br#"{"ok":false,"error":"body too large"}"#,
@@ -320,6 +333,7 @@ fn read_slot_body(req: *mut sys::httpd_req_t, lease: &mut reqbudget::Lease) -> O
     let mut got = 0usize;
     while got < declared {
         if deadline.expired() {
+            drop(lease);
             crate::net::api::abandon_body(req);
             return None;
         }
@@ -335,7 +349,8 @@ fn read_slot_body(req: *mut sys::httpd_req_t, lease: &mut reqbudget::Lease) -> O
             )
         };
         if n <= 0 {
-            respond(
+            drop(lease);
+            crate::net::api::respond_and_close(
                 req,
                 c"400 Bad Request",
                 br#"{"ok":false,"error":"short body"}"#,
@@ -344,7 +359,7 @@ fn read_slot_body(req: *mut sys::httpd_req_t, lease: &mut reqbudget::Lease) -> O
         }
         got += n as usize;
     }
-    Some(got)
+    Some((lease, got))
 }
 
 /// Lease a slot to read records into, or answer 503.
@@ -531,6 +546,9 @@ unsafe extern "C" fn list_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t 
 /// the alternative is a watchdog reboot.
 fn list_impl(req: *mut sys::httpd_req_t, kind: usize) -> sys::esp_err_t {
     use core::fmt::Write;
+    if crate::net::api::reject_unexpected_body(req) {
+        return sys::ESP_OK;
+    }
     let Some(mut lease) = scratch(req) else {
         return sys::ESP_OK;
     };
@@ -638,12 +656,27 @@ fn mutate_impl(
     method: i32,
     uri: &str,
 ) -> sys::esp_err_t {
+    // Stored-program/workout load and resume carry their identity in the URI,
+    // never in a body. Refuse a declared body before any flash/program effect
+    // and close its read side so IDF cannot purge a 400ms-byte dribbler on the
+    // sole HTTP worker after the handler returns.
+    let bodyless = verb == V_HIST_LOAD
+        || (verb == V_WORKOUT_ID
+            && matches!(
+                method,
+                x if x == sys::http_method_HTTP_POST as i32
+                    || x == sys::http_method_HTTP_DELETE as i32
+            ));
+    if bodyless && crate::net::api::reject_unexpected_body(req) {
+        return sys::ESP_OK;
+    }
+
     // THE ACTION IS MATCHED EXACTLY. A wildcard route hands this function
     // everything under its prefix, so treating "not `resume`" as "load" made
     // `POST /api/programs/history/h1/delete` load a program and
     // `DELETE /api/workouts/w1/load` DELETE a workout. Anything not listed
     // here is 404, which is what a client that mistyped a URL should get.
-    let not_found = |req| respond(req, c"404 Not Found", NOT_FOUND);
+    let not_found = |req| crate::net::api::respond_and_close(req, c"404 Not Found", NOT_FOUND);
     match verb {
         V_HIST_LOAD => match split_id_action(uri, "/api/programs/history/") {
             Some((id, "load")) | Some((id, "")) => history_load(req, id, false),
@@ -672,7 +705,11 @@ fn mutate_impl(
 /// the same reason: leaving it moving under a program that no longer exists is
 /// not a state this device will hold. `python/server.py` only cancels its
 /// asyncio task here, because on the Pi the belt is somebody else's problem.
-fn install(program: Program, resume: Option<(usize, i64)>, history: &FixedStr<{ record::MAX_ID }>) {
+fn install(
+    program: Program,
+    resume: Option<(usize, i64)>,
+    history: &FixedStr<{ record::MAX_ID }>,
+) -> Result<(), crate::control::Reject> {
     let now = crate::CTX.clock.now();
     let mut p = lock(&crate::CTX.program);
     let stop = p.stop();
@@ -693,7 +730,7 @@ fn install(program: Program, resume: Option<(usize, i64)>, history: &FixedStr<{ 
     // reports itself running.
     let release_belt = resume.is_none();
     if !stop.is_empty() {
-        crate::net::program::drive(stop, release_belt);
+        let _ = crate::net::program::drive(stop, release_belt);
     }
     p.load(program);
     // UNDER THE PROGRAM LOCK, with the load. The session recorder reads both
@@ -703,9 +740,9 @@ fn install(program: Program, resume: Option<(usize, i64)>, history: &FixedStr<{ 
     // program's interval and elapsed time into the new entry.
     crate::net::session::set_current(history);
     if let Some((interval, elapsed)) = resume {
-        let plan = p.start(now, interval, elapsed);
-        crate::net::program::drive(plan, false);
+        crate::net::program::start_transaction(&mut p, now, interval, elapsed)?;
     }
+    Ok(())
 }
 
 fn history_load(req: *mut sys::httpd_req_t, id: &str, resume: bool) -> sys::esp_err_t {
@@ -736,12 +773,15 @@ fn history_load(req: *mut sys::httpd_req_t, id: &str, resume: bool) -> sys::esp_
     // The session recorder writes this entry's progress back as the program
     // runs, so it has to know which one is playing — set inside `install`,
     // under the program lock, so the two can never disagree.
-    install(
+    let installed = install(
         e.program,
         resume.then_some((e.last_interval as usize, e.last_elapsed_s as i64)),
         &e.id,
     );
     drop(lease);
+    if let Err(reject) = installed {
+        return crate::net::program::respond_reject(req, reject);
+    }
     if resume {
         // `server.py::api_resume_history` answers `{"ok": True,
         // **sess.prog.to_dict()}` — the FULL state, not a `{"program": …}`
@@ -795,7 +835,7 @@ fn workout_load(req: *mut sys::httpd_req_t, id: &str) -> sys::esp_err_t {
             br#"{"ok":false,"error":"could not write to storage"}"#,
         );
     }
-    install(program, None, &hid);
+    let _ = install(program, None, &hid);
     drop(lease);
     reply_program(req, &program)
 }
@@ -813,10 +853,7 @@ fn reply_program(req: *mut sys::httpd_req_t, p: &Program) -> sys::esp_err_t {
 }
 
 fn workout_save(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
-    let Some(mut lease) = scratch(req) else {
-        return sys::ESP_OK;
-    };
-    let Some(n) = read_slot_body(req, &mut lease) else {
+    let Some((mut lease, n)) = read_slot_body(req) else {
         return sys::ESP_OK;
     };
 

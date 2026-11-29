@@ -1,16 +1,38 @@
-# Esp32Tap — Rust safety core
+# Esp32Tap — Rust firmware
 
-Rust port of the Esp32Tap ESP32-S3 **safety core**. The committed C++ core in
-`../esp32/` is untouched and remains the reference and fallback; this tree is a
-sibling, not a replacement-in-place.
+Rust port of the Esp32Tap ESP32-S3 safety core plus an in-progress standalone
+application tier.
 
 One deliberate, owner-approved exception (bead `precor-9_3x-3yk`): the relay
 release settle window and `clear_fault` were added to the C++ core, the Rust
 port and `safety_model.py` in lockstep, because they change the compared
-contract.
+contract. `clear_fault` is the ONE fault-recovery path (reached only by
+`POST /api/reset`): it needs Proxy, a bypass sample taken after the 50 ms
+settle deadline, an unbroken bypass run begun after the release and seen by a
+later sample to hold for the 1 ms stable interval, and emulate entry's own
+health (TREAD_OK, a fresh console, an idle-low TX line). It never enters
+emulate. The 4 s manual lease is unchanged; the application tier renews the
+HTTP owner's lease while a `/ws` client is connected (`control::keep_http_lease`).
 
-The network/application tier is **out of scope** here. `../esp32/`'s
-uncommitted net tier keeps building exactly as before.
+There are several build products, and they must not be confused:
+
+* `build/` is the production/default **safety-controller image**. It is built
+  without the Cargo features `net` and `ble`, so it contains no HTTPS server,
+  `/api/*`, `/ws`, mDNS, FTMS peripheral, or HRM central.
+* `build_qemu_test/` enables `qemu-test,net,ble`. It exercises the application
+  tier under esp-QEMU, but it also contains the test shim and prints
+  `never flash to hardware`.
+* `build_hw/` (`ONLY=hw`) is the hardware image: `net,ble` without the shim,
+  joining Wi-Fi through `components/wifi_sta` (credentials come from NVS via
+  `tools/provision_wifi.py`). `build_hw_proxy/` (`ONLY=hwproxy`) is the same
+  with the feature `proxy-only`, which compiles relay energisation out for
+  first treadmill contact; the build fails if its ELF still contains the
+  RELAY_PULSE tick.
+
+Neither hardware image is signed off for unattended treadmill use; see
+[`2026-07-30-independent-firmware-audit.md`](2026-07-30-independent-firmware-audit.md)
+for the independent build, source, API-contract, and QEMU evidence (it
+predates the hardware images).
 
 ---
 
@@ -22,8 +44,8 @@ esp32_rs/
 │                                 esp Rust 1.90.0.0, ldproxy 0.3.4)
 ├── sdkconfig.defaults            PLAN normative key set + Rust-specific keys
 ├── sdkconfig.defaults.qemu    -> ../esp32/sdkconfig.defaults.qemu   (symlink)
-├── partitions_esp32tap.csv    custom table: nvs / phy_init / 2 MB factory / 1 MB storage (LittleFS)
-├── build/  build_qemu_test/      idf.py-shaped artifacts (gitignored)
+├── partitions_esp32tap.csv       tracked partition-table source
+├── build/  build_qemu_test/      untracked links to immutable generations
 │
 ├── safety_core/    CRATE 1 — portable, no_std, ZERO dependencies, host-tested
 ├── esp32tap/       CRATE 2 — the ESP32-S3 binary (esp-idf-hal + esp-idf-sys)
@@ -42,14 +64,27 @@ esp32_rs/
 │                                  path is unreachable under esp-QEMU
 └── tools/
     ├── build.sh                  containerized build -> build/, build_qemu_test/
-    ├── qemu_smoke.sh          -> ../../esp32/tools/qemu_smoke.sh    (symlink)
+    ├── qemu_smoke.sh             regular provenance-checking wrapper around
+    │                             ../../esp32/tools/qemu_smoke.sh
     ├── check_pins.py          -> ../../esp32/tools/check_pins.py    (symlink)
     ├── run_harness.sh            runs the COMMITTED harness against this image
-    ├── check_case_parity.py      GATE: 152 cases, 1:1 names, 3-way chain
+    ├── check_case_parity.py      GATE: 153 cases, 1:1 names, 3-way chain
     ├── check_log_contract.sh     GATE: exact harness log strings
     ├── check_sdkconfig.py        GATE: build_safety_manifest.py's own rules
     └── dump_capture_fixtures.py  real capture data -> difftest/fixtures/
 ```
+
+`build/` and `build_qemu_test/` are generated, untracked symlinks into
+`.artifacts/`. Each target is a sealed generation named by its canonical
+manifest identity. A directory that merely has the expected filenames is not a
+current image: every consumer verifies the complete member set, source digest,
+toolchain identity, and symlink generation while holding the physical-worktree
+artifact lock.
+
+For clarity, the earlier migration note that “`build_qemu_test/` remains a
+tracked legacy bundle until the clean-build proof succeeds” is historical; the
+clean-build proof and untracking are complete, so that sentence no longer
+describes the checkout.
 
 **Independent crates, no virtual workspace.** A workspace containing both
 a `build-std` xtensa member and host members forces a default target on every
@@ -80,20 +115,20 @@ Split, each crate gets its own `.cargo/config.toml` and its own `Cargo.lock`.
 ## Commands
 
 ```bash
-# Host — no Docker, no espup, plain stable rustc. The 152 ported cases.
+# Host — no Docker, no espup, plain stable rustc. The 153 ported cases.
 cd safety_core && cargo test
 
-# Host — the interval executor (67 cases) and the request budget. Sub-second;
+# Host — the interval executor (86 cases) and the request budget. Sub-second;
 # this is the fast inner loop when working on program logic.
 cargo test --manifest-path program_core/Cargo.toml
 cargo test --manifest-path reqbudget/Cargo.toml
 
-# Host — the BLE protocol tier (89 cases, ~1 s). Every vector is the Pi
+# Host — the BLE protocol tier (92 cases, ~1 s). Every vector is the Pi
 # daemon's, ported byte for byte. This is where nearly all the real BLE
 # behaviour is verifiable; the radio is not (see "BLE" below).
 cargo test --manifest-path ble_core/Cargo.toml
 
-# Host — the AI coach's judgement (41 cases, ~0 s): the bounded streaming reply
+# Host — the AI coach's judgement (49 cases, ~0 s): the bounded streaming reply
 # extractor, the clamps applied to a model's tool call, the truncation salvage.
 # The fixtures are the shapes that BREAK things (a reply delivered one byte at a
 # time, one cut off mid-argument, one 100x the buffer, an HTTP error envelope, an
@@ -106,7 +141,7 @@ cd difftest && cargo test
 # Language-agnostic gates. All four are REQUIRED and run automatically at the
 # top of tools/build.sh, before the container starts.
 python3 tools/check_pins.py            # GPIO map vs design.py
-python3 tools/check_case_parity.py     # 152/152 + the 3-way model chain
+python3 tools/check_case_parity.py     # 153/153 + the 3-way model chain
 python3 tools/check_unsafe_budget.py   # the REAL unsafe containment (see below)
 python3 tools/check_wdt_chain.py       # every checkable link of the WDT chain
 
@@ -114,8 +149,10 @@ python3 tools/check_wdt_chain.py       # every checkable link of the WDT chain
 python3 tools/check_sdkconfig.py build/sdkconfig --label prod
 python3 tools/check_sdkconfig.py build_qemu_test/sdkconfig --allow-qemu
 
-# Device images (pinned container).
-docker build -t esp32tap-rust:build .
+# Device images (pinned, recipe- and toolchain-attested container).
+tools/build_image.sh              # build and label the pinned image
+tools/build_image.sh --check --kind production
+tools/build_image.sh --check --kind qemu-test
 tools/build.sh                 # -> build/ and build_qemu_test/
 # Reproducible: three from-scratch builds (cargo target dirs wiped between
 # each) are byte-identical. This is a PLAN requirement, not hygiene —
@@ -125,9 +162,24 @@ tools/build.sh                 # -> build/ and build_qemu_test/
 # into esp_app_desc and every build differs.
 tools/check_log_contract.sh
 
+# Provenance-safe inner loop. With no revision option, Git's complete dirty
+# tracked/untracked state is authoritative; positional paths are only
+# conservative hints and cannot hide other changes.
+tools/fast.sh
+tools/fast.sh --base main
+tools/fast.sh --range main..HEAD
+
+# Release gates. The normal and DEEP command lists remain the established,
+# fingerprinted sweeps; fast.sh does not replace either one.
+tools/sweep.sh
+DEEP=1 tools/sweep.sh
+
 # The UNMODIFIED equivalence gates, against the RUST image.
 IDF_IMAGE=esp32tap-rust:build tools/qemu_smoke.sh
 tools/run_harness.sh            # S8 (below) + -m "not net": S1-S7 + S6 x2 + encoders = 15
+
+# Mandatory normal-sweep Pi-parity reviewer gate (attacks A-G).
+env -C tools/qemu_scenarios python3 -m pytest test_reviewer_attacks.py -q -n 3
 
 # S8 alone — PLAN normal exit, on target. Lives OUTSIDE the committed harness
 # (which stays byte-identical to HEAD) and imports it as a library.
@@ -137,6 +189,90 @@ cd tools/qemu_scenarios && python3 -m pytest . -v
 make -C ../esp32/host test
 bash ../esp32/tools/qemu_harness/run.sh
 ```
+
+`tools/build_image.sh --recipe` fingerprints the exact build recipe: the
+Dockerfile's path, executable permission bits, and bytes plus the
+deny-by-default `.dockerignore` policy. Read-only snapshot sealing therefore
+does not change the recipe identity, while an executable-bit change does.
+Generated bundles, Cargo targets, and caches are outside that context.
+The wrapper probes the pinned IDF commit, verbose Espressif Rust compiler,
+`ldproxy` linker shim, esptool, target, and managed-component lock once when it
+creates the image. It removes that probe container, creates a separate
+no-override container from the stage image, and commits only the OCI label
+changes so the stage entrypoint, command, and environment remain intact.
+`ldproxy` is the relevant linker identity here because it is the linker Cargo is
+configured to invoke; the Xtensa linker it delegates to is not a replacement
+for that fact. `ldproxy` has no version-reporting CLI mode: version/help flags
+enter link mode and fail without linker arguments. The wrapper instead
+validates the exact `ldproxy 0.3.4` package and bin record in
+`$CARGO_HOME/.crates2.json`, requires PATH to resolve to that Cargo-installed
+binary, and records the SHA-256 of `$CARGO_HOME/bin/ldproxy` without executing
+it.
+
+`--check` performs one `docker image inspect` and never starts a container. It
+requires the current recipe label, the creation-time toolchain attestation,
+and an immutable `sha256:…` image ID, then emits the complete canonical
+toolchain record for either the production feature set (empty) or QEMU-test
+(`ble,net,qemu-test`). Both are release-profile builds. Keep the two identities
+straight: the recipe SHA-256 is not the Docker image ID. A changed recipe or
+component lock intentionally rejects the old image with a command to rebuild
+it; changing ordinary firmware source invalidates the artifact input digest,
+not the toolchain image.
+
+The supported setup is `tools/build_image.sh` followed by `tools/build.sh`; do
+not use an ad-hoc image with the same mutable tag. `tools/fast.sh` verifies the
+selected production or QEMU generation before starting a firmware gate. Exit
+20 means the expected public bundle symlink or its manifest is missing; exit 21
+means the public bundle exists but its declared input digest is stale. Either
+permits exactly one rebuild in that invocation, followed by verification. Exit
+22 (invalid) or 23 (internal failure) stops without trying to disguise the
+problem as staleness. To repair an ordinary source or recipe change explicitly,
+rebuild the image when the image check asks for it, then run `tools/build.sh`.
+Do not delete shared Cargo caches or hand-edit `.artifacts/`.
+
+### Fast-loop benchmark contract
+
+Timing acceptance is evaluated only from a canonical JSON record set:
+
+```bash
+python3 tools/benchmark_fast.py evaluate .bench/acceptance.json
+```
+
+The file contains `version`, the exact Task 0 `baseline_command`, an explicit
+`candidate_command`, and `samples`. The baseline is the exact Task 0 reviewer
+argv; the candidate is exactly `tools/fast.sh --base HEAD~1` from `esp32_rs/`;
+the host samples use the full repository-relative `program_core` Cargo argv.
+Every sample records its dataset, role, explicit argv array, commit SHA, start
+load averages, wall time, exit status, retry count, pair index, physical
+worktree, and artifact identity when one exists. Missing-provenance and host
+identity fields are explicitly null. A stale-provenance record names the
+retained bundle's canonical `manifest_sha256`: exactly 64 lowercase hexadecimal
+characters with no `sha256:` alias. It must remain stable within each
+production or QEMU-test cohort. Firmware artifact identities use the same
+single representation. JSON keys and types are exact, duplicate keys,
+non-finite numbers, numeric overflow, invalid Unicode, and non-canonical
+serialization are rejected, and the input is bounded to 4 MiB. The executable
+never interprets a shell command and never clears `/tmp/rustcargo`.
+
+Collect five direct missing-manifest rejections (exit 20) and five direct stale
+input-digest rejections (exit 21), ten host-only samples, then ten alternating
+warm baseline/candidate pairs. Collect three more cold pairs in six distinct
+detached worktrees. Each cold QEMU cache record must be exactly
+`/tmp/esp32tap-target-${sha256(real-worktree)[:12]}/qemu`, matching
+`tools/build.sh`, so all six caches are new and distinct; remove those
+worktrees only after recording their paths and results. The missing samples
+invoke the direct verifier against an absent expected public bundle link; the
+stale samples invoke it against the matching `production`/`build` or
+`qemu-test`/`build_qemu_test` public link. Each pair's starting one-minute loads
+must be within 20%. The evaluator uses the exact nearest-rank p95 and ordinary
+median and fails on an unexpected exit, any retry, a missing sample, or a
+reused cold path. Acceptance requires
+provenance-rejection p95 below 1 second, host p95 below 5 seconds, warm
+candidate firmware p95 below 30 seconds, and candidate median no more than half
+the broad baseline median, with all ten candidate runs passing without retry.
+The schema and a synthetic valid record set are executable documentation in
+`tools/test_benchmark_fast.py`. No timing claim is made here until the
+controlled Task 11 measurements pass this evaluator.
 
 `IDF_REF=v5.5.4` is a **hard requirement**, not hygiene: the
 `espressif/idf:release-v5.5` tag tracks a branch, and IDF commit `b70607c08b7`
@@ -214,7 +350,7 @@ reference/fallback and is not modified by this port); filed as a defect against
 it. Note what this says about the honest-limits table: Rust did not PREVENT
 this class — a test and a newtype did.
 
-Uncheckable by any compiler and carried entirely by the model, the 152 cases and
+Uncheckable by any compiler and carried entirely by the model, the 153 cases and
 the harness: relay entry/exit ordering, fail-closed on unknown feedback,
 `BOTH_CLOSED` as a latched fault in every mode, `BOTH_OPEN` as transit-only, the
 50 ms relay release settle window and the `clear_fault` preconditions, the
@@ -312,15 +448,14 @@ Not proven, and not claimed:
   127.0.0.1, and `espressif/mdns` drops any packet whose source is outside the
   interface's subnet before parsing it. The capture proves the announcement;
   the query/response path needs a real L2 network.
-* **The QEMU-test image is 838,560 bytes of the 2 MB factory partition (40%).**
-  TLS (mbedtls X.509 write + PEM + ECDSA) and mDNS are what moved it; the
-  factory partition is 2 MB (0x200000) in the custom table
-  `partitions_esp32tap.csv`, which sdkconfig.defaults selects by absolute path.
-  `tools/build.sh` parses the GENERATED partition table and fails the build if
-  the image does not fit. (Earlier figures of "79% of a 1 MB factory
-  partition" described the stock single-app table, which does not carry the
-  `storage` partition and is no longer what is flashed.) The **production image is
-  454,176 bytes (43%)** and contains neither feature: `net` is off there, and
+* **At `e50b31a`, a clean rebuild produced a QEMU-test image of 1,299,008
+  bytes in the 2 MiB factory partition (61%).**
+  TLS (mbedtls X.509 write + PEM + ECDSA) and mDNS are what moved it and the
+  headroom is not comfortable. `tools/build.sh` parses the generated partition
+  table and fails the build if the image does not fit. The custom 8 MB flash
+  layout has a 2 MiB factory partition plus a 1 MiB storage partition. The
+  **production image rebuilt at 473,520 bytes (22%)** and contains neither
+  feature: `net` and `ble` are off there, and
   `xtensa-esp32s3-elf-nm` on the two ELFs finds `httpd_ssl_start`, `mdns_init`
   and `mdns_service_add` in the qemu-test binary and **none of them** in the
   production one — `--gc-sections` drops them.
@@ -582,15 +717,19 @@ rewrites per 3-hour session, ~1.6 erases per block per session across the
 partition's 256 blocks — rather than left defaulted inside a block that claims to
 state every cost.
 
-`tools/sweep.sh` gained `records`, `storepers` and `storetorn`.
+`tools/sweep.sh` gained `records`, `storepers`, `storetorn`, and the mandatory
+`reviewer` gate.
 `test_store_persistence.py`
 was committed, passing, and invoked by NOTHING — the same hole
 `verify_harness_copy.py` was in — and it is the only gate that proves a record
 reaches real flash and survives a real SoC reset.
-`test_reviewer_attacks.py` is deliberately still not a gate, and the reason is
-written at the site: it is RED BY DESIGN (4 of its 7 fail on an untouched
-tree), a record of open defects in the safety/control tier rather than a
-regression check, and gating on it would train everyone to ignore the sweep.
+`test_reviewer_attacks.py` is also a normal, mandatory sweep gate. Its seven
+Pi-parity attacks cover persistent manual motion, Stop, bounded request-body
+handling, sticky physical-console takeover plus explicit resume, health-gated
+latched-fault recovery and rejection, and total incline conversion. The body
+gate uses a real timeout-refreshing peer (one byte every 400 ms) and proves that
+Stop remains reachable while profile, program-action, stored-load, and HRM
+POST routes share the sole HTTP worker.
 
 Not proven, and not claimed:
 
@@ -822,8 +961,9 @@ it needs a physical board, which does not exist yet.
 
 ## Dependencies
 
-**Device runtime — 3 direct, all Espressif:** `esp-idf-hal` 0.46.2,
-`esp-idf-sys` 0.37.2, plus our own `safety_core`. Build-dep `embuild` 0.33.
+**Device runtime:** Espressif's `esp-idf-hal` 0.46.2 and `esp-idf-sys` 0.37.2,
+plus the five local crates `safety_core`, `reqbudget`, `program_core`,
+`ble_core`, and `coach_core`. Build-dep `embuild` 0.33.
 
 **`esp-idf-svc` is deliberately excluded** — it drags in `serde`,
 `embedded-svc` and their tails, and its latest release pins `esp-idf-hal` ^0.45
@@ -831,10 +971,11 @@ it needs a physical board, which does not exist yet.
 (only one crate may link `esp_idf_hal`). Verified absent from the target graph.
 NVS, TLS and mDNS are all called directly through `esp-idf-sys`.
 
-**One managed (remote) ESP-IDF component: `espressif/mdns` ~1.8.0**, declared as
-a `[[package.metadata.esp-idf-sys.extra_components]] remote_component` in
-`esp32tap/Cargo.toml`. mDNS is not part of base ESP-IDF; the component manager
-resolves it (1.8.2 today, recorded in the generated `components_esp32s3.lock`).
+**Two managed (remote) ESP-IDF components:** `espressif/mdns` ~1.8.0 and
+`joltwallet/littlefs` ^1.14, each declared as an
+`[[package.metadata.esp-idf-sys.extra_components]] remote_component` in
+`esp32tap/Cargo.toml`. The generated `components_esp32s3.lock` currently pins
+them to 1.8.2 and 1.22.3 respectively.
 
 ### How the bindings decide what exists (read this before "the symbol is missing")
 

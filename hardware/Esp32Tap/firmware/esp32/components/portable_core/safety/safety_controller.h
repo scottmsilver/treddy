@@ -133,12 +133,16 @@ public:
     void set_tread_ok(bool value, int64_t now);
     void set_vbus_present_n(bool level_high);
     void tick(int64_t now);
-    // Clear a latched fault once the relay is proven released (N24).
-    // Advances due safety first; refuses, in order, not_proxy ->
-    // feedback_not_bypass (judged on the last OBSERVED sample, so UNKNOWN
-    // after a reset-class stop refuses) -> settling (a release under 50 ms
-    // ago, or a bypass sample taken before that deadline) -> not_latched.
-    bool clear_fault(int64_t now);
+    // Clear a latched fault once the relay is proven released (N24). The ONE
+    // fault-recovery path; it never enters Emulate. Advances due safety
+    // first; refuses, in order, not_proxy -> feedback_not_bypass (judged on
+    // the last OBSERVED sample, so UNKNOWN after a reset-class stop refuses)
+    // -> settling (a release under 50 ms ago, or a bypass sample taken before
+    // that deadline) -> bypass_not_qualified (the bypass run begun after the
+    // last release has not been seen by a later sample to hold for
+    // RELAY_FEEDBACK_STABLE_US) -> tread_not_ok -> console_not_fresh ->
+    // uart_not_idle_low (emulate entry's own health) -> not_latched.
+    bool clear_fault(int64_t now, bool uart_idle_low);
     // FORK EXTENSION — not in safety_model.py (documented in
     // PROVENANCE.md): zero commanded motion without touching mode,
     // lease, relay, or feedback state. Called when EmulationCycle's
@@ -166,6 +170,7 @@ private:
     bool relay_settling(int64_t now) const;
     bool feedback_sampled_after_settle() const;
     void deassert_relay(int64_t now);
+    void break_bypass_run();
     void release_lease(bool log);
     void reset_class_stop(std::string_view reason, int64_t now);
 
@@ -197,6 +202,12 @@ private:
     // When feedback_ was last OBSERVED; empty while it is UNKNOWN. Lets
     // clear_fault reject a bypass reading cached from before a release.
     std::optional<int64_t> feedback_observed_at_{};
+    // Start of the current unbroken run of OBSERVED bypass samples, and
+    // whether a later sample has seen it hold for RELAY_FEEDBACK_STABLE_US.
+    // Broken by any non-bypass sample, a relay release edge and a reset-class
+    // stop. Read only by clear_fault.
+    std::optional<int64_t> bypass_since_{};
+    bool bypass_qualified_ = false;
 
     bool lease_valid_ = false;
     ConnectionIdentity lease_owner_{};

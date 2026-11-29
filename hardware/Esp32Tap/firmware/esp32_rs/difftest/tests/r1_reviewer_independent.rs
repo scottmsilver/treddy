@@ -400,7 +400,7 @@ enum Op {
     TreadOk { v: bool, now: i64 },
     Vbus { hi: bool },
     Tick { now: i64 },
-    ClearFault { now: i64 },
+    ClearFault { now: i64, idle_low: bool },
     Emergency { which: usize, now: i64 },
     Watchdog { now: i64 },
     Reset { which: usize, now: i64 },
@@ -522,7 +522,12 @@ fn gen_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
                 },
                 // precor-9_3x-3yk. Takes the old Tick slot so the RNG stream,
                 // and with it every other op in these sequences, is unchanged.
-                _ => Op::ClearFault { now },
+                // `idle_low` is derived from `now`, not drawn, for the same
+                // reason: an extra draw would shift the stream.
+                _ => Op::ClearFault {
+                    now,
+                    idle_low: now % 7 != 0,
+                },
             },
             _ => Op::Tick { now },
         };
@@ -623,9 +628,9 @@ fn step(r: &mut SafetyController, c: &mut CppController, op: &Op) -> Result<(), 
             c.tick(now);
             (0, 0)
         }
-        Op::ClearFault { now } => (
-            r.clear_fault(Micros::new(now)) as i64,
-            c.clear_fault(now) as i64,
+        Op::ClearFault { now, idle_low } => (
+            r.clear_fault(Micros::new(now), idle_low) as i64,
+            c.clear_fault(now, idle_low) as i64,
         ),
         Op::Emergency { which, now } => {
             r.emergency_stop(REASONS[which], Micros::new(now));

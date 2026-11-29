@@ -1,10 +1,19 @@
-# Esp32Tap firmware plan (ESP-IDF port of cpp/protocol + cpp/engine)
+# Esp32Tap firmware plan (historical architecture plus normative safety rules)
 
-**Status: HOLD.** `safety_model.py` is an executable host reference contract,
-not production ESP-IDF firmware. No Emulate-capable binary exists yet, and no
-repository test substitutes for contact-measured bench evidence. Do not submit
-an order, pay, connect this board to the treadmill, or represent it as safe to
-operate on the strength of the host model.
+**Status: SUPERSEDED IN PART, STILL HOLD FOR UNATTENDED TREADMILL USE.** The
+platform and ON-MCU/OFF-DEVICE split below describe the earlier C++ design. The
+active implementation is Rust under `esp32_rs/`. The production/default build
+is the safety controller without `net` or `ble`; the full application tier
+runs in the QEMU-test build and in the hardware images (`build_hw`, and
+`build_hw_proxy` with relay energisation compiled out for first treadmill
+contact). The safety envelope, relay ordering, watchdog requirements, and
+bench-evidence requirements in this document remain normative.
+
+No repository test substitutes for contact-measured bench evidence. Do not
+represent this board as safe to operate until the open safety attacks and the
+hardware gates are closed. See
+`esp32_rs/2026-07-30-independent-firmware-audit.md` for the build status as of
+that audit (it predates the hardware images).
 
 Platform: **ESP-IDF 5.x, C++20, `-fno-exceptions -fno-rtti`** — matching the
 existing `cpp/` style so `kv_protocol`, `mode_state` and `emulation_engine`
@@ -209,6 +218,11 @@ commands zero, deasserts relay and TX enables, and releases ownership.
 Reconnect begins unowned at zero and must explicitly acquire a new generation.
 The on-device executor owns a non-network lease; RF loss does not end or
 silently transfer it, but local safety events, reset, and WDT do.
+The controller's 4 s deadline is unconditional. Its only renewer besides an
+accepted command is `heartbeat`, which the application tier calls for the HTTP
+owner once a second while at least one `/ws` client is connected
+(`control::keep_http_lease`, bd precor-9_3x-3yk): the belt keeps running while
+the app is there, and a manual command with no app connected still expires.
 
 Every public operation carrying a monotonic timestamp advances all due lease,
 console-freshness, and transition deadlines before it may consume or mutate
@@ -291,16 +305,43 @@ later latches, so a welded contact is still caught within 50 ms of the stop. A
 stop that finds RELAY_CMD already low opens no window, and `BOTH_CLOSED`
 latches inside the window too.
 
-A latched fault is cleared only by an explicit `clear_fault`. Like every
-operation it first advances due deadlines; then it succeeds only in Proxy,
-with the last OBSERVED feedback sample reporting bypass (the unknown feedback
-after a reset refuses), outside the release settle window, and with that
-bypass sample itself taken at or after the settle deadline of the last
-release (a reading cached from before the release, or taken while the
-contacts were still moving, proves nothing). It records `fault_cleared`, or
-`fault_clear_refused:` with `not_proxy`, `feedback_not_bypass`, `settling` or
-`not_latched`, checked in that order. A welded or otherwise non-bypass relay
-therefore stays latched.
+A latched fault is cleared only by an explicit `clear_fault`, the ONE
+fault-recovery path; no motion command, Start or Resume acknowledges a fault,
+and clearing never enters Emulate (the next command does, through every entry
+precondition). The application reaches it only through `POST /api/reset`.
+Like every operation it first advances due deadlines; if that fires a stop,
+the clear returns false and the stop is its only record. Otherwise it refuses,
+in this order, with `fault_clear_refused:<reason>`:
+
+1. `not_proxy` — not in Proxy, or RELAY_CMD or TX enable asserted;
+2. `feedback_not_bypass` — the last OBSERVED feedback sample is not bypass
+   (the unknown feedback after a reset refuses; a welded contact stays
+   latched);
+3. `settling` — inside the release settle window, or the bypass sample was
+   taken before the settle deadline of the last release (a reading cached
+   from before the release, or taken while the contacts were still moving,
+   proves nothing);
+4. `bypass_not_qualified` — the contacts have not been seen at rest for the
+   1 ms stable interval: the current unbroken run of bypass samples must have
+   begun strictly after the last release (a release edge, any non-bypass
+   sample and a reset-class stop all break the run, and a sample timestamped
+   at the release — including one supplied to the call whose own deadline
+   pass released the relay — cannot start one) and a later sample in the same
+   run must have been taken at least 1 ms after its first. Elapsed time alone
+   never qualifies it;
+5. `tread_not_ok`, `console_not_fresh`, `uart_not_idle_low` — emulate entry's
+   own health, so a fault is never acknowledged while the machine it protects
+   is unhealthy;
+6. `not_latched`.
+
+Otherwise it clears the latch and records `fault_cleared`.
+
+Known limit, kept for parity with the model: `connect` takes no clock, so the
+owner-supersession stop records its release at t=0. That release opens no
+settle window at any real time — a lingering contact after a supersession
+latches (fail-closed) — and conditions 3 and 4 measure from t=0. The run is
+still broken at that release edge, so a clear after a supersession still
+needs two bypass samples taken after it, at least 1 ms apart.
 
 The production acceptance test must perform at least 1,000 normal entry/exit
 cycles and observe MOT6 plus actual K1 contacts. It rejects a byte/frame splice

@@ -3,7 +3,7 @@
 //! executable contract).
 //!
 //! Every method mirrors its Python namesake and every event string is
-//! byte-identical, so the 60 vectors assert the same sequences in all three
+//! byte-identical, so the 61 vectors assert the same sequences in all three
 //! implementations.
 //!
 //! # What the type system does here that C++ could not
@@ -334,6 +334,13 @@ pub struct SafetyController {
     /// When `feedback` was last OBSERVED; `None` while it is UNKNOWN. Lets
     /// `clear_fault` reject a bypass reading cached from before a release.
     feedback_observed_at: Option<Micros>,
+    /// Start of the current unbroken run of OBSERVED bypass samples, and
+    /// whether a later sample has seen it hold for `RELAY_FEEDBACK_STABLE_US`
+    /// (N24). Broken by any non-bypass sample, by a relay release edge and by
+    /// a reset-class stop, so a qualified run is always one observed after
+    /// the last release. Read only by `clear_fault`.
+    bypass_since: Option<Micros>,
+    bypass_qualified: bool,
 
     lease: Option<Lease>,
 
@@ -413,6 +420,8 @@ impl SafetyController {
             last_frame_at: None,
             relay_released_at: None,
             feedback_observed_at: None,
+            bypass_since: None,
+            bypass_qualified: false,
             lease: None,
             active: [None; MAX_ACTIVE_CONNECTIONS],
             active_count: 0,
@@ -626,6 +635,15 @@ impl SafetyController {
             .iter()
             .flatten()
             .any(|a| a == c)
+    }
+
+    /// Read-only connection observation for integration diagnostics.
+    ///
+    /// Ownership is a separate fact (`owner()`); a failed acquisition can be
+    /// connected without owning, which is exactly the state transactional
+    /// application rollback must remove.
+    pub fn is_connected(&self, connection: &ConnectionIdentity) -> bool {
+        self.is_active(connection)
     }
 
     fn retain_active<F: Fn(&ConnectionIdentity) -> bool>(&mut self, keep: F) {
@@ -1087,6 +1105,29 @@ impl SafetyController {
         let feedback = feedback_from_gpio(nc_high, no_high);
         self.feedback = feedback;
         self.feedback_observed_at = Some(now);
+        if feedback == Feedback::Bypass {
+            match self.bypass_since {
+                // A run starts only on a sample taken strictly AFTER the last
+                // release. The due-safety pass at the top of this call may
+                // itself have just released the relay, and the sample the
+                // caller supplied was read before that release happened.
+                None if self.relay_released_at.map_or(true, |r| now > r) => {
+                    self.bypass_since = Some(now);
+                    self.bypass_qualified = false;
+                }
+                None => {}
+                Some(since) if !self.bypass_qualified && now >= since => {
+                    // Signed ordering proves a non-negative mathematical
+                    // delta; bit-equivalent unsigned subtraction represents
+                    // its entire i64 input domain without overflow.
+                    let elapsed = (now.get() as u64).wrapping_sub(since.get() as u64);
+                    self.bypass_qualified = elapsed >= RELAY_FEEDBACK_STABLE_US.get() as u64;
+                }
+                Some(_) => {}
+            }
+        } else {
+            self.break_bypass_run();
+        }
         if feedback == Feedback::BothClosed {
             // BOTH_CLOSED is an immediate latched fault in EVERY mode (N21).
             self.fault_latched = true;
@@ -1163,22 +1204,38 @@ impl SafetyController {
     fn deassert_relay(&mut self, now: Micros) {
         if self.relay_cmd.get() {
             self.relay_released_at = Some(now);
+            self.break_bypass_run();
         }
         self.relay_cmd = RelayCmd(false);
     }
 
-    /// Clear a latched fault once the relay is PROVEN released (N24).
+    fn break_bypass_run(&mut self) {
+        self.bypass_since = None;
+        self.bypass_qualified = false;
+    }
+
+    /// Clear a latched fault once the relay is PROVEN released (N24). The ONE
+    /// fault-recovery path; it never enters Emulate (that is a separate
+    /// `request_emulate` with its own preconditions).
     ///
     /// Advances due safety first (N7); when that reports handled (a stop
     /// fired) it returns false and the stop is its only record. Then the
     /// refusals, in this NORMATIVE order: not_proxy -> feedback_not_bypass ->
-    /// settling -> not_latched. `feedback_not_bypass` is judged on the last
-    /// OBSERVED sample, so UNKNOWN after a reset-class stop refuses, and a
-    /// welded or otherwise non-bypass relay stays latched. `settling` covers
-    /// both a release less than `RELAY_RELEASE_SETTLE_US` ago and a bypass
-    /// sample taken before that deadline (cached from before the release, or
-    /// from a contact still bouncing).
-    pub fn clear_fault(&mut self, now: Micros) -> bool {
+    /// settling -> bypass_not_qualified -> tread_not_ok -> console_not_fresh
+    /// -> uart_not_idle_low -> not_latched.
+    ///
+    /// * `feedback_not_bypass` is judged on the last OBSERVED sample, so
+    ///   UNKNOWN after a reset-class stop refuses, and a welded or otherwise
+    ///   non-bypass relay stays latched.
+    /// * `settling` covers both a release less than `RELAY_RELEASE_SETTLE_US`
+    ///   ago and a bypass sample taken before that deadline (cached from
+    ///   before the release, or from a contact still bouncing).
+    /// * `bypass_not_qualified`: the bypass run, begun after the last release,
+    ///   has not yet been seen by a later sample to hold for
+    ///   `RELAY_FEEDBACK_STABLE_US`. One sample is not proof.
+    /// * the three health refusals are emulate entry's own, so a fault is
+    ///   never acknowledged while the machine it protects is unhealthy.
+    pub fn clear_fault(&mut self, now: Micros, uart_idle_low: bool) -> bool {
         if self.enforce_due_safety(now) {
             return false;
         }
@@ -1192,6 +1249,22 @@ impl SafetyController {
         }
         if self.relay_settling(now) || !self.feedback_sampled_after_settle() {
             self.push_event("fault_clear_refused:settling");
+            return false;
+        }
+        if self.bypass_since.is_none() || !self.bypass_qualified {
+            self.push_event("fault_clear_refused:bypass_not_qualified");
+            return false;
+        }
+        if !self.tread_ok.get() {
+            self.push_event("fault_clear_refused:tread_not_ok");
+            return false;
+        }
+        if !self.console_is_fresh(now) {
+            self.push_event("fault_clear_refused:console_not_fresh");
+            return false;
+        }
+        if !uart_idle_low {
+            self.push_event("fault_clear_refused:uart_not_idle_low");
             return false;
         }
         if !self.fault_latched {
@@ -1447,6 +1520,7 @@ impl SafetyController {
         self.last_frame_at = None;
         self.feedback = Feedback::Unknown;
         self.feedback_observed_at = None;
+        self.break_bypass_run();
         self.usb_pullup_enabled = false;
     }
 }

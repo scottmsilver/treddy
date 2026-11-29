@@ -1,3 +1,12 @@
+# partitions_esp32tap.csv — Esp32Tap 8 MB module (ESP32-S3-WROOM-1-N8).
+#
+# The module really is 8 MB; the old default table (single 1 MB factory
+# app on a 2 MB-configured flash) was a config bug (see PLAN.md dated
+# note). The native server tier needs ~2 MB of app (wifi + lwip +
+# mbedtls + httpd + mdns) plus a dedicated LittleFS data partition
+# (`storage`, net/store.rs) for program/run/workout history and the
+# per-device TLS cert.
+#
 # Name,    Type, SubType,  Offset,   Size,     Flags
 nvs,       data, nvs,      0x9000,   0x6000,
 phy_init,  data, phy,      0xf000,   0x1000,

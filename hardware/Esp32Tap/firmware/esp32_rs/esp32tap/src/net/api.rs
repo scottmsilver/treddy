@@ -137,6 +137,30 @@ pub(crate) fn respond_and_close(
 pub(crate) const PROXY_ONLY_BODY: &[u8] =
     br#"{"ok":false,"error":"this board only listens (proxy-only build); use the treadmill console"}"#;
 
+/// The body length declared on a live IDF request.
+pub(crate) fn request_content_len(req: *mut sys::httpd_req_t) -> usize {
+    // SAFETY: reading a scalar field of the live request.
+    unsafe { (*req).content_len }
+}
+
+/// Reject a body on an endpoint whose contract has no body.
+///
+/// The read-side shutdown is load-bearing: returning after an ordinary
+/// response lets IDF purge the unread body on the sole HTTP worker, and a peer
+/// can keep that purge alive forever by sending one byte before each receive
+/// timeout. Empty requests preserve their existing endpoint behavior.
+pub(crate) fn reject_unexpected_body(req: *mut sys::httpd_req_t) -> bool {
+    if request_content_len(req) == 0 {
+        return false;
+    }
+    respond_and_close(
+        req,
+        c"400 Bad Request",
+        br#"{"ok":false,"error":"request body not allowed"}"#,
+    );
+    true
+}
+
 pub(crate) fn respond(
     req: *mut sys::httpd_req_t,
     status: &core::ffi::CStr,
@@ -174,8 +198,7 @@ pub(crate) fn read_body(
 /// array-typed `read_body` above is kept because a dozen call sites read better
 /// with it, and it is now a one-line delegation rather than a duplicate.
 pub(crate) fn read_body_into(req: *mut sys::httpd_req_t, out: &mut [u8]) -> Option<usize> {
-    // SAFETY: reading a scalar field of a live request.
-    let declared = unsafe { (*req).content_len };
+    let declared = request_content_len(req);
 
     // ADMISSION FIRST — nothing is read before the budget says yes.
     let lease = match reqbudget::admit(declared) {
@@ -191,7 +214,10 @@ pub(crate) fn read_body_into(req: *mut sys::httpd_req_t, out: &mut [u8]) -> Opti
                     br#"{"ok":false,"error":"server busy"}"#,
                 ),
             };
-            respond(req, status, body);
+            // No byte was consumed, so close the read side with the response;
+            // otherwise IDF purges the rejected body with only a per-recv
+            // timeout and a dribbler can retain the sole worker indefinitely.
+            respond_and_close(req, status, body);
             return None;
         }
     };
@@ -199,7 +225,7 @@ pub(crate) fn read_body_into(req: *mut sys::httpd_req_t, out: &mut [u8]) -> Opti
     // stack buffer, so `declared` can never exceed `out`.
     if declared > out.len() {
         drop(lease);
-        respond(
+        respond_and_close(
             req,
             c"413 Payload Too Large",
             br#"{"ok":false,"error":"body too large"}"#,
@@ -226,7 +252,7 @@ pub(crate) fn read_body_into(req: *mut sys::httpd_req_t, out: &mut [u8]) -> Opti
         };
         if n <= 0 {
             drop(lease);
-            respond(
+            respond_and_close(
                 req,
                 c"400 Bad Request",
                 br#"{"ok":false,"error":"short body"}"#,
@@ -394,6 +420,13 @@ pub(crate) fn parse_key_str(body: &[u8], key: &[u8], out: &mut [u8]) -> Option<u
 ///
 /// SAFETY: `req` is live for the call; nothing derived from it is retained.
 unsafe extern "C" fn status_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    status_impl(req)
+}
+
+fn status_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    if reject_unexpected_body(req) {
+        return sys::ESP_OK;
+    }
     let mut buf = [0u8; STATUS_BUF];
     let n = render_status(&mut buf, "");
     respond(req, c"200 OK", &buf[..n])
@@ -606,7 +639,6 @@ unsafe extern "C" fn motion_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_
         // no opinion about safety at all.
         control::command(&mut g, Surface::Http, sp, inc, now)
     };
-
     match outcome {
         // ANSWER WITH THE STATE, not with `{"ok":true}`. The app types
         // `setSpeed`/`setIncline` as returning a full `StatusMessage` (the Pi
@@ -632,10 +664,11 @@ unsafe extern "C" fn motion_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_
             c"409 Conflict",
             br#"{"ok":false,"error":"a program owns the belt; pause or stop it first"}"#,
         ),
+        Err(control::Reject::ExecutorInhibited) => respond(req, c"409 Conflict", br#"{"ok":false,"error":"program executor is safety-paused; explicit resume required"}"#),
         // The controller refused — clamp violation, wrong mode, or a latched
         // fault. It has already recorded WHY in the audit ring; the handler
         // does not second-guess or paraphrase it.
-        Err(control::Reject::Refused) => respond(
+        Err(control::Reject::Refused | control::Reject::ExitInProgress) => respond(
             req,
             c"409 Conflict",
             br#"{"ok":false,"error":"rejected by safety controller"}"#,

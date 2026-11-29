@@ -127,15 +127,22 @@ pub const fn may_start_program() -> bool {
 }
 
 /// Why a command could not be issued. Maps onto an HTTP status so a handler
-/// cannot invent a fourth outcome.
+/// cannot invent a different outcome.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reject {
+    /// A safety ownership loss suspended the background executor. Only a
+    /// future explicit Start/Resume transaction may clear this interlock.
+    ExecutorInhibited,
     /// The other surface holds the lease. While a program runs, the executor
     /// owns the belt and a manual command is refused rather than fighting it.
     NotOwner,
     /// The controller refused the motion: out of clamp, or a latched fault.
     /// It has already recorded WHY in the audit ring.
     Refused,
+    /// A gap-safe normal exit is already in progress. Start/Resume must wait
+    /// for it to finish; interrupting it would strand the new program after
+    /// the old exit releases the relay and lease.
+    ExitInProgress,
     /// `i64` generations exhausted. Unreachable (2^63 commands) and still
     /// handled, because unreachable is not the same as cannot-panic under
     /// `panic = "abort"`.
@@ -163,7 +170,12 @@ fn hold_lease(
     g: &mut Guarded,
     surface: Surface,
     now: Micros,
+    allow_inhibited_executor: bool,
 ) -> Result<ConnectionIdentity, Reject> {
+    if surface == Surface::Executor && g.executor_inhibited && !allow_inhibited_executor {
+        return Err(Reject::ExecutorInhibited);
+    }
+
     // Still ours? Reuse it. This is the branch that keeps a running program
     // from relay-cycling the treadmill once a second — see the module header.
     if let Some(id) = owner(g, surface).identity() {
@@ -206,8 +218,93 @@ pub fn command(
     if PROXY_ONLY {
         return Err(Reject::ProxyOnly);
     }
-    let id = hold_lease(g, surface, now)?;
+    let id = hold_lease(g, surface, now, false)?;
     command_as(g, surface, &id, speed, incline, now)
+}
+
+/// Start/Resume-only executor command.
+///
+/// The sticky inhibit is deliberately *tested through*, not cleared first.
+/// The surrounding transaction clears it only after every plan command has
+/// been accepted. Keeping this bypass private to a Start/Resume command
+/// prevents an ordinary executor tick from reopening the acquisition window.
+///
+/// It does NOT acknowledge a latched relay fault: that is `POST /api/reset`
+/// (`SafetyController::clear_fault`) and nothing else, so a Start against a
+/// latched fault is refused like any other entry.
+pub fn command_program_entry(
+    g: &mut Guarded,
+    speed: SpeedTenths,
+    incline: InclineHalfPct,
+    now: Micros,
+) -> Result<(), Reject> {
+    if PROXY_ONLY {
+        return Err(Reject::ProxyOnly);
+    }
+    // An exiting controller still owns the executor lease, so
+    // `command_motion` alone would accept. That is not a safe entry: the
+    // already-committed exit will subsequently open K1 and release the lease.
+    // Refuse before `hold_lease` so this outcome mutates no owner state and
+    // never cancels or short-circuits the fail-safe exit choreography.
+    if matches!(
+        g.controller.mode(),
+        SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback
+    ) {
+        return Err(Reject::ExitInProgress);
+    }
+    let id = hold_lease(g, Surface::Executor, now, true)?;
+    command_as(g, Surface::Executor, &id, speed, incline, now)
+}
+
+/// Remove any executor ownership created by a failed Start/Resume attempt.
+///
+/// This touches no other surface: a failed program acquisition must not leave
+/// a hidden owner, but neither may it disconnect an unrelated manual owner.
+pub fn rollback_program_entry(g: &mut Guarded, now: Micros) {
+    let Some(id) = owner(g, Surface::Executor).identity() else {
+        return;
+    };
+    let owns = g.controller.owner() == Some(id);
+    if owns && g.controller.mode() == SafeMode::Emulating {
+        let _ = command_as(
+            g,
+            Surface::Executor,
+            &id,
+            SpeedTenths::ZERO,
+            InclineHalfPct::ZERO,
+            now,
+        );
+    }
+    // `disconnect` removes the active identity even when it is not the lease
+    // owner. That non-owner case is the ownership-conflict hole: connect
+    // succeeded, acquire failed, and the attempted identity otherwise stayed
+    // active forever. If it DOES own (including a partially entered transfer),
+    // disconnect is the immediate fail-safe release rather than a delayed
+    // normal exit.
+    let _ = g.controller.disconnect(&id, now);
+    owner_mut(g, Surface::Executor).current = None;
+    g.apply_outputs();
+}
+
+#[cfg(feature = "qemu-test")]
+pub struct ProgramOwnerDebug {
+    pub generation: i64,
+    pub current: bool,
+    pub active: bool,
+    pub owns: bool,
+}
+
+/// QEMU-only observation of transaction cleanup; never part of production.
+#[cfg(feature = "qemu-test")]
+pub fn program_owner_debug(g: &Guarded) -> ProgramOwnerDebug {
+    let owner = owner(g, Surface::Executor);
+    let id = owner.identity();
+    ProgramOwnerDebug {
+        generation: owner.generation,
+        current: id.is_some(),
+        active: id.is_some_and(|id| g.controller.is_connected(&id)),
+        owns: id.is_some_and(|id| g.controller.owner() == Some(id)),
+    }
 }
 
 /// The motion + auto-emulate choreography for an identity that ALREADY owns
@@ -265,6 +362,16 @@ fn command_as(
             // nonzero speed commanded, which is exactly this case.
             let _ = g.controller.command_motion(&id, speed, incline, now);
             logi!("control: {} auto-entered emulate", surface_name(surface));
+        } else {
+            // `command_motion` accepted an application value, but Proxy means
+            // it cannot reach the motor. Keep the advertised command as
+            // truthful as the result: roll it back through the same owner and
+            // report the rejected entry to the caller.
+            let _ = g
+                .controller
+                .command_motion(&id, SpeedTenths::ZERO, InclineHalfPct::ZERO, now);
+            g.apply_outputs();
+            return Err(Reject::Refused);
         }
     }
 
@@ -338,7 +445,16 @@ pub fn release(g: &mut Guarded, surface: Surface, now: Micros) -> bool {
         // only zeroes commanded motion and releases ownership. The audit line
         // reads `emergency:owner_disconnect`, which is the honest description
         // of what happened: the owner went away.
-        SafeMode::Proxy => g.controller.disconnect(&id, now),
+        //
+        // An ENTRY still in flight is aborted the same way. `request_normal_exit`
+        // refuses outside Emulating and does not cancel the entry, so a Stop or
+        // a reset during the entry gap used to answer as done while the
+        // transfer went on to complete, carrying the motion commanded before
+        // the Stop to the motor (codex, merge review). The disconnect is the
+        // fail-safe abort: zero, relay off, TX off, lease released.
+        SafeMode::Proxy | SafeMode::EntryWaitGap | SafeMode::EntryWaitFeedback => {
+            g.controller.disconnect(&id, now)
+        }
         _ => g.controller.request_normal_exit(&id, now),
     };
     g.apply_outputs();
@@ -427,8 +543,8 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
         // controller is in Proxy, so zeroing unconditionally would let a STOP
         // START A RELAY TRANSFER — for a belt this device is not even driving,
         // since in Proxy the motor is the console's. `release` below already
-        // zeroes commanded motion on that path (`disconnect`), so the
-        // post-condition holds either way.
+        // zeroes commanded motion on that path and during an entry still in
+        // flight (`disconnect`), so the post-condition holds either way.
         if g.controller.mode() == SafeMode::Emulating {
             let inc = g.controller.incline_half_percent();
             let _ = command_as(g, surface, &id, SpeedTenths::ZERO, inc, now);

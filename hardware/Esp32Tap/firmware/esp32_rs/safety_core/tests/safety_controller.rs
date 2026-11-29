@@ -1,4 +1,4 @@
-//! Port of `host/tests/test_safety_controller.cpp` — 60 cases, 1:1 by name.
+//! Port of `host/tests/test_safety_controller.cpp` — 61 cases, 1:1 by name.
 //!
 //! Each case also names its counterpart in
 //! `hardware/Esp32Tap/tests/test_firmware_safety_model.py`; the numeric
@@ -100,12 +100,18 @@ fn owner_disconnect_immediate_non_owner_disconnect_ignored() {
     let mut c = connected_controller(&owner);
     assert!(c.connect(&other));
     enter_emulate(&mut c, &owner, Micros::ZERO);
+    assert!(c.command_motion(&owner, tenths(30), half(4), ms(200)));
 
     assert!(!c.disconnect(&other, ms(500)));
     assert_eq!(c.mode(), SafeMode::Emulating);
+    assert_eq!(c.owner(), Some(owner));
+    assert_eq!(c.speed_tenths(), tenths(30));
+    assert_eq!(c.incline_half_percent(), half(4));
     assert!(c.disconnect(&owner, ms(600)));
     assert_eq!(c.mode(), SafeMode::Proxy);
     assert!(c.owner().is_none());
+    assert_eq!(c.speed_tenths(), tenths(0));
+    assert_eq!(c.incline_half_percent(), half(0));
     assert!(!c.relay_cmd().get());
     assert!(!c.tx_enable().get());
     assert_eq!(last_event(&c), "emergency:owner_disconnect");
@@ -214,6 +220,7 @@ fn reset_and_watchdog_matrix_always_returns_hardware_to_proxy() {
             let owner = identity(source, 17, 1);
             let mut c = connected_controller(&owner);
             enter_emulate(&mut c, &owner, Micros::ZERO);
+            assert!(c.command_motion(&owner, tenths(30), half(4), ms(500)));
 
             if watchdog {
                 c.watchdog_stall(us(S));
@@ -223,6 +230,8 @@ fn reset_and_watchdog_matrix_always_returns_hardware_to_proxy() {
 
             assert_eq!(c.mode(), SafeMode::Proxy);
             assert!(c.owner().is_none());
+            assert_eq!(c.speed_tenths(), tenths(0));
+            assert_eq!(c.incline_half_percent(), half(0));
             assert!(!c.relay_cmd().get());
             assert!(!c.tx_enable().get());
         }
@@ -924,11 +933,15 @@ fn emergency_paths_never_wait_for_a_gap() {
         let owner = default_identity();
         let mut c = connected_controller(&owner);
         enter_emulate(&mut c, &owner, Micros::ZERO);
+        assert!(c.command_motion(&owner, tenths(30), half(4), ms(200)));
         let before = c.event_count();
 
         c.emergency_stop(reason, ms(500));
 
         assert_eq!(c.mode(), SafeMode::Proxy);
+        assert!(c.owner().is_none());
+        assert_eq!(c.speed_tenths(), tenths(0));
+        assert_eq!(c.incline_half_percent(), half(0));
         assert!(!c.relay_cmd().get());
         assert!(!c.tx_enable().get());
         for i in before..c.event_count() {
@@ -1089,28 +1102,28 @@ fn clear_fault_refuses_until_proxy_bypass_and_settled() {
     let mut c = connected_controller(&owner);
     enter_emulate(&mut c, &owner, Micros::ZERO);
 
-    assert!(!c.clear_fault(ms(200)));
+    assert!(!c.clear_fault(ms(200), true));
     assert_eq!(last_event(&c), "fault_clear_refused:not_proxy");
     assert_eq!(c.mode(), SafeMode::Emulating);
 
     fb(&mut c, false, false, ms(300)); // BOTH_CLOSED: latch + release
     assert!(c.fault_latched());
-    assert!(!c.clear_fault(ms(310)));
+    assert!(!c.clear_fault(ms(310), true));
     assert_eq!(last_event(&c), "fault_clear_refused:feedback_not_bypass");
     fb(&mut c, false, true, ms(320));
-    assert!(!c.clear_fault(ms(300) + RELAY_RELEASE_SETTLE_US - us(1)));
+    assert!(!c.clear_fault(ms(300) + RELAY_RELEASE_SETTLE_US - us(1), true));
     assert_eq!(last_event(&c), "fault_clear_refused:settling");
     assert!(c.fault_latched());
 
     // A welded contact keeps the latch.
     fb(&mut c, true, false, ms(400));
-    assert!(!c.clear_fault(ms(450)));
+    assert!(!c.clear_fault(ms(450), true));
     assert_eq!(last_event(&c), "fault_clear_refused:feedback_not_bypass");
     assert!(c.fault_latched());
 
     // After a reset-class stop the feedback is UNKNOWN until sampled.
     c.reset(ms(500), "reset");
-    assert!(!c.clear_fault(ms(600)));
+    assert!(!c.clear_fault(ms(600), true));
     assert_eq!(last_event(&c), "fault_clear_refused:feedback_not_bypass");
     assert!(c.fault_latched());
 
@@ -1123,7 +1136,7 @@ fn clear_fault_refuses_until_proxy_bypass_and_settled() {
     c2.tick(ms(110)); // entry_feedback_timeout: latch + release at 110 ms
     assert!(c2.fault_latched());
     assert_eq!(c2.feedback(), Feedback::Bypass); // the stale t=0 sample
-    assert!(!c2.clear_fault(ms(110) + RELAY_RELEASE_SETTLE_US));
+    assert!(!c2.clear_fault(ms(110) + RELAY_RELEASE_SETTLE_US, true));
     assert_eq!(last_event(&c2), "fault_clear_refused:settling");
     assert!(c2.fault_latched());
 }
@@ -1139,19 +1152,159 @@ fn clear_fault_after_settled_bypass_restores_emulate_entry() {
     assert!(c.fault_latched());
 
     // A bypass sample inside the settle window is not yet proof of release.
-    assert!(!c.clear_fault(ms(360)));
+    assert!(!c.clear_fault(ms(360), true));
     assert_eq!(last_event(&c), "fault_clear_refused:settling");
     // A sample AT the settle deadline is (the deadline is outside the window).
     fb(&mut c, false, true, ms(300) + RELAY_RELEASE_SETTLE_US);
-    assert!(c.clear_fault(ms(300) + RELAY_RELEASE_SETTLE_US));
+    assert!(c.clear_fault(ms(300) + RELAY_RELEASE_SETTLE_US, true));
     assert_eq!(last_event(&c), "fault_cleared");
     assert!(!c.fault_latched());
-    assert!(!c.clear_fault(ms(360)));
+    assert!(!c.clear_fault(ms(360), true));
     assert_eq!(last_event(&c), "fault_clear_refused:not_latched");
 
     assert!(c.acquire(&owner, ms(400)));
     c.observe_console_bytes(b"[hmph:0000]", ms(400));
     assert!(c.request_emulate(&owner, ms(400), true));
+}
+
+// The ONE fault-recovery design (precor-9_3x-3yk + the health gating and
+// observed-run qualification of the earlier recovery-entry draft): the bypass
+// run must be begun after the last release and SEEN by a later sample to hold
+// for the stable interval, and the machine must pass emulate entry's own
+// health checks. Clearing never enters emulate.
+// py: test_clear_fault_needs_a_qualified_bypass_run_and_a_healthy_machine
+#[test]
+fn clear_fault_needs_a_qualified_bypass_run_and_a_healthy_machine() {
+    let owner = default_identity();
+    // Latched by BOTH_CLOSED at 300 ms, which also released K1; console
+    // fresh at 400 ms, past the settle deadline.
+    let latched = || {
+        let mut c = connected_controller(&owner);
+        enter_emulate(&mut c, &owner, Micros::ZERO);
+        fb(&mut c, false, false, ms(300));
+        assert!(c.fault_latched());
+        c.observe_console_bytes(b"[loop:5550]", ms(400));
+        c
+    };
+    let refused = |c: &mut SafetyController, now: Micros, idle_low: bool, event: &str| {
+        assert!(!c.clear_fault(now, idle_low));
+        assert_eq!(last_event(c), event);
+        assert!(c.fault_latched());
+        assert_eq!(c.mode(), SafeMode::Proxy);
+        assert!(!c.relay_cmd().get());
+        assert!(!c.tx_enable().get());
+    };
+    let settled_run = |c: &mut SafetyController| {
+        fb(c, false, true, ms(400));
+        fb(c, false, true, ms(401));
+    };
+
+    // One settled bypass sample is not a qualified run; nor is 999 us of
+    // run; nor does elapsed time alone qualify it. Only a later SAMPLE does.
+    let mut single = latched();
+    fb(&mut single, false, true, ms(400));
+    refused(&mut single, ms(400), true, "fault_clear_refused:bypass_not_qualified");
+    fb(&mut single, false, true, ms(400) + us(999));
+    refused(&mut single, ms(400) + us(999), true, "fault_clear_refused:bypass_not_qualified");
+    refused(&mut single, ms(405), true, "fault_clear_refused:bypass_not_qualified");
+    fb(&mut single, false, true, ms(400) + RELAY_FEEDBACK_STABLE_US);
+    assert!(single.clear_fault(ms(405), true));
+    assert_eq!(last_event(&single), "fault_cleared");
+    assert!(!single.fault_latched());
+    assert_eq!(single.mode(), SafeMode::Proxy);
+    assert!(single.owner().is_none());
+    assert!(!single.relay_cmd().get());
+    assert!(!single.tx_enable().get());
+
+    // A BOTH_OPEN sample breaks the run; it is re-observed from the start.
+    let mut interrupted = latched();
+    fb(&mut interrupted, false, true, ms(400));
+    fb(&mut interrupted, true, true, ms(401));
+    fb(&mut interrupted, false, true, ms(402));
+    refused(&mut interrupted, ms(402), true, "fault_clear_refused:bypass_not_qualified");
+    fb(&mut interrupted, false, true, ms(403));
+    assert!(interrupted.clear_fault(ms(403), true));
+
+    // A relay release breaks the run too, so a run observed BEFORE an entry
+    // whose feedback timed out unsampled proves nothing about the release.
+    let mut released = connected_controller(&owner); // BYPASS at 0
+    fb(&mut released, false, true, ms(1)); // a qualified pre-entry run
+    released.observe_console_bytes(b"[hmph:0000]", ms(1));
+    assert!(released.request_emulate(&owner, ms(1), true));
+    assert!(released.observe_interframe_gap(ms(100)));
+    released.tick(ms(110)); // entry_feedback_timeout: latch + release
+    assert!(released.fault_latched());
+    let settled = ms(110) + RELAY_RELEASE_SETTLE_US;
+    fb(&mut released, false, true, settled);
+    refused(&mut released, settled, true, "fault_clear_refused:bypass_not_qualified");
+    fb(&mut released, false, true, settled + RELAY_FEEDBACK_STABLE_US);
+    assert!(released.clear_fault(settled + RELAY_FEEDBACK_STABLE_US, true));
+
+    // ...and so does a release made by the due-safety pass of the SAME call:
+    // the sample supplied with it was read before that release.
+    let mut same_call = connected_controller(&owner);
+    same_call.observe_console_bytes(b"[hmph:0000]", ms(1));
+    assert!(same_call.request_emulate(&owner, ms(1), true));
+    assert!(same_call.observe_interframe_gap(ms(100)));
+    fb(&mut same_call, false, true, ms(110)); // entry_feedback_timeout fires first
+    assert!(same_call.fault_latched());
+    assert!(!same_call.relay_cmd().get());
+    fb(&mut same_call, false, true, settled);
+    refused(&mut same_call, settled, true, "fault_clear_refused:bypass_not_qualified");
+    fb(&mut same_call, false, true, settled + RELAY_FEEDBACK_STABLE_US);
+    assert!(same_call.clear_fault(settled + RELAY_FEEDBACK_STABLE_US, true));
+
+    // Emulate entry's own health gates the clear: the latch outlives an
+    // unhealthy machine, and the same contacts clear once it is healthy.
+    let mut tread = latched();
+    settled_run(&mut tread);
+    tread.set_tread_ok(TreadOk(false), ms(401));
+    refused(&mut tread, ms(401), true, "fault_clear_refused:tread_not_ok");
+    tread.set_tread_ok(TreadOk(true), ms(402));
+    assert!(tread.clear_fault(ms(402), true));
+
+    let mut stale = latched();
+    settled_run(&mut stale);
+    refused(
+        &mut stale,
+        ms(400) + CONSOLE_FRESH_US,
+        true,
+        "fault_clear_refused:console_not_fresh",
+    );
+    stale.observe_console_bytes(b"[loop:5550]", ms(1_900));
+    assert!(stale.clear_fault(ms(1_900), true));
+
+    let mut busy = latched();
+    settled_run(&mut busy);
+    refused(&mut busy, ms(401), false, "fault_clear_refused:uart_not_idle_low");
+    assert!(busy.clear_fault(ms(401), true));
+
+    // TX on without the relay is still not Proxy.
+    let mut entering = connected_controller(&owner);
+    entering.observe_console_bytes(b"[hmph:0000]", ms(1));
+    assert!(entering.request_emulate(&owner, ms(1), true));
+    assert!(entering.tx_enable().get());
+    assert!(!entering.relay_cmd().get());
+    assert!(!entering.clear_fault(ms(2), true));
+    assert_eq!(last_event(&entering), "fault_clear_refused:not_proxy");
+
+    // The run arithmetic is overflow-free across the whole i64 clock.
+    let mut boundary = connected_controller(&owner); // K1 never energised
+    fb(&mut boundary, true, true, us(100)); // BOTH_OPEN in Proxy: latched
+    assert!(boundary.fault_latched());
+    fb(&mut boundary, false, true, us(i64::MAX - 999));
+    fb(&mut boundary, false, true, us(i64::MAX));
+    boundary.observe_console_bytes(b"[hmph:0000]", us(i64::MAX));
+    refused(
+        &mut boundary,
+        us(i64::MAX),
+        true,
+        "fault_clear_refused:bypass_not_qualified",
+    );
+    fb(&mut boundary, true, true, us(i64::MIN));
+    fb(&mut boundary, false, true, us(i64::MIN));
+    fb(&mut boundary, false, true, us(i64::MAX));
+    assert!(boundary.clear_fault(us(i64::MAX), true));
 }
 
 // py: test_model_constants_are_the_normative_deadlines

@@ -3,7 +3,7 @@
 //! Deliberately a SEPARATE file from the seven 1:1 ported suites: nothing here
 //! has a C++ or `safety_model.py` twin, so putting these cases in
 //! `safety_controller.rs` would make `check_case_parity.py` count extras it
-//! has to be told to ignore. Keeping them out means the 152/152 parity number
+//! has to be told to ignore. Keeping them out means the 153/153 parity number
 //! keeps meaning exactly what it says.
 //!
 //! Covered:
@@ -120,7 +120,7 @@ fn fault_clear_is_retained_but_settling_and_refusals_are_not() {
     let before = c.critical_event_count();
     c.observe_relay_feedback(NcHigh(true), NoHigh(true), Micros::new(201_000)); // settling
     c.observe_relay_feedback(NcHigh(false), NoHigh(true), Micros::new(202_000)); // BYPASS
-    assert!(!c.clear_fault(Micros::new(203_000))); // refused: settling
+    assert!(!c.clear_fault(Micros::new(203_000), true)); // refused: settling
     assert_eq!(
         c.critical_event_count(),
         before,
@@ -128,7 +128,7 @@ fn fault_clear_is_retained_but_settling_and_refusals_are_not() {
     );
 
     c.observe_relay_feedback(NcHigh(false), NoHigh(true), Micros::new(250_000)); // post-settle BYPASS
-    assert!(c.clear_fault(Micros::new(250_000)));
+    assert!(c.clear_fault(Micros::new(250_000), true));
     let idx = c.event_count() - 1;
     assert_eq!(c.event_at(idx), Some("fault_cleared"));
     assert_eq!(c.critical_event_count(), before + 1);

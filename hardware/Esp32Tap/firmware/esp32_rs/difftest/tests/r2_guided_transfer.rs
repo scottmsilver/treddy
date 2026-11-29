@@ -199,12 +199,12 @@ impl Pair {
         self.c.tick(now);
         self.check(format!("tick({now})"));
     }
-    fn clear_fault(&mut self, now: i64) {
+    fn clear_fault(&mut self, now: i64, idle_low: bool) {
         let (rb, cb) = (
-            self.r.clear_fault(Micros::new(now)) as i64,
-            self.c.clear_fault(now) as i64,
+            self.r.clear_fault(Micros::new(now), idle_low) as i64,
+            self.c.clear_fault(now, idle_low) as i64,
         );
-        self.ret(rb, cb, format!("clear_fault({now})"));
+        self.ret(rb, cb, format!("clear_fault({now}, {idle_low})"));
     }
     fn heartbeat(&mut self, id: &ConnectionIdentity, now: i64) {
         let (t, h, g) = (
@@ -386,7 +386,9 @@ fn r2_guided_entry_exit_transfer_differential() {
                     2 => p.reset("brownout", now),
                     // precor-9_3x-3yk. Takes one Tick slot, so the RNG stream
                     // and every other op in these sequences is unchanged.
-                    3 => p.clear_fault(now),
+                    // `idle_low` derives from `now` rather than a draw, for
+                    // the same reason.
+                    3 => p.clear_fault(now, now % 7 != 0),
                     _ => p.tick(now),
                 },
             }

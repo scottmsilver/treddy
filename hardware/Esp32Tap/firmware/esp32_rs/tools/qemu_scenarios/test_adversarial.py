@@ -20,6 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 import httpc  # noqa: E402
+import wsc  # noqa: E402
 import synth  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
 
@@ -462,28 +463,36 @@ def test_free_heap_converges_under_a_sustained_request_storm(qemu):
 def test_clamps_are_the_controllers_and_are_not_pre_validated_away(qemu):
     s = armed(qemu)
 
-    # Get into emulate with a legal manual command first.
-    st, body = http(s, "POST", "/api/speed", {"value": 3.0})
-    assert st == 200, body
-    s.wait_tx_contains(WIRE_3, timeout=60)
-    assert status(s)["mode"] == "emulate"
+    # Hold /ws open for the whole test, exactly as the app does. A manual lease
+    # is 4 s and only a connected app renews it (bd precor-9_3x-3yk); fourteen
+    # TLS requests under a loaded QEMU host can outlast it, and an expiry is
+    # not what this test is about.
+    with wsc.WsClient(s) as ws:
+        hello = ws.frame(timeout=20)
+        assert hello == {"type": "connection", "connected": True}, hello
 
-    # SPEED: 0..120 tenths. 12.0 is legal, 12.1 and anything above is not.
-    assert http(s, "POST", "/api/speed", {"value": 12.0})[0] == 200
-    for bad in (12.1, 13.0, 99.0, 1000.0, -1.0, -0.1):
-        st, body = http(s, "POST", "/api/speed", {"value": bad})
-        assert st == 409, f"speed {bad} was ACCEPTED: {st} {body}"
-    assert status(s)["speed"] == 12.0, status(s)
+        # Get into emulate with a legal manual command first.
+        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+        assert st == 200, body
+        s.wait_tx_contains(WIRE_3, timeout=60)
+        assert status(s)["mode"] == "emulate"
 
-    # INCLINE: 0..30 half-percent (0..15%) at the application clamp.
-    assert http(s, "POST", "/api/incline", {"value": 15.0})[0] == 200
-    for bad in (15.5, 16.0, 99.0, -0.5, -1.0):
-        st, body = http(s, "POST", "/api/incline", {"value": bad})
-        assert st == 409, f"incline {bad} was ACCEPTED: {st} {body}"
-    assert status(s)["incline"] == 15.0, status(s)
+        # SPEED: 0..120 tenths. 12.0 is legal, 12.1 and anything above is not.
+        assert http(s, "POST", "/api/speed", {"value": 12.0})[0] == 200
+        for bad in (12.1, 13.0, 99.0, 1000.0, -1.0, -0.1):
+            st, body = http(s, "POST", "/api/speed", {"value": bad})
+            assert st == 409, f"speed {bad} was ACCEPTED: {st} {body}"
+        assert status(s)["speed"] == 12.0, status(s)
 
-    # A refused command must not have disturbed the accepted one on the wire.
-    assert status(s)["fault"] is False
+        # INCLINE: 0..30 half-percent (0..15%) at the application clamp.
+        assert http(s, "POST", "/api/incline", {"value": 15.0})[0] == 200
+        for bad in (15.5, 16.0, 99.0, -0.5, -1.0):
+            st, body = http(s, "POST", "/api/incline", {"value": bad})
+            assert st == 409, f"incline {bad} was ACCEPTED: {st} {body}"
+        assert status(s)["incline"] == 15.0, status(s)
+
+        # A refused command must not have disturbed the accepted one on the wire.
+        assert status(s)["fault"] is False
     s.stop_pacer()
 
 

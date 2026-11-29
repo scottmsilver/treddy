@@ -529,6 +529,27 @@ Feedback SafetyController::observe_relay_feedback(bool nc_high, bool no_high,
     Feedback feedback = feedback_from_gpio(nc_high, no_high);
     feedback_ = feedback;
     feedback_observed_at_ = now;
+    if (feedback == Feedback::BYPASS) {
+        if (!bypass_since_.has_value()) {
+            // A run starts only on a sample taken strictly AFTER the last
+            // release: the due-safety pass above may itself have just released
+            // the relay, and the supplied sample was read before that.
+            if (!relay_released_at_.has_value() || now > *relay_released_at_) {
+                bypass_since_ = now;
+                bypass_qualified_ = false;
+            }
+        } else if (!bypass_qualified_ && now >= *bypass_since_) {
+            // The signed ordering check proves the mathematical elapsed time
+            // is non-negative. Unsigned subtraction then represents the full
+            // [0, 2^64-1] delta without signed-overflow UB.
+            uint64_t elapsed = static_cast<uint64_t>(now) -
+                               static_cast<uint64_t>(*bypass_since_);
+            bypass_qualified_ =
+                elapsed >= static_cast<uint64_t>(RELAY_FEEDBACK_STABLE_US);
+        }
+    } else {
+        break_bypass_run();
+    }
     if (feedback == Feedback::BOTH_CLOSED) {
         fault_latched_ = true;
         emergency_stop("relay_feedback_both_closed", now);
@@ -587,11 +608,21 @@ bool SafetyController::feedback_sampled_after_settle() const {
 
 void SafetyController::deassert_relay(int64_t now) {
     // Only a real high -> low edge starts the settle window.
-    if (relay_cmd_) relay_released_at_ = now;
+    // It also breaks the bypass run, so a qualified run is always one
+    // observed after the last release.
+    if (relay_cmd_) {
+        relay_released_at_ = now;
+        break_bypass_run();
+    }
     relay_cmd_ = false;
 }
 
-bool SafetyController::clear_fault(int64_t now) {
+void SafetyController::break_bypass_run() {
+    bypass_since_.reset();
+    bypass_qualified_ = false;
+}
+
+bool SafetyController::clear_fault(int64_t now, bool uart_idle_low) {
     if (enforce_due_safety(now)) return false;
     if (mode_ != SafeMode::PROXY || relay_cmd_ || tx_enable_) {
         push_event("fault_clear_refused:not_proxy");
@@ -603,6 +634,22 @@ bool SafetyController::clear_fault(int64_t now) {
     }
     if (relay_settling(now) || !feedback_sampled_after_settle()) {
         push_event("fault_clear_refused:settling");
+        return false;
+    }
+    if (!bypass_since_.has_value() || !bypass_qualified_) {
+        push_event("fault_clear_refused:bypass_not_qualified");
+        return false;
+    }
+    if (!tread_ok_) {
+        push_event("fault_clear_refused:tread_not_ok");
+        return false;
+    }
+    if (!console_is_fresh(now)) {
+        push_event("fault_clear_refused:console_not_fresh");
+        return false;
+    }
+    if (!uart_idle_low) {
+        push_event("fault_clear_refused:uart_not_idle_low");
         return false;
     }
     if (!fault_latched_) {
@@ -737,6 +784,7 @@ void SafetyController::reset_class_stop(std::string_view reason, int64_t now) {
     last_frame_at_.reset();
     feedback_ = Feedback::UNKNOWN;
     feedback_observed_at_.reset();
+    break_bypass_run();
     usb_pullup_enabled_ = false;
 }
 

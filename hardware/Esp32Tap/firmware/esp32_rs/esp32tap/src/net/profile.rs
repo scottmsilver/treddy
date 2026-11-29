@@ -293,6 +293,13 @@ fn render(lead: &str, tail: &str) -> Buf {
 ///
 /// SAFETY: `req` is live for the call; nothing derived from it is retained.
 unsafe extern "C" fn list_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    list_impl(req)
+}
+
+fn list_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    if crate::net::api::reject_unexpected_body(req) {
+        return sys::ESP_OK;
+    }
     let b = render("[", "]");
     respond(req, c"200 OK", &b.b[..b.n])
 }
@@ -301,6 +308,13 @@ unsafe extern "C" fn list_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t 
 ///
 /// SAFETY: `req` is live for the call; nothing derived from it is retained.
 unsafe extern "C" fn active_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    active_impl(req)
+}
+
+fn active_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    if crate::net::api::reject_unexpected_body(req) {
+        return sys::ESP_OK;
+    }
     let b = render(r#"{"guest_mode":false,"profile":"#, "}");
     respond(req, c"200 OK", &b.b[..b.n])
 }
@@ -310,10 +324,22 @@ unsafe extern "C" fn active_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_
 /// choose between, and pretending otherwise is a lie the storage tier would
 /// have to keep.
 ///
-/// SAFETY: `req` is live for the call; nothing derived from it is retained.
-unsafe extern "C" fn select_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+fn select_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    // The app sends `{"id":"local"}`. There is only one valid selection, but
+    // the body still has to be admitted and drained; ignoring it hands IDF an
+    // unbounded purge on the sole HTTP worker after this handler returns.
+    let mut body = [0u8; MAX_CMD_BODY];
+    if read_body(req, &mut body).is_none() {
+        return sys::ESP_OK;
+    }
     let b = render(r#"{"ok":true,"guest_mode":false,"profile":"#, "}");
     respond(req, c"200 OK", &b.b[..b.n])
+}
+
+/// SAFETY: `req` is live for the call; nothing derived from it is retained.
+unsafe extern "C" fn select_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    let result = select_impl(req);
+    result
 }
 
 /// PUT /api/profiles/{id} — rename, recolour, reweigh. THE endpoint that makes
@@ -336,7 +362,7 @@ fn update_impl(req: *mut sys::httpd_req_t, uri: &str) -> sys::esp_err_t {
         .map(|r| r.split('/').next().unwrap_or(""))
         .unwrap_or("");
     if id != "local" {
-        return respond(
+        return respond_and_close(
             req,
             c"404 Not Found",
             br#"{"ok":false,"error":"Not found"}"#,
@@ -418,6 +444,13 @@ fn render_user() -> Buf {
 ///
 /// SAFETY: `req` is live for the call; nothing derived from it is retained.
 unsafe extern "C" fn user_get_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    user_get_impl(req)
+}
+
+fn user_get_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    if crate::net::api::reject_unexpected_body(req) {
+        return sys::ESP_OK;
+    }
     let b = render_user();
     respond(req, c"200 OK", &b.b[..b.n])
 }

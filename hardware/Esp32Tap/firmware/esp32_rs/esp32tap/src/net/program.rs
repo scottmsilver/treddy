@@ -32,11 +32,15 @@
 //! together so they cannot drift.
 
 use crate::context::lock;
-use crate::net::api::{parse_key_hundredths, read_body, respond, MAX_CMD_BODY};
-use crate::tasks::interval_executor::apply_plan;
+use crate::control;
+use crate::net::api::{
+    parse_key_hundredths, read_body, reject_unexpected_body, respond, MAX_CMD_BODY,
+};
+use crate::tasks::interval_executor::{apply_plan, apply_program_entry};
 use esp_idf_sys as sys;
 use program_core::{json, Plan, Program, ProgramState};
-use safety_core::units::{InclineHalfPct, SpeedTenths};
+use safety_core::units::{InclineHalfPct, Micros, SpeedTenths};
+use safety_core::hal::SerialOut;
 
 /// A program submission must fit one request slot, because admission refuses
 /// anything larger before parsing. `program_core` derives its interval count
@@ -117,7 +121,11 @@ impl core::fmt::Write for Sink<'_> {
 /// rather than a copy: `ProgramState` is ~1.5 KB, and neither a copy of it nor
 /// a second buffer belongs on the httpd task's stack alongside an
 /// mbedtls handshake.
-pub(crate) fn render_state(buf: &mut [u8; STATE_BUF], state: &ProgramState, lead: &str) -> Option<usize> {
+pub(crate) fn render_state(
+    buf: &mut [u8; STATE_BUF],
+    state: &ProgramState,
+    lead: &str,
+) -> Option<usize> {
     let mut sink = Sink {
         buf,
         len: 0,
@@ -173,13 +181,87 @@ fn respond_rendered(req: *mut sys::httpd_req_t, buf: &[u8], n: Option<usize>) ->
 /// Called with the PROGRAM lock already held — that is the mandatory order
 /// (`program` then `guarded`, see `context.rs`) and the reason the decision
 /// and the belt command cannot be interleaved with a concurrent tick.
-pub(crate) fn drive(plan: Plan, release_belt: bool) {
+pub(crate) fn drive(plan: Plan, release_belt: bool) -> Result<usize, control::Reject> {
     if plan.is_empty() && !release_belt {
-        return;
+        return Ok(0);
     }
     let now = crate::CTX.clock.now();
     let mut g = lock(&crate::CTX.guarded);
-    apply_plan(&mut g, plan, release_belt, now);
+    apply_plan(&mut g, plan, release_belt, now)
+}
+
+/// Prepare, safely enter, then commit a program Start under program→guarded.
+pub(crate) fn start_transaction(
+    p: &mut ProgramState,
+    now: Micros,
+    resume_interval: usize,
+    resume_elapsed: i64,
+) -> Result<(), control::Reject> {
+    let prepared = p.prepare_start(now, resume_interval, resume_elapsed);
+    if prepared.plan().is_empty() {
+        return Err(control::Reject::Refused);
+    }
+    let mut g = lock(&crate::CTX.guarded);
+    match apply_program_entry(&mut g, prepared.plan(), now) {
+        Ok(_) => {
+            // The accepted acquisition and sticky-inhibit clear are one
+            // guarded act. No ordinary executor tick can observe a gap.
+            g.executor_inhibited = false;
+            g.executor_inhibited_at = None;
+            p.commit_start(prepared);
+            Ok(())
+        }
+        Err(reject) => {
+            g.executor_inhibited = true;
+            Err(reject)
+        }
+    }
+}
+
+/// Resume a safety/user-paused program with the same atomic entry contract.
+pub(crate) fn resume_transaction(p: &mut ProgramState, now: Micros) -> Result<(), control::Reject> {
+    let prepared = p.prepare_resume(now);
+    if prepared.plan().is_empty() {
+        return Err(control::Reject::Refused);
+    }
+    let mut g = lock(&crate::CTX.guarded);
+    match apply_program_entry(&mut g, prepared.plan(), now) {
+        Ok(_) => {
+            g.executor_inhibited = false;
+            g.executor_inhibited_at = None;
+            p.commit_resume(prepared);
+            Ok(())
+        }
+        Err(reject) => {
+            g.executor_inhibited = true;
+            Err(reject)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PauseOutcome {
+    Paused,
+    NotRunning,
+}
+
+/// Pause only after the zero-speed command was accepted.
+///
+/// `NotRunning` is a Pi-level semantic no-op, not a safety rejection. Keeping
+/// it outside `control::Reject` lets HTTP preserve the existing 200/ok:false
+/// contract while genuine controller refusals remain 409.
+pub(crate) fn pause_transaction(
+    p: &mut ProgramState,
+    now: Micros,
+) -> Result<PauseOutcome, control::Reject> {
+    if !p.running() {
+        return Ok(PauseOutcome::NotRunning);
+    }
+    let plan = p.prepare_pause();
+    let mut g = lock(&crate::CTX.guarded);
+    apply_plan(&mut g, plan, false, now)?;
+    p.commit_pause(now);
+    Ok(PauseOutcome::Paused)
 }
 
 /// The WHOLE meaning of Stop: the program's plan, and then the belt itself.
@@ -197,7 +279,7 @@ pub(crate) fn drive(plan: Plan, release_belt: bool) {
 pub(crate) fn drive_stop(plan: Plan) -> bool {
     let now = crate::CTX.clock.now();
     let mut g = lock(&crate::CTX.guarded);
-    apply_plan(&mut g, plan, true, now);
+    let _ = apply_plan(&mut g, plan, true, now);
     crate::control::stop_belt(&mut g, now)
 }
 
@@ -233,7 +315,7 @@ fn read_program(req: *mut sys::httpd_req_t) -> Body {
     let mut lease = match reqbudget::admit(declared) {
         Ok(l) => l,
         Err(reqbudget::Refusal::TooLarge) => {
-            respond(
+            crate::net::api::respond_and_close(
                 req,
                 c"413 Payload Too Large",
                 br#"{"ok":false,"error":"program too large"}"#,
@@ -241,7 +323,7 @@ fn read_program(req: *mut sys::httpd_req_t) -> Body {
             return Body::Answered;
         }
         Err(reqbudget::Refusal::Busy) => {
-            respond(
+            crate::net::api::respond_and_close(
                 req,
                 c"503 Service Unavailable",
                 br#"{"ok":false,"error":"server busy"}"#,
@@ -272,7 +354,7 @@ fn read_program(req: *mut sys::httpd_req_t) -> Body {
             )
         };
         if n <= 0 {
-            respond(
+            crate::net::api::respond_and_close(
                 req,
                 c"400 Bad Request",
                 br#"{"ok":false,"error":"short body"}"#,
@@ -348,6 +430,9 @@ unsafe extern "C" fn post_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t 
 }
 
 fn get_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    if reject_unexpected_body(req) {
+        return sys::ESP_OK;
+    }
     let mut buf = [0u8; STATE_BUF];
     let n = {
         let p = lock(&crate::CTX.program);
@@ -357,6 +442,13 @@ fn get_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
 }
 
 fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
+    // These actions have no body in the Pi/app contract. Reject and close a
+    // declared body before any program or belt effect; an ordinary response
+    // would leave IDF purging it on the sole worker with only a per-recv
+    // timeout, which a one-byte dribbler can refresh forever.
+    if matches!(verb, V_STOP | V_PAUSE | V_SKIP | V_PREV | V_RESET) && reject_unexpected_body(req) {
+        return sys::ESP_OK;
+    }
     // The proxy-only build: a workout timer may not run while the console
     // drives the belt. Refused before the body is read or anything is loaded.
     if !crate::control::may_start_program() && matches!(verb, V_START | V_QUICK) {
@@ -424,7 +516,8 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
     // does not, because it does not replace anything — it starts what
     // `/api/programs/history/{id}/load` just installed, and clearing there
     // would throw away the entry the run is supposed to be written back to.
-    let replaces_program = matches!(verb, V_LOAD | V_QUICK | V_RESET) || (verb == V_START && program.is_some());
+    let replaces_program =
+        matches!(verb, V_LOAD | V_QUICK | V_RESET) || (verb == V_START && program.is_some());
 
     let now = crate::CTX.clock.now();
     let mut p = lock(&crate::CTX.program);
@@ -454,18 +547,48 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
                 p.load(prog);
             }
             if p.program().is_none() {
-                (Plan::none(), false, Some(br#"{"ok":false,"error":"No program loaded"}"#))
+                (
+                    Plan::none(),
+                    false,
+                    Some(br#"{"ok":false,"error":"No program loaded"}"#),
+                )
             } else {
-                (p.start(now, 0, 0), false, None)
+                if let Err(reject) = start_transaction(&mut p, now, 0, 0) {
+                    drop(p);
+                    return respond_reject(req, reject);
+                }
+                (Plan::none(), false, None)
             }
         }
         V_STOP => {
             let plan = p.stop();
             (plan, true, None)
         }
-        V_PAUSE => (p.toggle_pause(now), false, None),
         // `server.py::api_reset`: stop, clear the program, zero the belt.
         V_RESET => (p.reset(), true, None),
+        V_PAUSE => {
+            let result = if p.paused() {
+                resume_transaction(&mut p, now).map(|()| PauseOutcome::Paused)
+            } else {
+                pause_transaction(&mut p, now)
+            };
+            match result {
+                Ok(PauseOutcome::Paused) => {}
+                Ok(PauseOutcome::NotRunning) => {
+                    drop(p);
+                    return respond(
+                        req,
+                        c"200 OK",
+                        br#"{"ok":false,"error":"No program running"}"#,
+                    );
+                }
+                Err(reject) => {
+                    drop(p);
+                    return respond_reject(req, reject);
+                }
+            }
+            (Plan::none(), false, None)
+        }
         V_SKIP => {
             let plan = p.skip(now);
             let ended = !p.running();
@@ -520,10 +643,14 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
             // before the replacement plan is driven.
             let stop = p.stop();
             if !stop.is_empty() {
-                drive(stop, false);
+                let _ = drive(stop, false);
             }
             p.load(quick_program(small));
-            (p.start(now, 0, 0), false, None)
+            if let Err(reject) = start_transaction(&mut p, now, 0, 0) {
+                drop(p);
+                return respond_reject(req, reject);
+            }
+            (Plan::none(), false, None)
         }
         _ => (
             Plan::none(),
@@ -548,7 +675,7 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
     if verb == V_STOP || verb == V_RESET {
         drive_stop(plan);
     } else {
-        drive(plan, release_belt);
+        let _ = drive(plan, release_belt);
     }
     if verb == V_RESET {
         drop(p);
@@ -563,11 +690,15 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
 /// The rest of `POST /api/reset`: after the stop, clear a latched relay fault
 /// so the device can drive again without a power cycle (bd precor-9_3x-3yk).
 ///
-/// The controller decides whether that is safe: `clear_fault` refuses unless
-/// the device is in Proxy, outside the release settle window, with the
-/// contacts OBSERVED at rest. A welded relay therefore stays latched, and the
-/// answer says so rather than reporting a reset that did not happen. The
-/// success body is the Pi's, `{"ok": true}`.
+/// This is the ONLY way a latched fault is acknowledged; no motion command,
+/// Start or Resume clears one. The controller decides whether that is safe:
+/// `clear_fault` refuses unless the device is in Proxy, outside the release
+/// settle window, with the contacts OBSERVED at rest by a qualified bypass
+/// run begun after the release, and the machine passes emulate entry's own
+/// health checks (TREAD_OK, a fresh console, an idle-low TX line). A welded
+/// relay therefore stays latched, and the answer says so rather than
+/// reporting a reset that did not happen. The success body is the Pi's,
+/// `{"ok": true}`.
 fn respond_reset(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     let cleared = {
         let mut g = lock(&crate::CTX.guarded);
@@ -575,7 +706,10 @@ fn respond_reset(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         // could be older than a feedback sample another task recorded
         // meanwhile (codex). It would fail safe, but the order should be right.
         let now = crate::CTX.clock.now();
-        let ok = !g.controller.fault_latched() || g.controller.clear_fault(now);
+        let ok = !g.controller.fault_latched() || {
+            let idle_low = g.console_uart.tx_idle_low();
+            g.controller.clear_fault(now, idle_low)
+        };
         g.apply_outputs();
         ok
     };
@@ -585,9 +719,32 @@ fn respond_reset(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         respond(
             req,
             c"409 Conflict",
-            br#"{"ok":false,"error":"a relay fault is latched and the contacts are not confirmed at rest"}"#,
+            br#"{"ok":false,"error":"a relay fault is latched and cannot be cleared yet: the contacts are not confirmed at rest or the treadmill is not ready"}"#,
         )
     }
+}
+
+pub(crate) fn respond_reject(
+    req: *mut sys::httpd_req_t,
+    reject: control::Reject,
+) -> sys::esp_err_t {
+    let body: &[u8] = match reject {
+        control::Reject::NotOwner => {
+            br#"{"ok":false,"error":"belt is owned by another control surface"}"#
+        }
+        control::Reject::ExecutorInhibited => {
+            br#"{"ok":false,"error":"program executor is safety-paused"}"#
+        }
+        control::Reject::Refused => br#"{"ok":false,"error":"rejected by safety controller"}"#,
+        control::Reject::ExitInProgress => {
+            br#"{"ok":false,"error":"normal safety exit is still in progress"}"#
+        }
+        control::Reject::GenerationExhausted => {
+            br#"{"ok":false,"error":"control generation exhausted"}"#
+        }
+        control::Reject::ProxyOnly => crate::net::api::PROXY_ONLY_BODY,
+    };
+    respond(req, c"409 Conflict", body)
 }
 
 /// `{"seconds": -30}` / `{"delta_seconds": 300}`.
@@ -634,7 +791,7 @@ pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
     // signature; naming that type lets the table below hold them uniformly and
     // introduces no unsafe operation of its own.
     type H = unsafe extern "C" fn(*mut sys::httpd_req_t) -> sys::esp_err_t;
-    let routes: [(&core::ffi::CStr, u32, H, usize); 10] = [
+    let routes: [(&core::ffi::CStr, u32, H, usize); 11] = [
         (c"/api/program", sys::http_method_HTTP_GET, get_handler, usize::MAX),
         (c"/api/program/load", sys::http_method_HTTP_POST, post_handler, V_LOAD),
         (c"/api/program/start", sys::http_method_HTTP_POST, post_handler, V_START),

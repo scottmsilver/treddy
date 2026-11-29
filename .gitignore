@@ -60,6 +60,11 @@ cpp/tests/test_*_cov
 # Build staging directory (matches build/ at any depth, incl. kotlin/app/build)
 build/
 hardware/Esp32Tap/firmware/esp32/build_qemu_test/
+hardware/Esp32Tap/firmware/esp32_rs/build
+hardware/Esp32Tap/firmware/esp32_rs/build_qemu_test
+hardware/Esp32Tap/firmware/esp32_rs/build_devkit_bringup
+hardware/Esp32Tap/firmware/esp32_rs/.artifacts/
+hardware/Esp32Tap/firmware/esp32_rs/.bench/
 
 # Rust build artifacts
 **/target/
@@ -130,6 +135,11 @@ provisioning/dietpi/dietpi-wifi.txt*
 hardware/Esp32Tap/firmware/esp32_rs/build*/qemu_flash*.bin
 hardware/Esp32Tap/firmware/esp32/build_prof/
 
-# The hardware image (tools/build.sh ONLY=hw): a build output, like build/.
-hardware/Esp32Tap/firmware/esp32_rs/build_hw/
-hardware/Esp32Tap/firmware/esp32_rs/build_hw_proxy/
+# The hardware images (tools/build.sh ONLY=hw / ONLY=hwproxy): build outputs,
+# like build/. No trailing slash: like build/ and build_qemu_test, they are
+# published as links to immutable generations, which a dir-only pattern misses.
+hardware/Esp32Tap/firmware/esp32_rs/build_hw
+hardware/Esp32Tap/firmware/esp32_rs/build_hw_proxy
+
+# Provenance records the branch build system writes beside legacy build dirs.
+hardware/Esp32Tap/firmware/esp32_rs/.artifact-provenance-legacy-*.json

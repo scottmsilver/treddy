@@ -149,6 +149,13 @@ class Controller:
         self._feedback_candidate_since: float | None = None
         self._relay_released_at: float | None = None
         self._feedback_observed_at: float | None = None
+        # The current unbroken run of OBSERVED bypass samples (N24): when it
+        # began, and whether a later sample has seen it hold for
+        # RELAY_FEEDBACK_STABLE. Broken by any non-bypass sample, by a relay
+        # release edge and by a reset-class stop, so a qualified run is always
+        # one observed after the last release.
+        self._bypass_since: float | None = None
+        self._bypass_qualified = False
 
     @property
     def owner(self) -> ConnectionIdentity | None:
@@ -487,6 +494,24 @@ class Controller:
         feedback = Feedback.from_gpio(nc_high, no_high)
         self.feedback = feedback
         self._feedback_observed_at = now
+        if feedback is Feedback.BYPASS:
+            if self._bypass_since is None:
+                # A run starts only on a sample taken strictly AFTER the last
+                # release: the due-safety pass above may itself have just
+                # released the relay, and the sample was read before that.
+                released = self._relay_released_at
+                if released is None or now > released:
+                    self._bypass_since = now
+                    self._bypass_qualified = False
+            elif (
+                not self._bypass_qualified
+                and now >= self._bypass_since
+                and now - self._bypass_since + self._TIME_EPSILON
+                >= self.RELAY_FEEDBACK_STABLE_SECONDS
+            ):
+                self._bypass_qualified = True
+        else:
+            self._break_bypass_run()
         if feedback is Feedback.BOTH_CLOSED:
             self.fault_latched = True
             self.emergency_stop(
@@ -560,14 +585,25 @@ class Controller:
             - self._TIME_EPSILON
         )
 
-    def clear_fault(self, *, now: float) -> bool:
+    def _break_bypass_run(self) -> None:
+        self._bypass_since = None
+        self._bypass_qualified = False
+
+    def clear_fault(self, *, now: float, uart_idle_low: bool) -> bool:
         """Clear a latched fault once the relay is proven released (N24).
 
-        Requires PROXY, an OBSERVED bypass sample (UNKNOWN after a reset-class
-        stop refuses) taken at or after the settle deadline of the last relay
-        release, and no release still settling. A bypass reading cached from
-        before the release proves nothing, and a welded or otherwise
-        non-bypass relay stays latched.
+        The ONE fault-recovery path. Refusals, in this normative order:
+        not_proxy -> feedback_not_bypass -> settling -> bypass_not_qualified
+        -> tread_not_ok -> console_not_fresh -> uart_not_idle_low ->
+        not_latched. It requires PROXY; an OBSERVED bypass sample (UNKNOWN
+        after a reset-class stop refuses) taken at or after the settle
+        deadline of the last relay release, with no release still settling;
+        an unbroken bypass run, begun after that release, that a later sample
+        has seen hold for RELAY_FEEDBACK_STABLE; and the same health that
+        emulate entry demands. A bypass reading cached from before the
+        release proves nothing, and a welded or otherwise non-bypass relay
+        stays latched. Clearing never enters Emulate: that is a separate
+        request_emulate with its own preconditions.
         """
 
         if self._enforce_due_safety(now=now):
@@ -587,6 +623,18 @@ class Controller:
             or not self._feedback_sampled_after_settle()
         ):
             self.events.append("fault_clear_refused:settling")
+            return False
+        if self._bypass_since is None or not self._bypass_qualified:
+            self.events.append("fault_clear_refused:bypass_not_qualified")
+            return False
+        if not self.tread_ok:
+            self.events.append("fault_clear_refused:tread_not_ok")
+            return False
+        if not self._console_is_fresh(now):
+            self.events.append("fault_clear_refused:console_not_fresh")
+            return False
+        if not uart_idle_low:
+            self.events.append("fault_clear_refused:uart_not_idle_low")
             return False
         if not self.fault_latched:
             self.events.append("fault_clear_refused:not_latched")
@@ -701,6 +749,7 @@ class Controller:
 
         if self.relay_cmd:
             self._relay_released_at = now
+            self._break_bypass_run()
         self.relay_cmd = False
 
     def emergency_stop(self, *, reason: str, now: float) -> None:
@@ -727,6 +776,7 @@ class Controller:
         self.last_complete_console_frame_at = None
         self.feedback = Feedback.UNKNOWN
         self._feedback_observed_at = None
+        self._break_bypass_run()
         self.usb_pullup_enabled = False
 
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""check_case_parity.py — turn "we ported 152 cases" into a build failure.
+"""check_case_parity.py — turn "we ported 153 cases" into a build failure.
 
 Asserts, at CASE granularity:
 
   1. the set of doctest ``TEST_CASE`` names in the SEVEN COMMITTED C++ host
      test files equals the set of ``#[test] fn`` names in the seven Rust test
      files, after normalisation;
-  2. the 60 controller vectors still name their 1:1 counterparts in
+  2. the 61 controller vectors still name their 1:1 counterparts in
      ``hardware/Esp32Tap/tests/test_firmware_safety_model.py``, allowing only
      the documented C++-only rows;
   3. ``ALLOWED_DIVERGENCES`` is EMPTY at case granularity.
@@ -44,11 +44,14 @@ FILE_MAP = {
 
 # 148 at the port; 152 since precor-9_3x-3yk added the relay release settle
 # window and clear_fault as FOUR new 1:1:1 controller vectors (C++, Rust and
-# safety_model.py together), owner-approved as a deliberate contract change.
-EXPECTED_TOTAL = 152
+# safety_model.py together), owner-approved as a deliberate contract change;
+# 153 since the merge with feat/esp32tap-devkit-bringup folded that branch's
+# health-gated, observed-run recovery entry into clear_fault as ONE more
+# vector (the branch's own recovery vector was dropped, not kept alongside).
+EXPECTED_TOTAL = 153
 
 # Rust tests with no C++ twin. Each needs a reason. They are NOT counted
-# toward the 152.
+# toward the 153.
 RUST_ONLY_EXTRA = {
     "key_cache_prev_value_survives_auto_proxy": (
         "Replacement property for the one deliberately non-ported ASSERTION "
@@ -59,7 +62,7 @@ RUST_ONLY_EXTRA = {
     ),
     "_zero_frame_builder_shape": (
         "Ignored documentation helper (asserts the zero-frame builder shape); "
-        "marked #[ignore] and not part of the 152."
+        "marked #[ignore] and not part of the 153."
     ),
     "connect_raw_rejects_a_negative_generation": (
         "The C++ validates generation < 0 INSIDE connect(), so there is no C++ "
@@ -236,7 +239,7 @@ def main() -> int:
     if total_rust_ported != EXPECTED_TOTAL:
         failures.append(f"Ported case total is {total_rust_ported}, expected {EXPECTED_TOTAL}.")
 
-    # --- 3-way chain: the 60 controller vectors vs the Python model ---------
+    # --- 3-way chain: the 61 controller vectors vs the Python model ---------
     py_names = py_test_names(PY_MODEL_TESTS)
     if not py_names:
         failures.append(f"could not read Python model tests at {PY_MODEL_TESTS}")

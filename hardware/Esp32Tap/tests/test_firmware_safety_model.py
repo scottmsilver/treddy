@@ -184,12 +184,23 @@ def test_owner_disconnect_is_immediate_but_non_owner_disconnect_is_ignored() -> 
     controller = connected_controller(owner)
     assert controller.connect(other)
     enter_emulate(controller, owner)
+    assert controller.command_motion(
+        owner,
+        speed_tenths=30,
+        incline_half_percent=4,
+        now=0.2,
+    )
 
     assert not controller.disconnect(other, now=0.5)
     assert controller.mode is Mode.EMULATING
+    assert controller.owner == owner
+    assert controller.speed_tenths == 30
+    assert controller.incline_half_percent == 4
     assert controller.disconnect(owner, now=0.6)
     assert controller.mode is Mode.PROXY
     assert controller.owner is None
+    assert controller.speed_tenths == 0
+    assert controller.incline_half_percent == 0
     assert not controller.relay_cmd
     assert not controller.tx_enable
     assert controller.events[-1] == "emergency:owner_disconnect"
@@ -293,6 +304,12 @@ def test_reset_and_watchdog_matrix_always_returns_hardware_to_proxy(
     owner = identity(source, handle)
     controller = connected_controller(owner)
     enter_emulate(controller, owner)
+    assert controller.command_motion(
+        owner,
+        speed_tenths=30,
+        incline_half_percent=4,
+        now=0.5,
+    )
 
     if failure == "reset":
         controller.reset(now=1.0, reason="brownout")
@@ -301,6 +318,8 @@ def test_reset_and_watchdog_matrix_always_returns_hardware_to_proxy(
 
     assert controller.mode is Mode.PROXY
     assert controller.owner is None
+    assert controller.speed_tenths == 0
+    assert controller.incline_half_percent == 0
     assert not controller.relay_cmd
     assert not controller.tx_enable
 
@@ -910,11 +929,20 @@ def test_emergency_paths_never_wait_for_a_gap(reason: str) -> None:
     owner = identity()
     controller = connected_controller(owner)
     enter_emulate(controller, owner)
+    assert controller.command_motion(
+        owner,
+        speed_tenths=30,
+        incline_half_percent=4,
+        now=0.2,
+    )
     before = len(controller.events)
 
     controller.emergency_stop(reason=reason, now=0.5)
 
     assert controller.mode is Mode.PROXY
+    assert controller.owner is None
+    assert controller.speed_tenths == 0
+    assert controller.incline_half_percent == 0
     assert not controller.relay_cmd
     assert not controller.tx_enable
     assert not any(
@@ -1077,28 +1105,28 @@ def test_clear_fault_refuses_until_proxy_bypass_and_settled() -> None:
     enter_emulate(controller, owner)
     settle = Controller.RELAY_RELEASE_SETTLE_SECONDS
 
-    assert not controller.clear_fault(now=0.2)
+    assert not controller.clear_fault(now=0.2, uart_idle_low=True)
     assert controller.events[-1] == "fault_clear_refused:not_proxy"
     assert controller.mode is Mode.EMULATING
 
     _feedback(controller, False, False, 0.3)  # BOTH_CLOSED: latch + release
     assert controller.fault_latched
-    assert not controller.clear_fault(now=0.31)
+    assert not controller.clear_fault(now=0.31, uart_idle_low=True)
     assert controller.events[-1] == "fault_clear_refused:feedback_not_bypass"
     _feedback(controller, False, True, 0.32)
-    assert not controller.clear_fault(now=0.3 + settle - 0.000001)
+    assert not controller.clear_fault(now=0.3 + settle - 0.000001, uart_idle_low=True)
     assert controller.events[-1] == "fault_clear_refused:settling"
     assert controller.fault_latched
 
     # A welded contact keeps the latch.
     _feedback(controller, True, False, 0.4)
-    assert not controller.clear_fault(now=0.45)
+    assert not controller.clear_fault(now=0.45, uart_idle_low=True)
     assert controller.events[-1] == "fault_clear_refused:feedback_not_bypass"
     assert controller.fault_latched
 
     # After a reset-class stop the feedback is UNKNOWN until sampled.
     controller.reset(now=0.5)
-    assert not controller.clear_fault(now=0.6)
+    assert not controller.clear_fault(now=0.6, uart_idle_low=True)
     assert controller.events[-1] == "fault_clear_refused:feedback_not_bypass"
     assert controller.fault_latched
 
@@ -1111,7 +1139,7 @@ def test_clear_fault_refuses_until_proxy_bypass_and_settled() -> None:
     stale.tick(now=0.11)  # entry_feedback_timeout: latch + release at 110 ms
     assert stale.fault_latched
     assert stale.feedback is Feedback.BYPASS  # the stale t=0 sample
-    assert not stale.clear_fault(now=0.11 + settle)
+    assert not stale.clear_fault(now=0.11 + settle, uart_idle_low=True)
     assert stale.events[-1] == "fault_clear_refused:settling"
     assert stale.fault_latched
 
@@ -1125,20 +1153,167 @@ def test_clear_fault_after_settled_bypass_restores_emulate_entry() -> None:
     assert controller.fault_latched
 
     # A bypass sample inside the settle window is not yet proof of release.
-    assert not controller.clear_fault(now=0.36)
+    assert not controller.clear_fault(now=0.36, uart_idle_low=True)
     assert controller.events[-1] == "fault_clear_refused:settling"
     # A sample AT the settle deadline is (the deadline is outside the window).
     deadline = 0.3 + Controller.RELAY_RELEASE_SETTLE_SECONDS
     _feedback(controller, False, True, deadline)
-    assert controller.clear_fault(now=deadline)
+    assert controller.clear_fault(now=deadline, uart_idle_low=True)
     assert controller.events[-1] == "fault_cleared"
     assert not controller.fault_latched
-    assert not controller.clear_fault(now=0.36)
+    assert not controller.clear_fault(now=0.36, uart_idle_low=True)
     assert controller.events[-1] == "fault_clear_refused:not_latched"
 
     assert controller.acquire(owner, now=0.4)
     controller.observe_console_bytes(b"[hmph:0000]", now=0.4)
     assert controller.request_emulate(owner, now=0.4, uart_idle_low=True)
+
+
+def _fb(controller: Controller, nc: bool, no: bool, now: float) -> Feedback:
+    return controller.observe_relay_feedback(nc_high=nc, no_high=no, now=now)
+
+
+def test_clear_fault_needs_a_qualified_bypass_run_and_a_healthy_machine() -> None:
+    """The ONE fault-recovery design (precor-9_3x-3yk plus the health gating
+    and observed-run qualification of the earlier recovery-entry draft).
+
+    The bypass run must be begun after the last release and SEEN by a later
+    sample to hold for the stable interval, and the machine must pass emulate
+    entry's own health checks. Clearing never enters emulate.
+    """
+
+    owner = identity()
+    stable = Controller.RELAY_FEEDBACK_STABLE_SECONDS
+    settle = Controller.RELAY_RELEASE_SETTLE_SECONDS
+
+    def latched() -> Controller:
+        # Latched by BOTH_CLOSED at 300 ms, which also released K1; console
+        # fresh at 400 ms, past the settle deadline.
+        controller = connected_controller(owner)
+        enter_emulate(controller, owner)
+        _fb(controller, False, False, 0.3)
+        assert controller.fault_latched
+        controller.observe_console_bytes(b"[loop:5550]", now=0.4)
+        return controller
+
+    def refused(
+        controller: Controller, now: float, idle_low: bool, event: str
+    ) -> None:
+        assert not controller.clear_fault(now=now, uart_idle_low=idle_low)
+        assert controller.events[-1] == event
+        assert controller.fault_latched
+        assert controller.mode is Mode.PROXY
+        assert not controller.relay_cmd
+        assert not controller.tx_enable
+
+    def settled_run(controller: Controller) -> None:
+        _fb(controller, False, True, 0.4)
+        _fb(controller, False, True, 0.401)
+
+    # One settled bypass sample is not a qualified run; nor is 999 us of run;
+    # nor does elapsed time alone qualify it. Only a later SAMPLE does.
+    single = latched()
+    _fb(single, False, True, 0.4)
+    refused(single, 0.4, True, "fault_clear_refused:bypass_not_qualified")
+    _fb(single, False, True, 0.400_999)
+    refused(single, 0.400_999, True, "fault_clear_refused:bypass_not_qualified")
+    refused(single, 0.405, True, "fault_clear_refused:bypass_not_qualified")
+    _fb(single, False, True, 0.4 + stable)
+    assert single.clear_fault(now=0.405, uart_idle_low=True)
+    assert single.events[-1] == "fault_cleared"
+    assert not single.fault_latched
+    assert single.mode is Mode.PROXY
+    assert single.owner is None
+    assert not single.relay_cmd
+    assert not single.tx_enable
+
+    # A BOTH_OPEN sample breaks the run; it is re-observed from the start.
+    interrupted = latched()
+    _fb(interrupted, False, True, 0.4)
+    _fb(interrupted, True, True, 0.401)
+    _fb(interrupted, False, True, 0.402)
+    refused(interrupted, 0.402, True, "fault_clear_refused:bypass_not_qualified")
+    _fb(interrupted, False, True, 0.403)
+    assert interrupted.clear_fault(now=0.403, uart_idle_low=True)
+
+    # A relay release breaks the run too, so a run observed BEFORE an entry
+    # whose feedback timed out unsampled proves nothing about the release.
+    released = connected_controller(owner)  # BYPASS at 0
+    _fb(released, False, True, 0.001)  # a qualified pre-entry run
+    released.observe_console_bytes(b"[hmph:0000]", now=0.001)
+    assert released.request_emulate(owner, now=0.001, uart_idle_low=True)
+    assert released.observe_interframe_gap(now=0.1)
+    released.tick(now=0.11)  # entry_feedback_timeout: latch + release
+    assert released.fault_latched
+    settled = 0.11 + settle
+    _fb(released, False, True, settled)
+    refused(released, settled, True, "fault_clear_refused:bypass_not_qualified")
+    _fb(released, False, True, settled + stable)
+    assert released.clear_fault(now=settled + stable, uart_idle_low=True)
+
+    # ...and so does a release made by the due-safety pass of the SAME call:
+    # the sample supplied with it was read before that release.
+    same_call = connected_controller(owner)
+    same_call.observe_console_bytes(b"[hmph:0000]", now=0.001)
+    assert same_call.request_emulate(owner, now=0.001, uart_idle_low=True)
+    assert same_call.observe_interframe_gap(now=0.1)
+    _fb(same_call, False, True, 0.11)  # entry_feedback_timeout fires first
+    assert same_call.fault_latched
+    assert not same_call.relay_cmd
+    _fb(same_call, False, True, settled)
+    refused(same_call, settled, True, "fault_clear_refused:bypass_not_qualified")
+    _fb(same_call, False, True, settled + stable)
+    assert same_call.clear_fault(now=settled + stable, uart_idle_low=True)
+
+    # Emulate entry's own health gates the clear: the latch outlives an
+    # unhealthy machine, and the same contacts clear once it is healthy.
+    tread = latched()
+    settled_run(tread)
+    tread.set_tread_ok(False, now=0.401)
+    refused(tread, 0.401, True, "fault_clear_refused:tread_not_ok")
+    tread.set_tread_ok(True, now=0.402)
+    assert tread.clear_fault(now=0.402, uart_idle_low=True)
+
+    stale = latched()
+    settled_run(stale)
+    refused(
+        stale,
+        0.4 + Controller.CONSOLE_FRESH_SECONDS,
+        True,
+        "fault_clear_refused:console_not_fresh",
+    )
+    stale.observe_console_bytes(b"[loop:5550]", now=1.9)
+    assert stale.clear_fault(now=1.9, uart_idle_low=True)
+
+    busy = latched()
+    settled_run(busy)
+    refused(busy, 0.401, False, "fault_clear_refused:uart_not_idle_low")
+    assert busy.clear_fault(now=0.401, uart_idle_low=True)
+
+    # TX on without the relay is still not Proxy.
+    entering = connected_controller(owner)
+    entering.observe_console_bytes(b"[hmph:0000]", now=0.001)
+    assert entering.request_emulate(owner, now=0.001, uart_idle_low=True)
+    assert entering.tx_enable
+    assert not entering.relay_cmd
+    assert not entering.clear_fault(now=0.002, uart_idle_low=True)
+    assert entering.events[-1] == "fault_clear_refused:not_proxy"
+
+    # Ordered qualification stays fail-closed at a large timestamp where float
+    # resolution still distinguishes sub-millisecond samples, and then accepts
+    # a very large elapsed interval (the firmware twins use the full int64).
+    boundary = connected_controller(owner)  # K1 never energised
+    _fb(boundary, True, True, 0.0001)  # BOTH_OPEN in Proxy: latched
+    assert boundary.fault_latched
+    near_limit = float(2**40)
+    _fb(boundary, False, True, near_limit - 0.000_976_562_5)
+    _fb(boundary, False, True, near_limit)
+    boundary.observe_console_bytes(b"[hmph:0000]", now=near_limit)
+    refused(boundary, near_limit, True, "fault_clear_refused:bypass_not_qualified")
+    _fb(boundary, True, True, -near_limit)
+    _fb(boundary, False, True, -near_limit)
+    _fb(boundary, False, True, near_limit)
+    assert boundary.clear_fault(now=near_limit, uart_idle_low=True)
 
 
 def test_model_constants_are_the_normative_deadlines() -> None:

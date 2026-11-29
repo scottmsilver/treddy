@@ -509,10 +509,16 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
         }
     };
 
-    // Fitness Machine Status and Training Status FIRST, exactly as the daemon
-    // orders it: a client's own UI mirrors what it asked for, and it should
-    // see that echo whether or not the belt accepts the motion.
-    if let Some(note) = proto::encode_status_notification(cmd) {
+    let effect = proto::effect_of(cmd);
+    let result = apply(effect);
+    sample_host_stack();
+    let completion = proto::complete_control_point(cmd, result);
+
+    // Preserve the daemon's successful wire order: Fitness Machine Status,
+    // Training Status, then the Control Point indication. Unlike the daemon,
+    // emit the request echo only after this device's safety controller
+    // accepted it; a refusal must not announce motion that never happened.
+    if let Some(note) = completion.machine_status {
         notify(
             conn_handle,
             H_MACHINE_STATUS.load(Ordering::Relaxed),
@@ -520,7 +526,7 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
             note.as_slice(),
         );
     }
-    if let Some(ts) = proto::encode_training_status(cmd) {
+    if let Some(ts) = completion.training_status {
         notify(
             conn_handle,
             H_TRAINING_STATUS.load(Ordering::Relaxed),
@@ -529,15 +535,7 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
         );
     }
 
-    let effect = proto::effect_of(cmd);
-    let result = apply(effect);
-    sample_host_stack();
-
-    indicate(
-        conn_handle,
-        cp_handle,
-        &proto::encode_control_response(cmd.opcode(), result),
-    );
+    indicate(conn_handle, cp_handle, &completion.response);
 }
 
 /// Turn a Control Point effect into belt motion, through THE ONE PATH.
@@ -637,11 +635,20 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
             }
             proto::result_for_reject(proto::CpReject::NotOwner)
         }
+        Err(control::Reject::ExecutorInhibited) => {
+            if loud {
+                logw!("ble: control point refused — program executor is safety-paused");
+            }
+            proto::result_for_reject(proto::CpReject::Other)
+        }
         Err(control::Reject::Refused) => {
             if loud {
                 logw!("ble: control point refused by the safety controller");
             }
             proto::result_for_reject(proto::CpReject::Refused)
+        }
+        Err(control::Reject::ExitInProgress) => {
+            proto::result_for_reject(proto::CpReject::Other)
         }
         Err(control::Reject::GenerationExhausted) => {
             proto::result_for_reject(proto::CpReject::Other)
@@ -718,7 +725,8 @@ fn stop_the_belt() -> u8 {
         // `release_belt = true` even for an empty plan: it is the half that
         // hands the lease back, and it is a no-op when this surface never had
         // it.
-        let accepted = crate::tasks::interval_executor::apply_plan(&mut g, plan, true, now);
+        let accepted =
+            crate::tasks::interval_executor::apply_plan(&mut g, plan, true, now).unwrap_or(0);
         had_plan && accepted > 0
     };
 

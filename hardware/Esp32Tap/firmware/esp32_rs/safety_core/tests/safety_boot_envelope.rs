@@ -337,8 +337,14 @@ fn three_hour_timeout_zeroes_the_authoritative_controller_too_task_iteration_ord
     assert_eq!(h.b.controller.speed_tenths(), tenths(0));
     assert_eq!(h.b.controller.incline_half_percent(), half(0));
     assert!(h.controller_has_event("safety_timeout_zero_motion"));
-    // The timeout does not change mode/lease/relay: still emulating at zero.
+    // The timeout does not change mode/lease/relay/TX: still emulating at zero.
+    let owner = identity(Transport::Executor, 3, 1);
+    assert_eq!(h.b.controller.owner(), Some(owner));
     assert_eq!(h.b.controller.mode(), SafeMode::Emulating);
+    assert!(h.b.controller.relay_cmd().get());
+    assert!(h.b.controller.tx_enable().get());
+    assert!(h.b.io.relay_cmd);
+    assert!(h.b.io.tx_en);
 
     // The wire only ever carries zero motion from now on.
     for _ in 0..5 {
@@ -726,7 +732,7 @@ fn three_hour_timeout_zeros_motion_via_the_emulate_cycle() {
 // codecs directly, so the zero-frame byte sequence is asserted against the
 // builder rather than a literal alone.
 #[test]
-#[ignore = "documentation helper, not one of the 148 cases"]
+#[ignore = "documentation helper, not one of the 153 cases"]
 fn _zero_frame_builder_shape() {
     assert_eq!(kv_build("inc", "0").expect("fits").as_bytes(), b"[inc:0]\xff");
 }

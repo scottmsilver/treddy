@@ -333,6 +333,34 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertFalse(r.ok)
         XCTAssertEqual(r.error, "Query error: syntax error")
     }
+
+    // MARK: - ESP32 coach (202 chat, coach frame)
+
+    func testChatResponseDecodesTheEsp32Pending202() throws {
+        let json = """
+        {"text":"Thinking...","actions":[],"pending":true,"turn":7}
+        """.data(using: .utf8)!
+        let r = try JSONDecoder().decode(TreadmillAPI.ChatResponse.self, from: json)
+        XCTAssertTrue(r.pending)
+        XCTAssertEqual(r.turn, 7)
+        // And the Pi's 200, which has neither field.
+        let pi = try JSONDecoder().decode(TreadmillAPI.ChatResponse.self, from: #"{"text":"Hi"}"#.data(using: .utf8)!)
+        XCTAssertEqual(pi.text, "Hi")
+        XCTAssertFalse(pi.pending)
+    }
+
+    func testCoachFrameDecodesLeniently() throws {
+        let json = """
+        {"type":"coach","text":"Taking it up.","actions":[{"name":"set_speed","args":{"mph":999},"result":"speed set to 12.0 mph"}],"turn":3,"pending":false,"extra":1}
+        """.data(using: .utf8)!
+        let m = try JSONDecoder().decode(CoachMessage.self, from: json)
+        XCTAssertEqual(m.text, "Taking it up.")
+        XCTAssertEqual(m.actions.first?.name, "set_speed")
+        XCTAssertEqual(m.actions.first?.result, "speed set to 12.0 mph")
+        XCTAssertEqual(m.turn, 3)
+        let empty = try JSONDecoder().decode(CoachMessage.self, from: #"{"type":"coach"}"#.data(using: .utf8)!)
+        XCTAssertTrue(empty.actions.isEmpty)
+    }
 }
 
 private func jsonObject(_ value: JSONValue) -> [String: JSONValue]? {

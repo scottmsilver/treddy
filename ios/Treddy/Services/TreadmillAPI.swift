@@ -266,13 +266,68 @@ actor TreadmillAPI {
 
     // MARK: - Chat
 
+    /// `POST /api/chat`. The Pi answers 200 with the full reply; the ESP32
+    /// answers 202 with `pending: true` and a `turn`, and the reply arrives
+    /// later as a `coach` frame on /ws (or at `GET /api/chat`). Every field is
+    /// optional on the wire, so both decode (Postel).
     struct ChatResponse: Codable {
         var text: String = ""
+        var pending: Bool = false
+        var turn: Int = 0
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            text = c.val(String.self, .text, "")
+            pending = c.val(Bool.self, .pending, false)
+            turn = c.val(Int.self, .turn, 0)
+        }
+
+        init() {}
     }
 
     func sendChat(_ message: String) async throws -> ChatResponse {
         try await post("/api/chat", body: ["message": message])
     }
+
+    /// `GET /api/chat`: the last published coach answer (ESP32), for a client
+    /// that would rather poll than wait for the `coach` frame.
+    func getChatReply() async throws -> CoachMessage {
+        try await get("/api/chat")
+    }
+}
+
+/// The ESP32's coach answer: the `/ws` frame `{"type":"coach", ...}` and the
+/// `GET /api/chat` body share this shape. `turn` matches the one `sendChat`
+/// (or `/api/voice/extract-intent`) returned; `pending` is true while the next
+/// turn is still being worked on. Lenient: a missing field takes its default.
+struct CoachMessage: Codable {
+    struct Action: Codable {
+        var name: String = ""
+        var result: String = ""
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = c.val(String.self, .name, "")
+            result = c.val(String.self, .result, "")
+        }
+
+        init() {}
+    }
+
+    var text: String = ""
+    var actions: [Action] = []
+    var turn: Int = 0
+    var pending: Bool = false
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = c.val(String.self, .text, "")
+        actions = c.val([Action].self, .actions, [])
+        turn = c.val(Int.self, .turn, 0)
+        pending = c.val(Bool.self, .pending, false)
+    }
+
+    init() {}
 }
 
 enum TreadmillAPIError: LocalizedError {

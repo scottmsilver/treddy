@@ -196,13 +196,16 @@ fn reannounce() {
         sys::mdns_event_actions_t_MDNS_EVENT_ENABLE_IP4 | sys::mdns_event_actions_t_MDNS_EVENT_ANNOUNCE_IP4,
     );
     // A fixed string, not a formatted one: this runs on the event loop task,
-    // whose stack is IDF's to size. EXACT TEXT: test_mdns.py waits on it.
+    // whose stack is IDF's to size. "Queued", not "sent": the component posts
+    // the action to its own queue and drops it, still returning ESP_OK, when
+    // that queue is full. test_mdns.py proves the send from the wire capture.
+    // EXACT TEXT: test_mdns.py waits on it.
     crate::log::write_line(
         crate::log::LEVEL_INFO,
         if rc == sys::ESP_OK {
-            "mdns: re-announced on a new lease"
+            "mdns: re-announce queued on a new lease"
         } else {
-            "mdns: re-announce on a new lease failed"
+            "mdns: re-announce on a new lease refused"
         },
     );
 }

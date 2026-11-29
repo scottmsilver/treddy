@@ -27,7 +27,11 @@
 //! checked at every socket step that is itself bounded by a 15 s timeout
 //! (`net/coach.rs`), so a healthy coach can go ~60 s without polling. Every
 //! httpd phase is bounded at 3 s (`reqbudget::conn`), and the radio ticks every
-//! second. 180 s is three times the worst healthy gap.
+//! second. 180 s is three times the worst healthy gap. One gap is NOT bounded
+//! by the coach: `esp_http_client_fetch_headers` applies its 15 s timeout per
+//! read, so a server dribbling header bytes can hold a turn past 180 s. The
+//! supervisor treats that as wedged, which from the user's side it is (every
+//! message answers 429), and restarts only under the rule below.
 //!
 //! # NEVER WHILE THE BELT CAN MOVE
 //!
@@ -40,14 +44,21 @@
 //!   energised there and a reboot would release it under the console.
 //! * the commanded speed is 0;
 //! * no program is running (a paused program still counts as running);
+//! * the console's last `hmph` is 0 or was never seen. In Proxy the stock
+//!   console drives the motor through the bypass without taking any firmware
+//!   lock, so "the firmware commands 0" says nothing about the belt; the
+//!   serial engine's `KeyCache` holds what the console last sent;
 //! * the motor's own report (`bus::observed`) is not a moving belt.
 //!
 //! and they have held at every check for [`SETTLE`], so a run that just ended
 //! is finalised by the session recorder (1 s cadence) before the restart.
 //! The restart is issued WITH BOTH LOCKS STILL HELD, so nothing can start the
-//! belt between the check and the reset: every path to the belt takes the
-//! safety lock. A reboot from Proxy is a power cycle in effect: the relay is
-//! already released, and the device boots into Proxy (see `main`).
+//! belt between the check and the reset: every FIRMWARE path to the belt
+//! takes the safety lock. The console's does not, and a press in the last
+//! instant before the reset is not prevented. It is harmless, which is why
+//! Proxy is the gate: the relay is already released, so the console reaches
+//! the motor through K1's bypass contacts, which an ESP32 reset does not
+//! touch; the device then boots into Proxy (see `main`).
 //!
 //! `bus::observed` is read BEFORE the locks, because its implementation is
 //! another package's and must not be called under the safety lock. It can only
@@ -160,14 +171,29 @@ fn stale(now: Micros) -> Option<(Tier, Micros)> {
         .max_by_key(|&(_, quiet)| quiet)
 }
 
+/// Whether the console's last `hmph` (hex, mph x 100) commands a moving belt.
+/// Empty = no console frame seen since boot. Anything that is not a clean
+/// zero counts as moving: an unreadable value must refuse, not permit.
+fn console_commands_motion(hmph: &str) -> bool {
+    !hmph.is_empty() && u32::from_str_radix(hmph, 16) != Ok(0)
+}
+
 /// Why a restart is refused right now, or `None` if the belt is idle.
-fn refusal(program_running: bool, mode: SafeMode, speed_tenths: i32, observed_moving: bool) -> Option<&'static str> {
+fn refusal(
+    program_running: bool,
+    mode: SafeMode,
+    speed_tenths: i32,
+    console_hmph: &str,
+    observed_moving: bool,
+) -> Option<&'static str> {
     if mode != SafeMode::Proxy {
         Some("the controller is emulating")
     } else if speed_tenths != 0 {
         Some("the belt is commanded to move")
     } else if program_running {
         Some("a program is running")
+    } else if console_commands_motion(console_hmph) {
+        Some("the console is commanding a moving belt")
     } else if observed_moving {
         Some("the motor reports a moving belt")
     } else {
@@ -196,12 +222,15 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             p.running(),
             g.controller.mode(),
             g.controller.speed_tenths().get(),
+            g.key_cache.peek("hmph").as_str(),
             observed_moving,
         );
         match why {
             None => {
                 let since = *idle_since.get_or_insert(now);
-                if now - since >= SETTLE {
+                // Re-read under both locks: a stamp that landed while this
+                // task waited for them means the tier is alive after all.
+                if now - since >= SETTLE && stale(ctx.clock.now()).is_some() {
                     // EXACT PREFIX: test_supervisor.py waits on it. Both locks
                     // are still held: nothing can reach the belt before the
                     // reset, and the 50 ms UART drain is spent in Proxy.

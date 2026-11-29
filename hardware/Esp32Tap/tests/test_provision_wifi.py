@@ -172,6 +172,45 @@ def test_an_erased_entry_is_not_carried_over() -> None:
     assert got["esp32tap"]["tls_key"] == ("hex2bin", det("key", 241))
 
 
+def _entry_offset(image: bytes, key: bytes, typ: int) -> int:
+    for page in range(0, len(image), 4096):
+        for i in range(126):
+            off = page + 64 + i * 32
+            if image[off + 1] == typ and image[off + 8:off + 24].split(b"\0", 1)[0] == key:
+                return off
+    raise AssertionError(f"{key!r} type {typ:#x} not in the fixture")
+
+
+@pytest.mark.parametrize("key, typ, byte", [
+    (b"tls_key", 0x48, 4),     # the blob's index entry: header CRC
+    (b"tls_cert", 0x42, 4),    # one of the certificate's chunks: header CRC
+    (b"coach_key", 0x21, 32),  # the coach key string: its data (data CRC)
+])
+def test_a_damaged_entry_is_refused_not_dropped(key, typ, byte) -> None:
+    # codex review: skipping a damaged entry made read_nvs succeed WITHOUT
+    # that key, so re-provisioning silently threw the TLS key away.
+    image = bytearray(FIXTURE.read_bytes())
+    image[_entry_offset(image, key, typ) + byte] ^= 0x01
+    with pytest.raises(SystemExit) as e:
+        provision_wifi.read_nvs(bytes(image))
+    assert "does not parse" in str(e.value)
+
+
+def test_a_terminal_that_cannot_hide_the_password_is_refused(monkeypatch) -> None:
+    import getpass
+    import warnings
+
+    def echoing(prompt=""):
+        warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning)
+        return "typed-in-the-clear"
+
+    monkeypatch.delenv("ESP32TAP_WIFI_PASS", raising=False)
+    monkeypatch.setattr(provision_wifi.getpass, "getpass", echoing)
+    with pytest.raises(SystemExit) as e:
+        provision_wifi.main(["--ssid", "NewNetwork", "--out", "/dev/null"])
+    assert "ESP32TAP_WIFI_PASS" in str(e.value)
+
+
 def test_a_blank_partition_reads_as_empty() -> None:
     assert provision_wifi.read_nvs(b"\xff" * 0x6000) == []
 

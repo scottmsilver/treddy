@@ -70,8 +70,15 @@
 //!
 //! `lru_purge_enable` stays FALSE: a burst must be REFUSED, never answered by
 //! silently killing the app's live WebSocket. [`reap_idle`] closes idle
-//! sessions instead, and never a WebSocket, so Stop is admitted within one
-//! reaper tick for as long as fewer than [`MAX_SESSIONS`] WebSockets are open.
+//! sessions instead, and never a WebSocket. WHAT IS AND IS NOT GUARANTEED for
+//! Stop: two apps and one more leave a slot free, so a Stop on a new
+//! connection is accepted at once and one on a pooled lane needs no accept at
+//! all (both measured by test_socket_budget.py). With the table full, Stop
+//! waits in the backlog until a REST session has been idle 1 s and the next
+//! reaper pass (the 1 s `/ws` work item) closes it. If every session is a
+//! WebSocket, or every REST session stays busy, there is no bound: the first
+//! needs [`MAX_SESSIONS`] WebSocket clients, the second is the hostile-peer
+//! case `reqbudget::conn` puts out of model (precor-9_3x-ds4).
 //!
 //! IDF DEFAULTS ARE REPLICATED, NOT GUESSED: `HTTPD_DEFAULT_CONFIG()` and
 //! `HTTPD_SSL_CONFIG_DEFAULT()` are C macros that do not survive bindgen, so

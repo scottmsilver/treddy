@@ -194,7 +194,7 @@ def test_a_new_lease_is_announced_again(mdns_capture):
         s.wait_log(r"heartbeat uptime=\d+s", timeout=180, since_line=mark)
         mark = s.line_count()
     s.cmd_ok("QT got_ip")
-    s.wait_log(r"mdns: re-announced on a new lease", timeout=60, since_line=mark)
+    s.wait_log(r"mdns: re-announce queued on a new lease", timeout=60, since_line=mark)
     for _ in range(HEARTBEATS_TO_WAIT):
         s.wait_log(r"heartbeat uptime=\d+s", timeout=180, since_line=mark)
         mark = s.line_count()

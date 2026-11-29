@@ -36,6 +36,7 @@ import argparse
 import csv
 import getpass
 import os
+import warnings
 import struct
 import subprocess
 import sys
@@ -83,10 +84,13 @@ def read_nvs(image: bytes) -> Namespaces:
     """Every live key in an NVS partition image: [(namespace, [(key, kind, value)])].
 
     `kind` is the NVS generator's CSV encoding: "u8".."i64", "string", or
-    "hex2bin" for a blob (the value is then the raw bytes). Erased entries and
-    entries whose CRC fails are skipped, as nvs_flash itself does. A key that
-    appears twice (power lost between writing the new entry and erasing the
-    old) resolves to the later page and entry, which is the newer write.
+    "hex2bin" for a blob (the value is then the raw bytes). Erased entries are
+    skipped. A WRITTEN entry that fails its CRC refuses the whole image rather
+    than being skipped: skipping one made the read succeed without that key
+    (a damaged `tls_key` index), and the rebuilt partition then lacked it. So
+    does a blob chunk no index claims. A key that appears twice (power lost
+    between writing the new entry and erasing the old) resolves to the later
+    page and entry, which is the newer write.
     """
     if len(image) % PAGE_SIZE:
         raise _refuse("not a whole number of pages")
@@ -121,23 +125,23 @@ def read_nvs(image: bytes) -> Namespaces:
             e = page[FIRST_ENTRY + i * ENTRY_SIZE:FIRST_ENTRY + (i + 1) * ENTRY_SIZE]
             ns, typ, span, chunk = e[0], e[1], e[2], e[3]
             if struct.unpack_from("<I", e, 4)[0] != _crc(e[0:4] + e[8:32]) or not 1 <= span <= ENTRIES_PER_PAGE - i:
-                i += 1
-                continue
+                raise _refuse(f"entry {i} of the page with sequence {_seq} is damaged")
             key = e[8:24].split(b"\0", 1)[0].decode("ascii", "replace")
             if typ in (TYPE_SZ, TYPE_BLOB, TYPE_BLOB_DATA):
                 size, _reserved, data_crc = struct.unpack_from("<HHI", e, 24)
                 start = FIRST_ENTRY + (i + 1) * ENTRY_SIZE
                 payload = page[start:start + size]
-                if size <= (span - 1) * ENTRY_SIZE and _crc(payload) == data_crc:
-                    if typ == TYPE_BLOB_DATA:
-                        chunks[(ns, key, chunk)] = payload
-                    elif typ == TYPE_BLOB:
-                        keep((ns, key), "hex2bin", payload)
-                    else:
-                        try:
-                            keep((ns, key), "string", payload.rstrip(b"\0").decode("utf-8"))
-                        except UnicodeDecodeError:
-                            raise _refuse(f"string key {key!r} is not UTF-8") from None
+                if size > (span - 1) * ENTRY_SIZE or _crc(payload) != data_crc:
+                    raise _refuse(f"the data of key {key!r} is damaged")
+                if typ == TYPE_BLOB_DATA:
+                    chunks[(ns, key, chunk)] = payload
+                elif typ == TYPE_BLOB:
+                    keep((ns, key), "hex2bin", payload)
+                else:
+                    try:
+                        keep((ns, key), "string", payload.rstrip(b"\0").decode("utf-8"))
+                    except UnicodeDecodeError:
+                        raise _refuse(f"string key {key!r} is not UTF-8") from None
             elif typ == TYPE_BLOB_IDX:
                 blobs[(ns, key)] = struct.unpack_from("<IBB", e, 24)
                 keep((ns, key), "hex2bin", None)
@@ -155,6 +159,9 @@ def read_nvs(image: bytes) -> Namespaces:
         if None in parts or sum(map(len, parts)) != size:
             raise _refuse(f"blob {key!r} is missing a chunk")
         items[(ns, key)] = ("hex2bin", b"".join(parts))
+    for ns, key, _chunk in chunks:
+        if (ns, key) not in blobs:
+            raise _refuse(f"blob {key!r} has data but no index")
 
     out: dict[str, list[tuple[str, str, object]]] = {}
     for (ns, key), (kind, value) in items.items():
@@ -228,7 +235,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--fresh goes with --port")
     password = os.environ.get("ESP32TAP_WIFI_PASS")
     if password is None:
-        password = getpass.getpass(f'Password for "{args.ssid}" (Enter for an open network): ')
+        # getpass falls back to an ECHOING read (with a GetPassWarning) when it
+        # cannot turn echo off; that would put the password on the screen.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                password = getpass.getpass(f'Password for "{args.ssid}" (Enter for an open network): ')
+            except getpass.GetPassWarning:
+                raise SystemExit("this terminal cannot hide what is typed; "
+                                 "pass the password in $ESP32TAP_WIFI_PASS instead") from None
     if args.out:
         build(args.ssid, password, args.out, args.source.read_bytes() if args.source else None)
         print(f"wrote {args.out}: flash it at {hex(NVS_OFFSET)}")

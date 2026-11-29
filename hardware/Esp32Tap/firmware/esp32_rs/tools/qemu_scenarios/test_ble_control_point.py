@@ -336,22 +336,57 @@ def test_a_descent_flattens_the_belt_instead_of_being_refused(qemu):
     s.stop_pacer()
 
 
-def test_above_the_range_is_refused_rather_than_silently_substituted(qemu):
-    """The other half of the asymmetry, at the belt.
-
-    40.0% is out of range. The Pi silently substituted 15% and moved the belt
-    at a grade nobody asked for; this device refuses and says so.
-    """
+def test_incline_above_the_range_clamps_to_15_and_answers_success(qemu):
+    """The Pi's behaviour, by owner decision: 40.0% is clamped to 15.0% and the
+    write is answered SUCCESS (Zwift/Kinomap grades above 15% are ordinary
+    terrain). The clamp is in `control::command_ble`, not `ble_core`."""
     s = armed(qemu)
     st, _ = http(s, "POST", "/api/speed", {"value": 3.0})
     assert st == 200
     wait_for(s, lambda x: x["speed"] == 3.0, "the belt running")
-    before = status(s)["incline"]
 
     op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x90, 0x01)  # 400 tenths
     assert op == OP_SET_TARGET_INCLINATION
+    assert result == RESULT_SUCCESS, result
+    wait_for(s, lambda x: x["incline"] == 15.0, "the incline clamped to 15%")
+    assert status(s)["speed"] == 3.0, "an incline write must not touch the speed"
+    s.stop_pacer()
+
+
+def test_speed_above_the_range_is_still_refused(qemu):
+    """Only INCLINE clamps. A 40 mph write is refused and the belt stays put."""
+    s = armed(qemu)
+    # 64.37 km/h = 40 mph
+    op, result = ble_cp(s, OP_SET_TARGET_SPEED, 0x25, 0x19)
+    assert op == OP_SET_TARGET_SPEED
     assert result == RESULT_INVALID_PARAM, result
-    assert status(s)["incline"] == before, "a refused write must change nothing"
+    assert status(s)["speed"] == 0.0
+    s.stop_pacer()
+
+
+def ble_data(s) -> tuple[int, int]:
+    """(speed km/h x 100, incline tenths) of the Treadmill Data a peer gets."""
+    line = s.cmd_ok("QT ble_data")
+    f = dict(tok.split("=", 1) for tok in line.split() if "=" in tok)
+    return int(f["speed"]), int(f["incline"])
+
+
+def test_treadmill_data_follows_the_commanded_belt_while_emulating(qemu):
+    """#17. While the device drives, Treadmill Data is what it commanded. (The
+    Proxy half -- the motor's own decoded speed -- needs `bus::observed()`,
+    which is WP-C's; with nothing observed it reports the idle 0.50 km/h.)"""
+    s = armed(qemu)
+    speed, incline = ble_data(s)
+    assert (speed, incline) == (50, 0), "idle in Proxy: the 0.50 km/h alive floor"
+    st, _ = http(s, "POST", "/api/speed", {"value": 3.0})
+    assert st == 200
+    wait_for(s, lambda x: x["speed"] == 3.0, "the belt running")
+    st, _ = http(s, "POST", "/api/incline", {"value": 5.0})
+    assert st == 200
+    wait_for(s, lambda x: x["incline"] == 5.0, "the incline")
+    speed, incline = ble_data(s)
+    assert speed == 482, speed  # 30 tenths mph -> 482 km/h x100 (the daemon's truncation)
+    assert incline == 50, incline
     s.stop_pacer()
 
 

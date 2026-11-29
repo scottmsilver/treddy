@@ -1194,23 +1194,42 @@ impl Stores {
         // across checkpoints; the end is stamped once, when the run stops
         // being `in_progress`.
         let mut r = *r;
-        r.profile = active();
+        // WHERE THE RECORD IS, found by id rather than trusted from `at`. The
+        // recorder caches a position that is relative to the profile that was
+        // active when the run began; a profile switch between the stop and the
+        // final write would otherwise rewrite a DIFFERENT profile's run at that
+        // position. The record's own owner is kept, whoever is active now.
+        let target: Option<(Option<u8>, usize, Run)> = match at {
+            None => None,
+            Some(pos) => match self.run_at(pos, scratch) {
+                Some(old) if old.id.as_str() == r.id.as_str() => Some((view(), pos, old)),
+                _ => (0..RUN_SLOTS).find_map(|n| {
+                    let len = self.runs.read_nth(n, None, scratch)?;
+                    let old = record::decode_run(&scratch[..len])?;
+                    (old.id.as_str() == r.id.as_str()).then_some((None, n, old))
+                }),
+            },
+        };
+        if at.is_some() && target.is_none() {
+            return false;
+        }
         let now = crate::net::time::now_epoch().unwrap_or(0);
-        r.started = match at.and_then(|pos| self.run_at(pos, scratch)) {
-            Some(old) if old.started != 0 => old.started,
+        r.profile = target.map_or_else(active, |(_, _, old)| old.profile);
+        r.started = match target {
+            Some((_, _, old)) if old.started != 0 => old.started,
             _ => now,
         };
         r.ended = if r.end_reason == record::EndReason::InProgress { 0 } else { now };
         let Some(n) = record::encode_run(&r, scratch) else {
             return false;
         };
-        match at {
+        match target {
             None => self.runs.append(&scratch[..n], RUN_SLOTS).is_some(),
             // A checkpoint carrying the same numbers as the last one — a
             // paused session, a belt at zero under a running program — would
             // rewrite a sector for nothing. See `Stores::unchanged`.
-            Some(pos) if self.runs.nth_equals(pos, view(), &scratch[..n]) => true,
-            Some(pos) => self.runs.replace_nth(pos, view(), &scratch[..n]),
+            Some((v, pos, _)) if self.runs.nth_equals(pos, v, &scratch[..n]) => true,
+            Some((v, pos, _)) => self.runs.replace_nth(pos, v, &scratch[..n]),
         }
     }
 

@@ -228,8 +228,8 @@ impl State {
 static STATE: Mutex<State> = Mutex::new(State::new());
 
 /// `local` for slot 0 (the id the single-profile build used), `p1`..`p3`.
-fn id_of(slot: usize) -> FixedStr<4> {
-    let mut s: FixedStr<4> = FixedStr::new();
+fn id_of(slot: usize) -> FixedStr<8> {
+    let mut s: FixedStr<8> = FixedStr::new();
     if slot == 0 {
         s.push_str("local");
     } else {
@@ -362,6 +362,10 @@ pub fn load() {
     // First boot, or nothing readable: the one profile every build has had.
     if st.first_present().is_none() {
         st.slots[0] = Some(Profile::seeded());
+        // DURABLE, not RAM-only: once a second profile is persisted, a slot 0
+        // that exists only in memory would vanish at the next boot (and with
+        // it every record tagged 0, the legacy ones included).
+        let _ = persist_slot(0, &Profile::seeded());
     }
     if st.active >= MAX_PROFILES || st.slots[st.active].is_none() {
         st.active = st.first_present().unwrap_or(0);
@@ -553,8 +557,9 @@ fn select_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         return sys::ESP_OK;
     };
     let mut id: FixedStr<8> = FixedStr::new();
-    extract_str(&body[..n], "id", &mut id);
-    let slot = slot_of(id.as_str())
+    let slot = extract_str(&body[..n], "id", &mut id)
+        .then(|| slot_of(id.as_str()))
+        .flatten()
         .filter(|&s| crate::context::lock(&STATE).slots[s].is_some());
     let Some(slot) = slot else {
         return respond(
@@ -566,20 +571,20 @@ fn select_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     if session_busy() {
         return busy_refusal(req);
     }
-    {
-        let mut st = crate::context::lock(&STATE);
-        st.active = slot;
-        st.guest = false;
-        store::set_active(st.store_view());
-    }
+    // Durable BEFORE live: a selection that cannot be persisted is refused
+    // whole, so the device never runs as a user it will not remember.
     if !persist_active(slot) {
-        // The selection is live for this boot but would not survive one; say so
-        // rather than letting the next power cycle silently switch user.
         return respond(
             req,
             c"500 Internal Server Error",
             br#"{"ok":false,"error":"selection could not be persisted"}"#,
         );
+    }
+    {
+        let mut st = crate::context::lock(&STATE);
+        st.active = slot;
+        st.guest = false;
+        store::set_active(st.store_view());
     }
     announce();
     let mut b = Buf::new();
@@ -661,6 +666,8 @@ fn add_profile(p: &Profile) -> Result<usize, &'static [u8]> {
     let Some(slot) = slot else {
         return Err(FULL);
     };
+    // A free slot must own no records: sweep leftovers of an interrupted delete.
+    store::with(|st| st.purge_profile(slot as u8));
     if !persist_slot(slot, p) {
         return Err(br#"{"ok":false,"error":"profile could not be persisted"}"#);
     }
@@ -714,6 +721,9 @@ fn convert_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
             br#"{"ok":false,"error":"Not in guest mode"}"#,
         );
     }
+    if session_busy() {
+        return busy_refusal(req);
+    }
     let Some(p) = parse_new(&body[..n]) else {
         return respond(req, c"400 Bad Request", NAME_REQUIRED);
     };
@@ -754,8 +764,9 @@ unsafe extern "C" fn update_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_
 fn slot_in_path(uri: &str) -> Option<usize> {
     let id = uri
         .strip_prefix("/api/profiles/")
-        .map(|r| r.split('/').next().unwrap_or(""))
         .unwrap_or("");
+    // Exactly `/api/profiles/{id}`: a longer path is some other route's, and
+    // must not edit or delete the profile its prefix names.
     slot_of(id).filter(|&s| crate::context::lock(&STATE).slots[s].is_some())
 }
 
@@ -829,19 +840,22 @@ fn update_impl(req: *mut sys::httpd_req_t, uri: &str) -> sys::esp_err_t {
 /// edited profile is the one in effect.
 fn save_slot(slot: usize, p: &Profile) -> bool {
     let (changed, live) = {
-        let mut st = crate::context::lock(&STATE);
-        let changed = st.slots[slot] != Some(*p);
-        st.slots[slot] = Some(*p);
-        (changed, !st.guest && st.active == slot)
+        let st = crate::context::lock(&STATE);
+        (st.slots[slot] != Some(*p), !st.guest && st.active == slot)
     };
     if !changed {
         return true;
     }
-    let ok = persist_slot(slot, p);
+    // Durable first, so a failed write leaves RAM unchanged and a retry of the
+    // same edit tries the write again rather than reporting success.
+    if !persist_slot(slot, p) {
+        return false;
+    }
+    crate::context::lock(&STATE).slots[slot] = Some(*p);
     if live {
         announce();
     }
-    ok
+    true
 }
 
 /// DELETE /api/profiles/{id}, and the avatar routes that share its pattern.
@@ -873,6 +887,10 @@ fn delete_impl(req: *mut sys::httpd_req_t, uri: &str) -> sys::esp_err_t {
             br#"{"ok":false,"error":"Cannot delete the active profile"}"#,
         );
     }
+    // RECORDS FIRST, then the profile: a power cut between the two leaves an
+    // empty profile (harmless) rather than a free slot whose records a new
+    // profile would inherit.
+    store::with(|st| st.purge_profile(slot as u8));
     if !persist_tombstone(slot) {
         return respond(
             req,
@@ -881,9 +899,6 @@ fn delete_impl(req: *mut sys::httpd_req_t, uri: &str) -> sys::esp_err_t {
         );
     }
     crate::context::lock(&STATE).slots[slot] = None;
-    // Its records go with it, so a profile created into the same slot later
-    // cannot inherit them.
-    store::with(|st| st.purge_profile(slot as u8));
     respond(req, c"200 OK", br#"{"ok":true}"#)
 }
 

@@ -520,7 +520,9 @@ fn last_run_for(
     let want = record::fingerprint(program);
     for k in 0..idx.n {
         if idx.fps[k] == want {
-            return st.run_at(idx.pos[k] as usize, scratch);
+            // Re-checked: the index was built under an earlier hold of the
+            // store lock, and a run appended since shifts every position.
+            return st.run_at(idx.pos[k] as usize, scratch).filter(|r| r.fp == want);
         }
     }
     None

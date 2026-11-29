@@ -99,7 +99,7 @@ def test_a_save_at_capacity_is_refused_and_evicts_nothing(qemu):
 # ---------------------------------------------------------------------------
 
 
-def test_fifty_runs_are_kept_newest_first_and_the_lists_stay_cheap(qemu):
+def test_fifty_runs_are_kept_newest_first_and_the_lists_stay_cheap(qemu, record_property):
     s = booted(qemu)
     base = stat(s)
     assert base["resident"] < RESIDENT_BOUND, base
@@ -128,10 +128,12 @@ def test_fifty_runs_are_kept_newest_first_and_the_lists_stay_cheap(qemu):
         dt = time.monotonic() - t0
         assert st == 200 and len(body) > 0, (path, st)
         print(f"MEASURED {path} rows={len(body)} seconds={dt:.2f}")
+        record_property(f"seconds{path.replace('/', '_')}", f"{dt:.2f}")
         assert dt < 8.0, f"{path} took {dt:.1f}s with the run set full"
 
     after = stat(s)
     print(f"MEASURED store_stat before={base} after={after}")
+    record_property("mount_resident_bytes", str(after["resident"]))
     assert after["resident"] < RESIDENT_BOUND, after
 
 

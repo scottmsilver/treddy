@@ -273,3 +273,17 @@ def test_the_active_profile_change_reaches_an_open_socket(qemu):
         http(s, "PUT", "/api/profiles/local", {"name": "Someone Else"})
         frames = ws.collect(3)
         assert not [f for f in frames if f["type"] == "profile_changed"], frames
+
+
+def test_a_longer_path_does_not_edit_or_delete_the_profile_its_prefix_names(qemu):
+    s = booted(qemu)
+    create(s, "Alice")
+    st, body = http(s, "PUT", "/api/profiles/p1/whatever", {"name": "Hijack"})
+    assert st == 404, (st, body)
+    st, body = http(s, "DELETE", "/api/profiles/p1/whatever")
+    assert st == 404, (st, body)
+    st, profiles = http(s, "GET", "/api/profiles")
+    assert [p["name"] for p in profiles] == ["Runner", "Alice"], profiles
+    # A select whose id is missing or malformed selects nothing.
+    st, body = http(s, "POST", "/api/profile/select", {"nope": "p1"})
+    assert st == 404, (st, body)

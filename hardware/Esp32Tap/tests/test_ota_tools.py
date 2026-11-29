@@ -380,3 +380,43 @@ def test_an_existing_token_is_reused_unless_rotated(tmp_path):
     a = mp.load_or_make_token(f, rotate=False)
     assert mp.load_or_make_token(f, rotate=False) == a
     assert mp.load_or_make_token(f, rotate=True) != a
+
+
+def test_a_silent_reconnect_is_pinned_before_the_token_is_sent(tmp_path, monkeypatch):
+    """http.client reopens a dropped socket by itself on the next request. That
+    reconnect must go through the pin check too, or the token goes to whoever
+    answers (codex review, WP-I1)."""
+    import http.client
+    import io
+
+    sent: list[bytes] = []
+
+    class Sock:
+        def sendall(self, b):
+            sent.append(bytes(b))
+
+        def getpeercert(self, binary_form=False):
+            return b"some other certificate"
+
+        def makefile(self, *_a, **_k):
+            return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+
+        def close(self):
+            pass
+
+    def fake_connect(self):
+        self.sock = Sock()
+
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", fake_connect)
+    pins = tmp_path / "pins.json"
+    first = hashlib.sha256(b"some other certificate").hexdigest()
+    pins.write_text(json.dumps({"h:1": first}))
+    token = "ef" * 32
+    dev = od.Device("h", 1, token, pins=pins)
+    dev._connect()  # pinned: the first certificate matches
+    # The device is replaced (or an attacker answers) and the socket drops.
+    pins.write_text(json.dumps({"h:1": "00" * 32}))
+    dev.conn.sock = None
+    with pytest.raises(od.DeployError, match="different certificate"):
+        dev.json("GET", "/api/ota")
+    assert not any(token.encode() in s for s in sent), "the token went out on an unpinned connection"

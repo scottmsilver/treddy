@@ -294,6 +294,10 @@ def test_belt_refusals_then_backup_restore_round_trip(qemu, _verified_test_bundl
     i = rec.index(b"Backup")
     st, body = dev.json("POST", "/api/restore?set=workouts", rec[:i] + b'"' + rec[i + 1 :])
     assert st == 422, body
+    # Not UTF-8: the check must see every byte, not the valid prefix a
+    # FixedStr shows (codex review).
+    st, body = dev.json("POST", "/api/restore?set=workouts", rec[:i] + b"\xff" + rec[i + 1 :])
+    assert st == 422, body
     assert snapshot() == before
 
 
@@ -342,3 +346,22 @@ def test_an_image_that_never_confirms_is_rolled_back(qemu, _verified_test_bundle
     assert body["build"] == old and body["running"] == "factory", body
     assert body["rolled_back"] == "ota_0", body
     s.wait_log(r"ota: the image in ota_0 was rolled back", timeout=10, since_line=mark)
+
+    # ota_0 still holds that whole image. An upload of only its first 64 KB
+    # must not verify against the stale bytes after it (codex review): the
+    # verified image has to lie entirely inside what was uploaded.
+    head = image.data[: 64 * 1024]
+    st, body = dev.json("POST", f"/api/ota?op=begin&size={len(head)}")
+    assert st == 200 and body["slot"] == "ota_0", body
+    for off in range(0, len(head), ota_deploy_chunk(body)):
+        st, body = dev.json("POST", f"/api/ota?op=chunk&offset={off}", head[off : off + 8192])
+        assert st == 200, body
+    st, body = dev.json("POST", "/api/ota?op=commit")
+    assert st == 422, body
+    st, body = dev.json("GET", "/api/ota")
+    assert body["running"] == "factory" and body["state"] == "idle", body
+
+
+def ota_deploy_chunk(begin_body: dict) -> int:
+    assert begin_body["chunk_max"] == 8192, begin_body
+    return 8192

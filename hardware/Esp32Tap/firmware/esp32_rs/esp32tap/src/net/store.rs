@@ -113,24 +113,58 @@
 //!   `mtime` — see the sdkconfig note). Updating a record makes it newest, so
 //!   "most recently touched first" is what a client sees.
 //! * **Caps are the indexes'.** History's 20 matches `db.MAX_HISTORY`;
-//!   workouts are capped at 20 where the Pi has no cap, and runs at 4 where
-//!   the Pi keeps 200.
-//! * **One profile**, so every ownership check in `server.py` is vacuous and
-//!   none is ported.
+//!   workouts are capped at 20 where the Pi has no cap, and runs at 50 where
+//!   the Pi keeps 200. History evicts its oldest when full, as the Pi does; a
+//!   FULL WORKOUT SET REFUSES the next save instead (see
+//!   [`Stores::workouts_full`]): saved workouts are deliberately kept, so a
+//!   silent eviction would delete the one thing the user chose to keep.
+//! * **Profiles are a tag on the record**, not a separate store. Every record's
+//!   first bytes after its sequence are `[version][profile]` (`program_core::
+//!   record`), the index remembers each slot's owner in RAM (one byte a slot,
+//!   read from the same 6-byte head `mount` already reads), and every
+//!   by-position operation is relative to the ACTIVE profile ([`set_active`]).
+//!   `server.py`'s ownership checks are therefore the filter itself: a record
+//!   another profile owns is not at any position a handler can name, so an id
+//!   from another profile resolves to not-found exactly as the Pi's does.
+//!
+//!   THE UPGRADE IS LAZY, which is what makes it power-loss safe. Records
+//!   written before profiles existed (version 1 entries, version 3 runs) decode
+//!   as profile 0 and are rewritten as the new version only when something
+//!   legitimately writes them, through the same single atomic rename as any
+//!   update. There is no migration pass to interrupt, and a build that has
+//!   never run the new code and one that has read the same flash identically.
 
 use esp_idf_sys as sys;
 use program_core::record::{self, Entry, Run};
 use safety_core::FixedStr;
 use std::fs;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-/// Records per index. Program history matches python/db.py's MAX_HISTORY (20).
-pub const HISTORY_SLOTS: usize = 20;
-pub const WORKOUT_SLOTS: usize = 20;
-/// Run records: fewer than the Pi keeps (it has a real disk).
-pub const RUN_SLOTS: usize = 4;
+/// Profiles the device holds, and the most history entries / saved workouts ONE
+/// of them may keep. History's 20 matches python/db.py's MAX_HISTORY.
+pub const MAX_PROFILES: usize = 4;
+pub const HISTORY_PER_PROFILE: usize = 20;
+pub const WORKOUTS_PER_PROFILE: usize = 20;
+
+/// Records per index: the POOL every profile draws from. Twice one profile's
+/// allowance, not `MAX_PROFILES` times it, because the partition is the limit
+/// (each entry is a file of at least one 4 KB block and the `storage`
+/// partition has 256 of them): 40 + 40 + 50 runs is ~130 files, about half the
+/// partition, which leaves littlefs the free blocks its wear levelling needs.
+/// The consequence is stated rather than hidden: with three or more profiles
+/// keeping a full allowance the pool, not the per-profile cap, is what refuses
+/// a workout save or evicts a history entry.
+pub const HISTORY_SLOTS: usize = 40;
+pub const WORKOUT_SLOTS: usize = 40;
+/// Run records: fewer than the Pi keeps (it has a real disk). 4 until the
+/// store was measured to carry more: a run file is ~60 bytes, one littlefs
+/// block each, so 50 runs is 50 of the partition's 256 blocks and 50 four-byte
+/// index entries. The cost that grows is the per-list scan (`last_run_for`
+/// reads every run head once per list request), which `tools/qemu_scenarios/
+/// test_records_parity.py` measures and bounds.
+pub const RUN_SLOTS: usize = 50;
 
 /// The VFS mount point. Short on purpose: it is a prefix on every path this
 /// module builds into a fixed-size stack buffer.
@@ -157,6 +191,27 @@ const MAX_PATH: usize = 16;
 pub const INDEX_BYTES: usize = core::mem::size_of::<Index<HISTORY_SLOTS>>()
     + core::mem::size_of::<Index<WORKOUT_SLOTS>>()
     + core::mem::size_of::<Index<RUN_SLOTS>>();
+
+/// The profile every view-relative operation addresses: a real profile's slot
+/// number, or [`record::GUEST`]. A plain atomic rather than a field of
+/// [`Stores`] so the profile tier can set it at boot before the store is
+/// mounted, and from a handler without taking the store lock.
+static ACTIVE: AtomicU8 = AtomicU8::new(0);
+
+/// Make `profile` the one every position-based operation sees. Set by
+/// `net::profile` on boot, select, guest and convert.
+pub fn set_active(profile: u8) {
+    ACTIVE.store(profile, Ordering::Relaxed);
+}
+
+pub fn active() -> u8 {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// The view a handler's operations go through: the active profile's records.
+fn view() -> Option<u8> {
+    Some(active())
+}
 
 /// What `esp_vfs_littlefs_register` cost, measured at mount. Latched once and
 /// never updated, so [`Stores::mount_cost_bytes`] is constant for the life of
@@ -215,18 +270,40 @@ fn path_of(tag: u8, slot: usize) -> FixedStr<MAX_PATH> {
     s
 }
 
-/// The sequence number stored at the head of a slot file, or `None` if the
-/// slot is empty, unreadable, or too short to carry one.
+/// The sequence number and owning profile at the head of a slot file, or `None`
+/// if the slot is empty, unreadable, or too short to carry a sequence.
 ///
 /// A zero sequence is treated as absent: 0 is this module's "no record", so a
 /// file that somehow claims it is not a record.
-fn read_seq(path: &str) -> Option<u32> {
+fn read_head(path: &str) -> Option<(u32, u8)> {
     let mut f = fs::File::open(path).ok()?;
-    let mut hdr = [0u8; SEQ];
-    f.read_exact(&mut hdr).ok()?;
-    match u32::from_le_bytes(hdr) {
-        0 => None,
-        seq => Some(seq),
+    let mut hdr = [0u8; SEQ + 2];
+    let mut n = 0usize;
+    while n < hdr.len() {
+        match f.read(&mut hdr[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(_) => return None,
+        }
+    }
+    if n < SEQ {
+        return None;
+    }
+    let seq = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    if seq == 0 {
+        return None;
+    }
+    Some((seq, owner_of(&hdr[SEQ..n])))
+}
+
+/// The profile a record's bytes say they belong to: version 2 entries and
+/// version 4 runs carry it in the byte after the version; everything older, and
+/// anything that is not a record at all (the harness's raw text probes), is
+/// profile 0 — the original profile.
+fn owner_of(payload: &[u8]) -> u8 {
+    match payload {
+        [2, p, ..] | [4, p, ..] => *p,
+        _ => 0,
     }
 }
 
@@ -440,6 +517,8 @@ fn slot_equals(path: &str, payload: &[u8]) -> bool {
 pub struct Index<const SLOTS: usize> {
     /// Sequence number per slot; 0 means the slot holds no record.
     seqs: [u32; SLOTS],
+    /// Owning profile per slot (meaningless where `seqs` is 0).
+    owner: [u8; SLOTS],
     next_seq: u32,
     /// The filename character that distinguishes this set from the others.
     tag: u8,
@@ -454,17 +533,29 @@ impl<const SLOTS: usize> Index<SLOTS> {
     fn mount(tag: u8) -> Index<SLOTS> {
         let mut ix = Index {
             seqs: [0; SLOTS],
+            owner: [0; SLOTS],
             next_seq: 1,
             tag,
         };
         for i in 0..SLOTS {
-            if let Some(seq) = read_seq(path_of(tag, i).as_str()) {
+            if let Some((seq, owner)) = read_head(path_of(tag, i).as_str()) {
                 ix.seqs[i] = seq;
+                ix.owner[i] = owner;
                 if seq >= ix.next_seq {
                     // Saturating, not `+ 1`: this build is panic=abort, so an
                     // overflow here would reboot the device and drop the relay.
                     ix.next_seq = seq.saturating_add(1);
                 }
+            }
+        }
+        // A GUEST SESSION DOES NOT SURVIVE A RESTART. Whatever a guest left is
+        // removed at mount, before anything can list it. (A power cut in the
+        // middle of `retag_guest` therefore loses the not-yet-converted rest —
+        // by definition session-only data; every record already converted is
+        // committed under its new owner.)
+        for i in 0..SLOTS {
+            if ix.seqs[i] != 0 && ix.owner[i] == record::GUEST {
+                ix.erase_slot(i);
             }
         }
         ix
@@ -480,9 +571,23 @@ impl<const SLOTS: usize> Index<SLOTS> {
         self.next_seq
     }
 
-    /// Number of records held.
+    /// Number of records held, across every profile.
     fn len(&self) -> usize {
         self.seqs.iter().filter(|s| **s != 0).count()
+    }
+
+    /// Number of records `owner` holds.
+    fn len_for(&self, owner: u8) -> usize {
+        (0..SLOTS)
+            .filter(|&i| self.seqs[i] != 0 && self.owner[i] == owner)
+            .count()
+    }
+
+    /// Whether slot `i` is visible through `view`: `Some(p)` sees only profile
+    /// `p`'s records, `None` sees every record (mount, backup, the harness's
+    /// raw probes).
+    fn visible(&self, i: usize, view: Option<u8>) -> bool {
+        self.seqs[i] != 0 && view.map_or(true, |v| self.owner[i] == v)
     }
 
     /// Slot holding the record with the nth-highest sequence (0 = newest).
@@ -496,7 +601,7 @@ impl<const SLOTS: usize> Index<SLOTS> {
     /// index (they are minted monotonically), `SLOTS` is 20, and a sort would
     /// need a scratch array of pairs on a stack that has already overflowed
     /// once in this firmware.
-    fn nth_slot(&self, n: usize) -> Option<usize> {
+    fn nth_slot(&self, n: usize, view: Option<u8>) -> Option<usize> {
         if n >= SLOTS {
             return None;
         }
@@ -507,7 +612,7 @@ impl<const SLOTS: usize> Index<SLOTS> {
             found = None;
             for i in 0..SLOTS {
                 let s = self.seqs[i];
-                if s != 0 && s < ceiling && s > best {
+                if self.visible(i, view) && s < ceiling && s > best {
                     best = s;
                     found = Some(i);
                 }
@@ -518,13 +623,14 @@ impl<const SLOTS: usize> Index<SLOTS> {
         found
     }
 
-    /// Slot holding the record with the LOWEST sequence — the eviction victim.
-    fn oldest_slot(&self) -> Option<usize> {
+    /// Slot holding the record with the LOWEST sequence — the eviction victim —
+    /// among those visible through `view`.
+    fn oldest_slot(&self, view: Option<u8>) -> Option<usize> {
         let mut best = u32::MAX;
         let mut found = None;
         for i in 0..SLOTS {
             let s = self.seqs[i];
-            if s != 0 && s <= best {
+            if self.visible(i, view) && s <= best {
                 best = s;
                 found = Some(i);
             }
@@ -532,13 +638,13 @@ impl<const SLOTS: usize> Index<SLOTS> {
         found
     }
 
-    fn read_nth(&self, n: usize, buf: &mut [u8]) -> Option<usize> {
-        let slot = self.nth_slot(n)?;
+    fn read_nth(&self, n: usize, view: Option<u8>, buf: &mut [u8]) -> Option<usize> {
+        let slot = self.nth_slot(n, view)?;
         read_slot(path_of(self.tag, slot).as_str(), buf)
     }
 
-    fn nth_equals(&self, n: usize, payload: &[u8]) -> bool {
-        match self.nth_slot(n) {
+    fn nth_equals(&self, n: usize, view: Option<u8>, payload: &[u8]) -> bool {
+        match self.nth_slot(n, view) {
             Some(slot) => slot_equals(path_of(self.tag, slot).as_str(), payload),
             None => false,
         }
@@ -566,19 +672,36 @@ impl<const SLOTS: usize> Index<SLOTS> {
             return None;
         }
         self.seqs[slot] = seq;
+        self.owner[slot] = owner_of(payload);
         self.next_seq = seq + 1;
         Some(seq)
     }
 
-    /// Append a record, evicting the OLDEST if every slot is taken.
-    fn append(&mut self, payload: &[u8]) -> Option<u32> {
-        let slot = match self.seqs.iter().position(|s| *s == 0) {
-            Some(i) => i,
-            // The victim's file is not deleted first: `write_at` renames the
-            // new record over it in one commit, so the eviction and the
-            // insertion are the same atomic act.
-            None => self.oldest_slot()?,
+    /// Append a record. An owner already at its `allowance` evicts ITS OWN
+    /// oldest (a profile cannot crowd out another's records by writing more);
+    /// otherwise a free slot is used, and only a full pool evicts the oldest
+    /// record of anyone.
+    fn append(&mut self, payload: &[u8], allowance: usize) -> Option<u32> {
+        let owner = owner_of(payload);
+        let slot = if self.len_for(owner) >= allowance {
+            self.oldest_slot(Some(owner))?
+        } else {
+            match self.seqs.iter().position(|s| *s == 0) {
+                Some(i) => i,
+                None => self.oldest_slot(None)?,
+            }
         };
+        // The victim's file is not deleted first: `write_at` renames the new
+        // record over it in one commit, so the eviction and the insertion are
+        // the same atomic act.
+        self.write_at(slot, payload)
+    }
+
+    /// Append into a FREE slot only. `None` when the set is full: the caller
+    /// reports it, nothing is evicted. For sets whose records are kept on
+    /// purpose (saved workouts).
+    fn append_no_evict(&mut self, payload: &[u8]) -> Option<u32> {
+        let slot = self.seqs.iter().position(|s| *s == 0)?;
         self.write_at(slot, payload)
     }
 
@@ -587,8 +710,8 @@ impl<const SLOTS: usize> Index<SLOTS> {
     /// It becomes the newest record: this tier has no notion of created-at,
     /// only of write order, and "most recently touched first" is what the
     /// lobby's recent list shows.
-    fn replace_nth(&mut self, n: usize, payload: &[u8]) -> bool {
-        match self.nth_slot(n) {
+    fn replace_nth(&mut self, n: usize, view: Option<u8>, payload: &[u8]) -> bool {
+        match self.nth_slot(n, view) {
             Some(slot) => self.write_at(slot, payload).is_some(),
             None => false,
         }
@@ -599,10 +722,55 @@ impl<const SLOTS: usize> Index<SLOTS> {
     ///
     /// DELETE-BY-POSITION IS THE ONLY DELETE. A record's identity (an id, a
     /// name) is the caller's concern; this type knows only sequences.
-    fn erase_nth(&mut self, n: usize) -> bool {
-        let Some(slot) = self.nth_slot(n) else {
-            return false;
-        };
+    fn erase_nth(&mut self, n: usize, view: Option<u8>) -> bool {
+        match self.nth_slot(n, view) {
+            Some(slot) => self.erase_slot(slot),
+            None => false,
+        }
+    }
+
+    /// Rewrite every record owned by `from` as owned by `to`, in place.
+    ///
+    /// The owner is byte 1 of a version 2/4 record; a guest record is always
+    /// written by this build, so it is never an older version.
+    fn retag(&mut self, from: u8, to: u8, scratch: &mut [u8]) -> bool {
+        let mut ok = true;
+        let mut floor = 0u32;
+        loop {
+            // The next-oldest `from` record above the ones already moved.
+            let mut best = u32::MAX;
+            let mut at = None;
+            for i in 0..SLOTS {
+                let s = self.seqs[i];
+                if self.owner[i] == from && s > floor && s < best {
+                    best = s;
+                    at = Some(i);
+                }
+            }
+            let Some(slot) = at else {
+                return ok;
+            };
+            floor = best;
+            let path = path_of(self.tag, slot);
+            let moved = match read_slot(path.as_str(), scratch) {
+                Some(len) if len >= 2 && (scratch[0] == 2 || scratch[0] == 4) => {
+                    scratch[1] = to;
+                    // Copy out of the slot buffer's borrow for the write.
+                    self.write_at_from(slot, scratch, len)
+                }
+                _ => false,
+            };
+            ok &= moved;
+        }
+    }
+
+    /// `write_at` for a payload held in the caller's buffer.
+    fn write_at_from(&mut self, slot: usize, buf: &[u8], len: usize) -> bool {
+        self.write_at(slot, &buf[..len]).is_some()
+    }
+
+    /// Remove the record in `slot`, whoever owns it. See [`Self::erase_nth`].
+    fn erase_slot(&mut self, slot: usize) -> bool {
         let path = path_of(self.tag, slot);
         if fs::remove_file(path.as_str()).is_ok() {
             self.seqs[slot] = 0;
@@ -746,7 +914,50 @@ pub fn with<R>(f: impl FnOnce(&mut Stores) -> R) -> Option<R> {
 /// WP0 CONTRACT STUB (Pi-parity plan v2, H9): `net::backup` (WP-I1) calls it,
 /// WP-E implements it. Visits nothing today.
 #[allow(dead_code)] // WP0 contract hook: WP-I1 is the caller.
-pub fn export_all(_f: &mut dyn FnMut(Which, &[u8])) {}
+pub fn export_all(f: &mut dyn FnMut(Which, &[u8])) {
+    for w in [Which::History, Which::Workouts] {
+        export_set(w, &mut |b| f(w, b));
+    }
+}
+
+/// The run records, for the same walk. A separate function rather than a third
+/// [`Which`] variant: `Which` is matched exhaustively by callers outside this
+/// module, and a new variant would break them.
+#[allow(dead_code)] // WP-I1 is the caller.
+pub fn export_runs(f: &mut dyn FnMut(&[u8])) {
+    export_set_runs(f);
+}
+
+/// Each record is read under the store lock and handed to `f` OUTSIDE it: `f`
+/// is a network write, and a stalled client must never hold up the session
+/// recorder behind this lock. The cost is that a write landing mid-export can
+/// shift positions; a backup is a snapshot of a store in use, not a
+/// transaction, and a record is never torn (every read is one atomic file).
+fn export_set(w: Which, f: &mut dyn FnMut(&[u8])) {
+    let Ok(mut lease) = reqbudget::admit(reqbudget::SLOT_BYTES) else {
+        return;
+    };
+    for n in 0..slots(w) {
+        let len = with(|st| st.raw_read(w, n, lease.buf())).flatten();
+        match len {
+            Some(len) => f(&lease.buf()[..len]),
+            None => break,
+        }
+    }
+}
+
+fn export_set_runs(f: &mut dyn FnMut(&[u8])) {
+    let Ok(mut lease) = reqbudget::admit(reqbudget::SLOT_BYTES) else {
+        return;
+    };
+    for n in 0..RUN_SLOTS {
+        let len = with(|st| st.runs.read_nth(n, None, lease.buf())).flatten();
+        match len {
+            Some(len) => f(&lease.buf()[..len]),
+            None => break,
+        }
+    }
+}
 
 /// Which record set an operation addresses. An enum rather than three copies
 /// of every helper: the two entry sets differ only in their slot count, and a
@@ -769,8 +980,8 @@ pub const fn slots(w: Which) -> usize {
 impl Stores {
     fn read_at(&self, w: Which, n: usize, buf: &mut [u8]) -> Option<usize> {
         match w {
-            Which::History => self.history.read_nth(n, buf),
-            Which::Workouts => self.workouts.read_nth(n, buf),
+            Which::History => self.history.read_nth(n, view(), buf),
+            Which::Workouts => self.workouts.read_nth(n, view(), buf),
         }
     }
 
@@ -868,8 +1079,28 @@ impl Stores {
     /// changes the bytes and therefore still writes.
     fn unchanged(&self, w: Which, n: usize, payload: &[u8]) -> bool {
         match w {
-            Which::History => self.history.nth_equals(n, payload),
-            Which::Workouts => self.workouts.nth_equals(n, payload),
+            Which::History => self.history.nth_equals(n, view(), payload),
+            Which::Workouts => self.workouts.nth_equals(n, view(), payload),
+        }
+    }
+
+    /// Whether the saved-workout set has no free slot. A save at capacity is
+    /// REFUSED by the caller (`{"ok":false,"error":...}`), never satisfied by
+    /// evicting a workout the user chose to keep.
+    ///
+    /// Full means the ACTIVE profile is at its allowance, or the shared pool
+    /// has no free slot (see [`WORKOUT_SLOTS`]).
+    pub fn workouts_full(&self) -> bool {
+        self.workouts.len_for(active()) >= WORKOUTS_PER_PROFILE
+            || self.workouts.len() >= WORKOUT_SLOTS
+    }
+
+    /// Stamp a record that is about to be INSERTED: its creation time, when the
+    /// wall clock is synced (0 otherwise, which the wire renders as no date).
+    pub fn stamp_new(&self, e: &mut Entry) {
+        e.profile = active();
+        if e.created == 0 {
+            e.created = crate::net::time::now_epoch().unwrap_or(0);
         }
     }
 
@@ -880,10 +1111,10 @@ impl Stores {
             }
         }
         match (w, n) {
-            (Which::History, None) => self.history.append(payload).is_some(),
-            (Which::History, Some(n)) => self.history.replace_nth(n, payload),
-            (Which::Workouts, None) => self.workouts.append(payload).is_some(),
-            (Which::Workouts, Some(n)) => self.workouts.replace_nth(n, payload),
+            (Which::History, None) => self.history.append(payload, HISTORY_PER_PROFILE).is_some(),
+            (Which::History, Some(n)) => self.history.replace_nth(n, view(), payload),
+            (Which::Workouts, None) => self.workouts.append_no_evict(payload).is_some(),
+            (Which::Workouts, Some(n)) => self.workouts.replace_nth(n, view(), payload),
         }
     }
 
@@ -900,8 +1131,8 @@ impl Stores {
 
     pub fn erase(&mut self, w: Which, n: usize) -> bool {
         match w {
-            Which::History => self.history.erase_nth(n),
-            Which::Workouts => self.workouts.erase_nth(n),
+            Which::History => self.history.erase_nth(n, view()),
+            Which::Workouts => self.workouts.erase_nth(n, view()),
         }
     }
 
@@ -917,10 +1148,12 @@ impl Stores {
                 // Keep the id so a client holding it still resolves — the Pi
                 // mints a new one here, and a stale id 404s on its next tap.
                 e.id = old.id;
+                self.stamp_new(e);
                 self.put(Which::History, Some(n), e, scratch)
             }
             None => {
                 e.id = self.next_id(Which::History);
+                self.stamp_new(e);
                 self.put(Which::History, None, e, scratch)
             }
         }
@@ -929,7 +1162,7 @@ impl Stores {
     // --- runs -------------------------------------------------------------
 
     pub fn run_at(&self, n: usize, scratch: &mut [u8]) -> Option<Run> {
-        let len = self.runs.read_nth(n, scratch)?;
+        let len = self.runs.read_nth(n, view(), scratch)?;
         record::decode_run(&scratch[..len])
     }
 
@@ -955,16 +1188,48 @@ impl Stores {
     /// the SAME slot is rewritten, so a 30-second checkpoint cadence cannot
     /// evict the other three runs (it would empty the set in two minutes).
     pub fn put_run(&mut self, at: Option<usize>, r: &Run, scratch: &mut [u8]) -> bool {
-        let Some(n) = record::encode_run(r, scratch) else {
+        // THE WALL STAMPS ARE THIS TIER'S, not the recorder's: the session
+        // rebuilds its `Run` from scratch for every checkpoint, so it cannot
+        // know when the run began. The start is kept from the stored record
+        // across checkpoints; the end is stamped once, when the run stops
+        // being `in_progress`.
+        let mut r = *r;
+        // WHERE THE RECORD IS, found by id rather than trusted from `at`. The
+        // recorder caches a position that is relative to the profile that was
+        // active when the run began; a profile switch between the stop and the
+        // final write would otherwise rewrite a DIFFERENT profile's run at that
+        // position. The record's own owner is kept, whoever is active now.
+        let target: Option<(Option<u8>, usize, Run)> = match at {
+            None => None,
+            Some(pos) => match self.run_at(pos, scratch) {
+                Some(old) if old.id.as_str() == r.id.as_str() => Some((view(), pos, old)),
+                _ => (0..RUN_SLOTS).find_map(|n| {
+                    let len = self.runs.read_nth(n, None, scratch)?;
+                    let old = record::decode_run(&scratch[..len])?;
+                    (old.id.as_str() == r.id.as_str()).then_some((None, n, old))
+                }),
+            },
+        };
+        if at.is_some() && target.is_none() {
+            return false;
+        }
+        let now = crate::net::time::now_epoch().unwrap_or(0);
+        r.profile = target.map_or_else(active, |(_, _, old)| old.profile);
+        r.started = match target {
+            Some((_, _, old)) if old.started != 0 => old.started,
+            _ => now,
+        };
+        r.ended = if r.end_reason == record::EndReason::InProgress { 0 } else { now };
+        let Some(n) = record::encode_run(&r, scratch) else {
             return false;
         };
-        match at {
-            None => self.runs.append(&scratch[..n]).is_some(),
+        match target {
+            None => self.runs.append(&scratch[..n], RUN_SLOTS).is_some(),
             // A checkpoint carrying the same numbers as the last one — a
             // paused session, a belt at zero under a running program — would
             // rewrite a sector for nothing. See `Stores::unchanged`.
-            Some(pos) if self.runs.nth_equals(pos, &scratch[..n]) => true,
-            Some(pos) => self.runs.replace_nth(pos, &scratch[..n]),
+            Some((v, pos, _)) if self.runs.nth_equals(pos, v, &scratch[..n]) => true,
+            Some((v, pos, _)) => self.runs.replace_nth(pos, v, &scratch[..n]),
         }
     }
 
@@ -979,14 +1244,17 @@ impl Stores {
     /// Append raw bytes to a set, bypassing the record codec.
     pub fn raw_append(&mut self, w: Which, payload: &[u8]) -> Option<u32> {
         match w {
-            Which::History => self.history.append(payload),
-            Which::Workouts => self.workouts.append(payload),
+            Which::History => self.history.append(payload, HISTORY_PER_PROFILE),
+            Which::Workouts => self.workouts.append(payload, WORKOUTS_PER_PROFILE),
         }
     }
 
     /// Read the nth-newest raw record of a set.
     pub fn raw_read(&self, w: Which, n: usize, buf: &mut [u8]) -> Option<usize> {
-        self.read_at(w, n, buf)
+        match w {
+            Which::History => self.history.read_nth(n, None, buf),
+            Which::Workouts => self.workouts.read_nth(n, None, buf),
+        }
     }
 
     /// Overwrite the nth-newest raw record IN ITS OWN SLOT, bypassing the codec.
@@ -998,9 +1266,42 @@ impl Stores {
     /// wrong twice.
     pub fn raw_replace(&mut self, w: Which, n: usize, payload: &[u8]) -> bool {
         match w {
-            Which::History => self.history.replace_nth(n, payload),
-            Which::Workouts => self.workouts.replace_nth(n, payload),
+            Which::History => self.history.replace_nth(n, None, payload),
+            Which::Workouts => self.workouts.replace_nth(n, None, payload),
         }
+    }
+
+    /// Remove every record `profile` owns, in all three sets. Used when the
+    /// profile is deleted, so a later profile reusing its slot number cannot
+    /// inherit its history.
+    pub fn purge_profile(&mut self, profile: u8) {
+        for i in 0..HISTORY_SLOTS {
+            if self.history.seqs[i] != 0 && self.history.owner[i] == profile {
+                self.history.erase_slot(i);
+            }
+        }
+        for i in 0..WORKOUT_SLOTS {
+            if self.workouts.seqs[i] != 0 && self.workouts.owner[i] == profile {
+                self.workouts.erase_slot(i);
+            }
+        }
+        for i in 0..RUN_SLOTS {
+            if self.runs.seqs[i] != 0 && self.runs.owner[i] == profile {
+                self.runs.erase_slot(i);
+            }
+        }
+    }
+
+    /// Hand every guest record to `to` (guest -> real profile conversion).
+    ///
+    /// Each record is rewritten IN ITS OWN SLOT through the one atomic rename,
+    /// so a power cut leaves every record either still a guest's or already
+    /// `to`'s, never half of either. Oldest first, so the converted records keep
+    /// their relative order. `scratch` is the caller's request slot.
+    pub fn retag_guest(&mut self, to: u8, scratch: &mut [u8]) -> bool {
+        self.history.retag(record::GUEST, to, scratch)
+            & self.workouts.retag(record::GUEST, to, scratch)
+            & self.runs.retag(record::GUEST, to, scratch)
     }
 
     /// How many records each set holds.

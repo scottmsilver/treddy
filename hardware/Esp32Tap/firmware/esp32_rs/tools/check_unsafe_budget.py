@@ -61,10 +61,10 @@ FORBID_MODULES = (
     "control.rs",
     "hr.rs",
     "ble/strap.rs",  # WP-G: the saved-strap NVS record; no FFI of its own
-    # Pi-parity WP0 stubs that must stay FFI-free: bus observation decodes
-    # untrusted bytes, and wall-clock time has no business in an unsafe block.
+    # Pi-parity WP0 stub that must stay FFI-free: bus observation decodes
+    # untrusted bytes. (`net/time.rs` was here too; it left deliberately when
+    # WP-E gave it the one SNTP start-up block, see its row below.)
     "bus.rs",
-    "net/time.rs",
 )
 
 # Production (flashed) unsafe-bearing files, each with its OWN line budget.
@@ -103,6 +103,9 @@ QEMU_UNSAFE = {
     "net/http.rs": 108,
     "net/api.rs": 51,  # +1: respond() reads req->method to push after a state change (WP-B)
     "net/store.rs": 7,
+    # WP-E: starting lwIP's SNTP client (one block, three IDF calls). Reading
+    # the clock is `std::time`, so there is no other FFI in the file.
+    "net/time.rs": 5,
     "net/tls.rs": 140,
     "net/mdns.rs": 15,
     "net/program.rs": 34,
@@ -115,7 +118,9 @@ QEMU_UNSAFE = {
     # `net::profile`, so the task that runs every second on its own contains no
     # FFI at all.
     "net/records.rs": 48,
-    "net/profile.rs": 66,
+    # WP-E multi-user: eleven thin `unsafe extern "C"` wrappers (was nine plus a
+    # longer body each); the multi-profile logic is all safe code behind them.
+    "net/profile.rs": 55,
     # The `/ws` push. See net/ws.rs — the FFI is socket enumeration plus one
     # frame send; the session recorder in `net/session.rs` calls none of it.
     "net/ws.rs": 17,

@@ -175,7 +175,7 @@ fn main() {
     #[cfg(feature = "qemu-test")]
     {
         logw!("esp32tap QEMU-TEST build (never flash to hardware)");
-        spawn_pinned(c"qemu_test", 6144, 4, qemu_test::run);
+        spawn_pinned(c"qemu_test", 14336, 4, qemu_test::run);
     }
 
     logi!("esp32tap phase-1 safety core started (Proxy)");

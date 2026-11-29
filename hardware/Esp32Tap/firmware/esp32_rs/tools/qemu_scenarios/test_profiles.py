@@ -83,8 +83,12 @@ def test_every_button_on_the_picker_gets_an_answer_it_can_render(qemu):
     s = qemu(net=True)
     s.wait_log(r"https server up on :8000", timeout=180)
 
+    # Refusals the app renders: each answers 200 with `ok:false` and a SENTENCE
+    # (the app checks `it.ok` and shows `it.error`, where a status code was
+    # shown as `HTTP 404 Not Found`). Guest and create are REAL since WP-E
+    # (multi-user, see test_profiles_multi.py); delete of the profile in
+    # effect and the avatar endpoints remain refusals.
     for method, path in (
-        ("POST", "/api/profile/guest"),
         ("DELETE", "/api/profiles/local"),
         ("POST", "/api/profiles/local/avatar"),
         ("DELETE", "/api/profiles/local/avatar"),
@@ -95,16 +99,20 @@ def test_every_button_on_the_picker_gets_an_answer_it_can_render(qemu):
         # A SENTENCE, not a status line: this is what the user reads.
         assert isinstance(body["error"], str) and len(body["error"]) > 10, (method, path, body)
 
-    # `createProfile` and `convertGuest` are typed `Profile` by the app and have
-    # no error channel at all, so they answer with the profile that exists.
-    for path in ("/api/profiles", "/api/profile/guest/convert"):
-        st, body = _try(s, "POST", path, {"name": "Someone"})
-        assert st == 200, (path, st, body)
-        assert body["id"] == "local" and isinstance(body["name"], str), (path, body)
-
-    # ...and none of it created a second profile.
+    # `createProfile` is typed `Profile` by the app and has no error channel at
+    # all, so it answers with the profile it made.
+    st, body = _try(s, "POST", "/api/profiles", {"name": "Someone"})
+    assert st == 200, (st, body)
+    assert body["id"] == "p1" and body["name"] == "Someone" and body["initials"] == "S", body
     st, profiles = http(s, "GET", "/api/profiles")
-    assert len(profiles) == 1, profiles
+    assert [p["id"] for p in profiles] == ["local", "p1"], profiles
+
+    # Guest answers ok, and `convert` outside guest mode is refused with a
+    # status the app surfaces rather than a profile it would mistake for success.
+    st, body = _try(s, "POST", "/api/profile/guest/convert", {"name": "Someone"})
+    assert st == 409 and body["ok"] is False, (st, body)
+    st, body = _try(s, "POST", "/api/profile/guest")
+    assert st == 200 and body["ok"] is True and body["guest_mode"] is True, (st, body)
 
 
 def test_the_settings_sheet_can_read_and_write_the_weight(qemu):

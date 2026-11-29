@@ -45,6 +45,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 import httpc  # noqa: E402
 import synth  # noqa: E402
+import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
 
 PACER_INTERVAL = 0.10
@@ -497,6 +498,106 @@ def test_skip_advances_immediately_and_the_belt_follows(qemu):
     st, body = http(s, "POST", "/api/program/prev")
     assert st == 200 and body["current_interval"] == 0, body
     assert body["total_elapsed"] == 0, body
+    s.stop_pacer()
+
+
+def _guest_us(s):
+    return s.state()["t_us"]
+
+
+def _wait_guest_us(s, delta_us: int, timeout: float = 90.0):
+    """Wait on the controller's own monotonic clock (QTSTATE `t_us`), never wall time."""
+    start = _guest_us(s)
+    deadline = time.monotonic() + timeout
+    while _guest_us(s) - start < delta_us:
+        assert time.monotonic() < deadline, f"guest clock stalled from {start}"
+        time.sleep(0.05)
+
+
+def test_skip_and_prev_while_paused_only_reposition_and_keep_the_belt_at_zero(qemu):
+    """Sweep H2: Next/Prev on a PAUSED program must not command the next interval.
+
+    Before the fix `ProgramState::skip` returned the new interval's motion and
+    the executor (which keeps its lease at zero through a pause) commanded it:
+    the belt ran at 4.0 mph while the program, and the app, said paused.
+    """
+    s = armed(qemu)
+    http(s, "POST", "/api/program/start", PROGRAM)
+    s.wait_tx_contains(WIRE[1.0], timeout=60)
+    st, body = http(s, "POST", "/api/program/pause")
+    assert st == 200 and body["paused"] is True, body
+    s.wait_tx_contains(b"[hmph:0]", timeout=30, offset=len(s.tx_bytes()))
+    tx0 = len(s.tx_bytes())
+
+    st, body = http(s, "POST", "/api/program/skip")
+    assert st == 200, body
+    assert body["current_interval"] == 1 and body["paused"] is True, body
+    assert body["running"] is True and body["total_elapsed"] == 10, body
+    st, belt = http(s, "GET", "/api/status")
+    assert st == 200 and belt["speed"] == 0.0, f"skip while paused moved the belt: {belt}"
+
+    # Prev while paused: same rule, back to interval 0, belt still at zero.
+    st, body = http(s, "POST", "/api/program/prev")
+    assert st == 200 and body["current_interval"] == 0 and body["paused"] is True, body
+    st, belt = http(s, "GET", "/api/status")
+    assert st == 200 and belt["speed"] == 0.0, f"prev while paused moved the belt: {belt}"
+
+    # Two guest seconds of emulate cycles: nothing but zero speed on the wire.
+    _wait_guest_us(s, 2_000_000)
+    wire = s.tx_bytes()[tx0:]
+    assert b"[hmph:0]" in wire, wire[-200:]
+    for mph, frame in WIRE.items():
+        assert frame not in wire, f"{mph} mph reached the motor while paused"
+
+    # Skip again, then Resume: the interval skipped TO is what resumes.
+    st, body = http(s, "POST", "/api/program/skip")
+    assert st == 200 and body["current_interval"] == 1, body
+    tx1 = len(s.tx_bytes())
+    st, body = http(s, "POST", "/api/program/pause")
+    assert st == 200 and body["paused"] is False, body
+    s.wait_tx_contains(WIRE[4.0], timeout=60, offset=tx1)
+    http(s, "POST", "/api/program/stop")
+    s.stop_pacer()
+
+
+def test_pause_with_no_program_stops_a_manual_belt_while_the_app_is_connected(qemu):
+    """Sweep H1: the app's Stop button sends `/api/program/pause`.
+
+    With no program, pause was a 200 `ok:false` no-op that commanded nothing,
+    while the connected /ws client renewed the manual lease every second: the
+    belt kept running indefinitely. Pause with nothing running now stops the
+    belt exactly as Stop does (Pi parity: `_apply_pause_toggle` always sends
+    `_hw_set_speed(0)`).
+    """
+    s = armed(qemu)
+    with wsc.WsClient(s) as ws:
+        hello = ws.frame(timeout=20)
+        assert hello == {"type": "connection", "connected": True}, hello
+        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+        assert st == 200, body
+        s.wait_tx_contains(b"[hmph:12C]", timeout=60)
+        assert prog(s)["running"] is False
+
+        tx0 = len(s.tx_bytes())
+        st, body = http(s, "POST", "/api/program/pause")
+        assert st == 200, body
+        st, belt = http(s, "GET", "/api/status")
+        assert st == 200 and belt["speed"] == 0.0, f"pause left a manual belt running: {belt}"
+        s.wait_tx_contains(b"[hmph:0]", timeout=30, offset=tx0)
+
+        # Stay connected (the app does, and the device renews a manual lease
+        # every second while it is) for more than one 4 s manual lease of
+        # GUEST time: the belt must not come back.
+        start = _guest_us(s)
+        deadline = time.monotonic() + 90
+        while _guest_us(s) - start < 5_000_000:
+            assert time.monotonic() < deadline, "guest clock stalled"
+            ws.collect(0.5)
+        after_zero = s.tx_bytes()[tx0:]
+        first_zero = after_zero.index(b"[hmph:0]")
+        assert b"[hmph:12C]" not in after_zero[first_zero:], "3.0 mph came back after the pause"
+        st, belt = http(s, "GET", "/api/status")
+        assert st == 200 and belt["speed"] == 0.0, belt
     s.stop_pacer()
 
 

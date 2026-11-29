@@ -501,6 +501,9 @@ start_ok={} running={} paused={} current={} active={} owns={}",
         #[cfg(feature = "ble")]
         "ble_cp" => ble_cp(args),
 
+        #[cfg(feature = "net")]
+        "stop_race" => stop_race(ctx, args),
+
         // `wsdrophello` is NETWORK-TIER ONLY and out of scope for this port,
         // so it is deliberately NOT implemented and falls through to
         // unknown_verb. Nothing in S1-S7 uses it; only `test_net_scenarios.py`
@@ -670,4 +673,133 @@ fn ble_cp(args: &str) {
             refusal.result
         ),
     }
+}
+
+/// `QT stop_race <entry_http|entry_program|exit_http>` — a Stop landing in a
+/// transfer phase, pinned instead of raced.
+///
+/// The phases a Stop can land in are tens of milliseconds wide and are left by
+/// the serial engine, so over HTTP the outcome would depend on the scheduler.
+/// This holds program -> guarded (the mandatory order) across the real setup
+/// and the real Stop, so the serial engine cannot advance the transfer between
+/// them:
+///
+///  * `entry_http`    `control::command(Http, 3.0 mph)` from Proxy, which
+///                    auto-enters emulate and leaves ENTRY_WAIT_GAP holding the
+///                    re-asserted speed (safety sweep H3).
+///  * `entry_program` the program Start transaction for the loaded program,
+///                    leaving the executor's NoDeadline lease in
+///                    ENTRY_WAIT_GAP (safety sweep L4).
+///  * `exit_http`     from Emulating under the HTTP lease: the normal exit a
+///                    Stop begins, then a queued `POST /api/speed 3.0` through
+///                    `control::command` (which must refuse it), then motion
+///                    forced at the controller so the Stop's exit-phase zeroing
+///                    is exercised regardless.
+///  * `lost_program`  a running program whose executor lease a safety stop
+///                    has just taken (before the executor's next tick notices):
+///                    the Stop must not mint a new executor lease to zero it.
+///
+/// Then THE Stop: `ProgramState::stop()`'s plan through
+/// `interval_executor::stop_program_and_belt`, the function every production
+/// Stop path calls. Test image only.
+///
+/// Out of line for the reason `ble_cp` is (an xtensa LLVM assembly failure
+/// when `execute_command` grows).
+#[cfg(feature = "net")]
+#[inline(never)]
+fn stop_race(ctx: &'static FirmwareContext, args: &str) {
+    use crate::control::{self, Surface};
+    use safety_core::safety::controller::SafeMode;
+    use safety_core::units::{InclineHalfPct, SpeedTenths};
+
+    let now = ctx.clock.now();
+    let mut p = lock(&ctx.program);
+    let mut g = lock(&ctx.guarded);
+    let three = SpeedTenths::new(30);
+    // exit_http only: whether `control::command` refused the mid-exit write.
+    let mut mid_exit_refused = false;
+
+    let setup_ok = match args {
+        "entry_http" => {
+            control::command(&mut g, Surface::Http, three, InclineHalfPct::ZERO, now).is_ok()
+                && g.controller.mode() == SafeMode::EntryWaitGap
+        }
+        "entry_program" => {
+            let prepared = p.prepare_start(now, 0, 0);
+            let ok = crate::tasks::interval_executor::apply_program_entry(
+                &mut g,
+                prepared.plan(),
+                now,
+            )
+            .is_ok();
+            if ok {
+                g.executor_inhibited = false;
+                g.executor_inhibited_at = None;
+                p.commit_start(prepared);
+            }
+            ok && p.running() && g.controller.mode() == SafeMode::EntryWaitGap
+        }
+        "exit_http" => {
+            let id = control::owner(&g, Surface::Http).identity();
+            let owns = id.is_some() && g.controller.owner() == id;
+            let exiting = owns
+                && g.controller.mode() == SafeMode::Emulating
+                && id.is_some_and(|id| g.controller.request_normal_exit(&id, now));
+            g.apply_outputs();
+            // The queued `POST /api/speed 3.0`, through the real path.
+            mid_exit_refused = exiting
+                && control::command(&mut g, Surface::Http, three, InclineHalfPct::ZERO, now)
+                    == Err(control::Reject::ExitInProgress);
+            // Whatever that answered, put motion on the still-owning identity
+            // at the CONTROLLER (test-only), so the Stop below is proven to
+            // zero both axes in an exit phase even if some path lets one in.
+            exiting
+                && id.is_some_and(|id| {
+                    g.controller
+                        .command_motion(&id, three, InclineHalfPct::new(4), now)
+                })
+                && g.controller.mode() == SafeMode::ExitWaitGap
+                && g.controller.speed_tenths() == three
+        }
+        "lost_program" => {
+            let running = p.running() && g.controller.mode() == SafeMode::Emulating;
+            if running {
+                g.controller.emergency_stop("qemu_lost_lease", now);
+                g.apply_outputs();
+            }
+            running && g.controller.owner().is_none()
+        }
+        _ => {
+            qt!("QTERR stop_race_args");
+            return;
+        }
+    };
+    let before = g.controller.mode();
+    if !setup_ok {
+        qt!("QTERR stop_race_setup mode={}", before.as_str());
+        return;
+    }
+
+    let plan = p.stop();
+    let stopped = crate::tasks::interval_executor::stop_program_and_belt(&mut g, plan, now);
+
+    let http = control::owner(&g, Surface::Http).identity();
+    let exec = control::owner(&g, Surface::Executor).identity();
+    let owner = g.controller.owner();
+    qt!(
+        "QTOK stop_race kind={} before={} after={} stopped={} speed={} incline={} \
+relay={} tx={} http_owns={} exec_owns={} running={} mid_exit_refused={}",
+        args,
+        before.as_str(),
+        g.controller.mode().as_str(),
+        stopped as u32,
+        g.controller.speed_tenths().get(),
+        g.controller.incline_half_percent().get(),
+        g.controller.relay_cmd().get() as u32,
+        g.controller.tx_enable().get() as u32,
+        (http.is_some() && owner == http) as u32,
+        (exec.is_some() && owner == exec) as u32,
+        p.running() as u32,
+        mid_exit_refused as u32
+    );
 }

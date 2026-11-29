@@ -279,8 +279,7 @@ pub(crate) fn pause_transaction(
 pub(crate) fn drive_stop(plan: Plan) -> bool {
     let now = crate::CTX.clock.now();
     let mut g = lock(&crate::CTX.guarded);
-    let _ = apply_plan(&mut g, plan, true, now);
-    crate::control::stop_belt(&mut g, now)
+    crate::tasks::interval_executor::stop_program_and_belt(&mut g, plan, now)
 }
 
 // ---------------------------------------------------------------------------
@@ -683,7 +682,16 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
     // manually commanded belt kept its speed through a Stop that answered 200.
     // The coach's `stop_treadmill` calls the same function.
     if verb == V_STOP || verb == V_RESET {
-        drive_stop(plan);
+        // The answer is what HAPPENED (safety sweep H3): a Stop or Reset that
+        // left motion commanded must not answer 200 / `{"ok":true}`.
+        if !drive_stop(plan) {
+            drop(p);
+            return respond(
+                req,
+                c"409 Conflict",
+                br#"{"ok":false,"error":"the belt could not be stopped; use the treadmill console"}"#,
+            );
+        }
     } else {
         let _ = drive(plan, release_belt);
     }

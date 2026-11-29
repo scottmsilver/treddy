@@ -85,6 +85,11 @@ pub struct Owner {
     generation: i64,
     /// The identity currently in play, if any.
     current: Option<ConnectionIdentity>,
+    /// HTTP slot only: whether the last command that held this lease came from
+    /// the app (HTTP request or coach) rather than a BLE Control Point. Only
+    /// then may an open `/ws` renew it ([`keep_http_lease`]): the app's socket
+    /// says nothing about whether a BLE peer is still there.
+    app_commanded: bool,
 }
 
 impl Owner {
@@ -92,6 +97,7 @@ impl Owner {
         Owner {
             generation: 0,
             current: None,
+            app_commanded: false,
         }
     }
     /// The identity this surface last minted, whether or not it still owns
@@ -208,6 +214,10 @@ fn hold_lease(
 /// Returns `Ok(())` only when the controller ACCEPTED the motion. The caller
 /// never pre-validates: deciding whether a motion is safe is the controller's
 /// job, and a caller that helpfully checked first would be a second opinion.
+///
+/// An HTTP-surface command through here is the APP's (an HTTP request or the
+/// coach), so an open `/ws` may keep its lease alive; a BLE Control Point uses
+/// [`command_ble`] instead.
 pub fn command(
     g: &mut Guarded,
     surface: Surface,
@@ -215,11 +225,64 @@ pub fn command(
     incline: InclineHalfPct,
     now: Micros,
 ) -> Result<(), Reject> {
+    command_from(g, surface, true, speed, incline, now)
+}
+
+/// [`command`] for a BLE Control Point write.
+///
+/// BLE shares the HTTP surface's identity (see `ble::ftms::apply`), so it is
+/// arbitrated exactly as an app command is. The one difference: the lease it
+/// leaves is NOT renewed by an app's open `/ws` (safety sweep M4), because
+/// that socket is no evidence the BLE peer is still in range. It lives on the
+/// controller's own 4 s deadline, renewed by each accepted write.
+pub fn command_ble(
+    g: &mut Guarded,
+    speed: SpeedTenths,
+    incline: InclineHalfPct,
+    now: Micros,
+) -> Result<(), Reject> {
+    command_from(g, Surface::Http, false, speed, incline, now)
+}
+
+fn command_from(
+    g: &mut Guarded,
+    surface: Surface,
+    app: bool,
+    speed: SpeedTenths,
+    incline: InclineHalfPct,
+    now: Micros,
+) -> Result<(), Reject> {
     if PROXY_ONLY {
         return Err(Reject::ProxyOnly);
     }
+    // NOTHING MOVES THE BELT DURING A NORMAL EXIT. The exiting owner still
+    // holds the lease, so `command_motion` would accept, and the emulate cycle
+    // would put that motion on the wire until K1 opens; the exit then
+    // completes into Proxy with the motion still recorded. That is a queued
+    // `POST /api/speed` or Control Point write undoing the Stop that began the
+    // exit. Refused before `hold_lease`, so no owner state changes (the same
+    // rule `command_program_entry` already applies to Start/Resume).
+    if matches!(
+        g.controller.mode(),
+        SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback
+    ) {
+        return Err(Reject::ExitInProgress);
+    }
+    let reused = owner(g, surface)
+        .identity()
+        .is_some_and(|id| g.controller.owner() == Some(id));
     let id = hold_lease(g, surface, now, false)?;
-    command_as(g, surface, &id, speed, incline, now)
+    let result = command_as(g, surface, &id, speed, incline, now);
+    // The LAST ACCEPTED commander's liveness governs the shared HTTP lease: an
+    // app command after a BLE one makes it renewable by /ws again, and vice
+    // versa. A REFUSED command on a lease already held changes nothing (an
+    // out-of-range BLE write must not cost an app run its renewal, nor an
+    // out-of-range app write adopt a BLE run). A freshly minted lease always
+    // takes its minter's flag, refused or not.
+    if surface == Surface::Http && (result.is_ok() || !reused) {
+        g.http_owner.app_commanded = app;
+    }
+    result
 }
 
 /// Start/Resume-only executor command.
@@ -396,14 +459,29 @@ fn command_as(
 /// worse than the Pi, whose server heartbeats `treadmill_io` regardless of any
 /// app. The console, a Stop and the emulate cycle's 3-hour cap still apply.
 ///
-/// Only an HTTP owner that holds the lease RIGHT NOW is renewed: nothing here
-/// can mint, take or extend a lease somebody else owns. Returns whether a
-/// lease was renewed.
+/// WHAT IS RENEWED, exactly (safety sweep R4). All three must hold:
+///
+/// * the HTTP identity holds the lease RIGHT NOW: nothing here can mint, take
+///   or extend a lease somebody else owns;
+/// * the last command under it was the APP's ([`command`]), not a BLE Control
+///   Point's ([`command_ble`]). The app's socket is no evidence a phone on
+///   Bluetooth is still in range, and renewing on it kept a BLE-commanded belt
+///   running after the phone left (M4);
+/// * the controller is not in Proxy, i.e. the lease is actually driving the
+///   belt or moving it across K1. An entry refused by the controller leaves
+///   the lease in Proxy over a belt the console drives; renewing that kept it
+///   forever and refused every program start NotOwner while the app was open
+///   (L3). It now lapses on the 4 s deadline, as it did before 3yk.
+///
+/// Returns whether a lease was renewed.
 pub fn keep_http_lease(g: &mut Guarded, now: Micros) -> bool {
     let Some(id) = owner(g, Surface::Http).identity() else {
         return false;
     };
-    if g.controller.owner() != Some(id) {
+    if g.controller.owner() != Some(id)
+        || !g.http_owner.app_commanded
+        || g.controller.mode() == SafeMode::Proxy
+    {
         return false;
     }
     let renewed = g.controller.heartbeat(&id, now);
@@ -525,8 +603,17 @@ pub fn reassert(
 /// lease, same `apply_outputs` — and then the lease is handed back so the next
 /// owner does not have to wait for a deadman.
 ///
-/// Returns whether the belt is now commanded to zero, so a caller can tell the
-/// user what actually happened instead of what was asked for.
+/// THE POST-CONDITION, in every mode (safety sweep R1): the owning surface's
+/// commanded speed is zero, and the belt is released (Proxy) or on its way
+/// there. Entry phases are aborted by `release` (disconnect: K1 has not
+/// closed). An exit already in flight is left to finish, but a motion the
+/// still-owning surface had accepted DURING it is zeroed first: before this,
+/// a queued `POST /api/speed` landing mid-exit survived a second Stop, which
+/// then answered as if it had worked.
+///
+/// Returns whether the device is now commanding no motion (zero speed, or
+/// Proxy, where the console drives the motor), so a caller can tell the user
+/// what actually happened instead of what was asked for.
 pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
     // Only a surface that OWNS the belt right now is touched. Commanding as a
     // surface that does not own it would mint a fresh generation against a
@@ -538,20 +625,30 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
         if g.controller.owner() != Some(id) {
             continue;
         }
-        // ZEROING ONLY WHILE EMULATING, and that guard is load-bearing rather
-        // than an optimisation. `command` ATTEMPTS auto-emulate whenever the
-        // controller is in Proxy, so zeroing unconditionally would let a STOP
-        // START A RELAY TRANSFER — for a belt this device is not even driving,
-        // since in Proxy the motor is the console's. `release` below already
-        // zeroes commanded motion on that path and during an entry still in
-        // flight (`disconnect`), so the post-condition holds either way.
-        if g.controller.mode() == SafeMode::Emulating {
-            let inc = g.controller.incline_half_percent();
+        let mode = g.controller.mode();
+        let exiting = matches!(mode, SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback);
+        // ZERO IN EVERY MODE BUT PROXY, through `command_as` (never `command`,
+        // which could mint). Proxy is excluded because `command_as` ATTEMPTS
+        // auto-emulate there, and a STOP must never START A RELAY TRANSFER for
+        // a belt the console is driving; `release` zeroes that case itself
+        // (`disconnect`). Outside Proxy `command_as` never enters emulate.
+        // During an exit both axes are zeroed, as the exit itself does;
+        // `command` refuses motion there, so this is defence in depth.
+        if mode != SafeMode::Proxy {
+            let inc = if exiting {
+                InclineHalfPct::ZERO
+            } else {
+                g.controller.incline_half_percent()
+            };
             let _ = command_as(g, surface, &id, SpeedTenths::ZERO, inc, now);
         }
-        release(g, surface, now);
+        // An exit in flight releases the lease when it completes; asking for a
+        // second one is refused (`exit_rejected:not_emulating`) and is noise.
+        if !exiting {
+            release(g, surface, now);
+        }
     }
-    g.controller.speed_tenths() == SpeedTenths::ZERO
+    g.controller.mode() == SafeMode::Proxy || g.controller.speed_tenths() == SpeedTenths::ZERO
 }
 
 const fn surface_name(s: Surface) -> &'static str {

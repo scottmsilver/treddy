@@ -223,6 +223,18 @@ accepted command is `heartbeat`, which the application tier calls for the HTTP
 owner once a second while at least one `/ws` client is connected
 (`control::keep_http_lease`, bd precor-9_3x-3yk): the belt keeps running while
 the app is there, and a manual command with no app connected still expires.
+That renewal applies only to a lease the app itself last commanded (an HTTP
+request or the coach, not a BLE Control Point write, whose peer the app's
+socket says nothing about) and only while the controller is out of Proxy; a
+lease left in Proxy by a refused entry lapses on the 4 s deadline.
+
+Every Stop (`POST /api/program/stop`, `POST /api/reset`, the coach's
+`stop_treadmill`, FTMS Stop) is one function: the program's stop plan, then,
+for whichever surface owns the lease, zero commanded speed in every mode but
+Proxy and release. An entry in flight is aborted (owner disconnect; K1 has not
+closed), an exit in flight is left to finish, and a Stop from Proxy never
+takes the lease or starts a transfer. A Stop that leaves motion commanded
+never reports success (HTTP 409, FTMS result FAILED).
 
 Every public operation carrying a monotonic timestamp advances all due lease,
 console-freshness, and transition deadlines before it may consume or mutate

@@ -80,6 +80,35 @@ pub fn apply_plan(
     Ok(accepted)
 }
 
+/// THE WHOLE MEANING OF STOP, under one safety-lock hold: the program's own
+/// stop plan (zero and hand back the executor's lease), then the belt itself
+/// for whichever surface still holds it ([`control::stop_belt`]).
+///
+/// Every Stop path calls this and nothing else: `POST /api/program/stop`,
+/// `POST /api/reset`, the coach's `stop_treadmill` (all via
+/// `net::program::drive_stop`) and the FTMS Control Point Stop. Two copies of
+/// "stop" is how one of them came to start a relay transfer instead.
+///
+/// The caller holds the program lock (it produced `plan`), so the mandatory
+/// `program` -> `guarded` order is the caller's. Returns whether the device is
+/// now commanding no motion.
+///
+/// The plan is driven ONLY while the executor still owns the lease. Its zero
+/// goes through `control::command`, which MINTS when ownership was lost (a
+/// TREAD_OK drop or other safety stop the next tick has not yet noticed); from
+/// Proxy that would take the lease and start an emulate entry just so the Stop
+/// could abort it again. Without the lease the executor is not driving the
+/// belt, and `stop_belt` deals with whoever is.
+pub fn stop_program_and_belt(g: &mut Guarded, plan: Plan, now: Micros) -> bool {
+    let executor_owns = control::owner(g, Surface::Executor)
+        .identity()
+        .is_some_and(|id| g.controller.owner() == Some(id));
+    if executor_owns {
+        let _ = apply_plan(g, plan, true, now);
+    }
+    control::stop_belt(g, now)
+}
+
 /// Apply a prepared Start/Resume plan as one safety transaction.
 ///
 /// The first refusal aborts the plan, zeros/releases any executor ownership

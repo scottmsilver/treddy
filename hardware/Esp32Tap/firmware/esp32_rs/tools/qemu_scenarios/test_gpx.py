@@ -235,7 +235,11 @@ def test_an_oversized_declared_body_is_refused_before_a_byte_is_read(qemu):
             f"Content-Type: multipart/form-data; boundary={BOUNDARY}\r\n"
             f"Content-Length: {MAX_GPX_BODY + 1}\r\n\r\n"
         ).encode()
-    )  # and no body at all
+        # Only the first body byte follows, never the declared 256 KB. (With
+        # NO body byte at all the device closes the session without an answer,
+        # for every route alike: that is IDF's header-only handling, not ours.)
+        + b"-"
+    )
     tls.settimeout(10)
     buf = b""
     while b"too large" not in buf:

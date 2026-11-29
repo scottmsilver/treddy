@@ -176,6 +176,21 @@ def tls_context() -> ssl.SSLContext:
     return ctx
 
 
+class _PinnedConnection(http.client.HTTPSConnection):
+    """Every TCP connect is pin-checked, including the ones http.client makes
+    by itself: after a response that closes the connection it reopens the
+    socket silently on the next request, and that reconnect must not send the
+    token to a certificate nobody checked."""
+
+    def __init__(self, device: "Device", *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._device = device
+
+    def connect(self) -> None:
+        super().connect()
+        self._device._check_pin(self)
+
+
 class Device:
     """One keep-alive HTTPS connection to the device, re-opened when it drops."""
 
@@ -211,9 +226,8 @@ class Device:
 
     def _connect(self) -> http.client.HTTPSConnection:
         if self.conn is None:
-            conn = http.client.HTTPSConnection(self.host, self.port, timeout=REQUEST_TIMEOUT_S, context=tls_context())
+            conn = _PinnedConnection(self, self.host, self.port, timeout=REQUEST_TIMEOUT_S, context=tls_context())
             conn.connect()
-            self._check_pin(conn)
             self.conn = conn
         return self.conn
 

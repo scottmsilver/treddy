@@ -33,10 +33,16 @@
 //! device. `begin`, every `chunk` and `commit` refuse with 409 while the belt
 //! moves or a program runs ([`busy`]); a chunk refused that way also drops the
 //! upload, because a moving belt is not a pause in the update, it is a reason
-//! to stop doing flash work. The check is repeated, under the program and
-//! safety locks, IMMEDIATELY before `esp_restart`, and that hold is kept
-//! across the restart call so nothing can command the belt in between
-//! ([`restart_into`]).
+//! to stop doing flash work (it is checked again before every flash write in
+//! a chunk). The restart additionally needs the relay RELEASED, so the
+//! console, not this device, is in the belt path. That check is repeated,
+//! under the program and safety locks, IMMEDIATELY before the boot selection
+//! is written and `esp_restart` is called, and the hold is kept across both,
+//! so nothing can command the belt in between and a refusal leaves otadata
+//! untouched ([`restart_into`]).
+//!
+//! The image `commit` verifies must lie entirely inside the bytes uploaded
+//! ([`image_len`]): the slot keeps an older image's bytes past the last write.
 //!
 //! An image that contains the QEMU test build's banner is refused by any image
 //! that is not itself a test build (see [`TEST_MARK`]): the test image drives
@@ -104,6 +110,9 @@ const RESTART_DRAIN_MS: u32 = 300;
 pub(crate) enum Busy {
     Moving,
     Program,
+    /// The relay is energised: this device, not the console, is in the belt
+    /// path. Only the restart checks it (see [`restart_blocked`]).
+    Engaged,
 }
 
 impl Busy {
@@ -111,12 +120,14 @@ impl Busy {
         match self {
             Busy::Moving => br#"{"ok":false,"error":"the belt is moving"}"#,
             Busy::Program => br#"{"ok":false,"error":"a program is running"}"#,
+            Busy::Engaged => br#"{"ok":false,"error":"the relay is engaged; stop the belt and wait for it to release"}"#,
         }
     }
     fn word(self) -> &'static str {
         match self {
             Busy::Moving => "belt moving",
             Busy::Program => "program running",
+            Busy::Engaged => "relay engaged",
         }
     }
 }
@@ -144,6 +155,29 @@ fn busy_locked(
     None
 }
 
+/// The restart's condition: [`busy_locked`], AND the relay released.
+///
+/// THE RELEASED RELAY IS THE INTERLOCK THAT HOLDS THROUGH THE RESET. Released,
+/// the console is wired to the motor through the relay's rest contacts and
+/// this device only listens, so resetting it cannot change what the belt
+/// does, whether or not the console is driving it (a console-driven belt is
+/// not commanded through this firmware, and on this base `bus::observed`
+/// cannot see it yet). A reset also leaves the relay released (GPIO21 Hi-Z,
+/// R23 pull-down), so the state checked here is the state the reset keeps.
+/// Energised, this device is in the belt path, and a reset would drop it.
+fn restart_blocked(
+    p: &program_core::ProgramState,
+    g: &crate::context::Guarded,
+) -> Option<Busy> {
+    busy_locked(p, g).or_else(|| g.controller.relay_cmd().get().then_some(Busy::Engaged))
+}
+
+fn restart_check() -> Option<Busy> {
+    let p = lock(&crate::CTX.program);
+    let g = lock(&crate::CTX.guarded);
+    restart_blocked(&p, &g)
+}
+
 /// Whether the belt moves or a program runs, right now. Shared with
 /// `net::backup` (restore must not write records under a live session).
 pub(crate) fn busy() -> Option<Busy> {
@@ -165,7 +199,7 @@ const AUTH_MAX: usize = 7 + 2 * TOKEN_BYTES;
 
 #[derive(Clone, Copy)]
 enum Token {
-    /// Not read yet: the first request that needs it reads it.
+    /// Not read yet. [`register`] reads it at boot, before any route exists.
     Unread,
     /// The partition has none (never provisioned), or it could not be read.
     /// Provisioning is a USB flash, which resets the chip, so this is never
@@ -709,6 +743,16 @@ fn chunk(req: *mut sys::httpd_req_t, st: &mut State, offset: Option<u32>) -> sys
             drop(lease);
             return bad(req, c"400 Bad Request", br#"{"ok":false,"error":"short body"}"#);
         }
+        // Checked again before EVERY write, not only at the top: the recv
+        // above can wait, and the belt may have started meanwhile. Flash
+        // work stops the moment it has (codex review).
+        if let Some(b) = busy() {
+            crate::logw!("ota: upload dropped mid-chunk ({})", b.word());
+            st.phase = Phase::Receiving(u);
+            abort_upload(st);
+            drop(lease);
+            return bad(req, c"409 Conflict", b.body());
+        }
         let piece = &buf[..n as usize];
         for &b in piece {
             u.mark = mark_step(u.mark, b);
@@ -737,6 +781,12 @@ fn chunk(req: *mut sys::httpd_req_t, st: &mut State, offset: Option<u32>) -> sys
 fn commit(req: *mut sys::httpd_req_t, mut st: std::sync::MutexGuard<'_, State>) -> sys::esp_err_t {
     let part = match st.phase {
         Phase::Receiving(u) if u.received == u.size => {
+            // Before any finalisation: a complete upload waits here, intact,
+            // until the belt is idle and the client asks again.
+            if let Some(b) = busy() {
+                st.refusal = Some(b.word());
+                return respond(req, c"409 Conflict", b.body());
+            }
             if usize::from(u.mark) == TEST_MARK.len() && !RUNNING_IS_TEST {
                 crate::logw!("ota: refused a QEMU test image");
                 abort_upload(&mut st);
@@ -756,6 +806,19 @@ fn commit(req: *mut sys::httpd_req_t, mut st: std::sync::MutexGuard<'_, State>) 
                     req,
                     c"422 Unprocessable Entity",
                     br#"{"ok":false,"error":"the image failed verification"}"#,
+                );
+            }
+            // THE VERIFIED IMAGE MUST LIE INSIDE THE UPLOAD. IDF verifies
+            // whatever the header describes, and sequential writes leave the
+            // slot's old bytes in place past the last one written, so a short
+            // upload over an older image could verify against that image's
+            // tail, which no marker scan here ever saw (codex review).
+            if image_len(part_ref(u.part)).map_or(true, |n| n > u.size) {
+                crate::logw!("ota: the image extends past the {} bytes uploaded", u.size);
+                return respond(
+                    req,
+                    c"422 Unprocessable Entity",
+                    br#"{"ok":false,"error":"the image is longer than the upload"}"#,
                 );
             }
             st.phase = Phase::Staged { part: u.part };
@@ -782,16 +845,9 @@ fn commit(req: *mut sys::httpd_req_t, mut st: std::sync::MutexGuard<'_, State>) 
     }
     let _ = write!(out, r#"","slot":"{}"}}"#, label(slot));
 
-    if let Some(b) = busy() {
+    if let Some(b) = restart_check() {
         st.refusal = Some(b.word());
         return respond(req, c"409 Conflict", b.body());
-    }
-    // SAFETY: `slot` is a live entry holding a verified image; IDF re-verifies
-    // it and writes otadata.
-    let rc = unsafe { sys::esp_ota_set_boot_partition(slot) };
-    if rc != sys::ESP_OK {
-        crate::logw!("ota: could not select {} (err {})", label(slot), rc);
-        return respond(req, c"500 Internal Server Error", br#"{"ok":false,"error":"could not select the new image"}"#);
     }
     st.refusal = None;
     drop(st);
@@ -801,42 +857,60 @@ fn commit(req: *mut sys::httpd_req_t, mut st: std::sync::MutexGuard<'_, State>) 
     sys::ESP_OK
 }
 
-/// The last check and the restart. Returns only if the check failed.
+/// Length of the image IDF finds at the start of `slot`, from its header and
+/// segment table (`esp_image_get_metadata`), or `None` if there is none.
+fn image_len(slot: &sys::esp_partition_t) -> Option<u32> {
+    let pos = sys::esp_partition_pos_t { offset: slot.address, size: slot.size };
+    let mut md = sys::esp_image_metadata_t::default();
+    // SAFETY: `pos` and `md` are live locals for the call; IDF reads the
+    // flash range `pos` names and fills `md`, retaining neither.
+    let rc = unsafe { sys::esp_image_get_metadata(&pos, &mut md) };
+    (rc == sys::ESP_OK).then_some(md.image_len)
+}
+
+/// The last check, the boot selection and the restart. Returns only if the
+/// check or the selection failed, and then NOTHING on flash has changed.
 ///
 /// THE HOLD IS THE GUARANTEE. The program lock, then the safety lock (the
-/// firmware's lock order), are taken, the belt is checked, and `esp_restart`
-/// is called WITH BOTH STILL HELD: every path that can command the belt takes
-/// the safety lock, so none can run between the check and the reset. (A
-/// console driving the belt in Proxy is not commanded through this firmware
-/// at all; `bus::observed` is how it is seen, and that is checked here too.)
+/// firmware's lock order), are taken; [`restart_blocked`] is checked; the new
+/// slot is selected (`esp_ota_set_boot_partition`: one more verify of the
+/// image and an otadata write); and `esp_restart` is called, ALL with both
+/// locks still held. Every path that commands the belt takes the safety lock,
+/// so none can run between the check and the reset, and the relay, released
+/// at the check, stays released through it.
 ///
-/// On a refusal the boot selection is put back to the running image, so a
-/// power cycle later does not silently install an update that was refused,
-/// and the staged image stays staged for another `commit`.
+/// The boot selection is written only here, after the check (codex review).
+/// Selecting earlier and putting the old one back on a refusal both opened a
+/// window in which a reset booted the refused image, and re-selecting a
+/// running OTA slot marks it NEW, which makes the refused image its fallback.
+///
+/// The safety tasks wait on the lock during the selection, a few hundred
+/// milliseconds on a real part (one image read and a paced 4 KB erase). They
+/// are about to be reset anyway, the relay is released, and the 2 s task
+/// watchdog is well clear; a watchdog reset there would itself boot whichever
+/// selection otadata's two-sector scheme last committed.
 fn restart_into(slot: &'static sys::esp_partition_t) {
-    {
-        let p = lock(&crate::CTX.program);
-        let g = lock(&crate::CTX.guarded);
-        match busy_locked(&p, &g) {
-            None => {
+    let p = lock(&crate::CTX.program);
+    let g = lock(&crate::CTX.guarded);
+    let refusal = match restart_blocked(&p, &g) {
+        Some(b) => b.word(),
+        None => {
+            // SAFETY: `slot` is a live entry holding an image `esp_ota_end`
+            // verified; IDF verifies it again and writes otadata.
+            let rc = unsafe { sys::esp_ota_set_boot_partition(slot) };
+            if rc == sys::ESP_OK {
                 crate::logi!("ota: restarting into {}", label(slot));
                 // SAFETY: takes no arguments and never returns.
                 unsafe { sys::esp_restart() }
             }
-            Some(b) => {
-                drop(g);
-                drop(p);
-                crate::logw!("ota: restart refused ({}); staying on the running image", b.word());
-                let mut st = lock(&STATE);
-                st.refusal = Some(b.word());
-            }
+            crate::logw!("ota: could not select {} (err {})", label(slot), rc);
+            "could not select the new image"
         }
-    }
-    // SAFETY: the running app's own entry, a valid boot target.
-    let rc = unsafe { sys::esp_ota_set_boot_partition(running_part()) };
-    if rc != sys::ESP_OK {
-        crate::logw!("ota: could not restore the boot selection (err {})", rc);
-    }
+    };
+    drop(g);
+    drop(p);
+    crate::logw!("ota: restart refused ({}); staying on the running image", refusal);
+    lock(&STATE).refusal = Some(refusal);
 }
 
 /// Mark the running image valid. `main` calls this once, after the safety
@@ -930,6 +1004,11 @@ fn qt_take_noconfirm() -> bool {
 // ---------------------------------------------------------------------------
 
 pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
+    // The token is read HERE, on `main`, before any route exists (codex
+    // review). Reading it lazily let the first unauthenticated request bring
+    // the NVS partition up, and NVS init can erase and rewrite pages to
+    // recover them: flash work a remote peer should not be able to start.
+    let _ = token_digest();
     // SAFETY: a type alias only (see net::records::register).
     type H = unsafe extern "C" fn(*mut sys::httpd_req_t) -> sys::esp_err_t;
     let routes: [(&CStr, u32, H); 2] = [

@@ -247,16 +247,18 @@ fn backup_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
 // ---------------------------------------------------------------------------
 
 /// The JSON boundary's rule (`program_core::json`): no control byte, no `"`,
-/// no `\`.
-fn clean(s: &str) -> bool {
-    s.bytes().all(|b| b >= 0x20 && b != b'"' && b != b'\\')
+/// no `\`, and valid UTF-8, over EVERY stored byte. Not over `as_str()`: a
+/// `FixedStr` holding invalid UTF-8 shows only its valid prefix there, so a
+/// check of that would pass bytes it never saw (codex review).
+fn clean(b: &[u8]) -> bool {
+    core::str::from_utf8(b).is_ok() && b.iter().all(|&c| c >= 0x20 && c != b'"' && c != b'\\')
 }
 
 fn entry_clean(e: &Entry) -> bool {
-    clean(e.id.as_str())
-        && clean(e.prompt.as_str())
-        && clean(e.program.name.as_str())
-        && e.program.intervals().iter().all(|iv| clean(iv.name.as_str()))
+    clean(e.id.as_bytes())
+        && clean(e.prompt.as_bytes())
+        && clean(e.program.name.as_bytes())
+        && e.program.intervals().iter().all(|iv| clean(iv.name.as_bytes()))
 }
 
 /// Same run in every field the user can see, ignoring the id.
@@ -313,7 +315,7 @@ fn restore_record(set: Set, len: usize, lease: &mut reqbudget::Lease) -> Option<
             let Some(mut r) = record::decode_run(&lease.buf()[..len]) else {
                 return Some(Outcome::Invalid);
             };
-            if !clean(r.id.as_str()) || !clean(r.program_name.as_str()) {
+            if !clean(r.id.as_bytes()) || !clean(r.program_name.as_bytes()) {
                 return Some(Outcome::Invalid);
             }
             store::with(|st| {

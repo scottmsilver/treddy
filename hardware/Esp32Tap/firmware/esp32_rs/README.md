@@ -839,9 +839,13 @@ The device's certificate is pinned on first use.
 Bearer <token>`, checked before any body is read (401; 403 when no token is
 provisioned). `begin`, each chunk, `commit`, backup and restore answer 409
 while the belt moves (commanded speed, or the motor's own report) or a program
-runs; a chunk refused that way drops the upload. The check runs again under
-the program and safety locks right before `esp_restart`, and those locks are
-held across the call. A QEMU test image is refused by any non-test image.
+runs; a chunk refused that way drops the upload (it is checked again before
+every flash write). The restart also needs the relay released, so the console
+and not this device is in the belt path; that check runs under the program and
+safety locks, and the boot selection and `esp_restart` happen inside the same
+hold, so a refusal leaves otadata untouched. The verified image must lie
+inside the uploaded bytes. A QEMU test image is refused by any non-test image.
+The token is read once at boot, before any route exists.
 Restore takes one record per request (`POST /api/restore?set=...`, raw
 codec bytes), re-mints ids and skips records already present, so replaying a
 backup twice adds nothing.

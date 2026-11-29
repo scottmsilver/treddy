@@ -186,14 +186,29 @@ def _entry_offset(image: bytes, key: bytes, typ: int) -> int:
     (b"tls_cert", 0x42, 4),    # one of the certificate's chunks: header CRC
     (b"coach_key", 0x21, 32),  # the coach key string: its data (data CRC)
 ])
-def test_a_damaged_entry_is_refused_not_dropped(key, typ, byte) -> None:
-    # codex review: skipping a damaged entry made read_nvs succeed WITHOUT
-    # that key, so re-provisioning silently threw the TLS key away.
+def test_a_damaged_entry_is_dropped_as_the_firmware_would_and_named(key, typ, byte, tmp_path, monkeypatch, capsys) -> None:
+    # Two codex rounds: SKIPPING a damaged entry silently lost the key, and
+    # REFUSING one refused the power-loss states nvs_flash itself recovers (a
+    # header marked written before its payload, chunks written before their
+    # index). What the device reads after such an image is what nvs_flash
+    # keeps, so that is what is carried over, and every dropped key is NAMED
+    # (never its value) so the loss is not silent.
     image = bytearray(FIXTURE.read_bytes())
     image[_entry_offset(image, key, typ) + byte] ^= 0x01
-    with pytest.raises(SystemExit) as e:
-        provision_wifi.read_nvs(bytes(image))
-    assert "does not parse" in str(e.value)
+    dropped: list[str] = []
+    got = as_dict(provision_wifi.read_nvs(bytes(image), dropped))
+    assert key.decode() not in got["esp32tap"]
+    assert key.decode() in dropped
+    for other, kind, value in DEVICE_STATE:
+        if other != key.decode():
+            assert got["esp32tap"][other] == (kind, value)
+    log = fake_tools(monkeypatch)
+    provision_wifi.build("NewNetwork", NEW_PASS, tmp_path / "nvs.bin", bytes(image))
+    assert tables(log)
+    err = capsys.readouterr().err
+    assert key.decode() in err and "dropped" in err
+    for secret in (OLD_PASS, NEW_PASS, COACH_KEY):
+        assert secret not in err
 
 
 def test_a_terminal_that_cannot_hide_the_password_is_refused(monkeypatch) -> None:

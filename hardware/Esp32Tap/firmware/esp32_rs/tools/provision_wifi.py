@@ -80,18 +80,25 @@ def _refuse(why: str) -> SystemExit:
                       "--fresh replaces it, discarding the TLS identity, the profile and the coach key.")
 
 
-def read_nvs(image: bytes) -> Namespaces:
+def read_nvs(image: bytes, dropped: list[str] | None = None) -> Namespaces:
     """Every live key in an NVS partition image: [(namespace, [(key, kind, value)])].
 
     `kind` is the NVS generator's CSV encoding: "u8".."i64", "string", or
-    "hex2bin" for a blob (the value is then the raw bytes). Erased entries are
-    skipped. A WRITTEN entry that fails its CRC refuses the whole image rather
-    than being skipped: skipping one made the read succeed without that key
-    (a damaged `tls_key` index), and the rebuilt partition then lacked it. So
-    does a blob chunk no index claims. A key that appears twice (power lost
-    between writing the new entry and erasing the old) resolves to the later
-    page and entry, which is the newer write.
+    "hex2bin" for a blob (the value is then the raw bytes).
+
+    WHAT IS KEPT IS WHAT NVS_FLASH KEEPS ON MOUNT, so the rebuilt partition
+    reads on the device exactly as the old one would have. Erased entries are
+    skipped; a written entry whose header or payload fails its CRC is dropped
+    (nvs_flash erases it: it is also what a power cut leaves, since a header is
+    marked written before its payload lands); a blob whose index names a
+    missing chunk is dropped, and chunks no index claims are ignored (both are
+    what nvs_flash reclaims). Dropping is NEVER silent: the name of every key
+    lost that way is appended to `dropped` (names only, never values). A key
+    that appears twice (power lost between writing the new entry and erasing
+    the old) resolves to the later page and entry, which is the newer write.
+    Structural damage (a page header) still refuses the image.
     """
+    lost = dropped if dropped is not None else []
     if len(image) % PAGE_SIZE:
         raise _refuse("not a whole number of pages")
     pages = []
@@ -124,16 +131,18 @@ def read_nvs(image: bytes) -> Namespaces:
                 continue
             e = page[FIRST_ENTRY + i * ENTRY_SIZE:FIRST_ENTRY + (i + 1) * ENTRY_SIZE]
             ns, typ, span, chunk = e[0], e[1], e[2], e[3]
-            if struct.unpack_from("<I", e, 4)[0] != _crc(e[0:4] + e[8:32]) or not 1 <= span <= ENTRIES_PER_PAGE - i:
-                raise _refuse(f"entry {i} of the page with sequence {_seq} is damaged")
             key = e[8:24].split(b"\0", 1)[0].decode("ascii", "replace")
+            if struct.unpack_from("<I", e, 4)[0] != _crc(e[0:4] + e[8:32]) or not 1 <= span <= ENTRIES_PER_PAGE - i:
+                lost.append(key)  # the span is untrusted: step one entry
+                i += 1
+                continue
             if typ in (TYPE_SZ, TYPE_BLOB, TYPE_BLOB_DATA):
                 size, _reserved, data_crc = struct.unpack_from("<HHI", e, 24)
                 start = FIRST_ENTRY + (i + 1) * ENTRY_SIZE
                 payload = page[start:start + size]
                 if size > (span - 1) * ENTRY_SIZE or _crc(payload) != data_crc:
-                    raise _refuse(f"the data of key {key!r} is damaged")
-                if typ == TYPE_BLOB_DATA:
+                    lost.append(key)
+                elif typ == TYPE_BLOB_DATA:
                     chunks[(ns, key, chunk)] = payload
                 elif typ == TYPE_BLOB:
                     keep((ns, key), "hex2bin", payload)
@@ -157,11 +166,13 @@ def read_nvs(image: bytes) -> Namespaces:
     for (ns, key), (size, count, first) in blobs.items():
         parts = [chunks.get((ns, key, first + n)) for n in range(count)]
         if None in parts or sum(map(len, parts)) != size:
-            raise _refuse(f"blob {key!r} is missing a chunk")
-        items[(ns, key)] = ("hex2bin", b"".join(parts))
+            items.pop((ns, key), None)
+            lost.append(key)
+        else:
+            items[(ns, key)] = ("hex2bin", b"".join(parts))
     for ns, key, _chunk in chunks:
-        if (ns, key) not in blobs:
-            raise _refuse(f"blob {key!r} has data but no index")
+        if (ns, key) not in blobs and (ns, key) not in items:
+            lost.append(key)  # data with no index: nvs_flash reclaims it
 
     out: dict[str, list[tuple[str, str, object]]] = {}
     for (ns, key), (kind, value) in items.items():
@@ -204,7 +215,13 @@ def build(ssid: str, password: str, out: Path, existing: bytes | None = None) ->
     raw_key = len(password) == 64 and all(c in "0123456789abcdefABCDEF" for c in password)
     if password and not (raw_key or 8 <= len(password.encode()) <= PASS_MAX):
         raise SystemExit(f"a WPA2 password is 8 to {PASS_MAX} bytes, or a 64-hex-digit key")
-    carried = read_nvs(existing) if existing is not None else []
+    dropped: list[str] = []
+    carried = read_nvs(existing, dropped) if existing is not None else []
+    if dropped:
+        # Names only: a key's value never leaves this process.
+        names = ", ".join(sorted(set(dropped)))
+        print(f"warning: the board's NVS held damaged or incomplete entries, dropped as the "
+              f"firmware itself would on boot: {names}", file=sys.stderr)
     with tempfile.TemporaryDirectory(prefix="nvs-") as tmp:
         table = Path(tmp) / "nvs.csv"
         os.chmod(tmp, 0o700)

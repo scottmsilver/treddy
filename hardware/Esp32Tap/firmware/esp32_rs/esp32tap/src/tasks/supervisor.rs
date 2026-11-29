@@ -171,11 +171,13 @@ fn stale(now: Micros) -> Option<(Tier, Micros)> {
         .max_by_key(|&(_, quiet)| quiet)
 }
 
-/// Whether the console's last `hmph` (hex, mph x 100) commands a moving belt.
-/// Empty = no console frame seen since boot. Anything that is not a clean
-/// zero counts as moving: an unreadable value must refuse, not permit.
-fn console_commands_motion(hmph: &str) -> bool {
-    !hmph.is_empty() && u32::from_str_radix(hmph, 16) != Ok(0)
+/// Whether the console may be commanding a moving belt. `heard` = any console
+/// byte since boot; `hmph` = its last `hmph` value (hex, mph x 100). Only two
+/// answers permit a restart: no console at all, or a last `hmph` of zeros.
+/// Anything else refuses, including a console that talks but whose `hmph` is
+/// empty (`[hmph]` stores an empty value) or not plain hex.
+fn console_commands_motion(heard: bool, hmph: &str) -> bool {
+    heard && (hmph.is_empty() || !hmph.bytes().all(|b| b == b'0'))
 }
 
 /// Why a restart is refused right now, or `None` if the belt is idle.
@@ -183,7 +185,7 @@ fn refusal(
     program_running: bool,
     mode: SafeMode,
     speed_tenths: i32,
-    console_hmph: &str,
+    console_moving: bool,
     observed_moving: bool,
 ) -> Option<&'static str> {
     if mode != SafeMode::Proxy {
@@ -192,7 +194,7 @@ fn refusal(
         Some("the belt is commanded to move")
     } else if program_running {
         Some("a program is running")
-    } else if console_commands_motion(console_hmph) {
+    } else if console_moving {
         Some("the console is commanding a moving belt")
     } else if observed_moving {
         Some("the motor reports a moving belt")
@@ -222,7 +224,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             p.running(),
             g.controller.mode(),
             g.controller.speed_tenths().get(),
-            g.key_cache.peek("hmph").as_str(),
+            console_commands_motion(g.last_console_rx != Micros::ZERO, g.key_cache.peek("hmph").as_str()),
             observed_moving,
         );
         match why {

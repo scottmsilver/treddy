@@ -154,6 +154,9 @@ fn value_end(b: &[u8], i: usize) -> Option<usize> {
     match b.get(i)? {
         b'"' => string_end(b, i),
         b'{' | b'[' => {
+            // The open brackets, so a close must MATCH its opener: `{...]`
+            // balances by count and is still not an object.
+            let mut open = [0u8; MAX_DEPTH];
             let mut depth = 0usize;
             let mut j = i;
             while j < b.len() {
@@ -162,14 +165,19 @@ fn value_end(b: &[u8], i: usize) -> Option<usize> {
                         j = string_end(b, j)?;
                         continue;
                     }
-                    b'{' | b'[' => {
-                        depth += 1;
-                        if depth > MAX_DEPTH {
+                    c @ (b'{' | b'[') => {
+                        if depth >= MAX_DEPTH {
                             return None;
                         }
+                        open[depth] = c;
+                        depth += 1;
                     }
-                    b'}' | b']' => {
+                    c @ (b'}' | b']') => {
                         depth = depth.checked_sub(1)?;
+                        let want = if c == b'}' { b'{' } else { b'[' };
+                        if open[depth] != want {
+                            return None;
+                        }
                         if depth == 0 {
                             return Some(j + 1);
                         }

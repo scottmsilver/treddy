@@ -171,6 +171,12 @@ fn a_tool_request_cut_off_after_its_args_is_refused() {
         Some(Reject::Damaged)
     );
     assert!(call_from_request(b" {\"name\":\"set_speed\",\"args\":{\"mph\":3}}\r\n").is_ok());
+    // Brackets must MATCH, not merely balance: `{...]` is not an object.
+    assert_eq!(
+        call_from_request(br#"{"name":"set_speed","args":{"mph":3]}"#).err(),
+        Some(Reject::Damaged)
+    );
+    assert!(!json::is_complete_object(br#"{"a":[1}]"#));
 }
 
 #[test]

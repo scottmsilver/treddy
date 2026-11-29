@@ -13,8 +13,9 @@
 //! clock. This device has none, so the request names neither and the service
 //! applies its defaults (30 minutes to expire, a new session must start within
 //! about a minute of the mint). The firmware therefore treats a cached token
-//! as fresh only for [`FRESH_SECS`] after it arrived — counted on the
-//! monotonic clock, from the END of the round trip, so it is conservative.
+//! as fresh only for [`FRESH_SECS`] — counted on the monotonic clock from the
+//! START of the mint round trip (the service minted it no earlier), so it is
+//! conservative however slow the reply was.
 
 use safety_core::FixedStr;
 

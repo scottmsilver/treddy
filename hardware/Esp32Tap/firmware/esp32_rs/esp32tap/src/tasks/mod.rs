@@ -97,6 +97,8 @@ pub mod burst_buffer;
 pub mod emulate_cycle;
 pub mod interval_executor;
 pub mod serial_engine;
+// WP0 contract stub (Pi-parity plan v2, H10): liveness stamps, WP-I2.
+pub mod supervisor;
 
 /// FreeRTOS tick guard.
 ///

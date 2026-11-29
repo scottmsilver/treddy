@@ -157,10 +157,11 @@
 //! 6-turn ring, and the published answer is two fixed strings.
 
 use crate::context::lock;
-use crate::control::{self, Surface};
+use crate::control::{self, LeaseKind};
 use crate::net::api::{parse_key_str, read_body_into, respond};
 use crate::net::program::{
-    drive, drive_stop, pause_transaction, resume_transaction, start_transaction, PauseOutcome,
+    drive, drive_stop, pause_transaction, resume_transaction, route_motion, start_transaction,
+    MotionOrigin, MotionReject, PauseOutcome,
 };
 use crate::{logi, logw};
 use coach_core::hist::Role;
@@ -409,6 +410,7 @@ pub fn run(_ctx: &'static crate::context::FirmwareContext) -> ! {
     // network call, because the reboot drops the relay mid-run.
     logi!("coach task started (not WDT-supervised — see net/coach.rs)");
     loop {
+        crate::tasks::supervisor::stamp(crate::tasks::supervisor::Tier::Coach);
         let taken = {
             let mut m = lock(&MAILBOX);
             match m.queued.take() {
@@ -600,36 +602,20 @@ fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> 
     }
     let now = crate::CTX.clock.now();
     match action {
-        Action::SetSpeed(s) => {
-            let mut g = lock(&crate::CTX.guarded);
-            if let Some(why) = stale_under_lock(&mut g, action, accepted) {
-                return Some(why);
-            }
-            let inc = g.controller.incline_half_percent();
-            match control::command(&mut g, Surface::Http, *s, inc, now) {
-                Ok(()) => None,
-                Err(control::Reject::NotOwner) => {
-                    Some("a workout is running, so I left the belt alone")
-                }
-                Err(control::Reject::ProxyOnly) => Some(control::PROXY_ONLY_REASON),
-                Err(_) => Some("the treadmill refused that change"),
-            }
-        }
-        Action::SetIncline(i) => {
-            let mut g = lock(&crate::CTX.guarded);
-            if let Some(why) = stale_under_lock(&mut g, action, accepted) {
-                return Some(why);
-            }
-            let sp = g.controller.speed_tenths();
-            match control::command(&mut g, Surface::Http, sp, *i, now) {
-                Ok(()) => None,
-                Err(control::Reject::NotOwner) => {
-                    Some("a workout is running, so I left the belt alone")
-                }
-                Err(control::Reject::ProxyOnly) => Some(control::PROXY_ONLY_REASON),
-                Err(_) => Some("the treadmill refused that change"),
-            }
-        }
+        // Through the app's motion router, fenced on the turn's epoch: the
+        // staleness check and the command share one guarded hold there.
+        Action::SetSpeed(s) => motion_outcome(route_motion(
+            MotionOrigin::Coach,
+            Some(*s),
+            None,
+            Some(accepted),
+        )),
+        Action::SetIncline(i) => motion_outcome(route_motion(
+            MotionOrigin::Coach,
+            None,
+            Some(*i),
+            Some(accepted),
+        )),
         Action::StartWorkout => {
             if !control::may_start_program() {
                 return Some(control::PROXY_ONLY_REASON);
@@ -641,7 +627,7 @@ fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> 
             if let Some(why) = arm_entry_fence(action, accepted) {
                 return Some(why);
             }
-            let started = start_transaction(&mut p, now, 0, 0);
+            let started = start_transaction(&mut p, now, 0, 0, LeaseKind::NoDeadline);
             match (started, disarm_entry_fence()) {
                 (Ok(()), _) => None,
                 (Err(_), Some(why)) => Some(why),
@@ -687,7 +673,7 @@ fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> 
             if let Some(why) = arm_entry_fence(action, accepted) {
                 return Some(why);
             }
-            let resumed = resume_transaction(&mut p, now);
+            let resumed = resume_transaction(&mut p, now, LeaseKind::NoDeadline);
             match (resumed, disarm_entry_fence()) {
                 (Ok(()), _) => None,
                 (Err(_), Some(why)) => Some(why),
@@ -714,6 +700,19 @@ fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> 
         }
         // Handled by the caller: it is a second model call, not a local effect.
         Action::GenerateWorkout(_) => None,
+    }
+}
+
+/// What the transcript says about a routed motion.
+fn motion_outcome(r: Result<(), MotionReject>) -> Option<&'static str> {
+    match r {
+        Ok(()) => None,
+        Err(MotionReject::Stale) => Some(coach_core::stale::STALE_REASON),
+        Err(MotionReject::Control(control::Reject::NotOwner)) => {
+            Some("a workout is running, so I left the belt alone")
+        }
+        Err(MotionReject::Control(control::Reject::ProxyOnly)) => Some(control::PROXY_ONLY_REASON),
+        Err(MotionReject::Control(_)) => Some("the treadmill refused that change"),
     }
 }
 
@@ -1473,9 +1472,7 @@ pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
             handle_ws_control_frames: false,
             supported_subprotocol: core::ptr::null(),
         };
-        // SAFETY: `handle` is a live server; `uri` is read for the call and IDF
-        // copies what it retains. The handler is a `'static` fn.
-        let err = unsafe { sys::httpd_register_uri_handler(handle, &uri) };
+        let err = crate::net::http::register_uri(handle, &uri);
         if err != sys::ESP_OK {
             return Err(err);
         }

@@ -22,6 +22,7 @@
 //! clamps, console freshness, gap qualification, or feedback qualification —
 //! production semantics are not weakened.
 
+pub mod ext;
 pub mod motor_tap;
 pub mod safety_io;
 pub mod shim_task;

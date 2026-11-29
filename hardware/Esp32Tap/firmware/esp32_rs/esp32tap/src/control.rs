@@ -422,6 +422,22 @@ fn manual_lease(g: &Guarded) -> Option<(ConnectionIdentity, Via)> {
     (g.controller.owner() == Some(id)).then_some((id, o.via))
 }
 
+/// What kind of lease a program entry asks for (Pi-parity plan v2, WP-A).
+///
+/// WP0 CONTRACT HOOK: threaded through every program-entry path
+/// ([`command_program_entry`], `interval_executor::apply_program_entry`,
+/// `net::program::{start_transaction, resume_transaction}`) so the deadman
+/// work changes only `control.rs`, `net/program.rs` and the executor. Only
+/// [`LeaseKind::NoDeadline`] exists today, and it is exactly the executor
+/// lease every entry already takes (`Transport::Executor`, which the
+/// controller grants with no deadline). WP-A adds `AppDeadman` for
+/// app-started manual runs, which keep the 4 s lease `/ws` renews.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LeaseKind {
+    /// The executor's own lease: no deadline, held until the program ends.
+    NoDeadline,
+}
+
 /// Start/Resume-only executor command.
 ///
 /// The sticky inhibit is deliberately *tested through*, not cleared first.
@@ -437,7 +453,13 @@ pub fn command_program_entry(
     speed: SpeedTenths,
     incline: InclineHalfPct,
     now: Micros,
+    kind: LeaseKind,
 ) -> Result<(), Reject> {
+    // One kind today, and it is the lease `hold_lease(Surface::Executor, ..)`
+    // has always minted. Exhaustive so a new kind must decide here.
+    match kind {
+        LeaseKind::NoDeadline => {}
+    }
     if PROXY_ONLY {
         return Err(Reject::ProxyOnly);
     }
@@ -625,6 +647,16 @@ fn command_as(
 /// Returns whether a lease was renewed.
 pub fn keep_http_lease(g: &mut Guarded, now: Micros) -> bool {
     keep_manual_lease(g, Via::App, now)
+}
+
+/// Every lease the app's `/ws` keeps alive, renewed once a second by
+/// `net::session` while at least one `/ws` client is connected.
+///
+/// WP0 CONTRACT HOOK: today exactly [`keep_http_lease`]. WP-A adds the
+/// executor's deadman lease for app-started manual runs here, so the session
+/// task never needs to know which leases exist.
+pub fn keep_app_leases(g: &mut Guarded, now: Micros) -> bool {
+    keep_http_lease(g, now)
 }
 
 /// Keep a BLE-commanded lease alive while the BLE peer is connected.

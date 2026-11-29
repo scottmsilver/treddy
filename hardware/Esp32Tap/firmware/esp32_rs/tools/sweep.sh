@@ -52,6 +52,11 @@ run blecore    cargo test --manifest-path ble_core/Cargo.toml -q
 run difftest   cargo test --manifest-path difftest/Cargo.toml -q
 run normalexit env -C tools/qemu_scenarios python3 -m pytest test_normal_exit.py -q
 run httpentry  env -C tools/qemu_scenarios python3 -m pytest test_http_entry.py -q
+# Every documented route is registered and the table has room for the
+# Pi-parity plan's remaining routes. A full table fails SILENTLY on the device
+# (IDF logs `no slots left`, every route that fit keeps working, the rest answer
+# IDF's own 404), which is how the coach tier once shipped with no routes.
+run routetable env -C tools/qemu_scenarios python3 -m pytest test_route_table.py -q -n 2
 run profiles   env -C tools/qemu_scenarios python3 -m pytest test_profiles.py -q -n 4
 run program    env -C tools/qemu_scenarios python3 -m pytest test_program.py -q -n 4
 # Mandatory Pi-parity adversarial gate: all attacks A-G, including deliberate

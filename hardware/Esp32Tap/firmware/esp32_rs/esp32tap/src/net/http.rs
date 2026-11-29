@@ -740,23 +740,10 @@ pub fn start(id: &'static Identity) -> Result<sys::httpd_handle_t, sys::esp_err_
     // DEVIATION from Slice 1's 7 — see the module header: TLS sessions cost
     // ~40 KB each, and 4 is IDF's own SSL default for that reason.
     cfg.max_open_sockets = MAX_SESSIONS as u16;
-    // 2 (banner, ws) + 3 control + 11 program (incl. /api/reset) + 8 record
-    // + 11 profile + 4 hrm + 5 coach = 44, and registration fails with
-    // ESP_ERR_HTTPD_HANDLERS_FULL the moment the table is full.
-    //
-    // RAISED FROM 40, AND IT WAS ALREADY FULL. The coach tier's five routes
-    // could not register at all: the log said
-    // `httpd_register_uri_handler: no slots left`, `main` printed
-    // `coach register failed (45057)` — and every other route kept working, so
-    // the device looked completely healthy while `POST /api/chat` answered
-    // `404 Nothing matches the given URI`. That is the failure mode this
-    // comment already warned about, reproduced by the very next tier to be
-    // added, which is the argument for headroom rather than an exact size.
-    //
-    // 56 is not "40 plus what we needed". A handler slot is a small struct in
-    // the server's own allocation, so the cost of being generous is bytes, and
-    // the cost of being exact is a route that silently does not exist.
-    cfg.max_uri_handlers = 56;
+    // The route table. See [`MAX_URI_HANDLERS`] for the size and its cost;
+    // every registration goes through [`register_uri`], which counts it, and
+    // [`log_route_table`] reports the count once `main` has registered all.
+    cfg.max_uri_handlers = MAX_URI_HANDLERS as u16;
     // DEVIATION from the IDF default's exact-match `httpd_uri_match_wildcard`
     // is REQUIRED, not a convenience: `/api/workouts/{id}` and
     // `/api/programs/history/{id}/load` carry the record id IN THE PATH, which
@@ -809,9 +796,7 @@ pub fn start(id: &'static Identity) -> Result<sys::httpd_handle_t, sys::esp_err_
         handle_ws_control_frames: false,
         supported_subprotocol: core::ptr::null(),
     };
-    // SAFETY: `handle` is the live server just started; `uri` is read for the
-    // call and IDF copies what it retains. The handler is a `'static` fn.
-    let err = unsafe { sys::httpd_register_uri_handler(handle, &uri) };
+    let err = register_uri(handle, &uri);
     if err != sys::ESP_OK {
         return Err(err);
     }
@@ -828,12 +813,73 @@ pub fn start(id: &'static Identity) -> Result<sys::httpd_handle_t, sys::esp_err_
         handle_ws_control_frames: false,
         supported_subprotocol: core::ptr::null(),
     };
-    // SAFETY: as above — live handle, borrowed-for-the-call descriptor.
-    let err = unsafe { sys::httpd_register_uri_handler(handle, &ws) };
+    let err = register_uri(handle, &ws);
     if err != sys::ESP_OK {
         return Err(err);
     }
     Ok(handle)
+}
+
+/// Slots in the server's URI handler table (`httpd_config_t::max_uri_handlers`).
+///
+/// SIZED FOR THE PLAN, NOT FOR TODAY. 44 handlers are registered now: 2 here
+/// (banner, `/ws`) + 3 control + 11 program (incl. `/api/reset`) + 8 record
+/// + 11 profile + 4 hrm + 5 coach. The Pi-parity work still adds 13-14
+/// (debug 4, coach/voice 4, gpx 1, ota/backup 3, session 1, avatar GET 0-1),
+/// which is 57-58 and would have overflowed the previous 56 with whichever
+/// module registered last. 72 leaves 14-15 spare after all of it.
+///
+/// WHY OVERFLOW MATTERS. Registration fails with `ESP_ERR_HTTPD_HANDLERS_FULL`
+/// the moment the table is full, IDF logs `no slots left`, and every route
+/// that did fit keeps working: the coach tier's routes once could not register
+/// at all against a 40-slot table, and the device looked healthy while
+/// `POST /api/chat` answered `404 Nothing matches the given URI`.
+/// `tools/qemu_scenarios/test_route_table.py` now fails on exactly that.
+///
+/// WHAT IT COSTS, read from IDF v5.5 `httpd_main.c:429`: the table is ONE
+/// `calloc(max_uri_handlers, sizeof(httpd_uri_t *))`, made once in
+/// `httpd_start`, so a slot is one 4-byte pointer of internal heap. 56 -> 72 is
+/// 64 bytes, once. A handler's own descriptor and URI copy are allocated when
+/// it REGISTERS, not per slot, and the lookup (`httpd_find_uri_handler`) stops
+/// at the first empty slot, so spare slots cost no request time.
+pub const MAX_URI_HANDLERS: usize = 72;
+
+/// Handlers accepted so far. Only `main`'s single-threaded boot path
+/// registers, so a relaxed counter is exact.
+static REGISTERED: AtomicUsize = AtomicUsize::new(0);
+
+/// Register one handler, counting it. EVERY route in the firmware goes through
+/// here, so the boot log's count ([`log_route_table`]) is the real number and a
+/// refused registration names its route.
+pub(crate) fn register_uri(handle: sys::httpd_handle_t, uri: &sys::httpd_uri_t) -> sys::esp_err_t {
+    // SAFETY: `handle` is a live server returned by `httpd_start`; `uri` is
+    // read for the call and IDF copies the descriptor and the URI string it
+    // retains. Every handler passed in is a `'static` fn and every
+    // `user_ctx` is a plain integer, so nothing borrowed outlives the call.
+    let err = unsafe { sys::httpd_register_uri_handler(handle, uri) };
+    if err == sys::ESP_OK {
+        REGISTERED.fetch_add(1, Ordering::Relaxed);
+    } else {
+        // SAFETY: every `uri.uri` in this firmware is a `'static` C string
+        // literal (`c"..."`), NUL-terminated and never freed.
+        let path = unsafe { core::ffi::CStr::from_ptr(uri.uri) };
+        crate::logw!(
+            "http: route {} not registered (err {})",
+            path.to_str().unwrap_or("?"),
+            err
+        );
+    }
+    err
+}
+
+/// Log how full the route table is. `main` calls it once, after the last
+/// module has registered. EXACT FORMAT: test_route_table.py parses it.
+pub fn log_route_table() {
+    crate::logi!(
+        "http: {} uri handlers registered, table holds {}",
+        REGISTERED.load(Ordering::Relaxed),
+        MAX_URI_HANDLERS
+    );
 }
 
 pub const fn port() -> u16 {

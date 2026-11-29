@@ -195,6 +195,22 @@ fn render_session(s: &Snapshot) -> FrameBuf {
     b
 }
 
+/// Bytes the `/ws` `connection` frame renders into. ZERO until WP-B adds the
+/// frame, so the hook costs no stack on the httpd task.
+const CONNECTION_FRAME_BUF: usize = 0;
+
+/// WP0 CONTRACT HOOK (WP-B): the Pi's `{"type":"connection",...}` frame, sent
+/// on a treadmill connect/disconnect edge. Renders nothing today.
+fn write_connection_frame<W: core::fmt::Write>(_out: &mut W) -> core::fmt::Result {
+    Ok(())
+}
+
+/// Register the session routes (`GET /api/session`, WP-B). WP0 CONTRACT
+/// HOOK: registers nothing yet; `main` already calls it.
+pub fn register(_handle: esp_idf_sys::httpd_handle_t) -> Result<(), esp_idf_sys::esp_err_t> {
+    Ok(())
+}
+
 /// Push `status`, `program` and `session` down every open WebSocket.
 ///
 /// RUNS ON THE HTTPD TASK, invoked by `net::ws`'s queued work item — never on
@@ -262,8 +278,25 @@ pub fn push_frames() {
         }
     };
 
+    // WP0 CONTRACT HOOKS (Pi-parity plan v2, H7). Each renders nothing today
+    // and its buffer is zero bytes, so the frame set, the send budget and this
+    // task's stack are unchanged until the package that owns it fills it in:
+    //  * `kv` frames, the Debug screen's live motor/console feed (WP-C,
+    //    `crate::bus`);
+    //  * the HRM `scan_result` the app's device picker waits for (WP-G,
+    //    `net::hrm`);
+    //  * the `connection` frame on a treadmill connect/disconnect edge (WP-B,
+    //    here; `net::api::treadmill_connected` is the answer to edge-detect).
+    // Each owner sizes its buffer and re-derives `HTTPD_STACK_BYTES`.
+    let mut kv: FixedStr<{ crate::bus::KV_FRAME_BUF }> = FixedStr::new();
+    let _ = crate::bus::write_kv_frames(&mut kv);
+    let mut scan: FixedStr<{ crate::net::hrm::SCAN_FRAME_BUF }> = FixedStr::new();
+    let _ = crate::net::hrm::write_scan_result(&mut scan);
+    let mut conn: FixedStr<CONNECTION_FRAME_BUF> = FixedStr::new();
+    let _ = write_connection_frame(&mut conn);
+
     // ONE call, so the frames share one budget and one enumeration.
-    let mut frames: [&[u8]; 5] = [&[]; 5];
+    let mut frames: [&[u8]; 8] = [&[]; 8];
     let mut k = 0;
     frames[k] = &status[..status_n];
     k += 1;
@@ -275,6 +308,18 @@ pub fn push_frames() {
     k += 1;
     frames[k] = &hrf[..hr_n];
     k += 1;
+    if !kv.is_empty() {
+        frames[k] = kv.as_bytes();
+        k += 1;
+    }
+    if !scan.is_empty() {
+        frames[k] = scan.as_bytes();
+        k += 1;
+    }
+    if !conn.is_empty() {
+        frames[k] = conn.as_bytes();
+        k += 1;
+    }
     if coach_n > 0 {
         frames[k] = coach.as_bytes();
         k += 1;
@@ -515,7 +560,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
 
         // KEEP THE APP'S MANUAL LEASE ALIVE while it is connected (bd
         // precor-9_3x-3yk; the why and the limit are on
-        // `control::keep_http_lease`). An open /ws is necessary, not
+        // `control::keep_http_lease`, reached through `keep_app_leases`). An open /ws is necessary, not
         // sufficient: that function renews only a lease the APP last commanded
         // and only while it is driving the belt (not a BLE peer's lease, not a
         // lease left in Proxy by a refused entry). Once a second against a 4 s lease, and
@@ -523,7 +568,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         // safety lock is taken, and released before the program lock below.
         if crate::net::ws::any_client() {
             let mut g = lock(&ctx.guarded);
-            crate::control::keep_http_lease(&mut g, ctx.clock.now());
+            crate::control::keep_app_leases(&mut g, ctx.clock.now());
         }
 
         // Program first, then the safety lock — the firmware's one mandatory

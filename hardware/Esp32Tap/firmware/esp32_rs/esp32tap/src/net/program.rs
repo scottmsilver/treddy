@@ -32,7 +32,7 @@
 //! together so they cannot drift.
 
 use crate::context::lock;
-use crate::control;
+use crate::control::{self, LeaseKind, StopEpoch, Surface};
 use crate::net::api::{
     parse_key_hundredths, read_body, reject_unexpected_body, respond, MAX_CMD_BODY,
 };
@@ -190,19 +190,96 @@ pub(crate) fn drive(plan: Plan, release_belt: bool) -> Result<usize, control::Re
     apply_plan(&mut g, plan, release_belt, now)
 }
 
+/// Who is asking [`route_motion`] to move the belt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MotionOrigin {
+    /// `POST /api/speed` / `POST /api/incline`.
+    App,
+    /// The coach's `set_speed` / `set_incline`, applied seconds after the
+    /// turn was accepted (always with a fence).
+    Coach,
+}
+
+/// Why [`route_motion`] did not move the belt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MotionReject {
+    /// The fence's stop epoch is no longer the device's: a Stop, reset or
+    /// console takeover happened after the deferred request was accepted.
+    Stale,
+    /// `control::command` refused, for its own reason.
+    Control(control::Reject),
+}
+
+/// Manual (non-program) motion from the app or the coach: the ONE entry point
+/// for it (Pi-parity plan v2, hook H5).
+///
+/// WP0 CONTRACT HOOK, AND A STRAIGHT PASS-THROUGH. It does exactly what
+/// `api.rs motion_handler` and the coach's `SetSpeed`/`SetIncline` did inline
+/// before it existed: take the safety lock, read the axis not being set from
+/// the controller, and call `control::command(Surface::Http, ..)`. Lease,
+/// clamps, auto-emulate, the hand-back hold and entry rollback are all still
+/// decided there; nothing about them changes here. WP-A gives this function
+/// its program semantics (`ensure_manual`, `split_for_manual`, the per-interval
+/// override, speed 0 to `drive_stop`), which is why it lives in this module.
+///
+/// NOT FOR STOP OR PAUSE. Those go through `drive_stop` / `pause_transaction`
+/// and must stay impossible to deny; routing them through a function that can
+/// refuse would make them deniable. The FTMS Control Point is not routed here
+/// either: it stays on `control::command_ble`, so a BLE write never creates a
+/// program.
+///
+/// `fence` is the stop epoch a DEFERRED request was accepted under (the
+/// coach's). It is checked under the SAME guarded hold as the command, after
+/// due safety deadlines are advanced, so a Stop that lands between the check
+/// and the command cannot be missed. With a relay fault latched the fence is
+/// skipped and the controller's own refusal is the answer (see
+/// `control::StopEpoch` on why the epoch moves continually then).
+///
+/// The clock is read INSIDE the hold, as the HTTP handler always did. The
+/// coach used to read it before taking the lock; the difference is the lock
+/// wait, and reading inside is the order the rest of the firmware uses.
+///
+/// LOCK ORDER: takes only `guarded` today. When WP-A adds the program lock it
+/// is taken FIRST (`program` then `guarded`, `context.rs`), and no caller may
+/// hold `guarded` when calling this.
+pub(crate) fn route_motion(
+    origin: MotionOrigin,
+    speed: Option<SpeedTenths>,
+    incline: Option<InclineHalfPct>,
+    fence: Option<StopEpoch>,
+) -> Result<(), MotionReject> {
+    // Both origins are the app's manual lease today (`Via::App`, renewed by
+    // `/ws`). Exhaustive so WP-A has to decide for each.
+    let surface = match origin {
+        MotionOrigin::App | MotionOrigin::Coach => Surface::Http,
+    };
+    let mut g = lock(&crate::CTX.guarded);
+    let now = crate::CTX.clock.now();
+    if let Some(accepted) = fence {
+        let epoch = control::stop_epoch_after_due(&mut g, now);
+        if !g.controller.fault_latched() && epoch != accepted {
+            return Err(MotionReject::Stale);
+        }
+    }
+    let sp = speed.unwrap_or_else(|| g.controller.speed_tenths());
+    let inc = incline.unwrap_or_else(|| g.controller.incline_half_percent());
+    control::command(&mut g, surface, sp, inc, now).map_err(MotionReject::Control)
+}
+
 /// Prepare, safely enter, then commit a program Start under program→guarded.
 pub(crate) fn start_transaction(
     p: &mut ProgramState,
     now: Micros,
     resume_interval: usize,
     resume_elapsed: i64,
+    kind: LeaseKind,
 ) -> Result<(), control::Reject> {
     let prepared = p.prepare_start(now, resume_interval, resume_elapsed);
     if prepared.plan().is_empty() {
         return Err(control::Reject::Refused);
     }
     let mut g = lock(&crate::CTX.guarded);
-    match apply_program_entry(&mut g, prepared.plan(), now) {
+    match apply_program_entry(&mut g, prepared.plan(), now, kind) {
         Ok(_) => {
             // The accepted acquisition and sticky-inhibit clear are one
             // guarded act. No ordinary executor tick can observe a gap.
@@ -219,13 +296,17 @@ pub(crate) fn start_transaction(
 }
 
 /// Resume a safety/user-paused program with the same atomic entry contract.
-pub(crate) fn resume_transaction(p: &mut ProgramState, now: Micros) -> Result<(), control::Reject> {
+pub(crate) fn resume_transaction(
+    p: &mut ProgramState,
+    now: Micros,
+    kind: LeaseKind,
+) -> Result<(), control::Reject> {
     let prepared = p.prepare_resume(now);
     if prepared.plan().is_empty() {
         return Err(control::Reject::Refused);
     }
     let mut g = lock(&crate::CTX.guarded);
-    match apply_program_entry(&mut g, prepared.plan(), now) {
+    match apply_program_entry(&mut g, prepared.plan(), now, kind) {
         Ok(_) => {
             g.executor_inhibited = false;
             g.executor_inhibited_at = None;
@@ -562,7 +643,7 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
                     Some(br#"{"ok":false,"error":"No program loaded"}"#),
                 )
             } else {
-                if let Err(reject) = start_transaction(&mut p, now, 0, 0) {
+                if let Err(reject) = start_transaction(&mut p, now, 0, 0, LeaseKind::NoDeadline) {
                     drop(p);
                     return respond_reject(req, reject);
                 }
@@ -577,7 +658,7 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
         V_RESET => (p.reset(), true, None),
         V_PAUSE => {
             let result = if p.paused() {
-                resume_transaction(&mut p, now).map(|()| PauseOutcome::Paused)
+                resume_transaction(&mut p, now, LeaseKind::NoDeadline).map(|()| PauseOutcome::Paused)
             } else {
                 pause_transaction(&mut p, now)
             };
@@ -670,7 +751,7 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
                 let _ = drive(stop, false);
             }
             p.load(quick_program(small));
-            if let Err(reject) = start_transaction(&mut p, now, 0, 0) {
+            if let Err(reject) = start_transaction(&mut p, now, 0, 0, LeaseKind::NoDeadline) {
                 drop(p);
                 return respond_reject(req, reject);
             }
@@ -847,9 +928,7 @@ pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
             handle_ws_control_frames: false,
             supported_subprotocol: core::ptr::null(),
         };
-        // SAFETY: `handle` is a live server; `uri` is read for the call and
-        // IDF copies what it retains. The handler is a `'static` fn.
-        let err = unsafe { sys::httpd_register_uri_handler(handle, &uri) };
+        let err = crate::net::http::register_uri(handle, &uri);
         if err != sys::ESP_OK {
             return Err(err);
         }

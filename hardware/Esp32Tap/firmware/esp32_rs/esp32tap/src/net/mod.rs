@@ -32,6 +32,13 @@ pub mod http;
 pub mod mdns;
 pub mod program;
 pub mod ws;
+// WP0 contract stubs (Pi-parity plan v2, H2): each owned by one Wave-1
+// package, each registering nothing until that package fills it in.
+pub mod backup;
+pub mod debug;
+pub mod gpx;
+pub mod ota;
+pub mod time;
 
 use esp_idf_sys as sys;
 

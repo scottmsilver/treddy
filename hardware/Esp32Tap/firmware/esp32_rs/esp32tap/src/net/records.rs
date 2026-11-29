@@ -740,7 +740,13 @@ fn install(
     // program's interval and elapsed time into the new entry.
     crate::net::session::set_current(history);
     if let Some((interval, elapsed)) = resume {
-        crate::net::program::start_transaction(&mut p, now, interval, elapsed)?;
+        crate::net::program::start_transaction(
+            &mut p,
+            now,
+            interval,
+            elapsed,
+            crate::control::LeaseKind::NoDeadline,
+        )?;
     }
     Ok(())
 }
@@ -1050,6 +1056,28 @@ pub fn record_loaded(
     .flatten()
 }
 
+/// Write a running program's CURRENT shape (after manual splits or
+/// extensions) back over its history entry `id`.
+///
+/// WP0 CONTRACT STUB (Pi-parity plan v2, H9): `net::session::persist_progress`
+/// (WP-B) calls it, WP-E implements it. Returns whether the entry was
+/// rewritten; always `false` today, which is what happens now (the entry keeps
+/// the program as loaded).
+#[allow(dead_code)] // WP0 contract hook: WP-B is the caller.
+pub fn write_back_program(_id: &str, _program: &Program) -> bool {
+    false
+}
+
+/// Load the saved workout named `name` into the program engine, as
+/// `POST /api/workouts/{id}/load` does by id.
+///
+/// WP0 CONTRACT STUB (H9): the coach's `load_workout` tool (WP-F) calls it,
+/// WP-E implements it. Always `false` (nothing loaded) today.
+#[allow(dead_code)] // WP0 contract hook: WP-F is the caller.
+pub fn load_saved_workout(_name: &str) -> bool {
+    false
+}
+
 /// Register every record route on the already-started server.
 ///
 /// ORDER IS LOAD-BEARING: IDF walks the table and takes the FIRST match, and
@@ -1080,9 +1108,7 @@ pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
             handle_ws_control_frames: false,
             supported_subprotocol: core::ptr::null(),
         };
-        // SAFETY: `handle` is a live server; `uri` is read for the call and
-        // IDF copies what it retains. The handler is a `'static` fn.
-        let err = unsafe { sys::httpd_register_uri_handler(handle, &uri) };
+        let err = crate::net::http::register_uri(handle, &uri);
         if err != sys::ESP_OK {
             return Err(err);
         }

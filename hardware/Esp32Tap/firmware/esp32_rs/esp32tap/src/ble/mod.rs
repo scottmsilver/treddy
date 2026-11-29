@@ -400,6 +400,7 @@ pub fn run(_ctx: &'static crate::context::FirmwareContext) -> ! {
 
     loop {
         crate::tasks::delay_ms(TICK_MS);
+        crate::tasks::supervisor::stamp(crate::tasks::supervisor::Tier::Ble);
         // Until the host has synced there is nothing to notify and nothing to
         // scan with; `on_sync` starts both itself.
         if !SYNCED.load(Ordering::Acquire) {

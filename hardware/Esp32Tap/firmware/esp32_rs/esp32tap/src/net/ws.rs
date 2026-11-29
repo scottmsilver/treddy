@@ -124,6 +124,7 @@ pub fn request_push() {
 /// SAFETY: invoked by IDF on the server task with the null argument
 /// `request_push` supplied; it dereferences nothing and retains nothing.
 unsafe extern "C" fn push_work(_arg: *mut core::ffi::c_void) {
+    crate::tasks::supervisor::stamp(crate::tasks::supervisor::Tier::WsPush);
     crate::net::http::reap_idle(server());
     crate::net::session::push_frames();
 }

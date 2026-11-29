@@ -740,6 +740,14 @@ pub fn with<R>(f: impl FnOnce(&mut Stores) -> R) -> Option<R> {
     g.as_mut().map(f)
 }
 
+/// Hand every stored record to `f`, one serialised record at a time, for
+/// `GET /api/backup`.
+///
+/// WP0 CONTRACT STUB (Pi-parity plan v2, H9): `net::backup` (WP-I1) calls it,
+/// WP-E implements it. Visits nothing today.
+#[allow(dead_code)] // WP0 contract hook: WP-I1 is the caller.
+pub fn export_all(_f: &mut dyn FnMut(Which, &[u8])) {}
+
 /// Which record set an operation addresses. An enum rather than three copies
 /// of every helper: the two entry sets differ only in their slot count, and a
 /// generic function per set would be two monomorphisations of identical code

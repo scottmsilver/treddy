@@ -28,9 +28,10 @@ Enforced
    sites in ``ALLOW_SITES``.
 5. Every ``unsafe`` block is preceded (within 12 lines, in its own function)
    by a ``// SAFETY:`` comment.
-6. The PRODUCTION unsafe line count equals ``PRODUCTION_UNSAFE_LINES`` and the
-   TEST-IMAGE-ONLY count equals ``QEMU_UNSAFE_LINES``. Changing either is a
-   deliberate act that has to update this file.
+6. Every unsafe-bearing file's line count equals its own row in
+   ``PRODUCTION_UNSAFE`` / ``QEMU_UNSAFE``; ``PRODUCTION_UNSAFE_LINES`` and
+   ``QEMU_UNSAFE_LINES`` are their sums. Changing a row is a deliberate act
+   that has to update this file.
 
 Exit status 0 = the budget holds.
 """
@@ -53,47 +54,65 @@ DEVKIT_FW_SRC = ESP32_RS / "devkit_bringup" / "src"
 PURE_FORBID_CRATES = ("safety_core", "program_core", "ble_core", "coach_core")
 
 # Firmware modules whose unsafe-freedom is COMPILER-enforced.
-FORBID_MODULES = ("tasks/mod.rs", "context.rs", "pins.rs", "control.rs", "hr.rs")
+FORBID_MODULES = (
+    "tasks/mod.rs",
+    "context.rs",
+    "pins.rs",
+    "control.rs",
+    "hr.rs",
+    # Pi-parity WP0 stubs that must stay FFI-free: bus observation decodes
+    # untrusted bytes, and wall-clock time has no business in an unsafe block.
+    "bus.rs",
+    "net/time.rs",
+)
 
-# Production (flashed) unsafe-bearing files.
+# Production (flashed) unsafe-bearing files, each with its OWN line budget.
+#
+# PER-FILE ROWS, NOT ONE TOTAL (Pi-parity plan v2, hook H11). The budget used to
+# be a single integer per image, so every package that touched FFI edited the
+# same line and two of them could never merge cleanly. Now a file's row is the
+# only thing a change to that file edits, a mismatch names the file, and the
+# totals below are derived. The counting rule is unchanged (see below); a row
+# moves only when its file's measurement does, and WHY belongs in a comment on
+# that row.
 PRODUCTION_UNSAFE = {
-    "hal/clock.rs",
-    "hal/delay.rs",
-    "hal/gpio.rs",
-    "hal/pulse.rs",
-    "hal/uart.rs",
-    "hal/wdt.rs",
-    "log.rs",
+    "hal/clock.rs": 1,
+    "hal/delay.rs": 1,
+    "hal/gpio.rs": 3,
+    "hal/pulse.rs": 7,
+    "hal/uart.rs": 49,
+    "hal/wdt.rs": 7,
+    "log.rs": 8,
 }
 # Test-image-only (feature = "qemu-test"), never flashed to a treadmill.
 QEMU_UNSAFE = {
-    "qemu_test/mod.rs",
-    "qemu_test/motor_tap.rs",
+    "qemu_test/mod.rs": 6,
+    "qemu_test/motor_tap.rs": 16,
     # One call: `esp_restart` behind the `QT reboot` verb. It exists so the
     # NVS-persistence claim can be PROVEN across a real SoC reset rather than
     # asserted from a return code. Test-image only — `feature = "qemu-test"`
     # is never enabled in the flashed build, so nothing can reboot a treadmill.
-    "qemu_test/shim_task.rs",
+    "qemu_test/shim_task.rs": 11,
     # Slice 1 network foundation. Behind `feature = "net"`, which the
     # production image does NOT enable, so none of this is flashed to a
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier
     # ships — deliberately, with the budget re-counted at that point.
-    "net/mod.rs",
-    "net/http.rs",
-    "net/api.rs",
-    "net/store.rs",
-    "net/tls.rs",
-    "net/mdns.rs",
-    "net/program.rs",
+    "net/mod.rs": 22,
+    "net/http.rs": 106,
+    "net/api.rs": 50,
+    "net/store.rs": 7,
+    "net/tls.rs": 140,
+    "net/mdns.rs": 15,
+    "net/program.rs": 34,
     # Slice 5 persistence tier. `net/session.rs` is deliberately ABSENT: the
     # session recorder reaches flash through `net::store` and NVS through
     # `net::profile`, so the task that runs every second on its own contains no
     # FFI at all.
-    "net/records.rs",
-    "net/profile.rs",
+    "net/records.rs": 48,
+    "net/profile.rs": 66,
     # The `/ws` push. See net/ws.rs — the FFI is socket enumeration plus one
     # frame send; `net/session.rs` still contains no FFI at all.
-    "net/ws.rs",
+    "net/ws.rs": 17,
     # Slice 6 BLE tier, behind `feature = "ble"` (which, like `net`, the
     # PRODUCTION image does not enable). `ble/mod.rs` is the NimBLE port
     # lifecycle, `ble/ftms.rs` the GATT peripheral and `ble/central.rs` the
@@ -105,10 +124,10 @@ QEMU_UNSAFE = {
     # `hr.rs` — the shared state a peer's bytes actually land in — contains no
     # FFI at all and is `#![forbid(unsafe_code)]`, which is why it is in
     # FORBID_MODULES instead.
-    "ble/mod.rs",
-    "ble/ftms.rs",
-    "ble/central.rs",
-    "net/hrm.rs",
+    "ble/mod.rs": 37,
+    "ble/ftms.rs": 181,
+    "ble/central.rs": 232,
+    "net/hrm.rs": 65,
     # Slice 7 the coach tier, behind `feature = "net"` like the rest of it. The
     # ONLY unsafe here is the `esp_http_client` boundary (init/set_header/open/
     # write/fetch_headers/read/get_status_code/cleanup — 8 calls) plus four
@@ -116,9 +135,9 @@ QEMU_UNSAFE = {
     # in full, which is why each is a thin wrapper that reads one raw field and
     # delegates. `coach_core` — where every decision about what a model reply
     # MEANS is made — is forbid + unsafe-free and adds nothing.
-    "net/coach.rs",
+    "net/coach.rs": 68,
 }
-UNSAFE_ALLOWLIST = PRODUCTION_UNSAFE | QEMU_UNSAFE
+UNSAFE_ALLOWLIST = set(PRODUCTION_UNSAFE) | set(QEMU_UNSAFE)
 
 # The DevKit image is deliberately not part of either treadmill budget.  Its
 # only unsafe-bearing file is the independent, observational hardware boundary.
@@ -144,7 +163,7 @@ ALLOW_SITES = {
 # 2026-11-12: 69 -> 76 for hal/pulse.rs, the RELAY_PULSE liveness toggler
 # (one esp_timer callback, which the counting rule attributes whole, plus the
 # esp_timer_create/esp_timer_start_periodic block).
-PRODUCTION_UNSAFE_LINES = 76
+PRODUCTION_UNSAFE_LINES = sum(PRODUCTION_UNSAFE.values())  # 76
 # 22 shim + 25 net (eth) + 49 net (http: banner + ws handler). The ws
 # handler is one `unsafe extern "C"` fn, so the counting rule attributes its
 # whole body; the FFI surface inside it is 4 calls. The net delta is Slice 1's esp_netif/esp_eth bring-up:
@@ -375,7 +394,21 @@ PRODUCTION_UNSAFE_LINES = 76
 # DECISION (phase, deadline, doom, which session to reap) lives in
 # reqbudget::conn and is host-tested. net/ws.rs lost its
 # `httpd_sess_trigger_close` block, which is now that shutdown.
-QEMU_UNSAFE_LINES = 1219
+#
+# 1219 -> 1121, -98, and the last entry in this running history: the total is
+# DERIVED from the per-file rows from here on (hook H11). The change is the
+# Pi-parity WP0 contract hooks, and it is a reduction:
+#   - net/api.rs     -85  `motion_handler` is a one-line `unsafe extern "C"`
+#                         wrapper now; its body moved to the safe `motion_impl`
+#                         and the belt decision to `net::program::route_motion`.
+#   - net/{coach,hrm,profile,program,records}.rs  -3/-2/-3/-3/-3  each module's
+#                         `httpd_register_uri_handler` block is gone: every
+#                         route registers through `net::http::register_uri`,
+#                         which counts it (net/http.rs is net zero: two blocks
+#                         out, two in).
+#   + net/ws.rs       +1  the supervisor's liveness `stamp` inside `push_work`,
+#                         an `unsafe extern "C"` callback the rule counts whole.
+QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1121
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")
@@ -616,6 +649,12 @@ def check() -> list[str]:
                 )
 
         n = unsafe_line_count(raw)
+        budget = PRODUCTION_UNSAFE.get(name, QEMU_UNSAFE.get(name))
+        if n != budget:
+            failures.append(
+                f"esp32tap/src/{name}: unsafe budget is {n} lines, its row says "
+                f"{budget}. Update that file's row here deliberately, with review."
+            )
         if name in PRODUCTION_UNSAFE:
             prod_lines += n
         else:

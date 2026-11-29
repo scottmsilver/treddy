@@ -21,6 +21,8 @@
 #[cfg(feature = "ble")]
 #[allow(unsafe_code)] // NimBLE FFI only — see ble/mod.rs.
 mod ble;
+// WP0 contract stub (Pi-parity plan v2, H4): bus observation, WP-C.
+mod bus;
 mod context;
 mod control;
 #[allow(unsafe_code)] // THE ONLY unsafe in the firmware — see hal/mod.rs.
@@ -336,9 +338,44 @@ fn main() {
                                         Ok(()) => logi!("coach routes registered"),
                                         Err(e) => logi!("net: coach register failed ({})", e),
                                     }
+                                    // The Pi-parity tiers (plan v2, WP0 hook
+                                    // H3). Each module registers nothing until
+                                    // its package fills it in; the calls and
+                                    // the table room exist now so no package
+                                    // has to edit this block.
+                                    match net::session::register(h) {
+                                        Ok(()) => logi!("session routes registered"),
+                                        Err(e) => logi!("net: session register failed ({})", e),
+                                    }
+                                    match net::debug::register(h) {
+                                        Ok(()) => logi!("debug routes registered"),
+                                        Err(e) => logi!("net: debug register failed ({})", e),
+                                    }
+                                    match net::gpx::register(h) {
+                                        Ok(()) => logi!("gpx routes registered"),
+                                        Err(e) => logi!("net: gpx register failed ({})", e),
+                                    }
+                                    match net::time::register(h) {
+                                        Ok(()) => logi!("time routes registered"),
+                                        Err(e) => logi!("net: time register failed ({})", e),
+                                    }
+                                    match net::backup::register(h) {
+                                        Ok(()) => logi!("backup routes registered"),
+                                        Err(e) => logi!("net: backup register failed ({})", e),
+                                    }
+                                    match net::ota::register(h) {
+                                        Ok(()) => logi!("ota routes registered"),
+                                        Err(e) => logi!("net: ota register failed ({})", e),
+                                    }
+                                    // After the LAST registration: how full the
+                                    // route table is (test_route_table.py).
+                                    net::http::log_route_table();
                                     // EXACT STRING: the net scenarios wait on
                                     // this before issuing their first request.
                                     logi!("https server up on :{}", net::http::port());
+                                    // OTA boot confirmation (WP-I1 decides the
+                                    // exact point). A no-op today.
+                                    net::ota::confirm_boot();
                                     // Advertised LAST, and only on success: a
                                     // record pointing at a server that failed
                                     // to start sends the app to a dead port.

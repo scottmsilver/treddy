@@ -121,10 +121,11 @@ pub fn apply_program_entry(
     g: &mut Guarded,
     plan: Plan,
     now: Micros,
+    kind: control::LeaseKind,
 ) -> Result<usize, control::Reject> {
     let mut accepted = 0usize;
     for (speed, incline) in plan.commands() {
-        if let Err(reject) = control::command_program_entry(g, *speed, *incline, now) {
+        if let Err(reject) = control::command_program_entry(g, *speed, *incline, now, kind) {
             // ExitInProgress is a read-only preflight refusal. Disconnecting
             // its still-owning executor identity here would turn the required
             // gap-safe normal exit into an emergency stop. Every other error

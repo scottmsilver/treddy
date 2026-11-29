@@ -150,6 +150,7 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
                 &mut g,
                 prepared.plan(),
                 now,
+                crate::control::LeaseKind::NoDeadline,
             ) {
                 Ok(_) => {
                     g.executor_inhibited = false;
@@ -540,7 +541,12 @@ start_ok={} running={} paused={} current={} active={} owns={}",
         // so it is deliberately NOT implemented and falls through to
         // unknown_verb. Nothing in S1-S7 uses it; only `test_net_scenarios.py`
         // does, and that file is `-m net`.
-        _ => qt!("QTERR unknown_verb {}", verb),
+        // Package-owned verbs (`qemu_test::ext`), then unknown.
+        _ => {
+            if !crate::qemu_test::ext::dispatch(verb, args) {
+                qt!("QTERR unknown_verb {}", verb);
+            }
+        }
     }
 }
 
@@ -793,6 +799,7 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
                 &mut g,
                 prepared.plan(),
                 now,
+                control::LeaseKind::NoDeadline,
             )
             .is_ok();
             if ok {
@@ -814,7 +821,13 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
                 && control::command(&mut g, Surface::Http, three, InclineHalfPct::ZERO, now)
                     == Err(control::Reject::ExitInProgress);
             mid_exit_entry_refused = exiting
-                && control::command_program_entry(&mut g, three, InclineHalfPct::ZERO, now)
+                && control::command_program_entry(
+                    &mut g,
+                    three,
+                    InclineHalfPct::ZERO,
+                    now,
+                    control::LeaseKind::NoDeadline,
+                )
                     == Err(control::Reject::ExitInProgress);
             // Whatever that answered, put motion on the still-owning identity
             // at the CONTROLLER (test-only), so the Stop below is proven to

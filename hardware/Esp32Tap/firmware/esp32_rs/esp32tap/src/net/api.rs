@@ -27,7 +27,8 @@
 //! opinion about safety, which is exactly one opinion too many.
 
 use crate::context::lock;
-use crate::control::{self, Surface};
+use crate::control;
+use crate::net::program::{route_motion, MotionOrigin, MotionReject};
 use esp_idf_sys as sys;
 use safety_core::safety::constants::CONSOLE_FRESH_US;
 use safety_core::units::{InclineHalfPct, Micros, SpeedTenths};
@@ -441,18 +442,7 @@ pub(crate) fn render_status(buf: &mut [u8; STATUS_BUF], lead: &str) -> usize {
     let (speed_tenths, incline_half, mode, relay, fault, connected) = {
         let g = lock(&crate::CTX.guarded);
         let now = crate::CTX.clock.now();
-        // "Is the treadmill there?" has exactly one honest answer on this
-        // device: whether a COMPLETE console frame arrived recently, which is
-        // the same freshness the safety controller itself gates emulate entry
-        // on. It is not a link-layer notion and it is not faked from the fact
-        // that the firmware is running.
-        let connected = match g.controller.last_complete_console_frame_at() {
-            Some(ts) => {
-                let age = now - ts;
-                age >= Micros::ZERO && age < CONSOLE_FRESH_US
-            }
-            None => false,
-        };
+        let connected = console_fresh(&g, now);
         (
             g.controller.speed_tenths().get(),
             g.controller.incline_half_percent().get(),
@@ -472,6 +462,30 @@ pub(crate) fn render_status(buf: &mut [u8; STATUS_BUF], lead: &str) -> usize {
         fault,
         connected,
     )
+}
+
+/// "Is the treadmill there?" has exactly one honest answer on this device:
+/// whether a COMPLETE console frame arrived recently, which is the same
+/// freshness the safety controller itself gates emulate entry on. It is not a
+/// link-layer notion and it is not faked from the fact that the firmware is
+/// running. Read under the caller's safety hold.
+fn console_fresh(g: &crate::context::Guarded, now: Micros) -> bool {
+    match g.controller.last_complete_console_frame_at() {
+        Some(ts) => {
+            let age = now - ts;
+            age >= Micros::ZERO && age < CONSOLE_FRESH_US
+        }
+        None => false,
+    }
+}
+
+/// `treadmill_connected`, the status field, on its own: for a caller that
+/// needs the answer without rendering a status body (the `/ws` `connection`
+/// frame hook in `net::session::push_frames`). Takes the safety lock briefly.
+#[allow(dead_code)] // WP0 contract hook: net::session (WP-B) is the consumer.
+pub(crate) fn treadmill_connected() -> bool {
+    let g = lock(&crate::CTX.guarded);
+    console_fresh(&g, crate::CTX.clock.now())
 }
 
 /// Render the status JSON without allocating or using floats.
@@ -597,8 +611,10 @@ impl core::fmt::Write for BufWriter<'_> {
 /// SAFETY: `req` is live for the call; nothing derived from it is retained.
 unsafe extern "C" fn motion_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     // Which endpoint? `user_ctx` carries 0 = speed, 1 = incline.
-    let is_incline = (*req).user_ctx as usize == 1;
+    motion_impl(req, (*req).user_ctx as usize == 1)
+}
 
+fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
     let mut body = [0u8; MAX_CMD_BODY];
     let Some(n) = read_body(req, &mut body) else {
         return sys::ESP_OK; // already answered
@@ -611,35 +627,25 @@ unsafe extern "C" fn motion_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_
         );
     };
 
-    let outcome = {
-        let mut g = lock(&crate::CTX.guarded);
-        let now = crate::CTX.clock.now();
-        // Convert to the controller's units and let IT clamp. Speed is tenths
-        // of mph; incline is half-percent. The axis not being set is carried
-        // through unchanged, read from the controller rather than remembered.
-        let (sp, inc) = if is_incline {
-            (
-                g.controller.speed_tenths(),
-                // `/50`, not `*2/100`: identical for every value either can
-                // represent, and total. `{"value":21474836.47}` parses to
-                // i32::MAX, and `* 2` on that wraps to a NEGATIVE incline in
-                // release and panics in debug — a panic here is a reboot, and
-                // a reboot drops the relay.
-                InclineHalfPct::new(hundredths / 50),
-            )
-        } else {
-            (
-                SpeedTenths::new(hundredths / 10),
-                g.controller.incline_half_percent(),
-            )
-        };
-        // THE ONE PATH TO THE BELT — the same call the interval executor
-        // makes. Lease, clamps, auto-emulate and apply_outputs all live there,
-        // so an HTTP request is just another owner and this handler contains
-        // no opinion about safety at all.
-        control::command(&mut g, Surface::Http, sp, inc, now)
+    // Convert to the controller's units and let IT clamp. Speed is tenths of
+    // mph; incline is half-percent. The axis not being set is `None`: the
+    // router carries it through unchanged, read from the controller under the
+    // same hold as the command rather than remembered.
+    let (sp, inc) = if is_incline {
+        // `/50`, not `*2/100`: identical for every value either can
+        // represent, and total. `{"value":21474836.47}` parses to i32::MAX,
+        // and `* 2` on that wraps to a NEGATIVE incline in release and panics
+        // in debug — a panic here is a reboot, and a reboot drops the relay.
+        (None, Some(InclineHalfPct::new(hundredths / 50)))
+    } else {
+        (Some(SpeedTenths::new(hundredths / 10)), None)
     };
-    match outcome {
+    // THE ONE PATH TO THE BELT for app motion (`net::program::route_motion`),
+    // which ends in the same `control::command` the interval executor makes.
+    // Lease, clamps, auto-emulate and apply_outputs all live there, so an
+    // HTTP request is just another owner and this handler contains no
+    // opinion about safety at all.
+    match route_motion(MotionOrigin::App, sp, inc, None) {
         // ANSWER WITH THE STATE, not with `{"ok":true}`. The app types
         // `setSpeed`/`setIncline` as returning a full `StatusMessage` (the Pi
         // returns `build_status()` from both), and six of its fields have no
@@ -653,36 +659,50 @@ unsafe extern "C" fn motion_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_
             let n = render_status(&mut buf, r#""ok":true,"#);
             respond(req, c"200 OK", &buf[..n])
         }
+        // Unreachable from here: no fence is passed, so the router cannot
+        // find the request stale. Answered as the refusal it would be.
+        Err(MotionReject::Stale) => respond(
+            req,
+            c"409 Conflict",
+            br#"{"ok":false,"error":"rejected by safety controller"}"#,
+        ),
         // A program owns the belt. Refusing is the deliberate answer: the
         // alternative is taking the lease from the executor, which
         // emergency-stops it — relay open, belt dead, mid-stride. The Pi
         // resolves this by SPLITTING the running manual program at the new
         // speed (`ProgramState.split_for_manual`); that behaviour needs its
         // own slice and is not pretended at here.
-        Err(control::Reject::NotOwner) => respond(
+        Err(MotionReject::Control(control::Reject::NotOwner)) => respond(
             req,
             c"409 Conflict",
             br#"{"ok":false,"error":"a program owns the belt; pause or stop it first"}"#,
         ),
-        Err(control::Reject::ExecutorInhibited) => respond(req, c"409 Conflict", br#"{"ok":false,"error":"program executor is safety-paused; explicit resume required"}"#),
+        Err(MotionReject::Control(control::Reject::ExecutorInhibited)) => respond(
+            req,
+            c"409 Conflict",
+            br#"{"ok":false,"error":"program executor is safety-paused; explicit resume required"}"#,
+        ),
         // The controller refused — clamp violation, wrong mode, or a latched
         // fault. It has already recorded WHY in the audit ring; the handler
         // does not second-guess or paraphrase it.
-        Err(control::Reject::Refused) => respond(
+        Err(MotionReject::Control(control::Reject::Refused)) => respond(
             req,
             c"409 Conflict",
             br#"{"ok":false,"error":"rejected by safety controller"}"#,
         ),
-        Err(r @ control::Reject::ExitInProgress) => crate::net::program::respond_reject(req, r),
-        Err(control::Reject::GenerationExhausted) => respond(
+        Err(MotionReject::Control(r @ control::Reject::ExitInProgress)) => {
+            crate::net::program::respond_reject(req, r)
+        }
+        Err(MotionReject::Control(control::Reject::GenerationExhausted)) => respond(
             req,
             c"503 Service Unavailable",
             br#"{"ok":false,"error":"generation exhausted"}"#,
         ),
-        Err(control::Reject::ProxyOnly) => respond(req, c"409 Conflict", PROXY_ONLY_BODY),
+        Err(MotionReject::Control(control::Reject::ProxyOnly)) => {
+            respond(req, c"409 Conflict", PROXY_ONLY_BODY)
+        }
     }
 }
-
 
 /// Register the control-path routes on an already-started server.
 ///
@@ -712,8 +732,7 @@ pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
             handle_ws_control_frames: false,
             supported_subprotocol: core::ptr::null(),
         };
-        // SAFETY: `handle` is a live server; `uri` is read for the call.
-        let err = unsafe { sys::httpd_register_uri_handler(handle, &uri) };
+        let err = crate::net::http::register_uri(handle, &uri);
         if err != sys::ESP_OK {
             return Err(err);
         }

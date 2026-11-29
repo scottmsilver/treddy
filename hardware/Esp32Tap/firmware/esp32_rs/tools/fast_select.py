@@ -127,6 +127,7 @@ _POLICIES = {
         (_cargo("reqbudget"),),
         (
             _qemu("test_http_entry.py", "-q"),
+            _qemu("test_route_table.py", "-q", "-n", "2"),
             _qemu(
                 "test_reviewer_attacks.py",
                 "-q",

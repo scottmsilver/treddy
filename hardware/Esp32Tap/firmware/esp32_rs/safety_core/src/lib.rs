@@ -35,6 +35,7 @@ pub mod key_cache;
 pub mod kv;
 pub mod liveness;
 pub mod mode;
+pub mod observe;
 pub mod parse_buf;
 pub mod ring;
 pub mod safety;

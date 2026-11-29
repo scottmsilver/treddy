@@ -252,8 +252,7 @@ pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
             handle_ws_control_frames: false,
             supported_subprotocol: core::ptr::null(),
         };
-        // SAFETY: `handle` is a live server; `uri` is read for the call.
-        let err = unsafe { sys::httpd_register_uri_handler(handle, &uri) };
+        let err = crate::net::http::register_uri(handle, &uri);
         if err != sys::ESP_OK {
             return Err(err);
         }
@@ -300,4 +299,19 @@ pub fn render_ws(buf: &mut [u8; HR_FRAME_BUF]) -> usize {
         s.addr_str(),
     );
     w.n
+}
+
+// ---------------------------------------------------------------------------
+// The `/ws` `scan_result` frame (WP0 contract hook, Pi-parity plan v2 H7)
+// ---------------------------------------------------------------------------
+
+/// Bytes a `scan_result` frame renders into. ZERO until WP-G adds the frame,
+/// so the hook in `net::session::push_frames` costs no httpd stack.
+pub const SCAN_FRAME_BUF: usize = 0;
+
+/// Render the pending `{"type":"scan_result",...}` frame (the HRM device
+/// picker's list), if a scan produced one since the last push. Writes nothing
+/// today; WP-G implements it from `crate::hr`.
+pub fn write_scan_result<W: core::fmt::Write>(_out: &mut W) -> core::fmt::Result {
+    Ok(())
 }

@@ -359,6 +359,7 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
             (REQBUDGET_HOST,),
             (
                 QEMU + ("test_http_entry.py", "-q"),
+                QEMU + ("test_route_table.py", "-q", "-n", "2"),
                 QEMU
                 + (
                     "test_reviewer_attacks.py",

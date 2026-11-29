@@ -46,6 +46,25 @@ const CERT_PEM_MAX: usize = 1024;
 const KEY_PEM_MAX: usize = 512;
 
 /// NVS namespace and keys. NVS key names are capped at 15 characters.
+///
+/// EVERY USER OF [`nvs_open_rw`] SHARES THIS ONE NAMESPACE, so a key name is
+/// a global and a collision silently overwrites another tier's data. The
+/// table below is the registry (Pi-parity plan v2, H15); add a row BEFORE
+/// using a new key, and keep names under the 15-character limit.
+///
+/// | Key          | Owner                  | Holds                          |
+/// |--------------|------------------------|--------------------------------|
+/// | `tls_cert`   | `net::tls`             | device certificate (PEM)       |
+/// | `tls_key`    | `net::tls`             | device private key (PEM)       |
+/// | `profile`    | `net::profile`         | the local user profile         |
+/// | `coach_key`  | `net::coach`           | the model API key              |
+/// | `coach_url`  | `net::coach`           | the model endpoint override    |
+/// | `hrm_strap`  | `crate::hr` (WP-G)     | reserved: the saved HR strap   |
+/// | `ota_token`  | `net::ota` (WP-I1)     | reserved: the update token     |
+/// | `time_*`     | `net::time` (WP-E)     | reserved: wall-clock state     |
+///
+/// Wi-Fi credentials are NOT here: `components/wifi_sta` reads namespace
+/// `net` (keys `ssid`, `pass`), written by `tools/provision_wifi.py`.
 const NVS_NAMESPACE: &core::ffi::CStr = c"esp32tap";
 const NVS_KEY_CERT: &core::ffi::CStr = c"tls_cert";
 const NVS_KEY_KEY: &core::ffi::CStr = c"tls_key";

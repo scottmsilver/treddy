@@ -29,7 +29,7 @@
 //! that this device cannot be made to emit malformed or injected JSON.
 
 use crate::model::{Interval, Program, MAX_INTERVALS};
-use crate::state::ProgramState;
+use crate::state::{Encouragement, ProgramState, CHEER_MESSAGES, MILESTONE_MESSAGES};
 use core::fmt::Write;
 use safety_core::units::{InclineHalfPct, SpeedTenths};
 use safety_core::FixedStr;
@@ -462,9 +462,83 @@ pub fn write_program<W: Write>(w: &mut W, p: &Program) -> core::fmt::Result {
     w.write_str("]}")
 }
 
-/// `ProgramState.to_dict()`, field for field and in the same order.
-///
-/// `encouragement` is deliberately absent — see the crate header, divergence 2.
+/// Bytes a state body may need beyond the program itself: the `to_dict()`
+/// envelope with a lead of up to `"ok":true,` and every counter at a realistic
+/// width (192, unchanged), plus the longest `encouragement` field
+/// ([`MAX_ENCOURAGEMENT_FIELD`]). The firmware sizes its render buffer from it.
+pub const STATE_ENVELOPE_BYTES: usize = 192 + MAX_ENCOURAGEMENT_FIELD;
+
+/// `,"encouragement":"` + the longest text + `"`. The texts are fixed, so the
+/// bound is checked against every one of them by a test below.
+pub const MAX_ENCOURAGEMENT_FIELD: usize = 19 + 56;
+
+/// `f"{x:g}"` for a value in tenths: `2`, `2.5`.
+fn write_tenths_g<W: Write>(w: &mut W, tenths: i32) -> core::fmt::Result {
+    if tenths % 10 == 0 {
+        write!(w, "{}", tenths / 10)
+    } else {
+        write!(w, "{}.{}", tenths / 10, (tenths % 10).abs())
+    }
+}
+
+/// `f"{x:g}"` for a value in half-percent: `3`, `2.5`.
+fn write_half_g<W: Write>(w: &mut W, half: i32) -> core::fmt::Result {
+    if half % 2 == 0 {
+        write!(w, "{}", half / 2)
+    } else {
+        write!(w, "{}.5", half / 2)
+    }
+}
+
+/// The text of an encouragement, exactly as `_check_encouragement` builds it.
+pub fn write_encouragement<W: Write>(w: &mut W, e: Encouragement) -> core::fmt::Result {
+    match e {
+        Encouragement::Milestone(pct) => {
+            let text = MILESTONE_MESSAGES
+                .iter()
+                .find(|(p, _)| *p == pct)
+                .map_or("", |(_, t)| *t);
+            w.write_str(text)
+        }
+        Encouragement::Cheer(i) => {
+            w.write_str(CHEER_MESSAGES[i as usize % CHEER_MESSAGES.len()])
+        }
+        Encouragement::Countdown {
+            value,
+            minutes,
+            next,
+        } => {
+            if minutes {
+                let unit = if value == 1 { "minute" } else { "minutes" };
+                write!(w, "<<{}>> {} ", value, unit)?;
+            } else {
+                write!(w, "<<{}>>s ", value)?;
+            }
+            match next {
+                None => w.write_str("til the end"),
+                Some((None, None)) => w.write_str("til next section"),
+                Some((speed, incline)) => {
+                    w.write_str("til ")?;
+                    if let Some(sp) = speed {
+                        write_tenths_g(w, sp.get())?;
+                        w.write_str("mph")?;
+                        if incline.is_some() {
+                            w.write_str(" and ")?;
+                        }
+                    }
+                    if let Some(inc) = incline {
+                        write_half_g(w, inc.get())?;
+                        w.write_char('%')?;
+                    }
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+/// `ProgramState.to_dict()`, field for field and in the same order, with
+/// `encouragement` last and only while one is pending, as on the Pi.
 pub fn write_state<W: Write>(w: &mut W, s: &ProgramState) -> core::fmt::Result {
     write_state_with_lead(w, s, "")
 }
@@ -489,7 +563,7 @@ pub fn write_state_with_lead<W: Write>(w: &mut W, s: &ProgramState, lead: &str) 
     }
     write!(
         w,
-        r#","running":{},"paused":{},"completed":{},"current_interval":{},"interval_elapsed":{},"total_elapsed":{},"total_duration":{}}}"#,
+        r#","running":{},"paused":{},"completed":{},"current_interval":{},"interval_elapsed":{},"total_elapsed":{},"total_duration":{}"#,
         s.running(),
         s.paused(),
         s.completed(),
@@ -497,7 +571,15 @@ pub fn write_state_with_lead<W: Write>(w: &mut W, s: &ProgramState, lead: &str) 
         s.interval_elapsed(),
         s.total_elapsed(),
         s.total_duration()
-    )
+    )?;
+    if let Some(e) = s.encouragement() {
+        // Every text is fixed ASCII/UTF-8 with no quote or backslash, so it
+        // is emitted verbatim (the bound test below checks all of them).
+        w.write_str(r#","encouragement":""#)?;
+        write_encouragement(w, e)?;
+        w.write_char('"')?;
+    }
+    w.write_char('}')
 }
 
 #[cfg(test)]
@@ -509,6 +591,58 @@ mod tests {
         let mut s = String::new();
         write_program(&mut s, p).unwrap();
         s
+    }
+
+    #[test]
+    fn every_encouragement_fits_its_field_and_needs_no_escaping() {
+        // The firmware's render buffer is sized from MAX_ENCOURAGEMENT_FIELD,
+        // and the text is emitted verbatim, so both claims are checked over
+        // every text that can be produced.
+        let mut all = Vec::new();
+        for (pct, _) in crate::state::MILESTONE_MESSAGES {
+            all.push(Encouragement::Milestone(pct));
+        }
+        for i in 0..CHEER_MESSAGES.len() as u8 {
+            all.push(Encouragement::Cheer(i));
+        }
+        let wide = (Some(SpeedTenths::new(115)), Some(InclineHalfPct::new(29)));
+        for next in [None, Some((None, None)), Some(wide)] {
+            all.push(Encouragement::Countdown { value: 30, minutes: false, next });
+            all.push(Encouragement::Countdown { value: 10, minutes: true, next });
+        }
+        for e in all {
+            let mut t = String::new();
+            write_encouragement(&mut t, e).unwrap();
+            assert!(!t.is_empty(), "{e:?}");
+            assert!(!t.contains('"') && !t.contains('\\'), "{t}");
+            assert!(19 + t.len() <= MAX_ENCOURAGEMENT_FIELD, "{t} is {} bytes", t.len());
+        }
+    }
+
+    #[test]
+    fn g_formatting_matches_python() {
+        let mut t = String::new();
+        write_encouragement(
+            &mut t,
+            Encouragement::Countdown {
+                value: 5,
+                minutes: false,
+                next: Some((Some(SpeedTenths::new(65)), Some(InclineHalfPct::new(5)))),
+            },
+        )
+        .unwrap();
+        assert_eq!(t, "<<5>>s til 6.5mph and 2.5%");
+        t.clear();
+        write_encouragement(
+            &mut t,
+            Encouragement::Countdown {
+                value: 2,
+                minutes: true,
+                next: Some((None, Some(InclineHalfPct::new(6)))),
+            },
+        )
+        .unwrap();
+        assert_eq!(t, "<<2>> minutes til 3%");
     }
 
     #[test]

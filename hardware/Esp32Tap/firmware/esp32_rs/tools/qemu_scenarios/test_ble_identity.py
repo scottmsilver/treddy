@@ -166,6 +166,10 @@ def test_start_never_jumps_to_an_earlier_ble_speed(qemu):
 
     HTTP 3 mph, BLE 5 mph, HTTP 0 (the device keeps the belt, at zero), then
     an FTMS Start. Before the fix the Start resumed the BLE's 5 mph.
+
+    The 3 mph is the app's manual run (WP-A), so the BLE 5 mph goes through
+    that program like the app's own change: SUCCESS, the executor keeps the
+    lease. HTTP 0 is the Stop that ends the run.
     """
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
@@ -176,6 +180,7 @@ def test_start_never_jumps_to_an_earlier_ble_speed(qemu):
         op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[5.0])
         assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
         s.wait_tx_contains(WIRE_5, timeout=60)
+        assert "owns=1" in s.cmd_ok("QT program_owner")
         st, body = http(s, "POST", "/api/speed", {"value": 0.0})
         assert st == 200, body
         wait_for_ws(s, ws, lambda x: x["speed"] == 0.0, "the belt at zero")
@@ -336,6 +341,35 @@ def test_a_ble_drop_leaves_an_app_commanded_belt_alone(qemu):
         assert not [e for e in events if e.startswith("emergency:")], events[:40]
         st = status(s)
         assert st["mode"] == "emulate" and st["speed"] == 3.0, st
+    s.stop_pacer()
+
+
+def test_a_ble_drop_leaves_an_app_run_it_overrode_alone(qemu):
+    """An FTMS write on the app's manual run goes through the program, so the
+    belt is still the APP's: the write does not hand it to BLE, and the phone
+    leaving Bluetooth range afterwards neither stops it nor pauses the run."""
+    s = armed(qemu)
+    with wsc.WsClient(s) as ws:
+        ws.frame(timeout=20)
+        s.cmd_ok("QT ble_link up 1")
+        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+        assert st == 200 and body["ok"] is True, body
+        s.wait_tx_contains(WIRE_3, timeout=60)
+        op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[5.0])
+        assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
+        s.wait_tx_contains(WIRE_5, timeout=60)
+        n0 = len(s.audit_events())
+
+        s.cmd_ok("QT ble_link down")
+        settle(s, ws, delta_us=6_000_000, timeout=90)
+        events = non_frame_events(s, n0)
+        assert not [e for e in events if e.startswith("emergency:") or e.startswith("hold_zero:")], events[:40]
+        st = status(s)
+        assert st["mode"] == "emulate" and st["speed"] == 5.0, st
+        _, prog = http(s, "GET", "/api/program")
+        assert prog["running"] is True and prog["paused"] is False, prog
+        assert "owns=1" in s.cmd_ok("QT program_owner")
+        http(s, "POST", "/api/program/stop")
     s.stop_pacer()
 
 

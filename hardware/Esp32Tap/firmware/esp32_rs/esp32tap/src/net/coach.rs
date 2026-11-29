@@ -1163,6 +1163,9 @@ fn motion_outcome(r: Result<(), MotionReject>) -> Option<&'static str> {
             Some("a workout is running, so I left the belt alone")
         }
         Err(MotionReject::Control(control::Reject::ProxyOnly)) => Some(control::PROXY_ONLY_REASON),
+        Err(MotionReject::ConsoleHasBelt) => {
+            Some("the console has the belt; resume the workout to take it back")
+        }
         Err(MotionReject::Control(_)) => Some("the treadmill refused that change"),
     }
 }

@@ -53,8 +53,9 @@ pub const MAX_INCLINE_HALF: i32 = 30;
 #[derive(Clone, Copy, Debug)]
 pub struct Interval {
     pub name: FixedStr<MAX_NAME>,
-    /// Always inside `MIN_DURATION_S..=MAX_DURATION_S` — the constructors and
-    /// the mutators are the only ways to set it and all of them clamp.
+    /// Inside `1..=MAX_DURATION_S`, and inside `MIN_DURATION_S..=` for every
+    /// interval that is still a PLAN: only [`Interval::truncate_to`] (skip and
+    /// `split_for_manual`, recording time already run) goes below the minimum.
     duration_s: u32,
     pub speed: SpeedTenths,
     pub incline: InclineHalfPct,
@@ -80,11 +81,24 @@ impl Interval {
         self.duration_s
     }
 
-    /// Set the duration, clamped. The ONLY mutator — `extend`/`adjust-duration`
+    /// Set the duration, clamped. The PLANNING mutator — `extend`/`adjust-duration`
     /// both come through here, so neither can produce a 0-second interval that
     /// the tick loop would spin through, nor a 68-year one.
     pub fn set_duration_s(&mut self, seconds: i64) {
         self.duration_s = seconds.clamp(MIN_DURATION_S as i64, MAX_DURATION_S as i64) as u32;
+    }
+
+    /// Shorten the interval to what was actually RUN: `seconds`, but never
+    /// below 1 and never longer than it already is.
+    ///
+    /// The one way below [`MIN_DURATION_S`], and deliberately so: a skipped or
+    /// split interval is a record of what happened, not a plan (Python's
+    /// `skip` says the same), and rounding a 3 s stub up to 10 would make the
+    /// workout clock jump. The floor of 1 keeps the tick from spinning through
+    /// a zero-length interval; never lengthening keeps a late tick from
+    /// stretching one.
+    pub fn truncate_to(&mut self, seconds: i64) {
+        self.duration_s = seconds.clamp(1, self.duration_s as i64) as u32;
     }
 }
 
@@ -143,6 +157,46 @@ impl Program {
             return None;
         }
         Some(&mut self.intervals[self.len - 1])
+    }
+
+    /// Insert at `idx` (`idx <= len`), shifting the rest up. Returns `false`
+    /// when full or out of range — REJECT rather than grow.
+    pub fn insert(&mut self, idx: usize, iv: Interval) -> bool {
+        if self.len >= MAX_INTERVALS || idx > self.len {
+            return false;
+        }
+        self.intervals.copy_within(idx..self.len, idx + 1);
+        self.intervals[idx] = iv;
+        self.len += 1;
+        true
+    }
+
+    /// Merge interval `idx + 1` into `idx`, freeing one slot.
+    ///
+    /// The merged interval keeps `idx`'s name, lasts exactly as long as the
+    /// two together (so every later cumulative boundary is unchanged), and
+    /// carries their time-weighted mean speed and incline, rounded half-up. It
+    /// is for COMPLETED manual segments, whose motion is history. Refused
+    /// (`false`) when either index is out of range or the sum would exceed
+    /// [`MAX_DURATION_S`], since clamping it would move every later boundary.
+    pub fn merge_with_next(&mut self, idx: usize) -> bool {
+        if idx + 1 >= self.len {
+            return false;
+        }
+        let (a, b) = (self.intervals[idx], self.intervals[idx + 1]);
+        let (da, db) = (a.duration_s as i64, b.duration_s as i64);
+        let total = da + db;
+        if total > MAX_DURATION_S as i64 {
+            return false;
+        }
+        let mean = |x: i32, y: i32| ((x as i64 * da + y as i64 * db) * 2 + total) / (2 * total);
+        let merged = &mut self.intervals[idx];
+        merged.duration_s = total as u32;
+        merged.speed = SpeedTenths::new(mean(a.speed.get(), b.speed.get()) as i32);
+        merged.incline = InclineHalfPct::new(mean(a.incline.get(), b.incline.get()) as i32);
+        self.intervals.copy_within(idx + 2..self.len, idx + 1);
+        self.len -= 1;
+        true
     }
 
     /// `ProgramState.total_duration`. `i64` and saturating: 24 intervals of

@@ -46,6 +46,7 @@ use crate::context::Guarded;
 use crate::logi;
 use safety_core::hal::SerialOut;
 use safety_core::safety::controller::{ConnectionIdentity, SafeMode, Transport};
+use safety_core::safety::MANUAL_LEASE_US;
 use safety_core::units::{InclineHalfPct, Micros, SpeedTenths};
 
 /// Identifies the HTTP tier as an owner.
@@ -89,6 +90,24 @@ pub struct Owner {
     /// the HTTP slot uses it: BLE shares that lease (see `ble::ftms::apply`),
     /// and this is what gives BLE a liveness of its own. See [`command_ble`].
     via: Via,
+    /// The APP DEADMAN of an app-started manual run (executor slot only,
+    /// [`LeaseKind::AppDeadman`]): the instant the run stops unless the app
+    /// shows it is still there. `None` for every other lease.
+    ///
+    /// WHY A SECOND DEADLINE when the controller already has one. The
+    /// controller renews a non-executor lease on EVERY accepted motion
+    /// (`renew()` in `command_motion`), and the executor's own interval
+    /// boundaries and re-assertions are accepted motions. Its deadline
+    /// therefore measures "the program commanded something recently", which
+    /// a running program always has. This one moves only on evidence of the
+    /// APP: the entry, an app or coach motion command ([`command_program_motion`])
+    /// and `/ws`'s renewal ([`keep_app_leases`]). Both deadlines start equal
+    /// and are renewed together by those three, so in the common case the
+    /// controller's own expiry fires first; this one catches the case where a
+    /// boundary pushed the controller's later ([`expire_app_deadman`]).
+    /// Kept here, not in `safety_core`, so the differentially compared core
+    /// is unchanged.
+    deadman_until: Option<Micros>,
 }
 
 /// The transport behind the shared manual lease's latest accepted command.
@@ -106,6 +125,7 @@ impl Owner {
             generation: 0,
             current: None,
             via: Via::App,
+            deadman_until: None,
         }
     }
     /// The identity this surface last minted, whether or not it still owns
@@ -280,22 +300,55 @@ pub fn owner(g: &Guarded, surface: Surface) -> &Owner {
     }
 }
 
+/// The transport an executor identity is minted on for `kind`.
+///
+/// `AppDeadman` mints on `Wss` so the controller grants it the app's
+/// `Manual(now + 4 s)` lease; `NoDeadline` mints on `Executor`, which the
+/// controller grants with no deadline. Same handle either way, so the audit
+/// ring still names it `:2:`.
+const fn executor_transport(kind: LeaseKind) -> Transport {
+    match kind {
+        LeaseKind::NoDeadline => Transport::Executor,
+        LeaseKind::AppDeadman => Transport::Wss,
+    }
+}
+
 /// Return an identity that owns the lease right now, taking it if necessary.
+///
+/// `kind` matters only for a program entry (`allow_inhibited_executor`):
+/// it picks the transport a NEW executor identity is minted on, and an
+/// entry whose kind differs from the identity that owns the belt (Quick
+/// Start over a structured workout, a loaded workout over a manual run)
+/// releases that one first, because a lease cannot change its expiry rule in
+/// place. The release is the hand-back hold: the new identity then commands
+/// the held belt directly, without a relay transfer.
 fn hold_lease(
     g: &mut Guarded,
     surface: Surface,
     now: Micros,
     allow_inhibited_executor: bool,
+    kind: LeaseKind,
 ) -> Result<ConnectionIdentity, Reject> {
     if surface == Surface::Executor && g.executor_inhibited && !allow_inhibited_executor {
         return Err(Reject::ExecutorInhibited);
+    }
+
+    // An app deadman that has run out is not a lease to reuse.
+    if surface == Surface::Executor {
+        expire_app_deadman(g, now);
     }
 
     // Still ours? Reuse it. This is the branch that keeps a running program
     // from relay-cycling the treadmill once a second — see the module header.
     if let Some(id) = owner(g, surface).identity() {
         if g.controller.owner() == Some(id) {
-            return Ok(id);
+            let wrong_kind = surface == Surface::Executor
+                && allow_inhibited_executor
+                && id.transport != executor_transport(kind);
+            if !wrong_kind {
+                return Ok(id);
+            }
+            release(g, surface, now);
         }
     }
 
@@ -313,16 +366,30 @@ fn hold_lease(
         return Err(Reject::ExecutorInhibited);
     }
 
-    let (transport, handle) = surface.base();
+    let (base_transport, handle) = surface.base();
+    let transport = match surface {
+        Surface::Executor => executor_transport(kind),
+        Surface::Http => base_transport,
+    };
     let next = owner(g, surface)
         .generation
         .checked_add(1)
         .ok_or(Reject::GenerationExhausted)?;
     let id = ConnectionIdentity::new(transport, handle, next).ok_or(Reject::GenerationExhausted)?;
+    // A previous identity on the OTHER executor transport is not superseded
+    // by `connect` (a different transport is a different connection), so it
+    // would stay registered as active. It does not own the lease here (the
+    // reuse branch above handled that), so this only unregisters it.
+    if let Some(old) = owner(g, surface).identity() {
+        if old.transport != transport && g.controller.is_connected(&old) {
+            let _ = g.controller.disconnect(&old, now);
+        }
+    }
     {
         let o = owner_mut(g, surface);
         o.generation = next;
         o.current = Some(id);
+        o.deadman_until = None;
     }
     if !g.controller.connect(&id) || !g.controller.acquire(&id, now) {
         // The controller recorded the reason. Most commonly: the OTHER surface
@@ -404,7 +471,7 @@ fn command_via(
         return Err(Reject::ExitInProgress);
     }
     let minted_before = owner(g, surface).generation;
-    let id = hold_lease(g, surface, now, false)?;
+    let id = hold_lease(g, surface, now, false, LeaseKind::NoDeadline)?;
     // ONE RECORD of who commanded the shared manual lease last (`via`): an
     // app command after a BLE one makes it renewable by /ws again, and vice
     // versa. A FRESH lease answers to the transport that minted it, even when
@@ -430,21 +497,20 @@ fn manual_lease(g: &Guarded) -> Option<(ConnectionIdentity, Via)> {
     (g.controller.owner() == Some(id)).then_some((id, o.via))
 }
 
-/// What kind of lease a program entry asks for (Pi-parity plan v2, WP-A).
+/// What kind of lease a program entry asks for (Pi-parity plan v2, WP-A,
+/// section 4). Owned by `program_core` because the PROGRAM carries it across
+/// a pause; re-exported here because every entry path names it.
 ///
-/// WP0 CONTRACT HOOK: threaded through every program-entry path
-/// ([`command_program_entry`], `interval_executor::apply_program_entry`,
-/// `net::program::{start_transaction, resume_transaction}`) so the deadman
-/// work changes only `control.rs`, `net/program.rs` and the executor. Only
-/// [`LeaseKind::NoDeadline`] exists today, and it is exactly the executor
-/// lease every entry already takes (`Transport::Executor`, which the
-/// controller grants with no deadline). WP-A adds `AppDeadman` for
-/// app-started manual runs, which keep the 4 s lease `/ws` renews.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LeaseKind {
-    /// The executor's own lease: no deadline, held until the program ends.
-    NoDeadline,
-}
+/// * [`LeaseKind::NoDeadline`]: the executor's own lease
+///   (`Transport::Executor`, no deadline), held until the program ends.
+/// * [`LeaseKind::AppDeadman`]: an app-started manual run (`ensure_manual`,
+///   Quick Start). The identity is minted on `Transport::Wss`, so the
+///   controller grants the app's `Manual(now + 4 s)` lease, and the APP
+///   deadman (`Owner::deadman_until`) is renewed only by the app: its motion
+///   commands ([`command_program_motion`]) and `/ws` ([`keep_app_leases`]).
+///   The executor's own boundary commands never renew it. Losing it is the
+///   ordinary lease loss: hold at zero, and the executor safety-pauses.
+pub use program_core::LeaseKind;
 
 /// Start/Resume-only executor command.
 ///
@@ -463,11 +529,6 @@ pub fn command_program_entry(
     now: Micros,
     kind: LeaseKind,
 ) -> Result<(), Reject> {
-    // One kind today, and it is the lease `hold_lease(Surface::Executor, ..)`
-    // has always minted. Exhaustive so a new kind must decide here.
-    match kind {
-        LeaseKind::NoDeadline => {}
-    }
     if PROXY_ONLY {
         return Err(Reject::ProxyOnly);
     }
@@ -482,6 +543,9 @@ pub fn command_program_entry(
     ) {
         return Err(Reject::ExitInProgress);
     }
+    // An app deadman that ran out is a stop that happened before this entry:
+    // record it first, so the fence below sees it.
+    expire_app_deadman(g, now);
     // A DEFERRED entry (the coach) must still be in the epoch it was asked
     // for. Consumed by the first entry command; checked before `hold_lease`,
     // so a stale entry takes no lease and never touches the relay. With a
@@ -493,8 +557,76 @@ pub fn command_program_entry(
             return Err(Reject::Refused);
         }
     }
-    let id = hold_lease(g, Surface::Executor, now, true)?;
-    command_as(g, Surface::Executor, &id, speed, incline, now)
+    let id = hold_lease(g, Surface::Executor, now, true, kind)?;
+    command_as(g, Surface::Executor, &id, speed, incline, now)?;
+    // An entry is the app (or the coach, for it) acting: it arms the deadman
+    // afresh, at the same instant the controller's lease was renewed.
+    if kind == LeaseKind::AppDeadman {
+        owner_mut(g, Surface::Executor).deadman_until = Some(now + MANUAL_LEASE_US);
+    }
+    Ok(())
+}
+
+/// An APP or COACH motion command for the program that owns the belt (the
+/// split of a manual run, or a structured program's override; see
+/// `net::program::route_motion`).
+///
+/// The executor's own lease, through the ordinary executor path: it never
+/// mints (`hold_lease` refuses a lost lease as `ExecutorInhibited`, the
+/// explicit-resume answer), so an app command can never take a belt back from
+/// a safety stop. Unlike an interval boundary, an APP command is evidence the
+/// app is there, so with `renew` an accepted command renews an app deadman
+/// (a deferred coach reply passes `false`).
+pub fn command_program_motion(
+    g: &mut Guarded,
+    speed: SpeedTenths,
+    incline: InclineHalfPct,
+    now: Micros,
+    renew: bool,
+) -> Result<(), Reject> {
+    command(g, Surface::Executor, speed, incline, now)?;
+    let o = owner_mut(g, Surface::Executor);
+    if renew && o.deadman_until.is_some() {
+        o.deadman_until = Some(now + MANUAL_LEASE_US);
+    }
+    Ok(())
+}
+
+/// End an app-started manual run whose app deadman ran out.
+///
+/// Called on every executor tick (and before any executor lease is reused),
+/// under the guarded hold. Due safety deadlines are advanced FIRST, so when
+/// the controller's own expiry is due at the same instant (the common case,
+/// see `Owner::deadman_until`) it fires and records `lease_expired`, and this
+/// finds nothing left to do. Otherwise the lease is dropped exactly as an
+/// expiry drops it, through `disconnect`: held at zero in emulate until a
+/// console press (`hold_zero:owner_disconnect`), and the executor's next look
+/// at its ownership safety-pauses the program. It is a stop for every
+/// deferred command accepted before it ([`StopEpoch`]).
+///
+/// Returns whether this call ended the run.
+pub fn expire_app_deadman(g: &mut Guarded, now: Micros) -> bool {
+    let Some(due) = owner(g, Surface::Executor).deadman_until else {
+        return false;
+    };
+    g.controller.tick(now);
+    g.apply_outputs();
+    let Some(id) = owner(g, Surface::Executor).identity() else {
+        return false;
+    };
+    if g.controller.owner() != Some(id) {
+        owner_mut(g, Surface::Executor).deadman_until = None;
+        return false;
+    }
+    if now < due {
+        return false;
+    }
+    logi!("control: app deadman expired; holding the manual run at zero");
+    g.stop_events = g.stop_events.wrapping_add(1);
+    owner_mut(g, Surface::Executor).deadman_until = None;
+    let _ = g.controller.disconnect(&id, now);
+    g.apply_outputs();
+    true
 }
 
 /// Remove any executor ownership created by a failed Start/Resume attempt.
@@ -523,7 +655,9 @@ pub fn rollback_program_entry(g: &mut Guarded, now: Micros) {
     // still in flight is aborted, and an EMULATING belt is held at zero
     // (the hand-back hold, see `release`).
     let _ = g.controller.disconnect(&id, now);
-    owner_mut(g, Surface::Executor).current = None;
+    let o = owner_mut(g, Surface::Executor);
+    o.current = None;
+    o.deadman_until = None;
     g.apply_outputs();
 }
 
@@ -660,11 +794,32 @@ pub fn keep_http_lease(g: &mut Guarded, now: Micros) -> bool {
 /// Every lease the app's `/ws` keeps alive, renewed once a second by
 /// `net::session` while at least one `/ws` client is connected.
 ///
-/// WP0 CONTRACT HOOK: today exactly [`keep_http_lease`]. WP-A adds the
-/// executor's deadman lease for app-started manual runs here, so the session
-/// task never needs to know which leases exist.
+/// Two of them: the app's manual lease ([`keep_http_lease`]) and the app
+/// deadman of an app-started manual run ([`LeaseKind::AppDeadman`]), so the
+/// session task never needs to know which leases exist. The deadman is
+/// renewed under the same rules as the manual lease: the executor's identity
+/// must own the belt right now (nothing here can take or extend somebody
+/// else's), the deadman must not ALREADY have run out (a reconnecting app
+/// does not resurrect a run that stopped), and the controller must not be
+/// in Proxy. A BLE peer renews neither.
 pub fn keep_app_leases(g: &mut Guarded, now: Micros) -> bool {
-    keep_http_lease(g, now)
+    let http = keep_http_lease(g, now);
+    if expire_app_deadman(g, now) {
+        return http;
+    }
+    let o = owner(g, Surface::Executor);
+    let (Some(id), Some(_)) = (o.identity(), o.deadman_until) else {
+        return http;
+    };
+    if g.controller.owner() != Some(id) || g.controller.mode() == SafeMode::Proxy {
+        return http;
+    }
+    let renewed = g.controller.heartbeat(&id, now);
+    if renewed {
+        owner_mut(g, Surface::Executor).deadman_until = Some(now + MANUAL_LEASE_US);
+    }
+    g.apply_outputs();
+    http || renewed
 }
 
 /// Keep a BLE-commanded lease alive while the BLE peer is connected.

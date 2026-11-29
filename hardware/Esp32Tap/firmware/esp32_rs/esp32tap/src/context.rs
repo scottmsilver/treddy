@@ -94,7 +94,11 @@ pub struct Guarded {
     ///
     /// The serial task cannot take the program lock while it holds `guarded`
     /// (that would invert program→guarded), so it leaves this bounded marker
-    /// for the executor to consume on its next tick.
+    /// for the executor to read on its next tick. It is kept, and cleared
+    /// only with `executor_inhibited` by an accepted Start/Resume, because it
+    /// is also the program's PAUSE CAUSE: while it is set the console has the
+    /// belt, and no app, coach or BLE motion may resume the run
+    /// (`net::program::route_motion`).
     pub executor_inhibited_at: Option<Micros>,
     /// Stops, resets and belt hand-backs since boot: one half of the STOP
     /// EPOCH a deferred command is checked against (`control::stop_epoch`).

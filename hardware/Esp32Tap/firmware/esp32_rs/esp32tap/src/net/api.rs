@@ -747,16 +747,19 @@ fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
             c"409 Conflict",
             br#"{"ok":false,"error":"rejected by safety controller"}"#,
         ),
-        // A program owns the belt. Refusing is the deliberate answer: the
-        // alternative is taking the lease from the executor, which
-        // emergency-stops it — relay open, belt dead, mid-stride. The Pi
-        // resolves this by SPLITTING the running manual program at the new
-        // speed (`ProgramState.split_for_manual`); that behaviour needs its
-        // own slice and is not pretended at here.
+        // Unreachable from here since WP-A (a running program takes the
+        // motion as a split or override); kept as the honest refusal.
         Err(MotionReject::Control(control::Reject::NotOwner)) => respond(
             req,
             c"409 Conflict",
             br#"{"ok":false,"error":"a program owns the belt; pause or stop it first"}"#,
+        ),
+        // A console press paused the program: the person on the treadmill has
+        // the belt, and a speed is not a Resume (owner decision).
+        Err(MotionReject::ConsoleHasBelt) => respond(
+            req,
+            c"409 Conflict",
+            br#"{"ok":false,"error":"the console has the belt; resume the program to take it back"}"#,
         ),
         Err(MotionReject::Control(control::Reject::ExecutorInhibited)) => respond(
             req,

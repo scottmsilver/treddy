@@ -31,12 +31,12 @@
 //! intervals whatever the body says. The const assertion below ties the two
 //! together so they cannot drift.
 
-use crate::context::lock;
-use crate::control::{self, LeaseKind, StopEpoch, Surface};
+use crate::context::{lock, Guarded};
+use crate::control::{self, LeaseKind, StopEpoch};
 use crate::net::api::{
     parse_key_hundredths, read_body, reject_unexpected_body, respond, MAX_CMD_BODY,
 };
-use crate::tasks::interval_executor::{apply_plan, apply_program_entry};
+use crate::tasks::interval_executor::{apply_plan, apply_program_entry, stop_program_and_belt};
 use esp_idf_sys as sys;
 use program_core::{json, Plan, Program, ProgramState};
 use safety_core::units::{InclineHalfPct, Micros, SpeedTenths};
@@ -56,7 +56,8 @@ const _: () = assert!(program_core::MAX_PROGRAM_JSON_BYTES == reqbudget::SLOT_BY
 /// serialiser writes through [`Sink`], which REFUSES to overflow, so a wrong
 /// number here truncates into a 500 rather than smashing the stack — and the
 /// assertion below makes a wrong number a build failure anyway.
-pub(crate) const STATE_BUF: usize = program_core::model::max_program_json_bytes() + 192;
+pub(crate) const STATE_BUF: usize =
+    program_core::model::max_program_json_bytes() + program_core::json::STATE_ENVELOPE_BYTES;
 
 /// Worst-case stack this module puts on the httpd task, in bytes.
 ///
@@ -198,6 +199,12 @@ pub(crate) enum MotionOrigin {
     /// The coach's `set_speed` / `set_incline`, applied seconds after the
     /// turn was accepted (always with a fence).
     Coach,
+    /// An FTMS Control Point SetTargetSpeed / SetTargetInclination while a
+    /// program runs (`ble::ftms::apply`; with nothing running BLE keeps its
+    /// own lease and never comes here). Pi parity: the daemon's write holds
+    /// until the next interval, i.e. an override. It is NOT the app: it never
+    /// renews an app deadman, and it never resumes a paused run.
+    Ble,
 }
 
 /// Why [`route_motion`] did not move the belt.
@@ -208,67 +215,300 @@ pub(crate) enum MotionReject {
     Stale,
     /// `control::command` refused, for its own reason.
     Control(control::Reject),
+    /// A console press paused the running program: the belt is the person's
+    /// on the console, and only an explicit Resume (the pause toggle or the
+    /// coach's resume) takes it back. A motion is not a Resume (owner
+    /// decision). Refused before anything is recorded or commanded.
+    ConsoleHasBelt,
 }
 
-/// Manual (non-program) motion from the app or the coach: the ONE entry point
-/// for it (Pi-parity plan v2, hook H5).
+/// Whether a console takeover is why the executor is inhibited: the serial
+/// task stamps `executor_inhibited_at` with the press, and only an accepted
+/// Start/Resume clears it (with the inhibit). A deadman expiry, TREAD_OK loss
+/// or a stale console inhibits the executor too, but leaves no stamp.
+fn console_has_belt(g: &Guarded) -> bool {
+    g.executor_inhibited && g.executor_inhibited_at.is_some()
+}
+
+/// App and coach motion: the ONE entry point for it (Pi-parity plan v2, hook
+/// H5; semantics WP-A). `server.py::_apply_speed` / `_apply_incline`, rule
+/// for rule:
 ///
-/// WP0 CONTRACT HOOK, AND A STRAIGHT PASS-THROUGH. It does exactly what
-/// `api.rs motion_handler` and the coach's `SetSpeed`/`SetIncline` did inline
-/// before it existed: take the safety lock, read the axis not being set from
-/// the controller, and call `control::command(Surface::Http, ..)`. Lease,
-/// clamps, auto-emulate, the hand-back hold and entry rollback are all still
-/// decided there; nothing about them changes here. WP-A gives this function
-/// its program semantics (`ensure_manual`, `split_for_manual`, the per-interval
-/// override, speed 0 to `drive_stop`), which is why it lives in this module.
+/// * **Speed 0 is a Stop** (critic A1). It goes to the ONE stop path,
+///   `stop_program_and_belt` -> `control::stop_belt`: the program (if any)
+///   stops, the belt is zeroed and released, and the session recorder ends
+///   the session as `user_stop` because nothing is live any more. It never
+///   splits a "Seg N" at zero, and it never starts a relay transfer.
+/// * **A program is running.** The motion is commanded through the
+///   EXECUTOR's lease ([`control::command_program_motion`], which never
+///   mints, so a lost lease answers "explicit resume required") and then
+///   recorded: a MANUAL program is split (`ProgramState::split_for_manual`),
+///   a STRUCTURED one gets a per-interval override that the next boundary
+///   ends. The lease is unchanged, so an app-started run keeps its deadman.
+///   While PAUSED an incline is recorded and nothing moves; a positive APP or
+///   COACH speed is "go" and resumes the run at it. Not after a CONSOLE
+///   TAKEOVER: then the belt is the person's on the console, a speed is
+///   refused ([`MotionReject::ConsoleHasBelt`]) and only an explicit Resume
+///   restarts the run (owner decision).
+/// * **BLE** ([`MotionOrigin::Ble`], only while a program runs): the same
+///   override/split under the executor's lease, which BLE never takes, never
+///   renews and never mints. It does not renew an app deadman (BLE renews
+///   only a lease BLE commanded), and it never resumes a paused run, whatever
+///   paused it (`ExecutorInhibited`, "explicit resume required"): a peer
+///   writing every second must not restart an app run the app abandoned.
+/// * **Nothing is running and the speed is positive** -> `ensure_manual`:
+///   a "60-Min Manual" program at that speed, started under the app's 4 s
+///   deadman ([`LeaseKind::AppDeadman`]). Every workout has a program.
+/// * **Incline with nothing running** -> the app's manual lease, exactly as
+///   before: the Pi does not create a program for an incline either.
+///
+/// Values that would be written into a program are checked against the
+/// program's own range (0.5-12 mph, 0-15 %) BEFORE anything changes, because
+/// `program_core` clamps what it stores and a clamped command would run a
+/// different speed than the one asked for. That is the only check here; the
+/// controller still clamps and refuses on its own.
 ///
 /// NOT FOR STOP OR PAUSE. Those go through `drive_stop` / `pause_transaction`
-/// and must stay impossible to deny; routing them through a function that can
-/// refuse would make them deniable. The FTMS Control Point is not routed here
-/// either: it stays on `control::command_ble`, so a BLE write never creates a
-/// program.
+/// and must stay impossible to deny; the FTMS Stop/Pause opcode is
+/// `ble::ftms::stop_the_belt`, never this. With NO program running an FTMS
+/// write stays on `control::command_ble` (BLE's own lease), so a BLE write
+/// never creates a program.
 ///
 /// `fence` is the stop epoch a DEFERRED request was accepted under (the
-/// coach's). It is checked under the SAME guarded hold as the command, after
-/// due safety deadlines are advanced, so a Stop that lands between the check
-/// and the command cannot be missed. With a relay fault latched the fence is
-/// skipped and the controller's own refusal is the answer (see
-/// `control::StopEpoch` on why the epoch moves continually then).
+/// coach's). It is checked under the SAME guarded hold as everything that
+/// follows, after due safety deadlines are advanced, so a Stop that lands
+/// between the check and the command cannot be missed. With a relay fault
+/// latched the fence is skipped and the controller's own refusal is the
+/// answer (see `control::StopEpoch` on why the epoch moves continually then).
 ///
-/// The clock is read INSIDE the hold, as the HTTP handler always did. The
-/// coach used to read it before taking the lock; the difference is the lock
-/// wait, and reading inside is the order the rest of the firmware uses.
-///
-/// LOCK ORDER: takes only `guarded` today. When WP-A adds the program lock it
-/// is taken FIRST (`program` then `guarded`, `context.rs`), and no caller may
-/// hold `guarded` when calling this.
+/// LOCK ORDER: `program`, then `guarded`, both held throughout, so the
+/// decision, the command and the program edit are one atomic act against the
+/// executor's tick. No caller may hold either lock when calling this.
 pub(crate) fn route_motion(
     origin: MotionOrigin,
     speed: Option<SpeedTenths>,
     incline: Option<InclineHalfPct>,
     fence: Option<StopEpoch>,
 ) -> Result<(), MotionReject> {
-    // Both origins are the app's manual lease today (`Via::App`, renewed by
-    // `/ws`). Exhaustive so WP-A has to decide for each.
-    let surface = match origin {
-        MotionOrigin::App | MotionOrigin::Coach => Surface::Http,
-    };
+    if control::PROXY_ONLY {
+        return Err(MotionReject::Control(control::Reject::ProxyOnly));
+    }
+    let mut p = lock(&crate::CTX.program);
     let mut g = lock(&crate::CTX.guarded);
     let now = crate::CTX.clock.now();
+    route_motion_in(origin, &mut p, &mut g, speed, incline, fence, now)
+}
+
+/// [`route_motion`] inside the program and guarded holds the caller already
+/// has, for `ble::ftms::apply`, which decides "is a program running?" and
+/// commands under the same holds. `now` must be read inside them.
+pub(crate) fn route_motion_in(
+    origin: MotionOrigin,
+    p: &mut ProgramState,
+    g: &mut Guarded,
+    speed: Option<SpeedTenths>,
+    incline: Option<InclineHalfPct>,
+    fence: Option<StopEpoch>,
+    now: Micros,
+) -> Result<(), MotionReject> {
+    if control::PROXY_ONLY {
+        return Err(MotionReject::Control(control::Reject::ProxyOnly));
+    }
+    // BLE DURING A CONSOLE TAKEOVER HOLD: refused outright, a zero target
+    // included. The device is not driving (the console is), so a zero stops
+    // nothing; ending the held program would only let the peer's next
+    // positive write take the belt on its own lease without a Resume (codex).
+    // The FTMS Stop opcode (`ble::ftms::stop_the_belt`) is the undeniable
+    // stop and never comes here.
+    if origin == MotionOrigin::Ble && p.running() && console_has_belt(g) {
+        return Err(MotionReject::ConsoleHasBelt);
+    }
+    // A zero is a Stop, and a Stop is never stale and never denied: applying
+    // one late can only stop a belt, so the fence does not apply to it.
+    if speed == Some(SpeedTenths::ZERO) {
+        let plan = p.stop();
+        return if stop_program_and_belt(g, plan, now) {
+            Ok(())
+        } else {
+            Err(MotionReject::Control(control::Reject::Refused))
+        };
+    }
+
+    // An app deadman that ran out is a stop that happened BEFORE this
+    // request is judged: record it first, so a fenced (coach) request
+    // accepted before it is stale rather than restarting the run.
+    control::expire_app_deadman(g, now);
     if let Some(accepted) = fence {
-        let epoch = control::stop_epoch_after_due(&mut g, now);
+        let epoch = control::stop_epoch_after_due(g, now);
         if !g.controller.fault_latched() && epoch != accepted {
             return Err(MotionReject::Stale);
         }
     }
-    let sp = speed.unwrap_or_else(|| g.controller.speed_tenths());
-    let inc = incline.unwrap_or_else(|| g.controller.incline_half_percent());
-    control::command(&mut g, surface, sp, inc, now).map_err(MotionReject::Control)
+
+    if p.running() {
+        // A CONSOLE TAKEOVER paused it: the belt is the person's. No speed
+        // from anyone, and nothing at all from BLE, may take it back; an
+        // app incline is still only recorded (below), as for any pause.
+        // Checked before the range so the answer is the true reason. Also
+        // covers the up-to-1 s before the executor's tick marks it paused.
+        if console_has_belt(g) && (speed.is_some() || origin == MotionOrigin::Ble) {
+            return Err(MotionReject::ConsoleHasBelt);
+        }
+        let (cur_speed, cur_incline) = p.motion_of_current().unwrap_or((
+            g.controller.speed_tenths(),
+            g.controller.incline_half_percent(),
+        ));
+        let sp = speed.unwrap_or(cur_speed);
+        let inc = incline.unwrap_or(cur_incline);
+        if !in_program_range(sp, inc) {
+            return Err(MotionReject::Control(control::Reject::Refused));
+        }
+        if p.paused() {
+            // BLE never resumes a run (see the doc above): explicit resume
+            // required, and nothing is recorded or commanded.
+            if origin == MotionOrigin::Ble {
+                return Err(MotionReject::Control(control::Reject::ExecutorInhibited));
+            }
+            // An incline alone is recorded and does not start a held belt.
+            if speed.is_none() {
+                record_motion(p, now, sp, inc);
+                return Ok(());
+            }
+            // A POSITIVE SPEED IS "GO": it resumes the paused run, through
+            // the ordinary entry (fenced above, refused by a latched fault,
+            // re-minting the program's own lease kind), and then commands
+            // and records the new setting below, in the same hold. That is
+            // the Pi (`_apply_speed` while paused drives the belt) and what
+            // an app speed did here before WP-A after any safety stop or
+            // deadman expiry: a new command takes the held belt. Resumed
+            // FIRST, so a refused entry leaves the workout unchanged.
+            resume_transaction_in(p, g, now, LeaseKind::NoDeadline)
+                .map_err(MotionReject::Control)?;
+        }
+        // Only the APP's own command is evidence the app is there. A coach
+        // reply runs up to 45 s after the turn was accepted, so it must not
+        // extend the deadman from the time it happens to run; a BLE peer is
+        // not the app at all (the app deadman answers to the app only).
+        let renew = origin == MotionOrigin::App;
+        control::command_program_motion(g, sp, inc, now, renew)
+            .map_err(MotionReject::Control)?;
+        record_motion(p, now, sp, inc);
+        return Ok(());
+    }
+
+    // BLE with nothing running keeps its own lease (`control::command_ble`,
+    // decided by the caller under these same holds) and never creates a
+    // program. Refused rather than routed, should a caller ever get it wrong.
+    if origin == MotionOrigin::Ble {
+        return Err(MotionReject::Control(control::Reject::NotOwner));
+    }
+
+    match speed {
+        Some(sp) => {
+            let inc = incline.unwrap_or_else(|| g.controller.incline_half_percent());
+            if !in_program_range(sp, inc) {
+                return Err(MotionReject::Control(control::Reject::Refused));
+            }
+            ensure_manual(p, g, sp, inc, now).map_err(MotionReject::Control)
+        }
+        None => {
+            let sp = g.controller.speed_tenths();
+            let inc = incline.unwrap_or_else(|| g.controller.incline_half_percent());
+            control::command(g, control::Surface::Http, sp, inc, now)
+                .map_err(MotionReject::Control)
+        }
+    }
+}
+
+/// Record an app/coach motion in the running program: a manual run is split,
+/// and a split that cannot record it (the segment ends this second, or a
+/// structured program) falls back to the override, so it is never dropped.
+fn record_motion(p: &mut ProgramState, now: Micros, speed: SpeedTenths, incline: InclineHalfPct) {
+    if !p.split_for_manual(now, speed, incline) {
+        p.set_override(speed, incline);
+    }
+}
+
+/// Whether a motion may be written into a program as asked: the range a
+/// stored interval holds without clamping (`program_core::model`).
+fn in_program_range(speed: SpeedTenths, incline: InclineHalfPct) -> bool {
+    use program_core::model::{MAX_INCLINE_HALF, MAX_SPEED_TENTHS, MIN_SPEED_TENTHS};
+    (MIN_SPEED_TENTHS..=MAX_SPEED_TENTHS).contains(&speed.get())
+        && (0..=MAX_INCLINE_HALF).contains(&incline.get())
+}
+
+/// `workout_session.py::ensure_manual`: load a "60-Min Manual" program at
+/// `speed`/`incline` and start it under the app deadman, in the caller's
+/// program and guarded holds.
+///
+/// A manual lease the app (an incline command) or a BLE peer holds is handed
+/// to the program first: `control::release` is the hand-back hold, so the
+/// program then commands the held belt directly, without a relay transfer.
+/// Not during a normal exit, which must finish first (releasing into it would
+/// turn it into an emergency stop); the entry would refuse it anyway.
+///
+/// Like Quick Start it writes no history entry (the Pi's `ensure_manual` does
+/// not), and it CLEARS the current one, because it replaces the loaded
+/// program: otherwise the session recorder would checkpoint this run into
+/// whatever was loaded before it.
+///
+/// NEVER INLINED: it builds a ~1 KB `Program` on the stack, and
+/// `route_motion_in` also runs on the NimBLE host task (an FTMS write during a
+/// program), which never reaches this branch and must not reserve its frame.
+#[inline(never)]
+fn ensure_manual(
+    p: &mut ProgramState,
+    g: &mut Guarded,
+    speed: SpeedTenths,
+    incline: InclineHalfPct,
+    now: Micros,
+) -> Result<(), control::Reject> {
+    take_manual_lease(g, now)?;
+    crate::net::session::set_current(&safety_core::FixedStr::new());
+    p.load(manual_program(speed, incline, 60));
+    start_transaction_in(p, g, now, 0, 0, LeaseKind::AppDeadman)
+}
+
+/// Hand a manual lease (the app's incline, or a BLE peer's) to the app-started
+/// run about to begin: `ensure_manual` and Quick Start. A no-op when no
+/// manual lease holds the belt. Refused during a normal exit, which must
+/// finish first.
+fn take_manual_lease(g: &mut Guarded, now: Micros) -> Result<(), control::Reject> {
+    use safety_core::safety::controller::SafeMode;
+    if matches!(
+        g.controller.mode(),
+        SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback
+    ) {
+        return Err(control::Reject::ExitInProgress);
+    }
+    control::release(g, control::Surface::Http, now);
+    Ok(())
 }
 
 /// Prepare, safely enter, then commit a program Start under program→guarded.
+///
+/// `kind` is the lease the program will run under ([`LeaseKind`]), recorded
+/// on the program when the Start commits so a later Resume re-mints it. A
+/// restart of the SAME program keeps a stricter kind it already had, and a
+/// MANUAL program always takes the app deadman however it is entered (posted
+/// to `/api/program/start`, or resumed from history): a manual run answers to
+/// the app (`ProgramState::entry_lease_kind`).
 pub(crate) fn start_transaction(
     p: &mut ProgramState,
+    now: Micros,
+    resume_interval: usize,
+    resume_elapsed: i64,
+    kind: LeaseKind,
+) -> Result<(), control::Reject> {
+    let mut g = lock(&crate::CTX.guarded);
+    start_transaction_in(p, &mut g, now, resume_interval, resume_elapsed, kind)
+}
+
+/// [`start_transaction`] inside a guarded hold the caller already has, for
+/// [`route_motion`], whose checks and entry must be one hold.
+fn start_transaction_in(
+    p: &mut ProgramState,
+    g: &mut Guarded,
     now: Micros,
     resume_interval: usize,
     resume_elapsed: i64,
@@ -278,14 +518,15 @@ pub(crate) fn start_transaction(
     if prepared.plan().is_empty() {
         return Err(control::Reject::Refused);
     }
-    let mut g = lock(&crate::CTX.guarded);
-    match apply_program_entry(&mut g, prepared.plan(), now, kind) {
+    let kind = p.entry_lease_kind(kind);
+    match apply_program_entry(g, prepared.plan(), now, kind) {
         Ok(_) => {
             // The accepted acquisition and sticky-inhibit clear are one
             // guarded act. No ordinary executor tick can observe a gap.
             g.executor_inhibited = false;
             g.executor_inhibited_at = None;
             p.commit_start(prepared);
+            p.set_lease_kind(kind);
             Ok(())
         }
         Err(reject) => {
@@ -296,8 +537,24 @@ pub(crate) fn start_transaction(
 }
 
 /// Resume a safety/user-paused program with the same atomic entry contract.
+///
+/// The lease re-minted is the strictest of `kind`, the program's own and the
+/// deadman every MANUAL program takes ([`ProgramState::entry_lease_kind`]): a
+/// Resume, from the app or the coach, can never turn an app-started manual
+/// run into one that outlives the app.
 pub(crate) fn resume_transaction(
     p: &mut ProgramState,
+    now: Micros,
+    kind: LeaseKind,
+) -> Result<(), control::Reject> {
+    let mut g = lock(&crate::CTX.guarded);
+    resume_transaction_in(p, &mut g, now, kind)
+}
+
+/// [`resume_transaction`] inside a guarded hold the caller already has.
+fn resume_transaction_in(
+    p: &mut ProgramState,
+    g: &mut Guarded,
     now: Micros,
     kind: LeaseKind,
 ) -> Result<(), control::Reject> {
@@ -305,8 +562,8 @@ pub(crate) fn resume_transaction(
     if prepared.plan().is_empty() {
         return Err(control::Reject::Refused);
     }
-    let mut g = lock(&crate::CTX.guarded);
-    match apply_program_entry(&mut g, prepared.plan(), now, kind) {
+    let kind = p.entry_lease_kind(kind);
+    match apply_program_entry(g, prepared.plan(), now, kind) {
         Ok(_) => {
             g.executor_inhibited = false;
             g.executor_inhibited_at = None;
@@ -751,7 +1008,20 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
                 let _ = drive(stop, false);
             }
             p.load(quick_program(small));
-            if let Err(reject) = start_transaction(&mut p, now, 0, 0, LeaseKind::NoDeadline) {
+            // App-started and manual: the app's 4 s deadman, exactly as the
+            // `/api/speed` run `ensure_manual` builds (owner decision), and it
+            // takes the belt from an app or BLE manual lease the same way.
+            let started = {
+                let mut g = lock(&crate::CTX.guarded);
+                // Read inside the hold, as every other entry does: a stamp
+                // taken before the lock wait can be older than a console
+                // frame the serial task recorded meanwhile.
+                let now = crate::CTX.clock.now();
+                take_manual_lease(&mut g, now).and_then(|()| {
+                    start_transaction_in(&mut p, &mut g, now, 0, 0, LeaseKind::AppDeadman)
+                })
+            };
+            if let Err(reject) = started {
                 drop(p);
                 return respond_reject(req, reject);
             }
@@ -876,15 +1146,22 @@ fn quick_program(body: &[u8]) -> Program {
     let speed = find_number(body, b"speed").unwrap_or(300); // 3.00 mph
     let incline = find_number(body, b"incline").unwrap_or(0);
     let minutes = find_number(body, b"duration_minutes").unwrap_or(60_00) / 100;
-    let seconds = minutes.clamp(1, 300) as i64 * 60;
-
-    let mut p = Program::new("Quick Start", true);
-    p.push(program_core::Interval::new(
-        "Seg 1",
-        seconds.clamp(0, u32::MAX as i64) as u32,
+    manual_program(
         SpeedTenths::new(speed / 10),
         InclineHalfPct::new(incline / 50),
-    ));
+        minutes.clamp(1, 300) as u32,
+    )
+}
+
+/// `workout_session.py::ensure_manual`'s program: `"{N}-Min Manual"`, one
+/// manual segment `"Seg 1"` (#40: the Pi never called it "Quick Start").
+fn manual_program(speed: SpeedTenths, incline: InclineHalfPct, minutes: u32) -> Program {
+    let mut name: safety_core::FixedStr<{ program_core::MAX_PROGRAM_NAME }> =
+        safety_core::FixedStr::new();
+    name.push_i64(minutes as i64);
+    name.push_str("-Min Manual");
+    let mut p = Program::new(name.as_str(), true);
+    p.push(program_core::Interval::new("Seg 1", minutes * 60, speed, incline));
     p
 }
 

@@ -334,9 +334,15 @@ unsafe extern "C" fn on_sync() {
 
 /// The controller reset. NimBLE re-syncs on its own; log the reason.
 ///
+/// A reset drops every connection, so the FTMS peer is treated as gone even if
+/// no DISCONNECT event follows: otherwise a stale connection handle would keep
+/// renewing a BLE-commanded lease after re-sync. Idempotent, so a DISCONNECT
+/// that does follow costs nothing.
+///
 /// SAFETY: invoked by NimBLE on its host task; `reason` is a plain int.
 unsafe extern "C" fn on_reset(reason: core::ffi::c_int) {
     SYNCED.store(false, Ordering::Release);
+    ftms::peer_disconnected();
     crate::logw!("ble: controller reset ({})", reason);
 }
 

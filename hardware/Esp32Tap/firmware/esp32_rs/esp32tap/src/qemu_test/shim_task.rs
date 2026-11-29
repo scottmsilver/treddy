@@ -500,6 +500,15 @@ start_ok={} running={} paused={} current={} active={} owns={}",
         // carried a stale incline across a lock release.
         #[cfg(feature = "ble")]
         "ble_cp" => ble_cp(args),
+        // The radio-free halves of the GAP connect/disconnect events and of
+        // the 1 Hz BLE housekeeping tick — see `ble_link`.
+        #[cfg(feature = "ble")]
+        "ble_link" => ble_link(args),
+        #[cfg(feature = "ble")]
+        "ble_tick" => {
+            crate::ble::ftms::tick();
+            qt!("QTOK ble_tick done");
+        }
 
         // `wsdrophello` is NETWORK-TIER ONLY and out of scope for this port,
         // so it is deliberately NOT implemented and falls through to
@@ -608,6 +617,33 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
 /// Keep the `SafetyIo`/`QemuTestSafetyIo` bound visible in this file: the
 /// shim reads the poles through the same trait production uses.
 const _: fn(&QemuTestSafetyIo) -> bool = |io| io.tread_ok().get();
+
+/// `QT ble_link up <handle>` / `QT ble_link down` — the FTMS peer's link.
+///
+/// The same functions `ble::ftms::gap_event` calls on CONNECT (status 0) and
+/// DISCONNECT, minus re-advertising, which is the only radio part. QEMU has no
+/// radio, so without this a BLE peer could never be connected or lost here,
+/// and the BLE liveness rules (the link renews a BLE-commanded lease; losing
+/// it stops that belt) would be review-only claims. Out of line for the same
+/// xtensa reason as `ble_cp`.
+#[cfg(feature = "ble")]
+fn ble_link(args: &str) {
+    let mut it = args.split(' ').filter(|t| !t.is_empty());
+    match (it.next(), it.next(), it.next()) {
+        (Some("up"), Some(h), None) => match h.parse::<u16>() {
+            Ok(h) if h != 0xFFFF => {
+                crate::ble::ftms::peer_connected(h);
+                qt!("QTOK ble_link up");
+            }
+            _ => qt!("QTERR ble_link_args"),
+        },
+        (Some("down"), None, None) => {
+            crate::ble::ftms::peer_disconnected();
+            qt!("QTOK ble_link down");
+        }
+        _ => qt!("QTERR ble_link_args"),
+    }
+}
 
 /// `QT ble_cp <hex> [<hex> ...]` — THE BLE BELT EDGE, WITH NO RADIO.
 ///

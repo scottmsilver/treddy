@@ -10,9 +10,10 @@
  *
  * A peer's write is parsed by `ble_core::ftms::parse_control_point` (total
  * over every byte string), turned into a `CpEffect` carrying `SpeedTenths` /
- * `InclineHalfPct`, and handed to [`crate::control::command`] — the SAME
- * function `POST /api/speed` and the interval executor call. One lease, one
- * set of clamps, one auto-emulate policy, one `apply_outputs()`.
+ * `InclineHalfPct`, and handed to [`crate::control::command_ble`] — the SAME
+ * path `POST /api/speed` and the interval executor take, plus a note that BLE
+ * commanded last (which decides the lease's liveness). One lease, one set of
+ * clamps, one auto-emulate policy, one `apply_outputs()`.
  *
  * There is deliberately NO clamp here. The Pi daemon clamps in
  * `handle_control_command` because on that side each caller reaches
@@ -44,12 +45,12 @@
  * does not move with connection count.
  */
 
-use crate::control::{self, Surface};
+use crate::control;
 use crate::{logi, logw};
 use ble_core::ftms as proto;
-use core::sync::atomic::{AtomicI32, AtomicU16, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use esp_idf_sys as sys;
-use safety_core::units::SpeedTenths;
+use safety_core::safety::controller::SafeMode;
 
 /// Longest Control Point write we will look at. The longest one FTMS defines
 /// that this device supports is 3 bytes (opcode + u16 parameter); 20 is one
@@ -99,12 +100,6 @@ static SUBSCRIBED: AtomicU32 = AtomicU32::new(0);
 const SUB_TREADMILL_DATA: u32 = 1 << 0;
 const SUB_MACHINE_STATUS: u32 = 1 << 1;
 const SUB_TRAINING_STATUS: u32 = 1 << 2;
-
-/// The speed a Start/Resume returns to: the last NON-ZERO speed this surface
-/// accepted. Held here rather than in `ble_core` because that crate holds no
-/// state at all, and rather than read back from the controller because after a
-/// Stop the controller's answer is zero — resuming to zero is not a resume.
-static RESUME_TENTHS: AtomicI32 = AtomicI32::new(0);
 
 fn conn() -> Option<u16> {
     match CONN.load(Ordering::Relaxed) {
@@ -492,6 +487,24 @@ fn sample_host_stack() {
 /// SAFETY: runs on NimBLE's host task; the only raw operations are the
 /// notify/indicate sends, each of which is its own block below.
 unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
+    // ONLY THE TRACKED PERIPHERAL LINK MAY COMMAND. Its connection is what
+    // renews a BLE-commanded lease and its disconnect is what stops that belt
+    // (`tick`, `peer_disconnected`). A write arriving on any other connection
+    // (the HRM central's link to a dual-role strap, say) would be motion with
+    // no liveness: its drop is handled in `central.rs` and never stops the
+    // belt, while this link went on renewing it (codex review).
+    if conn() != Some(conn_handle) {
+        logw!("ble: control point write on an untracked connection {} refused", conn_handle);
+        indicate(
+            conn_handle,
+            cp_handle,
+            &proto::encode_control_response(
+                bytes.first().copied().unwrap_or(0),
+                proto::RESULT_FAILED,
+            ),
+        );
+        return;
+    }
     let cmd = match plan(bytes) {
         Ok(cmd) => cmd,
         Err(refusal) => {
@@ -557,6 +570,12 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// and treating them as one owner is the honest model. It also leaves the
 /// existing arbitration untouched: a running program still refuses BOTH, and
 /// `Reject::NotOwner` still means what it meant.
+///
+/// ONE LEASE, BUT NOT ONE LIVENESS. The write goes through
+/// `control::command_ble`, which records that BLE commanded last. From then
+/// on the BLE link keeps the lease alive ([`tick`]) and losing the link stops
+/// the belt ([`peer_disconnected`]); the app's `/ws` renews it again only once
+/// the app commands (safety sweep M4).
 #[inline(never)]
 pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
     // STOP IS NOT A MOTION REQUEST, AND IT CANNOT BE DENIED.
@@ -597,17 +616,33 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
         let now_belt = proto::BeltNow {
             speed: g.controller.speed_tenths(),
             incline: g.controller.incline_half_percent(),
-            resume_speed: SpeedTenths::new(RESUME_TENTHS.load(Ordering::Relaxed)),
+            // In Proxy the console drives and the device's commanded values
+            // say nothing about the belt; `motion_for` refuses to carry them
+            // (safety sweep H5). During an exit it refuses all motion.
+            driver: match g.controller.mode() {
+                SafeMode::Proxy => proto::Driver::Console,
+                SafeMode::EntryWaitGap | SafeMode::EntryWaitFeedback | SafeMode::Emulating => {
+                    proto::Driver::Device
+                }
+                SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback => proto::Driver::Exiting,
+            },
         };
-        let Some((speed, incline)) = proto::motion_for(effect, now_belt) else {
+        let (speed, incline) = match proto::motion_for(effect, now_belt) {
+            Ok(Some(motion)) => motion,
             // AckOnly — RequestControl. Nothing is commanded, and that is NOT
             // the same as re-commanding the current motion, which would take
             // the lease away from a running program.
-            return proto::RESULT_SUCCESS;
+            Ok(None) => return proto::RESULT_SUCCESS,
+            Err(reject) => {
+                if cp_log_due() {
+                    logw!("ble: control point refused ({:?})", reject);
+                }
+                return proto::result_for_reject(reject);
+            }
         };
         let now = crate::CTX.clock.now();
         (
-            control::command(&mut g, Surface::Http, speed, incline, now),
+            control::command_ble(&mut g, speed, incline, now),
             speed,
             incline,
         )
@@ -617,9 +652,6 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
     let loud = cp_log_due();
     match outcome {
         Ok(()) => {
-            if speed.get() > 0 {
-                RESUME_TENTHS.store(speed.get(), Ordering::Relaxed);
-            }
             if loud {
                 logi!(
                     "ble: control point accepted (speed {} tenths, incline {} half-pct)",
@@ -682,86 +714,46 @@ const CP_LOG_EVERY: u32 = 64;
 /// `CpEffect::Stop` — the one Control Point opcode whose failure mode is
 /// safety-shaped, and the only stop control a BLE-only peer has.
 ///
-/// Exactly what `POST /api/program/stop` does, through the same functions:
-/// `ProgramState::stop` under the program lock, then its plan driven by
-/// `apply_plan` with `release_belt = true`.
+/// Exactly what `POST /api/program/stop` does (`net::program::drive_stop`),
+/// through the same functions: `ProgramState::stop` under the program lock,
+/// its plan driven by `apply_plan` with `release_belt = true`, then
+/// `control::stop_belt` under the same safety-lock hold.
 ///
-/// # THE ZERO COMES FROM THE PLAN, NOT FROM A SECOND COMMAND
+/// # THE ZERO COMES FROM THE OWNER, NOT FROM A NEW COMMAND
 ///
-/// `ProgramState::stop` returns `Plan::zero()` when a program was running, and
-/// `apply_plan` issues it through `control::command` as `Surface::Executor` —
-/// under the lease the executor ALREADY HOLDS. That is what actually stops the
-/// belt, and it cannot be denied because it is the owner commanding.
+/// A running program's plan is `Plan::zero()`, issued as `Surface::Executor`
+/// under the lease the executor already holds, so it cannot be denied.
+/// `control::stop_belt` then zeroes and releases whichever surface owns the
+/// belt (a manual run commanded from the app or from here) and touches
+/// nothing when nobody does.
 ///
-/// A first version of this function drove the plan and then commanded zero
-/// again as `Surface::Http`, on the theory that the release had handed the
-/// lease back. IT HAD NOT, and the QEMU scenario caught it: `control::release`
-/// on an emulating controller calls `request_normal_exit`, which begins a
-/// gap-safe exit and holds the lease until that exit COMPLETES. The follow-up
-/// command therefore arrived while the executor still owned the belt and was
-/// answered `NotOwner` — the very defect this function exists to fix, moved
-/// three lines down. `net/program.rs`'s Quick Start comment had already
-/// written the rule down ("if a release is ever wanted it must COMPLETE before
-/// the replacement plan is driven"); this is the same trap.
+/// The fallback used to be a bare `control::command(Http, 0, 0)` (safety sweep
+/// M1). From Proxy that MINTED a lease and auto-emulate began a relay
+/// transfer, so an idle Stop cost a relay cycle, and with the console driving
+/// it put the motor on hmph:0 until the lease expired and handed the belt back
+/// to the console's setpoint. On a manual run it zeroed and never released, so
+/// the lease stayed held. `stop_belt` already refuses to zero from Proxy for
+/// exactly that reason ("a STOP would START A RELAY TRANSFER").
 ///
-/// So the second command is issued ONLY when there was no program to stop, in
-/// which case a moving belt is manually commanded on this surface and there is
-/// no exit in flight to wait for.
-///
-/// LOCK ORDER IS `program` THEN `guarded`, mandatory, see `context.rs`. The
-/// program lock is dropped before the fallback command is issued.
-///
-/// `apply_plan` is called directly rather than through `net::program::drive`
-/// because `drive` IS that call plus the lock (and plus a `net` feature that
-/// the BLE tier does not require). Same function, same arguments, same order.
+/// LOCK ORDER IS `program` THEN `guarded`, mandatory, see `context.rs`.
+/// `drive_stop` is not called because it lives behind the `net` feature, which
+/// the BLE tier does not require. Same calls, same order.
 #[inline(never)]
 fn stop_the_belt() -> u8 {
-    let program_zeroed_the_belt = {
+    let zeroed = {
         let mut p = crate::context::lock(&crate::CTX.program);
         let plan = p.stop();
-        let had_plan = !plan.is_empty();
         let now = crate::CTX.clock.now();
         let mut g = crate::context::lock(&crate::CTX.guarded);
-        // `release_belt = true` even for an empty plan: it is the half that
-        // hands the lease back, and it is a no-op when this surface never had
-        // it.
-        let accepted =
-            crate::tasks::interval_executor::apply_plan(&mut g, plan, true, now).unwrap_or(0);
-        had_plan && accepted > 0
+        let _ = crate::tasks::interval_executor::apply_plan(&mut g, plan, true, now);
+        control::stop_belt(&mut g, now)
     };
-
-    if program_zeroed_the_belt {
-        logi!("ble: control point stop — program ended, belt zeroed");
-        return proto::RESULT_SUCCESS;
-    }
-
-    let outcome = {
-        let mut g = crate::context::lock(&crate::CTX.guarded);
-        let now = crate::CTX.clock.now();
-        control::command(
-            &mut g,
-            Surface::Http,
-            SpeedTenths::ZERO,
-            safety_core::units::InclineHalfPct::ZERO,
-            now,
-        )
-    };
-
-    match outcome {
-        Ok(()) => {
-            logi!("ble: control point stop — belt zeroed");
-            proto::RESULT_SUCCESS
-        }
-        Err(control::Reject::Refused) => {
-            // A latched fault. The belt is not moving in that state, so the
-            // peer's intent is satisfied even though the command was refused.
-            logw!("ble: control point stop refused by the safety controller");
-            proto::result_for_reject(proto::CpReject::Refused)
-        }
-        Err(_) => {
-            logw!("ble: control point stop could not take the lease");
-            proto::result_for_reject(proto::CpReject::Other)
-        }
+    if zeroed {
+        logi!("ble: control point stop — belt zeroed");
+        proto::RESULT_SUCCESS
+    } else {
+        logw!("ble: control point stop — the belt is not commanded to zero");
+        proto::result_for_reject(proto::CpReject::Other)
     }
 }
 
@@ -855,14 +847,26 @@ fn indicate(conn_handle: u16, attr_handle: u16, data: &[u8]) {
     }
 }
 
-/// 1 Hz: push Treadmill Data to the connected peer.
+/// 1 Hz: keep a BLE-commanded lease alive, and push Treadmill Data to the
+/// connected peer.
 ///
 /// The rate is the daemon's and every client expects it. Nothing is sent when
 /// no peer is connected, so an unattended treadmill costs no radio time.
+///
+/// THE LINK IS BLE'S LIVENESS. While a peer is connected and BLE commanded the
+/// belt last, this renews the 4 s manual lease (`control::keep_ble_lease`).
+/// A peer that goes silent is dropped by link supervision and the drop stops
+/// the belt ([`peer_disconnected`]); a stalled BLE task stops renewing and the
+/// lease stops it.
 pub fn tick() {
     let Some(c) = conn() else {
         return;
     };
+    {
+        let mut g = crate::context::lock(&crate::CTX.guarded);
+        let now = crate::CTX.clock.now();
+        control::keep_ble_lease(&mut g, now);
+    }
     CONN_SECS.fetch_add(1, Ordering::Relaxed);
     let data = treadmill_data();
     notify(
@@ -945,6 +949,39 @@ static SVC_UUID: sys::ble_uuid16_t = sys::ble_uuid16_t {
     value: proto::SERVICE_FTMS,
 };
 
+/// A peer connected (GAP CONNECT with status 0).
+///
+/// No FFI, so the QEMU shim (`QT ble_link up <handle>`) calls exactly this —
+/// the radio-free half of the connect event.
+pub(crate) fn peer_connected(handle: u16) {
+    CONN.store(handle, Ordering::Relaxed);
+    CONN_SECS.store(0, Ordering::Relaxed);
+    // A fresh peer has configured nothing yet. CCCDs are not persisted (no
+    // bonding — see the module header), so every connection starts from
+    // silence.
+    SUBSCRIBED.store(0, Ordering::Relaxed);
+    logi!("ble: FTMS peer connected (handle {})", handle);
+}
+
+/// The peer is gone (GAP DISCONNECT, or a host reset).
+///
+/// PLAN's lease table, "BLE manual | BLE drop | zero + Proxy": if BLE
+/// commanded the belt last, this is that owner leaving, and the belt is
+/// stopped the way a Stop stops it (`control::ble_link_lost`). A belt the app
+/// commanded last, or a running program, is left alone.
+///
+/// No FFI, so the QEMU shim (`QT ble_link down`) calls exactly this — the
+/// radio-free half of the disconnect event. Re-advertising stays in
+/// `gap_event`, which is the only part that needs the radio.
+pub(crate) fn peer_disconnected() {
+    CONN.store(NO_CONN, Ordering::Relaxed);
+    SUBSCRIBED.store(0, Ordering::Relaxed);
+    CP_WRITES.store(0, Ordering::Relaxed);
+    let mut g = crate::context::lock(&crate::CTX.guarded);
+    let now = crate::CTX.clock.now();
+    control::ble_link_lost(&mut g, now);
+}
+
 /// GAP events for the PERIPHERAL role.
 ///
 /// SAFETY: invoked by NimBLE on its host task; `event` is live for the call.
@@ -959,13 +996,7 @@ unsafe extern "C" fn gap_event(
         sys::BLE_GAP_EVENT_CONNECT => {
             let c = &(*event).__bindgen_anon_1.connect;
             if c.status == 0 {
-                CONN.store(c.conn_handle, Ordering::Relaxed);
-                CONN_SECS.store(0, Ordering::Relaxed);
-                // A fresh peer has configured nothing yet. CCCDs are not
-                // persisted (no bonding — see the module header), so every
-                // connection starts from silence.
-                SUBSCRIBED.store(0, Ordering::Relaxed);
-                logi!("ble: FTMS peer connected (handle {})", c.conn_handle);
+                peer_connected(c.conn_handle);
             } else {
                 // The connection failed; go back to being findable.
                 start_advertising();
@@ -974,9 +1005,7 @@ unsafe extern "C" fn gap_event(
         sys::BLE_GAP_EVENT_DISCONNECT => {
             let d = &(*event).__bindgen_anon_1.disconnect;
             logi!("ble: FTMS peer disconnected (reason {})", d.reason);
-            CONN.store(NO_CONN, Ordering::Relaxed);
-            SUBSCRIBED.store(0, Ordering::Relaxed);
-            CP_WRITES.store(0, Ordering::Relaxed);
+            peer_disconnected();
             // A treadmill that stops advertising after its first app closes is
             // a treadmill nobody can find again without a power cycle.
             start_advertising();

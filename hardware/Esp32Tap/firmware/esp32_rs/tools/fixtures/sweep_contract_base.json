@@ -169,6 +169,141 @@
       ]
     },
     {
+      "name": "stoplease",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_stop_and_lease.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
+      "name": "handback",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_handback_hold.py",
+        "-q",
+        "-n",
+        "2"
+      ]
+    },
+    {
+      "name": "sockreap",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_socket_reaping.py",
+        "-q",
+        "-n",
+        "2"
+      ]
+    },
+    {
+      "name": "sesslife",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_session_lifecycle.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
+      "name": "debugsurf",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_debug_surface.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
+      "name": "busobs",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_bus_observe.py",
+        "-q",
+        "-n",
+        "2"
+      ]
+    },
+    {
+      "name": "voice",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_voice.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
+      "name": "gpx",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_gpx.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
+      "name": "bleident",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_ble_identity.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
       "name": "records",
       "argv": [
         "env",
@@ -399,5 +534,5 @@
   ],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "c5992e65d40b9be8860ad4b287e5b20c536d7901332703f440ae22846dac0249"
+  "sweep_sha256": "aebc78de5ec4f1092c74802bbb588e5a5596b192f3181a4cf82a6d4a759337f0"
 }

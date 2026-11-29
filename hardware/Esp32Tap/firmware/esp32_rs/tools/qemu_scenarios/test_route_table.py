@@ -111,7 +111,8 @@ ROUTES: tuple[tuple[str, str], ...] = (
 WS_ROUTES = 1
 
 # Routes the Pi-parity plan (v2, section 5) still adds: WP-I1 3, WP-E 0-1
-# (counted as 1). WP-D, WP-F and WP-H routes are listed above. The table must
+# (counted as 1). WP-B, WP-D, WP-F and WP-H routes are listed above (WP-B's
+# GET /api/session is the one WP-D registers in net/debug.rs). The table must
 # already have room for all of them.
 PLANNED_ROUTES = 4
 

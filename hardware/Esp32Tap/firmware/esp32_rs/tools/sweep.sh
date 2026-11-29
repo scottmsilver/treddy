@@ -62,6 +62,17 @@ run program    env -C tools/qemu_scenarios python3 -m pytest test_program.py -q 
 # Mandatory Pi-parity adversarial gate: all attacks A-G, including deliberate
 # relay fault injection/recovery and sticky physical-console takeover.
 run reviewer   env -C tools/qemu_scenarios python3 -m pytest test_reviewer_attacks.py -q -n 3
+# The Pi-parity suites (bd precor-9_3x-iz1z): every scenario file a package
+# added is run here, so none of them can silently stop running.
+run stoplease  env -C tools/qemu_scenarios python3 -m pytest test_stop_and_lease.py -q -n 3
+run handback   env -C tools/qemu_scenarios python3 -m pytest test_handback_hold.py -q -n 2
+run sockreap   env -C tools/qemu_scenarios python3 -m pytest test_socket_reaping.py -q -n 2
+run sesslife   env -C tools/qemu_scenarios python3 -m pytest test_session_lifecycle.py -q -n 3
+run debugsurf  env -C tools/qemu_scenarios python3 -m pytest test_debug_surface.py -q -n 3
+run busobs     env -C tools/qemu_scenarios python3 -m pytest test_bus_observe.py -q -n 2
+run voice      env -C tools/qemu_scenarios python3 -m pytest test_voice.py -q -n 3
+run gpx        env -C tools/qemu_scenarios python3 -m pytest test_gpx.py -q -n 3
+run bleident   env -C tools/qemu_scenarios python3 -m pytest test_ble_identity.py -q -n 3
 run records    env -C tools/qemu_scenarios python3 -m pytest test_records.py -q -n 4
 # test_store_persistence.py was committed and passing and NOTHING RAN IT — the
 # same hole verify_harness_copy.py and check_log_contract.sh were in. It is the

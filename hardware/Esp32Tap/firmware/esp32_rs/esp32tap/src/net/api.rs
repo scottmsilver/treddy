@@ -170,7 +170,7 @@ pub(crate) fn respond(
     // SAFETY: `req` is live for the call; `status` and `body` outlive it (both
     // are borrowed from the caller's frame or `'static`). IDF copies what it
     // sends before returning.
-    unsafe {
+    let rc = unsafe {
         sys::httpd_resp_set_status(req, status.as_ptr());
         sys::httpd_resp_set_type(req, c"application/json".as_ptr());
         sys::httpd_resp_send(
@@ -178,7 +178,19 @@ pub(crate) fn respond(
             body.as_ptr() as *const core::ffi::c_char,
             body.len() as isize,
         )
+    };
+    // A state-changing request that succeeded pushes the new state down `/ws`
+    // now, instead of leaving the app a second behind on its next tick.
+    // (WP-B; the app discards every program-endpoint response body.)
+    // SAFETY: a scalar read of the live request.
+    let method = unsafe { (*req).method };
+    if rc == sys::ESP_OK
+        && method != sys::http_method_HTTP_GET as i32
+        && status.to_bytes().starts_with(b"200")
+    {
+        crate::net::ws::request_push_after_change();
     }
+    rc
 }
 
 /// Read the request body into a budgeted slot, or answer the refusal ourselves.

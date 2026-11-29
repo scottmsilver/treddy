@@ -101,7 +101,7 @@ QEMU_UNSAFE = {
     # ships — deliberately, with the budget re-counted at that point.
     "net/mod.rs": 22,
     "net/http.rs": 108,
-    "net/api.rs": 50,
+    "net/api.rs": 51,  # +1: respond() reads req->method to push after a state change (WP-B)
     "net/store.rs": 7,
     "net/tls.rs": 140,
     "net/mdns.rs": 15,
@@ -117,7 +117,7 @@ QEMU_UNSAFE = {
     "net/records.rs": 48,
     "net/profile.rs": 66,
     # The `/ws` push. See net/ws.rs — the FFI is socket enumeration plus one
-    # frame send; `net/session.rs` still contains no FFI at all.
+    # frame send; the session recorder in `net/session.rs` calls none of it.
     "net/ws.rs": 17,
     # Slice 6 BLE tier, behind `feature = "ble"` (which, like `net`, the
     # PRODUCTION image does not enable). `ble/mod.rs` is the NimBLE port

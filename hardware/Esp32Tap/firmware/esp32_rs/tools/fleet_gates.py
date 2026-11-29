@@ -123,6 +123,16 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     _scenario("routetable", "test_route_table.py", 2, weight=30),
     _scenario("profiles", "test_profiles.py", 4, weight=60),
     _scenario("program", "test_program.py", 4, weight=150),
+    _scenario("reviewer", "test_reviewer_attacks.py", 3, weight=200),
+    _scenario("stoplease", "test_stop_and_lease.py", 3, weight=120),
+    _scenario("handback", "test_handback_hold.py", 2, weight=60),
+    _scenario("sockreap", "test_socket_reaping.py", 2, weight=90),
+    _scenario("sesslife", "test_session_lifecycle.py", 3, weight=90),
+    _scenario("debugsurf", "test_debug_surface.py", 3, weight=90),
+    _scenario("busobs", "test_bus_observe.py", 2, weight=40),
+    _scenario("voice", "test_voice.py", 3, weight=90),
+    _scenario("gpx", "test_gpx.py", 3, weight=60),
+    _scenario("bleident", "test_ble_identity.py", 3, weight=90),
     _scenario("records", "test_records.py", 4, weight=150),
     _scenario("storepers", "test_store_persistence.py", weight=40),
     _scenario("storetorn", "test_store_power_loss.py", 4, weight=90),
@@ -141,7 +151,8 @@ GATES: dict[str, Gate] = {g.name: g for g in [
 ]}
 
 HOST = ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "difftest", "cpphost", "boardtests"]
-QEMU = ["logcontr", "normalexit", "httpentry", "routetable", "profiles", "program", "records", "storepers", "storetorn", "wspush",
+QEMU = ["logcontr", "normalexit", "httpentry", "routetable", "profiles", "program", "reviewer", "stoplease",
+        "handback", "sockreap", "sesslife", "debugsurf", "busobs", "voice", "gpx", "bleident", "records", "storepers", "storetorn", "wspush",
         "memreview", "coach", "tls", "tlspersist", "mdns", "bledegrade", "blecp", "smoke", "harness"]
 DEEP = ["adversar", "memheap", "coachrev"]
 GROUPS = {

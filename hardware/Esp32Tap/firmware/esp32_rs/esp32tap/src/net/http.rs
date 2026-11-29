@@ -150,7 +150,14 @@ fn ws_handshake(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     frame.len = hello.len();
     // SAFETY: `req` is live for the callback and `frame` borrows the static
     // `hello` payload for this synchronous send only.
-    unsafe { sys::httpd_ws_send_frame(req, &mut frame) }
+    let rc = unsafe { sys::httpd_ws_send_frame(req, &mut frame) };
+    if rc == sys::ESP_OK {
+        // The Pi's handshake sends status, session and program at once. Queue
+        // a push (it runs on this task right after this handler returns, so
+        // the greeting stays first) and have it carry the `connection` truth.
+        crate::net::session::on_ws_connect();
+    }
+    rc
 }
 
 /// GET /ws — the live status stream.

@@ -62,6 +62,7 @@
 use crate::context::lock;
 use esp_idf_sys as sys;
 use safety_core::units::Micros;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 /// The most sessions the server will ever hold open: `net::http`'s
@@ -101,19 +102,75 @@ fn server() -> sys::httpd_handle_t {
 /// next tick is a second away, and there is nothing a caller could usefully do
 /// about it.
 pub fn request_push() {
+    queue_push(false);
+}
+
+/// [`request_push`] for a state change a REQUEST just made (`net::api::respond`).
+///
+/// SPACED: skipped when a push started less than [`CHANGE_PUSH_SPACING`] ago.
+/// A client that drives the belt with a held button posts every ~100 ms, and a
+/// push per post would keep every WebSocket's sends closer together than
+/// `reqbudget::conn::PHASE_GAP_US`, so they would share ONE 3 s TLS phase and
+/// the session would be doomed mid-workout while perfectly healthy. A skipped
+/// change is not lost: the recorder asks again every second, and a spaced push
+/// renders the newest state anyway.
+pub fn request_push_after_change() {
+    queue_push(true);
+}
+
+/// Spacing between a change-triggered push and the previous push's start. Above
+/// `reqbudget::conn::PHASE_GAP_US` (250 ms) so each such push opens its own
+/// phase.
+const CHANGE_PUSH_SPACING_MS: u32 = 300;
+
+/// How long a queued push is trusted to still be on its way. The queue is one
+/// loopback datagram: `httpd_queue_work` reports success when it was SENT, and
+/// lwIP may still drop it on the receive side. Past this the flag is ignored,
+/// so a lost datagram costs one second of pushes, not all of them (the
+/// recorder asks again every tick).
+const QUEUED_STALE_MS: u32 = 2000;
+
+fn queue_push(spaced: bool) {
     let h = server();
     if h.is_null() {
         return;
     }
+    let now = now_ms();
+    if spaced && now.wrapping_sub(PUSH_LAST_START.load(Ordering::Relaxed)) < CHANGE_PUSH_SPACING_MS {
+        return;
+    }
+    // COALESCED: a push already queued will render the newest state anyway, so
+    // a burst of state-changing requests costs one queue entry and one render,
+    // not one each (the control socket's queue is small and the worker is
+    // single). Cleared by `push_work` BEFORE it renders, so a change that lands
+    // during a push is never lost, by a failed queue below, and by going stale.
+    let asked = PUSH_ASKED_AT.load(Ordering::Acquire);
+    if asked != 0 && now.wrapping_sub(asked) < QUEUED_STALE_MS {
+        return;
+    }
+    PUSH_ASKED_AT.store(now, Ordering::Release);
     // SAFETY: `h` is the live server handle published by `set_server`. IDF
     // copies the function pointer and the argument into a control message; the
     // function is `'static` and the argument is null, so nothing of ours has to
     // outlive the call. `httpd_queue_work` is documented as callable from any
     // task and does one non-blocking `sendto` on the server's control socket.
-    unsafe {
-        sys::httpd_queue_work(h, Some(push_work), core::ptr::null_mut());
+    let rc = unsafe { sys::httpd_queue_work(h, Some(push_work), core::ptr::null_mut()) };
+    if rc != sys::ESP_OK {
+        PUSH_ASKED_AT.store(0, Ordering::Release);
     }
 }
+
+/// Milliseconds on the device clock, never 0 (0 means "none queued" below).
+/// 32-bit because the Xtensa core has no 64-bit atomics; differences use
+/// `wrapping_sub`, and every interval compared is seconds, not weeks.
+fn now_ms() -> u32 {
+    ((crate::CTX.clock.now().get() / 1000) as u32).max(1)
+}
+
+/// When the queued push was asked for ([`now_ms`]); 0 when none is queued.
+static PUSH_ASKED_AT: AtomicU32 = AtomicU32::new(0);
+/// When the last push started ([`now_ms`]).
+static PUSH_LAST_START: AtomicU32 = AtomicU32::new(0);
 
 /// The queued work item. RUNS ON THE HTTPD TASK — that is the entire point.
 ///
@@ -124,6 +181,8 @@ pub fn request_push() {
 /// SAFETY: invoked by IDF on the server task with the null argument
 /// `request_push` supplied; it dereferences nothing and retains nothing.
 unsafe extern "C" fn push_work(_arg: *mut core::ffi::c_void) {
+    PUSH_ASKED_AT.store(0, Ordering::Release);
+    PUSH_LAST_START.store(now_ms(), Ordering::Relaxed);
     crate::tasks::supervisor::stamp(crate::tasks::supervisor::Tier::WsPush);
     crate::net::http::reap_idle(server());
     crate::net::session::push_frames();

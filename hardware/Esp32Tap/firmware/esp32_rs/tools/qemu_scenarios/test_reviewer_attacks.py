@@ -21,6 +21,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 import httpc  # noqa: E402
 import synth  # noqa: E402
+import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
 
 PACER_INTERVAL = 0.10
@@ -62,18 +63,55 @@ def status(s):
 #
 # `SafetyController::acquire` gives a non-Executor transport
 # `LeaseExpiry::Manual(now + MANUAL_LEASE_US)` = 4 s, renewed only by an
-# ACCEPTED `command_motion` or by `heartbeat()`. Nothing in the firmware calls
-# `heartbeat` (grep: zero call sites outside safety_core). So a single
-# `POST /api/speed` should hold the belt for four seconds and then have the
-# lease expire underneath it — `emergency:lease_expired`, relay open, mode
-# PROXY — with no request having gone wrong and no client having disconnected.
+# ACCEPTED `command_motion` or by `heartbeat()`. The owner decision for bd
+# precor-9_3x-3yk (2026-11-28, after the first run on the real treadmill): the
+# device renews the HTTP owner's lease every second WHILE AT LEAST ONE /ws
+# CLIENT IS CONNECTED (net/session.rs -> control::keep_http_lease). The app
+# holds /ws open for as long as it runs, so a user who set a speed and started
+# walking keeps the belt; an app that goes away entirely stops it within the
+# 4 s lease. On the treadmill, the version without that renewal ran 1.0 mph
+# for ~4.5 s and dropped to Proxy.
 #
 # repro: env -C tools/qemu_scenarios python3 -m pytest \
-#          test_reviewer_attacks.py::test_a_manual_speed_command_survives_ten_seconds -q -s
+#          test_reviewer_attacks.py -k test_a_ -q -s
 # ---------------------------------------------------------------------------
 
 
-def test_a_manual_speed_command_survives_ten_seconds(qemu):
+def test_a_manual_speed_survives_ten_seconds_while_the_app_is_connected(qemu):
+    s = armed(qemu)
+    with wsc.WsClient(s) as ws:
+        hello = ws.frame(timeout=20)
+        assert hello == {"type": "connection", "connected": True}, hello
+        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+        assert st == 200, body
+        s.wait_tx_contains(WIRE_3, timeout=60)
+        assert status(s)["mode"] == "emulate"
+        n0 = len(s.audit_events())
+
+        # Do NOTHING for ten seconds but stay connected, exactly as the app
+        # does while a user walks: no further request.
+        t0 = time.monotonic()
+        ws.collect(10)
+
+        after = status(s)
+        events = [t for _, t in s.audit_events()[n0:] if t != "complete_console_frame"]
+        expired = [e for e in events if "lease_expired" in e]
+        print(f"\nATTACK A: {time.monotonic()-t0:.1f}s connected -> status={after}")
+        print(f"          audit(non-frame): {events[:40]}")
+        assert not expired, (
+            "the belt was emergency-stopped by the 4 s manual lease with the app still "
+            f"connected: {expired}; status={after}"
+        )
+        assert after["mode"] == "emulate", after
+        assert after["speed"] == 3.0, after
+        assert after["relay"] is True, after
+    s.stop_pacer()
+
+
+def test_a_with_no_app_connected_the_lease_still_stops_the_belt(qemu):
+    # The deadman half of the same decision: renewal is tied to a connected
+    # app, not unconditional. No /ws client, no renewal, and the belt stops
+    # within the lease.
     s = armed(qemu)
     st, body = http(s, "POST", "/api/speed", {"value": 3.0})
     assert st == 200, body
@@ -81,23 +119,15 @@ def test_a_manual_speed_command_survives_ten_seconds(qemu):
     assert status(s)["mode"] == "emulate"
     n0 = len(s.audit_events())
 
-    # Do NOTHING for ten seconds. A user who set a speed and started walking
-    # sends no further request.
-    t0 = time.monotonic()
-    time.sleep(10.0)
+    time.sleep(8.0)
 
     after = status(s)
     events = [t for _, t in s.audit_events()[n0:] if t != "complete_console_frame"]
-    expired = [e for e in events if "lease_expired" in e]
-    print(f"\nATTACK A: {time.monotonic()-t0:.1f}s idle -> status={after}")
-    print(f"          audit(non-frame): {events[:40]}")
-    assert not expired, (
-        "the belt was emergency-stopped by the 4 s manual lease deadman with no "
-        f"client fault: {expired}; status={after}"
-    )
-    assert after["mode"] == "emulate", after
-    assert after["speed"] == 3.0, after
-    assert after["relay"] is True, after
+    print(f"\nATTACK A': 8 s with no app -> status={after}")
+    print(f"           audit(non-frame): {events[:40]}")
+    assert any("lease_expired" in e for e in events), events
+    assert after["mode"] == "proxy", after
+    assert after["relay"] is False, after
     s.stop_pacer()
 
 
@@ -245,59 +275,78 @@ def test_d_console_takeover_is_not_undone_by_the_running_program(qemu):
 
 
 # ---------------------------------------------------------------------------
-# ATTACK E — IS THE LATCHED FAULT PERMANENT?
+# ATTACK E — IS A LATCHED FAULT PERMANENT, AND IS IT LATCHED FOR NOTHING?
 #
-# `fault_latched` is set in eight places and cleared in NONE (grep
-# `fault_latched` in safety/controller.rs: one `= false`, in `new()`).
-# `request_emulate` refuses while it is set (`entry_rejected:fault_latched`).
-# There is no `/api/reset` route on this device.
+# Before bd precor-9_3x-3yk: an ordinary 4 s lease expiry was followed by
+# `proxy_feedback_invalid` (the contacts had not released by the time the mode
+# was already PROXY), which latched a fault that NOTHING cleared, so one
+# ordinary event disabled the belt until a power cycle. Reproduced on the real
+# treadmill, Rev E board 1, 2026-11-28.
 #
-# ATTACK A showed that letting the 4 s manual lease expire produces
-# `emergency:lease_expired` immediately followed by `proxy_feedback_invalid` —
-# the relay contacts have not released by the time the mode is already PROXY —
-# which latches the fault. If that latch is permanent, ONE ordinary user action
-# (set a speed, walk away) permanently removes the device's ability to drive
-# the belt until it is power-cycled, and every later command still answers 200.
+# The owner-approved contract change: a non-BYPASS feedback inside the 50 ms
+# release settle window after an emergency stop does not latch
+# (`proxy_feedback_settling`); past the window it latches as before, so a
+# welded contact is still caught. `clear_fault` (reached by POST /api/reset)
+# clears a latch only in PROXY, outside the window, with the contacts OBSERVED
+# at rest.
 #
-# repro: ...::test_e_a_latched_fault_is_recoverable -q -s
+# repro: env -C tools/qemu_scenarios python3 -m pytest \
+#          test_reviewer_attacks.py -k test_e_ -q -s
 # ---------------------------------------------------------------------------
 
 
-def test_e_a_latched_fault_is_recoverable(qemu):
+def test_e_a_lease_expiry_does_not_latch_a_fault(qemu):
     s = armed(qemu)
     st, body = http(s, "POST", "/api/speed", {"value": 3.0})
     assert st == 200, body
     s.wait_tx_contains(WIRE_3, timeout=60)
-
-    time.sleep(6.0)  # let the 4 s manual lease expire
-    latched = status(s)
-    if latched["fault"] is not True:
-        import pytest as _p
-
-        _p.skip(f"no fault was latched on this run: {latched}")
-
-    # Now try to use the treadmill again, exactly as the app would.
-    tx0 = len(s.tx_bytes())
     idx0 = s.audit_events()[-1][0]
-    st, body = http(s, "POST", "/api/speed", {"value": 2.0})
-    after = status(s)
-    moved = False
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        if WIRE_2 in s.tx_bytes()[tx0:]:
-            moved = True
-            break
-        time.sleep(0.25)
-    events = [t for i, t in s.audit_events() if i > idx0 and t != "complete_console_frame"]
-    print(f"\nATTACK E: reply={st} {body}")
-    print(f"          status={after}")
-    print(f"          audit(non-frame)={events[:30]}")
 
-    assert moved, (
-        "after a latched fault the device answered the next speed command "
-        f"{st} but 2.0 mph never reached the motor wire; status={after}; "
-        f"audit={events[:30]}"
-    )
+    time.sleep(6.0)  # no app connected: the 4 s manual lease expires
+    after = status(s)
+    events = [t for i, t in s.audit_events() if i > idx0 and t != "complete_console_frame"]
+    print(f"\nATTACK E-A: status={after}\n            audit(non-frame)={events[:30]}")
+    assert any("lease_expired" in e for e in events), events
+    assert "proxy_feedback_invalid" not in events, events
+    assert after["fault"] is False, after
+
+    # And the belt can be driven again straight away, exactly as the app would.
+    tx0 = len(s.tx_bytes())
+    st, body = http(s, "POST", "/api/speed", {"value": 2.0})
+    assert st == 200, body
+    s.wait_tx_contains(WIRE_2, timeout=20, offset=tx0)
+    s.stop_pacer()
+
+
+def test_e_b_a_welded_relay_stays_latched_until_it_releases_then_reset_clears_it(qemu):
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+    assert st == 200, body
+    s.wait_tx_contains(WIRE_3, timeout=60)
+    s.cmd_ok("QT k1 stuck")  # the contacts weld where they are: energised
+
+    time.sleep(6.0)  # the lease expires; the relay is commanded off but stays closed
+    latched = status(s)
+    assert latched["fault"] is True, latched
+    assert "proxy_feedback_invalid" in [t for _, t in s.audit_events()], "a weld must still latch"
+
+    st, body = http(s, "POST", "/api/reset")
+    print(f"\nATTACK E-B: reset while welded -> {st} {body}")
+    assert st == 409, (st, body)
+    assert status(s)["fault"] is True
+
+    s.cmd_ok("QT k1 auto")  # the contacts release
+    time.sleep(0.5)
+    st, body = http(s, "POST", "/api/reset")
+    print(f"            reset once released -> {st} {body}")
+    assert st == 200 and body.get("ok") is True, (st, body)
+    assert status(s)["fault"] is False
+    assert "fault_cleared" in [t for _, t in s.audit_events()]
+
+    tx0 = len(s.tx_bytes())
+    st, body = http(s, "POST", "/api/speed", {"value": 2.0})
+    assert st == 200, body
+    s.wait_tx_contains(WIRE_2, timeout=20, offset=tx0)  # after the reset the belt drives again
     s.stop_pacer()
 
 

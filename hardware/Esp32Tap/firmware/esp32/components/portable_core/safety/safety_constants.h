@@ -33,6 +33,13 @@ inline constexpr int64_t RELAY_FEEDBACK_DEADLINE_US = 10'000;
 // safety_model.py: Controller.RELAY_FEEDBACK_STABLE_SECONDS
 inline constexpr int64_t RELAY_FEEDBACK_STABLE_US = 1'000;
 
+// safety_model.py: Controller.RELAY_RELEASE_SETTLE_SECONDS = 0.050
+// After RELAY_CMD is de-asserted the K1 contacts take ~1 ms to release
+// (measured 0.7-1.0 ms on Rev E); a non-bypass sample in PROXY inside this
+// window is the contacts still moving, not a fault. At or after it the
+// contact is welded and latches (N24).
+inline constexpr int64_t RELAY_RELEASE_SETTLE_US = 50'000;
+
 // safety_manifest.schema.json: watchdog_seconds = 2.0
 // safety_model.py: Controller.WDT_SECONDS
 // sdkconfig: CONFIG_ESP_TASK_WDT_TIMEOUT_S=2

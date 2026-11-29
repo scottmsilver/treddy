@@ -3,7 +3,7 @@
 //! executable contract).
 //!
 //! Every method mirrors its Python namesake and every event string is
-//! byte-identical, so the 56 vectors assert the same sequences in all three
+//! byte-identical, so the 60 vectors assert the same sequences in all three
 //! implementations.
 //!
 //! # What the type system does here that C++ could not
@@ -293,9 +293,18 @@ pub const CRITICAL_CAPACITY: usize = 16;
 ///  * `entry_abort:no_gap` — the one fail-closed abort that is not an
 ///    `emergency:` line;
 ///  * `proxy_feedback_invalid` — latches a fault WITHOUT an emergency stop
-///    (N24), so it has no `emergency:` twin to protect it.
+///    (N24), so it has no `emergency:` twin to protect it;
+///  * `fault_cleared` — the latch was lifted and emulate is available again.
+///    Rare (an operator act, never routine traffic) and exactly the record an
+///    investigation of a later stop needs.
+///
+/// `proxy_feedback_settling` and `fault_clear_refused:*` are deliberately NOT
+/// critical: they change no safety state and can repeat every sample.
 fn is_critical_event(text: &str) -> bool {
-    text.starts_with("emergency:") || text == "entry_abort:no_gap" || text == "proxy_feedback_invalid"
+    text.starts_with("emergency:")
+        || text == "entry_abort:no_gap"
+        || text == "proxy_feedback_invalid"
+        || text == "fault_cleared"
 }
 
 pub type EventText = FixedStr<EVENT_MAX_LEN>;
@@ -318,6 +327,13 @@ pub struct SafetyController {
     tx_enable: TxEnable,
     usb_pullup_enabled: bool,
     last_frame_at: Option<Micros>,
+    /// When RELAY_CMD last went high -> low. Starts the release settle window
+    /// (`RELAY_RELEASE_SETTLE_US`, N24). Deliberately survives reset-class
+    /// stops: the contacts are still moving after a watchdog stall too.
+    relay_released_at: Option<Micros>,
+    /// When `feedback` was last OBSERVED; `None` while it is UNKNOWN. Lets
+    /// `clear_fault` reject a bypass reading cached from before a release.
+    feedback_observed_at: Option<Micros>,
 
     lease: Option<Lease>,
 
@@ -395,6 +411,8 @@ impl SafetyController {
             tx_enable: TxEnable(false),
             usb_pullup_enabled: false,
             last_frame_at: None,
+            relay_released_at: None,
+            feedback_observed_at: None,
             lease: None,
             active: [None; MAX_ACTIVE_CONNECTIONS],
             active_count: 0,
@@ -646,9 +664,12 @@ impl SafetyController {
             if l.owner.same_connection(connection)
                 && l.owner.generation.get() < connection.generation.get()
             {
-                // Model quirk carried for parity: the supersession path passes
-                // a HARDCODED zero timestamp. Harmless — `emergency_stop`
-                // ignores `now` — but it is a quirk, not intent.
+                // Model quirk carried for parity: `connect` takes no clock, so
+                // the supersession path passes a HARDCODED zero timestamp.
+                // Since `emergency_stop` timestamps the relay release, this
+                // records a release at t=0, i.e. NO settle window at any real
+                // time: a lingering contact after a supersession still latches
+                // (fail-closed, as before the window existed).
                 self.emergency_stop("owner_superseded", Micros::ZERO);
             }
         }
@@ -992,7 +1013,7 @@ impl SafetyController {
                     self.emergency_stop("exit_feedback_changed_before_transfer", now);
                     return false;
                 }
-                self.relay_cmd = RelayCmd(false);
+                self.deassert_relay(now);
                 self.phase = Phase::Exit(TransferPhase::WaitFeedback {
                     deadline: now + RELAY_FEEDBACK_DEADLINE_US,
                     candidate: None,
@@ -1065,6 +1086,7 @@ impl SafetyController {
         self.enforce_due_safety(now);
         let feedback = feedback_from_gpio(nc_high, no_high);
         self.feedback = feedback;
+        self.feedback_observed_at = Some(now);
         if feedback == Feedback::BothClosed {
             // BOTH_CLOSED is an immediate latched fault in EVERY mode (N21).
             self.fault_latched = true;
@@ -1101,14 +1123,84 @@ impl SafetyController {
                 }
                 SafeMode::Proxy if feedback != Feedback::Bypass => {
                     // Latches a fault but does NOT emergency-stop and does NOT
-                    // change mode (N24).
-                    self.fault_latched = true;
-                    self.push_event("proxy_feedback_invalid");
+                    // change mode (N24) — unless the relay was de-asserted less
+                    // than RELAY_RELEASE_SETTLE_US ago and the contacts are
+                    // still physically releasing.
+                    if self.relay_settling(now) {
+                        self.push_event("proxy_feedback_settling");
+                    } else {
+                        self.fault_latched = true;
+                        self.push_event("proxy_feedback_invalid");
+                    }
                 }
                 _ => {}
             }
         }
         feedback
+    }
+
+    /// `0 <= now - released_at < RELAY_RELEASE_SETTLE_US`. The EXACT deadline
+    /// is not settling: it loses, like every deadline (N7).
+    fn relay_settling(&self, now: Micros) -> bool {
+        let Some(released) = self.relay_released_at else {
+            return false;
+        };
+        let age = now - released;
+        age >= Micros::ZERO && age < RELAY_RELEASE_SETTLE_US
+    }
+
+    /// The current feedback sample was taken at or after the settle deadline
+    /// of the last release, so it reflects the released contacts rather than
+    /// a reading cached from before (or during) the release.
+    fn feedback_sampled_after_settle(&self) -> bool {
+        let Some(released) = self.relay_released_at else {
+            return true;
+        };
+        matches!(self.feedback_observed_at, Some(t) if t >= released + RELAY_RELEASE_SETTLE_US)
+    }
+
+    /// Drop RELAY_CMD, starting the release settle window on a real edge.
+    fn deassert_relay(&mut self, now: Micros) {
+        if self.relay_cmd.get() {
+            self.relay_released_at = Some(now);
+        }
+        self.relay_cmd = RelayCmd(false);
+    }
+
+    /// Clear a latched fault once the relay is PROVEN released (N24).
+    ///
+    /// Advances due safety first (N7); when that reports handled (a stop
+    /// fired) it returns false and the stop is its only record. Then the
+    /// refusals, in this NORMATIVE order: not_proxy -> feedback_not_bypass ->
+    /// settling -> not_latched. `feedback_not_bypass` is judged on the last
+    /// OBSERVED sample, so UNKNOWN after a reset-class stop refuses, and a
+    /// welded or otherwise non-bypass relay stays latched. `settling` covers
+    /// both a release less than `RELAY_RELEASE_SETTLE_US` ago and a bypass
+    /// sample taken before that deadline (cached from before the release, or
+    /// from a contact still bouncing).
+    pub fn clear_fault(&mut self, now: Micros) -> bool {
+        if self.enforce_due_safety(now) {
+            return false;
+        }
+        if self.phase.mode() != SafeMode::Proxy || self.relay_cmd.get() || self.tx_enable.get() {
+            self.push_event("fault_clear_refused:not_proxy");
+            return false;
+        }
+        if self.feedback != Feedback::Bypass {
+            self.push_event("fault_clear_refused:feedback_not_bypass");
+            return false;
+        }
+        if self.relay_settling(now) || !self.feedback_sampled_after_settle() {
+            self.push_event("fault_clear_refused:settling");
+            return false;
+        }
+        if !self.fault_latched {
+            self.push_event("fault_clear_refused:not_latched");
+            return false;
+        }
+        self.fault_latched = false;
+        self.push_event("fault_cleared");
+        true
     }
 
     pub fn request_normal_exit(&mut self, connection: &ConnectionIdentity, now: Micros) -> bool {
@@ -1267,7 +1359,7 @@ impl SafetyController {
                 // remaining in Emulate is less safe (N19). This is the one
                 // deadline branch that does NOT report "handled".
                 self.push_event("exit_gap_timeout");
-                self.relay_cmd = RelayCmd(false);
+                self.deassert_relay(now);
                 self.phase = Phase::Exit(TransferPhase::WaitFeedback {
                     deadline: now + RELAY_FEEDBACK_DEADLINE_US,
                     candidate: None,
@@ -1315,11 +1407,12 @@ impl SafetyController {
     /// deadline and feedback candidate cleared, lease released SILENTLY,
     /// append `emergency:<reason>` (N25).
     ///
-    /// `now` is accepted for call-site parity and audit; the model ignores it.
-    pub fn emergency_stop(&mut self, reason: &str, _now: Micros) {
+    /// `now` timestamps the relay de-assertion, which starts the release
+    /// settle window if the relay was actually energised.
+    pub fn emergency_stop(&mut self, reason: &str, now: Micros) {
         self.speed_tenths = SpeedTenths::ZERO;
         self.incline_half_percent = InclineHalfPct::ZERO;
-        self.relay_cmd = RelayCmd(false);
+        self.deassert_relay(now);
         self.tx_enable = TxEnable(false);
         // Assigning the phase destroys the deadline AND the feedback candidate
         // together — they cannot be left behind.
@@ -1353,6 +1446,7 @@ impl SafetyController {
         self.candidate_len = 0;
         self.last_frame_at = None;
         self.feedback = Feedback::Unknown;
+        self.feedback_observed_at = None;
         self.usb_pullup_enabled = false;
     }
 }

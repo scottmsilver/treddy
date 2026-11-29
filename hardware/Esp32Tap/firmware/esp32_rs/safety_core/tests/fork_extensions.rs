@@ -3,7 +3,7 @@
 //! Deliberately a SEPARATE file from the seven 1:1 ported suites: nothing here
 //! has a C++ or `safety_model.py` twin, so putting these cases in
 //! `safety_controller.rs` would make `check_case_parity.py` count extras it
-//! has to be told to ignore. Keeping them out means the 148/148 parity number
+//! has to be told to ignore. Keeping them out means the 152/152 parity number
 //! keeps meaning exactly what it says.
 //!
 //! Covered:
@@ -95,6 +95,45 @@ fn non_emergency_fault_latches_are_retained_too() {
 
     flood_routine(&mut c, EVENT_CAPACITY * 3);
     assert_eq!(c.event_at(idx), Some("proxy_feedback_invalid"));
+}
+
+#[test]
+fn fault_clear_is_retained_but_settling_and_refusals_are_not() {
+    // `fault_cleared` re-enables emulate after a fault: the record a later
+    // investigation needs. The settle and refusal lines can repeat every
+    // sample, so promoting them would turn the critical log into a second
+    // rolling window.
+    let mut c = SafetyController::new();
+    let id = ConnectionIdentity::new(Transport::Wss, 1, 1).unwrap();
+    c.observe_relay_feedback(NcHigh(false), NoHigh(true), Micros::ZERO); // BYPASS
+    c.connect(&id);
+    c.acquire(&id, Micros::ZERO);
+    c.observe_console_bytes(b"[hmph:0000]", Micros::ZERO);
+    assert!(c.request_emulate(&id, Micros::ZERO, true));
+    assert!(c.observe_interframe_gap(Micros::new(100_000)));
+    c.observe_relay_feedback(NcHigh(true), NoHigh(false), Micros::new(105_000));
+    c.observe_relay_feedback(NcHigh(true), NoHigh(false), Micros::new(106_000));
+    assert_eq!(c.mode(), SafeMode::Emulating);
+
+    // BOTH_CLOSED latches and releases at 200 ms.
+    c.observe_relay_feedback(NcHigh(false), NoHigh(false), Micros::new(200_000));
+    let before = c.critical_event_count();
+    c.observe_relay_feedback(NcHigh(true), NoHigh(true), Micros::new(201_000)); // settling
+    c.observe_relay_feedback(NcHigh(false), NoHigh(true), Micros::new(202_000)); // BYPASS
+    assert!(!c.clear_fault(Micros::new(203_000))); // refused: settling
+    assert_eq!(
+        c.critical_event_count(),
+        before,
+        "a settle or refusal line was classified as critical"
+    );
+
+    c.observe_relay_feedback(NcHigh(false), NoHigh(true), Micros::new(250_000)); // post-settle BYPASS
+    assert!(c.clear_fault(Micros::new(250_000)));
+    let idx = c.event_count() - 1;
+    assert_eq!(c.event_at(idx), Some("fault_cleared"));
+    assert_eq!(c.critical_event_count(), before + 1);
+    flood_routine(&mut c, EVENT_CAPACITY * 3);
+    assert_eq!(c.event_at(idx), Some("fault_cleared"));
 }
 
 #[test]

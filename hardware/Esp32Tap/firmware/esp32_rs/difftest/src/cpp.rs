@@ -106,6 +106,7 @@ extern "C" {
     fn cpp_ctl_set_tread_ok(h: *mut core::ffi::c_void, value: i32, now: i64);
     fn cpp_ctl_set_vbus_present_n(h: *mut core::ffi::c_void, level_high: i32);
     fn cpp_ctl_tick(h: *mut core::ffi::c_void, now: i64);
+    fn cpp_ctl_clear_fault(h: *mut core::ffi::c_void, now: i64) -> i32;
     fn cpp_ctl_safety_timeout_zero_motion(h: *mut core::ffi::c_void, now: i64);
     fn cpp_ctl_emergency_stop(h: *mut core::ffi::c_void, reason: *const c_char, now: i64);
     fn cpp_ctl_watchdog_stall(h: *mut core::ffi::c_void, now: i64);
@@ -424,6 +425,10 @@ impl CppController {
     pub fn tick(&mut self, now: i64) {
         // SAFETY: as above.
         unsafe { cpp_ctl_tick(self.0, now) }
+    }
+    pub fn clear_fault(&mut self, now: i64) -> bool {
+        // SAFETY: as above.
+        unsafe { cpp_ctl_clear_fault(self.0, now) != 0 }
     }
     pub fn safety_timeout_zero_motion(&mut self, now: i64) {
         // SAFETY: as above.

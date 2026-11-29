@@ -1,4 +1,4 @@
-//! Port of `host/tests/test_safety_controller.cpp` — 56 cases, 1:1 by name.
+//! Port of `host/tests/test_safety_controller.cpp` — 60 cases, 1:1 by name.
 //!
 //! Each case also names its counterpart in
 //! `hardware/Esp32Tap/tests/test_firmware_safety_model.py`; the numeric
@@ -1020,10 +1020,145 @@ fn reset_requires_an_actual_bypass_feedback_sample_before_entry() {
     assert!(c.request_emulate(&fresh, ms(700), true));
 }
 
+// ── Relay release settle window and fault clearing (precor-9_3x-3yk) ──
+
+// Measured on the real treadmill (Rev E board 1): a lease-expiry emergency stop
+// de-asserts RELAY_CMD correctly, but the contacts take ~1 ms to release, so
+// the next feedback sample still reads EMULATE. Before the settle window that
+// sample latched `proxy_feedback_invalid`, permanently disabling emulate.
+// py: test_relay_release_settle_does_not_latch_a_lingering_contact
+#[test]
+fn relay_release_settle_does_not_latch_a_lingering_contact() {
+    let owner = default_identity();
+    let mut c = connected_controller(&owner);
+    enter_emulate(&mut c, &owner, Micros::ZERO);
+    for t in [1_000, 2_000, 3_000, 3_900] {
+        c.observe_console_bytes(b"[loop:5550]", ms(t));
+    }
+
+    c.tick(us(4 * S)); // the manual lease expires
+    assert_eq!(last_event(&c), "emergency:lease_expired");
+    assert_eq!(c.mode(), SafeMode::Proxy);
+    assert!(!c.relay_cmd().get());
+
+    // The contacts have not physically released yet.
+    assert_eq!(fb(&mut c, true, false, us(4 * S)), Feedback::Emulate);
+    assert!(!c.fault_latched());
+    assert_eq!(last_event(&c), "proxy_feedback_settling");
+    assert_eq!(fb(&mut c, true, true, us(4 * S + 500)), Feedback::BothOpen);
+    assert!(!c.fault_latched());
+    assert_eq!(last_event(&c), "proxy_feedback_settling");
+    assert_eq!(fb(&mut c, false, true, us(4 * S + 1_000)), Feedback::Bypass);
+    assert!(!c.fault_latched());
+
+    // Emulate is still available to the user.
+    assert!(c.acquire(&owner, ms(4_200)));
+    assert!(c.request_emulate(&owner, ms(4_200), true));
+}
+
+// py: test_relay_release_settle_deadline_latches_a_welded_contact
+#[test]
+fn relay_release_settle_deadline_latches_a_welded_contact() {
+    let owner = default_identity();
+    let mut c = connected_controller(&owner);
+    enter_emulate(&mut c, &owner, Micros::ZERO);
+    c.emergency_stop("explicit_emergency_stop", ms(500));
+
+    fb(&mut c, true, false, ms(500) + RELAY_RELEASE_SETTLE_US - us(1));
+    assert!(!c.fault_latched());
+    assert_eq!(last_event(&c), "proxy_feedback_settling");
+    // The exact settle deadline LOSES (N7): a contact still reading EMULATE
+    // 50 ms after de-assertion is welded.
+    fb(&mut c, true, false, ms(500) + RELAY_RELEASE_SETTLE_US);
+    assert!(c.fault_latched());
+    assert_eq!(last_event(&c), "proxy_feedback_invalid");
+
+    // No de-assertion, no window: an emergency stop that found the relay
+    // already released does not excuse a non-bypass contact.
+    let mut c2 = connected_controller(&owner);
+    c2.emergency_stop("explicit_emergency_stop", ms(500));
+    fb(&mut c2, true, false, ms(500));
+    assert!(c2.fault_latched());
+    assert_eq!(last_event(&c2), "proxy_feedback_invalid");
+}
+
+// py: test_clear_fault_refuses_until_proxy_bypass_and_settled
+#[test]
+fn clear_fault_refuses_until_proxy_bypass_and_settled() {
+    let owner = default_identity();
+    let mut c = connected_controller(&owner);
+    enter_emulate(&mut c, &owner, Micros::ZERO);
+
+    assert!(!c.clear_fault(ms(200)));
+    assert_eq!(last_event(&c), "fault_clear_refused:not_proxy");
+    assert_eq!(c.mode(), SafeMode::Emulating);
+
+    fb(&mut c, false, false, ms(300)); // BOTH_CLOSED: latch + release
+    assert!(c.fault_latched());
+    assert!(!c.clear_fault(ms(310)));
+    assert_eq!(last_event(&c), "fault_clear_refused:feedback_not_bypass");
+    fb(&mut c, false, true, ms(320));
+    assert!(!c.clear_fault(ms(300) + RELAY_RELEASE_SETTLE_US - us(1)));
+    assert_eq!(last_event(&c), "fault_clear_refused:settling");
+    assert!(c.fault_latched());
+
+    // A welded contact keeps the latch.
+    fb(&mut c, true, false, ms(400));
+    assert!(!c.clear_fault(ms(450)));
+    assert_eq!(last_event(&c), "fault_clear_refused:feedback_not_bypass");
+    assert!(c.fault_latched());
+
+    // After a reset-class stop the feedback is UNKNOWN until sampled.
+    c.reset(ms(500), "reset");
+    assert!(!c.clear_fault(ms(600)));
+    assert_eq!(last_event(&c), "fault_clear_refused:feedback_not_bypass");
+    assert!(c.fault_latched());
+
+    // A BYPASS sample from BEFORE the release proves nothing: here the entry
+    // feedback times out with no sample at all after K1 was energised.
+    let mut c2 = connected_controller(&owner); // BYPASS sampled at t=0
+    c2.observe_console_bytes(b"[hmph:0000]", Micros::ZERO);
+    assert!(c2.request_emulate(&owner, Micros::ZERO, true));
+    assert!(c2.observe_interframe_gap(ms(100)));
+    c2.tick(ms(110)); // entry_feedback_timeout: latch + release at 110 ms
+    assert!(c2.fault_latched());
+    assert_eq!(c2.feedback(), Feedback::Bypass); // the stale t=0 sample
+    assert!(!c2.clear_fault(ms(110) + RELAY_RELEASE_SETTLE_US));
+    assert_eq!(last_event(&c2), "fault_clear_refused:settling");
+    assert!(c2.fault_latched());
+}
+
+// py: test_clear_fault_after_settled_bypass_restores_emulate_entry
+#[test]
+fn clear_fault_after_settled_bypass_restores_emulate_entry() {
+    let owner = default_identity();
+    let mut c = connected_controller(&owner);
+    enter_emulate(&mut c, &owner, Micros::ZERO);
+    fb(&mut c, false, false, ms(300)); // BOTH_CLOSED
+    fb(&mut c, false, true, ms(301));
+    assert!(c.fault_latched());
+
+    // A bypass sample inside the settle window is not yet proof of release.
+    assert!(!c.clear_fault(ms(360)));
+    assert_eq!(last_event(&c), "fault_clear_refused:settling");
+    // A sample AT the settle deadline is (the deadline is outside the window).
+    fb(&mut c, false, true, ms(300) + RELAY_RELEASE_SETTLE_US);
+    assert!(c.clear_fault(ms(300) + RELAY_RELEASE_SETTLE_US));
+    assert_eq!(last_event(&c), "fault_cleared");
+    assert!(!c.fault_latched());
+    assert!(!c.clear_fault(ms(360)));
+    assert_eq!(last_event(&c), "fault_clear_refused:not_latched");
+
+    assert!(c.acquire(&owner, ms(400)));
+    c.observe_console_bytes(b"[hmph:0000]", ms(400));
+    assert!(c.request_emulate(&owner, ms(400), true));
+}
+
 // py: test_model_constants_are_the_normative_deadlines
 #[test]
 fn model_constants_are_the_normative_deadlines() {
     assert_eq!(MANUAL_LEASE_US.get(), 4_000_000);
+    assert_eq!(RELAY_RELEASE_SETTLE_US.get(), 50_000);
     assert_eq!(CONSOLE_FRESH_US.get(), 1_500_000);
     assert_eq!(TRANSFER_GAP_DEADLINE_US.get(), 1_000_000);
     assert_eq!(RELAY_FEEDBACK_DEADLINE_US.get(), 10_000);

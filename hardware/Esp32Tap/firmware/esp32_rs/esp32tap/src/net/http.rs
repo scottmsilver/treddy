@@ -199,8 +199,8 @@ pub fn start(id: &'static Identity) -> Result<sys::httpd_handle_t, sys::esp_err_
     // DEVIATION from Slice 1's 7 — see the module header: TLS sessions cost
     // ~40 KB each, and 4 is IDF's own SSL default for that reason.
     cfg.max_open_sockets = 4;
-    // 2 (banner, ws) + 3 control + 10 program + 8 record + 11 profile
-    // + 4 hrm + 5 coach = 43, and registration fails with
+    // 2 (banner, ws) + 3 control + 11 program (incl. /api/reset) + 8 record
+    // + 11 profile + 4 hrm + 5 coach = 44, and registration fails with
     // ESP_ERR_HTTPD_HANDLERS_FULL the moment the table is full.
     //
     // RAISED FROM 40, AND IT WAS ALREADY FULL. The coach tier's five routes

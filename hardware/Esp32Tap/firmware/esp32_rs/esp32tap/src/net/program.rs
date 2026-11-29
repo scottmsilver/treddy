@@ -320,6 +320,7 @@ const V_PREV: usize = 5;
 const V_EXTEND: usize = 6;
 const V_ADJUST: usize = 7;
 const V_QUICK: usize = 8;
+const V_RESET: usize = 9;
 
 // THE TWO IDF ENTRY POINTS ARE THIN ON PURPOSE.
 //
@@ -423,7 +424,7 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
     // does not, because it does not replace anything — it starts what
     // `/api/programs/history/{id}/load` just installed, and clearing there
     // would throw away the entry the run is supposed to be written back to.
-    let replaces_program = matches!(verb, V_LOAD | V_QUICK) || (verb == V_START && program.is_some());
+    let replaces_program = matches!(verb, V_LOAD | V_QUICK | V_RESET) || (verb == V_START && program.is_some());
 
     let now = crate::CTX.clock.now();
     let mut p = lock(&crate::CTX.program);
@@ -463,6 +464,8 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
             (plan, true, None)
         }
         V_PAUSE => (p.toggle_pause(now), false, None),
+        // `server.py::api_reset`: stop, clear the program, zero the belt.
+        V_RESET => (p.reset(), true, None),
         V_SKIP => {
             let plan = p.skip(now);
             let ended = !p.running();
@@ -542,15 +545,49 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
     // the belt, because with no program running the plan is empty and a
     // manually commanded belt kept its speed through a Stop that answered 200.
     // The coach's `stop_treadmill` calls the same function.
-    if verb == V_STOP {
+    if verb == V_STOP || verb == V_RESET {
         drive_stop(plan);
     } else {
         drive(plan, release_belt);
+    }
+    if verb == V_RESET {
+        drop(p);
+        return respond_reset(req);
     }
     let mut buf = [0u8; STATE_BUF];
     let n = render_state(&mut buf, &p, OK_LEAD);
     drop(p);
     respond_rendered(req, &buf, n)
+}
+
+/// The rest of `POST /api/reset`: after the stop, clear a latched relay fault
+/// so the device can drive again without a power cycle (bd precor-9_3x-3yk).
+///
+/// The controller decides whether that is safe: `clear_fault` refuses unless
+/// the device is in Proxy, outside the release settle window, with the
+/// contacts OBSERVED at rest. A welded relay therefore stays latched, and the
+/// answer says so rather than reporting a reset that did not happen. The
+/// success body is the Pi's, `{"ok": true}`.
+fn respond_reset(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    let cleared = {
+        let mut g = lock(&crate::CTX.guarded);
+        // Read INSIDE the hold: a timestamp taken before waiting for the lock
+        // could be older than a feedback sample another task recorded
+        // meanwhile (codex). It would fail safe, but the order should be right.
+        let now = crate::CTX.clock.now();
+        let ok = !g.controller.fault_latched() || g.controller.clear_fault(now);
+        g.apply_outputs();
+        ok
+    };
+    if cleared {
+        respond(req, c"200 OK", br#"{"ok":true}"#)
+    } else {
+        respond(
+            req,
+            c"409 Conflict",
+            br#"{"ok":false,"error":"a relay fault is latched and the contacts are not confirmed at rest"}"#,
+        )
+    }
 }
 
 /// `{"seconds": -30}` / `{"delta_seconds": 300}`.
@@ -602,6 +639,7 @@ pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
         (c"/api/program/load", sys::http_method_HTTP_POST, post_handler, V_LOAD),
         (c"/api/program/start", sys::http_method_HTTP_POST, post_handler, V_START),
         (c"/api/program/stop", sys::http_method_HTTP_POST, post_handler, V_STOP),
+        (c"/api/reset", sys::http_method_HTTP_POST, post_handler, V_RESET),
         (c"/api/program/pause", sys::http_method_HTTP_POST, post_handler, V_PAUSE),
         (c"/api/program/skip", sys::http_method_HTTP_POST, post_handler, V_SKIP),
         (c"/api/program/prev", sys::http_method_HTTP_POST, post_handler, V_PREV),

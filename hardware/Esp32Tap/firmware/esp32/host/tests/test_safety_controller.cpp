@@ -1018,9 +1018,144 @@ TEST_CASE("reset requires an actual bypass feedback sample before entry") {
     CHECK(c.request_emulate(fresh, 700 * MS, true));
 }
 
+// ── Relay release settle window and fault clearing (precor-9_3x-3yk) ──
+
+// Measured on the real treadmill (Rev E board 1): a lease-expiry emergency
+// stop de-asserts RELAY_CMD correctly, but the contacts take ~1 ms to
+// release, so the next feedback sample still reads EMULATE. Before the
+// settle window that sample latched proxy_feedback_invalid, permanently
+// disabling emulate.
+// py: test_relay_release_settle_does_not_latch_a_lingering_contact
+TEST_CASE("relay release settle does not latch a lingering contact") {
+    auto owner = identity();
+    auto c = connected_controller(owner);
+    enter_emulate(c, owner);
+    for (int64_t t : {1'000, 2'000, 3'000, 3'900}) {
+        c.observe_console_bytes(bytes("[loop:5550]"), t * MS);
+    }
+
+    c.tick(4 * S);  // the manual lease expires
+    CHECK(last_event(c) == "emergency:lease_expired");
+    CHECK(c.mode() == SafeMode::PROXY);
+    CHECK_FALSE(c.relay_cmd());
+
+    // The contacts have not physically released yet.
+    CHECK(c.observe_relay_feedback(true, false, 4 * S) == Feedback::EMULATE);
+    CHECK_FALSE(c.fault_latched());
+    CHECK(last_event(c) == "proxy_feedback_settling");
+    CHECK(c.observe_relay_feedback(true, true, 4 * S + 500) ==
+          Feedback::BOTH_OPEN);
+    CHECK_FALSE(c.fault_latched());
+    CHECK(last_event(c) == "proxy_feedback_settling");
+    CHECK(c.observe_relay_feedback(false, true, 4 * S + 1'000) ==
+          Feedback::BYPASS);
+    CHECK_FALSE(c.fault_latched());
+
+    // Emulate is still available to the user.
+    CHECK(c.acquire(owner, 4'200 * MS));
+    CHECK(c.request_emulate(owner, 4'200 * MS, true));
+}
+
+// py: test_relay_release_settle_deadline_latches_a_welded_contact
+TEST_CASE("relay release settle deadline latches a welded contact") {
+    auto owner = identity();
+    auto c = connected_controller(owner);
+    enter_emulate(c, owner);
+    c.emergency_stop("explicit_emergency_stop", 500 * MS);
+
+    c.observe_relay_feedback(true, false,
+                             500 * MS + RELAY_RELEASE_SETTLE_US - 1);
+    CHECK_FALSE(c.fault_latched());
+    CHECK(last_event(c) == "proxy_feedback_settling");
+    // The exact settle deadline LOSES (N7): a contact still reading EMULATE
+    // 50 ms after de-assertion is welded.
+    c.observe_relay_feedback(true, false, 500 * MS + RELAY_RELEASE_SETTLE_US);
+    CHECK(c.fault_latched());
+    CHECK(last_event(c) == "proxy_feedback_invalid");
+
+    // No de-assertion, no window: an emergency stop that found the relay
+    // already released does not excuse a non-bypass contact.
+    auto c2 = connected_controller(owner);
+    c2.emergency_stop("explicit_emergency_stop", 500 * MS);
+    c2.observe_relay_feedback(true, false, 500 * MS);
+    CHECK(c2.fault_latched());
+    CHECK(last_event(c2) == "proxy_feedback_invalid");
+}
+
+// py: test_clear_fault_refuses_until_proxy_bypass_and_settled
+TEST_CASE("clear fault refuses until proxy, bypass and settled") {
+    auto owner = identity();
+    auto c = connected_controller(owner);
+    enter_emulate(c, owner);
+
+    CHECK_FALSE(c.clear_fault(200 * MS));
+    CHECK(last_event(c) == "fault_clear_refused:not_proxy");
+    CHECK(c.mode() == SafeMode::EMULATING);
+
+    c.observe_relay_feedback(false, false, 300 * MS);  // BOTH_CLOSED
+    CHECK(c.fault_latched());
+    CHECK_FALSE(c.clear_fault(310 * MS));
+    CHECK(last_event(c) == "fault_clear_refused:feedback_not_bypass");
+    c.observe_relay_feedback(false, true, 320 * MS);
+    CHECK_FALSE(c.clear_fault(300 * MS + RELAY_RELEASE_SETTLE_US - 1));
+    CHECK(last_event(c) == "fault_clear_refused:settling");
+    CHECK(c.fault_latched());
+
+    // A welded contact keeps the latch.
+    c.observe_relay_feedback(true, false, 400 * MS);
+    CHECK_FALSE(c.clear_fault(450 * MS));
+    CHECK(last_event(c) == "fault_clear_refused:feedback_not_bypass");
+    CHECK(c.fault_latched());
+
+    // After a reset-class stop the feedback is UNKNOWN until sampled.
+    c.reset(500 * MS, "reset");
+    CHECK_FALSE(c.clear_fault(600 * MS));
+    CHECK(last_event(c) == "fault_clear_refused:feedback_not_bypass");
+    CHECK(c.fault_latched());
+
+    // A BYPASS sample from BEFORE the release proves nothing: here the entry
+    // feedback times out with no sample at all after K1 was energised.
+    auto c2 = connected_controller(owner);  // BYPASS sampled at t=0
+    c2.observe_console_bytes(bytes("[hmph:0000]"), 0);
+    CHECK(c2.request_emulate(owner, 0, true));
+    CHECK(c2.observe_interframe_gap(100 * MS));
+    c2.tick(110 * MS);  // entry_feedback_timeout: latch + release at 110 ms
+    CHECK(c2.fault_latched());
+    CHECK(c2.feedback() == Feedback::BYPASS);  // the stale t=0 sample
+    CHECK_FALSE(c2.clear_fault(110 * MS + RELAY_RELEASE_SETTLE_US));
+    CHECK(last_event(c2) == "fault_clear_refused:settling");
+    CHECK(c2.fault_latched());
+}
+
+// py: test_clear_fault_after_settled_bypass_restores_emulate_entry
+TEST_CASE("clear fault after settled bypass restores emulate entry") {
+    auto owner = identity();
+    auto c = connected_controller(owner);
+    enter_emulate(c, owner);
+    c.observe_relay_feedback(false, false, 300 * MS);  // BOTH_CLOSED
+    c.observe_relay_feedback(false, true, 301 * MS);
+    CHECK(c.fault_latched());
+
+    // A bypass sample inside the settle window is not yet proof of release.
+    CHECK_FALSE(c.clear_fault(360 * MS));
+    CHECK(last_event(c) == "fault_clear_refused:settling");
+    // A sample AT the settle deadline is (the deadline is outside the window).
+    c.observe_relay_feedback(false, true, 300 * MS + RELAY_RELEASE_SETTLE_US);
+    CHECK(c.clear_fault(300 * MS + RELAY_RELEASE_SETTLE_US));
+    CHECK(last_event(c) == "fault_cleared");
+    CHECK_FALSE(c.fault_latched());
+    CHECK_FALSE(c.clear_fault(360 * MS));
+    CHECK(last_event(c) == "fault_clear_refused:not_latched");
+
+    CHECK(c.acquire(owner, 400 * MS));
+    c.observe_console_bytes(bytes("[hmph:0000]"), 400 * MS);
+    CHECK(c.request_emulate(owner, 400 * MS, true));
+}
+
 // py: test_model_constants_are_the_normative_deadlines
 TEST_CASE("model constants are the normative deadlines") {
     CHECK(MANUAL_LEASE_US == 4'000'000);
+    CHECK(RELAY_RELEASE_SETTLE_US == 50'000);
     CHECK(CONSOLE_FRESH_US == 1'500'000);
     CHECK(TRANSFER_GAP_DEADLINE_US == 1'000'000);
     CHECK(RELAY_FEEDBACK_DEADLINE_US == 10'000);

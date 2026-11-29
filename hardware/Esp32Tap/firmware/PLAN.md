@@ -280,6 +280,28 @@ GPIO sample reports the bypass contact state. A timer tick alone never proves
 the 1 ms feedback interval, and a timer or feedback callback at the exact
 10 ms boundary produces the same fail-closed timeout.
 
+In Proxy, a non-bypass feedback sample latches a fault without moving K1 or
+changing mode (`proxy_feedback_invalid`), with one exception: the release
+settle window. For 50 ms after every RELAY_CMD high-to-low edge (a stop that
+finds K1 energised, or the normal-exit de-assertion), a non-bypass sample in
+Proxy is recorded as `proxy_feedback_settling` and does not latch, because the
+contacts are still releasing (0.7-1.0 ms measured on Rev E board 1; feedback
+is sampled every few ms). The deadline loses: a sample at exactly 50 ms or
+later latches, so a welded contact is still caught within 50 ms of the stop. A
+stop that finds RELAY_CMD already low opens no window, and `BOTH_CLOSED`
+latches inside the window too.
+
+A latched fault is cleared only by an explicit `clear_fault`. Like every
+operation it first advances due deadlines; then it succeeds only in Proxy,
+with the last OBSERVED feedback sample reporting bypass (the unknown feedback
+after a reset refuses), outside the release settle window, and with that
+bypass sample itself taken at or after the settle deadline of the last
+release (a reading cached from before the release, or taken while the
+contacts were still moving, proves nothing). It records `fault_cleared`, or
+`fault_clear_refused:` with `not_proxy`, `feedback_not_bypass`, `settling` or
+`not_latched`, checked in that order. A welded or otherwise non-bypass relay
+therefore stays latched.
+
 The production acceptance test must perform at least 1,000 normal entry/exit
 cycles and observe MOT6 plus actual K1 contacts. It rejects a byte/frame splice
 or order violation. GPIO-only timing is insufficient. Required measured

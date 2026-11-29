@@ -133,6 +133,12 @@ public:
     void set_tread_ok(bool value, int64_t now);
     void set_vbus_present_n(bool level_high);
     void tick(int64_t now);
+    // Clear a latched fault once the relay is proven released (N24).
+    // Advances due safety first; refuses, in order, not_proxy ->
+    // feedback_not_bypass (judged on the last OBSERVED sample, so UNKNOWN
+    // after a reset-class stop refuses) -> settling (a release under 50 ms
+    // ago, or a bypass sample taken before that deadline) -> not_latched.
+    bool clear_fault(int64_t now);
     // FORK EXTENSION — not in safety_model.py (documented in
     // PROVENANCE.md): zero commanded motion without touching mode,
     // lease, relay, or feedback state. Called when EmulationCycle's
@@ -157,6 +163,9 @@ private:
     void finish_feedback_transfer();
     bool qualify_feedback(int64_t now);
     bool enforce_due_safety(int64_t now);
+    bool relay_settling(int64_t now) const;
+    bool feedback_sampled_after_settle() const;
+    void deassert_relay(int64_t now);
     void release_lease(bool log);
     void reset_class_stop(std::string_view reason, int64_t now);
 
@@ -181,6 +190,13 @@ private:
     bool tx_enable_ = false;
     bool usb_pullup_enabled_ = false;
     std::optional<int64_t> last_frame_at_{};
+    // When RELAY_CMD last went high -> low; starts the release settle window.
+    // Survives reset-class stops: the contacts are still moving after a
+    // watchdog stall too.
+    std::optional<int64_t> relay_released_at_{};
+    // When feedback_ was last OBSERVED; empty while it is UNKNOWN. Lets
+    // clear_fault reject a bypass reading cached from before a release.
+    std::optional<int64_t> feedback_observed_at_{};
 
     bool lease_valid_ = false;
     ConnectionIdentity lease_owner_{};

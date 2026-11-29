@@ -513,6 +513,16 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         // sleep that precedes it.
         wdt::feed();
 
+        // KEEP THE APP'S MANUAL LEASE ALIVE while it is connected (bd
+        // precor-9_3x-3yk; the why and the limit are on
+        // `control::keep_http_lease`). Once a second against a 4 s lease, and
+        // before anything below can spend this tick on a flash write. Only the
+        // safety lock is taken, and released before the program lock below.
+        if crate::net::ws::any_client() {
+            let mut g = lock(&ctx.guarded);
+            crate::control::keep_http_lease(&mut g, ctx.clock.now());
+        }
+
         // Program first, then the safety lock — the firmware's one mandatory
         // lock order. The history id is read INSIDE the program hold, so it
         // and the program it describes are one snapshot. Both locks are

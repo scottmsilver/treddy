@@ -470,7 +470,7 @@ bool SafetyController::observe_interframe_gap(int64_t now) {
             emergency_stop("exit_feedback_changed_before_transfer", now);
             return false;
         }
-        relay_cmd_ = false;
+        deassert_relay(now);
         mode_ = SafeMode::EXIT_WAIT_FEEDBACK;
         phase_deadline_ = now + RELAY_FEEDBACK_DEADLINE_US;
         feedback_candidate_since_.reset();
@@ -528,6 +528,7 @@ Feedback SafetyController::observe_relay_feedback(bool nc_high, bool no_high,
     enforce_due_safety(now);
     Feedback feedback = feedback_from_gpio(nc_high, no_high);
     feedback_ = feedback;
+    feedback_observed_at_ = now;
     if (feedback == Feedback::BOTH_CLOSED) {
         fault_latched_ = true;
         emergency_stop("relay_feedback_both_closed", now);
@@ -558,10 +559,59 @@ Feedback SafetyController::observe_relay_feedback(bool nc_high, bool no_high,
         fault_latched_ = true;
         emergency_stop("relay_feedback_invalid", now);
     } else if (mode_ == SafeMode::PROXY && feedback != Feedback::BYPASS) {
-        fault_latched_ = true;
-        push_event("proxy_feedback_invalid");
+        if (relay_settling(now)) {
+            push_event("proxy_feedback_settling");
+        } else {
+            fault_latched_ = true;
+            push_event("proxy_feedback_invalid");
+        }
     }
     return feedback;
+}
+
+bool SafetyController::relay_settling(int64_t now) const {
+    // 0 <= now - released_at < RELAY_RELEASE_SETTLE_US: the exact deadline
+    // is not settling, it loses like every deadline (N7).
+    if (!relay_released_at_.has_value()) return false;
+    int64_t age = now - *relay_released_at_;
+    return age >= 0 && age < RELAY_RELEASE_SETTLE_US;
+}
+
+bool SafetyController::feedback_sampled_after_settle() const {
+    // The current sample was taken at or after the settle deadline of the
+    // last release, not cached from before (or during) it.
+    if (!relay_released_at_.has_value()) return true;
+    return feedback_observed_at_.has_value() &&
+           *feedback_observed_at_ >= *relay_released_at_ + RELAY_RELEASE_SETTLE_US;
+}
+
+void SafetyController::deassert_relay(int64_t now) {
+    // Only a real high -> low edge starts the settle window.
+    if (relay_cmd_) relay_released_at_ = now;
+    relay_cmd_ = false;
+}
+
+bool SafetyController::clear_fault(int64_t now) {
+    if (enforce_due_safety(now)) return false;
+    if (mode_ != SafeMode::PROXY || relay_cmd_ || tx_enable_) {
+        push_event("fault_clear_refused:not_proxy");
+        return false;
+    }
+    if (feedback_ != Feedback::BYPASS) {
+        push_event("fault_clear_refused:feedback_not_bypass");
+        return false;
+    }
+    if (relay_settling(now) || !feedback_sampled_after_settle()) {
+        push_event("fault_clear_refused:settling");
+        return false;
+    }
+    if (!fault_latched_) {
+        push_event("fault_clear_refused:not_latched");
+        return false;
+    }
+    fault_latched_ = false;
+    push_event("fault_cleared");
+    return true;
 }
 
 bool SafetyController::request_normal_exit(
@@ -628,7 +678,7 @@ bool SafetyController::enforce_due_safety(int64_t now) {
             // At the exit-gap deadline, deassert RELAY_CMD immediately;
             // remaining in Emulate is less safe (PLAN normative).
             push_event("exit_gap_timeout");
-            relay_cmd_ = false;
+            deassert_relay(now);
             mode_ = SafeMode::EXIT_WAIT_FEEDBACK;
             phase_deadline_ = now + RELAY_FEEDBACK_DEADLINE_US;
             feedback_candidate_since_.reset();
@@ -660,10 +710,10 @@ void SafetyController::safety_timeout_zero_motion(int64_t now) {
 }
 
 void SafetyController::emergency_stop(std::string_view reason, int64_t now) {
-    (void)now;  // The caller supplies monotonic time for parity and audit.
+    // `now` timestamps the relay de-assertion (starts the settle window).
     speed_tenths_ = 0;
     incline_half_percent_ = 0;
-    relay_cmd_ = false;
+    deassert_relay(now);
     tx_enable_ = false;
     mode_ = SafeMode::PROXY;
     phase_deadline_.reset();
@@ -686,6 +736,7 @@ void SafetyController::reset_class_stop(std::string_view reason, int64_t now) {
     candidate_len_ = 0;
     last_frame_at_.reset();
     feedback_ = Feedback::UNKNOWN;
+    feedback_observed_at_.reset();
     usb_pullup_enabled_ = false;
 }
 

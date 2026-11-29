@@ -199,6 +199,13 @@ impl Pair {
         self.c.tick(now);
         self.check(format!("tick({now})"));
     }
+    fn clear_fault(&mut self, now: i64) {
+        let (rb, cb) = (
+            self.r.clear_fault(Micros::new(now)) as i64,
+            self.c.clear_fault(now) as i64,
+        );
+        self.ret(rb, cb, format!("clear_fault({now})"));
+    }
     fn heartbeat(&mut self, id: &ConnectionIdentity, now: i64) {
         let (t, h, g) = (
             transport_ord(id.transport) as i32,
@@ -377,6 +384,9 @@ fn r2_guided_entry_exit_transfer_differential() {
                     0 => p.emergency("explicit_emergency_stop", now),
                     1 => p.watchdog(now),
                     2 => p.reset("brownout", now),
+                    // precor-9_3x-3yk. Takes one Tick slot, so the RNG stream
+                    // and every other op in these sequences is unchanged.
+                    3 => p.clear_fault(now),
                     _ => p.tick(now),
                 },
             }

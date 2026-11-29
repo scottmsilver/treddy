@@ -43,6 +43,12 @@
 //!     quietly reducing it to a Proxy-only differential again. The floors are
 //!     printed as `D3COVERAGE` lines so the claim is checkable, not asserted.
 //!
+//! `Op::ClearFault` (precor-9_3x-3yk) is in the alphabet of BOTH generators.
+//! The guided one also stages the bench defect directly — a stop with K1
+//! energised, contacts that linger or weld, then clear attempts at ±1 µs of
+//! the 50 ms release settle deadline — and floors the settle/latch outcomes
+//! and every `clear_fault` success/refusal reason.
+//!
 //! `Op::SafetyTimeoutZeroMotion` — the one FORK EXTENSION with no
 //! `safety_model.py` counterpart — was previously a no-op on both sides
 //! (motion is always zero in Proxy, and the method returns early when speed
@@ -77,6 +83,7 @@ enum Op {
     SetTreadOk { v: bool, now: i64 },
     SetVbusPresentN { level_high: bool },
     Tick { now: i64 },
+    ClearFault { now: i64 },
     SafetyTimeoutZeroMotion { now: i64 },
     EmergencyStop { which: usize, now: i64 },
     WatchdogStall { now: i64 },
@@ -117,6 +124,7 @@ fn interesting_time(rng: &mut Rng, base: i64) -> i64 {
         1_000_000, // TRANSFER_GAP_DEADLINE_US
         10_000,    // RELAY_FEEDBACK_DEADLINE_US
         1_000,     // RELAY_FEEDBACK_STABLE_US
+        50_000,    // RELAY_RELEASE_SETTLE_US
         20_000,    // GAP_QUALIFY_US
         200,       // FEEDBACK_POLL_US
         0,
@@ -139,7 +147,7 @@ fn interesting_time(rng: &mut Rng, base: i64) -> i64 {
 fn guided_time(rng: &mut Rng, base: i64) -> i64 {
     const FINE: &[i64] = &[
         0, 1, 199, 200, 201, 999, 1_000, 1_001, 1_200, 5_000, 9_999, 10_000, 10_001, 19_999,
-        20_000, 20_001, 100_000, 200_000, 999_999, 1_000_000, 1_000_001, 1_499_999, 1_500_000,
+        20_000, 20_001, 49_999, 50_000, 50_001, 100_000, 200_000, 999_999, 1_000_000, 1_000_001, 1_499_999, 1_500_000,
         1_500_001, 3_999_999, 4_000_000, 4_000_001,
     ];
     base + *rng.pick(FINE)
@@ -236,6 +244,15 @@ fn gen_guided_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
     });
     now += second;
 
+    // One sequence in four stops RIGHT HERE, while the entry above has most
+    // likely left K1 energised — the only way the release settle window is
+    // reached often, since a stop from inside the random loop below usually
+    // finds the relay already released.
+    if rng.below(4) == 0 {
+        push_release_settle_scenario(rng, &mut ops, &mut now);
+        relay_on = false;
+    }
+
     // --- randomised operation from inside the transfer states ------------
     let mut motion_nonzero = false;
     for _ in 0..n {
@@ -331,6 +348,11 @@ fn gen_guided_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
                         g: g + 1 + rng.below(3) as i64,
                     });
                 }
+                5 => ops.push(Op::ClearFault { now }),
+                6 | 7 => {
+                    push_release_settle_scenario(rng, &mut ops, &mut now);
+                    relay_on = false;
+                }
                 _ => ops.push(Op::Tick { now }),
             },
             _ => ops.push(Op::Connect {
@@ -342,6 +364,48 @@ fn gen_guided_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
 
     }
     ops
+}
+
+/// precor-9_3x-3yk, the bench defect: a stop (with K1 energised when the
+/// caller's state allows it), contacts that linger for a moment before
+/// releasing — or never release (welded) — and then attempts to clear the
+/// fault. Offsets straddle the 50 ms settle deadline at ±1 µs, so
+/// `clear_fault` is compared both where it must refuse (not_proxy / settling /
+/// feedback_not_bypass / not_latched) and where it must succeed.
+fn push_release_settle_scenario(rng: &mut Rng, ops: &mut Vec<Op>, now: &mut i64) {
+    let t0 = *now;
+    // Often emulating here, so this is the not_proxy refusal.
+    ops.push(Op::ClearFault { now: t0 });
+    ops.push(Op::EmergencyStop {
+        which: rng.below(EMERGENCY_REASONS.len()),
+        now: t0,
+    });
+    let lag = *rng.pick(&[0i64, 1, 700, 1_000, 49_999, 50_000, 50_001]);
+    let (nc, no) = if rng.bool() { (true, false) } else { (true, true) };
+    ops.push(Op::ObserveFeedback { nc, no, now: t0 + lag });
+    let released = lag + *rng.pick(&[1_000i64, 2_000, 10_000]);
+    let welded = rng.below(5) == 0;
+    ops.push(Op::ObserveFeedback {
+        nc: welded,
+        no: !welded,
+        now: t0 + released,
+    });
+    let mut at = released;
+    // A clear with only the in-window sample must refuse; a fresh sample at
+    // or after the settle deadline is what proves the release.
+    ops.push(Op::ClearFault { now: t0 + at });
+    for _ in 0..2 {
+        at = at.max(*rng.pick(&[0i64, 1, 49_999, 50_000, 50_001, 100_000]));
+        if rng.bool() {
+            ops.push(Op::ObserveFeedback {
+                nc: welded,
+                no: !welded,
+                now: t0 + at,
+            });
+        }
+        ops.push(Op::ClearFault { now: t0 + at });
+    }
+    *now = t0 + at;
 }
 
 fn gen_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
@@ -409,6 +473,7 @@ fn gen_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
                     which: rng.below(RESET_REASONS.len()),
                     now,
                 },
+                4 => Op::ClearFault { now },
                 _ => Op::Tick { now },
             },
             _ => Op::Tick { now },
@@ -569,6 +634,10 @@ fn step(r: &mut SafetyController, c: &mut CppController, op: &Op) -> Result<(), 
             c.tick(now);
             (0, 0)
         }
+        Op::ClearFault { now } => (
+            r.clear_fault(Micros::new(now)) as i64,
+            c.clear_fault(now) as i64,
+        ),
         Op::SafetyTimeoutZeroMotion { now } => {
             // `safety_timeout_zero_motion` is the ONE fork extension with no
             // `safety_model.py` counterpart (PROVENANCE deviation 4), so the
@@ -652,7 +721,24 @@ struct Coverage {
     timeout_zero_with_motion: u64,
     /// Feedback observations taken while a transfer deadline was armed.
     feedback_in_transfer: u64,
+    /// PROXY feedback samples tolerated inside the release settle window.
+    feedback_settling: u64,
+    /// PROXY feedback samples that latched `proxy_feedback_invalid`.
+    feedback_invalid: u64,
+    /// `clear_fault` calls that cleared a latch.
+    clear_fault_ok: u64,
+    /// `clear_fault` refusals, by reason: not_proxy, feedback_not_bypass,
+    /// settling, not_latched, and "deadline" (a due deadline fired first).
+    clear_fault_refused: [u64; 5],
 }
+
+const CLEAR_REFUSALS: [&str; 5] = [
+    "fault_clear_refused:not_proxy",
+    "fault_clear_refused:feedback_not_bypass",
+    "fault_clear_refused:settling",
+    "fault_clear_refused:not_latched",
+    "deadline",
+];
 
 impl Coverage {
     fn observe(&mut self, r: &SafetyController) {
@@ -693,6 +779,15 @@ impl Coverage {
             "D3COVERAGE[{label}] feedback_samples_in_transfer = {}",
             self.feedback_in_transfer
         );
+        println!("D3COVERAGE[{label}] proxy_feedback_settling = {}", self.feedback_settling);
+        println!("D3COVERAGE[{label}] proxy_feedback_invalid = {}", self.feedback_invalid);
+        println!("D3COVERAGE[{label}] clear_fault_ok = {}", self.clear_fault_ok);
+        for (i, n) in CLEAR_REFUSALS.iter().enumerate() {
+            println!(
+                "D3COVERAGE[{label}] clear_fault_refused {n} = {}",
+                self.clear_fault_refused[i]
+            );
+        }
     }
 }
 
@@ -711,8 +806,30 @@ fn replay_covered(ops: &[Op], cov: &mut Coverage) -> Option<(usize, String)> {
         {
             cov.feedback_in_transfer += 1;
         }
+        let before_events = r.event_count();
         if let Err(msg) = step(&mut r, &mut c, op) {
             return Some((i, msg));
+        }
+        let last = if r.event_count() > before_events {
+            r.event_at(r.event_count() - 1).unwrap_or("")
+        } else {
+            ""
+        };
+        if matches!(op, Op::ObserveFeedback { .. }) {
+            match last {
+                "proxy_feedback_settling" => cov.feedback_settling += 1,
+                "proxy_feedback_invalid" => cov.feedback_invalid += 1,
+                _ => {}
+            }
+        }
+        if matches!(op, Op::ClearFault { .. }) {
+            if last == "fault_cleared" {
+                cov.clear_fault_ok += 1;
+            } else if let Some(k) = CLEAR_REFUSALS.iter().position(|n| *n == last) {
+                cov.clear_fault_refused[k] += 1;
+            } else {
+                cov.clear_fault_refused[4] += 1;
+            }
         }
         let after_mode = r.mode();
         if before_mode != SafeMode::Emulating && after_mode == SafeMode::Emulating {
@@ -870,6 +987,32 @@ fn d3_guided_safety_transfer_sequences_match_cpp() {
          differential is its only cross-check and a no-op call is not coverage",
         cov.timeout_zero_with_motion
     );
+    // precor-9_3x-3yk: the release settle window and `clear_fault` must be
+    // compared on BOTH sides of the 50 ms deadline, and `clear_fault` must be
+    // seen both succeeding and refusing for every reason.
+    assert!(
+        cov.feedback_settling >= 100,
+        "only {} feedback samples landed inside a release settle window",
+        cov.feedback_settling
+    );
+    assert!(
+        cov.feedback_invalid >= 100,
+        "only {} PROXY feedback samples latched proxy_feedback_invalid",
+        cov.feedback_invalid
+    );
+    assert!(
+        cov.clear_fault_ok >= 100,
+        "clear_fault succeeded only {} times",
+        cov.clear_fault_ok
+    );
+    for (i, floor) in [50u64, 100, 50, 100].iter().enumerate() {
+        assert!(
+            cov.clear_fault_refused[i] >= *floor,
+            "clear_fault refusal {} reached only {} times",
+            CLEAR_REFUSALS[i],
+            cov.clear_fault_refused[i]
+        );
+    }
 }
 
 /// Documents — as an executable measurement, not a claim — that the ORIGINAL

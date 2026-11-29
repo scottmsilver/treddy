@@ -272,6 +272,41 @@ fn command_as(
     Ok(())
 }
 
+/// Keep the HTTP surface's lease alive while the app is connected.
+///
+/// A manual command holds the belt under `LeaseExpiry::Manual(now + 4 s)`,
+/// renewed by an accepted command or by `heartbeat()`. The app sends neither
+/// while a user walks, so on the real treadmill one `POST /api/speed` ran the
+/// belt for ~4.5 s and dropped to Proxy (bd precor-9_3x-3yk). The owner's
+/// decision: the device renews the lease itself, once a second, for as long
+/// as at least one `/ws` client is connected (net/session.rs). The app holds
+/// `/ws` open for its whole life, so the belt keeps running while it is there
+/// and stops within the 4 s lease once every app connection has closed.
+///
+/// HONEST LIMIT: "connected" is the device's view of the socket. A tablet that
+/// vanishes without closing it (power loss, out of range) keeps the socket
+/// open until a send to it times out, and until then the lease is renewed: no
+/// worse than the Pi, whose server heartbeats `treadmill_io` regardless of any
+/// app. The console, a Stop and the emulate cycle's 3-hour cap still apply.
+///
+/// Only an HTTP owner that holds the lease RIGHT NOW is renewed: nothing here
+/// can mint, take or extend a lease somebody else owns. Returns whether a
+/// lease was renewed.
+pub fn keep_http_lease(g: &mut Guarded, now: Micros) -> bool {
+    let Some(id) = owner(g, Surface::Http).identity() else {
+        return false;
+    };
+    if g.controller.owner() != Some(id) {
+        return false;
+    }
+    let renewed = g.controller.heartbeat(&id, now);
+    // `heartbeat` advances every due deadline before it renews (N7), and a
+    // deadline that fired may have stopped the belt: the outputs follow the
+    // controller here exactly as they do after every command.
+    g.apply_outputs();
+    renewed
+}
+
 /// Give the belt back: PLAN normal exit (zero frame, gap, relay off, TX off,
 /// lease released) when emulating, a plain lease drop when not.
 ///

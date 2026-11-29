@@ -25,6 +25,12 @@ pub const RELAY_FEEDBACK_DEADLINE_US: Micros = Micros::new(10_000);
 /// `relay_feedback_stable_seconds = 0.001` — `Controller.RELAY_FEEDBACK_STABLE_SECONDS`.
 pub const RELAY_FEEDBACK_STABLE_US: Micros = Micros::new(1_000);
 
+/// `Controller.RELAY_RELEASE_SETTLE_SECONDS = 0.050`. After RELAY_CMD is
+/// de-asserted the K1 contacts take ~1 ms to release (measured 0.7-1.0 ms on
+/// Rev E); a non-bypass sample in PROXY inside this window is the contacts
+/// still moving, not a fault. At or after it the contact is welded (N24).
+pub const RELAY_RELEASE_SETTLE_US: Micros = Micros::new(50_000);
+
 // --- Bench-gate constants -------------------------------------------------
 //
 // These five are ASSERTED BY THE TESTS AND USED NOWHERE in the controller —

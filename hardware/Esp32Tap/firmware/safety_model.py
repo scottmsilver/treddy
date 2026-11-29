@@ -112,6 +112,11 @@ class Controller:
     TRANSFER_GAP_DEADLINE_SECONDS = 1.0
     RELAY_FEEDBACK_DEADLINE_SECONDS = 0.010
     RELAY_FEEDBACK_STABLE_SECONDS = 0.001
+    # After RELAY_CMD is de-asserted the K1 contacts take ~1 ms to release
+    # (measured 0.7-1.0 ms on Rev E). A non-bypass sample in PROXY inside this
+    # window is the contacts still moving, not a fault; at or after it the
+    # contact is welded and latches (N24).
+    RELAY_RELEASE_SETTLE_SECONDS = 0.050
     WDT_SECONDS = 2.0
     TREAD_OK_TO_NC_MAX_SECONDS = 0.010
     SOFTWARE_TO_NC_MAX_SECONDS = 0.250
@@ -142,6 +147,8 @@ class Controller:
         self._console_candidate = bytearray()
         self._phase_deadline: float | None = None
         self._feedback_candidate_since: float | None = None
+        self._relay_released_at: float | None = None
+        self._feedback_observed_at: float | None = None
 
     @property
     def owner(self) -> ConnectionIdentity | None:
@@ -414,7 +421,7 @@ class Controller:
                     now=now,
                 )
                 return False
-            self.relay_cmd = False
+            self._deassert_relay(now=now)
             self.mode = Mode.EXIT_WAIT_FEEDBACK
             self._phase_deadline = now + self.RELAY_FEEDBACK_DEADLINE_SECONDS
             self._feedback_candidate_since = None
@@ -479,6 +486,7 @@ class Controller:
         self._enforce_due_safety(now=now)
         feedback = Feedback.from_gpio(nc_high, no_high)
         self.feedback = feedback
+        self._feedback_observed_at = now
         if feedback is Feedback.BOTH_CLOSED:
             self.fault_latched = True
             self.emergency_stop(
@@ -513,9 +521,79 @@ class Controller:
             self.fault_latched = True
             self.emergency_stop(reason="relay_feedback_invalid", now=now)
         elif self.mode is Mode.PROXY and feedback is not Feedback.BYPASS:
-            self.fault_latched = True
-            self.events.append("proxy_feedback_invalid")
+            if self._relay_settling(now):
+                self.events.append("proxy_feedback_settling")
+            else:
+                self.fault_latched = True
+                self.events.append("proxy_feedback_invalid")
         return feedback
+
+    def _relay_settling(self, now: float) -> bool:
+        """Inside RELAY_RELEASE_SETTLE of the last RELAY_CMD de-assertion.
+
+        The exact deadline is NOT settling: it loses, like every deadline (N7).
+        """
+
+        released = self._relay_released_at
+        return (
+            released is not None
+            and released - self._TIME_EPSILON <= now
+            and now < released
+            + self.RELAY_RELEASE_SETTLE_SECONDS
+            - self._TIME_EPSILON
+        )
+
+    def _feedback_sampled_after_settle(self) -> bool:
+        """The current feedback sample was taken at or after the settle
+        deadline of the last release, so it reflects the released contacts
+        rather than a reading cached from before (or during) the release."""
+
+        released = self._relay_released_at
+        if released is None:
+            return True
+        observed = self._feedback_observed_at
+        return (
+            observed is not None
+            and observed
+            >= released
+            + self.RELAY_RELEASE_SETTLE_SECONDS
+            - self._TIME_EPSILON
+        )
+
+    def clear_fault(self, *, now: float) -> bool:
+        """Clear a latched fault once the relay is proven released (N24).
+
+        Requires PROXY, an OBSERVED bypass sample (UNKNOWN after a reset-class
+        stop refuses) taken at or after the settle deadline of the last relay
+        release, and no release still settling. A bypass reading cached from
+        before the release proves nothing, and a welded or otherwise
+        non-bypass relay stays latched.
+        """
+
+        if self._enforce_due_safety(now=now):
+            return False
+        if (
+            self.mode is not Mode.PROXY
+            or self.relay_cmd
+            or self.tx_enable
+        ):
+            self.events.append("fault_clear_refused:not_proxy")
+            return False
+        if self.feedback is not Feedback.BYPASS:
+            self.events.append("fault_clear_refused:feedback_not_bypass")
+            return False
+        if (
+            self._relay_settling(now)
+            or not self._feedback_sampled_after_settle()
+        ):
+            self.events.append("fault_clear_refused:settling")
+            return False
+        if not self.fault_latched:
+            self.events.append("fault_clear_refused:not_latched")
+            return False
+        self.fault_latched = False
+        self.events.append("fault_cleared")
+        return True
 
     def request_normal_exit(
         self,
@@ -598,7 +676,7 @@ class Controller:
             return True
         elif self.mode is Mode.EXIT_WAIT_GAP:
             self.events.append("exit_gap_timeout")
-            self.relay_cmd = False
+            self._deassert_relay(now=now)
             self.mode = Mode.EXIT_WAIT_FEEDBACK
             self._phase_deadline = now + self.RELAY_FEEDBACK_DEADLINE_SECONDS
             self._feedback_candidate_since = None
@@ -618,11 +696,17 @@ class Controller:
         if log:
             self.events.append("lease_released")
 
+    def _deassert_relay(self, *, now: float) -> None:
+        """Drop RELAY_CMD, starting the release settle window on a real edge."""
+
+        if self.relay_cmd:
+            self._relay_released_at = now
+        self.relay_cmd = False
+
     def emergency_stop(self, *, reason: str, now: float) -> None:
-        del now  # The caller supplies monotonic time for parity and audit.
         self.speed_tenths = 0
         self.incline_half_percent = 0
-        self.relay_cmd = False
+        self._deassert_relay(now=now)
         self.tx_enable = False
         self.mode = Mode.PROXY
         self._phase_deadline = None
@@ -642,6 +726,7 @@ class Controller:
         self._console_candidate.clear()
         self.last_complete_console_frame_at = None
         self.feedback = Feedback.UNKNOWN
+        self._feedback_observed_at = None
         self.usb_pullup_enabled = False
 
 

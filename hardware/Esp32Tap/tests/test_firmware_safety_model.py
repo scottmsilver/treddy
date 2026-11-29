@@ -1011,8 +1011,139 @@ def test_reset_requires_an_actual_bypass_feedback_sample_before_entry() -> None:
     )
 
 
+def _feedback(controller: Controller, nc: bool, no: bool, now: float):
+    return controller.observe_relay_feedback(nc_high=nc, no_high=no, now=now)
+
+
+# Measured on the real treadmill (Rev E board 1): a lease-expiry emergency stop
+# de-asserts RELAY_CMD correctly, but the contacts take ~1 ms to release, so the
+# next feedback sample still reads EMULATE. Before the settle window that sample
+# latched proxy_feedback_invalid, permanently disabling emulate.
+def test_relay_release_settle_does_not_latch_a_lingering_contact() -> None:
+    owner = identity()
+    controller = connected_controller(owner)
+    enter_emulate(controller, owner)
+    for t in (1.0, 2.0, 3.0, 3.9):
+        controller.observe_console_bytes(b"[loop:5550]", now=t)
+
+    controller.tick(now=4.0)  # the manual lease expires
+    assert controller.events[-1] == "emergency:lease_expired"
+    assert controller.mode is Mode.PROXY
+    assert not controller.relay_cmd
+
+    # The contacts have not physically released yet.
+    assert _feedback(controller, True, False, 4.0) is Feedback.EMULATE
+    assert not controller.fault_latched
+    assert controller.events[-1] == "proxy_feedback_settling"
+    assert _feedback(controller, True, True, 4.0005) is Feedback.BOTH_OPEN
+    assert not controller.fault_latched
+    assert controller.events[-1] == "proxy_feedback_settling"
+    assert _feedback(controller, False, True, 4.001) is Feedback.BYPASS
+    assert not controller.fault_latched
+
+    # Emulate is still available to the user.
+    assert controller.acquire(owner, now=4.2)
+    assert controller.request_emulate(owner, now=4.2, uart_idle_low=True)
+
+
+def test_relay_release_settle_deadline_latches_a_welded_contact() -> None:
+    owner = identity()
+    controller = connected_controller(owner)
+    enter_emulate(controller, owner)
+    controller.emergency_stop(reason="explicit_emergency_stop", now=0.5)
+    settle = Controller.RELAY_RELEASE_SETTLE_SECONDS
+
+    _feedback(controller, True, False, 0.5 + settle - 0.000001)
+    assert not controller.fault_latched
+    assert controller.events[-1] == "proxy_feedback_settling"
+    # The exact settle deadline LOSES (N7): a contact still reading EMULATE
+    # 50 ms after de-assertion is welded.
+    _feedback(controller, True, False, 0.5 + settle)
+    assert controller.fault_latched
+    assert controller.events[-1] == "proxy_feedback_invalid"
+
+    # No de-assertion, no window: an emergency stop that found the relay
+    # already released does not excuse a non-bypass contact.
+    other = connected_controller(owner)
+    other.emergency_stop(reason="explicit_emergency_stop", now=0.5)
+    _feedback(other, True, False, 0.5)
+    assert other.fault_latched
+    assert other.events[-1] == "proxy_feedback_invalid"
+
+
+def test_clear_fault_refuses_until_proxy_bypass_and_settled() -> None:
+    owner = identity()
+    controller = connected_controller(owner)
+    enter_emulate(controller, owner)
+    settle = Controller.RELAY_RELEASE_SETTLE_SECONDS
+
+    assert not controller.clear_fault(now=0.2)
+    assert controller.events[-1] == "fault_clear_refused:not_proxy"
+    assert controller.mode is Mode.EMULATING
+
+    _feedback(controller, False, False, 0.3)  # BOTH_CLOSED: latch + release
+    assert controller.fault_latched
+    assert not controller.clear_fault(now=0.31)
+    assert controller.events[-1] == "fault_clear_refused:feedback_not_bypass"
+    _feedback(controller, False, True, 0.32)
+    assert not controller.clear_fault(now=0.3 + settle - 0.000001)
+    assert controller.events[-1] == "fault_clear_refused:settling"
+    assert controller.fault_latched
+
+    # A welded contact keeps the latch.
+    _feedback(controller, True, False, 0.4)
+    assert not controller.clear_fault(now=0.45)
+    assert controller.events[-1] == "fault_clear_refused:feedback_not_bypass"
+    assert controller.fault_latched
+
+    # After a reset-class stop the feedback is UNKNOWN until sampled.
+    controller.reset(now=0.5)
+    assert not controller.clear_fault(now=0.6)
+    assert controller.events[-1] == "fault_clear_refused:feedback_not_bypass"
+    assert controller.fault_latched
+
+    # A BYPASS sample from BEFORE the release proves nothing: here the entry
+    # feedback times out with no sample at all after K1 was energised.
+    stale = connected_controller(owner)  # BYPASS sampled at t=0
+    stale.observe_console_bytes(b"[hmph:0000]", now=0.0)
+    assert stale.request_emulate(owner, now=0.0, uart_idle_low=True)
+    assert stale.observe_interframe_gap(now=0.1)
+    stale.tick(now=0.11)  # entry_feedback_timeout: latch + release at 110 ms
+    assert stale.fault_latched
+    assert stale.feedback is Feedback.BYPASS  # the stale t=0 sample
+    assert not stale.clear_fault(now=0.11 + settle)
+    assert stale.events[-1] == "fault_clear_refused:settling"
+    assert stale.fault_latched
+
+
+def test_clear_fault_after_settled_bypass_restores_emulate_entry() -> None:
+    owner = identity()
+    controller = connected_controller(owner)
+    enter_emulate(controller, owner)
+    _feedback(controller, False, False, 0.3)  # BOTH_CLOSED
+    _feedback(controller, False, True, 0.301)
+    assert controller.fault_latched
+
+    # A bypass sample inside the settle window is not yet proof of release.
+    assert not controller.clear_fault(now=0.36)
+    assert controller.events[-1] == "fault_clear_refused:settling"
+    # A sample AT the settle deadline is (the deadline is outside the window).
+    deadline = 0.3 + Controller.RELAY_RELEASE_SETTLE_SECONDS
+    _feedback(controller, False, True, deadline)
+    assert controller.clear_fault(now=deadline)
+    assert controller.events[-1] == "fault_cleared"
+    assert not controller.fault_latched
+    assert not controller.clear_fault(now=0.36)
+    assert controller.events[-1] == "fault_clear_refused:not_latched"
+
+    assert controller.acquire(owner, now=0.4)
+    controller.observe_console_bytes(b"[hmph:0000]", now=0.4)
+    assert controller.request_emulate(owner, now=0.4, uart_idle_low=True)
+
+
 def test_model_constants_are_the_normative_deadlines() -> None:
     assert Controller.MANUAL_LEASE_SECONDS == 4.0
+    assert Controller.RELAY_RELEASE_SETTLE_SECONDS == 0.050
     assert Controller.CONSOLE_FRESH_SECONDS == 1.5
     assert Controller.TRANSFER_GAP_DEADLINE_SECONDS == 1.0
     assert Controller.RELAY_FEEDBACK_DEADLINE_SECONDS == 0.010

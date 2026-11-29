@@ -46,6 +46,8 @@ INSN = re.compile(r"^\s*([0-9a-f]+):\s")
 # that happens to fall inside a function is not a reference to it.
 TRANSFER = re.compile(r"\b(call\w*|j|b\w+)\s+(?:\w+,\s*)*[0-9a-f]+ <([^>+]+)(\+0x[0-9a-f]+)?>")
 L32R = re.compile(r"\bl32r\s+\w+,\s*([0-9a-f]+)\b")
+# objdump's label for bytes that precede every symbol in their section.
+UNOWNED = re.compile(r".+-0x[0-9a-f]+")
 
 
 def symbols(disassembly: str) -> dict[str, int]:
@@ -60,7 +62,9 @@ def references(disassembly: str, words: dict[int, list[int]], suspect: list[str]
     into the MIDDLE of a guarded one is not counted but appended to `suspect`:
     windowed Xtensa code cannot enter a function past its `entry`, so on a real
     image that is data that objdump decoded as an instruction (board 1's
-    bring-up image has one inside mbedTLS gcm_gen_table).
+    bring-up image has one inside mbedTLS gcm_gen_table). The same holds for a
+    mid-function CALL decoded from bytes no function symbol covers (the IRAM
+    literal pool); a mid-function call from a named function still counts.
     """
     addresses = symbols(disassembly)
     targets = {name: addresses[name] for name in (*ALLOWED, WRAP) if name in addresses}
@@ -80,7 +84,13 @@ def references(disassembly: str, words: dict[int, list[int]], suspect: list[str]
         if m := TRANSFER.search(line):
             op, named, offset = m.groups()
             if named in found and named != current:
-                if op.startswith("call") or not offset:
+                # A call into the middle from a NAMED function is counted (it
+                # is code). From bytes no function symbol covers (objdump's
+                # `<next_symbol-0x...>` label, e.g. the IRAM literal pool before
+                # the first function), a mid-function "call" is data decoded as
+                # an instruction: reviewed, like a mid-function jump.
+                unowned = UNOWNED.fullmatch(current) is not None
+                if (op.startswith("call") and not (offset and unowned)) or not offset:
                     found[named].add(current)
                 elif suspect is not None:
                     suspect.append(f"{current}: {line.strip()}")

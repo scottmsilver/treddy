@@ -104,6 +104,22 @@ def test_a_call_into_the_middle_of_the_function_is_a_caller() -> None:
     assert problems(add(PACED, "erase_mid", "call8\t4200b57c <esp_partition_erase_range+0x4>"))
 
 
+def test_a_mid_function_call_decoded_from_unsymbolled_bytes_is_reported_not_counted() -> None:
+    # The safety-integration hw image: the IRAM literal pool between
+    # `_iram_text_start` and the first function symbol (`ipc_task`) has no
+    # function symbol, so objdump labels it `ipc_task-0xf24` and decodes its
+    # words as instructions; one decoded as `call12 <esp_flash_erase_region+0x34>`.
+    # A windowed call cannot land past `entry`, and no function owns the bytes.
+    suspect: list[str] = []
+    image = add(PACED, "ipc_task-0xf24", "call12\t4200c034 <esp_flash_erase_region+0x34>")
+    found = check_flash_pace.references(image, {}, suspect)
+    assert check_flash_pace.check(found) == [] and len(suspect) == 1 and "ipc_task-0xf24" in suspect[0]
+
+
+def test_an_entry_call_from_unsymbolled_bytes_is_still_a_caller() -> None:
+    assert problems(add(PACED, "ipc_task-0xf24", "call8\t4200c000 <esp_flash_erase_region>"))
+
+
 def test_a_long_call_through_a_literal_is_credited_to_its_loader() -> None:
     image = add(PACED, "erase_long", "l32r\ta8, 42029ff0 <_stext+0x1ff0>\n42030013:\tcallx8\ta8")
     found = problems(image, {REAL_AT: [0x42029FF0]})

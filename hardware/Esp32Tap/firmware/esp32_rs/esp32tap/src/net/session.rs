@@ -565,10 +565,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
     // The previous tick's belt speed and safety counters, for `safety_cut`.
     let mut prev_speed = 0i32;
     let mut prev_paused = false;
-    let (mut prev_stops, mut prev_crit) = {
-        let g = lock(&ctx.guarded);
-        (g.stop_events, g.controller.critical_event_count())
-    };
+    let mut prev_crit = lock(&ctx.guarded).controller.critical_event_count();
 
     loop {
         wdt::feed();
@@ -625,21 +622,19 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             )
         };
         let now = ctx.clock.now();
-        let (speed_tenths, incline_half, stops, crit, fault) = {
+        let (speed_tenths, incline_half, crit, fault) = {
             let g = lock(&ctx.guarded);
             (
                 g.controller.speed_tenths().get(),
                 g.controller.incline_half_percent().get(),
-                g.stop_events,
                 g.controller.critical_event_count(),
                 g.controller.fault_latched(),
             )
         };
         let dt_ms = ((now - last_now).get() / 1000).clamp(0, u32::MAX as i64) as u32;
         last_now = now;
-        let cut = metrics::safety_cut(prev_speed, speed_tenths, stops != prev_stops, crit != prev_crit, fault);
+        let cut = metrics::safety_cut(prev_speed, speed_tenths, crit != prev_crit, fault);
         prev_speed = speed_tenths;
-        prev_stops = stops;
         prev_crit = crit;
 
         let moving = speed_tenths > 0;

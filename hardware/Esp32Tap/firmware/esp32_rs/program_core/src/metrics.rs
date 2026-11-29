@@ -144,19 +144,22 @@ pub const fn session_live(moving: bool, running: bool) -> bool {
 /// The Pi ends a session `disconnect` when its client goes away. This device's
 /// equivalent is the owner going away under a moving belt: a latched fault,
 /// stale console, emergency stop or lease loss. Those show up as the safety
-/// controller's critical-event count moving while NO user stop was recorded
-/// (`stop_moved` is false) and the belt dropping to zero (or a fault being
-/// latched). A normal Stop moves the stop count and so never matches.
+/// controller's critical-event count moving while the belt drops to zero (or a
+/// fault being latched).
+///
+/// THE USER-STOP COUNT IS DELIBERATELY NOT A VETO. The program machinery
+/// answers an emergency by releasing the belt, which moves the stop count in
+/// the same sampling window as the safety record (QEMU: a stale console under
+/// a running program was recorded `user_stop` while that count vetoed). A plain
+/// user Stop records NO critical event ("a normal-exit Stop records no
+/// emergency", `control::StopEpoch`), so the critical count alone separates the
+/// two.
 pub const fn safety_cut(
     prev_speed_tenths: i32,
     speed_tenths: i32,
-    stop_moved: bool,
     safety_moved: bool,
     fault_latched: bool,
 ) -> bool {
-    if stop_moved {
-        return false;
-    }
     fault_latched || (safety_moved && prev_speed_tenths > 0 && speed_tenths <= 0)
 }
 
@@ -275,13 +278,14 @@ mod tests {
         assert_eq!(end_reason(true, true), EndReason::ProgramComplete);
         assert_eq!(end_reason(false, true), EndReason::Disconnect);
         assert_eq!(end_reason(false, false), EndReason::UserStop);
-        // An owner loss cutting a moving belt, with no user stop recorded.
-        assert!(safety_cut(30, 0, false, true, false));
-        // A user Stop moves the stop count and is never a cut.
-        assert!(!safety_cut(30, 0, true, true, false));
+        // An owner loss cutting a moving belt. The stop count moving in the
+        // same window (the program releasing the belt) is not an input.
+        assert!(safety_cut(30, 0, true, false));
+        // A plain user Stop records no critical event: not a cut.
+        assert!(!safety_cut(30, 0, false, false));
         // A latched fault is a cut even with the belt already at zero.
-        assert!(safety_cut(0, 0, false, false, true));
+        assert!(safety_cut(0, 0, false, true));
         // A critical event that did not stop a moving belt is not one.
-        assert!(!safety_cut(30, 30, false, true, false));
+        assert!(!safety_cut(30, 30, true, false));
     }
 }

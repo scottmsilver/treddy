@@ -17,15 +17,13 @@ each:
 * `GET /api/session` exists (A4) and has the `session` frame's shape.
 
 Every wait is on a frame or a guest-observed fact. The one timing bound, the
-push latency, is deliberately a MEDIAN of several samples against a tick of
-1 s: a push that really happens on demand answers in tens of milliseconds, a
-push that waits for the tick answers in 0-1000 ms uniformly.
+push cadence, is a count over several samples against the recorder's 1 s
+tick; see that test.
 """
 
 from __future__ import annotations
 
 import json
-import statistics
 import sys
 import time
 import urllib.error
@@ -131,24 +129,94 @@ def test_pause_and_resume_are_one_session(qemu):
     s.stop_pacer()
 
 
+class Reader:
+    """Reads a WsClient on a thread, stamping each frame at ARRIVAL.
+
+    The main thread is busy with HTTP requests (each a fresh TLS session, which
+    takes the better part of a second on QEMU); stamping frames when the test
+    gets round to reading them would invent gaps.
+    """
+
+    def __init__(self, ws):
+        import threading
+
+        self.ws = ws
+        self.frames = []  # (monotonic, frame)
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._run, daemon=True)
+        self._t.start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                f = self.ws.frame(timeout=0.5)
+            except TimeoutError:
+                continue
+            except Exception:
+                return
+            if f is None:
+                return
+            self.frames.append((time.monotonic(), f))
+
+    def stop(self):
+        self._stop.set()
+        self._t.join(timeout=5)
+
+    def stamps(self, kind, lo, hi):
+        return [t for t, f in list(self.frames) if f.get("type") == kind and lo <= t <= hi]
+
+
 def test_a_state_change_is_pushed_at_once_not_on_the_next_tick(qemu):
+    """A change-triggered push is OFF the recorder's 1 s cadence.
+
+    Not measured as a latency: every request here opens a fresh TLS session,
+    which on QEMU costs more than half a second by itself and would drown the
+    signal. Instead: the recorder's tick makes `program` frames arrive exactly
+    1 s apart, so a push caused by the request splits one interval in two and
+    leaves a gap well under 1 s. Without the push every gap is the tick's.
+
+    Pushes are spaced >= 300 ms from the previous one (a held button must not
+    keep a socket inside one TLS phase), so a change landing in that window is
+    delivered by the next tick instead; hence "most", not "all", of 8.
+    """
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
         ws.frame(timeout=20)
         http(s, "POST", "/api/program/start", PROGRAM)
         wait_frame(ws, "program", lambda f: f["running"] and not f["paused"], 30)
-        latencies = []
-        want_paused = True
-        for _ in range(5):
-            ws.collect(1.3)  # drain, and move off the tick edge
-            t0 = time.monotonic()
-            st, _b = http(s, "POST", "/api/program/pause")
-            assert st == 200
-            wait_frame(ws, "program", lambda f, w=want_paused: f["paused"] is w, 5)
-            latencies.append(time.monotonic() - t0)
-            want_paused = not want_paused
-        med = statistics.median(latencies)
-        assert med < 0.25, f"pause reached /ws a median {med:.2f}s late (tick-bound?): {latencies}"
+        rd = Reader(ws)
+        try:
+            off_cadence = 0
+            want_paused = True
+            for _ in range(8):
+                time.sleep(1.3)  # land at a different tick phase each time (cadence only)
+                t0 = time.monotonic()
+                st, _b = http(s, "POST", "/api/program/pause")
+                assert st == 200
+                t1 = time.monotonic()
+                deadline = t1 + 3
+                while time.monotonic() < deadline and not any(
+                    f.get("type") == "program" and f["paused"] is want_paused and t >= t0
+                    for t, f in list(rd.frames)
+                ):
+                    time.sleep(0.05)
+                else:
+                    assert any(
+                        f.get("type") == "program" and f["paused"] is want_paused and t >= t0
+                        for t, f in list(rd.frames)
+                    ), "the new paused state never reached /ws"
+                time.sleep(1.2)
+                stamps = rd.stamps("program", t0 - 1.5, t1 + 1.2)
+                gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+                if gaps and min(gaps) < 0.6:
+                    off_cadence += 1
+                want_paused = not want_paused
+        finally:
+            rd.stop()
+        assert off_cadence >= 3, (
+            f"only {off_cadence}/8 pauses produced an off-cadence /ws push: "
+            "the app would see a button a whole tick late"
+        )
         http(s, "POST", "/api/program/stop")
     s.stop_pacer()
 

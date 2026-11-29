@@ -26,7 +26,7 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
         "got_ip" => {
             let rc = post_got_ip();
             if rc == sys::ESP_OK {
-                qt!("QTOK got_ip");
+                qt!("QTOK got_ip rc=0");
             } else {
                 qt!("QTERR got_ip rc={}", rc);
             }

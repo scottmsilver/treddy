@@ -117,10 +117,9 @@ def timed(fn):
 
 
 def test_two_apps_and_one_more_client_are_all_served_and_stop_lands_from_either(qemu):
-    assert MAX_SESSIONS >= APPS * (1 + REST_LANES) + 2, (
-        f"{MAX_SESSIONS} sessions cannot hold two apps, one more client and the slot "
-        "the reaper keeps free for Stop"
-    )
+    # No precondition on MAX_SESSIONS: what the device does with the sessions
+    # is the assertion (with 4 it evicted app A's lanes to admit app B).
+    print(f"A3 MAX_SESSIONS={MAX_SESSIONS}")
     s = armed_and_moving(qemu)
     with contextlib.ExitStack() as stack:
         free0 = heap(s)

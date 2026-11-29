@@ -188,7 +188,7 @@ bool SafetyController::connect(const ConnectionIdentity& connection) {
     if (lease_valid_ && lease_owner_.same_connection(connection) &&
         lease_owner_.generation < connection.generation) {
         // Model: self.emergency_stop(reason="owner_superseded", now=0.0)
-        emergency_stop("owner_superseded", 0);
+        lose_owner("owner_superseded", 0);
     }
     if (active_count_ >= MAX_ACTIVE_CONNECTIONS ||
         !set_highest_generation(connection)) {
@@ -236,7 +236,7 @@ bool SafetyController::expire_manual_lease(int64_t now) {
     if (!lease_valid_ || !lease_expires_valid_ || now < lease_expires_at_) {
         return false;
     }
-    emergency_stop("lease_expired", now);
+    lose_owner("lease_expired", now);
     return true;
 }
 
@@ -298,7 +298,7 @@ bool SafetyController::disconnect(const ConnectionIdentity& connection,
         push_event("ignored_non_owner_disconnect");
         return false;
     }
-    emergency_stop("owner_disconnect", now);
+    lose_owner("owner_disconnect", now);
     return true;
 }
 
@@ -330,7 +330,7 @@ bool SafetyController::disconnect_transport(Transport transport, int64_t now) {
     int len = 0;
     len = append_bounded(dst, len, transport_lower(transport));
     len = append_bounded(dst, len, "_disconnect");
-    emergency_stop(std::string_view(buf.data(), static_cast<size_t>(len)), now);
+    lose_owner(std::string_view(buf.data(), static_cast<size_t>(len)), now);
     return true;
 }
 
@@ -689,6 +689,13 @@ void SafetyController::set_tread_ok(bool value, int64_t now) {
     }
 }
 
+bool SafetyController::console_takeover(int64_t now) {
+    if (enforce_due_safety(now)) return false;
+    if (mode_ == SafeMode::PROXY && !relay_cmd_ && !tx_enable_) return false;
+    emergency_stop("console_takeover", now);
+    return true;
+}
+
 void SafetyController::set_vbus_present_n(bool level_high) {
     // Active-low GPIO7 semantics: LOW means VBUS present.
     usb_pullup_enabled_ = !level_high;
@@ -754,6 +761,24 @@ void SafetyController::safety_timeout_zero_motion(int64_t now) {
     speed_tenths_ = 0;
     incline_half_percent_ = 0;
     push_event("safety_timeout_zero_motion");
+}
+
+// The lease owner is gone (lease expiry, disconnect, transport drop,
+// supersession). HAND-BACK HOLD (sweep H4, owner decision): while EMULATING
+// the console still transmits its own stale setpoint, so releasing K1 would
+// restart the belt at that speed. Hold instead: zero motion, release the
+// lease silently, keep K1/TX/mode, record hold_zero:<reason>. Only a console
+// press, a fault, a stale console or TREAD_OK loss ends the hold. Anywhere
+// else it is the emergency stop it always was.
+void SafetyController::lose_owner(std::string_view reason, int64_t now) {
+    if (mode_ != SafeMode::EMULATING) {
+        emergency_stop(reason, now);
+        return;
+    }
+    speed_tenths_ = 0;
+    incline_half_percent_ = 0;
+    release_lease(false);
+    push_event2("hold_zero:", reason);
 }
 
 void SafetyController::emergency_stop(std::string_view reason, int64_t now) {

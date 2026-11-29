@@ -214,7 +214,9 @@ new connection; the new generation remains unowned until an explicit acquire.
 
 WSS and BLE manual ownership use one **4 s total-silence deadline**. There is
 no second timer and no 10 s reconnect grace. Owner disconnect immediately
-commands zero, deasserts relay and TX enables, and releases ownership.
+commands zero and releases ownership. While Emulating the belt is then HELD at
+zero with K1 closed (the hand-back hold, below); anywhere else relay and TX
+enables are deasserted.
 Reconnect begins unowned at zero and must explicitly acquire a new generation.
 The on-device executor owns a non-network lease; RF loss does not end or
 silently transfer it, but local safety events, reset, and WDT do.
@@ -269,10 +271,13 @@ rejected before it can replace the stale timestamp.
 
 | Command source ↓ / failure → | 4 s owner silence | WSS drop | BLE drop | reset/brownout | task-WDT |
 |---|---|---|---|---|---|
-| WSS manual | zero + Proxy | zero + Proxy if exact owner | no effect | hardware Proxy, no resume | hardware Proxy |
-| BLE manual | zero + Proxy | no effect | zero + Proxy if exact owner | hardware Proxy, no resume | hardware Proxy |
+| WSS manual | zero + hold (Proxy if not Emulating) | zero + hold if exact owner | no effect | hardware Proxy, no resume (residual risk below) | hardware Proxy (residual risk below) |
+| BLE manual | zero + hold (Proxy if not Emulating) | no effect | zero + hold if exact owner | hardware Proxy, no resume (residual risk below) | hardware Proxy (residual risk below) |
 | Console bridge | no effect | no effect | no effect | NC bridge remains/defaults | NC bridge |
 | EXECUTOR | continues if console/safety inputs remain valid | continues | continues | Proxy, program discarded | Proxy, program discarded |
+
+"zero + hold" is the hand-back hold below; "zero + Proxy" still applies when
+the owner is lost outside Emulating (in Proxy, or with a transfer in flight).
 
 An executor interval override remains executor-owned; a transient WSS/BLE
 client never becomes a second liveness authority. The three-hour no-change
@@ -314,6 +319,68 @@ detectable from value-change parsing unless captures prove a distinct observed
 wire event. Do not claim otherwise. The treadmill's independent physical
 safety key remains authoritative.
 
+### Hand-back hold and console takeover
+
+While K1 cuts the console off from the motor, the console keeps transmitting
+its OWN last setpoint (the takeover detector only works because it does).
+Returning K1 to the copper bridge therefore hands the motor that stale,
+typically nonzero, speed: before this rule a Stop, the end of a program or the
+4 s deadman restarted the belt by itself (safety sweep H4).
+
+Owner decision (Pi parity): **losing the lease owner while Emulating holds the
+belt at zero in Emulate** until a console button press hands control back.
+"Losing the owner" is any of: the 4 s manual lease expiring, the owner's
+disconnect, the owner's transport dropping, or supersession by a newer
+generation. The hold:
+
+1. commands speed and incline zero and releases the lease silently;
+2. keeps Emulating, RELAY_CMD, TX_ENABLE and the emulate session, so the cycle
+   keeps transmitting complete zero frames;
+3. records `hold_zero:<reason>` (a critical audit record);
+4. has no deadline of its own. It ends only on a console takeover, a fault,
+   a stale console, TREAD_OK loss, reset or watchdog, which all release K1;
+5. may be commanded by a new owner, who acquires the free lease and commands
+   the held belt directly: there is no relay transfer, and `request_emulate`
+   refuses `not_proxy`.
+
+Owner loss outside Emulating (Proxy, or an entry or normal exit in flight) is
+the emergency stop it always was: zero + Proxy.
+
+`console_takeover` is the controller's response to a console button press,
+which is a CHANGED console `hmph`/`inc` value against a known previous one
+(detected by the task layer, one predicate, `mode::console_value_changed`).
+Outside Proxy, or with RELAY_CMD or TX_ENABLE still asserted, it records
+`emergency:console_takeover` (no latched fault) and releases K1 at once. That
+covers an emulate entry still in flight: a press during the entry window used
+to be absorbed as the new baseline because the check was keyed to the cycle
+engine's mode, which only becomes Emulating after the entry completes and the
+emulate task arms (safety sweep M5). In Proxy it changes nothing and records
+nothing. Like every timed operation it advances due deadlines first.
+
+In the firmware every voluntary end of ownership (`control::release`: Stop,
+program end, a rolled-back Start) is a disconnect, so it holds; the app tier no
+longer takes the normal exit below. That exit stays in the contract and on
+target (S8), for an explicit hand-back.
+
+Residual risks, not closed by firmware:
+
+* **Reset class.** A reset, brownout, panic or task-WDT, in the hold or mid
+  run, releases K1 to the NC bridge by hardware design, and the motor then
+  receives the console's last setpoint: the belt can start or keep moving at
+  the speed the console last showed, with nobody commanding it. Firmware
+  cannot hold anything across a reset. The console in front of the user still
+  shows and controls that speed, and the physical safety key stays
+  authoritative.
+* **Console at zero.** A console whose setpoint is already zero cannot end a
+  hold with STOP (0 -> 0 is undetectable, above); a speed or incline press
+  does. The belt is at zero throughout.
+* **Long holds.** K1 stays energised for as long as the console is fresh and
+  nobody presses a button. The 3 h timer only zeroes motion, which is already
+  zero.
+* **Unproven assumption.** That the Precor console holds its setpoint while cut
+  off is inferred from the takeover design, not measured. A bench capture of
+  console pin 6 during Emulate is still owed.
+
 ### Gap-safe relay transition
 
 Normal Emulate entry is exactly:
@@ -343,8 +410,10 @@ Normal exit is exactly:
 5. release ownership.
 
 At the normal-exit gap deadline, deassert RELAY_CMD immediately; remaining in
-Emulate is less safe. TREAD_OK loss, stale console, lease expiry, explicit
-emergency stop, brownout, reset, and watchdog action never wait for a gap.
+Emulate is less safe. TREAD_OK loss, stale console, a console takeover, lease
+expiry outside Emulating, explicit emergency stop, brownout, reset, and
+watchdog action never wait for a gap (a lease expiry while Emulating holds,
+and never waits for one either).
 `BOTH_CLOSED` feedback is an immediate latched fault in every mode and releases
 the relay. `BOTH_OPEN` may be observed as a break-before-make intermediate
 state only while waiting for post-command feedback; it never qualifies a

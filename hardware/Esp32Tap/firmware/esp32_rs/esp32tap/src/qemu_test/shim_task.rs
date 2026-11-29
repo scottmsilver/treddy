@@ -103,15 +103,16 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
             );
         }
 
-        // Reproduce the program-entry/normal-exit race without a scheduler
-        // gap. Both variants hold program→guarded across the real program
-        // finish, real normal-exit request and real transactional entry path.
-        // `stop_gap` attempts in EXIT_WAIT_GAP. `natural_feedback` advances
-        // the already-started normal exit to EXIT_WAIT_FEEDBACK before the
-        // attempt, so both asynchronous exit phases are pinned independently.
+        // A program ends and a new one is started in the SAME lock hold, with
+        // no scheduler gap between them. Both variants hold program→guarded
+        // across the real program end, the real release and the real
+        // transactional entry path. `stop` ends it as POST /api/program/stop
+        // does; `finish` lets it run out. Since the hand-back hold (safety
+        // sweep H4) the release holds the belt at zero in EMULATING instead of
+        // starting a normal exit, so the Start takes the held belt directly.
         #[cfg(feature = "net")]
         "program_exit_race" => {
-            if args != "stop_gap" && args != "natural_feedback" {
+            if args != "stop" && args != "finish" {
                 qt!("QTERR program_exit_race_args");
                 return;
             }
@@ -119,7 +120,7 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
             let mut p = lock(&ctx.program);
             let mut g = lock(&ctx.guarded);
 
-            let exit_plan = if args == "stop_gap" {
+            let exit_plan = if args == "stop" {
                 p.stop()
             } else {
                 // Tests load a one-interval program. Advancing beyond its
@@ -138,23 +139,9 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
 
             let exit_ok =
                 crate::tasks::interval_executor::apply_plan(&mut g, exit_plan, true, now).is_ok();
-            if args == "stop_gap" {
+            if args == "stop" {
                 // Match POST /api/program/stop's unconditional belt half.
                 let _ = crate::control::stop_belt(&mut g, now);
-            } else {
-                // Test-only phase placement. The normal-exit request above is
-                // real; this consumes its real step-1 token and advances its
-                // real controller state to the second asynchronous phase.
-                let Some(proof) = g.controller.take_exit_zero_frame() else {
-                    qt!("QTERR program_exit_race_no_zero");
-                    return;
-                };
-                g.controller.discharge_exit_zero_frame(proof);
-                if !g.controller.observe_interframe_gap(now) {
-                    qt!("QTERR program_exit_race_no_feedback_phase");
-                    return;
-                }
-                g.apply_outputs();
             }
 
             let before = g.controller.mode();
@@ -236,6 +223,20 @@ start_ok={} running={} paused={} current={} active={} owns={}",
                 crate::qemu_test::set_executor_held(v == 1);
             }
             qt!("QTOK executor_hold v={}", v);
+        }
+        // Hold an emulate entry in ENTRY_WAIT_GAP (see
+        // `qemu_test::set_entry_gap_held`). Test image only.
+        "entry_gap_hold" => {
+            let Some(v) = parse_int(args) else {
+                qt!("QTERR entry_gap_hold_args");
+                return;
+            };
+            if v != 0 && v != 1 {
+                qt!("QTERR entry_gap_hold_args");
+                return;
+            }
+            crate::qemu_test::set_entry_gap_held(v == 1);
+            qt!("QTOK entry_gap_hold v={}", v);
         }
 
         "lease" => {

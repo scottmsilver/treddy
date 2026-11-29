@@ -47,8 +47,11 @@ FILE_MAP = {
 # safety_model.py together), owner-approved as a deliberate contract change;
 # 153 since the merge with feat/esp32tap-devkit-bringup folded that branch's
 # health-gated, observed-run recovery entry into clear_fault as ONE more
-# vector (the branch's own recovery vector was dropped, not kept alongside).
-EXPECTED_TOTAL = 153
+# vector (the branch's own recovery vector was dropped, not kept alongside);
+# 159 since the hand-back hold and console_takeover (safety sweep H4/M5, owner
+# decision 3) added SIX 1:1:1 controller vectors, in C++, Rust and
+# safety_model.py together, as a deliberate contract change.
+EXPECTED_TOTAL = 159
 
 # Rust tests with no C++ twin. Each needs a reason. They are NOT counted
 # toward the 153.

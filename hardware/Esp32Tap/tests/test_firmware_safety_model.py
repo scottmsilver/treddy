@@ -149,10 +149,14 @@ def test_unrelated_transport_drop_still_enforces_exact_lease_deadline() -> None:
         controller.observe_console_bytes(b"[loop:5550]", now=now)
 
     assert not controller.disconnect_transport(Transport.WSS, now=4.0)
-    assert controller.mode is Mode.PROXY
+    # H4: the lease expiry still fires at the exact deadline, but the belt is
+    # HELD at zero in emulate rather than handed to the console's stale
+    # setpoint.
+    assert controller.mode is Mode.EMULATING
     assert controller.owner is None
-    assert not controller.relay_cmd
-    assert "emergency:lease_expired" in controller.events
+    assert controller.speed_tenths == 0
+    assert controller.relay_cmd
+    assert "hold_zero:lease_expired" in controller.events
 
 
 def test_wss_owner_requires_the_same_concrete_handle_object() -> None:
@@ -197,13 +201,15 @@ def test_owner_disconnect_is_immediate_but_non_owner_disconnect_is_ignored() -> 
     assert controller.speed_tenths == 30
     assert controller.incline_half_percent == 4
     assert controller.disconnect(owner, now=0.6)
-    assert controller.mode is Mode.PROXY
+    # H4: immediate zero and ownership release, but K1 stays closed: the belt
+    # is held at zero until a console press hands it back.
+    assert controller.mode is Mode.EMULATING
     assert controller.owner is None
     assert controller.speed_tenths == 0
     assert controller.incline_half_percent == 0
-    assert not controller.relay_cmd
-    assert not controller.tx_enable
-    assert controller.events[-1] == "emergency:owner_disconnect"
+    assert controller.relay_cmd
+    assert controller.tx_enable
+    assert controller.events[-1] == "hold_zero:owner_disconnect"
 
 
 def test_reconnect_and_handle_reuse_cannot_inherit_an_old_lease() -> None:
@@ -233,10 +239,12 @@ def test_new_generation_invalidates_and_safely_stops_superseded_owner() -> None:
 
     fresh = identity(Transport.BLE, 23, 11)
     assert controller.connect(fresh)
-    assert controller.mode is Mode.PROXY
+    assert controller.mode is Mode.EMULATING
     assert controller.owner is None
-    assert not controller.relay_cmd
-    assert not controller.tx_enable
+    assert controller.speed_tenths == 0
+    assert controller.relay_cmd
+    assert controller.tx_enable
+    assert "hold_zero:owner_superseded" in controller.events
     assert not controller.acquire(old, now=0.2)
     assert controller.acquire(fresh, now=0.2)
 
@@ -258,7 +266,7 @@ def test_executor_owns_locally_and_network_loss_does_not_renew_or_end_it() -> No
 
 
 @pytest.mark.parametrize(
-    ("source", "failure", "must_proxy"),
+    ("source", "failure", "owner_lost"),
     (
         (Transport.WSS, "silence", True),
         (Transport.WSS, "wss_drop", True),
@@ -274,7 +282,7 @@ def test_executor_owns_locally_and_network_loss_does_not_renew_or_end_it() -> No
 def test_network_failure_matrix(
     source: Transport,
     failure: str,
-    must_proxy: bool,
+    owner_lost: bool,
 ) -> None:
     handle: str | int = 17 if source is Transport.BLE else f"{source.value}-17"
     owner = identity(source, handle)
@@ -290,8 +298,14 @@ def test_network_failure_matrix(
     else:
         controller.disconnect_transport(Transport.BLE, now=1.0)
 
-    assert (controller.mode is Mode.PROXY) is must_proxy
-    assert controller.relay_cmd is (not must_proxy)
+    # H4: losing the owner never hands the belt back. Either way K1 stays
+    # closed; a lost owner leaves the belt held at zero with no lease.
+    assert controller.mode is Mode.EMULATING
+    assert controller.relay_cmd
+    assert (controller.owner is None) is owner_lost
+    if owner_lost:
+        assert controller.speed_tenths == 0
+        assert controller.incline_half_percent == 0
 
 
 @pytest.mark.parametrize("source", tuple(Transport))
@@ -1043,10 +1057,12 @@ def _feedback(controller: Controller, nc: bool, no: bool, now: float):
     return controller.observe_relay_feedback(nc_high=nc, no_high=no, now=now)
 
 
-# Measured on the real treadmill (Rev E board 1): a lease-expiry emergency stop
-# de-asserts RELAY_CMD correctly, but the contacts take ~1 ms to release, so the
-# next feedback sample still reads EMULATE. Before the settle window that sample
-# latched proxy_feedback_invalid, permanently disabling emulate.
+# Measured on the real treadmill (Rev E board 1): a stop with K1 energised (a
+# lease expiry then; since H4 a lease expiry holds the belt, and the console
+# takeover is the stop that releases K1) de-asserts RELAY_CMD correctly, but
+# the contacts take ~1 ms to release, so the next feedback sample still reads
+# EMULATE. Before the settle window that sample latched proxy_feedback_invalid,
+# permanently disabling emulate.
 def test_relay_release_settle_does_not_latch_a_lingering_contact() -> None:
     owner = identity()
     controller = connected_controller(owner)
@@ -1054,19 +1070,19 @@ def test_relay_release_settle_does_not_latch_a_lingering_contact() -> None:
     for t in (1.0, 2.0, 3.0, 3.9):
         controller.observe_console_bytes(b"[loop:5550]", now=t)
 
-    controller.tick(now=4.0)  # the manual lease expires
-    assert controller.events[-1] == "emergency:lease_expired"
+    assert controller.console_takeover(now=3.95)  # a console button press
+    assert controller.events[-1] == "emergency:console_takeover"
     assert controller.mode is Mode.PROXY
     assert not controller.relay_cmd
 
     # The contacts have not physically released yet.
-    assert _feedback(controller, True, False, 4.0) is Feedback.EMULATE
+    assert _feedback(controller, True, False, 3.95) is Feedback.EMULATE
     assert not controller.fault_latched
     assert controller.events[-1] == "proxy_feedback_settling"
-    assert _feedback(controller, True, True, 4.0005) is Feedback.BOTH_OPEN
+    assert _feedback(controller, True, True, 3.9505) is Feedback.BOTH_OPEN
     assert not controller.fault_latched
     assert controller.events[-1] == "proxy_feedback_settling"
-    assert _feedback(controller, False, True, 4.001) is Feedback.BYPASS
+    assert _feedback(controller, False, True, 3.951) is Feedback.BYPASS
     assert not controller.fault_latched
 
     # Emulate is still available to the user.
@@ -1314,6 +1330,188 @@ def test_clear_fault_needs_a_qualified_bypass_run_and_a_healthy_machine() -> Non
     _fb(boundary, False, True, -near_limit)
     _fb(boundary, False, True, near_limit)
     assert boundary.clear_fault(now=near_limit, uart_idle_low=True)
+
+
+# --- Hand-back hold and console takeover (sweep H4/M5, owner decision 3) ---
+#
+# The console keeps transmitting its own last setpoint while K1 cuts it off
+# from the motor, so returning K1 to the copper bridge after the owner goes
+# away hands the motor that stale, typically nonzero, speed: the belt restarts
+# after a Stop. Losing the owner while EMULATING therefore HOLDS the belt at
+# zero in emulate, and only a console button press (a changed console
+# hmph/inc value, `console_takeover`) hands it back. Faults and hardware
+# permission loss still release K1 at once.
+
+
+def _hold_by(
+    controller: Controller, owner: ConnectionIdentity, how: str
+) -> tuple[str, float]:
+    """Lose `owner` while EMULATING the way `how` names.
+
+    Returns the reason and when it happened.
+    """
+
+    if how == "silence":
+        for now in (1.4, 2.8, 3.9):
+            controller.observe_console_bytes(b"[loop:5550]", now=now)
+        controller.tick(now=4.2)  # the motion at 0.2 renewed the lease
+        return "lease_expired", 4.2
+    if how == "disconnect":
+        assert controller.disconnect(owner, now=0.4)
+        return "owner_disconnect", 0.4
+    if how == "transport_drop":
+        assert controller.disconnect_transport(owner.transport, now=0.4)
+        return f"{owner.transport.value.lower()}_disconnect", 0.4
+    fresh = ConnectionIdentity(owner.transport, owner.handle, owner.generation + 1)
+    assert controller.connect(fresh)
+    return "owner_superseded", 0.4
+
+
+@pytest.mark.parametrize(
+    "how", ("silence", "disconnect", "transport_drop", "superseded")
+)
+def test_owner_loss_while_emulating_holds_the_belt_at_zero(how: str) -> None:
+    owner = identity(Transport.BLE, 23, 1)
+    controller = connected_controller(owner)
+    enter_emulate(controller, owner)
+    assert controller.command_motion(
+        owner,
+        speed_tenths=30,
+        incline_half_percent=4,
+        now=0.2,
+    )
+
+    reason, lost_at = _hold_by(controller, owner, how)
+
+    assert controller.mode is Mode.EMULATING
+    assert controller.relay_cmd
+    assert controller.tx_enable
+    assert controller.owner is None
+    assert controller.lease_expires_at is None
+    assert controller.speed_tenths == 0
+    assert controller.incline_half_percent == 0
+    assert not controller.fault_latched
+    assert f"hold_zero:{reason}" in controller.events
+    assert not any(event.startswith("emergency:") for event in controller.events)
+
+    # The hold has no deadline of its own: with the console alive it lasts.
+    for step in (1.0, 2.0, 3.0, 4.0):
+        controller.observe_console_bytes(b"[loop:5550]", now=lost_at + step)
+    controller.tick(now=lost_at + 4.5)
+    assert controller.mode is Mode.EMULATING
+    assert controller.relay_cmd
+
+
+def test_held_belt_returns_to_the_console_only_on_a_console_takeover() -> None:
+    owner = identity()
+    controller = connected_controller(owner)
+    enter_emulate(controller, owner)
+    assert controller.disconnect(owner, now=0.5)
+    assert controller.mode is Mode.EMULATING
+
+    assert controller.console_takeover(now=0.6)
+    assert controller.mode is Mode.PROXY
+    assert not controller.relay_cmd
+    assert not controller.tx_enable
+    assert controller.owner is None
+    assert controller.speed_tenths == 0
+    assert not controller.fault_latched
+    assert controller.events[-1] == "emergency:console_takeover"
+
+
+def test_a_held_belt_still_fails_closed() -> None:
+    owner = identity()
+    stale = connected_controller(owner)
+    enter_emulate(stale, owner)
+    assert stale.disconnect(owner, now=0.5)
+    stale.tick(now=1.5)  # the last console frame was at 0.0
+    assert stale.mode is Mode.PROXY
+    assert not stale.relay_cmd
+    assert stale.events[-1] == "emergency:console_stale"
+
+    tread = connected_controller(owner)
+    enter_emulate(tread, owner)
+    assert tread.disconnect(owner, now=0.5)
+    tread.set_tread_ok(False, now=0.6)
+    assert tread.mode is Mode.PROXY
+    assert not tread.relay_cmd
+    assert tread.events[-1] == "emergency:tread_not_ok"
+
+
+def test_a_new_owner_drives_a_held_belt_without_a_relay_transfer() -> None:
+    owner = identity()
+    controller = connected_controller(owner)
+    enter_emulate(controller, owner)
+    assert controller.disconnect(owner, now=0.5)
+
+    fresh = identity(handle="socket-b")
+    assert controller.connect(fresh)
+    assert controller.acquire(fresh, now=0.6)
+    assert controller.lease_expires_at == pytest.approx(4.6)
+    assert controller.command_motion(
+        fresh,
+        speed_tenths=20,
+        incline_half_percent=2,
+        now=0.7,
+    )
+    assert controller.mode is Mode.EMULATING
+    assert controller.relay_cmd
+    assert controller.speed_tenths == 20
+    assert not controller.request_emulate(fresh, now=0.8, uart_idle_low=True)
+    assert controller.events[-1] == "entry_rejected:not_proxy"
+    assert not any(e.startswith("relay_cmd_off") for e in controller.events)
+
+
+@pytest.mark.parametrize(
+    "phase", ("entry_gap", "entry_feedback", "emulating", "exit_gap")
+)
+def test_console_takeover_aborts_any_relay_transfer_in_flight(phase: str) -> None:
+    owner = identity()
+    controller = connected_controller(owner)
+    controller.observe_console_bytes(b"[hmph:0000]", now=0.0)
+    assert controller.request_emulate(owner, now=0.0, uart_idle_low=True)
+    assert controller.command_motion(
+        owner, speed_tenths=50, incline_half_percent=0, now=0.001
+    )
+    if phase != "entry_gap":
+        assert controller.observe_interframe_gap(now=0.02)
+        assert controller.mode is Mode.ENTRY_WAIT_FEEDBACK
+    if phase in ("emulating", "exit_gap"):
+        _feedback(controller, True, False, 0.025)
+        _feedback(controller, True, False, 0.026)
+        assert controller.mode is Mode.EMULATING
+    if phase == "exit_gap":
+        assert controller.request_normal_exit(owner, now=0.027)
+        assert controller.mode is Mode.EXIT_WAIT_GAP
+
+    assert controller.console_takeover(now=0.028)
+
+    assert controller.mode is Mode.PROXY
+    assert not controller.relay_cmd
+    assert not controller.tx_enable
+    assert controller.owner is None
+    assert controller.speed_tenths == 0
+    assert not controller.fault_latched
+    assert controller.events[-1] == "emergency:console_takeover"
+    if phase == "entry_gap":
+        assert "relay_cmd_on" not in controller.events
+
+
+def test_console_takeover_in_proxy_changes_nothing() -> None:
+    owner = identity()
+    controller = connected_controller(owner)
+    controller.observe_console_bytes(b"[hmph:0000]", now=0.0)
+    before = list(controller.events)
+
+    assert not controller.console_takeover(now=0.1)
+    assert controller.events == before
+    assert controller.mode is Mode.PROXY
+    assert controller.owner == owner
+
+    # Like every timed operation it advances due deadlines first.
+    assert not controller.console_takeover(now=4.0)
+    assert controller.owner is None
+    assert controller.events[-1] == "emergency:lease_expired"
 
 
 def test_model_constants_are_the_normative_deadlines() -> None:

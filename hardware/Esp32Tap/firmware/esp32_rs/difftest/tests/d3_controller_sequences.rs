@@ -49,6 +49,12 @@
 //! the 50 ms release settle deadline — and floors the settle/latch outcomes
 //! and every `clear_fault` success/refusal reason.
 //!
+//! `Op::ConsoleTakeover` (safety sweep M5/H4) is in the alphabet of BOTH
+//! generators. The guided one presses the console from inside an entry still
+//! in flight (both entry phases), from a hand-back HOLD (owner lost while
+//! emulating) and from Proxy, and floors each outcome — and floors the holds
+//! themselves, so the hold path is compared, not just reachable.
+//!
 //! `Op::SafetyTimeoutZeroMotion` — the one FORK EXTENSION with no
 //! `safety_model.py` counterpart — was previously a no-op on both sides
 //! (motion is always zero in Proxy, and the method returns early when speed
@@ -84,6 +90,7 @@ enum Op {
     SetVbusPresentN { level_high: bool },
     Tick { now: i64 },
     ClearFault { now: i64, idle_low: bool },
+    ConsoleTakeover { now: i64 },
     SafetyTimeoutZeroMotion { now: i64 },
     EmergencyStop { which: usize, now: i64 },
     WatchdogStall { now: i64 },
@@ -219,9 +226,23 @@ fn gen_guided_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
         idle_low: rng.below(24) != 0,
     });
 
+    // M5: a console press while the entry gap is still being waited for.
+    if rng.below(12) == 0 {
+        ops.push(Op::ConsoleTakeover {
+            now: now + *rng.pick(&[0i64, 1, 5_000, 19_999]),
+        });
+    }
+
     // Entry gap: on, before and exactly AT the 1 s deadline.
     now += *rng.pick(&[20_000i64, 20_000, 100_000, 100_000, 999_999, 1_000_000, 1_000_001]);
     ops.push(Op::ObserveGap { now });
+
+    // M5: ...and while K1's feedback is still being qualified.
+    if rng.below(12) == 0 {
+        ops.push(Op::ConsoleTakeover {
+            now: now + *rng.pick(&[0i64, 1, 500, 999, 9_999]),
+        });
+    }
 
     // Feedback qualification: two samples straddling the 1 ms stable interval
     // and the 10 ms deadline, with occasional injected faults.
@@ -251,6 +272,22 @@ fn gen_guided_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
     if rng.below(4) == 0 {
         push_release_settle_scenario(rng, &mut ops, &mut now);
         relay_on = false;
+    } else if rng.below(4) == 0 {
+        // H4: lose the owner straight after the entry, while the relay is most
+        // likely energised, so the hand-back HOLD is compared often rather
+        // than only when the random loop happens to find EMULATING.
+        now += *rng.pick(&[1i64, 1_000, 200_000]);
+        match rng.below(3) {
+            0 => ops.push(Op::Disconnect { t, h, g, now }),
+            1 => ops.push(Op::DisconnectTransport { t, now }),
+            _ => ops.push(Op::Connect { t, h, g: g + 1 }),
+        }
+        ops.push(Op::ObserveConsole { which: 1, now });
+        if rng.below(3) != 0 {
+            now += *rng.pick(&[0i64, 1, 100_000, 1_499_999, 1_500_000]);
+            ops.push(Op::ConsoleTakeover { now });
+            relay_on = false;
+        }
     }
 
     // --- randomised operation from inside the transfer states ------------
@@ -355,6 +392,12 @@ fn gen_guided_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
                 6 | 7 => {
                     push_release_settle_scenario(rng, &mut ops, &mut now);
                     relay_on = false;
+                }
+                // A console press: ends a hand-back hold, aborts a transfer,
+                // and is a no-op in Proxy. All three are floored below.
+                8 | 9 => {
+                    relay_on = false;
+                    ops.push(Op::ConsoleTakeover { now });
                 }
                 _ => ops.push(Op::Tick { now }),
             },
@@ -531,7 +574,7 @@ fn gen_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
                 level_high: rng.bool(),
             },
             15 => Op::Tick { now },
-            16 => match rng.below(6) {
+            16 => match rng.below(7) {
                 0 => Op::SafetyTimeoutZeroMotion { now },
                 1 => Op::EmergencyStop {
                     which: rng.below(EMERGENCY_REASONS.len()),
@@ -546,6 +589,7 @@ fn gen_ops(rng: &mut Rng, n: usize) -> Vec<Op> {
                     now,
                     idle_low: rng.below(4) != 0,
                 },
+                5 => Op::ConsoleTakeover { now },
                 _ => Op::Tick { now },
             },
             _ => Op::Tick { now },
@@ -710,6 +754,10 @@ fn step(r: &mut SafetyController, c: &mut CppController, op: &Op) -> Result<(), 
             r.clear_fault(Micros::new(now), idle_low) as i64,
             c.clear_fault(now, idle_low) as i64,
         ),
+        Op::ConsoleTakeover { now } => (
+            r.console_takeover(Micros::new(now)) as i64,
+            c.console_takeover(now) as i64,
+        ),
         Op::SafetyTimeoutZeroMotion { now } => {
             // `safety_timeout_zero_motion` is the ONE fork extension with no
             // `safety_model.py` counterpart (PROVENANCE deviation 4), so the
@@ -802,6 +850,16 @@ struct Coverage {
     /// `clear_fault` refusals, by reason, in `CLEAR_REFUSALS` order; the last
     /// slot is "deadline" (a due deadline fired first).
     clear_fault_refused: [u64; CLEAR_REFUSALS.len()],
+    /// Owner losses that HELD the belt at zero (`hold_zero:*`).
+    holds_entered: u64,
+    /// Samples spent in a hold: EMULATING with no lease owner.
+    hold_samples: u64,
+    /// Console presses that aborted an entry in flight (M5).
+    takeover_in_entry: u64,
+    /// Console presses that ended a hand-back hold.
+    takeover_from_hold: u64,
+    /// Console presses in Proxy (a no-op).
+    takeover_in_proxy: u64,
 }
 
 const CLEAR_REFUSALS: [&str; 9] = [
@@ -827,6 +885,9 @@ impl Coverage {
         }
         if r.fault_latched() {
             self.fault_latched += 1;
+        }
+        if r.mode() == SafeMode::Emulating && r.owner().is_none() {
+            self.hold_samples += 1;
         }
     }
 
@@ -858,6 +919,11 @@ impl Coverage {
         println!("D3COVERAGE[{label}] proxy_feedback_settling = {}", self.feedback_settling);
         println!("D3COVERAGE[{label}] proxy_feedback_invalid = {}", self.feedback_invalid);
         println!("D3COVERAGE[{label}] clear_fault_ok = {}", self.clear_fault_ok);
+        println!("D3COVERAGE[{label}] holds_entered = {}", self.holds_entered);
+        println!("D3COVERAGE[{label}] hold_samples = {}", self.hold_samples);
+        println!("D3COVERAGE[{label}] takeover_in_entry = {}", self.takeover_in_entry);
+        println!("D3COVERAGE[{label}] takeover_from_hold = {}", self.takeover_from_hold);
+        println!("D3COVERAGE[{label}] takeover_in_proxy = {}", self.takeover_in_proxy);
         for (i, n) in CLEAR_REFUSALS.iter().enumerate() {
             println!(
                 "D3COVERAGE[{label}] clear_fault_refused {n} = {}",
@@ -873,6 +939,7 @@ fn replay_covered(ops: &[Op], cov: &mut Coverage) -> Option<(usize, String)> {
     let mut c = CppController::new();
     for (i, op) in ops.iter().enumerate() {
         let before_mode = r.mode();
+        let before_held = before_mode == SafeMode::Emulating && r.owner().is_none();
         let had_motion = !r.speed_tenths().get().eq(&0) || !r.incline_half_percent().get().eq(&0);
         if matches!(op, Op::ObserveFeedback { .. })
             && matches!(
@@ -897,6 +964,24 @@ fn replay_covered(ops: &[Op], cov: &mut Coverage) -> Option<(usize, String)> {
                 "proxy_feedback_invalid" => cov.feedback_invalid += 1,
                 _ => {}
             }
+        }
+        for i in before_events..r.event_count() {
+            if r.event_at(i).unwrap_or("").starts_with("hold_zero:") {
+                cov.holds_entered += 1;
+            }
+        }
+        if matches!(op, Op::ConsoleTakeover { .. }) && last == "emergency:console_takeover" {
+            match before_mode {
+                SafeMode::EntryWaitGap | SafeMode::EntryWaitFeedback => cov.takeover_in_entry += 1,
+                SafeMode::Emulating if before_held => cov.takeover_from_hold += 1,
+                _ => {}
+            }
+        }
+        if matches!(op, Op::ConsoleTakeover { .. })
+            && before_mode == SafeMode::Proxy
+            && r.event_count() == before_events
+        {
+            cov.takeover_in_proxy += 1;
         }
         if matches!(op, Op::ClearFault { .. }) {
             if last == "fault_cleared" {
@@ -1080,6 +1165,25 @@ fn d3_guided_safety_transfer_sequences_match_cpp() {
         cov.clear_fault_ok >= 100,
         "clear_fault succeeded only {} times",
         cov.clear_fault_ok
+    );
+    // Sweep H4/M5: the hand-back hold and the console takeover must be
+    // compared from every state they can be reached from, not merely exist.
+    assert!(cov.holds_entered >= 100, "only {} hand-back holds entered", cov.holds_entered);
+    assert!(cov.hold_samples >= 1_000, "only {} samples spent in a hold", cov.hold_samples);
+    assert!(
+        cov.takeover_in_entry >= 100,
+        "only {} console presses aborted an entry in flight",
+        cov.takeover_in_entry
+    );
+    assert!(
+        cov.takeover_from_hold >= 50,
+        "only {} console presses ended a hand-back hold",
+        cov.takeover_from_hold
+    );
+    assert!(
+        cov.takeover_in_proxy >= 100,
+        "only {} console presses were compared in Proxy",
+        cov.takeover_in_proxy
     );
     // The last slot is the stop-only outcome (a due deadline fired inside the
     // clear and was its only record). Rare by construction, but it must occur.

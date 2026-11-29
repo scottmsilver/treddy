@@ -3,7 +3,7 @@
 //! executable contract).
 //!
 //! Every method mirrors its Python namesake and every event string is
-//! byte-identical, so the 61 vectors assert the same sequences in all three
+//! byte-identical, so the controller vectors assert the same sequences in all three
 //! implementations.
 //!
 //! # What the type system does here that C++ could not
@@ -290,6 +290,8 @@ pub const CRITICAL_CAPACITY: usize = 16;
 /// events the controller emits that record a SAFETY OUTCOME rather than a step:
 ///  * `emergency:<reason>` — every stop, from every path (this is the "why";
 ///    `watchdog_stall` and `reset` funnel through `emergency_stop` too);
+///  * `hold_zero:<reason>` — the owner was lost while emulating and the belt
+///    is now held at zero (the hand-back hold): the "why" of that stop;
 ///  * `entry_abort:no_gap` — the one fail-closed abort that is not an
 ///    `emergency:` line;
 ///  * `proxy_feedback_invalid` — latches a fault WITHOUT an emergency stop
@@ -302,6 +304,7 @@ pub const CRITICAL_CAPACITY: usize = 16;
 /// critical: they change no safety state and can repeat every sample.
 fn is_critical_event(text: &str) -> bool {
     text.starts_with("emergency:")
+        || text.starts_with("hold_zero:")
         || text == "entry_abort:no_gap"
         || text == "proxy_feedback_invalid"
         || text == "fault_cleared"
@@ -688,7 +691,7 @@ impl SafetyController {
                 // records a release at t=0, i.e. NO settle window at any real
                 // time: a lingering contact after a supersession still latches
                 // (fail-closed, as before the window existed).
-                self.emergency_stop("owner_superseded", Micros::ZERO);
+                self.lose_owner("owner_superseded", Micros::ZERO);
             }
         }
         if self.active_count >= MAX_ACTIVE_CONNECTIONS || !self.set_highest_generation(connection) {
@@ -767,7 +770,7 @@ impl SafetyController {
         if now < expires_at {
             return false;
         }
-        self.emergency_stop("lease_expired", now);
+        self.lose_owner("lease_expired", now);
         true
     }
 
@@ -840,7 +843,7 @@ impl SafetyController {
             self.push_event("ignored_non_owner_disconnect");
             return false;
         }
-        self.emergency_stop("owner_disconnect", now);
+        self.lose_owner("owner_disconnect", now);
         true
     }
 
@@ -861,7 +864,7 @@ impl SafetyController {
         let mut reason = EventText::new();
         reason.push_str(transport.lower());
         reason.push_str("_disconnect");
-        self.emergency_stop(reason.as_str(), now);
+        self.lose_owner(reason.as_str(), now);
         true
     }
 
@@ -1347,6 +1350,30 @@ impl SafetyController {
         self.exit_zero_frame_in_flight = false;
     }
 
+    /// A console button press: the console's own `hmph`/`inc` value CHANGED
+    /// (sweep M5, PLAN "Hand-back hold"). Detecting the change is the task
+    /// layer's job (`mode::console_value_changed`); this is what it means.
+    ///
+    /// Whenever the device is driving, or entering or leaving control of, the
+    /// belt (any mode but Proxy, or RELAY_CMD/TX_ENABLE still asserted), the
+    /// human takes over at once: `emergency:console_takeover`, which releases
+    /// K1, drops the lease and latches nothing. That includes an entry still
+    /// in flight, so a press during the entry window can no longer be absorbed
+    /// as the new baseline, and the hand-back hold, which only a press ends.
+    /// In Proxy the console already drives the belt: nothing changes and
+    /// nothing is logged. Like every timed operation it advances due safety
+    /// first and returns false when that fired a stop.
+    pub fn console_takeover(&mut self, now: Micros) -> bool {
+        if self.enforce_due_safety(now) {
+            return false;
+        }
+        if self.phase.mode() == SafeMode::Proxy && !self.relay_cmd.get() && !self.tx_enable.get() {
+            return false;
+        }
+        self.emergency_stop("console_takeover", now);
+        true
+    }
+
     /// FORK EXTENSION (no `safety_model.py` counterpart). Record that the
     /// task-layer console KV buffer had to resynchronise past an unterminated
     /// frame (see `crate::parse_buf`). Observable ONLY as an audit line: it
@@ -1474,6 +1501,32 @@ impl SafetyController {
         self.speed_tenths = SpeedTenths::ZERO;
         self.incline_half_percent = InclineHalfPct::ZERO;
         self.push_event("safety_timeout_zero_motion");
+    }
+
+    /// The lease owner is gone: its 4 s lease expired, it disconnected, its
+    /// transport dropped, or a newer generation superseded it.
+    ///
+    /// HAND-BACK HOLD (sweep H4, owner decision). While EMULATING the console
+    /// is still transmitting its own last setpoint, so releasing K1 to the
+    /// copper bridge would hand the motor that stale speed and restart the
+    /// belt after a Stop. Instead the belt is HELD: speed and incline zero,
+    /// the lease released silently, K1, TX and the emulate session kept, and
+    /// `hold_zero:<reason>` recorded. The emulate cycle keeps transmitting
+    /// zero frames. Only a console press (`console_takeover`), a fault, a
+    /// stale console or TREAD_OK loss leaves the hold; a new owner may command
+    /// a held belt directly.
+    ///
+    /// Anywhere else (Proxy, a transfer in flight) it is the emergency stop it
+    /// always was: zero + Proxy.
+    fn lose_owner(&mut self, reason: &str, now: Micros) {
+        if self.phase != Phase::Emulating {
+            self.emergency_stop(reason, now);
+            return;
+        }
+        self.speed_tenths = SpeedTenths::ZERO;
+        self.incline_half_percent = InclineHalfPct::ZERO;
+        self.release_lease(false);
+        self.push_event2("hold_zero:", reason);
     }
 
     /// Exactly: speed 0, incline 0, relay off, TX off, mode PROXY, phase

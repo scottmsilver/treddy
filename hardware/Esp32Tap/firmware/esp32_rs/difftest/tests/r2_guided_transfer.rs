@@ -199,6 +199,13 @@ impl Pair {
         self.c.tick(now);
         self.check(format!("tick({now})"));
     }
+    fn takeover(&mut self, now: i64) {
+        let (rb, cb) = (
+            self.r.console_takeover(Micros::new(now)) as i64,
+            self.c.console_takeover(now) as i64,
+        );
+        self.ret(rb, cb, format!("console_takeover({now})"));
+    }
     fn clear_fault(&mut self, now: i64, idle_low: bool) {
         let (rb, cb) = (
             self.r.clear_fault(Micros::new(now), idle_low) as i64,
@@ -291,6 +298,7 @@ fn r2_guided_entry_exit_transfer_differential() {
     let mut mode_hits: BTreeMap<i64, u64> = BTreeMap::new();
     let mut relay_on_samples = 0u64;
     let mut tx_on_samples = 0u64;
+    let (mut holds, mut takeovers, mut takeovers_from_hold) = (0u64, 0u64, 0u64);
 
     for _seq in 0..12_000u64 {
         let mut p = Pair::new();
@@ -389,6 +397,29 @@ fn r2_guided_entry_exit_transfer_differential() {
                     // `idle_low` derives from `now` rather than a draw, for
                     // the same reason.
                     3 => p.clear_fault(now, now % 7 != 0),
+                    // Sweep M5/H4, in Tick slots for the same reason. Slot 5
+                    // is a console press straight after an owner loss, which
+                    // is the hand-back hold's only voluntary way out.
+                    4 => {
+                        let before = p.r.mode();
+                        let held = before == SafeMode::Emulating && p.r.owner().is_none();
+                        p.takeover(now);
+                        if p.r.mode() == SafeMode::Proxy && before != SafeMode::Proxy {
+                            takeovers += 1;
+                            if held {
+                                takeovers_from_hold += 1;
+                            }
+                        }
+                    }
+                    5 => {
+                        p.disconnect(&owner, now);
+                        let held = p.r.mode() == SafeMode::Emulating && p.r.owner().is_none();
+                        holds += held as u64;
+                        p.takeover(now);
+                        if held && p.r.mode() == SafeMode::Proxy {
+                            takeovers_from_hold += 1;
+                        }
+                    }
                     _ => p.tick(now),
                 },
             }
@@ -408,6 +439,9 @@ fn r2_guided_entry_exit_transfer_differential() {
         println!("R2COVERAGE mode {n} = {v}");
     }
     println!("R2COVERAGE relay_cmd_on_samples = {relay_on_samples}");
+    println!("R2COVERAGE holds = {holds}");
+    println!("R2COVERAGE console_takeovers = {takeovers}");
+    println!("R2COVERAGE console_takeovers_from_hold = {takeovers_from_hold}");
     println!("R2COVERAGE tx_enable_on_samples = {tx_on_samples}");
 
     // The whole point of this suite: assert it actually got where D3 could not.
@@ -418,5 +452,8 @@ fn r2_guided_entry_exit_transfer_differential() {
         );
     }
     assert!(relay_on_samples > 0, "relay was never commanded on");
+    assert!(holds > 0, "an owner loss never held the belt at zero");
+    assert!(takeovers > 0, "a console press never stopped a non-Proxy state");
+    assert!(takeovers_from_hold > 0, "a console press never ended a hold");
     assert!(tx_on_samples > 0, "tx_enable was never asserted");
 }

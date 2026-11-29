@@ -230,6 +230,9 @@ void cpp_ctl_set_vbus_present_n(void* h, int level_high) {
 void cpp_ctl_tick(void* h, int64_t now) {
     static_cast<SafetyController*>(h)->tick(now);
 }
+int cpp_ctl_console_takeover(void* h, int64_t now) {
+    return static_cast<SafetyController*>(h)->console_takeover(now) ? 1 : 0;
+}
 int cpp_ctl_clear_fault(void* h, int64_t now, int idle_low) {
     return static_cast<SafetyController*>(h)->clear_fault(now, idle_low != 0) ? 1 : 0;
 }

@@ -43,6 +43,22 @@ pub fn executor_held() -> bool {
     EXECUTOR_HELD.load(Ordering::Acquire)
 }
 
+/// Test image only: withhold the serial engine's VOLUNTARY entry-gap
+/// observation, so an emulate entry stays in ENTRY_WAIT_GAP and a scenario
+/// can land a console press inside the entry window deterministically (safety
+/// sweep M5). Like the precharge and exit-frame interlocks it gates only the
+/// voluntary observation: the controller's own 1 s entry-gap deadline still
+/// fires and aborts the entry without moving K1.
+static ENTRY_GAP_HELD: AtomicBool = AtomicBool::new(false);
+
+pub fn set_entry_gap_held(held: bool) {
+    ENTRY_GAP_HELD.store(held, Ordering::Release);
+}
+
+pub fn entry_gap_held() -> bool {
+    ENTRY_GAP_HELD.load(Ordering::Acquire)
+}
+
 /// Raw console print with NO `ESP_LOG` decoration — the exact equivalent of
 /// the C++ shim's `std::printf`.
 ///

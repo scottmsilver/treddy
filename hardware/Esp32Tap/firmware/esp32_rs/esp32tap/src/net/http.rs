@@ -163,7 +163,8 @@ fn ws_handshake(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
 /// GET /ws — the live status stream.
 ///
 /// IDF calls this once with `method == HTTP_GET` to complete the handshake
-/// (return OK and send nothing), then again per inbound frame.
+/// (return OK and send nothing), then again per inbound frame, CONTROL FRAMES
+/// INCLUDED (`handle_ws_control_frames`, see [`ws_reply`]).
 ///
 /// SAFETY: `req` is a live IDF request pointer valid for the duration of the
 /// call. `frame` is fully initialised before every FFI use; `buf` outlives
@@ -194,7 +195,33 @@ unsafe extern "C" fn ws_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         }
     }
     // Slice 1 has no command vocabulary yet — later slices dispatch here.
+    if ws_reply(&mut frame) {
+        return sys::httpd_ws_send_frame(req, &mut frame);
+    }
     sys::ESP_OK
+}
+
+/// Turn an inbound frame into the control frame that answers it, if it needs
+/// one; `false` when it needs none.
+///
+/// THE HANDLER TAKES CONTROL FRAMES because IDF v5.5.4 mishandles a PONG
+/// otherwise: with `handle_ws_control_frames` false it neither dispatches nor
+/// consumes one (`httpd_req_new`, httpd_parse.c:808), so the PONG's second
+/// byte and mask key were read as the next frame's header, a random length
+/// followed, and the session closed (`httpd_ws_recv_frame: Failed to receive
+/// payload`). The device PINGs every `/ws` (`net::ws::send_all`), so every
+/// PONG hit that. Taking control frames means answering the other two as IDF
+/// did: a PING with a PONG carrying its payload, a CLOSE with an empty CLOSE.
+/// IDF still marks the session closed on a CLOSE and closes it once this
+/// handler returns. A PONG, and every data frame, is read and needs no answer.
+fn ws_reply(frame: &mut sys::httpd_ws_frame_t) -> bool {
+    match frame.type_ {
+        // The payload already read stays where it is, echoed.
+        sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING => frame.type_ = sys::httpd_ws_type_t_HTTPD_WS_TYPE_PONG,
+        sys::httpd_ws_type_t_HTTPD_WS_TYPE_CLOSE => frame.len = 0,
+        _ => return false,
+    }
+    true
 }
 
 fn zeroed<T>() -> T {
@@ -857,10 +884,11 @@ pub fn start(id: &'static Identity) -> Result<sys::httpd_handle_t, sys::esp_err_
         handler: Some(ws_handler),
         user_ctx: core::ptr::null_mut(),
         is_websocket: true,
-        // Let IDF answer PING/CLOSE itself. The C++ attempt took control
-        // frames and then never answered PING nor completed the CLOSE
-        // handshake; delegating removes that whole class of bug.
-        handle_ws_control_frames: false,
+        // Control frames come to `ws_handler`, which answers PING and CLOSE
+        // (see `ws_reply` for why IDF cannot be left to do it). The C++
+        // attempt took them and then answered neither; the scenarios pin both
+        // (test_ws_liveness `close`, wsc's PING round trip).
+        handle_ws_control_frames: true,
         supported_subprotocol: core::ptr::null(),
     };
     let err = register_uri(handle, &ws);

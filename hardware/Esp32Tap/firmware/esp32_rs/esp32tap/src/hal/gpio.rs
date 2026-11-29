@@ -142,8 +142,21 @@ impl SafetyIo for Esp32SafetyIo {
     /// compiler checks; it is carried by boot-envelope case 2 and the S3 audit
     /// subsequence.
     fn apply(&mut self, intent: OutputIntent) {
-        set_level(pins::K_TX_ENABLE, intent.tx_enable.get() as u32);
-        set_level(pins::K_RELAY_CMD, intent.relay.get() as u32);
+        #[cfg(not(feature = "proxy-only"))]
+        let (tx_enable, relay) = (intent.tx_enable.get(), intent.relay.get());
+        // PROXY-ONLY BUILD (first treadmill contact, README bring-up step 6):
+        // whatever the controller asks, the transmitter stays off and the
+        // relay stays at rest, so the console keeps the motor through K1's
+        // NC contact and this board only listens. hal/pulse.rs also never
+        // starts the RELAY_PULSE tick, so the hardware AND gate is denied
+        // twice over.
+        #[cfg(feature = "proxy-only")]
+        let (tx_enable, relay) = {
+            let _ = intent;
+            (false, false)
+        };
+        set_level(pins::K_TX_ENABLE, tx_enable as u32);
+        set_level(pins::K_RELAY_CMD, relay as u32);
     }
 
     fn tread_ok(&self) -> TreadOk {

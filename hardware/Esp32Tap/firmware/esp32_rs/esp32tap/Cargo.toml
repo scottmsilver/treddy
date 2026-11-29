@@ -169,3 +169,9 @@ net = []
 # sdkconfig.defaults; a build with this feature off simply never references
 # libbt, so the linker drops it.
 ble = []
+# FIRST TREADMILL CONTACT (README bring-up step 6): the hardware image with relay
+# energisation compiled out. hal/gpio.rs holds RELAY_CMD and TX_ENABLE low at
+# the single output write site and hal/pulse.rs never starts the RELAY_PULSE
+# tick, so K1 stays on its NC contact (console -> motor) and the board only
+# listens. Emulate is a later, separately authorised test.
+proxy-only = []

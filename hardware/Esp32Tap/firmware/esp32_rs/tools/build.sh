@@ -24,7 +24,7 @@ REL="${ESP32_RS#"$REPO_ROOT"/}/esp32tap"
 IMAGE="${RUST_IMAGE:-esp32tap-rust:build}"
 CARGO_CACHE="${CARGO_CACHE:-/tmp/rustcargo}"
 PROFILE="${PROFILE:-release}"
-# ONLY=prod, ONLY=qemu or ONLY=hw to build a single image.
+# ONLY=prod, ONLY=qemu, ONLY=hw or ONLY=hwproxy to build a single image.
 ONLY="${ONLY:-both}"
 
 # EXCLUSIVE BUILD LOCK. Sessions in tools/qemu_harness/qemu_session.py read
@@ -116,7 +116,7 @@ build_one() {
         SDK="$SDK;$RS_DIR/sdkconfig.defaults.qemu"
     fi
     # The hardware image mirrors its log to the USB port (see the file).
-    if [ "$outdir" = "../build_hw" ]; then
+    if [ "$outdir" = "../build_hw" ] || [ "$outdir" = "../build_hw_proxy" ]; then
         SDK="$SDK;$RS_DIR/sdkconfig.defaults.hw"
     fi
     # LOCAL COMPONENTS ARE NOT WATCHED. esp-idf-sys reruns its CMake build on
@@ -285,5 +285,11 @@ fi
 # credentials: tools/provision_wifi.py writes them to NVS. ONLY=hw for just it.
 if [ "$ONLY" = "both" ] || [ "$ONLY" = "hw" ]; then
     build_one ../build_hw target/hw --features net,ble
+fi
+# FIRST TREADMILL CONTACT: the hardware image with relay energisation compiled
+# out (feature proxy-only; see esp32tap/Cargo.toml). The board listens to the
+# console and the motor and serves the app; it can never take the belt.
+if [ "$ONLY" = "both" ] || [ "$ONLY" = "hwproxy" ]; then
+    build_one ../build_hw_proxy target/hwproxy --features net,ble,proxy-only
 fi
 '

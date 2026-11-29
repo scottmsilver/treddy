@@ -132,3 +132,4 @@ hardware/Esp32Tap/firmware/esp32/build_prof/
 
 # The hardware image (tools/build.sh ONLY=hw): a build output, like build/.
 hardware/Esp32Tap/firmware/esp32_rs/build_hw/
+hardware/Esp32Tap/firmware/esp32_rs/build_hw_proxy/

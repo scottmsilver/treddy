@@ -52,6 +52,12 @@ pub fn init() -> bool {
     if !gpio::configure_relay_pulse() {
         return false;
     }
+    // PROXY-ONLY BUILD: the pin is configured low and stays there. With no
+    // tick there are no edges, Q3's gate never charges, and K1 cannot close
+    // whatever RELAY_CMD says (which hal/gpio.rs holds low in this build too).
+    if cfg!(feature = "proxy-only") {
+        return true;
+    }
     // Zero-init then assign, for the same reason as `gpio_config_t`: IDF adds
     // fields to this struct across versions.
     let mut args: esp_idf_sys::esp_timer_create_args_t = Default::default();

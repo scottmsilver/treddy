@@ -552,7 +552,8 @@ def test_a_hostile_number_does_not_wrap_the_incline(qemu):
     # incline must not be negative.
     st, status = http(s, "GET", "/api/status")
     assert st == 200, status
-    assert status["incline"] >= 0, status
+    # `incline` is the motor's report in Proxy: null when nothing is decoded.
+    assert status["incline"] is None or status["incline"] >= 0, status
     assert status["emu_incline"] >= 0, status
 
 

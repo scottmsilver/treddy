@@ -145,7 +145,8 @@ def stop_race(s, kind: str) -> dict:
 def assert_no_motion_reaches_the_motor(s, tx0: int, idx0: int, guest_us: int = 1_500_000):
     wait_guest(s, guest_us)
     assert WIRE_3 not in s.tx_bytes()[tx0:], "the stopped speed reached the motor"
-    assert status(s)["speed"] == 0.0
+    # The COMMANDED speed: in Proxy `speed` is the motor's report (null here).
+    assert status(s)["emu_speed_mph"] == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +204,7 @@ def test_a_stop_during_a_normal_exit_zeroes_motion_accepted_mid_exit(qemu):
     assert r["stopped"] == "1", f"Stop reported failure in an exit phase: {r}"
     assert r["speed"] == "0" and r["incline"] == "0", f"Stop left motion commanded: {r}"
     after = wait_mode(s, "proxy")
-    assert after["speed"] == 0.0 and after["incline"] == 0.0, after
+    assert after["emu_speed_mph"] == 0.0 and after["emu_incline"] == 0.0, after
     assert after["relay"] is False, after
     s.stop_pacer()
 

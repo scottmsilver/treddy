@@ -14,6 +14,112 @@
 //! log path allocates nothing.
 
 use safety_core::FixedStr;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
+
+// The pure ring (no FFI, host-testable): `GET /api/log` reads what every line
+// below also leaves behind.
+#[path = "logring.rs"]
+mod ring;
+pub use ring::Cursor as LogCursor;
+
+/// The build id the ring is seeded with. `ESP32TAP_BUILD_ID` is read at COMPILE
+/// time if the build exports it (the image build is reproducible, so it must be
+/// a function of the source: a commit id, not a date); otherwise the crate
+/// version stands in.
+pub const BUILD_ID: &str = match option_env!("ESP32TAP_BUILD_ID") {
+    Some(id) => id,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+static RING: Mutex<ring::LogRing> = Mutex::new(ring::LogRing::new());
+static SEEDED: AtomicBool = AtomicBool::new(false);
+/// Lines not recorded because the ring's lock was busy. A logger must never
+/// wait on a reader, least of all inside the safety loop, so it drops and
+/// counts instead.
+static DROPPED: AtomicU32 = AtomicU32::new(0);
+
+/// Name for an `esp_reset_reason_t`, so a boot that was a panic or a watchdog
+/// reads as one rather than as a number.
+fn reset_reason_name(r: u32) -> &'static str {
+    use esp_idf_sys as s;
+    if r == s::esp_reset_reason_t_ESP_RST_POWERON {
+        "power-on"
+    } else if r == s::esp_reset_reason_t_ESP_RST_EXT {
+        "external pin"
+    } else if r == s::esp_reset_reason_t_ESP_RST_SW {
+        "software restart"
+    } else if r == s::esp_reset_reason_t_ESP_RST_PANIC {
+        "panic"
+    } else if r == s::esp_reset_reason_t_ESP_RST_INT_WDT {
+        "interrupt watchdog"
+    } else if r == s::esp_reset_reason_t_ESP_RST_TASK_WDT {
+        "task watchdog"
+    } else if r == s::esp_reset_reason_t_ESP_RST_WDT {
+        "other watchdog"
+    } else if r == s::esp_reset_reason_t_ESP_RST_DEEPSLEEP {
+        "deep sleep"
+    } else if r == s::esp_reset_reason_t_ESP_RST_BROWNOUT {
+        "brownout"
+    } else {
+        "other"
+    }
+}
+
+/// Seed the ring with the two facts a bug report needs first: why the device
+/// last restarted and which build is running. Done lazily, on the first line
+/// logged (which is boot), so `main` needs no hook.
+fn seed_once() {
+    if SEEDED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // SAFETY: `esp_reset_reason` takes no arguments and only reads the reset
+    // cause the ROM recorded at boot.
+    let reason = unsafe { esp_idf_sys::esp_reset_reason() };
+    let mut r = RING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut buf = FixedStr::<96>::new();
+    {
+        use core::fmt::Write as _;
+        let _ = write!(buf, "reset reason: {} ({})", reset_reason_name(reason), reason);
+    }
+    r.push_line(buf.as_str());
+    let mut buf = FixedStr::<96>::new();
+    {
+        use core::fmt::Write as _;
+        let _ = write!(buf, "build id: esp32tap {BUILD_ID}");
+    }
+    r.push_line(buf.as_str());
+}
+
+fn record(line: &str) {
+    seed_once();
+    match RING.try_lock() {
+        Ok(mut r) => r.push_line(line),
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().push_line(line),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Begin reading the last `lines` lines of the ring, and how many lines were
+/// dropped on a busy lock since boot. Seeds the ring if nothing was ever
+/// logged.
+#[cfg_attr(not(feature = "net"), allow(dead_code))]
+pub fn read_begin(lines: usize) -> (LogCursor, u32) {
+    seed_once();
+    let r = RING.lock().unwrap_or_else(|e| e.into_inner());
+    (r.cursor_for_tail(lines), DROPPED.load(Ordering::Relaxed))
+}
+
+/// Render the next piece of a read begun with [`read_begin`] into `out`
+/// (JSON-string-array body, see `logring`). The lock is held for one chunk
+/// only, so a slow client cannot stall a logger.
+#[cfg_attr(not(feature = "net"), allow(dead_code))]
+pub fn read_chunk(c: &mut LogCursor, out: &mut [u8]) -> usize {
+    let r = RING.lock().unwrap_or_else(|e| e.into_inner());
+    r.render_json(c, out)
+}
 
 /// TAG for every line — matches all six C++ producer sites.
 pub const TAG: &core::ffi::CStr = c"esp32tap";
@@ -26,6 +132,7 @@ pub const LEVEL_INFO: u32 = esp_idf_sys::esp_log_level_t_ESP_LOG_INFO;
 pub fn write_line(level: u32, line: &str) {
     let mut buf = FixedStr::<192>::new();
     buf.push_str(line);
+    record(buf.as_str());
     // NUL-terminate in place: `esp_log_write` takes a C string.
     let mut bytes = [0u8; 193];
     let n = core::cmp::min(buf.as_bytes().len(), 192);

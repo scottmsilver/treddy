@@ -197,6 +197,18 @@ fn render_session(s: &Snapshot) -> FrameBuf {
     b
 }
 
+/// Bytes `GET /api/session` renders into.
+pub(crate) const SESSION_JSON_BUF: usize = SESSION_BUF;
+
+/// `GET /api/session` (handler in `net::debug`): the Pi answers it with
+/// `WorkoutSession.to_dict()`, which is exactly the `session` frame. One
+/// renderer, so the two cannot drift. Returns the body length.
+pub(crate) fn render_session_json(out: &mut [u8; SESSION_JSON_BUF]) -> usize {
+    let f = render_session(&lock(&SNAPSHOT));
+    out[..f.n].copy_from_slice(&f.b[..f.n]);
+    f.n
+}
+
 /// Bytes the `/ws` `connection` frame renders into. ZERO until WP-B adds the
 /// frame, so the hook costs no stack on the httpd task.
 const CONNECTION_FRAME_BUF: usize = 0;

@@ -481,7 +481,8 @@ def assert_belt_left_alone(s, since: int, tx0: int, got, held: bool = False):
         assert status["mode"] == "emulate" and status["relay"] is True, status
     else:
         assert status["mode"] == "proxy" and status["relay"] is False, status
-    assert status["speed"] == 0.0, status
+    # The COMMANDED speed: in Proxy `speed` is the motor's report (null here).
+    assert status["emu_speed_mph"] == 0.0, status
     # A guest-observed fact AFTER the publish: one more console frame. Every
     # audit line the turn produced precedes it.
     s.wait_audit("complete_console_frame", since=mark(s), timeout=30)

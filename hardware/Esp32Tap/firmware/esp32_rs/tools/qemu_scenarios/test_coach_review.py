@@ -433,9 +433,9 @@ def test_the_coach_stop_actually_stops_a_manually_commanded_belt(qemu, stub):
 
     said_stopped = any(a["result"] == "treadmill stopped" for a in got["actions"])
     if said_stopped:
-        assert status["speed"] == 0.0, (
+        assert status["emu_speed_mph"] == 0.0, (
             "the coach told the user 'treadmill stopped' and the belt is still "
-            f"commanded at {status['speed']} mph: {status}"
+            f"commanded at {status['emu_speed_mph']} mph: {status}"
         )
     s.stop_pacer()
 
@@ -459,7 +459,7 @@ def test_coach_reports_failed_positive_speed_recovery_truthfully(qemu, stub):
     assert st == 200, after
     assert after["mode"] == "proxy", after
     assert after["relay"] is False, after
-    assert after["speed"] == 0.0, after
+    assert after["emu_speed_mph"] == 0.0, after
     audit0 = s.audit_events()[-1][0] + 1
     s.wait_audit("complete_console_frame", since=audit0, timeout=5)
     assert b"[hmph:C8]" not in s.tx_bytes()[tx0:]

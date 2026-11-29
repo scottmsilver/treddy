@@ -33,7 +33,7 @@
 //!
 //! A fixed RAM ring (`log.rs`) fed by every log line, seeded with the reset
 //! reason and the build id. The answer is streamed in small chunks so a
-//! 4 KB ring does not become a 4 KB stack buffer on the one httpd worker.
+//! 3.5 KB ring does not become a 3.5 KB stack buffer on the one httpd worker.
 
 use crate::context::lock;
 use crate::control;

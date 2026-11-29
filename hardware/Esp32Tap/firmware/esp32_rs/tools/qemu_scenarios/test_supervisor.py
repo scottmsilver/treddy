@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import urllib.error
 from pathlib import Path
 
@@ -116,7 +117,18 @@ def test_a_wedged_coach_while_the_console_drives_the_belt_does_not_restart(qemu)
     assert boots(s) == 1, "the device restarted while the console drove the belt"
 
     # The console brings the belt to 0: now the device is idle, and it restarts.
+    # The pacer is stopped once a zero frame has landed (the cache keeps the
+    # last `hmph`, 0), well inside SETTLE: under `qemu-test` the console bytes
+    # share UART0 with the bootloader and the log, and rebooting into that
+    # stream hangs the guest before the banner (test_records.py documents the
+    # same collision; production wiring keeps the console on UART1).
     s.set_pacer_payload(synth.console_cycle_bytes(0, 0))
+    # Two whole 14-key cycles after the switch, so a zero `hmph` has been parsed.
+    want = len(s.audit_events()) + 2 * 14 + 1
+    deadline = time.monotonic() + 30
+    while len(s.audit_events()) < want:
+        assert time.monotonic() < deadline, "the console frames stopped arriving"
+        time.sleep(0.1)
+    s.stop_pacer()
     s.wait_log(RESTARTING, timeout=120, since_line=mark)
     s.wait_log(BOOTED, timeout=120, since_line=mark)
-    s.stop_pacer()

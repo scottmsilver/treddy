@@ -393,3 +393,44 @@ def test_a_run_ended_by_speed_zero_is_recorded_as_a_user_stop(qemu):
         rec = final_run(s, ws=ws)
     assert rec["end_reason"] == "user_stop", rec
     s.stop_pacer()
+
+
+def test_a_deadman_after_an_executor_boundary_is_still_a_disconnect(qemu):
+    """The other hold text. An executor boundary command renews the
+    CONTROLLER's lease but never the app deadman, so when the app leaves
+    shortly before a boundary the deadman runs out first and
+    `control::expire_app_deadman` drops the lease through `disconnect`:
+    `hold_zero:owner_disconnect`, the same text a user Stop records. The run
+    still ended because the app went away."""
+    s = armed(qemu)
+    manual = {
+        "name": "Boundary Manual",
+        "manual": True,
+        "intervals": [
+            {"name": "Seg 1", "duration": 10, "speed": 3.0, "incline": 0},
+            {"name": "Seg 2", "duration": 1800, "speed": 3.0, "incline": 1.0},
+        ],
+    }
+    with wsc.WsClient(s) as ws:
+        assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+        idx0 = next_index(s)
+        st, body = http(s, "POST", "/api/program/start", manual)
+        assert st == 200 and body["running"] is True, body
+        # Leave 1-3 s before the 10 s boundary: inside the 4 s deadman.
+        deadline = time.monotonic() + 120
+        while True:
+            te = prog(s)["total_elapsed"]
+            if te >= 8:
+                break
+            assert time.monotonic() < deadline, "the program never reached 8 s"
+            drain(ws, 0.2)
+        assert te <= 9, f"left too late to land before the boundary: {te}"
+    hold, _ = wait_hold(s, idx0, guest_us(s))
+    assert hold == "hold_zero:owner_disconnect", f"did not exercise the app-deadman path: {hold}"
+    assert_held_and_paused(s)
+    assert runs(s), "no run record was created"
+    st, body = http(s, "POST", "/api/program/stop")
+    assert st == 200, body
+    rec = final_run(s)
+    assert rec["end_reason"] == "disconnect", rec
+    s.stop_pacer()

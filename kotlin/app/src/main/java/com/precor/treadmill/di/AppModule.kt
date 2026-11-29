@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -57,6 +59,7 @@ val appModule = module {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .withinDeviceSocketBudget()
             .build()
     }
 
@@ -137,3 +140,33 @@ private class DynamicBaseUrlInterceptor(
         return chain.proceed(newRequest)
     }
 }
+
+/**
+ * Connections the app may hold to one treadmill at once, the /ws included.
+ *
+ * The ESP32 device serves 4 TLS sockets and refuses the rest rather than drop
+ * its live /ws (esp32tap net/http.rs: each mbedTLS session costs heap the
+ * device does not have). OkHttp's defaults let the app take all 4 (Rev E
+ * board 1: the /ws plus three pooled keep-alives), after which every other
+ * client hung at accept. Three leaves one socket for a second client.
+ */
+internal const val MAX_CONNECTIONS_PER_DEVICE = 3
+
+/** REST calls in flight to the device at once; the /ws is the remaining one. */
+internal const val REST_LANES = MAX_CONNECTIONS_PER_DEVICE - 1
+
+/**
+ * Keeps the client inside [MAX_CONNECTIONS_PER_DEVICE].
+ *
+ * OkHttp's per-host limit is keyed on a call's ORIGINAL host. Every Retrofit
+ * call starts at `http://placeholder.invalid/` and is rewritten to the device
+ * by [DynamicBaseUrlInterceptor], while the /ws goes to the device address
+ * directly, so the two are counted apart: the limit bounds REST alone, at
+ * [REST_LANES], and the /ws is the one connection on top. Two lanes, not one,
+ * so a Stop never queues behind a single slow request. The pool keeps exactly
+ * those two idle: a smaller pool would close and reopen a lane on every burst,
+ * which on the device is a fresh TLS handshake. Harmless against the Pi.
+ */
+internal fun OkHttpClient.Builder.withinDeviceSocketBudget(): OkHttpClient.Builder =
+    dispatcher(Dispatcher().apply { maxRequestsPerHost = REST_LANES })
+        .connectionPool(ConnectionPool(REST_LANES, 30, TimeUnit.SECONDS))

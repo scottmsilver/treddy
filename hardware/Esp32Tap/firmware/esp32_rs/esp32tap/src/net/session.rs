@@ -28,19 +28,26 @@
 //! numbers are reproducible and there is no float in the loop. The ACSM
 //! equation is ported term for term; see [`Metrics::tick`].
 //!
-//! # `disconnect` is never written, and that is not an omission
+//! # `disconnect` is the safety side ending a session
 //!
-//! The Pi ends a session with `disconnect` when the client's WebSocket drops.
-//! This device has no such notion by design — nothing about a run depends on a
-//! client being there — so a session here ends as `user_stop` (the belt went
-//! to zero) or `program_complete` (the program finished). Writing
-//! `disconnect` would require inventing a dependency the firmware deliberately
-//! does not have.
+//! The Pi ends a session `disconnect` when its client's WebSocket drops. This
+//! device's sessions do not depend on a client, so the equivalent here is the
+//! OWNER going away under a moving belt: a latched fault, a stale console, an
+//! emergency stop or a lease loss, i.e. the safety controller cutting the belt
+//! with no user Stop recorded (`program_core::metrics::safety_cut`). A user
+//! Stop is `user_stop`; a finished program is `program_complete`.
+//!
+//! # One session across a pause and a hold at zero
+//!
+//! `live` is `moving || running` (`metrics::session_live`): a user-paused run
+//! and a run whose owner was lost (the belt held at 0 until a console press)
+//! stay ONE session, and the next Resume does not start another.
 
 use crate::context::{lock, FirmwareContext};
 use crate::hal::wdt;
 use crate::net::store::{self, Which};
 use crate::tasks::delay_ms;
+use program_core::metrics::{self, Metrics};
 use program_core::record::{EndReason, Run};
 use safety_core::FixedStr;
 use std::sync::Mutex;
@@ -71,6 +78,7 @@ pub const STACK_BYTES: usize = 12_288;
 const FRAME_BYTES: usize = core::mem::size_of::<Session>()
     + 2 * core::mem::size_of::<program_core::record::Entry>()
     + core::mem::size_of::<program_core::record::Head>()
+    + core::mem::size_of::<program_core::Program>()
     + 1024;
 
 const _: () = assert!(
@@ -195,20 +203,76 @@ fn render_session(s: &Snapshot) -> FrameBuf {
     b
 }
 
-/// Bytes the `/ws` `connection` frame renders into. ZERO until WP-B adds the
-/// frame, so the hook costs no stack on the httpd task.
-const CONNECTION_FRAME_BUF: usize = 0;
+/// Bytes the `/ws` `connection` frame renders into:
+/// `{"type":"connection","connected":false}` is 40.
+const CONNECTION_FRAME_BUF: usize = 48;
 
-/// WP0 CONTRACT HOOK (WP-B): the Pi's `{"type":"connection",...}` frame, sent
-/// on a treadmill connect/disconnect edge. Renders nothing today.
-fn write_connection_frame<W: core::fmt::Write>(_out: &mut W) -> core::fmt::Result {
-    Ok(())
+/// The last treadmill-connected value a `connection` frame told clients about;
+/// `None` until one has been sent, and reset by every new `/ws` handshake so a
+/// client that joins during an outage is told, not left with the greeting's
+/// `true`.
+static LAST_CONN: Mutex<Option<bool>> = Mutex::new(None);
+
+/// A new `/ws` client completed its handshake: make the next push carry the
+/// `connection` truth, and ask for that push now rather than at the next 1 s
+/// tick. The greeting (`connected:true`) is sent by `net::http`.
+pub fn on_ws_connect() {
+    *lock(&LAST_CONN) = None;
+    crate::net::ws::request_push();
 }
 
-/// Register the session routes (`GET /api/session`, WP-B). WP0 CONTRACT
-/// HOOK: registers nothing yet; `main` already calls it.
-pub fn register(_handle: esp_idf_sys::httpd_handle_t) -> Result<(), esp_idf_sys::esp_err_t> {
-    Ok(())
+/// The Pi's `{"type":"connection","connected":<bool>}` frame, rendered on a
+/// treadmill connect/disconnect EDGE only (`connected` is the console-frame
+/// freshness `net::api::treadmill_connected` reports).
+fn write_connection_frame<W: core::fmt::Write>(out: &mut W) -> core::fmt::Result {
+    write_connection_if_changed(out, crate::net::api::treadmill_connected())
+}
+
+fn write_connection_if_changed<W: core::fmt::Write>(
+    out: &mut W,
+    connected: bool,
+) -> core::fmt::Result {
+    let mut last = lock(&LAST_CONN);
+    if *last == Some(connected) {
+        return Ok(());
+    }
+    *last = Some(connected);
+    write!(out, r#"{{"type":"connection","connected":{}}}"#, connected)
+}
+
+/// GET /api/session: `WorkoutSession.to_dict()`, the same body as the
+/// `session` frame.
+///
+/// SAFETY: `req` is live for the call; nothing derived from it is retained.
+unsafe extern "C" fn session_handler(req: *mut esp_idf_sys::httpd_req_t) -> esp_idf_sys::esp_err_t {
+    session_impl(req)
+}
+
+fn session_impl(req: *mut esp_idf_sys::httpd_req_t) -> esp_idf_sys::esp_err_t {
+    if crate::net::api::reject_unexpected_body(req) {
+        return esp_idf_sys::ESP_OK;
+    }
+    let f = render_session(&lock(&SNAPSHOT));
+    crate::net::api::respond(req, c"200 OK", &f.b[..f.n])
+}
+
+/// Register the session routes (`GET /api/session`).
+pub fn register(handle: esp_idf_sys::httpd_handle_t) -> Result<(), esp_idf_sys::esp_err_t> {
+    let uri = esp_idf_sys::httpd_uri_t {
+        uri: c"/api/session".as_ptr(),
+        method: esp_idf_sys::http_method_HTTP_GET,
+        handler: Some(session_handler),
+        user_ctx: core::ptr::null_mut(),
+        is_websocket: false,
+        handle_ws_control_frames: false,
+        supported_subprotocol: core::ptr::null(),
+    };
+    let err = crate::net::http::register_uri(handle, &uri);
+    if err == esp_idf_sys::ESP_OK {
+        Ok(())
+    } else {
+        Err(err)
+    }
 }
 
 /// Push `status`, `program` and `session` down every open WebSocket.
@@ -367,64 +431,6 @@ fn current_locked() -> FixedStr<{ program_core::record::MAX_ID }> {
     *lock(&CURRENT_HISTORY)
 }
 
-/// The four numbers a run carries, accumulated in integer units.
-#[derive(Default)]
-struct Metrics {
-    elapsed_s: u32,
-    /// Sum of `speed_tenths` over moving seconds. Miles = sum / 36000.
-    speed_acc: u64,
-    /// Sum of `speed_tenths * incline_half`. Feet x 10 = sum * 11 / 1500.
-    vert_acc: u64,
-    /// Sum of `vo2_milli * weight_grams`. kcal x 10 = sum / 1_200_000_000.
-    cal_acc: u64,
-}
-
-impl Metrics {
-    /// One second of accumulation, porting `WorkoutSession.tick` exactly.
-    ///
-    /// ACSM metabolic equations, in milli-units so nothing is a float:
-    ///   walking (< 4.5 mph): VO2 = 3.5 + 0.1*S + 1.8*S*G
-    ///   running (>= 4.5):    VO2 = 3.5 + 0.2*S + 0.9*S*G
-    /// with S the speed in m/min and G the fractional grade. `S_milli` is
-    /// `speed_mph * 26.8224 * 1000` (26.8224 m/min per mph) and `G_milli` is
-    /// `incline_half / 200 * 1000`, which is exact.
-    fn tick(&mut self, speed_tenths: i32, incline_half: i32, weight_grams: u64) {
-        if speed_tenths <= 0 {
-            return;
-        }
-        let st = speed_tenths.max(0) as u64;
-        let ih = incline_half.max(0) as u64;
-        // SATURATING, not wrapping. The controller's own clamps make overflow
-        // unreachable in practice, but "unreachable" is not "cannot"; a
-        // wrapped accumulator would report a nonsense run, and in a debug
-        // build it would panic, and a panic here is a reboot.
-        self.speed_acc = self.speed_acc.saturating_add(st);
-        self.vert_acc = self.vert_acc.saturating_add(st.saturating_mul(ih));
-
-        let s_milli = st.saturating_mul(2682); // speed_m_min x 1000
-        let g_milli = ih.saturating_mul(5); // fractional grade x 1000
-        let grade_term = s_milli.saturating_mul(g_milli) / 10_000_000;
-        let vo2_milli = if speed_tenths < 45 {
-            3500 + s_milli / 10 + grade_term.saturating_mul(18)
-        } else {
-            3500 + s_milli / 5 + grade_term.saturating_mul(9)
-        };
-        self.cal_acc = self
-            .cal_acc
-            .saturating_add(vo2_milli.saturating_mul(weight_grams));
-    }
-
-    fn write_into(&self, r: &mut Run) {
-        r.elapsed_s = self.elapsed_s;
-        // `min` before the cast: `as u32` truncates silently, and a truncated
-        // distance is a wrong number rather than a big one.
-        r.distance_milli = (self.speed_acc / 36).min(u32::MAX as u64) as u32;
-        r.vert_feet_tenths =
-            (self.vert_acc.saturating_mul(11) / 1500).min(u32::MAX as u64) as u32;
-        r.calories_tenths = (self.cal_acc / 1_200_000_000).min(u32::MAX as u64) as u32;
-    }
-}
-
 /// A session in flight. Nothing here is resident when no session is running
 /// except the struct itself, which is fixed size.
 struct Session {
@@ -440,18 +446,22 @@ struct Session {
     program_fp: u64,
     is_manual: bool,
     last_checkpoint_s: u32,
+    /// Set once the safety side cut the belt under this session; decides
+    /// `disconnect` versus `user_stop` when it ends.
+    cut_by_safety: bool,
 }
 
 impl Session {
     fn new() -> Session {
         Session {
-            metrics: Metrics::default(),
+            metrics: Metrics::new(),
             run_pos: None,
             id: FixedStr::new(),
             program_name: FixedStr::new(),
             program_fp: 0,
             is_manual: false,
             last_checkpoint_s: 0,
+            cut_by_safety: false,
         }
     }
 
@@ -498,14 +508,22 @@ fn persist(s: &mut Session, reason: EndReason, completed: bool) -> bool {
 /// Write the running program's progress back into its history entry, so
 /// `/api/programs/history/{id}/resume` can pick the session up where it
 /// stopped and `completed` can gate it.
+///
+/// The program's CURRENT shape (after manual splits and extensions) is handed
+/// to `records::write_back_program` FIRST, and the progress fields are then
+/// written over whatever that left, so neither write loses the other.
 fn persist_progress(
     id: &FixedStr<{ program_core::record::MAX_ID }>,
+    program: Option<&program_core::Program>,
     interval: u32,
     elapsed_s: u32,
     completed: bool,
 ) {
     if id.is_empty() {
         return;
+    }
+    if let Some(p) = program {
+        let _ = crate::net::records::write_back_program(id.as_str(), p);
     }
     let Ok(mut lease) = reqbudget::admit(reqbudget::SLOT_BYTES) else {
         return;
@@ -540,6 +558,16 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
     // alongside `active: false`, which is how the app's Running screen knows
     // to run its completion transition rather than just going quiet.
     let mut final_reason: Option<EndReason> = None;
+    // Wall time of the previous tick, for the MEASURED dt (the Pi's
+    // `now - last_tick`). Taken every loop, active or not, so a session's
+    // first tick spans one loop and not the whole idle time before it.
+    let mut last_now = ctx.clock.now();
+    // The previous tick's belt speed and safety counters, for `safety_cut`.
+    let mut prev_speed = 0i32;
+    let (mut prev_stops, mut prev_crit) = {
+        let g = lock(&ctx.guarded);
+        (g.stop_events, g.controller.critical_event_count())
+    };
 
     loop {
         wdt::feed();
@@ -576,7 +604,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         // and the program it describes are one snapshot. Both locks are
         // released before any flash is touched, so a sector erase never
         // happens under either.
-        let (running, paused, completed, interval, prog_elapsed, name, fp, manual, hist_id) = {
+        let (running, paused, completed, interval, prog_elapsed, name, fp, manual, hist_id, prog) = {
             let p = lock(&ctx.program);
             (
                 p.running(),
@@ -590,18 +618,32 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
                 p.program().map(program_core::record::fingerprint).unwrap_or(0),
                 p.is_manual(),
                 current_locked(),
+                // The program's current shape, copied (~1 KB, `Copy`) so it
+                // can be written back after the lock is released.
+                p.program().copied(),
             )
         };
-        let (speed_tenths, incline_half) = {
+        let now = ctx.clock.now();
+        let (speed_tenths, incline_half, stops, crit, fault) = {
             let g = lock(&ctx.guarded);
             (
                 g.controller.speed_tenths().get(),
                 g.controller.incline_half_percent().get(),
+                g.stop_events,
+                g.controller.critical_event_count(),
+                g.controller.fault_latched(),
             )
         };
+        let dt_ms = ((now - last_now).get() / 1000).clamp(0, u32::MAX as i64) as u32;
+        last_now = now;
+        let cut = metrics::safety_cut(prev_speed, speed_tenths, stops != prev_stops, crit != prev_crit, fault);
+        prev_speed = speed_tenths;
+        prev_stops = stops;
+        prev_crit = crit;
 
         let moving = speed_tenths > 0;
-        let live = moving || (running && !paused);
+        // ONE session across a user pause and a hold at zero.
+        let live = metrics::session_live(moving, running);
 
         // Retry a finalisation that could not be written last tick, before
         // anything else can start a new session on top of it.
@@ -622,40 +664,39 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             final_reason = None;
         }
 
+        if active && cut {
+            s.cut_by_safety = true;
+        }
+
         if active && live {
-            if !paused {
-                s.metrics.elapsed_s = s.metrics.elapsed_s.saturating_add(1);
-            }
             s.metrics.tick(
+                dt_ms,
+                paused,
                 speed_tenths,
                 incline_half,
                 crate::net::profile::current().weight_grams(),
             );
 
-            let due = s.metrics.elapsed_s >= MIN_RUN_S
-                && (s.run_pos.is_none()
-                    || s.metrics.elapsed_s - s.last_checkpoint_s >= CHECKPOINT_S);
+            let elapsed_s = s.metrics.elapsed_s();
+            let due = elapsed_s >= MIN_RUN_S
+                && (s.run_pos.is_none() || elapsed_s - s.last_checkpoint_s >= CHECKPOINT_S);
             if due {
                 // The checkpoint clock advances only on a WRITE THAT LANDED.
                 // Advancing it first meant a failed write waited another 30 s
                 // to be retried, which contradicted the comment that said the
                 // next tick would try again.
                 if persist(&mut s, EndReason::InProgress, false) {
-                    s.last_checkpoint_s = s.metrics.elapsed_s;
+                    s.last_checkpoint_s = elapsed_s;
                 }
                 if running {
-                    persist_progress(&hist_id, interval, prog_elapsed, false);
+                    persist_progress(&hist_id, prog.as_ref(), interval, prog_elapsed, false);
                 }
             }
         }
 
         if active && !live {
             active = false;
-            let reason = if completed {
-                EndReason::ProgramComplete
-            } else {
-                EndReason::UserStop
-            };
+            let reason = metrics::end_reason(completed, s.cut_by_safety);
             final_reason = Some(reason);
             // A session that never reached the floor never existed, exactly as
             // on the Pi: `_save_run_record` is a no-op without a row.
@@ -664,7 +705,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
                     pending_final = Some((reason, completed));
                 }
             }
-            persist_progress(&hist_id, interval, prog_elapsed, completed);
+            persist_progress(&hist_id, prog.as_ref(), interval, prog_elapsed, completed);
             if completed {
                 // The program is over; a later load starts a fresh history
                 // entry, and this one must not keep receiving progress. Under

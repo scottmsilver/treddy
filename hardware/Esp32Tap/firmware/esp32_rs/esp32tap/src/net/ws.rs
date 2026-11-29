@@ -62,6 +62,7 @@
 use crate::context::lock;
 use esp_idf_sys as sys;
 use safety_core::units::Micros;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 /// The most sessions the server will ever hold open: `net::http`'s
@@ -105,15 +106,28 @@ pub fn request_push() {
     if h.is_null() {
         return;
     }
+    // COALESCED: a push already queued will render the newest state anyway, so
+    // a burst of state-changing requests costs one queue entry and one render,
+    // not one each (the control socket's queue is small and the worker is
+    // single). Cleared by `push_work` BEFORE it renders, so a change that lands
+    // during a push is never lost, and by a failed queue below, so a dropped
+    // `httpd_queue_work` cannot wedge the flag set.
+    if PUSH_QUEUED.swap(true, Ordering::AcqRel) {
+        return;
+    }
     // SAFETY: `h` is the live server handle published by `set_server`. IDF
     // copies the function pointer and the argument into a control message; the
     // function is `'static` and the argument is null, so nothing of ours has to
     // outlive the call. `httpd_queue_work` is documented as callable from any
     // task and does one non-blocking `sendto` on the server's control socket.
-    unsafe {
-        sys::httpd_queue_work(h, Some(push_work), core::ptr::null_mut());
+    let rc = unsafe { sys::httpd_queue_work(h, Some(push_work), core::ptr::null_mut()) };
+    if rc != sys::ESP_OK {
+        PUSH_QUEUED.store(false, Ordering::Release);
     }
 }
+
+/// A `push_work` item is queued and has not started yet.
+static PUSH_QUEUED: AtomicBool = AtomicBool::new(false);
 
 /// The queued work item. RUNS ON THE HTTPD TASK — that is the entire point.
 ///
@@ -124,6 +138,7 @@ pub fn request_push() {
 /// SAFETY: invoked by IDF on the server task with the null argument
 /// `request_push` supplied; it dereferences nothing and retains nothing.
 unsafe extern "C" fn push_work(_arg: *mut core::ffi::c_void) {
+    PUSH_QUEUED.store(false, Ordering::Release);
     crate::tasks::supervisor::stamp(crate::tasks::supervisor::Tier::WsPush);
     crate::net::http::reap_idle(server());
     crate::net::session::push_frames();

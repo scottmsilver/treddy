@@ -87,6 +87,8 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/hrm/select"),
     ("POST", "/api/hrm/forget"),
     ("POST", "/api/hrm/scan"),
+    # net/session.rs
+    ("GET", "/api/session"),
     # net/coach.rs
     ("POST", "/api/chat"),
     ("GET", "/api/chat"),
@@ -100,7 +102,7 @@ WS_ROUTES = 1
 # Routes the Pi-parity plan (v2, section 5) still adds: WP-D 4, WP-F 4,
 # WP-H 1, WP-I1 3, WP-B 1, WP-E 0-1 (counted as 1). The table must already
 # have room for all of them.
-PLANNED_ROUTES = 14
+PLANNED_ROUTES = 13  # WP-B's /api/session is now registered
 
 # IDF's own answers (esp_http_server, httpd_txrx.c `httpd_resp_send_err`).
 IDF_404 = "Nothing matches the given URI"

@@ -99,20 +99,22 @@ QEMU_UNSAFE = {
     # ships — deliberately, with the budget re-counted at that point.
     "net/mod.rs": 22,
     "net/http.rs": 106,
-    "net/api.rs": 50,
+    "net/api.rs": 51,  # +1: respond() reads req->method to push after a state change (WP-B)
     "net/store.rs": 7,
     "net/tls.rs": 140,
     "net/mdns.rs": 15,
     "net/program.rs": 34,
-    # Slice 5 persistence tier. `net/session.rs` is deliberately ABSENT: the
-    # session recorder reaches flash through `net::store` and NVS through
-    # `net::profile`, so the task that runs every second on its own contains no
-    # FFI at all.
+    # Slice 5 persistence tier. The session RECORDER reaches flash through
+    # `net::store` and NVS through `net::profile` and contains no FFI of its own;
+    # the only unsafe in `net/session.rs` is the GET /api/session handler's
+    # `unsafe extern "C"` signature (row below).
     "net/records.rs": 48,
+    # GET /api/session: one thin `unsafe extern "C"` handler delegating to a safe fn (WP-B).
+    "net/session.rs": 3,
     "net/profile.rs": 66,
     # The `/ws` push. See net/ws.rs — the FFI is socket enumeration plus one
-    # frame send; `net/session.rs` still contains no FFI at all.
-    "net/ws.rs": 17,
+    # frame send; the session recorder in `net/session.rs` calls none of it.
+    "net/ws.rs": 16,
     # Slice 6 BLE tier, behind `feature = "ble"` (which, like `net`, the
     # PRODUCTION image does not enable). `ble/mod.rs` is the NimBLE port
     # lifecycle, `ble/ftms.rs` the GATT peripheral and `ble/central.rs` the

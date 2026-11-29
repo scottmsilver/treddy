@@ -399,7 +399,10 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
             f"{RS}/esp32tap/src/net/coach.rs",
             "coach",
             (COACH_HOST,),
-            (QEMU + ("test_coach.py", "-q", "-n", "4"),),
+            (
+                QEMU + ("test_coach.py", "-q", "-n", "4"),
+                QEMU + ("test_voice.py", "-q", "-n", "3"),
+            ),
             ("qemu",),
             {"host": 1, "qemu": 4},
         ),

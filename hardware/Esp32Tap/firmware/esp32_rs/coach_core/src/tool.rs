@@ -30,21 +30,26 @@
 //!
 //! # The vocabulary is what the DEVICE can do
 //!
-//! Nine tools, not the Pi's twelve. `query_workout_data` is absent because
+//! Ten tools, not the Pi's twelve. `query_workout_data` is absent because
 //! there is no SQL engine on this device and a stub that answered nothing would
-//! look exactly like one that worked; `load_workout`/`add_time` are absent
-//! because they need the Pi's uncapped workout library. Both are stated in the
-//! system prompt so the model is not left guessing, and both are named here so
-//! the omission is findable.
+//! look exactly like one that worked; `add_time` is absent because it needs
+//! `program_core` to append intervals, which it cannot yet. Both are stated in
+//! the system prompt so the model is not left guessing, and both are named here
+//! so the omission is findable. `load_workout` goes through the records tier's
+//! own saved-workout load (`net::records::load_saved_workout`).
 
-use crate::scan::ToolCall;
-use program_core::model::{MAX_INCLINE_HALF, MAX_SPEED_TENTHS};
+use crate::scan::{ToolCall, ARGS_BYTES, NAME_BYTES};
+use program_core::model::{MAX_INCLINE_HALF, MAX_PROGRAM_NAME, MAX_SPEED_TENTHS};
 use program_core::{MAX_DURATION_S, MIN_DURATION_S};
 use safety_core::units::{InclineHalfPct, SpeedTenths};
 use safety_core::FixedStr;
 
 /// Longest workout description we will carry into the generation call.
 pub const DESC_BYTES: usize = 128;
+
+/// Longest saved-workout reference (`id` or name) `load_workout` carries.
+/// The records tier's own name cap, so nothing it could match is cut short.
+pub const WORKOUT_REF_BYTES: usize = MAX_PROGRAM_NAME;
 
 /// What the firmware should do, in the units the belt path takes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -63,6 +68,13 @@ pub enum Action {
     /// Ask for a workout to be generated. The description is sanitised and
     /// bounded; the generation itself is a second model call.
     GenerateWorkout(FixedStr<DESC_BYTES>),
+    /// Load a saved workout by its id (or name), through the records tier's
+    /// load path. `start` is the Pi's default `true`, and only a clear `true`
+    /// counts: an unreadable flag never moves the belt.
+    LoadWorkout {
+        id: FixedStr<WORKOUT_REF_BYTES>,
+        start: bool,
+    },
 }
 
 /// Why a call was not turned into an action. Every variant is reported to the
@@ -134,6 +146,19 @@ pub fn validate(call: &ToolCall) -> Result<Action, Reject> {
             }
             Ok(Action::GenerateWorkout(desc))
         }
+        "load_workout" => {
+            let mut id: FixedStr<WORKOUT_REF_BYTES> = FixedStr::new();
+            // The Pi's argument is `id`; a model that says `name` means the
+            // same thing.
+            if !(string(args, b"id", &mut id) || string(args, b"name", &mut id)) || id.is_empty() {
+                return Err(Reject::MissingArg);
+            }
+            let start = match member(args, b"start") {
+                None => true,
+                Some(_) => boolean(args, b"start") == Some(true),
+            };
+            Ok(Action::LoadWorkout { id, start })
+        }
         _ => Err(Reject::UnknownTool),
     }
 }
@@ -167,6 +192,8 @@ pub fn describe(action: &Action, out: &mut FixedStr<96>) {
             out.push_str("s");
         }
         Action::GenerateWorkout(_) => out.push_str("building a workout"),
+        Action::LoadWorkout { start: true, .. } => out.push_str("workout loaded and started"),
+        Action::LoadWorkout { start: false, .. } => out.push_str("workout loaded, not started"),
     }
 }
 
@@ -289,6 +316,29 @@ fn number(body: &[u8], key: &[u8]) -> Option<i32> {
     Some(if neg { -v } else { v })
 }
 
+/// The boolean at `"key"`: `true`/`false`, bare or quoted. Anything else is
+/// `None`, which every caller treats as the SAFE answer.
+fn boolean(body: &[u8], key: &[u8]) -> Option<bool> {
+    let mut i = member(body, key)?;
+    while i < body.len() && (body[i] == b' ' || body[i] == b'\t') {
+        i += 1;
+    }
+    let rest = &body[i..];
+    let rest = rest.strip_prefix(b"\"").unwrap_or(rest);
+    let word_end = |w: &[u8]| -> bool {
+        rest.len() >= w.len()
+            && &rest[..w.len()] == w
+            && rest.get(w.len()).map_or(true, |c| !c.is_ascii_alphanumeric())
+    };
+    if word_end(b"true") {
+        Some(true)
+    } else if word_end(b"false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// The string at `"key"`, sanitised into `out`. Returns false if absent.
 ///
 /// SANITISED AT INGEST, exactly as `program_core::json` stores names: any byte
@@ -346,4 +396,46 @@ pub const fn sanitise(b: u8) -> u8 {
     } else {
         b
     }
+}
+
+/// Turn a `POST /api/tool` body into the same [`ToolCall`] a model reply
+/// produces, so it reaches the belt through the one gate ([`validate`]) and
+/// the one apply path — exactly the Pi's `/api/tool` -> `_exec_fn`.
+///
+/// `{"name":"set_speed","args":{"mph":3},"context":"..."}`. Only TOP-LEVEL
+/// members count (`crate::json::top_member`): a `name` or `args` inside
+/// `context`, or inside another member, is data. A missing `args` is a call
+/// with no arguments; an `args` that is not a complete object, or is over
+/// [`ARGS_BYTES`], is [`Reject::Damaged`] — refused, never truncated. A
+/// missing or empty `name` is [`Reject::MissingArg`].
+pub fn call_from_request(body: &[u8]) -> Result<ToolCall, Reject> {
+    let mut call = ToolCall::new();
+    let name_span = crate::json::top_member(body, b"name").ok_or(Reject::MissingArg)?;
+    let raw = crate::json::str_contents(body, name_span).ok_or(Reject::MissingArg)?;
+    if raw.is_empty() || raw.len() > NAME_BYTES {
+        // Over-long cannot be a declared tool; refuse by name rather than cut
+        // it into one.
+        return Err(if raw.is_empty() {
+            Reject::MissingArg
+        } else {
+            Reject::UnknownTool
+        });
+    }
+    for &b in raw {
+        call.name.push_byte(sanitise(b));
+    }
+    match crate::json::lookup(body, b"args") {
+        crate::json::Lookup::Absent => call.args.push_str("{}"),
+        crate::json::Lookup::Malformed => return Err(Reject::Damaged),
+        crate::json::Lookup::Found(s, e) => {
+            let v = &body[s..e];
+            if v.first() != Some(&b'{') || v.len() > ARGS_BYTES {
+                return Err(Reject::Damaged);
+            }
+            for &b in v {
+                call.args.push_byte(b);
+            }
+        }
+    }
+    Ok(call)
 }

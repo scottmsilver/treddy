@@ -42,10 +42,21 @@ pub const MSG_BYTES: usize = TURN_BYTES;
 
 /// The device-state line appended to the system prompt.
 ///
-/// Fixed width by construction: speed, incline, mode, and (only when a program
-/// is running) the session's elapsed seconds and current interval index. No
-/// wall-clock time appears, because there is none.
-pub const STATE_BYTES: usize = 192;
+/// Fixed width by construction (`crate::state::render`): speed, incline, heart
+/// rate when a strap reports, and (only when a program is running) the current
+/// interval's index and name, its time left, the elapsed time and the time
+/// left in the workout. No wall-clock time appears, because there is none.
+pub const STATE_BYTES: usize = 256;
+
+/// Longest text a queued job carries: a voice narration for
+/// `POST /api/voice/extract-intent`, or a description for
+/// `POST /api/program/generate`. A chat message is still cut to
+/// [`MSG_BYTES`] at ingest, so what is SENT is what is REMEMBERED.
+pub const JOB_BYTES: usize = 480;
+
+/// Longest `already_executed` list carried into an extraction, rendered as
+/// `a, b, c`. Names past it are dropped whole, never cut.
+pub const ALREADY_BYTES: usize = 96;
 
 /// The request buffer, in bytes. Reserved at link time, reused every turn.
 ///
@@ -77,6 +88,21 @@ const fn longest(a: usize, b: usize) -> usize {
         b
     }
 }
+
+/// The worst-case extraction body: the envelope, the extraction prompt, the
+/// longest narration and exclusion list with their framing sentence, and the
+/// tool declarations. No history and no state line.
+const WORST_EXTRACT: usize = 512
+    + prompt::EXTRACT_SYSTEM.len()
+    + JOB_BYTES
+    + ALREADY_BYTES
+    + 96 // "Narration: " and the ALREADY-executed sentence
+    + prompt::TOOL_DECLARATIONS.len();
+
+const _: () = assert!(
+    WORST_EXTRACT <= REQ_BYTES,
+    "the worst-case extraction request no longer fits REQ_BYTES"
+);
 
 const _: () = assert!(
     WORST_CASE <= REQ_BYTES,
@@ -199,4 +225,70 @@ pub fn build_program(buf: &mut [u8], description: &str) -> Option<usize> {
     w.raw(r#""}]}],"generationConfig":{"temperature":0.7,"#);
     w.raw(r#""responseMimeType":"application/json","maxOutputTokens":2048}}"#);
     w.finish()
+}
+
+/// Build the voice-fallback body (`POST /api/voice/extract-intent`): the
+/// narration Gemini Live produced instead of a tool call, asked again in
+/// FUNCTION-CALLING mode so the answer is `functionCall` parts the scanner
+/// already reads. `already` (rendered by [`already_executed`]) names calls
+/// Live DID make, so they are not made twice. Temperature 0: this is
+/// extraction, not conversation.
+pub fn build_extract(buf: &mut [u8], text: &str, already: &str) -> Option<usize> {
+    let mut w = Builder::new(buf);
+    w.raw(r#"{"systemInstruction":{"parts":[{"text":""#);
+    w.raw(prompt::EXTRACT_SYSTEM);
+    w.raw(r#""}]},"contents":[{"role":"user","parts":[{"text":"Narration: "#);
+    w.text(text);
+    if !already.is_empty() {
+        w.raw(" These functions were ALREADY executed, do not call them again: ");
+        w.text(already);
+        w.raw(".");
+    }
+    w.raw(r#""}]}],"tools":["#);
+    w.raw(prompt::TOOL_DECLARATIONS);
+    w.raw(r#"],"generationConfig":{"temperature":0,"maxOutputTokens":512}}"#);
+    w.finish()
+}
+
+/// Read `already_executed` (an array of tool names) out of an extract-intent
+/// body into `out` as `a, b, c`. Absent, damaged or not an array: empty, which
+/// excludes nothing — the device's own staleness and clamps still apply to
+/// whatever is extracted. Each name is sanitised and written whole or not at
+/// all, so the list is never a fragment of a name.
+pub fn already_executed(body: &[u8], out: &mut safety_core::FixedStr<ALREADY_BYTES>) {
+    out.clear();
+    let Some((s, e)) = crate::json::top_member(body, b"already_executed") else {
+        return;
+    };
+    let v = &body[s..e];
+    if v.first() != Some(&b'[') {
+        return;
+    }
+    let mut i = 1;
+    while i < v.len() {
+        if v[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        // One string element: find its end, honouring escapes.
+        let start = i + 1;
+        let mut j = start;
+        while j < v.len() && v[j] != b'"' {
+            j += if v[j] == b'\\' { 2 } else { 1 };
+        }
+        if j >= v.len() {
+            return;
+        }
+        let name = &v[start..j];
+        let sep = if out.is_empty() { 0 } else { 2 };
+        if !name.is_empty() && out.len() + sep + name.len() <= ALREADY_BYTES {
+            if sep != 0 {
+                out.push_str(", ");
+            }
+            for &b in name {
+                out.push_byte(crate::tool::sanitise(b));
+            }
+        }
+        i = j + 1;
+    }
 }

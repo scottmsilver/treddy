@@ -93,14 +93,19 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/coach"),
     ("POST", "/api/coach/key"),
     ("POST", "/api/coach/url"),
+    # net/coach.rs, the voice surface (WP-F)
+    ("GET", "/api/config"),
+    ("POST", "/api/tool"),
+    ("POST", "/api/voice/extract-intent"),
+    ("POST", "/api/program/generate"),
 )
 # `/ws`, registered in net/http.rs next to the banner.
 WS_ROUTES = 1
 
 # Routes the Pi-parity plan (v2, section 5) still adds: WP-D 4, WP-F 4,
 # WP-H 1, WP-I1 3, WP-B 1, WP-E 0-1 (counted as 1). The table must already
-# have room for all of them.
-PLANNED_ROUTES = 14
+# have room for all of them. WP-F's 4 have landed (above).
+PLANNED_ROUTES = 10
 
 # IDF's own answers (esp_http_server, httpd_txrx.c `httpd_resp_send_err`).
 IDF_404 = "Nothing matches the given URI"

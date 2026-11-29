@@ -128,7 +128,8 @@ fn a_key_that_appears_inside_a_value_does_not_set_anything() {
 fn an_unknown_tool_is_refused_by_name() {
     for name in [
         "query_workout_data", // exists on the Pi, cannot exist here
-        "load_workout",
+        // `load_workout` is NOT here any more: it exists (Pi-parity gap #28)
+        // and its own tests are in voice_and_tools.rs.
         "add_time",
         "set_speed_v2",
         "SET_SPEED", // matching is exact; a case-folded name is a DIFFERENT tool

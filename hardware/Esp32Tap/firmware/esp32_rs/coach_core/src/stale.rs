@@ -45,6 +45,9 @@ pub const fn needs_fresh_epoch(action: &Action) -> bool {
         Action::StartWorkout | Action::ResumeProgram => true,
         // Commands the next interval's speed.
         Action::SkipInterval => true,
+        // A load that starts is a Start; a load that does not only replaces
+        // the program (stopping a running one, which is toward safe).
+        Action::LoadWorkout { start, .. } => *start,
         // Toward safe, or no belt effect at all.
         Action::StopTreadmill
         | Action::PauseProgram

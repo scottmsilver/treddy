@@ -163,7 +163,11 @@ _POLICIES = {
     "coach": Policy(
         "coach",
         (_cargo("coach_core"),),
-        (_qemu("test_coach.py", "-q", "-n", "4"),),
+        (
+            _qemu("test_coach.py", "-q", "-n", "4"),
+            # The voice surface lives in net/coach.rs too (Pi-parity WP-F).
+            _qemu("test_voice.py", "-q", "-n", "3"),
+        ),
         ("qemu",),
         4,
     ),

@@ -405,6 +405,15 @@ are the opt-in `test_coach_live.py` (`COACH_LIVE_KEY=…`), tracked by bead
 pay for them with an intermittent — a live secret, nondeterministic words, and
 somebody else's uptime.
 
+**The voice surface follows the same rule.** `GET /api/config` answers at once
+with the tool declarations, the coach's prompt and an ephemeral Gemini Live
+token the coach task minted beforehand (`""` plus `token_pending:true` when none
+is fresh; the device key never leaves). `POST /api/tool` runs one tool call
+through the coach's own gate and apply path (same clamps, `route_motion` with the
+epoch fence, the one stop path). `POST /api/voice/extract-intent` and
+`POST /api/program/generate` are queued and answered `202` with a `turn`, like a
+chat message. `tools/qemu_scenarios/test_voice.py` is the gate.
+
 **The Android app does not yet show a coach answer**, and that follows from the
 shape of the call rather than from an oversight. `POST /api/chat` answers `202`
 immediately and delivers the reply on a `/ws` `coach` frame (and at

@@ -107,6 +107,13 @@ impl Actions {
         self.0.len()
     }
 
+    /// Empty it for reuse IN PLACE. A reused static must not be reset by
+    /// assigning `Actions::new()`: that builds the ~1.6 KB value on the
+    /// caller's stack first.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
     /// Append one entry.
     ///
     /// `args` is `Some` only for a call that survived transport INTACT — see
@@ -198,6 +205,74 @@ impl Actions {
 impl Default for Actions {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/config
+// ---------------------------------------------------------------------------
+
+/// Widest model id / voice name `config` is ever given. The firmware's
+/// constants are far shorter; these caps are what the size below is derived
+/// from, so a longer constant is a compile-time question rather than a
+/// silently truncated body.
+pub const MODEL_ID_BYTES: usize = 64;
+pub const VOICE_BYTES: usize = 32;
+
+/// Bytes of the rendered `GET /api/config` body. DERIVED: the two constants
+/// it carries verbatim, the widest token, the widest model ids and voice, and
+/// the fixed punctuation (counted generously as 256).
+pub const CONFIG_BYTES: usize = crate::prompt::TOOL_DECLARATIONS.len()
+    + crate::prompt::CHAT_SYSTEM.len()
+    + crate::token::TOKEN_BYTES
+    + 2 * MODEL_ID_BYTES
+    + VOICE_BYTES
+    + 256;
+
+/// The `GET /api/config` body, in the Pi's shape
+/// (`server.py::get_config`), which `AppConfig` decodes:
+///
+/// * `gemini_api_key` — the EPHEMERAL token, or `""` while one is being
+///   minted. Never the device key: this function is not given it.
+/// * `tools` — `[TOOL_DECLARATIONS]`, i.e. `[{functionDeclarations:[...]}]`,
+///   the shape `GeminiLiveClient` unwraps, and the same vocabulary
+///   `POST /api/tool` accepts.
+/// * `system_prompt` — the coach's own `CHAT_SYSTEM`.
+/// * `token_pending` — an addition: `true` when no fresh token was ready and
+///   one is now being minted, so a client knows a retry will succeed.
+///   Ignored by an existing client (`ignoreUnknownKeys`).
+///
+/// Every variable string goes through [`sanitise`]; the constants carry no
+/// byte that needs escaping (`prompt::prompts_need_no_escaping`).
+pub fn config(
+    out: &mut FixedStr<CONFIG_BYTES>,
+    token: &str,
+    token_pending: bool,
+    chat_model: &str,
+    live_model: &str,
+    voice: &str,
+) {
+    out.clear();
+    out.push_str(r#"{"gemini_api_key":""#);
+    push_capped(out, token, crate::token::TOKEN_BYTES);
+    out.push_str(r#"","gemini_model":""#);
+    push_capped(out, chat_model, MODEL_ID_BYTES);
+    out.push_str(r#"","gemini_live_model":""#);
+    push_capped(out, live_model, MODEL_ID_BYTES);
+    out.push_str(r#"","gemini_voice":""#);
+    push_capped(out, voice, VOICE_BYTES);
+    out.push_str(r#"","tools":["#);
+    out.push_str(crate::prompt::TOOL_DECLARATIONS);
+    out.push_str(r#"],"system_prompt":""#);
+    out.push_str(crate::prompt::CHAT_SYSTEM);
+    out.push_str(r#"","smartass_addendum":"","token_pending":"#);
+    out.push_str(if token_pending { "true" } else { "false" });
+    out.push_str("}");
+}
+
+fn push_capped(out: &mut FixedStr<CONFIG_BYTES>, s: &str, cap: usize) {
+    for b in s.bytes().take(cap) {
+        out.push_byte(sanitise(b));
     }
 }
 

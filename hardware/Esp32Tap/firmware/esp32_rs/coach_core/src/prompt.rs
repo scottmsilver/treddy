@@ -7,11 +7,12 @@
 //! * **No clock.** The device has no RTC and no SNTP. It cannot answer "when
 //!   did I last run" and must not pretend to. The only time it has is the
 //!   current session's own elapsed tick.
-//! * **No workout library and no SQL.** The Pi hands Gemini a read-only SQLite
-//!   surface over runs, saved workouts and history. This device stores records
-//!   in a bounded flash ring with no query engine, so `query_workout_data`,
-//!   `load_workout` and `add_time` do not exist here. Saying so is what stops
-//!   the model inventing an answer from a tool it thinks it has.
+//! * **No SQL.** The Pi hands Gemini a read-only SQLite surface over runs,
+//!   saved workouts and history. This device stores records in a bounded flash
+//!   ring with no query engine, so `query_workout_data` and `add_time` do not
+//!   exist here. Saying so is what stops the model inventing an answer from a
+//!   tool it thinks it has. `load_workout` DOES exist: it loads a saved
+//!   workout the user names, through the records tier's own load path.
 //! * **A short memory.** `hist::TURNS` turns. Told, so it does not claim to
 //!   remember more.
 //! * **The device clamps.** Speed 0–12 mph, incline 0–15% in half steps. The
@@ -32,11 +33,28 @@ pub const CHAT_SYSTEM: &str = concat!(
     "day, or how long ago something happened. The only time you have is the ",
     "current session's elapsed time, which is given to you below when a ",
     "workout is running. ",
-    "You have NO access to past runs, saved workouts or any query tool. If you ",
-    "are asked about workout history, say plainly that this machine does not ",
-    "keep a searchable history. ",
+    "You cannot search past runs and there is no query tool: if you are asked ",
+    "about workout history, say plainly that this machine does not keep a ",
+    "searchable history. When the user names a saved workout, load_workout ",
+    "loads it by its id or name. ",
     "Your memory is the last few messages only. ",
     "Before starting a workout, confirm with the user."
+);
+
+/// The voice fallback's prompt (`POST /api/voice/extract-intent`).
+///
+/// Gemini Live sometimes NARRATES a change ("OK, taking you to 3.5") instead of
+/// emitting the tool call. The Pi recovers by asking a second model to turn
+/// the narration into a JSON array it then parses; this device asks the same
+/// question in FUNCTION-CALLING mode instead, so the answer comes back as the
+/// `functionCall` parts the reply scanner, `tool::validate` and the coach's
+/// apply path already handle. One parser, one gate, one path to the belt.
+pub const EXTRACT_SYSTEM: &str = concat!(
+    "A voice assistant meant to control this treadmill but described its ",
+    "intent in words instead of calling a function. Read the narration the ",
+    "user sends and call the functions it intended, with the values it ",
+    "stated. Call nothing if it intended nothing. Never call a function that ",
+    "is listed as already executed. Reply with function calls only."
 );
 
 /// The workout-generation prompt. Structured-output mode: the reply must be
@@ -74,6 +92,7 @@ mod prompt_tests {
         for (what, s) in [
             ("CHAT_SYSTEM", CHAT_SYSTEM),
             ("PROGRAM_SYSTEM", PROGRAM_SYSTEM),
+            ("EXTRACT_SYSTEM", EXTRACT_SYSTEM),
         ] {
             for b in s.as_bytes() {
                 assert!(
@@ -117,10 +136,14 @@ mod prompt_tests {
 
 /// The declared vocabulary, verbatim on the wire.
 ///
-/// NINE tools, and the list is the DEVICE's capability rather than the Pi's:
-/// `query_workout_data`, `load_workout` and `add_time` are absent because
-/// nothing on this device could honour them, and a declared tool that silently
-/// does nothing is worse than an absent one — the model would keep calling it.
+/// TEN tools, and the list is the DEVICE's capability rather than the Pi's:
+/// `query_workout_data` and `add_time` are absent because nothing on this
+/// device could honour them, and a declared tool that silently does nothing is
+/// worse than an absent one — the model would keep calling it.
+///
+/// The SAME constant is the `tools` member of `GET /api/config`, so the voice
+/// client (Gemini Live) is declared exactly the vocabulary `POST /api/tool`
+/// accepts.
 ///
 /// Written as one flat string rather than assembled, because it is a constant
 /// and assembling a constant per request is per-request memory.
@@ -134,6 +157,7 @@ pub const TOOL_DECLARATIONS: &str = concat!(
 {"name":"pause_program","description":"Pause the running workout.","parameters":{"type":"object","properties":{}}},
 {"name":"resume_program","description":"Resume the paused workout.","parameters":{"type":"object","properties":{}}},
 {"name":"skip_interval","description":"Skip to the next interval.","parameters":{"type":"object","properties":{}}},
-{"name":"extend_interval","description":"Add or remove seconds from the current interval.","parameters":{"type":"object","properties":{"seconds":{"type":"number","description":"Seconds to add, negative to shorten"}},"required":["seconds"]}}
+{"name":"extend_interval","description":"Add or remove seconds from the current interval.","parameters":{"type":"object","properties":{"seconds":{"type":"number","description":"Seconds to add, negative to shorten"}},"required":["seconds"]}},
+{"name":"load_workout","description":"Load a saved workout the user named, by its id or name, and start it unless start is false.","parameters":{"type":"object","properties":{"id":{"type":"string","description":"The saved workout id or name"},"start":{"type":"boolean","description":"Start it right away (default true)"}},"required":["id"]}}
 ]}"#
 );

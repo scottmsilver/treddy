@@ -135,7 +135,11 @@ QEMU_UNSAFE = {
     # in full, which is why each is a thin wrapper that reads one raw field and
     # delegates. `coach_core` — where every decision about what a model reply
     # MEANS is made — is forbid + unsafe-free and adds nothing.
-    "net/coach.rs": 68,
+    # +13 (WP-F): the stack watermark read in `sample_stack` (1), and four
+    # thin `unsafe extern "C"` handlers for /api/config, /api/tool,
+    # /api/voice/extract-intent and /api/program/generate (3 each), which
+    # delegate at once to safe code.
+    "net/coach.rs": 81,
 }
 UNSAFE_ALLOWLIST = set(PRODUCTION_UNSAFE) | set(QEMU_UNSAFE)
 

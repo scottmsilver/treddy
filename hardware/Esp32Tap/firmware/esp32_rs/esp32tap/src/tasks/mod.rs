@@ -6,7 +6,7 @@
 //! | emulate_cycle  | 0    | 9    | 6144  | subscribe, ABORT on fail  | 100 ms  | tasks/emulate_cycle |
 //! | interval_exec  | 0    | 5    | 16384 | subscribe, ABORT on fail  | 1 s     | tasks/interval_executor |
 //! | session        | 0    | 4    | 12288 | subscribe, ABORT on fail  | 1 s     | net/session (feature `net`) |
-//! | shim_task      | 0    | 4    | 6144  | subscribe, ABORT on fail  | 100 ms  | qemu_test/shim_task (feature `qemu-test`, NEVER flashed) |
+//! | shim_task      | 0    | 4    | 14336 | subscribe, ABORT on fail  | 100 ms  | qemu_test/shim_task (feature `qemu-test`, NEVER flashed) |
 //! | coach          | 0    | 3    | 12288 | EXEMPT, argued below      | idle    | net/coach (feature `net`) |
 //! | ble            | 0    | 3    | 4096  | EXEMPT, argued below      | 1 s     | ble (feature `ble`) |
 //!

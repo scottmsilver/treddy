@@ -312,6 +312,23 @@ impl ProgramState {
         self.lease_kind = kind;
     }
 
+    /// The lease an entry (Start, Resume, history resume) must take, given
+    /// what the caller asked for: the STRICTEST of the request, the kind this
+    /// program already ran under, and [`LeaseKind::AppDeadman`] for any
+    /// MANUAL program. A manual run answers to the app however it was
+    /// entered (posted to `/api/program/start`, resumed from history), and an
+    /// entry can never weaken a deadman the program already had.
+    pub fn entry_lease_kind(&self, requested: LeaseKind) -> LeaseKind {
+        if requested == LeaseKind::AppDeadman
+            || self.lease_kind == LeaseKind::AppDeadman
+            || self.is_manual()
+        {
+            LeaseKind::AppDeadman
+        } else {
+            LeaseKind::NoDeadline
+        }
+    }
+
     /// The encouragement produced by the latest tick, if any.
     pub fn encouragement(&self) -> Option<Encouragement> {
         self.encouragement
@@ -421,6 +438,7 @@ impl ProgramState {
         let was_running = self.running;
         self.running = false;
         self.paused = false;
+        self.encouragement = None;
         if was_running {
             Plan::zero()
         } else {
@@ -444,6 +462,7 @@ impl ProgramState {
         self.running = false;
         self.paused = false;
         self.completed = true;
+        self.encouragement = None;
         Plan::zero()
     }
 
@@ -459,6 +478,7 @@ impl ProgramState {
         if self.running && !self.paused {
             self.paused = true;
             self.pause_start = Some(now);
+            self.encouragement = None;
         }
         Plan::none()
     }
@@ -508,6 +528,7 @@ impl ProgramState {
         if self.running && !self.paused {
             self.paused = true;
             self.pause_start = Some(now);
+            self.encouragement = None;
         }
         plan
     }
@@ -629,10 +650,13 @@ impl ProgramState {
         if !self.running {
             return Plan::none();
         }
-        let ran = self.elapsed_at(now) - self.interval_start_elapsed;
+        let start = self.interval_start_elapsed;
+        let ran = self.elapsed_at(now) - start;
         let idx = self.current_interval;
+        let mut kept = 0;
         if let Some(iv) = self.program.as_mut().and_then(|p| p.get_mut(idx)) {
             iv.truncate_to(ran);
+            kept = iv.duration_s() as i64;
         }
         self.override_motion = None;
         self.current_interval += 1;
@@ -642,7 +666,12 @@ impl ProgramState {
             // `current_interval == len` here; so do we.
             return self.finish();
         }
-        let target = self.cumulative_at(self.current_interval);
+        // Anchored where the interval left actually STARTED plus what it now
+        // lasts, not at `cumulative_at`: after a late boundary (a starved
+        // tick anchors the next interval at the real elapsed time) the two
+        // differ, and the cumulative seek rewound the clock by the overrun.
+        // On a punctual run they are equal, which is Python's arithmetic.
+        let target = start + kept;
         self.seek(now, target);
         // `total_duration` just shrank, so the same clock is a larger share of
         // the workout: do not announce milestones it has already swept past.
@@ -878,10 +907,12 @@ impl ProgramState {
             return;
         };
         let remaining = iv.duration_s() as i64 - self.interval_elapsed;
+        // Against what the belt is doing NOW, an override included.
+        let (cur_speed, cur_incline) = self.override_motion.unwrap_or((iv.speed, iv.incline));
         let next = program.get(self.current_interval + 1).map(|n| {
             (
-                (n.speed != iv.speed).then_some(n.speed),
-                (n.incline != iv.incline).then_some(n.incline),
+                (n.speed != cur_speed).then_some(n.speed),
+                (n.incline != cur_incline).then_some(n.incline),
             )
         });
         if remaining <= 30 {
@@ -2059,6 +2090,74 @@ mod parity_tests {
         assert_eq!(s.lease_kind(), LeaseKind::AppDeadman, "pause/resume keep it");
         s.load(Program::new("next", false));
         assert_eq!(s.lease_kind(), LeaseKind::NoDeadline);
+    }
+
+    #[test]
+    fn a_manual_program_always_enters_under_the_app_deadman() {
+        // codex H1: a manual program posted to /api/program/start, or resumed
+        // from history, must not outlive the app just because its entry path
+        // asked for NoDeadline.
+        let mut m = ProgramState::new();
+        m.load(manual(60, 30, 0).program().copied().unwrap());
+        assert_eq!(m.entry_lease_kind(LeaseKind::NoDeadline), LeaseKind::AppDeadman);
+        let s = two_min();
+        assert_eq!(s.entry_lease_kind(LeaseKind::NoDeadline), LeaseKind::NoDeadline);
+        assert_eq!(s.entry_lease_kind(LeaseKind::AppDeadman), LeaseKind::AppDeadman);
+        let mut kept = two_min();
+        kept.set_lease_kind(LeaseKind::AppDeadman);
+        assert_eq!(
+            kept.entry_lease_kind(LeaseKind::NoDeadline),
+            LeaseKind::AppDeadman,
+            "a resume or restart can never weaken the kind"
+        );
+    }
+
+    #[test]
+    fn skip_after_a_late_boundary_does_not_rewind_the_clock() {
+        // codex M3: a starved tick advanced A at 45 s (planned 30), so B was
+        // anchored at 45. Skipping B at 50 must leave the clock at 50, not
+        // rewind it to the cumulative 30 + 5.
+        let mut s = two_min();
+        assert_eq!(cmds(s.tick(at(45))), vec![(40, 20)]);
+        s.skip(at(50));
+        assert_eq!(s.current_interval(), 2);
+        assert_eq!(s.total_elapsed(), 50);
+        s.tick(at(51));
+        assert_eq!(s.total_elapsed(), 51);
+        assert_eq!(s.interval_elapsed(), 1);
+    }
+
+    #[test]
+    fn stop_and_pause_clear_a_pending_encouragement() {
+        let mut s = ProgramState::new();
+        s.load(crate::model::tests::fixture());
+        s.start(at(0), 0, 0);
+        tick_to(&mut s, 1, 60);
+        assert!(s.encouragement().is_some());
+        s.stop();
+        assert!(s.encouragement().is_none(), "a stopped program keeps no cue");
+        let mut p = ProgramState::new();
+        p.load(crate::model::tests::fixture());
+        p.start(at(0), 0, 0);
+        tick_to(&mut p, 1, 60);
+        p.toggle_pause(at(60));
+        assert!(p.encouragement().is_none(), "a paused program keeps no cue");
+    }
+
+    #[test]
+    fn the_countdown_compares_against_the_overridden_motion() {
+        // codex L: an override at B's own speed means the boundary changes
+        // nothing in speed; an override elsewhere means it does.
+        let mut p = Program::new("cd", false);
+        p.push(iv("Run", 120, 50, 4));
+        p.push(iv("Next", 60, 50, 0));
+        let mut s = ProgramState::new();
+        s.load(p);
+        s.start(at(0), 0, 0);
+        tick_to(&mut s, 1, 5);
+        s.set_override(SpeedTenths::new(70), InclineHalfPct::new(4));
+        tick_to(&mut s, 6, 91);
+        assert_eq!(encouragement_text(&s).as_deref(), Some("<<29>>s til 5mph and 0%"));
     }
 
     // --- encouragement (`TestEncouragement`, `TestIntervalCountdown`) -----

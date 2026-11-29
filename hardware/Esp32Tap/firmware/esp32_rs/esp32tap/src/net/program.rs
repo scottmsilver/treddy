@@ -261,24 +261,17 @@ pub(crate) fn route_motion(
     incline: Option<InclineHalfPct>,
     fence: Option<StopEpoch>,
 ) -> Result<(), MotionReject> {
-    // Both origins are the app (the coach is the app's chat, fenced). They
-    // differ only in the fence, which the caller supplies.
-    match origin {
-        MotionOrigin::App | MotionOrigin::Coach => {}
-    }
+    // Both origins are the app; the coach (its chat) is fenced by the caller
+    // and does not renew the app deadman (below).
     if control::PROXY_ONLY {
         return Err(MotionReject::Control(control::Reject::ProxyOnly));
     }
     let mut p = lock(&crate::CTX.program);
     let mut g = lock(&crate::CTX.guarded);
     let now = crate::CTX.clock.now();
-    if let Some(accepted) = fence {
-        let epoch = control::stop_epoch_after_due(&mut g, now);
-        if !g.controller.fault_latched() && epoch != accepted {
-            return Err(MotionReject::Stale);
-        }
-    }
 
+    // A zero is a Stop, and a Stop is never stale and never denied: applying
+    // one late can only stop a belt, so the fence does not apply to it.
     if speed == Some(SpeedTenths::ZERO) {
         let plan = p.stop();
         return if stop_program_and_belt(&mut g, plan, now) {
@@ -286,6 +279,17 @@ pub(crate) fn route_motion(
         } else {
             Err(MotionReject::Control(control::Reject::Refused))
         };
+    }
+
+    // An app deadman that ran out is a stop that happened BEFORE this
+    // request is judged: record it first, so a fenced (coach) request
+    // accepted before it is stale rather than restarting the run.
+    control::expire_app_deadman(&mut g, now);
+    if let Some(accepted) = fence {
+        let epoch = control::stop_epoch_after_due(&mut g, now);
+        if !g.controller.fault_latched() && epoch != accepted {
+            return Err(MotionReject::Stale);
+        }
     }
 
     if p.running() {
@@ -299,7 +303,12 @@ pub(crate) fn route_motion(
             return Err(MotionReject::Control(control::Reject::Refused));
         }
         if !p.paused() {
-            control::command_program_motion(&mut g, sp, inc, now).map_err(MotionReject::Control)?;
+            // Only the APP's own command is evidence the app is there. A
+            // coach reply runs up to 45 s after the turn was accepted, so it
+            // must not extend the deadman from the time it happens to run.
+            let renew = origin == MotionOrigin::App;
+            control::command_program_motion(&mut g, sp, inc, now, renew)
+                .map_err(MotionReject::Control)?;
         }
         // A split that cannot record it (the segment ends this second, or a
         // structured program) falls back to the override: never dropped.
@@ -381,9 +390,10 @@ fn take_manual_lease(g: &mut Guarded, now: Micros) -> Result<(), control::Reject
 ///
 /// `kind` is the lease the program will run under ([`LeaseKind`]), recorded
 /// on the program when the Start commits so a later Resume re-mints it. A
-/// restart of the SAME program (no load in between) keeps a stricter kind it
-/// already had: Start on a stopped app-manual run is still an app-manual run.
-/// `load` resets the kind, so a newly loaded workout takes `kind` as given.
+/// restart of the SAME program keeps a stricter kind it already had, and a
+/// MANUAL program always takes the app deadman however it is entered (posted
+/// to `/api/program/start`, or resumed from history): a manual run answers to
+/// the app (`ProgramState::entry_lease_kind`).
 pub(crate) fn start_transaction(
     p: &mut ProgramState,
     now: Micros,
@@ -409,7 +419,7 @@ fn start_transaction_in(
     if prepared.plan().is_empty() {
         return Err(control::Reject::Refused);
     }
-    let kind = stricter(kind, p.lease_kind());
+    let kind = p.entry_lease_kind(kind);
     match apply_program_entry(g, prepared.plan(), now, kind) {
         Ok(_) => {
             // The accepted acquisition and sticky-inhibit clear are one
@@ -427,19 +437,12 @@ fn start_transaction_in(
     }
 }
 
-/// The stricter of two lease kinds: a deadman is never dropped by a resume.
-const fn stricter(a: LeaseKind, b: LeaseKind) -> LeaseKind {
-    match (a, b) {
-        (LeaseKind::NoDeadline, LeaseKind::NoDeadline) => LeaseKind::NoDeadline,
-        _ => LeaseKind::AppDeadman,
-    }
-}
-
 /// Resume a safety/user-paused program with the same atomic entry contract.
 ///
-/// The lease re-minted is the PROGRAM's ([`ProgramState::lease_kind`]), or
-/// `kind` if that is stricter: a Resume, from the app or the coach, can never
-/// turn an app-started manual run into one that outlives the app.
+/// The lease re-minted is the strictest of `kind`, the program's own and the
+/// deadman every MANUAL program takes ([`ProgramState::entry_lease_kind`]): a
+/// Resume, from the app or the coach, can never turn an app-started manual
+/// run into one that outlives the app.
 pub(crate) fn resume_transaction(
     p: &mut ProgramState,
     now: Micros,
@@ -449,7 +452,7 @@ pub(crate) fn resume_transaction(
     if prepared.plan().is_empty() {
         return Err(control::Reject::Refused);
     }
-    let kind = stricter(kind, p.lease_kind());
+    let kind = p.entry_lease_kind(kind);
     let mut g = lock(&crate::CTX.guarded);
     match apply_program_entry(&mut g, prepared.plan(), now, kind) {
         Ok(_) => {
@@ -901,6 +904,10 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
             // takes the belt from an app or BLE manual lease the same way.
             let started = {
                 let mut g = lock(&crate::CTX.guarded);
+                // Read inside the hold, as every other entry does: a stamp
+                // taken before the lock wait can be older than a console
+                // frame the serial task recorded meanwhile.
+                let now = crate::CTX.clock.now();
                 take_manual_lease(&mut g, now).and_then(|()| {
                     start_transaction_in(&mut p, &mut g, now, 0, 0, LeaseKind::AppDeadman)
                 })

@@ -535,6 +535,9 @@ pub fn command_program_entry(
     ) {
         return Err(Reject::ExitInProgress);
     }
+    // An app deadman that ran out is a stop that happened before this entry:
+    // record it first, so the fence below sees it.
+    expire_app_deadman(g, now);
     // A DEFERRED entry (the coach) must still be in the epoch it was asked
     // for. Consumed by the first entry command; checked before `hold_lease`,
     // so a stale entry takes no lease and never touches the relay. With a
@@ -563,17 +566,19 @@ pub fn command_program_entry(
 /// The executor's own lease, through the ordinary executor path: it never
 /// mints (`hold_lease` refuses a lost lease as `ExecutorInhibited`, the
 /// explicit-resume answer), so an app command can never take a belt back from
-/// a safety stop. Unlike an interval boundary it IS evidence the app is
-/// there, so an accepted command renews an app deadman.
+/// a safety stop. Unlike an interval boundary, an APP command is evidence the
+/// app is there, so with `renew` an accepted command renews an app deadman
+/// (a deferred coach reply passes `false`).
 pub fn command_program_motion(
     g: &mut Guarded,
     speed: SpeedTenths,
     incline: InclineHalfPct,
     now: Micros,
+    renew: bool,
 ) -> Result<(), Reject> {
     command(g, Surface::Executor, speed, incline, now)?;
     let o = owner_mut(g, Surface::Executor);
-    if o.deadman_until.is_some() {
+    if renew && o.deadman_until.is_some() {
         o.deadman_until = Some(now + MANUAL_LEASE_US);
     }
     Ok(())

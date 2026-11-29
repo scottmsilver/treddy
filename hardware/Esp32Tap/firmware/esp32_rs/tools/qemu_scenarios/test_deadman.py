@@ -251,6 +251,26 @@ def test_quick_start_has_the_deadman_and_resume_restores_it(qemu):
     s.stop_pacer()
 
 
+def test_a_manual_program_posted_to_start_keeps_the_deadman(qemu):
+    """codex H1: a MANUAL program answers to the app however it is entered.
+    Re-posting a manual run (a saved Quick Start, say) through
+    `/api/program/start` must not turn it into one that outlives the app."""
+    s = armed(qemu)
+    idx0 = next_index(s)
+    manual = {
+        "name": "Saved Manual",
+        "manual": True,
+        "intervals": [{"name": "Seg 1", "duration": 1800, "speed": 3.0, "incline": 0}],
+    }
+    st, body = http(s, "POST", "/api/program/start", manual)
+    assert st == 200 and body["running"] is True and body["program"]["manual"] is True, body
+    s.wait_tx_contains(WIRE_3, timeout=60)
+    hold, dt = wait_hold(s, idx0, guest_us(s))
+    assert dt <= DEADMAN_BOUND_US, f"a posted manual run outlived the app by {dt} us"
+    assert_held_and_paused(s)
+    s.stop_pacer()
+
+
 def test_a_loaded_workout_still_survives_the_tablet_walking_away(qemu):
     """The deadman is for app-started MANUAL runs only. A structured workout
     keeps the executor's no-deadline lease."""

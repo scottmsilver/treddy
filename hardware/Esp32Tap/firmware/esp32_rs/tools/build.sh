@@ -24,7 +24,7 @@ REL="${ESP32_RS#"$REPO_ROOT"/}/esp32tap"
 IMAGE="${RUST_IMAGE:-esp32tap-rust:build}"
 CARGO_CACHE="${CARGO_CACHE:-/tmp/rustcargo}"
 PROFILE="${PROFILE:-release}"
-# ONLY=prod or ONLY=qemu to build a single image.
+# ONLY=prod, ONLY=qemu or ONLY=hw to build a single image.
 ONLY="${ONLY:-both}"
 
 # EXCLUSIVE BUILD LOCK. Sessions in tools/qemu_harness/qemu_session.py read
@@ -115,9 +115,49 @@ build_one() {
     if [ "$outdir" = "../build_qemu_test" ]; then
         SDK="$SDK;$RS_DIR/sdkconfig.defaults.qemu"
     fi
+    # The hardware image mirrors its log to the USB port (see the file).
+    if [ "$outdir" = "../build_hw" ]; then
+        SDK="$SDK;$RS_DIR/sdkconfig.defaults.hw"
+    fi
+    # LOCAL COMPONENTS ARE NOT WATCHED. esp-idf-sys reruns its CMake build on
+    # a change to a bindings header and to its env vars, and on nothing else in
+    # components/: an edit to a .c file there builds "successfully" with the
+    # OLD code (board 1 ran a Wi-Fi fix that was never compiled in). Keep a
+    # digest of components/ per target dir and, when it moves, touch the
+    # bindings headers so cargo reruns esp-idf-sys and ninja recompiles what
+    # changed.
+    #
+    # The same holds for the CONTENT of the sdkconfig defaults files: the list
+    # is an env var esp-idf-sys watches, the files in it are not, so an edited
+    # key never reaches the generated sdkconfig (the diagnostic overlay for board 1
+    # did not take until its target was deleted). Their digest is part of the
+    # stamp, and a change there also deletes the generated sdkconfig so it is
+    # regenerated from the defaults.
+    #
+    # Each hash stage writes its own file and is checked on its own, so a
+    # failure in one cannot be masked by the next succeeding. The stamp is
+    # removed BEFORE a forced rebuild and rewritten only after cargo succeeds:
+    # a build that fails half way must not leave the previous stamp to match a
+    # later revert.
+    local stamp="$tgtdir/.components.sha256" digest list
+    list="$(mktemp)"
+    ( cd "$RS_DIR/components" && find . -type f -print0 | sort -z | xargs -0 sha256sum ) > "$list" \
+        || { echo "FATAL: could not hash components/"; exit 1; }
+    ( cd "$RS_DIR" && sha256sum sdkconfig.defaults sdkconfig.defaults.* ) >> "$list" \
+        || { echo "FATAL: could not hash the sdkconfig defaults"; exit 1; }
+    digest="$(sha256sum < "$list" | cut -c1-64)"
+    rm -f "$list"
+    if [ "$(cat "$stamp" 2>/dev/null)" != "$digest" ]; then
+        echo "components/ or sdkconfig defaults changed: forcing the IDF rebuild"
+        rm -f "$stamp"
+        find "$RS_DIR/components" -path "*/include/*.h" -exec touch {} +
+        find "$tgtdir" -path "*esp-idf-sys-*/out/sdkconfig" -delete 2>/dev/null || true
+    fi
+    # pipefail + errexit end the script here if cargo fails, before the stamp.
     ESP_IDF_SDKCONFIG_DEFAULTS="$SDK" \
     CARGO_TARGET_DIR="$tgtdir" cargo +esp build --profile "$PROFILE" "${extra[@]}" 2>&1 \
         | grep -vE "^\s+(Compiling|Downloaded|Checking) " | tail -80
+    echo "$digest" > "$stamp"
 
     local T="$tgtdir/xtensa-esp32s3-espidf/$PROFILE"
 
@@ -223,10 +263,10 @@ PYFIT
     }
 }
 
-if [ "$ONLY" != "qemu" ]; then
+if [ "$ONLY" = "both" ] || [ "$ONLY" = "prod" ]; then
     build_one ../build target/prod
 fi
-if [ "$ONLY" != "prod" ]; then
+if [ "$ONLY" = "both" ] || [ "$ONLY" = "qemu" ]; then
     # The QEMU-test image ALWAYS carries `net`: Slice 1/2 are network work and
     # the scenarios drive the device over HTTP. Production never enables it
     # until the tier is signed off, which is what keeps the safety image and
@@ -237,5 +277,13 @@ if [ "$ONLY" != "prod" ]; then
     # property this environment can actually prove, and proving it on every
     # scenario rather than in one test is the strongest form of it.
     build_one ../build_qemu_test target/qemu --features qemu-test,net,ble
+fi
+# The HARDWARE image (bd precor-9_3x-p0q): the same net + ble tiers the QEMU
+# image proves, without the qemu-test shim, joining Wi-Fi through
+# components/wifi_sta instead of the emulated Ethernet. It is the standalone
+# device for the bench and, once signed off, for the treadmill. It carries no
+# credentials: tools/provision_wifi.py writes them to NVS. ONLY=hw for just it.
+if [ "$ONLY" = "both" ] || [ "$ONLY" = "hw" ]; then
+    build_one ../build_hw target/hw --features net,ble
 fi
 '

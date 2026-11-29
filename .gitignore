@@ -129,3 +129,6 @@ provisioning/dietpi/dietpi-wifi.txt*
 # the old shared one is obsolete and build outputs are not source.
 hardware/Esp32Tap/firmware/esp32_rs/build*/qemu_flash*.bin
 hardware/Esp32Tap/firmware/esp32/build_prof/
+
+# The hardware image (tools/build.sh ONLY=hw): a build output, like build/.
+hardware/Esp32Tap/firmware/esp32_rs/build_hw/

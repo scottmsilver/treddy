@@ -70,7 +70,7 @@ pub mod central;
 pub mod ftms;
 
 use crate::{logi, logw};
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use esp_idf_sys as sys;
 
 /// Advertised name — THE DAEMON'S, not this firmware's codename.
@@ -306,6 +306,16 @@ unsafe extern "C" fn host_task(_param: *mut core::ffi::c_void) {
     sys::nimble_port_freertos_deinit();
 }
 
+/// Set by [`on_sync`], cleared by [`on_reset`]: whether the NimBLE host is
+/// synchronised with the controller, i.e. whether any `ble_*` call is legal.
+///
+/// The tick loop in [`run`] waits on it. Without it the first tick could call
+/// `central::start_scan` before sync, and `ble_hs_id_infer_auto` read the
+/// still-empty identity table: a LoadProhibited panic at address 0xb on Rev E
+/// board 1, once Wi-Fi and TLS starting alongside slowed the sync past the
+/// first one-second tick.
+static SYNCED: AtomicBool = AtomicBool::new(false);
+
 /// The controller and host have synchronised — the radio is usable.
 ///
 /// SAFETY: invoked by NimBLE on its host task with no arguments.
@@ -317,6 +327,7 @@ unsafe extern "C" fn on_sync() {
         crate::logw!("ble: no usable identity address ({})", err);
         return;
     }
+    SYNCED.store(true, Ordering::Release);
     ftms::start_advertising();
     central::start_scan();
 }
@@ -325,6 +336,7 @@ unsafe extern "C" fn on_sync() {
 ///
 /// SAFETY: invoked by NimBLE on its host task; `reason` is a plain int.
 unsafe extern "C" fn on_reset(reason: core::ffi::c_int) {
+    SYNCED.store(false, Ordering::Release);
     crate::logw!("ble: controller reset ({})", reason);
 }
 
@@ -382,6 +394,11 @@ pub fn run(_ctx: &'static crate::context::FirmwareContext) -> ! {
 
     loop {
         crate::tasks::delay_ms(TICK_MS);
+        // Until the host has synced there is nothing to notify and nothing to
+        // scan with; `on_sync` starts both itself.
+        if !SYNCED.load(Ordering::Acquire) {
+            continue;
+        }
         ftms::tick();
         central::tick();
     }

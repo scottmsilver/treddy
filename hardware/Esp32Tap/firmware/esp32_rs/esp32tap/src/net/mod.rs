@@ -1,9 +1,9 @@
 //! Slice 1 — network foundation.
 //!
-//! Brings up an Ethernet netif and waits for DHCP. Under QEMU this is the
-//! emulated `openeth` NIC (`-nic user,model=open_eth,...`); on real hardware
-//! the same netif plumbing is fed by WiFi instead, which is why link bring-up
-//! is behind [`bring_up`] rather than inlined into `main`.
+//! Brings up the link and waits for DHCP. The QEMU image (`qemu-test`) uses
+//! the emulated `openeth` NIC (`-nic user,model=open_eth,...`); the hardware
+//! image joins Wi-Fi as a station through `components/wifi_sta`, which is why
+//! link bring-up is behind [`bring_up`] rather than inlined into `main`.
 //!
 //! WHY RAW `esp-idf-sys` AND NOT `esp-idf-svc`: esp-idf-svc would take the
 //! target graph from 41 to 61 crates (serde, chrono, embedded-svc and their
@@ -50,29 +50,35 @@ pub(crate) fn check(err: sys::esp_err_t) -> NetResult {
 /// duration of the call; none retain Rust memory. They run once, on one task,
 /// before any socket use — guaranteed by `bring_up` being called once from
 /// `main` before the network task starts.
+#[cfg(feature = "qemu-test")]
 fn netif_init() -> sys::esp_err_t {
     // SAFETY: no arguments; idempotent IDF init, returns esp_err_t.
     unsafe { sys::esp_netif_init() }
 }
+#[cfg(feature = "qemu-test")]
 fn event_loop_create() -> sys::esp_err_t {
     // SAFETY: no arguments; returns ESP_ERR_INVALID_STATE if already created,
     // which the caller treats as success.
     unsafe { sys::esp_event_loop_create_default() }
 }
+#[cfg(feature = "qemu-test")]
 fn netif_new(cfg: &sys::esp_netif_config_t) -> *mut sys::esp_netif_t {
     // SAFETY: `cfg` is a live borrow for the call; IDF copies what it needs.
     // The returned netif is owned by IDF and only ever passed back to it.
     unsafe { sys::esp_netif_new(cfg) }
 }
+#[cfg(feature = "qemu-test")]
 fn mac_new_openeth(cfg: &sys::eth_mac_config_t) -> *mut sys::esp_eth_mac_t {
     // SAFETY: `cfg` is a live borrow, read-only for the call; the returned MAC
     // is owned by IDF and handed straight to esp_eth_driver_install.
     unsafe { sys::esp_eth_mac_new_openeth(cfg) }
 }
+#[cfg(feature = "qemu-test")]
 fn phy_new_dp83848(cfg: &sys::eth_phy_config_t) -> *mut sys::esp_eth_phy_t {
     // SAFETY: as above — live read-only borrow, IDF-owned return value.
     unsafe { sys::esp_eth_phy_new_dp83848(cfg) }
 }
+#[cfg(feature = "qemu-test")]
 fn driver_install(
     cfg: &sys::esp_eth_config_t,
     out: &mut sys::esp_eth_handle_t,
@@ -81,6 +87,7 @@ fn driver_install(
     // callee writes exactly once on success.
     unsafe { sys::esp_eth_driver_install(cfg, out) }
 }
+#[cfg(feature = "qemu-test")]
 fn attach_glue(netif: *mut sys::esp_netif_t, h: sys::esp_eth_handle_t) -> sys::esp_err_t {
     // SAFETY: both handles are IDF-owned and still live (the driver was
     // installed above and is never stopped here). The glue allocated by
@@ -91,10 +98,12 @@ fn attach_glue(netif: *mut sys::esp_netif_t, h: sys::esp_eth_handle_t) -> sys::e
         sys::esp_netif_attach(netif, sys::esp_eth_new_netif_glue(h).cast())
     }
 }
+#[cfg(feature = "qemu-test")]
 fn eth_start(h: sys::esp_eth_handle_t) -> sys::esp_err_t {
     // SAFETY: `h` is the live handle from driver_install.
     unsafe { sys::esp_eth_start(h) }
 }
+#[cfg(feature = "qemu-test")]
 fn zeroed<T>() -> T {
     // SAFETY: every config struct used here is a bindgen POD of integers and
     // pointers, for which all-zero is a valid (and IDF-conventional) initial
@@ -102,10 +111,23 @@ fn zeroed<T>() -> T {
     unsafe { core::mem::zeroed() }
 }
 
-/// Bring up the Ethernet link and start DHCP.
+/// Bring up the link and start DHCP.
 ///
 /// Call exactly once, before any socket work. Returns as soon as the driver is
 /// started; use [`wait_for_ip`] to block until an address is bound.
+///
+/// The hardware image joins the Wi-Fi network provisioned in NVS (namespace
+/// `net`, keys `ssid`/`pass`); `ESP_ERR_NVS_NOT_FOUND` means none has been.
+#[cfg(not(feature = "qemu-test"))]
+pub fn bring_up() -> NetResult {
+    // SAFETY: no arguments. The callee reads NVS (initialised in main before
+    // this runs) and starts the IDF Wi-Fi driver, which owns everything it
+    // allocates; no Rust memory crosses the boundary.
+    check(unsafe { sys::wifi_sta::esp32tap_wifi_start() })
+}
+
+/// The QEMU image: the emulated `openeth` NIC.
+#[cfg(feature = "qemu-test")]
 pub fn bring_up() -> NetResult {
     check(netif_init())?;
     // Already-created is benign: another component may own the default loop.
@@ -166,20 +188,27 @@ pub fn bring_up() -> NetResult {
     check(eth_start(handle))
 }
 
-/// The default Ethernet netif, or null if it does not exist.
+/// The ifkey of the image's one netif: `ETH_DEF` is what
+/// `ESP_NETIF_DEFAULT_ETH` assigns, `WIFI_STA_DEF` what
+/// `esp_netif_create_default_wifi_sta` does.
+#[cfg(feature = "qemu-test")]
+const IFKEY: &core::ffi::CStr = c"ETH_DEF";
+#[cfg(not(feature = "qemu-test"))]
+const IFKEY: &core::ffi::CStr = c"WIFI_STA_DEF";
+
+/// The link's netif, or null if it does not exist yet.
 ///
-/// `ETH_DEF` is the ifkey `ESP_NETIF_DEFAULT_ETH` assigns; looking the handle
-/// up by key rather than threading the pointer out of [`bring_up`] keeps the
-/// netif owned by IDF end to end.
-pub(crate) fn eth_netif() -> *mut sys::esp_netif_t {
+/// Looking the handle up by key rather than threading the pointer out of
+/// [`bring_up`] keeps the netif owned by IDF end to end.
+pub(crate) fn netif() -> *mut sys::esp_netif_t {
     // SAFETY: the key is a `'static` NUL-terminated literal read for the call;
     // the returned handle is owned by IDF and only ever passed back to it.
-    unsafe { sys::esp_netif_get_handle_from_ifkey(c"ETH_DEF".as_ptr()) }
+    unsafe { sys::esp_netif_get_handle_from_ifkey(IFKEY.as_ptr()) }
 }
 
-/// Current IPv4 address of the Ethernet netif, or 0 if none is bound.
-fn eth_ipv4() -> u32 {
-    let netif = eth_netif();
+/// Current IPv4 address of the link's netif, or 0 if none is bound.
+fn ipv4() -> u32 {
+    let netif = netif();
     if netif.is_null() {
         return 0;
     }
@@ -195,12 +224,7 @@ fn eth_ipv4() -> u32 {
     }
 }
 
-fn delay_ms(ms: u32) {
-    // SAFETY: plain FreeRTOS delay; no pointers involved.
-    unsafe { sys::vTaskDelay(ms / 10) }
-}
-
-/// Block until the Ethernet netif has an IPv4 address, or the deadline passes.
+/// Block until the link's netif has an IPv4 address, or the deadline passes.
 ///
 /// Polls rather than subscribing to the event loop: this runs once at startup,
 /// the poll is cheap, and it keeps the module free of static event handlers
@@ -208,14 +232,17 @@ fn delay_ms(ms: u32) {
 pub fn wait_for_ip(timeout_ms: u32) -> Result<u32, sys::esp_err_t> {
     let mut waited = 0u32;
     loop {
-        let addr = eth_ipv4();
+        let addr = ipv4();
         if addr != 0 {
             return Ok(addr);
         }
         if waited >= timeout_ms {
             return Err(sys::ESP_ERR_TIMEOUT);
         }
-        delay_ms(100);
+        // tasks::delay_ms is a real-time sleep. The FreeRTOS tick delay this
+        // replaced divided by 10, assuming a 100 Hz tick at 1000 Hz, so the
+        // 15 s startup wait was 1.5 s: enough for QEMU's DHCP, not for Wi-Fi.
+        crate::tasks::delay_ms(100);
         waited += 100;
     }
 }

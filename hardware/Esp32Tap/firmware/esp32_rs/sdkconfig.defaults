@@ -338,3 +338,15 @@ CONFIG_LITTLEFS_BLOCK_CYCLES=512
 # finish in 2 s is precisely the condition that must reach it. The longest
 # thing this tier does on purpose is one 4 KB sector erase (~30 ms).
 # CONFIG_LITTLEFS_WDT_RESET is not set
+
+# --- TLS buffers allocated per record, not reserved per session -------------
+# (bd precor-9_3x-0fj) With the fixed defaults every HTTPS session reserves a
+# 16 KB receive and a 4 KB send buffer up front. On Rev E board 1 (N8, no
+# PSRAM) with Wi-Fi and NimBLE up, free heap was 13 KB and every handshake
+# failed in mbedtls_ssl_setup with -0x7F00 (alloc failed). Dynamic buffers
+# size each record as it arrives and free the handshake's configuration and
+# CA data once it is done. Shared with the QEMU image so its TLS scenarios
+# exercise exactly this.
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y

@@ -323,7 +323,14 @@ PRODUCTION_UNSAFE_LINES = 76
 #                            line beside the LATCHED mount cost is a number that
 #                            can actually move. An assertion against a constant
 #                            is not a leak detector.
-QEMU_UNSAFE_LINES = 1182
+#
+# 1182 -> 1184, +2, no new FFI: `SYNCED.store` in ble/mod.rs's on_sync and
+# on_reset, which are `unsafe extern "C"` callbacks the counting rule
+# attributes whole. The flag keeps the BLE tick from calling into NimBLE
+# before host sync (a LoadProhibited panic on Rev E board 1). The Wi-Fi
+# bring-up that came with it is net zero: net/mod.rs gained one
+# `esp32tap_wifi_start` call and lost the tick-rate `vTaskDelay`.
+QEMU_UNSAFE_LINES = 1184
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

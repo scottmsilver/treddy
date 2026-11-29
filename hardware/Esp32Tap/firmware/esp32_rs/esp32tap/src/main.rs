@@ -182,8 +182,15 @@ fn main() {
     // supervised tasks exist, so a link failure can never delay the belt
     // reaching its safe state — the treadmill must be controllable from the
     // physical console whether or not any network ever comes up.
+    // Whether the radio was already started while the network was still
+    // waiting for an address (see the lease loop below).
+    #[cfg(feature = "ble")]
+    #[allow(unused_mut)]
+    let mut ble_started = false;
     #[cfg(feature = "net")]
     {
+        #[allow(unused_mut, unused_variables)]
+        let mut waited = false;
         // The persistence tier comes up BEFORE the link, and independently of
         // it: a run must be recorded whether or not a network ever appears.
         // NVS is initialised here rather than inside `tls::identity` alone,
@@ -229,8 +236,31 @@ fn main() {
         );
 
         match net::bring_up() {
-            Ok(()) => match net::wait_for_ip(15_000) {
-                Ok(addr) => {
+            Ok(()) => {
+                // WAIT AS LONG AS IT TAKES. This used to give up after 15 s
+                // and stay headless until the next power cycle, so a slow
+                // DHCP server (Rev E board 1 met one that kept offering an
+                // address another host held) made the device unreachable for
+                // the whole run. The radio does not depend on the network:
+                // past the first 15 s it starts below, as it would have, and
+                // this task goes on waiting for the lease.
+                let addr = loop {
+                    match net::wait_for_ip(15_000) {
+                        Ok(addr) => break addr,
+                        Err(e) => {
+                            #[cfg(feature = "ble")]
+                            if !ble_started {
+                                ble_started = true;
+                                spawn_pinned(c"ble", ble::STACK_BYTES, ble::PRIORITY, ble::run);
+                            }
+                            if !waited {
+                                logi!("net: no DHCP lease yet (err {}), still waiting", e);
+                                waited = true;
+                            }
+                        }
+                    }
+                };
+                {
                     let o = addr.to_le_bytes();
                     logi!("net: link up, ip {}.{}.{}.{}", o[0], o[1], o[2], o[3]);
                     // The identity comes FIRST and the server does not start
@@ -326,8 +356,7 @@ fn main() {
                         Err(e) => logi!("net: tls identity failed (err {}) — no server", e),
                     }
                 }
-                Err(e) => logi!("net: no DHCP lease (err {}) — continuing headless", e),
-            },
+            }
             Err(e) => logi!("net: bring-up failed (err {}) — continuing headless", e),
         }
     }
@@ -343,7 +372,9 @@ fn main() {
     // so even a HANG inside it leaves `main` free to return and every other
     // task running.
     #[cfg(feature = "ble")]
-    spawn_pinned(c"ble", ble::STACK_BYTES, ble::PRIORITY, ble::run);
+    if !ble_started {
+        spawn_pinned(c"ble", ble::STACK_BYTES, ble::PRIORITY, ble::run);
+    }
 
     // app_main returns into the IDF main task, which then idles. The
     // supervised tasks own the machine from here.

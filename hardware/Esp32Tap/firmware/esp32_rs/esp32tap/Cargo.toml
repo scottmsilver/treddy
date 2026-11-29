@@ -125,6 +125,22 @@ bindings_module = "littlefs"
 # fails the build if the wrap did not reach the final link.
 [[package.metadata.esp-idf-sys.extra_components]]
 component_dirs = ["../components/flash_pace"]
+# Bound only so esp-idf-sys watches a file of this component: it reruns on a
+# change to a bindings header and on nothing else in a local component, so
+# tools/build.sh touches these headers when components/ changes.
+bindings_header = "../components/flash_pace/include/flash_pace.h"
+bindings_module = "flash_pace"
+
+# --- Wi-Fi station: a LOCAL component with ONE bound function --------------
+#
+# The hardware image (features net,ble without qemu-test) joins Wi-Fi through
+# components/wifi_sta, which expands IDF's own WIFI_INIT_CONFIG_DEFAULT()
+# against the real sdkconfig instead of transcribing 25 Kconfig fields into
+# Rust. The QEMU image keeps the emulated Ethernet and never calls it.
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["../components/wifi_sta"]
+bindings_header = "../components/wifi_sta/include/wifi_sta.h"
+bindings_module = "wifi_sta"
 
 
 [features]

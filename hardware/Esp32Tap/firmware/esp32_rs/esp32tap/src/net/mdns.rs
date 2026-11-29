@@ -40,7 +40,7 @@
 
 use esp_idf_sys as sys;
 
-use super::{check, eth_netif, NetResult};
+use super::{check, netif, NetResult};
 
 /// Service type and protocol, split the way `mdns_service_add` wants them.
 const SERVICE_TYPE: &core::ffi::CStr = c"_treadmill";
@@ -108,7 +108,7 @@ fn service_add(port: u16, txt: &mut [sys::mdns_txt_item_t]) -> sys::esp_err_t {
 /// to answer on, and a service added before the link is up advertises an
 /// address the device does not have.
 pub fn advertise(port: u16) -> NetResult {
-    let netif = eth_netif();
+    let netif = netif();
     if netif.is_null() {
         // No interface to answer on. Refuse rather than start a responder that
         // would look healthy and reply to nothing.

@@ -360,7 +360,7 @@ def test_speed_above_the_range_is_still_refused(qemu):
     op, result = ble_cp(s, OP_SET_TARGET_SPEED, 0x25, 0x19)
     assert op == OP_SET_TARGET_SPEED
     assert result == RESULT_INVALID_PARAM, result
-    assert status(s)["speed"] == 0.0
+    assert status(s)["emu_speed_mph"] == 0.0
     s.stop_pacer()
 
 

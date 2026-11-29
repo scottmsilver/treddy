@@ -133,7 +133,7 @@ def test_an_upload_loads_the_pis_program_and_only_loads(qemu):
     state = prog(s)
     assert state["program"] == got and state["running"] is False, state
     st, status = http(s, "GET", "/api/status")
-    assert status["speed"] == 0.0 and status["mode"] == "proxy" and status["relay"] is False, status
+    assert status["emu_speed_mph"] == 0.0 and status["mode"] == "proxy" and status["relay"] is False, status
 
     # IT ONLY LOADS: nothing reached the relay or the motor.
     s.assert_no_audit(

@@ -138,6 +138,43 @@ make -C ../esp32/host test
 bash ../esp32/tools/qemu_harness/run.sh
 ```
 
+### Gates on the compute fleet (and Hetzner overflow)
+
+`tools/fleet_gates.py` runs any selection of the gates above on any Linux
+Docker host: a fleet worker, a temporary Hetzner Cloud worker, or this machine.
+It checks prerequisites (Docker, CPUs, memory, disk), gets the toolchain image,
+builds only the firmware images the selection needs, and runs the gates. Output
+goes to `artifacts/fleet-gates/`: `summary.json` (pass/fail counts, durations,
+image SHA-256s, toolchain provenance, commit), `junit.xml`, per-gate logs and the
+built images. It exits nonzero on any failure, and a pytest gate where every test
+was skipped counts as a failure.
+
+```bash
+tools/fleet_gates.py --list                          # gates (sweep.sh's names) and groups
+tools/fleet_gates.py --gates host,test_ws.py,records # run here, now
+# On the fleet, for a COMMITTED ref (prints a merged summary and artifact paths):
+tools/fleet_gates_dispatch.py --ref HEAD --gates host,test_ws.py,test_records.py --kind cloud
+tools/fleet_gates_dispatch.py --ref HEAD --gates sweep --lanes fleet,here   # 2 shards: cloud + this machine
+```
+
+Selections accept gate names (`wspush`), scenario files (`test_ws.py`) and
+groups: `host` (cargo crates, C++ host tests, the firmware part of
+`hardware/Esp32Tap/tests`), `qemu`, `sweep` (exactly `tools/sweep.sh`), `deep`,
+`all`. `--shard K/N` gives the same duration-balanced split on every worker.
+
+Toolchain: the runner reuses a local `esp32tap-rust:build` image. If none is
+present, it builds one from the Dockerfile on the base image
+pinned by digest in `fleet_gates.py` (`BASE_IMAGE`, the base sukkot's image was
+built from), because `espressif/idf:release-v5.5` floats. On a dedicated 8-vCPU
+Hetzner worker, the pinned pull takes 66 s and the build 184 s. A saved image
+is 6.5 GB even zstd-compressed, and fleet jobs receive only a git bundle, so
+building per worker is cheaper than moving the image. The launcher's default
+`--cpus 8 --memory-gib 32` makes the fleet pick a dedicated-vCPU type (ccx33,
+about USD 0.27/h), because the QEMU gates are wall-clock sensitive. It runs at
+most one fleet job at a time unless `--max-fleet-parallel` is raised. A `here`
+lane reuses a persistent checkout under `~/.cache/esp32tap-fleet-gates/`, so
+its cargo and firmware builds are incremental.
+
 `IDF_REF=v5.5.4` is a **hard requirement**, not hygiene: the
 `espressif/idf:release-v5.5` tag tracks a branch, and IDF commit `b70607c08b7`
 added a `sdmmc_host_t` field that esp-idf-hal 0.46.2 builds with an exhaustive

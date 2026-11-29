@@ -617,7 +617,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             )
         };
         let now = ctx.clock.now();
-        let (speed_tenths, incline_half, safety_recorded, fault) = {
+        let (speed_tenths, incline_half, safety_recorded, fault, app_left) = {
             let g = lock(&ctx.guarded);
             // Critical records NEW since the last tick, other than the owner
             // handing the belt back on purpose (`metrics::is_owner_release`).
@@ -630,17 +630,18 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             }
             // An app deadman that ran out is recorded with the owner-release
             // text (`hold_zero:owner_disconnect`) when an executor boundary
-            // had pushed the controller's own lease later; the app going away
-            // is still the safety side ending the run (`disconnect`).
-            if g.app_deadman_expiries != deadman_seen {
-                deadman_seen = g.app_deadman_expiries;
-                recorded = true;
-            }
+            // had pushed the controller's own lease later. The app going away
+            // ends the run `disconnect` whatever the belt was doing, so this
+            // marks the session directly rather than through `safety_cut`'s
+            // moving-to-zero test.
+            let app_left = g.app_deadman_expiries != deadman_seen;
+            deadman_seen = g.app_deadman_expiries;
             (
                 g.controller.speed_tenths().get(),
                 g.controller.incline_half_percent().get(),
                 recorded,
                 g.controller.fault_latched(),
+                app_left,
             )
         };
         let dt_ms = ((now - last_now).get() / 1000).clamp(0, u32::MAX as i64) as u32;
@@ -679,7 +680,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             s.cut_by_safety = false;
         }
         prev_paused = paused;
-        if active && cut {
+        if active && (cut || app_left) {
             s.cut_by_safety = true;
         }
 

@@ -1154,25 +1154,25 @@ pub fn write_back_program(id: &str, program: &Program) -> bool {
 /// The coach's `load_workout` tool: load what `r` names into the program
 /// engine, without starting it.
 ///
-/// `r` is the Pi's `id` argument, so it is resolved the way `server.py`'s
-/// `_exec_fn` resolves it: a saved workout by id (counted as a use, as
-/// `POST /api/workouts/{id}/load` counts it), then a history entry by id. A
-/// saved workout by NAME is tried between the two, because this device's coach
-/// is not given an id list and the user says the name.
+/// `r` is the Pi's `id` argument, so the two ids are resolved first and in
+/// `server.py`'s `_exec_fn` order: a saved workout by id (counted as a use, as
+/// `POST /api/workouts/{id}/load` counts it), then a history entry by id. Only
+/// then a saved workout by NAME, because this device's coach is not given an id
+/// list and the user says the name; last, so a name can never shadow an id.
 pub fn load_saved_workout(r: &str) -> bool {
     let Ok(mut lease) = reqbudget::admit(reqbudget::SLOT_BYTES) else {
         return false;
     };
-    let loaded = match load_workout(&mut lease, Sel::Id(r)) {
-        Loaded::Missing => load_workout(&mut lease, Sel::Name(r)),
-        other => other,
-    };
-    match loaded {
+    match load_workout(&mut lease, Sel::Id(r)) {
+        Loaded::Ok(program, hid) => return install(program, None, &hid).is_ok(),
+        Loaded::Missing => {}
+        _ => return false,
+    }
+    if let Some((program, hid)) = history_program(&mut lease, r) {
+        return install(program, None, &hid).is_ok();
+    }
+    match load_workout(&mut lease, Sel::Name(r)) {
         Loaded::Ok(program, hid) => install(program, None, &hid).is_ok(),
-        Loaded::Missing => match history_program(&mut lease, r) {
-            Some((program, hid)) => install(program, None, &hid).is_ok(),
-            None => false,
-        },
         _ => false,
     }
 }

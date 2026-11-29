@@ -98,7 +98,10 @@ def test_an_app_speed_starts_a_manual_program_and_changes_split_it(qemu):
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
         st, body = http(s, "POST", "/api/speed", {"value": 3.0})
-        assert st == 200 and body["ok"] is True and body["speed"] == 3.0, body
+        # The COMMANDED speed. `speed` is what the belt is doing (WP-C): the
+        # motor's report, null in QEMU, until this device is driving, and this
+        # response is rendered before the relay entry completes.
+        assert st == 200 and body["ok"] is True and body["emu_speed_mph"] == 3.0, body
         s.wait_tx_contains(wire(3.0), timeout=60)
         p = prog(s)
         assert p["running"] is True and p["program"]["manual"] is True, p

@@ -68,6 +68,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 import httpc  # noqa: E402
 import synth  # noqa: E402
+import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
 
 PACER_INTERVAL = 0.10
@@ -125,6 +126,28 @@ def armed(qemu):
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
     s.wait_audit("complete_console_frame", timeout=30)
     return s
+
+
+class app_present:
+    """The app's `/ws` open for the length of a test (WP-A x WP-G).
+
+    Since WP-A an app speed starts a 60-Min Manual PROGRAM under the 4 s APP
+    deadman, which only the app renews (its commands and `/ws`), never a BLE
+    write. A test that drives the run with BLE writes and status polls for
+    more than 4 s therefore races the deadman, and lost it on a slow Hetzner
+    worker (b0a107f: `owns=0` after `app deadman expired`). The app being
+    there is what these scenarios describe, so it is there."""
+
+    def __init__(self, s):
+        self.ws = wsc.WsClient(s)
+
+    def __enter__(self):
+        self.ws.__enter__()
+        assert self.ws.frame(timeout=20) == {"type": "connection", "connected": True}
+        return self.ws
+
+    def __exit__(self, *exc):
+        return self.ws.__exit__(*exc)
 
 
 def ble_cp(s, *bytes_: int) -> tuple[int, int]:
@@ -469,25 +492,26 @@ def test_a_descent_flattens_the_belt_instead_of_being_refused(qemu):
     indications.
     """
     s = armed(qemu)
+    with app_present(s):
 
-    st, body = http(s, "POST", "/api/speed", {"value": 3.0})
-    assert st == 200, body
-    wait_for(s, lambda x: x["speed"] == 3.0, "the belt running")
-    st, _ = http(s, "POST", "/api/incline", {"value": 8.0})
-    assert st == 200
-    wait_for(s, lambda x: x["incline"] == 8.0, "the uphill grade")
+        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+        assert st == 200, body
+        wait_for(s, lambda x: x["speed"] == 3.0, "the belt running")
+        st, _ = http(s, "POST", "/api/incline", {"value": 8.0})
+        assert st == 200
+        wait_for(s, lambda x: x["incline"] == 8.0, "the uphill grade")
 
-    op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x9C, 0xFF)  # -100 tenths
-    assert op == OP_SET_TARGET_INCLINATION
-    assert result == RESULT_SUCCESS, f"a descent was answered {result}; the belt is stuck on the last hill"
-    wait_for(s, lambda x: x["incline"] == 0.0, "the belt flattened for the descent")
-    # The speed is untouched — this was an inclination write.
-    assert status(s)["speed"] == 3.0
-    # Recorded in the app's manual run, which still owns the belt.
-    st, prog = http(s, "GET", "/api/program")
-    assert st == 200 and prog["running"] is True, prog
-    assert prog["program"]["intervals"][-1]["incline"] == 0.0, prog
-    assert "owns=1" in s.cmd_ok("QT program_owner")
+        op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x9C, 0xFF)  # -100 tenths
+        assert op == OP_SET_TARGET_INCLINATION
+        assert result == RESULT_SUCCESS, f"a descent was answered {result}; the belt is stuck on the last hill"
+        wait_for(s, lambda x: x["incline"] == 0.0, "the belt flattened for the descent")
+        # The speed is untouched — this was an inclination write.
+        assert status(s)["speed"] == 3.0
+        # Recorded in the app's manual run, which still owns the belt.
+        st, prog = http(s, "GET", "/api/program")
+        assert st == 200 and prog["running"] is True, prog
+        assert prog["program"]["intervals"][-1]["incline"] == 0.0, prog
+        assert "owns=1" in s.cmd_ok("QT program_owner")
     s.stop_pacer()
 
 
@@ -498,15 +522,16 @@ def test_incline_above_the_range_clamps_to_15_and_answers_success(qemu):
     Since WP-A the app speed below is a 60-Min Manual PROGRAM, so the write
     goes through the program's override path, and it must clamp there too."""
     s = armed(qemu)
-    st, _ = http(s, "POST", "/api/speed", {"value": 3.0})
-    assert st == 200
-    wait_for(s, lambda x: x["speed"] == 3.0, "the belt running")
+    with app_present(s):
+        st, _ = http(s, "POST", "/api/speed", {"value": 3.0})
+        assert st == 200
+        wait_for(s, lambda x: x["speed"] == 3.0, "the belt running")
 
-    op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x90, 0x01)  # 400 tenths
-    assert op == OP_SET_TARGET_INCLINATION
-    assert result == RESULT_SUCCESS, result
-    wait_for(s, lambda x: x["incline"] == 15.0, "the incline clamped to 15%")
-    assert status(s)["speed"] == 3.0, "an incline write must not touch the speed"
+        op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x90, 0x01)  # 400 tenths
+        assert op == OP_SET_TARGET_INCLINATION
+        assert result == RESULT_SUCCESS, result
+        wait_for(s, lambda x: x["incline"] == 15.0, "the incline clamped to 15%")
+        assert status(s)["speed"] == 3.0, "an incline write must not touch the speed"
     s.stop_pacer()
 
 
@@ -624,31 +649,32 @@ def test_garbage_and_truncated_writes_never_reach_the_belt(qemu):
     write leaves the belt exactly where it was and does not fault the device.
     """
     s = armed(qemu)
-    st, body = http(s, "POST", "/api/speed", {"value": 3.0})
-    assert st == 200 and body["ok"] is True, body
-    wait_for(s, lambda x: x["speed"] == 3.0, "the belt running")
-    n0 = len(s.audit_events())
+    with app_present(s):
+        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+        assert st == 200 and body["ok"] is True, body
+        wait_for(s, lambda x: x["speed"] == 3.0, "the belt running")
+        n0 = len(s.audit_events())
 
-    malformed = [
-        (0xFF,),  # unknown opcode
-        (0x99, 0x01, 0x02),  # unknown opcode with a payload
-        (OP_SET_TARGET_SPEED,),  # opcode, no parameter
-        (OP_SET_TARGET_SPEED, 0x01),  # parameter one byte short
-        (OP_SET_TARGET_INCLINATION, 0x01),  # parameter one byte short
-        (OP_STOP_OR_PAUSE,),  # opcode, no parameter
-    ]
-    for write in malformed:
-        op, result = ble_cp(s, *write)
-        assert result == RESULT_NOT_SUPPORTED, (write, result)
-        assert op == write[0], (write, op)
+        malformed = [
+            (0xFF,),  # unknown opcode
+            (0x99, 0x01, 0x02),  # unknown opcode with a payload
+            (OP_SET_TARGET_SPEED,),  # opcode, no parameter
+            (OP_SET_TARGET_SPEED, 0x01),  # parameter one byte short
+            (OP_SET_TARGET_INCLINATION, 0x01),  # parameter one byte short
+            (OP_STOP_OR_PAUSE,),  # opcode, no parameter
+        ]
+        for write in malformed:
+            op, result = ble_cp(s, *write)
+            assert result == RESULT_NOT_SUPPORTED, (write, result)
+            assert op == write[0], (write, op)
 
-    # The belt never moved and nothing latched.
-    assert status(s)["speed"] == 3.0
-    s.assert_no_audit(
-        lambda t: t.startswith("emergency:") or t.startswith("motion_rejected:"),
-        since=n0,
-        label="across malformed Control Point writes",
-    )
+        # The belt never moved and nothing latched.
+        assert status(s)["speed"] == 3.0
+        s.assert_no_audit(
+            lambda t: t.startswith("emergency:") or t.startswith("motion_rejected:"),
+            since=n0,
+            label="across malformed Control Point writes",
+        )
     s.stop_pacer()
 
 

@@ -151,22 +151,35 @@ def test_an_upload_loads_the_pis_program_and_only_loads(qemu):
 
 
 def test_an_upload_does_not_touch_a_belt_moving_by_hand(qemu):
+    """A belt driven with NO program (an FTMS peer's manual run) keeps moving
+    through an upload: a load replaces the program, and there is none.
+
+    Integration (WP-A x WP-H): this used to drive the belt with `POST
+    /api/speed`, but since WP-A an app speed starts a 60-Min Manual PROGRAM,
+    and loading over a running program stops it like any load (next test). An
+    FTMS write with nothing running is still a plain manual lease (its peer
+    link renews it, `ble_tick`)."""
     s = armed(qemu)
-    st, body = http(s, "POST", "/api/speed", {"value": 2.0})
-    assert st == 200 and body["ok"] is True, body
-    s.wait_tx_contains(b"[hmph:C8]", timeout=60)
+    s.cmd_ok("QT ble_link up 1")
+    line = s.cmd_ok("QT ble_cp 02 E3 01", timeout=30)  # 4.83 km/h = 3.0 mph
+    assert "result=1" in line, line
+    s.wait_tx_contains(WIRE_3, timeout=60)
+    s.cmd_ok("QT ble_tick")
+    assert prog(s)["running"] is False, "an FTMS write with nothing running started a program"
     n0 = len(s.audit_events())
 
     st, body = upload(s, (GOLDEN_DIR / "hills.gpx").read_bytes())
     assert st == 200 and body["ok"] is True, body
+    s.cmd_ok("QT ble_tick")
 
     st, status = http(s, "GET", "/api/status")
-    assert status["speed"] == 2.0 and status["mode"] == "emulate", status
+    assert status["speed"] == 3.0 and status["mode"] == "emulate", status
     s.assert_no_audit(
         lambda t: t.startswith("relay_cmd_off") or t.startswith("emergency") or t.startswith("hold_zero"),
         since=n0,
         label="a GPX upload over a hand-driven belt",
     )
+    s.cmd_ok("QT ble_link down")
     s.stop_pacer()
 
 

@@ -126,7 +126,10 @@ def test_log_is_bounded_and_keeps_the_newest_lines(qemu):
     lines = body["lines"]
     total = sum(len(x) + 1 for x in lines)
     assert total <= LOG_RING_BYTES, f"the ring grew past its bound: {total} bytes of lines"
-    assert "079" in lines[-1], lines[-1][:40]
+    # The newest FLOOD line survives. Not `lines[-1]`: the device's own 5 s
+    # heartbeat can land between the last POST and the GET, and is newer.
+    flood = [x for x in lines if "flood" in x]
+    assert flood and "079" in flood[-1], (flood[-1:] or lines[-1:])[0][:60]
     assert not any("000xxx" in x for x in lines), "the oldest line survived a flood that must have evicted it"
 
 

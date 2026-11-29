@@ -33,15 +33,22 @@ _OP_PONG = 0xA
 class WsClient:
     """One open WebSocket against the guest. Use as a context manager."""
 
-    def __init__(self, sess, path: str = "/ws", timeout: float = 30):
+    def __init__(self, sess, path: str = "/ws", timeout: float = 30, rcvbuf: int | None = None):
         self.sess = sess
         self.path = path
         self.timeout = timeout
+        # SO_RCVBUF before connect: a client that stops reading then fills up
+        # in kilobytes rather than megabytes.
+        self.rcvbuf = rcvbuf
         self.tls: ssl.SSLSocket | None = None
         self._buf = b""
 
     def __enter__(self) -> "WsClient":
-        raw = socket.create_connection(("127.0.0.1", self.sess.http_port), timeout=self.timeout)
+        raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if self.rcvbuf is not None:
+            raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, self.rcvbuf)
+        raw.settimeout(self.timeout)
+        raw.connect(("127.0.0.1", self.sess.http_port))
         self.tls = httpc.tls_context().wrap_socket(raw, server_hostname="esp32tap")
         key = base64.b64encode(os.urandom(16)).decode()
         self.tls.sendall(
@@ -128,11 +135,38 @@ class WsClient:
             payload = need(ln) if ln else b""
             if op == _OP_CLOSE:
                 return None
-            if op in (_OP_PING, _OP_PONG):
+            if op == _OP_PING:
+                # Answered, as every client stack the apps use does (OkHttp,
+                # URLSession, websocket-client): the device drops a /ws that
+                # stops answering (net::ws liveness).
+                self.send(_OP_PONG, payload)
+                continue
+            if op == _OP_PONG:
                 continue
             if op != _OP_TEXT:
                 raise AssertionError(f"unexpected WebSocket opcode {op}")
             return json.loads(payload.decode())
+
+    def send(self, op: int, payload: bytes = b"") -> None:
+        """One masked client frame (clients MUST mask, RFC6455 5.3)."""
+        assert self.tls is not None
+        if len(payload) < 126:
+            head = bytes([0x80 | op, 0x80 | len(payload)])
+        else:
+            head = bytes([0x80 | op, 0x80 | 126]) + len(payload).to_bytes(2, "big")
+        key = os.urandom(4)
+        self.tls.sendall(head + key + bytes(b ^ key[i % 4] for i, b in enumerate(payload)))
+
+    def pump(self, seconds: float) -> None:
+        """Read and discard frames for `seconds`, answering PINGs. What a
+        test that only needs the socket open and healthy calls."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                if self.frame(timeout=max(0.05, end - time.monotonic())) is None:
+                    raise AssertionError("the device closed the WebSocket")
+            except TimeoutError:
+                return
 
     def collect(self, seconds: float) -> list[dict]:
         """Every text frame that arrives in the next `seconds`."""

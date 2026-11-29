@@ -149,14 +149,14 @@ fn ws_handshake(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     frame.payload = hello.as_ptr() as *mut u8;
     frame.len = hello.len();
     // SAFETY: `req` is live for the callback and `frame` borrows the static
-    // `hello` payload for this synchronous send only; the descriptor is a
-    // scalar read off the same live request.
-    let (rc, fd) = unsafe { (sys::httpd_ws_send_frame(req, &mut frame), sys::httpd_req_to_sockfd(req)) };
+    // `hello` payload for this synchronous send only; the descriptor and the
+    // server handle are scalars read off the same live request.
+    let (rc, hd, fd) = unsafe { (sys::httpd_ws_send_frame(req, &mut frame), (*req).handle, sys::httpd_req_to_sockfd(req)) };
     if rc == sys::ESP_OK {
         // From now on this session counts as the app while it is heard from
         // (`conn::WS_HEARD_US`).
         let now = now_us();
-        with_ws(fd, |l| l.opened(now));
+        with_ws(hd, fd, |l| l.opened(now));
         // The Pi's handshake sends status, session and program at once. Queue
         // a push (it runs on this task right after this handler returns, so
         // the greeting stays first) and have it carry the `connection` truth.
@@ -200,7 +200,7 @@ unsafe extern "C" fn ws_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         }
     }
     // Slice 1 has no command vocabulary yet — later slices dispatch here.
-    if ws_reply(&mut frame, sys::httpd_req_to_sockfd(req)) {
+    if ws_reply(&mut frame, (*req).handle, sys::httpd_req_to_sockfd(req)) {
         return sys::httpd_ws_send_frame(req, &mut frame);
     }
     sys::ESP_OK
@@ -220,12 +220,12 @@ unsafe extern "C" fn ws_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
 /// IDF still marks the session closed on a CLOSE and closes it once this
 /// handler returns; it stops counting as the app at once. A PONG, and every
 /// data frame, is read and needs no answer.
-fn ws_reply(frame: &mut sys::httpd_ws_frame_t, fd: core::ffi::c_int) -> bool {
+fn ws_reply(frame: &mut sys::httpd_ws_frame_t, hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> bool {
     match frame.type_ {
         // The payload already read stays where it is, echoed.
         sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING => frame.type_ = sys::httpd_ws_type_t_HTTPD_WS_TYPE_PONG,
         sys::httpd_ws_type_t_HTTPD_WS_TYPE_CLOSE => {
-            with_ws(fd, |l| l.closed());
+            with_ws(hd, fd, |l| l.closed());
             frame.len = 0;
         }
         _ => return false,
@@ -355,8 +355,10 @@ fn wait(fd: core::ffi::c_int, events: u32, deadline: i64) -> Waited {
 
 /// Apply `f` to the `/ws` liveness of the session on `fd`, if it has a slot
 /// of ours. Httpd task only: it resolves `fd` through IDF's session table.
-fn with_ws(fd: core::ffi::c_int, f: impl FnOnce(&mut WsLiveness)) {
-    if let Some(i) = slot_of(crate::net::ws::server(), fd) {
+/// `hd` comes from the request or the push, never `net::ws::server()`, which
+/// is published only after the routes are registered.
+fn with_ws(hd: sys::httpd_handle_t, fd: core::ffi::c_int, f: impl FnOnce(&mut WsLiveness)) {
+    if let Some(i) = slot_of(hd, fd) {
         if let Some(c) = lock(&CONNS)[i].as_mut() {
             f(&mut c.ws);
         }
@@ -365,8 +367,8 @@ fn with_ws(fd: core::ffi::c_int, f: impl FnOnce(&mut WsLiveness)) {
 
 /// The WebSocket on `fd` is being shut down for a failed push
 /// (`net::ws::send_all`): it stops counting as the app now. Httpd task only.
-pub(crate) fn ws_closed(fd: core::ffi::c_int) {
-    with_ws(fd, |l| l.closed());
+pub(crate) fn ws_closed(hd: sys::httpd_handle_t, fd: core::ffi::c_int) {
+    with_ws(hd, fd, |l| l.closed());
 }
 
 /// Whether any open WebSocket has been heard from within
@@ -378,8 +380,10 @@ pub(crate) fn ws_closed(fd: core::ffi::c_int) {
 /// the session's free, which empties the slot), so a slot IDF reuses starts
 /// from `WsLiveness::new()`, not from the session it replaced.
 pub(crate) fn any_ws_live() -> bool {
+    let conns = lock(&CONNS);
+    // Read under the lock: a clock read before a wait for it would be stale.
     let now = now_us();
-    lock(&CONNS).iter().flatten().any(|c| c.ws.live(now))
+    conns.iter().flatten().any(|c| c.ws.live(now))
 }
 
 /// The slot a session's transport context names, if it names one.

@@ -92,7 +92,7 @@ pub fn set_server(h: sys::httpd_handle_t) {
     *lock(&SERVER) = h as usize;
 }
 
-pub(crate) fn server() -> sys::httpd_handle_t {
+fn server() -> sys::httpd_handle_t {
     *lock(&SERVER) as sys::httpd_handle_t
 }
 
@@ -171,6 +171,8 @@ fn now_ms() -> u32 {
 static PUSH_ASKED_AT: AtomicU32 = AtomicU32::new(0);
 /// When the last push started ([`now_ms`]).
 static PUSH_LAST_START: AtomicU32 = AtomicU32::new(0);
+/// Which socket [`send_all`] starts with, advanced every push.
+static PUSH_ROTATION: AtomicU32 = AtomicU32::new(0);
 
 /// The queued work item. RUNS ON THE HTTPD TASK — that is the entire point.
 ///
@@ -261,6 +263,11 @@ pub fn send_all(frames: &[&[u8]]) {
     }
     let mut fds = [0; MAX_CLIENTS];
     let n = ws_clients(&mut fds);
+    // A DIFFERENT SOCKET GOES FIRST EACH PUSH. The budget below stops the push
+    // part-way, and a client never reached is never PINGed and so stops
+    // counting as the app (`any_live_client`); in a fixed order a slow first
+    // client could starve a healthy later one push after push.
+    fds[..n].rotate_left(PUSH_ROTATION.fetch_add(1, Ordering::Relaxed) as usize % n.max(1));
     let started = crate::CTX.clock.now();
     for fd in fds.iter().take(n) {
         // Out of the WHOLE push's budget: stop, and blame nobody. A socket that
@@ -307,7 +314,7 @@ pub fn send_all(frames: &[&[u8]]) {
             }
         }
         if !alive {
-            crate::net::http::ws_closed(*fd);
+            crate::net::http::ws_closed(h, *fd);
             // A SHUTDOWN, NOT `httpd_sess_trigger_close`. This used to queue
             // the close, on the claim that `httpd_server` drains the control
             // socket and RETURNS before it accepts again. IDF v5.5.4 does not

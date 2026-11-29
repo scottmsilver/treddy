@@ -48,6 +48,8 @@ TRANSFER = re.compile(r"\b(call\w*|j|b\w+)\s+(?:\w+,\s*)*[0-9a-f]+ <([^>+]+)(\+0
 L32R = re.compile(r"\bl32r\s+\w+,\s*([0-9a-f]+)\b")
 # objdump's label for bytes that precede every symbol in their section.
 UNOWNED = re.compile(r".+-0x[0-9a-f]+")
+WINDOWED = re.compile(r"call(4|8|12)")
+ENTRY = re.compile(r"^\s*([0-9a-f]+):\s.*\bentry\s")
 
 
 def symbols(disassembly: str) -> dict[str, int]:
@@ -74,6 +76,8 @@ def references(disassembly: str, words: dict[int, list[int]], suspect: list[str]
         for where in words.get(address, []):
             literal_owner[where] = name
     loaded: set[int] = set()
+    # Addresses (objdump's hex, as printed) that hold an `entry` instruction.
+    entries = {e.group(1) for line in disassembly.splitlines() if (e := ENTRY.match(line))}
     current = "?"
     for line in disassembly.splitlines():
         if m := FUNCTION.match(line):
@@ -87,10 +91,14 @@ def references(disassembly: str, words: dict[int, list[int]], suspect: list[str]
                 # A call into the middle from a NAMED function is counted (it
                 # is code). From bytes no function symbol covers (objdump's
                 # `<next_symbol-0x...>` label, e.g. the IRAM literal pool before
-                # the first function), a mid-function "call" is data decoded as
-                # an instruction: reviewed, like a mid-function jump.
-                unowned = UNOWNED.fullmatch(current) is not None
-                if (op.startswith("call") and not (offset and unowned)) or not offset:
+                # the first function), a mid-function WINDOWED call whose
+                # target is not an `entry` instruction is data decoded as an
+                # instruction (a windowed callee must begin with `entry`):
+                # reviewed, like a mid-function jump. call0, or a target that
+                # is an alternate `entry`, still counts (codex review).
+                decoded = offset and UNOWNED.fullmatch(current) and WINDOWED.fullmatch(op) \
+                    and m.group(0).split()[1] not in entries
+                if (op.startswith("call") and not decoded) or not offset:
                     found[named].add(current)
                 elif suspect is not None:
                     suspect.append(f"{current}: {line.strip()}")

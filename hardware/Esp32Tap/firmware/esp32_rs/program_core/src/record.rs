@@ -107,7 +107,17 @@ pub struct Entry {
     /// Saved workouts only; a history entry leaves it 0.
     pub times_used: u32,
     pub program: Program,
+    /// Which profile owns the record ([`GUEST`] for a session-only guest).
+    /// Records written before profiles existed decode as 0, the original
+    /// profile, so no flash content is ever rewritten to adopt this.
+    pub profile: u8,
+    /// Unix seconds when it was written; 0 when the clock was not yet synced.
+    pub created: u32,
 }
+
+/// The profile tag of a session-only guest. Guest records are purged at mount:
+/// a guest session ends when the device restarts.
+pub const GUEST: u8 = 0xFF;
 
 impl Entry {
     pub fn new(id: &str, program: Program) -> Entry {
@@ -120,6 +130,8 @@ impl Entry {
             last_elapsed_s: 0,
             times_used: 0,
             program,
+            profile: 0,
+            created: 0,
         }
     }
 
@@ -211,6 +223,11 @@ pub struct Run {
     pub end_reason: EndReason,
     pub program_completed: bool,
     pub is_manual: bool,
+    /// See [`Entry::profile`].
+    pub profile: u8,
+    /// Unix seconds, 0 when the clock was not synced at the time.
+    pub started: u32,
+    pub ended: u32,
 }
 
 impl Run {
@@ -226,6 +243,9 @@ impl Run {
             end_reason: EndReason::InProgress,
             program_completed: false,
             is_manual,
+            profile: 0,
+            started: 0,
+            ended: 0,
         }
     }
 }
@@ -237,14 +257,22 @@ impl Run {
 // gives for a slot it cannot open — never a partially-populated value.
 // ---------------------------------------------------------------------------
 
-/// Format version. Bumping it makes older records unreadable (they decode as
-/// `None` and their slots are reused), which is the correct behaviour for
-/// a device whose store is a cache of the user's recent work, not an archive.
-const V_ENTRY: u8 = 1;
+/// Format versions. The decoders accept EVERY version ever shipped and the
+/// encoders write the newest, so a device upgraded in the field keeps all of
+/// its records: an old record is read as it is and is rewritten as the new
+/// version only the next time something legitimately writes it (one atomic
+/// rename, the same path as any update). There is no migration pass to
+/// interrupt, which is what makes the upgrade power-loss safe.
+///
+/// Entry v1 -> v2: a profile byte and a creation stamp follow the version.
+const V_ENTRY_1: u8 = 1;
+const V_ENTRY: u8 = 2;
 /// 2 -> 3 when `Run` gained its program fingerprint. Records written by an
 /// older build decode as absent and their slots are reused, which is the
 /// documented behaviour for a store that is a cache of recent work.
-const V_RUN: u8 = 3;
+/// Run v3 -> v4: profile byte, start and end stamps follow the version.
+const V_RUN_3: u8 = 3;
+const V_RUN: u8 = 4;
 
 struct Enc<'a> {
     buf: &'a mut [u8],
@@ -318,6 +346,23 @@ impl Dec<'_> {
     fn bool(&mut self) -> Option<bool> {
         Some(self.u8()? != 0)
     }
+    /// The version byte plus whatever the version adds before the shared body:
+    /// `(profile, created)`. `None` for a version this build does not know.
+    fn entry_preamble(&mut self) -> Option<(u8, u32)> {
+        match self.u8()? {
+            V_ENTRY_1 => Some((0, 0)),
+            V_ENTRY => Some((self.u8()?, self.u32()?)),
+            _ => None,
+        }
+    }
+    /// Run counterpart of [`Self::entry_preamble`]: `(profile, started, ended)`.
+    fn run_preamble(&mut self) -> Option<(u8, u32, u32)> {
+        match self.u8()? {
+            V_RUN_3 => Some((0, 0, 0)),
+            V_RUN => Some((self.u8()?, self.u32()?, self.u32()?)),
+            _ => None,
+        }
+    }
     /// Step over a length-prefixed string without materialising it.
     ///
     /// The scans that walk a record's INTERVALS — the fingerprint peek and the
@@ -359,7 +404,7 @@ impl Dec<'_> {
 /// against one `reqbudget` slot by a test below, because the request path
 /// reads a record into exactly that.
 pub const fn max_entry_bytes() -> usize {
-    let header = 1 + 1 + 1 + 4 + 4 + 4; // version, source, flags, 3 x u32
+    let header = 1 + 1 + 4 + 1 + 1 + 4 + 4 + 4; // version, profile, created, source, flags, 3 x u32
     let ids = (1 + MAX_ID) + (1 + MAX_PROMPT);
     let program = 1 + 1 + (1 + MAX_PROGRAM_NAME); // manual, count, name
     let per_interval = (1 + crate::model::MAX_NAME) + 4 + 4 + 4;
@@ -371,6 +416,8 @@ pub const fn max_entry_bytes() -> usize {
 pub fn encode_entry(e: &Entry, buf: &mut [u8]) -> Option<usize> {
     let mut w = Enc { buf, n: 0 };
     w.u8(V_ENTRY)?;
+    w.u8(e.profile)?;
+    w.u32(e.created)?;
     w.u8(e.source.code())?;
     w.u8(u8::from(e.completed))?;
     w.u32(e.last_interval)?;
@@ -408,6 +455,8 @@ pub struct Head {
     /// CANNOT do: it is stable across a rename, which is why the saved/last-run
     /// joins key on it.
     pub fp: u64,
+    /// Owning profile, so a scan can filter without decoding the program.
+    pub profile: u8,
 }
 
 /// Read only the head of an encoded entry: identity, and nothing that costs a
@@ -418,9 +467,7 @@ pub struct Head {
 /// reason this function exists (see the type's note).
 pub fn peek_entry(b: &[u8]) -> Option<Head> {
     let mut r = Dec { b, i: 0 };
-    if r.u8()? != V_ENTRY {
-        return None;
-    }
+    let (profile, _) = r.entry_preamble()?;
     r.u8()?; // source
     r.bool()?; // completed
     r.u32()?; // last_interval
@@ -445,7 +492,7 @@ pub fn peek_entry(b: &[u8]) -> Option<Head> {
         let incline = r.i32()?;
         fold_interval(&mut fp, speed as i64, incline as i64, duration as i64);
     }
-    Some(Head { id, name, fp })
+    Some(Head { id, name, fp, profile })
 }
 
 /// One interval's contribution to a fingerprint. ONE definition, used by both
@@ -481,7 +528,7 @@ fn fold_interval(h: &mut u64, speed: i64, incline: i64, duration: i64) {
 /// app was written against, which is the failure this replaced.
 pub fn entry_matches_program(b: &[u8], p: &Program) -> bool {
     let mut r = Dec { b, i: 0 };
-    if r.u8() != Some(V_ENTRY) {
+    if r.entry_preamble().is_none() {
         return false;
     }
     let ok = (|| {
@@ -518,9 +565,7 @@ pub fn entry_matches_program(b: &[u8], p: &Program) -> bool {
 /// Decode an entry, or `None` for anything not fully understood.
 pub fn decode_entry(b: &[u8]) -> Option<Entry> {
     let mut r = Dec { b, i: 0 };
-    if r.u8()? != V_ENTRY {
-        return None;
-    }
+    let (profile, created) = r.entry_preamble()?;
     let source = Source::from_code(r.u8()?);
     let completed = r.bool()?;
     let last_interval = r.u32()?;
@@ -549,6 +594,8 @@ pub fn decode_entry(b: &[u8]) -> Option<Entry> {
         last_elapsed_s,
         times_used,
         program: Program::new(name.as_str(), manual),
+        profile,
+        created,
     };
     for _ in 0..count {
         let mut iv_name: FixedStr<{ crate::model::MAX_NAME }> = FixedStr::new();
@@ -576,6 +623,9 @@ pub fn decode_entry(b: &[u8]) -> Option<Entry> {
 pub fn encode_run(rn: &Run, buf: &mut [u8]) -> Option<usize> {
     let mut w = Enc { buf, n: 0 };
     w.u8(V_RUN)?;
+    w.u8(rn.profile)?;
+    w.u32(rn.started)?;
+    w.u32(rn.ended)?;
     w.u8(rn.end_reason.code())?;
     w.u8(u8::from(rn.program_completed))?;
     w.u8(u8::from(rn.is_manual))?;
@@ -591,9 +641,7 @@ pub fn encode_run(rn: &Run, buf: &mut [u8]) -> Option<usize> {
 
 pub fn decode_run(b: &[u8]) -> Option<Run> {
     let mut r = Dec { b, i: 0 };
-    if r.u8()? != V_RUN {
-        return None;
-    }
+    let (profile, started, ended) = r.run_preamble()?;
     let end_reason = EndReason::from_code(r.u8()?);
     let program_completed = r.bool()?;
     let is_manual = r.bool()?;
@@ -617,7 +665,81 @@ pub fn decode_run(b: &[u8]) -> Option<Run> {
         end_reason,
         program_completed,
         is_manual,
+        profile,
+        started,
+        ended,
     })
+}
+
+/// Where to resume a program from `elapsed_s` seconds of progress: the
+/// interval that second falls in, and the elapsed time (unchanged).
+///
+/// THE INTERVAL IS DERIVED, NEVER TRUSTED FROM THE RECORD. `last_interval` was
+/// written alongside `last_elapsed_s` for a program as it stood then; once the
+/// program can be mutated mid-run (extend, skip, add-time write it back) the
+/// stored index can point past the end or into a different interval than the
+/// elapsed time lands in. Elapsed is the clock the session actually ran, and
+/// it picks the interval in whatever program is stored now. `None` means the
+/// program has no time left (`elapsed >= total`, or an empty program), which
+/// the caller reports as completed rather than starting a zero-length run.
+pub fn resume_point(p: &Program, elapsed_s: u32) -> Option<(usize, i64)> {
+    let elapsed = elapsed_s as i64;
+    if elapsed >= p.total_duration_s() {
+        return None;
+    }
+    let mut start: i64 = 0;
+    for (i, iv) in p.intervals().iter().enumerate() {
+        let end = start.saturating_add(iv.duration_s() as i64);
+        if elapsed < end {
+            return Some((i, elapsed));
+        }
+        start = end;
+    }
+    None
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` (UTC) for a Unix time, without floats or a calendar
+/// library. Howard Hinnant's civil-from-days.
+pub fn write_iso<W: Write>(w: &mut W, epoch: u32) -> core::fmt::Result {
+    let secs = epoch as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    write!(
+        w,
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60
+    )
+}
+
+/// `"<iso>"` or `""` when the clock was not synced (`created_at` is a plain
+/// string in every model, defaulting to empty).
+fn write_iso_or_empty<W: Write>(w: &mut W, epoch: u32) -> core::fmt::Result {
+    w.write_char('"')?;
+    if epoch != 0 {
+        write_iso(w, epoch)?;
+    }
+    w.write_char('"')
+}
+
+/// `"<iso>"` or `null` (`started_at`/`ended_at` are nullable).
+fn write_iso_or_null<W: Write>(w: &mut W, epoch: u32) -> core::fmt::Result {
+    if epoch == 0 {
+        return w.write_str("null");
+    }
+    w.write_char('"')?;
+    write_iso(w, epoch)?;
+    w.write_char('"')
 }
 
 // ---------------------------------------------------------------------------
@@ -698,9 +820,11 @@ pub fn write_history_entry<W: Write>(
 ) -> core::fmt::Result {
     write!(w, r#"{{"id":"{}","prompt":"{}","program":"#, e.id.as_str(), e.prompt.as_str())?;
     crate::json::write_program(w, &e.program)?;
+    w.write_str(r#","created_at":"#)?;
+    write_iso_or_empty(w, e.created)?;
     write!(
         w,
-        r#","created_at":"","total_duration":{},"completed":{},"last_interval":{},"last_elapsed":"#,
+        r#","total_duration":{},"completed":{},"last_interval":{},"last_elapsed":"#,
         e.program.total_duration_s(),
         e.completed,
         e.last_interval
@@ -735,9 +859,11 @@ pub fn write_saved_workout<W: Write>(
         e.program.name.as_str()
     )?;
     crate::json::write_program(w, &e.program)?;
+    w.write_str(r#","created_at":"#)?;
+    write_iso_or_empty(w, e.created)?;
     write!(
         w,
-        r#","created_at":"","source":"{}","prompt":"{}","times_used":{},"last_used":null,"total_duration":{}"#,
+        r#","source":"{}","prompt":"{}","times_used":{},"last_used":null,"total_duration":{}"#,
         e.source.as_str(),
         e.prompt.as_str(),
         e.times_used,
@@ -786,7 +912,11 @@ fn write_usage_text<W: Write>(
 
 /// `RunRecord` — `db.get_runs`'s row shape.
 pub fn write_run<W: Write>(w: &mut W, r: &Run) -> core::fmt::Result {
-    write!(w, r#"{{"id":"{}","started_at":null,"ended_at":null,"elapsed":"#, r.id.as_str())?;
+    write!(w, r#"{{"id":"{}","started_at":"#, r.id.as_str())?;
+    write_iso_or_null(w, r.started)?;
+    w.write_str(r#","ended_at":"#)?;
+    write_iso_or_null(w, r.ended)?;
+    w.write_str(r#","elapsed":"#)?;
     write!(w, "{}.0", r.elapsed_s)?;
     w.write_str(r#","distance":"#)?;
     write_milli(w, r.distance_milli)?;
@@ -1162,5 +1292,134 @@ mod tests {
         let s = render(|w| write_saved_workout(w, &e, None));
         assert_eq!(s.matches('"').count() % 2, 0, "unbalanced quotes: {s}");
         assert!(!s.contains(r#"said ""#), "{s}");
+    }
+
+    // ---- WP-E: profile tag, wall-clock stamps, resume-from-elapsed ----------
+
+    /// Bytes written by the build BEFORE profiles existed (version 1). They are
+    /// real flash content on every device already in the field, so they are a
+    /// frozen fixture, not something regenerated from the current encoder.
+    const V1_ENTRY: &str = "01020102000000c30000000700000002683105612072756e00030c5465737420576f726b6f7574065761726d75703c00000014000000000000000352756e780000003c0000000600000008436f6f6c646f776e3c0000001400000000000000";
+    const V3_RUN: &str = "030201012c010000d2040000370000009a01000088776655443322110272350c5465737420576f726b6f7574";
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len() / 2)
+            .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_pre_profile_entry_still_decodes_and_belongs_to_profile_zero() {
+        let b = unhex(V1_ENTRY);
+        let e = decode_entry(&b).expect("a v1 record must never become unreadable");
+        assert_eq!(e.id.as_str(), "h1");
+        assert_eq!(e.profile, 0);
+        assert_eq!(e.created, 0);
+        assert_eq!(e.times_used, 7);
+        assert_eq!(e.program.len(), 3);
+        let h = peek_entry(&b).expect("peek must read v1 too");
+        assert_eq!(h.profile, 0);
+        assert_eq!(h.fp, fingerprint(&e.program));
+        assert!(entry_matches_program(&b, &e.program));
+    }
+
+    #[test]
+    fn a_pre_profile_run_still_decodes_and_belongs_to_profile_zero() {
+        let r = decode_run(&unhex(V3_RUN)).expect("a v3 run must never become unreadable");
+        assert_eq!(r.profile, 0);
+        assert_eq!(r.started, 0);
+        assert_eq!(r.ended, 0);
+        assert_eq!(r.elapsed_s, 300);
+        assert_eq!(r.id.as_str(), "r5");
+    }
+
+    #[test]
+    fn the_profile_tag_and_the_stamps_round_trip() {
+        let mut e = Entry::new("w3", fixture());
+        e.profile = 2;
+        e.created = 1_700_000_000;
+        let mut buf = [0u8; 4080];
+        let n = encode_entry(&e, &mut buf).unwrap();
+        assert_eq!(buf[0], 2, "new records are written as version 2");
+        let back = decode_entry(&buf[..n]).unwrap();
+        assert_eq!((back.profile, back.created), (2, 1_700_000_000));
+        assert_eq!(peek_entry(&buf[..n]).unwrap().profile, 2);
+        assert!(entry_matches_program(&buf[..n], &e.program));
+
+        let mut r = Run::new("r9", "x", false);
+        r.profile = GUEST;
+        r.started = 1_700_000_000;
+        r.ended = 1_700_000_300;
+        let n = encode_run(&r, &mut buf).unwrap();
+        assert_eq!(buf[0], 4, "new runs are written as version 4");
+        let back = decode_run(&buf[..n]).unwrap();
+        assert_eq!((back.profile, back.started, back.ended), (GUEST, 1_700_000_000, 1_700_000_300));
+    }
+
+    #[test]
+    fn a_worst_case_v2_entry_still_fits_one_request_slot() {
+        let mut p = Program::new(&"n".repeat(crate::model::MAX_PROGRAM_NAME), false);
+        for _ in 0..crate::model::MAX_INTERVALS {
+            p.push(crate::Interval::new(
+                &"i".repeat(crate::model::MAX_NAME),
+                60,
+                safety_core::units::SpeedTenths::new(20),
+                safety_core::units::InclineHalfPct::new(0),
+            ));
+        }
+        let mut e = Entry::new("w3", p);
+        e.prompt = FixedStr::from_str_truncating(&"p".repeat(MAX_PROMPT));
+        let mut buf = [0u8; 4080];
+        let n = encode_entry(&e, &mut buf).unwrap();
+        assert!(n <= max_entry_bytes(), "{n} > {}", max_entry_bytes());
+    }
+
+    #[test]
+    fn wall_clock_stamps_are_emitted_only_when_there_is_a_clock() {
+        let mut e = Entry::new("h1", fixture());
+        let none = render(|s| write_history_entry(s, &e, None, None));
+        assert!(none.contains(r#""created_at":"""#), "{none}");
+        e.created = 1_700_000_000;
+        let some = render(|s| write_history_entry(s, &e, None, None));
+        assert!(some.contains(r#""created_at":"2023-11-14T22:13:20Z""#), "{some}");
+        let saved = render(|s| write_saved_workout(s, &e, None));
+        assert!(saved.contains(r#""created_at":"2023-11-14T22:13:20Z""#), "{saved}");
+
+        let mut r = Run::new("r1", "x", false);
+        assert!(render(|s| write_run(s, &r)).contains(r#""started_at":null,"ended_at":null"#));
+        r.started = 1_700_000_000;
+        r.ended = 1_700_000_300;
+        let j = render(|s| write_run(s, &r));
+        assert!(j.contains(r#""started_at":"2023-11-14T22:13:20Z","ended_at":"2023-11-14T22:18:20Z""#), "{j}");
+    }
+
+    #[test]
+    fn iso_dates_are_correct_across_leap_years_and_the_epoch() {
+        let f = |t| render(|s| write_iso(s, t));
+        assert_eq!(f(0), "1970-01-01T00:00:00Z");
+        assert_eq!(f(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(f(1_709_251_199), "2024-02-29T23:59:59Z");
+        assert_eq!(f(1_709_251_200), "2024-03-01T00:00:00Z");
+        assert_eq!(f(u32::MAX), "2106-02-07T06:28:15Z");
+    }
+
+    #[test]
+    fn resume_takes_its_interval_from_elapsed_not_from_the_stored_index() {
+        let p = fixture(); // 60 + 120 + 60
+        assert_eq!(resume_point(&p, 0), Some((0, 0)));
+        assert_eq!(resume_point(&p, 59), Some((0, 59)));
+        assert_eq!(resume_point(&p, 60), Some((1, 60)));
+        assert_eq!(resume_point(&p, 179), Some((1, 179)));
+        assert_eq!(resume_point(&p, 180), Some((2, 180)));
+        assert_eq!(resume_point(&p, 239), Some((2, 239)));
+    }
+
+    #[test]
+    fn elapsed_at_or_past_the_total_counts_as_completed() {
+        let p = fixture();
+        assert_eq!(resume_point(&p, 240), None);
+        assert_eq!(resume_point(&p, 241), None);
+        assert_eq!(resume_point(&p, u32::MAX), None);
+        assert_eq!(resume_point(&Program::new("empty", true), 0), None);
     }
 }

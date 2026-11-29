@@ -45,7 +45,9 @@ ENTRY_SEQUENCE = [
     "feedback_emulate_stable",
 ]
 
-ROUTE_SOURCE_FILES = ("http.rs", "api.rs", "program.rs", "profile.rs", "records.rs", "hrm.rs", "coach.rs")
+ROUTE_SOURCE_FILES = (
+    "http.rs", "api.rs", "program.rs", "profile.rs", "records.rs", "hrm.rs", "coach.rs", "debug.rs", "gpx.rs",
+)
 BODY_READER_ROUTES = {
     # Wildcard registrations need branch-level coverage too: a route can have
     # a legitimate body on its valid shape while an invalid suffix/id returns
@@ -66,6 +68,13 @@ BODY_READER_ROUTES = {
     ("POST", "/api/chat"),
     ("POST", "/api/coach/key"),
     ("POST", "/api/coach/url"),
+    ("POST", "/api/tool"),
+    ("POST", "/api/voice/extract-intent"),
+    ("POST", "/api/program/generate"),
+    ("POST", "/api/emulate"),
+    ("POST", "/api/proxy"),
+    ("POST", "/api/device-log"),
+    ("POST", "/api/gpx/upload"),
 }
 IMMEDIATE_DECLINE_ROUTES = {
     # App compatibility endpoints intentionally return their existing payload
@@ -100,6 +109,9 @@ BODYLESS_ROUTES = {
     ("POST", "/api/hrm/scan"),
     ("GET", "/api/chat"),
     ("GET", "/api/coach"),
+    ("GET", "/api/config"),
+    ("GET", "/api/log"),
+    ("GET", "/api/session"),
 }
 
 

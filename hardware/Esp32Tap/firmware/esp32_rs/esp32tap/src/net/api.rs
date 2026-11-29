@@ -517,9 +517,9 @@ pub(crate) fn treadmill_connected() -> bool {
 /// value is the answer (`emu_speed` keeps carrying it either way).
 ///
 /// `motor` is the decoded KV map (`bus::write_motor_map`, WP-C). That hook
-/// writes the INNER members only (`"hmph":"78","inc":"A"`, comma-separated, no
-/// braces) and is responsible for escaping what the motor sent; an empty map
-/// is `{}`. If the map does not fit, the member degrades to `{}` rather than
+/// writes one complete object including its braces (`{"hmph":"78","inc":"A"}`,
+/// `{}` when empty; `KvRing::write_latest_json`), and this function writes the
+/// `"motor":` key around it. If the map does not fit, the member degrades to `{}` rather than
 /// truncating the body.
 #[allow(clippy::too_many_arguments)]
 fn format_status(
@@ -589,9 +589,9 @@ fn format_status(
         shown_incline,
     );
     let mark = w.len;
-    let motor_ok = w.write_str(r#""motor":{"#).is_ok()
+    let motor_ok = w.write_str(r#""motor":"#).is_ok()
         && crate::bus::write_motor_map(&mut w).is_ok()
-        && w.write_str("},").is_ok();
+        && w.write_str(",").is_ok();
     if !motor_ok {
         w.len = mark;
         let _ = w.write_str(r#""motor":{},"#);

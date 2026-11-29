@@ -25,6 +25,7 @@ it does:
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
 import time
@@ -306,6 +307,12 @@ def test_speed_and_incline_posts_push_status_without_waiting_for_the_tick(qemu):
     wait_mode(s, "emulate")
     with wsc.WsClient(s) as ws:
         ws.frame(timeout=20)  # the connection hello
+        # The tick period, MEASURED: QEMU does not promise wall-clock seconds.
+        stamps = [_tick_end(ws) for _ in range(3)]
+        period = (stamps[-1] - stamps[0]) / 2
+        # A frame carrying the new value this soon after the POST was PUSHED:
+        # the next tick is a whole period away.
+        window = max(0.15, 0.3 * period)
         for i, (path, key, value, want) in enumerate(
             (
                 ("/api/speed", "emu_speed", 3.0, 30),
@@ -313,17 +320,40 @@ def test_speed_and_incline_posts_push_status_without_waiting_for_the_tick(qemu):
                 ("/api/incline", "emu_incline", 2.0, 2.0),
             )
         ):
-            # Sync to the END of a tick: the next one is a second away, so a
-            # frame carrying the new value within 0.4 s can only be a push.
-            deadline = time.monotonic() + 20
-            while True:
-                f = ws.frame(timeout=max(0.5, deadline - time.monotonic()))
-                assert f is not None, "socket closed"
-                if f["type"] == "hr":
-                    break
-            st, body = http(s, "POST", path, {"value": value})
-            assert st == 200, body
-            frames = ws.collect(0.4)
+            # Handshake FIRST, so the request itself takes milliseconds and not
+            # a TLS setup that would swallow the window.
+            conn = http.client.HTTPSConnection(
+                "127.0.0.1", s.http_port, timeout=20, context=httpc.tls_context()
+            )
+            conn.connect()
+            try:
+                _tick_end(ws)
+                conn.request(
+                    "POST",
+                    path,
+                    body=json.dumps({"value": value}).encode(),
+                    headers={"Content-Type": "application/json", "Connection": "close"},
+                )
+                r = conn.getresponse()
+                assert r.status == 200, r.read()
+                r.read()
+            finally:
+                conn.close()
+            frames = ws.collect(window)
             got = [f[key] for f in frames if f["type"] == "status"]
-            assert want in got, f"round {i}: no status frame with {key}={want} within 0.4 s of the POST: {frames}"
+            assert want in got, (
+                f"round {i}: no status frame with {key}={want} within {window:.2f} s of the POST "
+                f"(tick period {period:.2f} s): {frames}"
+            )
     s.stop_pacer()
+
+
+def _tick_end(ws, timeout=20):
+    """Block until the `hr` frame, the last of a tick's frames; returns its
+    arrival time."""
+    deadline = time.monotonic() + timeout
+    while True:
+        f = ws.frame(timeout=max(0.5, deadline - time.monotonic()))
+        assert f is not None, "socket closed"
+        if f["type"] == "hr":
+            return time.monotonic()

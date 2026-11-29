@@ -40,9 +40,15 @@ pub fn dispatch(verb: &str, _args: &str) -> bool {
             true
         }
         "bus_map" => {
-            let mut m: FixedStr<200> = FixedStr::new();
+            // `qt!` prints at most 256 bytes and `FixedStr` truncates silently:
+            // refuse a map that would come back as invalid JSON.
+            let mut m: FixedStr<1024> = FixedStr::new();
             let _ = crate::bus::write_motor_map(&mut m);
-            qt!("QTOK bus_map {}", m.as_str());
+            if m.len() > 220 {
+                qt!("QTERR bus_map_too_long len={}", m.len());
+            } else {
+                qt!("QTOK bus_map {}", m.as_str());
+            }
             true
         }
         _ => false,

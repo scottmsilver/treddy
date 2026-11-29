@@ -121,9 +121,19 @@ impl ObsCell {
     }
 
     /// A consistent snapshot, each half dropped if older than [`STALE_MS`].
-    /// Ages use wrapping subtraction, so the 49-day `u32` millisecond wrap
-    /// does not turn a fresh reading stale or a stale one fresh.
+    /// Ages use wrapping subtraction, so the `u32` millisecond wrap does not
+    /// turn a fresh reading stale. (A reading left untouched for a full 2^32 ms,
+    /// 49.7 days, would look fresh again for [`STALE_MS`]; a tap silent that
+    /// long with the firmware up is not a case worth a wider timestamp.)
     pub fn read(&self, now_ms: u32) -> Observed {
+        self.read_at(|| now_ms)
+    }
+
+    /// As [`read`](Self::read), but the clock is sampled AFTER the snapshot is
+    /// taken. A clock sampled first can be older than a stamp the writer
+    /// published in between, and wrapping subtraction would then call that
+    /// brand-new reading ancient.
+    pub fn read_at(&self, now_ms: impl FnOnce() -> u32) -> Observed {
         for _ in 0..8 {
             let s1 = self.seq.load(Ordering::Acquire);
             if s1 & 1 == 1 {
@@ -137,6 +147,7 @@ impl ObsCell {
             if self.seq.load(Ordering::Relaxed) != s1 {
                 continue;
             }
+            let now_ms = now_ms();
             let fresh = |v: u32, at: u32| v != NONE && now_ms.wrapping_sub(at) <= STALE_MS;
             return Observed {
                 speed: fresh(sp, sp_ms).then(|| SpeedTenths::new(sp as i32)),
@@ -262,9 +273,14 @@ impl KvRing {
             return;
         };
         let slot = &mut self.slots[i];
+        // A key still waiting to be sent KEEPS ITS PLACE IN LINE: moving it to
+        // the back on every update let the first keys of a cycle win every
+        // drain and starve the rest while the bus kept cycling.
+        if !(slot.used && slot.pending) {
+            slot.seq = seq;
+        }
         slot.used = true;
         slot.pending = true;
-        slot.seq = seq;
         slot.e.source = source;
         slot.e.key = FixedStr::from_str_truncating(key);
         slot.e.value = FixedStr::from_str_truncating(value);

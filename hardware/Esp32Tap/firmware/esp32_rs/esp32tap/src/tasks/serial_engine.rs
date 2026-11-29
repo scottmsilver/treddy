@@ -182,6 +182,8 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         wdt::abort(c"serial_engine: task WDT subscribe failed");
     }
     logi!("serial_engine task started (WDT-supervised)");
+    // Create the observation ring's mutex here, not lazily inside the loop.
+    crate::bus::init();
 
     // VBUS_PRESENT_N edge detector. `set_vbus_present_n` logs an audit event
     // per call; calling it every 5 ms would push 200 events/s and wrap the

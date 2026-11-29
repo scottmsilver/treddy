@@ -81,14 +81,14 @@ fn ring_coalesces_by_source_and_key_and_keeps_arrival_order() {
     let mut r = KvRing::new();
     r.push(Source::Motor, "hmph", "10", 1);
     r.push(Source::Motor, "inc", "2", 2);
-    r.push(Source::Motor, "hmph", "20", 3); // coalesces into the first slot
+    r.push(Source::Motor, "hmph", "20", 3); // coalesces; keeps its place in line
     r.push(Source::Console, "hmph", "30", 4); // different source: separate
     assert_eq!(r.pending(), 3);
-    let a = r.pop_pending().unwrap();
-    assert_eq!((a.key.as_str(), a.value.as_str(), a.ts_ms), ("inc", "2", 2));
     let b = r.pop_pending().unwrap();
-    assert_eq!((b.key.as_str(), b.value.as_str()), ("hmph", "20"));
+    assert_eq!((b.key.as_str(), b.value.as_str(), b.ts_ms), ("hmph", "20", 3));
     assert_eq!(b.source, Source::Motor);
+    let a = r.pop_pending().unwrap();
+    assert_eq!((a.key.as_str(), a.value.as_str()), ("inc", "2"));
     let c = r.pop_pending().unwrap();
     assert_eq!(c.source, Source::Console);
     assert!(r.pop_pending().is_none());
@@ -298,4 +298,46 @@ fn observe_module_cannot_name_the_safety_controller() {
             "observe.rs must not reference `{banned}`"
         );
     }
+}
+
+/// Codex review finding: a coalescing push used to move a still-pending key to
+/// the back of the line. With a 14-key cycle arriving in the same order every
+/// second and fewer frames sent per push than keys, the same first keys won
+/// every drain and the rest starved for as long as the bus kept cycling.
+#[test]
+fn a_busy_cycle_cannot_starve_the_keys_at_the_end_of_it() {
+    const KEYS: [&str; 14] = [
+        "inc", "hmph", "amps", "err", "belt", "vbus", "lift", "lfts", "lftg", "part", "ver",
+        "type", "diag", "loop",
+    ];
+    const PER_PUSH: usize = 6;
+    let mut r = KvRing::new();
+    let mut delivered = std::collections::HashSet::new();
+    for second in 0..20u32 {
+        for k in KEYS {
+            r.push(Source::Motor, k, "1", second * 1000);
+        }
+        for _ in 0..PER_PUSH {
+            if let Some(e) = r.pop_pending() {
+                delivered.insert(e.key.as_str().to_string());
+            }
+        }
+    }
+    assert_eq!(delivered.len(), KEYS.len(), "starved: {delivered:?}");
+}
+
+/// A reader that samples the clock BEFORE the snapshot can see a stamp from
+/// the future and call a brand-new reading stale. `read_at` samples after.
+#[test]
+fn read_at_samples_the_clock_after_the_snapshot() {
+    let cell = ObsCell::new();
+    cell.publish_speed(SpeedTenths::new(12), 10_000);
+    let o = cell.read_at(|| 10_001);
+    assert_eq!(o.speed, Some(SpeedTenths::new(12)));
+    let mut called = false;
+    let _ = cell.read_at(|| {
+        called = true;
+        10_001
+    });
+    assert!(called);
 }

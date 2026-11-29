@@ -63,6 +63,15 @@ fn lock_ring() -> MutexGuard<'static, KvRing> {
     RING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Force the ring's lazy mutex into existence. `std::sync::Mutex` creates its
+/// pthread mutex on first use, which allocates; doing that inside the serial
+/// loop's first `try_lock` (with the safety lock held) would put an allocation
+/// on the one path that must have none. The serial task calls this once before
+/// its loop.
+pub fn init() {
+    drop(lock_ring());
+}
+
 /// Record one parsed pair heard on a tap. SERIAL ENGINE ONLY (the cell is
 /// single-writer). Allocation-free, never blocks, never fails.
 pub fn note_pair(source: Source, key: &str, value: &str, now: Micros) {
@@ -83,7 +92,8 @@ pub fn note_pair(source: Source, key: &str, value: &str, now: Micros) {
 /// fresh or absent. This is what the belt IS doing, as opposed to what was
 /// commanded.
 pub fn observed_parts() -> Observed {
-    CELL.read(ms(crate::CTX.clock.now()))
+    // Clock sampled after the snapshot (see `ObsCell::read_at`).
+    CELL.read_at(|| ms(crate::CTX.clock.now()))
 }
 
 /// Both halves, or `None` when either is missing or stale.

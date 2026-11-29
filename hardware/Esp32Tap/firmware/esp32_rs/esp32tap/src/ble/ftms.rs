@@ -44,7 +44,7 @@
  * does not move with connection count.
  */
 
-use crate::control::{self, Surface};
+use crate::control;
 use crate::{logi, logw};
 use ble_core::ftms as proto;
 use core::sync::atomic::{AtomicI32, AtomicU16, AtomicU32, AtomicUsize, Ordering};
@@ -573,10 +573,9 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
     // button cannot be denied.
     //
     // The fix is NOT a second path to the belt. Stop takes the same route the
-    // app's stop button takes — end the program, which hands the lease back
-    // through `control::release`, and then command zero as this surface. Both
-    // steps are `control::command`; the one path is preserved and the stop
-    // becomes unconditional.
+    // app's stop button takes — `interval_executor::stop_program_and_belt`:
+    // end the program, then `control::stop_belt` for whichever surface still
+    // holds the belt. One Stop, and it cannot be denied.
     if let proto::CpEffect::Stop { .. } = effect {
         return stop_the_belt();
     }
@@ -607,7 +606,9 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
         };
         let now = crate::CTX.clock.now();
         (
-            control::command(&mut g, Surface::Http, speed, incline, now),
+            // `command_ble`, not `command`: same surface and arbitration, but
+            // an app's open /ws does not renew the lease this write leaves.
+            control::command_ble(&mut g, speed, incline, now),
             speed,
             incline,
         )
@@ -682,86 +683,39 @@ const CP_LOG_EVERY: u32 = 64;
 /// `CpEffect::Stop` — the one Control Point opcode whose failure mode is
 /// safety-shaped, and the only stop control a BLE-only peer has.
 ///
-/// Exactly what `POST /api/program/stop` does, through the same functions:
-/// `ProgramState::stop` under the program lock, then its plan driven by
-/// `apply_plan` with `release_belt = true`.
+/// EXACTLY what `POST /api/program/stop` does, through the same function:
+/// `ProgramState::stop` under the program lock, then
+/// `interval_executor::stop_program_and_belt` — the program's stop plan
+/// (zero and hand back the executor's lease) and then `control::stop_belt`
+/// for whichever surface still holds the belt. Lock order `program` then
+/// `guarded`, mandatory, see `context.rs`.
 ///
-/// # THE ZERO COMES FROM THE PLAN, NOT FROM A SECOND COMMAND
+/// # Why there is no second command any more (safety sweep M1)
 ///
-/// `ProgramState::stop` returns `Plan::zero()` when a program was running, and
-/// `apply_plan` issues it through `control::command` as `Surface::Executor` —
-/// under the lease the executor ALREADY HOLDS. That is what actually stops the
-/// belt, and it cannot be denied because it is the owner commanding.
+/// The previous version commanded zero through `control::command` whenever
+/// there had been no program to stop. From Proxy that took the lease and
+/// ATTEMPTED AUTO-EMULATE, so a Stop pressed on an idle treadmill started a
+/// relay transfer, and the lease it took expired 4 s later; on a manual BLE
+/// run it zeroed the belt but never released the lease. `stop_belt` never
+/// mints, never enters emulate from Proxy, and hands the lease back.
 ///
-/// A first version of this function drove the plan and then commanded zero
-/// again as `Surface::Http`, on the theory that the release had handed the
-/// lease back. IT HAD NOT, and the QEMU scenario caught it: `control::release`
-/// on an emulating controller calls `request_normal_exit`, which begins a
-/// gap-safe exit and holds the lease until that exit COMPLETES. The follow-up
-/// command therefore arrived while the executor still owned the belt and was
-/// answered `NotOwner` — the very defect this function exists to fix, moved
-/// three lines down. `net/program.rs`'s Quick Start comment had already
-/// written the rule down ("if a release is ever wanted it must COMPLETE before
-/// the replacement plan is driven"); this is the same trap.
-///
-/// So the second command is issued ONLY when there was no program to stop, in
-/// which case a moving belt is manually commanded on this surface and there is
-/// no exit in flight to wait for.
-///
-/// LOCK ORDER IS `program` THEN `guarded`, mandatory, see `context.rs`. The
-/// program lock is dropped before the fallback command is issued.
-///
-/// `apply_plan` is called directly rather than through `net::program::drive`
-/// because `drive` IS that call plus the lock (and plus a `net` feature that
-/// the BLE tier does not require). Same function, same arguments, same order.
+/// The answer is what happened: SUCCESS when the device now commands no
+/// motion (which includes "nothing was running"), FAILED otherwise.
 #[inline(never)]
 fn stop_the_belt() -> u8 {
-    let program_zeroed_the_belt = {
+    let stopped = {
         let mut p = crate::context::lock(&crate::CTX.program);
         let plan = p.stop();
-        let had_plan = !plan.is_empty();
         let now = crate::CTX.clock.now();
         let mut g = crate::context::lock(&crate::CTX.guarded);
-        // `release_belt = true` even for an empty plan: it is the half that
-        // hands the lease back, and it is a no-op when this surface never had
-        // it.
-        let accepted =
-            crate::tasks::interval_executor::apply_plan(&mut g, plan, true, now).unwrap_or(0);
-        had_plan && accepted > 0
+        crate::tasks::interval_executor::stop_program_and_belt(&mut g, plan, now)
     };
-
-    if program_zeroed_the_belt {
-        logi!("ble: control point stop — program ended, belt zeroed");
-        return proto::RESULT_SUCCESS;
-    }
-
-    let outcome = {
-        let mut g = crate::context::lock(&crate::CTX.guarded);
-        let now = crate::CTX.clock.now();
-        control::command(
-            &mut g,
-            Surface::Http,
-            SpeedTenths::ZERO,
-            safety_core::units::InclineHalfPct::ZERO,
-            now,
-        )
-    };
-
-    match outcome {
-        Ok(()) => {
-            logi!("ble: control point stop — belt zeroed");
-            proto::RESULT_SUCCESS
-        }
-        Err(control::Reject::Refused) => {
-            // A latched fault. The belt is not moving in that state, so the
-            // peer's intent is satisfied even though the command was refused.
-            logw!("ble: control point stop refused by the safety controller");
-            proto::result_for_reject(proto::CpReject::Refused)
-        }
-        Err(_) => {
-            logw!("ble: control point stop could not take the lease");
-            proto::result_for_reject(proto::CpReject::Other)
-        }
+    if stopped {
+        logi!("ble: control point stop — belt stopped");
+        proto::RESULT_SUCCESS
+    } else {
+        logw!("ble: control point stop — the belt is still commanded");
+        proto::result_for_reject(proto::CpReject::Other)
     }
 }
 

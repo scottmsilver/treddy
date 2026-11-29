@@ -515,7 +515,10 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
 
         // KEEP THE APP'S MANUAL LEASE ALIVE while it is connected (bd
         // precor-9_3x-3yk; the why and the limit are on
-        // `control::keep_http_lease`). Once a second against a 4 s lease, and
+        // `control::keep_http_lease`). An open /ws is necessary, not
+        // sufficient: that function renews only a lease the APP last commanded
+        // and only while it is driving the belt (not a BLE peer's lease, not a
+        // lease left in Proxy by a refused entry). Once a second against a 4 s lease, and
         // before anything below can spend this tick on a flash write. Only the
         // safety lock is taken, and released before the program lock below.
         if crate::net::ws::any_client() {

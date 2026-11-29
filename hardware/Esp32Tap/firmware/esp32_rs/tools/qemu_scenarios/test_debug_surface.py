@@ -136,7 +136,9 @@ def test_log_escapes_json_and_survives_hostile_text(qemu):
     st, body = http(s, "GET", "/api/log?lines=1")
     # httpc json-decodes the body: reaching here at all means it was valid JSON.
     assert st == 200 and len(body["lines"]) == 1, body
-    assert "quote" in body["lines"][0], body
+    # The message survives its own escaped quote and backslash, and the tab is
+    # a space rather than a way to forge a line.
+    assert body["lines"][0].endswith('quote " back \\ tab   end'), body
 
 
 # ----------------------------------------------------------- /api/device-log

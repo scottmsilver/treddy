@@ -150,10 +150,12 @@ impl LogRing {
     /// [`MAX_EXPANSION`] bytes, so a caller loops until `is_done`.
     pub fn render_json(&self, c: &mut Cursor, out: &mut [u8]) -> usize {
         let mut n = 0usize;
-        // The ring may have wrapped past the reader since the last call.
-        let lo = self.first_line_start();
-        if c.pos < lo && c.pos < c.end {
-            c.pos = lo.min(c.end);
+        // The ring may have wrapped past the reader since the last call. Only
+        // bytes already OVERWRITTEN force a jump: a reader partway through a
+        // line whose start is gone but whose remaining bytes survive finishes
+        // the line (`oldest`, not `first_line_start`).
+        if c.pos < self.oldest() && c.pos < c.end {
+            c.pos = self.first_line_start().min(c.end);
             if !c.fresh_line && out.len() >= MAX_EXPANSION && c.pos < c.end {
                 // Mid-line when the rest of it vanished: close that fragment.
                 n += put_all(out, n, b"\",\"");
@@ -297,6 +299,33 @@ mod tests {
         assert!(!got.contains("\\"), "{got}");
         // Reading stops at the end captured when the read began.
         assert!(c.is_done());
+    }
+
+    #[test]
+    fn a_reader_mid_line_keeps_reading_bytes_that_are_still_intact() {
+        // The writer overwrites only bytes the reader already has: the line it
+        // is halfway through is intact from its position on, so it must be
+        // finished, not abandoned at the next newline.
+        let mut r = LogRing::new();
+        let first = format!("000{}", "a".repeat(100));
+        r.push_line(&first);
+        for i in 1..10 {
+            r.push_line(&format!("{i:03}{}", "b".repeat(100)));
+        }
+        let mut c = r.cursor_for_tail(1000);
+        let mut out = [0u8; 40];
+        let n0 = r.render_json(&mut c, &mut out); // 40 bytes of the first line
+        let mut got = String::from_utf8(out[..n0].to_vec()).unwrap();
+        // Overwrite the front 20 bytes of the ring only (oldest < reader).
+        while r.end() < (RING_BYTES as u64) + 20 {
+            r.push_line("dddd");
+        }
+        assert!(r.oldest() > 0 && r.oldest() < c.pos, "setup: oldest {} pos {}", r.oldest(), c.pos);
+        while !c.is_done() {
+            let n = r.render_json(&mut c, &mut out);
+            got.push_str(std::str::from_utf8(&out[..n]).unwrap());
+        }
+        assert!(got.starts_with(&first), "the line being read was cut short: {got}");
     }
 
     #[test]

@@ -133,7 +133,9 @@ def test_positive_speed_reports_rejected_recovery_truthfully(qemu):
     assert st == 200, after
     assert after["mode"] == "proxy", after
     assert after["relay"] is False, after
-    assert after["speed"] == 0.0, after
+    # In Proxy `speed` is the MOTOR's report (null: nothing decoded), not the
+    # commanded number; the refused 2.0 left nothing commanded.
+    assert after["speed"] is None and after["emu_speed"] == 0, after
     audit0 = s.audit_events()[-1][0] + 1
     s.wait_audit("complete_console_frame", since=audit0, timeout=5)
     assert b"[hmph:C8]" not in s.tx_bytes()[tx0:]

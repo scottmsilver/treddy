@@ -103,19 +103,33 @@ fn enter_emulate(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     let result = {
         let mut g = lock(&crate::CTX.guarded);
         let now = crate::CTX.clock.now();
-        match g.controller.mode() {
-            // Entering at zero is what a command from Proxy does. Anything
-            // already past Proxy is left exactly as it is.
-            SafeMode::Proxy => control::command(
-                &mut g,
-                control::Surface::Http,
-                SpeedTenths::ZERO,
-                InclineHalfPct::ZERO,
-                now,
-            ),
-            SafeMode::Emulating | SafeMode::EntryWaitGap | SafeMode::EntryWaitFeedback => Ok(()),
-            SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback => {
-                Err(control::Reject::ExitInProgress)
+        // A running (or paused) program owns the belt in EVERY mode, so the
+        // "already emulating" answer below must not hide it: `/api/emulate`
+        // is refused exactly as `/api/speed` is.
+        let executor_owns = control::owner(&g, control::Surface::Executor)
+            .identity()
+            .is_some_and(|id| g.controller.owner() == Some(id));
+        // (The answer is sent AFTER the safety hold is released: a TLS send
+        // can block for a second.)
+        if executor_owns {
+            Err(control::Reject::NotOwner)
+        } else {
+            match g.controller.mode() {
+                // Entering at zero is what a command from Proxy does. Anything
+                // already past Proxy is left exactly as it is.
+                SafeMode::Proxy => control::command(
+                    &mut g,
+                    control::Surface::Http,
+                    SpeedTenths::ZERO,
+                    InclineHalfPct::ZERO,
+                    now,
+                ),
+                SafeMode::Emulating | SafeMode::EntryWaitGap | SafeMode::EntryWaitFeedback => {
+                    Ok(())
+                }
+                SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback => {
+                    Err(control::Reject::ExitInProgress)
+                }
             }
         }
     };
@@ -285,9 +299,9 @@ fn device_log_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         return sys::ESP_OK; // already answered (413, 408, ...)
     };
     let mut msg = [0u8; DEVICE_LOG_BODY_MAX];
-    let mlen = crate::net::api::parse_key_str(&body[..n], b"message", &mut msg).unwrap_or(0);
+    let mlen = parse::parse_key_string(&body[..n], b"message", &mut msg).unwrap_or(0);
     let mut cat = [0u8; CATEGORY_MAX];
-    let clen = crate::net::api::parse_key_str(&body[..n], b"category", &mut cat).unwrap_or(0);
+    let clen = parse::parse_key_string(&body[..n], b"category", &mut cat).unwrap_or(0);
     let (mut cat, clen) = if clen == 0 {
         let d = DEFAULT_CATEGORY.as_bytes();
         cat[..d.len()].copy_from_slice(d);

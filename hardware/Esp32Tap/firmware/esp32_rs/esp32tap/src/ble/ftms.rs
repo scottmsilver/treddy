@@ -611,7 +611,21 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
     // `net::api`'s motion handler already does the read and the command inside
     // a single hold; this one now matches it.
     let outcome = {
+        // PROGRAM FIRST (lock order program -> guarded, `context.rs`), held
+        // through the command, so "no program is running" and the BLE lease
+        // command below are one decision against a concurrent Start.
+        #[cfg(feature = "net")]
+        let mut p = crate::context::lock(&crate::CTX.program);
         let mut g = crate::context::lock(&crate::CTX.guarded);
+        // A PROGRAM IS RUNNING: the write goes through it, like the app's own
+        // (Pi parity: the daemon's write holds until the next interval). The
+        // executor keeps the lease; BLE neither takes nor renews it, so the
+        // link's liveness (`tick`, `peer_disconnected`) never touches the run.
+        #[cfg(feature = "net")]
+        if p.running() {
+            let now = crate::CTX.clock.now();
+            return program_motion(effect, &mut p, &mut g, now);
+        }
         let now_belt = proto::BeltNow {
             speed: g.controller.speed_tenths(),
             incline: g.controller.incline_half_percent(),
@@ -689,6 +703,58 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
         // The proxy-only build cannot drive the belt; an FTMS client is told
         // the write failed rather than that the belt changed.
         Err(control::Reject::ProxyOnly) => proto::result_for_reject(proto::CpReject::Refused),
+    }
+}
+
+/// A Control Point motion while a program runs, through
+/// `net::program::route_motion_in` ([`MotionOrigin::Ble`]): SetTargetSpeed
+/// and SetTargetInclination are the program's override (a manual run is
+/// split), under the executor's lease. A Start is not a Resume: only the
+/// app's pause toggle or the coach resumes a program, so it is refused and
+/// touches no lease. Stop never comes here ([`stop_the_belt`]).
+///
+/// [`MotionOrigin::Ble`]: crate::net::program::MotionOrigin::Ble
+#[cfg(feature = "net")]
+fn program_motion(
+    effect: proto::CpEffect,
+    p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
+    now: safety_core::units::Micros,
+) -> u8 {
+    use crate::net::program::{route_motion_in, MotionOrigin, MotionReject};
+    let (speed, incline) = match effect {
+        proto::CpEffect::SetSpeed(s) => (Some(s), None),
+        proto::CpEffect::SetIncline(i) => (None, Some(i)),
+        proto::CpEffect::AckOnly => return proto::RESULT_SUCCESS,
+        proto::CpEffect::Start | proto::CpEffect::Stop { .. } => {
+            return proto::result_for_reject(proto::CpReject::NotOwner);
+        }
+    };
+    let loud = cp_log_due();
+    match route_motion_in(MotionOrigin::Ble, p, g, speed, incline, None, now) {
+        Ok(()) => {
+            if loud {
+                logi!("ble: control point applied to the running program");
+            }
+            proto::RESULT_SUCCESS
+        }
+        Err(why) => {
+            if loud {
+                logw!("ble: control point refused by the running program ({:?})", why);
+            }
+            match why {
+                MotionReject::Control(control::Reject::Refused) => {
+                    proto::result_for_reject(proto::CpReject::Refused)
+                }
+                MotionReject::Control(control::Reject::ExitInProgress) => {
+                    proto::result_for_reject(proto::CpReject::ExitInProgress)
+                }
+                MotionReject::Control(control::Reject::NotOwner) => {
+                    proto::result_for_reject(proto::CpReject::NotOwner)
+                }
+                _ => proto::result_for_reject(proto::CpReject::Other),
+            }
+        }
     }
 }
 

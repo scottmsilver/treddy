@@ -232,7 +232,11 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         let newly_paused = if safety_blocked {
             g.executor_inhibited = true;
             let changed = !p.paused();
-            let pause_at = g.executor_inhibited_at.take().unwrap_or(now);
+            // READ, not taken: the stamp also says WHY the run is paused (a
+            // console takeover, `net::program::route_motion`), and stays
+            // until an accepted Start/Resume clears it with the inhibit. A
+            // paused run never re-reads it as a pause instant (`changed`).
+            let pause_at = g.executor_inhibited_at.unwrap_or(now);
             if changed {
                 // Advance the wall-clock state to the exact takeover instant
                 // before freezing it. Any boundary plan is intentionally

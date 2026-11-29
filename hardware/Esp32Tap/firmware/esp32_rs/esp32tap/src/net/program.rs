@@ -199,6 +199,12 @@ pub(crate) enum MotionOrigin {
     /// The coach's `set_speed` / `set_incline`, applied seconds after the
     /// turn was accepted (always with a fence).
     Coach,
+    /// An FTMS Control Point SetTargetSpeed / SetTargetInclination while a
+    /// program runs (`ble::ftms::apply`; with nothing running BLE keeps its
+    /// own lease and never comes here). Pi parity: the daemon's write holds
+    /// until the next interval, i.e. an override. It is NOT the app: it never
+    /// renews an app deadman, and it never resumes a paused run.
+    Ble,
 }
 
 /// Why [`route_motion`] did not move the belt.
@@ -209,6 +215,19 @@ pub(crate) enum MotionReject {
     Stale,
     /// `control::command` refused, for its own reason.
     Control(control::Reject),
+    /// A console press paused the running program: the belt is the person's
+    /// on the console, and only an explicit Resume (the pause toggle or the
+    /// coach's resume) takes it back. A motion is not a Resume (owner
+    /// decision). Refused before anything is recorded or commanded.
+    ConsoleHasBelt,
+}
+
+/// Whether a console takeover is why the executor is inhibited: the serial
+/// task stamps `executor_inhibited_at` with the press, and only an accepted
+/// Start/Resume clears it (with the inhibit). A deadman expiry, TREAD_OK loss
+/// or a stale console inhibits the executor too, but leaves no stamp.
+fn console_has_belt(g: &Guarded) -> bool {
+    g.executor_inhibited && g.executor_inhibited_at.is_some()
 }
 
 /// App and coach motion: the ONE entry point for it (Pi-parity plan v2, hook
@@ -226,8 +245,17 @@ pub(crate) enum MotionReject {
 ///   recorded: a MANUAL program is split (`ProgramState::split_for_manual`),
 ///   a STRUCTURED one gets a per-interval override that the next boundary
 ///   ends. The lease is unchanged, so an app-started run keeps its deadman.
-///   While PAUSED the change is recorded and nothing moves; Resume applies it
-///   (the same rule as skip/prev, sweep H2).
+///   While PAUSED an incline is recorded and nothing moves; a positive APP or
+///   COACH speed is "go" and resumes the run at it. Not after a CONSOLE
+///   TAKEOVER: then the belt is the person's on the console, a speed is
+///   refused ([`MotionReject::ConsoleHasBelt`]) and only an explicit Resume
+///   restarts the run (owner decision).
+/// * **BLE** ([`MotionOrigin::Ble`], only while a program runs): the same
+///   override/split under the executor's lease, which BLE never takes, never
+///   renews and never mints. It does not renew an app deadman (BLE renews
+///   only a lease BLE commanded), and it never resumes a paused run, whatever
+///   paused it (`ExecutorInhibited`, "explicit resume required"): a peer
+///   writing every second must not restart an app run the app abandoned.
 /// * **Nothing is running and the speed is positive** -> `ensure_manual`:
 ///   a "60-Min Manual" program at that speed, started under the app's 4 s
 ///   deadman ([`LeaseKind::AppDeadman`]). Every workout has a program.
@@ -241,9 +269,10 @@ pub(crate) enum MotionReject {
 /// controller still clamps and refuses on its own.
 ///
 /// NOT FOR STOP OR PAUSE. Those go through `drive_stop` / `pause_transaction`
-/// and must stay impossible to deny. The FTMS Control Point is not routed
-/// here either: it stays on `control::command_ble`, so a BLE write never
-/// creates a program, and with a program running it is refused as before.
+/// and must stay impossible to deny; the FTMS Stop/Pause opcode is
+/// `ble::ftms::stop_the_belt`, never this. With NO program running an FTMS
+/// write stays on `control::command_ble` (BLE's own lease), so a BLE write
+/// never creates a program.
 ///
 /// `fence` is the stop epoch a DEFERRED request was accepted under (the
 /// coach's). It is checked under the SAME guarded hold as everything that
@@ -261,20 +290,35 @@ pub(crate) fn route_motion(
     incline: Option<InclineHalfPct>,
     fence: Option<StopEpoch>,
 ) -> Result<(), MotionReject> {
-    // Both origins are the app; the coach (its chat) is fenced by the caller
-    // and does not renew the app deadman (below).
     if control::PROXY_ONLY {
         return Err(MotionReject::Control(control::Reject::ProxyOnly));
     }
     let mut p = lock(&crate::CTX.program);
     let mut g = lock(&crate::CTX.guarded);
     let now = crate::CTX.clock.now();
+    route_motion_in(origin, &mut p, &mut g, speed, incline, fence, now)
+}
 
+/// [`route_motion`] inside the program and guarded holds the caller already
+/// has, for `ble::ftms::apply`, which decides "is a program running?" and
+/// commands under the same holds. `now` must be read inside them.
+pub(crate) fn route_motion_in(
+    origin: MotionOrigin,
+    p: &mut ProgramState,
+    g: &mut Guarded,
+    speed: Option<SpeedTenths>,
+    incline: Option<InclineHalfPct>,
+    fence: Option<StopEpoch>,
+    now: Micros,
+) -> Result<(), MotionReject> {
+    if control::PROXY_ONLY {
+        return Err(MotionReject::Control(control::Reject::ProxyOnly));
+    }
     // A zero is a Stop, and a Stop is never stale and never denied: applying
     // one late can only stop a belt, so the fence does not apply to it.
     if speed == Some(SpeedTenths::ZERO) {
         let plan = p.stop();
-        return if stop_program_and_belt(&mut g, plan, now) {
+        return if stop_program_and_belt(g, plan, now) {
             Ok(())
         } else {
             Err(MotionReject::Control(control::Reject::Refused))
@@ -284,15 +328,23 @@ pub(crate) fn route_motion(
     // An app deadman that ran out is a stop that happened BEFORE this
     // request is judged: record it first, so a fenced (coach) request
     // accepted before it is stale rather than restarting the run.
-    control::expire_app_deadman(&mut g, now);
+    control::expire_app_deadman(g, now);
     if let Some(accepted) = fence {
-        let epoch = control::stop_epoch_after_due(&mut g, now);
+        let epoch = control::stop_epoch_after_due(g, now);
         if !g.controller.fault_latched() && epoch != accepted {
             return Err(MotionReject::Stale);
         }
     }
 
     if p.running() {
+        // A CONSOLE TAKEOVER paused it: the belt is the person's. No speed
+        // from anyone, and nothing at all from BLE, may take it back; an
+        // app incline is still only recorded (below), as for any pause.
+        // Checked before the range so the answer is the true reason. Also
+        // covers the up-to-1 s before the executor's tick marks it paused.
+        if console_has_belt(g) && (speed.is_some() || origin == MotionOrigin::Ble) {
+            return Err(MotionReject::ConsoleHasBelt);
+        }
         let (cur_speed, cur_incline) = p.motion_of_current().unwrap_or((
             g.controller.speed_tenths(),
             g.controller.incline_half_percent(),
@@ -303,9 +355,14 @@ pub(crate) fn route_motion(
             return Err(MotionReject::Control(control::Reject::Refused));
         }
         if p.paused() {
+            // BLE never resumes a run (see the doc above): explicit resume
+            // required, and nothing is recorded or commanded.
+            if origin == MotionOrigin::Ble {
+                return Err(MotionReject::Control(control::Reject::ExecutorInhibited));
+            }
             // An incline alone is recorded and does not start a held belt.
             if speed.is_none() {
-                record_motion(&mut p, now, sp, inc);
+                record_motion(p, now, sp, inc);
                 return Ok(());
             }
             // A POSITIVE SPEED IS "GO": it resumes the paused run, through
@@ -316,17 +373,25 @@ pub(crate) fn route_motion(
             // an app speed did here before WP-A after any safety stop or
             // deadman expiry: a new command takes the held belt. Resumed
             // FIRST, so a refused entry leaves the workout unchanged.
-            resume_transaction_in(&mut p, &mut g, now, LeaseKind::NoDeadline)
+            resume_transaction_in(p, g, now, LeaseKind::NoDeadline)
                 .map_err(MotionReject::Control)?;
         }
         // Only the APP's own command is evidence the app is there. A coach
         // reply runs up to 45 s after the turn was accepted, so it must not
-        // extend the deadman from the time it happens to run.
+        // extend the deadman from the time it happens to run; a BLE peer is
+        // not the app at all (the app deadman answers to the app only).
         let renew = origin == MotionOrigin::App;
-        control::command_program_motion(&mut g, sp, inc, now, renew)
+        control::command_program_motion(g, sp, inc, now, renew)
             .map_err(MotionReject::Control)?;
-        record_motion(&mut p, now, sp, inc);
+        record_motion(p, now, sp, inc);
         return Ok(());
+    }
+
+    // BLE with nothing running keeps its own lease (`control::command_ble`,
+    // decided by the caller under these same holds) and never creates a
+    // program. Refused rather than routed, should a caller ever get it wrong.
+    if origin == MotionOrigin::Ble {
+        return Err(MotionReject::Control(control::Reject::NotOwner));
     }
 
     match speed {
@@ -335,12 +400,12 @@ pub(crate) fn route_motion(
             if !in_program_range(sp, inc) {
                 return Err(MotionReject::Control(control::Reject::Refused));
             }
-            ensure_manual(&mut p, &mut g, sp, inc, now).map_err(MotionReject::Control)
+            ensure_manual(p, g, sp, inc, now).map_err(MotionReject::Control)
         }
         None => {
             let sp = g.controller.speed_tenths();
             let inc = incline.unwrap_or_else(|| g.controller.incline_half_percent());
-            control::command(&mut g, control::Surface::Http, sp, inc, now)
+            control::command(g, control::Surface::Http, sp, inc, now)
                 .map_err(MotionReject::Control)
         }
     }
@@ -377,6 +442,11 @@ fn in_program_range(speed: SpeedTenths, incline: InclineHalfPct) -> bool {
 /// not), and it CLEARS the current one, because it replaces the loaded
 /// program: otherwise the session recorder would checkpoint this run into
 /// whatever was loaded before it.
+///
+/// NEVER INLINED: it builds a ~1 KB `Program` on the stack, and
+/// `route_motion_in` also runs on the NimBLE host task (an FTMS write during a
+/// program), which never reaches this branch and must not reserve its frame.
+#[inline(never)]
 fn ensure_manual(
     p: &mut ProgramState,
     g: &mut Guarded,

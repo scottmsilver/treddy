@@ -194,6 +194,7 @@ def test_a_state_change_is_pushed_at_once_not_on_the_next_tick(qemu):
             tick = statistics.median([b - a for a, b in zip(quiet, quiet[1:])])
             assert len(quiet) >= 4 and tick > 0.2, (tick, quiet)
             off_cadence = 0
+            seen = []  # per press: the gaps around it, in ticks (diagnostic)
             want_paused = True
             for _ in range(8):
                 time.sleep(1.3 * tick)  # land at a different tick phase each time (cadence only)
@@ -215,6 +216,7 @@ def test_a_state_change_is_pushed_at_once_not_on_the_next_tick(qemu):
                 time.sleep(1.2 * tick)
                 stamps = rd.stamps("program", t0 - 1.5 * tick, t1 + 1.2 * tick)
                 gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+                seen.append(([round(g / tick, 2) for g in gaps], round((t1 - t0) / tick, 2)))
                 if gaps and min(gaps) < 0.6 * tick:
                     off_cadence += 1
                 want_paused = not want_paused
@@ -222,7 +224,8 @@ def test_a_state_change_is_pushed_at_once_not_on_the_next_tick(qemu):
             rd.stop()
         assert off_cadence >= 3, (
             f"only {off_cadence}/8 pauses produced an off-cadence /ws push: "
-            "the app would see a button a whole tick late"
+            "the app would see a button a whole tick late; "
+            f"tick {tick:.3f}s, per press (gaps in ticks, request in ticks): {seen}"
         )
         http(s, "POST", "/api/program/stop")
     s.stop_pacer()

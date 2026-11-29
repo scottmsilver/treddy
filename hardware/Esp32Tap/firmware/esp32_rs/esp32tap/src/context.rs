@@ -98,7 +98,8 @@ pub struct Guarded {
     pub executor_inhibited_at: Option<Micros>,
     /// Stops, resets and belt hand-backs since boot: one half of the STOP
     /// EPOCH a deferred command is checked against (`control::stop_epoch`).
-    /// Written only by `control::stop_belt` and `control::release`.
+    /// Written only by `control::stop_belt`, `control::release` and
+    /// `control::note_user_pause`.
     pub stop_events: u64,
     /// The epoch the NEXT program entry must still be in, armed by a deferred
     /// Start/Resume (the coach) and checked inside the entry's own guarded

@@ -260,6 +260,11 @@ pub(crate) fn pause_transaction(
     let plan = p.prepare_pause();
     let mut g = lock(&crate::CTX.guarded);
     apply_plan(&mut g, plan, false, now)?;
+    // The app's Stop on a running program IS this pause, and the executor
+    // keeps its lease through it, so neither `stop_belt` nor `release` runs:
+    // without this a coach Resume/Start accepted before the press restarted
+    // the belt (sweep M2, integration review). Same guarded hold as the zero.
+    control::note_user_pause(&mut g);
     p.commit_pause(now);
     Ok(PauseOutcome::Paused)
 }

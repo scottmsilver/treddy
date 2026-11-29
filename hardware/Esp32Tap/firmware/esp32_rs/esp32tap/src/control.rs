@@ -177,7 +177,9 @@ pub enum Reject {
 ///
 /// Two counters, both read under the safety lock:
 ///  * `stop_events` — every [`stop_belt`] (`POST /api/program/stop`,
-///    `POST /api/reset`, the coach's own `stop_treadmill`) and every
+///    `POST /api/reset`, the coach's own `stop_treadmill`, an FTMS Stop, a
+///    BLE drop of a BLE-commanded belt), every user pause
+///    ([`note_user_pause`]: the app's Stop on a running program), and every
 ///    [`release`] that hands an owned belt back (a program stopped, completed
 ///    or replaced, including the BLE Control Point's program Stop). A
 ///    normal-exit Stop records no emergency, so it needs its own count.
@@ -205,6 +207,16 @@ impl StopEpoch {
         stop_events: 0,
         safety_records: 0,
     };
+}
+
+/// A user-initiated program pause (HTTP `POST /api/program/pause`, which is
+/// the app's Stop button on a running program, or the coach's
+/// `pause_program`) is a stop for every deferred command accepted before it.
+/// Called by `net::program::pause_transaction` under the hold that zeroed the
+/// belt. The executor's own safety pause needs no call: the ownership loss
+/// behind it is already a `safety_records` event.
+pub fn note_user_pause(g: &mut Guarded) {
+    g.stop_events = g.stop_events.wrapping_add(1);
 }
 
 /// The device's stop epoch right now.

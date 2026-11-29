@@ -34,6 +34,7 @@ path, which is why `key_allowed` only ever sends the key to the pinned host.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import time
@@ -285,6 +286,7 @@ WIRE_6 = b"[hmph:258]"
 HELD = {
     "/held-set-speed": [{"text": "Speeding you up."}, fn_call("set_speed", {"mph": 6})],
     "/held-resume": [{"text": "Back to it."}, fn_call("resume_program", {})],
+    "/held-start": [{"text": "Off we go."}, fn_call("start_workout", {})],
 }
 # The device's answer for a tool call made stale by a Stop or a takeover that
 # happened after the message was accepted (coach_core::stale::STALE_REASON).
@@ -579,6 +581,52 @@ def test_a_coach_resume_asked_for_before_a_console_takeover_does_not_clear_the_i
     assert_belt_left_alone(s, since, tx0, got)
     st, state = http(s, "GET", "/api/program")
     assert state["running"] is True and state["paused"] is True, state
+    s.stop_pacer()
+
+
+_NONZERO_HMPH = re.compile(rb"\[hmph:(?!0\])[0-9A-F]+\]")
+
+
+@pytest.mark.parametrize("path", ["/held-resume", "/held-start"])
+def test_a_coach_resume_asked_for_before_the_apps_stop_does_not_restart_the_belt(qemu, stub, path):
+    """Sweep M2 through the Stop the app ACTUALLY sends on a running program:
+    `POST /api/program/pause` (BottomBar/RidgelineHud). A pause keeps the
+    executor's lease at zero, so it neither released a belt nor logged an
+    emergency, and the stop epoch did not move: a coach `resume_program` (or
+    `start_workout`, which restarts a paused program) minted before the press
+    passed the entry fence and put the belt back at 3 mph after the user
+    pressed Stop. A user pause is a stop for every deferred command."""
+    s = armed(qemu)
+    point_at(s, stub, path)
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(WIRE_3, timeout=60)
+
+    st, chat = ask(s, "keep going")
+    assert st == 202, chat
+    wait_requested(stub, path)
+
+    st, body = http(s, "POST", "/api/program/pause")
+    assert st == 200 and body.get("paused") is True, body
+    st, status = http(s, "GET", "/api/status")
+    assert status["speed"] == 0.0, status
+
+    tx0 = len(s.tx_bytes())
+    stub.release.set()
+    got = await_reply(s, chat["turn"])
+    results = [a["result"] for a in got["actions"]]
+    assert STALE in results, got
+    st, state = http(s, "GET", "/api/program")
+    assert state["running"] is True and state["paused"] is True, state
+    st, status = http(s, "GET", "/api/status")
+    assert status["speed"] == 0.0, status
+    # One more guest console frame: every frame the turn could have caused is
+    # on the wire before it.
+    s.wait_audit("complete_console_frame", since=mark(s), timeout=30)
+    sent = s.tx_bytes()[tx0:]
+    assert not _NONZERO_HMPH.search(sent), f"the belt was restarted: {sent[-200:]!r}"
+    st, body = http(s, "POST", "/api/program/stop")
+    assert st == 200, body
     s.stop_pacer()
 
 

@@ -281,9 +281,12 @@ lease.
 
 Deferred commands carry a **stop epoch** (application tier,
 `control::stop_epoch`; not a `SafetyController` operation). It advances on
-every operator Stop or reset (`control::stop_belt`), on every hand-back of an
-owned belt (`control::release`: a program stopped, completed or replaced), and
-on every critical
+every operator Stop or reset (`control::stop_belt`, which also serves the
+FTMS Stop and a BLE drop of a BLE-commanded belt), on every user pause of a
+running program (`control::note_user_pause`: the app's Stop button on a
+program is `POST /api/program/pause`, and the coach's `pause_program`), on
+every hand-back of an owned belt (`control::release`: a program stopped,
+completed or replaced), and on every critical
 controller record (`emergency:<reason>` from any path, including
 `console_takeover`, plus `entry_abort:no_gap`, `proxy_feedback_invalid` and
 `fault_cleared`). A coach turn is stamped with the epoch when `POST /api/chat`

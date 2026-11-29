@@ -300,3 +300,134 @@ def test_heap_is_reported_and_does_not_drift_while_the_ble_task_runs(qemu):
     # Converged, not merely non-fatal. A per-request or per-tick leak shows up
     # as a monotone slide; a few hundred bytes of allocator noise does not.
     assert second[0] >= first[0] - 4096, (first, second)
+
+
+# ---------------------------------------------------------------------------
+# The HRM picker and the remembered strap (Pi-parity gaps #44, #45, #30)
+#
+# No radio, so the packets come from the `QT hrm_*` verbs (qemu_test/ext/ble.rs)
+# and reach the SAME `hr` state and `central::note_command` the radio path
+# does. What is NOT proven here is the NimBLE side: that a real scan response
+# arrives as an event, and that a real connect follows the persisted address.
+# ---------------------------------------------------------------------------
+
+STRAP_A = "AA:BB:CC:DD:EE:01"
+STRAP_B = "AA:BB:CC:DD:EE:02"
+
+
+def scan(s, *packets):
+    """One scan: begin, each packet as (addr, rssi, 'hr'|'nohr', name), done."""
+    s.cmd_ok("QT hrm_scan_begin")
+    for addr, rssi, flag, name in packets:
+        s.cmd_ok(f"QT hrm_scan {addr} {rssi} {flag} {name}".rstrip())
+    s.cmd_ok("QT hrm_scan_done")
+
+
+def test_scan_result_frame_is_pushed_once_with_names_merged_across_packets(qemu):
+    """#44 + #45. The picker waits for a `scan_result` frame on /ws; the name
+    of a strap whose advertisement carried only the Heart Rate UUID arrives in
+    a second packet (scan response), and the reverse order too."""
+    s = served(qemu)
+    s.wait_log(UNAVAILABLE.pattern, timeout=60)
+    with wsc.WsClient(s) as ws:
+        ws.collect(1.5)  # drain the first status frames
+        scan(
+            s,
+            (STRAP_A, -60, "hr", ""),  # advert: UUID, no name
+            (STRAP_A, -61, "nohr", "Polar H10"),  # scan response: name only
+            (STRAP_B, -70, "nohr", "Wahoo TICKR"),  # name BEFORE the UUID
+            (STRAP_B, -69, "hr", ""),
+        )
+        frames = ws.collect(4.0)
+        later = ws.collect(3.0)
+
+    got = [f for f in frames if f.get("type") == "scan_result"]
+    assert len(got) == 1, f"expected exactly one scan_result, got {got}"
+    devs = {d["address"]: d for d in got[0]["devices"]}
+    assert set(devs) == {STRAP_A, STRAP_B}, devs
+    assert devs[STRAP_A]["name"] == "Polar H10", devs
+    assert devs[STRAP_A]["rssi"] == -61, devs
+    assert devs[STRAP_B]["name"] == "Wahoo TICKR", devs
+    # An EVENT, not state: not repeated every second.
+    assert not [f for f in later if f.get("type") == "scan_result"], later
+
+    # A late client reads the same list from GET /api/hrm.
+    st, body = http(s, "GET", "/api/hrm")
+    assert st == 200 and body["scanning"] is False, body
+    assert {d["address"]: d["name"] for d in body["available_devices"]} == {
+        STRAP_A: "Polar H10",
+        STRAP_B: "Wahoo TICKR",
+    }, body
+
+
+def test_a_scan_that_finishes_with_nobody_listening_is_delivered_to_the_next_client(qemu):
+    s = served(qemu)
+    s.wait_log(UNAVAILABLE.pattern, timeout=60)
+    scan(s, (STRAP_A, -60, "hr", "Polar H10"))
+    time.sleep(2)  # nobody connected: push_frames returns early
+    with wsc.WsClient(s) as ws:
+        frames = ws.collect(4.0)
+    assert [f for f in frames if f.get("type") == "scan_result"], frames
+
+
+def test_an_uncollected_result_is_superseded_by_the_next_scan_not_replayed_partial(qemu):
+    """codex review: a finished scan nobody collected stays owed only until the
+    next scan begins; it must not be rendered from that scan's partial list."""
+    s = served(qemu)
+    s.wait_log(UNAVAILABLE.pattern, timeout=60)
+    scan(s, (STRAP_A, -60, "hr", "Polar H10"))
+    s.cmd_ok("QT hrm_scan_begin")  # a second scan starts, nobody connected yet
+    s.cmd_ok(f"QT hrm_scan {STRAP_B} -70 hr Wahoo TICKR")
+    with wsc.WsClient(s) as ws:
+        mid = ws.collect(3.0)
+        s.cmd_ok("QT hrm_scan_done")
+        end = ws.collect(4.0)
+    assert not [f for f in mid if f.get("type") == "scan_result"], mid
+    got = [f for f in end if f.get("type") == "scan_result"]
+    assert len(got) == 1, end
+    assert [d["address"] for d in got[0]["devices"]] == [STRAP_B], got
+
+
+def hrm_state(s) -> dict:
+    line = s.cmd_ok("QT hrm_state")
+    return dict(tok.split("=", 1) for tok in line.split() if "=" in tok)
+
+
+def test_the_chosen_strap_survives_a_reboot_and_forget_is_remembered_too(qemu):
+    """#30. Persisted on an explicit select/forget, read back after a real SoC
+    reset (QEMU's flash file outlives it, as in test_tls_persistence)."""
+    s = served(qemu)
+    s.wait_log(UNAVAILABLE.pattern, timeout=60)
+    assert hrm_state(s) == {"saved": "-", "persisted": "-"}
+
+    scan(s, (STRAP_A, -60, "hr", "Polar H10"))
+    # A scan alone, and the app asking for one, persist NOTHING.
+    http(s, "POST", "/api/hrm/scan")
+    assert s.cmd_ok("QT hrm_cmd").endswith("scan")
+    assert hrm_state(s)["persisted"] == "-"
+
+    st, body = http(s, "POST", "/api/hrm/select", {"address": STRAP_A})
+    assert st == 200, (st, body)
+    assert s.cmd_ok("QT hrm_cmd").endswith("select")
+    assert hrm_state(s) == {"saved": STRAP_A, "persisted": STRAP_A}
+
+    # Choosing the strap flash already holds is not another write.
+    mark = s.line_count()
+    http(s, "POST", "/api/hrm/select", {"address": STRAP_A})
+    s.cmd_ok("QT hrm_cmd")
+    time.sleep(1)
+    assert not any("strap choice persisted" in ln for ln in s.lines()[mark:])
+
+    mark = s.line_count()
+    s.cmd_ok("QT reboot")
+    s.wait_log(UNAVAILABLE.pattern, timeout=180, since_line=mark)
+    assert hrm_state(s) == {"saved": STRAP_A, "persisted": STRAP_A}
+
+    # Forget is a record too: the next boot has no strap, not the old one.
+    http(s, "POST", "/api/hrm/forget")
+    assert s.cmd_ok("QT hrm_cmd").endswith("forget")
+    assert hrm_state(s) == {"saved": "-", "persisted": "-"}
+    mark = s.line_count()
+    s.cmd_ok("QT reboot")
+    s.wait_log(UNAVAILABLE.pattern, timeout=180, since_line=mark)
+    assert hrm_state(s) == {"saved": "-", "persisted": "-"}

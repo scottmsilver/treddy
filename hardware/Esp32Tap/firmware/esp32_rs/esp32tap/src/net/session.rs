@@ -85,6 +85,7 @@ const PUSH_FRAME_BYTES: usize = crate::net::program::STATE_BUF
     + crate::net::api::STATUS_BUF
     + SESSION_BUF
     + crate::net::hrm::HR_FRAME_BUF
+    + crate::net::hrm::SCAN_FRAME_BUF
     + crate::net::coach::WS_FRAME_BUF
     + crate::bus::KV_FRAME_BUF
     + 512;

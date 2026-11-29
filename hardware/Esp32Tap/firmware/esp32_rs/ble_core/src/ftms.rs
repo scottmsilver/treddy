@@ -534,14 +534,15 @@ pub fn incline_half_pct_to_ftms_tenths(incline: InclineHalfPct) -> i16 {
 /// `tenths / 5` is never a half-integer (it would need `tenths = 5k + 2.5`),
 /// so there is no tie to break and no rounding mode to pick.
 ///
-/// ## The LOW side clamps to zero; the HIGH side does not
+/// ## The LOW side clamps to zero HERE; the HIGH side clamps in `control.rs`
 ///
-/// This is asymmetric on purpose, and the asymmetry is the whole point.
-///
-/// ABOVE the range, [`CpEffect`]'s header argues — correctly — that a peer
-/// asking for 40% should be REFUSED rather than silently given 15%, because
-/// "as much as you allow" is not what it asked for and the belt moving at a
-/// grade nobody requested is the worse outcome. That reasoning is kept.
+/// ABOVE the range this function does NOT clamp: it converts faithfully and
+/// `control::command_ble` clamps the incline to the application maximum (15%)
+/// and the peer is answered SUCCESS — the daemon's behaviour, and the owner's
+/// decision for Pi parity (a route client's grade above 15% is a normal
+/// terrain value, and "as steep as you allow" is the Pi's reading). The clamp
+/// lives in the one command path so there is one opinion about the range.
+/// SPEED is different and stays refused (see [`CpEffect`]).
 ///
 /// BELOW the range it does not hold. A route-simulating client (Zwift,
 /// Kinomap) writes the terrain's real grade, and terrain goes downhill: `03 9C
@@ -599,6 +600,11 @@ pub fn kmh_hundredths_to_speed_tenths(kmh_hundredths: u16) -> SpeedTenths {
 /// writes 40 mph gets `RESULT_INVALID_PARAM` and the belt does not move,
 /// where the Pi silently substituted 12 mph and moved the belt at a speed
 /// nobody asked for. [`result_for_reject`] does that mapping.
+///
+/// INCLINE ABOVE 15% IS THE EXCEPTION, by owner decision: `control::command_ble`
+/// clamps it to the application maximum and answers SUCCESS, as the daemon
+/// does. Still not here: this crate describes the request, the one command
+/// path decides what is allowed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CpEffect {
     /// Acknowledge and do nothing. FTMS requires a client to take control
@@ -683,6 +689,26 @@ pub enum Driver {
     /// A gap-safe exit in flight: a Stop already in progress, handing the
     /// belt back. Nothing may be queued behind it.
     Exiting,
+}
+
+/// The motion Treadmill Data (0x2ACD) reports (Pi-parity gap #17).
+///
+/// While the DEVICE drives the belt (emulating, an entry in flight, an exit)
+/// the commanded values are what the belt is doing, so those are reported.
+/// While the CONSOLE drives (Proxy) the device's commanded values are zero
+/// after any exit and say nothing about the belt; the daemon reports the
+/// motor's own decoded `hmph`/`inc` (`bus_speed`/`bus_incline`) there, and so
+/// does this: `observed` is the motor's last report. With nothing observed it
+/// reports zero rather than a stale commanded value.
+pub fn display_motion(
+    driver: Driver,
+    commanded: (SpeedTenths, InclineHalfPct),
+    observed: Option<(SpeedTenths, InclineHalfPct)>,
+) -> (SpeedTenths, InclineHalfPct) {
+    match driver {
+        Driver::Console => observed.unwrap_or((SpeedTenths::ZERO, InclineHalfPct::ZERO)),
+        Driver::Device | Driver::Exiting => commanded,
+    }
 }
 
 /// The (speed, incline) pair to hand `control::command` for an effect.

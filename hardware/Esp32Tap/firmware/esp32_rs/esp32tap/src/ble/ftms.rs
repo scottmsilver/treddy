@@ -618,13 +618,7 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
             // In Proxy the console drives and the device's commanded values
             // say nothing about the belt; `motion_for` refuses to carry them
             // (safety sweep H5). During an exit it refuses all motion.
-            driver: match g.controller.mode() {
-                SafeMode::Proxy => proto::Driver::Console,
-                SafeMode::EntryWaitGap | SafeMode::EntryWaitFeedback | SafeMode::Emulating => {
-                    proto::Driver::Device
-                }
-                SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback => proto::Driver::Exiting,
-            },
+            driver: driver_of(g.controller.mode()),
         };
         let (speed, incline) = match proto::motion_for(effect, now_belt) {
             Ok(Some(motion)) => motion,
@@ -755,15 +749,38 @@ fn stop_the_belt() -> u8 {
 // Notifications
 // ---------------------------------------------------------------------------
 
+/// Who has the motor, in the terms `ble_core` needs. In Proxy the console
+/// drives and the device's commanded values say nothing about the belt; during
+/// an exit nothing may be queued behind the Stop already in progress.
+fn driver_of(mode: SafeMode) -> proto::Driver {
+    match mode {
+        SafeMode::Proxy => proto::Driver::Console,
+        SafeMode::EntryWaitGap | SafeMode::EntryWaitFeedback | SafeMode::Emulating => {
+            proto::Driver::Device
+        }
+        SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback => proto::Driver::Exiting,
+    }
+}
+
 /// The current Treadmill Data value.
-fn treadmill_data() -> [u8; proto::TREADMILL_DATA_LEN] {
-    let (speed, incline) = {
+pub(crate) fn treadmill_data() -> [u8; proto::TREADMILL_DATA_LEN] {
+    // WHAT THE BELT IS DOING, not always what this device last commanded
+    // (gap #17). While the device drives (emulating, entry or exit in flight)
+    // the commanded values ARE the belt; while the console drives (Proxy) the
+    // commanded values are zero and the Pi daemon reports the motor's own
+    // decoded `hmph`/`inc`, which is `bus::observed()`. The lock is released
+    // before `bus::observed()` is read.
+    let (commanded, driver) = {
         let g = crate::context::lock(&crate::CTX.guarded);
         (
-            g.controller.speed_tenths(),
-            g.controller.incline_half_percent(),
+            (
+                g.controller.speed_tenths(),
+                g.controller.incline_half_percent(),
+            ),
+            driver_of(g.controller.mode()),
         )
     };
+    let (speed, incline) = proto::display_motion(driver, commanded, crate::bus::observed());
     #[cfg(feature = "net")]
     let (distance_meters, elapsed_secs) = crate::net::session::ftms_metrics();
     #[cfg(not(feature = "net"))]

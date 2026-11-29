@@ -59,7 +59,7 @@ const KEY_PEM_MAX: usize = 512;
 /// | `profile`    | `net::profile`         | the local user profile         |
 /// | `coach_key`  | `net::coach`           | the model API key              |
 /// | `coach_url`  | `net::coach`           | the model endpoint override    |
-/// | `hrm_strap`  | `crate::hr` (WP-G)     | reserved: the saved HR strap   |
+/// | `hrm_strap`  | `ble::strap` (WP-G)    | the chosen HR strap (9 B)      |
 /// | `ota_token`  | `net::ota` (WP-I1)     | reserved: the update token     |
 /// | `time_*`     | `net::time` (WP-E)     | reserved: wall-clock state     |
 ///

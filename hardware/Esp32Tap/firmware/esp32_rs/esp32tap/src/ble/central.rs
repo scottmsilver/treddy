@@ -38,11 +38,14 @@
  * Nothing grows with the number of straps in the room or with time.
  */
 
+use crate::context::lock;
 use crate::hr;
 use crate::{logi, logw};
+use ble_core::backoff::Backoff;
 use ble_core::hrm as proto;
 use ble_core::peer::Addr;
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::Mutex;
 use esp_idf_sys as sys;
 
 const NO_CONN: u16 = 0xFFFF;
@@ -56,6 +59,11 @@ const NOTIFY_MAX: usize = 32;
 
 /// How long one scan runs before it is considered finished, in ms.
 const SCAN_MS: i32 = 8_000;
+
+/// Attempt backoff for the idle reconnect/scan path (Pi-parity gap #31). Reset
+/// by anything the user asked for and by a strap actually subscribing, so a
+/// strap that walks out of range is retried at once and then ever less often.
+static BACKOFF: Mutex<Backoff> = Mutex::new(Backoff::new());
 
 static CONN: AtomicU16 = AtomicU16::new(NO_CONN);
 static HR_VAL_HANDLE: AtomicU16 = AtomicU16::new(0);
@@ -247,7 +255,8 @@ unsafe extern "C" fn disc_event(
     0
 }
 
-/// One advertisement. Keep it only if it says it offers Heart Rate.
+/// One advertisement or scan response. Heart Rate offers are listed; a bare
+/// name is parked until its Heart Rate offer arrives (see below).
 ///
 /// SAFETY: `d` is live for the call; `d.data` points at `d.length_data` bytes
 /// owned by NimBLE for the duration of the callback.
@@ -256,9 +265,7 @@ unsafe fn on_advert(d: &sys::ble_gap_disc_desc) {
     if sys::ble_hs_adv_parse_fields(&mut fields, d.data, d.length_data) != 0 {
         return;
     }
-    if !offers_heart_rate(&fields) {
-        return;
-    }
+    let offers_hr = offers_heart_rate(&fields);
 
     let name: &[u8] = if fields.name.is_null() || fields.name_len == 0 {
         &[]
@@ -266,11 +273,15 @@ unsafe fn on_advert(d: &sys::ble_gap_disc_desc) {
         core::slice::from_raw_parts(fields.name, fields.name_len as usize)
     };
 
-    hr::on_scan_result(
-        Addr::new(d.addr.val, d.addr.type_),
-        name,
-        d.rssi,
-    );
+    // A packet that neither offers Heart Rate nor carries a name says nothing
+    // about anything we list. One that carries only a NAME is the scan
+    // RESPONSE half of a strap whose advertisement listed the service (or the
+    // reverse): `ScanList::observe` merges the two by address (gap #45).
+    if !offers_hr && name.is_empty() {
+        return;
+    }
+
+    hr::on_scan_result(Addr::new(d.addr.val, d.addr.type_), name, d.rssi, offers_hr);
 }
 
 /// Does this advertisement list the Heart Rate service?
@@ -407,6 +418,7 @@ unsafe extern "C" fn on_descriptor(
     // frozen heart rate.
     let (addr, name) = target();
     hr::on_connected(addr, name.as_str().as_bytes());
+    lock(&BACKOFF).reset();
     logi!("ble: subscribed to HR notifications");
     0
 }
@@ -422,9 +434,9 @@ unsafe extern "C" fn on_descriptor(
 /// empty when the strap never advertised one.
 fn target() -> (Addr, ble_core::peer::FixedName) {
     hr::with(|s| {
-        for i in 0..s.found {
-            if s.devices[i].addr == s.saved {
-                return (s.devices[i].addr, s.devices[i].name);
+        for i in 0..s.scan.found {
+            if s.scan.devices[i].addr == s.saved {
+                return (s.scan.devices[i].addr, s.scan.devices[i].name);
             }
         }
         (s.saved, ble_core::peer::FixedName::EMPTY)
@@ -498,15 +510,17 @@ fn maybe_auto_connect() {
     }
     let target = hr::with(|s| {
         if s.saved.present {
-            for i in 0..s.found {
-                if s.devices[i].addr == s.saved {
-                    return Some(s.devices[i].addr);
+            for i in 0..s.scan.found {
+                if s.scan.devices[i].addr == s.saved {
+                    return Some(s.scan.devices[i].addr);
                 }
             }
             return None;
         }
-        if s.found == 1 {
-            let a = s.devices[0].addr;
+        if s.scan.found == 1 {
+            // RAM ONLY: an auto-picked strap is not the user's choice, so it
+            // is not written to flash (see `hr::State::saved`).
+            let a = s.scan.devices[0].addr;
             s.saved = a;
             return Some(a);
         }
@@ -521,48 +535,78 @@ fn maybe_auto_connect() {
 // The 1 Hz housekeeping
 // ---------------------------------------------------------------------------
 
+/// The radio-free half of acting on a command: remember what the user chose,
+/// persist it, and make the next idle tick act at once.
+///
+/// PERSISTED HERE AND ONLY HERE (gap #30): `select` and `forget` are the user
+/// choosing, and the Pi writes `hrm_config.json` on exactly those. Not on a
+/// connect the central made itself, not on a scan. Split out of [`tick`] so
+/// the QEMU shim (`QT hrm_cmd`) runs the same code with no radio.
+pub(crate) fn note_command(cmd: &hr::Command) {
+    match *cmd {
+        hr::Command::Connect(addr) => {
+            hr::with(|s| s.saved = addr);
+            super::strap::persist(addr);
+        }
+        hr::Command::Forget => {
+            hr::with(|s| s.saved = Addr::NONE);
+            super::strap::persist(Addr::NONE);
+        }
+        hr::Command::Scan => {}
+    }
+    lock(&BACKOFF).reset();
+}
+
+/// The host synchronised: the next 1 Hz tick starts the first scan or the
+/// reconnect to the remembered strap immediately. The tick is the ONE place
+/// that decides to start an attempt, so nothing here scans.
+pub fn on_sync() {
+    lock(&BACKOFF).reset();
+}
+
 /// Act on whatever the app asked for, then keep looking if nothing is
 /// connected.
 pub fn tick() {
-    match hr::take() {
-        Some(hr::Command::Scan) => {
-            hr::with(|s| s.found = 0);
-            start_scan();
-            return;
-        }
-        Some(hr::Command::Connect(addr)) => {
-            hr::with(|s| s.saved = addr);
-            if conn().is_some() {
-                // Drop the old link and let the NEXT tick open the new one.
-                // Calling `connect` here would issue `ble_gap_connect` while
-                // `ble_gap_terminate` is still in flight — the old link is not
-                // down when `drop_link` returns, only asked to go down — and
-                // NimBLE refuses that, which would cost a scan cycle to
-                // recover from. One second is cheaper and has no failure path.
-                drop_link();
-            } else {
-                connect(addr);
+    if let Some(cmd) = hr::take() {
+        note_command(&cmd);
+        match cmd {
+            hr::Command::Scan => {
+                start_scan();
             }
-            return;
+            hr::Command::Connect(addr) => {
+                if conn().is_some() {
+                    // Drop the old link and let the NEXT tick open the new one.
+                    // Calling `connect` here would issue `ble_gap_connect` while
+                    // `ble_gap_terminate` is still in flight — the old link is not
+                    // down when `drop_link` returns, only asked to go down — and
+                    // NimBLE refuses that, which would cost a scan cycle to
+                    // recover from. One second is cheaper and has no failure path.
+                    drop_link();
+                } else {
+                    connect(addr);
+                }
+            }
+            hr::Command::Forget => {
+                drop_link();
+            }
         }
-        Some(hr::Command::Forget) => {
-            hr::with(|s| s.saved = Addr::NONE);
-            drop_link();
-            return;
-        }
-        None => {}
+        return;
     }
 
-    // Nothing connected and nothing in flight. This is the whole reconnect
-    // story — no backoff ladder, no retry counter. A strap that walked out of
-    // range comes back when it comes back.
+    // Nothing connected and nothing in flight. A REMEMBERED STRAP IS
+    // RECONNECTED DIRECTLY, not scanned for. Its address AND its address type
+    // are already known, so the scan would only be a way of learning what we
+    // already know — at eight seconds a go, before every attempt.
+    // `ble_gap_connect` is itself bounded (30 s) and holds `CONNECTING` for
+    // its duration.
     //
-    // A REMEMBERED STRAP IS RECONNECTED DIRECTLY, not scanned for. Its address
-    // AND its address type are already known, so the scan would only be a way
-    // of learning what we already know — at eight seconds a go, before every
-    // attempt. `ble_gap_connect` is itself bounded (30 s) and holds
-    // `CONNECTING` for its duration, so an out-of-range strap costs one
-    // pending connection rather than a scan every second.
+    // BACKOFF (gap #31): attempts are spaced by `ble_core::backoff`'s ladder,
+    // 1, 2, 4, 8, 16, then 30 idle seconds, counted only on ticks like this
+    // one so a waiting attempt never overlaps a running one. The ladder resets
+    // on a user request and on a successful subscribe, so a strap that walks
+    // out of range is retried at once and then ever less often, and a room
+    // with no strap in it costs one 8 s scan per half minute, not per ten
+    // seconds.
     //
     // Consequence, stated because it is a behaviour and not an accident: once
     // a strap is remembered this device stops looking for others. That is the
@@ -571,6 +615,7 @@ pub fn tick() {
     if conn().is_none()
         && !SCANNING.load(Ordering::Relaxed)
         && !CONNECTING.load(Ordering::Relaxed)
+        && lock(&BACKOFF).poll()
     {
         let saved = hr::with(|s| s.saved);
         if saved.present {

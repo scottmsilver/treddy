@@ -51,7 +51,9 @@
  * (`.clamp(0.0, 12.0)`) because on that side there was no shared choke point;
  * here there is, so an out-of-range Control Point write converts faithfully,
  * is REFUSED by the controller, and the refusal is reported back to the peer
- * as `RESULT_INVALID_PARAM`. See [`ftms::CpEffect`] for the full argument.
+ * as `RESULT_INVALID_PARAM` (speed) — or, for incline above 15%, CLAMPED to
+ * 15% by `control::command_ble` and answered SUCCESS, the daemon's behaviour
+ * and an owner decision. See [`ftms::CpEffect`] for the full argument.
  *
  * **It does not advertise, connect, pair, or notify.** None of that is
  * verifiable without a radio, and QEMU has none. Bead precor-9_3x-l0h names
@@ -63,6 +65,8 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod backoff;
 pub mod ftms;
 pub mod hrm;
 pub mod peer;
+pub mod scan;

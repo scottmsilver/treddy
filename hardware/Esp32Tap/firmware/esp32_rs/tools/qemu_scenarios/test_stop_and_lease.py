@@ -314,16 +314,17 @@ def _lease_over_8s(s, ws) -> tuple[list[str], dict]:
 
 
 def test_a_refused_ble_write_does_not_cost_the_app_its_renewal(qemu):
-    """App lease, then an out-of-clamp BLE incline the controller refuses: the
-    lease is still the app's, and /ws keeps renewing it."""
+    """App lease, then an out-of-clamp BLE SPEED the controller refuses: the
+    lease is still the app's, and /ws keeps renewing it. (It used to be a 40%
+    incline; FTMS incline above 15% now clamps and is ACCEPTED -- WP-G.)"""
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
         st, body = http(s, "POST", "/api/speed", {"value": 3.0})
         assert st == 200, body
         s.wait_tx_contains(WIRE_3, timeout=60)
-        op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x90, 0x01)  # 40.0 %
-        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_INVALID_PARAM)
+        op, result = ble_cp(s, OP_SET_TARGET_SPEED, 0x25, 0x19)  # 64.37 km/h = 40 mph
+        assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_INVALID_PARAM)
         events, after = _lease_over_8s(s, ws)
     assert not [e for e in events if "lease_expired" in e], events[:30]
     assert after["mode"] == "emulate" and after["speed"] == 3.0, after

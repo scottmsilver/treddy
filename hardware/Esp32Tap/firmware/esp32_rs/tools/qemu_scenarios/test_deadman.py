@@ -226,6 +226,46 @@ def test_a_ble_peer_does_not_renew_an_app_run(qemu):
     s.stop_pacer()
 
 
+def test_an_ftms_write_neither_takes_nor_renews_an_app_run(qemu):
+    """An FTMS SetTargetSpeed on an app-started manual run goes through the
+    program (SUCCESS, the belt takes it), but the run still answers to the
+    APP: BLE writes do not renew its deadman, so with the app gone it holds
+    within the bound however often the peer writes. Once held, a BLE write
+    does not resume it either (only an explicit Resume or the app does), and
+    the HTTP/BLE slot never takes the belt."""
+    s = armed(qemu)
+    s.cmd_ok("QT ble_link up 1")
+    with wsc.WsClient(s) as ws:
+        assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+        idx0, _ = start_manual_run(s)
+        line = s.cmd_ok("QT ble_cp 02 D5 02", timeout=30)  # 7.25 km/h = 4.50 mph (0x02D5)
+        assert "result=1" in line, line
+        s.wait_tx_contains(WIRE_45, timeout=60)
+        drain(ws, 1.0)
+    # The app is gone: /ws closed. The last renewal was at most ~1 s ago; from
+    # here only the BLE peer is writing.
+    t0 = guest_us(s)
+
+    def ble_keeps_writing():
+        s.cmd_ok("QT ble_tick")
+        s.cmd_ok("QT ble_cp 02 D5 02", timeout=30)
+
+    hold, dt = wait_hold(s, idx0, t0, each=ble_keeps_writing)
+    print(f"\nFTMS writes, no app: {hold} {dt} us")
+    assert dt <= DEADMAN_BOUND_US, f"BLE writes kept an app run alive for {dt} us"
+    assert_held_and_paused(s)
+
+    tx0 = len(s.tx_bytes())
+    line = s.cmd_ok("QT ble_cp 02 D5 02", timeout=30)
+    assert "result=4" in line, f"a BLE write resumed a held app run: {line}"
+    wait_guest(s, 2_000_000)
+    assert WIRE_45 not in s.tx_bytes()[tx0:], "the held belt moved for a BLE write"
+    assert_held_and_paused(s)
+    assert not [t for t in texts_since(s, idx0) if t.startswith("lease_acquired:WSS:1213486160:")]
+    s.cmd_ok("QT ble_link down")
+    s.stop_pacer()
+
+
 def test_quick_start_has_the_deadman_and_resume_restores_it(qemu):
     s = armed(qemu)
     idx0 = next_index(s)

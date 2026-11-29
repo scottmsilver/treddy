@@ -140,6 +140,18 @@ def ble_cp(s, *bytes_: int) -> tuple[int, int]:
     return int(fields["op"]), int(fields["result"])
 
 
+#: The audit prefix of a lease taken by the HTTP/BLE slot (`control::HTTP_HANDLE`
+#: = "HTTP" = 0x48545450). The executor's leases are `EXECUTOR:2:` or, for an
+#: app-started manual run, `WSS:2:`.
+HTTP_LEASE = "lease_acquired:WSS:1213486160:"
+
+
+def next_index(s) -> int:
+    """The absolute audit-ring index the NEXT event will get."""
+    ev = s.audit_events()
+    return ev[-1][0] + 1 if ev else 0
+
+
 def status(s) -> dict:
     st, body = http(s, "GET", "/api/status")
     assert st == 200, body
@@ -184,10 +196,14 @@ def test_stop_zeroes_the_belt_while_a_program_owns_the_lease(qemu):
     wait_for(s, lambda x: x["speed"] == 6.0, "the program's belt speed")
     s.wait_tx_contains(b"[hmph:258]", timeout=60)  # 6.00 mph = 600 = 0x258
 
-    # A manual HTTP command is refused right now — which is the CORRECT
-    # arbitration and is exactly what used to swallow the BLE stop too.
-    st, _ = http(s, "POST", "/api/speed", {"value": 1.0})
-    assert st == 409, f"a program must still refuse a manual command, got {st}"
+    # An FTMS speed while the program runs is an OVERRIDE through the program
+    # (WP-A follow-up, Pi parity: the daemon's write holds until the next
+    # interval), answered SUCCESS, and the EXECUTOR still owns the belt. That
+    # ownership is exactly what used to swallow the BLE stop.
+    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[5.0])
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS), result
+    s.wait_tx_contains(b"[hmph:1F4]", timeout=60)  # 5.00 mph
+    assert "owns=1" in s.cmd_ok("QT program_owner")
 
     # THE ASSERTION. `08 01` = StopOrPause(stop).
     op, result = ble_cp(s, OP_STOP_OR_PAUSE, 0x01)
@@ -236,7 +252,7 @@ def test_stop_hands_the_belt_back_so_a_manual_command_works_again(qemu):
     )
     s.wait_audit("hold_zero:owner_disconnect", timeout=30)
 
-    # The lease came back: a manual command is accepted where it was 409 above.
+    # The lease came back: an app speed starts a manual run on the held belt.
     st, body = http(s, "POST", "/api/speed", {"value": 2.0})
     assert st == 200 and body["ok"] is True, (st, body)
     wait_for(s, lambda x: x["speed"] == 2.0, "the manual speed after a BLE stop")
@@ -268,14 +284,17 @@ def test_each_axis_survives_a_write_to_the_other(qemu):
     """
     s = armed(qemu)
 
-    # Bring the belt up manually so both axes are non-zero and owned by
-    # Surface::Http — the case where no lease refusal can mask the bug.
+    # Bring the belt up from the app so both axes are non-zero. That is the
+    # app's manual run ("60-Min Manual", WP-A), and a BLE write on it goes
+    # through the program like the app's own (it splits the run) rather than
+    # being refused, so no lease refusal can mask the bug.
     st, body = http(s, "POST", "/api/speed", {"value": 3.0})
     assert st == 200 and body["ok"] is True, body
     wait_for(s, lambda x: x["speed"] == 3.0, "the manual belt speed")
     st, body = http(s, "POST", "/api/incline", {"value": 2.0})
     assert st == 200, body
     wait_for(s, lambda x: x["incline"] == 2.0, "the manual incline")
+    n0 = next_index(s)
 
     for _ in range(6):
         # HTTP raises the incline...
@@ -301,6 +320,107 @@ def test_each_axis_survives_a_write_to_the_other(qemu):
         assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_SUCCESS)
         st = status(s)
         assert st["speed"] == 5.0, f"a BLE SetTargetInclination reverted the speed to {st['speed']}"
+    # Every write went through the app's run: it is still running, the
+    # executor still owns the belt, and the BLE/HTTP slot never took it.
+    st, prog = http(s, "GET", "/api/program")
+    assert st == 200 and prog["running"] is True and prog["program"]["manual"] is True, prog
+    assert "owns=1" in s.cmd_ok("QT program_owner")
+    s.assert_no_audit(
+        lambda t: t.startswith(HTTP_LEASE) or t.startswith("emergency:"),
+        since=n0,
+        label="BLE writes on the app's manual run",
+    )
+    s.stop_pacer()
+
+
+# ---------------------------------------------------------------------------
+# A BLE write while a program runs goes THROUGH the program (WP-A follow-up)
+# ---------------------------------------------------------------------------
+
+
+def test_an_ftms_speed_overrides_a_structured_interval_until_its_boundary(qemu):
+    """Pi parity: `rust/ftms` writes the speed straight to `treadmill_io`, and
+    the program's next interval replaces it. Here the write is routed through
+    `program::route_motion` like an app override: SUCCESS, the belt takes it,
+    the plan is unchanged, the EXECUTOR keeps the lease (no lease is taken,
+    no relay cycles), and the next boundary ends it."""
+    s = armed(qemu)
+    program = {
+        "name": "FTMS Override",
+        "intervals": [
+            {"name": "A", "duration": 15, "speed": 3.0, "incline": 0},
+            {"name": "B", "duration": 600, "speed": 2.0, "incline": 0},
+        ],
+    }
+    st, body = http(s, "POST", "/api/program/start", program)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(b"[hmph:12C]", timeout=60)  # 3.00 mph
+    n0 = next_index(s)
+
+    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[5.0])
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS), result
+    s.wait_tx_contains(b"[hmph:1F4]", timeout=60)  # 5.00 mph
+    st, prog = http(s, "GET", "/api/program")
+    assert st == 200 and prog["running"] is True and prog["current_interval"] == 0, prog
+    assert prog["program"]["intervals"][0]["speed"] == 3.0, f"an override rewrote the plan: {prog}"
+    assert "owns=1" in s.cmd_ok("QT program_owner")
+    s.assert_no_audit(
+        lambda t: t.startswith("lease_acquired:") or t.startswith("emergency:") or t.startswith("relay_cmd"),
+        since=n0,
+        label="an FTMS override of a running program",
+    )
+
+    # The boundary ends it: B's own speed, not the override.
+    deadline = time.monotonic() + 90
+    while http(s, "GET", "/api/program")[1]["current_interval"] != 1:
+        assert time.monotonic() < deadline, "never reached interval B"
+        time.sleep(0.2)
+    tx0 = len(s.tx_bytes())
+    s.wait_tx_contains(b"[hmph:C8]", timeout=60, offset=tx0)  # 2.00 mph
+    wait_for(s, lambda x: x["speed"] == 2.0, "interval B's own speed")
+    http(s, "POST", "/api/program/stop")
+    s.stop_pacer()
+
+
+def test_an_ftms_write_during_a_console_takeover_hold_is_refused(qemu):
+    """A console press paused the program: the human on the treadmill has the
+    belt. A BLE write must not take it back (no lease, no transfer, nothing on
+    the wire); only an explicit Resume restarts the program."""
+    s = armed(qemu)
+    program = {
+        "name": "FTMS Takeover",
+        "intervals": [{"name": "Run", "duration": 600, "speed": 3.0, "incline": 0}],
+    }
+    st, body = http(s, "POST", "/api/program/start", program)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(b"[hmph:12C]", timeout=60)
+    n0 = next_index(s)
+    s.set_pacer_payload(synth.console_cycle_bytes(20, 0))  # the human presses 2.0
+    s.wait_audit("emergency:console_takeover", since=n0, timeout=30)
+    deadline = time.monotonic() + 30
+    while not http(s, "GET", "/api/program")[1]["paused"]:
+        assert time.monotonic() < deadline, "the takeover never paused the program"
+        time.sleep(0.2)
+
+    n1, tx0 = next_index(s), len(s.tx_bytes())
+    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[4.0])
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_FAILED), result
+    op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x32, 0x00)  # 5.0 %
+    assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_FAILED), result
+    audit_from = next_index(s)
+    s.wait_audit("complete_console_frame", since=audit_from, timeout=15)
+    s.wait_audit("complete_console_frame", since=next_index(s), timeout=15)
+    after = status(s)
+    assert after["mode"] == "proxy" and after["relay"] is False, after
+    s.assert_no_audit(
+        lambda t: t.startswith("lease_acquired:") or t in ("relay_cmd_on", "tx_enable_on", "wait_entry_gap"),
+        since=n1,
+        label="a BLE write during a console takeover hold",
+    )
+    assert b"[hmph:" not in s.tx_bytes()[tx0:], "the device drove the motor"
+    st, prog = http(s, "GET", "/api/program")
+    assert prog["running"] is True and prog["paused"] is True, prog
+    http(s, "POST", "/api/program/stop")
     s.stop_pacer()
 
 
@@ -333,6 +453,11 @@ def test_a_descent_flattens_the_belt_instead_of_being_refused(qemu):
     wait_for(s, lambda x: x["incline"] == 0.0, "the belt flattened for the descent")
     # The speed is untouched — this was an inclination write.
     assert status(s)["speed"] == 3.0
+    # Recorded in the app's manual run, which still owns the belt.
+    st, prog = http(s, "GET", "/api/program")
+    assert st == 200 and prog["running"] is True, prog
+    assert prog["program"]["intervals"][-1]["incline"] == 0.0, prog
+    assert "owns=1" in s.cmd_ok("QT program_owner")
     s.stop_pacer()
 
 
@@ -340,7 +465,9 @@ def test_above_the_range_is_refused_rather_than_silently_substituted(qemu):
     """The other half of the asymmetry, at the belt.
 
     40.0% is out of range. The Pi silently substituted 15% and moved the belt
-    at a grade nobody asked for; this device refuses and says so.
+    at a grade nobody asked for; this device refuses and says so. The belt is
+    the app's manual run here, so the write is judged against the program's
+    range (0-15 %) like an app incline, and refused the same way.
     """
     s = armed(qemu)
     st, _ = http(s, "POST", "/api/speed", {"value": 3.0})

@@ -226,3 +226,46 @@ def test_while_paused_an_incline_is_recorded_and_a_speed_resumes(qemu):
         assert p["running"] is True and p["paused"] is False, p
         http(s, "POST", "/api/program/stop")
     s.stop_pacer()
+
+
+def test_after_a_console_takeover_a_speed_does_not_resume_the_run(qemu):
+    """Owner decision: a console press that pauses a program gives the belt to
+    the person on the treadmill. An app speed must not resume the run or take
+    the belt back; it is refused with a 409 that says the console has it. Only
+    an explicit Resume (the pause toggle, or the coach's resume) restarts the
+    run. A USER pause is different: a speed there still resumes (above)."""
+    s = armed(qemu)
+    with wsc.WsClient(s) as ws:
+        assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+        assert st == 200, body
+        s.wait_tx_contains(wire(3.0), timeout=60)
+        n0 = next_index(s)
+        s.set_pacer_payload(synth.console_cycle_bytes(20, 0))  # the human presses 2.0
+        s.wait_audit("emergency:console_takeover", since=n0, timeout=30)
+        deadline = time.monotonic() + 30
+        while not prog(s)["paused"]:
+            assert time.monotonic() < deadline, "the takeover never paused the run"
+            ws.collect(0.2)
+
+        n1, tx0 = next_index(s), len(s.tx_bytes())
+        st, body = http(s, "POST", "/api/speed", {"value": 4.5})
+        assert st == 409 and body["ok"] is False, (st, body)
+        assert "console" in body["error"], f"the refusal does not say the console has the belt: {body}"
+        ws.collect(2.0)
+        p = prog(s)
+        assert p["running"] is True and p["paused"] is True, f"a speed resumed a taken-over run: {p}"
+        after = status(s)
+        assert after["mode"] == "proxy" and after["relay"] is False, after
+        assert wire(4.5) not in s.tx_bytes()[tx0:], "the device drove the motor after the takeover"
+        bad = [t for t in texts_since(s, n1) if t.startswith("lease_acquired:") or t == "relay_cmd_on"]
+        assert not bad, f"a refused speed took the belt: {bad}"
+
+        # The explicit Resume does restart it, at the run's own speed.
+        s.set_pacer_payload(synth.console_cycle_bytes(0, 0))
+        s.wait_audit("complete_console_frame", since=next_index(s), timeout=15)
+        st, body = http(s, "POST", "/api/program/pause")
+        assert st == 200 and body["paused"] is False, body
+        s.wait_tx_contains(wire(3.0), timeout=60, offset=tx0)
+        http(s, "POST", "/api/program/stop")
+    s.stop_pacer()

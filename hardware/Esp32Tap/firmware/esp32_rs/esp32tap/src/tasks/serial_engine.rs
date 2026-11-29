@@ -98,6 +98,8 @@ fn drain_console(g: &mut Guarded, now: Micros) {
         // `prev` is OWNED (`PrevValue`), so it stays valid across the
         // auto_proxy call by construction. The C++ needs a caller-supplied
         // buffer plus a lifetime contract enforced by a test to get here.
+        // Debug feed only (`bus`): read-only, never feeds a mode decision.
+        crate::bus::note_pair(safety_core::observe::Source::Console, key, value, now);
         let prev = key_cache.exchange(key, value);
         // Keeps the cycle engine's own mode consistent; NOT the takeover gate.
         let _ = mode.auto_proxy_on_console_change(key, prev.as_str(), value);
@@ -133,9 +135,16 @@ fn drain_console(g: &mut Guarded, now: Micros) {
     }
 }
 
-/// Drain the motor tap: byte counter plus KV parse (cached for the future
-/// status surface; the safety core itself does not consume motor KV).
-fn drain_motor(g: &mut Guarded) {
+/// Drain the motor tap: byte counter plus KV parse. Each pair goes to
+/// `bus::note_pair`, which decodes `hmph`/`inc` into the lock-free observation
+/// cell and records the pair for the `kv` frames and status `motor` map.
+///
+/// PASSIVE: the controller is not even destructured here, and `bus` is never
+/// handed it, so a motor reading cannot reach a mode decision (WP-C rule;
+/// `safety_core/tests/observe.rs` holds the line). No allocation: the pairs
+/// are the `Guarded` scratch array and `note_pair` is fixed-size all the way
+/// down.
+fn drain_motor(g: &mut Guarded, now: Micros) {
     let Guarded {
         motor_tap,
         scratch_raw,
@@ -151,10 +160,17 @@ fn drain_motor(g: &mut Guarded) {
     mode.add_motor_bytes(n as u32);
     motor_parse.append(&scratch_raw[..n]);
     let r = kv_parse(motor_parse.as_slice(), scratch_pairs);
+    for pair in &scratch_pairs[..r.n] {
+        crate::bus::note_pair(
+            safety_core::observe::Source::Motor,
+            pair.key.as_str(),
+            pair.value.as_str(),
+            now,
+        );
+    }
     motor_parse.consume(r.consumed);
-    // Same wedge, same fix. Nothing safety-critical reads the motor tap today,
-    // but leaving one of two identical buffers wedge-prone is how the defect
-    // comes back when the status surface starts consuming it (M5).
+    // Same wedge, same fix. The observation path now reads this tap, and a
+    // wedged buffer would freeze the reported speed with no error (M5).
     motor_parse.resync_if_wedged(r.consumed);
 }
 
@@ -193,7 +209,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
 
             // Drain both taps.
             drain_console(&mut g, now);
-            drain_motor(&mut g);
+            drain_motor(&mut g, now);
 
             // Console inter-frame gap qualification for relay transfers.
             // TODO(M2): GAP_QUALIFY_US is a placeholder pending bench capture

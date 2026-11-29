@@ -86,6 +86,7 @@ const PUSH_FRAME_BYTES: usize = crate::net::program::STATE_BUF
     + SESSION_BUF
     + crate::net::hrm::HR_FRAME_BUF
     + crate::net::coach::WS_FRAME_BUF
+    + crate::bus::KV_FRAME_BUF
     + 512;
 
 const _: () = assert!(
@@ -296,7 +297,8 @@ pub fn push_frames() {
     let _ = write_connection_frame(&mut conn);
 
     // ONE call, so the frames share one budget and one enumeration.
-    let mut frames: [&[u8]; 8] = [&[]; 8];
+    const MAX_FRAMES: usize = 7 + crate::bus::KV_FRAMES_PER_PUSH;
+    let mut frames: [&[u8]; MAX_FRAMES] = [&[]; MAX_FRAMES];
     let mut k = 0;
     frames[k] = &status[..status_n];
     k += 1;
@@ -308,8 +310,10 @@ pub fn push_frames() {
     k += 1;
     frames[k] = &hrf[..hr_n];
     k += 1;
-    if !kv.is_empty() {
-        frames[k] = kv.as_bytes();
+    // `bus` renders up to KV_FRAMES_PER_PUSH frames, newline separated; each
+    // is its own WebSocket message (the app decodes one JSON per message).
+    for f in kv.as_bytes().split(|b| *b == b'\n').filter(|f| !f.is_empty()) {
+        frames[k] = f;
         k += 1;
     }
     if !scan.is_empty() {

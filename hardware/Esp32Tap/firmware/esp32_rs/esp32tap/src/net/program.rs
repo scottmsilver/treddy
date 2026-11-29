@@ -303,20 +303,21 @@ pub(crate) fn route_motion(
             return Err(MotionReject::Control(control::Reject::Refused));
         }
         if p.paused() {
-            // Recorded first, so the Resume below commands it. An incline
-            // alone stops there: it does not start a held belt.
-            record_motion(&mut p, now, sp, inc);
+            // An incline alone is recorded and does not start a held belt.
             if speed.is_none() {
+                record_motion(&mut p, now, sp, inc);
                 return Ok(());
             }
-            // A POSITIVE SPEED IS "GO": it resumes the paused run at that
-            // speed, through the ordinary entry (fenced above, refused by a
-            // latched fault, re-minting the program's own lease kind). That
-            // is the Pi (`_apply_speed` while paused drives the belt) and what
+            // A POSITIVE SPEED IS "GO": it resumes the paused run, through
+            // the ordinary entry (fenced above, refused by a latched fault,
+            // re-minting the program's own lease kind), and then commands
+            // and records the new setting below, in the same hold. That is
+            // the Pi (`_apply_speed` while paused drives the belt) and what
             // an app speed did here before WP-A after any safety stop or
-            // deadman expiry: a new command takes the held belt.
-            return resume_transaction_in(&mut p, &mut g, now, LeaseKind::NoDeadline)
-                .map_err(MotionReject::Control);
+            // deadman expiry: a new command takes the held belt. Resumed
+            // FIRST, so a refused entry leaves the workout unchanged.
+            resume_transaction_in(&mut p, &mut g, now, LeaseKind::NoDeadline)
+                .map_err(MotionReject::Control)?;
         }
         // Only the APP's own command is evidence the app is there. A coach
         // reply runs up to 45 s after the turn was accepted, so it must not

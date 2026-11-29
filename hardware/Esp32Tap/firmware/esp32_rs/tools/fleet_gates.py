@@ -607,6 +607,11 @@ def run_gate(r: Runner, gate: Gate, py: str, args) -> dict:
     env = dict(gate.env, PYTHONDONTWRITEBYTECODE="1")
     if args.idf_image_id:
         env["IDF_IMAGE"] = args.idf_image_id
+    if args.rust_image_id:
+        # The harness re-derives the toolchain facts with build_image.sh
+        # --check, and those facts record the image reference verbatim: the
+        # gates must name the image exactly as the firmware build did.
+        env["RUST_IMAGE"] = args.rust_image_id
     rc, secs = r.run(argv, cwd=gate.cwd, log=log, env=env, timeout=args.gate_timeout)
     rec = dict(name=gate.name, kind=gate.kind, command=argv, cwd=str(gate.cwd.relative_to(REPO)), exit_code=rc,
                duration_s=round(secs, 1), log=str(log.relative_to(r.out)), junit=str(junit.relative_to(r.out)))

@@ -533,6 +533,18 @@ def obtain_toolchain(r: Runner, args, need_toolchain: bool) -> dict:
     return result
 
 
+def reclaim(r: Runner, args, d: Path, log: Path) -> None:
+    """build.sh recreates the output dir as root inside the container, and
+    build*/ is TRACKED in git: left root-owned, the next forced checkout of the
+    checkout cannot replace those files. Hand the directory back to this user."""
+    if not d.exists() or d.stat().st_uid == os.getuid():
+        return
+    rc, _ = r.run(["docker", "run", "--rm", "--entrypoint", "chown", "-v", f"{d}:/out", args.rust_image_id,
+                   "-R", f"{os.getuid()}:{os.getgid()}", "/out"], log=log, timeout=300)
+    if rc:
+        r.say(f"build: WARNING could not hand {d.name}/ back to uid {os.getuid()} (exit {rc})")
+
+
 def build_firmware(r: Runner, args, images: list[str]) -> tuple[list[dict], dict]:
     steps, firmware = [], {}
     for image in images:
@@ -545,9 +557,10 @@ def build_firmware(r: Runner, args, images: list[str]) -> tuple[list[dict], dict
         steps.append(dict(name=f"build-{image}", kind="build", status="pass" if rc == 0 else "fail",
                           exit_code=rc, duration_s=round(secs, 1), log=str(log.relative_to(r.out))))
         synth_junit(r.out / "junit" / f"build-{image}.xml", f"build-{image}", rc, secs, log)
+        d = ESP / BUILD_DIRS[image]
+        reclaim(r, args, d, log)
         if rc:
             continue
-        d = ESP / BUILD_DIRS[image]
         dest = r.out / "images" / BUILD_DIRS[image]
         dest.mkdir(parents=True, exist_ok=True)
         files = {}

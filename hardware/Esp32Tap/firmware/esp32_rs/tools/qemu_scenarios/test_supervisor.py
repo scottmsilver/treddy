@@ -88,7 +88,8 @@ def test_a_wedged_coach_with_the_belt_moving_does_not_restart(qemu):
     s.wait_guest_uptime_delta(NO_RESTART_WINDOW_S, timeout=180)
 
     assert boots(s) == 1, "the device restarted with the belt moving"
-    assert not [ln for ln in s.lines()[mark:] if "restarting" in ln and "supervisor" in ln]
+    # "belt idle; restarting", not "restarting": the refusal line says "NOT restarting".
+    assert not [ln for ln in s.lines()[mark:] if "with the belt idle; restarting" in ln]
     st, prog = http(s, "GET", "/api/program")
     assert st == 200 and prog["running"] is True, prog
     st, status = http(s, "GET", "/api/status")

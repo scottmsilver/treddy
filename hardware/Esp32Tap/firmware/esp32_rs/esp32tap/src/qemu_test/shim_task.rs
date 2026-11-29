@@ -775,8 +775,12 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
     let mut p = lock(&ctx.program);
     let mut g = lock(&ctx.guarded);
     let three = SpeedTenths::new(30);
-    // exit_http only: whether `control::command` refused the mid-exit write.
+    // exit_http only: whether `control::command` refused the mid-exit write,
+    // and whether a program entry was refused ExitInProgress
+    // (`control::command_program_entry`'s guard; since the hand-back hold no
+    // app path starts a normal exit, so only this pins it).
     let mut mid_exit_refused = false;
+    let mut mid_exit_entry_refused = false;
 
     let setup_ok = match args {
         "entry_http" => {
@@ -808,6 +812,9 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
             // The queued `POST /api/speed 3.0`, through the real path.
             mid_exit_refused = exiting
                 && control::command(&mut g, Surface::Http, three, InclineHalfPct::ZERO, now)
+                    == Err(control::Reject::ExitInProgress);
+            mid_exit_entry_refused = exiting
+                && control::command_program_entry(&mut g, three, InclineHalfPct::ZERO, now)
                     == Err(control::Reject::ExitInProgress);
             // Whatever that answered, put motion on the still-owning identity
             // at the CONTROLLER (test-only), so the Stop below is proven to
@@ -847,7 +854,8 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
     let owner = g.controller.owner();
     qt!(
         "QTOK stop_race kind={} before={} after={} stopped={} speed={} incline={} \
-relay={} tx={} http_owns={} exec_owns={} running={} mid_exit_refused={}",
+relay={} tx={} http_owns={} exec_owns={} running={} mid_exit_refused={} \
+mid_exit_entry_refused={}",
         args,
         before.as_str(),
         g.controller.mode().as_str(),
@@ -859,6 +867,7 @@ relay={} tx={} http_owns={} exec_owns={} running={} mid_exit_refused={}",
         (http.is_some() && owner == http) as u32,
         (exec.is_some() && owner == exec) as u32,
         p.running() as u32,
-        mid_exit_refused as u32
+        mid_exit_refused as u32,
+        mid_exit_entry_refused as u32
     );
 }

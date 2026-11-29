@@ -467,16 +467,20 @@ def wait_requested(stub, path, timeout=90):
         time.sleep(0.05)
 
 
-def assert_belt_left_alone(s, since: int, tx0: int, got):
+def assert_belt_left_alone(s, since: int, tx0: int, got, held: bool = False):
     """The stale call was refused, and nothing moved: the device stayed in
-    Proxy at zero with no new owner and no relay transfer. Every check is a
+    Proxy (or, after a Stop, in the hand-back hold: emulate, K1 closed) at
+    zero with no new owner and no relay transfer. Every check is a
     synchronous read of guest state, taken after the turn was published (the
     coach applies before it publishes)."""
     results = [a["result"] for a in got["actions"]]
     assert STALE in results, got
     st, status = http(s, "GET", "/api/status")
     assert st == 200, status
-    assert status["mode"] == "proxy" and status["relay"] is False, status
+    if held:
+        assert status["mode"] == "emulate" and status["relay"] is True, status
+    else:
+        assert status["mode"] == "proxy" and status["relay"] is False, status
     assert status["speed"] == 0.0, status
     # A guest-observed fact AFTER the publish: one more console frame. Every
     # audit line the turn produced precedes it.
@@ -491,10 +495,10 @@ def test_a_coach_speed_asked_for_before_a_stop_does_not_restart_the_belt(qemu, s
     """Sweep M2 (and finding 19): a deferred coach call outlives the Stop.
 
     The user asks the coach to speed up and, while the model is thinking,
-    presses Stop. The Stop hands the lease back; the reply's `set_speed` then
-    minted a NEW HTTP lease, auto-entered emulate and ramped the belt to 6 mph
-    seconds after the user was told it had stopped. The request predates the
-    Stop, so the Stop wins.
+    presses Stop. The Stop releases the lease (the belt is held at zero in
+    emulate, sweep H4); the reply's `set_speed` then minted a NEW HTTP lease
+    and ramped the belt to 6 mph seconds after the user was told it had
+    stopped. The request predates the Stop, so the Stop wins.
     """
     s = armed(qemu)
     point_at(s, stub, "/held-set-speed")
@@ -509,12 +513,12 @@ def test_a_coach_speed_asked_for_before_a_stop_does_not_restart_the_belt(qemu, s
     n0 = mark(s)
     st, body = http(s, "POST", "/api/program/stop")
     assert st == 200 and body["running"] is False, body
-    s.wait_audit("lease_released", since=n0, timeout=45)
+    s.wait_audit("hold_zero:owner_disconnect", since=n0, timeout=45)
 
     since, tx0 = mark(s), len(s.tx_bytes())
     stub.release.set()
     got = await_reply(s, chat["turn"])
-    assert_belt_left_alone(s, since, tx0, got)
+    assert_belt_left_alone(s, since, tx0, got, held=True)
     s.stop_pacer()
 
 

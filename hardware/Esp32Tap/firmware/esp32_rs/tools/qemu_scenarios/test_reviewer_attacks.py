@@ -676,6 +676,29 @@ def test_e_a_lease_expiry_does_not_latch_a_fault(qemu):
     s.stop_pacer()
 
 
+def test_e_a_console_takeover_release_does_not_latch_a_fault(qemu):
+    """The 3yk regression on the release path that is still a NORMAL relay
+    release after the hand-back hold: a console press while emulating opens
+    K1 (`emergency:console_takeover`). The release-settle window must not
+    false-latch `proxy_feedback_invalid` on that ordinary release."""
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/speed", {"value": 3.0})
+    assert st == 200, body
+    s.wait_tx_contains(WIRE_3, timeout=60)
+    idx0 = s.audit_events()[-1][0]
+
+    s.set_pacer_payload(synth.console_cycle_bytes(20, 0))  # the human presses 2.0
+    s.wait_audit("emergency:console_takeover", since=idx0 + 1, timeout=30)
+    wait_guest_time_delta(s, 3_000_000, timeout=90)  # past the release settle
+    after = status(s)
+    events = [t for i, t in s.audit_events() if i > idx0 and t != "complete_console_frame"]
+    print(f"\nATTACK E-A2: status={after}\n             audit(non-frame)={events[:30]}")
+    assert after["mode"] == "proxy" and after["relay"] is False, after
+    assert "proxy_feedback_invalid" not in events, events
+    assert after["fault"] is False, after
+    s.stop_pacer()
+
+
 def test_e_b_a_welded_relay_stays_latched_until_it_releases_then_reset_clears_it(qemu):
     s = armed(qemu)
     st, body = http(s, "POST", "/api/speed", {"value": 3.0})

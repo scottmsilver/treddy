@@ -142,7 +142,10 @@ def test_start_while_the_console_drives_does_not_take_the_belt(qemu):
     s.wait_tx_contains(WIRE_5, timeout=60)
     op, result = ble_cp(s, OP_STOP_OR_PAUSE, 0x01)
     assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
-    wait_for(s, lambda x: x["mode"] == "proxy", "the controller back in proxy")
+    # The Stop holds the belt at zero (sweep H4); the console press ends it.
+    wait_for(s, lambda x: x["speed"] == 0.0, "the belt held at zero")
+    s.set_pacer_payload(CONSOLE_6MPH)
+    wait_for(s, lambda x: x["mode"] == "proxy", "the console press ending the hold")
 
     n0, tx0 = console_drives_at_6mph(s)
     op, result = ble_cp(s, OP_START_OR_RESUME)
@@ -225,8 +228,8 @@ def test_a_stop_on_a_manual_run_hands_the_belt_back(qemu):
         wait_for_ws(
             s,
             ws,
-            lambda x: x["mode"] == "proxy" and x["speed"] == 0.0,
-            "the belt handed back after a BLE stop",
+            lambda x: x["mode"] == "emulate" and x["relay"] is True and x["speed"] == 0.0,
+            "the belt held at zero after a BLE stop (sweep H4)",
         )
         events = non_frame_events(s, n0)
         assert not [e for e in events if "lease_expired" in e], (
@@ -269,7 +272,7 @@ def test_an_ftms_only_run_keeps_its_belt_while_the_link_is_up(qemu):
 
 
 def test_a_ble_drop_stops_a_ble_commanded_belt_even_with_the_app_open(qemu):
-    """PLAN: BLE manual, BLE drop -> zero + Proxy. An idle tablet on /ws must
+    """PLAN: BLE manual, BLE drop -> zero + hold. An idle tablet on /ws must
     not keep a belt alive that a phone on Bluetooth commanded and then left."""
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
@@ -284,8 +287,8 @@ def test_a_ble_drop_stops_a_ble_commanded_belt_even_with_the_app_open(qemu):
         wait_for_ws(
             s,
             ws,
-            lambda x: x["mode"] == "proxy" and x["speed"] == 0.0,
-            "the belt stopped by the BLE drop",
+            lambda x: x["mode"] == "emulate" and x["relay"] is True and x["speed"] == 0.0,
+            "the belt held at zero by the BLE drop (sweep H4)",
             timeout=15,
         )
         events = non_frame_events(s, n0)
@@ -309,8 +312,9 @@ def test_the_app_does_not_renew_a_ble_commanded_lease(qemu):
 
         settle(s, ws, delta_us=8_000_000, timeout=90)
         events = non_frame_events(s, n0)
-        assert [e for e in events if "lease_expired" in e], events[:40]
-        assert status(s)["mode"] == "proxy"
+        assert "hold_zero:lease_expired" in events, events[:40]
+        st = status(s)
+        assert st["mode"] == "emulate" and st["speed"] == 0.0, st
     s.stop_pacer()
 
 

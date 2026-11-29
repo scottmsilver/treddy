@@ -199,6 +199,7 @@ def test_a_stop_during_a_normal_exit_zeroes_motion_accepted_mid_exit(qemu):
     print("\nexit_http:", r)
     assert r["before"] == "EXIT_WAIT_GAP", r
     assert r["mid_exit_refused"] == "1", f"a motion command was accepted mid-exit: {r}"
+    assert r["mid_exit_entry_refused"] == "1", f"a program entry was not refused mid-exit: {r}"
     assert r["stopped"] == "1", f"Stop reported failure in an exit phase: {r}"
     assert r["speed"] == "0" and r["incline"] == "0", f"Stop left motion commanded: {r}"
     after = wait_mode(s, "proxy")
@@ -249,7 +250,8 @@ def test_ws_does_not_renew_a_lease_a_ble_peer_took(qemu):
         after = status(s)
     print("\nBLE lease, app on /ws:", after, events[:30])
     assert "owner_heartbeat" not in events, "/ws renewed a lease the BLE peer took"
-    assert "emergency:lease_expired" in events, events
+    # Expiry while emulating is the hand-back hold (sweep H4), not a hand-back.
+    assert "hold_zero:lease_expired" in events, events
     assert after["speed"] == 0.0, after
     s.stop_pacer()
 
@@ -290,7 +292,7 @@ def test_ws_still_renews_the_apps_own_manual_lease(qemu):
         wait_guest(s, 8_000_000, ws=ws)
         events = texts_since(s, idx0)
         after = status(s)
-    assert "emergency:lease_expired" not in events, events
+    assert not [e for e in events if "lease_expired" in e], events
     assert after["mode"] == "emulate" and after["speed"] == 3.0, after
     st, body = http(s, "POST", "/api/program/stop")
     assert st == 200, body
@@ -323,7 +325,7 @@ def test_a_refused_ble_write_does_not_cost_the_app_its_renewal(qemu):
         op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x90, 0x01)  # 40.0 %
         assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_INVALID_PARAM)
         events, after = _lease_over_8s(s, ws)
-    assert "emergency:lease_expired" not in events, events[:30]
+    assert not [e for e in events if "lease_expired" in e], events[:30]
     assert after["mode"] == "emulate" and after["speed"] == 3.0, after
     st, body = http(s, "POST", "/api/program/stop")
     assert st == 200, body
@@ -342,8 +344,8 @@ def test_an_accepted_ble_write_takes_the_lease_off_ws_renewal(qemu):
         op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x14, 0x00)  # 2.0 %
         assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_SUCCESS)
         events, after = _lease_over_8s(s, ws)
-    assert "emergency:lease_expired" in events, events[:30]
-    assert after["speed"] == 0.0, after
+    assert "hold_zero:lease_expired" in events, events[:30]
+    assert after["speed"] == 0.0 and after["mode"] == "emulate", after
     s.stop_pacer()
 
 
@@ -360,7 +362,7 @@ def test_an_accepted_app_command_puts_a_ble_lease_back_on_ws_renewal(qemu):
         assert st == 200, body
         s.wait_tx_contains(WIRE_4, timeout=60)
         events, after = _lease_over_8s(s, ws)
-    assert "emergency:lease_expired" not in events, events[:30]
+    assert not [e for e in events if "lease_expired" in e], events[:30]
     assert after["mode"] == "emulate" and after["speed"] == 4.0, after
     st, body = http(s, "POST", "/api/program/stop")
     assert st == 200, body
@@ -389,8 +391,10 @@ def test_ble_stop_from_idle_proxy_takes_nothing(qemu):
     s.stop_pacer()
 
 
-def test_ble_stop_of_a_manual_run_hands_the_lease_back(qemu):
-    """A BLE Stop of a BLE-commanded run zeroes AND releases (no deadman wait)."""
+def test_ble_stop_of_a_manual_run_holds_at_zero_and_frees_the_lease(qemu):
+    """A BLE Stop of a BLE-commanded run zeroes AND releases the lease (no
+    deadman wait). The belt is held at zero in emulate, not handed back to the
+    console's stale setpoint (sweep H4); the freed lease lets a program start."""
     s = armed(qemu)
     op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH_3)
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
@@ -398,10 +402,14 @@ def test_ble_stop_of_a_manual_run_hands_the_lease_back(qemu):
     idx0 = next_index(s)
     op, result = ble_cp(s, OP_STOP_OR_PAUSE, 0x01)
     assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
-    s.wait_audit("lease_released", since=idx0, timeout=30)
+    s.wait_audit("hold_zero:owner_disconnect", since=idx0, timeout=30)
     events = texts_since(s, idx0)
     print("\nBLE stop of a manual run:", events[:30])
-    assert "emergency:lease_expired" not in events, events
-    after = wait_mode(s, "proxy")
-    assert after["speed"] == 0.0 and after["relay"] is False, after
+    assert not [e for e in events if "lease_expired" in e], events
+    after = status(s)
+    assert after["speed"] == 0.0 and after["mode"] == "emulate" and after["relay"] is True, after
+    st, body = http(s, "POST", "/api/program/start", ONE_INTERVAL)
+    assert st == 200 and body.get("running") is True, (st, body)
+    st, body = http(s, "POST", "/api/program/stop")
+    assert st == 200, body
     s.stop_pacer()

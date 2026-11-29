@@ -565,7 +565,13 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
     // The previous tick's belt speed and safety counters, for `safety_cut`.
     let mut prev_speed = 0i32;
     let mut prev_paused = false;
-    let mut prev_crit = lock(&ctx.guarded).controller.critical_event_count();
+    // One past the newest critical event already seen, by controller event index.
+    let mut crit_next: u64 = lock(&ctx.guarded)
+        .controller
+        .critical_events()
+        .map(|(i, _)| i + 1)
+        .max()
+        .unwrap_or(0);
 
     loop {
         wdt::feed();
@@ -622,20 +628,28 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             )
         };
         let now = ctx.clock.now();
-        let (speed_tenths, incline_half, crit, fault) = {
+        let (speed_tenths, incline_half, safety_recorded, fault) = {
             let g = lock(&ctx.guarded);
+            // Critical records NEW since the last tick, other than the owner
+            // handing the belt back on purpose (`metrics::is_owner_release`).
+            let mut recorded = false;
+            for (idx, text) in g.controller.critical_events() {
+                if idx >= crit_next {
+                    recorded |= !metrics::is_owner_release(text);
+                    crit_next = crit_next.max(idx + 1);
+                }
+            }
             (
                 g.controller.speed_tenths().get(),
                 g.controller.incline_half_percent().get(),
-                g.controller.critical_event_count(),
+                recorded,
                 g.controller.fault_latched(),
             )
         };
         let dt_ms = ((now - last_now).get() / 1000).clamp(0, u32::MAX as i64) as u32;
         last_now = now;
-        let cut = metrics::safety_cut(prev_speed, speed_tenths, crit != prev_crit, fault);
+        let cut = metrics::safety_cut(prev_speed, speed_tenths, safety_recorded, fault);
         prev_speed = speed_tenths;
-        prev_crit = crit;
 
         let moving = speed_tenths > 0;
         // ONE session across a user pause and a hold at zero.

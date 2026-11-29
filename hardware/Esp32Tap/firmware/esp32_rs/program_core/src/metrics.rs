@@ -139,28 +139,36 @@ pub const fn session_live(moving: bool, running: bool) -> bool {
     moving || running
 }
 
+/// The event text the safety controller records when the OWNER hands the belt
+/// back on purpose: a Stop, the end of a program, a pause that releases it
+/// (`lose_owner("owner_disconnect")` while emulating). It is a CRITICAL record
+/// like the emergencies are, so the count alone cannot tell the two apart; the
+/// text can. Anything else the controller records as critical (`emergency:*`,
+/// `hold_zero:lease_expired`, `entry_abort:*`, `proxy_feedback_invalid`,
+/// `fault_cleared`) is the safety side acting.
+pub fn is_owner_release(critical_text: &str) -> bool {
+    critical_text == "hold_zero:owner_disconnect"
+}
+
 /// Did the SAFETY side, rather than the user, cut the belt this tick?
 ///
 /// The Pi ends a session `disconnect` when its client goes away. This device's
 /// equivalent is the owner going away under a moving belt: a latched fault,
-/// stale console, emergency stop or lease loss. Those show up as the safety
-/// controller's critical-event count moving while the belt drops to zero (or a
-/// fault being latched).
+/// stale console, emergency stop or lease loss. `safety_recorded` is whether
+/// the controller recorded a critical event this tick that is NOT an
+/// [`is_owner_release`]; with the belt dropping to zero, that is a cut.
 ///
-/// THE USER-STOP COUNT IS DELIBERATELY NOT A VETO. The program machinery
-/// answers an emergency by releasing the belt, which moves the stop count in
-/// the same sampling window as the safety record (QEMU: a stale console under
-/// a running program was recorded `user_stop` while that count vetoed). A plain
-/// user Stop records NO critical event ("a normal-exit Stop records no
-/// emergency", `control::StopEpoch`), so the critical count alone separates the
-/// two.
+/// Neither the critical-event COUNT nor the user-stop count can be the test:
+/// QEMU showed a plain Stop moves the critical count (`hold_zero:
+/// owner_disconnect`) and a stale console under a program moves the stop
+/// count (the program releases the belt in the same window).
 pub const fn safety_cut(
     prev_speed_tenths: i32,
     speed_tenths: i32,
-    safety_moved: bool,
+    safety_recorded: bool,
     fault_latched: bool,
 ) -> bool {
-    fault_latched || (safety_moved && prev_speed_tenths > 0 && speed_tenths <= 0)
+    fault_latched || (safety_recorded && prev_speed_tenths > 0 && speed_tenths <= 0)
 }
 
 /// The end reason of a session that just stopped being live.
@@ -271,6 +279,21 @@ mod tests {
         assert!(session_live(false, true));
         assert!(session_live(true, false));
         assert!(!session_live(false, false));
+    }
+
+    #[test]
+    fn only_the_owner_release_text_is_not_a_safety_event() {
+        assert!(is_owner_release("hold_zero:owner_disconnect"));
+        for t in [
+            "emergency:console_stale",
+            "emergency:owner_disconnect",
+            "hold_zero:lease_expired",
+            "entry_abort:no_gap",
+            "proxy_feedback_invalid",
+            "fault_cleared",
+        ] {
+            assert!(!is_owner_release(t), "{t}");
+        }
     }
 
     #[test]

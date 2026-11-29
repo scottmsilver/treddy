@@ -720,6 +720,71 @@ def test_zero_then_motion_start_may_continue_through_legitimate_entry_phase(qemu
     s.stop_pacer()
 
 
+def _next_audit(s) -> int:
+    events = s.audit_events()
+    return events[-1][0] + 1 if events else 0
+
+
+def _verb_after_non_console_safety_stop(qemu, verb: str):
+    """Sweep L2: a safety stop that is NOT a console takeover leaves the sticky
+    inhibit clear until the executor's next 1 s tick notices the lost lease.
+
+    `executor_hold` freezes that tick WITHOUT setting the inhibit (unlike
+    `executor_inhibit 1`, which closes exactly the window under test), so the
+    window is deterministic rather than a <=1 s race.
+    """
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 200 and body["running"] is True, body
+    s.wait_tx_contains(WIRE[1.0], timeout=60)
+
+    s.cmd_ok("QT executor_hold 1")
+    s.cmd_ok("QT tread 0")
+    s.wait_audit("emergency:tread_not_ok", timeout=30)
+    s.cmd_ok("QT tread 1")
+    s.wait_audit("complete_console_frame", since=_next_audit(s), timeout=30)
+    before = s.cmd_ok("QT program_owner")
+    assert "owns=0" in before, before
+    assert prog(s)["paused"] is False, "the tick ran; the window is already closed"
+
+    since, tx0 = _next_audit(s), len(s.tx_bytes())
+    http(s, "POST", f"/api/program/{verb}")
+
+    # Synchronous guest state: the handler has returned, so any acquisition it
+    # made is already visible here.
+    owner = s.cmd_ok("QT program_owner")
+    assert "owns=0" in owner, (
+        f"/api/program/{verb} minted a NEW executor lease after a tread_not_ok "
+        f"stop, with no explicit Start/Resume: {owner}"
+    )
+    st, status = http(s, "GET", "/api/status")
+    assert status["mode"] == "proxy" and status["relay"] is False, status
+    s.wait_audit("complete_console_frame", since=_next_audit(s), timeout=30)
+    after = [t for i, t in s.audit_events() if i >= since]
+    assert not any(t.startswith("lease_acquired:EXECUTOR") for t in after), after
+    assert "relay_cmd_on" not in after and "tx_enable_on" not in after, after
+    assert WIRE[4.0] not in s.tx_bytes()[tx0:]
+
+    # Release the tick: it now sees the loss and pauses for an explicit resume.
+    s.cmd_ok("QT executor_hold 0")
+    if verb != "stop":
+        wait_for(s, lambda p: p["paused"] is True, "the safety pause after the hold")
+    s.stop_pacer()
+
+
+def test_skip_after_a_non_console_safety_stop_does_not_reacquire_the_belt(qemu):
+    """Skip would command the NEXT interval's speed: the belt restarted at
+    4 mph after a TREAD_OK dip, and the program then carried on unattended
+    under a NoDeadline lease, never safety-paused."""
+    _verb_after_non_console_safety_stop(qemu, "skip")
+
+
+def test_stop_after_a_non_console_safety_stop_does_not_start_a_relay_transfer(qemu):
+    """Stop's zero plan minted a lease and started a relay transfer at 0 mph
+    for a belt this device no longer drives."""
+    _verb_after_non_console_safety_stop(qemu, "stop")
+
+
 def test_repeated_manual_commands_do_not_cycle_the_relay(qemu):
     """Regression: the per-request identity mint was a relay cycle per request.
 

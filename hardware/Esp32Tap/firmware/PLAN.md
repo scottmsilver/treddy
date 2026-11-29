@@ -279,6 +279,25 @@ client never becomes a second liveness authority. The three-hour no-change
 policy remains separately testable, but it cannot extend a four-second manual
 lease.
 
+Deferred commands carry a **stop epoch** (application tier,
+`control::stop_epoch`; not a `SafetyController` operation). It advances on
+every operator Stop or reset (`control::stop_belt`), on every hand-back of an
+owned belt (`control::release`: a program stopped, completed or replaced), and
+on every critical
+controller record (`emergency:<reason>` from any path, including
+`console_takeover`, plus `entry_abort:no_gap`, `proxy_feedback_invalid` and
+`fault_cleared`). A coach turn is stamped with the epoch when `POST /api/chat`
+accepts it; when its reply is applied, any action that could move the belt,
+take the relay or re-arm a program (`set_speed`, `set_incline`,
+`start_workout`, `resume_program`, `skip_interval`) is dropped if the epoch has
+moved, checked under the same guarded hold as the command, after due safety
+deadlines have been advanced (Start/Resume through an entry fence checked
+inside the entry). Stop, pause, extend and
+generate always run. With a fault latched, the controller's own refusal is
+reported instead. Separately, an ordinary executor command never mints a new
+executor generation: once the executor has lost its lease to any cause, only
+an explicit Start/Resume may acquire again.
+
 ### Console freshness and physical STOP limitation
 
 Freshness is the monotonic timestamp of the newest **complete, valid, fully

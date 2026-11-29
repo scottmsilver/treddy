@@ -165,6 +165,95 @@ pub enum Reject {
     ProxyOnly,
 }
 
+/// The STOP EPOCH: what a DEFERRED command is checked against before it may
+/// move the belt (safety sweep M2/L2).
+///
+/// A coach turn is accepted by `POST /api/chat` and applied seconds later, up
+/// to its 45 s budget, on another task. Whatever the user did in between — a
+/// Stop, a reset, a console takeover — is more recent and more authoritative
+/// than the request. Without this the reply's `set_speed` minted a fresh HTTP
+/// lease and auto-entered emulate after the Stop, and its `resume_program`
+/// cleared the sticky executor inhibit a takeover had set.
+///
+/// Two counters, both read under the safety lock:
+///  * `stop_events` — every [`stop_belt`] (`POST /api/program/stop`,
+///    `POST /api/reset`, the coach's own `stop_treadmill`) and every
+///    [`release`] that hands an owned belt back (a program stopped, completed
+///    or replaced, including the BLE Control Point's program Stop). A
+///    normal-exit Stop records no emergency, so it needs its own count.
+///  * `safety_records` — `SafetyController::critical_event_count()`: every
+///    `emergency:<reason>` from every path (console takeover, TREAD_OK loss,
+///    stale console, lease expiry, transfer faults, reset-class stops), plus
+///    `entry_abort:no_gap`, `proxy_feedback_invalid` and `fault_cleared`.
+///    Reading the controller's existing count keeps this out of the
+///    differentially compared core and needs no hook in the serial engine.
+///
+/// It only ever moves forward, and "moved" is all anyone asks: equality.
+/// A latched fault can re-log its record on every 5 ms sample, which moves
+/// the epoch continually — harmless, because the controller then refuses all
+/// motion anyway; callers that phrase the refusal check `fault_latched()`
+/// first so the user hears the controller's answer, not "stale".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StopEpoch {
+    stop_events: u64,
+    safety_records: u64,
+}
+
+impl StopEpoch {
+    /// Placeholder for a static initialiser; never compared as a real epoch.
+    pub const BOOT: StopEpoch = StopEpoch {
+        stop_events: 0,
+        safety_records: 0,
+    };
+}
+
+/// The device's stop epoch right now.
+pub fn stop_epoch(g: &Guarded) -> StopEpoch {
+    StopEpoch {
+        stop_events: g.stop_events,
+        safety_records: g.controller.critical_event_count(),
+    }
+}
+
+/// The stop epoch after every DUE safety deadline has been advanced.
+///
+/// `acquire` and `command_motion` advance due deadlines themselves before
+/// they act (N7), so an epoch read without this could be compared, pass, and
+/// then move inside the very call it was meant to guard — a lease expiry or an
+/// entry-gap timeout fired by the acquisition, immediately followed by a new
+/// grant. Advancing first puts that emergency on the right side of the check.
+pub fn stop_epoch_after_due(g: &mut Guarded, now: Micros) -> StopEpoch {
+    g.controller.tick(now);
+    // A deadline that fired may have stopped the belt: the outputs follow the
+    // controller here exactly as they do after every command.
+    g.apply_outputs();
+    stop_epoch(g)
+}
+
+/// Require the NEXT program entry to happen in `accepted`.
+///
+/// A deferred Start/Resume cannot hold the safety lock across
+/// `start_transaction`/`resume_transaction` (they take it themselves), so it
+/// arms this fence instead and the entry checks it inside its own guarded
+/// hold — atomic with the acquisition, with no window for a takeover between
+/// the check and the relay. The caller MUST hold the program lock from arming
+/// to [`clear_program_entry_fence`]: every program entry needs that lock, so
+/// no other entry can consume the fence.
+pub fn fence_program_entry(g: &mut Guarded, accepted: StopEpoch) {
+    g.program_entry_fence = Some(accepted);
+}
+
+/// Disarm the fence (a refusal before [`command_program_entry`] leaves it
+/// armed) and return whether IT refused the entry.
+///
+/// The fence's own verdict, not a second epoch comparison afterwards: a
+/// refused entry rolls back through `disconnect`, which records
+/// `emergency:owner_disconnect` and so moves the epoch itself.
+pub fn clear_program_entry_fence(g: &mut Guarded) -> bool {
+    g.program_entry_fence = None;
+    core::mem::take(&mut g.program_entry_fence_tripped)
+}
+
 fn owner_mut(g: &mut Guarded, surface: Surface) -> &mut Owner {
     match surface {
         Surface::Http => &mut g.http_owner,
@@ -196,6 +285,20 @@ fn hold_lease(
         if g.controller.owner() == Some(id) {
             return Ok(id);
         }
+    }
+
+    // ONLY START/RESUME MAY MINT AN EXECUTOR GENERATION (sweep L2). The
+    // executor's lease is `NoDeadline` and is lost only to a safety stop, a
+    // takeover or a release. Only the console takeover sets the sticky
+    // inhibit at once; after TREAD_OK loss or a stale console it stays clear
+    // until the next 1 s tick notices, and in that window a Skip minted a new
+    // generation and restarted the belt at the next interval (a Stop or Pause
+    // started a relay transfer at 0 mph). An ordinary executor command that
+    // no longer owns the lease is therefore one minted under an older epoch:
+    // refused, with the explicit-resume answer the tick would give a second
+    // later.
+    if surface == Surface::Executor && !allow_inhibited_executor {
+        return Err(Reject::ExecutorInhibited);
     }
 
     let (transport, handle) = surface.base();
@@ -336,6 +439,17 @@ pub fn command_program_entry(
         SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback
     ) {
         return Err(Reject::ExitInProgress);
+    }
+    // A DEFERRED entry (the coach) must still be in the epoch it was asked
+    // for. Consumed by the first entry command; checked before `hold_lease`,
+    // so a stale entry takes no lease and never touches the relay. With a
+    // fault latched the entry is refused below by the controller itself, for
+    // its own reason (see `StopEpoch` on why the epoch moves then).
+    if let Some(accepted) = g.program_entry_fence.take() {
+        if stop_epoch_after_due(g, now) != accepted && !g.controller.fault_latched() {
+            g.program_entry_fence_tripped = true;
+            return Err(Reject::Refused);
+        }
     }
     let id = hold_lease(g, Surface::Executor, now, true)?;
     command_as(g, Surface::Executor, &id, speed, incline, now)
@@ -563,6 +677,9 @@ pub fn release(g: &mut Guarded, surface: Surface, now: Micros) -> bool {
     if g.controller.owner() != Some(id) {
         return false;
     }
+    // Handing an owned belt back is a stop for every deferred command accepted
+    // before it ([`StopEpoch`]).
+    g.stop_events = g.stop_events.wrapping_add(1);
     let released = match g.controller.mode() {
         // `request_normal_exit` refuses when not Emulating, and there is no
         // other non-emergency way to drop a lease. In Proxy the "emergency" is
@@ -662,6 +779,9 @@ pub fn reassert(
 /// Proxy, where the console drives the motor), so a caller can tell the user
 /// what actually happened instead of what was asked for.
 pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
+    // A Stop makes every deferred command accepted before it stale
+    // ([`StopEpoch`]), whether or not anything was moving.
+    g.stop_events = g.stop_events.wrapping_add(1);
     // Only a surface that OWNS the belt right now is touched. Commanding as a
     // surface that does not own it would mint a fresh generation against a
     // lease somebody else holds — churn, an audit line, and no effect.

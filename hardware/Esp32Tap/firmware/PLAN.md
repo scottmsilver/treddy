@@ -236,6 +236,31 @@ closed), an exit in flight is left to finish, and a Stop from Proxy never
 takes the lease or starts a transfer. A Stop that leaves motion commanded
 never reports success (HTTP 409, FTMS result FAILED).
 
+In the firmware the app (HTTP, coach) and an FTMS Control Point share ONE
+manual owner identity, so the two never supersede each other mid-stride
+(`ble::ftms::apply`). Liveness follows the transport whose command the
+controller accepted last (`control::command_ble`, safety sweep R3/M4):
+
+* app last: `/ws` renews it, as above; a BLE drop has no effect;
+* BLE last: the BLE task renews it once a second while the FTMS peer is
+  connected (`control::keep_ble_lease`); `/ws` does not; a GAP disconnect or a
+  host reset stops the belt exactly as an FTMS Stop does
+  (`control::ble_link_lost` -> `control::stop_belt`). A stalled BLE task stops
+  renewing and the 4 s deadline fires. BLE does not renew a lease that sits in
+  Proxy (a refused entry), and a freshly minted lease answers to the transport
+  that minted it even when its command is refused. Only the tracked FTMS
+  peripheral connection may write the Control Point. Open limit: a NimBLE host
+  task that stalls without a reset leaves the cached connection renewing.
+
+An FTMS Stop is `ProgramState::stop` plus `control::stop_belt`, the same as
+`POST /api/program/stop`; with nothing owning the belt it touches nothing (no
+lease, no relay transfer). A SetTargetInclination or Start/Resume written in
+Proxy is refused ("operation failed") without asking the controller: the device
+decodes no bus speed, so the speed it would carry into the entry is unknown,
+not zero. A SetTargetSpeed in Proxy enters with incline zero. During a gap-safe
+exit every Control Point motion is refused. Start/Resume re-commands the current
+motion; there is no remembered resume speed.
+
 Every public operation carrying a monotonic timestamp advances all due lease,
 console-freshness, and transition deadlines before it may consume or mutate
 state. A command or reentrant request at an exact deadline loses to that

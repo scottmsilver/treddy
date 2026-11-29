@@ -569,9 +569,11 @@ fn a_descent_flattens_the_belt_rather_than_leaving_it_on_the_last_hill() {
     let now = BeltNow {
         speed: SpeedTenths::new(60),
         incline: InclineHalfPct::new(16), // 8.0%
-        resume_speed: SpeedTenths::new(60),
+        driver: Driver::Device,
     };
-    let (speed, incline) = motion_for(effect, now).expect("commands motion");
+    let (speed, incline) = motion_for(effect, now)
+        .expect("not refused")
+        .expect("commands motion");
     // Speed carries through untouched; the grade flattens rather than sticking.
     assert_eq!(speed, SpeedTenths::new(60));
     assert_eq!(incline, InclineHalfPct::ZERO);
@@ -799,11 +801,17 @@ fn alive_speed_is_half_a_kilometre_per_hour() {
 fn request_control_never_touches_the_belt() {
     let effect = effect_of(ControlCommand::RequestControl);
     assert_eq!(effect, CpEffect::AckOnly);
-    assert_eq!(
-        motion_for(effect, BeltNow::default()),
-        None,
-        "AckOnly must not command motion — doing so would take the lease"
-    );
+    for driver in [Driver::Console, Driver::Device, Driver::Exiting] {
+        let now = BeltNow {
+            driver,
+            ..BeltNow::default()
+        };
+        assert_eq!(
+            motion_for(effect, now),
+            Ok(None),
+            "AckOnly must not command motion — doing so would take the lease"
+        );
+    }
 }
 
 #[test]
@@ -815,11 +823,11 @@ fn set_speed_converts_to_belt_units_and_preserves_incline() {
     let now = BeltNow {
         speed: SpeedTenths::new(10),
         incline: InclineHalfPct::new(6),
-        resume_speed: SpeedTenths::new(10),
+        driver: Driver::Device,
     };
     assert_eq!(
         motion_for(effect, now),
-        Some((SpeedTenths::new(30), InclineHalfPct::new(6))),
+        Ok(Some((SpeedTenths::new(30), InclineHalfPct::new(6)))),
         "a speed write must not disturb the incline"
     );
 }
@@ -832,26 +840,136 @@ fn set_incline_converts_to_belt_units_and_preserves_speed() {
     let now = BeltNow {
         speed: SpeedTenths::new(35),
         incline: InclineHalfPct::new(2),
-        resume_speed: SpeedTenths::new(35),
+        driver: Driver::Device,
     };
     assert_eq!(
         motion_for(effect, now),
-        Some((SpeedTenths::new(35), InclineHalfPct::new(10))),
+        Ok(Some((SpeedTenths::new(35), InclineHalfPct::new(10)))),
         "an incline write must not disturb the speed"
     );
 }
 
 #[test]
-fn start_resumes_the_retained_target_not_the_current_speed() {
-    let now = BeltNow {
-        speed: SpeedTenths::ZERO,
-        incline: InclineHalfPct::new(4),
-        resume_speed: SpeedTenths::new(45),
+fn start_while_driving_recommands_the_current_motion_and_nothing_remembered() {
+    // Safety sweep M6: a process-wide "last non-zero BLE speed" made an FTMS
+    // Start jump a belt at zero to an earlier session's speed. A Start now
+    // asks for exactly what the belt is commanded to do already, which is
+    // also what the Pi did (its `send_start` is `emulate:true`, entered at
+    // zero). There is no remembered speed left to carry.
+    for (speed, incline) in [(0, 4), (30, 0), (45, 12)] {
+        let now = BeltNow {
+            speed: SpeedTenths::new(speed),
+            incline: InclineHalfPct::new(incline),
+            driver: Driver::Device,
+        };
+        assert_eq!(
+            motion_for(effect_of(ControlCommand::StartOrResume), now),
+            Ok(Some((SpeedTenths::new(speed), InclineHalfPct::new(incline)))),
+            "speed {speed} incline {incline}"
+        );
+    }
+}
+
+// --- While the CONSOLE drives the belt (safety sweep H5, R6) ---------------
+//
+// In Proxy the console drives the motor, and this device decodes no bus speed:
+// what the controller holds is its own commanded value, zero there. An axis
+// carried from it is therefore UNKNOWN, not zero. Carrying it anyway turned a
+// Kinomap grade change at 6 mph into an emulate entry at speed 0 under the
+// runner.
+
+const CONSOLE: BeltNow = BeltNow {
+    speed: SpeedTenths::ZERO,
+    incline: InclineHalfPct::ZERO,
+    driver: Driver::Console,
+};
+
+#[test]
+fn an_incline_write_from_proxy_is_refused_rather_than_carrying_speed_zero() {
+    for tenths in [0i16, 50, 150, -100] {
+        assert_eq!(
+            motion_for(effect_of(ControlCommand::SetTargetInclination(tenths)), CONSOLE),
+            Err(CpReject::ConsoleDriving),
+            "SetTargetInclination({tenths})"
+        );
+    }
+}
+
+#[test]
+fn a_start_from_proxy_is_refused() {
+    assert_eq!(
+        motion_for(effect_of(ControlCommand::StartOrResume), CONSOLE),
+        Err(CpReject::ConsoleDriving)
+    );
+}
+
+#[test]
+fn a_speed_write_from_proxy_takes_the_belt_at_incline_zero() {
+    // The speed write is the one way an FTMS client takes the belt, so it is
+    // NOT refused: its own axis is explicit. The carried incline is unknown
+    // too, so it is the controller's entry value (zero) and never whatever the
+    // device last held, even if a stale value were still there.
+    let stale = BeltNow {
+        speed: SpeedTenths::new(40),
+        incline: InclineHalfPct::new(12),
+        driver: Driver::Console,
     };
     assert_eq!(
-        motion_for(effect_of(ControlCommand::StartOrResume), now),
-        Some((SpeedTenths::new(45), InclineHalfPct::new(4)))
+        motion_for(effect_of(ControlCommand::SetTargetSpeed(483)), stale),
+        Ok(Some((SpeedTenths::new(30), InclineHalfPct::ZERO)))
     );
+}
+
+#[test]
+fn stop_and_request_control_are_answered_from_proxy() {
+    assert_eq!(
+        motion_for(effect_of(ControlCommand::StopOrPause(1)), CONSOLE),
+        Ok(Some((SpeedTenths::ZERO, InclineHalfPct::ZERO)))
+    );
+    assert_eq!(
+        motion_for(effect_of(ControlCommand::RequestControl), CONSOLE),
+        Ok(None)
+    );
+}
+
+#[test]
+fn no_motion_is_accepted_while_an_exit_is_in_flight() {
+    // Codex review of the H5 fix: the exit phases were counted as "driving",
+    // so a BLE speed write during ExitWaitGap was accepted, outlived the exit
+    // as the controller's retained target, and a later incline-only command
+    // from Proxy carried it into a fresh entry. A gap-safe exit is a Stop in
+    // progress; nothing may be queued behind it.
+    let exiting = BeltNow {
+        speed: SpeedTenths::ZERO,
+        incline: InclineHalfPct::new(4),
+        driver: Driver::Exiting,
+    };
+    for cmd in [
+        ControlCommand::SetTargetSpeed(805),
+        ControlCommand::SetTargetInclination(50),
+        ControlCommand::StartOrResume,
+    ] {
+        assert_eq!(
+            motion_for(effect_of(cmd), exiting),
+            Err(CpReject::ExitInProgress),
+            "{cmd:?}"
+        );
+    }
+    assert_eq!(
+        motion_for(effect_of(ControlCommand::StopOrPause(1)), exiting),
+        Ok(Some((SpeedTenths::ZERO, InclineHalfPct::ZERO)))
+    );
+    assert_eq!(
+        motion_for(effect_of(ControlCommand::RequestControl), exiting),
+        Ok(None)
+    );
+    assert_eq!(result_for_reject(CpReject::ExitInProgress), RESULT_FAILED);
+}
+
+#[test]
+fn console_driving_is_reported_as_failed() {
+    // A well-formed write the machine will not act on right now.
+    assert_eq!(result_for_reject(CpReject::ConsoleDriving), RESULT_FAILED);
 }
 
 #[test]
@@ -859,14 +977,14 @@ fn stop_zeroes_both_axes_whatever_the_parameter() {
     let now = BeltNow {
         speed: SpeedTenths::new(70),
         incline: InclineHalfPct::new(20),
-        resume_speed: SpeedTenths::new(70),
+        driver: Driver::Device,
     };
     // 1 = stop, 2 = pause. There is no paused state below the application
     // tier, and a "pause" that left the belt running is the dangerous reading.
     for param in [1u8, 2, 0, 255] {
         assert_eq!(
             motion_for(effect_of(ControlCommand::StopOrPause(param)), now),
-            Some((SpeedTenths::ZERO, InclineHalfPct::ZERO)),
+            Ok(Some((SpeedTenths::ZERO, InclineHalfPct::ZERO))),
             "param {param}"
         );
     }
@@ -903,25 +1021,46 @@ fn a_lease_conflict_is_reported_as_failed_not_invalid() {
 fn every_parseable_write_has_an_effect_and_bounded_motion() {
     // Totality over the untrusted domain: no Control Point write can parse and
     // then fall through unhandled, and none produces motion outside i32.
-    let now = BeltNow {
-        speed: SpeedTenths::new(20),
-        incline: InclineHalfPct::new(4),
-        resume_speed: SpeedTenths::new(20),
-    };
-    for b0 in 0u8..=255 {
-        for b1 in [0u8, 1, 2, 0x7F, 0x80, 0xFF] {
-            for b2 in [0u8, 0x7F, 0x80, 0xFF] {
-                let Some(cmd) = parse_control_point(&[b0, b1, b2]) else {
-                    continue;
-                };
-                let effect = effect_of(cmd);
-                match motion_for(effect, now) {
-                    None => assert_eq!(effect, CpEffect::AckOnly),
-                    Some((s, i)) => {
-                        // Bounded by construction: both conversions are total
-                        // over the u16/i16 domain a write can carry.
-                        assert!(s.get().abs() <= 4074, "speed {} tenths", s.get());
-                        assert!(i.get().abs() <= 6554, "incline {} half-pct", i.get());
+    for driver in [Driver::Device, Driver::Console, Driver::Exiting] {
+        let now = BeltNow {
+            speed: SpeedTenths::new(20),
+            incline: InclineHalfPct::new(4),
+            driver,
+        };
+        for b0 in 0u8..=255 {
+            for b1 in [0u8, 1, 2, 0x7F, 0x80, 0xFF] {
+                for b2 in [0u8, 0x7F, 0x80, 0xFF] {
+                    let Some(cmd) = parse_control_point(&[b0, b1, b2]) else {
+                        continue;
+                    };
+                    let effect = effect_of(cmd);
+                    match motion_for(effect, now) {
+                        Ok(None) => assert_eq!(effect, CpEffect::AckOnly),
+                        Ok(Some((s, i))) => {
+                            // Bounded by construction: both conversions are
+                            // total over the u16/i16 domain a write can carry.
+                            assert!(s.get().abs() <= 4074, "speed {} tenths", s.get());
+                            assert!(i.get().abs() <= 6554, "incline {} half-pct", i.get());
+                        }
+                        // In Proxy only the two effects that carry the unknown
+                        // speed; during an exit every motion; never Stop/Ack.
+                        Err(r) => match driver {
+                            Driver::Device => panic!("{effect:?} refused while driving"),
+                            Driver::Console => {
+                                assert_eq!(r, CpReject::ConsoleDriving);
+                                assert!(
+                                    matches!(effect, CpEffect::SetIncline(_) | CpEffect::Start),
+                                    "{effect:?}"
+                                );
+                            }
+                            Driver::Exiting => {
+                                assert_eq!(r, CpReject::ExitInProgress);
+                                assert!(
+                                    !matches!(effect, CpEffect::AckOnly | CpEffect::Stop { .. }),
+                                    "{effect:?}"
+                                );
+                            }
+                        },
                     }
                 }
             }

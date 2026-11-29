@@ -350,7 +350,15 @@ PRODUCTION_UNSAFE_LINES = 76
 # reuses `net::api::respond`'s already-budgeted C boundary.
 #
 # merged: 1157, the rule's measurement of the merged tree.
-QEMU_UNSAFE_LINES = 1157
+#
+# 1157 -> 1149, -8, no FFI change: ble/ftms.rs's GAP connect/disconnect
+# bookkeeping moved out of the `unsafe extern "C"` `gap_event` into the safe
+# `peer_connected` / `peer_disconnected`, which the QEMU shim's `ble_link`
+# verb calls too (safety sweep R3).
+# 1149 -> 1150, +1, no new FFI: ble/mod.rs's `unsafe extern "C"` `on_reset`
+# now calls the safe `ftms::peer_disconnected`, so a host reset counts as the
+# BLE peer leaving and stops a belt it commanded.
+QEMU_UNSAFE_LINES = 1150
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

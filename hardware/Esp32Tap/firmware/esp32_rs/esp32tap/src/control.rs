@@ -85,11 +85,19 @@ pub struct Owner {
     generation: i64,
     /// The identity currently in play, if any.
     current: Option<ConnectionIdentity>,
-    /// HTTP slot only: whether the last command that held this lease came from
-    /// the app (HTTP request or coach) rather than a BLE Control Point. Only
-    /// then may an open `/ws` renew it ([`keep_http_lease`]): the app's socket
-    /// says nothing about whether a BLE peer is still there.
-    app_commanded: bool,
+    /// Which transport last had a motion command accepted on this lease. Only
+    /// the HTTP slot uses it: BLE shares that lease (see `ble::ftms::apply`),
+    /// and this is what gives BLE a liveness of its own. See [`command_ble`].
+    via: Via,
+}
+
+/// The transport behind the shared manual lease's latest accepted command.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Via {
+    /// The app, over HTTP or the coach. Renewed by a connected `/ws` client.
+    App,
+    /// An FTMS Control Point write. Renewed by the BLE link while it is up.
+    Ble,
 }
 
 impl Owner {
@@ -97,7 +105,7 @@ impl Owner {
         Owner {
             generation: 0,
             current: None,
-            app_commanded: false,
+            via: Via::App,
         }
     }
     /// The identity this surface last minted, whether or not it still owns
@@ -225,29 +233,33 @@ pub fn command(
     incline: InclineHalfPct,
     now: Micros,
 ) -> Result<(), Reject> {
-    command_from(g, surface, true, speed, incline, now)
+    command_via(g, surface, Via::App, speed, incline, now)
 }
 
-/// [`command`] for a BLE Control Point write.
+/// [`command`] for an FTMS Control Point write.
 ///
-/// BLE shares the HTTP surface's identity (see `ble::ftms::apply`), so it is
-/// arbitrated exactly as an app command is. The one difference: the lease it
-/// leaves is NOT renewed by an app's open `/ws` (safety sweep M4), because
-/// that socket is no evidence the BLE peer is still in range. It lives on the
-/// controller's own 4 s deadline, renewed by each accepted write.
+/// The SAME lease as the app (`Surface::Http`; `ble::ftms::apply` says why),
+/// but an accepted write marks BLE as the transport the belt now answers to:
+/// from then on the BLE link, not `/ws`, keeps the lease alive
+/// ([`keep_ble_lease`]), and losing the link stops the belt
+/// ([`ble_link_lost`]). PLAN's lease table: "BLE manual | BLE drop | zero +
+/// Proxy"; "WSS drop | no effect". Before this, an idle tablet on `/ws`
+/// renewed a phone's BLE-commanded belt forever after the phone left, and an
+/// FTMS-only run with no app was stopped 4 s after every write (safety sweep
+/// M4).
 pub fn command_ble(
     g: &mut Guarded,
     speed: SpeedTenths,
     incline: InclineHalfPct,
     now: Micros,
 ) -> Result<(), Reject> {
-    command_from(g, Surface::Http, false, speed, incline, now)
+    command_via(g, Surface::Http, Via::Ble, speed, incline, now)
 }
 
-fn command_from(
+fn command_via(
     g: &mut Guarded,
     surface: Surface,
-    app: bool,
+    via: Via,
     speed: SpeedTenths,
     incline: InclineHalfPct,
     now: Micros,
@@ -268,21 +280,31 @@ fn command_from(
     ) {
         return Err(Reject::ExitInProgress);
     }
-    let reused = owner(g, surface)
-        .identity()
-        .is_some_and(|id| g.controller.owner() == Some(id));
+    let minted_before = owner(g, surface).generation;
     let id = hold_lease(g, surface, now, false)?;
-    let result = command_as(g, surface, &id, speed, incline, now);
-    // The LAST ACCEPTED commander's liveness governs the shared HTTP lease: an
+    // ONE RECORD of who commanded the shared manual lease last (`via`): an
     // app command after a BLE one makes it renewable by /ws again, and vice
-    // versa. A REFUSED command on a lease already held changes nothing (an
-    // out-of-range BLE write must not cost an app run its renewal, nor an
-    // out-of-range app write adopt a BLE run). A freshly minted lease always
-    // takes its minter's flag, refused or not.
-    if surface == Surface::Http && (result.is_ok() || !reused) {
-        g.http_owner.app_commanded = app;
+    // versa. A FRESH lease answers to the transport that minted it, even when
+    // the command is then refused: the lease outlives the refusal (at zero, in
+    // Proxy), and inheriting the previous lease's `via` let an open /ws renew
+    // a BLE-minted one forever (codex review). On a lease that was already
+    // ours, only an ACCEPTED command moves the liveness: an out-of-range BLE
+    // write must not cost an app run its renewal, nor an out-of-range app
+    // write adopt a BLE run.
+    if owner(g, surface).generation != minted_before {
+        owner_mut(g, surface).via = via;
     }
-    result
+    command_as(g, surface, &id, speed, incline, now)?;
+    owner_mut(g, surface).via = via;
+    Ok(())
+}
+
+/// The HTTP-slot identity and the transport that last commanded it, when that
+/// slot owns the belt RIGHT NOW; `None` otherwise.
+fn manual_lease(g: &Guarded) -> Option<(ConnectionIdentity, Via)> {
+    let o = owner(g, Surface::Http);
+    let id = o.identity()?;
+    (g.controller.owner() == Some(id)).then_some((id, o.via))
 }
 
 /// Start/Resume-only executor command.
@@ -459,14 +481,14 @@ fn command_as(
 /// worse than the Pi, whose server heartbeats `treadmill_io` regardless of any
 /// app. The console, a Stop and the emulate cycle's 3-hour cap still apply.
 ///
-/// WHAT IS RENEWED, exactly (safety sweep R4). All three must hold:
+/// WHAT IS RENEWED, exactly (safety sweep R4, M4). All three must hold:
 ///
 /// * the HTTP identity holds the lease RIGHT NOW: nothing here can mint, take
 ///   or extend a lease somebody else owns;
 /// * the last command under it was the APP's ([`command`]), not a BLE Control
-///   Point's ([`command_ble`]). The app's socket is no evidence a phone on
-///   Bluetooth is still in range, and renewing on it kept a BLE-commanded belt
-///   running after the phone left (M4);
+///   Point's ([`command_ble`]). That lease answers to the BLE link
+///   ([`keep_ble_lease`], [`ble_link_lost`]); the app's socket is no evidence
+///   a phone on Bluetooth is still in range (M4);
 /// * the controller is not in Proxy, i.e. the lease is actually driving the
 ///   belt or moving it across K1. An entry refused by the controller leaves
 ///   the lease in Proxy over a belt the console drives; renewing that kept it
@@ -475,13 +497,38 @@ fn command_as(
 ///
 /// Returns whether a lease was renewed.
 pub fn keep_http_lease(g: &mut Guarded, now: Micros) -> bool {
-    let Some(id) = owner(g, Surface::Http).identity() else {
+    keep_manual_lease(g, Via::App, now)
+}
+
+/// Keep a BLE-commanded lease alive while the BLE peer is connected.
+///
+/// The BLE task calls it once a second while it holds a connection
+/// (`ble::ftms::tick`). The link is BLE's liveness: the controller's link
+/// supervision drops a peer that goes silent, and the drop then stops the belt
+/// ([`ble_link_lost`]). A stalled BLE task stops renewing, and the 4 s lease
+/// stops the belt. Renews only a lease that is held now, was last commanded
+/// over BLE, and is driving the belt: a lease left at zero in Proxy by a
+/// refused entry only blocks everyone else, so it is allowed to expire.
+///
+/// HONEST LIMIT: the connection handle is the BLE task's cached view, updated
+/// by events the NimBLE host task dispatches. A host task that stalls without
+/// a reset stops delivering the disconnect, and this keeps renewing (codex
+/// review). Closing that needs the renewal to run ON the host task (a NimBLE
+/// callout), which needs a radio to test; until then the console, a Stop, the
+/// app and the emulate cycle's 3-hour cap still apply.
+pub fn keep_ble_lease(g: &mut Guarded, now: Micros) -> bool {
+    if g.controller.mode() == SafeMode::Proxy {
+        return false;
+    }
+    keep_manual_lease(g, Via::Ble, now)
+}
+
+fn keep_manual_lease(g: &mut Guarded, via: Via, now: Micros) -> bool {
+    let Some((id, last)) = manual_lease(g) else {
         return false;
     };
-    if g.controller.owner() != Some(id)
-        || !g.http_owner.app_commanded
-        || g.controller.mode() == SafeMode::Proxy
-    {
+    // Proxy: see `keep_http_lease` (L3); the same holds for a BLE lease.
+    if last != via || g.controller.mode() == SafeMode::Proxy {
         return false;
     }
     let renewed = g.controller.heartbeat(&id, now);
@@ -649,6 +696,23 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
         }
     }
     g.controller.mode() == SafeMode::Proxy || g.controller.speed_tenths() == SpeedTenths::ZERO
+}
+
+/// The FTMS peer's link is gone (GAP disconnect, or the host reset).
+///
+/// If BLE commanded the belt last, this is that owner leaving: Stop, exactly
+/// as [`stop_belt`] does it, so the hand-back is the same one a Stop gets. A
+/// belt the app commanded last is left alone, and so is a running program
+/// (RF loss does not end the executor's lease, PLAN). Returns whether the belt
+/// was stopped.
+pub fn ble_link_lost(g: &mut Guarded, now: Micros) -> bool {
+    match manual_lease(g) {
+        Some((_, Via::Ble)) => {
+            logi!("control: BLE peer gone, stopping the belt it commanded");
+            stop_belt(g, now)
+        }
+        _ => false,
+    }
 }
 
 const fn surface_name(s: Surface) -> &'static str {

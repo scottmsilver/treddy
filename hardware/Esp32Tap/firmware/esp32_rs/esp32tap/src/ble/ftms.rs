@@ -10,9 +10,10 @@
  *
  * A peer's write is parsed by `ble_core::ftms::parse_control_point` (total
  * over every byte string), turned into a `CpEffect` carrying `SpeedTenths` /
- * `InclineHalfPct`, and handed to [`crate::control::command`] — the SAME
- * function `POST /api/speed` and the interval executor call. One lease, one
- * set of clamps, one auto-emulate policy, one `apply_outputs()`.
+ * `InclineHalfPct`, and handed to [`crate::control::command_ble`] — the SAME
+ * path `POST /api/speed` and the interval executor take, plus a note that BLE
+ * commanded last (which decides the lease's liveness). One lease, one set of
+ * clamps, one auto-emulate policy, one `apply_outputs()`.
  *
  * There is deliberately NO clamp here. The Pi daemon clamps in
  * `handle_control_command` because on that side each caller reaches
@@ -47,9 +48,9 @@
 use crate::control;
 use crate::{logi, logw};
 use ble_core::ftms as proto;
-use core::sync::atomic::{AtomicI32, AtomicU16, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use esp_idf_sys as sys;
-use safety_core::units::SpeedTenths;
+use safety_core::safety::controller::SafeMode;
 
 /// Longest Control Point write we will look at. The longest one FTMS defines
 /// that this device supports is 3 bytes (opcode + u16 parameter); 20 is one
@@ -99,12 +100,6 @@ static SUBSCRIBED: AtomicU32 = AtomicU32::new(0);
 const SUB_TREADMILL_DATA: u32 = 1 << 0;
 const SUB_MACHINE_STATUS: u32 = 1 << 1;
 const SUB_TRAINING_STATUS: u32 = 1 << 2;
-
-/// The speed a Start/Resume returns to: the last NON-ZERO speed this surface
-/// accepted. Held here rather than in `ble_core` because that crate holds no
-/// state at all, and rather than read back from the controller because after a
-/// Stop the controller's answer is zero — resuming to zero is not a resume.
-static RESUME_TENTHS: AtomicI32 = AtomicI32::new(0);
 
 fn conn() -> Option<u16> {
     match CONN.load(Ordering::Relaxed) {
@@ -492,6 +487,24 @@ fn sample_host_stack() {
 /// SAFETY: runs on NimBLE's host task; the only raw operations are the
 /// notify/indicate sends, each of which is its own block below.
 unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
+    // ONLY THE TRACKED PERIPHERAL LINK MAY COMMAND. Its connection is what
+    // renews a BLE-commanded lease and its disconnect is what stops that belt
+    // (`tick`, `peer_disconnected`). A write arriving on any other connection
+    // (the HRM central's link to a dual-role strap, say) would be motion with
+    // no liveness: its drop is handled in `central.rs` and never stops the
+    // belt, while this link went on renewing it (codex review).
+    if conn() != Some(conn_handle) {
+        logw!("ble: control point write on an untracked connection {} refused", conn_handle);
+        indicate(
+            conn_handle,
+            cp_handle,
+            &proto::encode_control_response(
+                bytes.first().copied().unwrap_or(0),
+                proto::RESULT_FAILED,
+            ),
+        );
+        return;
+    }
     let cmd = match plan(bytes) {
         Ok(cmd) => cmd,
         Err(refusal) => {
@@ -557,6 +570,12 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// and treating them as one owner is the honest model. It also leaves the
 /// existing arbitration untouched: a running program still refuses BOTH, and
 /// `Reject::NotOwner` still means what it meant.
+///
+/// ONE LEASE, BUT NOT ONE LIVENESS. The write goes through
+/// `control::command_ble`, which records that BLE commanded last. From then
+/// on the BLE link keeps the lease alive ([`tick`]) and losing the link stops
+/// the belt ([`peer_disconnected`]); the app's `/ws` renews it again only once
+/// the app commands (safety sweep M4).
 #[inline(never)]
 pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
     // STOP IS NOT A MOTION REQUEST, AND IT CANNOT BE DENIED.
@@ -596,13 +615,29 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
         let now_belt = proto::BeltNow {
             speed: g.controller.speed_tenths(),
             incline: g.controller.incline_half_percent(),
-            resume_speed: SpeedTenths::new(RESUME_TENTHS.load(Ordering::Relaxed)),
+            // In Proxy the console drives and the device's commanded values
+            // say nothing about the belt; `motion_for` refuses to carry them
+            // (safety sweep H5). During an exit it refuses all motion.
+            driver: match g.controller.mode() {
+                SafeMode::Proxy => proto::Driver::Console,
+                SafeMode::EntryWaitGap | SafeMode::EntryWaitFeedback | SafeMode::Emulating => {
+                    proto::Driver::Device
+                }
+                SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback => proto::Driver::Exiting,
+            },
         };
-        let Some((speed, incline)) = proto::motion_for(effect, now_belt) else {
+        let (speed, incline) = match proto::motion_for(effect, now_belt) {
+            Ok(Some(motion)) => motion,
             // AckOnly — RequestControl. Nothing is commanded, and that is NOT
             // the same as re-commanding the current motion, which would take
             // the lease away from a running program.
-            return proto::RESULT_SUCCESS;
+            Ok(None) => return proto::RESULT_SUCCESS,
+            Err(reject) => {
+                if cp_log_due() {
+                    logw!("ble: control point refused ({:?})", reject);
+                }
+                return proto::result_for_reject(reject);
+            }
         };
         let now = crate::CTX.clock.now();
         (
@@ -618,9 +653,6 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
     let loud = cp_log_due();
     match outcome {
         Ok(()) => {
-            if speed.get() > 0 {
-                RESUME_TENTHS.store(speed.get(), Ordering::Relaxed);
-            }
             if loud {
                 logi!(
                     "ble: control point accepted (speed {} tenths, incline {} half-pct)",
@@ -649,7 +681,7 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
             proto::result_for_reject(proto::CpReject::Refused)
         }
         Err(control::Reject::ExitInProgress) => {
-            proto::result_for_reject(proto::CpReject::Other)
+            proto::result_for_reject(proto::CpReject::ExitInProgress)
         }
         Err(control::Reject::GenerationExhausted) => {
             proto::result_for_reject(proto::CpReject::Other)
@@ -809,14 +841,26 @@ fn indicate(conn_handle: u16, attr_handle: u16, data: &[u8]) {
     }
 }
 
-/// 1 Hz: push Treadmill Data to the connected peer.
+/// 1 Hz: keep a BLE-commanded lease alive, and push Treadmill Data to the
+/// connected peer.
 ///
 /// The rate is the daemon's and every client expects it. Nothing is sent when
 /// no peer is connected, so an unattended treadmill costs no radio time.
+///
+/// THE LINK IS BLE'S LIVENESS. While a peer is connected and BLE commanded the
+/// belt last, this renews the 4 s manual lease (`control::keep_ble_lease`).
+/// A peer that goes silent is dropped by link supervision and the drop stops
+/// the belt ([`peer_disconnected`]); a stalled BLE task stops renewing and the
+/// lease stops it.
 pub fn tick() {
     let Some(c) = conn() else {
         return;
     };
+    {
+        let mut g = crate::context::lock(&crate::CTX.guarded);
+        let now = crate::CTX.clock.now();
+        control::keep_ble_lease(&mut g, now);
+    }
     CONN_SECS.fetch_add(1, Ordering::Relaxed);
     let data = treadmill_data();
     notify(
@@ -899,6 +943,39 @@ static SVC_UUID: sys::ble_uuid16_t = sys::ble_uuid16_t {
     value: proto::SERVICE_FTMS,
 };
 
+/// A peer connected (GAP CONNECT with status 0).
+///
+/// No FFI, so the QEMU shim (`QT ble_link up <handle>`) calls exactly this —
+/// the radio-free half of the connect event.
+pub(crate) fn peer_connected(handle: u16) {
+    CONN.store(handle, Ordering::Relaxed);
+    CONN_SECS.store(0, Ordering::Relaxed);
+    // A fresh peer has configured nothing yet. CCCDs are not persisted (no
+    // bonding — see the module header), so every connection starts from
+    // silence.
+    SUBSCRIBED.store(0, Ordering::Relaxed);
+    logi!("ble: FTMS peer connected (handle {})", handle);
+}
+
+/// The peer is gone (GAP DISCONNECT, or a host reset).
+///
+/// PLAN's lease table, "BLE manual | BLE drop | zero + Proxy": if BLE
+/// commanded the belt last, this is that owner leaving, and the belt is
+/// stopped the way a Stop stops it (`control::ble_link_lost`). A belt the app
+/// commanded last, or a running program, is left alone.
+///
+/// No FFI, so the QEMU shim (`QT ble_link down`) calls exactly this — the
+/// radio-free half of the disconnect event. Re-advertising stays in
+/// `gap_event`, which is the only part that needs the radio.
+pub(crate) fn peer_disconnected() {
+    CONN.store(NO_CONN, Ordering::Relaxed);
+    SUBSCRIBED.store(0, Ordering::Relaxed);
+    CP_WRITES.store(0, Ordering::Relaxed);
+    let mut g = crate::context::lock(&crate::CTX.guarded);
+    let now = crate::CTX.clock.now();
+    control::ble_link_lost(&mut g, now);
+}
+
 /// GAP events for the PERIPHERAL role.
 ///
 /// SAFETY: invoked by NimBLE on its host task; `event` is live for the call.
@@ -913,13 +990,7 @@ unsafe extern "C" fn gap_event(
         sys::BLE_GAP_EVENT_CONNECT => {
             let c = &(*event).__bindgen_anon_1.connect;
             if c.status == 0 {
-                CONN.store(c.conn_handle, Ordering::Relaxed);
-                CONN_SECS.store(0, Ordering::Relaxed);
-                // A fresh peer has configured nothing yet. CCCDs are not
-                // persisted (no bonding — see the module header), so every
-                // connection starts from silence.
-                SUBSCRIBED.store(0, Ordering::Relaxed);
-                logi!("ble: FTMS peer connected (handle {})", c.conn_handle);
+                peer_connected(c.conn_handle);
             } else {
                 // The connection failed; go back to being findable.
                 start_advertising();
@@ -928,9 +999,7 @@ unsafe extern "C" fn gap_event(
         sys::BLE_GAP_EVENT_DISCONNECT => {
             let d = &(*event).__bindgen_anon_1.disconnect;
             logi!("ble: FTMS peer disconnected (reason {})", d.reason);
-            CONN.store(NO_CONN, Ordering::Relaxed);
-            SUBSCRIBED.store(0, Ordering::Relaxed);
-            CP_WRITES.store(0, Ordering::Relaxed);
+            peer_disconnected();
             // A treadmill that stops advertising after its first app closes is
             // a treadmill nobody can find again without a power cycle.
             start_advertising();

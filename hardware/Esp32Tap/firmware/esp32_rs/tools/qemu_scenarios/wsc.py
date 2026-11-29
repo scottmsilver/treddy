@@ -92,20 +92,40 @@ class WsClient:
         return out
 
     def frame(self, timeout: float = 5):
-        """The next TEXT frame's payload as parsed JSON, or None on close."""
+        """The next TEXT frame's payload as parsed JSON, or None on close.
+
+        A deadline that expires part-way through a frame gives back every byte
+        of it, so the next call starts on the frame header again. Without that
+        the header was lost and the payload was parsed as the next header (an
+        "unexpected WebSocket opcode"), which short `collect()` windows hit."""
+        taken: list[bytes] = []
+        try:
+            return self._frame(timeout, taken)
+        except TimeoutError:
+            self._buf = b"".join(taken) + self._buf
+            raise
+
+    def _frame(self, timeout: float, taken: list[bytes]):
         deadline = time.monotonic() + timeout
+
+        def need(n: int) -> bytes:
+            out = self._need(n, deadline)
+            taken.append(out)
+            return out
+
         while True:
-            h = self._need(2, deadline)
+            taken.clear()
+            h = need(2)
             op = h[0] & 0x0F
             masked = bool(h[1] & 0x80)
             ln = h[1] & 0x7F
             if masked:
                 raise AssertionError("server MUST NOT mask frames (RFC6455 5.1)")
             if ln == 126:
-                ln = int.from_bytes(self._need(2, deadline), "big")
+                ln = int.from_bytes(need(2), "big")
             elif ln == 127:
-                ln = int.from_bytes(self._need(8, deadline), "big")
-            payload = self._need(ln, deadline) if ln else b""
+                ln = int.from_bytes(need(8), "big")
+            payload = need(ln) if ln else b""
             if op == _OP_CLOSE:
                 return None
             if op in (_OP_PING, _OP_PONG):

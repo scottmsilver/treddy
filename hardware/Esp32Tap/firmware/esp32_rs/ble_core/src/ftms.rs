@@ -610,10 +610,12 @@ pub enum CpEffect {
     SetSpeed(SpeedTenths),
     /// Command this incline, leaving speed as it is.
     SetIncline(InclineHalfPct),
-    /// Resume the retained target. The caller supplies what that is; entering
-    /// emulate is NOT requested explicitly, because `control::command` does it
-    /// itself on any accepted motion (the auto-emulate policy) and asking for
-    /// it separately would be the second path this type exists to prevent.
+    /// Start/Resume: keep the motion the belt is commanded to now. There is
+    /// no remembered target. A process-wide "last non-zero speed" made a Start
+    /// jump a belt at zero to an earlier session's speed (safety sweep M6),
+    /// and the Pi never resumed one either: its `send_start` is
+    /// `emulate:true`, entered at zero. Refused while the console drives the
+    /// belt; see [`motion_for`].
     Start,
     /// Zero the belt. Speed AND incline. `param` is 1 = stop, 2 = pause; the
     /// belt treats both identically — there is no paused state below the
@@ -626,9 +628,10 @@ pub enum CpEffect {
     /// `incline 0.0` and `emulate:false` — the third so the physical console
     /// buttons work again. This variant is the motion pair only. The firmware
     /// surface makes up the rest: `ble::ftms::stop_the_belt` ends the program
-    /// and RELEASES the lease (which is what returns the bridge to copper)
-    /// before commanding the zero, because a lease is a concept the Pi does
-    /// not have and `ble_core` must not know about.
+    /// and then runs `control::stop_belt`, which zeroes whichever surface owns
+    /// the belt and RELEASES the lease (which is what returns the bridge to
+    /// copper). With nothing owning the belt it touches nothing: a lease is a
+    /// concept the Pi does not have and `ble_core` must not know about.
     ///
     /// STOP IS NOT DENIABLE. It is the one opcode whose failure mode is
     /// safety-shaped and the only stop control a BLE-only peer has, so the
@@ -654,22 +657,32 @@ pub fn effect_of(cmd: ControlCommand) -> CpEffect {
     }
 }
 
-/// What the belt is doing now, and what Start/Resume should resume TO.
-///
-/// Named fields rather than a `(SpeedTenths, SpeedTenths)` pair on purpose:
-/// `speed` and `resume_speed` are the same type and differ only in meaning, so
-/// a positional API would let them be swapped silently — and the swap is
-/// invisible until the one case where they differ (a peer that stops and then
-/// resumes), which is the worst time to find it.
+/// What the device knows about the belt right now.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct BeltNow {
-    /// Currently commanded speed.
+    /// The device's commanded speed.
     pub speed: SpeedTenths,
-    /// Currently commanded incline.
+    /// The device's commanded incline.
     pub incline: InclineHalfPct,
-    /// The target a Start/Resume returns to. The caller owns this (it is the
-    /// last non-zero target it accepted); `ble_core` holds no state.
-    pub resume_speed: SpeedTenths,
+    /// Who has the motor, which decides whether `speed`/`incline` mean
+    /// anything about the belt.
+    pub driver: Driver,
+}
+
+/// Who has the motor right now, in the terms [`motion_for`] needs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Driver {
+    /// Proxy: the console drives. The device decodes no bus speed (safety
+    /// sweep R6), so its commanded values, zero after any exit, say NOTHING
+    /// about the belt.
+    #[default]
+    Console,
+    /// Emulating, or an entry in flight: the device drives (or is about to)
+    /// at exactly its commanded values.
+    Device,
+    /// A gap-safe exit in flight: a Stop already in progress, handing the
+    /// belt back. Nothing may be queued behind it.
+    Exiting,
 }
 
 /// The (speed, incline) pair to hand `control::command` for an effect.
@@ -679,16 +692,46 @@ pub struct BeltNow {
 /// vice versa. Getting that backwards would zero the other axis on every
 /// write, which is precisely the kind of silent cross-talk a host test is for.
 ///
-/// Returns `None` for [`CpEffect::AckOnly`]: no motion is to be commanded at
-/// all, which is NOT the same as commanding the current motion again — that
+/// Returns `Ok(None)` for [`CpEffect::AckOnly`]: no motion is to be commanded
+/// at all, which is NOT the same as commanding the current motion again — that
 /// would take the lease away from a running program.
-pub fn motion_for(effect: CpEffect, now: BeltNow) -> Option<(SpeedTenths, InclineHalfPct)> {
-    match effect {
-        CpEffect::AckOnly => None,
-        CpEffect::SetSpeed(s) => Some((s, now.incline)),
-        CpEffect::SetIncline(i) => Some((now.speed, i)),
-        CpEffect::Start => Some((now.resume_speed, now.incline)),
-        CpEffect::Stop { .. } => Some((SpeedTenths::ZERO, InclineHalfPct::ZERO)),
+///
+/// # While the console drives ([`Driver::Console`]), a carried axis is UNKNOWN
+///
+/// Safety sweep H5. A SetTargetInclination or a Start written while the user
+/// runs 6 mph from the console carried the device's commanded speed — zero in
+/// Proxy — into an emulate entry: K1 closed and the motor was told hmph:0
+/// under the runner, and the console's unchanged setpoint never triggered a
+/// takeover. Both carry the speed axis, so both are refused with
+/// [`CpReject::ConsoleDriving`] (FTMS "operation failed").
+///
+/// SetTargetSpeed is NOT refused: its own axis is the one that matters, and it
+/// is the only way an FTMS client takes the belt. Its carried incline is just
+/// as unknown, so it enters at zero, the controller's own entry value (PLAN
+/// "enter at zero", and what the Pi's speed-only command did), never at a
+/// stale device value. Stop and RequestControl need nothing carried.
+///
+/// # During an exit ([`Driver::Exiting`]) no motion is accepted
+///
+/// A gap-safe exit is a Stop in progress. A target accepted during it outlived
+/// the exit as the controller's retained value, and a later single-axis
+/// command from Proxy carried it into a fresh entry (codex review). Every
+/// motion is refused with [`CpReject::ExitInProgress`]; Stop is still a Stop.
+pub fn motion_for(
+    effect: CpEffect,
+    now: BeltNow,
+) -> Result<Option<(SpeedTenths, InclineHalfPct)>, CpReject> {
+    match (effect, now.driver) {
+        (CpEffect::AckOnly, _) => Ok(None),
+        (CpEffect::Stop { .. }, _) => Ok(Some((SpeedTenths::ZERO, InclineHalfPct::ZERO))),
+        (_, Driver::Exiting) => Err(CpReject::ExitInProgress),
+        (CpEffect::SetSpeed(s), Driver::Console) => Ok(Some((s, InclineHalfPct::ZERO))),
+        (CpEffect::SetIncline(_) | CpEffect::Start, Driver::Console) => {
+            Err(CpReject::ConsoleDriving)
+        }
+        (CpEffect::SetSpeed(s), Driver::Device) => Ok(Some((s, now.incline))),
+        (CpEffect::SetIncline(i), Driver::Device) => Ok(Some((now.speed, i))),
+        (CpEffect::Start, Driver::Device) => Ok(Some((now.speed, now.incline))),
     }
 }
 
@@ -701,11 +744,18 @@ pub fn motion_for(effect: CpEffect, now: BeltNow) -> Option<(SpeedTenths, Inclin
 ///    the request was well-formed and the machine simply would not do it.
 ///  * `Refused` -> `RESULT_INVALID_PARAM` — the controller rejected the
 ///    motion, which for a well-formed write means it was out of clamp.
+///  * `ConsoleDriving` -> `RESULT_FAILED` — refused by [`motion_for`] before
+///    the controller was asked: the write would carry a belt axis the device
+///    does not know.
+///  * `ExitInProgress` -> `RESULT_FAILED` — refused by [`motion_for`]: a
+///    gap-safe exit (a Stop) is in flight.
 ///  * anything else -> `RESULT_FAILED`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CpReject {
     NotOwner,
     Refused,
+    ConsoleDriving,
+    ExitInProgress,
     Other,
 }
 
@@ -713,6 +763,8 @@ pub const fn result_for_reject(reject: CpReject) -> u8 {
     match reject {
         CpReject::NotOwner => RESULT_FAILED,
         CpReject::Refused => RESULT_INVALID_PARAM,
+        CpReject::ConsoleDriving => RESULT_FAILED,
+        CpReject::ExitInProgress => RESULT_FAILED,
         CpReject::Other => RESULT_FAILED,
     }
 }

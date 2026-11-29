@@ -28,3 +28,10 @@ CONFIG_ESP_WIFI_RX_BA_WIN=4
 CONFIG_BT_NIMBLE_ACL_BUF_COUNT=12
 CONFIG_BT_NIMBLE_HCI_EVT_HI_BUF_COUNT=12
 CONFIG_BT_CTRL_BLE_MAX_ACT=4
+# Wi-Fi code out of IRAM. On the S3, IRAM and the heap share one SRAM, so
+# these two buy Wi-Fi throughput with heap (IDF: about 10 KB and 17 KB). This
+# device moves a few hundred bytes a second; on board 1 with them on, the app
+# opening its REST connection and /ws together failed a TLS allocation
+# ("Dynamic Impl: alloc(4437 bytes) failed").
+# CONFIG_ESP_WIFI_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_RX_IRAM_OPT is not set

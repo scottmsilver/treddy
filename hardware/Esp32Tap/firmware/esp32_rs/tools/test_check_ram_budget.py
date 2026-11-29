@@ -23,6 +23,7 @@ def elf(sections: dict[str, tuple[int, int]]) -> bytes:
     headers.append(struct.pack("<10I", off, 3, 0, 0, 52, len(names), 0, 0, 1, 0))
     head = bytearray(52)
     head[:6] = b"\x7fELF\x01\x01"
+    struct.pack_into("<H", head, 0x12, 94)  # EM_XTENSA
     struct.pack_into("<I", head, 0x20, shoff)
     struct.pack_into("<HHH", head, 0x2E, 40, len(headers), len(headers) - 1)
     return bytes(head) + names + b"".join(headers)
@@ -71,3 +72,22 @@ def test_a_marker_outside_internal_dram_is_an_error(tmp_path):
 
 def test_not_an_elf_is_an_error(tmp_path):
     assert run(tmp_path, b"nope" * 20) == 2
+
+
+def test_a_truncated_header_is_an_error_not_a_crash(tmp_path):
+    assert run(tmp_path, b"\x7fELF\x01") == 2
+
+
+def test_a_section_name_running_off_the_string_table_is_an_error(tmp_path):
+    blob = bytearray(image(rb.DRAM_LOW + 1000))
+    # Point the last section header's name past the end of the file.
+    (shoff,) = struct.unpack_from("<I", blob, 0x20)
+    (shnum,) = struct.unpack_from("<H", blob, 0x30)
+    struct.pack_into("<I", blob, shoff + (shnum - 2) * 40, 0xFFFF)
+    assert run(tmp_path, bytes(blob)) == 2
+
+
+def test_an_elf_for_another_machine_is_an_error(tmp_path):
+    blob = bytearray(image(rb.DRAM_LOW + 1000))
+    struct.pack_into("<H", blob, 0x12, 40)  # EM_ARM
+    assert run(tmp_path, bytes(blob)) == 2

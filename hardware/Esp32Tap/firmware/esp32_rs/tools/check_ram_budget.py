@@ -15,8 +15,11 @@ WHAT IS MEASURED. `.dram0.heap_start` is the linker's marker for the first byte
 of the boot heap in internal DRAM. Everything between the start of internal
 DRAM (SOC_DRAM_LOW, 0x3FC88000 on the S3) and it is reserved before `app_main`
 runs: `.dram0.dummy` (the IRAM text window), `.dram0.data`, `.noinit` and
-`.dram0.bss`. The heap's boot size is the rest of the region, so this one
-number moves byte for byte with the heap the radio gets.
+`.dram0.bss`. The main DRAM heap region is the rest of it. It is a LINK-TIME
+footprint, compared between images of the same SDK and sdkconfig: IDF also
+registers other regions (RTC fast memory) and takes its own reservations, so
+it is not the whole boot heap, but a byte added here is a byte that region
+loses.
 
 THE BUDGET is the figure of the last image measured working on board 1: main
 95d25dc, 179,768 B, which logged `ble: heap cost 53768 bytes (free 95888 ->
@@ -47,21 +50,33 @@ HEAP_START = ".dram0.heap_start"
 REPORTED = (".dram0.dummy", ".dram0.data", ".noinit", ".dram0.bss")
 
 
+EM_XTENSA = 94
+
+
 def sections(blob: bytes) -> dict[str, tuple[int, int]]:
-    """{name: (address, size)} for every section of a 32-bit little-endian ELF."""
-    if blob[:4] != b"\x7fELF" or blob[4] != 1 or blob[5] != 1:
+    """{name: (address, size)} for every section of a 32-bit little-endian
+    Xtensa ELF. Anything malformed is a ValueError (or struct.error), never a
+    pass."""
+    if len(blob) < 52 or blob[:4] != b"\x7fELF" or blob[4] != 1 or blob[5] != 1:
         raise ValueError("not a 32-bit little-endian ELF")
+    (machine,) = struct.unpack_from("<H", blob, 0x12)
+    if machine != EM_XTENSA:
+        raise ValueError(f"ELF machine {machine} is not Xtensa ({EM_XTENSA})")
     (shoff,) = struct.unpack_from("<I", blob, 0x20)
     shentsize, shnum, shstrndx = struct.unpack_from("<HHH", blob, 0x2E)
     if shentsize < 40 or shnum == 0 or shstrndx >= shnum:
         raise ValueError("ELF has no usable section header table")
     headers = [struct.unpack_from("<IIIIIIIIII", blob, shoff + i * shentsize) for i in range(shnum)]
-    str_off = headers[shstrndx][4]
+    str_off, str_size = headers[shstrndx][4], headers[shstrndx][5]
+    table = blob[str_off : str_off + str_size]
+    if len(table) != str_size:
+        raise ValueError("section name table runs past the end of the file")
     out: dict[str, tuple[int, int]] = {}
     for h in headers:
-        start = str_off + h[0]
-        name = blob[start : blob.index(b"\0", start)].decode("ascii", "replace")
-        out[name] = (h[3], h[5])
+        end = table.find(b"\0", h[0])
+        if h[0] >= str_size or end < 0:
+            raise ValueError("a section name runs off the section name table")
+        out[table[h[0] : end].decode("ascii", "replace")] = (h[3], h[5])
     return out
 
 

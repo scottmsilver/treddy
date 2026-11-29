@@ -728,6 +728,15 @@ pub fn run(_ctx: &'static crate::context::FirmwareContext) -> ! {
     // whose remedy is a reboot must not supervise a task that blocks on a
     // network call, because the reboot drops the relay mid-run.
     logi!("coach task started (not WDT-supervised — see net/coach.rs)");
+    // A std `Mutex` here allocates its pthread mutex on FIRST lock, and that
+    // allocation aborts (a reboot, which drops the relay) if the heap is out.
+    // Take each one once now, while the heap is full, so a job that later
+    // finds no memory for its buffers can still publish its sentence.
+    drop(lock(&REPLY));
+    drop(lock(&MAILBOX));
+    drop(lock(&TOKEN));
+    drop(lock(&WORK));
+    drop(lock(&CONFIG));
     loop {
         crate::tasks::supervisor::stamp(crate::tasks::supervisor::Tier::Coach);
         if let Some((turn, accepted)) = take_job() {
@@ -1418,6 +1427,16 @@ impl Sink for Capture<'_> {
 /// Bytes of a mint response we keep. Well over a real one.
 const MINT_CAPTURE_BYTES: usize = 1024;
 
+/// Back the mint off — but only under the configuration it started with: a
+/// key or endpoint change since (`invalidate_token`) cleared the backoff for
+/// the new one, and a stale failure must not reinstate it.
+fn mint_failed(gen: u32, started: Micros) {
+    let mut t = lock(&TOKEN);
+    if t.config_gen == gen {
+        t.failed_at = Some(started);
+    }
+}
+
 /// Mint one ephemeral Live token and cache it. On the coach task, never on
 /// httpd. THE TOKEN IS NEVER LOGGED, and neither is the key: the lines below
 /// say whether, never what.
@@ -1431,7 +1450,7 @@ fn mint_token() {
     let w = &mut *guard;
     load_turn_config(w);
     if !coach_core::token::endpoint_for(w.url.as_str(), &mut w.mint_url) {
-        lock(&TOKEN).failed_at = Some(started);
+        mint_failed(gen, started);
         return;
     }
     // The key goes only where `key_allowed` says, exactly as for a turn: the
@@ -1446,7 +1465,7 @@ fn mint_token() {
     // `TOKEN_RETRY`, exactly as an unreachable service is.
     let mut buf = Vec::new();
     if buf.try_reserve_exact(MINT_CAPTURE_BYTES).is_err() {
-        lock(&TOKEN).failed_at = Some(started);
+        mint_failed(gen, started);
         logw!("coach: live token mint has no memory (heap free {})", free_heap());
         return;
     }

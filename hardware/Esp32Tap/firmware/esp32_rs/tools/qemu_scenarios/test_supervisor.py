@@ -6,7 +6,9 @@ own. The two halves are the contract:
 
 * idle (Proxy, belt at 0, no program): the device restarts;
 * the same wedge with a program driving the belt: it does NOT restart, it
-  says why, and the belt keeps running.
+  says why, and the belt keeps running;
+* the same wedge in Proxy with the stock console commanding a moving belt
+  (no program, nothing commanded by the firmware): it does NOT restart either.
 
 Waits are on the guest (log lines, its 5 s heartbeat), never on host time.
 """
@@ -91,4 +93,29 @@ def test_a_wedged_coach_with_the_belt_moving_does_not_restart(qemu):
     assert st == 200 and prog["running"] is True, prog
     st, status = http(s, "GET", "/api/status")
     assert st == 200 and status["speed"] > 0, status
+    s.stop_pacer()
+
+
+def test_a_wedged_coach_while_the_console_drives_the_belt_does_not_restart(qemu):
+    """Proxy, firmware speed 0, no program: everything the firmware commands
+    says idle, but the console is running the belt (3.0 mph on its wire)."""
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    s.cmd_ok("QT tread 1")
+    s.start_pacer(synth.console_cycle_bytes(30, 0), PACER_INTERVAL)
+    s.wait_audit("complete_console_frame", timeout=30)
+    st, status = http(s, "GET", "/api/status")
+    assert st == 200 and status["mode"] == "proxy", status
+
+    mark = s.line_count()
+    s.cmd_ok("QT sup_wedge coach")
+    line = s.wait_log(REFUSED, timeout=60, since_line=mark)
+    assert "console" in line, line
+    s.wait_guest_uptime_delta(NO_RESTART_WINDOW_S, timeout=180)
+    assert boots(s) == 1, "the device restarted while the console drove the belt"
+
+    # The console brings the belt to 0: now the device is idle, and it restarts.
+    s.set_pacer_payload(synth.console_cycle_bytes(0, 0))
+    s.wait_log(RESTARTING, timeout=120, since_line=mark)
+    s.wait_log(BOOTED, timeout=120, since_line=mark)
     s.stop_pacer()

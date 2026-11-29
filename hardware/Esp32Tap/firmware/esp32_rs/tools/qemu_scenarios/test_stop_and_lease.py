@@ -326,8 +326,9 @@ def _lease_over_8s(s, ws) -> tuple[list[str], dict]:
 def test_a_refused_ble_write_does_not_cost_the_app_its_renewal(qemu):
     """App run, then an out-of-clamp BLE incline: refused, and the run is
     still the app's, which /ws keeps renewing. Since WP-A the app speed is a
-    60-Min Manual program, so the write is refused because a program owns the
-    belt (RESULT_FAILED, as for any FTMS write during a program)."""
+    60-Min Manual program, and an FTMS write during a program goes through it
+    like an app override, so 40 % is refused against the program's 0-15 %
+    range (INVALID_PARAM) and changes nothing."""
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
@@ -335,19 +336,23 @@ def test_a_refused_ble_write_does_not_cost_the_app_its_renewal(qemu):
         assert st == 200, body
         s.wait_tx_contains(WIRE_3, timeout=60)
         op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x90, 0x01)  # 40.0 %
-        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_FAILED)
+        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_INVALID_PARAM)
         events, after = _lease_over_8s(s, ws)
     assert not [e for e in events if "lease_expired" in e], events[:30]
     assert after["mode"] == "emulate" and after["speed"] == 3.0, after
+    assert after["incline"] == 0.0, f"a refused write changed the incline: {after}"
     st, body = http(s, "POST", "/api/program/stop")
     assert st == 200, body
     s.stop_pacer()
 
 
-def test_a_ble_write_cannot_take_an_app_started_run(qemu):
-    """WP-A: an app speed starts a 60-Min Manual PROGRAM, and with a program
-    running an FTMS write is refused (Pi parity: FTMS never adjusts a running
-    program). The run stays the app's, and /ws keeps its deadman renewed."""
+def test_a_ble_write_goes_through_an_app_started_run_without_taking_it(qemu):
+    """WP-A: an app speed starts a 60-Min Manual PROGRAM. An FTMS write while
+    it runs goes through the program like an app change (Pi parity: the
+    daemon's write holds until the next interval; here it splits the manual
+    run) and answers SUCCESS. The run stays the app's: the executor keeps the
+    lease, the HTTP/BLE slot never takes one, and /ws keeps the deadman
+    renewed."""
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
@@ -355,11 +360,14 @@ def test_a_ble_write_cannot_take_an_app_started_run(qemu):
         assert st == 200, body
         s.wait_tx_contains(WIRE_3, timeout=60)
         op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x14, 0x00)  # 2.0 %
-        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_FAILED)
+        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_SUCCESS)
         events, after = _lease_over_8s(s, ws)
+        owner = s.cmd_ok("QT program_owner")
     assert not [e for e in events if "lease_expired" in e], events[:30]
+    assert not [e for e in events if e.startswith("lease_acquired:")], events[:30]
+    assert "owns=1" in owner, owner
     assert after["mode"] == "emulate" and after["speed"] == 3.0, after
-    assert after["incline"] == 0.0, after
+    assert after["incline"] == 2.0, after
     st, body = http(s, "POST", "/api/program/stop")
     assert st == 200, body
     s.stop_pacer()

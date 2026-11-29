@@ -89,6 +89,7 @@ use core::ffi::CStr;
 use core::fmt::Write as _;
 use esp_idf_sys as sys;
 use safety_core::FixedStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// Largest chunk body accepted, in bytes: one `reqbudget` slot, so a whole
@@ -934,7 +935,40 @@ fn restart_into(slot: &'static sys::esp_partition_t) {
 /// tasks are running and the HTTPS server is up, which is what "trusted"
 /// means for an update: an image that cannot get that far is rolled back by
 /// the bootloader at its next reset.
+///
+/// THE WORK RUNS ON THE HTTPD TASK, queued (`httpd_queue_work`), not here on
+/// `main`. Confirming writes otadata, a flash erase that stops the cache, and
+/// the first client's TLS handshake starts the moment the server is up, on
+/// the httpd task, in the bignum accelerator. Run concurrently on the two
+/// cores, the QEMU guest faulted reading the accelerator's result block
+/// (`LoadStorePIFAddrError` in `mpi_hal_read_result_hw_op`, Hetzner run
+/// ea177595, every post-update boot). On the worker the write is serialised
+/// with every handshake instead. If the queue refuses, it runs here.
 pub fn confirm_boot() {
+    let h = SERVER.load(Ordering::Relaxed);
+    if h != 0 {
+        // SAFETY: `h` is the handle `register` stored from the live server;
+        // IDF copies the function pointer and the null argument into a
+        // control message and runs it on its own task. `confirm_work` is
+        // `'static` and takes nothing borrowed.
+        let rc = unsafe { sys::httpd_queue_work(h as sys::httpd_handle_t, Some(confirm_work), core::ptr::null_mut()) };
+        if rc == sys::ESP_OK {
+            return;
+        }
+    }
+    confirm_now();
+}
+
+/// SAFETY: called by IDF on the httpd task with the null argument queued in
+/// `confirm_boot`; nothing is dereferenced.
+unsafe extern "C" fn confirm_work(_arg: *mut core::ffi::c_void) {
+    confirm_now();
+}
+
+/// The server, for [`confirm_boot`]'s queued work. 0 until [`register`].
+static SERVER: AtomicUsize = AtomicUsize::new(0);
+
+fn confirm_now() {
     #[cfg(feature = "qemu-test")]
     if qt_take_noconfirm() {
         crate::logw!("ota: boot left unconfirmed (QT ota_noconfirm)");
@@ -1022,6 +1056,7 @@ fn qt_take_noconfirm() -> bool {
 
 pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
     preload_token();
+    SERVER.store(handle as usize, Ordering::Relaxed);
     // SAFETY: a type alias only (see net::records::register).
     type H = unsafe extern "C" fn(*mut sys::httpd_req_t) -> sys::esp_err_t;
     let routes: [(&CStr, u32, H); 2] = [

@@ -143,7 +143,7 @@ QEMU_UNSAFE = {
     # handlers the rule attributes whole. `backup.rs`: the chunked send, the
     # query read and the body recv, plus its two handlers. Record decoding and
     # validation are in `program_core` (forbid + unsafe-free).
-    "net/ota.rs": 76,
+    "net/ota.rs": 80,
     "net/backup.rs": 42,
 }
 UNSAFE_ALLOWLIST = set(PRODUCTION_UNSAFE) | set(QEMU_UNSAFE)

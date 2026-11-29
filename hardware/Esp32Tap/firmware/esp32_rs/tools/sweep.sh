@@ -79,6 +79,9 @@ run storepers  env -C tools/qemu_scenarios python3 -m pytest test_store_persiste
 # Without it, net/store.rs's central safety claim is littlefs's reputation
 # rather than a measured property of this mount.
 run storetorn  env -C tools/qemu_scenarios python3 -m pytest test_store_power_loss.py -q -n 4
+# Over-the-air update and backup (WP-I1): token refusals, the belt guard, an
+# image that applies and one that is rolled back, and a backup that restores.
+run otabackup  env -C tools/qemu_scenarios python3 -m pytest test_ota_backup.py -q -n 4
 # The live push down /ws. The app feeds its ENTIRE running screen from this
 # socket — every program-endpoint response body is discarded by
 # TreadmillViewModel — so a firmware that completes the handshake and then never

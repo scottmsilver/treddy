@@ -7,8 +7,31 @@
 # (`storage`, net/store.rs) for program/run/workout history and the
 # per-device TLS cert.
 #
+# OVER-THE-AIR UPDATE (Pi-parity WP-I1, net/ota.rs). Everything up to the end
+# of `storage` (0x310000) is EXACTLY the pre-OTA table: nvs, phy_init, factory
+# and storage keep their offsets and sizes, so a board migrating to this table
+# keeps its Wi-Fi credentials, TLS identity, profile and every stored record
+# (hardware/Esp32Tap/tools/migrate_partitions.py checks that before it writes
+# anything). The OTA partitions are appended in the space that was unused:
+#
+#   otadata  which app slot boots, and its rollback state (2 sectors).
+#   otatok   a 3-page NVS partition holding ONLY the update token, so the USB
+#            provisioning step rewrites this partition and nothing else. The
+#            main `nvs` partition is never touched by provisioning.
+#   ota_0/1  the two update slots, each the size of `factory`.
+#
+# `factory` stays. It is what a USB flash writes and what the bootloader falls
+# back to when otadata is blank or both slots are invalid, so a board can never
+# be left with no bootable image by an update. App partitions are 64 KB
+# aligned; 0x312000+0x3000 ends at 0x315000, below ota_0 at 0x320000. The table
+# ends at 0x720000, 896 KB short of the 8 MB part.
+#
 # Name,    Type, SubType,  Offset,   Size,     Flags
 nvs,       data, nvs,      0x9000,   0x6000,
 phy_init,  data, phy,      0xf000,   0x1000,
 factory,   app,  factory,  0x10000,  0x200000,
 storage,   data, littlefs, 0x210000, 0x100000,
+otadata,   data, ota,      0x310000, 0x2000,
+otatok,    data, nvs,      0x312000, 0x3000,
+ota_0,     app,  ota_0,    0x320000, 0x200000,
+ota_1,     app,  ota_1,    0x520000, 0x200000,

@@ -1,16 +1,955 @@
-//! Over-the-air update: `POST /api/ota` and the boot confirmation that keeps
-//! a good image (Pi-parity plan v2, WP-I1).
+//! Over-the-air update: `GET /api/ota`, `POST /api/ota`, and the boot
+//! confirmation that keeps a good image (Pi-parity plan v2, WP-I1, gap #32).
 //!
-//! WP0 CONTRACT STUB: registers nothing and confirms nothing. `main` already
-//! calls both, and `net::http::MAX_URI_HANDLERS` already has room.
+//! # The protocol
+//!
+//! An update is MANY SHORT REQUESTS, never one long one. IDF runs every socket
+//! of this server on one worker task and the Stop button is behind it, so a
+//! 1.6 MB image in one request would hold Stop for the whole transfer. Instead:
+//!
+//!   POST /api/ota?op=begin&size=N        open the inactive slot (no erase yet)
+//!   POST /api/ota?op=chunk&offset=K      body: at most CHUNK_MAX image bytes
+//!   POST /api/ota?op=commit              verify, select, restart
+//!   POST /api/ota?op=abort               drop the upload
+//!   GET  /api/ota                        build id, slot, upload progress
+//!
+//! Each chunk is read under the same 2.5 s body deadline every other handler
+//! uses (`net::api::Deadline`) and the connection's own per-phase budget
+//! (`reqbudget::conn`), and writes at most two 4 KB sectors (each erase paced by
+//! components/flash_pace), so one chunk holds the worker for tens of
+//! milliseconds on a healthy LAN. Between chunks the worker is free and a Stop
+//! on another connection is served. Chunks must arrive in order (`offset` is
+//! checked against what was written); a short or late chunk leaves the upload
+//! where it got to, and `GET /api/ota` says where to resume.
+//!
+//! The slot is opened with `OTA_WITH_SEQUENTIAL_WRITES`, so nothing is erased
+//! up front: erasing a 2 MB slot in `begin` is ~400 paced sector erases, about
+//! ten seconds on one request.
+//!
+//! # Refusals
+//!
+//! Every route answers 401 without the device's update token (see
+//! [`authorized`]), BEFORE it reads a byte of body or says anything about the
+//! device. `begin`, every `chunk` and `commit` refuse with 409 while the belt
+//! moves or a program runs ([`busy`]); a chunk refused that way also drops the
+//! upload, because a moving belt is not a pause in the update, it is a reason
+//! to stop doing flash work. The check is repeated, under the program and
+//! safety locks, IMMEDIATELY before `esp_restart`, and that hold is kept
+//! across the restart call so nothing can command the belt in between
+//! ([`restart_into`]).
+//!
+//! An image that contains the QEMU test build's banner is refused by any image
+//! that is not itself a test build (see [`TEST_MARK`]): the test image drives
+//! scripted safety IO and must never reach a treadmill, and an update path is
+//! exactly how one would.
+//!
+//! # Rollback
+//!
+//! `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` (sdkconfig.defaults). A new image
+//! boots once as PENDING_VERIFY; [`confirm_boot`] marks it valid, and `main`
+//! calls it only after the safety tasks are running and the HTTPS server is
+//! up. An image that resets before then is rolled back by the bootloader.
+//!
+//! # The token
+//!
+//! 32 random bytes, provisioned over USB into the `otatok` NVS partition
+//! (hardware/Esp32Tap/tools/migrate_partitions.py), namespace `esp32tap`, key
+//! `ota_token`. A partition of its own so that provisioning rewrites nothing
+//! else: the main `nvs` partition holds the TLS identity and Wi-Fi
+//! credentials. Only its SHA-256 is kept in RAM, and neither the token nor
+//! anything derived from it is ever logged. A device with no token refuses
+//! every route here (fail closed).
+//!
+//! # Memory
+//!
+//! Static: [`STATE`] and [`TOKEN`], under 100 bytes together. A chunk is read
+//! through ONE `reqbudget` slot (2 KB, the pool every body reader shares), not
+//! a buffer of its own. `esp_ota_begin` mallocs its handle (tens of bytes)
+//! until commit or abort.
 
+use crate::context::lock;
+use crate::net::api::{
+    abandon_body, reject_unexpected_body, request_content_len, respond, respond_and_close,
+    Deadline,
+};
+use core::ffi::CStr;
+use core::fmt::Write as _;
 use esp_idf_sys as sys;
+use safety_core::FixedStr;
+use std::sync::Mutex;
 
-pub fn register(_handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
-    Ok(())
+/// Largest chunk body accepted, in bytes. Two flash sectors: small enough that
+/// one chunk holds the worker for tens of milliseconds, large enough that a
+/// 1.6 MB image is ~200 requests on one keep-alive connection.
+pub(crate) const CHUNK_MAX: usize = 8192;
+
+/// Smallest image `begin` accepts. A real app image is over a megabyte; this
+/// only stops an obviously wrong upload from opening a slot.
+const IMAGE_MIN: u32 = 64 * 1024;
+
+/// An upload with no chunk for this long is dropped on the next request, so a
+/// client that vanished mid-update does not keep the slot open forever.
+const UPLOAD_IDLE_US: i64 = 60_000_000;
+
+/// How long `commit` waits, after answering, before the final check and the
+/// restart: long enough for lwIP to put the answer on the wire.
+const RESTART_DRAIN_MS: u32 = 300;
+
+// ---------------------------------------------------------------------------
+// The belt guard.
+// ---------------------------------------------------------------------------
+
+/// Why the device will not take an update (or a restore) right now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Busy {
+    Moving,
+    Program,
 }
 
-/// Mark the running image valid once the device has come up far enough to be
-/// trusted (WP-I1 decides how far). A no-op today: the partition table has no
-/// OTA slots yet, so there is no rollback to cancel.
-pub fn confirm_boot() {}
+impl Busy {
+    pub(crate) fn body(self) -> &'static [u8] {
+        match self {
+            Busy::Moving => br#"{"ok":false,"error":"the belt is moving"}"#,
+            Busy::Program => br#"{"ok":false,"error":"a program is running"}"#,
+        }
+    }
+    fn word(self) -> &'static str {
+        match self {
+            Busy::Moving => "belt moving",
+            Busy::Program => "program running",
+        }
+    }
+}
+
+/// The decision, under locks the caller holds (`program` then `guarded`, the
+/// firmware's one lock order). Moving means the commanded speed OR the
+/// motor's own last report (`bus::observed`, which in Proxy is the only way to
+/// see a belt the console is driving). A paused program is still a program.
+///
+/// `bus::observed` takes neither lock (WP-C's implementation reads its own
+/// cell), so calling it under them cannot deadlock.
+fn busy_locked(
+    p: &program_core::ProgramState,
+    g: &crate::context::Guarded,
+) -> Option<Busy> {
+    if g.controller.speed_tenths().get() > 0 {
+        return Some(Busy::Moving);
+    }
+    if crate::bus::observed().is_some_and(|(s, _)| s.get() > 0) {
+        return Some(Busy::Moving);
+    }
+    if p.running() {
+        return Some(Busy::Program);
+    }
+    None
+}
+
+/// Whether the belt moves or a program runs, right now. Shared with
+/// `net::backup` (restore must not write records under a live session).
+pub(crate) fn busy() -> Option<Busy> {
+    let p = lock(&crate::CTX.program);
+    let g = lock(&crate::CTX.guarded);
+    busy_locked(&p, &g)
+}
+
+// ---------------------------------------------------------------------------
+// The token.
+// ---------------------------------------------------------------------------
+
+const TOKEN_PART: &CStr = c"otatok";
+const TOKEN_NS: &CStr = c"esp32tap";
+const TOKEN_KEY: &CStr = c"ota_token";
+const TOKEN_BYTES: usize = 32;
+/// `Bearer ` plus the token as 64 hex digits.
+const AUTH_MAX: usize = 7 + 2 * TOKEN_BYTES;
+
+#[derive(Clone, Copy)]
+enum Token {
+    /// Not read yet: the first request that needs it reads it.
+    Unread,
+    /// The partition has none (never provisioned), or it could not be read.
+    /// Provisioning is a USB flash, which resets the chip, so this is never
+    /// re-read in the same boot.
+    Absent,
+    /// SHA-256 of the token.
+    Present([u8; 32]),
+}
+
+static TOKEN: Mutex<Token> = Mutex::new(Token::Unread);
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    // SAFETY: `data` is a live shared borrow read for exactly `data.len()`
+    // bytes and `out` a live exclusive borrow of the 32 bytes SHA-256 writes;
+    // `is224 = 0` selects SHA-256. Nothing is retained.
+    unsafe { sys::mbedtls_sha256(data.as_ptr(), data.len(), out.as_mut_ptr(), 0) };
+    out
+}
+
+fn wipe(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        // SAFETY: `b` is a live exclusive reference into `buf`. A volatile
+        // store, so the compiler cannot drop the wipe of a dead buffer.
+        unsafe { core::ptr::write_volatile(b, 0) };
+    }
+}
+
+/// Bring the token partition up, run `f` on an open handle, take it down.
+/// Nothing stays resident: `nvs_flash_deinit_partition` frees the page cache
+/// the init built.
+fn with_token_part<R>(mode: sys::nvs_open_mode_t, f: impl FnOnce(sys::nvs_handle_t) -> R) -> Option<R> {
+    // SAFETY: the label is a `'static` NUL-terminated literal read for the call.
+    if unsafe { sys::nvs_flash_init_partition(TOKEN_PART.as_ptr()) } != sys::ESP_OK {
+        return None;
+    }
+    let mut h: sys::nvs_handle_t = 0;
+    // SAFETY: both strings are `'static` literals; `h` is a live exclusive
+    // borrow written once on success.
+    let rc = unsafe { sys::nvs_open_from_partition(TOKEN_PART.as_ptr(), TOKEN_NS.as_ptr(), mode, &mut h) };
+    let out = (rc == sys::ESP_OK).then(|| {
+        let r = f(h);
+        crate::net::tls::nvs_close(h);
+        r
+    });
+    // SAFETY: as for the init; no handle on the partition is open any more.
+    unsafe { sys::nvs_flash_deinit_partition(TOKEN_PART.as_ptr()) };
+    out
+}
+
+fn load_token() -> Token {
+    let mut raw = [0u8; TOKEN_BYTES + 1];
+    let got = with_token_part(sys::nvs_open_mode_t_NVS_READONLY, |h| {
+        crate::net::tls::nvs_read(h, TOKEN_KEY, &mut raw)
+    })
+    .flatten();
+    let t = match got {
+        Some(TOKEN_BYTES) => Token::Present(sha256(&raw[..TOKEN_BYTES])),
+        _ => Token::Absent,
+    };
+    wipe(&mut raw);
+    t
+}
+
+fn token_digest() -> Option<[u8; 32]> {
+    let mut t = lock(&TOKEN);
+    if let Token::Unread = *t {
+        *t = load_token();
+        match *t {
+            Token::Present(_) => crate::logi!("ota: update token provisioned"),
+            _ => crate::logw!("ota: no update token provisioned; updates and backups are refused"),
+        }
+    }
+    match *t {
+        Token::Present(d) => Some(d),
+        _ => None,
+    }
+}
+
+fn hex_val(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decode exactly `out.len()` bytes of hex. All-or-nothing.
+pub(crate) fn unhex(s: &[u8], out: &mut [u8]) -> bool {
+    if s.len() != out.len() * 2 {
+        return false;
+    }
+    for (i, pair) in s.chunks_exact(2).enumerate() {
+        match (hex_val(pair[0]), hex_val(pair[1])) {
+            (Some(h), Some(l)) => out[i] = (h << 4) | l,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether the request carries this device's token. Constant time in the
+/// digest comparison; the token itself is never copied anywhere but the stack
+/// buffers below, which are wiped.
+fn token_matches(req: *mut sys::httpd_req_t, digest: &[u8; 32]) -> bool {
+    // SAFETY: `req` is live for the handler; the field name is a `'static`
+    // literal. Returns the value's length, or 0 if the header is absent.
+    let len = unsafe { sys::httpd_req_get_hdr_value_len(req, c"Authorization".as_ptr()) };
+    if len != AUTH_MAX {
+        return false;
+    }
+    let mut hdr = [0u8; AUTH_MAX + 1];
+    // SAFETY: `hdr` is a live exclusive borrow and its exact capacity is
+    // passed, so IDF writes at most `AUTH_MAX` bytes plus the terminator.
+    let rc = unsafe {
+        sys::httpd_req_get_hdr_value_str(
+            req,
+            c"Authorization".as_ptr(),
+            hdr.as_mut_ptr() as *mut core::ffi::c_char,
+            hdr.len(),
+        )
+    };
+    let mut raw = [0u8; TOKEN_BYTES];
+    let ok = rc == sys::ESP_OK
+        && hdr.starts_with(b"Bearer ")
+        && unhex(&hdr[7..AUTH_MAX], &mut raw)
+        && {
+            let d = sha256(&raw);
+            d.iter().zip(digest.iter()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+        };
+    wipe(&mut hdr);
+    wipe(&mut raw);
+    ok
+}
+
+/// Gate one request on the token. Returns `false` after answering it.
+///
+/// Called FIRST by every handler in this module and in `net::backup`, before
+/// any body is read and before anything about the device is disclosed. The
+/// refusal closes the read side, so an unread body cannot be dribbled at the
+/// worker through IDF's purge (see `net::api::respond_and_close`).
+pub(crate) fn authorized(req: *mut sys::httpd_req_t) -> bool {
+    let Some(digest) = token_digest() else {
+        respond_and_close(
+            req,
+            c"403 Forbidden",
+            br#"{"ok":false,"error":"no update token is provisioned on this device"}"#,
+        );
+        return false;
+    };
+    if token_matches(req, &digest) {
+        return true;
+    }
+    respond_and_close(
+        req,
+        c"401 Unauthorized",
+        br#"{"ok":false,"error":"missing or wrong update token"}"#,
+    );
+    false
+}
+
+// ---------------------------------------------------------------------------
+// The upload.
+// ---------------------------------------------------------------------------
+
+/// The QEMU test build's banner (`main.rs`), stored with every byte plus one
+/// so this image never contains the plain text: a literal here would put the
+/// banner into EVERY image and make every image look like a test build.
+const TEST_MARK: [u8; 24] = {
+    let plain = *b"esp32tap QEMU-TEST build";
+    let mut enc = [0u8; 24];
+    let mut i = 0;
+    while i < 24 {
+        enc[i] = plain[i] + 1;
+        i += 1;
+    }
+    enc
+};
+// The streaming matcher below resets to 0 or 1 on a mismatch, which is exact
+// only if the first byte occurs nowhere else in the needle.
+const _: () = {
+    let mut i = 1;
+    while i < TEST_MARK.len() {
+        assert!(TEST_MARK[i] != TEST_MARK[0]);
+        i += 1;
+    }
+};
+
+fn mark_step(state: u8, b: u8) -> u8 {
+    let s = state as usize;
+    if s >= TEST_MARK.len() {
+        return state;
+    }
+    if b.wrapping_add(1) == TEST_MARK[s] {
+        (s + 1) as u8
+    } else if b.wrapping_add(1) == TEST_MARK[0] {
+        1
+    } else {
+        0
+    }
+}
+
+/// This image's own kind: a test image accepts a test image, nothing else does.
+const RUNNING_IS_TEST: bool = cfg!(feature = "qemu-test");
+
+#[derive(Clone, Copy)]
+struct Upload {
+    handle: sys::esp_ota_handle_t,
+    /// `*const esp_partition_t` as an integer: an entry of IDF's partition
+    /// list, which lives for the life of the program.
+    part: usize,
+    size: u32,
+    received: u32,
+    last_us: i64,
+    mark: u8,
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Idle,
+    Receiving(Upload),
+    /// Verified and complete, waiting for a restart the belt guard refused.
+    Staged { part: usize },
+}
+
+struct State {
+    phase: Phase,
+    /// Why the last commit did not restart, for `GET /api/ota`.
+    refusal: Option<&'static str>,
+}
+
+static STATE: Mutex<State> = Mutex::new(State { phase: Phase::Idle, refusal: None });
+
+fn now_us() -> i64 {
+    crate::CTX.clock.now().get()
+}
+
+fn part_ref(part: usize) -> &'static sys::esp_partition_t {
+    // SAFETY: every `part` stored in this module came from
+    // `esp_ota_get_next_update_partition`, non-null, and IDF's partition list
+    // is never freed.
+    unsafe { &*(part as *const sys::esp_partition_t) }
+}
+
+fn label(p: &sys::esp_partition_t) -> &str {
+    // SAFETY: `label` is IDF's NUL-terminated 17-byte array inside a live
+    // partition entry.
+    let c = unsafe { CStr::from_ptr(p.label.as_ptr()) };
+    c.to_str().unwrap_or("?")
+}
+
+fn running_part() -> &'static sys::esp_partition_t {
+    // SAFETY: no arguments; returns IDF's entry for the running app, which is
+    // never null in an app that is running.
+    unsafe { &*sys::esp_ota_get_running_partition() }
+}
+
+fn abort_upload(st: &mut State) {
+    if let Phase::Receiving(u) = st.phase {
+        // SAFETY: `u.handle` came from `esp_ota_begin` and is released here
+        // exactly once: the phase leaves `Receiving` on the next line.
+        unsafe { sys::esp_ota_abort(u.handle) };
+    }
+    st.phase = Phase::Idle;
+}
+
+/// Drop an upload nobody has fed for [`UPLOAD_IDLE_US`].
+fn expire(st: &mut State) {
+    if let Phase::Receiving(u) = st.phase {
+        if now_us() - u.last_us > UPLOAD_IDLE_US {
+            crate::logw!("ota: upload idle, dropped at {} of {} bytes", u.received, u.size);
+            abort_upload(st);
+        }
+    }
+}
+
+/// Build id: the ELF SHA-256 IDF embeds in every image (`esp_app_desc_t`), as
+/// 64 hex digits. What `ota_deploy.py` reads out of the file it uploads.
+fn write_build_id(out: &mut impl core::fmt::Write, desc: &sys::esp_app_desc_t) {
+    for b in desc.app_elf_sha256.iter() {
+        let _ = write!(out, "{:02x}", b);
+    }
+}
+
+fn running_desc() -> &'static sys::esp_app_desc_t {
+    // SAFETY: no arguments; returns a pointer to the running image's
+    // descriptor in flash-mapped rodata, valid for the life of the program.
+    unsafe { &*sys::esp_app_get_description() }
+}
+
+/// The running build id, for `net::backup`'s header.
+pub(crate) fn write_running_build(out: &mut impl core::fmt::Write) {
+    write_build_id(out, running_desc());
+}
+
+// ---------------------------------------------------------------------------
+// Handlers.
+// ---------------------------------------------------------------------------
+
+/// GET /api/ota
+///
+/// SAFETY: `req` is live for the call and is only passed on.
+unsafe extern "C" fn status_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    status_impl(req)
+}
+
+fn status_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    if !authorized(req) || reject_unexpected_body(req) {
+        return sys::ESP_OK;
+    }
+    let mut st = lock(&STATE);
+    expire(&mut st);
+    let running = running_part();
+    let mut state: sys::esp_ota_img_states_t = 0;
+    // SAFETY: `running` is a live partition entry; `state` a live exclusive
+    // borrow written on success. Factory has no otadata record and answers
+    // an error, which reads as confirmed below.
+    let rc = unsafe { sys::esp_ota_get_state_partition(running, &mut state) };
+    let confirmed = rc != sys::ESP_OK || state != sys::esp_ota_img_states_t_ESP_OTA_IMG_PENDING_VERIFY;
+    // SAFETY: no arguments; null when no slot was ever rolled back.
+    let invalid = unsafe { sys::esp_ota_get_last_invalid_partition() };
+
+    let mut out: FixedStr<384> = FixedStr::new();
+    let _ = out.write_str(r#"{"ok":true,"build":""#);
+    write_build_id(&mut out, running_desc());
+    let _ = write!(out, r#"","running":"{}","confirmed":{}"#, label(running), confirmed);
+    match invalid.is_null() {
+        true => {
+            let _ = out.write_str(r#","rolled_back":null"#);
+        }
+        false => {
+            // SAFETY: non-null, so a live entry of IDF's partition list.
+            let p = unsafe { &*invalid };
+            let _ = write!(out, r#","rolled_back":"{}""#, label(p));
+        }
+    }
+    let _ = match st.phase {
+        Phase::Idle => out.write_str(r#","state":"idle""#),
+        Phase::Receiving(u) => write!(
+            out,
+            r#","state":"receiving","slot":"{}","received":{},"size":{}"#,
+            label(part_ref(u.part)),
+            u.received,
+            u.size
+        ),
+        Phase::Staged { part } => write!(out, r#","state":"staged","slot":"{}""#, label(part_ref(part))),
+    };
+    let _ = match st.refusal {
+        Some(r) => write!(out, r#","refusal":"{}"}}"#, r),
+        None => out.write_str(r#","refusal":null}"#),
+    };
+    drop(st);
+    respond(req, c"200 OK", out.as_bytes())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Begin,
+    Chunk,
+    Commit,
+    Abort,
+}
+
+/// `op`, `size` and `offset` from the query string. Unknown keys are ignored.
+fn query(req: *mut sys::httpd_req_t) -> Option<(Op, Option<u32>, Option<u32>)> {
+    let mut q = [0u8; 96];
+    // SAFETY: `q` is a live exclusive borrow and its capacity is passed; IDF
+    // writes a NUL-terminated copy of the query (truncated if longer).
+    let rc = unsafe {
+        sys::httpd_req_get_url_query_str(req, q.as_mut_ptr() as *mut core::ffi::c_char, q.len())
+    };
+    if rc != sys::ESP_OK {
+        return None;
+    }
+    let mut v = [0u8; 16];
+    let get = |key: &CStr, v: &mut [u8; 16]| -> Option<usize> {
+        *v = [0u8; 16];
+        // SAFETY: `q` is NUL-terminated by the call above; `key` is a
+        // `'static` literal; `v` is a live exclusive borrow of the size passed.
+        let rc = unsafe {
+            sys::httpd_query_key_value(
+                q.as_ptr() as *const core::ffi::c_char,
+                key.as_ptr(),
+                v.as_mut_ptr() as *mut core::ffi::c_char,
+                v.len(),
+            )
+        };
+        (rc == sys::ESP_OK).then(|| v.iter().position(|&b| b == 0).unwrap_or(v.len()))
+    };
+    let op = match get(c"op", &mut v).map(|n| &v[..n]) {
+        Some(b"begin") => Op::Begin,
+        Some(b"chunk") => Op::Chunk,
+        Some(b"commit") => Op::Commit,
+        Some(b"abort") => Op::Abort,
+        _ => return None,
+    };
+    let num = |v: &[u8]| -> Option<u32> {
+        if v.is_empty() || v.len() > 9 || !v.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        Some(v.iter().fold(0u32, |a, d| a * 10 + u32::from(d - b'0')))
+    };
+    let size = get(c"size", &mut v).and_then(|n| num(&v[..n]));
+    let offset = get(c"offset", &mut v).and_then(|n| num(&v[..n]));
+    Some((op, size, offset))
+}
+
+/// POST /api/ota
+///
+/// SAFETY: `req` is live for the call and is only passed on.
+unsafe extern "C" fn post_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    post_impl(req)
+}
+
+fn bad(req: *mut sys::httpd_req_t, status: &CStr, body: &[u8]) -> sys::esp_err_t {
+    respond_and_close(req, status, body)
+}
+
+fn post_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
+    if !authorized(req) {
+        return sys::ESP_OK;
+    }
+    let Some((op, size, offset)) = query(req) else {
+        return bad(req, c"400 Bad Request", br#"{"ok":false,"error":"op must be begin, chunk, commit or abort"}"#);
+    };
+    if op != Op::Chunk && reject_unexpected_body(req) {
+        return sys::ESP_OK;
+    }
+    let mut st = lock(&STATE);
+    expire(&mut st);
+    match op {
+        Op::Abort => {
+            abort_upload(&mut st);
+            st.refusal = None;
+            respond(req, c"200 OK", br#"{"ok":true,"state":"idle"}"#)
+        }
+        Op::Begin => begin(req, &mut st, size),
+        Op::Chunk => chunk(req, &mut st, offset),
+        Op::Commit => commit(req, st),
+    }
+}
+
+fn begin(req: *mut sys::httpd_req_t, st: &mut State, size: Option<u32>) -> sys::esp_err_t {
+    if let Some(b) = busy() {
+        return respond(req, c"409 Conflict", b.body());
+    }
+    // A new begin replaces whatever was in flight, staged or not.
+    abort_upload(st);
+    st.refusal = None;
+    let running = running_part();
+    let mut state: sys::esp_ota_img_states_t = 0;
+    // SAFETY: as in `status_impl`.
+    let rc = unsafe { sys::esp_ota_get_state_partition(running, &mut state) };
+    if rc == sys::ESP_OK && state == sys::esp_ota_img_states_t_ESP_OTA_IMG_PENDING_VERIFY {
+        return respond(
+            req,
+            c"409 Conflict",
+            br#"{"ok":false,"error":"the running image is not confirmed yet"}"#,
+        );
+    }
+    // SAFETY: null asks IDF for the slot after the running one; the result is
+    // an entry of its partition list, or null when the table has no OTA slots.
+    let part = unsafe { sys::esp_ota_get_next_update_partition(core::ptr::null()) };
+    if part.is_null() {
+        return respond(
+            req,
+            c"501 Not Implemented",
+            br#"{"ok":false,"error":"this partition table has no update slot"}"#,
+        );
+    }
+    // SAFETY: non-null, so a live entry of IDF's partition list.
+    let slot = unsafe { &*part };
+    let Some(size) = size.filter(|&s| s >= IMAGE_MIN && s <= slot.size) else {
+        return respond(
+            req,
+            c"413 Payload Too Large",
+            br#"{"ok":false,"error":"size must be given and fit the update slot"}"#,
+        );
+    };
+    let mut handle: sys::esp_ota_handle_t = 0;
+    // SAFETY: `part` is a live entry; `handle` a live exclusive borrow written
+    // on success. Sequential-write mode erases nothing here: each sector is
+    // erased by `esp_ota_write` as the data reaches it.
+    let rc = unsafe { sys::esp_ota_begin(part, sys::OTA_WITH_SEQUENTIAL_WRITES as usize, &mut handle) };
+    if rc != sys::ESP_OK {
+        crate::logw!("ota: begin failed (err {})", rc);
+        return respond(req, c"500 Internal Server Error", br#"{"ok":false,"error":"could not open the update slot"}"#);
+    }
+    st.phase = Phase::Receiving(Upload {
+        handle,
+        part: part as usize,
+        size,
+        received: 0,
+        last_us: now_us(),
+        mark: 0,
+    });
+    crate::logi!("ota: receiving {} bytes into {}", size, label(slot));
+    let mut out: FixedStr<96> = FixedStr::new();
+    let _ = write!(out, r#"{{"ok":true,"slot":"{}","chunk_max":{}}}"#, label(slot), CHUNK_MAX);
+    respond(req, c"200 OK", out.as_bytes())
+}
+
+fn chunk(req: *mut sys::httpd_req_t, st: &mut State, offset: Option<u32>) -> sys::esp_err_t {
+    let Phase::Receiving(mut u) = st.phase else {
+        return bad(req, c"409 Conflict", br#"{"ok":false,"error":"no upload in progress"}"#);
+    };
+    if let Some(b) = busy() {
+        crate::logw!("ota: upload dropped ({})", b.word());
+        abort_upload(st);
+        return bad(req, c"409 Conflict", b.body());
+    }
+    if offset != Some(u.received) {
+        let mut out: FixedStr<64> = FixedStr::new();
+        let _ = write!(out, r#"{{"ok":false,"error":"wrong offset","expected":{}}}"#, u.received);
+        return bad(req, c"409 Conflict", out.as_bytes());
+    }
+    let declared = request_content_len(req);
+    if declared == 0 || declared > CHUNK_MAX || declared as u64 + u64::from(u.received) > u64::from(u.size) {
+        return bad(req, c"413 Payload Too Large", br#"{"ok":false,"error":"chunk empty, over chunk_max, or past the declared size"}"#);
+    }
+    let Ok(mut lease) = reqbudget::admit(reqbudget::SLOT_BYTES) else {
+        return bad(req, c"503 Service Unavailable", br#"{"ok":false,"error":"server busy"}"#);
+    };
+    let deadline = Deadline::start();
+    let mut got = 0usize;
+    while got < declared {
+        if deadline.expired() {
+            u.last_us = now_us();
+            st.phase = Phase::Receiving(u);
+            drop(lease);
+            return abandon_body(req);
+        }
+        let buf = lease.buf();
+        let want = (declared - got).min(buf.len());
+        // SAFETY: `buf` is the lease's live slot with room for `want` bytes.
+        let n = unsafe { sys::httpd_req_recv(req, buf.as_mut_ptr() as *mut core::ffi::c_char, want) };
+        if n <= 0 {
+            u.last_us = now_us();
+            st.phase = Phase::Receiving(u);
+            drop(lease);
+            return bad(req, c"400 Bad Request", br#"{"ok":false,"error":"short body"}"#);
+        }
+        let piece = &buf[..n as usize];
+        for &b in piece {
+            u.mark = mark_step(u.mark, b);
+        }
+        // SAFETY: `u.handle` is the open upload's; `piece` is a live borrow of
+        // exactly `n` bytes that IDF writes to flash before returning.
+        let rc = unsafe { sys::esp_ota_write(u.handle, piece.as_ptr() as *const core::ffi::c_void, piece.len()) };
+        if rc != sys::ESP_OK {
+            crate::logw!("ota: write failed at {} (err {}); upload dropped", u.received, rc);
+            st.phase = Phase::Receiving(u);
+            abort_upload(st);
+            drop(lease);
+            return bad(req, c"422 Unprocessable Entity", br#"{"ok":false,"error":"the slot refused the image bytes"}"#);
+        }
+        got += n as usize;
+        u.received += n as u32;
+    }
+    drop(lease);
+    u.last_us = now_us();
+    st.phase = Phase::Receiving(u);
+    let mut out: FixedStr<48> = FixedStr::new();
+    let _ = write!(out, r#"{{"ok":true,"received":{}}}"#, u.received);
+    respond(req, c"200 OK", out.as_bytes())
+}
+
+fn commit(req: *mut sys::httpd_req_t, mut st: std::sync::MutexGuard<'_, State>) -> sys::esp_err_t {
+    let part = match st.phase {
+        Phase::Receiving(u) if u.received == u.size => {
+            if usize::from(u.mark) == TEST_MARK.len() && !RUNNING_IS_TEST {
+                crate::logw!("ota: refused a QEMU test image");
+                abort_upload(&mut st);
+                return respond(
+                    req,
+                    c"422 Unprocessable Entity",
+                    br#"{"ok":false,"error":"this is a QEMU test image; it must never run on a treadmill"}"#,
+                );
+            }
+            // SAFETY: `u.handle` is the open upload's and is released by this
+            // call whatever it returns (IDF frees the handle in both cases).
+            let rc = unsafe { sys::esp_ota_end(u.handle) };
+            st.phase = Phase::Idle;
+            if rc != sys::ESP_OK {
+                crate::logw!("ota: image failed verification (err {})", rc);
+                return respond(
+                    req,
+                    c"422 Unprocessable Entity",
+                    br#"{"ok":false,"error":"the image failed verification"}"#,
+                );
+            }
+            st.phase = Phase::Staged { part: u.part };
+            u.part
+        }
+        Phase::Staged { part } => part,
+        Phase::Receiving(_) => {
+            return respond(req, c"409 Conflict", br#"{"ok":false,"error":"the upload is not complete"}"#);
+        }
+        Phase::Idle => {
+            return respond(req, c"409 Conflict", br#"{"ok":false,"error":"nothing to commit"}"#);
+        }
+    };
+    let slot = part_ref(part);
+    // SAFETY: an all-zero `esp_app_desc_t` is a valid POD (integers and byte
+    // arrays) that the call below overwrites on success.
+    let mut desc: sys::esp_app_desc_t = unsafe { core::mem::zeroed() };
+    // SAFETY: `slot` is a live entry; `desc` a live exclusive borrow.
+    let rc = unsafe { sys::esp_ota_get_partition_description(slot, &mut desc) };
+    let mut out: FixedStr<160> = FixedStr::new();
+    let _ = out.write_str(r#"{"ok":true,"restarting":true,"build":""#);
+    if rc == sys::ESP_OK {
+        write_build_id(&mut out, &desc);
+    }
+    let _ = write!(out, r#"","slot":"{}"}}"#, label(slot));
+
+    if let Some(b) = busy() {
+        st.refusal = Some(b.word());
+        return respond(req, c"409 Conflict", b.body());
+    }
+    // SAFETY: `slot` is a live entry holding a verified image; IDF re-verifies
+    // it and writes otadata.
+    let rc = unsafe { sys::esp_ota_set_boot_partition(slot) };
+    if rc != sys::ESP_OK {
+        crate::logw!("ota: could not select {} (err {})", label(slot), rc);
+        return respond(req, c"500 Internal Server Error", br#"{"ok":false,"error":"could not select the new image"}"#);
+    }
+    st.refusal = None;
+    drop(st);
+    respond(req, c"200 OK", out.as_bytes());
+    crate::tasks::delay_ms(RESTART_DRAIN_MS);
+    restart_into(slot);
+    sys::ESP_OK
+}
+
+/// The last check and the restart. Returns only if the check failed.
+///
+/// THE HOLD IS THE GUARANTEE. The program lock, then the safety lock (the
+/// firmware's lock order), are taken, the belt is checked, and `esp_restart`
+/// is called WITH BOTH STILL HELD: every path that can command the belt takes
+/// the safety lock, so none can run between the check and the reset. (A
+/// console driving the belt in Proxy is not commanded through this firmware
+/// at all; `bus::observed` is how it is seen, and that is checked here too.)
+///
+/// On a refusal the boot selection is put back to the running image, so a
+/// power cycle later does not silently install an update that was refused,
+/// and the staged image stays staged for another `commit`.
+fn restart_into(slot: &'static sys::esp_partition_t) {
+    {
+        let p = lock(&crate::CTX.program);
+        let g = lock(&crate::CTX.guarded);
+        match busy_locked(&p, &g) {
+            None => {
+                crate::logi!("ota: restarting into {}", label(slot));
+                // SAFETY: takes no arguments and never returns.
+                unsafe { sys::esp_restart() }
+            }
+            Some(b) => {
+                drop(g);
+                drop(p);
+                crate::logw!("ota: restart refused ({}); staying on the running image", b.word());
+                let mut st = lock(&STATE);
+                st.refusal = Some(b.word());
+            }
+        }
+    }
+    // SAFETY: the running app's own entry, a valid boot target.
+    let rc = unsafe { sys::esp_ota_set_boot_partition(running_part()) };
+    if rc != sys::ESP_OK {
+        crate::logw!("ota: could not restore the boot selection (err {})", rc);
+    }
+}
+
+/// Mark the running image valid. `main` calls this once, after the safety
+/// tasks are running and the HTTPS server is up, which is what "trusted"
+/// means for an update: an image that cannot get that far is rolled back by
+/// the bootloader at its next reset.
+pub fn confirm_boot() {
+    #[cfg(feature = "qemu-test")]
+    if qt_take_noconfirm() {
+        crate::logw!("ota: boot left unconfirmed (QT ota_noconfirm)");
+        return;
+    }
+    let running = running_part();
+    let mut state: sys::esp_ota_img_states_t = 0;
+    // SAFETY: as in `status_impl`.
+    let rc = unsafe { sys::esp_ota_get_state_partition(running, &mut state) };
+    if rc == sys::ESP_OK && state == sys::esp_ota_img_states_t_ESP_OTA_IMG_PENDING_VERIFY {
+        // SAFETY: no arguments; marks the running slot valid in otadata.
+        let rc = unsafe { sys::esp_ota_mark_app_valid_cancel_rollback() };
+        if rc == sys::ESP_OK {
+            crate::logi!("ota: image in {} confirmed", label(running));
+        } else {
+            crate::logw!("ota: could not confirm the image in {} (err {})", label(running), rc);
+        }
+    }
+    // SAFETY: no arguments; null when no slot was ever rolled back.
+    let invalid = unsafe { sys::esp_ota_get_last_invalid_partition() };
+    if !invalid.is_null() {
+        // SAFETY: non-null, so a live entry of IDF's partition list.
+        crate::logw!("ota: the image in {} was rolled back", label(unsafe { &*invalid }));
+    }
+    crate::logi!("ota: running {}", label(running));
+}
+
+// ---------------------------------------------------------------------------
+// Test-image hooks (`QT ota_token`, `QT ota_noconfirm`; qemu_test/ext/ota.rs).
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "qemu-test")]
+const QT_NOCONFIRM_KEY: &CStr = c"qt_noconfirm";
+
+/// Write `hex` (64 digits) as the update token, through the same partition,
+/// namespace and key the USB provisioning writes, and use it from now on.
+#[cfg(feature = "qemu-test")]
+pub fn qt_set_token(hex: &str) -> bool {
+    let mut raw = [0u8; TOKEN_BYTES];
+    if !unhex(hex.as_bytes(), &mut raw) {
+        return false;
+    }
+    let ok = with_token_part(sys::nvs_open_mode_t_NVS_READWRITE, |h| {
+        crate::net::tls::nvs_write(h, TOKEN_KEY, &raw) == sys::ESP_OK
+            && crate::net::tls::nvs_commit(h) == sys::ESP_OK
+    })
+    .unwrap_or(false);
+    if ok {
+        *lock(&TOKEN) = Token::Present(sha256(&raw));
+    }
+    wipe(&mut raw);
+    ok
+}
+
+/// Make the NEXT boot skip [`confirm_boot`], so the bootloader's rollback can
+/// be shown without a second, broken firmware image.
+#[cfg(feature = "qemu-test")]
+pub fn qt_set_noconfirm() -> bool {
+    with_token_part(sys::nvs_open_mode_t_NVS_READWRITE, |h| {
+        crate::net::tls::nvs_write(h, QT_NOCONFIRM_KEY, &[1]) == sys::ESP_OK
+            && crate::net::tls::nvs_commit(h) == sys::ESP_OK
+    })
+    .unwrap_or(false)
+}
+
+#[cfg(feature = "qemu-test")]
+fn qt_take_noconfirm() -> bool {
+    with_token_part(sys::nvs_open_mode_t_NVS_READWRITE, |h| {
+        let mut b = [0u8; 1];
+        let set = crate::net::tls::nvs_read(h, QT_NOCONFIRM_KEY, &mut b).is_some();
+        if set {
+            // SAFETY: `h` is the live handle `with_token_part` opened; the key
+            // is a `'static` literal.
+            unsafe { sys::nvs_erase_key(h, QT_NOCONFIRM_KEY.as_ptr()) };
+            crate::net::tls::nvs_commit(h);
+        }
+        set
+    })
+    .unwrap_or(false)
+}
+
+// ---------------------------------------------------------------------------
+// Registration.
+// ---------------------------------------------------------------------------
+
+pub fn register(handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
+    // SAFETY: a type alias only (see net::records::register).
+    type H = unsafe extern "C" fn(*mut sys::httpd_req_t) -> sys::esp_err_t;
+    let routes: [(&CStr, u32, H); 2] = [
+        (c"/api/ota", sys::http_method_HTTP_GET, status_handler),
+        (c"/api/ota", sys::http_method_HTTP_POST, post_handler),
+    ];
+    for (path, method, handler) in routes {
+        let uri = sys::httpd_uri_t {
+            uri: path.as_ptr(),
+            method,
+            handler: Some(handler),
+            user_ctx: core::ptr::null_mut(),
+            is_websocket: false,
+            handle_ws_control_frames: false,
+            supported_subprotocol: core::ptr::null(),
+        };
+        let err = crate::net::http::register_uri(handle, &uri);
+        if err != sys::ESP_OK {
+            return Err(err);
+        }
+    }
+    Ok(())
+}

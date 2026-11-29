@@ -953,10 +953,13 @@ def validate_devkit_outputs(
         entry = table[index : index + 32]
         if entry[:2] != b"\xaa\x50":
             continue
-        _, partition_type, _, offset, size = struct.unpack("<HBBII", entry[:12])
-        if partition_type == 0:
+        _, partition_type, subtype, offset, size = struct.unpack("<HBBII", entry[:12])
+        # Only the FACTORY slot (subtype 0) is the DevKit's: the shared table
+        # also carries the OTA slots (ota_0/ota_1, subtypes 0x10/0x11), which
+        # a DevKit image never boots from.
+        if partition_type == 0 and subtype == 0:
             if factory is not None:
-                raise BuildError("DevKit partition table has multiple app partitions")
+                raise BuildError("DevKit partition table has multiple factory partitions")
             factory = (offset, size)
     if factory is None or factory[0] != 65_536:
         raise BuildError("DevKit partition table lacks the exact factory app offset")

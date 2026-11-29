@@ -40,7 +40,9 @@
 //! The same per-session clock tells [`reap_idle`] how long each session has
 //! been idle, which closes the other hole (sweep H6): idle keep-alive
 //! sessions used to sit in all four slots forever, and with the table full
-//! httpd stops accepting, so Stop waited in the TCP backlog.
+//! httpd stops accepting, so Stop waited in the TCP backlog. Only the benign
+//! (quiet-session) form; a hostile peer keeping sessions busy is out of model
+//! (see `reqbudget::conn`, precor-9_3x-ds4).
 //!
 //! TLS MOVES THE SOCKET BUDGET, so it is re-derived rather than carried over:
 //! an mbedtls session is ~40 KB of context and record buffers, not a bare
@@ -347,6 +349,16 @@ fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
         Dir::Send(_) => (sys::POLLOUT, sys::MBEDTLS_ERR_SSL_WANT_WRITE, MBEDTLS_ERR_NET_SEND_FAILED),
     };
     loop {
+        // THE TOTAL BOUND IS CHECKED ON EVERY CALL, not only when the socket
+        // is empty (review blocker B1). mbedtls silently ignores a warning
+        // alert and loops for the next record inside ONE read call, so a peer
+        // that keeps the receive buffer non-empty never reached `wait` below:
+        // a flood of plaintext warning alerts in the handshake held the worker
+        // (and Stop) indefinitely. Same verdict as `wait`'s, same answer.
+        if conn::wait_ms(now_us(), deadline).is_none() {
+            IO_OUTCOME.store(OUT_EXPIRED, Ordering::Relaxed);
+            return want;
+        }
         // SAFETY: `fd` is this session's socket, and the buffer is valid for
         // `len` bytes for this call (mbedtls' contract on the callback).
         // MSG_DONTWAIT: the wait is ours, below, not lwIP's.

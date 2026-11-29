@@ -365,3 +365,71 @@ def test_a_dribbled_ws_frame_does_not_hold_the_worker(qemu):
     ws.tls.sendall(bytes([0x81, 0x80 | 126, n >> 8, n & 0xFF]) + mask)
     payload = bytes(b ^ mask[i % 4] for i, b in enumerate(b"x" * n))
     _hold_then_stop(s, Dribbler(ws.tls, payload), "dribbled WebSocket frame")
+
+
+# ---------------------------------------------------------------------------
+# M3, the total bound inside ONE esp-tls call (review blocker B1)
+# ---------------------------------------------------------------------------
+
+# A TLS 1.2 warning alert (user_canceled). mbedtls ignores warning alerts and
+# loops for the next record INSIDE the same read call, so a peer that keeps
+# the receive buffer non-empty never lets the call return to a budget check
+# made only at entry or on EAGAIN.
+WARNING_ALERT = bytes([0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x5A])
+
+
+def test_a_warning_alert_flood_in_the_handshake_does_not_hold_the_worker(qemu):
+    """ClientHello, then plaintext warning alerts as fast as the socket takes
+    them. Before the fix the handshake call never returned (2.8 MB consumed,
+    Stop got no TLS handshake for 15 s); the 3 s phase budget must cut it."""
+    s = armed_and_moving(qemu)
+    raw = socket.create_connection(("127.0.0.1", s.http_port), timeout=20)
+    raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    inc, out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    ctx = httpc.tls_context()
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    tls = ctx.wrap_bio(inc, out, server_hostname="esp32tap")
+    try:
+        tls.do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+    raw.sendall(out.read())  # ClientHello
+    raw.settimeout(10)
+    assert raw.recv(16384), "the device sent no server flight"
+    halt = threading.Event()
+    sent = [0]
+
+    def flood():
+        blob = WARNING_ALERT * 2000
+        while not halt.is_set():
+            try:
+                raw.sendall(blob)
+                sent[0] += len(blob)
+            except OSError:
+                return
+
+    def drain():
+        raw.settimeout(1)
+        while not halt.is_set():
+            try:
+                if not raw.recv(65536):
+                    return
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+
+    threading.Thread(target=drain, daemon=True).start()
+    threading.Thread(target=flood, daemon=True).start()
+    # Guest-observed: the flood is reaching the device before Stop is sent.
+    deadline = time.monotonic() + 10
+    while sent[0] < 100_000:
+        assert time.monotonic() < deadline, f"flood never got going ({sent[0]} B)"
+        time.sleep(0.05)
+    tx0 = len(s.tx_bytes())
+    dt, res = timed_stop(s)
+    halt.set()
+    raw.close()
+    print(f"\nalert flood: Stop {dt:.2f}s -> {res}; flooded {sent[0]} B")
+    assert_stop_landed(s, dt, res, tx0, "warning-alert flood in the handshake")
+    s.stop_pacer()

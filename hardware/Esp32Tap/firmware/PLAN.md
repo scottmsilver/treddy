@@ -503,6 +503,12 @@ endpoint; the app server is discovered as a second service). MCU-side
 clamps (12 mph / 15%) are the last line of defense against a compromised
 app-plane host.
 
+Until that lands, a hostile LAN peer is out of model for worker starvation
+(sweep H6, bd precor-9_3x-ds4): the httpd worker reaps quiet keep-alive
+sessions and bounds every phase of TLS I/O to 3 s (`reqbudget::conn`), so a
+stale or dribbling socket cannot keep Stop out, but 3-4 sessions kept busy
+on purpose still can. An unauthenticated peer can already POST /api/speed.
+
 ## RAM budget (N8, no PSRAM — measured gate at M5)
 
 ~380 KB usable SRAM must hold: TLS server sessions (~40–50 KB each),

@@ -51,6 +51,13 @@
 //!
 //! [`reap`] decides, once a second, which sessions to close. It NEVER picks a
 //! WebSocket.
+//!
+//! SCOPE: this closes the BENIGN form (stale or quiet sessions). A peer that
+//! keeps 3-4 sessions busy (a request every 0.4 s) is never idle for
+//! [`FULL_EVICT_IDLE_US`] and is never reaped, so Stop can still wait
+//! unaccepted. Hostile LAN peers are out of model for H6 by owner decision,
+//! tracked under the no-auth item precor-9_3x-ds4: an unauthenticated LAN
+//! peer can already POST /api/speed.
 
 /// The longest one call may wait with no progress, in microseconds.
 ///
@@ -452,7 +459,7 @@ mod tests {
 
     #[test]
     fn four_idle_keepalive_sessions_free_one_slot_for_stop() {
-        // H6, the hostile form: four handshakes plus a GET each, then silence.
+        // H6, four quiet sessions: four handshakes plus a GET each, then silence.
         let t = [rest(5 * S), rest(4 * S), rest(3 * S), rest(2 * S)];
         assert_eq!(reap(&t, 4), 0b0001);
     }

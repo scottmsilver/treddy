@@ -47,6 +47,7 @@ OP_SET_TARGET_INCLINATION = 0x03
 OP_STOP_OR_PAUSE = 0x08
 RESULT_SUCCESS = 1
 RESULT_INVALID_PARAM = 3
+RESULT_FAILED = 4  # ble_core result_for_reject(NotOwner): a program owns the belt
 WIRE_4 = b"[hmph:190]"  # 4.00 mph
 KMH_3 = (0xE3, 0x01)  # 4.83 km/h, decodes to exactly 3.0 mph (see test_ble_control_point)
 
@@ -323,8 +324,10 @@ def _lease_over_8s(s, ws) -> tuple[list[str], dict]:
 
 
 def test_a_refused_ble_write_does_not_cost_the_app_its_renewal(qemu):
-    """App lease, then an out-of-clamp BLE incline the controller refuses: the
-    lease is still the app's, and /ws keeps renewing it."""
+    """App run, then an out-of-clamp BLE incline: refused, and the run is
+    still the app's, which /ws keeps renewing. Since WP-A the app speed is a
+    60-Min Manual program, so the write is refused because a program owns the
+    belt (RESULT_FAILED, as for any FTMS write during a program)."""
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
@@ -332,7 +335,7 @@ def test_a_refused_ble_write_does_not_cost_the_app_its_renewal(qemu):
         assert st == 200, body
         s.wait_tx_contains(WIRE_3, timeout=60)
         op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x90, 0x01)  # 40.0 %
-        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_INVALID_PARAM)
+        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_FAILED)
         events, after = _lease_over_8s(s, ws)
     assert not [e for e in events if "lease_expired" in e], events[:30]
     assert after["mode"] == "emulate" and after["speed"] == 3.0, after
@@ -352,7 +355,7 @@ def test_a_ble_write_cannot_take_an_app_started_run(qemu):
         assert st == 200, body
         s.wait_tx_contains(WIRE_3, timeout=60)
         op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x14, 0x00)  # 2.0 %
-        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_INVALID_PARAM)
+        assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_FAILED)
         events, after = _lease_over_8s(s, ws)
     assert not [e for e in events if "lease_expired" in e], events[:30]
     assert after["mode"] == "emulate" and after["speed"] == 3.0, after

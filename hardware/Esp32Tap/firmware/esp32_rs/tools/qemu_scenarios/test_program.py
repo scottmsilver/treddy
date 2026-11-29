@@ -307,35 +307,37 @@ def test_start_ownership_conflict_cleans_attempted_executor_identity(qemu):
     # The app's manual lease, taken by an INCLINE: since WP-A a positive speed
     # with nothing running starts a 60-Min Manual program instead (the Pi's
     # `ensure_manual`), and an incline is the app command that still takes
-    # the manual lease, exactly as on the Pi.
+    # the manual lease, exactly as on the Pi. /ws stays open, as the app's
+    # does, so that 4 s lease is renewed and still holds the belt at Start.
     s = armed(qemu)
-    n_manual = len(s.audit_events())
-    st, body = http(s, "POST", "/api/incline", {"value": 2.0})
-    assert st == 200 and body["ok"] is True, body
-    s.wait_tx_contains(b"[inc:4]", timeout=45)
-    st, body = http(s, "POST", "/api/program/load", PROGRAM)
-    assert st == 200 and body["running"] is False, body
+    with wsc.WsClient(s) as ws:
+        assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+        n_manual = len(s.audit_events())
+        st, body = http(s, "POST", "/api/incline", {"value": 2.0})
+        assert st == 200 and body["ok"] is True, body
+        s.wait_tx_contains(b"[inc:4]", timeout=45)
+        st, body = http(s, "POST", "/api/program/load", PROGRAM)
+        assert st == 200 and body["running"] is False, body
 
-    st, body = http(s, "POST", "/api/program/start")
-    assert st == 409 and body["ok"] is False, body
-    owner = s.cmd_ok("QT program_owner")
-    assert "generation=1" in owner, owner
-    assert "current=0" in owner and "active=0" in owner and "owns=0" in owner, owner
-    st, state = http(s, "GET", "/api/status")
-    assert state["incline"] == 2.0, state
+        st, body = http(s, "POST", "/api/program/start")
+        assert st == 409 and body["ok"] is False, body
+        owner = s.cmd_ok("QT program_owner")
+        assert "generation=1" in owner, owner
+        assert "current=0" in owner and "active=0" in owner and "owns=0" in owner, owner
+        st, state = http(s, "GET", "/api/status")
+        assert state["incline"] == 2.0, state
 
-    # Stop releases the unrelated manual owner (or its 4 s lease already ran
-    # out: either way the belt is HELD at zero, safety sweep H4). A new
-    # explicit Start must mint generation 2 (never reuse the cleaned
-    # generation 1) and then succeed.
-    st, body = http(s, "POST", "/api/program/stop")
-    assert st == 200, body
-    s.wait_audit("hold_zero:", since=n_manual, timeout=45, prefix=True)
-    st, body = http(s, "POST", "/api/program/start")
-    assert st == 200 and body["running"] is True, body
-    owner = s.cmd_ok("QT program_owner")
-    assert "generation=2" in owner, owner
-    assert "current=1" in owner and "active=1" in owner and "owns=1" in owner, owner
+        # Stop releases the unrelated manual owner: the belt is HELD at zero
+        # (safety sweep H4). A new explicit Start must mint generation 2
+        # (never reuse the cleaned generation 1) and then succeed.
+        st, body = http(s, "POST", "/api/program/stop")
+        assert st == 200, body
+        s.wait_audit("hold_zero:", since=n_manual, timeout=45, prefix=True)
+        st, body = http(s, "POST", "/api/program/start")
+        assert st == 200 and body["running"] is True, body
+        owner = s.cmd_ok("QT program_owner")
+        assert "generation=2" in owner, owner
+        assert "current=1" in owner and "active=1" in owner and "owns=1" in owner, owner
     s.stop_pacer()
 
 

@@ -119,6 +119,13 @@ static esp_err_t start_with(wifi_config_t *cfg, const char *ssid) {
     // downgraded AP would otherwise be accepted silently.
     cfg->sta.threshold.authmode = cfg->sta.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     cfg->sta.pmf_cfg.capable = true;
+    // JOIN THE STRONGEST ACCESS POINT, not the first. IDF's default fast scan
+    // walks the channels from 1 and joins the first AP with the right SSID. On
+    // a multi-AP network that is luck: at the treadmill, Rev E board 1 joined
+    // the AP beside it at -35 dBm on one boot and, after a reset, a distant
+    // one on channel 1 at -88 dBm (27% packet loss, TLS handshakes timing out).
+    cfg->sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    cfg->sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     if ((err = esp_wifi_set_mode(WIFI_MODE_STA)) != ESP_OK) return err;
     if ((err = esp_wifi_set_config(WIFI_IF_STA, cfg)) != ESP_OK) return err;
     ESP_LOGI(TAG, "joining \"%.32s\"", ssid);

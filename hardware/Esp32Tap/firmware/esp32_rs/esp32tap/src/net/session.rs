@@ -564,6 +564,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
     let mut last_now = ctx.clock.now();
     // The previous tick's belt speed and safety counters, for `safety_cut`.
     let mut prev_speed = 0i32;
+    let mut prev_paused = false;
     let (mut prev_stops, mut prev_crit) = {
         let g = lock(&ctx.guarded);
         (g.stop_events, g.controller.critical_event_count())
@@ -664,6 +665,12 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             final_reason = None;
         }
 
+        // A Resume after a safety pause is the user taking the run back: what
+        // ends the session next is theirs, not the earlier cut.
+        if active && prev_paused && !paused {
+            s.cut_by_safety = false;
+        }
+        prev_paused = paused;
         if active && cut {
             s.cut_by_safety = true;
         }

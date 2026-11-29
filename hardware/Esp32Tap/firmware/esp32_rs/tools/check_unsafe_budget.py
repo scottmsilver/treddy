@@ -114,7 +114,7 @@ QEMU_UNSAFE = {
     "net/profile.rs": 66,
     # The `/ws` push. See net/ws.rs — the FFI is socket enumeration plus one
     # frame send; the session recorder in `net/session.rs` calls none of it.
-    "net/ws.rs": 16,
+    "net/ws.rs": 17,
     # Slice 6 BLE tier, behind `feature = "ble"` (which, like `net`, the
     # PRODUCTION image does not enable). `ble/mod.rs` is the NimBLE port
     # lifecycle, `ble/ftms.rs` the GATT peripheral and `ble/central.rs` the

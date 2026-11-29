@@ -188,7 +188,7 @@ pub(crate) fn respond(
         && method != sys::http_method_HTTP_GET as i32
         && status.to_bytes().starts_with(b"200")
     {
-        crate::net::ws::request_push();
+        crate::net::ws::request_push_after_change();
     }
     rc
 }

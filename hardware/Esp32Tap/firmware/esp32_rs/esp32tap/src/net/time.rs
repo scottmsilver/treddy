@@ -17,6 +17,7 @@
 //! The only FFI is starting the client; reading time is `std::time`.
 
 use esp_idf_sys as sys;
+#[cfg(not(feature = "qemu-test"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The time server. One named constant for the one service (no URL is
@@ -27,6 +28,7 @@ const SNTP_SERVER: &core::ffi::CStr = c"pool.ntp.org";
 
 /// 2025-01-01T00:00:00Z. Anything the clock reads below this was never set by
 /// a server (the boot value is 1970), so it is reported as "no time".
+#[cfg_attr(feature = "qemu-test", allow(dead_code))]
 pub const MIN_PLAUSIBLE_EPOCH: u64 = 1_735_689_600;
 
 /// The test image's injected epoch. QEMU's user-mode network reaches no time
@@ -46,19 +48,25 @@ pub fn now_epoch() -> Option<u32> {
     #[cfg(feature = "qemu-test")]
     {
         let t = TEST_EPOCH.load(core::sync::atomic::Ordering::Relaxed);
-        if t != 0 {
-            return Some(t);
-        }
+        // THE TEST IMAGE'S CLOCK IS `QT time_set` ALONE, never the system
+        // clock: a CI host with a network (or an emulated RTC) must not make
+        // "no date yet" depend on timing.
+        return (t != 0).then_some(t);
     }
+    #[cfg(not(feature = "qemu-test"))]
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-    if secs < MIN_PLAUSIBLE_EPOCH {
-        return None;
+    #[cfg(not(feature = "qemu-test"))]
+    {
+        if secs < MIN_PLAUSIBLE_EPOCH {
+            return None;
+        }
+        Some(u32::try_from(secs).unwrap_or(u32::MAX))
     }
-    Some(u32::try_from(secs).unwrap_or(u32::MAX))
 }
 
 /// Start the SNTP client. Idempotent from the caller's side: `register` runs
 /// once at boot, after the link has an address.
+#[cfg_attr(feature = "qemu-test", allow(dead_code))]
 fn start_sntp() {
     // SAFETY: three IDF calls with no Rust memory crossing the boundary beyond
     // `SNTP_SERVER`, a `'static` C string — lwIP keeps the POINTER rather than
@@ -72,6 +80,10 @@ fn start_sntp() {
 }
 
 pub fn register(_handle: sys::httpd_handle_t) -> Result<(), sys::esp_err_t> {
+    // The TEST IMAGE does not start the client: a networked CI host would
+    // otherwise really sync it partway through a scenario and make every "no
+    // date yet" assertion depend on timing. Its clock is `QT time_set` only.
+    #[cfg(not(feature = "qemu-test"))]
     start_sntp();
     Ok(())
 }

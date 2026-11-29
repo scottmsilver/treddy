@@ -350,7 +350,22 @@ PRODUCTION_UNSAFE_LINES = 76
 # reuses `net::api::respond`'s already-budgeted C boundary.
 #
 # merged: 1157, the rule's measurement of the merged tree.
-QEMU_UNSAFE_LINES = 1157
+#
+# 1157 -> 1225, +68, for the httpd worker bounds (safety sweep root R7: H6,
+# M3, M7). net/http.rs now owns the TLS session glue that esp_https_server
+# used to install, because no IDF hook runs before that handshake and its
+# loops had no total time bound. The new C boundary is the esp-tls server
+# session calls (init, continue_async, read, write, bytes_avail, delete,
+# get_ssl_context) plus mbedtls_ssl_set_bio, the four session override
+# setters, recv/send/poll/fcntl/shutdown/errno on the session socket (plus a
+# zero-timeout poll so a session with a request waiting is not reaped) and the
+# client-list walk for idle reaping, each its own short block. Seven
+# `unsafe extern "C"` callbacks (open, free, recv, send, pending and the two
+# mbedtls transport callbacks) are one-line delegations to safe fns. Every
+# DECISION (phase, deadline, doom, which session to reap) lives in
+# reqbudget::conn and is host-tested. net/ws.rs lost its
+# `httpd_sess_trigger_close` block, which is now that shutdown.
+QEMU_UNSAFE_LINES = 1225
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

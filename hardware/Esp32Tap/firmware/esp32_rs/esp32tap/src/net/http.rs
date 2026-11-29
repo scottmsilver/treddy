@@ -1,47 +1,66 @@
-//! Slice 1/3 — the app-facing server, on ESP-IDF's own `esp_https_server`.
+//! Slice 1/3 — the app-facing server: ESP-IDF's `esp_http_server`, with the
+//! TLS session glue owned here.
 //!
 //! HTTPS ONLY. There is no plaintext listener and no fallback: the mDNS record
 //! advertises `scheme=https`, and a plaintext port alongside it would mean a
 //! client that ignored the TXT record still worked, so nothing downstream would
-//! ever notice TLS breaking. `esp_https_server` is a thin wrapper that installs
-//! an `open_fn` on the same `esp_http_server` — every handler below is
-//! byte-for-byte what it was over plain HTTP.
+//! ever notice TLS breaking. Every handler below is byte-for-byte what it was
+//! over plain HTTP: TLS lives entirely in the session's `open_fn` and its
+//! send/recv/pending overrides.
 //!
 //! SOCKET BUDGET IS A SAFETY PARAMETER, NOT A TUNING KNOB. `max_open_sockets`
 //! bounds how many clients can occupy the server at once, and IDF runs ONE
 //! worker across all of them. The C++ attempt at this tier shipped 3 and the
 //! app's own request burst LRU-purged its own WebSocket; it also proved that a
-//! client which dribbles bytes can hold the single worker indefinitely. Both
-//! are why `recv_wait_timeout`/`send_wait_timeout` are set low here and why a
-//! request-duration bound belongs on top of them before any endpoint that can
-//! command the belt exists.
+//! client which dribbles bytes can hold the single worker indefinitely. The
+//! Stop button is behind that worker.
 //!
-//! THE BOUND HAS TWO PIECES AND BOTH ARE NEEDED. `tls_handshake_timeout_ms`
-//! below covers the one phase of a connection that runs on the worker BEFORE
-//! any recv/send timeout applies (at the IDF default it was a 10 s outage of
-//! the whole surface per silent connection — see the derivation there). It was
-//! once described here as the LAST piece, and that was WRONG: `recv_wait_timeout`
-//! is a PER-RECV budget, and every body reader loops until the declared length
-//! arrives, so a peer that answers each recv — one byte every 0.5 s — held the
-//! single worker for 60 s with the belt moving and `POST /api/program/stop`
-//! unable to complete its own handshake. The second piece is
-//! `net::api::Deadline`, a stamp taken at handler entry that abandons the body
-//! read once the WHOLE read has run past budget.
+//! # Why the TLS glue is ours and not `esp_https_server`'s (sweep R7)
 //!
-//! TLS MOVES THAT BUDGET, so it is re-derived rather than carried over: an
-//! mbedtls session is ~40 KB of context and record buffers, not a bare socket,
-//! and IDF's own `HTTPD_SSL_CONFIG_DEFAULT()` drops to 4 sockets for exactly
-//! that reason. 7 would be ~280 KB of a ~400 KB internal heap held by idle
-//! connections. `lru_purge_enable` stays FALSE: a burst must be REFUSED, never
-//! answered by silently killing the app's live WebSocket.
+//! `esp_https_server` runs the handshake on the worker inside a loop that
+//! checks its time budget only when mbedtls returns WANT_READ, and on a
+//! blocking socket that happens only after a whole `SO_RCVTIMEO` of SILENCE.
+//! After the handshake, every recv and send is bounded per call and never in
+//! total. A peer that answers each call, one byte every 0.9 s, therefore held
+//! the worker with the belt moving and Stop unreachable: for hours in a
+//! dribbled ClientHello, ~15 min in a header block, ~8 min in a WebSocket
+//! frame, minutes while slowly reading a 50 KB list. `net::api::Deadline`
+//! bounds only body reads, once a handler is running.
+//!
+//! No IDF hook runs before that handshake. So the session glue is ours.
+//! [`conn_open`] performs the handshake itself through
+//! `esp_tls_server_session_init`/`continue_async` (the same calls
+//! `esp_tls_server_session_create` makes). Every TLS socket is NON-BLOCKING,
+//! and every wait is a `poll` checked against two numbers from
+//! `reqbudget::conn`: one second of silence (the old per-recv timeout,
+//! unchanged) and a TOTAL budget per phase of I/O (3 s). A session that
+//! overruns a phase is DOOMED and every later call on it fails. The rules,
+//! including where a phase begins, are host-tested there.
+//!
+//! The same per-session clock tells [`reap_idle`] how long each session has
+//! been idle, which closes the other hole (sweep H6): idle keep-alive
+//! sessions used to sit in all four slots forever, and with the table full
+//! httpd stops accepting, so Stop waited in the TCP backlog.
+//!
+//! TLS MOVES THE SOCKET BUDGET, so it is re-derived rather than carried over:
+//! an mbedtls session is ~40 KB of context and record buffers, not a bare
+//! socket, and IDF's own `HTTPD_SSL_CONFIG_DEFAULT()` drops to 4 sockets for
+//! exactly that reason. 7 would be ~280 KB of a ~400 KB internal heap held by
+//! idle connections. `lru_purge_enable` stays FALSE: a burst must be REFUSED,
+//! never answered by silently killing the app's live WebSocket. [`reap_idle`]
+//! closes idle sessions instead, and never a WebSocket.
 //!
 //! IDF DEFAULTS ARE REPLICATED, NOT GUESSED: `HTTPD_DEFAULT_CONFIG()` and
 //! `HTTPD_SSL_CONFIG_DEFAULT()` are C macros that do not survive bindgen, so
 //! their expansions are transcribed from esp_http_server.h:53 and
 //! esp_https_server.h:169 (IDF v5.5) with every deviation called out.
 
+use crate::context::lock;
 use crate::net::tls::Identity;
 use esp_idf_sys as sys;
+use reqbudget::conn::{self, Io, IoClock, Timeout};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 /// Banner served at `/`. Byte-identical to what `python/server.py` returns, so
 /// a client cannot tell the Pi and the device apart at this endpoint.
@@ -170,44 +189,545 @@ unsafe extern "C" fn ws_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
 }
 
 fn zeroed<T>() -> T {
-    // SAFETY: `httpd_ssl_config_t` (and the `httpd_config_t` it embeds) is a
-    // bindgen POD of integers, pointers and function pointers; all-zero is a
-    // valid initial value and every field the server requires is set explicitly
-    // below. Zero is also the correct default for the fields deliberately left
-    // alone — `cacert_pem`/NULL (no client-cert auth), `user_cb`/NULL,
-    // `alpn_protos`/NULL, `ecdsa_curve`/SECP256R1.
+    // SAFETY: `httpd_config_t` and `esp_tls_cfg_server_t` are bindgen PODs of
+    // integers, pointers, unions of pointers and function pointers; all-zero is
+    // a valid initial value and every field the server requires is set
+    // explicitly below. Zero is also the correct default for the fields
+    // deliberately left alone — no client-cert CA, no ALPN, no session
+    // tickets, no secure element, `ecdsa_curve`/SECP256R1.
     unsafe { core::mem::zeroed() }
+}
+
+// ---------------------------------------------------------------------------
+// The TLS session glue (sweep R7). See the module header for why it is ours.
+// Everything here runs on the httpd task: IDF calls the open, recv, send,
+// pending and free callbacks from its one worker, and `reap_idle` runs from
+// `net::ws`'s queued work item on that same task.
+// ---------------------------------------------------------------------------
+
+/// The most sessions the server holds open at once.
+///
+/// `max_open_sockets` below, and the capacity `net::ws` enumerates sessions
+/// into. One number, so the two cannot drift. See the module header for why
+/// it is 4.
+pub const MAX_SESSIONS: usize = 4;
+
+/// TCP keepalive on every session: probe after 5 s idle, every 2 s, give up
+/// after 3 unanswered. A tablet that leaves Wi-Fi without a FIN (a blip, sleep)
+/// leaves a half-open session; this ends it in ~11 s instead of never, and
+/// frees its ~40 KB of TLS state. A live peer's stack answers the probes, so
+/// it reaps nothing that is still there.
+const KEEPALIVE_IDLE_S: i32 = 5;
+const KEEPALIVE_INTERVAL_S: i32 = 2;
+const KEEPALIVE_COUNT: i32 = 3;
+
+/// One open TLS session. `tls` is the `esp_tls_t` as an integer, for the same
+/// reason `net::ws` keeps the server handle as one: it is an IDF token that is
+/// only ever passed back to IDF.
+#[derive(Clone, Copy)]
+struct Conn {
+    tls: usize,
+    clock: IoClock,
+}
+
+/// The sessions, by slot. A session's IDF transport context is its slot index
+/// plus one (never null), so a callback finds its slot without dereferencing
+/// any pointer of ours.
+static CONNS: Mutex<[Option<Conn>; MAX_SESSIONS]> = Mutex::new([None; MAX_SESSIONS]);
+
+/// The TLS server configuration, leaked once in [`start`] and read by every
+/// handshake. Stored as an integer; 0 until the server starts.
+static TLS_CFG: AtomicUsize = AtomicUsize::new(0);
+
+fn now_us() -> i64 {
+    crate::CTX.clock.now().get()
+}
+
+// mbedtls' net error codes (mbedtls/net_sockets.h, which the bindings do not
+// carry). Returned from the transport callbacks below; mbedtls passes them up.
+const MBEDTLS_ERR_NET_RECV_FAILED: i32 = -0x004C;
+const MBEDTLS_ERR_NET_SEND_FAILED: i32 = -0x004E;
+const MBEDTLS_ERR_NET_CONN_RESET: i32 = -0x0050;
+
+/// The deadline of the call in progress. All TLS I/O runs on the httpd task
+/// and never nests, so one value is the deadline of whichever call is running.
+/// [`open_impl`] and [`io`] set it before entering esp-tls; the transport
+/// callbacks read it.
+/// (A mutex, not an atomic: Xtensa has no 64-bit atomics.)
+static IO_DEADLINE: Mutex<i64> = Mutex::new(0);
+
+/// Why the transport callbacks stopped, for the call in progress. One of the
+/// `OUT_*` values; [`open_impl`] and [`io`] clear it before each call.
+static IO_OUTCOME: AtomicU8 = AtomicU8::new(OUT_NONE);
+const OUT_NONE: u8 = 0;
+const OUT_SILENCE: u8 = 1;
+const OUT_EXPIRED: u8 = 2;
+const OUT_FAILED: u8 = 3;
+
+/// What a wait on the socket came back with.
+enum Waited {
+    Ready,
+    Timeout(Timeout),
+    Failed,
+}
+
+/// Wait until `fd` is ready for `events`, for at most one silence and never
+/// past `deadline`.
+fn wait(fd: core::ffi::c_int, events: u32, deadline: i64) -> Waited {
+    let Some(ms) = conn::wait_ms(now_us(), deadline) else {
+        return Waited::Timeout(Timeout::Expired);
+    };
+    let mut p = sys::pollfd { fd, events: events as i16, revents: 0 };
+    // SAFETY: `p` is a live exclusive borrow for the call and the count is 1.
+    // `poll` only writes `revents` and retains nothing.
+    let rc = unsafe { sys::poll(&mut p, 1, ms) };
+    if rc > 0 {
+        // We only wait after the socket said "nothing more right now", so an
+        // error or invalid descriptor here means nothing more will come.
+        if p.revents as u32 & (sys::POLLERR | sys::POLLHUP | sys::POLLNVAL) != 0 {
+            return Waited::Failed;
+        }
+        return Waited::Ready;
+    }
+    if rc == 0 {
+        return Waited::Timeout(conn::on_timeout(now_us(), deadline));
+    }
+    Waited::Failed
+}
+
+/// The slot a session's transport context names, if it names one.
+fn slot_of(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> Option<usize> {
+    // SAFETY: scalars only; IDF looks the session up in its own table and
+    // returns the context we stored (an integer, never dereferenced) or null.
+    let ctx = unsafe { sys::httpd_sess_get_transport_ctx(hd, fd) } as usize;
+    (1..=MAX_SESSIONS).contains(&ctx).then(|| ctx - 1)
+}
+
+#[derive(Clone, Copy)]
+enum Dir {
+    Recv(*mut core::ffi::c_void),
+    Send(*const core::ffi::c_void),
+}
+
+/// mbedtls' transport callbacks: the socket under the TLS session.
+///
+/// THEY WAIT THEMSELVES AND NEVER HAND MBEDTLS A "TRY AGAIN" MID-RECORD.
+/// The first version returned WANT_READ to mbedtls whenever the
+/// non-blocking socket was empty, and that broke on a TLS record header that
+/// arrived in two TCP segments: IDF's dynamic RX buffer
+/// (esp_mbedtls_dynamic_impl.c, `esp_mbedtls_add_rx_buffer`) reads the 5-byte
+/// header into a STACK array, so the 2 bytes it already had were gone when
+/// mbedtls was called again (scenario
+/// `test_a_tls_record_header_split_across_segments_still_reads`). So the wait
+/// happens here, under the deadline, and mbedtls sees either bytes or the end
+/// of the session: on silence or an overrun the callback returns WANT_READ or
+/// WANT_WRITE, which esp-tls passes up without logging, and the caller dooms
+/// the session so mbedtls is never re-entered with that half-read state.
+///
+/// `ctx` is the socket descriptor plus one, set in [`open_impl`].
+///
+/// SAFETY: called by mbedtls on the httpd task, inside an esp-tls call made by
+/// `open_impl` or `io`, with a buffer valid for `len` bytes. Delegates at once.
+unsafe extern "C" fn bio_recv(ctx: *mut core::ffi::c_void, buf: *mut u8, len: usize) -> core::ffi::c_int {
+    bio(ctx as usize, Dir::Recv(buf as *mut core::ffi::c_void), len)
+}
+
+/// See [`bio_recv`].
+///
+/// SAFETY: as [`bio_recv`]. Delegates at once.
+unsafe extern "C" fn bio_send(ctx: *mut core::ffi::c_void, buf: *const u8, len: usize) -> core::ffi::c_int {
+    bio(ctx as usize, Dir::Send(buf as *const core::ffi::c_void), len)
+}
+
+fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
+    let fd = ctx.wrapping_sub(1) as core::ffi::c_int;
+    let deadline = *lock(&IO_DEADLINE);
+    let (events, want, failed) = match dir {
+        Dir::Recv(_) => (sys::POLLIN, sys::MBEDTLS_ERR_SSL_WANT_READ, MBEDTLS_ERR_NET_RECV_FAILED),
+        Dir::Send(_) => (sys::POLLOUT, sys::MBEDTLS_ERR_SSL_WANT_WRITE, MBEDTLS_ERR_NET_SEND_FAILED),
+    };
+    loop {
+        // SAFETY: `fd` is this session's socket, and the buffer is valid for
+        // `len` bytes for this call (mbedtls' contract on the callback).
+        // MSG_DONTWAIT: the wait is ours, below, not lwIP's.
+        let n = unsafe {
+            match dir {
+                Dir::Recv(p) => sys::lwip_recv(fd, p, len, sys::MSG_DONTWAIT as i32),
+                Dir::Send(p) => sys::lwip_send(fd, p, len, sys::MSG_DONTWAIT as i32),
+            }
+        };
+        if n >= 0 {
+            // A count, or 0 = the peer closed (mbedtls reads that as EOF).
+            return n.min(i32::MAX as isize) as core::ffi::c_int;
+        }
+        // SAFETY: reads this task's errno slot, which the call above just set.
+        let e = unsafe { *sys::__errno() } as u32;
+        if e != sys::EAGAIN && e != sys::EWOULDBLOCK && e != sys::EINTR {
+            IO_OUTCOME.store(OUT_FAILED, Ordering::Relaxed);
+            return if e == sys::ECONNRESET { MBEDTLS_ERR_NET_CONN_RESET } else { failed };
+        }
+        match wait(fd, events, deadline) {
+            Waited::Ready => {}
+            Waited::Timeout(Timeout::Silence) => {
+                IO_OUTCOME.store(OUT_SILENCE, Ordering::Relaxed);
+                return want;
+            }
+            Waited::Timeout(Timeout::Expired) => {
+                IO_OUTCOME.store(OUT_EXPIRED, Ordering::Relaxed);
+                return want;
+            }
+            Waited::Failed => {
+                IO_OUTCOME.store(OUT_FAILED, Ordering::Relaxed);
+                return failed;
+            }
+        }
+    }
+}
+
+/// Arm the transport callbacks for one esp-tls call bounded by `deadline`.
+fn arm(deadline: i64) {
+    *lock(&IO_DEADLINE) = deadline;
+    IO_OUTCOME.store(OUT_NONE, Ordering::Relaxed);
+}
+
+/// `open_fn`: the TLS handshake, bounded in total. Returning anything but
+/// ESP_OK makes IDF close the socket.
+///
+/// SAFETY: called by IDF on the httpd task with a live server handle and the
+/// freshly accepted descriptor. Delegates at once.
+unsafe extern "C" fn conn_open(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
+    open_impl(hd, fd)
+}
+
+fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
+    let cfg = TLS_CFG.load(Ordering::Acquire) as *mut sys::esp_tls_cfg_server_t;
+    if cfg.is_null() || fd < 0 {
+        return sys::ESP_FAIL;
+    }
+    // Non-blocking as well, so nothing that reaches this socket other than
+    // the callbacks above (which pass MSG_DONTWAIT anyway) can block the
+    // worker on it.
+    // SAFETY: integer arguments only, on a descriptor IDF just accepted.
+    let set = unsafe {
+        let fl = sys::fcntl(fd, sys::F_GETFL as i32, 0);
+        fl >= 0 && sys::fcntl(fd, sys::F_SETFL as i32, fl | sys::O_NONBLOCK as i32) >= 0
+    };
+    if !set {
+        return sys::ESP_FAIL;
+    }
+    // SAFETY: no arguments; returns a fresh heap context or null.
+    let tls = unsafe { sys::esp_tls_init() };
+    if tls.is_null() {
+        return sys::ESP_ERR_NO_MEM;
+    }
+    // SAFETY: `cfg` is the leaked, never-freed server config; `tls` is ours
+    // and unshared.
+    let init = unsafe { sys::esp_tls_server_session_init(cfg, fd, tls) };
+    let refused = if init != sys::ESP_OK {
+        Some("session init failed")
+    } else {
+        // Our transport callbacks in place of esp-tls' blocking ones, before
+        // the first byte is read. The context is the descriptor plus one.
+        // SAFETY: `tls` was initialised above, so its mbedtls context exists;
+        // both callbacks are `'static` fns and the context is an integer.
+        unsafe {
+            let ssl = sys::esp_tls_get_ssl_context(tls) as *mut sys::mbedtls_ssl_context;
+            sys::mbedtls_ssl_set_bio(
+                ssl,
+                (fd as usize + 1) as *mut core::ffi::c_void,
+                Some(bio_send),
+                Some(bio_recv),
+                None,
+            );
+        }
+        arm(now_us().saturating_add(conn::HANDSHAKE_BUDGET_US));
+        // One call runs the whole handshake: the callbacks wait, so mbedtls
+        // only ever stops at the end or on an error.
+        // SAFETY: `tls` was initialised above and is used by this task only.
+        let rc = unsafe { sys::esp_tls_server_session_continue_async(tls) };
+        match (rc, IO_OUTCOME.load(Ordering::Relaxed)) {
+            (0, _) => None,
+            (_, OUT_SILENCE) => Some("client silent"),
+            (_, OUT_EXPIRED) => Some("over budget"),
+            (_, OUT_FAILED) => Some("socket closed"),
+            _ => Some("handshake error"),
+        }
+    };
+    // Unreachable while `max_open_sockets == MAX_SESSIONS`, because IDF never
+    // opens more sessions than it has slots. Refused rather than assumed.
+    let slot = match refused {
+        Some(_) => None,
+        None => {
+            let mut conns = lock(&CONNS);
+            let free = conns.iter().position(|c| c.is_none());
+            if let Some(i) = free {
+                conns[i] = Some(Conn { tls: tls as usize, clock: IoClock::opened(now_us()) });
+            }
+            free
+        }
+    };
+    let Some(i) = slot else {
+        // The silent case is the one the scenario client attributes
+        // (tools/qemu_scenarios/httpc.py); keep the wording in step.
+        crate::logw!("tls: handshake refused: {} (fd {})", refused.unwrap_or("no slot"), fd);
+        // SAFETY: `tls` is ours, unshared, and not used again.
+        unsafe { sys::esp_tls_server_session_delete(tls) };
+        return sys::ESP_FAIL;
+    };
+    // SAFETY: `hd` and `fd` name the session IDF is opening; the context is an
+    // integer it only hands back to us, and every callback is a `'static` fn.
+    // From here IDF owns the cleanup: on any later close it calls `conn_free`.
+    unsafe {
+        sys::httpd_sess_set_transport_ctx(hd, fd, (i + 1) as *mut core::ffi::c_void, Some(conn_free));
+        sys::httpd_sess_set_send_override(hd, fd, Some(conn_send));
+        sys::httpd_sess_set_recv_override(hd, fd, Some(conn_recv));
+        sys::httpd_sess_set_pending_override(hd, fd, Some(conn_pending));
+    }
+    sys::ESP_OK
+}
+
+/// The session's transport-context free function: IDF has closed the socket.
+///
+/// SAFETY: called by IDF on the httpd task with the context `open_impl` set,
+/// once per session. Delegates at once.
+unsafe extern "C" fn conn_free(ctx: *mut core::ffi::c_void) {
+    free_impl(ctx as usize)
+}
+
+fn free_impl(ctx: usize) {
+    if !(1..=MAX_SESSIONS).contains(&ctx) {
+        return;
+    }
+    let tls = lock(&CONNS)[ctx - 1].take().map(|c| c.tls).unwrap_or(0);
+    if tls != 0 {
+        // SAFETY: the slot held the only copy of this context, and it has just
+        // been taken out, so nothing can use it after this call.
+        unsafe { sys::esp_tls_server_session_delete(tls as *mut sys::esp_tls_t) };
+    }
+}
+
+/// Session recv override.
+///
+/// SAFETY: called by IDF on the httpd task; `buf` is valid for `len` bytes for
+/// the call. Delegates at once.
+unsafe extern "C" fn conn_recv(
+    hd: sys::httpd_handle_t,
+    fd: core::ffi::c_int,
+    buf: *mut core::ffi::c_char,
+    len: usize,
+    _flags: core::ffi::c_int,
+) -> core::ffi::c_int {
+    io(hd, fd, Dir::Recv(buf as *mut core::ffi::c_void), len)
+}
+
+/// Session send override.
+///
+/// SAFETY: called by IDF on the httpd task; `buf` is valid for `len` bytes for
+/// the call. Delegates at once.
+unsafe extern "C" fn conn_send(
+    hd: sys::httpd_handle_t,
+    fd: core::ffi::c_int,
+    buf: *const core::ffi::c_char,
+    len: usize,
+    _flags: core::ffi::c_int,
+) -> core::ffi::c_int {
+    io(hd, fd, Dir::Send(buf as *const core::ffi::c_void), len)
+}
+
+/// Session pending override: bytes mbedtls has decrypted but nobody has read.
+///
+/// SAFETY: called by IDF on the httpd task. Delegates at once.
+unsafe extern "C" fn conn_pending(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> core::ffi::c_int {
+    pending_impl(hd, fd)
+}
+
+fn pending_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> core::ffi::c_int {
+    let Some(tls) = slot_of(hd, fd).and_then(|i| lock(&CONNS)[i]).map(|c| c.tls) else {
+        return sys::HTTPD_SOCK_ERR_FAIL;
+    };
+    // SAFETY: `tls` is the live context of this session, used by this task only.
+    let n = unsafe { sys::esp_tls_get_bytes_avail(tls as *mut sys::esp_tls_t) };
+    n.clamp(i32::MIN as isize, i32::MAX as isize) as core::ffi::c_int
+}
+
+/// One recv or send on a TLS session, bounded by the session's phase.
+///
+/// A send is all or nothing: esp-tls writes record after record, and the
+/// transport callbacks wait inside each, so a short count can only come with
+/// the end of the session. That matters for `httpd_ws_send_frame_async`,
+/// which takes any positive count as the whole frame.
+fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> core::ffi::c_int {
+    let Some(i) = slot_of(hd, fd) else {
+        return sys::HTTPD_SOCK_ERR_INVALID;
+    };
+    let (tls, deadline) = {
+        let mut conns = lock(&CONNS);
+        let Some(c) = conns[i].as_mut() else {
+            return sys::HTTPD_SOCK_ERR_INVALID;
+        };
+        let way = match dir {
+            Dir::Recv(_) => Io::Recv,
+            Dir::Send(_) => Io::Send,
+        };
+        (c.tls as *mut sys::esp_tls_t, c.clock.enter(now_us(), way))
+    };
+    // Doomed: a phase on this session overran or went silent. Fail without
+    // touching the socket, so our own processing gaps never buy a slow peer
+    // more time, and so mbedtls is never re-entered after a stopped read.
+    let Some(deadline) = deadline else {
+        return sys::HTTPD_SOCK_ERR_FAIL;
+    };
+    arm(deadline);
+    // SAFETY: `tls` is this session's live context, used by this task only,
+    // and the buffer is valid for `len` bytes for this call (IDF's contract on
+    // the override).
+    let rc = unsafe {
+        match dir {
+            Dir::Recv(p) => sys::esp_tls_conn_read(tls, p, len),
+            Dir::Send(p) => sys::esp_tls_conn_write(tls, p, len),
+        }
+    };
+    let outcome = IO_OUTCOME.load(Ordering::Relaxed);
+    let stopped = rc == sys::ESP_TLS_ERR_SSL_WANT_READ as isize
+        || rc == sys::ESP_TLS_ERR_SSL_WANT_WRITE as isize;
+    let rc = match outcome {
+        OUT_EXPIRED => {
+            crate::logw!(
+                "http: fd {} overran its {} ms phase; closing it",
+                fd,
+                conn::PHASE_BUDGET_US / 1000
+            );
+            sys::HTTPD_SOCK_ERR_FAIL
+        }
+        // The old per-recv timeout, unchanged: one second of nothing.
+        OUT_SILENCE => sys::HTTPD_SOCK_ERR_TIMEOUT,
+        OUT_FAILED => sys::HTTPD_SOCK_ERR_FAIL,
+        // A short send with no outcome cannot happen (see above); refuse to
+        // report one as success rather than trust that.
+        _ if stopped || (matches!(dir, Dir::Send(_)) && rc >= 0 && (rc as usize) < len) => {
+            sys::HTTPD_SOCK_ERR_FAIL
+        }
+        _ => rc.clamp(i32::MIN as isize, i32::MAX as isize) as core::ffi::c_int,
+    };
+    let mut conns = lock(&CONNS);
+    if let Some(c) = conns[i].as_mut() {
+        if outcome != OUT_NONE || rc == sys::HTTPD_SOCK_ERR_FAIL {
+            c.clock.doom();
+        }
+        c.clock.exit(now_us());
+    }
+    rc
+}
+
+/// Close the sessions [`conn::reap`] picks: idle keep-alive sessions that fill
+/// the table or have sat for 30 s, and doomed ones. NEVER a WebSocket for
+/// being idle.
+///
+/// RUNS ON THE HTTPD TASK, from `net::ws`'s once-a-second work item, so no
+/// request is in progress on any session while it looks: the worker is here.
+///
+/// THE CLOSE IS A `shutdown`, NOT `httpd_sess_trigger_close`. The trigger
+/// queues the session's table entry and deletes whatever occupies it when the
+/// queue is drained. If the peer closes first and a new connection (Stop,
+/// say) is accepted into the freed entry in the meantime, the queued close
+/// kills the new one. A shutdown names the socket itself. IDF then finds it
+/// readable at its next `select`, the recv fails, and IDF tears the session
+/// down through its own path, `conn_free` included.
+pub fn reap_idle(h: sys::httpd_handle_t) {
+    if h.is_null() {
+        return;
+    }
+    let mut fds = [0 as core::ffi::c_int; MAX_SESSIONS];
+    let mut n: usize = MAX_SESSIONS;
+    // SAFETY: `h` is the live server; `n` is in/out and IDF never writes more
+    // descriptors than the capacity it is given, which is `fds`' length.
+    let rc = unsafe { sys::httpd_get_client_list(h, &mut n, fds.as_mut_ptr()) };
+    if rc != sys::ESP_OK || n > MAX_SESSIONS {
+        return;
+    }
+    let now = now_us();
+    let mut seen = [conn::Session { websocket: false, idle_us: 0, doomed: false }; MAX_SESSIONS];
+    for (k, fd) in fds.iter().take(n).enumerate() {
+        // SAFETY: scalars only; IDF answers from its own session table.
+        let kind = unsafe { sys::httpd_ws_get_fd_info(h, *fd) };
+        let slot = slot_of(h, *fd);
+        let clock = slot.and_then(|i| lock(&CONNS)[i]).map(|c| c.clock);
+        // A REQUEST MAY ALREADY BE WAITING. This runs at the top of IDF's loop
+        // pass, after its `select`, so a session whose next request has just
+        // arrived is about to be served in this same pass, and its clock
+        // still says "idle". Closing it would throw that request away.
+        let waiting = slot.is_some_and(|_| pending_impl(h, *fd) > 0) || readable(*fd);
+        seen[k] = conn::Session {
+            websocket: kind == sys::httpd_ws_client_info_t_HTTPD_WS_CLIENT_WEBSOCKET,
+            // A session with no clock of ours is unknown: never idle, so never
+            // reaped. Neither is one with a request waiting.
+            idle_us: if waiting { 0 } else { clock.map(|c| c.idle(now)).unwrap_or(0) },
+            doomed: clock.is_some_and(|c| c.doomed()),
+        };
+    }
+    let mask = conn::reap(&seen[..n], MAX_SESSIONS);
+    for (k, fd) in fds.iter().take(n).enumerate() {
+        if mask & (1 << k) != 0 {
+            crate::logi!("http: closing idle session fd {} ({} ms idle)", fd, seen[k].idle_us / 1000);
+            shutdown(*fd);
+        }
+    }
+}
+
+/// Whether bytes (or a FIN, or an error) are waiting on `fd` right now.
+fn readable(fd: core::ffi::c_int) -> bool {
+    let mut p = sys::pollfd { fd, events: sys::POLLIN as i16, revents: 0 };
+    // SAFETY: `p` is a live exclusive borrow for the call; a zero timeout
+    // makes this a non-blocking check.
+    unsafe { sys::poll(&mut p, 1, 0) > 0 }
+}
+
+/// Shut a session's socket in both directions; IDF reaps the session itself.
+pub(crate) fn shutdown(fd: core::ffi::c_int) {
+    // SAFETY: integer arguments only. The descriptor is still owned by IDF's
+    // session table, which closes it; this only ends the TCP connection.
+    unsafe {
+        sys::lwip_shutdown(fd, sys::SHUT_RDWR as i32);
+    }
 }
 
 /// Start the HTTPS server and register the banner route.
 ///
-/// `id` must be `'static`: `httpd_ssl_start` stores the PEM POINTERS in the
-/// server's transport context and dereferences them on every handshake, long
-/// after this frame is gone.
+/// `id` must be `'static`: the TLS config holds the PEM POINTERS and every
+/// handshake parses them, long after this frame is gone.
 ///
 /// Returns the handle so later slices can register more routes on the same
 /// server rather than starting a second one.
 pub fn start(id: &'static Identity) -> Result<sys::httpd_handle_t, sys::esp_err_t> {
-    // HTTPD_SSL_CONFIG_DEFAULT() — esp_https_server.h:169. Deviations marked.
-    let mut ssl: sys::httpd_ssl_config_t = zeroed();
+    // The TLS side: what `esp_https_server`'s create_secure_context builds
+    // (https_server.c:258), minus the copy. It copies the PEMs into the heap;
+    // ours are already `'static`, so they are pointed at directly. Both
+    // lengths INCLUDE the terminating NUL, as mbedtls' PEM parser requires.
+    let mut tls: sys::esp_tls_cfg_server_t = zeroed();
+    tls.__bindgen_anon_3.servercert_buf = id.cert().as_ptr();
+    tls.__bindgen_anon_4.servercert_bytes = id.cert().len() as u32;
+    tls.__bindgen_anon_5.serverkey_buf = id.key().as_ptr();
+    tls.__bindgen_anon_6.serverkey_bytes = id.key().len() as u32;
+    // Unused: `conn_open` runs its own bounded loop instead of
+    // `esp_tls_server_session_create`, the only reader of this field.
+    tls.tls_handshake_timeout_ms = 0;
+    TLS_CFG.store(Box::leak(Box::new(tls)) as *mut _ as usize, Ordering::Release);
 
-    // ...whose `.httpd` member is HTTPD_DEFAULT_CONFIG() with two of its own
-    // overrides (stack 10240, sockets 4), so the inner struct is filled in
-    // exactly as it was for plain HTTP except where TLS forces a change.
-    let cfg = &mut ssl.httpd;
+    // HTTPD_DEFAULT_CONFIG() — esp_http_server.h:53, with the overrides
+    // HTTPD_SSL_CONFIG_DEFAULT() applies (stack 10240, sockets 4, ctrl port
+    // 32769) and ours. Deviations marked.
+    let mut cfg: sys::httpd_config_t = zeroed();
     cfg.task_priority = 5; // tskIDLE_PRIORITY + 5
     cfg.stack_size = HTTPD_STACK_BYTES as usize; // see the const's derivation
     cfg.core_id = i32::MAX; // tskNO_AFFINITY
     cfg.task_caps = (sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT) as u32;
     cfg.max_req_hdr_len = sys::CONFIG_HTTPD_MAX_REQ_HDR_LEN as usize;
     cfg.max_uri_len = sys::CONFIG_HTTPD_MAX_URI_LEN as usize;
-    // server_port is NOT set here: httpd_ssl_start overwrites it with
-    // `port_secure` (https_server.c:422). Setting it would be a lie in the
-    // source about what the server listens on.
+    cfg.server_port = PORT; // DEVIATION: the mDNS-advertised port
     cfg.ctrl_port = 32769; // ESP_HTTPD_DEF_CTRL_PORT + 1, per the SSL default
     // DEVIATION from Slice 1's 7 — see the module header: TLS sessions cost
     // ~40 KB each, and 4 is IDF's own SSL default for that reason.
-    cfg.max_open_sockets = 4;
+    cfg.max_open_sockets = MAX_SESSIONS as u16;
     // 2 (banner, ws) + 3 control + 11 program (incl. /api/reset) + 8 record
     // + 11 profile + 4 hrm + 5 coach = 44, and registration fails with
     // ESP_ERR_HTTPD_HANDLERS_FULL the moment the table is full.
@@ -241,72 +761,29 @@ pub fn start(id: &'static Identity) -> Result<sys::httpd_handle_t, sys::esp_err_
     cfg.backlog_conn = 5;
     // DEVIATION from the SSL default's `true`: purging the least-recently-used
     // socket to admit a new one would evict the app's own status WebSocket,
-    // which is exactly the bug the C++ tier shipped. Refuse instead.
+    // which is exactly the bug the C++ tier shipped. Refuse instead, and let
+    // `reap_idle` free a slot from an idle session that is not a WebSocket.
     cfg.lru_purge_enable = false;
-    // DEVIATION from the IDF default's 5 s, and it is the OTHER HALF of the
-    // handshake bound below — not an independent knob.
-    //
-    // `httpd_accept_conn` (httpd_main.c:85) sets SO_RCVTIMEO/SO_SNDTIMEO from
-    // these on the new fd and THEN runs the TLS handshake through `open_fn`.
-    // `esp_mbedtls_server_session_create` only tests its own elapsed budget
-    // when `mbedtls_ssl_handshake` returns WANT_READ, so the worker is parked
-    // for a whole SO_RCVTIMEO before the handshake budget is even consulted:
-    // measured, `tls_handshake_timeout_ms = 1000` with a 5 s recv timeout
-    // still blocked every other client for 5.3 s. The real outage is the
-    // handshake budget ROUNDED UP to this granularity, so both must be 1 s.
-    //
-    // 1 is the smallest value the field can express (`tv_sec`, whole seconds).
-    // It is a PER-RECV budget on a socket that httpd only reads when `select`
-    // has already said it is readable, so an idle WebSocket is unaffected and
-    // a LAN client never comes close; a peer that dribbles bytes is exactly
-    // what it is meant to cut off.
+    // INERT on a TLS session, and set only so the fields say what the bound
+    // is. IDF applies these as SO_RCVTIMEO/SO_SNDTIMEO, but `conn_open` makes
+    // every session non-blocking before any I/O, so no call blocks on them.
+    // The one second of silence they used to enforce is
+    // `reqbudget::conn::SILENCE_US` now, checked in `wait`.
     cfg.recv_wait_timeout = 1;
     cfg.send_wait_timeout = 1;
-
-    ssl.servercert = id.cert().as_ptr();
-    ssl.servercert_len = id.cert().len();
-    ssl.prvtkey_pem = id.key().as_ptr();
-    ssl.prvtkey_len = id.key().len();
-    ssl.transport_mode = sys::httpd_ssl_transport_mode_t_HTTPD_SSL_TRANSPORT_SECURE;
-    ssl.port_secure = PORT; // DEVIATION: 443 -> 8000, the mDNS-advertised port
-    // No plaintext listener exists in SECURE mode; this field is inert here and
-    // is set only so the struct never reads as "port 0 means something".
-    ssl.port_insecure = PORT;
-    // A handshake must not be able to hold the single worker open-endedly.
-    //
-    // `esp_https_server` runs `esp_tls_create_server_session` inside
-    // `httpd_accept_conn`, ON THE HTTPD WORKER. A peer that completes the TCP
-    // handshake and then sends NOTHING parks that worker for the whole budget
-    // and NO other client is served meanwhile — including the app's Stop
-    // button, with the belt moving. MEASURED at the IDF default (10 s, which
-    // is what 0 means): ONE idle socket pushed `POST /api/program/stop` from
-    // 0.25 s to 15.25 s, ending in ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT; the
-    // step is at one socket, not at `max_open_sockets`, so it is the handshake
-    // budget and not socket exhaustion. Anything on the LAN — a port scanner,
-    // a captive-portal probe, a half-open client — could hold it indefinitely
-    // by reconnecting.
-    //
-    // THE BUDGET IS NOT A LIMIT ON A HEALTHY HANDSHAKE, and reading it as one
-    // is what makes it look like a dangerous number to shrink. The socket is
-    // BLOCKING with SO_RCVTIMEO = `recv_wait_timeout`, so
-    // `mbedtls_ssl_handshake` returns WANT_READ only when a whole second of
-    // SILENCE has already elapsed — and this budget is consulted ONLY on that
-    // return (esp_tls_mbedtls.c:1147). A client that answers within the recv
-    // timeout never reaches the check at all, however slow the server's own
-    // crypto is. What the value selects is simply HOW MANY 1 s silences a peer
-    // is granted before the worker is taken back: anything below one recv
-    // timeout means ONE. Measured end to end: 10 s -> 15.25 s Stop latency,
-    // 1000 ms -> 2.3 s (1000 is not > 1000, so silence is granted twice),
-    // 500 ms -> ~1.2 s, which is one silence plus the real request.
-    ssl.tls_handshake_timeout_ms = 500;
+    // DEVIATION: TCP keepalive on, so a half-open peer is reaped. See the
+    // constants.
+    cfg.keep_alive_enable = true;
+    cfg.keep_alive_idle = KEEPALIVE_IDLE_S;
+    cfg.keep_alive_interval = KEEPALIVE_INTERVAL_S;
+    cfg.keep_alive_count = KEEPALIVE_COUNT;
+    // The TLS handshake, and every recv/send/pending after it, through ours.
+    cfg.open_fn = Some(conn_open);
 
     let mut handle: sys::httpd_handle_t = core::ptr::null_mut();
-    // SAFETY: `ssl` is a live exclusive borrow — `httpd_ssl_start` mutates the
-    // config in place (it installs its own `open_fn` and rewrites
-    // `httpd.server_port`) and does not retain the struct itself. It DOES
-    // retain the certificate/key pointers, which is why `id` is `'static`.
+    // SAFETY: `cfg` is read for the call (IDF copies it into the server) and
     // `handle` is written exactly once on success.
-    let err = unsafe { sys::httpd_ssl_start(&mut handle, &mut ssl) };
+    let err = unsafe { sys::httpd_start(&mut handle, &cfg) };
     if err != sys::ESP_OK {
         return Err(err);
     }

@@ -1,0 +1,522 @@
+//! Connection time bounds for the ONE httpd worker (bd sweep root R7).
+//!
+//! IDF runs every socket of the app-facing server on a single task, and the
+//! Stop button is behind that task. Two things could keep it from ever reaching
+//! Stop, and this module holds the decisions for both. The firmware side
+//! (`esp32tap::net::http`) owns the sockets; everything here is plain integers
+//! so it can be tested on the host.
+//!
+//! # 1. A peer that sends slowly holds the worker (sweep M3, M7, L9b)
+//!
+//! A per-recv timeout cannot bound a peer that answers every recv. One byte
+//! every 0.9 s never trips a 1 s `SO_RCVTIMEO`, and mbedtls's record reader
+//! loops on raw reads without returning to anyone. A dribbled ClientHello held
+//! the worker for hours, a dribbled header block for ~15 min, a dribbled WS
+//! frame for ~8 min, and a slow reader of a 50 KB list for minutes.
+//!
+//! The firmware therefore runs every TLS socket non-blocking and waits itself.
+//! Each wait is checked against two numbers. [`SILENCE_US`] is the longest
+//! silence tolerated inside one call, which is the old per-recv timeout.
+//! [`PHASE_BUDGET_US`] is the longest a run of I/O on one session may last end
+//! to end. The run is called a PHASE here.
+//!
+//! WHERE A PHASE BEGINS is the part that needs care, because httpd gives no
+//! "request started" hook. A phase begins at the first I/O after a gap of at
+//! least [`PHASE_GAP_US`] since that session's last I/O returned. The peer
+//! cannot create such a gap. Its slowness happens INSIDE a call, as waiting,
+//! and successive calls inside one header parse, frame read or chunked
+//! response follow each other within microseconds. Only the server's own work
+//! between calls can open a gap: a handler doing a flash write, the return to
+//! `select` between requests, the 1 s between WebSocket pushes. Each of those
+//! starts a fresh, bounded phase.
+//!
+//! A recv that follows a send also begins a phase. That is the next request
+//! on a keep-alive session (a client fetching three lists back to back must
+//! get three budgets, not one), or IDF purging an unread body after the
+//! response. The peer cannot alternate the two inside one request either:
+//! httpd reads a request, answers it and returns to `select`, so one request
+//! costs at most two phases (its own, and the purge after it).
+//!
+//! Once a phase overruns, the session is DOOMED. Every later call on it fails
+//! at once, so a gap opened by our own processing can never give a slow peer a
+//! second budget.
+//!
+//! # 2. Idle sessions fill the table (sweep H6)
+//!
+//! `max_open_sockets` is 4 and LRU purge is off, so the app's /ws is never
+//! evicted to admit a burst. But nothing ever closed an idle keep-alive
+//! session either. Four of them (a hostile peer, or the stale sockets a Wi-Fi
+//! blip leaves behind) took every slot. httpd then stopped selecting on the
+//! listener, and Stop sat in the TCP backlog until the client gave up.
+//!
+//! [`reap`] decides, once a second, which sessions to close. It NEVER picks a
+//! WebSocket.
+
+/// The longest one call may wait with no progress, in microseconds.
+///
+/// The old `recv_wait_timeout`/`send_wait_timeout` (1 s), unchanged: a peer
+/// that goes completely quiet for this long is dropped, as before.
+pub const SILENCE_US: i64 = 1_000_000;
+
+/// The longest a phase may last end to end, in microseconds.
+///
+/// It is above the body reader's own 2.5 s `Deadline` (`net::api`). That
+/// deadline still fires first on a dribbled body and answers 408 as it always
+/// did. This bound sits behind it and covers everything the body deadline
+/// never reached: the handshake, the header block, a WebSocket frame, the
+/// response and IDF's purge of an unread body.
+///
+/// A healthy LAN client finishes any of those in milliseconds. A 50 KB list
+/// over Wi-Fi takes well under a second.
+pub const PHASE_BUDGET_US: i64 = 3_000_000;
+
+/// The TLS handshake's end-to-end budget, in microseconds.
+///
+/// The handshake is a phase like any other. A peer that goes silent is still
+/// dropped after one [`SILENCE_US`], exactly as the old
+/// `tls_handshake_timeout_ms = 500` did. This bounds the peer that never goes
+/// silent.
+pub const HANDSHAKE_BUDGET_US: i64 = PHASE_BUDGET_US;
+
+/// A gap of at least this long between two calls on one session starts a new
+/// phase, in microseconds. See the module header for why a peer cannot open one.
+pub const PHASE_GAP_US: i64 = 250_000;
+
+/// A non-WebSocket session idle this long is closed, whatever the table holds.
+///
+/// It matches the app's own pool (OkHttp keeps idle lanes for 30 s;
+/// kotlin `AppModule.withinDeviceSocketBudget`), so a healthy app never
+/// reaches it. It bounds the heap that peers who never come back can hold.
+pub const IDLE_REAP_US: i64 = 30_000_000;
+
+/// When the table is FULL, a non-WebSocket session idle at least this long is
+/// closed to make room, in microseconds.
+///
+/// A full table is the only state in which httpd stops accepting, so it is the
+/// only state in which an idle session costs anyone anything. One second is
+/// long enough that a session still mid-burst is not cut between two requests.
+pub const FULL_EVICT_IDLE_US: i64 = 1_000_000;
+
+/// Per-session I/O bookkeeping. Times are microseconds on any monotonic clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IoClock {
+    phase_start: i64,
+    last_exit: i64,
+    last_io: Option<Io>,
+    doomed: bool,
+}
+
+/// Which way one call moves bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Io {
+    Recv,
+    Send,
+}
+
+/// What a call should do after a wait came back with nothing ready.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timeout {
+    /// The peer was silent for [`SILENCE_US`]. Fail this call, as the old
+    /// per-recv timeout did.
+    Silence,
+    /// The phase ran out. Fail this call and doom the session.
+    Expired,
+}
+
+impl IoClock {
+    /// A session whose TLS handshake has just finished at `now`.
+    pub const fn opened(now: i64) -> IoClock {
+        // `phase_start` far in the past: the first call after the handshake
+        // always opens its own phase (see `enter`), because `last_exit` is the
+        // handshake's end and the gap test is measured from there only once a
+        // call has run. The handshake had its own budget.
+        IoClock { phase_start: i64::MIN, last_exit: now, last_io: None, doomed: false }
+    }
+
+    /// Start one call at `now`. Returns the phase deadline, or `None` if the
+    /// session is doomed and the call must fail without touching the socket.
+    ///
+    /// A new phase begins on the first call after the handshake, after a gap
+    /// of [`PHASE_GAP_US`], or on a recv that follows a send: the next request
+    /// on a keep-alive session, or IDF purging an unread body after the
+    /// response. A send never opens a phase by itself, so a response stays in
+    /// its request's phase however it is chunked.
+    ///
+    /// A call that starts after its phase's deadline dooms the session too.
+    /// Waits are where a slow peer is normally caught, but a call that never
+    /// has to wait must not outlive the budget either.
+    pub fn enter(&mut self, now: i64, io: Io) -> Option<i64> {
+        if self.doomed {
+            return None;
+        }
+        let gap = now.saturating_sub(self.last_exit) >= PHASE_GAP_US;
+        let next_request = io == Io::Recv && self.last_io == Some(Io::Send);
+        if self.phase_start == i64::MIN || gap || next_request {
+            self.phase_start = now;
+        }
+        self.last_io = Some(io);
+        let deadline = self.phase_start.saturating_add(PHASE_BUDGET_US);
+        if now >= deadline {
+            self.doomed = true;
+            return None;
+        }
+        Some(deadline)
+    }
+
+    /// Finish one call at `now`.
+    pub fn exit(&mut self, now: i64) {
+        self.last_exit = now;
+    }
+
+    /// Mark the session dead: every later [`IoClock::enter`] returns `None`.
+    pub fn doom(&mut self) {
+        self.doomed = true;
+    }
+
+    pub const fn doomed(&self) -> bool {
+        self.doomed
+    }
+
+    /// How long the session has been idle at `now`, measured from the last
+    /// call that returned.
+    pub const fn idle(&self, now: i64) -> i64 {
+        now.saturating_sub(self.last_exit)
+    }
+}
+
+/// How long the next wait may last, in whole milliseconds rounded up. `None`
+/// means the phase is already over and the call must not wait at all.
+pub fn wait_ms(now: i64, deadline: i64) -> Option<i32> {
+    let left = deadline.saturating_sub(now);
+    if left <= 0 {
+        return None;
+    }
+    let us = if left < SILENCE_US { left } else { SILENCE_US };
+    // Rounded UP: a wait that ended a fraction of a millisecond before the
+    // deadline would come back, find nothing ready and wait again for 0 ms,
+    // which is a spin on the one worker.
+    Some(((us + 999) / 1000) as i32)
+}
+
+/// Classify a wait that returned with nothing ready.
+pub fn on_timeout(now: i64, deadline: i64) -> Timeout {
+    if now >= deadline {
+        Timeout::Expired
+    } else {
+        Timeout::Silence
+    }
+}
+
+/// One open session, as the reaper sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub websocket: bool,
+    pub idle_us: i64,
+    pub doomed: bool,
+}
+
+/// Which sessions to close this tick, as a bitmask over `sessions`' indices.
+///
+/// `capacity` is the server's `max_open_sockets`. Rules, in order:
+///
+/// 1. A WebSocket is never chosen for being idle or for room. The /ws is how
+///    the app keeps its manual lease alive and how it sees the belt, and
+///    evicting it is the bug the C++ tier shipped.
+/// 2. A doomed session is chosen, WebSocket or not: its phase overran and it
+///    can do nothing but fail.
+/// 3. A session idle for [`IDLE_REAP_US`] is chosen.
+/// 4. If the sessions left would still fill the table, the longest-idle one
+///    that has been idle for [`FULL_EVICT_IDLE_US`] is chosen as well. One per
+///    tick is enough: it frees the slot the next connection needs.
+///
+/// At most 32 sessions are considered (the mask's width); the server has 4.
+pub fn reap(sessions: &[Session], capacity: usize) -> u32 {
+    let mut mask = 0u32;
+    let mut left = 0usize;
+    for (i, s) in sessions.iter().enumerate().take(32) {
+        if s.doomed || (!s.websocket && s.idle_us >= IDLE_REAP_US) {
+            mask |= 1 << i;
+        } else {
+            left += 1;
+        }
+    }
+    if left >= capacity {
+        let mut pick: Option<(usize, i64)> = None;
+        for (i, s) in sessions.iter().enumerate().take(32) {
+            if mask & (1 << i) != 0 || s.websocket || s.idle_us < FULL_EVICT_IDLE_US {
+                continue;
+            }
+            if pick.is_none_or(|(_, idle)| s.idle_us > idle) {
+                pick = Some((i, s.idle_us));
+            }
+        }
+        if let Some((i, _)) = pick {
+            mask |= 1 << i;
+        }
+    }
+    mask
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+
+    const S: i64 = 1_000_000;
+    const MS: i64 = 1_000;
+
+    fn ws(idle_us: i64) -> Session {
+        Session { websocket: true, idle_us, doomed: false }
+    }
+    fn rest(idle_us: i64) -> Session {
+        Session { websocket: false, idle_us, doomed: false }
+    }
+
+    // --- phases --------------------------------------------------------
+
+    #[test]
+    fn a_dribbler_is_bounded_by_the_phase_not_by_each_recv() {
+        // One byte every 0.9 s: every call returns inside SILENCE, and the
+        // calls are back to back. The old per-recv rule never fired.
+        let mut c = IoClock::opened(0);
+        let t0 = 10 * S;
+        let deadline = c.enter(t0, Io::Recv).unwrap();
+        assert_eq!(deadline, t0 + PHASE_BUDGET_US);
+        c.exit(t0);
+        let mut now = t0;
+        let mut calls = 0;
+        // the parser asks again at once each time: same phase, until it ends
+        while let Some(d) = c.enter(now, Io::Recv) {
+            assert_eq!(d, deadline);
+            let Some(ms) = wait_ms(now, d) else { break };
+            assert!(ms as i64 * MS <= SILENCE_US);
+            now += 900 * MS; // the byte arrives
+            c.exit(now);
+            calls += 1;
+            assert!(calls < 100, "the phase never ended");
+        }
+        assert!(c.doomed());
+        assert!(now >= deadline && now < deadline + SILENCE_US);
+    }
+
+    #[test]
+    fn our_own_gap_starts_a_new_phase() {
+        let mut c = IoClock::opened(0);
+        let d1 = c.enter(S, Io::Recv).unwrap();
+        c.exit(S + 5 * MS);
+        // a request, then the return to select, then the next request
+        let t2 = S + 5 * MS + PHASE_GAP_US;
+        let d2 = c.enter(t2, Io::Recv).unwrap();
+        assert_eq!(d2, t2 + PHASE_BUDGET_US);
+        assert!(d2 > d1);
+    }
+
+    #[test]
+    fn a_short_gap_stays_in_the_phase() {
+        let mut c = IoClock::opened(0);
+        let d1 = c.enter(S, Io::Recv).unwrap();
+        c.exit(S + MS);
+        assert_eq!(c.enter(S + MS + PHASE_GAP_US - 1, Io::Recv), Some(d1));
+    }
+
+    #[test]
+    fn back_to_back_requests_each_get_their_own_phase() {
+        // A client fetching three lists in a row on one keep-alive session,
+        // each answered in 1.2 s over slow Wi-Fi, with ~20 ms between a
+        // response and the next request. No gap reaches PHASE_GAP_US, but each
+        // request must still get its own budget: 3.6 s chained into one phase
+        // would doom a healthy client on its third list.
+        let mut c = IoClock::opened(0);
+        let mut t = S;
+        for _ in 0..3 {
+            let d = c.enter(t, Io::Recv).unwrap(); // the request
+            assert_eq!(d, t + PHASE_BUDGET_US, "a new request opens a phase");
+            c.exit(t + MS);
+            t += MS;
+            // the response streams out in chunks, in the request's phase
+            for _ in 0..12 {
+                assert_eq!(c.enter(t, Io::Send), Some(d));
+                t += 100 * MS;
+                c.exit(t);
+            }
+            t += 20 * MS;
+        }
+    }
+
+    #[test]
+    fn a_slow_reader_stays_in_one_phase() {
+        // M7: back-to-back chunk sends to a peer that drains slowly.
+        let mut c = IoClock::opened(0);
+        let d = c.enter(S, Io::Recv).unwrap();
+        c.exit(S);
+        let mut t = S;
+        while let Some(got) = c.enter(t, Io::Send) {
+            assert_eq!(got, d);
+            match wait_ms(t, d) {
+                Some(_) => {}
+                None => break,
+            }
+            t += 900 * MS;
+            c.exit(t);
+        }
+        assert!(t >= d && t < d + SILENCE_US, "{t} vs {d}");
+    }
+
+    #[test]
+    fn a_purge_after_the_response_gets_one_bounded_phase() {
+        // L9b: a handler answers without reading its body, then IDF purges the
+        // declared length. The purge is a recv after a send: its own phase,
+        // which then bounds it like any other.
+        let mut c = IoClock::opened(0);
+        let d1 = c.enter(S, Io::Recv).unwrap();
+        c.exit(S + MS);
+        assert_eq!(c.enter(S + 2 * MS, Io::Send), Some(d1));
+        c.exit(S + 3 * MS);
+        let d2 = c.enter(S + 4 * MS, Io::Recv).unwrap();
+        assert_eq!(d2, S + 4 * MS + PHASE_BUDGET_US);
+    }
+
+    #[test]
+    fn the_first_call_after_the_handshake_starts_its_own_phase() {
+        // The handshake had its own budget. The first request must not inherit
+        // what is left of it, or a slow-but-healthy handshake would shorten
+        // the request after it.
+        let mut c = IoClock::opened(5 * S);
+        assert_eq!(c.enter(5 * S + MS, Io::Recv), Some(5 * S + MS + PHASE_BUDGET_US));
+    }
+
+    #[test]
+    fn a_doomed_session_fails_every_later_call_even_after_a_gap() {
+        // A gap opened by OUR processing (a chunked response rendering the
+        // next record) must not hand a slow reader a fresh budget.
+        let mut c = IoClock::opened(0);
+        let d = c.enter(S, Io::Recv).unwrap();
+        assert_eq!(on_timeout(d, d), Timeout::Expired);
+        c.doom();
+        assert!(c.doomed());
+        assert_eq!(c.enter(d + 10 * S, Io::Recv), None);
+        assert_eq!(c.enter(d + 100 * S, Io::Recv), None);
+    }
+
+    #[test]
+    fn a_call_that_starts_past_its_deadline_dooms_without_waiting() {
+        // A peer that keeps data flowing so no call ever has to wait is still
+        // held to the budget, at the next call boundary.
+        let mut c = IoClock::opened(0);
+        let d = c.enter(S, Io::Recv).unwrap();
+        c.exit(d - 1);
+        assert_eq!(c.enter(d, Io::Recv), None);
+        assert!(c.doomed());
+    }
+
+    #[test]
+    fn a_wait_is_one_silence_at_most_and_never_past_the_deadline() {
+        assert_eq!(wait_ms(0, 3 * S), Some(1_000));
+        assert_eq!(wait_ms(0, 400 * MS), Some(400));
+        // rounded UP, so a wait can never end before the deadline and spin
+        assert_eq!(wait_ms(0, 1), Some(1));
+        assert_eq!(wait_ms(0, 1_500), Some(2));
+        assert_eq!(wait_ms(3 * S, 3 * S), None);
+        assert_eq!(wait_ms(4 * S, 3 * S), None);
+    }
+
+    #[test]
+    fn a_quiet_peer_is_silence_and_an_overrun_is_expiry() {
+        assert_eq!(on_timeout(S, 3 * S), Timeout::Silence);
+        assert_eq!(on_timeout(3 * S, 3 * S), Timeout::Expired);
+        assert_eq!(on_timeout(4 * S, 3 * S), Timeout::Expired);
+    }
+
+    #[test]
+    fn idle_is_measured_from_the_last_call_that_returned() {
+        let mut c = IoClock::opened(2 * S);
+        assert_eq!(c.idle(7 * S), 5 * S);
+        c.enter(8 * S, Io::Recv);
+        c.exit(9 * S);
+        assert_eq!(c.idle(12 * S), 3 * S);
+    }
+
+    #[test]
+    fn the_budgets_keep_their_order() {
+        // The body deadline (2.5 s, net::api) must fire before the phase does,
+        // so a dribbled body still gets its 408.
+        assert!(PHASE_BUDGET_US > 2_500_000);
+        // A healthy keep-alive gap between two requests must start a new phase.
+        assert!(PHASE_GAP_US < FULL_EVICT_IDLE_US);
+        // One silence fits inside a phase.
+        assert!(SILENCE_US < PHASE_BUDGET_US);
+        assert!(FULL_EVICT_IDLE_US < IDLE_REAP_US);
+    }
+
+    // --- reaping -------------------------------------------------------
+
+    #[test]
+    fn four_idle_keepalive_sessions_free_one_slot_for_stop() {
+        // H6, the hostile form: four handshakes plus a GET each, then silence.
+        let t = [rest(5 * S), rest(4 * S), rest(3 * S), rest(2 * S)];
+        assert_eq!(reap(&t, 4), 0b0001);
+    }
+
+    #[test]
+    fn the_websocket_is_never_chosen_even_when_it_is_the_oldest() {
+        // H6, the benign form: the app's /ws plus three stale pooled lanes.
+        let t = [ws(60 * S), rest(3 * S), rest(4 * S), rest(2 * S)];
+        assert_eq!(reap(&t, 4), 0b0100);
+        let all_ws = [ws(60 * S), ws(60 * S), ws(60 * S), ws(60 * S)];
+        assert_eq!(reap(&all_ws, 4), 0);
+        let long_idle_ws = [ws(IDLE_REAP_US * 10)];
+        assert_eq!(reap(&long_idle_ws, 4), 0);
+    }
+
+    #[test]
+    fn a_table_with_room_keeps_the_apps_pooled_lanes() {
+        // The app holds /ws + two idle lanes (REST_LANES = 2). One slot is
+        // still free, so nothing is closed and its next Stop needs no handshake.
+        let t = [ws(0), rest(20 * S), rest(10 * S)];
+        assert_eq!(reap(&t, 4), 0);
+    }
+
+    #[test]
+    fn a_session_mid_burst_is_not_cut() {
+        let t = [rest(FULL_EVICT_IDLE_US - 1), rest(500 * MS), rest(0), ws(0)];
+        assert_eq!(reap(&t, 4), 0);
+    }
+
+    #[test]
+    fn a_long_idle_session_is_closed_even_with_room() {
+        let t = [ws(0), rest(IDLE_REAP_US), rest(IDLE_REAP_US - 1)];
+        assert_eq!(reap(&t, 4), 0b010);
+    }
+
+    #[test]
+    fn a_doomed_session_is_closed_and_a_doomed_websocket_too() {
+        let mut d = rest(0);
+        d.doomed = true;
+        let mut dw = ws(0);
+        dw.doomed = true;
+        assert_eq!(reap(&[rest(0), d, dw], 4), 0b110);
+    }
+
+    #[test]
+    fn closing_for_age_already_makes_room() {
+        // One session is past IDLE_REAP: that frees the slot, so no second
+        // session is evicted on top of it.
+        let t = [rest(IDLE_REAP_US), rest(5 * S), rest(4 * S), ws(0)];
+        assert_eq!(reap(&t, 4), 0b0001);
+    }
+
+    #[test]
+    fn a_full_table_of_fresh_sessions_closes_nothing() {
+        let t = [rest(0), rest(10 * MS), ws(0), rest(999 * MS)];
+        assert_eq!(reap(&t, 4), 0);
+    }
+
+    #[test]
+    fn an_empty_or_overfull_table_is_handled() {
+        assert_eq!(reap(&[], 4), 0);
+        // More sessions than capacity can only happen if the two numbers ever
+        // drift apart; the reaper still frees one slot rather than panic.
+        let t = [rest(2 * S), rest(3 * S), rest(4 * S), rest(5 * S), rest(6 * S)];
+        assert_eq!(reap(&t, 4), 0b10000);
+    }
+}

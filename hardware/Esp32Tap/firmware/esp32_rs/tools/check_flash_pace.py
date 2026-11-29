@@ -11,8 +11,9 @@ files, and allows each erase entry point exactly one set of users:
   esp_flash_erase_region      only from esp_partition_erase_range
   esp_flash_erase_chip        from nothing
 
-A reference is any of: an instruction naming the function (call0/4/8/12,
-callx after l32r, j, any +offset), or the function's address stored as a 32-bit
+A reference is any of: an instruction naming the function's entry (call0/4/8/12,
+callx after l32r, j; a transfer into its middle is decoded data and is printed
+for review instead), or the function's address stored as a 32-bit
 word anywhere in the loaded image (a long-call literal, a function-pointer
 table). A literal loaded by l32r is credited to the function that loads it; one
 that nothing loads is reported as data, and fails like any other caller.
@@ -80,7 +81,11 @@ def references(disassembly: str, words: dict[int, list[int]], suspect: list[str]
         if m := TRANSFER.search(line):
             op, named, offset = m.groups()
             if named in found and named != current:
-                if op.startswith("call") or not offset:
+                # A call INTO THE MIDDLE is data too, for the same reason as a
+                # jump: the hardware image built with the R7 TLS glue has a
+                # rodata pointer (0x3c126605) in the IRAM literal pool that
+                # decodes as `call0 <esp_flash_erase_region+0x38>`.
+                if not offset:
                     found[named].add(current)
                 elif suspect is not None:
                     suspect.append(f"{current}: {line.strip()}")

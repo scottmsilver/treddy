@@ -98,7 +98,7 @@ QEMU_UNSAFE = {
     # WP-I2: `QT got_ip` posts the IP_EVENT_ETH_GOT_IP a new DHCP lease posts
     # (esp_netif_get_ip_info + esp_event_post), the only way to reach the mDNS
     # re-announce under slirp. Test-image only.
-    "qemu_test/ext/i2.rs": 15,
+    "qemu_test/ext/i2.rs": 17,  # +2 (integration): free-heap reads in QT heap_leave
     # Slice 1 network foundation. Behind `feature = "net"`, which the
     # production image does NOT enable, so none of this is flashed to a
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier

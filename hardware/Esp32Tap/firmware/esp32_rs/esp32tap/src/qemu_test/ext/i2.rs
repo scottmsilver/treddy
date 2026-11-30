@@ -6,8 +6,9 @@
 //! * `QT got_ip`: post the `IP_EVENT_ETH_GOT_IP` the DHCP client posts on a new
 //!   lease, carrying the netif's current address. QEMU's slirp DHCP never
 //!   changes the lease, so this is the only way to reach the re-announce.
-//! * `QT heap_hold <bytes>`: hold that much heap as ballast (`0` releases it),
-//!   so QEMU's ~130 KB can stand in for the ~30 KB board 1 has after BLE.
+//! * `QT heap_leave <bytes>` / `QT heap_release`: hold heap as ballast until
+//!   only <bytes> are free, so QEMU's ~130 KB can stand in for the ~30 KB
+//!   board 1 has after BLE.
 
 use crate::qt;
 use esp_idf_sys as sys;
@@ -34,27 +35,42 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             }
             true
         }
-        "heap_hold" => {
-            let want: usize = args.trim().parse().unwrap_or(0);
+        // `QT heap_leave <bytes>`: take heap as ballast, 1 KB at a time (the
+        // heap is fragmented; one large block would not fit), until no more
+        // than <bytes> are free. `QT heap_leave 0` with nothing held is a
+        // no-op; `QT heap_release` gives it all back.
+        "heap_leave" => {
+            let want: u32 = args.trim().parse().unwrap_or(u32::MAX);
             let mut held = crate::context::lock(&BALLAST);
-            *held = Vec::new();
-            let mut v: Vec<u8> = Vec::new();
-            if want > 0 && v.try_reserve_exact(want).is_err() {
-                qt!("QTERR heap_hold no_memory");
-                return true;
+            loop {
+                // SAFETY: an argument-free IDF accessor returning an integer.
+                let free = unsafe { sys::esp_get_free_heap_size() };
+                if free <= want.saturating_add(1024) {
+                    break;
+                }
+                let mut v: Vec<u8> = Vec::new();
+                if v.try_reserve_exact(1024).is_err() || held.try_reserve(1).is_err() {
+                    break;
+                }
+                v.resize(1024, 0xA5);
+                held.push(v);
             }
-            // Touched, so it is really taken rather than lazily reserved.
-            v.resize(want, 0xA5);
-            *held = v;
-            qt!("QTOK heap_hold held={}", held.len());
+            // SAFETY: as above.
+            let free = unsafe { sys::esp_get_free_heap_size() };
+            qt!("QTOK heap_leave held={} free={}", held.len() * 1024, free);
+            true
+        }
+        "heap_release" => {
+            *crate::context::lock(&BALLAST) = Vec::new();
+            qt!("QTOK heap_release");
             true
         }
         _ => false,
     }
 }
 
-/// `QT heap_hold`'s ballast. Test image only.
-static BALLAST: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+/// `QT heap_leave`'s ballast. Test image only.
+static BALLAST: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(feature = "net")]
 fn post_got_ip() -> sys::esp_err_t {

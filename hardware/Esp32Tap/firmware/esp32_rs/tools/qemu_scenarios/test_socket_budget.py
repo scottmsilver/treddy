@@ -194,7 +194,7 @@ def test_short_of_heap_an_idle_rest_lane_is_shed_so_a_new_stop_lands(qemu):
     first: board 1 has ~30 KB free after BLE (893bb68), a session at rest
     holds ~3.7 KB and a handshake needs ~12 KB on top, so two apps' six
     sessions leave no room for the handshake a Stop on a NEW connection needs,
-    with the table still showing free slots. `QT heap_hold` stands in for that
+    with the table still showing free slots. `QT heap_leave` stands in for that
     heap. The reaper must then treat the table as full and shed idle REST lanes
     (never a /ws) until a handshake fits (`reqbudget::conn::reap_capacity`)."""
     s = armed_and_moving(qemu)
@@ -208,9 +208,9 @@ def test_short_of_heap_an_idle_rest_lane_is_shed_so_a_new_stop_lands(qemu):
                 assert call(t, "GET", "/api/status")[0] == 200
             apps.append((name, ws))
         free = heap(s)
-        held = free - 10 * 1024
-        assert "held=" in s.cmd_ok(f"QT heap_hold {held}")
-        print(f"A3 heap: {free} B free with two apps, {held} B held, {heap(s)} B left")
+        line = s.cmd_ok(f"QT heap_leave {10 * 1024}", timeout=30)
+        print(f"A3 heap: {free} B free with two apps; {line}")
+        assert int(re.search(r"free=(\d+)", line).group(1)) < 12 * 1024, line
         mark = s.line_count()
         s.wait_guest_uptime_delta(4, timeout=120)
 
@@ -224,5 +224,5 @@ def test_short_of_heap_an_idle_rest_lane_is_shed_so_a_new_stop_lands(qemu):
         for name, ws in apps:
             frames = ws.collect(2.5)
             assert any(f.get("type") == "status" for f in frames), f"app {name}'s /ws was shed: {frames}"
-        s.cmd_ok("QT heap_hold 0")
+        s.cmd_ok("QT heap_release")
     s.stop_pacer()

@@ -1097,10 +1097,45 @@ pub fn reap_idle(h: sys::httpd_handle_t) {
 
 /// Whether bytes (or a FIN, or an error) are waiting on `fd` right now.
 fn readable(fd: core::ffi::c_int) -> bool {
-    let mut p = sys::pollfd { fd, events: sys::POLLIN as i16, revents: 0 };
+    poll_now(fd, sys::POLLIN as i16)
+}
+
+/// Whether `fd` reports any of `events` (or an error) right now. Never waits.
+fn poll_now(fd: core::ffi::c_int, events: i16) -> bool {
+    let mut p = sys::pollfd { fd, events, revents: 0 };
     // SAFETY: `p` is a live exclusive borrow for the call; a zero timeout
     // makes this a non-blocking check.
     unsafe { sys::poll(&mut p, 1, 0) > 0 }
+}
+
+/// What a `/ws` push should do with the session on `fd` (bd wxcs).
+pub(crate) enum WsPush {
+    /// The socket can take a push now (or reports an error, which the send
+    /// then surfaces and the push closes it for, as before).
+    Send,
+    /// Its send buffer still holds earlier frames: skip it this push, with no
+    /// wait, so neither the worker nor Stop pays for a slow-ACKing client.
+    Skip,
+    /// It has taken nothing for `conn::WS_STUCK_US`: the client is gone.
+    Gone,
+}
+
+/// Whether the `/ws` on `fd` can take a push now, without waiting. lwIP
+/// reports a TCP socket writable only with at least `TCP_SNDLOWAT` (about half
+/// the send buffer) free, which is more than one push. Httpd task only.
+pub(crate) fn ws_push_ready(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> WsPush {
+    let writable = poll_now(fd, sys::POLLOUT as i16);
+    let mut verdict = WsPush::Send;
+    with_ws(hd, fd, |l| {
+        if writable {
+            l.push_ready();
+        } else if l.push_blocked(now_us()) {
+            verdict = WsPush::Gone;
+        } else {
+            verdict = WsPush::Skip;
+        }
+    });
+    verdict
 }
 
 /// Shut a session's socket in both directions; IDF reaps the session itself.

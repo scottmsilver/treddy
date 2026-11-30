@@ -365,45 +365,87 @@ pub fn on_timeout(now: i64, deadline: i64) -> Timeout {
 /// silent stops the belt within this window + the lease, ~7 s.
 pub const WS_HEARD_US: i64 = 3_000_000;
 
+/// How long a `/ws` push may find the socket's send buffer still full of
+/// earlier frames before the client counts as gone (bd wxcs).
+///
+/// It was effectively 1 s: one push that could not progress for a second
+/// closed the socket. On board 1 that closed the app's healthy `/ws` about once
+/// a minute — the board is a modem-sleeping station, the tablet saves power
+/// too, and an ACK late by a second is ordinary there — and the walk lapsed
+/// 3 s later. Now a push SKIPS a socket that cannot take more (no wait, so the
+/// worker and Stop pay nothing) and only a socket that has taken nothing for
+/// this long is closed. It equals [`WS_HEARD_US`]: a client that cannot absorb
+/// for that long has also stopped being heard, so its lease is already lapsing.
+pub const WS_STUCK_US: i64 = WS_HEARD_US;
+
 /// Whether a session is an open WebSocket whose peer has been heard from
 /// recently. See [`WS_HEARD_US`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+///
+/// Two plain stamps with [`NEVER`] for "none", not two `Option<i64>`: one of
+/// these sits in every slot of the firmware's static session table, whose RAM
+/// is budgeted to the byte (`tools/check_ram_budget.py`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WsLiveness {
-    /// When the peer was last heard from; `None` when the session is not (or
-    /// no longer) an open WebSocket.
-    heard: Option<i64>,
+    /// When the peer was last heard from; [`NEVER`] when the session is not
+    /// (or no longer) an open WebSocket.
+    heard: i64,
+    /// Since when every push has found the send buffer full; [`NEVER`] while
+    /// pushes go through. See [`WS_STUCK_US`].
+    stuck_since: i64,
+}
+
+/// "No such moment" for [`WsLiveness`]'s stamps.
+const NEVER: i64 = i64::MIN;
+
+impl Default for WsLiveness {
+    fn default() -> WsLiveness {
+        WsLiveness::new()
+    }
 }
 
 impl WsLiveness {
     /// A session that is not a WebSocket (yet).
     pub const fn new() -> WsLiveness {
-        WsLiveness { heard: None }
+        WsLiveness { heard: NEVER, stuck_since: NEVER }
+    }
+
+    /// A push found the socket unable to take more and skipped it. Returns
+    /// whether it has been unable for longer than [`WS_STUCK_US`]: then the
+    /// client is gone and the socket should be closed.
+    pub fn push_blocked(&mut self, now: i64) -> bool {
+        if self.stuck_since == NEVER {
+            self.stuck_since = now;
+        }
+        now.saturating_sub(self.stuck_since) > WS_STUCK_US
+    }
+
+    /// A push found room in the socket: it is not stuck.
+    pub fn push_ready(&mut self) {
+        self.stuck_since = NEVER;
     }
 
     /// The WebSocket handshake completed: the peer was just heard.
     pub fn opened(&mut self, now: i64) {
-        self.heard = Some(now);
+        self.heard = now;
     }
 
     /// Bytes arrived from the peer. Does nothing for a session that is not an
     /// open WebSocket, so a closed one cannot be revived.
     pub fn heard(&mut self, now: i64) {
-        if self.heard.is_some() {
-            self.heard = Some(now);
+        if self.heard != NEVER {
+            self.heard = now;
         }
     }
 
     /// The peer left: a CLOSE, EOF, a reset, or a failed send.
     pub fn closed(&mut self) {
-        self.heard = None;
+        self.heard = NEVER;
+        self.stuck_since = NEVER;
     }
 
     /// An open WebSocket heard from within [`WS_HEARD_US`].
     pub const fn live(&self, now: i64) -> bool {
-        match self.heard {
-            Some(t) => now - t <= WS_HEARD_US,
-            None => false,
-        }
+        self.heard != NEVER && now - self.heard <= WS_HEARD_US
     }
 }
 
@@ -632,6 +674,40 @@ mod tests {
         l.heard(12 * S);
         assert!(l.live(12 * S + WS_HEARD_US));
         assert!(!l.live(12 * S + WS_HEARD_US + 1));
+    }
+
+    #[test]
+    fn a_websocket_whose_send_buffer_is_full_is_skipped_until_the_window_then_gone() {
+        // bd wxcs: board 1 closed a healthy app /ws whenever one push could not
+        // progress for 1 s (delayed ACKs on a modem-sleeping link), and the
+        // app's walk lapsed 3 s later. A full send buffer is now skipped, and
+        // only a socket that has taken nothing for WS_STUCK_US is gone.
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        assert!(!l.push_blocked(11 * S));
+        assert!(!l.push_blocked(11 * S + WS_STUCK_US));
+        assert!(l.push_blocked(11 * S + WS_STUCK_US + 1));
+    }
+
+    #[test]
+    fn a_push_that_goes_through_resets_the_stuck_clock() {
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        assert!(!l.push_blocked(11 * S));
+        l.push_ready();
+        assert!(!l.push_blocked(11 * S + WS_STUCK_US + 1));
+        assert!(!l.push_blocked(11 * S + 2 * WS_STUCK_US + 1));
+        assert!(l.push_blocked(11 * S + 2 * WS_STUCK_US + 2 + WS_STUCK_US));
+    }
+
+    #[test]
+    fn a_closed_websocket_forgets_its_stuck_clock() {
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        assert!(!l.push_blocked(11 * S));
+        l.closed();
+        l.opened(20 * S);
+        assert!(!l.push_blocked(20 * S + WS_STUCK_US));
     }
 
     #[test]

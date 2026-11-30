@@ -47,9 +47,11 @@
 //!   after the 3 s phase budget (`net::http`'s session glue);
 //! * [`PUSH_BUDGET`] abandons the remaining frames once the push as a whole has
 //!   run long, so a tick costs at most one blocked call plus change;
-//! * a socket whose frame FAILED is closed. A client that cannot absorb ~200
-//!   bytes in a second is gone, and leaving it in the table would cost that
-//!   second again every second, forever.
+//! * a socket whose frame FAILED is closed, and so is one whose send buffer
+//!   has stayed full for `reqbudget::conn::WS_STUCK_US`. A socket with a full
+//!   buffer is otherwise SKIPPED without waiting (bd wxcs): on board 1 a
+//!   healthy app's ACKs were routinely a second late (modem sleep on both
+//!   ends), and closing its `/ws` for that dropped the walk it was renewing.
 //!
 //! # A dropped tick is a dropped frame, deliberately
 //!
@@ -275,6 +277,19 @@ pub fn send_all(frames: &[&[u8]]) {
         // earlier one was slow would disconnect a healthy tablet.
         if crate::CTX.clock.now() - started > PUSH_BUDGET {
             break;
+        }
+        // NOT WRITABLE IS NOT GONE (bd wxcs). A socket whose send buffer still
+        // holds earlier frames is skipped without waiting; only one that has
+        // taken nothing for `conn::WS_STUCK_US` is closed (see below).
+        match crate::net::http::ws_push_ready(h, *fd) {
+            crate::net::http::WsPush::Send => {}
+            crate::net::http::WsPush::Skip => continue,
+            crate::net::http::WsPush::Gone => {
+                crate::logi!("ws: fd {} took nothing for {} ms; closing it", fd, reqbudget::conn::WS_STUCK_US / 1000);
+                crate::net::http::ws_closed(h, *fd);
+                crate::net::http::shutdown(*fd);
+                continue;
+            }
         }
         let began = crate::CTX.clock.now();
         let mut alive = true;

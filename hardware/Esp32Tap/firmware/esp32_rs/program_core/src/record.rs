@@ -620,6 +620,13 @@ pub fn decode_entry(b: &[u8]) -> Option<Entry> {
     Some(e)
 }
 
+/// Bytes the longest [`Run`] encodes to (the restore path's re-encode buffer):
+/// version, profile, two u32 stamps, three flag bytes, four u32 metrics, the
+/// u64 fingerprint, then the id and the name with their length bytes.
+pub const fn max_run_bytes() -> usize {
+    1 + 1 + 8 + 3 + 16 + 8 + (1 + MAX_ID) + (1 + MAX_PROGRAM_NAME)
+}
+
 pub fn encode_run(rn: &Run, buf: &mut [u8]) -> Option<usize> {
     let mut w = Enc { buf, n: 0 };
     w.u8(V_RUN)?;
@@ -936,6 +943,22 @@ pub fn write_run<W: Write>(w: &mut W, r: &Run) -> core::fmt::Result {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_longest_run_fits_max_run_bytes() {
+        let id = "r".repeat(MAX_ID);
+        let name = "n".repeat(MAX_PROGRAM_NAME);
+        let mut r = Run::new(&id, &name, true);
+        r.profile = 3;
+        r.started = u32::MAX;
+        r.ended = u32::MAX;
+        r.elapsed_s = u32::MAX;
+        r.fp = u64::MAX;
+        let mut buf = [0u8; 512];
+        let n = encode_run(&r, &mut buf).expect("encodes");
+        assert_eq!(n, max_run_bytes(), "max_run_bytes must be the longest run, exactly");
+    }
+
     use super::*;
     use crate::model::tests::fixture;
 

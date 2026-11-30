@@ -37,8 +37,8 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
         }
         // `QT heap_leave <bytes>`: take heap as ballast, 1 KB at a time (the
         // heap is fragmented; one large block would not fit), until no more
-        // than <bytes> are free. `QT heap_leave 0` with nothing held is a
-        // no-op; `QT heap_release` gives it all back.
+        // than <bytes> are free (it answers with what it reached, which the
+        // caller checks). `QT heap_release` gives it all back.
         "heap_leave" => {
             let want: u32 = args.trim().parse().unwrap_or(u32::MAX);
             let mut held = crate::context::lock(&BALLAST);

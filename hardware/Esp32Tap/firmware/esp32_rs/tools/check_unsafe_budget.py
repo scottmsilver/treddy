@@ -104,7 +104,7 @@ QEMU_UNSAFE = {
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier
     # ships — deliberately, with the budget re-counted at that point.
     "net/mod.rs": 22,
-    "net/http.rs": 109,  # +1 (integration): the free-heap read in reap_idle (heap as capacity)
+    "net/http.rs": 111,  # +3 (integration): the internal free-heap and largest-block reads in reap_idle (heap as capacity)
     "net/api.rs": 51,  # +1: respond() reads req->method to push after a state change (WP-B)
     "net/store.rs": 7,
     # WP-E: starting lwIP's SNTP client (one block, three IDF calls). Reading

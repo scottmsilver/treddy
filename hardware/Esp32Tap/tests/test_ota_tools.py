@@ -127,6 +127,8 @@ class FakeDevice:
             return 202, {"ok": True, "restarting": True}
         if path.startswith("/api/restore"):
             self.restored.append((path.split("=", 1)[1], body))
+            if getattr(self, "full", False) and path.endswith("=workouts"):
+                return 200, {"ok": False, "error": "Saved workouts are full. Delete one to save another."}
             return 200, {"result": "added"}
         raise AssertionError(path)
 
@@ -189,6 +191,16 @@ def test_restore_replays_each_set_oldest_first():
     od.restore(dev, doc)
     assert dev.restored == [("history", b"\x02"), ("history", b"\x01"), ("workouts", b"\x0c"),
                             ("workouts", b"\x0b"), ("workouts", b"\x0a"), ("runs", b"\xff")]
+
+
+def test_a_refused_record_is_not_counted_as_restored():
+    """The device answers a full saved-workout set with 200 and ok:false (the
+    save path's sentence). That is a refusal, not an addition."""
+    dev = FakeDevice()
+    dev.full = True
+    doc = {"format": "esp32tap-backup", "history": ["01"], "workouts": ["0a", "0b"], "runs": []}
+    counts = od.restore(dev, doc)
+    assert counts.get("added") == 1 and counts.get("refused") == 2, counts
 
 
 def test_the_token_file_must_be_private_and_well_formed(tmp_path, monkeypatch):

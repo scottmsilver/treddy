@@ -318,7 +318,12 @@ def restore(dev: Device, doc: dict) -> dict[str, int]:
             st, body = dev.json("POST", f"/api/restore?set={set_name}", bytes.fromhex(rec))
             if st != 200:
                 raise DeployError(f"restore of a {set_name} record refused ({st}): {body.get('error', body)}")
-            counts[body.get("result", "added")] = counts.get(body.get("result", "added"), 0) + 1
+            # 200 with ok:false is a refusal the device explains (a full
+            # saved-workout set), not an addition.
+            result = "refused" if body.get("ok") is False else body.get("result", "added")
+            if result == "refused":
+                print(f"restore: a {set_name} record was refused: {body.get('error', body)}", file=sys.stderr)
+            counts[result] = counts.get(result, 0) + 1
     return counts
 
 

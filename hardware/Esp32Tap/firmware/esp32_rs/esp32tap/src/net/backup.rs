@@ -278,10 +278,11 @@ fn same_run(a: &Run, b: &Run) -> bool {
         && a.is_manual == b.is_manual
 }
 
-/// Room to re-encode one run: 4 flag bytes, four u32s and a u64, then the id
-/// and the name with their length bytes. A run that does not fit is not one
-/// this firmware wrote.
-const RUN_BYTES_MAX: usize = 4 + 16 + 8 + (1 + record::MAX_ID) + (1 + program_core::MAX_PROGRAM_NAME);
+/// Room to re-encode one run. A run that does not fit is not one this
+/// firmware wrote. From the codec, not restated here: a hand-kept copy of the
+/// version 3 layout refused valid version 4 runs (WP-E's profile byte and
+/// stamps, 9 bytes) whose names were near the limit.
+const RUN_BYTES_MAX: usize = record::max_run_bytes();
 
 enum Outcome {
     Added(FixedStr<{ record::MAX_ID }>),

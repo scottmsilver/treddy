@@ -732,9 +732,16 @@ pub fn reap_idle(h: sys::httpd_handle_t) {
     // HEAP, NOT THE TABLE, RUNS OUT FIRST (`conn::reap_capacity`): short of a
     // new session's worth of heap the table counts as full, so an idle REST lane
     // is shed to keep a new connection (Stop) admittable.
-    // SAFETY: an argument-free IDF accessor returning an integer.
-    let free = unsafe { sys::esp_get_free_heap_size() };
-    let capacity = conn::reap_capacity(MAX_SESSIONS, n, free);
+    // Measured with mbedtls's own caps (`esp_mem.c`: internal, 8-bit), and as
+    // the largest block too: a record buffer is one allocation, and a
+    // fragmented heap can show enough in total while failing it (codex).
+    let caps = sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT;
+    // SAFETY: two IDF accessors taking integer capability flags and returning
+    // integers by value; no Rust memory is touched.
+    let (free, largest) = unsafe {
+        (sys::heap_caps_get_free_size(caps) as u32, sys::heap_caps_get_largest_free_block(caps) as u32)
+    };
+    let capacity = conn::reap_capacity(MAX_SESSIONS, n, free, largest);
     let mask = conn::reap(&seen[..n], capacity);
     for (k, fd) in fds.iter().take(n).enumerate() {
         if mask & (1 << k) != 0 {

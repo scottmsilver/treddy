@@ -21,11 +21,15 @@ registers other regions (RTC fast memory) and takes its own reservations, so
 it is not the whole boot heap, but a byte added here is a byte that region
 loses.
 
-THE BUDGET is the figure of the last image measured working on board 1: main
-95d25dc, 179,768 B, which logged `ble: heap cost 53768 bytes (free 95888 ->
-42120)` and advertised. Raising it is a deliberate act that needs a board
-measurement to justify it (bd precor-9_3x-l0h); an image that needs more must
-give the bytes back somewhere else first.
+THE BUDGET was the figure of the last image measured working on board 1, main
+95d25dc, 179,768 B (`ble: heap cost 53768 bytes (free 95888 -> 42120)`). The
+heap2 work (parity-heap2: audit ring 256 -> 64 events, -18 KB) and the
+FreeRTOS/ring-buffer IRAM move (-12 KB) brought the integrated hardware image
+to 148,304 B, and board 1 at dc92cbc had 68 KB free idle and served two apps
+plus a Stop on a new connection. The ceiling is now just above that, so the
+~31 KB won cannot creep back unnoticed. Raising it is a deliberate act that
+needs a board measurement to justify it (bd precor-9_3x-l0h); an image that
+needs more must give the bytes back somewhere else first.
 
 Usage: check_ram_budget.py ELF [--budget BYTES]
 """
@@ -42,9 +46,9 @@ DRAM_LOW = 0x3FC88000
 # SOC_DRAM_HIGH: the end of the region the boot heap is carved from.
 DRAM_HIGH = 0x3FD00000
 
-# Static internal RAM of 95d25dc's hardware image, the last one measured
-# advertising FTMS on board 1. See the module docstring.
-STATIC_DRAM_BUDGET = 179_768
+# Just above the integrated hardware image after heap2 and the IRAM move
+# (148,304 B). See the module docstring.
+STATIC_DRAM_BUDGET = 148_480
 
 HEAP_START = ".dram0.heap_start"
 REPORTED = (".dram0.dummy", ".dram0.data", ".noinit", ".dram0.bss")

@@ -223,8 +223,10 @@ def test_short_of_heap_an_idle_rest_lane_is_shed_so_a_new_stop_lands(qemu):
         print(f"A3 Stop on a new connection short of heap: {dt:.2f}s -> {st}")
         assert st == 200 and dt < STOP_BOUND_S, (st, dt)
         s.wait_tx_contains(WIRE_0, timeout=30, offset=tx0)
-        shed = [ln for ln in s.lines()[mark:] if "closing idle session" in ln]
-        assert shed, "short of heap, the reaper shed nothing"
+        # The reaper (a lane a tick) or admission itself (bd 2ge4/t18x: lane
+        # after lane before the Stop's handshake) made the room.
+        shed = [ln for ln in s.lines()[mark:] if "closing idle session" in ln or "tls: shed idle session" in ln]
+        assert shed, "short of heap, nothing was shed"
         for name, ws in apps:
             frames = ws.collect(2.5)
             assert any(f.get("type") == "status" for f in frames), f"app {name}'s /ws was shed: {frames}"

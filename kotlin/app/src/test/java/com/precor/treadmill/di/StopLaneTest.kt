@@ -3,9 +3,11 @@ package com.precor.treadmill.di
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.precor.treadmill.data.remote.MOTION_LANE
 import com.precor.treadmill.data.remote.REST_BASE_URL
+import com.precor.treadmill.data.remote.STOP_LANE
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.voice.FunctionBridge
 import com.precor.treadmill.data.remote.models.ChatRequest
+import com.precor.treadmill.data.remote.models.SpeedRequest
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -60,7 +62,8 @@ class StopLaneTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                "/api/chat" -> MockResponse().setBody("{}").setBodyDelay(SLOW_MS, TimeUnit.MILLISECONDS)
+                "/api/chat", "/api/speed" ->
+                    MockResponse().setBody("{}").setBodyDelay(SLOW_MS, TimeUnit.MILLISECONDS)
                 "/api/program/stop", "/api/program/pause" ->
                     MockResponse().setBody(
                         """{"running":false,"paused":false,"completed":false,"current_interval":0,""" +
@@ -124,6 +127,28 @@ class StopLaneTest {
     }
 
     @Test
+    fun stopIsAnsweredWhileASlowSpeedChangeIsInFlight() = runBlocking {
+        // codex review: speed and incline are motion calls too, so a Stop that
+        // shared their lane would wait out a speed change the device was slow
+        // to answer (up to the 30 s read timeout).
+        val connects = AtomicInteger()
+        val api = api(connects)
+        val speed = async { runCatching { api.setSpeed(SpeedRequest(3.0)) } }
+        delay(300)
+        val t0 = System.nanoTime()
+        withTimeout(SLOW_MS - 1_000) { api.stopProgram() }
+        val stopMs = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("Stop waited ${stopMs} ms behind a speed change", stopMs < 1_000)
+        withTimeout(SLOW_MS - 1_000) { api.pauseProgram() }
+        speed.await()
+        assertTrue(
+            "the app opened ${connects.get()} REST connections beside the /ws; the budget is " +
+                "$MAX_CONNECTIONS_PER_DEVICE with the /ws",
+            connects.get() + 1 <= MAX_CONNECTIONS_PER_DEVICE,
+        )
+    }
+
+    @Test
     fun atRestTheAppKeepsOneRestSessionBesideTheWs() = runBlocking {
         val api = api(AtomicInteger())
         // A lobby-style burst: several reads at once, plus a Stop.
@@ -146,14 +171,15 @@ class StopLaneTest {
     fun bothLanesAreRewrittenToTheDeviceAndNothingElseIs() {
         val dev = "https://192.168.1.9:8000/"
         assertEquals("https://192.168.1.9:8000/api/status", toDevice("${REST_BASE_URL}api/status", dev))
-        assertEquals("https://192.168.1.9:8000/api/program/stop", toDevice("$MOTION_LANE/api/program/stop", dev))
+        assertEquals("https://192.168.1.9:8000/api/speed", toDevice("$MOTION_LANE/api/speed", dev))
+        assertEquals("https://192.168.1.9:8000/api/program/stop", toDevice("$STOP_LANE/api/program/stop", dev))
         assertEquals("https://example.com/x", toDevice("https://example.com/x", dev))
     }
 
     @Test
     fun theVoiceToolsThatStopOrHoldTheBeltTakeTheMotionLane() {
         for (tool in listOf("stop_treadmill", "pause_program")) {
-            assertTrue("$tool must not queue behind a slow request", tool in FunctionBridge.MOTION_TOOLS)
+            assertTrue("$tool must not queue behind a slow request", tool in FunctionBridge.STOP_TOOLS)
         }
     }
 }

@@ -4,6 +4,7 @@ import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFact
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.MOTION_LANE
 import com.precor.treadmill.data.remote.REST_BASE_URL
+import com.precor.treadmill.data.remote.STOP_LANE
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillWebSocket
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
@@ -135,12 +136,12 @@ private class DynamicBaseUrlInterceptor(
 }
 
 /**
- * Rewrites a call that starts at [REST_BASE_URL] or the [MOTION_LANE] to the
- * device at [serverUrl]. Any other URL is returned unchanged.
+ * Rewrites a call that starts at [REST_BASE_URL], the [MOTION_LANE] or the
+ * [STOP_LANE] to the device at [serverUrl]. Any other URL is returned unchanged.
  */
 internal fun toDevice(url: String, serverUrl: String): String {
     val baseUrl = serverUrl.trimEnd('/')
-    for (placeholder in arrayOf(REST_BASE_URL, "$MOTION_LANE/")) {
+    for (placeholder in arrayOf(REST_BASE_URL, "$MOTION_LANE/", "$STOP_LANE/")) {
         if (url.startsWith(placeholder)) return "$baseUrl/" + url.removePrefix(placeholder)
     }
     return url
@@ -148,9 +149,11 @@ internal fun toDevice(url: String, serverUrl: String): String {
 
 /**
  * Connections the app may hold to one treadmill at once, the /ws included:
- * the /ws, the REST lane, and the motion lane while the REST lane is busy.
+ * the /ws, the REST lane, and briefly the motion and stop lanes while the
+ * lanes ahead of them are busy. At rest it holds two (the /ws and one REST
+ * session).
  */
-internal const val MAX_CONNECTIONS_PER_DEVICE = 3
+internal const val MAX_CONNECTIONS_PER_DEVICE = 4
 
 /**
  * REST calls in flight to the device at once, and REST sessions kept open
@@ -161,7 +164,7 @@ internal const val MAX_CONNECTIONS_PER_DEVICE = 3
  * on a new connection needs ~24 KB more to get through its handshake. At two
  * lanes, two apps kept six sessions and left no room for that handshake; at
  * one they keep four. A Stop still never waits behind a slow request: it
- * takes the [MOTION_LANE].
+ * takes the [STOP_LANE].
  */
 internal const val REST_LANES = 1
 
@@ -169,13 +172,13 @@ internal const val REST_LANES = 1
  * Keeps the client inside [MAX_CONNECTIONS_PER_DEVICE].
  *
  * OkHttp's per-host limit is keyed on a call's ORIGINAL host. Retrofit calls
- * start at [REST_BASE_URL] or the [MOTION_LANE] and are rewritten to the
- * device by [DynamicBaseUrlInterceptor], while the /ws goes to the device
- * address directly, so the three are counted apart: one REST call in flight,
- * one motion call (Stop, Pause, speed, incline, reset) beside it, and the /ws.
- * The pool keeps one session idle, which every call reuses when it is free; a
- * motion call that finds the REST lane busy opens a second, and the pool
- * closes the spare once both are idle. Harmless against the Pi.
+ * start at [REST_BASE_URL], the [MOTION_LANE] or the [STOP_LANE] and are
+ * rewritten to the device by [DynamicBaseUrlInterceptor], while the /ws goes
+ * to the device address directly, so the four are counted apart: one REST
+ * call in flight, one motion call (speed, incline, reset), one Stop or Pause,
+ * and the /ws. The pool keeps one session idle, which every call reuses when
+ * it is free; a call that finds it busy opens its own, and the pool closes
+ * the spares once they are idle. Harmless against the Pi.
  */
 internal fun OkHttpClient.Builder.withinDeviceSocketBudget(): OkHttpClient.Builder =
     dispatcher(Dispatcher().apply { maxRequestsPerHost = 1 })

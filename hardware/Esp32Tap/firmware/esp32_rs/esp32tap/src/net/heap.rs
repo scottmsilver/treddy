@@ -68,10 +68,19 @@ pub fn idle_tick(uptime_s: u32) {
 }
 
 /// NimBLE's mbuf pools: `msys_1`/`msys_2`, block size, count and the fewest
-/// ever free. The pool list is built once in `nimble_port_init` and only read
-/// here; under QEMU (no radio) it is empty and this logs nothing.
+/// ever free.
+///
+/// ONLY ONCE THE HOST IS UP (codex review): the walk takes no lock, so it
+/// must not race `nimble_port_init` building the list. After that the list is
+/// never changed (NimBLE registers every pool at init and frees none), and the
+/// counters it copies are single words, which an Xtensa load reads whole. A
+/// reading one update stale is fine for a low-water mark. Under QEMU (no
+/// radio) the host never comes up and this logs nothing.
 #[cfg(feature = "ble")]
 fn report_msys() {
+    if crate::ble::status() != crate::ble::Status::Up {
+        return;
+    }
     let mut pool: *mut sys::os_mempool = core::ptr::null_mut();
     for _ in 0..64 {
         // SAFETY: `info` is a live exclusive POD the call fills in; `pool` is

@@ -30,8 +30,11 @@ class FunctionBridge(
     companion object {
         private const val TAG = "FunctionBridge"
 
-        /** Voice tools that stop or hold the belt: they take the motion lane (TreadmillApi.MOTION_LANE). */
-        internal val MOTION_TOOLS = setOf("stop_treadmill", "pause_program", "set_speed", "set_incline")
+        /** Voice tools that stop or hold the belt: they take the stop lane (TreadmillApi.STOP_LANE). */
+        internal val STOP_TOOLS = setOf("stop_treadmill", "pause_program")
+
+        /** Voice tools that change speed or incline: the motion lane (TreadmillApi.MOTION_LANE). */
+        internal val MOTION_TOOLS = setOf("set_speed", "set_incline")
     }
 
     data class FunctionResult(
@@ -46,7 +49,11 @@ class FunctionBridge(
     ): FunctionResult = suspendCancellableCoroutine { continuation ->
         val started = authorizeAndStart {
             val request = ToolCallRequest(name, args, context)
-            val call = if (name in MOTION_TOOLS) api.execMotionToolCall(request) else api.execToolCall(request)
+            val call = when (name) {
+                in STOP_TOOLS -> api.execStopToolCall(request)
+                in MOTION_TOOLS -> api.execMotionToolCall(request)
+                else -> api.execToolCall(request)
+            }
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback<ToolCallResponse> {
                 override fun onResponse(

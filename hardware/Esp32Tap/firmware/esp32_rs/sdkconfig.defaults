@@ -391,6 +391,9 @@ CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=2048
 # it (IDF: "about 4kB of heap"). Only the coach's client session has a peer
 # chain, and nothing reads it after the handshake: esp-tls checks
 # mbedtls_ssl_get_verify_result, and the firmware never calls get_peer_cert.
+# One cost (codex review): when the coach's handshake is REJECTED, esp-tls
+# skips its verify-flags log line, which it gates on the peer cert. The
+# rejection itself is unchanged.
 # CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE is not set
 #
 # Fixed-point ECP tables in FLASH. Off, every multiplication by the P-256

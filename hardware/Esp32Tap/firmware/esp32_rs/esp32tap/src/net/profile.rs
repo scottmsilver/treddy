@@ -462,9 +462,19 @@ pub fn generation() -> u32 {
 }
 
 /// The latest `profile_changed` frame, if it is generation `gen`.
+///
+/// FALLIBLE (codex, bd xv60): it runs on the `/ws` push, when the heap is
+/// lowest, and a failed Rust allocation aborts the board. Short of heap it
+/// returns `None`; the event stays owed and goes on a later tick.
 pub fn pending_event(gen: u32) -> Option<Vec<u8>> {
     let p = crate::context::lock(&PENDING);
-    (p.0 == gen && gen != 0).then(|| p.1.clone())
+    if p.0 != gen || gen == 0 {
+        return None;
+    }
+    let mut v = Vec::new();
+    v.try_reserve_exact(p.1.len()).ok()?;
+    v.extend_from_slice(&p.1);
+    Some(v)
 }
 
 /// Tell every open `/ws` who is active now: render the frame, make it the

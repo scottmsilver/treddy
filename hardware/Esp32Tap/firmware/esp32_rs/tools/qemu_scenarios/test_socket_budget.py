@@ -833,10 +833,23 @@ def test_the_ws_push_never_aborts_the_board_short_of_heap(qemu):
             mark = s.line_count()
             line = s.cmd_ok(f"QT heap_leave {leave}", timeout=30)
             print(f"xv60 hold: {line}")
+            # The hold reached its level (the ballast stops 1 KB short of it at
+            # most, or when no 1 KB block is left): not a vacuous pass (codex).
+            assert int(re.search(r" free=(\d+)", line).group(1)) <= leave + 2048, line
             # Host time: the shim is not asked anything while the heap is held.
             time.sleep(HOLD_S)
             s.cmd_ok("QT heap_release", timeout=30)
             restarts = [ln for ln in s.lines()[mark:] if any(m in ln for m in RESTART_MARKS)]
             assert not restarts, f"the board restarted short of heap (left {leave} B): {restarts[:6]}"
+        # Was the app's /ws held back rather than lost? Printed, not required:
+        # at 1 KB the emulated NIC itself starves.
+        try:
+            kept = any(f.get("type") == "status" for f in ws.collect(3.0))
+        except (OSError, ConnectionError):
+            kept = False
+        print(f"xv60: the app's /ws {'kept pushing' if kept else 'was lost'} after the holds")
     st, _ = httpc.request(s, "GET", "/api/status", None, 30)
     assert st == 200, st
+    # The board serves a fresh /ws: pushing again, not merely up.
+    with wsc.WsClient(s) as ws2:
+        assert any(f.get("type") == "status" for f in ws2.collect(5.0)), "no /ws push after the holds"

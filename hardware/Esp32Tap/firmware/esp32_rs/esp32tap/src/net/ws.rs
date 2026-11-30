@@ -393,12 +393,8 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
     fds[..n].rotate_left(PUSH_ROTATION.fetch_add(1, Ordering::Relaxed) as usize % n.max(1));
     let started = crate::CTX.clock.now();
     // One heap buffer for the whole push, a record at a time, reserved
-    // fallibly (bd xv60): short of heap the push skips this tick, whole.
+    // fallibly per socket below (bd xv60).
     let mut rec: Vec<u8> = Vec::new();
-    if n > 0 && rec.try_reserve_exact(RECORD_MAX).is_err() {
-        log_short(fds[0], "no heap for the record buffer", RECORD_MAX);
-        return;
-    }
     for fd in fds.iter().take(n) {
         // Out of the WHOLE push's budget: stop, and blame nobody. A socket that
         // was never written to did nothing wrong, and closing it because an
@@ -419,6 +415,20 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                 continue;
             }
         }
+        // FALLIBLE (bd xv60): a whole record, else room for the PING alone,
+        // which keeps a healthy app heard through the pressure (codex); else
+        // this socket backs off a tick. After `ws_push_plan`, so a socket that
+        // takes nothing still runs out its stuck window.
+        rec.clear();
+        if rec.capacity() < RECORD_MAX
+            && rec.try_reserve_exact(RECORD_MAX).is_err()
+            && rec.capacity() < HEADER_MAX
+            && rec.try_reserve_exact(HEADER_MAX).is_err()
+        {
+            log_short(*fd, "no heap for even a PING", HEADER_MAX);
+            http::ws_pushed(h, *fd, true);
+            continue;
+        }
         let began = crate::CTX.clock.now();
         #[cfg(feature = "qemu-test")]
         ws_test_slow();
@@ -438,12 +448,15 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
         let items = core::iter::once((0x9u8, &[][..], None))
             .chain(owed.map(|e| (0x1u8, e.bytes, Some((e.kind, e.id)))))
             .chain(frames.iter().map(|f| (0x1u8, *f, None)));
-        rec.clear();
         let mut partial = false;
-        // What one record may carry through this socket's sends (dn53).
-        let room = http::ws_record_room();
+        // Short of heap for the next frame: what is built still goes (the
+        // PING first of all), then the socket backs off a tick.
+        let mut heap_short = false;
+        // What one record may carry: packing stops at RECORD_MAX, and nothing
+        // goes that no DMA-capable block can carry through its send (dn53).
+        let pack = RECORD_MAX.min(http::ws_record_room());
         for (opcode, payload, event) in items {
-            if !rec.is_empty() && rec.len() + payload.len() + HEADER_MAX > room {
+            if !rec.is_empty() && rec.len() + payload.len() + HEADER_MAX > pack {
                 // The WHOLE push's budget, before every record (codex): a
                 // client that takes each record but slowly must not hold the
                 // single worker (and Stop) for its whole TLS phase.
@@ -483,7 +496,7 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
             }
             if !put_frame(&mut rec, opcode, payload) {
                 log_short(*fd, "no heap to grow the record", rec.len() + payload.len());
-                partial = true;
+                heap_short = true;
                 break;
             }
             if let Some(e) = event {
@@ -512,6 +525,7 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                 alive = false;
             }
         }
+        partial |= heap_short;
         if alive {
             // A SLOW SUCCESS IS NOT A FAILURE (bd wxcs). It used to close the
             // socket, on the reasoning that a client absorbing ~200 bytes in a

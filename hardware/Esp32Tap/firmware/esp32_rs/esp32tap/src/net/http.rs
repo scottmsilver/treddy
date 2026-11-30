@@ -444,11 +444,25 @@ pub(crate) fn ws_closed(hd: sys::httpd_handle_t, fd: core::ffi::c_int) {
 /// on the httpd task (the handshake, each read, a CLOSE, a failed push, and
 /// the session's free, which empties the slot), so a slot IDF reuses starts
 /// from `WsLiveness::new()`, not from the session it replaced.
+///
+/// Bytes waiting unread on a socket (a clean close the worker has not reached,
+/// `readable`, a zero-timeout `poll`, safe from any task) shorten its window to
+/// `conn::WS_HEARD_UNREAD_US`: only silence gets the long one (codex). A
+/// descriptor reused between the snapshot and the poll can only read as
+/// waiting, the shorter window: never a longer one.
 pub(crate) fn any_ws_live() -> bool {
-    let conns = lock(&CONNS);
-    // Read under the lock: a clock read before a wait for it would be stale.
-    let now = now_us();
-    conns.iter().flatten().any(|c| c.ws.live(now))
+    // Copied under the lock, polled after it: no lwIP call under CONNS.
+    let (now, socks) = {
+        let conns = lock(&CONNS);
+        // Read under the lock: a clock read before a wait for it would be stale.
+        let now = now_us();
+        let mut socks = [(WsLiveness::new(), -1 as core::ffi::c_int); MAX_SESSIONS];
+        for (slot, c) in socks.iter_mut().zip(conns.iter().flatten()) {
+            *slot = (c.ws, c.fd);
+        }
+        (now, socks)
+    };
+    socks.iter().any(|(ws, fd)| ws.live(now) && ws.live_unread(now, readable(*fd)))
 }
 
 /// The slot a session's transport context names, if it names one.

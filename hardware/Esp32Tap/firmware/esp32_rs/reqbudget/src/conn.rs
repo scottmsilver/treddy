@@ -368,9 +368,20 @@ pub fn on_timeout(now: i64, deadline: i64) -> Timeout {
 /// run stops within the lease, as before the window grew.
 pub const WS_HEARD_US: i64 = APP_SILENCE_US - APP_LEASE_US + APP_RENEW_PERIOD_US;
 
+/// The window while bytes from the peer are WAITING unread on its socket (a
+/// CLOSE, a FIN, an RST, or a PONG behind a busy worker): the window before the
+/// owner's decision (codex). Only silence gets [`WS_HEARD_US`]. The single
+/// httpd worker can sit ~3 s in another session's handshake before it reads a
+/// clean close; without this, renewal would run on for the whole silence
+/// window meanwhile and a clean leave would hold the belt longer than before.
+/// A healthy app's PONG waits at most that long, so it never costs its run.
+pub const WS_HEARD_UNREAD_US: i64 = 3_000_000;
+
 /// How long an app that has gone SILENT (no PONG, no bytes, socket still open:
-/// a Wi-Fi stall, a frozen app) keeps its manual run, at least, counted from
-/// when it was last heard. Owner decision 2026-11-30 ("longer window"): 10 s.
+/// a Wi-Fi stall, a frozen app) keeps its manual run, counted from when it was
+/// last heard: 10-11 s at the recorder's nominal 1 s tick (a tick the
+/// recorder's own flash work delays moves the last renewal earlier, by that
+/// delay). Owner decision 2026-11-30 ("longer window"): 10 s.
 /// It was ~6-7 s (a 3 s heard window + the 4 s lease), and board 1's router
 /// mDNS storms and modem sleep stall a healthy tablet's link for 3-12 s, which
 /// held a walking user's belt at zero.
@@ -627,10 +638,19 @@ impl WsLiveness {
     /// blocked push by itself, whenever the push that closes the socket runs:
     /// a client that writes but never reads stays heard (codex, bd wxcs).
     pub const fn live(&self, now: i64) -> bool {
+        self.live_unread(now, false)
+    }
+
+    /// [`Self::live`], told whether bytes from the peer are waiting unread on
+    /// its socket right now (`unread`): then the window is
+    /// [`WS_HEARD_UNREAD_US`], so a clean close the worker has not read yet
+    /// stops renewal as early as it always did.
+    pub const fn live_unread(&self, now: i64, unread: bool) -> bool {
+        let window = if unread { WS_HEARD_UNREAD_US } else { WS_HEARD_US };
         // `stuck` is short-lived by construction: every push revisits it and
         // closes the socket once it passes the window, so its wrapping
         // millisecond stamp never ages anywhere near the 24-day alias.
-        self.is_open() && now - self.heard_us() <= WS_HEARD_US && (self.stuck == 0 || since(now, self.stuck) <= WS_STUCK_US)
+        self.is_open() && now - self.heard_us() <= window && (self.stuck == 0 || since(now, self.stuck) <= WS_STUCK_US)
     }
 }
 
@@ -811,8 +831,12 @@ pub const TLS_SEND_DMA_MARGIN_BYTES: u32 = 256;
 /// RAM: both apps' /ws died on a 1147 B record. A record that does not fit
 /// now is not sent: the push backs off its tick (`WsLiveness::pushed`) and the
 /// socket lives.
+///
+/// Not capped at [`WS_RECORD_MAX`]: that bounds PACKING; one frame bigger than
+/// it (a long program's state) still goes alone when a block can carry it
+/// (codex).
 pub fn ws_record_room(dma_largest: u32) -> usize {
-    (dma_largest.saturating_sub(TLS_SEND_DMA_MARGIN_BYTES) as usize).min(WS_RECORD_MAX)
+    dma_largest.saturating_sub(TLS_SEND_DMA_MARGIN_BYTES) as usize
 }
 
 /// The session a NEW handshake that is not [`HandshakeHeap::Comfortable`] may close
@@ -1076,8 +1100,10 @@ mod tests {
         assert_eq!(ws_record_room(1_200), 1_200 - TLS_SEND_DMA_MARGIN_BYTES as usize);
         assert_eq!(ws_record_room(TLS_SEND_DMA_MARGIN_BYTES), 0);
         assert_eq!(ws_record_room(0), 0);
-        assert_eq!(ws_record_room(31 * 1024), WS_RECORD_MAX);
-        assert_eq!(ws_record_room(WS_RECORD_MAX as u32 + TLS_SEND_DMA_MARGIN_BYTES), WS_RECORD_MAX);
+        // Packing stops at WS_RECORD_MAX (the push's own min); the room does
+        // not, so a single 2.1 KB program frame still goes when a block fits.
+        assert_eq!(ws_record_room(31 * 1024), 31 * 1024 - TLS_SEND_DMA_MARGIN_BYTES as usize);
+        assert!(ws_record_room(31 * 1024) > 2_200);
     }
 
     #[test]
@@ -1141,6 +1167,14 @@ mod tests {
         l.opened(100 * S);
         l.closed();
         assert!(!l.live(100 * S + MS));
+        // ...and while the leave (or anything) waits unread behind a busy
+        // worker, the window is the old one (codex): renewal stops by 3 s.
+        let mut l = WsLiveness::new();
+        l.opened(100 * S);
+        assert!(l.live_unread(100 * S + WS_HEARD_UNREAD_US, true));
+        assert!(!l.live_unread(100 * S + WS_HEARD_UNREAD_US + 1, true));
+        assert!(l.live_unread(100 * S + WS_HEARD_UNREAD_US + 1, false));
+        assert!(WS_HEARD_UNREAD_US < WS_HEARD_US);
         // Shedding for room or reaping waits until the lease surely ran out.
         assert!(WS_UNANSWERED_US >= WS_HEARD_US + APP_LEASE_US);
         assert!(WS_UNHEARD_REAP_US > WS_UNANSWERED_US);

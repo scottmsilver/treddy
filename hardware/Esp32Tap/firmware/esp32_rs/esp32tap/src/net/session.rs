@@ -324,11 +324,10 @@ pub fn push_frames() {
     // that connects counts as having the newest turn delivered to anyone
     // (`ws::event_marks`).
     let mut coach: FixedStr<{ crate::net::coach::WS_FRAME_BUF }> = FixedStr::new();
-    let turn = crate::net::coach::published_turn();
-    let coach_n = if crate::net::ws::wants_any(reqbudget::conn::EVENT_COACH, turn) {
+    let (turn, coach_n) = if crate::net::ws::wants_any(reqbudget::conn::EVENT_COACH, crate::net::coach::published_turn()) {
         crate::net::coach::render_ws(&mut coach)
     } else {
-        0
+        (0, 0)
     };
     // `profile_changed`, owed the same way (`net::profile::announce`). Heap.
     let gen = crate::net::profile::generation();
@@ -357,6 +356,17 @@ pub fn push_frames() {
     const MAX_FRAMES: usize = 7 + crate::bus::KV_FRAMES_PER_PUSH;
     let mut frames: [&[u8]; MAX_FRAMES] = [&[]; MAX_FRAMES];
     let mut k = 0;
+    // EDGES FIRST (codex, bd wxcs): `scan_result` and `connection` are
+    // consumed when rendered, so they go in the first record, where a push
+    // that has to stop part-way for a slow client still carries them.
+    if !scan.is_empty() {
+        frames[k] = scan.as_bytes();
+        k += 1;
+    }
+    if !conn.is_empty() {
+        frames[k] = conn.as_bytes();
+        k += 1;
+    }
     frames[k] = &status[..status_n];
     k += 1;
     if let n @ 1.. = prog_n {
@@ -371,14 +381,6 @@ pub fn push_frames() {
     // is its own WebSocket message (the app decodes one JSON per message).
     for f in kv.as_bytes().split(|b| *b == b'\n').filter(|f| !f.is_empty()) {
         frames[k] = f;
-        k += 1;
-    }
-    if !scan.is_empty() {
-        frames[k] = scan.as_bytes();
-        k += 1;
-    }
-    if !conn.is_empty() {
-        frames[k] = conn.as_bytes();
         k += 1;
     }
     let mut events: [crate::net::ws::Event<'_>; 2] = [

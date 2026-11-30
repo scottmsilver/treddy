@@ -367,18 +367,25 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
         // it went out.
         let mut riding: [Option<(usize, u32)>; 4] = [None; 4];
         let owed = events.iter().filter(|e| http::ws_wants(h, *fd, e.kind, e.id));
-        // ONE PING PER PUSH, after the frames. The app's stack answers it, and
-        // a client that is not heard from stops renewing the app's leases
-        // ([`any_live_client`]). An empty PING carries no payload.
-        let items = frames
-            .iter()
-            .map(|f| (0x1u8, *f, None))
+        // ONE PING PER PUSH, FIRST, then the owed events, then the state
+        // frames (codex): if only the first record fits, the client is still
+        // PINGed (the app's stack answers it, and an unheard client stops
+        // renewing the app's leases, [`any_live_client`]) and still gets its
+        // events; the state is re-sent whole next tick anyway.
+        let items = core::iter::once((0x9u8, &[][..], None))
             .chain(owed.map(|e| (0x1u8, e.bytes, Some((e.kind, e.id)))))
-            .chain(core::iter::once((0x9u8, &[][..], None)));
+            .chain(frames.iter().map(|f| (0x1u8, *f, None)));
         rec.clear();
         let mut partial = false;
         for (opcode, payload, event) in items {
             if !rec.is_empty() && rec.len() + payload.len() + 10 > RECORD_MAX {
+                // The WHOLE push's budget, before every record (codex): a
+                // client that takes each record but slowly must not hold the
+                // single worker (and Stop) for its whole TLS phase.
+                if crate::CTX.clock.now() - started > PUSH_BUDGET {
+                    partial = true;
+                    break;
+                }
                 if !send_record(h, *fd, &rec) {
                     alive = false;
                     break;
@@ -403,6 +410,9 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                 }
             }
         }
+        if alive && !partial && !rec.is_empty() && crate::CTX.clock.now() - started > PUSH_BUDGET {
+            partial = true;
+        }
         if alive && !partial && !rec.is_empty() {
             if send_record(h, *fd, &rec) {
                 for e in riding.iter_mut().filter_map(|e| e.take()) {
@@ -420,7 +430,7 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
             // On board 1 it closed the healthy app every minute. It now backs
             // the socket off for `conn::WS_BACKOFF_US`, which bounds what it
             // can cost the worker without dropping the walk it renews.
-            http::ws_pushed(h, *fd, crate::CTX.clock.now() - began > PUSH_BUDGET);
+            http::ws_pushed(h, *fd, partial || crate::CTX.clock.now() - began > PUSH_BUDGET);
         } else {
             http::ws_closed(h, *fd);
             // A SHUTDOWN, NOT `httpd_sess_trigger_close`. This used to queue

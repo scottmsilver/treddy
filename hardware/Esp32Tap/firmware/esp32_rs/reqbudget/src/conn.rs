@@ -404,23 +404,27 @@ pub enum PushPlan {
 
 /// A `/ws` session's liveness and push state. See [`WS_HEARD_US`].
 ///
-/// Stamps are MILLISECONDS in a wrapping `u32` with 0 for "none", compared by
-/// wrapping difference: one of these sits in every slot of the firmware's
-/// static session table, whose RAM is budgeted to the byte
-/// (`tools/check_ram_budget.py`). Every interval compared is seconds; a stamp
-/// is only ever compared within one `/ws` session's life.
+/// `heard` is full-width microseconds. The push stamps (`stuck`, `backoff`)
+/// are MILLISECONDS in a wrapping `u32` with 0 for "none": one of these sits
+/// in every slot of the firmware's static session table, whose RAM is
+/// budgeted to the byte (`tools/check_ram_budget.py`), and both are revisited
+/// every push, so they never age past seconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WsLiveness {
-    /// When the peer was last heard from; 0 when the session is not (or no
-    /// longer) an open WebSocket.
-    heard: u32,
+    /// When the peer was last heard from, full-width MICROSECONDS (a wrapping
+    /// stamp aliased a weeks-silent socket into a fresh one, codex), kept as
+    /// two halves so the struct aligns to 4 and stays 20 bytes; 0 when the
+    /// session is not (or no longer) an open WebSocket. See [`Self::heard_us`].
+    heard: [u32; 2],
     /// Since when every push has found the send buffer full; 0 while pushes
     /// go through. See [`WS_STUCK_US`].
     stuck: u32,
     /// Pushes are skipped until this moment; 0 for none. See [`WS_BACKOFF_US`].
     backoff: u32,
     /// The newest event of each kind this client was sent (0: none).
-    seen: [u32; EVENTS],
+    /// The low 16 bits are enough: an id equal to a stale mark modulo 65536
+    /// would need a client 65536 coach answers behind.
+    seen: [u16; EVENTS],
 }
 
 /// `now` (microseconds) as a nonzero wrapping millisecond stamp.
@@ -441,35 +445,47 @@ const fn since(now: i64, then: u32) -> i64 {
 impl WsLiveness {
     /// A session that is not a WebSocket (yet).
     pub const fn new() -> WsLiveness {
-        WsLiveness { heard: 0, stuck: 0, backoff: 0, seen: [0; EVENTS] }
+        WsLiveness { heard: [0; 2], stuck: 0, backoff: 0, seen: [0; EVENTS] }
+    }
+
+    /// [`Self::heard`] as microseconds (0: never).
+    const fn heard_us(&self) -> i64 {
+        ((self.heard[0] as u64) << 32 | self.heard[1] as u64) as i64
+    }
+
+    fn set_heard(&mut self, us: i64) {
+        let v = us as u64;
+        self.heard = [(v >> 32) as u32, v as u32];
     }
 
     /// The WebSocket handshake completed: the peer was just heard.
     pub fn opened(&mut self, now: i64) {
-        self.heard = stamp(now);
+        self.set_heard(now.max(1));
     }
 
     /// Which events this client already counts as having (the newest of each
     /// kind delivered to anyone when it connected): it is owed only newer ones.
     pub fn start_events(&mut self, marks: [u32; EVENTS]) {
-        self.seen = marks;
+        for (s, m) in self.seen.iter_mut().zip(marks) {
+            *s = m as u16;
+        }
     }
 
     /// Whether event `id` of `kind` (0 = none) is still owed to this client.
     pub fn wants(&self, kind: usize, id: u32) -> bool {
-        id != 0 && kind < EVENTS && self.seen[kind] != id
+        id != 0 && kind < EVENTS && self.seen[kind] != id as u16
     }
 
     /// Event `id` of `kind` went out to this client.
     pub fn delivered(&mut self, kind: usize, id: u32) {
         if kind < EVENTS {
-            self.seen[kind] = id;
+            self.seen[kind] = id as u16;
         }
     }
 
     /// Whether this session is an open WebSocket.
     pub const fn is_open(&self) -> bool {
-        self.heard != 0
+        self.heard_us() != 0
     }
 
     /// Whether every push since a moment has found the send buffer full.
@@ -480,14 +496,14 @@ impl WsLiveness {
     /// Bytes arrived from the peer. Does nothing for a session that is not an
     /// open WebSocket, so a closed one cannot be revived.
     pub fn heard(&mut self, now: i64) {
-        if self.heard != 0 {
-            self.heard = stamp(now);
+        if self.is_open() {
+            self.set_heard(now.max(1));
         }
     }
 
     /// The peer left: a CLOSE, EOF, a reset, or a failed send.
     pub fn closed(&mut self) {
-        self.heard = 0;
+        self.heard = [0; 2];
         self.stuck = 0;
         self.backoff = 0;
     }
@@ -520,7 +536,10 @@ impl WsLiveness {
     /// blocked push by itself, whenever the push that closes the socket runs:
     /// a client that writes but never reads stays heard (codex, bd wxcs).
     pub const fn live(&self, now: i64) -> bool {
-        self.heard != 0 && since(now, self.heard) <= WS_HEARD_US && (self.stuck == 0 || since(now, self.stuck) <= WS_STUCK_US)
+        // `stuck` is short-lived by construction: every push revisits it and
+        // closes the socket once it passes the window, so its wrapping
+        // millisecond stamp never ages anywhere near the 24-day alias.
+        self.is_open() && now - self.heard_us() <= WS_HEARD_US && (self.stuck == 0 || since(now, self.stuck) <= WS_STUCK_US)
     }
 }
 
@@ -739,8 +758,7 @@ mod tests {
         let mut l = WsLiveness::new();
         l.opened(10 * S);
         assert!(l.live(10 * S + WS_HEARD_US));
-        // Millisecond resolution: the stamps are u32 ms (static RAM).
-        assert!(!l.live(10 * S + WS_HEARD_US + MS));
+        assert!(!l.live(10 * S + WS_HEARD_US + 1));
     }
 
     #[test]
@@ -749,7 +767,7 @@ mod tests {
         l.opened(10 * S);
         l.heard(12 * S);
         assert!(l.live(12 * S + WS_HEARD_US));
-        assert!(!l.live(12 * S + WS_HEARD_US + MS));
+        assert!(!l.live(12 * S + WS_HEARD_US + 1));
     }
 
     #[test]
@@ -831,6 +849,17 @@ mod tests {
         assert!(!l.wants(EVENT_COACH, 5));
         assert!(l.wants(EVENT_PROFILE, 10));
         assert!(!l.wants(EVENT_PROFILE, 9));
+    }
+
+    #[test]
+    fn a_websocket_silent_for_weeks_is_not_live_again() {
+        // codex (bd wxcs): a u32-millisecond `heard` aliased after 2^31 ms
+        // (24.9 days) and read a long-silent socket as freshly heard.
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        for days in [24_i64, 25, 26, 49, 50, 75] {
+            assert!(!l.live(10 * S + days * 86_400 * S), "live again after {days} days");
+        }
     }
 
     #[test]

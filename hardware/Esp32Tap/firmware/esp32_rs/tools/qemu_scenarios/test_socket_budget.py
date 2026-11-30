@@ -20,6 +20,7 @@ import contextlib
 import json
 import re
 import socket
+import ssl
 import sys
 import time
 from pathlib import Path
@@ -637,3 +638,54 @@ def test_a_refused_connection_never_closes_another_tasks_socket(qemu):
         frames = ws.collect(2.5)
         assert any(f.get("type") == "status" for f in frames), f"the /ws stopped: {frames}"
     assert httpc.request(s, "GET", "/api/status", None, 20)[0] == 200
+
+
+# ---------------------------------------------------------------------------
+# A /ws that stopped answering PINGs is closed (load test on board 1: eight
+# such clients halved Stop-on-a-new-connection success and drove 86
+# allocation failures). The window is read from the one constant that sets it.
+# ---------------------------------------------------------------------------
+
+_UNHEARD = re.search(r"pub const WS_UNHEARD_REAP_US: i64 = ([\d_]+);",
+                     (ESP32_RS / "reqbudget" / "src" / "conn.rs").read_text())
+# 15 s where the firmware has no such window yet (the RED run): the scenario
+# still requires the close within that window plus 10 s.
+WS_UNHEARD_REAP_S = int(_UNHEARD.group(1).replace("_", "")) / 1e6 if _UNHEARD else 15.0
+MUTE_CLIENTS = 4
+
+
+def closed_by_device(ws, seconds: float) -> bool:
+    """Whether the device ends this /ws within `seconds` (CLOSE or EOF)."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            if ws.frame(timeout=max(0.05, end - time.monotonic())) is None:
+                return True
+        except TimeoutError:
+            continue
+        except (OSError, ConnectionError, ssl.SSLError):
+            return True
+    return False
+
+
+def test_websockets_that_stop_answering_pings_are_closed_and_the_app_and_stop_are_not(qemu):
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    free0 = heap(s)
+    with contextlib.ExitStack() as stack:
+        app = stack.enter_context(wsc.WsClient(s))
+        mutes = [stack.enter_context(wsc.WsClient(s, answer_pings=False)) for _ in range(MUTE_CLIENTS)]
+        mark = s.line_count()
+        free_mutes = heap(s)
+        print(f"ws reap: {free0} B free, {free_mutes} B with the app and {MUTE_CLIENTS} mute /ws")
+        # Each mute client keeps READING (pushes to it succeed) and never PONGs.
+        closed = [closed_by_device(m, WS_UNHEARD_REAP_S + 10) for m in mutes]
+        print(f"ws reap: closed by the device within {WS_UNHEARD_REAP_S + 10:.0f} s: {closed}")
+        assert all(closed), f"a /ws that never answered a PING was kept open: {closed}"
+        # The app's /ws answers its PINGs: still open and pushing.
+        frames = app.collect(2.5)
+        assert any(f.get("type") == "status" for f in frames), f"the answering app's /ws was closed: {frames}"
+        dt, (st, _) = timed(lambda: httpc.request(s, "POST", "/api/program/stop", None, 20))
+        print(f"ws reap: Stop on a new connection {dt:.2f}s -> {st}; heap {heap(s)} B")
+        assert st == 200 and dt < STOP_BOUND_S, (st, dt)
+        no_allocation_failed(s, mark)

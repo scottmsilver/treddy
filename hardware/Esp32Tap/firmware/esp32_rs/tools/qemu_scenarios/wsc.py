@@ -51,6 +51,7 @@ class WsClient:
         timeout: float = 30,
         rcvbuf: int | None = None,
         background: bool = True,
+        answer_pings: bool = True,
     ):
         self.sess = sess
         self.path = path
@@ -59,6 +60,9 @@ class WsClient:
         # in kilobytes rather than megabytes.
         self.rcvbuf = rcvbuf
         self.background = background
+        # False: a client that keeps reading every frame but never answers a
+        # PING (an app whose UI thread froze with its socket alive).
+        self.answer_pings = answer_pings
         self.tls: ssl.SSLSocket | None = None
         self._buf = b""
         self._io = threading.Lock()
@@ -203,7 +207,8 @@ class WsClient:
                 # Answered, as every client stack the apps use does (OkHttp,
                 # URLSession, websocket-client): the device drops a /ws that
                 # stops answering (net::ws liveness).
-                self.send(_OP_PONG, payload)
+                if self.answer_pings:
+                    self.send(_OP_PONG, payload)
                 continue
             if op == _OP_PONG:
                 continue

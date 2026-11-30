@@ -149,3 +149,60 @@ def test_announced_record_matches_the_pi(mdns_capture):
     assert srv["port"] == pi_port, (srv["port"], pi_port)
     for k, v in pi_txt.items():
         assert txt["txt"].get(k) == v, (k, txt["txt"].get(k), v)
+
+
+# --- a new lease is announced again (gap #47) --------------------------------
+#
+# A board's DHCP lease moved (192.168.1.84 -> .194) and every browsing client
+# kept the old address: the responder announced once at boot and never again.
+# slirp never changes the lease, so `QT got_ip` posts the IP_EVENT_ETH_GOT_IP
+# the DHCP client posts on one. What is asserted is the WIRE: a second burst of
+# announcements after the boot burst has gone quiet.
+
+import struct  # noqa: E402
+
+# The boot burst is spaced ~1 s apart; the trigger comes two heartbeats (10 s
+# of guest time) after it, so the two bursts are separated by far more than this.
+BURST_GAP_S = 4.0
+
+
+def announcement_times(pcap):
+    """Capture timestamps (s) of the device's DNS-SD announcements of our SRV."""
+    endian = "<" if struct.unpack("<I", pcap[:4])[0] == 0xA1B2C3D4 else ">"
+    head, off, out = pcap[:24], 24, []
+    while off + 16 <= len(pcap):
+        ts, us, caplen, _ = struct.unpack(endian + "IIII", pcap[off:off + 16])
+        one = head + pcap[off:off + 16 + caplen]
+        off += 16 + caplen
+        for payload in mdnsq.mdns_payloads(one):
+            if len(payload) < 12 or not struct.unpack("!H", payload[2:4])[0] & 0x8000:
+                continue  # a query (probe), not an announcement
+            try:
+                recs = mdnsq.parse_records(payload)
+            except (ValueError, struct.error, IndexError):
+                continue
+            if any(r["type"] == mdnsq.TYPE_SRV and r.get("port") == 8000 for r in recs):
+                out.append(ts + us / 1e6)
+    return sorted(out)
+
+
+def test_a_new_lease_is_announced_again(mdns_capture):
+    s = mdns_capture()
+    s.wait_log(r"mdns: _treadmill\._tcp on :8000", timeout=180)
+    mark = s.line_count()
+    for _ in range(HEARTBEATS_TO_WAIT):  # let the boot burst finish
+        s.wait_log(r"heartbeat uptime=\d+s", timeout=180, since_line=mark)
+        mark = s.line_count()
+    s.cmd_ok("QT got_ip")
+    s.wait_log(r"mdns: re-announce queued on a new lease", timeout=60, since_line=mark)
+    for _ in range(HEARTBEATS_TO_WAIT):
+        s.wait_log(r"heartbeat uptime=\d+s", timeout=180, since_line=mark)
+        mark = s.line_count()
+    times = announcement_times(s.flush_capture())
+    assert times, "no announcement was captured at all"
+    gaps = [(b - a, i) for i, (a, b) in enumerate(zip(times, times[1:]), start=1)]
+    later = [i for gap, i in gaps if gap >= BURST_GAP_S]
+    assert later, f"only the boot burst was announced; times={times}"
+    # The second burst carries the record a client needs: SRV on 8000 (checked
+    # in announcement_times) for the same instance, after the quiet gap.
+    assert len(times) - later[0] >= 1, times

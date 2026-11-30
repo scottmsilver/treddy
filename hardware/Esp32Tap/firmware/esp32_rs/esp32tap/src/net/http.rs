@@ -44,13 +44,41 @@
 //! (quiet-session) form; a hostile peer keeping sessions busy is out of model
 //! (see `reqbudget::conn`, precor-9_3x-ds4).
 //!
-//! TLS MOVES THE SOCKET BUDGET, so it is re-derived rather than carried over:
-//! an mbedtls session is ~40 KB of context and record buffers, not a bare
-//! socket, and IDF's own `HTTPD_SSL_CONFIG_DEFAULT()` drops to 4 sockets for
-//! exactly that reason. 7 would be ~280 KB of a ~400 KB internal heap held by
-//! idle connections. `lru_purge_enable` stays FALSE: a burst must be REFUSED,
-//! never answered by silently killing the app's live WebSocket. [`reap_idle`]
-//! closes idle sessions instead, and never a WebSocket.
+//! THE SOCKET BUDGET IS SIZED FOR TWO APPS AND ONE MORE (critic A3). The app
+//! holds three sessions: its `/ws` and two kept-alive REST lanes
+//! (`REST_LANES`). A phone and a tablet are six, and one more client (an
+//! avatar fetch, `ship_check`, a second app's reconnect) is seven. The table
+//! has [`MAX_SESSIONS`] = 8 because [`reap_idle`] treats a FULL table as a
+//! table with no room for Stop and evicts an idle REST lane to make one, so
+//! the steady-state capacity is one less than the table: at 4 the second
+//! device's sessions churned the first device's lanes every second, and a
+//! Stop on an evicted lane paid a TLS handshake behind a reaper tick.
+//!
+//! What it costs is HEAP, not sockets: an mbedtls session is context plus
+//! record buffers. Under `CONFIG_MBEDTLS_DYNAMIC_BUFFER` (sdkconfig.defaults)
+//! a session at REST holds only its context and transform; the record buffers
+//! exist while a record is in flight, and only one session is ever mid-record
+//! because one worker serves them all. Measured in QEMU
+//! (`tools/qemu_scenarios/test_socket_budget.py`, which fails past 6 KB): 3.7
+//! KB a session at rest, so two apps and one more hold ~26 KB and a full table
+//! ~30 KB, plus one handshake in flight (~12 KB). On the no-PSRAM board that
+//! is heap the radio also needs; the BLE floor's derivation must count these
+//! sessions, and the figure has to be confirmed on hardware. The fixed-buffer figure this used to quote (~40 KB
+//! a session, IDF's reason for `HTTPD_SSL_CONFIG_DEFAULT()`'s 4) does not
+//! apply to this configuration. Sockets: 8 sessions + httpd's 3 internal + the
+//! coach's client = 12, which is `CONFIG_LWIP_MAX_SOCKETS`.
+//!
+//! `lru_purge_enable` stays FALSE: a burst must be REFUSED, never answered by
+//! silently killing the app's live WebSocket. [`reap_idle`] closes idle
+//! sessions instead, and never a WebSocket. WHAT IS AND IS NOT GUARANTEED for
+//! Stop: two apps and one more leave a slot free, so a Stop on a new
+//! connection is accepted at once and one on a pooled lane needs no accept at
+//! all (both measured by test_socket_budget.py). With the table full, Stop
+//! waits in the backlog until a REST session has been idle 1 s and the next
+//! reaper pass (the 1 s `/ws` work item) closes it. If every session is a
+//! WebSocket, or every REST session stays busy, there is no bound: the first
+//! needs [`MAX_SESSIONS`] WebSocket clients, the second is the hostile-peer
+//! case `reqbudget::conn` puts out of model (precor-9_3x-ds4).
 //!
 //! IDF DEFAULTS ARE REPLICATED, NOT GUESSED: `HTTPD_DEFAULT_CONFIG()` and
 //! `HTTPD_SSL_CONFIG_DEFAULT()` are C macros that do not survive bindgen, so
@@ -218,8 +246,9 @@ fn zeroed<T>() -> T {
 ///
 /// `max_open_sockets` below, and the capacity `net::ws` enumerates sessions
 /// into. One number, so the two cannot drift. See the module header for why
-/// it is 4.
-pub const MAX_SESSIONS: usize = 4;
+/// it is 8 (two apps of three sessions, one more client, and the slot the
+/// reaper keeps free for Stop).
+pub const MAX_SESSIONS: usize = 8;
 
 /// TCP keepalive on every session: probe after 5 s idle, every 2 s, give up
 /// after 3 unanswered. A tablet that leaves Wi-Fi without a FIN (a blip, sleep)
@@ -760,8 +789,8 @@ pub fn start(id: &'static Identity) -> Result<sys::httpd_handle_t, sys::esp_err_
     cfg.max_uri_len = sys::CONFIG_HTTPD_MAX_URI_LEN as usize;
     cfg.server_port = PORT; // DEVIATION: the mDNS-advertised port
     cfg.ctrl_port = 32769; // ESP_HTTPD_DEF_CTRL_PORT + 1, per the SSL default
-    // DEVIATION from Slice 1's 7 — see the module header: TLS sessions cost
-    // ~40 KB each, and 4 is IDF's own SSL default for that reason.
+    // DEVIATION from the SSL default's 4: two apps and one more client, plus
+    // the slot the reaper keeps free (see the module header).
     cfg.max_open_sockets = MAX_SESSIONS as u16;
     // The route table. See [`MAX_URI_HANDLERS`] for the size and its cost;
     // every registration goes through [`register_uri`], which counts it, and

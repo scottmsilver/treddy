@@ -127,4 +127,39 @@ impl KeyCache {
 
         prev
     }
+
+    /// The last value stored for `key` (empty if never seen or untracked),
+    /// WITHOUT storing anything. A read for observers (the field supervisor
+    /// asks whether the console is commanding a moving belt); the takeover
+    /// path keeps using [`KeyCache::exchange`].
+    pub fn peek(&self, key: &str) -> PrevValue {
+        let slot = match key {
+            "hmph" => &self.hmph,
+            "inc" => &self.inc,
+            _ => return PrevValue::empty(),
+        };
+        PrevValue {
+            bytes: slot.bytes,
+            len: slot.len,
+        }
+    }
+}
+
+#[cfg(test)]
+mod peek_tests {
+    use super::*;
+
+    // Rust-only, and deliberately not in tests/key_cache.rs (the C++-parity
+    // set): the supervisor's read of the console's last `hmph` must not
+    // disturb the takeover baseline `exchange` keeps.
+    #[test]
+    fn peek_reads_the_last_value_without_changing_it() {
+        let mut cache = KeyCache::new();
+        assert!(cache.peek("hmph").is_empty());
+        let _ = cache.exchange("hmph", "78");
+        assert_eq!(cache.peek("hmph"), *"78");
+        assert_eq!(cache.peek("hmph"), *"78");
+        assert_eq!(cache.exchange("hmph", "A0"), *"78");
+        assert!(cache.peek("belt").is_empty());
+    }
 }

@@ -79,6 +79,8 @@ run gpx        env -C tools/qemu_scenarios python3 -m pytest test_gpx.py -q -n 3
 run bleident   env -C tools/qemu_scenarios python3 -m pytest test_ble_identity.py -q -n 3
 run recparity  env -C tools/qemu_scenarios python3 -m pytest test_records_parity.py -q -n 3
 run profmulti  env -C tools/qemu_scenarios python3 -m pytest test_profiles_multi.py -q -n 3
+run supervisor env -C tools/qemu_scenarios python3 -m pytest test_supervisor.py -q -n 2
+run sockbudget env -C tools/qemu_scenarios python3 -m pytest test_socket_budget.py -q
 run records    env -C tools/qemu_scenarios python3 -m pytest test_records.py -q -n 4
 # test_store_persistence.py was committed and passing and NOTHING RAN IT — the
 # same hole verify_harness_copy.py and check_log_contract.sh were in. It is the

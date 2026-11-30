@@ -5,8 +5,9 @@ Stop button is behind that task. These scenarios hold the worker the ways the
 sweep found, with the belt moving, and measure whether `POST /api/program/stop`
 still lands.
 
-* H6. Four completed keep-alive sessions that go quiet take every slot.
-  `max_open_sockets = 4` and LRU purge is off, so httpd stops accepting, and
+* H6. Completed keep-alive sessions that go quiet take every slot.
+  `max_open_sockets` (MAX_SESSIONS, 4 then, 8 now) and LRU purge is off, so
+  httpd stops accepting, and
   nothing closed an idle session. A Wi-Fi blip that leaves the app's pooled
   sockets behind produces the same state on the device with no attacker.
 * M3. A peer that sends one byte at a time, each inside the 1 s per-recv
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import ssl
 import sys
@@ -41,6 +43,12 @@ import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
 
 PACER_INTERVAL = 0.10
+# The table size, read from the one constant that sets it (net/http.rs). The
+# H6 scenarios fill the table, so they must fill the table the device has.
+MAX_SESSIONS = int(
+    re.search(r"pub const MAX_SESSIONS: usize = (\d+);",
+              (HERE.parents[1] / "esp32tap" / "src" / "net" / "http.rs").read_text()).group(1)
+)
 
 PROGRAM = {
     "name": "Reaping",
@@ -188,11 +196,11 @@ class Dribbler(threading.Thread):
 # ---------------------------------------------------------------------------
 
 
-def test_four_idle_keepalive_sessions_do_not_lock_out_stop(qemu):
+def test_a_table_of_idle_keepalive_sessions_does_not_lock_out_stop(qemu):
     s = armed_and_moving(qemu)
     held = []
     try:
-        for _ in range(4):
+        for _ in range(MAX_SESSIONS):
             tls = tls_session(s)
             keepalive_get(tls)  # a real, completed request; then silence
             held.append(tls)
@@ -200,8 +208,8 @@ def test_four_idle_keepalive_sessions_do_not_lock_out_stop(qemu):
         time.sleep(1.5)
         tx0 = len(s.tx_bytes())
         dt, res = timed_stop(s)
-        print(f"H6 4-idle Stop: {dt:.2f}s -> {res}")
-        assert_stop_landed(s, dt, res, tx0, "4 idle keep-alive sessions")
+        print(f"H6 {MAX_SESSIONS}-idle Stop: {dt:.2f}s -> {res}")
+        assert_stop_landed(s, dt, res, tx0, f"{MAX_SESSIONS} idle keep-alive sessions")
         # The slot came from an idle session the device closed, not from luck.
         assert any(closed_by_peer(t) for t in held), "no idle session was closed"
     finally:
@@ -211,21 +219,21 @@ def test_four_idle_keepalive_sessions_do_not_lock_out_stop(qemu):
 
 
 def test_the_ws_is_never_evicted_and_stop_still_lands(qemu):
-    """The benign H6: the app's /ws plus three stale pooled sockets."""
+    """The benign H6: the app's /ws plus stale pooled sockets filling the table."""
     s = armed_and_moving(qemu)
     held = []
     with wsc.WsClient(s) as ws:
         assert ws.collect(2.5), "the /ws pushed nothing before the test began"
         try:
-            for _ in range(3):
+            for _ in range(MAX_SESSIONS - 1):
                 tls = tls_session(s)
                 keepalive_get(tls)
                 held.append(tls)
             time.sleep(1.5)
             tx0 = len(s.tx_bytes())
             dt, res = timed_stop(s)
-            print(f"H6 ws+3-idle Stop: {dt:.2f}s -> {res}")
-            assert_stop_landed(s, dt, res, tx0, "/ws + 3 idle keep-alive sessions")
+            print(f"H6 ws+{MAX_SESSIONS - 1}-idle Stop: {dt:.2f}s -> {res}")
+            assert_stop_landed(s, dt, res, tx0, f"/ws + {MAX_SESSIONS - 1} idle keep-alive sessions")
             # The /ws is the app's view of the belt and its lease. It must have
             # survived the reaping and still be pushing.
             frames = ws.collect(3.0)

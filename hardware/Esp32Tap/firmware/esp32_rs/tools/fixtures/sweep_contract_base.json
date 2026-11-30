@@ -364,6 +364,34 @@
       ]
     },
     {
+      "name": "supervisor",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_supervisor.py",
+        "-q",
+        "-n",
+        "2"
+      ]
+    },
+    {
+      "name": "sockbudget",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_socket_budget.py",
+        "-q"
+      ]
+    },
+    {
       "name": "records",
       "argv": [
         "env",
@@ -609,5 +637,5 @@
   ],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "0dbc355468d708e5712983f6c02a638f1b2c005bb86f87c049a4c06e25fee57c"
+  "sweep_sha256": "f84a21a3bda9a78f801a55e93849b3735e4320e72cdce9c18d24b89859221aa8"
 }

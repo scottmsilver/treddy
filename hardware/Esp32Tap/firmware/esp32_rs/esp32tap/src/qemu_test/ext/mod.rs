@@ -14,6 +14,8 @@ mod bus;
 mod debug;
 mod records;
 mod ota;
+// WP-I2: the supervisor wedge and the mDNS re-announce.
+mod i2;
 
 /// Run `verb` if a package owns it. Returns whether it was handled (and so
 /// answered); `false` leaves the answer to the caller.
@@ -23,4 +25,5 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
         || debug::dispatch(verb, args)
         || records::dispatch(verb, args)
         || ota::dispatch(verb, args)
+        || i2::dispatch(verb, args)
 }

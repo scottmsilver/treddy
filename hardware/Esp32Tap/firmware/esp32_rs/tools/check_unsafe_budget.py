@@ -95,6 +95,10 @@ QEMU_UNSAFE = {
     # asserted from a return code. Test-image only — `feature = "qemu-test"`
     # is never enabled in the flashed build, so nothing can reboot a treadmill.
     "qemu_test/shim_task.rs": 11,
+    # WP-I2: `QT got_ip` posts the IP_EVENT_ETH_GOT_IP a new DHCP lease posts
+    # (esp_netif_get_ip_info + esp_event_post), the only way to reach the mDNS
+    # re-announce under slirp. Test-image only.
+    "qemu_test/ext/i2.rs": 15,
     # Slice 1 network foundation. Behind `feature = "net"`, which the
     # production image does NOT enable, so none of this is flashed to a
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier
@@ -107,7 +111,9 @@ QEMU_UNSAFE = {
     # the clock is `std::time`, so there is no other FFI in the file.
     "net/time.rs": 5,
     "net/tls.rs": 140,
-    "net/mdns.rs": 15,
+    # +5 (WP-I2): the GOT_IP handler registration and the `unsafe extern "C"`
+    # handler, a one-line wrapper that delegates to safe code (re-announce).
+    "net/mdns.rs": 20,
     "net/program.rs": 34,
     # The debug surface (WP-D): five thin `unsafe extern "C"` handlers plus the
     # chunked-send, uri-read and content-type calls. The ring, the parsers and
@@ -444,7 +450,7 @@ PRODUCTION_UNSAFE_LINES = sum(PRODUCTION_UNSAFE.values())  # 76
 #   + net/http.rs    +2  free heap on a refused handshake and on a failed
 #                        `esp_tls_init`, which used to return silently.
 #   + net/coach.rs   +1  free heap when a job cannot borrow its buffers.
-QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # 1203 (after WP-D, WP-F, WP-G, WP-H, heap fix)
+QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # after WP-D, WP-F, WP-G, WP-H, the heap fix, WP-I1 and WP-I2 (+5 net/mdns.rs, +15 qemu_test/ext/i2.rs)
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

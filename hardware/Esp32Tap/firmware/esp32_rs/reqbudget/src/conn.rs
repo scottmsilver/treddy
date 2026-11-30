@@ -265,12 +265,17 @@ pub fn reap(sessions: &[Session], capacity: usize) -> u32 {
     mask
 }
 
-/// Free internal heap below which the NEXT TLS handshake may not fit.
+/// Free heap below which a NEW session (a Stop on a fresh connection) may not
+/// get as far as its answer.
 ///
-/// A handshake allocates the 4,437 B record buffer and the P-256 key exchange
-/// on top of the sessions at rest, ~12 KB (the same figure `ble::HEAP_FLOOR_BYTES`
-/// is derived from); 4 KB more is slack for fragmentation.
-pub const HANDSHAKE_RESERVE_BYTES: u32 = 16 * 1024;
+/// MEASURED, NOT DERIVED (QEMU, integration of WP-I2, 2026-11-29): with
+/// 17.5 KB free a new session completed its handshake and then failed its
+/// first request, `Dynamic Impl: alloc(4437 bytes) failed` /
+/// `uri handler execution failed`, because the request's record buffers in and
+/// out (~4.4 KB each) come on top of the handshake's key exchange. 24 KB is the
+/// same figure as the BLE floor (`ble::HEAP_FLOOR_BYTES`), derived there from
+/// the same parts.
+pub const HANDSHAKE_RESERVE_BYTES: u32 = 24 * 1024;
 
 /// The capacity [`reap`] should judge the table against.
 ///
@@ -576,7 +581,7 @@ mod tests {
         let mask = reap(&t, reap_capacity(8, t.len(), 10 * 1024));
         assert_eq!(mask, 0b10000, "the longest-idle REST lane, alone");
         // With the heap back, nothing is shed.
-        assert_eq!(reap(&t, reap_capacity(8, t.len(), 20 * 1024)), 0);
+        assert_eq!(reap(&t, reap_capacity(8, t.len(), HANDSHAKE_RESERVE_BYTES)), 0);
     }
 
     #[test]

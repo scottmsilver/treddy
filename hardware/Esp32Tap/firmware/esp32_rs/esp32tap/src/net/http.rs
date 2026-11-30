@@ -730,7 +730,7 @@ pub fn reap_idle(h: sys::httpd_handle_t) {
         };
     }
     // HEAP, NOT THE TABLE, RUNS OUT FIRST (`conn::reap_capacity`): short of a
-    // handshake's worth of heap the table counts as full, so an idle REST lane
+    // new session's worth of heap the table counts as full, so an idle REST lane
     // is shed to keep a new connection (Stop) admittable.
     // SAFETY: an argument-free IDF accessor returning an integer.
     let free = unsafe { sys::esp_get_free_heap_size() };

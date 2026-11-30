@@ -208,14 +208,14 @@ def test_short_of_heap_an_idle_rest_lane_is_shed_so_a_new_stop_lands(qemu):
                 assert call(t, "GET", "/api/status")[0] == 200
             apps.append((name, ws))
         free = heap(s)
-        # Below the 16 KB a handshake needs, above the ~10 KB at which QEMU's
+        # Below the 24 KB a new session needs, above the ~10 KB at which QEMU's
         # emulated EMAC can no longer allocate receive buffers (measured: the
         # whole network stack, not just TLS, starves there).
         line = s.cmd_ok(f"QT heap_leave {13 * 1024}", timeout=30)
         print(f"A3 heap: {free} B free with two apps; {line}")
         assert int(re.search(r"free=(\d+)", line).group(1)) < 15 * 1024, line
         mark = s.line_count()
-        s.wait_guest_uptime_delta(4, timeout=120)
+        s.wait_guest_uptime_delta(5, timeout=120)  # one lane shed a tick; three are needed
 
         tx0 = len(s.tx_bytes())
         dt, (st, _) = timed(lambda: httpc.request(s, "POST", "/api/program/stop", None, 20))

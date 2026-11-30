@@ -61,8 +61,10 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             true
         }
         "heap_release" => {
-            *crate::context::lock(&BALLAST) = Vec::new();
-            qt!("QTOK heap_release");
+            let mut held = crate::context::lock(&BALLAST);
+            let n = held.len() * 1024;
+            *held = Vec::new();
+            qt!("QTOK heap_release freed={}", n);
             true
         }
         _ => false,

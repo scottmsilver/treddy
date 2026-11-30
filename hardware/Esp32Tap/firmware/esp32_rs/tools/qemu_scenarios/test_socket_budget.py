@@ -804,3 +804,39 @@ def test_short_of_heap_admission_sheds_toward_the_reserve_so_the_apps_ws_survive
             assert any(f.get("type") == "status" for f in frames), f"app {name}'s /ws died with the Stop: {frames}"
         bad = [ln for ln in s.lines()[mark:] if "no mem for receive buffer" in ln or "alloc(" in ln]
         assert not bad, f"the heap ran out around the Stop: {len(bad)} lines, e.g. {bad[:3]}"
+
+
+# ---------------------------------------------------------------------------
+# Bead xv60: the /ws push never aborts the board for want of heap.
+# ---------------------------------------------------------------------------
+# The push builds each TLS record in a buffer on the httpd task, once a second,
+# exactly when the heap is lowest (board 1: the router's mDNS storm over a
+# handshake took the free heap to 348 B). A Rust allocation that fails is
+# `handle_alloc_error`, an abort and a reboot, so the push's buffer must be
+# reserved fallibly: short of heap the push skips or backs off its tick and the
+# board carries on.
+
+#: Heap left free at each step: around the push's record buffer (up to 2 KB).
+LEAVE_BYTES = (3072, 2048, 1024)
+#: Pushes to let run at each level (one a second).
+HOLD_S = 6.0
+#: What a restart or an abort prints on the console.
+RESTART_MARKS = ("abort() was called", "memory allocation of", "Rebooting...", "rst:0x", "ESP-ROM:")
+
+
+def test_the_ws_push_never_aborts_the_board_short_of_heap(qemu):
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    with wsc.WsClient(s) as ws:
+        assert any(f.get("type") == "status" for f in ws.collect(3.0)), "no /ws push before the hold"
+        for leave in LEAVE_BYTES:
+            mark = s.line_count()
+            line = s.cmd_ok(f"QT heap_leave {leave}", timeout=30)
+            print(f"xv60 hold: {line}")
+            # Host time: the shim is not asked anything while the heap is held.
+            time.sleep(HOLD_S)
+            s.cmd_ok("QT heap_release", timeout=30)
+            restarts = [ln for ln in s.lines()[mark:] if any(m in ln for m in RESTART_MARKS)]
+            assert not restarts, f"the board restarted short of heap (left {leave} B): {restarts[:6]}"
+    st, _ = httpc.request(s, "GET", "/api/status", None, 30)
+    assert st == 200, st

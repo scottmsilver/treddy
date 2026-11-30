@@ -57,9 +57,20 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
                 v.resize(1024, 0xA5);
                 held.push(v);
             }
-            // SAFETY: as above.
-            let free = unsafe { sys::esp_get_free_heap_size() };
-            qt!("QTOK heap_leave held={} free={}", held.len() * 1024, free);
+            let dma = sys::MALLOC_CAP_DMA | sys::MALLOC_CAP_INTERNAL;
+            // SAFETY: argument-free / integer-argument IDF accessors returning
+            // integers by value. DMA-capable is reported apart: RTC fast RAM is
+            // INTERNAL|8BIT heap but not DMA-capable, and a TLS record's AES
+            // needs one DMA-capable block (dn53).
+            #[rustfmt::skip]
+            let (free, dma_free, dma_largest) = unsafe { (sys::esp_get_free_heap_size(), sys::heap_caps_get_free_size(dma), sys::heap_caps_get_largest_free_block(dma)) };
+            qt!(
+                "QTOK heap_leave held={} free={} dma_free={} dma_largest={}",
+                held.len() * 1024,
+                free,
+                dma_free,
+                dma_largest
+            );
             true
         }
         // `QT heap_block <bytes>`: ONE contiguous block, held with the ballast

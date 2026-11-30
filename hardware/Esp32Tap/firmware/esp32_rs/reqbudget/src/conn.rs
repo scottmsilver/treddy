@@ -548,14 +548,17 @@ pub fn admit_handshake(free_heap: u32, largest_block: u32) -> HandshakeHeap {
 /// The session a NEW handshake that is not [`HandshakeHeap::Comfortable`] may close
 /// first, freeing its TLS state at once: a doomed session (it can only fail),
 /// else the longest-idle REST lane idle at least [`FULL_EVICT_IDLE_US`]. Never
-/// a WebSocket, a session busy or mid-burst, or a stop lane. One session at
-/// most: if that leaves it [`HandshakeHeap::Short`], the connection is refused.
-pub fn shed_for_handshake(sessions: &[Session]) -> Option<usize> {
+/// a WebSocket, a session busy or mid-burst, or a stop lane. `taken` marks
+/// sessions already shed, so a caller short of the floor sheds lane after
+/// lane (one freed TLS context is ~1.7-3.3 KB) and refuses only when none is
+/// left and it is still [`HandshakeHeap::Short`].
+pub fn shed_for_handshake(sessions: &[Session], taken: u32) -> Option<usize> {
     sessions
         .iter()
+        .enumerate()
         .take(32)
-        .position(|s| s.doomed)
-        .or_else(|| longest_idle_rest_lane(sessions, 0))
+        .position(|(i, s)| s.doomed && taken & (1 << i) == 0)
+        .or_else(|| longest_idle_rest_lane(sessions, taken))
 }
 
 pub fn reap_capacity(table: usize, open: usize, free_heap: u32, largest_block: u32) -> usize {
@@ -1118,7 +1121,7 @@ mod tests {
     #[test]
     fn short_of_heap_a_new_handshake_sheds_the_longest_idle_rest_lane() {
         let t = [ws(9 * S), rest(2 * S), rest(5 * S), rest(1500 * MS)];
-        assert_eq!(shed_for_handshake(&t), Some(2));
+        assert_eq!(shed_for_handshake(&t, 0), Some(2));
     }
 
     #[test]
@@ -1126,14 +1129,14 @@ mod tests {
         let mut dw = ws(0);
         dw.doomed = true;
         let t = [rest(20 * S), dw];
-        assert_eq!(shed_for_handshake(&t), Some(1));
+        assert_eq!(shed_for_handshake(&t, 0), Some(1));
     }
 
     #[test]
     fn a_new_handshake_never_sheds_a_websocket_a_busy_lane_or_a_stop_lane() {
         let t = [ws(60 * S), rest(FULL_EVICT_IDLE_US - 1), stop_lane(20 * S), rest(0)];
-        assert_eq!(shed_for_handshake(&t), None);
-        assert_eq!(shed_for_handshake(&[]), None);
+        assert_eq!(shed_for_handshake(&t, 0), None);
+        assert_eq!(shed_for_handshake(&[], 0), None);
     }
 
     #[test]
@@ -1200,5 +1203,23 @@ mod tests {
         // The static it lives in (net::http::HS_WAITS) was a usize and four
         // (u32, u8, bool): 36 B on the board. No RAM is added (72 B headroom).
         assert!(core::mem::size_of::<HsWaits>() <= 24);
+    }
+
+    #[test]
+    fn short_of_the_floor_admission_sheds_lane_after_lane_until_none_is_left() {
+        // QEMU A3 (local, 0797491): one shed freed 1.7 KB (12,372 -> 14,108 B),
+        // under the floor, with three more idle REST lanes still open. Each
+        // call skips what is already taken: doomed first, then longest idle.
+        let mut dw = ws(0);
+        dw.doomed = true;
+        let t = [ws(9 * S), rest(2 * S), stop_lane(30 * S), rest(5 * S), dw, rest(3 * S), rest(500 * MS)];
+        let mut taken = 0u32;
+        let mut order = std::vec::Vec::new();
+        while let Some(k) = shed_for_handshake(&t, taken) {
+            assert_eq!(taken & (1 << k), 0, "{k} chosen twice");
+            taken |= 1 << k;
+            order.push(k);
+        }
+        assert_eq!(order, [4, 3, 5, 1], "doomed, then REST lanes by idle; never the /ws, the stop lane or a busy lane");
     }
 }

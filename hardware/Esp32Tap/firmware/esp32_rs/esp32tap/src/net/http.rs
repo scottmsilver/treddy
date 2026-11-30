@@ -1175,48 +1175,62 @@ fn sessions(
     n
 }
 
-/// Whether the new session on `fd` may start its handshake (bd 2ge4). Short
-/// of the comfortable reserve (`conn::admit_handshake`), ONE session is shed
-/// for it first (`conn::shed_for_handshake`: doomed, or an idle REST lane,
-/// never a /ws or a stop lane) and its TLS state freed at once. Only if the
-/// heap is then still below the floor is the connection refused, before
-/// anything is allocated: the client sees it close and retries, instead of a
-/// handshake that fails part-way after taking the heap Wi-Fi and the other
-/// sessions needed.
+/// Whether the new session on `fd` may start its handshake (bd 2ge4).
+///
+/// Short of the comfortable reserve (`conn::admit_handshake`), sessions are
+/// shed for it first (`conn::shed_for_handshake`: doomed, or idle REST lanes
+/// by idle time, never a /ws or a stop lane), each one's TLS state freed at
+/// once: ONE when the heap is merely tight, and lane after lane while it is
+/// below the floor (one freed context returns only ~1.7-3.3 KB). Only if it
+/// is still below the floor with nothing left to shed is the connection
+/// refused, before anything is allocated: the client sees it close, instead
+/// of a handshake that fails part-way after taking the heap Wi-Fi and the
+/// other sessions needed.
 fn admit_new_session(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> bool {
     let (mut free, mut largest) = tls_heap();
-    if conn::admit_handshake(free, largest) == conn::HandshakeHeap::Comfortable {
+    let mut band = conn::admit_handshake(free, largest);
+    if band == conn::HandshakeHeap::Comfortable {
         return true;
     }
     let mut fds = [0 as core::ffi::c_int; MAX_SESSIONS];
     let mut seen = [NO_SESSION; MAX_SESSIONS];
     let n = sessions(hd, &mut fds, &mut seen);
-    if let Some(k) = conn::shed_for_handshake(&seen[..n]) {
+    let mut taken = 0u32;
+    let mut shed = 0usize;
+    while let Some(k) = conn::shed_for_handshake(&seen[..n], taken) {
+        taken |= 1 << k;
         let victim = fds[k];
         // Looked at again right before it goes (codex): a request (a Stop on
         // a pooled lane) that arrived since `sessions` polled it keeps it.
         let waiting = !seen[k].doomed && (pending_impl(hd, victim) > 0 || readable(victim));
-        if victim != fd && !waiting && release_tls(hd, victim) {
-            shutdown(victim);
-            let before = free;
-            (free, largest) = tls_heap();
-            crate::logi!(
-                "tls: shed idle session fd {} to admit fd {} (heap free {} -> {} B)",
-                victim,
-                fd,
-                before,
-                free
-            );
+        if victim == fd || waiting || !release_tls(hd, victim) {
+            continue;
+        }
+        shutdown(victim);
+        let before = free;
+        (free, largest) = tls_heap();
+        band = conn::admit_handshake(free, largest);
+        shed += 1;
+        crate::logi!(
+            "tls: shed idle session fd {} to admit fd {} (heap free {} -> {} B)",
+            victim,
+            fd,
+            before,
+            free
+        );
+        if band != conn::HandshakeHeap::Short {
+            break;
         }
     }
-    if conn::admit_handshake(free, largest) != conn::HandshakeHeap::Short {
+    if band != conn::HandshakeHeap::Short {
         return true;
     }
     crate::logw!(
-        "tls: handshake refused: short of heap (fd {}, heap free {} B, largest block {} B)",
+        "tls: handshake refused: short of heap (fd {}, heap free {} B, largest block {} B, {} shed)",
         fd,
         free,
-        largest
+        largest,
+        shed
     );
     false
 }

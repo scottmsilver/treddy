@@ -210,7 +210,9 @@ class VoiceInputPolicyTest {
             TreadmillApi::class.java.classLoader,
             arrayOf(TreadmillApi::class.java),
         ) { _, method, _ ->
-            if (method.name == "execToolCall") call else error("Unexpected API call: ${method.name}")
+            // set_speed takes the motion lane (FunctionBridge.MOTION_TOOLS); the gate is the same either way.
+            if (method.name == "execToolCall" || method.name == "execMotionToolCall") call
+            else error("Unexpected API call: ${method.name}")
         } as TreadmillApi
         val bridge = FunctionBridge(
             api,

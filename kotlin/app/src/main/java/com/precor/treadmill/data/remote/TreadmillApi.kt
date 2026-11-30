@@ -6,6 +6,21 @@ import retrofit2.Call
 import retrofit2.Response
 import retrofit2.http.*
 
+/**
+ * Retrofit's base URL. Every REST call starts here and `DynamicBaseUrlInterceptor`
+ * (di/AppModule.kt) rewrites it to the device.
+ */
+const val REST_BASE_URL = "http://placeholder.invalid/"
+
+/**
+ * The motion lane: Stop, Pause, speed, incline and reset start at this host
+ * instead. OkHttp queues calls per ORIGINAL host, so these never wait behind a
+ * slow request on the one pooled REST lane (`REST_LANES`); they reuse its
+ * connection when it is idle and open their own when it is busy. The
+ * interceptor rewrites this host to the device exactly like [REST_BASE_URL].
+ */
+const val MOTION_LANE = "http://motion.placeholder.invalid"
+
 interface TreadmillApi {
 
     // --- Status & Control ---
@@ -13,10 +28,10 @@ interface TreadmillApi {
     @GET("/api/status")
     suspend fun getStatus(): StatusMessage
 
-    @POST("/api/speed")
+    @POST("$MOTION_LANE/api/speed")
     suspend fun setSpeed(@Body request: SpeedRequest): StatusMessage
 
-    @POST("/api/incline")
+    @POST("$MOTION_LANE/api/incline")
     suspend fun setIncline(@Body request: InclineRequest): StatusMessage
 
     @POST("/api/emulate")
@@ -25,7 +40,7 @@ interface TreadmillApi {
     @POST("/api/proxy")
     suspend fun setProxy(@Body request: ProxyRequest): StatusMessage
 
-    @POST("/api/reset")
+    @POST("$MOTION_LANE/api/reset")
     suspend fun reset(): GenericOkResponse
 
     // --- Programs ---
@@ -45,10 +60,10 @@ interface TreadmillApi {
     @POST("/api/program/adjust-duration")
     suspend fun adjustDuration(@Body request: AdjustDurationRequest): ProgramMessage
 
-    @POST("/api/program/stop")
+    @POST("$MOTION_LANE/api/program/stop")
     suspend fun stopProgram(): ProgramMessage
 
-    @POST("/api/program/pause")
+    @POST("$MOTION_LANE/api/program/pause")
     suspend fun pauseProgram(): ProgramMessage
 
     @POST("/api/program/skip")
@@ -113,6 +128,10 @@ interface TreadmillApi {
 
     @POST("/api/tool")
     fun execToolCall(@Body request: ToolCallRequest): Call<ToolCallResponse>
+
+    /** The same endpoint on the motion lane, for the voice tools that stop or pause the belt. */
+    @POST("$MOTION_LANE/api/tool")
+    fun execMotionToolCall(@Body request: ToolCallRequest): Call<ToolCallResponse>
 
     // --- Heart Rate Monitor ---
 

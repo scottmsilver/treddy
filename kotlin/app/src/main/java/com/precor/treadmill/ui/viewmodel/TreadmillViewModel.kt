@@ -494,12 +494,14 @@ class TreadmillViewModel(
         dirtySpeed = SystemClock.elapsedRealtime()
         dirtyIncline = SystemClock.elapsedRealtime()
         viewModelScope.launch {
+            // Stop first: the three share the motion lane, and on the ESP32
+            // stopProgram alone stops the belt (one stop path).
+            launch { runCatching { api.stopProgram() }
+                .onFailure { Log.e(TAG, "Failed to stop program (emergency)", it) } }
             launch { runCatching { api.setSpeed(SpeedRequest(0.0)) }
                 .onFailure { Log.e(TAG, "Failed to set speed (emergency)", it) } }
             launch { runCatching { api.setIncline(InclineRequest(0.0)) }
                 .onFailure { Log.e(TAG, "Failed to set incline (emergency)", it) } }
-            launch { runCatching { api.stopProgram() }
-                .onFailure { Log.e(TAG, "Failed to stop program (emergency)", it) } }
         }
     }
 

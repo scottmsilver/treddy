@@ -2,6 +2,8 @@ package com.precor.treadmill.di
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.remote.MOTION_LANE
+import com.precor.treadmill.data.remote.REST_BASE_URL
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillWebSocket
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
@@ -67,7 +69,7 @@ val appModule = module {
     single {
         val json: Json = get()
         Retrofit.Builder()
-            .baseUrl("http://placeholder.invalid/")
+            .baseUrl(REST_BASE_URL)
             .client(get())
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
@@ -128,46 +130,53 @@ private class DynamicBaseUrlInterceptor(
             return chain.proceed(original)
         }
 
-        val baseUrl = serverUrl.trimEnd('/')
-        val newUrl = original.url.toString().replace(
-            "http://placeholder.invalid/",
-            "$baseUrl/"
-        )
-
-        val newRequest = original.newBuilder()
-            .url(newUrl)
-            .build()
-
-        return chain.proceed(newRequest)
+        return chain.proceed(original.newBuilder().url(toDevice(original.url.toString(), serverUrl)).build())
     }
 }
 
 /**
- * Connections the app may hold to one treadmill at once, the /ws included.
- *
- * The ESP32 device serves 4 TLS sockets and refuses the rest rather than drop
- * its live /ws (esp32tap net/http.rs: each mbedTLS session costs heap the
- * device does not have). OkHttp's defaults let the app take all 4 (Rev E
- * board 1: the /ws plus three pooled keep-alives), after which every other
- * client hung at accept. Three leaves one socket for a second client.
+ * Rewrites a call that starts at [REST_BASE_URL] or the [MOTION_LANE] to the
+ * device at [serverUrl]. Any other URL is returned unchanged.
+ */
+internal fun toDevice(url: String, serverUrl: String): String {
+    val baseUrl = serverUrl.trimEnd('/')
+    for (placeholder in arrayOf(REST_BASE_URL, "$MOTION_LANE/")) {
+        if (url.startsWith(placeholder)) return "$baseUrl/" + url.removePrefix(placeholder)
+    }
+    return url
+}
+
+/**
+ * Connections the app may hold to one treadmill at once, the /ws included:
+ * the /ws, the REST lane, and the motion lane while the REST lane is busy.
  */
 internal const val MAX_CONNECTIONS_PER_DEVICE = 3
 
-/** REST calls in flight to the device at once; the /ws is the remaining one. */
-internal const val REST_LANES = MAX_CONNECTIONS_PER_DEVICE - 1
+/**
+ * REST calls in flight to the device at once, and REST sessions kept open
+ * between them.
+ *
+ * ONE, because the ESP32 device runs out of HEAP before sockets (board 1, no
+ * PSRAM; bead rjlb): each TLS session held open costs it ~3.7 KB, and a Stop
+ * on a new connection needs ~24 KB more to get through its handshake. At two
+ * lanes, two apps kept six sessions and left no room for that handshake; at
+ * one they keep four. A Stop still never waits behind a slow request: it
+ * takes the [MOTION_LANE].
+ */
+internal const val REST_LANES = 1
 
 /**
  * Keeps the client inside [MAX_CONNECTIONS_PER_DEVICE].
  *
- * OkHttp's per-host limit is keyed on a call's ORIGINAL host. Every Retrofit
- * call starts at `http://placeholder.invalid/` and is rewritten to the device
- * by [DynamicBaseUrlInterceptor], while the /ws goes to the device address
- * directly, so the two are counted apart: the limit bounds REST alone, at
- * [REST_LANES], and the /ws is the one connection on top. Two lanes, not one,
- * so a Stop never queues behind a single slow request. The pool keeps exactly
- * those two idle: a smaller pool would close and reopen a lane on every burst,
- * which on the device is a fresh TLS handshake. Harmless against the Pi.
+ * OkHttp's per-host limit is keyed on a call's ORIGINAL host. Retrofit calls
+ * start at [REST_BASE_URL] or the [MOTION_LANE] and are rewritten to the
+ * device by [DynamicBaseUrlInterceptor], while the /ws goes to the device
+ * address directly, so the three are counted apart: one REST call in flight,
+ * one motion call (Stop, Pause, speed, incline, reset) beside it, and the /ws.
+ * The pool keeps one session idle, which every call reuses when it is free; a
+ * motion call that finds the REST lane busy opens a second, and the pool
+ * closes the spare once both are idle. Harmless against the Pi.
  */
 internal fun OkHttpClient.Builder.withinDeviceSocketBudget(): OkHttpClient.Builder =
-    dispatcher(Dispatcher().apply { maxRequestsPerHost = REST_LANES })
+    dispatcher(Dispatcher().apply { maxRequestsPerHost = 1 })
         .connectionPool(ConnectionPool(REST_LANES, 30, TimeUnit.SECONDS))

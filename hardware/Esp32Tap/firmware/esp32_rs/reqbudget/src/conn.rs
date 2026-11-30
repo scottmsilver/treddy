@@ -443,9 +443,14 @@ impl WsLiveness {
         self.stuck_since = NEVER;
     }
 
-    /// An open WebSocket heard from within [`WS_HEARD_US`].
+    /// An open WebSocket heard from within [`WS_HEARD_US`] and not stuck past
+    /// [`WS_STUCK_US`]. The second condition bounds renewal from the first
+    /// blocked push by itself, whenever the push that closes the socket runs:
+    /// a client that writes but never reads stays heard (codex, bd wxcs).
     pub const fn live(&self, now: i64) -> bool {
-        self.heard != NEVER && now - self.heard <= WS_HEARD_US
+        self.heard != NEVER
+            && now - self.heard <= WS_HEARD_US
+            && (self.stuck_since == NEVER || now - self.stuck_since <= WS_STUCK_US)
     }
 }
 
@@ -687,6 +692,20 @@ mod tests {
         assert!(!l.push_blocked(11 * S));
         assert!(!l.push_blocked(11 * S + WS_STUCK_US));
         assert!(l.push_blocked(11 * S + WS_STUCK_US + 1));
+    }
+
+    #[test]
+    fn a_socket_stuck_past_the_window_is_not_live_even_if_it_keeps_sending() {
+        // codex (bd wxcs): a client that never reads but keeps writing stays
+        // `heard`; renewal must end when its stall passes the window, not
+        // whenever a later push happens to revisit and close it.
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        assert!(!l.push_blocked(11 * S));
+        l.heard(11 * S + WS_STUCK_US + 1);
+        assert!(!l.live(11 * S + WS_STUCK_US + 1));
+        l.push_ready();
+        assert!(l.live(11 * S + WS_STUCK_US + 1));
     }
 
     #[test]

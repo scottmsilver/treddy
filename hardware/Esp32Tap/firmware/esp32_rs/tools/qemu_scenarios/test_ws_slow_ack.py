@@ -58,15 +58,20 @@ def test_a_slow_acking_app_keeps_its_ws_and_its_walk(qemu):
         t0, q0 = time.monotonic(), queued(ws)
         last_q, last_t = q0, t0
         full_at = None
+        flat = 0
         while full_at is None:
             ws.send(wsc._OP_PONG, b"")  # still heard
             time.sleep(0.5)
             q, t = queued(ws), time.monotonic()
-            if q == last_q and q > q0:
-                full_at = last_t  # the window closed when the queue stopped growing
-            last_q, last_t = q, t
+            # Flat for longer than two 1 s push periods: the window is closed,
+            # not merely between pushes (codex).
+            flat = flat + 1 if q == last_q and q > q0 else 0
+            if flat >= 5:
+                full_at = t - 2.5
+            if q != last_q:
+                last_q, last_t = q, t
             assert t - t0 < 60, "the client's receive queue never filled"
-        rate = max(1.0, (last_q - q0) / max(0.5, full_at - t0))
+        rate = max(1.0, (last_q - q0) / max(0.5, last_t - t0))
         stall_at = full_at + DEVICE_SNDBUF / rate
         print(f"\npush rate ~{rate:.0f} B/s; window closed at +{full_at - t0:.1f} s; "
               f"device buffer full at ~+{stall_at - t0:.1f} s")

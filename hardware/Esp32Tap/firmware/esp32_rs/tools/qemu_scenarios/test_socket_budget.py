@@ -355,9 +355,11 @@ def hold_coach_block(s) -> str:
     target = heap(s) - COACH_TLS_BYTES
     s.cmd_ok("QT heap_release", timeout=20)
     block = qt_strict(s, f"QT heap_block {COACH_TLS_BYTES}")
-    leave = s.cmd_ok(f"QT heap_leave {target}", timeout=30)
+    # heap_leave stops within its 1 KB step ABOVE what it is asked for, so it
+    # is asked for 1 KB less: never lighter than taking the block in place.
+    leave = s.cmd_ok(f"QT heap_leave {target - 1024}", timeout=30)
     left = int(re.search(r"free=(\d+)", leave).group(1))
-    assert left <= target + 1024, f"the ballast could not be taken back: {leave} (target {target})"
+    assert left <= target, f"the ballast could not be taken back: {leave} (target {target})"
     return f"{block}; {leave}"
 
 
@@ -616,8 +618,12 @@ def test_a_refused_connection_never_closes_another_tasks_socket(qemu):
         print(f"q0ho refused fd {refused_fd}; {check}")
         m = re.search(r"dropped=(-?\d+) open_at_event=(\d) stolen=(-?\d+) port=(\d+) alive=(\d)", check)
         assert m and int(m.group(3)) >= 0 and int(m.group(4)) > 0, f"the disconnect hook never ran: {check}"
-        # The probe ran for THIS refusal, not some other disconnect.
+        # The probe ran for THIS refusal, not some other disconnect, and inside
+        # the window: while the refused fd was still open (the fix: only the
+        # accept path's close is left), or on that very number (the bug: the
+        # first close had freed it). Anything else exercised nothing.
         assert int(m.group(1)) == refused_fd, f"the probe saw another disconnect: {check}"
+        assert m.group(2) == "1" or int(m.group(3)) == refused_fd, f"the probe missed the window: {check}"
         assert m.group(5) == "1", f"the refused connection's second close took another socket: {check}"
         # The server itself is unharmed.
         frames = ws.collect(2.5)

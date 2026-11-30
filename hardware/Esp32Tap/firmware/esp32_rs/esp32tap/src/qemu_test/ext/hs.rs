@@ -16,13 +16,18 @@
 
 use crate::qt;
 use esp_idf_sys as sys;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
 
 /// `QT fdsteal`: armed for the next disconnect; the dropped session's
 /// descriptor, whether it was still open when the event ran, and the probe
 /// socket opened in its place with the local port that identifies it (-1 /
 /// 0: none yet).
-static STEAL_ARMED: AtomicBool = AtomicBool::new(false);
+/// Probe state: idle, armed, or taken (the handler has run or is running,
+/// and the result is not yet collected). `arm` only from idle.
+static STEAL_STATE: AtomicU8 = AtomicU8::new(STEAL_IDLE);
+const STEAL_IDLE: u8 = 0;
+const STEAL_ARMED: u8 = 1;
+const STEAL_TAKEN: u8 = 2;
 static STEAL_REGISTERED: AtomicBool = AtomicBool::new(false);
 static STEAL_DROPPED_FD: AtomicI32 = AtomicI32::new(-1);
 static STEAL_DROPPED_OPEN: AtomicBool = AtomicBool::new(false);
@@ -60,7 +65,10 @@ unsafe extern "C" fn on_disconnected(
     _id: i32,
     data: *mut core::ffi::c_void,
 ) {
-    if !STEAL_ARMED.swap(false, Ordering::AcqRel) {
+    if STEAL_STATE
+        .compare_exchange(STEAL_ARMED, STEAL_TAKEN, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
         return;
     }
     let dropped = if data.is_null() { -1 } else { *(data as *const core::ffi::c_int) };
@@ -74,15 +82,21 @@ unsafe extern "C" fn on_disconnected(
     a.sin_family = sys::AF_INET as sys::sa_family_t;
     let bound = fd >= 0
         && sys::lwip_bind(fd, &a as *const _ as *const sys::sockaddr, core::mem::size_of::<sys::sockaddr_in>() as sys::socklen_t) == 0;
-    STEAL_PORT.store(if bound { local_port(fd) } else { 0 }, Ordering::Release);
-    STEAL_FD.store(fd, Ordering::Release);
+    let port = if bound { local_port(fd) } else { 0 };
+    if fd >= 0 && port == 0 {
+        // Not identifiable, so not kept: `check` reports port=0.
+        sys::lwip_close(fd);
+    }
+    STEAL_PORT.store(port, Ordering::Release);
+    STEAL_FD.store(if port == 0 { -1 } else { fd }, Ordering::Release);
 }
 
 fn fdsteal(args: &str) {
     match args.trim() {
         "arm" => {
-            // One probe at a time: re-arming over an open probe would leak it.
-            if STEAL_FD.load(Ordering::Acquire) >= 0 || STEAL_ARMED.load(Ordering::Acquire) {
+            // One probe at a time, from arm to check: re-arming over an
+            // outstanding one would leak it.
+            if STEAL_STATE.load(Ordering::Acquire) != STEAL_IDLE {
                 qt!("QTERR fdsteal outstanding");
                 return;
             }
@@ -107,10 +121,14 @@ fn fdsteal(args: &str) {
             STEAL_DROPPED_FD.store(-1, Ordering::Release);
             STEAL_DROPPED_OPEN.store(false, Ordering::Release);
             STEAL_PORT.store(0, Ordering::Release);
-            STEAL_ARMED.store(true, Ordering::Release);
+            STEAL_STATE.store(STEAL_ARMED, Ordering::Release);
             qt!("QTOK fdsteal armed");
         }
         "check" => {
+            if STEAL_STATE.load(Ordering::Acquire) != STEAL_TAKEN {
+                qt!("QTERR fdsteal not_taken");
+                return;
+            }
             let fd = STEAL_FD.swap(-1, Ordering::AcqRel);
             let port = STEAL_PORT.load(Ordering::Acquire);
             let dropped = STEAL_DROPPED_FD.load(Ordering::Acquire);
@@ -123,6 +141,7 @@ fn fdsteal(args: &str) {
                 // SAFETY: the probe socket this verb opened and still owns.
                 unsafe { sys::lwip_close(fd) };
             }
+            STEAL_STATE.store(STEAL_IDLE, Ordering::Release);
             qt!(
                 "QTOK fdsteal dropped={} open_at_event={} stolen={} port={} alive={}",
                 dropped,

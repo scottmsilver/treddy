@@ -103,7 +103,7 @@ QEMU_UNSAFE = {
     # event (a handler counted whole), binds it to an ephemeral port and
     # checks it with fcntl + getsockname (identity), standing in
     # for another task's socket between IDF's two closes. Test-image only.
-    "qemu_test/ext/hs.rs": 37,
+    "qemu_test/ext/hs.rs": 45,
     # Slice 1 network foundation. Behind `feature = "net"`, which the
     # production image does NOT enable, so none of this is flashed to a
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier

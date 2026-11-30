@@ -729,10 +729,21 @@ pub fn reap_idle(h: sys::httpd_handle_t) {
             doomed: clock.is_some_and(|c| c.doomed()),
         };
     }
-    let mask = conn::reap(&seen[..n], MAX_SESSIONS);
+    // HEAP, NOT THE TABLE, RUNS OUT FIRST (`conn::reap_capacity`): short of a
+    // handshake's worth of heap the table counts as full, so an idle REST lane
+    // is shed to keep a new connection (Stop) admittable.
+    // SAFETY: an argument-free IDF accessor returning an integer.
+    let free = unsafe { sys::esp_get_free_heap_size() };
+    let capacity = conn::reap_capacity(MAX_SESSIONS, n, free);
+    let mask = conn::reap(&seen[..n], capacity);
     for (k, fd) in fds.iter().take(n).enumerate() {
         if mask & (1 << k) != 0 {
-            crate::logi!("http: closing idle session fd {} ({} ms idle)", fd, seen[k].idle_us / 1000);
+            crate::logi!(
+                "http: closing idle session fd {} ({} ms idle, heap free {} B)",
+                fd,
+                seen[k].idle_us / 1000,
+                free
+            );
             shutdown(*fd);
         }
     }

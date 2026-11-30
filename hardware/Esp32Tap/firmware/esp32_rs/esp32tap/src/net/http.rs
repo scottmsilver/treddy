@@ -578,6 +578,7 @@ fn hs_test_work(work: HsWork) {
     if work == HsWork::ServerKeyExchange {
         let ms = HS_TEST_WORK_MS.swap(0, Ordering::Relaxed);
         if ms > 0 {
+            crate::logi!("tls: test work {} ms at the ServerKeyExchange", ms);
             std::thread::sleep(std::time::Duration::from_millis(ms as u64));
         }
     }

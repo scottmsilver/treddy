@@ -206,6 +206,7 @@ def test_our_own_handshake_work_is_not_charged_to_a_slow_client(qemu):
     # The work happened in THIS handshake and was credited, so the 200 is the
     # credit's doing and not slack in the budget (codex): the hook fires only
     # at the ServerKeyExchange step the firmware reads off mbedtls's state.
+    s.wait_log(rf"tls: test work {WORK_MS} ms at the ServerKeyExchange", timeout=5, since_line=mark)
     line = s.wait_log(r"tls: slow handshake .* (\d+) ms of it credited", timeout=5, since_line=mark)
     credited = int(re.search(r"(\d+) ms of it credited", line).group(1))
     assert credited >= WORK_MS - 50, line

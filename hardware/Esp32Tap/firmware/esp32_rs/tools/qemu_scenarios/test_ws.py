@@ -175,7 +175,7 @@ def test_a_client_that_goes_away_costs_a_frame_and_not_the_device(qemu):
     http(s, "POST", "/api/program/start", PROGRAM)
 
     for _ in range(6):
-        ws = wsc.WsClient(s)
+        ws = wsc.WsClient(s, background=False)  # never reads, never answers
         ws.__enter__()
         time.sleep(1.5)
         # Close without reading — the far end vanishes mid-push.

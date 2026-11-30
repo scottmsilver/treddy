@@ -587,7 +587,8 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         // lease left in Proxy by a refused entry). Once a second against a 4 s lease, and
         // before anything below can spend this tick on a flash write. Only the
         // safety lock is taken, and released before the program lock below.
-        if crate::net::ws::any_client() {
+        // An open /ws the app is heard on, not merely an open one (bd 8hri).
+        if crate::net::ws::any_live_client() {
             let mut g = lock(&ctx.guarded);
             crate::control::keep_app_leases(&mut g, ctx.clock.now());
         }

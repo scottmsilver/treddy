@@ -104,7 +104,13 @@ QEMU_UNSAFE = {
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier
     # ships — deliberately, with the budget re-counted at that point.
     "net/mod.rs": 22,
-    "net/http.rs": 111,  # +3 (integration): the internal free-heap and largest-block reads in reap_idle (heap as capacity)
+    # +3 (bd 8hri): `ws_handler`, an `unsafe extern "C"` callback counted
+    # whole, answers PING and CLOSE itself (`httpd_ws_send_frame` on the
+    # frame it just read), because IDF v5.5.4 neither dispatches nor
+    # consumes a PONG unless the handler takes control frames.
+    # +3 (integration): the internal free-heap and largest-block reads in
+    # reap_idle (heap as capacity, bd rjlb).
+    "net/http.rs": 114,
     "net/api.rs": 51,  # +1: respond() reads req->method to push after a state change (WP-B)
     "net/store.rs": 7,
     # WP-E: starting lwIP's SNTP client (one block, three IDF calls). Reading

@@ -367,7 +367,7 @@ def test_dribbled_request_headers_do_not_hold_the_worker(qemu):
 
 def test_a_dribbled_ws_frame_does_not_hold_the_worker(qemu):
     s = armed_and_moving(qemu)
-    ws = wsc.WsClient(s).__enter__()
+    ws = wsc.WsClient(s, background=False).__enter__()  # this thread owns the TLS
     n = 400
     mask = os.urandom(4)
     ws.tls.sendall(bytes([0x81, 0x80 | 126, n >> 8, n & 0xFF]) + mask)

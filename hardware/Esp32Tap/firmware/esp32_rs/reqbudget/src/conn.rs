@@ -215,6 +215,71 @@ pub fn on_timeout(now: i64, deadline: i64) -> Timeout {
     }
 }
 
+/// How long a WebSocket may go unheard before its app is presumed gone
+/// (bd precor-9_3x-8hri), in microseconds.
+///
+/// `/ws` is what renews the app's 4 s manual lease, and an open socket is not
+/// evidence of an app: one that vanishes without a FIN (power loss, out of
+/// range) or stops reading stays open, so the lease was renewed for as long as
+/// pushes still fit its send buffer. The device PINGs every `/ws` on each push
+/// (about 1 Hz) and every stack the apps use answers (OkHttp, URLSession,
+/// websocket-client; the Pi's uvicorn pings too), so a live app is heard about
+/// once a second. One not heard from for this long renews nothing until it is
+/// heard again. It is not closed for it: a live app back from a Wi-Fi gap
+/// carries on without a reconnect.
+///
+/// AN ABSOLUTE EXPIRY, not "a PING left unanswered": if the device stops
+/// pinging (its own pushes failing), a socket still expires, so nothing the
+/// device fails to do can keep a silent client renewing.
+///
+/// Three seconds is three push periods. Renewal stops at the window, but the
+/// belt stops only when the 4 s lease then runs out with nothing heard, so a
+/// live app must go unheard for about 6 s before its run stops. A client gone
+/// silent stops the belt within this window + the lease, ~7 s.
+pub const WS_HEARD_US: i64 = 3_000_000;
+
+/// Whether a session is an open WebSocket whose peer has been heard from
+/// recently. See [`WS_HEARD_US`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WsLiveness {
+    /// When the peer was last heard from; `None` when the session is not (or
+    /// no longer) an open WebSocket.
+    heard: Option<i64>,
+}
+
+impl WsLiveness {
+    /// A session that is not a WebSocket (yet).
+    pub const fn new() -> WsLiveness {
+        WsLiveness { heard: None }
+    }
+
+    /// The WebSocket handshake completed: the peer was just heard.
+    pub fn opened(&mut self, now: i64) {
+        self.heard = Some(now);
+    }
+
+    /// Bytes arrived from the peer. Does nothing for a session that is not an
+    /// open WebSocket, so a closed one cannot be revived.
+    pub fn heard(&mut self, now: i64) {
+        if self.heard.is_some() {
+            self.heard = Some(now);
+        }
+    }
+
+    /// The peer left: a CLOSE, EOF, a reset, or a failed send.
+    pub fn closed(&mut self) {
+        self.heard = None;
+    }
+
+    /// An open WebSocket heard from within [`WS_HEARD_US`].
+    pub const fn live(&self, now: i64) -> bool {
+        match self.heard {
+            Some(t) => now - t <= WS_HEARD_US,
+            None => false,
+        }
+    }
+}
+
 /// One open session, as the reaper sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Session {
@@ -315,6 +380,45 @@ mod tests {
     }
     fn rest(idle_us: i64) -> Session {
         Session { websocket: false, idle_us, doomed: false }
+    }
+
+    // --- WebSocket liveness --------------------------------------------
+
+    #[test]
+    fn a_session_is_not_a_live_websocket_until_its_handshake() {
+        let mut l = WsLiveness::new();
+        assert!(!l.live(0));
+        l.heard(5 * S); // bytes on a plain HTTP session
+        assert!(!l.live(5 * S));
+        l.opened(10 * S);
+        assert!(l.live(10 * S));
+    }
+
+    #[test]
+    fn an_unheard_websocket_expires_after_the_window_even_with_no_ping() {
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        assert!(l.live(10 * S + WS_HEARD_US));
+        assert!(!l.live(10 * S + WS_HEARD_US + 1));
+    }
+
+    #[test]
+    fn hearing_the_peer_extends_it() {
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        l.heard(12 * S);
+        assert!(l.live(12 * S + WS_HEARD_US));
+        assert!(!l.live(12 * S + WS_HEARD_US + 1));
+    }
+
+    #[test]
+    fn a_closed_websocket_is_dead_at_once_and_bytes_do_not_revive_it() {
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        l.closed();
+        assert!(!l.live(10 * S));
+        l.heard(10 * S);
+        assert!(!l.live(10 * S));
     }
 
     // --- phases --------------------------------------------------------

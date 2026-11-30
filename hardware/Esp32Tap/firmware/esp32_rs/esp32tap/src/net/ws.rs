@@ -171,6 +171,8 @@ fn now_ms() -> u32 {
 static PUSH_ASKED_AT: AtomicU32 = AtomicU32::new(0);
 /// When the last push started ([`now_ms`]).
 static PUSH_LAST_START: AtomicU32 = AtomicU32::new(0);
+/// Which socket [`send_all`] starts with, advanced every push.
+static PUSH_ROTATION: AtomicU32 = AtomicU32::new(0);
 
 /// The queued work item. RUNS ON THE HTTPD TASK — that is the entire point.
 ///
@@ -228,10 +230,25 @@ fn ws_clients(out: &mut [core::ffi::c_int; MAX_CLIENTS]) -> usize {
 ///
 /// Exists so [`crate::net::session::push_frames`] can skip RENDERING when
 /// nobody is listening: the program frame alone is a ~2 KB stack buffer and a
-/// full serialisation of the workout.
+/// full serialisation of the workout. Deliberately NOT liveness: every open
+/// socket keeps being pushed to and PINGed, so a client that went quiet is
+/// heard again the moment it answers.
 pub fn any_client() -> bool {
     let mut fds = [0; MAX_CLIENTS];
     ws_clients(&mut fds) > 0
+}
+
+/// Whether the app is there: an open WebSocket heard from within
+/// `reqbudget::conn::WS_HEARD_US`. What the session recorder renews the
+/// app's leases on (`control::keep_app_leases`), from its own task.
+///
+/// AN OPEN SOCKET IS NOT ENOUGH (bd precor-9_3x-8hri). A client that vanished
+/// without a FIN, or stopped reading, kept its socket open, and the lease was
+/// renewed until a push to it finally failed. Every push PINGs every socket
+/// ([`send_all`]) and the app's stack answers, so a live app is heard about
+/// once a second. Safe from any task: see `net::http::any_ws_live`.
+pub fn any_live_client() -> bool {
+    crate::net::http::any_ws_live()
 }
 
 /// Send every frame to every open WebSocket. ONE enumeration, ONE budget.
@@ -246,6 +263,11 @@ pub fn send_all(frames: &[&[u8]]) {
     }
     let mut fds = [0; MAX_CLIENTS];
     let n = ws_clients(&mut fds);
+    // A DIFFERENT SOCKET GOES FIRST EACH PUSH. The budget below stops the push
+    // part-way, and a client never reached is never PINGed and so stops
+    // counting as the app (`any_live_client`); in a fixed order a slow first
+    // client could starve a healthy later one push after push.
+    fds[..n].rotate_left(PUSH_ROTATION.fetch_add(1, Ordering::Relaxed) as usize % n.max(1));
     let started = crate::CTX.clock.now();
     for fd in fds.iter().take(n) {
         // Out of the WHOLE push's budget: stop, and blame nobody. A socket that
@@ -256,7 +278,12 @@ pub fn send_all(frames: &[&[u8]]) {
         }
         let began = crate::CTX.clock.now();
         let mut alive = true;
-        for payload in frames {
+        // ONE PING PER PUSH, after the frames. The app's stack answers it, and
+        // a client that is not heard from stops renewing the app's leases
+        // ([`any_live_client`]). An empty PING carries no payload.
+        let ping = [(sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING, &[][..])];
+        let text = frames.iter().map(|p| (sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, *p));
+        for (kind, payload) in text.chain(ping) {
             // SAFETY: `frame` is a bindgen POD; all-zero is a valid initial
             // value and every field IDF reads is set below. `payload` outlives
             // the call and IDF only READS it (the `*mut` is the C API's
@@ -265,7 +292,7 @@ pub fn send_all(frames: &[&[u8]]) {
             // names cannot be closed or reused underneath the call.
             let rc = unsafe {
                 let mut frame: sys::httpd_ws_frame_t = core::mem::zeroed();
-                frame.type_ = sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT;
+                frame.type_ = kind;
                 frame.payload = payload.as_ptr() as *mut u8;
                 frame.len = payload.len();
                 sys::httpd_ws_send_frame_async(h, *fd, &mut frame)
@@ -287,6 +314,7 @@ pub fn send_all(frames: &[&[u8]]) {
             }
         }
         if !alive {
+            crate::net::http::ws_closed(h, *fd);
             // A SHUTDOWN, NOT `httpd_sess_trigger_close`. This used to queue
             // the close, on the claim that `httpd_server` drains the control
             // socket and RETURNS before it accepts again. IDF v5.5.4 does not

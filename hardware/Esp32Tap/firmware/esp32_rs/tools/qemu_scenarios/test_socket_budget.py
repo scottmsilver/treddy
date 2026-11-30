@@ -535,10 +535,12 @@ def test_short_of_heap_a_new_stop_lands_and_the_stop_lane_and_the_ws_are_never_s
         assert call(rest, "GET", "/api/status")[0] == 200
         s.wait_guest_uptime_delta(2, timeout=60)  # both idle past FULL_EVICT_IDLE_US
         # Short of a handshake, but one idle session's TLS state away from it.
+        # Marked BEFORE the heap drops: the reaper may shed in the very tick
+        # after it, before the QTOK reaches us (cc7b8d3 local run).
+        mark = s.line_count()
         line = s.cmd_ok(f"QT heap_leave {TIGHT_LEAVE_BYTES}", timeout=30)
         print(f"2ge4 one lane short: {line}")
         assert int(re.search(r"free=(\d+)", line).group(1)) < 20 * 1024, line
-        mark = s.line_count()
         dt, (st, _) = timed(lambda: httpc.request(s, "POST", "/api/program/stop", None, 20))
         print(f"2ge4 Stop on a new connection one lane short of heap: {dt:.2f}s -> {st}")
         assert st == 200 and dt < STOP_BOUND_S, (st, dt)

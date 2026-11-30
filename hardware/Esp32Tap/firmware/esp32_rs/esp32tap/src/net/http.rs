@@ -874,6 +874,35 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
     sys::ESP_OK
 }
 
+/// `close_fn`: IDF is deleting the session on `fd` (bd q0ho).
+///
+/// IDF v5.5.4 CLOSES A REFUSED SESSION'S DESCRIPTOR TWICE. When `open_fn`
+/// fails, `httpd_sess_new` deletes the session, whose delete closes the fd
+/// (httpd_sess.c, `httpd_sess_delete`), and returns the error to
+/// `httpd_accept_conn`, whose `exit:` path closes the same number again
+/// (httpd_main.c). lwIP hands out the lowest free descriptor, so a socket
+/// another task opened in between (the coach's, the update client's) was the
+/// one the second close ended. With a `close_fn` set, IDF closes nothing
+/// itself and leaves that to this function (its documented contract), so:
+/// a session [`open_impl`] accepted has our transport context and is closed
+/// here; one it refused has none, and is left to the accept path's close,
+/// the only one it then gets.
+///
+/// SAFETY: called by IDF on the httpd task with a live server handle and the
+/// session's descriptor, before its contexts are freed. Delegates at once.
+unsafe extern "C" fn conn_close(hd: sys::httpd_handle_t, fd: core::ffi::c_int) {
+    close_impl(hd, fd)
+}
+
+fn close_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) {
+    if slot_of(hd, fd).is_none() {
+        return;
+    }
+    // SAFETY: an integer argument; the descriptor is this session's, which
+    // IDF is deleting and never uses again.
+    unsafe { sys::close(fd) };
+}
+
 /// The session's transport-context free function: IDF has closed the socket.
 ///
 /// SAFETY: called by IDF on the httpd task with the context `open_impl` set,
@@ -1328,6 +1357,8 @@ pub fn start(id: &'static Identity) -> Result<sys::httpd_handle_t, sys::esp_err_
     cfg.keep_alive_count = KEEPALIVE_COUNT;
     // The TLS handshake, and every recv/send/pending after it, through ours.
     cfg.open_fn = Some(conn_open);
+    // Ours so a refused session's descriptor is closed ONCE (bd q0ho).
+    cfg.close_fn = Some(conn_close);
 
     let mut handle: sys::httpd_handle_t = core::ptr::null_mut();
     // SAFETY: `cfg` is read for the call (IDF copies it into the server) and

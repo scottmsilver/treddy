@@ -114,7 +114,7 @@ QEMU_UNSAFE = {
     # consumes a PONG unless the handler takes control frames.
     # +3 (integration): the internal free-heap and largest-block reads in
     # reap_idle (heap as capacity, bd rjlb).
-    "net/http.rs": 117,  # bd 5mue: +1 TCP_NODELAY, +2 the handshake state read for the ECC credit
+    "net/http.rs": 121,  # bd 5mue: +1 TCP_NODELAY, +2 the handshake state read for the ECC credit; bd q0ho: +4 `conn_close` (close_fn, counted whole) and its close(2)
     "net/api.rs": 51,  # +1: respond() reads req->method to push after a state change (WP-B)
     "net/store.rs": 7,
     # bead rjlb: boot and idle heap marks (three IDF heap accessors) and the

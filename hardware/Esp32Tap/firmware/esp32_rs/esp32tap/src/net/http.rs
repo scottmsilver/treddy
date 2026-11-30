@@ -89,7 +89,7 @@ use crate::context::lock;
 use crate::net::tls::Identity;
 use esp_idf_sys as sys;
 use reqbudget::conn::{self, Io, IoClock, Timeout, WsLiveness};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// Banner served at `/`. Byte-identical to what `python/server.py` returns, so
@@ -352,6 +352,16 @@ static IO_DEADLINE: Mutex<i64> = Mutex::new(0);
 /// Why the transport callbacks stopped, for the call in progress. One of the
 /// `OUT_*` values; [`open_impl`] and [`io`] clear it before each call.
 static IO_OUTCOME: AtomicU8 = AtomicU8::new(OUT_NONE);
+
+/// How long the call in progress has spent waiting on the socket, in
+/// microseconds: for the handshake's timing line, which splits our own work
+/// from waiting on the peer and the network (bd 5mue). Cleared by [`arm`].
+static IO_WAITED_US: AtomicU32 = AtomicU32::new(0);
+
+/// A handshake slower than this logs its timing (bd 5mue): on board 1 a
+/// fresh connection's handshake runs past the 3 s budget now and then, and
+/// the split between ECC work and the network is what decides the fix.
+const SLOW_HANDSHAKE_US: i64 = 1_000_000;
 const OUT_NONE: u8 = 0;
 const OUT_SILENCE: u8 = 1;
 const OUT_EXPIRED: u8 = 2;
@@ -378,9 +388,12 @@ fn wait(fd: core::ffi::c_int, events: u32, deadline: i64) -> Waited {
         return Waited::Timeout(Timeout::Expired);
     };
     let mut p = sys::pollfd { fd, events: events as i16, revents: 0 };
+    let polled = now_us();
     // SAFETY: `p` is a live exclusive borrow for the call and the count is 1.
     // `poll` only writes `revents` and retains nothing.
     let rc = unsafe { sys::poll(&mut p, 1, ms) };
+    let took = (now_us() - polled).clamp(0, u32::MAX as i64) as u32;
+    IO_WAITED_US.fetch_add(took, Ordering::Relaxed);
     if rc > 0 {
         // We only wait after the socket said "nothing more right now", so an
         // error or invalid descriptor here means nothing more will come.
@@ -541,6 +554,7 @@ static HS_UNDERWAY: AtomicBool = AtomicBool::new(false);
 fn arm(deadline: i64) {
     *lock(&IO_DEADLINE) = deadline;
     IO_OUTCOME.store(OUT_NONE, Ordering::Relaxed);
+    IO_WAITED_US.store(0, Ordering::Relaxed);
 }
 
 /// `open_fn`: the TLS handshake, bounded in total. Returning anything but
@@ -567,6 +581,22 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
     };
     if !set {
         return sys::ESP_FAIL;
+    }
+    // NO NAGLE (bd 5mue). mbedtls writes every handshake message as its own
+    // record and httpd sends a response's head and body separately, and with
+    // Nagle each small segment after the first waits for the ACK of the one
+    // before. A modem-sleeping station hears that ACK only at a DTIM beacon,
+    // so on board 1 each handshake paid about two extra round trips and each
+    // response one more. Every write here is already a whole record, so there
+    // is nothing for Nagle to coalesce.
+    let one: core::ffi::c_int = 1;
+    let (opt, opt_len) = (&one as *const core::ffi::c_int as *const core::ffi::c_void, core::mem::size_of_val(&one) as u32);
+    let (level, name) = (sys::IPPROTO_TCP as i32, sys::TCP_NODELAY as i32);
+    // SAFETY: `opt` points at `one`, which outlives the call, and `opt_len`
+    // is its size; lwIP copies the value and retains nothing.
+    let nodelay = unsafe { sys::lwip_setsockopt(fd, level, name, opt, opt_len) };
+    if nodelay != 0 {
+        crate::logw!("tls: fd {} kept Nagle (setsockopt failed)", fd);
     }
     // SAFETY: no arguments; returns a fresh heap context or null.
     let tls = unsafe { sys::esp_tls_init() };
@@ -600,7 +630,8 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
                 None,
             );
         }
-        arm(now_us().saturating_add(conn::HANDSHAKE_BUDGET_US));
+        let hs_started = now_us();
+        arm(hs_started.saturating_add(conn::HANDSHAKE_BUDGET_US));
         // One call runs the whole handshake: the callbacks wait, so mbedtls
         // only ever stops at the end or on an error.
         HS_UNDERWAY.store(false, Ordering::Relaxed);
@@ -609,6 +640,18 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
         let rc = unsafe { sys::esp_tls_server_session_continue_async(tls) };
         HANDSHAKING.store(false, Ordering::Relaxed);
         hs_rc = rc;
+        let total = now_us() - hs_started;
+        if total >= SLOW_HANDSHAKE_US {
+            let waited = IO_WAITED_US.load(Ordering::Relaxed) as i64;
+            crate::logw!(
+                "tls: slow handshake (fd {}, rc {}, {} ms: {} ms waiting on the socket, {} ms our own work)",
+                fd,
+                rc,
+                total / 1000,
+                waited / 1000,
+                (total - waited) / 1000
+            );
+        }
         match (rc, IO_OUTCOME.load(Ordering::Relaxed)) {
             (0, _) => None,
             // Silence ends a handshake wait only before the peer's first

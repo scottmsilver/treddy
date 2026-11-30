@@ -6,6 +6,9 @@
 //! * `QT reap off|on`: pause or resume the once-a-second session reaper
 //!   (`net::http::REAP_TEST_PAUSED`, bd 2ge4), so admission's own shedding
 //!   short of heap is what a scenario sees.
+//! * `QT spam <ms>`: print numbered fixed-text lines from the shim task for
+//!   <ms> (at most 3000), then `QTOK spam lines=N`, so a scenario can check
+//!   no other task's log line ever lands inside one (bd dwbn).
 //! * `QT fdsteal arm` / `QT fdsteal check`: stand in for another task opening
 //!   a socket the moment the server drops a session (bd q0ho). Armed, the
 //!   next `HTTP_SERVER_EVENT_DISCONNECTED` opens a UDP socket from the event
@@ -17,6 +20,10 @@
 use crate::qt;
 use esp_idf_sys as sys;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
+
+/// What every `QT spam` line carries after its number: long, so a line from
+/// another task has a wide window to land inside it.
+const SPAM_TEXT: &str = "abcdefghijklmnopqrstuvwxyz0123456789-abcdefghijklmnopqrstuvwxyz0123456789-end";
 
 /// `QT fdsteal`: armed for the next disconnect; the dropped session's
 /// descriptor, whether it was still open when the event ran, and the probe
@@ -164,6 +171,21 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
                     qt!("QTOK hs_work ms={}", ms);
                 }
                 _ => qt!("QTERR hs_work bad_ms"),
+            }
+            true
+        }
+        "spam" => {
+            match args.trim().parse::<u32>() {
+                Ok(ms) if ms <= 3_000 => {
+                    let t0 = crate::CTX.clock.now().get();
+                    let mut n: u32 = 0;
+                    while crate::CTX.clock.now().get() - t0 < ms as i64 * 1000 {
+                        qt!("QTSPAM {} {}", n, SPAM_TEXT);
+                        n += 1;
+                    }
+                    qt!("QTOK spam lines={}", n);
+                }
+                _ => qt!("QTERR spam bad_ms"),
             }
             true
         }

@@ -705,3 +705,40 @@ def test_websockets_that_stop_answering_pings_are_closed_and_the_app_and_stop_ar
         print(f"ws reap: Stop on a new connection {dt:.2f}s -> {st}; heap {heap(s)} B")
         assert st == 200 and dt < STOP_BOUND_S, (st, dt)
         no_allocation_failed(s, mark)
+
+
+# ---------------------------------------------------------------------------
+# Bead dwbn: the console carries the shim's lines (QTAUDIT, QTSTATE, QTOK) and
+# the firmware's log lines; a line must never land inside another. Seen in
+# stored gate logs: "QTAUDIT 664 compleW (34558) httpd_ws: ..." and
+# "E (10083) opencoQTAUDIT 181 res.emac: ...". A log line split that way is a
+# line wait_log never sees, and a split QTSTATE is "no QTSTATE reply".
+# ---------------------------------------------------------------------------
+
+_SPAM = re.compile(r"^QTSPAM (\d+) abcdefghijklmnopqrstuvwxyz0123456789-abcdefghijklmnopqrstuvwxyz0123456789-end$")
+
+
+def test_shim_lines_and_log_lines_never_land_inside_each_other(qemu):
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    mark = s.line_count()
+    s.cmd("QT spam 2500")  # the shim prints for 2.5 s; meanwhile the httpd task logs
+    probes = 0
+    end = time.monotonic() + 2.5
+    while time.monotonic() < end:
+        c = socket.create_connection(("127.0.0.1", s.http_port), timeout=10)
+        c.close()  # refused: the httpd task logs a "tls: handshake refused" line
+        probes += 1
+        time.sleep(0.01)
+    done = s.wait_log(r"QTOK spam lines=(\d+)", timeout=30, since_line=mark)
+    n = int(re.search(r"lines=(\d+)", done).group(1))
+    time.sleep(2)
+    lines = s.lines()[mark:]
+    intact = [ln for ln in lines if _SPAM.match(ln)]
+    mixed = [ln for ln in lines if ("QTSPAM" in ln and not _SPAM.match(ln)) or ("handshake refused" in ln and not ln.startswith("tls: handshake refused: "))]
+    refused = [ln for ln in lines if ln.startswith("tls: handshake refused: ")]
+    print(f"dwbn: {n} shim lines printed, {len(intact)} intact; {probes} probes, {len(refused)} intact refusals; {len(mixed)} mixed")
+    for ln in mixed[:10]:
+        print(f"dwbn mixed: {ln!r}")
+    assert len(refused) > 0, "the httpd task logged nothing alongside the shim"
+    assert not mixed and len(intact) == n, f"{len(mixed)} lines carry another inside them; {len(intact)} of {n} shim lines intact"

@@ -497,26 +497,59 @@ pub const HANDSHAKE_RESERVE_BYTES: u32 = 24 * 1024;
 /// each be ONE allocation, and the key exchange wants more.
 pub const LARGEST_BLOCK_MIN_BYTES: u32 = 8 * 1024;
 
-/// Whether the heap can take a NEW TLS session through its handshake and
-/// first request: [`HANDSHAKE_RESERVE_BYTES`] free and one block of
-/// [`LARGEST_BLOCK_MIN_BYTES`] (bd 2ge4).
+/// How the heap stands for a NEW TLS session (bd 2ge4), checked BEFORE it
+/// allocates anything (`net::http::open_impl`).
 ///
-/// Checked BEFORE the session allocates anything (`net::http::open_impl`).
-/// Without it a handshake started on whatever was left: on board 1 (soak 0532)
-/// a router mDNS storm pinning ~25 KB of Wi-Fi buffers plus a handshake took
-/// the heap to 348 B, and the failure landed on whichever allocation came
-/// next, Wi-Fi's or another session's, not on the handshake. A FLOOR, NOT A
-/// GUARANTEE: Wi-Fi, lwIP and mDNS allocate on their own tasks after this
-/// check, which is why it reserves a whole request's worth.
-pub fn admit_handshake(free_heap: u32, largest_block: u32) -> bool {
-    free_heap >= HANDSHAKE_RESERVE_BYTES && largest_block >= LARGEST_BLOCK_MIN_BYTES
+/// Before this check a handshake started on whatever was left: on board 1
+/// (soak 0532) a router mDNS storm pinning ~25 KB of Wi-Fi buffers plus a
+/// handshake took the heap to 348 B, and the failure landed on whichever
+/// allocation came next, Wi-Fi's or another session's. A FLOOR, NOT A
+/// GUARANTEE: Wi-Fi, lwIP and mDNS allocate on their own tasks after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandshakeHeap {
+    /// [`HANDSHAKE_RESERVE_BYTES`] free and a [`LARGEST_BLOCK_MIN_BYTES`]
+    /// block: admit as it comes.
+    Comfortable,
+    /// Short of the reserve, above the floor: shed one idle session first if
+    /// there is one, then admit. NEVER refused: the old firmware answered a
+    /// Stop here (QEMU, 21.8 KB free), and refusing a Stop that would have
+    /// landed is the worse failure.
+    Tight,
+    /// Below [`HANDSHAKE_FLOOR_BYTES`], or no [`FLOOR_BLOCK_BYTES`] block: the
+    /// handshake and its first request cannot fit. Shed one session, look
+    /// again, and refuse the connection if still short.
+    Short,
 }
 
-/// The session a NEW handshake that [`admit_handshake`] refuses may close
+/// The least free heap a new session is started on, MEASURED in QEMU
+/// (sockbudget, b4daa90 / ead4d92): a new session at ~12 KB internal free
+/// (13,976 B by `esp_get_free_heap_size`) failed its first request
+/// mid-body, while one at 15,708 B answered its Stop. A handshake and first
+/// request draw ~12 KB (rjlb: 37,048 -> 25,112 B). 14 KB sits above the
+/// failure with ~1.5 KB to spare; the reaper's [`HANDSHAKE_RESERVE_BYTES`] is
+/// the comfortable figure it sheds toward.
+pub const HANDSHAKE_FLOOR_BYTES: u32 = 14 * 1024;
+
+/// The smallest largest-block a new session is started on: its largest single
+/// allocation is the 2,389 B OUT record buffer (OUT 2048 + 341) or a small
+/// request's IN record.
+pub const FLOOR_BLOCK_BYTES: u32 = 4 * 1024;
+
+pub fn admit_handshake(free_heap: u32, largest_block: u32) -> HandshakeHeap {
+    if free_heap >= HANDSHAKE_RESERVE_BYTES && largest_block >= LARGEST_BLOCK_MIN_BYTES {
+        HandshakeHeap::Comfortable
+    } else if free_heap >= HANDSHAKE_FLOOR_BYTES && largest_block >= FLOOR_BLOCK_BYTES {
+        HandshakeHeap::Tight
+    } else {
+        HandshakeHeap::Short
+    }
+}
+
+/// The session a NEW handshake that is not [`HandshakeHeap::Comfortable`] may close
 /// first, freeing its TLS state at once: a doomed session (it can only fail),
 /// else the longest-idle REST lane idle at least [`FULL_EVICT_IDLE_US`]. Never
 /// a WebSocket, a session busy or mid-burst, or a stop lane. One session at
-/// most: if that is not enough, the new connection is refused.
+/// most: if that leaves it [`HandshakeHeap::Short`], the connection is refused.
 pub fn shed_for_handshake(sessions: &[Session]) -> Option<usize> {
     sessions
         .iter()
@@ -526,7 +559,7 @@ pub fn shed_for_handshake(sessions: &[Session]) -> Option<usize> {
 }
 
 pub fn reap_capacity(table: usize, open: usize, free_heap: u32, largest_block: u32) -> usize {
-    if !admit_handshake(free_heap, largest_block) {
+    if admit_handshake(free_heap, largest_block) != HandshakeHeap::Comfortable {
         open.min(table)
     } else {
         table
@@ -1035,22 +1068,50 @@ mod tests {
     // --- heap-aware admission of a NEW handshake (bd 2ge4) -------------------
 
     #[test]
-    fn a_handshake_is_admitted_only_with_its_reserve_and_a_record_sized_block() {
-        assert!(admit_handshake(HANDSHAKE_RESERVE_BYTES, LARGEST_BLOCK_MIN_BYTES));
-        assert!(admit_handshake(64 * 1024, 31 * 1024));
-        // Board 1, soak 0532: the storm and a handshake left 348 B.
-        assert!(!admit_handshake(348, 348));
-        assert!(!admit_handshake(HANDSHAKE_RESERVE_BYTES - 1, 64 * 1024));
-        // Enough in total, nothing as large as one record buffer.
-        assert!(!admit_handshake(40 * 1024, LARGEST_BLOCK_MIN_BYTES - 1));
+    fn with_its_reserve_a_handshake_is_admitted_as_it_comes() {
+        assert_eq!(admit_handshake(HANDSHAKE_RESERVE_BYTES, LARGEST_BLOCK_MIN_BYTES), HandshakeHeap::Comfortable);
+        assert_eq!(admit_handshake(64 * 1024, 31 * 1024), HandshakeHeap::Comfortable);
     }
 
     #[test]
-    fn the_reaper_and_admission_agree_on_short_of_heap() {
-        // One predicate: the reaper starts shedding exactly where admission
-        // starts refusing, so neither waits on the other.
+    fn short_of_its_reserve_but_above_the_floor_a_handshake_sheds_first_and_is_never_refused() {
+        // QEMU rjlb (ead4d92): a Stop at ~21.8 KB free, largest block 7.5 KB,
+        // was answered by the old firmware and refused by a 24 KB floor.
+        assert_eq!(admit_handshake(HANDSHAKE_RESERVE_BYTES - 1, 64 * 1024), HandshakeHeap::Tight);
+        assert_eq!(admit_handshake(21_828, 7_680), HandshakeHeap::Tight);
+        assert_eq!(admit_handshake(HANDSHAKE_FLOOR_BYTES, FLOOR_BLOCK_BYTES), HandshakeHeap::Tight);
+        // QEMU A3 (ead4d92): two apps at 12,392 B; one lane shed gave 15,708 B
+        // (largest 7,680 B), and the old firmware answered that Stop.
+        assert_eq!(admit_handshake(15_708, 7_680), HandshakeHeap::Tight);
+    }
+
+    #[test]
+    fn below_the_floor_a_handshake_is_short() {
+        // Board 1, soak 0532: the storm and a handshake left 348 B.
+        assert_eq!(admit_handshake(348, 348), HandshakeHeap::Short);
+        assert_eq!(admit_handshake(HANDSHAKE_FLOOR_BYTES - 1, 64 * 1024), HandshakeHeap::Short);
+        // Enough in total, nothing as large as one record buffer.
+        assert_eq!(admit_handshake(40 * 1024, FLOOR_BLOCK_BYTES - 1), HandshakeHeap::Short);
+    }
+
+    #[test]
+    fn the_floor_is_below_the_reserve_and_above_a_handshakes_draw() {
+        assert!(HANDSHAKE_FLOOR_BYTES < HANDSHAKE_RESERVE_BYTES);
+        assert!(FLOOR_BLOCK_BYTES < LARGEST_BLOCK_MIN_BYTES);
+        // QEMU rjlb (ead4d92): a new session's handshake and first request drew
+        // 37,048 -> 25,112 B; the OUT record buffer is 2,048 + 341 B.
+        assert!(HANDSHAKE_FLOOR_BYTES >= 37_048 - 25_112);
+        assert!(FLOOR_BLOCK_BYTES >= 2_048 + 341);
+    }
+
+    #[test]
+    fn the_reaper_sheds_exactly_where_admission_stops_being_comfortable() {
         for (free, largest) in [(0, 0), (HANDSHAKE_RESERVE_BYTES - 1, 64 * 1024), (HANDSHAKE_RESERVE_BYTES, 64 * 1024), (40 * 1024, 4 * 1024)] {
-            assert_eq!(reap_capacity(8, 5, free, largest) == 8, admit_handshake(free, largest), "{free} {largest}");
+            assert_eq!(
+                reap_capacity(8, 5, free, largest) == 8,
+                admit_handshake(free, largest) == HandshakeHeap::Comfortable,
+                "{free} {largest}"
+            );
         }
     }
 

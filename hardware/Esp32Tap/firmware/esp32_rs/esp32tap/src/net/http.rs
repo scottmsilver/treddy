@@ -1146,16 +1146,17 @@ fn sessions(
     n
 }
 
-/// Whether the new session on `fd` may start its handshake (bd 2ge4): heap
-/// for it (`conn::admit_handshake`), else ONE session shed for it
-/// (`conn::shed_for_handshake`: doomed, or an idle REST lane, never a /ws or a
-/// stop lane) whose TLS state is freed at once, and the heap checked again.
-/// Refused otherwise, before anything is allocated: the client sees the
-/// connection close and retries, instead of a handshake that fails part-way
-/// after taking the heap Wi-Fi and the other sessions needed.
+/// Whether the new session on `fd` may start its handshake (bd 2ge4). Short
+/// of the comfortable reserve (`conn::admit_handshake`), ONE session is shed
+/// for it first (`conn::shed_for_handshake`: doomed, or an idle REST lane,
+/// never a /ws or a stop lane) and its TLS state freed at once. Only if the
+/// heap is then still below the floor is the connection refused, before
+/// anything is allocated: the client sees it close and retries, instead of a
+/// handshake that fails part-way after taking the heap Wi-Fi and the other
+/// sessions needed.
 fn admit_new_session(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> bool {
     let (mut free, mut largest) = tls_heap();
-    if conn::admit_handshake(free, largest) {
+    if conn::admit_handshake(free, largest) == conn::HandshakeHeap::Comfortable {
         return true;
     }
     let mut fds = [0 as core::ffi::c_int; MAX_SESSIONS];
@@ -1177,10 +1178,10 @@ fn admit_new_session(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> bool {
                 before,
                 free
             );
-            if conn::admit_handshake(free, largest) {
-                return true;
-            }
         }
+    }
+    if conn::admit_handshake(free, largest) != conn::HandshakeHeap::Short {
+        return true;
     }
     crate::logw!(
         "tls: handshake refused: short of heap (fd {}, heap free {} B, largest block {} B)",

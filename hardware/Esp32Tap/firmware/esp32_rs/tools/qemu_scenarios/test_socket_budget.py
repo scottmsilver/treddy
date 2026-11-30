@@ -549,3 +549,42 @@ def test_short_of_heap_admission_itself_sheds_an_idle_rest_lane_and_frees_it_at_
         frames = ws.collect(2.5)
         assert any(f.get("type") == "status" for f in frames), f"the /ws was shed: {frames}"
         s.cmd_ok("QT heap_release", timeout=20)
+
+
+# ---------------------------------------------------------------------------
+# Bead q0ho: a refused connection's descriptor is closed exactly once.
+#
+# IDF v5.5.4: when open_fn fails, httpd_sess_new deletes the session, which
+# close()s the fd (httpd_sess.c:216-222 -> httpd_sess_delete), and then
+# httpd_accept_conn's exit path close()s the same fd number again
+# (httpd_main.c:136-138). lwIP hands out the lowest free descriptor, so a
+# socket another task opened in between is the one the second close kills.
+# `QT fdsteal` opens that socket from the DISCONNECTED event, between the two.
+# ---------------------------------------------------------------------------
+
+
+def test_a_refused_connection_never_closes_another_tasks_socket(qemu):
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    with wsc.WsClient(s) as ws:
+        line = s.cmd_ok(f"QT heap_leave {13 * 1024}", timeout=30)
+        assert int(re.search(r"free=(\d+)", line).group(1)) < 15 * 1024, line
+        s.cmd_ok("QT fdsteal arm", timeout=20)
+        mark = s.line_count()
+        try:
+            t = tls_session(s, timeout=15)
+            with contextlib.closing(t):
+                call(t, "GET", "/api/status")
+        except (OSError, ConnectionError):
+            pass
+        s.wait_log(SHORT_OF_HEAP_REFUSED, timeout=10, since_line=mark)
+        s.cmd_ok("QT heap_release", timeout=20)
+        check = s.cmd_ok("QT fdsteal check", timeout=20)
+        print(f"q0ho {check}")
+        m = re.search(r"dropped=(-?\d+) stolen=(-?\d+) alive=(\d)", check)
+        assert m and int(m.group(2)) >= 0, f"the disconnect hook never ran: {check}"
+        assert m.group(3) == "1", f"the refused connection's second close took another socket: {check}"
+        # The server itself is unharmed.
+        frames = ws.collect(2.5)
+        assert any(f.get("type") == "status" for f in frames), f"the /ws stopped: {frames}"
+    assert httpc.request(s, "GET", "/api/status", None, 20)[0] == 200

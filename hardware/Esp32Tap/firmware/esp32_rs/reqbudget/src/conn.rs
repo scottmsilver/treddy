@@ -81,8 +81,8 @@ pub const PHASE_BUDGET_US: i64 = 3_000_000;
 /// The TLS handshake's end-to-end budget, in microseconds.
 ///
 /// The handshake is a phase like any other, with one difference: once the
-/// server's flight is out its waits tolerate silence for the whole budget
-/// ([`HANDSHAKE_SILENCE_US`], bd 5mue).
+/// peer has sent any byte its waits tolerate silence for the whole budget
+/// ([`handshake_silence_us`], bd 5mue).
 pub const HANDSHAKE_BUDGET_US: i64 = PHASE_BUDGET_US;
 
 /// A gap of at least this long between two calls on one session starts a new
@@ -197,9 +197,8 @@ pub fn wait_ms(now: i64, deadline: i64) -> Option<i32> {
     wait_ms_within(now, deadline, SILENCE_US)
 }
 
-/// The longest silence tolerated inside the TLS handshake once the server
-/// has sent its flight: the whole budget (bd 5mue). Before the server has
-/// sent anything (no ClientHello, or part of one) it is [`SILENCE_US`].
+/// The longest silence tolerated inside the TLS handshake once it is under
+/// way: the whole budget (bd 5mue). See [`handshake_silence_us`].
 ///
 /// Not [`SILENCE_US`]. The handshake's waits begin as soon as OUR flight is
 /// handed to lwIP, not when the client has it: Nagle, Wi-Fi power save and a
@@ -210,6 +209,28 @@ pub fn wait_ms(now: i64, deadline: i64) -> Option<i32> {
 /// trickling to hold the worker this long; a silent one may now too, and no
 /// longer.
 pub const HANDSHAKE_SILENCE_US: i64 = HANDSHAKE_BUDGET_US;
+
+/// The silence one handshake wait may last, given whether the peer has sent
+/// any byte of the handshake yet (`underway`).
+///
+/// A peer that has sent NOTHING gets one [`SILENCE_US`]: a client sends its
+/// ClientHello the moment it connects, so one still silent a second later is
+/// an idle socket or a scanner, and N of them cost the worker N seconds.
+///
+/// ONCE IT HAS SPOKEN, [`HANDSHAKE_SILENCE_US`], including in the middle of
+/// its ClientHello. A ClientHello larger than one segment (a post-quantum key
+/// share is ~1.2 KB on its own) whose second segment is lost reaches the
+/// device only at the client's retransmission, and gating the patience on the
+/// SERVER's flight instead refused that live client at 1 s. Gating on the
+/// flight buys nothing against a hostile peer: a complete ClientHello is
+/// trivial to send and earns the same budget, and a dribbler already held it.
+pub const fn handshake_silence_us(underway: bool) -> i64 {
+    if underway {
+        HANDSHAKE_SILENCE_US
+    } else {
+        SILENCE_US
+    }
+}
 
 /// [`wait_ms`] with an explicit silence bound: the handshake's is
 /// [`HANDSHAKE_SILENCE_US`].
@@ -402,6 +423,17 @@ mod tests {
         assert_eq!(wait_ms_within(deadline, deadline, HANDSHAKE_SILENCE_US), None);
         // Every other phase keeps the 1 s silence.
         assert_eq!(wait_ms(0, PHASE_BUDGET_US), Some(1000));
+    }
+
+    #[test]
+    fn a_handshake_peer_that_never_spoke_gets_one_silence_and_one_that_did_the_budget() {
+        assert_eq!(handshake_silence_us(false), SILENCE_US);
+        assert_eq!(handshake_silence_us(true), HANDSHAKE_SILENCE_US);
+        // A ClientHello whose second segment is 1.3 s late is waited for.
+        let deadline = HANDSHAKE_BUDGET_US;
+        assert_eq!(wait_ms_within(100_000, deadline, handshake_silence_us(true)), Some(2_900));
+        assert_eq!(wait_ms_within(100_000, deadline, handshake_silence_us(false)), Some(1_000));
+        assert!(handshake_silence_us(true) <= HANDSHAKE_BUDGET_US);
     }
 
     extern crate std;

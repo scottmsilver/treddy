@@ -367,13 +367,12 @@ enum Waited {
 /// Wait until `fd` is ready for `events`, for at most one silence and never
 /// past `deadline`.
 fn wait(fd: core::ffi::c_int, events: u32, deadline: i64) -> Waited {
-    // Inside the handshake, ONCE OUR FLIGHT IS OUT, a quiet client may be
-    // waiting on bytes still in transit (`conn::HANDSHAKE_SILENCE_US`, bd
-    // 5mue). Before that (nothing, or part of a ClientHello) it is the 1 s.
-    let silence = if HANDSHAKING.load(Ordering::Relaxed) && HS_FLIGHT_SENT.load(Ordering::Relaxed) {
-        conn::HANDSHAKE_SILENCE_US
-    } else {
-        conn::SILENCE_US
+    // Inside the handshake, ONCE THE PEER HAS SPOKEN, a quiet wait is bytes
+    // still in transit, not a silent client (`conn::handshake_silence_us`,
+    // bd 5mue). A peer that has sent nothing gets the 1 s.
+    let silence = match HANDSHAKING.load(Ordering::Relaxed) {
+        true => conn::handshake_silence_us(HS_UNDERWAY.load(Ordering::Relaxed)),
+        false => conn::SILENCE_US,
     };
     let Some(ms) = conn::wait_ms_within(now_us(), deadline, silence) else {
         return Waited::Timeout(Timeout::Expired);
@@ -500,8 +499,8 @@ fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
                 Dir::Send(p) => sys::lwip_send(fd, p, len, sys::MSG_DONTWAIT as i32),
             }
         };
-        if n > 0 && matches!(dir, Dir::Send(_)) {
-            HS_FLIGHT_SENT.store(true, Ordering::Relaxed);
+        if n > 0 {
+            HS_UNDERWAY.store(true, Ordering::Relaxed);
         }
         if n >= 0 {
             // A count, or 0 = the peer closed (mbedtls reads that as EOF).
@@ -531,14 +530,14 @@ fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
     }
 }
 
-/// Arm the transport callbacks for one esp-tls call bounded by `deadline`.
 /// Whether the httpd task is inside a TLS handshake (`open_impl`), and
-/// whether that handshake has written any of the server's flight yet: from
-/// then on its waits on the client use [`conn::HANDSHAKE_SILENCE_US`].
+/// whether that handshake has moved any byte yet (the peer's ClientHello
+/// begun): from then on its waits use [`conn::handshake_silence_us`].
 /// Httpd task only.
 static HANDSHAKING: AtomicBool = AtomicBool::new(false);
-static HS_FLIGHT_SENT: AtomicBool = AtomicBool::new(false);
+static HS_UNDERWAY: AtomicBool = AtomicBool::new(false);
 
+/// Arm the transport callbacks for one esp-tls call bounded by `deadline`.
 fn arm(deadline: i64) {
     *lock(&IO_DEADLINE) = deadline;
     IO_OUTCOME.store(OUT_NONE, Ordering::Relaxed);
@@ -604,7 +603,7 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
         arm(now_us().saturating_add(conn::HANDSHAKE_BUDGET_US));
         // One call runs the whole handshake: the callbacks wait, so mbedtls
         // only ever stops at the end or on an error.
-        HS_FLIGHT_SENT.store(false, Ordering::Relaxed);
+        HS_UNDERWAY.store(false, Ordering::Relaxed);
         HANDSHAKING.store(true, Ordering::Relaxed);
         // SAFETY: `tls` was initialised above and is used by this task only.
         let rc = unsafe { sys::esp_tls_server_session_continue_async(tls) };
@@ -612,6 +611,8 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
         hs_rc = rc;
         match (rc, IO_OUTCOME.load(Ordering::Relaxed)) {
             (0, _) => None,
+            // Silence ends a handshake wait only before the peer's first
+            // byte (`conn::handshake_silence_us`): this peer never spoke.
             (_, OUT_SILENCE) => Some("client silent"),
             (_, OUT_EXPIRED) => Some("over budget"),
             (_, OUT_FAILED) => Some("socket closed"),

@@ -211,6 +211,8 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
     loop {
         crate::tasks::delay_ms(CHECK_MS);
         let now = ctx.clock.now();
+        #[cfg(feature = "net")]
+        crate::net::heap::idle_tick((now.get() / 1_000_000) as u32);
         let Some((tier, quiet)) = stale(now) else {
             idle_since = None;
             refused = None;

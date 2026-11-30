@@ -370,3 +370,33 @@ CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
 # this needs. Anti-rollback (secure_version) is NOT enabled: it needs eFuses
 # burned, which is irreversible and out of scope for this package.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# --- TLS heap per handshake and per write (bead rjlb) -----------------------
+# Board 1 has no PSRAM, and heap, not the session table, is what refuses a Stop
+# on a new connection. Three keys, each cutting a transient that a handshake
+# or a write pays; none changes what a session holds at rest.
+#
+# OUT 4096 -> 2048. Under DYNAMIC_BUFFER every mbedtls_ssl_write and every
+# server handshake flight allocates a whole OUT buffer (content + 341 B), so
+# this is 2,048 B off each: the "alloc(4437 bytes) failed" board 1 and QEMU hit
+# becomes 2,389. Nothing this device sends needs a larger record: its own
+# Certificate message is one 510 B cert, the coach's ClientHello is a few
+# hundred bytes, and esp_mbedtls_write splits a large body into OUT-sized
+# records itself (a 50 KB list is 25 records instead of 13, ~29 B overhead
+# each). IN stays 16384: OkHttp/Conscrypt never negotiate a max fragment
+# length, and Google's records to the coach are full-size.
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=2048
+#
+# Keep only a digest of the peer certificate once the handshake has verified
+# it (IDF: "about 4kB of heap"). Only the coach's client session has a peer
+# chain, and nothing reads it after the handshake: esp-tls checks
+# mbedtls_ssl_get_verify_result, and the firmware never calls get_peer_cert.
+# CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE is not set
+#
+# Fixed-point ECP tables in FLASH. Off, every multiplication by the P-256
+# generator (the ECDHE key share and the ECDSA signature, both in every server
+# handshake) builds a ~2 KB comb table on the heap and frees it; on, the table
+# is a const in flash and those two steps run 3-4x faster, so a Stop on a new
+# connection is admitted sooner too. Costs flash (IDF: up to 29 KB with every
+# curve).
+CONFIG_MBEDTLS_ECP_FIXED_POINT_OPTIM=y

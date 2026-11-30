@@ -107,6 +107,9 @@ QEMU_UNSAFE = {
     "net/http.rs": 111,  # +3 (integration): the internal free-heap and largest-block reads in reap_idle (heap as capacity)
     "net/api.rs": 51,  # +1: respond() reads req->method to push after a state change (WP-B)
     "net/store.rs": 7,
+    # bead rjlb: boot and idle heap marks (three IDF heap accessors) and the
+    # NimBLE msys pool walk (os_mempool_info_get_next).
+    "net/heap.rs": 9,
     # WP-E: starting lwIP's SNTP client (one block, three IDF calls). Reading
     # the clock is `std::time`, so there is no other FFI in the file.
     "net/time.rs": 5,

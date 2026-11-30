@@ -33,7 +33,6 @@ import json
 import re
 import secrets
 import socket
-import ssl
 import sys
 import time
 from pathlib import Path
@@ -185,16 +184,9 @@ def test_every_route_refuses_without_the_token(qemu):
 
 
 def drain(ws, seconds: float) -> None:
-    """Read and discard raw bytes so the device never sees a stalled /ws (see
-    test_stop_and_lease.py: parsing frames with a short timeout desyncs)."""
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        ws.tls.settimeout(max(0.05, end - time.monotonic()))
-        try:
-            if not ws.tls.recv(4096):
-                raise AssertionError("the device closed the app's /ws")
-        except (socket.timeout, ssl.SSLError):
-            pass
+    """Discard frames for `seconds`; the client's reader answers the device's
+    PINGs meanwhile, as the app's does."""
+    ws.pump(seconds)
 
 
 def program(name, speed=2.0):

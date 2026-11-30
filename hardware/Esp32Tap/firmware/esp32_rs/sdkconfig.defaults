@@ -404,12 +404,3 @@ CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=2048
 # curve).
 CONFIG_MBEDTLS_ECP_FIXED_POINT_OPTIM=y
 
-# --- IRAM back to the heap (integration, measured safe by the heap2 agent) ---
-# On the S3 IRAM and the heap share one SRAM. FreeRTOS's non-ISR functions
-# (~10.1 KB) and the ring buffer's (~1.3 KB) run from flash: the ISR-safe ones
-# stay in IRAM (CONFIG_FREERTOS_PLACE_ISR_FUNCTIONS_INTO_FLASH stays off), so
-# nothing that runs while the flash cache is disabled calls into flash.
-# tools/check_flash_pace.py and the QEMU gates (flash erases under load) hold
-# it. The BLE controller is deliberately NOT moved to flash.
-CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
-CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y

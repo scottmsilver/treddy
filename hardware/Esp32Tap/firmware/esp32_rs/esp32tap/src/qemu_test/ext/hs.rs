@@ -82,13 +82,13 @@ unsafe extern "C" fn on_disconnected(
     a.sin_family = sys::AF_INET as sys::sa_family_t;
     let bound = fd >= 0
         && sys::lwip_bind(fd, &a as *const _ as *const sys::sockaddr, core::mem::size_of::<sys::sockaddr_in>() as sys::socklen_t) == 0;
+    // Port 0: the bind failed, which is what the double close looks like
+    // when it lands between `socket` and `bind`. Recorded, never closed here
+    // (the descriptor may already be someone else's); `check` reports it
+    // as not alive and leaves it alone.
     let port = if bound { local_port(fd) } else { 0 };
-    if fd >= 0 && port == 0 {
-        // Not identifiable, so not kept: `check` reports port=0.
-        sys::lwip_close(fd);
-    }
     STEAL_PORT.store(port, Ordering::Release);
-    STEAL_FD.store(if port == 0 { -1 } else { fd }, Ordering::Release);
+    STEAL_FD.store(fd, Ordering::Release);
 }
 
 fn fdsteal(args: &str) {

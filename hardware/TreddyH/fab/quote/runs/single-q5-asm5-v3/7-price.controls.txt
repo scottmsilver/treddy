@@ -1,0 +1,101 @@
+A |  | text-decoration-none no-underline inline-block cursor-pointe | Coupons |  | 1096,-739 69x16
+I |  | iconfont icon-coupon text-16 leading-[1] align-text-bottom |  |  | 1096,-739 16x16
+A |  | text-decoration-none no-underline inline-block cursor-pointe | Download APP |  | 1185,-740 102x17
+I |  | iconfont icon-download text-16 leading-[1] align-text-bottom |  |  | 1185,-739 16x16
+I |  | iconfont icon-down text-16 |  |  | 1364,-740 16x16
+A |  | mr-[24px] no-underline sm:text-24 | JLCPCB |  | 20,7 145x46
+I |  | iconfont icon-logo text-32 text-primary sm:text-24 |  |  | 20,13 145x32
+I |  | iconfont icon-more-nav text-12 |  |  | 189,21 14x17
+A |  | no-underline hover-nav-item_mark text-16 text-222222 | Capabilities |  | 303,18 87x23
+I |  | iconfont icon-down text-14 |  |  | 488,20 14x20
+I |  | iconfont icon-down text-14 |  |  | 609,20 14x20
+A |  | no-underline |  |  | 1124,23 24x20
+I |  | iconfont icon-shopping text-24 text-[#444] |  |  | 1124,17 24x24
+A |  | no-underline inline-flex items-center px-12 h-[34px] border- | Order Now |  | 1168,12 98x34
+I |  | iconfont icon-down text-12 ml-2 sm:hidden |  |  | 1368,23 12x13
+DIV | tab-SmtPcb | el-tabs__item is-top | PCB |  | 20,-599 61x40
+DIV | tab-SmtBill | el-tabs__item is-top | Bill of Materials |  | 81,-599 182x40
+DIV | tab-SmtCompnent | el-tabs__item is-top | Component Placements |  | 262,-599 246x40
+DIV | tab-SmtQuote | el-tabs__item is-top is-active | Quote & Order |  | 508,-599 144x40
+I |  | el-icon-question cursor ml5 el-popover__reference |  |  | 192,-252 14x14
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 190,86 16x16
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 148,123 16x16
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 163,161 16x16
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 214,234 16x16
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 131,294 16x16
+LABEL |  | el-radio line-label is-checked | 3 - 4 days |  | 124,371 454x20
+INPUT |  | el-radio__original | 72 |  | 124,372 14x16
+LABEL |  | el-radio line-label | 2 - 3 days |  | 124,399 454x20
+INPUT |  | el-radio__original | 48 |  | 124,400 14x16
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 1090,-466 16x16
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 1174,-429 16x16
+INPUT |  | el-input__inner |  |  | 1040,-395 320x32
+I |  | el-input__icon el-icon-arrow-down |  |  | 1330,-387 25x14
+I |  | iconfont icon-edit mr-6 text-14 text-[#bbbbbb] |  |  | 1091,-337 14x20
+BUTTON |  | el-button save-to-cart el-button--primary | SAVE TO CART | disabled | 1040,-307 320x50
+A |  | help-link | the Terms and Conditions of JLCPCB assembly Service. |  | 1054,-235 296x40
+I |  | iconfont text-20 mr-4 icon-chat |  |  | 20,622 20x29
+A |  | no-underline flex | Email Us > |  | 607,622 228x34
+I |  | iconfont text-24 mr-4 icon-messagenv |  |  | 607,622 24x34
+I |  | iconfont icon-email mx-[-1px] select-none |  |  | 748,672 16x16
+A |  | no-underline flex | Help Center > |  | 1152,622 228x34
+I |  | iconfont text-24 mr-4 icon-a-Group265 |  |  | 1152,622 24x34
+A |  | text-white no-underline hover:underline cursor-pointer opaci | FR-4 PCBs |  | 20,829 65x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Flexible PCBs |  | 20,863 86x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Metal Core PCBs |  | 20,897 108x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | High-Frequency PCBs |  | 20,931 141x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | PCBA Service |  | 20,965 86x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | PCB Layout |  | 20,999 75x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | SMT Stencil |  | 20,1033 75x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Flex Heater |  | 20,1067 74x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Help Center |  | 280,829 78x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Contact Us |  | 280,863 71x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Community |  | 280,897 77x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Shipping Guide |  | 280,931 101x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Payment Methods |  | 280,965 120x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | How to Order |  | 280,999 89x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | How to Track |  | 280,1033 85x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | After-Sales Service |  | 280,1067 121x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Blog |  | 280,1101 30x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | About Us |  | 521,829 60x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Quality Assurance |  | 521,863 118x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | How We Work |  | 521,897 92x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Certifications |  | 521,931 87x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Security |  | 521,965 53x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Environment |  | 521,999 84x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCAPI |  | 521,1033 42x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | News |  | 521,1067 36x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Cooperation |  | 521,1101 81x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | EasyEDA |  | 758,829 56x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCPCB |  | 758,863 46x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCDFM |  | 758,897 50x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | LCSC |  | 758,931 32x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | OSHWLAB |  | 758,965 67x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLC3DP |  | 953,829 46x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCCNC |  | 953,863 48x20
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCMC |  | 953,897 41x20
+I |  | iconfont text-white text-[35px] icon-logo |  |  | 1152,791 159x37
+A |  | no-underline flex w-[108px] mr-20 | Windows |  | 1152,907 108x33
+I |  | text-16 iconfont icon-Windows |  |  | 1163,912 16x23
+A |  | no-underline flex w-80 | MAC |  | 1280,907 80x33
+I |  | text-16 iconfont icon-MAC |  |  | 1291,912 16x23
+A |  | no-underline flex w-[108px] mr-20 | Android |  | 1152,955 108x33
+I |  | text-16 iconfont icon-android |  |  | 1163,960 16x23
+A |  | no-underline flex w-80 | IOS |  | 1280,955 80x33
+I |  | text-16 iconfont icon-ios |  |  | 1291,960 16x23
+A |  | no-underline |  |  | 1152,1063 28x20
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1152,1053 28x29
+A |  | no-underline |  |  | 1180,1063 40x20
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1192,1053 28x29
+A |  | no-underline |  |  | 1220,1063 40x20
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1232,1053 28x29
+A |  | no-underline |  |  | 1260,1063 40x20
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1272,1053 28x29
+A |  | no-underline |  |  | 1300,1063 40x20
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1312,1053 28x29
+A |  | no-underline |  |  | 1340,1063 40x20
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1352,1053 28x29
+A |  | text-999999 no-underline hover:underline | Privacy Policy |  | 522,1186 76x17
+A |  | text-999999 no-underline hover:underline | Terms & Conditions |  | 628,1186 110x17
+A |  | text-999999 no-underline hover:underline | Cookies Policy |  | 768,1186 80x17
+A |  | text-999999 no-underline hover:underline | Do Not Sell or Share My Personal Information |  | 878,1186 257x17

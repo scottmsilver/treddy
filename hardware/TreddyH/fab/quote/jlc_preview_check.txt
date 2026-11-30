@@ -1,0 +1,19 @@
+D8    top    OK        JLC dot in the direction of pad 1 (-6 deg)
+J1    top    OK        JLC dot in the direction of pad 1 (+12 deg)
+J2    top    OK        JLC dot in the direction of pad 1 (+37 deg)
+LED1  top    OK        JLC minus in the direction of pad 1 (-4 deg)
+LED2  top    OK        JLC minus in the direction of pad 1 (-3 deg)
+Q1    top    OK        JLC dot in the direction of pad 1 (-3 deg)
+U6    top    OK        JLC dot in the direction of pad 1 (-1 deg)
+U7    top    OK        JLC dot in the direction of pad 1 (+33 deg)
+D1    bottom OK        JLC minus in the direction of pad 1 (-1 deg)
+D3    bottom OK        JLC minus in the direction of pad 1 (+0 deg)
+J3    bottom UNCHECKED no JLC mark
+Q2    bottom OK        JLC dot in the direction of pad 1 (+10 deg)
+U1    bottom OK        JLC dot in the direction of pad 1 (+3 deg)
+U2    bottom OK        JLC dot in the direction of pad 1 (+1 deg)
+U3    bottom OK        JLC dot in the direction of pad 1 (+6 deg)
+U4    bottom OK        JLC dot in the direction of pad 1 (+11 deg)
+check by eye (JLC draws no readable mark): J3 LED1 LED2; measure J1, J2 and J3 against their pads
+*pending: none
+PASS: 0 checklist parts not OK

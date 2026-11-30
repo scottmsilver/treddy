@@ -1,0 +1,332 @@
+https://cart.jlcpcb.com/smt-order/?pcbFileNo=3639b8c2594744d99d476e2473191aa4
+
+24-hour PCB production. Fast Delivery to United States.
+ Coupons
+ Download APP
+USD 
+JLCPCB
+Services
+Capabilities
+Support 
+About Us 
+0
+Order Now
+My Account 
+Treddy-gerbers 
+Automatically saved, last updated on 30 November, 11:42
+PCB
+Bill of Materials
+Component Placements
+Quote & Order
+°
+2D
+2D
+3D
+Simplify Model
+TopBottom
+Select all top parts
+Select all bottom parts
+X: 51.46mm
+Y: 17.3mm
+Bottom Designator	JLCPCB Part #	Comment	Footprint
+C1
+	
+C12891
+	
+22uF/25VX5R1206
+	
+C_1206_3216Metric
+
+
+C2
+	
+C15850
+	
+10uF/25VX5R0805
+	
+C_0805_2012Metric
+
+
+C6
+	
+C96123
+	
+47uF/10VX5R1206
+	
+C_1206_3216Metric
+
+
+C8
+	
+C96446
+	
+10uF/25VX5R0603
+	
+C_0603_1608Metric
+
+
+C10
+	
+C52923
+	
+1uF/25VX5R0402
+	
+C_0402_1005Metric
+
+
+C18,C19
+	
+C113780
+	
+1nF/50VC0G0402
+	
+C_0402_1005Metric
+
+
+C4,C5,C9,C11,C17
+	
+C307331
+	
+100nF
+	
+C_0402_1005Metric
+
+
+C24
+	
+C106862
+	
+33nF/50VX7R0402
+	
+C_0402_1005Metric
+
+
+D1
+	
+C41029
+	
+DSK34
+	
+D_SOD-123F
+
+
+D3
+	
+C207254
+	
+SMF10A
+	
+D_SOD-123F
+
+
+F1
+	
+C99563
+	
+1206L075THYR
+	
+Fuse_1206_3216Metric
+
+
+J3
+	
+C530612
+	
+TYPE-C-31-M-22
+	
+USB_C_Receptacle_HRO_TYPE-C-31-M-22
+
+
+L1
+	
+C7423318
+	
+2.2uHFTC303020D2R2MBCA
+	
+L_Changjiang_FTC303020D
+
+
+Q2
+	
+C190607
+	
+2N7002W
+	
+SOT-323_SC-70
+
+
+R1
+	
+C25792
+	
+47k
+	
+R_0402_1005Metric
+
+
+R2
+	
+C25756
+	
+15k
+	
+R_0402_1005Metric
+
+
+R4,R5
+	
+C25905
+	
+5.1k
+	
+R_0402_1005Metric
+
+
+R7,R8,R13,R18,R20,R29,R30,R31
+	
+C25744
+	
+10k
+	
+R_0402_1005Metric
+
+
+R15,R16
+	
+C25092
+	
+22R
+	
+R_0402_1005Metric
+
+
+R17
+	
+C25755
+	
+150k
+	
+R_0402_1005Metric
+
+
+R19
+	
+C270623
+	
+255k
+	
+R_0402_1005Metric
+
+
+R33
+	
+C26083
+	
+1M
+	
+R_0402_1005Metric
+
+
+SW1,SW2
+	
+C231329
+	
+B3U-1000P
+	
+SW_SPST_B3U-1000P
+
+
+U1
+	
+C2980299
+	
+ESP32-S3-MINI-1U-N8
+	
+ESP32-S3-MINI-1U
+
+
+U2
+	
+C3200405
+	
+TPS62933DRLR
+	
+SOT-583-8
+
+
+U3
+	
+C15999
+	
+USBLC6-2P6
+	
+SOT-666
+
+
+U4
+	
+C33002
+	
+TPS3700DDCR
+	
+SOT-23-6
+NEXT
+Online Chat >
+Chat with our live agent for fast reply.
+Mon-Fri: 24 hours, Sat: 9am-6pm, GMT+8
+Email Us >
+Contact us at supportjlcpcb.com
+Typically reply within hours.
+Help Center >
+Get instant answers.
+24/7 Available.
+PCB Service
+FR-4 PCBs
+Flexible PCBs
+Metal Core PCBs
+High-Frequency PCBs
+PCBA Service
+PCB Layout
+SMT Stencil
+Flex Heater
+Support
+Help Center
+Contact Us
+Community
+Shipping Guide
+Payment Methods
+How to Order
+How to Track
+After-Sales Service
+Blog
+Company
+About Us
+Quality Assurance
+How We Work
+Certifications
+Security
+Environment
+JLCAPI
+News
+Cooperation
+Electronics
+EasyEDA
+JLCPCB
+JLCDFM
+LCSC
+OSHWLAB
+Mechanical
+JLC3DP
+JLCCNC
+JLCMC
+Order on JLCONE Desktop, Save $1–$20 Every Time
+Windows
+MAC
+Android
+IOS
+CONNECT WITH US
+© 2026 JLCPCB.COM All Rights Reserved.
+Privacy Policy
+Terms & Conditions
+Cookies Policy
+Do Not Sell or Share My Personal Information

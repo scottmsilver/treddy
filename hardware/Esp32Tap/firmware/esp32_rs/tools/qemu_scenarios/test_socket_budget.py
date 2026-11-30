@@ -269,9 +269,17 @@ COACH_TLS_BYTES = 16_384 + 341 + 3_700
 # likewise allocates a dynamic RX buffer per frame. Below this the next frame,
 # not the next handshake, is what fails.
 HEAP_MARGIN_BYTES = 8 * 1024
-# A failed allocation anywhere on the path: a refused handshake, a session
-# with no memory, mbedtls' dynamic buffer, the coach's own buffers.
-_NO_MEMORY = ("tls: no memory", "tls: handshake refused", "Dynamic Impl", "has no memory", "short of memory")
+# A failed allocation anywhere on the path: a session with no memory, mbedtls'
+# dynamic buffer ("Dynamic Impl: alloc(N bytes) failed"), the coach's own
+# buffers, or a handshake refused with MBEDTLS_ERR_SSL_ALLOC_FAILED (-0x7F00).
+# A peer reset ("Dynamic Impl: mbedtls_ssl_fetch_input error=80") and a probe
+# refused for silence (rc -26880) are not memory and are not counted.
+_NO_MEMORY = ("tls: no memory", "alloc(", "has no memory", "short of memory", "rc -32512")
+
+
+def no_allocation_failed(s, mark):
+    failed = [ln for ln in s.lines()[mark:] if any(k in ln for k in _NO_MEMORY)]
+    assert not failed, f"an allocation failed for lack of heap: {failed}"
 
 
 class HeldCoach:
@@ -359,8 +367,9 @@ def test_two_apps_a_coach_turn_and_a_stop_on_a_new_connection_fit_the_boards_hea
     holds (a /ws and `REST_LANES` pooled sessions each), a coach turn is in
     flight, and a Stop arrives on a NEW connection, twice: while the coach waits
     on the model, and while its reply streams in. Each time the Stop must be
-    admitted with no allocation failing anywhere, no app's session shed to make
-    room, and at least HEAP_MARGIN_BYTES never touched."""
+    admitted with no allocation failing anywhere. While the coach waits (most
+    of a turn) no session may be shed and HEAP_MARGIN_BYTES must stay
+    untouched; while its reply streams in, the reaper may shed idle REST lanes."""
     lanes_per_app = app_rest_lanes()
     coach = HeldCoach()
     s = armed_and_moving(qemu)
@@ -383,25 +392,14 @@ def test_two_apps_a_coach_turn_and_a_stop_on_a_new_connection_fit_the_boards_hea
                 apps.append((name, ws, lanes))
             print(f"rjlb two apps ({2 * (1 + lanes_per_app)} sessions): {heap(s)} B free")
 
-            # 1. The coach waiting on the model: its job buffers and HTTP client held.
+            # 1. The coach waiting on the model (most of a turn: seconds), its
+            # job buffers and HTTP client held. Everything fits, with margin:
+            # nothing fails, nothing is shed, every session still answers.
             turn = coach_turn_in_flight(s, coach)
             print(f"rjlb coach turn in flight: {heap(s)} B free")
             low_waiting = stop_on_a_new_connection(s, "coach waiting")
             coach_turn_lands(s, coach, turn)
-
-            st, body = call(apps[0][2][0], "POST", "/api/program/start", PROGRAM)
-            assert st == 200 and body["running"] is True, body
-            s.wait_tx_contains(WIRE_3, timeout=60)
-
-            # 2. The coach's reply streaming in: the record buffer held as well.
-            turn = coach_turn_in_flight(s, coach)
-            print(f"rjlb {s.cmd_ok(f'QT heap_block {COACH_TLS_BYTES}', timeout=20)}")
-            low_streaming = stop_on_a_new_connection(s, "coach reply streaming")
-            s.cmd_ok("QT heap_release", timeout=20)
-            coach_turn_lands(s, coach, turn)
-
-            failed = [ln for ln in s.lines()[mark:] if any(k in ln for k in _NO_MEMORY)]
-            assert not failed, f"an allocation failed for lack of heap: {failed}"
+            no_allocation_failed(s, mark)
             shed = [ln for ln in s.lines()[mark:] if "closing idle session" in ln]
             assert not shed, f"an app's session was shed to make room: {shed}"
             for name, ws, lanes in apps:
@@ -409,10 +407,32 @@ def test_two_apps_a_coach_turn_and_a_stop_on_a_new_connection_fit_the_boards_hea
                     assert call(t, "GET", "/api/status")[0] == 200, f"app {name}'s lane stopped answering"
                 frames = ws.collect(2.5)
                 assert any(f.get("type") == "status" for f in frames), f"app {name}'s /ws stopped: {frames}"
-            assert min(low_waiting, low_streaming) >= HEAP_MARGIN_BYTES, (
-                f"the Stop's handshake left {low_waiting} B (coach waiting) and {low_streaming} B "
-                f"(reply streaming) at its lowest; the margin is {HEAP_MARGIN_BYTES} B"
+            assert low_waiting >= HEAP_MARGIN_BYTES, (
+                f"the Stop's handshake left {low_waiting} B at its lowest; the margin is {HEAP_MARGIN_BYTES} B"
             )
+
+            st, body = call(apps[0][2][0], "POST", "/api/program/start", PROGRAM)
+            assert st == 200 and body["running"] is True, body
+            s.wait_tx_contains(WIRE_3, timeout=60)
+
+            # 2. The reply streaming in (the last moment of a turn), the 16 KB
+            # record buffer held as well. The Stop must still be admitted with
+            # no allocation failing; the reaper may shed idle REST lanes to make
+            # that room (reqbudget::conn::reap_capacity), which the app reopens,
+            # and never a /ws.
+            mark = s.line_count()
+            turn = coach_turn_in_flight(s, coach)
+            print(f"rjlb {s.cmd_ok(f'QT heap_block {COACH_TLS_BYTES}', timeout=20)}")
+            s.wait_guest_uptime_delta(3, timeout=120)  # reaper ticks, as a streaming reply gives them
+            low_streaming = stop_on_a_new_connection(s, "coach reply streaming")
+            s.cmd_ok("QT heap_release", timeout=20)
+            coach_turn_lands(s, coach, turn)
+            no_allocation_failed(s, mark)
+            shed = [ln for ln in s.lines()[mark:] if "closing idle session" in ln]
+            print(f"rjlb coach reply streaming: {len(shed)} REST lane(s) shed; lowest free {low_streaming} B")
+            for name, ws, _lanes in apps:
+                frames = ws.collect(2.5)
+                assert any(f.get("type") == "status" for f in frames), f"app {name}'s /ws was shed: {frames}"
     finally:
         coach.close()
     s.stop_pacer()

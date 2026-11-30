@@ -88,7 +88,7 @@ PRODUCTION_UNSAFE = {
 }
 # Test-image-only (feature = "qemu-test"), never flashed to a treadmill.
 QEMU_UNSAFE = {
-    "qemu_test/mod.rs": 6,
+    "qemu_test/mod.rs": 3,  # bd dwbn: qt_print via newlib printf (one line, was esp_rom_printf over four)
     "qemu_test/motor_tap.rs": 16,
     # One call: `esp_restart` behind the `QT reboot` verb. It exists so the
     # NVS-persistence claim can be PROVEN across a real SoC reset rather than

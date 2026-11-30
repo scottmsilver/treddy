@@ -63,11 +63,17 @@ pub fn entry_gap_held() -> bool {
 /// Raw console print with NO `ESP_LOG` decoration — the exact equivalent of
 /// the C++ shim's `std::printf`.
 ///
-/// `esp_rom_printf` goes straight out UART0, bypassing both the VFS (which is
-/// what makes Rust `println!` panic under esp-QEMU) and `ESP_LOG`'s
-/// timestamp/colour framing. That framing matters: the harness's
-/// `QTAUDIT (\d+) (.*)$` captures to end-of-line, so an ANSI colour reset
-/// suffix would corrupt every event text it compares.
+/// THROUGH NEWLIB'S `printf`, THE SAME LOCKED `stdout` EVERY LOG LINE TAKES
+/// (`esp_log_write` -> `vprintf`), so a shim line and a log line from another
+/// task can never land inside each other (bd dwbn). It used `esp_rom_printf`,
+/// which writes UART0 byte by byte with no lock: on two cores the bytes
+/// interleaved ("QTAUDIT 664 compleW (34558) httpd_ws: ...", "E (10083)
+/// opencoQTAUDIT 181 res.emac: ..."), so the harness lost whole lines — a
+/// QTSTATE reply that no longer parsed, a refusal line wait_log never matched.
+///
+/// No `ESP_LOG` framing either way: the harness's `QTAUDIT (\d+) (.*)$`
+/// captures to end-of-line, so a colour-reset suffix would corrupt every
+/// event text it compares. (Rust `println!` stays out: see `crate::log`.)
 pub fn qt_print(line: &str) {
     let mut bytes = [0u8; 257];
     let n = core::cmp::min(line.len(), 256);
@@ -78,10 +84,7 @@ pub fn qt_print(line: &str) {
     // literal "%s\n" format, so line content can never be interpreted as a
     // format string.
     unsafe {
-        esp_idf_sys::esp_rom_printf(
-            c"%s\n".as_ptr(),
-            bytes.as_ptr() as *const core::ffi::c_char,
-        );
+        esp_idf_sys::printf(c"%s\n".as_ptr(), bytes.as_ptr() as *const core::ffi::c_char);
     }
 }
 

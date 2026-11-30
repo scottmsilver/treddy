@@ -182,6 +182,8 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
                     while crate::CTX.clock.now().get() - t0 < ms as i64 * 1000 {
                         qt!("QTSPAM {} {}", n, SPAM_TEXT);
                         n += 1;
+                        // The shim task is WDT-subscribed and spams for seconds.
+                        crate::hal::wdt::feed();
                     }
                     qt!("QTOK spam lines={}", n);
                 }

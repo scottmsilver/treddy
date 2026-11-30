@@ -740,5 +740,10 @@ def test_shim_lines_and_log_lines_never_land_inside_each_other(qemu):
     print(f"dwbn: {n} shim lines printed, {len(intact)} intact; {probes} probes, {len(refused)} intact refusals; {len(mixed)} mixed")
     for ln in mixed[:10]:
         print(f"dwbn mixed: {ln!r}")
-    assert len(refused) > 0, "the httpd task logged nothing alongside the shim"
+    # Both tasks wrote DURING the spam: an intact refusal between the first and
+    # last intact shim line, or the check proved nothing (codex).
+    spam_at = [i for i, ln in enumerate(lines) if _SPAM.match(ln)]
+    overlap = [ln for ln in lines[spam_at[0]:spam_at[-1]] if ln.startswith("tls: handshake refused: ")] if spam_at else []
+    print(f"dwbn: {len(overlap)} intact refusals logged while the shim was printing")
+    assert overlap, "no refusal was logged while the shim printed: the two writers never overlapped"
     assert not mixed and len(intact) == n, f"{len(mixed)} lines carry another inside them; {len(intact)} of {n} shim lines intact"

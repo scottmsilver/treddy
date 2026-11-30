@@ -80,10 +80,9 @@ pub const PHASE_BUDGET_US: i64 = 3_000_000;
 
 /// The TLS handshake's end-to-end budget, in microseconds.
 ///
-/// The handshake is a phase like any other. A peer that goes silent is still
-/// dropped after one [`SILENCE_US`], exactly as the old
-/// `tls_handshake_timeout_ms = 500` did. This bounds the peer that never goes
-/// silent.
+/// The handshake is a phase like any other, with one difference: once the
+/// server's flight is out its waits tolerate silence for the whole budget
+/// ([`HANDSHAKE_SILENCE_US`], bd 5mue).
 pub const HANDSHAKE_BUDGET_US: i64 = PHASE_BUDGET_US;
 
 /// A gap of at least this long between two calls on one session starts a new
@@ -195,11 +194,31 @@ impl IoClock {
 /// How long the next wait may last, in whole milliseconds rounded up. `None`
 /// means the phase is already over and the call must not wait at all.
 pub fn wait_ms(now: i64, deadline: i64) -> Option<i32> {
+    wait_ms_within(now, deadline, SILENCE_US)
+}
+
+/// The longest silence tolerated inside the TLS handshake once the server
+/// has sent its flight: the whole budget (bd 5mue). Before the server has
+/// sent anything (no ClientHello, or part of one) it is [`SILENCE_US`].
+///
+/// Not [`SILENCE_US`]. The handshake's waits begin as soon as OUR flight is
+/// handed to lwIP, not when the client has it: Nagle, Wi-Fi power save and a
+/// retransmission all land inside that wait, and on board 1 about half of
+/// ship_check's fresh connections were refused "client silent" with the client
+/// alive (Python then saw close_notify before any response). The worker bound
+/// is unchanged: [`HANDSHAKE_BUDGET_US`] already allowed a handshake that keeps
+/// trickling to hold the worker this long; a silent one may now too, and no
+/// longer.
+pub const HANDSHAKE_SILENCE_US: i64 = HANDSHAKE_BUDGET_US;
+
+/// [`wait_ms`] with an explicit silence bound: the handshake's is
+/// [`HANDSHAKE_SILENCE_US`].
+pub fn wait_ms_within(now: i64, deadline: i64, silence_us: i64) -> Option<i32> {
     let left = deadline.saturating_sub(now);
     if left <= 0 {
         return None;
     }
-    let us = if left < SILENCE_US { left } else { SILENCE_US };
+    let us = if left < silence_us { left } else { silence_us };
     // Rounded UP: a wait that ended a fraction of a millisecond before the
     // deadline would come back, find nothing ready and wait again for 0 ms,
     // which is a spin on the one worker.
@@ -369,6 +388,22 @@ pub fn reap_capacity(table: usize, open: usize, free_heap: u32, largest_block: u
 
 #[cfg(test)]
 mod tests {
+
+    // --- the handshake's silence (bd 5mue) --------------------------------
+
+    #[test]
+    fn a_handshake_waits_out_a_late_client_flight_up_to_its_budget() {
+        // A live client 1.5 s late with its second flight: the handshake's
+        // wait reaches it instead of calling the client silent at 1 s.
+        let deadline = HANDSHAKE_BUDGET_US;
+        assert_eq!(wait_ms_within(0, deadline, HANDSHAKE_SILENCE_US), Some(3000));
+        assert_eq!(wait_ms_within(1_500_000, deadline, HANDSHAKE_SILENCE_US), Some(1500));
+        // Still bounded: nothing past the handshake's own budget.
+        assert_eq!(wait_ms_within(deadline, deadline, HANDSHAKE_SILENCE_US), None);
+        // Every other phase keeps the 1 s silence.
+        assert_eq!(wait_ms(0, PHASE_BUDGET_US), Some(1000));
+    }
+
     extern crate std;
     use super::*;
 

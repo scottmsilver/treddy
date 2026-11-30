@@ -82,6 +82,7 @@ run profmulti  env -C tools/qemu_scenarios python3 -m pytest test_profiles_multi
 run supervisor env -C tools/qemu_scenarios python3 -m pytest test_supervisor.py -q -n 2
 run sockbudget env -C tools/qemu_scenarios python3 -m pytest test_socket_budget.py -q
 run freshprobe env -C tools/qemu_scenarios python3 -m pytest test_fresh_probes.py -q
+run slowhs     env -C tools/qemu_scenarios python3 -m pytest test_slow_handshake.py -q -n 3
 run records    env -C tools/qemu_scenarios python3 -m pytest test_records.py -q -n 4
 # test_store_persistence.py was committed and passing and NOTHING RAN IT — the
 # same hole verify_harness_copy.py and check_log_contract.sh were in. It is the

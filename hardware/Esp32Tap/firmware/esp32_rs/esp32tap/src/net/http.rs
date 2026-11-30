@@ -89,7 +89,7 @@ use crate::context::lock;
 use crate::net::tls::Identity;
 use esp_idf_sys as sys;
 use reqbudget::conn::{self, Io, IoClock, Timeout, WsLiveness};
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// Banner served at `/`. Byte-identical to what `python/server.py` returns, so
@@ -367,7 +367,15 @@ enum Waited {
 /// Wait until `fd` is ready for `events`, for at most one silence and never
 /// past `deadline`.
 fn wait(fd: core::ffi::c_int, events: u32, deadline: i64) -> Waited {
-    let Some(ms) = conn::wait_ms(now_us(), deadline) else {
+    // Inside the handshake, ONCE OUR FLIGHT IS OUT, a quiet client may be
+    // waiting on bytes still in transit (`conn::HANDSHAKE_SILENCE_US`, bd
+    // 5mue). Before that (nothing, or part of a ClientHello) it is the 1 s.
+    let silence = if HANDSHAKING.load(Ordering::Relaxed) && HS_FLIGHT_SENT.load(Ordering::Relaxed) {
+        conn::HANDSHAKE_SILENCE_US
+    } else {
+        conn::SILENCE_US
+    };
+    let Some(ms) = conn::wait_ms_within(now_us(), deadline, silence) else {
         return Waited::Timeout(Timeout::Expired);
     };
     let mut p = sys::pollfd { fd, events: events as i16, revents: 0 };
@@ -492,6 +500,9 @@ fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
                 Dir::Send(p) => sys::lwip_send(fd, p, len, sys::MSG_DONTWAIT as i32),
             }
         };
+        if n > 0 && matches!(dir, Dir::Send(_)) {
+            HS_FLIGHT_SENT.store(true, Ordering::Relaxed);
+        }
         if n >= 0 {
             // A count, or 0 = the peer closed (mbedtls reads that as EOF).
             return n.min(i32::MAX as isize) as core::ffi::c_int;
@@ -521,6 +532,13 @@ fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
 }
 
 /// Arm the transport callbacks for one esp-tls call bounded by `deadline`.
+/// Whether the httpd task is inside a TLS handshake (`open_impl`), and
+/// whether that handshake has written any of the server's flight yet: from
+/// then on its waits on the client use [`conn::HANDSHAKE_SILENCE_US`].
+/// Httpd task only.
+static HANDSHAKING: AtomicBool = AtomicBool::new(false);
+static HS_FLIGHT_SENT: AtomicBool = AtomicBool::new(false);
+
 fn arm(deadline: i64) {
     *lock(&IO_DEADLINE) = deadline;
     IO_OUTCOME.store(OUT_NONE, Ordering::Relaxed);
@@ -586,8 +604,11 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
         arm(now_us().saturating_add(conn::HANDSHAKE_BUDGET_US));
         // One call runs the whole handshake: the callbacks wait, so mbedtls
         // only ever stops at the end or on an error.
+        HS_FLIGHT_SENT.store(false, Ordering::Relaxed);
+        HANDSHAKING.store(true, Ordering::Relaxed);
         // SAFETY: `tls` was initialised above and is used by this task only.
         let rc = unsafe { sys::esp_tls_server_session_continue_async(tls) };
+        HANDSHAKING.store(false, Ordering::Relaxed);
         hs_rc = rc;
         match (rc, IO_OUTCOME.load(Ordering::Relaxed)) {
             (0, _) => None,

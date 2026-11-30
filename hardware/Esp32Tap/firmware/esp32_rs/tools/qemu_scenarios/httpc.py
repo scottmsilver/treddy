@@ -76,12 +76,12 @@ def _attributed(sess, exc: BaseException) -> BaseException:
     return AssertionError(
         f"the DEVICE refused this TLS handshake: {exc!r}\n"
         f"  It logged `{_HANDSHAKE_REFUSED}`.\n"
-        "  That is the deliberate one-second silence bound in net/http.rs "
-        "`conn_open` firing (reqbudget::conn::SILENCE_US), which grants a "
-        "peer exactly ONE second of silence mid-handshake. The usual cause under "
-        "QEMU is the PYTHON CLIENT being descheduled on a loaded host, not a "
-        "device fault — see bead precor-9_3x-9aj.\n"
-        "  DO NOT raise that budget to make this pass: at the IDF default it "
+        "  That is the handshake's silence bound in net/http.rs `open_impl` "
+        "firing (reqbudget::conn::HANDSHAKE_SILENCE_US, the whole 3 s handshake "
+        "budget since bd 5mue). The usual cause under QEMU is the PYTHON CLIENT "
+        "being descheduled on a loaded host, not a device fault (bead "
+        "precor-9_3x-9aj).\n"
+        "  DO NOT raise the budget to make this pass: at the IDF default it "
         "took `POST /api/program/stop` from 0.25 s to 15.25 s with the belt "
         "moving."
     )

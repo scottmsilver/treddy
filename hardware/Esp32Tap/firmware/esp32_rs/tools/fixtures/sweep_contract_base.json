@@ -405,6 +405,21 @@
       ]
     },
     {
+      "name": "slowhs",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_slow_handshake.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
       "name": "records",
       "argv": [
         "env",
@@ -665,5 +680,5 @@
   ],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "2b0db3b2f7d422b46ac35edc8e9bffabe459b2bd79f9a2ca3e65a11d4e9f65a9"
+  "sweep_sha256": "5aa74df3e459bf19cf9d967709ecbdd57eece28dec3d55e0d338666c1f180968"
 }

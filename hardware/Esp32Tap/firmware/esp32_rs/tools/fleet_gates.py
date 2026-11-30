@@ -138,6 +138,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     _scenario("supervisor", "test_supervisor.py", 2, weight=90),
     _scenario("sockbudget", "test_socket_budget.py", weight=90),
     _scenario("freshprobe", "test_fresh_probes.py", weight=90),
+    _scenario("slowhs", "test_slow_handshake.py", 3, weight=40),
     _scenario("progmotion", "test_program_motion.py", 3, weight=90),
     _scenario("deadman", "test_deadman.py", 3, weight=120),
     _scenario("records", "test_records.py", 4, weight=150),
@@ -162,7 +163,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
 HOST = ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "difftest", "cpphost", "boardtests"]
 QEMU = ["logcontr", "normalexit", "httpentry", "routetable", "profiles", "program", "progmotion", "deadman",
         "reviewer", "stoplease", "handback", "sockreap", "sesslife", "debugsurf", "busobs", "voice", "gpx", "bleident",
-        "recparity", "profmulti", "supervisor", "sockbudget", "freshprobe", "records", "storepers", "storetorn", "otabackup", "wspush", "wslive",
+        "recparity", "profmulti", "supervisor", "sockbudget", "freshprobe", "slowhs", "records", "storepers", "storetorn", "otabackup", "wspush", "wslive",
         "memreview", "coach", "tls", "tlspersist", "mdns", "bledegrade", "blecp", "smoke", "harness"]
 DEEP = ["adversar", "memheap", "coachrev"]
 GROUPS = {

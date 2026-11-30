@@ -357,6 +357,20 @@ def test_a_dribbled_client_hello_does_not_hold_the_worker(qemu):
     _hold_then_stop(s, Dribbler(raw, b"\x01" + os.urandom(511)), "dribbled ClientHello")
 
 
+def test_a_silent_handshake_peer_holds_the_worker_no_longer_than_its_budget(qemu):
+    """bd 5mue: the handshake now tolerates silence for its whole budget (a
+    live client's late flight was refused at 1 s). The worker bound is still
+    the handshake budget: a peer that connects and then sends NOTHING after
+    its ClientHello's header must not hold Stop past the same bound a
+    dribbler gets."""
+    s = armed_and_moving(qemu)
+    raw = socket.create_connection(("127.0.0.1", s.http_port), timeout=20)
+    raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    raw.sendall(bytes([0x16, 0x03, 0x01, 0x02, 0x00]))  # then silence
+    _hold_then_stop(s, Dribbler(raw, b""), "silent handshake peer")
+    raw.close()
+
+
 def test_dribbled_request_headers_do_not_hold_the_worker(qemu):
     s = armed_and_moving(qemu)
     tls = tls_session(s)

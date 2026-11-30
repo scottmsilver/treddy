@@ -544,7 +544,7 @@ def _belt_reaches(s, needle, tx0, timeout=45):
     motion, so once `/api/status` reports `fault: true` no amount of further
     waiting can succeed and the remaining timeout only delays the report. Worse,
     it delays it past the point where the evidence still exists — the device's
-    audit ring is `EVENT_CAPACITY` (256) entries and `complete_console_frame`
+    audit ring is `EVENT_CAPACITY` (64) entries and `complete_console_frame`
     fires at the pacer's rate, so the event that LATCHED the fault is evicted by
     console-frame traffic within seconds. That is exactly the eviction hazard
     `tasks/serial_engine.rs` already calls out for VBUS_PRESENT_N.

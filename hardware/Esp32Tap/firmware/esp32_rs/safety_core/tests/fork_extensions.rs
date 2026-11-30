@@ -21,7 +21,7 @@ use safety_core::units::*;
 
 // ── 1. critical-event retention ─────────────────────────────────────
 
-/// Push enough routine events to wrap the 256-slot ring several times.
+/// Push enough routine events to wrap the `EVENT_CAPACITY` ring several times.
 fn flood_routine(c: &mut SafetyController, n: usize) {
     // `set_vbus_present_n` emits exactly one usb_attach/usb_detach per call
     // and touches nothing else — the cheapest pure-noise generator there is,

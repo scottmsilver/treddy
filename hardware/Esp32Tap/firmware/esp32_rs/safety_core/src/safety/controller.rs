@@ -269,13 +269,23 @@ pub struct OutputIntent {
 
 pub const MAX_ACTIVE_CONNECTIONS: usize = 8;
 pub const MAX_TRACKED_GENERATIONS: usize = 16;
-pub const EVENT_CAPACITY: usize = 256;
+/// Slots in the audit ring, a rolling window of the newest events.
+///
+/// 64, down from 256 (bead rjlb), because it is ~6 KB of internal RAM per 64
+/// slots on a board with no PSRAM where heap, not code, is what refuses a Stop
+/// on a new connection, and the production image never reads the ring: no
+/// route serves it. Its readers are the QEMU shim, which drains it to UART
+/// every 100 ms (64 slots are ~6 s of console-frame traffic at the harness
+/// pacer's 10 Hz), and the host tests. What must survive eviction is in the
+/// critical log below, which this does not touch. Mirrored in the C++ core
+/// (`safety_controller.h`), so difftest compares the same window.
+pub const EVENT_CAPACITY: usize = 64;
 pub const EVENT_MAX_LEN: usize = 95;
 
 /// Slots in the SEPARATE, eviction-resistant critical-event log.
 ///
-/// The 256-slot audit ring is a rolling window: at ~200 routine events/s it
-/// wraps in about 1.3 s, so the `emergency:<reason>` record that says WHY the
+/// The 64-slot audit ring is a rolling window: at ~200 routine events/s it
+/// wraps in about 0.3 s, so the `emergency:<reason>` record that says WHY the
 /// machine stopped — the single most valuable line in the whole log — could be
 /// flushed out by ordinary traffic before anything read it. A reviewer flagged
 /// exactly that. Critical records are therefore ALSO copied here, where

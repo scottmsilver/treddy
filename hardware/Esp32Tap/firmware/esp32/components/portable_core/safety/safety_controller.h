@@ -77,7 +77,8 @@ class SafetyController {
 public:
     static constexpr int MAX_ACTIVE_CONNECTIONS = 8;
     static constexpr int MAX_TRACKED_GENERATIONS = 16;
-    static constexpr int EVENT_CAPACITY = 256;
+    // 64, mirroring safety_core (bead rjlb: internal RAM on the no-PSRAM board).
+    static constexpr int EVENT_CAPACITY = 64;
     static constexpr int EVENT_MAX_LEN = 95;
 
     SafetyController() = default;

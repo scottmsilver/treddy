@@ -89,7 +89,7 @@ use core::ffi::CStr;
 use core::fmt::Write as _;
 use esp_idf_sys as sys;
 use safety_core::FixedStr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// Largest chunk body accepted, in bytes: one `reqbudget` slot, so a whole
@@ -534,14 +534,9 @@ fn status_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     let mut st = lock(&STATE);
     expire(&mut st);
     let running = running_part();
-    let mut state: sys::esp_ota_img_states_t = 0;
-    // SAFETY: `running` is a live partition entry; `state` a live exclusive
-    // borrow written on success. Factory has no otadata record and answers
-    // an error, which reads as confirmed below.
-    let rc = unsafe { sys::esp_ota_get_state_partition(running, &mut state) };
-    let confirmed = rc != sys::ESP_OK || state != sys::esp_ota_img_states_t_ESP_OTA_IMG_PENDING_VERIFY;
-    // SAFETY: no arguments; null when no slot was ever rolled back.
-    let invalid = unsafe { sys::esp_ota_get_last_invalid_partition() };
+    let (pending, invalid) = boot_flags();
+    let confirmed = !pending;
+    let invalid = invalid as *const sys::esp_partition_t;
 
     let mut out: FixedStr<384> = FixedStr::new();
     let _ = out.write_str(r#"{"ok":true,"build":""#);
@@ -670,11 +665,7 @@ fn begin(req: *mut sys::httpd_req_t, st: &mut State, size: Option<u32>) -> sys::
     // A new begin replaces whatever was in flight, staged or not.
     abort_upload(st);
     st.refusal = None;
-    let running = running_part();
-    let mut state: sys::esp_ota_img_states_t = 0;
-    // SAFETY: as in `status_impl`.
-    let rc = unsafe { sys::esp_ota_get_state_partition(running, &mut state) };
-    if rc == sys::ESP_OK && state == sys::esp_ota_img_states_t_ESP_OTA_IMG_PENDING_VERIFY {
+    if boot_flags().0 {
         return respond(
             req,
             c"409 Conflict",
@@ -700,11 +691,18 @@ fn begin(req: *mut sys::httpd_req_t, st: &mut State, size: Option<u32>) -> sys::
             br#"{"ok":false,"error":"size must be given and fit the update slot"}"#,
         );
     };
-    let mut handle: sys::esp_ota_handle_t = 0;
-    // SAFETY: `part` is a live entry; `handle` a live exclusive borrow written
-    // on success. Sequential-write mode erases nothing here: each sector is
-    // erased by `esp_ota_write` as the data reaches it.
-    let rc = unsafe { sys::esp_ota_begin(part, sys::OTA_WITH_SEQUENTIAL_WRITES as usize, &mut handle) };
+    let at = part as usize;
+    let (rc, handle) = on_cpu0(|| {
+        let mut handle: sys::esp_ota_handle_t = 0;
+        // SAFETY: `at` is a live entry of IDF's partition list; `handle` a
+        // live exclusive borrow written on success. Sequential-write mode
+        // erases nothing here: each sector is erased by `esp_ota_write` as the
+        // data reaches it.
+        let rc = unsafe {
+            sys::esp_ota_begin(at as *const sys::esp_partition_t, sys::OTA_WITH_SEQUENTIAL_WRITES as usize, &mut handle)
+        };
+        (rc, handle)
+    });
     if rc != sys::ESP_OK {
         crate::logw!("ota: begin failed (err {})", rc);
         return respond(req, c"500 Internal Server Error", br#"{"ok":false,"error":"could not open the update slot"}"#);
@@ -812,9 +810,10 @@ fn commit(req: *mut sys::httpd_req_t, mut st: std::sync::MutexGuard<'_, State>) 
                     br#"{"ok":false,"error":"this is a QEMU test image; it must never run on a treadmill"}"#,
                 );
             }
-            // SAFETY: `u.handle` is the open upload's and is released by this
+            let handle = u.handle;
+            // SAFETY: `handle` is the open upload's and is released by this
             // call whatever it returns (IDF frees the handle in both cases).
-            let rc = unsafe { sys::esp_ota_end(u.handle) };
+            let rc = on_cpu0(|| unsafe { sys::esp_ota_end(handle) });
             st.phase = Phase::Idle;
             if rc != sys::ESP_OK {
                 crate::logw!("ota: image failed verification (err {})", rc);
@@ -829,7 +828,8 @@ fn commit(req: *mut sys::httpd_req_t, mut st: std::sync::MutexGuard<'_, State>) 
             // slot's old bytes in place past the last one written, so a short
             // upload over an older image could verify against that image's
             // tail, which no marker scan here ever saw (codex review).
-            if image_len(part_ref(u.part)).map_or(true, |n| n > u.size) {
+            let at = u.part;
+            if on_cpu0(|| image_len(part_ref(at))).map_or(true, |n| n > u.size) {
                 crate::logw!("ota: the image extends past the {} bytes uploaded", u.size);
                 return respond(
                     req,
@@ -852,8 +852,8 @@ fn commit(req: *mut sys::httpd_req_t, mut st: std::sync::MutexGuard<'_, State>) 
     // SAFETY: an all-zero `esp_app_desc_t` is a valid POD (integers and byte
     // arrays) that the call below overwrites on success.
     let mut desc: sys::esp_app_desc_t = unsafe { core::mem::zeroed() };
-    // SAFETY: `slot` is a live entry; `desc` a live exclusive borrow.
-    let rc = unsafe { sys::esp_ota_get_partition_description(slot, &mut desc) };
+    // SAFETY: `part` names a live entry; `desc` a live exclusive borrow.
+    let rc = on_cpu0(|| unsafe { sys::esp_ota_get_partition_description(part_ref(part), &mut desc) });
     let mut out: FixedStr<160> = FixedStr::new();
     let _ = out.write_str(r#"{"ok":true,"restarting":true,"build":""#);
     if rc == sys::ESP_OK {
@@ -913,9 +913,10 @@ fn restart_into(slot: &'static sys::esp_partition_t) {
     let refusal = match restart_blocked(&p, &g) {
         Some(b) => b.word(),
         None => {
-            // SAFETY: `slot` is a live entry holding an image `esp_ota_end`
+            let at = slot as *const sys::esp_partition_t as usize;
+            // SAFETY: `at` is a live entry holding an image `esp_ota_end`
             // verified; IDF verifies it again and writes otadata.
-            let rc = unsafe { sys::esp_ota_set_boot_partition(slot) };
+            let rc = on_cpu0(|| unsafe { sys::esp_ota_set_boot_partition(part_ref(at)) });
             if rc == sys::ESP_OK {
                 crate::logi!("ota: restarting into {}", label(slot));
                 // SAFETY: takes no arguments and never returns.
@@ -936,14 +937,9 @@ fn restart_into(slot: &'static sys::esp_partition_t) {
 /// means for an update: an image that cannot get that far is rolled back by
 /// the bootloader at its next reset.
 ///
-/// THE WORK RUNS ON THE HTTPD TASK, queued (`httpd_queue_work`), not here on
-/// `main`. Confirming writes otadata, a flash erase that stops the cache, and
-/// the first client's TLS handshake starts the moment the server is up, on
-/// the httpd task, in the bignum accelerator. Run concurrently on the two
-/// cores, the QEMU guest faulted reading the accelerator's result block
-/// (`LoadStorePIFAddrError` in `mpi_hal_read_result_hw_op`, Hetzner run
-/// ea177595, every post-update boot). On the worker the write is serialised
-/// with every handshake instead. If the queue refuses, it runs here.
+/// The work is queued onto the httpd task (`httpd_queue_work`), so it is
+/// serialised with every request; if the queue refuses, it runs here. Its
+/// flash mapping goes through [`on_cpu0`] like every other in this module.
 pub fn confirm_boot() {
     let h = SERVER.load(Ordering::Relaxed);
     if h != 0 {
@@ -956,13 +952,157 @@ pub fn confirm_boot() {
             return;
         }
     }
-    confirm_now();
+    on_cpu0(confirm_now);
 }
 
 /// SAFETY: called by IDF on the httpd task with the null argument queued in
 /// `confirm_boot`; nothing is dereferenced.
 unsafe extern "C" fn confirm_work(_arg: *mut core::ffi::c_void) {
-    confirm_now();
+    on_cpu0(confirm_now);
+}
+
+/// Whether the running image still awaits confirmation, and which slot (if
+/// any) the bootloader last rolled back, as read from otadata.
+///
+/// CACHED, because reading otadata MAPS it (`esp_partition_mmap` inside IDF),
+/// and `GET /api/ota` is polled: a status request should cost no flash work.
+/// Read once, then kept: the pending state changes only through
+/// [`confirm_now`] (which updates it) or a reset, and the rolled-back slot
+/// only at a reset.
+fn boot_flags() -> (bool, usize) {
+    match BOOT_PENDING.load(Ordering::Relaxed) {
+        PENDING_UNKNOWN => on_cpu0(read_boot_flags),
+        p => (p == PENDING_YES, BOOT_INVALID.load(Ordering::Relaxed)),
+    }
+}
+
+fn read_boot_flags() -> (bool, usize) {
+    let mut state: sys::esp_ota_img_states_t = 0;
+    // SAFETY: `running_part()` is a live entry; `state` a live exclusive
+    // borrow written on success. Factory has no otadata record and answers an
+    // error, which reads as not pending.
+    let rc = unsafe { sys::esp_ota_get_state_partition(running_part(), &mut state) };
+    let pending = rc == sys::ESP_OK && state == sys::esp_ota_img_states_t_ESP_OTA_IMG_PENDING_VERIFY;
+    // SAFETY: no arguments; null when no slot was ever rolled back.
+    let invalid = unsafe { sys::esp_ota_get_last_invalid_partition() } as usize;
+    BOOT_INVALID.store(invalid, Ordering::Relaxed);
+    BOOT_PENDING.store(if pending { PENDING_YES } else { PENDING_NO }, Ordering::Relaxed);
+    (pending, invalid)
+}
+
+const PENDING_UNKNOWN: u8 = 0;
+const PENDING_YES: u8 = 1;
+const PENDING_NO: u8 = 2;
+static BOOT_PENDING: AtomicU8 = AtomicU8::new(PENDING_UNKNOWN);
+static BOOT_INVALID: AtomicUsize = AtomicUsize::new(0);
+
+/// Run `f`, which maps flash through the MMU, where the QEMU guest survives it.
+///
+/// IN THE PRODUCTION IMAGES THIS IS JUST `f()`. In the QEMU test image it runs
+/// `f` on a short-lived task pinned to CPU0 and waits for it.
+///
+/// WHY, AND WHY IT IS QEMU-ONLY. On the ESP32-S3, IDF maps and unmaps flash
+/// pages with the caches FROZEN (`esp_mmu_map.c` `s_stop_cache` ->
+/// `esp_cache_freeze_caches_disable_interrupts`, chosen by
+/// `SOC_CACHE_FREEZE_SUPPORTED`), not by stalling the other CPU: the silicon
+/// holds the other core's cache accesses until the unfreeze. Espressif's QEMU
+/// does not model that (`hw/misc/esp32s3_cache.c`: the freeze registers only
+/// set a DONE bit; an MMU-entry write `blk_pread`s 64 KB into a flash image
+/// both vCPUs read, with no vCPU synchronisation; an unmap overwrites the
+/// physical page with 0xdeadbeef even under a live alias). So the other vCPU
+/// keeps running while a mapping changes under it. In this firmware that
+/// faulted the guest with `LoadStorePIFAddrError` on registers that cannot
+/// fault on silicon: SYSTIMER from `esp_timer_get_time` in the 2 kHz
+/// RELAY_PULSE tick on CPU0 (integration run dc18ee13, while `esp_ota_end`
+/// verified the new slot or `GET /api/ota` read otadata on the httpd task,
+/// usually CPU1), and the RSA accelerator during a handshake on CPU1 (run
+/// ea177595, while `main` on CPU0 wrote otadata). A bare
+/// `esp_partition_mmap`/`munmap` loop (300 cycles of a blank slot, nothing
+/// else of this module involved) HUNG the whole guest in 3 of 14 boots, from
+/// either core (2 of 7 on CPU1, 1 of 7 on CPU0), while 3000 SPI1 flash reads
+/// (which DO stall the other CPU) never did. QEMU turns any failed memory
+/// transaction into EXCCAUSE 15 (`target/xtensa/helper.c`
+/// `xtensa_cpu_do_transaction_failed`), and its SYSTIMER model never fails one.
+///
+/// SO THIS LOWERS EXPOSURE; IT CANNOT REMOVE THE DEFECT. The hazard is a
+/// mapping changing while the OTHER vCPU is busy. Both crash configurations
+/// seen are avoided: the mapping is never on CPU1 while CPU0 runs the safety
+/// tasks and the 2 kHz tick (dc18ee13), and it is never on CPU0 while CPU1
+/// runs a TLS handshake (ea177595), because every caller here (but confirm's
+/// rare inline fallback) is on the httpd
+/// task (the one TLS user), which waits for the helper. CPU0's own tasks are
+/// held off by the interrupt mask IDF takes for the mapping. The same IDF
+/// calls run; only the core differs. Production keeps the caller's core, where
+/// the hardware freeze makes the choice irrelevant. If no task can be
+/// created, `f` runs inline, as in production.
+#[cfg(not(feature = "qemu-test"))]
+#[inline(always)]
+fn on_cpu0<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
+#[cfg(feature = "qemu-test")]
+fn on_cpu0<R>(f: impl FnOnce() -> R) -> R {
+    /// The mapping calls' frames under `esp_image_verify` plus logging; the
+    /// task's stack is heap, freed when it deletes itself.
+    const CPU0_STACK: u32 = 10_240;
+    static SERIAL: Mutex<usize> = Mutex::new(0);
+
+    struct Job<C> {
+        run: C,
+        done: sys::QueueHandle_t,
+    }
+    /// SAFETY: `arg` is the `Job<C>` `start` passed, alive on the waiting
+    /// caller's stack until `done` is given; nothing touches it after that.
+    unsafe extern "C" fn trampoline<C: FnMut()>(arg: *mut core::ffi::c_void) {
+        // SAFETY: as above; exclusive, the caller is blocked on `done`.
+        let job = unsafe { &mut *(arg as *mut Job<C>) };
+        (job.run)();
+        let done = job.done;
+        // SAFETY: `done` is the live binary semaphore created once below.
+        unsafe { sys::xQueueGenericSend(done, core::ptr::null(), 0, 0) };
+        // SAFETY: deletes the calling task and does not return.
+        unsafe { sys::vTaskDelete(core::ptr::null_mut()) };
+    }
+    fn start<C: FnMut()>(job: &mut Job<C>) -> bool {
+        // SAFETY: the name is a `'static` literal; `job` outlives the task's
+        // use of it because the caller waits on `done` before returning.
+        let created = unsafe {
+            sys::xTaskCreatePinnedToCore(
+                Some(trampoline::<C>),
+                c"ota_cpu0".as_ptr(),
+                CPU0_STACK,
+                job as *mut Job<C> as *mut core::ffi::c_void,
+                3,
+                core::ptr::null_mut(),
+                0,
+            )
+        };
+        created == 1
+    }
+
+    // One job at a time, and ONE semaphore for the life of the program:
+    // deleting it after each wait would race the helper's own exit from the
+    // give on the other core.
+    let mut sem = lock(&SERIAL);
+    if *sem == 0 {
+        // SAFETY: creates a binary semaphore (length 1, item size 0, type 3).
+        *sem = unsafe { sys::xQueueGenericCreate(1, 0, 3) } as usize;
+    }
+    let done = *sem as sys::QueueHandle_t;
+    let mut f = Some(f);
+    let mut out = None;
+    {
+        let mut job = Job { run: || out = f.take().map(|f| f()), done };
+        if !done.is_null() && start(&mut job) {
+            // SAFETY: `done` is live; blocks until the helper gives it.
+            unsafe { sys::xQueueSemaphoreTake(done, u32::MAX) };
+        } else {
+            (job.run)();
+        }
+    }
+    drop(sem);
+    out.expect("on_cpu0: the job ran")
 }
 
 /// The server, for [`confirm_boot`]'s queued work. 0 until [`register`].
@@ -975,20 +1115,18 @@ fn confirm_now() {
         return;
     }
     let running = running_part();
-    let mut state: sys::esp_ota_img_states_t = 0;
-    // SAFETY: as in `status_impl`.
-    let rc = unsafe { sys::esp_ota_get_state_partition(running, &mut state) };
-    if rc == sys::ESP_OK && state == sys::esp_ota_img_states_t_ESP_OTA_IMG_PENDING_VERIFY {
+    let (pending, invalid) = read_boot_flags();
+    if pending {
         // SAFETY: no arguments; marks the running slot valid in otadata.
         let rc = unsafe { sys::esp_ota_mark_app_valid_cancel_rollback() };
         if rc == sys::ESP_OK {
+            BOOT_PENDING.store(PENDING_NO, Ordering::Relaxed);
             crate::logi!("ota: image in {} confirmed", label(running));
         } else {
             crate::logw!("ota: could not confirm the image in {} (err {})", label(running), rc);
         }
     }
-    // SAFETY: no arguments; null when no slot was ever rolled back.
-    let invalid = unsafe { sys::esp_ota_get_last_invalid_partition() };
+    let invalid = invalid as *const sys::esp_partition_t;
     if !invalid.is_null() {
         // SAFETY: non-null, so a live entry of IDF's partition list.
         crate::logw!("ota: the image in {} was rolled back", label(unsafe { &*invalid }));

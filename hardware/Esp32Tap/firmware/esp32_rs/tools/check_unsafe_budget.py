@@ -167,7 +167,11 @@ QEMU_UNSAFE = {
     # handlers the rule attributes whole. `backup.rs`: the chunked send, the
     # query read and the body recv, plus its two handlers. Record decoding and
     # validation are in `program_core` (forbid + unsafe-free).
-    "net/ota.rs": 80,
+    # 80 -> 105: `on_cpu0`, behind `feature = "qemu-test"` only (a CPU0-pinned
+    # helper task, a binary semaphore and the trampoline, ~20 lines), because
+    # Espressif's QEMU does not model the S3 cache freeze IDF maps flash under;
+    # see its doc comment. The production images compile it to `f()`.
+    "net/ota.rs": 105,
     "net/backup.rs": 42,
 }
 UNSAFE_ALLOWLIST = set(PRODUCTION_UNSAFE) | set(QEMU_UNSAFE)

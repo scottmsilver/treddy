@@ -1180,7 +1180,8 @@ fn sessions(
             idle_us: if waiting { 0 } else { clock.map(|c| c.idle(now)).unwrap_or(0) },
             doomed: clock.is_some_and(|c| c.doomed()),
             stop_lane: conn.is_some_and(|c| c.stop_lane),
-            unheard_us: conn.and_then(|c| c.ws.unheard(now)).unwrap_or(0),
+            // Bytes waiting are the peer speaking (a PONG not yet read): heard.
+            unheard_us: if waiting { 0 } else { conn.and_then(|c| c.ws.unheard(now)).unwrap_or(0) },
         };
     }
     n

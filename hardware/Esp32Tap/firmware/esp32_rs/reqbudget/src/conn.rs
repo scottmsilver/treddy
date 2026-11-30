@@ -367,10 +367,17 @@ pub const WS_HEARD_US: i64 = 3_000_000;
 
 /// A WebSocket not heard from for this long is closed (load test, board 1:
 /// eight /ws clients that read but never answer a PING halved Stop success).
-/// Its app's lease lapsed long before ([`WS_HEARD_US`] + the 4 s lease), so
-/// closing it costs no safety; a live app back from a longer Wi-Fi gap
-/// reconnects.
+/// Its app's lease lapsed long before ([`WS_UNANSWERED_US`]), so closing it
+/// costs no safety; a live app back from a longer Wi-Fi gap reconnects.
 pub const WS_UNHEARD_REAP_US: i64 = 15_000_000;
+
+/// A WebSocket unheard this long may be closed to make room (table full or
+/// heap short), before any REST lane. Its last renewal was at most
+/// [`WS_HEARD_US`] ago and lasts the 4 s lease, so by now the lease it renewed
+/// has run out. Not [`WS_HEARD_US`] itself: a PING skipped by a push that ran
+/// out of budget, or a PONG still in flight, must not cost a live app its
+/// socket (codex).
+pub const WS_UNANSWERED_US: i64 = WS_HEARD_US + 4_000_000;
 
 /// Whether a session is an open WebSocket whose peer has been heard from
 /// recently. See [`WS_HEARD_US`].
@@ -473,8 +480,8 @@ pub fn reap(sessions: &[Session], capacity: usize) -> u32 {
 }
 
 /// The session to close to make room, one rule for the reaper and for
-/// admission: the stalest WebSocket that has stopped answering (unheard past
-/// [`WS_HEARD_US`], so its app's lease has lapsed), else the longest-idle
+/// admission: the stalest WebSocket that has stopped answering (unheard for
+/// [`WS_UNANSWERED_US`], so its app's lease has lapsed), else the longest-idle
 /// REST lane idle at least [`FULL_EVICT_IDLE_US`]. Never a live WebSocket, a
 /// stop lane, or anything already in `taken`.
 fn room_victim(sessions: &[Session], taken: u32) -> Option<usize> {
@@ -485,7 +492,7 @@ fn room_victim(sessions: &[Session], taken: u32) -> Option<usize> {
                 continue;
             }
             let age = if ws { s.unheard_us } else { s.idle_us };
-            let floor = if ws { WS_HEARD_US + 1 } else { FULL_EVICT_IDLE_US };
+            let floor = if ws { WS_UNANSWERED_US } else { FULL_EVICT_IDLE_US };
             if age < floor {
                 continue;
             }
@@ -1278,9 +1285,9 @@ mod tests {
 
     #[test]
     fn making_room_takes_the_stalest_unanswering_websocket_before_a_rest_lane() {
-        // Full table: a /ws that stopped answering 5 s ago (its lease lapsed)
-        // goes before the app's idle REST lane; a live /ws never does.
-        let t = [ws(60 * S), rest(20 * S), mute_ws(5 * S), mute_ws(8 * S)];
+        // Full table: a /ws unanswered past WS_UNANSWERED_US (its lease
+        // lapsed) goes before the app's idle REST lane; a live /ws never does.
+        let t = [ws(60 * S), rest(20 * S), mute_ws(WS_UNANSWERED_US), mute_ws(10 * S)];
         assert_eq!(reap(&t, 4), 0b1000);
         // Heap short: the same order for a new handshake, then the REST lane.
         let mut taken = 0u32;
@@ -1290,7 +1297,8 @@ mod tests {
             order.push(k);
         }
         assert_eq!(order, [3, 2, 1]);
-        // A /ws heard within WS_HEARD_US is live: never shed.
-        assert_eq!(shed_for_handshake(&[mute_ws(WS_HEARD_US)], 0), None);
+        // A /ws a skipped PING or a PONG in flight away from live: never shed.
+        assert_eq!(shed_for_handshake(&[mute_ws(WS_UNANSWERED_US - 1)], 0), None);
+        assert_eq!(reap(&[mute_ws(WS_UNANSWERED_US - 1), rest(0)], 2), 0);
     }
 }

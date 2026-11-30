@@ -654,12 +654,12 @@ WS_UNHEARD_REAP_S = int(_UNHEARD.group(1).replace("_", "")) / 1e6 if _UNHEARD el
 MUTE_CLIENTS = 4
 
 
-def closed_by_device(ws, seconds: float) -> bool:
-    """Whether the device ends this /ws within `seconds` (CLOSE or EOF)."""
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
+def closed_by_device(ws, deadline: float) -> bool:
+    """Whether the device ends this /ws (CLOSE or EOF) before `deadline`
+    (time.monotonic())."""
+    while time.monotonic() < deadline:
         try:
-            if ws.frame(timeout=max(0.05, end - time.monotonic())) is None:
+            if ws.frame(timeout=max(0.05, deadline - time.monotonic())) is None:
                 return True
         except TimeoutError:
             continue
@@ -668,23 +668,34 @@ def closed_by_device(ws, seconds: float) -> bool:
     return False
 
 
+_UNANSWERING_CLOSED = re.compile(r"http: closing unanswering /ws fd \d+ \((\d+) ms unheard")
+
+
 def test_websockets_that_stop_answering_pings_are_closed_and_the_app_and_stop_are_not(qemu):
     s = qemu(net=True)
     s.wait_log(r"https server up on :8000", timeout=180)
     free0 = heap(s)
     with contextlib.ExitStack() as stack:
         app = stack.enter_context(wsc.WsClient(s))
-        mutes = [stack.enter_context(wsc.WsClient(s, answer_pings=False)) for _ in range(MUTE_CLIENTS)]
         mark = s.line_count()
+        mutes = [stack.enter_context(wsc.WsClient(s, answer_pings=False)) for _ in range(MUTE_CLIENTS)]
         free_mutes = heap(s)
         print(f"ws reap: {free0} B free, {free_mutes} B with the app and {MUTE_CLIENTS} mute /ws")
         # Each mute client keeps READING (pushes to it succeed) and never PONGs.
-        closed = [closed_by_device(m, WS_UNHEARD_REAP_S + 10) for m in mutes]
+        # One deadline for all of them, from when they opened.
+        deadline = time.monotonic() + WS_UNHEARD_REAP_S + 10
+        closed = [closed_by_device(m, deadline) for m in mutes]
         print(f"ws reap: closed by the device within {WS_UNHEARD_REAP_S + 10:.0f} s: {closed}")
         assert all(closed), f"a /ws that never answered a PING was kept open: {closed}"
-        # The app's /ws answers its PINGs: still open and pushing.
+        # Closed for THIS reason, after the window, not for pressure or doom.
+        reasons = [int(m.group(1)) for ln in s.lines()[mark:] if (m := _UNANSWERING_CLOSED.search(ln))]
+        print(f"ws reap: unheard ms at close: {reasons}")
+        assert len(reasons) >= MUTE_CLIENTS and min(reasons) >= WS_UNHEARD_REAP_S * 1000, reasons
+        # The app's /ws answers its PINGs: still open, and pushing NOW.
+        app.collect(0.2)  # what was queued before
         frames = app.collect(2.5)
-        assert any(f.get("type") == "status" for f in frames), f"the answering app's /ws was closed: {frames}"
+        assert any(f.get("type") == "status" for f in frames), f"the answering app's /ws stopped: {frames}"
+        assert not closed_by_device(app, time.monotonic() + 2.0), "the answering app's /ws was closed"
         dt, (st, _) = timed(lambda: httpc.request(s, "POST", "/api/program/stop", None, 20))
         print(f"ws reap: Stop on a new connection {dt:.2f}s -> {st}; heap {heap(s)} B")
         assert st == 200 and dt < STOP_BOUND_S, (st, dt)

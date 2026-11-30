@@ -58,6 +58,9 @@ const CHECKPOINT_S: u32 = 30;
 const MIN_RUN_S: u32 = 5;
 
 const TICK_MS: u32 = 1000;
+// The app's leases are renewed once per tick; the /ws silence window
+// (`reqbudget::conn::APP_SILENCE_US`) counts on that period.
+const _: () = assert!(reqbudget::conn::APP_RENEW_PERIOD_US == TICK_MS as i64 * 1000);
 
 /// This task's stack, in bytes. Named here rather than at the spawn site so
 /// the frame below can be asserted against it at COMPILE time.

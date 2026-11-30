@@ -16,8 +16,8 @@ demand, from the host it runs on, while it
 and captures the board's TCP traffic with tcpdump (sudo -n) to measure, from
 the wire, the longest time the board went without acknowledging the /ws
 client's bytes. That is an upper bound on how long the board went unable to
-HEAR the app: `reqbudget::conn::WS_HEARD_US` (3 s) is when it stops renewing
-the app's 4 s manual lease (`MANUAL_LEASE_US`), so about 6-7 s unheard holds a
+HEAR the app: `reqbudget::conn::WS_HEARD_US` (7 s) is when it stops renewing
+the app's 4 s manual lease (`MANUAL_LEASE_US`), so about 10-11 s unheard holds a
 walking user's belt at zero.
 
 It never commands the belt: GET /api/status and a /ws only.
@@ -49,7 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from appsim import live_ws  # noqa: E402
 
 MDNS_GROUP, MDNS_PORT = "224.0.0.251", 5353
-WS_HEARD_S = 3.0  # reqbudget::conn::WS_HEARD_US
+WS_HEARD_S = 7.0  # reqbudget::conn::WS_HEARD_US (APP_SILENCE_US 10 s - lease 4 s + 1 s tick)
 LEASE_S = 4.0  # safety_core MANUAL_LEASE_US
 MAX_PACKETS_PER_STORM = 1000  # a bound on what one storm may put on the LAN
 CTX = ssl.create_default_context()

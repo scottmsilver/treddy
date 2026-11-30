@@ -359,25 +359,54 @@ pub fn on_timeout(now: i64, deadline: i64) -> Timeout {
 /// pinging (its own pushes failing), a socket still expires, so nothing the
 /// device fails to do can keep a silent client renewing.
 ///
-/// Three seconds is three push periods. Renewal stops at the window, but the
-/// belt stops only when the 4 s lease then runs out with nothing heard, so a
-/// live app must go unheard for about 6 s before its run stops. A client gone
-/// silent stops the belt within this window + the lease, ~7 s.
-pub const WS_HEARD_US: i64 = 3_000_000;
+/// DERIVED FROM [`APP_SILENCE_US`], the one number that says how long a
+/// silent app keeps its run. Renewal (once per [`APP_RENEW_PERIOD_US`]) stops
+/// at this window and the [`APP_LEASE_US`] lease then runs out, so the run
+/// stops between [`APP_SILENCE_US`] and one renewal period later, counted from
+/// when the app was last heard. A CLEAN leave (CLOSE, FIN, RST) is not silence:
+/// the socket stops counting at once, renewal stops at the next tick, and the
+/// run stops within the lease, as before the window grew.
+pub const WS_HEARD_US: i64 = APP_SILENCE_US - APP_LEASE_US + APP_RENEW_PERIOD_US;
+
+/// How long an app that has gone SILENT (no PONG, no bytes, socket still open:
+/// a Wi-Fi stall, a frozen app) keeps its manual run, at least, counted from
+/// when it was last heard. Owner decision 2026-11-30 ("longer window"): 10 s.
+/// It was ~6-7 s (a 3 s heard window + the 4 s lease), and board 1's router
+/// mDNS storms and modem sleep stall a healthy tablet's link for 3-12 s, which
+/// held a walking user's belt at zero.
+pub const APP_SILENCE_US: i64 = 10_000_000;
+
+/// The app's manual lease and app-run deadman, which every renewal restarts.
+/// MIRRORS `safety_core::safety::MANUAL_LEASE_US` (this crate does not depend
+/// on safety_core); `esp32tap::control` asserts the two are equal at compile
+/// time.
+pub const APP_LEASE_US: i64 = 4_000_000;
+
+/// How often the app's leases are renewed while it is heard: the session
+/// recorder's tick (`esp32tap::net::session::TICK_MS`, asserted equal there).
+pub const APP_RENEW_PERIOD_US: i64 = 1_000_000;
 
 /// A WebSocket not heard from for this long is closed (load test, board 1:
 /// eight /ws clients that read but never answer a PING halved Stop success).
-/// Its app's lease lapsed long before ([`WS_UNANSWERED_US`]), so closing it
-/// costs no safety; a live app back from a longer Wi-Fi gap reconnects.
+/// Its app's lease lapsed before ([`WS_UNANSWERED_US`]), so closing it costs
+/// no safety; a live app back from a longer Wi-Fi gap reconnects.
 pub const WS_UNHEARD_REAP_US: i64 = 15_000_000;
 
 /// A WebSocket unheard this long may be closed to make room (table full or
 /// heap short), before any REST lane. Its last renewal was at most
-/// [`WS_HEARD_US`] ago and lasts the 4 s lease, so by now the lease it renewed
-/// has run out. Not [`WS_HEARD_US`] itself: a PING skipped by a push that ran
-/// out of budget, or a PONG still in flight, must not cost a live app its
-/// socket (codex).
-pub const WS_UNANSWERED_US: i64 = WS_HEARD_US + 4_000_000;
+/// [`WS_HEARD_US`] ago and lasts [`APP_LEASE_US`], so by now the lease it
+/// renewed has run out: closing it never shortens a silent app's run. Not
+/// [`WS_HEARD_US`] itself: a PING skipped by a push that ran out of budget, or
+/// a PONG still in flight, must not cost a live app its socket (codex).
+///
+/// CLOSING A /ws NEVER TOUCHES A LEASE. It only stops renewal (the socket no
+/// longer counts as heard); whatever lease is left runs out on its own clock.
+pub const WS_UNANSWERED_US: i64 = WS_HEARD_US + APP_LEASE_US;
+
+// The window's order, checked at compile time: renewal outlasts nothing the
+// reaper does, and the reaper never closes a /ws whose lease could still run.
+const _: () = assert!(WS_HEARD_US > 0 && WS_HEARD_US + APP_LEASE_US >= APP_SILENCE_US);
+const _: () = assert!(WS_UNANSWERED_US >= APP_SILENCE_US && WS_UNHEARD_REAP_US > WS_UNANSWERED_US);
 
 
 /// How long a `/ws` push may find the socket's send buffer still full of
@@ -390,7 +419,9 @@ pub const WS_UNANSWERED_US: i64 = WS_HEARD_US + 4_000_000;
 /// 3 s later. Now a push SKIPS a socket that cannot take more (no wait, so the
 /// worker and Stop pay nothing) and only a socket that has taken nothing for
 /// this long is closed. It equals [`WS_HEARD_US`]: a client that cannot absorb
-/// for that long has also stopped being heard, so its lease is already lapsing.
+/// for that long has also stopped being heard, so its lease is already lapsing,
+/// and a link stall shorter than the silence window never closes the app's
+/// /ws (which would cut its run to the lease).
 pub const WS_STUCK_US: i64 = WS_HEARD_US;
 
 /// After a push that went out but took longer than the push budget, how
@@ -1038,6 +1069,43 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_app_keeps_its_run_for_the_silence_window_at_every_tick_phase() {
+        // Owner decision 2026-11-30: ~10 s of silence, not ~6-7 s. Model the
+        // recorder: a renewal each APP_RENEW_PERIOD_US while live() (heard
+        // within WS_HEARD_US), each restarting an APP_LEASE_US lease. The run
+        // stops when the lease runs out; at every phase of the tick against
+        // the last moment heard it stops in [APP_SILENCE_US, + one period].
+        assert_eq!(APP_SILENCE_US, 10 * S);
+        for phase_ms in (0..1000).step_by(50) {
+            let heard_at = 100 * S;
+            let mut l = WsLiveness::new();
+            l.opened(heard_at);
+            let mut lease_end = heard_at + APP_LEASE_US;
+            let mut t = heard_at + phase_ms * MS;
+            while t <= lease_end {
+                if l.live(t) {
+                    lease_end = t + APP_LEASE_US;
+                }
+                t += APP_RENEW_PERIOD_US;
+            }
+            let silent_for = lease_end - heard_at;
+            assert!(
+                (APP_SILENCE_US..=APP_SILENCE_US + APP_RENEW_PERIOD_US).contains(&silent_for),
+                "phase {phase_ms} ms: run stopped {silent_for} us after the app was last heard"
+            );
+        }
+        // A clean leave is not silence: closed() stops renewal at once, so the
+        // run ends within one lease of the leave, as before.
+        let mut l = WsLiveness::new();
+        l.opened(100 * S);
+        l.closed();
+        assert!(!l.live(100 * S + MS));
+        // Shedding for room or reaping waits until the lease surely ran out.
+        assert!(WS_UNANSWERED_US >= WS_HEARD_US + APP_LEASE_US);
+        assert!(WS_UNHEARD_REAP_US > WS_UNANSWERED_US);
+    }
+
+    #[test]
     fn a_socket_stuck_past_the_window_is_not_live_even_if_it_keeps_sending() {
         // codex (bd wxcs): a client that never reads but keeps writing stays
         // heard; renewal must end when its stall passes the window, not when a
@@ -1590,7 +1658,7 @@ mod tests {
     fn making_room_takes_the_stalest_unanswering_websocket_before_a_rest_lane() {
         // Full table: a /ws unanswered past WS_UNANSWERED_US (its lease
         // lapsed) goes before the app's idle REST lane; a live /ws never does.
-        let t = [ws(60 * S), rest(20 * S), mute_ws(WS_UNANSWERED_US), mute_ws(10 * S)];
+        let t = [ws(60 * S), rest(20 * S), mute_ws(WS_UNANSWERED_US), mute_ws(WS_UNANSWERED_US + 3 * S)];
         assert_eq!(reap(&t, 4), 0b1000);
         // Heap short: the same order for a new handshake, then the REST lane.
         let mut taken = 0u32;

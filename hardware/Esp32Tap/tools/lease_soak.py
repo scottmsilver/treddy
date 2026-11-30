@@ -3,8 +3,8 @@
 lapses (bd precor-9_3x-wxcs).
 
 The app's manual run lives on a 4 s lease the board renews only while it hears
-the app's /ws (`reqbudget::conn::WS_HEARD_US` = 3 s; `control::keep_app_leases`).
-If the board's radio goes deaf for ~6-7 s, a walking user's belt is held at 0
+the app's /ws (`reqbudget::conn::WS_HEARD_US` = 7 s; `control::keep_app_leases`).
+If the board's radio goes deaf for ~10-11 s (`APP_SILENCE_US`), a walking user's belt is held at 0
 ("session: ended disconnect (safety cut: true)"). This holds one /ws (and
 reopens it if it goes quiet, as the app does), quick-starts a slow manual run,
 polls /api/status and /api/program once a second like the app's REST lane, and

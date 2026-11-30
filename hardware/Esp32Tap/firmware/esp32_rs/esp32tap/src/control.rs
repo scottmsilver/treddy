@@ -47,6 +47,10 @@ use crate::logi;
 use safety_core::hal::SerialOut;
 use safety_core::safety::controller::{ConnectionIdentity, SafeMode, Transport};
 use safety_core::safety::MANUAL_LEASE_US;
+
+// The /ws silence window (`reqbudget::conn::APP_SILENCE_US`) is derived from
+// a mirror of this lease; the two must be one number.
+const _: () = assert!(reqbudget::conn::APP_LEASE_US == MANUAL_LEASE_US.get());
 use safety_core::units::{InclineHalfPct, Micros, SpeedTenths};
 
 /// Identifies the HTTP tier as an owner.

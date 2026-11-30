@@ -253,12 +253,80 @@ pub fn any_live_client() -> bool {
     crate::net::http::any_ws_live()
 }
 
-/// Send every frame to every open WebSocket. ONE enumeration, ONE budget.
+/// A one-shot frame (codex P2, bd wxcs): sent to each client that is still
+/// owed it (`WsLiveness::wants`), and marked delivered only when the record
+/// carrying it went out. A client skipped this tick gets it on a later one.
+pub struct Event<'a> {
+    pub kind: usize,
+    pub id: u32,
+    pub bytes: &'a [u8],
+}
+
+/// The newest event of each kind DELIVERED to any client: what a client that
+/// connects now counts as already having. An answer that landed while nobody
+/// was listening is therefore still owed to the first client to arrive.
+static DELIVERED: [AtomicU32; reqbudget::conn::EVENTS] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+/// What a newly opened `/ws` counts as already having: the coach turn last
+/// delivered to anyone, and the CURRENT profile generation (a client that
+/// connects later reads `GET /api/profile/active`). Safe from any task.
+pub fn event_marks() -> [u32; reqbudget::conn::EVENTS] {
+    let mut m = [0; reqbudget::conn::EVENTS];
+    m[reqbudget::conn::EVENT_COACH] = DELIVERED[reqbudget::conn::EVENT_COACH].load(Ordering::Relaxed);
+    m[reqbudget::conn::EVENT_PROFILE] = crate::net::profile::generation();
+    m
+}
+
+/// Whether any open `/ws` is still owed event `id` of `kind`, so a push need
+/// not render one nobody is owed.
+pub fn wants_any(kind: usize, id: u32) -> bool {
+    crate::net::http::ws_any_wants(kind, id)
+}
+
+/// The most bytes of frames one TLS record carries (bd wxcs). IDF's
+/// `httpd_ws_send_frame_async` wrote each frame's header and payload as two
+/// records, so a push was ~15 small records (and lwIP segments): with ACKs a
+/// second late on board 1 the send queue filled and a healthy push stalled.
+/// Frames are now packed into records of up to this size, comfortably under
+/// lwIP's `TCP_SNDLOWAT` (~2.9 KB), which is what a writable poll guarantees
+/// free; a single larger frame goes alone.
+const RECORD_MAX: usize = 2048;
+
+/// Append one unmasked server frame (FIN, `opcode`) to `out` (RFC 6455 §5.2).
+fn put_frame(out: &mut Vec<u8>, opcode: u8, payload: &[u8]) {
+    out.push(0x80 | opcode);
+    let n = payload.len();
+    if n < 126 {
+        out.push(n as u8);
+    } else if n <= u16::MAX as usize {
+        out.push(126);
+        out.extend_from_slice(&(n as u16).to_be_bytes());
+    } else {
+        out.push(127);
+        out.extend_from_slice(&(n as u64).to_be_bytes());
+    }
+    out.extend_from_slice(payload);
+}
+
+/// Write `rec` to the `/ws` on `fd` as ONE record through the session's own
+/// send override (`net::http`'s TLS glue, all or nothing).
+fn send_record(h: sys::httpd_handle_t, fd: core::ffi::c_int, rec: &[u8]) -> bool {
+    // SAFETY: `h` and `fd` are live IDF tokens on the httpd task, so the
+    // session cannot be closed underneath the call; `rec` is valid for its
+    // length and only read.
+    let rc = unsafe { sys::httpd_socket_send(h, fd, rec.as_ptr() as *const core::ffi::c_char, rec.len(), 0) };
+    rc >= 0 && rc as usize == rec.len()
+}
+
+/// Send every frame (and every still-owed event) to every open WebSocket.
+/// ONE enumeration, ONE budget.
 ///
 /// Takes the whole frame set rather than being called once per frame so the
 /// budget below covers the push as a whole; three independent 500 ms budgets
 /// would be a 1.5 s bound wearing a 500 ms label.
-pub fn send_all(frames: &[&[u8]]) {
+pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
+    use crate::net::http;
+    use reqbudget::conn::PushPlan;
     let h = server();
     if h.is_null() {
         return;
@@ -271,6 +339,8 @@ pub fn send_all(frames: &[&[u8]]) {
     // client could starve a healthy later one push after push.
     fds[..n].rotate_left(PUSH_ROTATION.fetch_add(1, Ordering::Relaxed) as usize % n.max(1));
     let started = crate::CTX.clock.now();
+    // One heap buffer for the whole push, a record at a time.
+    let mut rec: Vec<u8> = Vec::new();
     for fd in fds.iter().take(n) {
         // Out of the WHOLE push's budget: stop, and blame nobody. A socket that
         // was never written to did nothing wrong, and closing it because an
@@ -278,58 +348,81 @@ pub fn send_all(frames: &[&[u8]]) {
         if crate::CTX.clock.now() - started > PUSH_BUDGET {
             break;
         }
-        // NOT WRITABLE IS NOT GONE (bd wxcs). A socket whose send buffer still
-        // holds earlier frames is skipped without waiting; only one that has
-        // taken nothing for `conn::WS_STUCK_US` is closed (see below).
-        match crate::net::http::ws_push_ready(h, *fd) {
-            crate::net::http::WsPush::Send => {}
-            crate::net::http::WsPush::Skip => continue,
-            crate::net::http::WsPush::Gone => {
+        // NOT WRITABLE IS NOT GONE (bd wxcs). A socket without room, or
+        // backing off after a slow push, is skipped without waiting; only one
+        // that has taken nothing for `conn::WS_STUCK_US` is closed.
+        match http::ws_push_plan(h, *fd) {
+            PushPlan::Send => {}
+            PushPlan::Skip => continue,
+            PushPlan::Gone => {
                 crate::logi!("ws: fd {} took nothing for {} ms; closing it", fd, reqbudget::conn::WS_STUCK_US / 1000);
-                crate::net::http::ws_closed(h, *fd);
-                crate::net::http::shutdown(*fd);
+                http::ws_closed(h, *fd);
+                http::shutdown(*fd);
                 continue;
             }
         }
         let began = crate::CTX.clock.now();
         let mut alive = true;
+        // Events riding in the record being built: marked delivered only once
+        // it went out.
+        let mut riding: [Option<(usize, u32)>; 4] = [None; 4];
+        let owed = events.iter().filter(|e| http::ws_wants(h, *fd, e.kind, e.id));
         // ONE PING PER PUSH, after the frames. The app's stack answers it, and
         // a client that is not heard from stops renewing the app's leases
         // ([`any_live_client`]). An empty PING carries no payload.
-        let ping = [(sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING, &[][..])];
-        let text = frames.iter().map(|p| (sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT, *p));
-        for (kind, payload) in text.chain(ping) {
-            // SAFETY: `frame` is a bindgen POD; all-zero is a valid initial
-            // value and every field IDF reads is set below. `payload` outlives
-            // the call and IDF only READS it (the `*mut` is the C API's
-            // signature, not a claim of mutation). `h` and `fd` are live IDF
-            // tokens, and this runs on the httpd task, so the session `fd`
-            // names cannot be closed or reused underneath the call.
-            let rc = unsafe {
-                let mut frame: sys::httpd_ws_frame_t = core::mem::zeroed();
-                frame.type_ = kind;
-                frame.payload = payload.as_ptr() as *mut u8;
-                frame.len = payload.len();
-                sys::httpd_ws_send_frame_async(h, *fd, &mut frame)
-            };
-            if rc != sys::ESP_OK {
-                alive = false;
-                break;
+        let items = frames
+            .iter()
+            .map(|f| (0x1u8, *f, None))
+            .chain(owed.map(|e| (0x1u8, e.bytes, Some((e.kind, e.id)))))
+            .chain(core::iter::once((0x9u8, &[][..], None)));
+        rec.clear();
+        let mut partial = false;
+        for (opcode, payload, event) in items {
+            if !rec.is_empty() && rec.len() + payload.len() + 10 > RECORD_MAX {
+                if !send_record(h, *fd, &rec) {
+                    alive = false;
+                    break;
+                }
+                for e in riding.iter_mut().filter_map(|e| e.take()) {
+                    http::ws_delivered(h, *fd, e.0, e.1);
+                    DELIVERED[e.0].store(e.1, Ordering::Relaxed);
+                }
+                rec.clear();
+                // Room for the next record, or stop here WITHOUT waiting: the
+                // rest of this tick's state is re-sent next tick, and an owed
+                // event stays owed.
+                if !http::ws_writable(*fd) {
+                    partial = true;
+                    break;
+                }
             }
-            // A SLOW SUCCESS IS ALSO A FAILURE HERE, and reading it as health
-            // was a real hole: `httpd_ws_send_frame_async` is SYNCHRONOUS
-            // despite its name and makes two `send_fn` calls, each able to
-            // consume a whole `send_wait_timeout`. A client that takes a second
-            // to absorb ~200 bytes but does absorb it would have been kept, and
-            // would have cost that second again on every tick, in front of
-            // every request — including Stop.
-            if crate::CTX.clock.now() - began > PUSH_BUDGET {
-                alive = false;
-                break;
+            put_frame(&mut rec, opcode, payload);
+            if let Some(e) = event {
+                if let Some(slot) = riding.iter_mut().find(|r| r.is_none()) {
+                    *slot = Some(e);
+                }
             }
         }
-        if !alive {
-            crate::net::http::ws_closed(h, *fd);
+        if alive && !partial && !rec.is_empty() {
+            if send_record(h, *fd, &rec) {
+                for e in riding.iter_mut().filter_map(|e| e.take()) {
+                    http::ws_delivered(h, *fd, e.0, e.1);
+                    DELIVERED[e.0].store(e.1, Ordering::Relaxed);
+                }
+            } else {
+                alive = false;
+            }
+        }
+        if alive {
+            // A SLOW SUCCESS IS NOT A FAILURE (bd wxcs). It used to close the
+            // socket, on the reasoning that a client absorbing ~200 bytes in a
+            // second would cost that second on every tick in front of Stop.
+            // On board 1 it closed the healthy app every minute. It now backs
+            // the socket off for `conn::WS_BACKOFF_US`, which bounds what it
+            // can cost the worker without dropping the walk it renews.
+            http::ws_pushed(h, *fd, crate::CTX.clock.now() - began > PUSH_BUDGET);
+        } else {
+            http::ws_closed(h, *fd);
             // A SHUTDOWN, NOT `httpd_sess_trigger_close`. This used to queue
             // the close, on the claim that `httpd_server` drains the control
             // socket and RETURNS before it accepts again. IDF v5.5.4 does not
@@ -339,7 +432,7 @@ pub fn send_all(frames: &[&[u8]]) {
             // that pass, plus a new connection accepted into the freed entry,
             // would have had the NEW session closed. A shutdown names this
             // socket; IDF finds it readable at its next `select` and reaps it.
-            crate::net::http::shutdown(*fd);
+            http::shutdown(*fd);
         }
     }
 }

@@ -449,8 +449,26 @@ fn write_active(b: &mut Buf, st: &State) {
     }
 }
 
-/// Tell every open `/ws` who is active now. Called on the httpd task (every
-/// caller is a request handler), which is where `ws::send_all` must run.
+/// The latest `profile_changed` frame and its generation (bd wxcs): an EVENT
+/// each open `/ws` is owed until a push actually reaches it
+/// (`WsLiveness::wants`), so a client the push skips that tick (its send
+/// buffer full) still gets it. Only the latest is kept: it carries the whole
+/// current answer, so an older one is never needed. Heap, one frame.
+static PENDING: Mutex<(u32, Vec<u8>)> = Mutex::new((0, Vec::new()));
+
+/// The current `profile_changed` generation (0: none yet). Any task.
+pub fn generation() -> u32 {
+    crate::context::lock(&PENDING).0
+}
+
+/// The latest `profile_changed` frame, if it is generation `gen`.
+pub fn pending_event(gen: u32) -> Option<Vec<u8>> {
+    let p = crate::context::lock(&PENDING);
+    (p.0 == gen && gen != 0).then(|| p.1.clone())
+}
+
+/// Tell every open `/ws` who is active now: render the frame, make it the
+/// pending event, and ask for a push (`net::session::push_frames` carries it).
 fn announce() {
     use core::fmt::Write;
     let mut b = Buf::new();
@@ -461,7 +479,13 @@ fn announce() {
         st.guest
     };
     let _ = write!(b, r#","guest_mode":{guest}}}"#);
-    crate::net::ws::send_all(&[b.bytes()]);
+    {
+        let mut p = crate::context::lock(&PENDING);
+        p.0 = p.0.wrapping_add(1).max(1);
+        p.1.clear();
+        p.1.extend_from_slice(b.bytes());
+    }
+    crate::net::ws::request_push();
 }
 
 // ---------------------------------------------------------------------------

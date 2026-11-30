@@ -186,7 +186,11 @@ fn ws_handshake(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         // From now on this session counts as the app while it is heard from
         // (`conn::WS_HEARD_US`).
         let now = now_us();
-        with_ws(hd, fd, |l| l.opened(now));
+        with_ws(hd, fd, |l| {
+            l.opened(now);
+            // Owed only events newer than it connected to (bd wxcs).
+            l.start_events(crate::net::ws::event_marks());
+        });
         // The Pi's handshake sends status, session and program at once. Queue
         // a push (it runs on this task right after this handler returns, so
         // the greeting stays first) and have it carry the `connection` truth.
@@ -1108,34 +1112,53 @@ fn poll_now(fd: core::ffi::c_int, events: i16) -> bool {
     unsafe { sys::poll(&mut p, 1, 0) > 0 }
 }
 
-/// What a `/ws` push should do with the session on `fd` (bd wxcs).
-pub(crate) enum WsPush {
-    /// The socket can take a push now (or reports an error, which the send
-    /// then surfaces and the push closes it for, as before).
-    Send,
-    /// Its send buffer still holds earlier frames: skip it this push, with no
-    /// wait, so neither the worker nor Stop pays for a slow-ACKing client.
-    Skip,
-    /// It has taken nothing for `conn::WS_STUCK_US`: the client is gone.
-    Gone,
-}
-
-/// Whether the `/ws` on `fd` can take a push now, without waiting. lwIP
-/// reports a TCP socket writable only with at least `TCP_SNDLOWAT` (about half
-/// the send buffer) free, which is more than one push. Httpd task only.
-pub(crate) fn ws_push_ready(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> WsPush {
-    let writable = poll_now(fd, sys::POLLOUT as i16);
-    let mut verdict = WsPush::Send;
+/// What a `/ws` push does with the session on `fd` now (bd wxcs): poll it for
+/// room (never wait) and let its `WsLiveness` decide. lwIP reports a TCP
+/// socket writable only with at least `TCP_SNDLOWAT` (about half the send
+/// buffer) free. A session with no slot of ours is pushed to, as before.
+/// Httpd task only.
+pub(crate) fn ws_push_plan(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> conn::PushPlan {
+    let writable = ws_writable(fd);
+    let now = now_us();
+    let mut plan = conn::PushPlan::Send;
     with_ws(hd, fd, |l| {
-        if writable {
-            l.push_ready();
-        } else if l.push_blocked(now_us()) {
-            verdict = WsPush::Gone;
-        } else {
-            verdict = WsPush::Skip;
+        let was = l.is_stuck();
+        plan = l.push_plan(now, writable);
+        if l.is_stuck() && !was {
+            crate::logi!("ws: fd {} cannot take a push; skipping it until it can", fd);
         }
     });
-    verdict
+    plan
+}
+
+/// Whether `fd` has room for another record right now. Never waits.
+pub(crate) fn ws_writable(fd: core::ffi::c_int) -> bool {
+    poll_now(fd, sys::POLLOUT as i16)
+}
+
+/// A push to the `/ws` on `fd` finished; `slow` when it ran past the push
+/// budget, which backs it off instead of closing it. Httpd task only.
+pub(crate) fn ws_pushed(hd: sys::httpd_handle_t, fd: core::ffi::c_int, slow: bool) {
+    let now = now_us();
+    with_ws(hd, fd, |l| l.pushed(now, slow));
+}
+
+/// Whether the `/ws` on `fd` is still owed event `id` of `kind`. Httpd task.
+pub(crate) fn ws_wants(hd: sys::httpd_handle_t, fd: core::ffi::c_int, kind: usize, id: u32) -> bool {
+    let mut wants = false;
+    with_ws(hd, fd, |l| wants = l.wants(kind, id));
+    wants
+}
+
+/// Event `id` of `kind` went out to the `/ws` on `fd`. Httpd task only.
+pub(crate) fn ws_delivered(hd: sys::httpd_handle_t, fd: core::ffi::c_int, kind: usize, id: u32) {
+    with_ws(hd, fd, |l| l.delivered(kind, id));
+}
+
+/// Whether any open `/ws` is still owed event `id` of `kind`: whether a push
+/// needs to render it at all. Reads only this module's own table.
+pub(crate) fn ws_any_wants(kind: usize, id: u32) -> bool {
+    lock(&CONNS).iter().flatten().any(|c| c.ws.is_open() && c.ws.wants(kind, id))
 }
 
 /// Shut a session's socket in both directions; IDF reaps the session itself.

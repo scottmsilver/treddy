@@ -317,16 +317,25 @@ pub fn push_frames() {
     // the next tick. A client that joins a conversation somebody else was
     // already watching does not, and reads it from `GET /api/chat` — which is
     // why that endpoint exists as well as the push.
+    //
+    // PER CLIENT since bd wxcs: each `/ws` records the newest turn it was
+    // actually sent (`WsLiveness::wants`), so a client the push skips this tick
+    // (its send buffer full) is sent the turn on a later one; and a client
+    // that connects counts as having the newest turn delivered to anyone
+    // (`ws::event_marks`).
     let mut coach: FixedStr<{ crate::net::coach::WS_FRAME_BUF }> = FixedStr::new();
-    let coach_n = {
-        let turn = crate::net::coach::published_turn();
-        let mut last = lock(&LAST_COACH_TURN);
-        if turn != 0 && turn != *last {
-            *last = turn;
-            crate::net::coach::render_ws(&mut coach)
-        } else {
-            0
-        }
+    let turn = crate::net::coach::published_turn();
+    let coach_n = if crate::net::ws::wants_any(reqbudget::conn::EVENT_COACH, turn) {
+        crate::net::coach::render_ws(&mut coach)
+    } else {
+        0
+    };
+    // `profile_changed`, owed the same way (`net::profile::announce`). Heap.
+    let gen = crate::net::profile::generation();
+    let profile = if crate::net::ws::wants_any(reqbudget::conn::EVENT_PROFILE, gen) {
+        crate::net::profile::pending_event(gen)
+    } else {
+        None
     };
 
     // The Pi-parity frames (plan v2, H7), each sized by its owner and counted
@@ -372,15 +381,21 @@ pub fn push_frames() {
         frames[k] = conn.as_bytes();
         k += 1;
     }
+    let mut events: [crate::net::ws::Event<'_>; 2] = [
+        crate::net::ws::Event { kind: reqbudget::conn::EVENT_COACH, id: 0, bytes: &[] },
+        crate::net::ws::Event { kind: reqbudget::conn::EVENT_PROFILE, id: 0, bytes: &[] },
+    ];
+    let mut e = 0;
     if coach_n > 0 {
-        frames[k] = coach.as_bytes();
-        k += 1;
+        events[e] = crate::net::ws::Event { kind: reqbudget::conn::EVENT_COACH, id: turn, bytes: coach.as_bytes() };
+        e += 1;
     }
-    crate::net::ws::send_all(&frames[..k]);
+    if let Some(p) = profile.as_deref() {
+        events[e] = crate::net::ws::Event { kind: reqbudget::conn::EVENT_PROFILE, id: gen, bytes: p };
+        e += 1;
+    }
+    crate::net::ws::send_all(&frames[..k], &events[..e]);
 }
-
-/// The coach turn already pushed. See the note in [`push_frames`].
-static LAST_COACH_TURN: Mutex<u32> = Mutex::new(0);
 
 /// Distance in METRES and workout elapsed in seconds, for FTMS Treadmill Data.
 ///

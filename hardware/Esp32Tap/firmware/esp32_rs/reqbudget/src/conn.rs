@@ -547,10 +547,10 @@ pub enum HandshakeHeap {
     /// [`HANDSHAKE_RESERVE_BYTES`] free and a [`LARGEST_BLOCK_MIN_BYTES`]
     /// block: admit as it comes.
     Comfortable,
-    /// Short of the reserve, above the floor: shed one idle session first if
-    /// there is one, then admit. NEVER refused: the old firmware answered a
-    /// Stop here (QEMU, 21.8 KB free), and refusing a Stop that would have
-    /// landed is the worse failure.
+    /// Short of the reserve, above the floor: shed idle sessions until the
+    /// reserve (bd t18x), then admit whatever that bought. NEVER refused: the
+    /// old firmware answered a Stop here (QEMU, 21.8 KB free), and refusing a
+    /// Stop that would have landed is the worse failure.
     Tight,
     /// Below [`HANDSHAKE_FLOOR_BYTES`], or no [`FLOOR_BLOCK_BYTES`] block: the
     /// handshake and its first request cannot fit. Shed one session, look

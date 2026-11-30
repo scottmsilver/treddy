@@ -1191,9 +1191,9 @@ fn sessions(
 ///
 /// Short of the comfortable reserve (`conn::admit_handshake`), sessions are
 /// shed for it first (`conn::shed_for_handshake`: doomed, or idle REST lanes
-/// by idle time, never a /ws or a stop lane), each one's TLS state freed at
-/// once: ONE when the heap is merely tight, and lane after lane while it is
-/// below the floor (one freed context returns only ~1.7-3.3 KB). Only if it
+/// by idle time, never a live /ws or a stop lane), each one's TLS state freed
+/// at once, lane after lane until the heap is back at the reserve (one freed
+/// context returns only ~1.7-3.3 KB). Only if it
 /// is still below the floor with nothing left to shed is the connection
 /// refused, before anything is allocated: the client sees it close, instead
 /// of a handshake that fails part-way after taking the heap Wi-Fi and the
@@ -1230,7 +1230,11 @@ fn admit_new_session(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> bool {
             before,
             free
         );
-        if band != conn::HandshakeHeap::Short {
+        // Toward the RESERVE, not just above the floor (bd t18x): admitted
+        // at ~15.7 KB after one shed, a handshake and its request took the
+        // QEMU heap to ~0 in 2 of 12 runs; the Stop's answer never left and
+        // the apps' /ws died. Every run admitted at >= 17.3 KB survived.
+        if band == conn::HandshakeHeap::Comfortable {
             break;
         }
     }

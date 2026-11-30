@@ -262,7 +262,8 @@ BOARD_IDLE_FREE_BYTES = 68_152 // 1024 * 1024
 # What the coach's HTTPS call to Google holds while its reply streams in: the
 # 16 KB IN record buffer (CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN, + 341 B overhead)
 # and the session around it. The scenario's coach talks plain HTTP to a stub,
-# so `QT heap_block` holds it for the coach, as ONE contiguous block.
+# so `QT heap_block` holds it for the coach, as ONE contiguous block
+# (`hold_coach_block`).
 COACH_TLS_BYTES = 16_384 + 341 + 3_700
 # The lowest the free heap may fall while the Stop is admitted. QEMU's emulated
 # EMAC stops receiving below ~10 KB free (d61a8a4); the board's Wi-Fi driver
@@ -327,6 +328,37 @@ class HeldCoach:
         self.release.set()
         self.httpd.shutdown()
         self.httpd.server_close()
+
+
+def qt_strict(s, command: str, timeout: float = 20) -> str:
+    """`cmd_ok`, but a QTERR answer fails at once WITH its text. `cmd_ok`
+    waits for QTOK only, so a refusal read as "log pattern not seen" and a
+    device that answered looked like one that never did (bd pwcl)."""
+    verb = command.split()[1]
+    n0 = s.line_count()
+    s.cmd(command)
+    line = s.wait_log(rf"QT(OK|ERR) {re.escape(verb)} ", timeout=timeout, since_line=n0)
+    assert line.startswith("QTOK"), f"{command}: {line}"
+    return line
+
+
+def hold_coach_block(s) -> str:
+    """Hold the coach's record buffer as ONE block, with the free heap it
+    leaves exactly as if it had been taken in place (bd pwcl).
+
+    Taking it straight out of the scenario's heap depended on layout luck:
+    the largest free block there is 25,600 B in most runs and 19,456 B in
+    some (QEMU, base 0b234ea and branch alike), and 20,425 B does not fit the
+    second. So the ballast is let go, the block taken from the open heap,
+    and the ballast taken again down to the free heap the block alone would
+    have left. The bytes held, and so every assertion after, are unchanged."""
+    target = heap(s) - COACH_TLS_BYTES
+    s.cmd_ok("QT heap_release", timeout=20)
+    block = qt_strict(s, f"QT heap_block {COACH_TLS_BYTES}")
+    leave = s.cmd_ok(f"QT heap_leave {target}", timeout=30)
+    left = int(re.search(r"free=(\d+)", leave).group(1))
+    assert left <= target + 1024, f"the ballast could not be taken back: {leave} (target {target})"
+    return f"{block}; {leave}"
 
 
 def coach_turn_in_flight(s, coach) -> int:
@@ -422,7 +454,7 @@ def test_two_apps_a_coach_turn_and_a_stop_on_a_new_connection_fit_the_boards_hea
             # and never a /ws.
             mark = s.line_count()
             turn = coach_turn_in_flight(s, coach)
-            print(f"rjlb {s.cmd_ok(f'QT heap_block {COACH_TLS_BYTES}', timeout=20)}")
+            print(f"rjlb {hold_coach_block(s)}")
             s.wait_guest_uptime_delta(3, timeout=120)  # reaper ticks, as a streaming reply gives them
             low_streaming = stop_on_a_new_connection(s, "coach reply streaming")
             s.cmd_ok("QT heap_release", timeout=20)

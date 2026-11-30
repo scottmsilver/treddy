@@ -221,3 +221,19 @@ def test_a_peer_quiet_after_the_servers_flight_does_not_hold_stop(qemu):
     finally:
         raw.close()
     s.stop_pacer()
+
+
+def test_a_request_cut_off_by_silence_is_logged(qemu):
+    """bd 5mue: a session that fails mid-I/O says so. On board 1 a probe got
+    EOF before its status line with nothing in the log; the client alone
+    cannot tell a silence cut from a socket or TLS failure."""
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    tls = tls_session(s)
+    mark = s.line_count()
+    try:
+        tls.sendall(b"GET /api/status HTTP/1.1\r\nHost")  # then nothing
+        line = s.wait_log(r"http: fd \d+ recv failed: silent", timeout=10, since_line=mark)
+    finally:
+        tls.close()
+    print(f"\n5mue io failure line: {line}")

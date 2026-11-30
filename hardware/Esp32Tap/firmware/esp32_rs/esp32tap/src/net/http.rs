@@ -772,6 +772,7 @@ fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> co
         return sys::HTTPD_SOCK_ERR_FAIL;
     };
     arm(deadline);
+    let began = now_us();
     // SAFETY: `tls` is this session's live context, used by this task only,
     // and the buffer is valid for `len` bytes for this call (IDF's contract on
     // the override).
@@ -782,6 +783,7 @@ fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> co
         }
     };
     let outcome = IO_OUTCOME.load(Ordering::Relaxed);
+    let raw_rc = rc;
     let stopped = rc == sys::ESP_TLS_ERR_SSL_WANT_READ as isize
         || rc == sys::ESP_TLS_ERR_SSL_WANT_WRITE as isize;
     let rc = match outcome {
@@ -803,6 +805,26 @@ fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> co
         }
         _ => rc.clamp(i32::MIN as isize, i32::MAX as isize) as core::ffi::c_int,
     };
+    // Every failure says so (bd 5mue): the client sees only EOF, and on board
+    // 1 a request answered by EOF before its status line logged nothing. The
+    // overrun has its own line above.
+    let why = match outcome {
+        OUT_SILENCE => Some("silent"),
+        OUT_FAILED => Some("socket failed"),
+        OUT_NONE if rc == sys::HTTPD_SOCK_ERR_FAIL => Some("tls error"),
+        _ => None,
+    };
+    if let Some(why) = why {
+        crate::logw!(
+            "http: fd {} {} failed: {} (tls rc {}, {} ms, {} B asked)",
+            fd,
+            if matches!(dir, Dir::Recv(_)) { "recv" } else { "send" },
+            why,
+            raw_rc,
+            (now_us() - began) / 1000,
+            len
+        );
+    }
     let mut conns = lock(&CONNS);
     if let Some(c) = conns[i].as_mut() {
         if matches!(dir, Dir::Recv(_)) && rc > 0 {

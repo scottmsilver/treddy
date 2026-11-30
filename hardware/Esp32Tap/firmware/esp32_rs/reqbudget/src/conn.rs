@@ -443,6 +443,12 @@ pub struct WsLiveness {
     seen: [u16; EVENTS],
 }
 
+/// [`WsLiveness::heard`]'s top two bits count PINGs sent since the peer was
+/// last heard ([`WsLiveness::pinged`]). Free for it: a microsecond uptime
+/// reaches bit 62 after ~146,000 years, and the struct gains no byte.
+const PINGS_SHIFT: u32 = 30;
+const PINGS_MASK: u32 = 0b11 << PINGS_SHIFT;
+
 /// `now` (microseconds) as a nonzero wrapping millisecond stamp.
 const fn stamp(now: i64) -> u32 {
     let ms = (now / 1000) as u32;
@@ -464,9 +470,14 @@ impl WsLiveness {
         WsLiveness { heard: [0; 2], stuck: 0, backoff: 0, seen: [0; EVENTS] }
     }
 
-    /// [`Self::heard`] as microseconds (0: never).
+    /// [`Self::heard`] as microseconds (0: never), without the PING count.
     const fn heard_us(&self) -> i64 {
-        ((self.heard[0] as u64) << 32 | self.heard[1] as u64) as i64
+        (((self.heard[0] & !PINGS_MASK) as u64) << 32 | self.heard[1] as u64) as i64
+    }
+
+    /// PINGs sent since the peer was last heard, saturating at 3.
+    const fn pings(&self) -> u32 {
+        (self.heard[0] & PINGS_MASK) >> PINGS_SHIFT
     }
 
     fn set_heard(&mut self, us: i64) {
@@ -534,6 +545,29 @@ impl WsLiveness {
         }
     }
 
+    /// A push's first record, which carries its PING, went out to this
+    /// socket. Counted until the peer is next heard.
+    pub fn pinged(&mut self) {
+        if self.is_open() && self.pings() < 3 {
+            self.heard[0] += 1 << PINGS_SHIFT;
+        }
+    }
+
+    /// How long this open WebSocket has been unheard, counted only once it
+    /// has left two PINGs unanswered; 0 otherwise. What the reaper and
+    /// admission judge (codex, integ-heap-ws): wxcs keeps slow /ws open, so
+    /// with several of them the one push budget can leave a socket unPINGed
+    /// for seconds, and silence nobody asked it to break proves nothing. One
+    /// PING may still have its PONG in flight; two, a push period apart,
+    /// cannot both.
+    pub const fn unanswered(&self, now: i64) -> i64 {
+        if self.is_open() && self.pings() >= 2 {
+            now - self.heard_us()
+        } else {
+            0
+        }
+    }
+
     /// What a push does with this socket at `now`, given whether it has room
     /// (`writable`). Never waits: the caller polled.
     pub fn push_plan(&mut self, now: i64, writable: bool) -> PushPlan {
@@ -578,8 +612,8 @@ pub struct Session {
     /// The session has carried a Stop or a Pause (the app's stop lane): it is
     /// never closed to make room, only for age or doom (bd 2ge4).
     pub stop_lane: bool,
-    /// For a WebSocket, how long since its peer was last heard
-    /// ([`WsLiveness::unheard`]); 0 for anything else.
+    /// For a WebSocket, how long it has left PINGs unanswered
+    /// ([`WsLiveness::unanswered`]); 0 for anything else.
     pub unheard_us: i64,
 }
 
@@ -972,6 +1006,35 @@ mod tests {
         assert_eq!(l.push_plan(12 * S + WS_STUCK_US, false), PushPlan::Skip);
         assert_eq!(l.push_plan(12 * S + 2 * WS_STUCK_US, false), PushPlan::Skip);
         assert_eq!(l.push_plan(12 * S + 2 * WS_STUCK_US + MS, false), PushPlan::Gone);
+    }
+
+    #[test]
+    fn silence_the_push_never_asked_about_is_not_an_unanswered_ping() {
+        // codex (integ-heap-ws): wxcs keeps slow /ws open, so with many of
+        // them the one push budget can leave a socket unPINGed for seconds.
+        // Its silence then proves nothing; only PINGs it was sent and left
+        // unanswered may cost it its socket. One PING may still have its PONG
+        // in flight; two cannot both be (one push period apart).
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        assert_eq!(l.unanswered(10 * S + WS_UNHEARD_REAP_US), 0);
+        l.pinged();
+        assert_eq!(l.unanswered(10 * S + WS_UNHEARD_REAP_US), 0);
+        l.pinged();
+        assert_eq!(l.unanswered(10 * S + WS_UNHEARD_REAP_US), WS_UNHEARD_REAP_US);
+        // The marks never leak into the clock the lease reads.
+        assert!(l.live(10 * S + WS_HEARD_US));
+        assert!(!l.live(10 * S + WS_HEARD_US + 1));
+        // Heard again: asked afresh.
+        l.heard(30 * S);
+        assert_eq!(l.unanswered(30 * S + WS_UNHEARD_REAP_US), 0);
+        assert_eq!(l.unheard(30 * S + S), Some(S));
+        // Closed: never unanswering, however often a stale push PINGs it.
+        l.closed();
+        l.pinged();
+        l.pinged();
+        assert_eq!(l.unanswered(60 * S), 0);
+        assert!(!l.is_open());
     }
 
     #[test]

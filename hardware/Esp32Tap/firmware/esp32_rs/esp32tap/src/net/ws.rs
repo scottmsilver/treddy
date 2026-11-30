@@ -416,6 +416,9 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                     alive = false;
                     break;
                 }
+                if !sent_one {
+                    http::ws_pinged(h, *fd);
+                }
                 sent_one = true;
                 for e in riding.iter_mut().filter_map(|e| e.take()) {
                     http::ws_delivered(h, *fd, e.0, e.1);
@@ -442,6 +445,9 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
         }
         if alive && !partial && !rec.is_empty() {
             if send_record(h, *fd, &rec) {
+                if !sent_one {
+                    http::ws_pinged(h, *fd);
+                }
                 for e in riding.iter_mut().filter_map(|e| e.take()) {
                     http::ws_delivered(h, *fd, e.0, e.1);
                     DELIVERED[e.0].store(e.1, Ordering::Relaxed);

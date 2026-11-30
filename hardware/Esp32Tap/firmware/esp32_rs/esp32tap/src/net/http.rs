@@ -1185,7 +1185,9 @@ fn sessions(
             doomed: clock.is_some_and(|c| c.doomed()),
             stop_lane: conn.is_some_and(|c| c.stop_lane),
             // Bytes waiting are the peer speaking (a PONG not yet read): heard.
-            unheard_us: if waiting { 0 } else { conn.and_then(|c| c.ws.unheard(now)).unwrap_or(0) },
+            // Only PINGs it was sent and left unanswered count (codex,
+            // integ-heap-ws): a /ws the push budget never reached is not mute.
+            unheard_us: if waiting { 0 } else { conn.map(|c| c.ws.unanswered(now)).unwrap_or(0) },
         };
     }
     n
@@ -1341,6 +1343,12 @@ pub(crate) fn ws_writable(fd: core::ffi::c_int) -> bool {
 pub(crate) fn ws_pushed(hd: sys::httpd_handle_t, fd: core::ffi::c_int, slow: bool) {
     let now = now_us();
     with_ws(hd, fd, |l| l.pushed(now, slow));
+}
+
+/// A push's first record, which carries its PING, went out to the `/ws` on
+/// `fd` (`WsLiveness::pinged`). Httpd task only.
+pub(crate) fn ws_pinged(hd: sys::httpd_handle_t, fd: core::ffi::c_int) {
+    with_ws(hd, fd, |l| l.pinged());
 }
 
 /// Whether the `/ws` on `fd` is still owed event `id` of `kind`. Httpd task.

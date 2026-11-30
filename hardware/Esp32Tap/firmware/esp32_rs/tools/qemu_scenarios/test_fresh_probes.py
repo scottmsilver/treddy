@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import http.client
+import socket
 import ssl
 import sys
 import time
@@ -78,3 +79,129 @@ def test_every_fresh_probe_is_answered_beside_an_idle_app(qemu):
         log = [ln for ln in s.lines()[mark:] if "http:" in ln or "tls:" in ln]
         print(f"\n5mue: {count} probes in {dt:.0f} s, {len(failed)} unanswered; device: {log[-20:]}")
         assert not failed, f"{len(failed)}/{count} probes got no answer: {failed[:6]}; device: {log[-12:]}"
+
+
+# ---------------------------------------------------------------------------
+# A SLOW BUT LIVE CLIENT MID-HANDSHAKE (bd 5mue, the board's mechanism).
+#
+# Board 1 logged `tls: handshake refused: client silent` once for every probe
+# that ended in SSLZeroReturnError. The device runs the TLS handshake on its
+# one worker, and every wait in it was cut at reqbudget::conn::SILENCE_US
+# (1 s). Once the ClientHello is in, a wait in the handshake is a ROUND TRIP
+# the device itself takes part in: our flight out, the client's processing,
+# its flight back. On the board's Wi-Fi a single lost segment makes that round
+# trip longer than a second: lwIP retransmits the device's own segment only
+# after its RTO (CONFIG_LWIP_TCP_RTO_TIME = 1500 ms, counted in 500 ms slow
+# ticks), and a frame to a modem-sleeping station waits for the next DTIM
+# beacon. The client was never silent; the network was slow.
+#
+# A late SECOND flight is test_slow_handshake.py. Here: a ClientHello that
+# arrives in two segments with the second late (a ClientHello over one MSS,
+# e.g. with a post-quantum key share, whose second segment is lost), and the
+# bound that still holds for a peer that goes quiet once its ClientHello is in.
+# A peer that sends nothing is still dropped at 1 s (test_slow_handshake.py).
+#
+# LATE_S stands for one retransmission: past the 1 s silence with room, well
+# inside the 3 s handshake budget (QEMU's own ECDHE and ECDSA run inside the
+# same budget).
+# ---------------------------------------------------------------------------
+
+LATE_S = 1.3
+
+
+def _request_by_hand(s, *, hello_gap_s: float) -> tuple[bytes, float]:
+    """One handshake driven by hand, then GET /api/status on it.
+
+    `hello_gap_s` sends the ClientHello as two TCP segments that far apart.
+    Returns the response bytes and how long the handshake took."""
+    raw = socket.create_connection(("127.0.0.1", s.http_port), timeout=20)
+    raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    inc, out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = httpc.tls_context().wrap_bio(inc, out, server_hostname="esp32tap")
+    mark = s.line_count()
+    flights = 0
+    t0 = time.monotonic()
+    try:
+        while True:
+            try:
+                tls.do_handshake()
+                break
+            except ssl.SSLWantReadError:
+                pending = out.read()
+                if pending:
+                    flights += 1
+                    if flights == 1:
+                        raw.sendall(pending[:64])
+                        time.sleep(hello_gap_s)
+                        raw.sendall(pending[64:])
+                    else:
+                        raw.sendall(pending)
+                chunk = raw.recv(16384)
+                if not chunk:
+                    device = [ln for ln in s.lines()[mark:] if "tls:" in ln or "http:" in ln]
+                    raise AssertionError(
+                        f"the device closed a live client's handshake after {time.monotonic() - t0:.2f} s "
+                        f"(flight {flights}): {device}"
+                    )
+                inc.write(chunk)
+        took = time.monotonic() - t0
+        pending = out.read()
+        if pending:
+            raw.sendall(pending)
+        tls.write(b"GET /api/status HTTP/1.1\r\nHost: esp32tap\r\nConnection: close\r\n\r\n")
+        raw.sendall(out.read())
+        body = b""
+        deadline = time.monotonic() + 15
+        while b"emu_speed" not in body and time.monotonic() < deadline:
+            chunk = raw.recv(16384)
+            if not chunk:
+                break
+            inc.write(chunk)
+            while True:
+                try:
+                    got = tls.read(16384)
+                except (ssl.SSLWantReadError, ssl.SSLZeroReturnError):
+                    break
+                if not got:
+                    break
+                body += got
+        return body, took
+    finally:
+        raw.close()
+
+
+def test_a_client_hello_in_two_late_segments_is_answered(qemu):
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    body, took = _request_by_hand(s, hello_gap_s=LATE_S)
+    print(f"\n5mue split ClientHello: handshake {took:.2f} s")
+    assert body.startswith(b"HTTP/1.1 200"), body[:120]
+
+
+# --- What stays bounded (H6/M3): Stop is not held past its bound by a peer
+# --- that goes quiet once the server's flight is out (codex on 921c034).
+
+
+def test_a_peer_quiet_after_its_hello_does_not_hold_stop(qemu):
+    """A ClientHello, then nothing: the handshake is bounded by its budget
+    (reqbudget::conn::HANDSHAKE_BUDGET_US), and Stop lands within the bound
+    test_socket_reaping holds every held worker to."""
+    from test_socket_reaping import armed_and_moving, assert_stop_landed, timed_stop
+
+    s = armed_and_moving(qemu)
+    raw = socket.create_connection(("127.0.0.1", s.http_port), timeout=20)
+    raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    inc, out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = httpc.tls_context().wrap_bio(inc, out, server_hostname="esp32tap")
+    try:
+        with contextlib.suppress(ssl.SSLWantReadError):
+            tls.do_handshake()
+        raw.sendall(out.read())  # the ClientHello, then silence
+        time.sleep(0.3)  # the worker is now waiting inside the handshake
+        tx0 = len(s.tx_bytes())
+        dt, res = timed_stop(s)
+        print(f"\n5mue quiet after hello: Stop {dt:.2f}s -> {res}")
+        assert_stop_landed(s, dt, res, tx0, "a peer quiet after its ClientHello")
+    finally:
+        raw.close()
+    s.stop_pacer()

@@ -67,7 +67,10 @@ def slow_client(port: int, hold_s: float, timeout: float = 20.0) -> tuple[bool, 
         got = b""
         while b"\r\n\r\n" not in got:
             try:
-                got += tls.read(4096)
+                piece = tls.read(4096)
+                if not piece:  # a clean close_notify reads as b"", forever
+                    return False, "close_notify before any response"
+                got += piece
                 continue
             except ssl.SSLWantReadError:
                 pass

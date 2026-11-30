@@ -98,7 +98,7 @@ QEMU_UNSAFE = {
     # WP-I2: `QT got_ip` posts the IP_EVENT_ETH_GOT_IP a new DHCP lease posts
     # (esp_netif_get_ip_info + esp_event_post), the only way to reach the mDNS
     # re-announce under slirp. Test-image only.
-    "qemu_test/ext/i2.rs": 17,  # +2 (integration): free-heap reads in QT heap_leave
+    "qemu_test/ext/i2.rs": 25,  # +2 (integration): free-heap reads in QT heap_leave; +8 (rjlb): QT heap_block, QT heap_watch
     # Slice 1 network foundation. Behind `feature = "net"`, which the
     # production image does NOT enable, so none of this is flashed to a
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier
@@ -113,6 +113,9 @@ QEMU_UNSAFE = {
     "net/http.rs": 114,
     "net/api.rs": 51,  # +1: respond() reads req->method to push after a state change (WP-B)
     "net/store.rs": 7,
+    # bead rjlb: boot and idle heap marks (three IDF heap accessors) and the
+    # NimBLE msys pool walk (os_mempool_info_get_next).
+    "net/heap.rs": 9,
     # WP-E: starting lwIP's SNTP client (one block, three IDF calls). Reading
     # the clock is `std::time`, so there is no other FFI in the file.
     "net/time.rs": 5,

@@ -67,8 +67,8 @@ void serial_engine_task(void* arg) {
     // VBUS_PRESENT_N edge detector: the safety model's
     // set_vbus_present_n is edge-driven (its harness calls it on level
     // changes) and logs an audit event per call. Calling it every 5 ms
-    // iteration would push 200 events/s and wrap the 256-slot audit ring
-    // in ~1.3 s, evicting emergency/fault events. std::nullopt forces
+    // iteration would push 200 events/s and wrap the 64-slot audit ring
+    // in ~0.3 s, evicting emergency/fault events. std::nullopt forces
     // one call on the first sample to establish the real level.
     std::optional<bool> last_vbus_level_n;
 

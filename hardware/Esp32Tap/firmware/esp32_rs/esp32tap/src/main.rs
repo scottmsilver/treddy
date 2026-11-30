@@ -197,6 +197,8 @@ fn main() {
         // it: a run must be recorded whether or not a network ever appears.
         // NVS is initialised here rather than inside `tls::identity` alone,
         // because the profile is read from it and that read happens first.
+        // `heap: after ...` lines itemise the boot's RAM (net/heap.rs).
+        net::heap::mark("safety tasks");
         net::tls::nvs_init();
         net::profile::load();
         // The coach's key and endpoint. Read here, with the rest of NVS, and
@@ -211,6 +213,7 @@ fn main() {
         } else {
             logw!("store: no usable storage partition — nothing will persist");
         }
+        net::heap::mark("nvs and storage");
         // Lower priority than the interval executor: it must never delay a
         // tick, and a 4 KB sector erase is the slowest thing this firmware
         // does on purpose.
@@ -245,9 +248,11 @@ fn main() {
             tasks::supervisor::PRIORITY,
             tasks::supervisor::run,
         );
+        net::heap::mark("network tasks");
 
         match net::bring_up() {
             Ok(()) => {
+                net::heap::mark("link driver");
                 // WAIT AS LONG AS IT TAKES. This used to give up after 15 s
                 // and stay headless until the next power cycle, so a slow
                 // DHCP server (Rev E board 1 met one that kept offering an
@@ -274,6 +279,7 @@ fn main() {
                 {
                     let o = addr.to_le_bytes();
                     logi!("net: link up, ip {}.{}.{}.{}", o[0], o[1], o[2], o[3]);
+                    net::heap::mark("dhcp");
                     // The identity comes FIRST and the server does not start
                     // without it: there is no plaintext fallback, because the
                     // advertised record says `scheme=https` and a client that
@@ -288,6 +294,7 @@ fn main() {
                                 },
                                 id.cert().len()
                             );
+                            net::heap::mark("tls identity");
                             match net::http::start(id) {
                                 Ok(h) => {
                                     // Published BEFORE the routes: `/ws` is
@@ -379,6 +386,7 @@ fn main() {
                                     // After the LAST registration: how full the
                                     // route table is (test_route_table.py).
                                     net::http::log_route_table();
+                                    net::heap::mark("https server");
                                     // EXACT STRING: the net scenarios wait on
                                     // this before issuing their first request.
                                     logi!("https server up on :{}", net::http::port());
@@ -395,6 +403,7 @@ fn main() {
                                         ),
                                         Err(e) => logi!("net: mdns failed (err {})", e),
                                     }
+                                    net::heap::mark("mdns");
                                 }
                                 Err(e) => logi!("net: https start failed (err {})", e),
                             }

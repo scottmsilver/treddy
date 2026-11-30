@@ -22,6 +22,7 @@
 
 pub mod api;
 pub mod coach;
+pub mod heap;
 pub mod hrm;
 pub mod profile;
 pub mod records;

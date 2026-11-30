@@ -187,7 +187,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
 
     // VBUS_PRESENT_N edge detector. `set_vbus_present_n` logs an audit event
     // per call; calling it every 5 ms would push 200 events/s and wrap the
-    // 256-slot audit ring in ~1.3 s, EVICTING emergency and fault events.
+    // 64-slot audit ring in ~0.3 s, EVICTING emergency and fault events.
     // `None` forces one call on the first sample to establish the real level.
     let mut last_vbus_level_n: Option<bool> = None;
 

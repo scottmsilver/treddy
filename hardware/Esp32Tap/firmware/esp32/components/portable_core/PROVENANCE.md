@@ -44,7 +44,7 @@ actually been transmitted).
 Known deviations from `safety_model.py` (all fail-safe):
 
 - Fixed capacities replace unbounded Python collections: 8 active
-  connections, 16 tracked generation keys, 256-event ring. Overflow REJECTS
+  connections, 16 tracked generation keys, 64-event ring. Overflow REJECTS
   the new connection (`connection_rejected:capacity`) — refusing a
   connection can never energize the relay.
 - Handles are `int32_t` (PLAN D5 phase-1 stand-ins); WSS object-identity

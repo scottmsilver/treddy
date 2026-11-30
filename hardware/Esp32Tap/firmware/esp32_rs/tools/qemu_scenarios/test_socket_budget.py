@@ -577,13 +577,16 @@ def test_a_refused_connection_never_closes_another_tasks_socket(qemu):
                 call(t, "GET", "/api/status")
         except (OSError, ConnectionError):
             pass
-        s.wait_log(SHORT_OF_HEAP_REFUSED, timeout=10, since_line=mark)
+        refused = s.wait_log(SHORT_OF_HEAP_REFUSED + r" \(fd (\d+)", timeout=10, since_line=mark)
+        refused_fd = int(re.search(r"short of heap \(fd (\d+)", refused).group(1))
         s.cmd_ok("QT heap_release", timeout=20)
         check = s.cmd_ok("QT fdsteal check", timeout=20)
-        print(f"q0ho {check}")
-        m = re.search(r"dropped=(-?\d+) stolen=(-?\d+) alive=(\d)", check)
-        assert m and int(m.group(2)) >= 0, f"the disconnect hook never ran: {check}"
-        assert m.group(3) == "1", f"the refused connection's second close took another socket: {check}"
+        print(f"q0ho refused fd {refused_fd}; {check}")
+        m = re.search(r"dropped=(-?\d+) open_at_event=(\d) stolen=(-?\d+) port=(\d+) alive=(\d)", check)
+        assert m and int(m.group(3)) >= 0 and int(m.group(4)) > 0, f"the disconnect hook never ran: {check}"
+        # The probe ran for THIS refusal, not some other disconnect.
+        assert int(m.group(1)) == refused_fd, f"the probe saw another disconnect: {check}"
+        assert m.group(5) == "1", f"the refused connection's second close took another socket: {check}"
         # The server itself is unharmed.
         frames = ws.collect(2.5)
         assert any(f.get("type") == "status" for f in frames), f"the /ws stopped: {frames}"

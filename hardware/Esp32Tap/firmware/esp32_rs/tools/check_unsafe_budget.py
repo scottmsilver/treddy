@@ -98,11 +98,12 @@ QEMU_UNSAFE = {
     # WP-I2: `QT got_ip` posts the IP_EVENT_ETH_GOT_IP a new DHCP lease posts
     # (esp_netif_get_ip_info + esp_event_post), the only way to reach the mDNS
     # re-announce under slirp. Test-image only.
-    "qemu_test/ext/i2.rs": 25,
+    "qemu_test/ext/i2.rs": 25,  # +2 (integration): free-heap reads in QT heap_leave; +8 (rjlb): QT heap_block, QT heap_watch
     # bd q0ho: `QT fdsteal` opens a UDP socket from the server's DISCONNECTED
-    # event (a handler counted whole) and checks it with fcntl, standing in
+    # event (a handler counted whole), binds it to an ephemeral port and
+    # checks it with fcntl + getsockname (identity), standing in
     # for another task's socket between IDF's two closes. Test-image only.
-    "qemu_test/ext/hs.rs": 20,  # +2 (integration): free-heap reads in QT heap_leave; +8 (rjlb): QT heap_block, QT heap_watch
+    "qemu_test/ext/hs.rs": 37,
     # Slice 1 network foundation. Behind `feature = "net"`, which the
     # production image does NOT enable, so none of this is flashed to a
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier

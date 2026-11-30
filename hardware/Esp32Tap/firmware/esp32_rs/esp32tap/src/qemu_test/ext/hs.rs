@@ -16,20 +16,44 @@
 
 use crate::qt;
 use esp_idf_sys as sys;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 /// `QT fdsteal`: armed for the next disconnect; the dropped session's
-/// descriptor and the socket opened in its place (-1: none yet).
+/// descriptor, whether it was still open when the event ran, and the probe
+/// socket opened in its place with the local port that identifies it (-1 /
+/// 0: none yet).
 static STEAL_ARMED: AtomicBool = AtomicBool::new(false);
 static STEAL_REGISTERED: AtomicBool = AtomicBool::new(false);
 static STEAL_DROPPED_FD: AtomicI32 = AtomicI32::new(-1);
+static STEAL_DROPPED_OPEN: AtomicBool = AtomicBool::new(false);
 static STEAL_FD: AtomicI32 = AtomicI32::new(-1);
+static STEAL_PORT: AtomicU32 = AtomicU32::new(0);
+
+/// Whether `fd` is open (F_GETFL fails with EBADF on a closed descriptor).
+fn is_open(fd: i32) -> bool {
+    // SAFETY: integer arguments only; touches no memory of ours.
+    fd >= 0 && unsafe { sys::lwip_fcntl(fd, sys::F_GETFL as i32, 0) } >= 0
+}
+
+/// The local port `fd` is bound to, 0 if none or not a socket.
+fn local_port(fd: i32) -> u32 {
+    // SAFETY: `a` is a live exclusive POD the call fills, `len` its size;
+    // all-zero is a valid `sockaddr_in`.
+    unsafe {
+        let mut a: sys::sockaddr_in = core::mem::zeroed();
+        let mut len = core::mem::size_of::<sys::sockaddr_in>() as sys::socklen_t;
+        if sys::lwip_getsockname(fd, &mut a as *mut _ as *mut sys::sockaddr, &mut len) != 0 {
+            return 0;
+        }
+        u16::from_be(a.sin_port) as u32
+    }
+}
 
 /// The `HTTP_SERVER_EVENT_DISCONNECTED` handler (event task).
 ///
 /// SAFETY: called by the default event loop with the event's data, which for
-/// this event is a pointer to the dropped session's `int` descriptor, valid
-/// for the call; nothing is retained.
+/// this event is a copy of the dropped session's `int` descriptor, valid for
+/// the call; nothing is retained.
 unsafe extern "C" fn on_disconnected(
     _arg: *mut core::ffi::c_void,
     _base: sys::esp_event_base_t,
@@ -41,13 +65,27 @@ unsafe extern "C" fn on_disconnected(
     }
     let dropped = if data.is_null() { -1 } else { *(data as *const core::ffi::c_int) };
     STEAL_DROPPED_FD.store(dropped, Ordering::Release);
+    STEAL_DROPPED_OPEN.store(is_open(dropped), Ordering::Release);
     let fd = sys::lwip_socket(sys::AF_INET as i32, sys::SOCK_DGRAM as i32, 0);
+    // Bound to an ephemeral port: the identity `check` verifies, so it never
+    // mistakes (or closes) another socket that reused the number.
+    let mut a: sys::sockaddr_in = core::mem::zeroed();
+    a.sin_len = core::mem::size_of::<sys::sockaddr_in>() as u8;
+    a.sin_family = sys::AF_INET as sys::sa_family_t;
+    let bound = fd >= 0
+        && sys::lwip_bind(fd, &a as *const _ as *const sys::sockaddr, core::mem::size_of::<sys::sockaddr_in>() as sys::socklen_t) == 0;
+    STEAL_PORT.store(if bound { local_port(fd) } else { 0 }, Ordering::Release);
     STEAL_FD.store(fd, Ordering::Release);
 }
 
 fn fdsteal(args: &str) {
     match args.trim() {
         "arm" => {
+            // One probe at a time: re-arming over an open probe would leak it.
+            if STEAL_FD.load(Ordering::Acquire) >= 0 || STEAL_ARMED.load(Ordering::Acquire) {
+                qt!("QTERR fdsteal outstanding");
+                return;
+            }
             if !STEAL_REGISTERED.swap(true, Ordering::AcqRel) {
                 // SAFETY: registers a `'static` handler on the default loop
                 // (created by `net` before the server); the base is IDF's
@@ -66,22 +104,33 @@ fn fdsteal(args: &str) {
                     return;
                 }
             }
-            STEAL_FD.store(-1, Ordering::Release);
             STEAL_DROPPED_FD.store(-1, Ordering::Release);
+            STEAL_DROPPED_OPEN.store(false, Ordering::Release);
+            STEAL_PORT.store(0, Ordering::Release);
             STEAL_ARMED.store(true, Ordering::Release);
             qt!("QTOK fdsteal armed");
         }
         "check" => {
             let fd = STEAL_FD.swap(-1, Ordering::AcqRel);
+            let port = STEAL_PORT.load(Ordering::Acquire);
             let dropped = STEAL_DROPPED_FD.load(Ordering::Acquire);
-            // SAFETY: integer arguments only; F_GETFL on a closed descriptor
-            // fails with EBADF and touches nothing.
-            let alive = fd >= 0 && unsafe { sys::lwip_fcntl(fd, sys::F_GETFL as i32, 0) } >= 0;
+            let open_at_event = STEAL_DROPPED_OPEN.load(Ordering::Acquire);
+            // Alive = the descriptor is open AND is still the probe (same
+            // bound port), so a socket that reused the number is neither
+            // counted nor closed.
+            let alive = port != 0 && is_open(fd) && local_port(fd) == port;
             if alive {
-                // SAFETY: the socket this verb opened and still owns.
+                // SAFETY: the probe socket this verb opened and still owns.
                 unsafe { sys::lwip_close(fd) };
             }
-            qt!("QTOK fdsteal dropped={} stolen={} alive={}", dropped, fd, alive as u8);
+            qt!(
+                "QTOK fdsteal dropped={} open_at_event={} stolen={} port={} alive={}",
+                dropped,
+                open_at_event as u8,
+                fd,
+                port,
+                alive as u8
+            );
         }
         _ => qt!("QTERR fdsteal usage=arm|check"),
     }

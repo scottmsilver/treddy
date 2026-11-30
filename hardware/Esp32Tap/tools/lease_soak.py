@@ -36,7 +36,12 @@ from storm_replay import storm  # noqa: E402
 
 MAX_MPH = 2.0
 MOTOR_LIMIT_MPH = 2.3
-WS_QUIET_S = 6.0  # no frame for this long: the app would reconnect
+# No frame for this long: reopen the /ws. Past the device's silence window
+# (reqbudget::conn::APP_SILENCE_US, 10 s): a reopen inside it closes the old
+# socket (which stops renewal at once) and needs a fresh handshake, so it
+# turned a 6-10 s stall the device now rides out into a lapse. The Android app
+# itself never reopens on silence (OkHttp readTimeout 30 s, no pingInterval).
+WS_QUIET_S = 12.0
 
 
 def ts() -> str:

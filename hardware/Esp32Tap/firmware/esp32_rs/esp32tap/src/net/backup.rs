@@ -288,6 +288,8 @@ enum Outcome {
     Present,
     Invalid,
     Failed,
+    /// The saved-workout set is at its allowance: refused like a save.
+    Full,
 }
 
 fn restore_record(set: Set, len: usize, lease: &mut reqbudget::Lease) -> Option<Outcome> {
@@ -314,7 +316,16 @@ fn restore_record(set: Set, len: usize, lease: &mut reqbudget::Lease) -> Option<
                         return Outcome::Present;
                     }
                 }
+                // INSERTED LIKE A SAVE (WP-E): refused at capacity rather than
+                // evicting, and owned by the profile restoring it, not by
+                // whichever profile the backup's bytes name. History goes
+                // through `add_history`, which stamps the same way; a run's
+                // owner is set by `put_run`.
+                if st.workouts_full() {
+                    return Outcome::Full;
+                }
                 e.id = st.next_id(Which::Workouts);
+                st.stamp_new(&mut e);
                 if st.put(Which::Workouts, None, &e, buf) {
                     Outcome::Added(e.id)
                 } else {
@@ -432,6 +443,7 @@ fn restore_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         ),
         Some(Outcome::Failed) => respond(req, c"507 Insufficient Storage", br#"{"ok":false,"error":"the store refused the record"}"#),
         Some(Outcome::Present) => respond(req, c"200 OK", br#"{"ok":true,"result":"present"}"#),
+        Some(Outcome::Full) => respond(req, c"200 OK", crate::net::records::WORKOUTS_FULL),
         Some(Outcome::Added(id)) => {
             let mut out: FixedStr<64> = FixedStr::new();
             let _ = write!(out, r#"{{"ok":true,"result":"added","id":"{}"}}"#, id.as_str());

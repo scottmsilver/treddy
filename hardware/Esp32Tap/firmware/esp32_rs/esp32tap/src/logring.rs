@@ -25,14 +25,15 @@
 #![allow(dead_code)]
 
 /// Bytes of log history kept. A 192-byte line is the longest the logger emits,
-/// so this holds the last 18 worst-case lines and several times that of typical
+/// so this holds the last 16 worst-case lines and several times that of typical
 /// ones.
 ///
-/// 3.5 KB, not 4: every byte of a `static` comes out of the boot heap NimBLE,
-/// Wi-Fi and TLS share (`tools/check_ram_budget.py`), and the multi-user
-/// profiles (WP-E) put the image 256 B over the budget measured advertising on
-/// board 1. A Debug-screen log tail is the cheapest place to give it back.
-pub const RING_BYTES: usize = 3584;
+/// 3 KB, not 4: every byte of a `static` comes out of the boot heap NimBLE,
+/// Wi-Fi and TLS share (`tools/check_ram_budget.py`). The multi-user profiles
+/// (WP-E) put the image 256 B over the budget measured advertising on board 1,
+/// and the OTA tier (WP-I1: its state, and the rollback support's IRAM) 216 B
+/// over again. A Debug-screen log tail is the cheapest place to give it back.
+pub const RING_BYTES: usize = 3072;
 
 /// Bytes one rendered input byte can need: `\"`, `\\`, and the `","` that
 /// separates two lines are the widest (3).

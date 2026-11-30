@@ -391,6 +391,11 @@ fn no_store(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     )
 }
 
+/// The refusal of a save into a full saved-workout set. Shared with
+/// `net::backup`'s restore, which inserts the same way.
+pub(crate) const WORKOUTS_FULL: &[u8] =
+    br#"{"ok":false,"error":"Saved workouts are full. Delete one to save another."}"#;
+
 const NOT_FOUND: &[u8] = br#"{"ok":false,"error":"Not found"}"#;
 
 // ---------------------------------------------------------------------------
@@ -942,11 +947,7 @@ fn workout_save(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     // insert path also refuses to evict, so this is the readable answer, not
     // the only guard.)
     if store::with(|st| st.workouts_full()) == Some(true) {
-        return respond(
-            req,
-            c"200 OK",
-            br#"{"ok":false,"error":"Saved workouts are full. Delete one to save another."}"#,
-        );
+        return respond(req, c"200 OK", WORKOUTS_FULL);
     }
 
     let saved = store::with(|st| {

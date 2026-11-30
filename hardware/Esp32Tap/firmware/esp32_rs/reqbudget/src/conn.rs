@@ -265,6 +265,31 @@ pub fn reap(sessions: &[Session], capacity: usize) -> u32 {
     mask
 }
 
+/// Free internal heap below which the NEXT TLS handshake may not fit.
+///
+/// A handshake allocates the 4,437 B record buffer and the P-256 key exchange
+/// on top of the sessions at rest, ~12 KB (the same figure `ble::HEAP_FLOOR_BYTES`
+/// is derived from); 4 KB more is slack for fragmentation.
+pub const HANDSHAKE_RESERVE_BYTES: u32 = 16 * 1024;
+
+/// The capacity [`reap`] should judge the table against.
+///
+/// HEAP, NOT THE TABLE, RUNS OUT FIRST on the no-PSRAM board: each session at
+/// rest holds ~3.7 KB, and after BLE board 1 has ~30 KB, so a handshake stops
+/// fitting at five or six sessions while the table has room for
+/// `table`. A table with room but no heap admits nothing (the new session's
+/// handshake fails to allocate), and the full-table eviction that keeps a slot
+/// for Stop would never fire. So with less than [`HANDSHAKE_RESERVE_BYTES`]
+/// free the table is treated as FULL at what is open now, and `reap` sheds one
+/// idle REST lane per tick, never a WebSocket, until a handshake fits.
+pub fn reap_capacity(table: usize, open: usize, free_heap: u32) -> usize {
+    if free_heap < HANDSHAKE_RESERVE_BYTES {
+        open.min(table)
+    } else {
+        table
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -526,5 +551,37 @@ mod tests {
         // drift apart; the reaper still frees one slot rather than panic.
         let t = [rest(2 * S), rest(3 * S), rest(4 * S), rest(5 * S), rest(6 * S)];
         assert_eq!(reap(&t, 4), 0b10000);
+    }
+
+    // --- heap as capacity ---------------------------------------------------
+
+    #[test]
+    fn with_heap_to_spare_the_table_is_the_capacity() {
+        assert_eq!(reap_capacity(8, 6, HANDSHAKE_RESERVE_BYTES), 8);
+        assert_eq!(reap_capacity(8, 6, 40 * 1024), 8);
+    }
+
+    #[test]
+    fn short_of_a_handshake_the_open_sessions_are_the_capacity() {
+        assert_eq!(reap_capacity(8, 6, HANDSHAKE_RESERVE_BYTES - 1), 6);
+        assert_eq!(reap_capacity(8, 0, 0), 0);
+        // Never above the table, whatever is reported open.
+        assert_eq!(reap_capacity(8, 9, 0), 8);
+    }
+
+    #[test]
+    fn two_apps_short_of_heap_shed_one_idle_rest_lane_and_never_a_websocket() {
+        // Two apps: a /ws and two idle REST lanes each, 10 KB free.
+        let t = [ws(5 * S), rest(2 * S), rest(3 * S), ws(5 * S), rest(4 * S), rest(1500 * MS)];
+        let mask = reap(&t, reap_capacity(8, t.len(), 10 * 1024));
+        assert_eq!(mask, 0b10000, "the longest-idle REST lane, alone");
+        // With the heap back, nothing is shed.
+        assert_eq!(reap(&t, reap_capacity(8, t.len(), 20 * 1024)), 0);
+    }
+
+    #[test]
+    fn short_of_heap_a_busy_lane_is_not_shed() {
+        let t = [ws(5 * S), rest(10 * MS), rest(999 * MS), ws(5 * S)];
+        assert_eq!(reap(&t, reap_capacity(8, t.len(), 0)), 0);
     }
 }

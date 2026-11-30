@@ -6,6 +6,8 @@
 //! * `QT got_ip`: post the `IP_EVENT_ETH_GOT_IP` the DHCP client posts on a new
 //!   lease, carrying the netif's current address. QEMU's slirp DHCP never
 //!   changes the lease, so this is the only way to reach the re-announce.
+//! * `QT heap_hold <bytes>`: hold that much heap as ballast (`0` releases it),
+//!   so QEMU's ~130 KB can stand in for the ~30 KB board 1 has after BLE.
 
 use crate::qt;
 use esp_idf_sys as sys;
@@ -32,9 +34,27 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             }
             true
         }
+        "heap_hold" => {
+            let want: usize = args.trim().parse().unwrap_or(0);
+            let mut held = crate::context::lock(&BALLAST);
+            *held = Vec::new();
+            let mut v: Vec<u8> = Vec::new();
+            if want > 0 && v.try_reserve_exact(want).is_err() {
+                qt!("QTERR heap_hold no_memory");
+                return true;
+            }
+            // Touched, so it is really taken rather than lazily reserved.
+            v.resize(want, 0xA5);
+            *held = v;
+            qt!("QTOK heap_hold held={}", held.len());
+            true
+        }
         _ => false,
     }
 }
+
+/// `QT heap_hold`'s ballast. Test image only.
+static BALLAST: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(feature = "net")]
 fn post_got_ip() -> sys::esp_err_t {

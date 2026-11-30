@@ -187,3 +187,42 @@ def test_two_apps_and_one_more_client_are_all_served_and_stop_lands_from_either(
             f"an idle TLS session holds {per_session:.0f} B (bound {PER_SESSION_AT_REST_BYTES}): {curve}"
         )
     s.stop_pacer()
+
+
+def test_short_of_heap_an_idle_rest_lane_is_shed_so_a_new_stop_lands(qemu):
+    """Integration (WP-I2 x the board's heap). HEAP, NOT THE TABLE, runs out
+    first: board 1 has ~30 KB free after BLE (893bb68), a session at rest
+    holds ~3.7 KB and a handshake needs ~12 KB on top, so two apps' six
+    sessions leave no room for the handshake a Stop on a NEW connection needs,
+    with the table still showing free slots. `QT heap_hold` stands in for that
+    heap. The reaper must then treat the table as full and shed idle REST lanes
+    (never a /ws) until a handshake fits (`reqbudget::conn::reap_capacity`)."""
+    s = armed_and_moving(qemu)
+    with contextlib.ExitStack() as stack:
+        apps = []
+        for name in "AB":
+            ws = stack.enter_context(wsc.WsClient(s))
+            for _ in range(REST_LANES):
+                t = tls_session(s)
+                stack.callback(t.close)
+                assert call(t, "GET", "/api/status")[0] == 200
+            apps.append((name, ws))
+        free = heap(s)
+        held = free - 10 * 1024
+        assert "held=" in s.cmd_ok(f"QT heap_hold {held}")
+        print(f"A3 heap: {free} B free with two apps, {held} B held, {heap(s)} B left")
+        mark = s.line_count()
+        s.wait_guest_uptime_delta(4, timeout=120)
+
+        tx0 = len(s.tx_bytes())
+        dt, (st, _) = timed(lambda: httpc.request(s, "POST", "/api/program/stop", None, 20))
+        print(f"A3 Stop on a new connection short of heap: {dt:.2f}s -> {st}")
+        assert st == 200 and dt < STOP_BOUND_S, (st, dt)
+        s.wait_tx_contains(WIRE_0, timeout=30, offset=tx0)
+        shed = [ln for ln in s.lines()[mark:] if "closing idle session" in ln]
+        assert shed, "short of heap, the reaper shed nothing"
+        for name, ws in apps:
+            frames = ws.collect(2.5)
+            assert any(f.get("type") == "status" for f in frames), f"app {name}'s /ws was shed: {frames}"
+        s.cmd_ok("QT heap_hold 0")
+    s.stop_pacer()

@@ -266,6 +266,12 @@ const KEEPALIVE_COUNT: i32 = 3;
 struct Conn {
     tls: usize,
     clock: IoClock,
+    /// The session's descriptor and when its handshake finished, and whether
+    /// it has received any bytes since: so a session closed before its first
+    /// request says so (bd 5mue), instead of the client alone seeing it.
+    fd: core::ffi::c_int,
+    opened_us: i64,
+    got_request: bool,
 }
 
 /// The sessions, by slot. A session's IDF transport context is its slot index
@@ -517,7 +523,14 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
             let mut conns = lock(&CONNS);
             let free = conns.iter().position(|c| c.is_none());
             if let Some(i) = free {
-                conns[i] = Some(Conn { tls: tls as usize, clock: IoClock::opened(now_us()) });
+                let now = now_us();
+                conns[i] = Some(Conn {
+                    tls: tls as usize,
+                    clock: IoClock::opened(now),
+                    fd,
+                    opened_us: now,
+                    got_request: false,
+                });
             }
             free
         }
@@ -562,7 +575,17 @@ fn free_impl(ctx: usize) {
     if !(1..=MAX_SESSIONS).contains(&ctx) {
         return;
     }
-    let tls = lock(&CONNS)[ctx - 1].take().map(|c| c.tls).unwrap_or(0);
+    let Some(c) = lock(&CONNS)[ctx - 1].take() else {
+        return;
+    };
+    if !c.got_request {
+        crate::logw!(
+            "http: fd {} closed before its first request ({} ms after the handshake)",
+            c.fd,
+            (now_us() - c.opened_us) / 1000
+        );
+    }
+    let tls = c.tls;
     if tls != 0 {
         // SAFETY: the slot held the only copy of this context, and it has just
         // been taken out, so nothing can use it after this call.
@@ -622,6 +645,7 @@ fn pending_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> core::ffi::c_i
 /// which takes any positive count as the whole frame.
 fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> core::ffi::c_int {
     let Some(i) = slot_of(hd, fd) else {
+        crate::logw!("http: fd {} has no session slot; refusing its I/O", fd);
         return sys::HTTPD_SOCK_ERR_INVALID;
     };
     let (tls, deadline) = {
@@ -639,6 +663,7 @@ fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> co
     // touching the socket, so our own processing gaps never buy a slow peer
     // more time, and so mbedtls is never re-entered after a stopped read.
     let Some(deadline) = deadline else {
+        crate::logw!("http: fd {} refused an I/O: the session is doomed", fd);
         return sys::HTTPD_SOCK_ERR_FAIL;
     };
     arm(deadline);
@@ -675,6 +700,9 @@ fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> co
     };
     let mut conns = lock(&CONNS);
     if let Some(c) = conns[i].as_mut() {
+        if matches!(dir, Dir::Recv(_)) && rc > 0 {
+            c.got_request = true;
+        }
         if outcome != OUT_NONE || rc == sys::HTTPD_SOCK_ERR_FAIL {
             c.clock.doom();
         }

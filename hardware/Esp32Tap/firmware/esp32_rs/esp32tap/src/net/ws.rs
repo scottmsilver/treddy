@@ -173,6 +173,33 @@ fn now_ms() -> u32 {
 static PUSH_ASKED_AT: AtomicU32 = AtomicU32::new(0);
 /// When the last push started ([`now_ms`]).
 static PUSH_LAST_START: AtomicU32 = AtomicU32::new(0);
+/// TEST IMAGE ONLY: `QT ws_slow <ms> <pushes>` (`qemu_test::ext::hs`): each of
+/// the next <pushes> pushes spends <ms> on every socket before its first
+/// write, as board 1's slow-ACKing link made a push take (bd wxcs).
+#[cfg(feature = "qemu-test")]
+pub static WS_TEST_SLOW: Mutex<(u32, u32)> = Mutex::new((0, 0));
+
+#[cfg(feature = "qemu-test")]
+fn ws_test_slow() {
+    let (ms, left) = *lock(&WS_TEST_SLOW);
+    if left == 0 {
+        return;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+}
+
+/// Counts one push down when `send_all` returns, however it returns.
+#[cfg(feature = "qemu-test")]
+struct TestPushDone;
+
+#[cfg(feature = "qemu-test")]
+impl Drop for TestPushDone {
+    fn drop(&mut self) {
+        let mut g = lock(&WS_TEST_SLOW);
+        g.1 = g.1.saturating_sub(1);
+    }
+}
+
 /// Which socket [`send_all`] starts with, advanced every push.
 static PUSH_ROTATION: AtomicU32 = AtomicU32::new(0);
 
@@ -331,6 +358,8 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
     if h.is_null() {
         return;
     }
+    #[cfg(feature = "qemu-test")]
+    let _done = TestPushDone;
     let mut fds = [0; MAX_CLIENTS];
     let n = ws_clients(&mut fds);
     // A DIFFERENT SOCKET GOES FIRST EACH PUSH. The budget below stops the push
@@ -362,7 +391,12 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
             }
         }
         let began = crate::CTX.clock.now();
+        #[cfg(feature = "qemu-test")]
+        ws_test_slow();
         let mut alive = true;
+        // The first record always goes (it carries the PING and the owed
+        // events); the budget is checked before each one after it.
+        let mut sent_one = false;
         // Events riding in the record being built: marked delivered only once
         // it went out.
         let mut riding: [Option<(usize, u32)>; 4] = [None; 4];
@@ -382,7 +416,7 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                 // The WHOLE push's budget, before every record (codex): a
                 // client that takes each record but slowly must not hold the
                 // single worker (and Stop) for its whole TLS phase.
-                if crate::CTX.clock.now() - started > PUSH_BUDGET {
+                if sent_one && crate::CTX.clock.now() - started > PUSH_BUDGET {
                     partial = true;
                     break;
                 }
@@ -390,6 +424,7 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                     alive = false;
                     break;
                 }
+                sent_one = true;
                 for e in riding.iter_mut().filter_map(|e| e.take()) {
                     http::ws_delivered(h, *fd, e.0, e.1);
                     DELIVERED[e.0].store(e.1, Ordering::Relaxed);
@@ -410,7 +445,7 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                 }
             }
         }
-        if alive && !partial && !rec.is_empty() && crate::CTX.clock.now() - started > PUSH_BUDGET {
+        if alive && !partial && !rec.is_empty() && sent_one && crate::CTX.clock.now() - started > PUSH_BUDGET {
             partial = true;
         }
         if alive && !partial && !rec.is_empty() {

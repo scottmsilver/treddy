@@ -583,6 +583,12 @@ fn bio_io(fd: core::ffi::c_int, dir: Dir, len: usize, deadline: i64) -> core::ff
 #[cfg(feature = "qemu-test")]
 pub static HS_TEST_WORK_MS: AtomicU32 = AtomicU32::new(0);
 
+/// TEST IMAGE ONLY: `QT reap off|on` pauses the once-a-second reaper, so a
+/// scenario can show what ADMISSION does short of heap (bd 2ge4) without the
+/// reaper having shed for it first.
+#[cfg(feature = "qemu-test")]
+pub static REAP_TEST_PAUSED: AtomicBool = AtomicBool::new(false);
+
 #[cfg(feature = "qemu-test")]
 fn hs_test_work(work: HsWork) {
     if work == HsWork::ServerKeyExchange {
@@ -1066,6 +1072,10 @@ fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> co
 /// readable at its next `select`, the recv fails, and IDF tears the session
 /// down through its own path, `conn_free` included.
 pub fn reap_idle(h: sys::httpd_handle_t) {
+    #[cfg(feature = "qemu-test")]
+    if REAP_TEST_PAUSED.load(Ordering::Relaxed) {
+        return;
+    }
     let mut fds = [0 as core::ffi::c_int; MAX_SESSIONS];
     let mut seen = [NO_SESSION; MAX_SESSIONS];
     let n = sessions(h, &mut fds, &mut seen);
@@ -1153,7 +1163,10 @@ fn admit_new_session(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> bool {
     let n = sessions(hd, &mut fds, &mut seen);
     if let Some(k) = conn::shed_for_handshake(&seen[..n]) {
         let victim = fds[k];
-        if victim != fd && release_tls(hd, victim) {
+        // Looked at again right before it goes (codex): a request (a Stop on
+        // a pooled lane) that arrived since `sessions` polled it keeps it.
+        let waiting = !seen[k].doomed && (pending_impl(hd, victim) > 0 || readable(victim));
+        if victim != fd && !waiting && release_tls(hd, victim) {
             shutdown(victim);
             let before = free;
             (free, largest) = tls_heap();

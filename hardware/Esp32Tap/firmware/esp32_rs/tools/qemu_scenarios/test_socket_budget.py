@@ -509,3 +509,43 @@ def test_short_of_heap_a_new_stop_lands_and_the_stop_lane_and_the_ws_are_never_s
         frames = ws.collect(2.5)
         assert any(f.get("type") == "status" for f in frames), f"the /ws was shed: {frames}"
         s.cmd_ok("QT heap_release", timeout=20)
+
+
+def test_short_of_heap_admission_itself_sheds_an_idle_rest_lane_and_frees_it_at_once(qemu):
+    """Codex review (bd 2ge4): with the reaper paused, the ONLY thing that can
+    make room is admission. It must shed the idle REST lane (not the stop lane,
+    not the /ws), free its TLS state before the new handshake, and IDF must
+    then tear that session down: its client sees the connection end."""
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    with contextlib.ExitStack() as stack:
+        ws = stack.enter_context(wsc.WsClient(s))
+        stop_lane = tls_session(s)
+        stack.callback(stop_lane.close)
+        assert call(stop_lane, "POST", "/api/program/stop")[0] == 200
+        rest = tls_session(s)
+        stack.callback(rest.close)
+        assert call(rest, "GET", "/api/status")[0] == 200
+        s.cmd_ok("QT reap off", timeout=20)
+        stack.callback(lambda: s.cmd_ok("QT reap on", timeout=20))
+        s.wait_guest_uptime_delta(2, timeout=60)  # both idle past FULL_EVICT_IDLE_US
+        line = s.cmd_ok(f"QT heap_leave {21 * 1024}", timeout=30)
+        print(f"2ge4 reaper paused, one lane short: {line}")
+        assert int(re.search(r"free=(\d+)", line).group(1)) < 24 * 1024, line
+        mark = s.line_count()
+        st, _ = httpc.request(s, "POST", "/api/program/stop", None, 20)
+        assert st == 200, st
+        shed = s.wait_log(r"tls: shed idle session fd \d+ to admit fd \d+", timeout=10, since_line=mark)
+        print(f"2ge4 {shed}")
+        assert not [ln for ln in s.lines()[mark:] if "closing idle session" in ln], "the paused reaper ran"
+        no_allocation_failed(s, mark)
+        # The shed lane is gone; the stop lane and the /ws are not.
+        try:
+            got = call(rest, "GET", "/api/status")
+        except (OSError, ConnectionError) as e:
+            got = e
+        assert not isinstance(got, tuple), f"the shed REST lane still answered: {got!r}"
+        assert call(stop_lane, "POST", "/api/program/stop")[0] == 200, "the stop lane was shed"
+        frames = ws.collect(2.5)
+        assert any(f.get("type") == "status" for f in frames), f"the /ws was shed: {frames}"
+        s.cmd_ok("QT heap_release", timeout=20)

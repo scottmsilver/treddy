@@ -253,15 +253,12 @@ def app_rest_lanes() -> int:
 
 
 # Board 1's free internal heap with BLE advertising, Wi-Fi joined and nothing
-# connected, ROUNDED DOWN from its parts, less 1 KB. The hw image's
-# `heap: idle at N s` line (net/heap.rs) is the measurement that replaces it.
-BOARD_IDLE_FREE_BYTES = (
-    30_324  # measured, board 1 at 893bb68: "heap: after advertising"
-    + 16_384  # main's stack, freed when app_main returns (it returns after advertising)
-    + 3_200  # sdkconfig.defaults.hw: Wi-Fi static RX buffers 6 -> 4, 1.6 KB each
-    + 4_128  # sdkconfig.defaults.hw: NimBLE msys_2 24 -> 12 blocks of 344 B
-    + 18_432  # safety_core EVENT_CAPACITY 256 -> 64 slots of 96 B (static RAM)
-) // 1024 * 1024 - 1024
+# connected: MEASURED on board 1 running dc92cbc, "heap: idle at 30 s: free
+# 68152 B, largest block 31744 B" (net/heap.rs), rounded down to whole KB.
+# The parts, against 893bb68's 30,324 B after advertising: main's 16 KB stack
+# freed once app_main returns, the audit ring 256 -> 64 (18 KB of static RAM),
+# Wi-Fi static RX 6 -> 4 and NimBLE msys_2 24 -> 12.
+BOARD_IDLE_FREE_BYTES = 68_152 // 1024 * 1024
 # What the coach's HTTPS call to Google holds while its reply streams in: the
 # 16 KB IN record buffer (CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN, + 341 B overhead)
 # and the session around it. The scenario's coach talks plain HTTP to a stub,

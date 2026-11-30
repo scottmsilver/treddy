@@ -16,6 +16,9 @@ mod records;
 mod ota;
 // WP-I2: the supervisor wedge and the mDNS re-announce.
 mod i2;
+// bd 5mue: our own handshake work, as the board's ECC costs it.
+#[cfg(feature = "net")]
+mod hs;
 
 /// Run `verb` if a package owns it. Returns whether it was handled (and so
 /// answered); `false` leaves the answer to the caller.
@@ -26,4 +29,15 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
         || records::dispatch(verb, args)
         || ota::dispatch(verb, args)
         || i2::dispatch(verb, args)
+        || hs_dispatch(verb, args)
+}
+
+#[cfg(feature = "net")]
+fn hs_dispatch(verb: &str, args: &str) -> bool {
+    hs::dispatch(verb, args)
+}
+
+#[cfg(not(feature = "net"))]
+fn hs_dispatch(_verb: &str, _args: &str) -> bool {
+    false
 }

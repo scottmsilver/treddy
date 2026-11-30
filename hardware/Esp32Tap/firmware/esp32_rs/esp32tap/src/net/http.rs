@@ -487,6 +487,8 @@ unsafe extern "C" fn bio_send(ctx: *mut core::ffi::c_void, buf: *const u8, len: 
 
 fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
     let fd = ctx.wrapping_sub(1) as core::ffi::c_int;
+    #[cfg(feature = "qemu-test")]
+    hs_test_work(dir);
     let deadline = *lock(&IO_DEADLINE);
     let (events, want, failed) = match dir {
         Dir::Recv(_) => (sys::POLLIN, sys::MBEDTLS_ERR_SSL_WANT_READ, MBEDTLS_ERR_NET_RECV_FAILED),
@@ -539,6 +541,23 @@ fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
                 IO_OUTCOME.store(OUT_FAILED, Ordering::Relaxed);
                 return failed;
             }
+        }
+    }
+}
+
+/// TEST IMAGE ONLY: `QT hs_work <ms>` makes the next handshake spend that long
+/// on our side before its first write, between two transport calls, where
+/// mbedtls does its ECC on the board (bd 5mue). QEMU's ECC is too quick to
+/// show what board 1's costs the budget.
+#[cfg(feature = "qemu-test")]
+pub static HS_TEST_WORK_MS: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(feature = "qemu-test")]
+fn hs_test_work(dir: Dir) {
+    if HANDSHAKING.load(Ordering::Relaxed) && matches!(dir, Dir::Send(_)) {
+        let ms = HS_TEST_WORK_MS.swap(0, Ordering::Relaxed);
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms as u64));
         }
     }
 }

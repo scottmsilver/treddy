@@ -109,10 +109,11 @@ def test_every_fresh_probe_is_answered_beside_an_idle_app(qemu):
 LATE_S = 1.3
 
 
-def _request_by_hand(s, *, hello_gap_s: float) -> tuple[bytes, float]:
+def _request_by_hand(s, *, hello_gap_s: float = 0.0, flight2_late_s: float = 0.0) -> tuple[bytes, float]:
     """One handshake driven by hand, then GET /api/status on it.
 
-    `hello_gap_s` sends the ClientHello as two TCP segments that far apart.
+    `hello_gap_s` sends the ClientHello as two TCP segments that far apart;
+    `flight2_late_s` holds the client's second flight that long.
     Returns the response bytes and how long the handshake took."""
     raw = socket.create_connection(("127.0.0.1", s.http_port), timeout=20)
     raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -134,11 +135,13 @@ def _request_by_hand(s, *, hello_gap_s: float) -> tuple[bytes, float]:
                 pending = out.read()
                 if pending:
                     flights += 1
-                    if flights == 1:
+                    if flights == 1 and hello_gap_s:
                         raw.sendall(pending[:64])
                         time.sleep(hello_gap_s)
                         raw.sendall(pending[64:])
                     else:
+                        if flights == 2:
+                            time.sleep(flight2_late_s)
                         raw.sendall(pending)
                 chunk = raw.recv(16384)
                 if not chunk:
@@ -179,6 +182,24 @@ def test_a_client_hello_in_two_late_segments_is_answered(qemu):
     s.wait_log(r"https server up on :8000", timeout=180)
     body, took = _request_by_hand(s, hello_gap_s=LATE_S)
     print(f"\n5mue split ClientHello: handshake {took:.2f} s")
+    assert body.startswith(b"HTTP/1.1 200"), body[:120]
+
+
+# OUR OWN WORK IS NOT THE PEER'S TIME (bd 5mue, board 1 on 02f77cd): the
+# remaining failures were "handshake refused: over budget", the 3 s counted
+# from accept, ECC included. On the board a fresh probe already takes ~1 s.
+# `QT hs_work` stands in for that ECC (QEMU's is far quicker); the client is
+# then 2.5 s late, inside the peer's 3 s.
+WORK_MS = 700
+WORK_LATE_S = 2.5
+
+
+def test_our_own_handshake_work_is_not_charged_to_a_slow_client(qemu):
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    s.cmd_ok(f"QT hs_work {WORK_MS}")
+    body, took = _request_by_hand(s, flight2_late_s=WORK_LATE_S)
+    print(f"\n5mue {WORK_MS} ms of our work + client {WORK_LATE_S} s late: handshake {took:.2f} s")
     assert body.startswith(b"HTTP/1.1 200"), body[:120]
 
 

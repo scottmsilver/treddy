@@ -418,9 +418,22 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
         // which keeps a healthy app heard through the pressure (codex); else
         // this socket backs off a tick. After `ws_push_plan`, so a socket that
         // takes nothing still runs out its stuck window.
+        //
+        // THE WRITE'S OUT BUFFER COMES FIRST (codex): a record buffer
+        // reserved first could take the only block a TLS write can use and
+        // hold every record back, PING included, push after push. Nothing can
+        // go without that block, so without it the socket backs off; the full
+        // record buffer is taken only when both fit, else just the PING's.
         rec.clear();
+        let largest = http::largest_block();
+        if !reqbudget::conn::tls_write_fits(largest) {
+            log_short(*fd, "no block for the write's buffer", 0);
+            http::ws_pushed(h, *fd, true);
+            continue;
+        }
+        let full = reqbudget::conn::tls_write_fits(largest.saturating_sub(RECORD_MAX as u32));
         if rec.capacity() < RECORD_MAX
-            && rec.try_reserve_exact(RECORD_MAX).is_err()
+            && !(full && rec.try_reserve_exact(RECORD_MAX).is_ok())
             && rec.capacity() < HEADER_MAX
             && rec.try_reserve_exact(HEADER_MAX).is_err()
         {

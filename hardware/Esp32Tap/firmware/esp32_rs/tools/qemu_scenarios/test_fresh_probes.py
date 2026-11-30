@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import http.client
+import re
 import socket
 import ssl
 import sys
@@ -198,9 +199,16 @@ def test_our_own_handshake_work_is_not_charged_to_a_slow_client(qemu):
     s = qemu(net=True)
     s.wait_log(r"https server up on :8000", timeout=180)
     s.cmd_ok(f"QT hs_work {WORK_MS}")
+    mark = s.line_count()
     body, took = _request_by_hand(s, flight2_late_s=WORK_LATE_S)
     print(f"\n5mue {WORK_MS} ms of our work + client {WORK_LATE_S} s late: handshake {took:.2f} s")
     assert body.startswith(b"HTTP/1.1 200"), body[:120]
+    # The work happened in THIS handshake and was credited, so the 200 is the
+    # credit's doing and not slack in the budget (codex): the hook fires only
+    # at the ServerKeyExchange step the firmware reads off mbedtls's state.
+    line = s.wait_log(r"tls: slow handshake .* (\d+) ms of it credited", timeout=5, since_line=mark)
+    credited = int(re.search(r"(\d+) ms of it credited", line).group(1))
+    assert credited >= WORK_MS - 50, line
 
 
 # --- What stays bounded (H6/M3): Stop is not held past its bound by a peer

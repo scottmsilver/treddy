@@ -35,7 +35,9 @@
 //! `reqbudget::conn`: one second of silence (the old per-recv timeout,
 //! unchanged) and a TOTAL budget per phase of I/O (3 s). A session that
 //! overruns a phase is DOOMED and every later call on it fails. The rules,
-//! including where a phase begins, are host-tested there.
+//! including where a phase begins, are host-tested there. In the handshake
+//! the 3 s is the PEER's time: our own ECC between two transport calls is
+//! credited back, a bounded number of times (`conn::HandshakeClock`, bd 5mue).
 //!
 //! The same per-session clock tells [`reap_idle`] how long each session has
 //! been idle, which closes the other hole (sweep H6): idle keep-alive
@@ -88,7 +90,7 @@
 use crate::context::lock;
 use crate::net::tls::Identity;
 use esp_idf_sys as sys;
-use reqbudget::conn::{self, Io, IoClock, Timeout, WsLiveness};
+use reqbudget::conn::{self, HandshakeClock, HsWork, Io, IoClock, Timeout, WsLiveness};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -487,9 +489,28 @@ unsafe extern "C" fn bio_send(ctx: *mut core::ffi::c_void, buf: *const u8, len: 
 
 fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
     let fd = ctx.wrapping_sub(1) as core::ffi::c_int;
-    #[cfg(feature = "qemu-test")]
-    hs_test_work(dir);
-    let deadline = *lock(&IO_DEADLINE);
+    // In the handshake the deadline is the peer's budget plus OUR ECC,
+    // credited by `conn::HandshakeClock` at the two steps that do it (bd 5mue).
+    let handshake = HANDSHAKING.load(Ordering::Relaxed);
+    let deadline = match handshake {
+        true => {
+            let work = hs_work(dir);
+            #[cfg(feature = "qemu-test")]
+            hs_test_work(work);
+            let d = lock(&HS_CLOCK).enter(now_us(), work);
+            *lock(&IO_DEADLINE) = d;
+            d
+        }
+        false => *lock(&IO_DEADLINE),
+    };
+    let rc = bio_io(fd, dir, len, deadline);
+    if handshake {
+        lock(&HS_CLOCK).exit(now_us());
+    }
+    rc
+}
+
+fn bio_io(fd: core::ffi::c_int, dir: Dir, len: usize, deadline: i64) -> core::ffi::c_int {
     let (events, want, failed) = match dir {
         Dir::Recv(_) => (sys::POLLIN, sys::MBEDTLS_ERR_SSL_WANT_READ, MBEDTLS_ERR_NET_RECV_FAILED),
         Dir::Send(_) => (sys::POLLOUT, sys::MBEDTLS_ERR_SSL_WANT_WRITE, MBEDTLS_ERR_NET_SEND_FAILED),
@@ -553,12 +574,39 @@ fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
 pub static HS_TEST_WORK_MS: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(feature = "qemu-test")]
-fn hs_test_work(dir: Dir) {
-    if HANDSHAKING.load(Ordering::Relaxed) && matches!(dir, Dir::Send(_)) {
+fn hs_test_work(work: HsWork) {
+    if work == HsWork::ServerKeyExchange {
         let ms = HS_TEST_WORK_MS.swap(0, Ordering::Relaxed);
         if ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(ms as u64));
         }
+    }
+}
+
+/// Which ECC step, if any, the gap before this transport call was, read off
+/// mbedtls's handshake state (`conn::HsWork`). mbedtls advances the state
+/// BEFORE it writes a message and after it parses one, so: a write in
+/// CERTIFICATE_REQUEST (the state after SERVER_KEY_EXCHANGE) is the
+/// ServerKeyExchange's, its key and signature having come just before; and a
+/// read in CLIENT_CHANGE_CIPHER_SPEC is the first after the ClientKeyExchange,
+/// its shared secret having come just before (CERTIFICATE_VERIFY is skipped
+/// without I/O: this server asks for no client certificate, and resumes no
+/// session). mbedtls 3.6 `ssl_tls12_server.c`, `ssl_write_server_key_exchange`
+/// and `ssl_parse_client_key_exchange`; the QEMU scenario asserts the credit
+/// lands, so a misread state fails it. Httpd task, inside the handshake only.
+fn hs_work(dir: Dir) -> HsWork {
+    let ssl = HS_SSL.load(Ordering::Relaxed) as *const sys::mbedtls_ssl_context;
+    if ssl.is_null() {
+        return HsWork::None;
+    }
+    // SAFETY: `HS_SSL` is the context of the handshake in progress on this
+    // task (set in `open_impl` before it starts, cleared when it returns),
+    // and mbedtls is inside a callback, not writing the field. An int read.
+    let state = unsafe { (*ssl).private_state } as sys::mbedtls_ssl_states;
+    match (dir, state) {
+        (Dir::Send(_), sys::mbedtls_ssl_states_MBEDTLS_SSL_CERTIFICATE_REQUEST) => HsWork::ServerKeyExchange,
+        (Dir::Recv(_), sys::mbedtls_ssl_states_MBEDTLS_SSL_CLIENT_CHANGE_CIPHER_SPEC) => HsWork::ClientKeyExchange,
+        _ => HsWork::None,
     }
 }
 
@@ -568,6 +616,11 @@ fn hs_test_work(dir: Dir) {
 /// Httpd task only.
 static HANDSHAKING: AtomicBool = AtomicBool::new(false);
 static HS_UNDERWAY: AtomicBool = AtomicBool::new(false);
+
+/// The handshake in progress' clock (`conn::HandshakeClock`) and its mbedtls
+/// context, which says which step it is at ([`hs_work`]). Httpd task only.
+static HS_CLOCK: Mutex<HandshakeClock> = Mutex::new(HandshakeClock::start(0));
+static HS_SSL: AtomicUsize = AtomicUsize::new(0);
 
 /// Arm the transport callbacks for one esp-tls call bounded by `deadline`.
 fn arm(deadline: i64) {
@@ -639,7 +692,7 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
         // the first byte is read. The context is the descriptor plus one.
         // SAFETY: `tls` was initialised above, so its mbedtls context exists;
         // both callbacks are `'static` fns and the context is an integer.
-        unsafe {
+        let ssl = unsafe {
             let ssl = sys::esp_tls_get_ssl_context(tls) as *mut sys::mbedtls_ssl_context;
             sys::mbedtls_ssl_set_bio(
                 ssl,
@@ -648,9 +701,13 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
                 Some(bio_recv),
                 None,
             );
-        }
+            ssl
+        };
+        HS_SSL.store(ssl as usize, Ordering::Relaxed);
         let hs_started = now_us();
-        arm(hs_started.saturating_add(conn::HANDSHAKE_BUDGET_US));
+        let clock = HandshakeClock::start(hs_started);
+        *lock(&HS_CLOCK) = clock;
+        arm(clock.deadline());
         // One call runs the whole handshake: the callbacks wait, so mbedtls
         // only ever stops at the end or on an error.
         HS_UNDERWAY.store(false, Ordering::Relaxed);
@@ -658,17 +715,20 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
         // SAFETY: `tls` was initialised above and is used by this task only.
         let rc = unsafe { sys::esp_tls_server_session_continue_async(tls) };
         HANDSHAKING.store(false, Ordering::Relaxed);
+        HS_SSL.store(0, Ordering::Relaxed);
         hs_rc = rc;
         let total = now_us() - hs_started;
         if total >= SLOW_HANDSHAKE_US {
             let waited = IO_WAITED_US.load(Ordering::Relaxed) as i64;
+            let credited = lock(&HS_CLOCK).credited();
             crate::logw!(
-                "tls: slow handshake (fd {}, rc {}, {} ms: {} ms waiting on the socket, {} ms our own work)",
+                "tls: slow handshake (fd {}, rc {}, {} ms: {} ms waiting on the socket, {} ms our own work, {} ms of it credited)",
                 fd,
                 rc,
                 total / 1000,
                 waited / 1000,
-                (total - waited) / 1000
+                (total - waited) / 1000,
+                credited / 1000
             );
         }
         match (rc, IO_OUTCOME.load(Ordering::Relaxed)) {

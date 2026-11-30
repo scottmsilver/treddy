@@ -232,6 +232,93 @@ pub const fn handshake_silence_us(underway: bool) -> i64 {
     }
 }
 
+/// The two places a TLS 1.2 ECDHE-ECDSA server does its ECC, the only work
+/// of ours the handshake budget does not charge to the peer (bd 5mue).
+///
+/// IDENTIFIED BY THE HANDSHAKE'S OWN STATE, not guessed from timing (codex):
+/// the caller names the step from mbedtls's state at the transport call that
+/// ENDS the gap, and only these two gaps are ever credited, each once.
+/// Parsing the ClientHello, any record, an alert flood or a stall in between
+/// is the peer's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HsWork {
+    /// Nothing of ours to credit: the gap is the peer's.
+    None,
+    /// The ServerKeyExchange's first write: the gap before it is the
+    /// ephemeral key and its signature, and nothing else (the Certificate
+    /// before it was written and flushed by the call before).
+    ServerKeyExchange,
+    /// The first read after the ClientKeyExchange: the gap before it is that
+    /// message's point check, the shared secret and the key derivation.
+    ClientKeyExchange,
+}
+
+/// The most either step may credit. The peer picks the curve, so the cost
+/// of each step is the peer's choice among the curves enabled; the cap keeps
+/// the credit bounded by construction whatever it picks, and anything over it
+/// is charged to the peer.
+///
+/// THE WORKER'S DEADLINE IS THEREFORE AT MOST [`HANDSHAKE_BUDGET_US`] +
+/// 2 x [`WORK_CREDIT_MAX_US`] after the handshake starts, and the peer's
+/// own time in it at most [`HANDSHAKE_BUDGET_US`].
+pub const WORK_CREDIT_MAX_US: i64 = 750_000;
+
+/// The handshake's clock (bd 5mue): the PEER gets [`HANDSHAKE_BUDGET_US`] of
+/// the worker, and our own ECC is not charged to it.
+///
+/// It was charged: the budget ran from accept, so on board 1, whose software
+/// P-256 and Wi-Fi already take about a second of a fresh connection, a
+/// client a little slow on top was refused "over budget". The deadline now
+/// moves out by the two ECC steps ([`HsWork`]), each capped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandshakeClock {
+    start: i64,
+    last_exit: Option<i64>,
+    credit: i64,
+    credited_steps: u8,
+}
+
+impl HandshakeClock {
+    /// A handshake starting at `now`.
+    pub const fn start(now: i64) -> HandshakeClock {
+        HandshakeClock { start: now, last_exit: None, credit: 0, credited_steps: 0 }
+    }
+
+    /// A transport call begins at `now`, ending a gap of work `work`: credit
+    /// that gap if it is an ECC step not credited yet, and return the
+    /// deadline this call is held to. The first call has no gap before it.
+    pub fn enter(&mut self, now: i64, work: HsWork) -> i64 {
+        let bit = match work {
+            HsWork::None => 0,
+            HsWork::ServerKeyExchange => 1,
+            HsWork::ClientKeyExchange => 2,
+        };
+        if let Some(last) = self.last_exit {
+            if bit != 0 && self.credited_steps & bit == 0 {
+                let gap = now.saturating_sub(last).max(0);
+                self.credit += if gap < WORK_CREDIT_MAX_US { gap } else { WORK_CREDIT_MAX_US };
+                self.credited_steps |= bit;
+            }
+        }
+        self.deadline()
+    }
+
+    /// A transport call returned at `now`.
+    pub fn exit(&mut self, now: i64) {
+        self.last_exit = Some(now);
+    }
+
+    /// The deadline: the peer's budget from the start, plus our credited work.
+    pub const fn deadline(&self) -> i64 {
+        self.start.saturating_add(HANDSHAKE_BUDGET_US).saturating_add(self.credit)
+    }
+
+    /// How much of our own work has been credited, in microseconds.
+    pub const fn credited(&self) -> i64 {
+        self.credit
+    }
+}
+
 /// [`wait_ms`] with an explicit silence bound: the handshake's is
 /// [`HANDSHAKE_SILENCE_US`].
 pub fn wait_ms_within(now: i64, deadline: i64, silence_us: i64) -> Option<i32> {
@@ -423,6 +510,75 @@ mod tests {
         assert_eq!(wait_ms_within(deadline, deadline, HANDSHAKE_SILENCE_US), None);
         // Every other phase keeps the 1 s silence.
         assert_eq!(wait_ms(0, PHASE_BUDGET_US), Some(1000));
+    }
+
+    // --- the handshake's clock: our work is not the peer's time (bd 5mue) ---
+
+    #[test]
+    fn a_handshake_with_no_work_of_ours_has_the_plain_budget() {
+        let mut c = HandshakeClock::start(S);
+        for k in 0..100 {
+            let t = S + k * 100 * MS; // long gaps, but none of them ours
+            assert_eq!(c.enter(t, HsWork::None), S + HANDSHAKE_BUDGET_US);
+            c.exit(t + 5);
+        }
+        assert_eq!(c.credited(), 0);
+    }
+
+    #[test]
+    fn our_ecc_moves_the_deadline_out_by_its_length() {
+        let mut c = HandshakeClock::start(0);
+        c.enter(1 * MS, HsWork::None);
+        c.exit(2 * MS); // ... the Certificate flushed
+        // 700 ms of key and signature before the ServerKeyExchange write
+        assert_eq!(c.enter(702 * MS, HsWork::ServerKeyExchange), HANDSHAKE_BUDGET_US + 700 * MS);
+        c.exit(703 * MS);
+        // the client is then 2.5 s late: inside the peer's 3 s, so served
+        let back = 703 * MS + 2_500 * MS;
+        assert!(back < c.enter(back, HsWork::None));
+        c.exit(back + MS);
+        // 300 ms of shared secret before the read after ClientKeyExchange
+        let d = c.enter(back + 301 * MS, HsWork::ClientKeyExchange);
+        assert_eq!(d, HANDSHAKE_BUDGET_US + 1_000 * MS);
+    }
+
+    #[test]
+    fn a_gap_before_the_first_call_is_never_credited() {
+        let mut c = HandshakeClock::start(0);
+        assert_eq!(c.enter(500 * MS, HsWork::ServerKeyExchange), HANDSHAKE_BUDGET_US);
+        assert_eq!(c.credited(), 0);
+    }
+
+    #[test]
+    fn each_step_is_credited_once_and_capped() {
+        let mut c = HandshakeClock::start(0);
+        let mut t = 0;
+        for _ in 0..20 {
+            for w in [HsWork::ServerKeyExchange, HsWork::ClientKeyExchange] {
+                c.exit(t);
+                t += 5 * S; // as if the peer picked the dearest curve
+                c.enter(t, w);
+            }
+        }
+        assert_eq!(c.credited(), 2 * WORK_CREDIT_MAX_US);
+        assert_eq!(c.deadline(), HANDSHAKE_BUDGET_US + 2 * WORK_CREDIT_MAX_US);
+    }
+
+    #[test]
+    fn a_peer_never_gets_more_than_its_budget_of_its_own_time() {
+        // A flooder: back-to-back calls, no ECC step: nothing credited.
+        let mut c = HandshakeClock::start(0);
+        let mut t = 0;
+        while t < c.enter(t, HsWork::None) {
+            c.exit(t + 50);
+            t += 100;
+        }
+        assert_eq!(t, HANDSHAKE_BUDGET_US);
+        // A quiet peer: a wait INSIDE a call is never a gap, so never ours.
+        let mut q = HandshakeClock::start(0);
+        q.enter(0, HsWork::None);
+        q.exit(2_900 * MS);
+        assert_eq!(q.enter(2_900 * MS + 1, HsWork::ServerKeyExchange), HANDSHAKE_BUDGET_US + 1);
     }
 
     #[test]

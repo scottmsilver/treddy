@@ -8,7 +8,9 @@
 //!   changes the lease, so this is the only way to reach the re-announce.
 //! * `QT heap_leave <bytes>` / `QT heap_release`: hold heap as ballast until
 //!   only <bytes> are free, so QEMU's ~130 KB can stand in for the ~30 KB
-//!   board 1 has after BLE.
+//!   board 1 has after BLE. `QT heap_block <bytes>` holds one contiguous
+//!   block with it; `QT heap_watch start|stop` reports the lowest free heap
+//!   in between (bead rjlb).
 
 use crate::qt;
 use esp_idf_sys as sys;
@@ -58,6 +60,49 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             // SAFETY: as above.
             let free = unsafe { sys::esp_get_free_heap_size() };
             qt!("QTOK heap_leave held={} free={}", held.len() * 1024, free);
+            true
+        }
+        // `QT heap_block <bytes>`: ONE contiguous block, held with the ballast
+        // (bead rjlb). It stands in for what the coach's HTTPS call to Google
+        // holds while a reply streams in (a 16 KB record buffer), which the
+        // plain-HTTP stub a scenario points the coach at cannot make it hold.
+        "heap_block" => {
+            let want: usize = args.trim().parse().unwrap_or(0);
+            let mut held = crate::context::lock(&BALLAST);
+            let mut v: Vec<u8> = Vec::new();
+            if want == 0 || v.try_reserve_exact(want).is_err() || held.try_reserve(1).is_err() {
+                qt!("QTERR heap_block no_block={}", want);
+            } else {
+                v.resize(want, 0xA5);
+                held.push(v);
+                // SAFETY: an argument-free IDF accessor returning an integer.
+                let free = unsafe { sys::esp_get_free_heap_size() };
+                qt!("QTOK heap_block held={} free={}", want, free);
+            }
+            true
+        }
+        // `QT heap_watch start` / `QT heap_watch stop`: the lowest free heap
+        // between the two, from IDF's local-minimum monitor, so a scenario
+        // can state the margin a burst left rather than the free heap after it.
+        "heap_watch" => {
+            match args.trim() {
+                "start" => {
+                    // SAFETY: argument-free IDF calls returning integers.
+                    let rc = unsafe { sys::heap_caps_monitor_local_minimum_free_size_start() };
+                    qt!("QTOK heap_watch started rc={}", rc);
+                }
+                "stop" => {
+                    // SAFETY: as above; the minimum is read before the monitor stops.
+                    let (low, rc) = unsafe {
+                        (
+                            sys::esp_get_minimum_free_heap_size(),
+                            sys::heap_caps_monitor_local_minimum_free_size_stop(),
+                        )
+                    };
+                    qt!("QTOK heap_watch lowest={} rc={}", low, rc);
+                }
+                _ => qt!("QTERR heap_watch usage=start|stop"),
+            }
             true
         }
         "heap_release" => {

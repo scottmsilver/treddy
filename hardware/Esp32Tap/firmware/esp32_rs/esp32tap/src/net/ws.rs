@@ -181,23 +181,17 @@ pub static WS_TEST_SLOW: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
 #[cfg(feature = "qemu-test")]
 fn ws_test_slow() {
-    let (ms, left) = *lock(&WS_TEST_SLOW);
-    if left == 0 {
-        return;
-    }
-    std::thread::sleep(std::time::Duration::from_millis(ms as u64));
-}
-
-/// Counts one push down when `send_all` returns, however it returns.
-#[cfg(feature = "qemu-test")]
-struct TestPushDone;
-
-#[cfg(feature = "qemu-test")]
-impl Drop for TestPushDone {
-    fn drop(&mut self) {
+    // Counted down only when the delay is actually spent, so the scenario's
+    // <pushes> slow writes all happen (codex P3).
+    let ms = {
         let mut g = lock(&WS_TEST_SLOW);
-        g.1 = g.1.saturating_sub(1);
-    }
+        if g.1 == 0 {
+            return;
+        }
+        g.1 -= 1;
+        g.0
+    };
+    std::thread::sleep(std::time::Duration::from_millis(ms as u64));
 }
 
 /// Which socket [`send_all`] starts with, advanced every push.
@@ -358,8 +352,6 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
     if h.is_null() {
         return;
     }
-    #[cfg(feature = "qemu-test")]
-    let _done = TestPushDone;
     let mut fds = [0; MAX_CLIENTS];
     let n = ws_clients(&mut fds);
     // A DIFFERENT SOCKET GOES FIRST EACH PUSH. The budget below stops the push

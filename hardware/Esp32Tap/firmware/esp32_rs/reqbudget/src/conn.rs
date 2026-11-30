@@ -422,8 +422,9 @@ pub struct WsLiveness {
     /// Pushes are skipped until this moment; 0 for none. See [`WS_BACKOFF_US`].
     backoff: u32,
     /// The newest event of each kind this client was sent (0: none).
-    /// The low 16 bits are enough: an id equal to a stale mark modulo 65536
-    /// would need a client 65536 coach answers behind.
+    /// Low 16 bits (static RAM is budgeted to the byte and a u32 pair costs
+    /// 8 B of padding in the session table): a mark aliases only an id 65536
+    /// events later, i.e. after 65536 coach answers in one uptime.
     seen: [u16; EVENTS],
 }
 

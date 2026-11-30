@@ -436,3 +436,76 @@ def test_two_apps_a_coach_turn_and_a_stop_on_a_new_connection_fit_the_boards_hea
     finally:
         coach.close()
     s.stop_pacer()
+
+
+# ---------------------------------------------------------------------------
+# Bead 2ge4: heap is checked BEFORE a new session allocates anything.
+#
+# Board 1 (soak 0532): the router's mDNS storm pinned ~25 KB of Wi-Fi buffers,
+# a handshake started anyway, and the heap fell to 348 B; the failure landed on
+# whatever allocated next. The once-a-second reaper cannot see a transient, so
+# `net::http::open_impl` checks first (`reqbudget::conn::admit_handshake`):
+# short of heap it sheds ONE idle REST lane at once (never a /ws or a stop
+# lane), else it refuses the connection before mbedtls allocates.
+# ---------------------------------------------------------------------------
+
+SHORT_OF_HEAP_REFUSED = "tls: handshake refused: short of heap"
+
+
+def test_short_of_heap_with_nothing_to_shed_a_new_connection_is_refused_before_it_allocates(qemu):
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    with wsc.WsClient(s) as ws:
+        line = s.cmd_ok(f"QT heap_leave {13 * 1024}", timeout=30)
+        print(f"2ge4 nothing to shed: {line}")
+        assert int(re.search(r"free=(\d+)", line).group(1)) < 15 * 1024, line
+        mark = s.line_count()
+        try:
+            t = tls_session(s, timeout=15)
+            with contextlib.closing(t):
+                got = call(t, "GET", "/api/status")
+        except (OSError, ConnectionError) as e:
+            got = e
+        print(f"2ge4 a new connection short of heap -> {got!r}")
+        refused = [ln for ln in s.lines()[mark:] if SHORT_OF_HEAP_REFUSED in ln]
+        assert refused, f"short of heap, the new connection was not refused before its handshake: {got!r}"
+        no_allocation_failed(s, mark)
+        s.cmd_ok("QT heap_release", timeout=20)
+        # The /ws was never touched, and with the heap back a connection is served.
+        frames = ws.collect(2.5)
+        assert any(f.get("type") == "status" for f in frames), f"the /ws stopped: {frames}"
+    assert httpc.request(s, "GET", "/api/status", None, 20)[0] == 200
+
+
+def test_short_of_heap_a_new_stop_lands_and_the_stop_lane_and_the_ws_are_never_shed(qemu):
+    s = qemu(net=True)
+    s.wait_log(r"https server up on :8000", timeout=180)
+    with contextlib.ExitStack() as stack:
+        ws = stack.enter_context(wsc.WsClient(s))
+        # Opened FIRST, so it is the longest idle: the session a heap-short
+        # reaper used to pick.
+        stop_lane = tls_session(s)
+        stack.callback(stop_lane.close)
+        assert call(stop_lane, "POST", "/api/program/stop")[0] == 200
+        rest = tls_session(s)
+        stack.callback(rest.close)
+        assert call(rest, "GET", "/api/status")[0] == 200
+        s.wait_guest_uptime_delta(2, timeout=60)  # both idle past FULL_EVICT_IDLE_US
+        # Short of a handshake, but one idle session's TLS state away from it.
+        line = s.cmd_ok(f"QT heap_leave {21 * 1024}", timeout=30)
+        print(f"2ge4 one lane short: {line}")
+        assert int(re.search(r"free=(\d+)", line).group(1)) < 24 * 1024, line
+        mark = s.line_count()
+        dt, (st, _) = timed(lambda: httpc.request(s, "POST", "/api/program/stop", None, 20))
+        print(f"2ge4 Stop on a new connection one lane short of heap: {dt:.2f}s -> {st}")
+        assert st == 200 and dt < STOP_BOUND_S, (st, dt)
+        shed = [ln for ln in s.lines()[mark:] if "closing idle session" in ln or "tls: shed idle session" in ln]
+        print(f"2ge4 shed: {shed}")
+        assert shed, "short of heap, nothing was shed for the new connection"
+        no_allocation_failed(s, mark)
+        s.wait_guest_uptime_delta(3, timeout=60)  # reaper ticks, still short of heap
+        # The stop lane survived every tick and still answers a Stop; the /ws pushes.
+        assert call(stop_lane, "POST", "/api/program/stop")[0] == 200, "the stop lane was shed"
+        frames = ws.collect(2.5)
+        assert any(f.get("type") == "status" for f in frames), f"the /ws was shed: {frames}"
+        s.cmd_ok("QT heap_release", timeout=20)

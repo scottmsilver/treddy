@@ -121,8 +121,12 @@ def _request_by_hand(s, *, hello_gap_s: float) -> tuple[bytes, float]:
     mark = s.line_count()
     flights = 0
     t0 = time.monotonic()
+    give_up = t0 + 20  # one absolute bound on the whole handshake (codex)
     try:
         while True:
+            if time.monotonic() > give_up:
+                raise AssertionError("the hand-driven handshake did not finish in 20 s")
+            raw.settimeout(max(0.1, give_up - time.monotonic()))
             try:
                 tls.do_handshake()
                 break
@@ -182,8 +186,8 @@ def test_a_client_hello_in_two_late_segments_is_answered(qemu):
 # --- that goes quiet once the server's flight is out (codex on 921c034).
 
 
-def test_a_peer_quiet_after_its_hello_does_not_hold_stop(qemu):
-    """A ClientHello, then nothing: the handshake is bounded by its budget
+def test_a_peer_quiet_after_the_servers_flight_does_not_hold_stop(qemu):
+    """A ClientHello, the server's flight read, then nothing: the handshake is bounded by its budget
     (reqbudget::conn::HANDSHAKE_BUDGET_US), and Stop lands within the bound
     test_socket_reaping holds every held worker to."""
     from test_socket_reaping import armed_and_moving, assert_stop_landed, timed_stop
@@ -193,15 +197,27 @@ def test_a_peer_quiet_after_its_hello_does_not_hold_stop(qemu):
     raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     inc, out = ssl.MemoryBIO(), ssl.MemoryBIO()
     tls = httpc.tls_context().wrap_bio(inc, out, server_hostname="esp32tap")
+    mark = s.line_count()
     try:
         with contextlib.suppress(ssl.SSLWantReadError):
             tls.do_handshake()
-        raw.sendall(out.read())  # the ClientHello, then silence
-        time.sleep(0.3)  # the worker is now waiting inside the handshake
+        raw.sendall(out.read())  # the ClientHello
+        # Read the server's whole flight, so the worker is provably inside the
+        # handshake's extended wait, and withhold the client's answer (codex).
+        raw.settimeout(10)
+        answer = b""
+        while not answer:
+            chunk = raw.recv(16384)
+            assert chunk, "the device closed the handshake before its flight"
+            inc.write(chunk)
+            with contextlib.suppress(ssl.SSLWantReadError):
+                tls.do_handshake()
+            answer = out.read()  # ClientKeyExchange..Finished: never sent
         tx0 = len(s.tx_bytes())
         dt, res = timed_stop(s)
-        print(f"\n5mue quiet after hello: Stop {dt:.2f}s -> {res}")
-        assert_stop_landed(s, dt, res, tx0, "a peer quiet after its ClientHello")
+        print(f"\n5mue quiet after the server's flight: Stop {dt:.2f}s -> {res}")
+        assert_stop_landed(s, dt, res, tx0, "a peer quiet after the server's flight")
+        s.wait_log(r"tls: handshake refused: over budget", timeout=10, since_line=mark)
     finally:
         raw.close()
     s.stop_pacer()

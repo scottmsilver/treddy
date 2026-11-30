@@ -142,8 +142,11 @@ QEMU_UNSAFE = {
     # longer body each); the multi-profile logic is all safe code behind them.
     "net/profile.rs": 55,
     # The `/ws` push. See net/ws.rs — the FFI is socket enumeration plus one
-    # frame send; the session recorder in `net/session.rs` calls none of it.
-    "net/ws.rs": 17,
+    # record send; the session recorder in `net/session.rs` calls none of it.
+    # 17 -> 11 (bd wxcs): the push builds its frames itself and writes each
+    # batch with one `httpd_socket_send`, not a frame struct per
+    # `httpd_ws_send_frame_async`.
+    "net/ws.rs": 11,
     # Slice 6 BLE tier, behind `feature = "ble"` (which, like `net`, the
     # PRODUCTION image does not enable). `ble/mod.rs` is the NimBLE port
     # lifecycle, `ble/ftms.rs` the GATT peripheral and `ble/central.rs` the

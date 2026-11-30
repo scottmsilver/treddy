@@ -187,7 +187,11 @@ fn ws_handshake(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         // From now on this session counts as the app while it is heard from
         // (`conn::WS_HEARD_US`).
         let now = now_us();
-        with_ws(hd, fd, |l| l.opened(now));
+        with_ws(hd, fd, |l| {
+            l.opened(now);
+            // Owed only events newer than it connected to (bd wxcs).
+            l.start_events(crate::net::ws::event_marks());
+        });
         // The Pi's handshake sends status, session and program at once. Queue
         // a push (it runs on this task right after this handler returns, so
         // the greeting stays first) and have it carry the `connection` truth.
@@ -1297,10 +1301,64 @@ pub(crate) fn mark_stop_lane(req: *mut sys::httpd_req_t) {
 
 /// Whether bytes (or a FIN, or an error) are waiting on `fd` right now.
 fn readable(fd: core::ffi::c_int) -> bool {
-    let mut p = sys::pollfd { fd, events: sys::POLLIN as i16, revents: 0 };
+    poll_now(fd, sys::POLLIN as i16)
+}
+
+/// Whether `fd` reports any of `events` (or an error) right now. Never waits.
+fn poll_now(fd: core::ffi::c_int, events: i16) -> bool {
+    let mut p = sys::pollfd { fd, events, revents: 0 };
     // SAFETY: `p` is a live exclusive borrow for the call; a zero timeout
     // makes this a non-blocking check.
     unsafe { sys::poll(&mut p, 1, 0) > 0 }
+}
+
+/// What a `/ws` push does with the session on `fd` now (bd wxcs): poll it for
+/// room (never wait) and let its `WsLiveness` decide. lwIP reports a TCP
+/// socket writable only with at least `TCP_SNDLOWAT` (about half the send
+/// buffer) free. A session with no slot of ours is pushed to, as before.
+/// Httpd task only.
+pub(crate) fn ws_push_plan(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> conn::PushPlan {
+    let writable = ws_writable(fd);
+    let now = now_us();
+    let mut plan = conn::PushPlan::Send;
+    with_ws(hd, fd, |l| {
+        let was = l.is_stuck();
+        plan = l.push_plan(now, writable);
+        if l.is_stuck() && !was {
+            crate::logi!("ws: fd {} cannot take a push; skipping it until it can", fd);
+        }
+    });
+    plan
+}
+
+/// Whether `fd` has room for another record right now. Never waits.
+pub(crate) fn ws_writable(fd: core::ffi::c_int) -> bool {
+    poll_now(fd, sys::POLLOUT as i16)
+}
+
+/// A push to the `/ws` on `fd` finished; `slow` when it ran past the push
+/// budget, which backs it off instead of closing it. Httpd task only.
+pub(crate) fn ws_pushed(hd: sys::httpd_handle_t, fd: core::ffi::c_int, slow: bool) {
+    let now = now_us();
+    with_ws(hd, fd, |l| l.pushed(now, slow));
+}
+
+/// Whether the `/ws` on `fd` is still owed event `id` of `kind`. Httpd task.
+pub(crate) fn ws_wants(hd: sys::httpd_handle_t, fd: core::ffi::c_int, kind: usize, id: u32) -> bool {
+    let mut wants = false;
+    with_ws(hd, fd, |l| wants = l.wants(kind, id));
+    wants
+}
+
+/// Event `id` of `kind` went out to the `/ws` on `fd`. Httpd task only.
+pub(crate) fn ws_delivered(hd: sys::httpd_handle_t, fd: core::ffi::c_int, kind: usize, id: u32) {
+    with_ws(hd, fd, |l| l.delivered(kind, id));
+}
+
+/// Whether any open `/ws` is still owed event `id` of `kind`: whether a push
+/// needs to render it at all. Reads only this module's own table.
+pub(crate) fn ws_any_wants(kind: usize, id: u32) -> bool {
+    lock(&CONNS).iter().flatten().any(|c| c.ws.is_open() && c.ws.wants(kind, id))
 }
 
 /// Shut a session's socket in both directions; IDF reaps the session itself.

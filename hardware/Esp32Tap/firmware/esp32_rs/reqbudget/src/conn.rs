@@ -379,54 +379,193 @@ pub const WS_UNHEARD_REAP_US: i64 = 15_000_000;
 /// socket (codex).
 pub const WS_UNANSWERED_US: i64 = WS_HEARD_US + 4_000_000;
 
-/// Whether a session is an open WebSocket whose peer has been heard from
-/// recently. See [`WS_HEARD_US`].
+
+/// How long a `/ws` push may find the socket's send buffer still full of
+/// earlier frames before the client counts as gone (bd wxcs).
+///
+/// It was effectively 1 s: one push that could not progress for a second
+/// closed the socket. On board 1 that closed the app's healthy `/ws` about once
+/// a minute — the board is a modem-sleeping station, the tablet saves power
+/// too, and an ACK late by a second is ordinary there — and the walk lapsed
+/// 3 s later. Now a push SKIPS a socket that cannot take more (no wait, so the
+/// worker and Stop pay nothing) and only a socket that has taken nothing for
+/// this long is closed. It equals [`WS_HEARD_US`]: a client that cannot absorb
+/// for that long has also stopped being heard, so its lease is already lapsing.
+pub const WS_STUCK_US: i64 = WS_HEARD_US;
+
+/// After a push that went out but took longer than the push budget, how
+/// long the next pushes to that socket are skipped (bd wxcs). It replaces
+/// closing the socket: the client was slow, not gone, and one skipped tick is
+/// what keeps it from costing the single worker (and Stop) again at once.
+pub const WS_BACKOFF_US: i64 = 1_000_000;
+
+/// One-shot `/ws` events a client must not miss because a push skipped it
+/// (codex P2, bd wxcs): the coach's answer and `profile_changed`.
+pub const EVENT_COACH: usize = 0;
+pub const EVENT_PROFILE: usize = 1;
+pub const EVENTS: usize = 2;
+
+/// What a `/ws` push does with one socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushPlan {
+    /// Push to it now.
+    Send,
+    /// Skip it this tick, without waiting: its buffer is full, or it is
+    /// backing off after a slow push.
+    Skip,
+    /// It has taken nothing for [`WS_STUCK_US`]: close it.
+    Gone,
+}
+
+/// A `/ws` session's liveness and push state. See [`WS_HEARD_US`].
+///
+/// `heard` is full-width microseconds. The push stamps (`stuck`, `backoff`)
+/// are MILLISECONDS in a wrapping `u32` with 0 for "none": one of these sits
+/// in every slot of the firmware's static session table, whose RAM is
+/// budgeted to the byte (`tools/check_ram_budget.py`), and both are revisited
+/// every push, so they never age past seconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WsLiveness {
-    /// When the peer was last heard from; `None` when the session is not (or
-    /// no longer) an open WebSocket.
-    heard: Option<i64>,
+    /// When the peer was last heard from, full-width MICROSECONDS (a wrapping
+    /// stamp aliased a weeks-silent socket into a fresh one, codex), kept as
+    /// two halves so the struct aligns to 4 and stays 20 bytes; 0 when the
+    /// session is not (or no longer) an open WebSocket. See [`Self::heard_us`].
+    heard: [u32; 2],
+    /// Since when every push has found the send buffer full; 0 while pushes
+    /// go through. See [`WS_STUCK_US`].
+    stuck: u32,
+    /// Pushes are skipped until this moment; 0 for none. See [`WS_BACKOFF_US`].
+    backoff: u32,
+    /// The newest event of each kind this client was sent (0: none).
+    /// Low 16 bits (static RAM is budgeted to the byte and a u32 pair costs
+    /// 8 B of padding in the session table): a mark aliases only an id 65536
+    /// events later, i.e. after 65536 coach answers in one uptime.
+    seen: [u16; EVENTS],
+}
+
+/// `now` (microseconds) as a nonzero wrapping millisecond stamp.
+const fn stamp(now: i64) -> u32 {
+    let ms = (now / 1000) as u32;
+    if ms == 0 {
+        1
+    } else {
+        ms
+    }
+}
+
+/// Microseconds from stamp `then` to `now`, through the wrap.
+const fn since(now: i64, then: u32) -> i64 {
+    stamp(now).wrapping_sub(then) as i32 as i64 * 1000
 }
 
 impl WsLiveness {
     /// A session that is not a WebSocket (yet).
     pub const fn new() -> WsLiveness {
-        WsLiveness { heard: None }
+        WsLiveness { heard: [0; 2], stuck: 0, backoff: 0, seen: [0; EVENTS] }
+    }
+
+    /// [`Self::heard`] as microseconds (0: never).
+    const fn heard_us(&self) -> i64 {
+        ((self.heard[0] as u64) << 32 | self.heard[1] as u64) as i64
+    }
+
+    fn set_heard(&mut self, us: i64) {
+        let v = us as u64;
+        self.heard = [(v >> 32) as u32, v as u32];
     }
 
     /// The WebSocket handshake completed: the peer was just heard.
     pub fn opened(&mut self, now: i64) {
-        self.heard = Some(now);
+        self.set_heard(now.max(1));
+    }
+
+    /// Which events this client already counts as having (the newest of each
+    /// kind delivered to anyone when it connected): it is owed only newer ones.
+    pub fn start_events(&mut self, marks: [u32; EVENTS]) {
+        for (s, m) in self.seen.iter_mut().zip(marks) {
+            *s = m as u16;
+        }
+    }
+
+    /// Whether event `id` of `kind` (0 = none) is still owed to this client.
+    pub fn wants(&self, kind: usize, id: u32) -> bool {
+        id != 0 && kind < EVENTS && self.seen[kind] != id as u16
+    }
+
+    /// Event `id` of `kind` went out to this client.
+    pub fn delivered(&mut self, kind: usize, id: u32) {
+        if kind < EVENTS {
+            self.seen[kind] = id as u16;
+        }
+    }
+
+    /// Whether this session is an open WebSocket.
+    pub const fn is_open(&self) -> bool {
+        self.heard_us() != 0
+    }
+
+    /// Whether every push since a moment has found the send buffer full.
+    pub const fn is_stuck(&self) -> bool {
+        self.stuck != 0
     }
 
     /// Bytes arrived from the peer. Does nothing for a session that is not an
     /// open WebSocket, so a closed one cannot be revived.
     pub fn heard(&mut self, now: i64) {
-        if self.heard.is_some() {
-            self.heard = Some(now);
+        if self.is_open() {
+            self.set_heard(now.max(1));
         }
     }
 
     /// The peer left: a CLOSE, EOF, a reset, or a failed send.
     pub fn closed(&mut self) {
-        self.heard = None;
+        self.heard = [0; 2];
+        self.stuck = 0;
+        self.backoff = 0;
     }
 
     /// How long since an open WebSocket's peer was heard; `None` when the
     /// session is not (or no longer) an open WebSocket.
     pub const fn unheard(&self, now: i64) -> Option<i64> {
-        match self.heard {
-            Some(t) => Some(now - t),
-            None => None,
+        if self.is_open() {
+            Some(now - self.heard_us())
+        } else {
+            None
         }
     }
 
-    /// An open WebSocket heard from within [`WS_HEARD_US`].
-    pub const fn live(&self, now: i64) -> bool {
-        match self.heard {
-            Some(t) => now - t <= WS_HEARD_US,
-            None => false,
+    /// What a push does with this socket at `now`, given whether it has room
+    /// (`writable`). Never waits: the caller polled.
+    pub fn push_plan(&mut self, now: i64, writable: bool) -> PushPlan {
+        if !writable {
+            if self.stuck == 0 {
+                self.stuck = stamp(now);
+            }
+            return if since(now, self.stuck) > WS_STUCK_US { PushPlan::Gone } else { PushPlan::Skip };
         }
+        self.stuck = 0;
+        if self.backoff != 0 && since(now, self.backoff) < 0 {
+            return PushPlan::Skip;
+        }
+        self.backoff = 0;
+        PushPlan::Send
+    }
+
+    /// A push to this socket finished at `now`; `slow` when it took longer
+    /// than the push budget. A slow push backs off; it never closes.
+    pub fn pushed(&mut self, now: i64, slow: bool) {
+        self.backoff = if slow { stamp(now + WS_BACKOFF_US) } else { 0 };
+    }
+
+    /// An open WebSocket heard from within [`WS_HEARD_US`] and not stuck past
+    /// [`WS_STUCK_US`]. The second condition bounds renewal from the first
+    /// blocked push by itself, whenever the push that closes the socket runs:
+    /// a client that writes but never reads stays heard (codex, bd wxcs).
+    pub const fn live(&self, now: i64) -> bool {
+        // `stuck` is short-lived by construction: every push revisits it and
+        // closes the socket once it passes the window, so its wrapping
+        // millisecond stamp never ages anywhere near the 24-day alias.
+        self.is_open() && now - self.heard_us() <= WS_HEARD_US && (self.stuck == 0 || since(now, self.stuck) <= WS_STUCK_US)
     }
 }
 
@@ -809,6 +948,107 @@ mod tests {
         l.heard(12 * S);
         assert!(l.live(12 * S + WS_HEARD_US));
         assert!(!l.live(12 * S + WS_HEARD_US + 1));
+    }
+
+    #[test]
+    fn a_websocket_whose_send_buffer_is_full_is_skipped_until_the_window_then_gone() {
+        // bd wxcs: board 1 closed a healthy app /ws whenever one push could not
+        // progress for 1 s (delayed ACKs on a modem-sleeping link), and the
+        // app's walk lapsed 3 s later. A full send buffer is now skipped, and
+        // only a socket that has taken nothing for WS_STUCK_US is gone.
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        assert_eq!(l.push_plan(11 * S, false), PushPlan::Skip);
+        assert_eq!(l.push_plan(11 * S + WS_STUCK_US, false), PushPlan::Skip);
+        assert_eq!(l.push_plan(11 * S + WS_STUCK_US + MS, false), PushPlan::Gone);
+    }
+
+    #[test]
+    fn room_in_the_socket_resets_the_stuck_clock() {
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        assert_eq!(l.push_plan(11 * S, false), PushPlan::Skip);
+        assert_eq!(l.push_plan(12 * S, true), PushPlan::Send);
+        assert_eq!(l.push_plan(12 * S + WS_STUCK_US, false), PushPlan::Skip);
+        assert_eq!(l.push_plan(12 * S + 2 * WS_STUCK_US, false), PushPlan::Skip);
+        assert_eq!(l.push_plan(12 * S + 2 * WS_STUCK_US + MS, false), PushPlan::Gone);
+    }
+
+    #[test]
+    fn a_socket_stuck_past_the_window_is_not_live_even_if_it_keeps_sending() {
+        // codex (bd wxcs): a client that never reads but keeps writing stays
+        // heard; renewal must end when its stall passes the window, not when a
+        // later push happens to revisit and close it.
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        assert_eq!(l.push_plan(11 * S, false), PushPlan::Skip);
+        l.heard(11 * S + WS_STUCK_US + MS);
+        assert!(!l.live(11 * S + WS_STUCK_US + MS));
+        assert_eq!(l.push_plan(11 * S + WS_STUCK_US + MS, true), PushPlan::Send);
+        assert!(l.live(11 * S + WS_STUCK_US + MS));
+    }
+
+    #[test]
+    fn a_slow_push_backs_off_one_tick_and_never_closes() {
+        // A push that went out but slowly (ACKs a second late) used to close
+        // the socket. Now it only skips the next push for WS_BACKOFF_US.
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        assert_eq!(l.push_plan(11 * S, true), PushPlan::Send);
+        l.pushed(11 * S + 700 * MS, true);
+        assert_eq!(l.push_plan(12 * S, true), PushPlan::Skip);
+        assert!(l.live(12 * S));
+        assert_eq!(l.push_plan(11 * S + 700 * MS + WS_BACKOFF_US, true), PushPlan::Send);
+        l.pushed(13 * S, true);
+        l.pushed(15 * S, true); // slow every time: still never Gone while writable
+        assert_eq!(l.push_plan(15 * S + WS_BACKOFF_US, true), PushPlan::Send);
+        assert_eq!(l.push_plan(15 * S + WS_BACKOFF_US, true), PushPlan::Send);
+    }
+
+    #[test]
+    fn a_fast_push_clears_a_backoff() {
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        l.pushed(11 * S, true);
+        l.pushed(11 * S, false);
+        assert_eq!(l.push_plan(11 * S + MS, true), PushPlan::Send);
+    }
+
+    #[test]
+    fn a_one_shot_event_waits_for_the_client_that_missed_it() {
+        // codex P2 (bd wxcs): a coach turn pushed on a tick that skipped the
+        // only client was lost for good. Each client now records the newest
+        // event of each kind it was actually sent.
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        l.start_events([4, 9]);
+        assert!(!l.wants(EVENT_COACH, 4), "joined after turn 4 was delivered");
+        assert!(l.wants(EVENT_COACH, 5));
+        assert!(!l.wants(EVENT_COACH, 0), "0 is no event");
+        l.delivered(EVENT_COACH, 5);
+        assert!(!l.wants(EVENT_COACH, 5));
+        assert!(l.wants(EVENT_PROFILE, 10));
+        assert!(!l.wants(EVENT_PROFILE, 9));
+    }
+
+    #[test]
+    fn a_websocket_silent_for_weeks_is_not_live_again() {
+        // codex (bd wxcs): a u32-millisecond `heard` aliased after 2^31 ms
+        // (24.9 days) and read a long-silent socket as freshly heard.
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        for days in [24_i64, 25, 26, 49, 50, 75] {
+            assert!(!l.live(10 * S + days * 86_400 * S), "live again after {days} days");
+        }
+    }
+
+    #[test]
+    fn stamps_survive_the_u32_millisecond_wrap() {
+        let mut l = WsLiveness::new();
+        let wrap = (u32::MAX as i64) * MS;
+        l.opened(wrap - S);
+        assert!(l.live(wrap + S));
+        assert!(!l.live(wrap - S + WS_HEARD_US + MS));
     }
 
     #[test]

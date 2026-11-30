@@ -1873,7 +1873,8 @@ const _: () = assert!(
 /// `busy()` is read BEFORE the REPLY lock is taken. Nesting REPLY inside
 /// MAILBOX (or the reverse) would be a lock-order pair with no reason to exist,
 /// and `std::sync::Mutex` is not reentrant — the cheapest fix is to not do it.
-fn render_reply(out: &mut FixedStr<{ REPLY_BODY_BYTES }>, lead: &str) {
+/// Returns the turn it rendered, read under the same lock as the text.
+fn render_reply(out: &mut FixedStr<{ REPLY_BODY_BYTES }>, lead: &str) -> u32 {
     let pending = busy();
     let r = lock(&REPLY);
     out.clear();
@@ -1888,6 +1889,7 @@ fn render_reply(out: &mut FixedStr<{ REPLY_BODY_BYTES }>, lead: &str) {
     out.push_str(r#","pending":"#);
     out.push_str(if pending { "true" } else { "false" });
     out.push_str("}");
+    r.turn
 }
 
 fn chat_get_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
@@ -1895,7 +1897,7 @@ fn chat_get_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         return sys::ESP_OK;
     }
     let mut body: FixedStr<{ REPLY_BODY_BYTES }> = FixedStr::new();
-    render_reply(&mut body, "");
+    let _ = render_reply(&mut body, "");
     respond(req, c"200 OK", body.as_bytes())
 }
 
@@ -1903,13 +1905,15 @@ fn chat_get_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
 /// the `type` every frame on that socket carries.
 pub const WS_FRAME_BUF: usize = REPLY_BODY_BYTES;
 
-/// Render the coach frame, or 0 if nothing has been answered yet.
-pub fn render_ws(out: &mut FixedStr<{ WS_FRAME_BUF }>) -> usize {
+/// Render the coach frame: (the turn it carries, its length), or (0, 0) if
+/// nothing has been answered yet. The turn is read with the text, so a
+/// delivery mark always names the turn on the wire (codex, bd wxcs).
+pub fn render_ws(out: &mut FixedStr<{ WS_FRAME_BUF }>) -> (u32, usize) {
     if published_turn() == 0 {
-        return 0;
+        return (0, 0);
     }
-    render_reply(out, r#""type":"coach","#);
-    out.len()
+    let turn = render_reply(out, r#""type":"coach","#);
+    (turn, out.len())
 }
 
 /// The turn number of the published reply. `net::session` pushes a coach frame

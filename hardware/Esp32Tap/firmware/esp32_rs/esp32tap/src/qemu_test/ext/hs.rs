@@ -16,6 +16,11 @@
 //!   descriptor: the one the server has just closed. `check` says whether
 //!   that socket is still open, then closes it. A server that closes the same
 //!   descriptor twice closes this socket instead.
+//! * `QT ws_slow <ms> <pushes>`: each of the next <pushes> `/ws` pushes spends
+//!   <ms> on every socket before its first write (`net::ws::WS_TEST_SLOW`),
+//!   standing in for board 1's slow-ACKing link, where a push that went out
+//!   took 0.5-0.7 s (bd wxcs). QEMU's slirp buffers megabytes, so a client
+//!   that stops reading never makes the device's own send slow.
 
 use crate::qt;
 use esp_idf_sys as sys;
@@ -205,6 +210,17 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
                 }
             }
             qt!("QTOK reap {}", args.trim());
+            true
+        }
+        "ws_slow" => {
+            let mut it = args.split_whitespace().map(|a| a.parse::<u32>());
+            match (it.next(), it.next()) {
+                (Some(Ok(ms)), Some(Ok(n))) if ms <= 5_000 && n <= 1_000 => {
+                    *crate::context::lock(&crate::net::ws::WS_TEST_SLOW) = (ms, n);
+                    qt!("QTOK ws_slow ms={} pushes={}", ms, n);
+                }
+                _ => qt!("QTERR ws_slow bad_args"),
+            }
             true
         }
         _ => false,

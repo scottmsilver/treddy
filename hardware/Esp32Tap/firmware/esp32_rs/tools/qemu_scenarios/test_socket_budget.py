@@ -542,9 +542,14 @@ def test_short_of_heap_a_new_stop_lands_and_the_stop_lane_and_the_ws_are_never_s
         dt, (st, _) = timed(lambda: httpc.request(s, "POST", "/api/program/stop", None, 20))
         print(f"2ge4 Stop on a new connection one lane short of heap: {dt:.2f}s -> {st}")
         assert st == 200 and dt < STOP_BOUND_S, (st, dt)
-        shed = [ln for ln in s.lines()[mark:] if "closing idle session" in ln or "tls: shed idle session" in ln]
+        # Waited for, not snapshotted: the reaper may have shed the lane a
+        # moment before the Stop arrived, and its line can reach the UART
+        # reader after the Stop's answer reached us (7a53b51 / 6f4793b runs).
+        try:
+            shed = s.wait_log(r"closing idle session|tls: shed idle session", timeout=10, since_line=mark)
+        except Exception as e:  # noqa: BLE001 - re-raised with the reason
+            raise AssertionError("short of heap, nothing was shed for the new connection") from e
         print(f"2ge4 shed: {shed}")
-        assert shed, "short of heap, nothing was shed for the new connection"
         no_allocation_failed(s, mark)
         s.wait_guest_uptime_delta(3, timeout=60)  # reaper ticks, still short of heap
         # The stop lane survived every tick and still answers a Stop; the /ws pushes.

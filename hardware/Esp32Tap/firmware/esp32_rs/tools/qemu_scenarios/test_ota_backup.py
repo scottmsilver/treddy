@@ -293,48 +293,66 @@ def test_belt_refusals_then_backup_restore_round_trip(qemu, _verified_test_bundl
     assert snapshot() == before
 
 
-def test_restore_lands_in_the_active_profile_and_refuses_a_full_set(qemu):
-    """Integration (WP-I1 x WP-E). A restored workout is INSERTED like a save:
-    it belongs to the profile restoring it (`Stores::stamp_new`), not to
-    whichever profile the backup's bytes name, and a full saved-workout set
-    refuses it with the save path's readable sentence instead of a 507."""
+def test_restore_puts_each_record_back_into_its_own_profile_and_refuses_a_full_set(qemu):
+    """Owner decision (bd o6w4): a backup is the whole device, and restore puts
+    each record back into the profile it belongs to, whichever is active when
+    it is posted (a record of a profile this device does not have lands in the
+    active one). A full saved-workout set of THAT profile refuses it with the
+    save path's readable sentence instead of a 507."""
     s = booted(qemu)
     dev = device(s, provision(s))
 
     def j(method, path, body=None):
         return dev.json(method, path, json.dumps(body).encode() if body is not None else None, auth=False)
 
+    def select(pid):
+        assert j("POST", "/api/profile/select", {"id": pid})[1]["ok"] is True
+
+    def names(pid):
+        select(pid)
+        st, ws = j("GET", "/api/workouts")
+        st, hist = j("GET", "/api/programs/history")
+        st, runs = j("GET", "/api/runs")
+        return (sorted(w["program"]["name"] for w in ws), [h["program"]["name"] for h in hist], len(runs))
+
     st, other = j("POST", "/api/profiles", {"name": "Other"})
     assert st == 200 and other["id"] == "p1", other
-    st, body = j("POST", "/api/profile/select", {"id": "p1"})
-    assert st == 200 and body["ok"] is True, body
-    st, body = j("POST", "/api/workouts", {"program": program("Theirs"), "source": "manual"})
-    assert st == 200 and body["ok"] is True, body
+    select("p1")
+    for name in ("Theirs", "Spare"):
+        assert j("POST", "/api/workouts", {"program": program(name), "source": "manual"})[1]["ok"] is True
+    assert j("POST", "/api/program/load", program("Their History"))[0] == 200
+    assert "wrote=1" in s.cmd_ok("QT run_fill 1")
     doc = ota_deploy.take_backup(dev, Path(f"/tmp/esp32tap-backup-{s.name}-profiles.json"))
-    assert len(doc["workouts"]) == 1, doc
+    assert len(doc["workouts"]) == 2 and len(doc["history"]) == 1 and len(doc["runs"]) == 1, doc
 
-    st, body = j("POST", "/api/profile/select", {"id": "local"})
-    assert st == 200 and body["ok"] is True, body
-    rec = bytes.fromhex(doc["workouts"][0])
-    st, body = dev.json("POST", "/api/restore?set=workouts", rec)
-    assert st == 200 and body["ok"] is True, body
-    st, mine = j("GET", "/api/workouts")
-    assert [w["program"]["name"] for w in mine] == ["Theirs"], f"restored into another profile: {mine}"
+    def drop_workout(name):
+        _, ws = j("GET", "/api/workouts")
+        wid = next(w["id"] for w in ws if w["program"]["name"] == name)
+        assert j("DELETE", f"/api/workouts/{wid}")[1]["ok"] is True
 
-    # Fill this profile's allowance, then restore one more.
+    # Lose p1's workouts (history and runs have no delete), then restore the
+    # whole backup with the OTHER profile active: the workouts go back to p1,
+    # p1's history entry is rewritten in place there (add_history's same-name
+    # replace), and its run is found there, already present.
+    drop_workout("Theirs")
+    drop_workout("Spare")
+    select("local")
+    counts = ota_deploy.restore(dev, doc)
+    assert counts.get("added") == 3 and counts.get("present") == 1, counts
+    assert names("local") == ([], [], 0), "restored into the active profile instead of the record's own"
+    assert names("p1") == (["Spare", "Theirs"], ["Their History"], 1), names("p1")
+
+    # p1 full (Theirs + 19 = 20), then restoring p1's Spare is refused.
+    drop_workout("Spare")
     for i in range(19):
         st, body = j("POST", "/api/workouts", {"program": program(f"F{i:02d}"), "source": "manual"})
         assert st == 200 and body["ok"] is True, (i, body)
     st, body = j("POST", "/api/workouts", {"program": program("One Too Many"), "source": "manual"})
     assert body["ok"] is False, body
     full = body["error"]
-    st, other_doc = j("POST", "/api/profile/select", {"id": "p1"})
-    st, body = j("POST", "/api/workouts", {"program": program("Spare"), "source": "manual"})
-    assert body["ok"] is True, body
-    spare = ota_deploy.take_backup(dev, Path(f"/tmp/esp32tap-backup-{s.name}-spare.json"))
-    rec = next(bytes.fromhex(x) for x in spare["workouts"] if b"Spare" in bytes.fromhex(x))
-    st, body = j("POST", "/api/profile/select", {"id": "local"})
-    st, body = dev.json("POST", "/api/restore?set=workouts", rec)
+    select("local")
+    spare = next(bytes.fromhex(x) for x in doc["workouts"] if b"Spare" in bytes.fromhex(x))
+    st, body = dev.json("POST", "/api/restore?set=workouts", spare)
     assert st == 200 and body["ok"] is False and body["error"] == full, (st, body)
 
 

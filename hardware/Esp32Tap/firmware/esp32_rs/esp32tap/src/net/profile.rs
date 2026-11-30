@@ -374,6 +374,12 @@ pub fn load() {
     *crate::context::lock(&STATE) = st;
 }
 
+/// Whether profile slot `slot` exists on this device (restore's target check).
+pub fn exists(slot: u8) -> bool {
+    let st = crate::context::lock(&STATE);
+    (slot as usize) < MAX_PROFILES && st.slots[slot as usize].is_some()
+}
+
 /// The profile in effect (the guest's in guest mode). `weight_grams` feeds the
 /// calorie accumulator.
 pub fn current() -> Profile {

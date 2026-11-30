@@ -296,6 +296,29 @@ enum Outcome {
     Full,
 }
 
+/// The profile a restored record goes back to: its own, when this device has
+/// that profile (owner decision, bd o6w4), else the one active now.
+fn own_profile(tagged: u8) -> u8 {
+    if tagged != record::GUEST && crate::net::profile::exists(tagged) {
+        tagged
+    } else {
+        store::active()
+    }
+}
+
+/// Run `f` with the store's view on `profile`, UNDER THE STORE LOCK (the
+/// session recorder reads the active profile only inside `store::with`, so it
+/// can never see the switch), and put the view back after.
+fn in_profile<R>(profile: u8, f: impl FnOnce(&mut store::Stores) -> R) -> Option<R> {
+    store::with(|st| {
+        let prev = store::active();
+        store::set_active(profile);
+        let r = f(st);
+        store::set_active(prev);
+        r
+    })
+}
+
 fn restore_record(set: Set, len: usize, lease: &mut reqbudget::Lease) -> Option<Outcome> {
     match set {
         Set::History | Set::Workouts => {
@@ -307,7 +330,7 @@ fn restore_record(set: Set, len: usize, lease: &mut reqbudget::Lease) -> Option<
             if !exact || !entry_clean(&e) {
                 return Some(Outcome::Invalid);
             }
-            store::with(|st| {
+            in_profile(own_profile(e.profile), |st| {
                 let buf = lease.buf();
                 if set == Set::History {
                     return if st.add_history(&mut e, buf) { Outcome::Added(e.id) } else { Outcome::Failed };
@@ -321,10 +344,9 @@ fn restore_record(set: Set, len: usize, lease: &mut reqbudget::Lease) -> Option<
                     }
                 }
                 // INSERTED LIKE A SAVE (WP-E): refused at capacity rather than
-                // evicting, and owned by the profile restoring it, not by
-                // whichever profile the backup's bytes name. History goes
-                // through `add_history`, which stamps the same way; a run's
-                // owner is set by `put_run`.
+                // evicting. The view is the record's own profile here
+                // (`in_profile`), so `stamp_new` gives it back its owner, as
+                // `add_history` does for history and `put_run` for a run.
                 if st.workouts_full() {
                     return Outcome::Full;
                 }
@@ -346,7 +368,7 @@ fn restore_record(set: Set, len: usize, lease: &mut reqbudget::Lease) -> Option<
             if !exact || !clean(r.id.as_bytes()) || !clean(r.program_name.as_bytes()) {
                 return Some(Outcome::Invalid);
             }
-            store::with(|st| {
+            in_profile(own_profile(r.profile), |st| {
                 let buf = lease.buf();
                 for n in 0..store::RUN_SLOTS {
                     if st.run_at(n, buf).is_some_and(|x| same_run(&x, &r)) {

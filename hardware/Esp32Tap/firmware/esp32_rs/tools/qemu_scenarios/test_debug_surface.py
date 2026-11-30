@@ -44,7 +44,7 @@ PACER_INTERVAL = 0.10
 
 # net/debug.rs. Keep in step.
 DEVICE_LOG_BODY_MAX = 512
-LOG_RING_BYTES = 3072  # logring::RING_BYTES
+LOG_RING_BYTES = 2560  # logring::RING_BYTES
 
 
 def http(s, method, path, body=None, timeout=20):
@@ -118,7 +118,7 @@ def test_log_lines_parameter_returns_only_the_tail(qemu):
 def test_log_is_bounded_and_keeps_the_newest_lines(qemu):
     s = booted(qemu)
     msg = "x" * 150
-    for i in range(80):  # ~13 KB through a 3 KB ring
+    for i in range(80):  # ~13 KB through a 2.5 KB ring
         st, _ = http(s, "POST", "/api/device-log", {"message": f"{i:03d}{msg}", "category": "flood"})
         assert st == 200
     st, body = http(s, "GET", "/api/log?lines=1000")

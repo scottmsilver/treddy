@@ -1166,6 +1166,13 @@ impl Stores {
         record::decode_run(&scratch[..len])
     }
 
+    /// The nth-newest run of ANY profile (no view), decoded: the backup walk,
+    /// which covers the whole device (owner decision).
+    pub fn run_any(&self, n: usize, scratch: &mut [u8]) -> Option<Run> {
+        let len = self.runs.read_nth(n, None, scratch)?;
+        record::decode_run(&scratch[..len])
+    }
+
     pub fn find_run(&self, id: &str, scratch: &mut [u8]) -> Option<usize> {
         for n in 0..RUN_SLOTS {
             if let Some(r) = self.run_at(n, scratch) {

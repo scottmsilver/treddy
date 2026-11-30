@@ -26,12 +26,13 @@
 //! collected. The response is bounded by the connection's per-phase send budget
 //! (`reqbudget::conn`).
 //!
-//! THE WALK uses the typed store reads (`raw_read` for the two entry sets,
-//! `run_at` for runs) rather than `store::export_all`: on this base that hook
-//! is still WP0's stub and visits nothing, and `export_runs` does not exist.
-//! The reads are the same ones `export_all` makes on WP-E's branch, under the
-//! same one-record-per-hold rule, so switching [`walk`] to the hooks after
-//! that merge is a local change.
+//! THE WALK covers the WHOLE DEVICE, every profile's records (owner decision):
+//! `raw_read` for the two entry sets and `run_any` for runs, all with no
+//! profile view. It is not `store::export_all`/`export_runs`: those hand out
+//! the stored bytes as they are, and a version 1 entry or version 3 run would
+//! then fail restore's exact re-encode check; runs here are decoded and
+//! re-encoded in the current format. Restore puts every record into the
+//! profile active when it is posted (bd precor-9_3x-o6w4).
 //!
 //! # Restore
 //!
@@ -164,7 +165,7 @@ impl Write for Sink {
 }
 
 /// Every stored record, newest first per set, one store hold per record.
-/// See the module note on why this is not `store::export_all` yet.
+/// See the module note on why this is not `store::export_all`.
 fn walk(lease: &mut reqbudget::Lease, f: &mut dyn FnMut(Set, &[u8])) {
     for (set, w, slots) in [
         (Set::History, Which::History, store::HISTORY_SLOTS),
@@ -178,7 +179,9 @@ fn walk(lease: &mut reqbudget::Lease, f: &mut dyn FnMut(Set, &[u8])) {
     }
     for n in 0..store::RUN_SLOTS {
         let buf = lease.buf();
-        let Some(r) = store::with(|st| st.run_at(n, buf)).flatten() else {
+        // EVERY profile's runs, like the entry sets above: a backup is the
+        // whole device (owner decision).
+        let Some(r) = store::with(|st| st.run_any(n, buf)).flatten() else {
             continue;
         };
         if let Some(len) = record::encode_run(&r, buf) {

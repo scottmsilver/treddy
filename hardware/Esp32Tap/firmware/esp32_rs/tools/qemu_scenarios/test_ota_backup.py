@@ -338,6 +338,25 @@ def test_restore_lands_in_the_active_profile_and_refuses_a_full_set(qemu):
     assert st == 200 and body["ok"] is False and body["error"] == full, (st, body)
 
 
+def test_a_backup_is_the_whole_device_every_profiles_runs_included(qemu):
+    """Owner decision (integration of WP-I1 x WP-E): a backup holds every
+    profile's records, runs included, not only the active profile's runs."""
+    s = booted(qemu)
+    dev = device(s, provision(s))
+
+    def j(method, path, body=None):
+        return dev.json(method, path, json.dumps(body).encode() if body is not None else None, auth=False)
+
+    st, other = j("POST", "/api/profiles", {"name": "Other"})
+    assert st == 200 and other["id"] == "p1", other
+    assert j("POST", "/api/profile/select", {"id": "p1"})[1]["ok"] is True
+    assert "wrote=1" in s.cmd_ok("QT run_fill 1")
+    assert j("POST", "/api/profile/select", {"id": "local"})[1]["ok"] is True
+    assert "wrote=2" in s.cmd_ok("QT run_fill 2")
+    doc = ota_deploy.take_backup(dev, Path(f"/tmp/esp32tap-backup-{s.name}-whole.json"))
+    assert len(doc["runs"]) == 3, f"a backup must hold every profile's runs: {len(doc['runs'])}"
+
+
 def test_an_image_applies_and_the_build_id_changes(qemu, _verified_test_bundle, tmp_path):
     s = booted(qemu)
     dev = device(s, provision(s))

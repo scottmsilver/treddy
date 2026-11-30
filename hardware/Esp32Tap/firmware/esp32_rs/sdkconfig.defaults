@@ -387,6 +387,20 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # length, and Google's records to the coach are full-size.
 CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=2048
 #
+# SOFTWARE AES (bd dn53). With hardware AES every record is encrypted by the
+# S3's AES DMA engine, and the OUT buffer above comes from INTERNAL|8BIT heap,
+# which includes RTC fast RAM (heap/port/esp32s3/memory_layout.c: lowest
+# priority, no MALLOC_CAP_DMA). Short of DRAM the buffer lands there and
+# esp-aes copies each record through a same-size bounce that must be ONE
+# DMA-capable block (esp_aes_process_dma_ext_ram, "Failed to allocate
+# memory"); without it the send fails and the session (an app's /ws, a Stop's
+# answer) is doomed. QEMU sockbudget A3 held at ~14 KB "free": dma_free ~6.2
+# KB, dma_largest 1.1-3.2 KB, both apps' /ws lost in 9 of 12 runs. Software
+# AES has no DMA and no bounce; the AES tables are ROM tables in flash
+# (MBEDTLS_AES_ROM_TABLES), so no RAM, and IDF notes the engine is no faster
+# than software at 240 MHz. Our records are a few KB/s.
+# CONFIG_MBEDTLS_HARDWARE_AES is not set
+#
 # Keep only a digest of the peer certificate once the handshake has verified
 # it (IDF: "about 4kB of heap"). Only the coach's client session has a peer
 # chain, and nothing reads it after the handshake: esp-tls checks

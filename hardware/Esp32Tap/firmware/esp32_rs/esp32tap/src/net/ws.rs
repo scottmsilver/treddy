@@ -310,8 +310,7 @@ pub fn wants_any(kind: usize, id: u32) -> bool {
 /// second late on board 1 the send queue filled and a healthy push stalled.
 /// Frames are now packed into records of up to this size, comfortably under
 /// lwIP's `TCP_SNDLOWAT` (~2.9 KB), which is what a writable poll guarantees
-/// free; a single larger frame goes alone. Never more than one DMA-capable
-/// block can carry through the send (`reqbudget::conn::ws_record_room`, dn53).
+/// free; a single larger frame goes alone.
 const RECORD_MAX: usize = reqbudget::conn::WS_RECORD_MAX;
 
 /// The longest WebSocket frame header (RFC 6455 §5.2, unmasked).
@@ -352,11 +351,11 @@ fn log_short(fd: core::ffi::c_int, what: &str, bytes: usize) {
     if last == 0 || now.wrapping_sub(last) >= SHORT_LOG_MS {
         SHORT_LOGGED.store(now, Ordering::Relaxed);
         crate::logi!(
-            "ws: push to fd {} held back a tick: {} ({} B, DMA block {} B)",
+            "ws: push to fd {} held back a tick: {} ({} B, largest block {} B)",
             fd,
             what,
             bytes,
-            crate::net::http::dma_largest()
+            crate::net::http::largest_block()
         );
     }
 }
@@ -452,11 +451,8 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
         // Short of heap for the next frame: what is built still goes (the
         // PING first of all), then the socket backs off a tick.
         let mut heap_short = false;
-        // What one record may carry: packing stops at RECORD_MAX, and nothing
-        // goes that no DMA-capable block can carry through its send (dn53).
-        let pack = RECORD_MAX.min(http::ws_record_room());
         for (opcode, payload, event) in items {
-            if !rec.is_empty() && rec.len() + payload.len() + HEADER_MAX > pack {
+            if !rec.is_empty() && rec.len() + payload.len() + HEADER_MAX > RECORD_MAX {
                 // The WHOLE push's budget, before every record (codex): a
                 // client that takes each record but slowly must not hold the
                 // single worker (and Stop) for its whole TLS phase.
@@ -464,12 +460,12 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                     partial = true;
                     break;
                 }
-                // No DMA-capable block for this record's send: hold it back
+                // No block for the write's OUT buffer: hold the record back
                 // (the socket backs off a tick) rather than fail the send and
                 // lose the /ws. The rest is re-sent next tick; an owed event
                 // stays owed.
-                if rec.len() > http::ws_record_room() {
-                    log_short(*fd, "no DMA-capable block for the record", rec.len());
+                if !http::tls_write_fits() {
+                    log_short(*fd, "no block for the write's buffer", rec.len());
                     partial = true;
                     break;
                 }
@@ -508,8 +504,8 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
         if alive && !partial && !rec.is_empty() && sent_one && crate::CTX.clock.now() - started > PUSH_BUDGET {
             partial = true;
         }
-        if alive && !partial && !rec.is_empty() && rec.len() > http::ws_record_room() {
-            log_short(*fd, "no DMA-capable block for the record", rec.len());
+        if alive && !partial && !rec.is_empty() && !http::tls_write_fits() {
+            log_short(*fd, "no block for the write's buffer", rec.len());
             partial = true;
         }
         if alive && !partial && !rec.is_empty() {

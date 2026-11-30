@@ -809,34 +809,26 @@ pub fn admit_handshake(free_heap: u32, largest_block: u32) -> HandshakeHeap {
 /// The most frame bytes a `/ws` push packs into one TLS record (bd wxcs).
 pub const WS_RECORD_MAX: usize = 2048;
 
-/// What sending one TLS record needs in ONE DMA-capable block beyond the
-/// record's own bytes (dn53): mbedtls' dynamic out buffer adds the record
-/// header, explicit nonce and GCM tag (29 B) to the plaintext, the allocator
-/// its block header, and the rest is slack for whatever another task takes
-/// between the check and the send.
-pub const TLS_SEND_DMA_MARGIN_BYTES: u32 = 256;
+/// What ONE mbedtls write allocates, whole, whatever the record's size: the
+/// OUT buffer under CONFIG_MBEDTLS_DYNAMIC_BUFFER, content 2048 + 341 B
+/// (sdkconfig.defaults, "OUT 4096 -> 2048"; board 1 and QEMU log it as
+/// "alloc(2389 bytes) failed").
+pub const TLS_WRITE_BUFFER_BYTES: u32 = 2389;
 
-/// How many frame bytes a `/ws` record may carry now, given the largest free
-/// DMA-capable block; 0 when not even an empty record would fit.
+/// Slack over [`TLS_WRITE_BUFFER_BYTES`] for the allocator's block header and
+/// whatever another task takes between the check and the write.
+pub const TLS_WRITE_MARGIN_BYTES: u32 = 256;
+
+/// Whether a TLS write can get its OUT buffer now, given the largest free
+/// internal block (INTERNAL|8BIT, RTC fast RAM included: with software AES
+/// the buffer may live there, dn53).
 ///
-/// THE LIMIT IS ONE DMA-CAPABLE BLOCK, NOT THE FREE HEAP (dn53). Encrypting a
-/// record runs AES on the S3's DMA engine. mbedtls' out buffer comes from
-/// INTERNAL|8BIT heap, which includes RTC fast RAM (lowest priority, so it
-/// is what is left when the DRAM is short) and that RAM is not DMA-capable:
-/// esp-aes then copies the record through a bounce buffer of the same size
-/// (`esp_aes_process_dma_ext_ram`), which must be one DMA-capable block. Either
-/// way a send needs about the record's size in one DMA block; without it the
-/// send fails ("esp-aes: Failed to allocate memory", tls rc -1) and the /ws is
-/// doomed. QEMU sockbudget A3, held at 13.7 KB "free" with ~7 KB of it RTC
-/// RAM: both apps' /ws died on a 1147 B record. A record that does not fit
-/// now is not sent: the push backs off its tick (`WsLiveness::pushed`) and the
-/// socket lives.
-///
-/// Not capped at [`WS_RECORD_MAX`]: that bounds PACKING; one frame bigger than
-/// it (a long program's state) still goes alone when a block can carry it
-/// (codex).
-pub fn ws_record_room(dma_largest: u32) -> usize {
-    dma_largest.saturating_sub(TLS_SEND_DMA_MARGIN_BYTES) as usize
+/// A write whose buffer allocation fails fails the send and dooms the session;
+/// a `/ws` push that would hit that holds the record back instead (the socket
+/// backs off a tick, `WsLiveness::pushed`) and the socket lives. QEMU
+/// sockbudget A3 held the heap at ~14 KB "free" with its largest block 2-3 KB.
+pub fn tls_write_fits(largest_block: u32) -> bool {
+    largest_block >= TLS_WRITE_BUFFER_BYTES + TLS_WRITE_MARGIN_BYTES
 }
 
 /// The session a NEW handshake that is not [`HandshakeHeap::Comfortable`] may close
@@ -1093,17 +1085,14 @@ mod tests {
     }
 
     #[test]
-    fn a_ws_record_is_never_bigger_than_the_dma_block_its_send_needs() {
-        // dn53 (sockbudget A3): held at 13.7 KB "free", ~7 KB of it RTC fast
-        // RAM (INTERNAL|8BIT, not DMA-capable), a 1147 B record's esp-aes
-        // DMA bounce found no DMA block and both apps' /ws were doomed.
-        assert_eq!(ws_record_room(1_200), 1_200 - TLS_SEND_DMA_MARGIN_BYTES as usize);
-        assert_eq!(ws_record_room(TLS_SEND_DMA_MARGIN_BYTES), 0);
-        assert_eq!(ws_record_room(0), 0);
-        // Packing stops at WS_RECORD_MAX (the push's own min); the room does
-        // not, so a single 2.1 KB program frame still goes when a block fits.
-        assert_eq!(ws_record_room(31 * 1024), 31 * 1024 - TLS_SEND_DMA_MARGIN_BYTES as usize);
-        assert!(ws_record_room(31 * 1024) > 2_200);
+    fn a_ws_record_is_held_back_when_no_block_can_take_the_writes_out_buffer() {
+        // Every mbedtls write allocates the whole 2389 B OUT buffer, so the
+        // record's own size does not matter; the largest block does.
+        assert!(!tls_write_fits(2_176));
+        assert!(!tls_write_fits(TLS_WRITE_BUFFER_BYTES));
+        assert!(!tls_write_fits(TLS_WRITE_BUFFER_BYTES + TLS_WRITE_MARGIN_BYTES - 1));
+        assert!(tls_write_fits(TLS_WRITE_BUFFER_BYTES + TLS_WRITE_MARGIN_BYTES));
+        assert!(tls_write_fits(31 * 1024));
     }
 
     #[test]

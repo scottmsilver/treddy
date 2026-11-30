@@ -18,8 +18,16 @@ renewal tick:
 * `rst`: an abortive close (SO_LINGER 0);
 * `silent`: the client stops reading and never closes: no FIN, no RST. The
   kernel under it still ACKs, so nothing at the TCP layer can tell; only the
-  app protocol can (the device PINGs, `reqbudget::conn::WS_HEARD_US`). Its
-  bound is `SILENT_BOUND_US`.
+  app protocol can (the device PINGs, `reqbudget::conn::WS_HEARD_US`);
+* `mute`: the client keeps reading but never answers a PING (an app whose
+  UI thread froze with its socket alive).
+
+SILENCE GETS THE LONGER WINDOW (owner decision 2026-11-30, "longer window"):
+a silent or mute app keeps its run for ~10 s (`reqbudget::conn::APP_SILENCE_US`,
+was ~6-7 s), so a Wi-Fi stall on board 1 no longer holds a walking user's belt.
+Its run must still be commanded `SILENT_HOLD_MIN_US` after it went quiet and be
+held by `SILENT_BOUND_US`. A clean leave (close, FIN, RST) releases as fast as
+before: `BOUND_US`.
 
 Every renewal the controller records after the client left (`owner_heartbeat`)
 is printed with its offset, which is the mechanism when a trial runs long.
@@ -54,10 +62,16 @@ WIRE_3 = b"[hmph:12C]"  # 3.00 mph
 TRIALS = 10
 #: The 4 s lease plus one 1 s renewal period.
 BOUND_US = 5_000_000
-#: A client that goes silent: renewal stops once it has gone unheard for
-#: `WS_HEARD_US` (3 s), and the 4 s lease then runs out; plus 1 s for the
-#: renewal tick and the harness's polling.
-SILENT_BOUND_US = 8_000_000
+#: A client that goes silent: the app's silence window (10 s from when it was
+#: last heard, `APP_SILENCE_US`), plus 1 s for the renewal tick and 1 s for
+#: the harness's polling.
+SILENT_BOUND_US = 12_000_000
+#: ...and its run is still commanded this long after it went quiet: the last
+#: PONG lands up to ~1 s before the client stops, so 10 s from then is >= 9 s
+#: from here; 8 s leaves a second of margin. The window before the owner's
+#: decision held the belt at 5-7 s.
+SILENT_HOLD_MIN_US = 8_000_000
+SILENT = ("silent", "mute")
 HOLDS = ("hold_zero:lease_expired", "hold_zero:owner_disconnect")
 
 
@@ -143,8 +157,8 @@ def leave(ws, how: str) -> None:
     elif how == "rst":
         ws.tls.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         ws.tls.close()
-    elif how == "silent":
-        pass  # stop reading; the socket stays open
+    elif how in SILENT:
+        pass  # silent: stopped reading; mute: reads on, never PONGs
     else:
         raise AssertionError(how)
 
@@ -163,11 +177,11 @@ def start_run(s, first: bool) -> None:
         time.sleep(0.2)
 
 
-@pytest.mark.parametrize("how", ["close", "fin", "rst", "silent"])
+@pytest.mark.parametrize("how", ["close", "fin", "rst", "silent", "mute"])
 def test_the_manual_run_stops_within_the_lease_of_the_app_leaving(qemu, how, record_property):
     s = armed(qemu)
     seen = Seen(s)
-    bound = SILENT_BOUND_US if how == "silent" else BOUND_US
+    bound = SILENT_BOUND_US if how in SILENT else BOUND_US
     results: list[int] = []
     try:
         for trial in range(TRIALS):
@@ -178,7 +192,10 @@ def test_the_manual_run_stops_within_the_lease_of_the_app_leaving(qemu, how, rec
             idx = next_index(s)
             t0 = s.state()["t_us"]
             h0 = time.monotonic()
-            ws.stop_reading()
+            if how == "mute":
+                ws.answer_pings = False
+            else:
+                ws.stop_reading()
             leave(ws, how)
             deadline = time.monotonic() + 60
             hold = None
@@ -190,7 +207,8 @@ def test_the_manual_run_stops_within_the_lease_of_the_app_leaving(qemu, how, rec
             beats = [round(at - h0, 2) for i, at, t in seen.since(idx) if t == "owner_heartbeat" and i < hold[0]]
             print(f"\n{how} trial {trial}: hold {hold[2]} {dt / 1e6:.2f} s after leaving; renewals after: {beats}")
             results.append(dt)
-            if how == "silent":
+            if how in SILENT:
+                ws.stop_reading()
                 ws.tls.close()
             # The deadman safety-pauses the manual run; the one Stop ends it so
             # the next trial starts a fresh one.
@@ -204,3 +222,7 @@ def test_the_manual_run_stops_within_the_lease_of_the_app_leaving(qemu, how, rec
     print(f"\n{how}: close-to-hold over {len(results)} trials: "
           f"min {min(results) / 1e6:.2f} max {max(results) / 1e6:.2f} s (bound {bound / 1e6:.1f} s)")
     assert max(results) <= bound, f"{how}: the run outlived the app by {max(results)} us: {results}"
+    if how in SILENT:
+        assert min(results) >= SILENT_HOLD_MIN_US, (
+            f"{how}: a quiet app lost its run after {min(results)} us, inside the "
+            f"{SILENT_HOLD_MIN_US / 1e6:.0f} s it must keep it: {results}")

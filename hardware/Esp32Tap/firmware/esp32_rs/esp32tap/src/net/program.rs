@@ -789,6 +789,10 @@ fn get_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
 }
 
 fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
+    // The app's stop lane: never closed to make room for another session.
+    if matches!(verb, V_STOP | V_PAUSE) {
+        crate::net::http::mark_stop_lane(req);
+    }
     // These actions have no body in the Pi/app contract. Reject and close a
     // declared body before any program or belt effect; an ordinary response
     // would leave IDF purging it on the sole worker with only a per-recv

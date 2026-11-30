@@ -413,6 +413,9 @@ pub struct Session {
     pub websocket: bool,
     pub idle_us: i64,
     pub doomed: bool,
+    /// The session has carried a Stop or a Pause (the app's stop lane): it is
+    /// never closed to make room, only for age or doom (bd 2ge4).
+    pub stop_lane: bool,
 }
 
 /// Which sessions to close this tick, as a bitmask over `sessions`' indices.
@@ -426,8 +429,9 @@ pub struct Session {
 ///    can do nothing but fail.
 /// 3. A session idle for [`IDLE_REAP_US`] is chosen.
 /// 4. If the sessions left would still fill the table, the longest-idle one
-///    that has been idle for [`FULL_EVICT_IDLE_US`] is chosen as well. One per
-///    tick is enough: it frees the slot the next connection needs.
+///    that has been idle for [`FULL_EVICT_IDLE_US`] is chosen as well, never a
+///    stop lane ([`Session::stop_lane`]). One per tick is enough: it frees the
+///    slot the next connection needs.
 ///
 /// At most 32 sessions are considered (the mask's width); the server has 4.
 pub fn reap(sessions: &[Session], capacity: usize) -> u32 {
@@ -441,20 +445,27 @@ pub fn reap(sessions: &[Session], capacity: usize) -> u32 {
         }
     }
     if left >= capacity {
-        let mut pick: Option<(usize, i64)> = None;
-        for (i, s) in sessions.iter().enumerate().take(32) {
-            if mask & (1 << i) != 0 || s.websocket || s.idle_us < FULL_EVICT_IDLE_US {
-                continue;
-            }
-            if pick.is_none_or(|(_, idle)| s.idle_us > idle) {
-                pick = Some((i, s.idle_us));
-            }
-        }
-        if let Some((i, _)) = pick {
+        if let Some(i) = longest_idle_rest_lane(sessions, mask) {
             mask |= 1 << i;
         }
     }
     mask
+}
+
+/// The session to close to make room: the longest-idle one, idle at least
+/// [`FULL_EVICT_IDLE_US`], that is not a WebSocket, not a stop lane and not
+/// already in `taken`. One rule for the reaper and for admission.
+fn longest_idle_rest_lane(sessions: &[Session], taken: u32) -> Option<usize> {
+    let mut pick: Option<(usize, i64)> = None;
+    for (i, s) in sessions.iter().enumerate().take(32) {
+        if taken & (1 << i) != 0 || s.websocket || s.stop_lane || s.idle_us < FULL_EVICT_IDLE_US {
+            continue;
+        }
+        if pick.is_none_or(|(_, idle)| s.idle_us > idle) {
+            pick = Some((i, s.idle_us));
+        }
+    }
+    pick.map(|(i, _)| i)
 }
 
 /// Free heap below which a NEW session (a Stop on a fresh connection) may not
@@ -486,11 +497,98 @@ pub const HANDSHAKE_RESERVE_BYTES: u32 = 24 * 1024;
 /// each be ONE allocation, and the key exchange wants more.
 pub const LARGEST_BLOCK_MIN_BYTES: u32 = 8 * 1024;
 
+/// Whether the heap can take a NEW TLS session through its handshake and
+/// first request: [`HANDSHAKE_RESERVE_BYTES`] free and one block of
+/// [`LARGEST_BLOCK_MIN_BYTES`] (bd 2ge4).
+///
+/// Checked BEFORE the session allocates anything (`net::http::open_impl`).
+/// Without it a handshake started on whatever was left: on board 1 (soak 0532)
+/// a router mDNS storm pinning ~25 KB of Wi-Fi buffers plus a handshake took
+/// the heap to 348 B, and the failure landed on whichever allocation came
+/// next, Wi-Fi's or another session's, not on the handshake. A FLOOR, NOT A
+/// GUARANTEE: Wi-Fi, lwIP and mDNS allocate on their own tasks after this
+/// check, which is why it reserves a whole request's worth.
+pub fn admit_handshake(free_heap: u32, largest_block: u32) -> bool {
+    free_heap >= HANDSHAKE_RESERVE_BYTES && largest_block >= LARGEST_BLOCK_MIN_BYTES
+}
+
+/// The session a NEW handshake that [`admit_handshake`] refuses may close
+/// first, freeing its TLS state at once: a doomed session (it can only fail),
+/// else the longest-idle REST lane idle at least [`FULL_EVICT_IDLE_US`]. Never
+/// a WebSocket, a session busy or mid-burst, or a stop lane. One session at
+/// most: if that is not enough, the new connection is refused.
+pub fn shed_for_handshake(sessions: &[Session]) -> Option<usize> {
+    sessions
+        .iter()
+        .take(32)
+        .position(|s| s.doomed)
+        .or_else(|| longest_idle_rest_lane(sessions, 0))
+}
+
 pub fn reap_capacity(table: usize, open: usize, free_heap: u32, largest_block: u32) -> usize {
-    if free_heap < HANDSHAKE_RESERVE_BYTES || largest_block < LARGEST_BLOCK_MIN_BYTES {
+    if !admit_handshake(free_heap, largest_block) {
         open.min(table)
     } else {
         table
+    }
+}
+
+/// What the handshake in progress waited on, for its slow-handshake line, and
+/// the lowest free heap seen while it ran, for its refusal line (bd 2ge4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HsWaits {
+    w: [(u16, u8, bool); HS_WAITS_KEPT],
+    n: u8,
+    min_free: u32,
+}
+
+/// Long waits a handshake keeps.
+pub const HS_WAITS_KEPT: usize = 4;
+
+/// The longest [`HsWaits::write_text`] can write.
+pub const HS_WAITS_TEXT_MAX: usize = 128;
+
+impl HsWaits {
+    pub const fn new() -> HsWaits {
+        HsWaits { w: [(0, 0, false); HS_WAITS_KEPT], n: 0, min_free: u32::MAX }
+    }
+
+    /// One long wait: how long, in which mbedtls state, and which way. The
+    /// first [`HS_WAITS_KEPT`] are kept; a wait past 65 s reads as 65535 ms
+    /// (the handshake's budget is seconds).
+    pub fn note_wait(&mut self, ms: u32, state: u8, recv: bool) {
+        let n = self.n as usize;
+        if n < HS_WAITS_KEPT {
+            self.w[n] = (ms.min(u16::MAX as u32) as u16, state, recv);
+            self.n += 1;
+        }
+    }
+
+    /// The free heap at one moment of the handshake.
+    pub fn note_free(&mut self, free: u32) {
+        self.min_free = self.min_free.min(free);
+    }
+
+    /// The lowest free heap noted, if any was.
+    pub fn lowest_free(&self) -> Option<u32> {
+        (self.min_free != u32::MAX).then_some(self.min_free)
+    }
+
+    /// "1490 ms read in state 10, ..." or "none over 100 ms". At most
+    /// [`HS_WAITS_TEXT_MAX`] bytes, so the caller writes it into a fixed
+    /// buffer: this runs on a slow handshake, which on board 1 is the moment
+    /// the heap is lowest, and a failed Rust allocation aborts.
+    pub fn write_text(&self, out: &mut impl core::fmt::Write) -> core::fmt::Result {
+        if self.n == 0 {
+            return out.write_str("none over 100 ms");
+        }
+        for (k, (ms, state, recv)) in self.w.iter().take(self.n as usize).enumerate() {
+            if k > 0 {
+                out.write_str(", ")?;
+            }
+            write!(out, "{} ms {} in state {}", ms, if *recv { "read" } else { "write" }, state)?;
+        }
+        Ok(())
     }
 }
 
@@ -599,10 +697,13 @@ mod tests {
     const MS: i64 = 1_000;
 
     fn ws(idle_us: i64) -> Session {
-        Session { websocket: true, idle_us, doomed: false }
+        Session { websocket: true, idle_us, doomed: false, stop_lane: false }
     }
     fn rest(idle_us: i64) -> Session {
-        Session { websocket: false, idle_us, doomed: false }
+        Session { websocket: false, idle_us, doomed: false, stop_lane: false }
+    }
+    fn stop_lane(idle_us: i64) -> Session {
+        Session { websocket: false, idle_us, doomed: false, stop_lane: true }
     }
 
     // --- WebSocket liveness --------------------------------------------
@@ -929,5 +1030,114 @@ mod tests {
     fn short_of_heap_a_busy_lane_is_not_shed() {
         let t = [ws(5 * S), rest(10 * MS), rest(999 * MS), ws(5 * S)];
         assert_eq!(reap(&t, reap_capacity(8, t.len(), 0, 64 * 1024)), 0);
+    }
+
+    // --- heap-aware admission of a NEW handshake (bd 2ge4) -------------------
+
+    #[test]
+    fn a_handshake_is_admitted_only_with_its_reserve_and_a_record_sized_block() {
+        assert!(admit_handshake(HANDSHAKE_RESERVE_BYTES, LARGEST_BLOCK_MIN_BYTES));
+        assert!(admit_handshake(64 * 1024, 31 * 1024));
+        // Board 1, soak 0532: the storm and a handshake left 348 B.
+        assert!(!admit_handshake(348, 348));
+        assert!(!admit_handshake(HANDSHAKE_RESERVE_BYTES - 1, 64 * 1024));
+        // Enough in total, nothing as large as one record buffer.
+        assert!(!admit_handshake(40 * 1024, LARGEST_BLOCK_MIN_BYTES - 1));
+    }
+
+    #[test]
+    fn the_reaper_and_admission_agree_on_short_of_heap() {
+        // One predicate: the reaper starts shedding exactly where admission
+        // starts refusing, so neither waits on the other.
+        for (free, largest) in [(0, 0), (HANDSHAKE_RESERVE_BYTES - 1, 64 * 1024), (HANDSHAKE_RESERVE_BYTES, 64 * 1024), (40 * 1024, 4 * 1024)] {
+            assert_eq!(reap_capacity(8, 5, free, largest) == 8, admit_handshake(free, largest), "{free} {largest}");
+        }
+    }
+
+    #[test]
+    fn short_of_heap_a_new_handshake_sheds_the_longest_idle_rest_lane() {
+        let t = [ws(9 * S), rest(2 * S), rest(5 * S), rest(1500 * MS)];
+        assert_eq!(shed_for_handshake(&t), Some(2));
+    }
+
+    #[test]
+    fn a_doomed_session_is_shed_first_websocket_or_not() {
+        let mut dw = ws(0);
+        dw.doomed = true;
+        let t = [rest(20 * S), dw];
+        assert_eq!(shed_for_handshake(&t), Some(1));
+    }
+
+    #[test]
+    fn a_new_handshake_never_sheds_a_websocket_a_busy_lane_or_a_stop_lane() {
+        let t = [ws(60 * S), rest(FULL_EVICT_IDLE_US - 1), stop_lane(20 * S), rest(0)];
+        assert_eq!(shed_for_handshake(&t), None);
+        assert_eq!(shed_for_handshake(&[]), None);
+    }
+
+    #[test]
+    fn the_reaper_never_sheds_a_stop_lane_for_room() {
+        // Short of heap: the stop lane is the longest idle, but a REST lane goes.
+        let t = [ws(5 * S), stop_lane(20 * S), rest(2 * S)];
+        assert_eq!(reap(&t, reap_capacity(8, t.len(), 0, 64 * 1024)), 0b100);
+        // Only a stop lane idle: nothing is shed for room.
+        let t = [ws(5 * S), stop_lane(20 * S)];
+        assert_eq!(reap(&t, reap_capacity(8, t.len(), 0, 64 * 1024)), 0);
+        // A full table likewise.
+        let t = [stop_lane(9 * S), rest(5 * S), ws(0), rest(0)];
+        assert_eq!(reap(&t, 4), 0b0010);
+    }
+
+    #[test]
+    fn a_stop_lane_is_still_closed_for_age_or_doom() {
+        let mut d = stop_lane(0);
+        d.doomed = true;
+        assert_eq!(reap(&[stop_lane(IDLE_REAP_US), d], 8), 0b11);
+    }
+
+    // --- the handshake's waits and lowest heap, without the heap (bd 2ge4) ---
+
+    fn text(w: &HsWaits) -> std::string::String {
+        let mut out = std::string::String::new();
+        w.write_text(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn the_waits_read_as_the_slow_handshake_line_says() {
+        let mut w = HsWaits::new();
+        assert_eq!(text(&w), "none over 100 ms");
+        w.note_wait(1490, 10, true);
+        w.note_wait(3, 7, false);
+        assert_eq!(text(&w), "1490 ms read in state 10, 3 ms write in state 7");
+    }
+
+    #[test]
+    fn the_worst_case_text_fits_its_fixed_buffer() {
+        let mut w = HsWaits::new();
+        for _ in 0..HS_WAITS_KEPT + 2 {
+            w.note_wait(u32::MAX, u8::MAX, false);
+        }
+        let t = text(&w);
+        assert_eq!(t.matches("65535 ms write in state 255").count(), HS_WAITS_KEPT, "{t}");
+        assert!(t.len() <= HS_WAITS_TEXT_MAX, "{} > {}: {t}", t.len(), HS_WAITS_TEXT_MAX);
+    }
+
+    #[test]
+    fn the_lowest_free_heap_is_the_minimum_noted() {
+        let mut w = HsWaits::new();
+        assert_eq!(w.lowest_free(), None);
+        w.note_free(60_000);
+        w.note_free(348);
+        w.note_free(41_000);
+        assert_eq!(w.lowest_free(), Some(348));
+        assert_eq!(HsWaits::new(), HsWaits { min_free: u32::MAX, ..HsWaits::new() });
+    }
+
+    #[test]
+    fn the_record_is_smaller_than_the_one_it_replaced() {
+        // The static it lives in (net::http::HS_WAITS) was a usize and four
+        // (u32, u8, bool): 36 B on the board. No RAM is added (72 B headroom).
+        assert!(core::mem::size_of::<HsWaits>() <= 24);
     }
 }

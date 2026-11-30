@@ -91,6 +91,7 @@ use crate::context::lock;
 use crate::net::tls::Identity;
 use esp_idf_sys as sys;
 use reqbudget::conn::{self, HandshakeClock, HsWork, Io, IoClock, Timeout, WsLiveness};
+use safety_core::FixedStr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -321,6 +322,8 @@ struct Conn {
     fd: core::ffi::c_int,
     opened_us: i64,
     got_request: bool,
+    /// Whether the session has carried a Stop or a Pause ([`mark_stop_lane`]).
+    stop_lane: bool,
     /// Whether this is a `/ws` heard from recently (`conn::WS_HEARD_US`).
     ws: WsLiveness,
 }
@@ -504,9 +507,15 @@ fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
         }
         false => *lock(&IO_DEADLINE),
     };
+    // The handshake's heap is sampled around every transport call: mbedtls
+    // holds its record buffers and key exchange across them (bd 2ge4).
+    if handshake {
+        note_hs_heap();
+    }
     let rc = bio_io(fd, dir, len, deadline);
     if handshake {
         lock(&HS_CLOCK).exit(now_us());
+        note_hs_heap();
     }
     rc
 }
@@ -622,43 +631,44 @@ fn hs_state() -> Option<sys::mbedtls_ssl_states> {
 /// The handshake's long waits on the socket (bd 5mue, board 1): which flight
 /// each was for and how long, for the slow-handshake line. A wait the length
 /// of lwIP's retransmission timeout (1.5 s), of a Linux one (~0.2-0.4 s and
-/// doubling) or of a DTIM interval says which side lost what.
-#[derive(Clone, Copy)]
-struct HsWaits {
-    n: usize,
-    w: [(u32, u8, bool); HS_WAITS_KEPT],
-}
-const HS_WAITS_KEPT: usize = 4;
+/// doubling) or of a DTIM interval says which side lost what. Also the lowest
+/// free heap seen while the handshake ran, for its refusal line (bd 2ge4).
 const HS_WAIT_LONG_US: u32 = 100_000;
-static HS_WAITS: Mutex<HsWaits> = Mutex::new(HsWaits { n: 0, w: [(0, 0, false); HS_WAITS_KEPT] });
+static HS_WAITS: Mutex<conn::HsWaits> = Mutex::new(conn::HsWaits::new());
 
 fn note_hs_wait(took_us: u32, recv: bool) {
     if took_us < HS_WAIT_LONG_US || !HANDSHAKING.load(Ordering::Relaxed) {
         return;
     }
     let state = hs_state().unwrap_or(0).min(u8::MAX as u32) as u8;
-    let mut w = lock(&HS_WAITS);
-    if w.n < HS_WAITS_KEPT {
-        let n = w.n;
-        w.w[n] = (took_us / 1000, state, recv);
-        w.n += 1;
-    }
+    lock(&HS_WAITS).note_wait(took_us / 1000, state, recv);
 }
 
 /// `HS_WAITS` as "1490 ms read in state 10, ..." for the slow-handshake line.
-fn hs_waits_text() -> String {
+/// A FIXED BUFFER, NOT A `String` (bd 2ge4): a slow handshake is when board 1's
+/// heap is lowest (the router's mDNS storm), and a failed Rust allocation
+/// aborts the firmware.
+fn hs_waits_text() -> FixedStr<{ conn::HS_WAITS_TEXT_MAX }> {
     let w = *lock(&HS_WAITS);
-    let mut out = String::new();
-    for (ms, state, recv) in w.w.iter().take(w.n) {
-        if !out.is_empty() {
-            out.push_str(", ");
-        }
-        out.push_str(&format!("{} ms {} in state {}", ms, if *recv { "read" } else { "write" }, state));
-    }
-    if out.is_empty() {
-        out.push_str("none over 100 ms");
-    }
+    let mut out = FixedStr::new();
+    // Cannot fail: `FixedStr` truncates, and the text is bounded to fit.
+    let _ = w.write_text(&mut out);
     out
+}
+
+/// Free internal heap, as mbedtls allocates it (`esp_mem.c`: internal, 8-bit),
+/// and the largest block of it.
+fn tls_heap() -> (u32, u32) {
+    let caps = sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT;
+    // SAFETY: two IDF accessors taking integer capability flags and returning
+    // integers by value; no Rust memory is touched.
+    unsafe { (sys::heap_caps_get_free_size(caps) as u32, sys::heap_caps_get_largest_free_block(caps) as u32) }
+}
+
+/// Note the free heap now as a moment of the handshake in progress.
+fn note_hs_heap() {
+    let (free, _) = tls_heap();
+    lock(&HS_WAITS).note_free(free);
 }
 
 /// Whether the httpd task is inside a TLS handshake (`open_impl`), and
@@ -721,6 +731,15 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
     if nodelay != 0 {
         crate::logw!("tls: fd {} kept Nagle (setsockopt failed)", fd);
     }
+    // HEAP BEFORE ANY ALLOCATION (bd 2ge4). The session's context, its config
+    // parse, the key exchange and the first request's record buffers come to
+    // ~24 KB; started on less, the handshake took board 1's heap to 348 B and
+    // the failure landed on the next allocation anywhere (Wi-Fi's, another
+    // session's). Short of heap: shed one idle REST lane now, else refuse.
+    *lock(&HS_WAITS) = conn::HsWaits::new();
+    if !admit_new_session(hd, fd) {
+        return sys::ESP_FAIL;
+    }
     // SAFETY: no arguments; returns a fresh heap context or null.
     let tls = unsafe { sys::esp_tls_init() };
     if tls.is_null() {
@@ -758,7 +777,7 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
         let hs_started = now_us();
         let clock = HandshakeClock::start(hs_started);
         *lock(&HS_CLOCK) = clock;
-        lock(&HS_WAITS).n = 0;
+        note_hs_heap();
         arm(clock.deadline());
         // One call runs the whole handshake: the callbacks wait, so mbedtls
         // only ever stops at the end or on an error.
@@ -767,6 +786,7 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
         // SAFETY: `tls` was initialised above and is used by this task only.
         let rc = unsafe { sys::esp_tls_server_session_continue_async(tls) };
         HANDSHAKING.store(false, Ordering::Relaxed);
+        note_hs_heap();
         HS_SSL.store(0, Ordering::Relaxed);
         hs_rc = rc;
         let total = now_us() - hs_started;
@@ -809,6 +829,7 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
                     fd,
                     opened_us: now,
                     got_request: false,
+                    stop_lane: false,
                     ws: WsLiveness::new(),
                 });
             }
@@ -820,12 +841,16 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
         // (tools/qemu_scenarios/httpc.py); keep the wording in step.
         // SAFETY: an argument-free IDF accessor returning an integer.
         let free = unsafe { sys::esp_get_free_heap_size() };
+        // The free heap now is after mbedtls released most of the handshake;
+        // the lowest seen while it ran is what says whether heap was why.
+        let lowest = lock(&HS_WAITS).lowest_free().unwrap_or(free);
         crate::logw!(
-            "tls: handshake refused: {} (fd {}, rc {}, heap free {} B)",
+            "tls: handshake refused: {} (fd {}, rc {}, heap free {} B, lowest {} B during the handshake)",
             refused.unwrap_or("no slot"),
             fd,
             hs_rc,
-            free
+            free,
+            lowest
         );
         // SAFETY: `tls` is ours, unshared, and not used again.
         unsafe { sys::esp_tls_server_session_delete(tls) };
@@ -912,6 +937,10 @@ fn pending_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> core::ffi::c_i
     let Some(tls) = slot_of(hd, fd).and_then(|i| lock(&CONNS)[i]).map(|c| c.tls) else {
         return sys::HTTPD_SOCK_ERR_FAIL;
     };
+    // Shed for a new handshake (`release_tls`): its context is gone.
+    if tls == 0 {
+        return 0;
+    }
     // SAFETY: `tls` is the live context of this session, used by this task only.
     let n = unsafe { sys::esp_tls_get_bytes_avail(tls as *mut sys::esp_tls_t) };
     n.clamp(i32::MIN as isize, i32::MAX as isize) as core::ffi::c_int
@@ -1037,49 +1066,16 @@ fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> co
 /// readable at its next `select`, the recv fails, and IDF tears the session
 /// down through its own path, `conn_free` included.
 pub fn reap_idle(h: sys::httpd_handle_t) {
-    if h.is_null() {
-        return;
-    }
     let mut fds = [0 as core::ffi::c_int; MAX_SESSIONS];
-    let mut n: usize = MAX_SESSIONS;
-    // SAFETY: `h` is the live server; `n` is in/out and IDF never writes more
-    // descriptors than the capacity it is given, which is `fds`' length.
-    let rc = unsafe { sys::httpd_get_client_list(h, &mut n, fds.as_mut_ptr()) };
-    if rc != sys::ESP_OK || n > MAX_SESSIONS {
-        return;
-    }
-    let now = now_us();
-    let mut seen = [conn::Session { websocket: false, idle_us: 0, doomed: false }; MAX_SESSIONS];
-    for (k, fd) in fds.iter().take(n).enumerate() {
-        // SAFETY: scalars only; IDF answers from its own session table.
-        let kind = unsafe { sys::httpd_ws_get_fd_info(h, *fd) };
-        let slot = slot_of(h, *fd);
-        let clock = slot.and_then(|i| lock(&CONNS)[i]).map(|c| c.clock);
-        // A REQUEST MAY ALREADY BE WAITING. This runs at the top of IDF's loop
-        // pass, after its `select`, so a session whose next request has just
-        // arrived is about to be served in this same pass, and its clock
-        // still says "idle". Closing it would throw that request away.
-        let waiting = slot.is_some_and(|_| pending_impl(h, *fd) > 0) || readable(*fd);
-        seen[k] = conn::Session {
-            websocket: kind == sys::httpd_ws_client_info_t_HTTPD_WS_CLIENT_WEBSOCKET,
-            // A session with no clock of ours is unknown: never idle, so never
-            // reaped. Neither is one with a request waiting.
-            idle_us: if waiting { 0 } else { clock.map(|c| c.idle(now)).unwrap_or(0) },
-            doomed: clock.is_some_and(|c| c.doomed()),
-        };
-    }
+    let mut seen = [NO_SESSION; MAX_SESSIONS];
+    let n = sessions(h, &mut fds, &mut seen);
     // HEAP, NOT THE TABLE, RUNS OUT FIRST (`conn::reap_capacity`): short of a
     // new session's worth of heap the table counts as full, so an idle REST lane
     // is shed to keep a new connection (Stop) admittable.
     // Measured with mbedtls's own caps (`esp_mem.c`: internal, 8-bit), and as
     // the largest block too: a record buffer is one allocation, and a
     // fragmented heap can show enough in total while failing it (codex).
-    let caps = sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT;
-    // SAFETY: two IDF accessors taking integer capability flags and returning
-    // integers by value; no Rust memory is touched.
-    let (free, largest) = unsafe {
-        (sys::heap_caps_get_free_size(caps) as u32, sys::heap_caps_get_largest_free_block(caps) as u32)
-    };
+    let (free, largest) = tls_heap();
     let capacity = conn::reap_capacity(MAX_SESSIONS, n, free, largest);
     let mask = conn::reap(&seen[..n], capacity);
     for (k, fd) in fds.iter().take(n).enumerate() {
@@ -1091,6 +1087,137 @@ pub fn reap_idle(h: sys::httpd_handle_t) {
                 free
             );
             shutdown(*fd);
+        }
+    }
+}
+
+const NO_SESSION: conn::Session = conn::Session { websocket: false, idle_us: 0, doomed: false, stop_lane: false };
+
+/// The server's open sessions as the reaper and admission see them, into
+/// `fds`/`seen`; returns how many. Httpd task only, between requests or in
+/// `open_impl`, so no request is in progress on any of them.
+fn sessions(
+    h: sys::httpd_handle_t,
+    fds: &mut [core::ffi::c_int; MAX_SESSIONS],
+    seen: &mut [conn::Session; MAX_SESSIONS],
+) -> usize {
+    if h.is_null() {
+        return 0;
+    }
+    let mut n: usize = MAX_SESSIONS;
+    // SAFETY: `h` is the live server; `n` is in/out and IDF never writes more
+    // descriptors than the capacity it is given, which is `fds`' length.
+    let rc = unsafe { sys::httpd_get_client_list(h, &mut n, fds.as_mut_ptr()) };
+    if rc != sys::ESP_OK || n > MAX_SESSIONS {
+        return 0;
+    }
+    let now = now_us();
+    for (k, fd) in fds.iter().take(n).enumerate() {
+        // SAFETY: scalars only; IDF answers from its own session table.
+        let kind = unsafe { sys::httpd_ws_get_fd_info(h, *fd) };
+        let slot = slot_of(h, *fd);
+        let conn = slot.and_then(|i| lock(&CONNS)[i]);
+        let clock = conn.map(|c| c.clock);
+        // A REQUEST MAY ALREADY BE WAITING. The reaper runs at the top of IDF's
+        // loop pass, after its `select`, so a session whose next request has
+        // just arrived is about to be served in this same pass, and its clock
+        // still says "idle". Closing it would throw that request away.
+        let waiting = slot.is_some_and(|_| pending_impl(h, *fd) > 0) || readable(*fd);
+        seen[k] = conn::Session {
+            websocket: kind == sys::httpd_ws_client_info_t_HTTPD_WS_CLIENT_WEBSOCKET,
+            // A session with no clock of ours is unknown (the one being opened
+            // included): never idle, so never reaped. Neither is one with a
+            // request waiting.
+            idle_us: if waiting { 0 } else { clock.map(|c| c.idle(now)).unwrap_or(0) },
+            doomed: clock.is_some_and(|c| c.doomed()),
+            stop_lane: conn.is_some_and(|c| c.stop_lane),
+        };
+    }
+    n
+}
+
+/// Whether the new session on `fd` may start its handshake (bd 2ge4): heap
+/// for it (`conn::admit_handshake`), else ONE session shed for it
+/// (`conn::shed_for_handshake`: doomed, or an idle REST lane, never a /ws or a
+/// stop lane) whose TLS state is freed at once, and the heap checked again.
+/// Refused otherwise, before anything is allocated: the client sees the
+/// connection close and retries, instead of a handshake that fails part-way
+/// after taking the heap Wi-Fi and the other sessions needed.
+fn admit_new_session(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> bool {
+    let (mut free, mut largest) = tls_heap();
+    if conn::admit_handshake(free, largest) {
+        return true;
+    }
+    let mut fds = [0 as core::ffi::c_int; MAX_SESSIONS];
+    let mut seen = [NO_SESSION; MAX_SESSIONS];
+    let n = sessions(hd, &mut fds, &mut seen);
+    if let Some(k) = conn::shed_for_handshake(&seen[..n]) {
+        let victim = fds[k];
+        if victim != fd && release_tls(hd, victim) {
+            shutdown(victim);
+            let before = free;
+            (free, largest) = tls_heap();
+            crate::logi!(
+                "tls: shed idle session fd {} to admit fd {} (heap free {} -> {} B)",
+                victim,
+                fd,
+                before,
+                free
+            );
+            if conn::admit_handshake(free, largest) {
+                return true;
+            }
+        }
+    }
+    crate::logw!(
+        "tls: handshake refused: short of heap (fd {}, heap free {} B, largest block {} B)",
+        fd,
+        free,
+        largest
+    );
+    false
+}
+
+/// Free the TLS state of the session on `fd` NOW and doom it, so its heap is
+/// back before the caller's handshake (bd 2ge4). IDF still owns the socket:
+/// the caller shuts it down, and every later call on the session fails on the
+/// doom without touching the freed context ([`io`], [`pending_impl`]);
+/// [`free_impl`] skips a context that is already gone. Httpd task only.
+fn release_tls(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> bool {
+    let Some(i) = slot_of(hd, fd) else {
+        return false;
+    };
+    let tls = {
+        let mut conns = lock(&CONNS);
+        let Some(c) = conns[i].as_mut() else {
+            return false;
+        };
+        c.clock.doom();
+        c.ws.closed();
+        core::mem::replace(&mut c.tls, 0)
+    };
+    if tls != 0 {
+        // SAFETY: the slot held the only copy of this context and it has just
+        // been zeroed, so nothing can reach it after this call; the session is
+        // doomed, so no call of ours re-enters mbedtls on it.
+        unsafe { sys::esp_tls_server_session_delete(tls as *mut sys::esp_tls_t) };
+    }
+    true
+}
+
+/// The request on `req` is a Stop or a Pause: its session is the app's stop
+/// lane, which is never closed to make room (`conn::Session::stop_lane`), only
+/// for age or doom. Httpd task only (a request handler).
+pub(crate) fn mark_stop_lane(req: *mut sys::httpd_req_t) {
+    // SAFETY: `req` is the live request IDF handed the handler; both reads are
+    // scalars and nothing of ours is retained.
+    let (hd, fd) = unsafe { ((*req).handle, sys::httpd_req_to_sockfd(req)) };
+    if fd < 0 {
+        return;
+    }
+    if let Some(i) = slot_of(hd, fd) {
+        if let Some(c) = lock(&CONNS)[i].as_mut() {
+            c.stop_lane = true;
         }
     }
 }

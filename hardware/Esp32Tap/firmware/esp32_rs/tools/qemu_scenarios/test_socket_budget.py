@@ -747,3 +747,56 @@ def test_shim_lines_and_log_lines_never_land_inside_each_other(qemu):
     print(f"dwbn: {len(overlap)} intact refusals logged while the shim was printing")
     assert overlap, "no refusal was logged while the shim printed: the two writers never overlapped"
     assert not mixed and len(intact) == n, f"{len(mixed)} lines carry another inside them; {len(intact)} of {n} shim lines intact"
+
+
+# ---------------------------------------------------------------------------
+# Bead t18x: admitting a Stop short of the reserve must not take the heap the
+# network driver and the apps' /ws need. Repeat runs (de89c76): admission shed
+# ONE lane, reached ~15.7 KB ("tight"), admitted, and in 2 of 12 runs the
+# handshake and request took the heap to ~0: the belt stopped, but the Stop's
+# answer never left (EMAC "no mem for receive buffer" x18k) and the apps' /ws
+# died. Every run admitted at >= 17.3 KB survived.
+# ---------------------------------------------------------------------------
+
+_RESERVE_BYTES = int(
+    re.search(r"pub const HANDSHAKE_RESERVE_BYTES: u32 = (\d+) \* 1024;",
+              (ESP32_RS / "reqbudget" / "src" / "conn.rs").read_text()).group(1)
+) * 1024
+_ADMIT_SHED = re.compile(r"tls: shed idle session fd \d+ to admit fd \d+ \(heap free \d+ -> (\d+) B\)")
+
+
+def test_short_of_heap_admission_sheds_toward_the_reserve_so_the_apps_ws_survive_a_stop(qemu):
+    s = armed_and_moving(qemu)
+    with contextlib.ExitStack() as stack:
+        apps = []
+        lanes = []
+        for name in "AB":
+            ws = stack.enter_context(wsc.WsClient(s))
+            for _ in range(REST_LANES):
+                t = tls_session(s)
+                stack.callback(t.close)
+                assert call(t, "GET", "/api/status")[0] == 200
+                lanes.append(t)
+            apps.append((name, ws))
+        # Admission alone decides: the reaper would shed toward the reserve
+        # by itself, a lane a second, and hide what admission does.
+        s.cmd_ok("QT reap off", timeout=20)
+        stack.callback(lambda: s.cmd_ok("QT reap on", timeout=20))
+        s.wait_guest_uptime_delta(2, timeout=60)  # every REST lane idle past FULL_EVICT_IDLE_US
+        line = s.cmd_ok(f"QT heap_leave {13 * 1024}", timeout=30)
+        print(f"t18x: {line}")
+        mark = s.line_count()
+        tx0 = len(s.tx_bytes())
+        dt, (st, _) = timed(lambda: httpc.request(s, "POST", "/api/program/stop", None, 20))
+        print(f"t18x: Stop on a new connection {dt:.2f}s -> {st}")
+        assert st == 200 and dt < STOP_BOUND_S, (st, dt)
+        s.wait_tx_contains(WIRE_0, timeout=30, offset=tx0)
+        shed = [int(m.group(1)) for ln in s.lines()[mark:] if (m := _ADMIT_SHED.search(ln))]
+        print(f"t18x: admission shed {len(shed)} session(s), heap after each: {shed}")
+        # Shed until the reserve, or until no idle REST lane was left to shed.
+        assert shed and (shed[-1] >= _RESERVE_BYTES or len(shed) == len(lanes)), shed
+        for name, ws in apps:
+            frames = ws.collect(2.5)
+            assert any(f.get("type") == "status" for f in frames), f"app {name}'s /ws died with the Stop: {frames}"
+        bad = [ln for ln in s.lines()[mark:] if "no mem for receive buffer" in ln or "alloc(" in ln]
+        assert not bad, f"the heap ran out around the Stop: {len(bad)} lines, e.g. {bad[:3]}"

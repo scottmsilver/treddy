@@ -786,6 +786,35 @@ pub fn admit_handshake(free_heap: u32, largest_block: u32) -> HandshakeHeap {
     }
 }
 
+/// The most frame bytes a `/ws` push packs into one TLS record (bd wxcs).
+pub const WS_RECORD_MAX: usize = 2048;
+
+/// What sending one TLS record needs in ONE DMA-capable block beyond the
+/// record's own bytes (dn53): mbedtls' dynamic out buffer adds the record
+/// header, explicit nonce and GCM tag (29 B) to the plaintext, the allocator
+/// its block header, and the rest is slack for whatever another task takes
+/// between the check and the send.
+pub const TLS_SEND_DMA_MARGIN_BYTES: u32 = 256;
+
+/// How many frame bytes a `/ws` record may carry now, given the largest free
+/// DMA-capable block; 0 when not even an empty record would fit.
+///
+/// THE LIMIT IS ONE DMA-CAPABLE BLOCK, NOT THE FREE HEAP (dn53). Encrypting a
+/// record runs AES on the S3's DMA engine. mbedtls' out buffer comes from
+/// INTERNAL|8BIT heap, which includes RTC fast RAM (lowest priority, so it
+/// is what is left when the DRAM is short) and that RAM is not DMA-capable:
+/// esp-aes then copies the record through a bounce buffer of the same size
+/// (`esp_aes_process_dma_ext_ram`), which must be one DMA-capable block. Either
+/// way a send needs about the record's size in one DMA block; without it the
+/// send fails ("esp-aes: Failed to allocate memory", tls rc -1) and the /ws is
+/// doomed. QEMU sockbudget A3, held at 13.7 KB "free" with ~7 KB of it RTC
+/// RAM: both apps' /ws died on a 1147 B record. A record that does not fit
+/// now is not sent: the push backs off its tick (`WsLiveness::pushed`) and the
+/// socket lives.
+pub fn ws_record_room(dma_largest: u32) -> usize {
+    (dma_largest.saturating_sub(TLS_SEND_DMA_MARGIN_BYTES) as usize).min(WS_RECORD_MAX)
+}
+
 /// The session a NEW handshake that is not [`HandshakeHeap::Comfortable`] may close
 /// first, freeing its TLS state at once: a doomed session (it can only fail),
 /// else the longest-idle REST lane idle at least [`FULL_EVICT_IDLE_US`]. Never
@@ -1037,6 +1066,18 @@ mod tests {
         assert_eq!(l.push_plan(12 * S + WS_STUCK_US, false), PushPlan::Skip);
         assert_eq!(l.push_plan(12 * S + 2 * WS_STUCK_US, false), PushPlan::Skip);
         assert_eq!(l.push_plan(12 * S + 2 * WS_STUCK_US + MS, false), PushPlan::Gone);
+    }
+
+    #[test]
+    fn a_ws_record_is_never_bigger_than_the_dma_block_its_send_needs() {
+        // dn53 (sockbudget A3): held at 13.7 KB "free", ~7 KB of it RTC fast
+        // RAM (INTERNAL|8BIT, not DMA-capable), a 1147 B record's esp-aes
+        // DMA bounce found no DMA block and both apps' /ws were doomed.
+        assert_eq!(ws_record_room(1_200), 1_200 - TLS_SEND_DMA_MARGIN_BYTES as usize);
+        assert_eq!(ws_record_room(TLS_SEND_DMA_MARGIN_BYTES), 0);
+        assert_eq!(ws_record_room(0), 0);
+        assert_eq!(ws_record_room(31 * 1024), WS_RECORD_MAX);
+        assert_eq!(ws_record_room(WS_RECORD_MAX as u32 + TLS_SEND_DMA_MARGIN_BYTES), WS_RECORD_MAX);
     }
 
     #[test]

@@ -310,11 +310,22 @@ pub fn wants_any(kind: usize, id: u32) -> bool {
 /// second late on board 1 the send queue filled and a healthy push stalled.
 /// Frames are now packed into records of up to this size, comfortably under
 /// lwIP's `TCP_SNDLOWAT` (~2.9 KB), which is what a writable poll guarantees
-/// free; a single larger frame goes alone.
-const RECORD_MAX: usize = 2048;
+/// free; a single larger frame goes alone. Never more than one DMA-capable
+/// block can carry through the send (`reqbudget::conn::ws_record_room`, dn53).
+const RECORD_MAX: usize = reqbudget::conn::WS_RECORD_MAX;
+
+/// The longest WebSocket frame header (RFC 6455 §5.2, unmasked).
+const HEADER_MAX: usize = 10;
 
 /// Append one unmasked server frame (FIN, `opcode`) to `out` (RFC 6455 §5.2).
-fn put_frame(out: &mut Vec<u8>, opcode: u8, payload: &[u8]) {
+///
+/// FALLIBLE (bd xv60): it reserves first and returns false, writing nothing,
+/// when the heap cannot grow `out`. A failed Rust allocation is an abort and
+/// a reboot, and the push runs exactly when the heap is lowest.
+fn put_frame(out: &mut Vec<u8>, opcode: u8, payload: &[u8]) -> bool {
+    if out.try_reserve(HEADER_MAX + payload.len()).is_err() {
+        return false;
+    }
     out.push(0x80 | opcode);
     let n = payload.len();
     if n < 126 {
@@ -327,6 +338,27 @@ fn put_frame(out: &mut Vec<u8>, opcode: u8, payload: &[u8]) {
         out.extend_from_slice(&(n as u64).to_be_bytes());
     }
     out.extend_from_slice(payload);
+    true
+}
+
+/// When a push last logged that it held a socket back for want of heap
+/// ([`now_ms`]); such lines are at most one per [`SHORT_LOG_MS`].
+static SHORT_LOGGED: AtomicU32 = AtomicU32::new(0);
+const SHORT_LOG_MS: u32 = 10_000;
+
+fn log_short(fd: core::ffi::c_int, what: &str, bytes: usize) {
+    let now = now_ms();
+    let last = SHORT_LOGGED.load(Ordering::Relaxed);
+    if last == 0 || now.wrapping_sub(last) >= SHORT_LOG_MS {
+        SHORT_LOGGED.store(now, Ordering::Relaxed);
+        crate::logi!(
+            "ws: push to fd {} held back a tick: {} ({} B, DMA block {} B)",
+            fd,
+            what,
+            bytes,
+            crate::net::http::dma_largest()
+        );
+    }
 }
 
 /// Write `rec` to the `/ws` on `fd` as ONE record through the session's own
@@ -360,8 +392,13 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
     // client could starve a healthy later one push after push.
     fds[..n].rotate_left(PUSH_ROTATION.fetch_add(1, Ordering::Relaxed) as usize % n.max(1));
     let started = crate::CTX.clock.now();
-    // One heap buffer for the whole push, a record at a time.
+    // One heap buffer for the whole push, a record at a time, reserved
+    // fallibly (bd xv60): short of heap the push skips this tick, whole.
     let mut rec: Vec<u8> = Vec::new();
+    if n > 0 && rec.try_reserve_exact(RECORD_MAX).is_err() {
+        log_short(fds[0], "no heap for the record buffer", RECORD_MAX);
+        return;
+    }
     for fd in fds.iter().take(n) {
         // Out of the WHOLE push's budget: stop, and blame nobody. A socket that
         // was never written to did nothing wrong, and closing it because an
@@ -403,12 +440,23 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
             .chain(frames.iter().map(|f| (0x1u8, *f, None)));
         rec.clear();
         let mut partial = false;
+        // What one record may carry through this socket's sends (dn53).
+        let room = http::ws_record_room();
         for (opcode, payload, event) in items {
-            if !rec.is_empty() && rec.len() + payload.len() + 10 > RECORD_MAX {
+            if !rec.is_empty() && rec.len() + payload.len() + HEADER_MAX > room {
                 // The WHOLE push's budget, before every record (codex): a
                 // client that takes each record but slowly must not hold the
                 // single worker (and Stop) for its whole TLS phase.
                 if sent_one && crate::CTX.clock.now() - started > PUSH_BUDGET {
+                    partial = true;
+                    break;
+                }
+                // No DMA-capable block for this record's send: hold it back
+                // (the socket backs off a tick) rather than fail the send and
+                // lose the /ws. The rest is re-sent next tick; an owed event
+                // stays owed.
+                if rec.len() > http::ws_record_room() {
+                    log_short(*fd, "no DMA-capable block for the record", rec.len());
                     partial = true;
                     break;
                 }
@@ -433,7 +481,11 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                     break;
                 }
             }
-            put_frame(&mut rec, opcode, payload);
+            if !put_frame(&mut rec, opcode, payload) {
+                log_short(*fd, "no heap to grow the record", rec.len() + payload.len());
+                partial = true;
+                break;
+            }
             if let Some(e) = event {
                 if let Some(slot) = riding.iter_mut().find(|r| r.is_none()) {
                     *slot = Some(e);
@@ -441,6 +493,10 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
             }
         }
         if alive && !partial && !rec.is_empty() && sent_one && crate::CTX.clock.now() - started > PUSH_BUDGET {
+            partial = true;
+        }
+        if alive && !partial && !rec.is_empty() && rec.len() > http::ws_record_room() {
+            log_short(*fd, "no DMA-capable block for the record", rec.len());
             partial = true;
         }
         if alive && !partial && !rec.is_empty() {

@@ -675,6 +675,19 @@ fn tls_heap() -> (u32, u32) {
     unsafe { (sys::heap_caps_get_free_size(caps) as u32, sys::heap_caps_get_largest_free_block(caps) as u32) }
 }
 
+/// The largest free DMA-capable internal block: what one TLS record's send
+/// needs whole (`conn::ws_record_room`, dn53).
+pub(crate) fn dma_largest() -> u32 {
+    // SAFETY: an IDF accessor taking integer capability flags and returning an
+    // integer by value; no Rust memory is touched.
+    unsafe { sys::heap_caps_get_largest_free_block(sys::MALLOC_CAP_DMA | sys::MALLOC_CAP_INTERNAL) as u32 }
+}
+
+/// How many frame bytes one `/ws` record may carry now (`conn::ws_record_room`).
+pub(crate) fn ws_record_room() -> usize {
+    conn::ws_record_room(dma_largest())
+}
+
 /// Note the free heap now as a moment of the handshake in progress.
 fn note_hs_heap() {
     let (free, _) = tls_heap();
@@ -1059,13 +1072,14 @@ fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> co
     };
     if let Some(why) = why {
         crate::logw!(
-            "http: fd {} {} failed: {} (tls rc {}, {} ms, {} B asked)",
+            "http: fd {} {} failed: {} (tls rc {}, {} ms, {} B asked, DMA block {} B)",
             fd,
             if matches!(dir, Dir::Recv(_)) { "recv" } else { "send" },
             why,
             raw_rc,
             (now_us() - began) / 1000,
-            len
+            len,
+            dma_largest()
         );
     }
     let mut conns = lock(&CONNS);

@@ -365,6 +365,13 @@ pub fn on_timeout(now: i64, deadline: i64) -> Timeout {
 /// silent stops the belt within this window + the lease, ~7 s.
 pub const WS_HEARD_US: i64 = 3_000_000;
 
+/// A WebSocket not heard from for this long is closed (load test, board 1:
+/// eight /ws clients that read but never answer a PING halved Stop success).
+/// Its app's lease lapsed long before ([`WS_HEARD_US`] + the 4 s lease), so
+/// closing it costs no safety; a live app back from a longer Wi-Fi gap
+/// reconnects.
+pub const WS_UNHEARD_REAP_US: i64 = 15_000_000;
+
 /// Whether a session is an open WebSocket whose peer has been heard from
 /// recently. See [`WS_HEARD_US`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -398,6 +405,15 @@ impl WsLiveness {
         self.heard = None;
     }
 
+    /// How long since an open WebSocket's peer was heard; `None` when the
+    /// session is not (or no longer) an open WebSocket.
+    pub const fn unheard(&self, now: i64) -> Option<i64> {
+        match self.heard {
+            Some(t) => Some(now - t),
+            None => None,
+        }
+    }
+
     /// An open WebSocket heard from within [`WS_HEARD_US`].
     pub const fn live(&self, now: i64) -> bool {
         match self.heard {
@@ -416,6 +432,9 @@ pub struct Session {
     /// The session has carried a Stop or a Pause (the app's stop lane): it is
     /// never closed to make room, only for age or doom (bd 2ge4).
     pub stop_lane: bool,
+    /// For a WebSocket, how long since its peer was last heard
+    /// ([`WsLiveness::unheard`]); 0 for anything else.
+    pub unheard_us: i64,
 }
 
 /// Which sessions to close this tick, as a bitmask over `sessions`' indices.
@@ -427,7 +446,8 @@ pub struct Session {
 ///    evicting it is the bug the C++ tier shipped.
 /// 2. A doomed session is chosen, WebSocket or not: its phase overran and it
 ///    can do nothing but fail.
-/// 3. A session idle for [`IDLE_REAP_US`] is chosen.
+/// 3. A session idle for [`IDLE_REAP_US`] is chosen, and a WebSocket
+///    unheard for [`WS_UNHEARD_REAP_US`].
 /// 4. If the sessions left would still fill the table, the longest-idle one
 ///    that has been idle for [`FULL_EVICT_IDLE_US`] is chosen as well, never a
 ///    stop lane ([`Session::stop_lane`]). One per tick is enough: it frees the
@@ -438,34 +458,44 @@ pub fn reap(sessions: &[Session], capacity: usize) -> u32 {
     let mut mask = 0u32;
     let mut left = 0usize;
     for (i, s) in sessions.iter().enumerate().take(32) {
-        if s.doomed || (!s.websocket && s.idle_us >= IDLE_REAP_US) {
+        if s.doomed || (!s.websocket && s.idle_us >= IDLE_REAP_US) || (s.websocket && s.unheard_us >= WS_UNHEARD_REAP_US) {
             mask |= 1 << i;
         } else {
             left += 1;
         }
     }
     if left >= capacity {
-        if let Some(i) = longest_idle_rest_lane(sessions, mask) {
+        if let Some(i) = room_victim(sessions, mask) {
             mask |= 1 << i;
         }
     }
     mask
 }
 
-/// The session to close to make room: the longest-idle one, idle at least
-/// [`FULL_EVICT_IDLE_US`], that is not a WebSocket, not a stop lane and not
-/// already in `taken`. One rule for the reaper and for admission.
-fn longest_idle_rest_lane(sessions: &[Session], taken: u32) -> Option<usize> {
-    let mut pick: Option<(usize, i64)> = None;
-    for (i, s) in sessions.iter().enumerate().take(32) {
-        if taken & (1 << i) != 0 || s.websocket || s.stop_lane || s.idle_us < FULL_EVICT_IDLE_US {
-            continue;
+/// The session to close to make room, one rule for the reaper and for
+/// admission: the stalest WebSocket that has stopped answering (unheard past
+/// [`WS_HEARD_US`], so its app's lease has lapsed), else the longest-idle
+/// REST lane idle at least [`FULL_EVICT_IDLE_US`]. Never a live WebSocket, a
+/// stop lane, or anything already in `taken`.
+fn room_victim(sessions: &[Session], taken: u32) -> Option<usize> {
+    let pick = |ws: bool| {
+        let mut pick: Option<(usize, i64)> = None;
+        for (i, s) in sessions.iter().enumerate().take(32) {
+            if taken & (1 << i) != 0 || s.stop_lane || s.websocket != ws {
+                continue;
+            }
+            let age = if ws { s.unheard_us } else { s.idle_us };
+            let floor = if ws { WS_HEARD_US + 1 } else { FULL_EVICT_IDLE_US };
+            if age < floor {
+                continue;
+            }
+            if pick.is_none_or(|(_, a)| age > a) {
+                pick = Some((i, age));
+            }
         }
-        if pick.is_none_or(|(_, idle)| s.idle_us > idle) {
-            pick = Some((i, s.idle_us));
-        }
-    }
-    pick.map(|(i, _)| i)
+        pick.map(|(i, _)| i)
+    };
+    pick(true).or_else(|| pick(false))
 }
 
 /// Free heap below which a NEW session (a Stop on a fresh connection) may not
@@ -558,7 +588,7 @@ pub fn shed_for_handshake(sessions: &[Session], taken: u32) -> Option<usize> {
         .enumerate()
         .take(32)
         .position(|(i, s)| s.doomed && taken & (1 << i) == 0)
-        .or_else(|| longest_idle_rest_lane(sessions, taken))
+        .or_else(|| room_victim(sessions, taken))
 }
 
 pub fn reap_capacity(table: usize, open: usize, free_heap: u32, largest_block: u32) -> usize {
@@ -733,13 +763,16 @@ mod tests {
     const MS: i64 = 1_000;
 
     fn ws(idle_us: i64) -> Session {
-        Session { websocket: true, idle_us, doomed: false, stop_lane: false }
+        Session { websocket: true, idle_us, doomed: false, stop_lane: false, unheard_us: 0 }
+    }
+    fn mute_ws(unheard_us: i64) -> Session {
+        Session { websocket: true, idle_us: unheard_us, doomed: false, stop_lane: false, unheard_us }
     }
     fn rest(idle_us: i64) -> Session {
-        Session { websocket: false, idle_us, doomed: false, stop_lane: false }
+        Session { websocket: false, idle_us, doomed: false, stop_lane: false, unheard_us: 0 }
     }
     fn stop_lane(idle_us: i64) -> Session {
-        Session { websocket: false, idle_us, doomed: false, stop_lane: true }
+        Session { websocket: false, idle_us, doomed: false, stop_lane: true, unheard_us: 0 }
     }
 
     // --- WebSocket liveness --------------------------------------------
@@ -1119,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn short_of_heap_a_new_handshake_sheds_the_longest_idle_rest_lane() {
+    fn short_of_heap_a_new_handshake_sheds_the_room_victim() {
         let t = [ws(9 * S), rest(2 * S), rest(5 * S), rest(1500 * MS)];
         assert_eq!(shed_for_handshake(&t, 0), Some(2));
     }
@@ -1221,5 +1254,43 @@ mod tests {
             order.push(k);
         }
         assert_eq!(order, [4, 3, 5, 1], "doomed, then REST lanes by idle; never the /ws, the stop lane or a busy lane");
+    }
+
+    // --- WebSockets that stopped answering (load test, board 1) ------------
+
+    #[test]
+    fn a_websocket_reports_how_long_it_has_gone_unheard() {
+        let mut l = WsLiveness::new();
+        assert_eq!(l.unheard(5 * S), None);
+        l.opened(10 * S);
+        assert_eq!(l.unheard(10 * S), Some(0));
+        l.heard(12 * S);
+        assert_eq!(l.unheard(20 * S), Some(8 * S));
+        l.closed();
+        assert_eq!(l.unheard(30 * S), None);
+    }
+
+    #[test]
+    fn a_websocket_unheard_past_the_reap_window_is_closed_even_with_room() {
+        let t = [ws(60 * S), mute_ws(WS_UNHEARD_REAP_US), mute_ws(WS_UNHEARD_REAP_US - 1)];
+        assert_eq!(reap(&t, 8), 0b010);
+    }
+
+    #[test]
+    fn making_room_takes_the_stalest_unanswering_websocket_before_a_rest_lane() {
+        // Full table: a /ws that stopped answering 5 s ago (its lease lapsed)
+        // goes before the app's idle REST lane; a live /ws never does.
+        let t = [ws(60 * S), rest(20 * S), mute_ws(5 * S), mute_ws(8 * S)];
+        assert_eq!(reap(&t, 4), 0b1000);
+        // Heap short: the same order for a new handshake, then the REST lane.
+        let mut taken = 0u32;
+        let mut order = std::vec::Vec::new();
+        while let Some(k) = shed_for_handshake(&t, taken) {
+            taken |= 1 << k;
+            order.push(k);
+        }
+        assert_eq!(order, [3, 2, 1]);
+        // A /ws heard within WS_HEARD_US is live: never shed.
+        assert_eq!(shed_for_handshake(&[mute_ws(WS_HEARD_US)], 0), None);
     }
 }

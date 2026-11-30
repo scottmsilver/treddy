@@ -1119,18 +1119,28 @@ pub fn reap_idle(h: sys::httpd_handle_t) {
     let mask = conn::reap(&seen[..n], capacity);
     for (k, fd) in fds.iter().take(n).enumerate() {
         if mask & (1 << k) != 0 {
-            crate::logi!(
-                "http: closing idle session fd {} ({} ms idle, heap free {} B)",
-                fd,
-                seen[k].idle_us / 1000,
-                free
-            );
+            if seen[k].websocket && !seen[k].doomed {
+                crate::logi!(
+                    "http: closing unanswering /ws fd {} ({} ms unheard, heap free {} B)",
+                    fd,
+                    seen[k].unheard_us / 1000,
+                    free
+                );
+            } else {
+                crate::logi!(
+                    "http: closing idle session fd {} ({} ms idle, heap free {} B)",
+                    fd,
+                    seen[k].idle_us / 1000,
+                    free
+                );
+            }
             shutdown(*fd);
         }
     }
 }
 
-const NO_SESSION: conn::Session = conn::Session { websocket: false, idle_us: 0, doomed: false, stop_lane: false };
+const NO_SESSION: conn::Session =
+    conn::Session { websocket: false, idle_us: 0, doomed: false, stop_lane: false, unheard_us: 0 };
 
 /// The server's open sessions as the reaper and admission see them, into
 /// `fds`/`seen`; returns how many. Httpd task only, between requests or in
@@ -1170,6 +1180,7 @@ fn sessions(
             idle_us: if waiting { 0 } else { clock.map(|c| c.idle(now)).unwrap_or(0) },
             doomed: clock.is_some_and(|c| c.doomed()),
             stop_lane: conn.is_some_and(|c| c.stop_lane),
+            unheard_us: conn.and_then(|c| c.ws.unheard(now)).unwrap_or(0),
         };
     }
     n

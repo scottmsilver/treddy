@@ -396,6 +396,7 @@ fn wait(fd: core::ffi::c_int, events: u32, deadline: i64) -> Waited {
     let rc = unsafe { sys::poll(&mut p, 1, ms) };
     let took = (now_us() - polled).clamp(0, u32::MAX as i64) as u32;
     IO_WAITED_US.fetch_add(took, Ordering::Relaxed);
+    note_hs_wait(took, events == sys::POLLIN);
     if rc > 0 {
         // We only wait after the socket said "nothing more right now", so an
         // error or invalid descriptor here means nothing more will come.
@@ -596,19 +597,68 @@ fn hs_test_work(work: HsWork) {
 /// and `ssl_parse_client_key_exchange`; the QEMU scenario asserts the credit
 /// lands, so a misread state fails it. Httpd task, inside the handshake only.
 fn hs_work(dir: Dir) -> HsWork {
-    let ssl = HS_SSL.load(Ordering::Relaxed) as *const sys::mbedtls_ssl_context;
-    if ssl.is_null() {
+    let Some(state) = hs_state() else {
         return HsWork::None;
-    }
-    // SAFETY: `HS_SSL` is the context of the handshake in progress on this
-    // task (set in `open_impl` before it starts, cleared when it returns),
-    // and mbedtls is inside a callback, not writing the field. An int read.
-    let state = unsafe { (*ssl).private_state } as sys::mbedtls_ssl_states;
+    };
     match (dir, state) {
         (Dir::Send(_), sys::mbedtls_ssl_states_MBEDTLS_SSL_CERTIFICATE_REQUEST) => HsWork::ServerKeyExchange,
         (Dir::Recv(_), sys::mbedtls_ssl_states_MBEDTLS_SSL_CLIENT_CHANGE_CIPHER_SPEC) => HsWork::ClientKeyExchange,
         _ => HsWork::None,
     }
+}
+
+/// mbedtls's state for the handshake in progress, if one is.
+fn hs_state() -> Option<sys::mbedtls_ssl_states> {
+    let ssl = HS_SSL.load(Ordering::Relaxed) as *const sys::mbedtls_ssl_context;
+    if ssl.is_null() {
+        return None;
+    }
+    // SAFETY: `HS_SSL` is the context of the handshake in progress on this
+    // task (set in `open_impl` before it starts, cleared when it returns),
+    // and mbedtls is inside a callback, not writing the field. An int read.
+    Some(unsafe { (*ssl).private_state } as sys::mbedtls_ssl_states)
+}
+
+/// The handshake's long waits on the socket (bd 5mue, board 1): which flight
+/// each was for and how long, for the slow-handshake line. A wait the length
+/// of lwIP's retransmission timeout (1.5 s), of a Linux one (~0.2-0.4 s and
+/// doubling) or of a DTIM interval says which side lost what.
+#[derive(Clone, Copy)]
+struct HsWaits {
+    n: usize,
+    w: [(u32, u8, bool); HS_WAITS_KEPT],
+}
+const HS_WAITS_KEPT: usize = 4;
+const HS_WAIT_LONG_US: u32 = 100_000;
+static HS_WAITS: Mutex<HsWaits> = Mutex::new(HsWaits { n: 0, w: [(0, 0, false); HS_WAITS_KEPT] });
+
+fn note_hs_wait(took_us: u32, recv: bool) {
+    if took_us < HS_WAIT_LONG_US || !HANDSHAKING.load(Ordering::Relaxed) {
+        return;
+    }
+    let state = hs_state().unwrap_or(0).min(u8::MAX as u32) as u8;
+    let mut w = lock(&HS_WAITS);
+    if w.n < HS_WAITS_KEPT {
+        let n = w.n;
+        w.w[n] = (took_us / 1000, state, recv);
+        w.n += 1;
+    }
+}
+
+/// `HS_WAITS` as "1490 ms read in state 10, ..." for the slow-handshake line.
+fn hs_waits_text() -> String {
+    let w = *lock(&HS_WAITS);
+    let mut out = String::new();
+    for (ms, state, recv) in w.w.iter().take(w.n) {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(&format!("{} ms {} in state {}", ms, if *recv { "read" } else { "write" }, state));
+    }
+    if out.is_empty() {
+        out.push_str("none over 100 ms");
+    }
+    out
 }
 
 /// Whether the httpd task is inside a TLS handshake (`open_impl`), and
@@ -708,6 +758,7 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
         let hs_started = now_us();
         let clock = HandshakeClock::start(hs_started);
         *lock(&HS_CLOCK) = clock;
+        lock(&HS_WAITS).n = 0;
         arm(clock.deadline());
         // One call runs the whole handshake: the callbacks wait, so mbedtls
         // only ever stops at the end or on an error.
@@ -723,13 +774,14 @@ fn open_impl(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> sys::esp_err_t {
             let waited = IO_WAITED_US.load(Ordering::Relaxed) as i64;
             let credited = lock(&HS_CLOCK).credited();
             crate::logw!(
-                "tls: slow handshake (fd {}, rc {}, {} ms: {} ms waiting on the socket, {} ms our own work, {} ms of it credited)",
+                "tls: slow handshake (fd {}, rc {}, {} ms: {} ms waiting on the socket, {} ms our own work, {} ms of it credited; waits: {})",
                 fd,
                 rc,
                 total / 1000,
                 waited / 1000,
                 (total - waited) / 1000,
-                credited / 1000
+                credited / 1000,
+                hs_waits_text()
             );
         }
         match (rc, IO_OUTCOME.load(Ordering::Relaxed)) {

@@ -431,3 +431,75 @@ def test_the_chosen_strap_survives_a_reboot_and_forget_is_remembered_too(qemu):
     s.cmd_ok("QT reboot")
     s.wait_log(UNAVAILABLE.pattern, timeout=180, since_line=mark)
     assert hrm_state(s) == {"saved": "-", "persisted": "-"}
+
+
+def adv_state(s) -> dict[str, int]:
+    line = s.cmd_ok("QT ble_adv_state")
+    return {k: int(v) for tok in line.split() if "=" in tok for k, v in [tok.split("=", 1)]}
+
+
+def test_failed_ftms_advertising_is_retried_with_backoff_and_recovers(qemu):
+    """bd precor-9_3x-qwzb: a failed FTMS advertising start (e.g. HCI 0x07,
+    rc 519 under heap pressure at boot or after disconnect) must be retried on
+    the 1 Hz BLE tick with bounded backoff and rate-limited logging, then stop
+    retrying once advertising succeeds or a peer connects."""
+    s = served(qemu)
+    s.wait_log(UNAVAILABLE.pattern, timeout=60)
+
+    # 1. Simulate 3 consecutive HCI 0x07 (rc=519) failures followed by success.
+    s.cmd_ok("QT ble_adv_sim 3 519")
+    mark = s.line_count()
+    s.cmd_ok("QT ble_adv_start")
+    st = adv_state(s)
+    assert st == {"attempts": 1, "ok": 0, "pending": 1, "failures": 1}, st
+
+    # Tick 1 (1 s after failure #1): retry #1 fires -> fails #2 (waits 2 s).
+    s.cmd_ok("QT ble_tick")
+    assert adv_state(s) == {"attempts": 2, "ok": 0, "pending": 1, "failures": 2}
+
+    # Tick 2: backing off (no attempt).
+    s.cmd_ok("QT ble_tick")
+    assert adv_state(s) == {"attempts": 2, "ok": 0, "pending": 1, "failures": 2}
+
+    # Tick 3 (2 s after failure #2): retry #2 fires -> fails #3 (waits 4 s).
+    s.cmd_ok("QT ble_tick")
+    assert adv_state(s) == {"attempts": 3, "ok": 0, "pending": 1, "failures": 3}
+
+    # Ticks 4, 5, 6: backing off (no attempt).
+    for _ in range(3):
+        s.cmd_ok("QT ble_tick")
+        assert adv_state(s) == {"attempts": 3, "ok": 0, "pending": 1, "failures": 3}
+
+    # Tick 7 (4 s after failure #3): retry #3 fires -> SUCCEEDS and clears retry!
+    s.cmd_ok("QT ble_tick")
+    assert adv_state(s) == {"attempts": 4, "ok": 1, "pending": 0, "failures": 0}
+
+    # Further ticks do not re-advertise once recovered.
+    for _ in range(5):
+        s.cmd_ok("QT ble_tick")
+    assert adv_state(s) == {"attempts": 4, "ok": 1, "pending": 0, "failures": 0}
+
+    # Verify rate-limited failure logs (attempts 1 and 2 logged; attempt 3 quiet)
+    # and explicit recovery log line.
+    lines = s.lines()[mark:]
+    fail_logs = [ln for ln in lines if "advertising failed to start (519)" in ln]
+    assert len(fail_logs) == 2, f"expected 2 rate-limited failure logs (attempts 1 & 2), got: {fail_logs}"
+    assert any("recovered after 3 failed attempts" in ln for ln in lines), lines[-10:]
+
+    # 2. Active peer connection cancels any pending retry; no advertising while connected.
+    s.cmd_ok("QT ble_adv_sim 5 519")
+    s.cmd_ok("QT ble_adv_start")
+    assert adv_state(s)["pending"] == 1
+    s.cmd_ok("QT ble_link up 1")
+    assert adv_state(s) == {"attempts": 1, "ok": 0, "pending": 0, "failures": 0}
+    for _ in range(3):
+        s.cmd_ok("QT ble_tick")
+    assert adv_state(s)["attempts"] == 1, "must not advertise while a peer is connected"
+    s.cmd_ok("QT ble_link down")
+
+    # 3. BLE_HS_EALREADY (rc=2) clears retry without logging a failure.
+    s.cmd_ok("QT ble_adv_sim 1 2")
+    mark2 = s.line_count()
+    s.cmd_ok("QT ble_adv_start")
+    assert adv_state(s) == {"attempts": 1, "ok": 0, "pending": 0, "failures": 0}
+    assert not any("advertising failed to start" in ln for ln in s.lines()[mark2:])

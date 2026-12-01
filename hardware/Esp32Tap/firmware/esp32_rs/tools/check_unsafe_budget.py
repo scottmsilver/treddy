@@ -159,7 +159,7 @@ QEMU_UNSAFE = {
     # FFI at all and is `#![forbid(unsafe_code)]`, which is why it is in
     # FORBID_MODULES instead.
     "ble/mod.rs": 44,
-    "ble/ftms.rs": 184,
+    "ble/ftms.rs": 175,  # qwzb: moved adv logging/result handling out of unsafe (-9)
     "ble/central.rs": 233,  # WP-G: on_advert merges names across packets (+1)
     "net/hrm.rs": 65,
     # Slice 7 the coach tier, behind `feature = "net"` like the rest of it. The

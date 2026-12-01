@@ -124,7 +124,7 @@ QEMU_UNSAFE = {
     # WP-E: starting lwIP's SNTP client (one block, three IDF calls). Reading
     # the clock is `std::time`, so there is no other FFI in the file.
     "net/time.rs": 5,
-    "net/tls.rs": 140,
+    "net/tls.rs": 141,  # +1: nvs_erase for one-shot legacy coach_key/coach_url purge on boot
     # +5 (WP-I2): the GOT_IP handler registration and the `unsafe extern "C"`
     # handler, a one-line wrapper that delegates to safe code (re-announce).
     "net/mdns.rs": 20,

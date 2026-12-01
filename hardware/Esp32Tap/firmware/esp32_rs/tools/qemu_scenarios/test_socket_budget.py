@@ -373,9 +373,10 @@ def test_two_apps_a_coach_turn_and_a_stop_on_a_new_connection_fit_the_boards_hea
             f"the Stop's handshake left {low_steady} B at its lowest; the margin is {HEAP_MARGIN_BYTES} B"
         )
 
+        tx0 = len(s.tx_bytes())
         st, body = call(apps[0][2][0], "POST", "/api/program/start", PROGRAM)
         assert st == 200 and body["running"] is True, body
-        s.wait_tx_contains(WIRE_3, timeout=60)
+        s.wait_tx_contains(WIRE_3, timeout=60, offset=tx0)
 
         # 2. Under a 20 KB transient heap spike: Stop must still be admitted
         # with no allocation failing; the reaper may shed idle REST lanes to

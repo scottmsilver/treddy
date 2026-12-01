@@ -201,6 +201,7 @@ fn main() {
         net::heap::mark("safety tasks");
         net::tls::nvs_init();
         net::profile::load();
+        net::coach::purge_legacy_nvs();
         if net::store::mount_once() {
             logi!(
                 "store: mounted, {} bytes to mount",

@@ -431,6 +431,7 @@ def test_c_an_unread_declared_body_cannot_park_the_worker(qemu):
         # reference cannot silently regress while the other routes converge.
         ("POST", "/api/hrm/forget", 1_000_000, 0.4, "HRM forget"),
         ("POST", "/api/hrm/scan", 1_000_000, 0.4, "HRM scan"),
+        ("POST", "/api/chat", 1_000_000, 0.4, "offboarded chat 501"),
     )
     outcomes = []
     for method, path, declared, first_periodic, label in periodic_body_cases:

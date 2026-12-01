@@ -77,6 +77,28 @@ const _: () = assert!(
 /// free-text `context` the device reads past.
 const TOOL_BODY_BYTES: usize = 1024;
 
+/// One-shot cleanup of legacy `coach_key` / `coach_url` NVS entries left behind
+/// by pre-offboard firmware, so an upgraded board never keeps a stranded API
+/// key in flash. Commits only when at least one key existed (zero flash writes
+/// on subsequent boots).
+pub fn purge_legacy_nvs() {
+    let mut h: sys::nvs_handle_t = 0;
+    if crate::net::tls::nvs_open_rw(&mut h) != sys::ESP_OK {
+        return;
+    }
+    let erased_key = crate::net::tls::nvs_erase(h, c"coach_key") == sys::ESP_OK;
+    let erased_url = crate::net::tls::nvs_erase(h, c"coach_url") == sys::ESP_OK;
+    if erased_key || erased_url {
+        let _ = crate::net::tls::nvs_commit(h);
+        crate::logi!(
+            "coach: purged legacy NVS secrets (key={} url={})",
+            erased_key,
+            erased_url
+        );
+    }
+    crate::net::tls::nvs_close(h);
+}
+
 // ---------------------------------------------------------------------------
 // Local tool execution (`POST /api/tool`) — zero network, epoch-fenced.
 // ---------------------------------------------------------------------------

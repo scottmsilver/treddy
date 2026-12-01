@@ -69,7 +69,7 @@ def test_coach_status_and_config_report_offboarded(qemu):
 
     # No background coach task is spawned on boot.
     boot_lines = "\n".join(s.lines())
-    assert "coach: task started" not in boot_lines
+    assert "coach task started" not in boot_lines
     assert "coach: ready" not in boot_lines
 
     st, body = http(s, "GET", "/api/coach")

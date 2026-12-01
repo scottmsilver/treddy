@@ -57,8 +57,8 @@ const KEY_PEM_MAX: usize = 512;
 /// | `tls_cert`   | `net::tls`             | device certificate (PEM)       |
 /// | `tls_key`    | `net::tls`             | device private key (PEM)       |
 /// | `profile`    | `net::profile`         | the local user profile         |
-/// | `coach_key`  | `net::coach`           | the model API key              |
-/// | `coach_url`  | `net::coach`           | the model endpoint override    |
+/// | `coach_key`  | retired (`net::coach`) | purged on boot (offboarded)    |
+/// | `coach_url`  | retired (`net::coach`) | purged on boot (offboarded)    |
 /// | `hrm_strap`  | `ble::strap` (WP-G)    | the chosen HR strap (9 B)      |
 /// | `ota_token`  | `net::ota` (WP-I1)     | NOT HERE: see below            |
 /// | `time_*`     | `net::time` (WP-E)     | reserved: wall-clock state     |
@@ -197,6 +197,11 @@ pub(crate) fn nvs_write(h: sys::nvs_handle_t, key: &core::ffi::CStr, data: &[u8]
             data.len(),
         )
     }
+}
+
+pub(crate) fn nvs_erase(h: sys::nvs_handle_t, key: &core::ffi::CStr) -> sys::esp_err_t {
+    // SAFETY: `h` is a live handle and `key` is a NUL-terminated CStr read for the call.
+    unsafe { sys::nvs_erase_key(h, key.as_ptr()) }
 }
 
 pub(crate) fn nvs_commit(h: sys::nvs_handle_t) -> sys::esp_err_t {

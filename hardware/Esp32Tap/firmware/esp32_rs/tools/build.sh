@@ -734,6 +734,11 @@ if [ "$ARTIFACT_KIND" != devkit-bringup ]; then
     # check the linked image, not the build files, and before any output is
     # written: a failed check must not leave a fresh image behind.
     python3 "$RS_DIR/tools/check_flash_pace.py" "$T/$APP_NAME"
+    # Every mDNS RX enqueue must go through components/mdns_filter so LAN
+    # multicast storms are dropped before pinning Wi-Fi RX pbufs (bd wxcs).
+    mdns_filter_flag=()
+    if [ "$ARTIFACT_KIND" != production ]; then mdns_filter_flag=(--require-filter); fi
+    python3 "$RS_DIR/tools/check_mdns_filter.py" "$T/$APP_NAME" "${mdns_filter_flag[@]}"
 fi
 if [ "$ARTIFACT_KIND" = hardware ] || [ "$ARTIFACT_KIND" = hardware-proxy ]; then
     # No PSRAM on the N8 module: a static is heap the radio and TLS never get.

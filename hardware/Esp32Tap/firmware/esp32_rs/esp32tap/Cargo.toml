@@ -142,6 +142,20 @@ component_dirs = ["../components/wifi_sta"]
 bindings_header = "../components/wifi_sta/include/wifi_sta.h"
 bindings_module = "wifi_sta"
 
+# --- mDNS RX storm filter: a LOCAL component, linked by --wrap -------------
+#
+# The LAN router's 5-minute `_services._dns-sd._udp.local` sweep triggers a
+# ~70-105 pkt/s multicast response storm for ~5 s (bd precor-9_3x-wxcs, 2ge4).
+# Stock espressif/mdns enqueues every UDP/5353 pbuf onto its action queue,
+# pinning zero-copy Wi-Fi dynamic RX buffers (~25 KB heap dip) and starving
+# TCP/TLS handshakes. components/mdns_filter wraps `_mdns_send_rx_action` via
+# `-Wl,--wrap=_mdns_send_rx_action` and drops foreign responses/queries before
+# they pin a buffer. tools/check_mdns_filter.py verifies the wrap in the ELF.
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["../components/mdns_filter"]
+bindings_header = "../components/mdns_filter/include/mdns_filter.h"
+bindings_module = "mdns_filter"
+
 
 [features]
 default = []

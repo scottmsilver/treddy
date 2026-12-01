@@ -111,8 +111,9 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     # The firmware-facing part of hardware/Esp32Tap/tests. The rest of that
     # directory is the PCB/enclosure suite (KiCad pcbnew, trimesh): "boardall".
     Gate("boardtests", "host", BOARD, ["{py}", "-m", "pytest", "-q", "tests/test_firmware_pins.py",
-         "tests/test_firmware_safety_model.py", "tests/test_flash_pace.py", "tests/test_provision_wifi.py",
-         "tests/test_bringup.py", "tests/test_ota_tools.py"], pytest=True, weight=15, env={"PYTHONPATH": str(REPO)}),
+         "tests/test_firmware_safety_model.py", "tests/test_flash_pace.py", "tests/test_mdns_filter.py",
+         "tests/test_provision_wifi.py", "tests/test_bringup.py", "tests/test_ota_tools.py"], pytest=True,
+         weight=15, env={"PYTHONPATH": str(REPO)}),
     Gate("boardall", "host", BOARD, ["{py}", "-m", "pytest", "-q", "tests"], pytest=True, weight=120,
          env={"PYTHONPATH": str(REPO)}),
     Gate("logcontr", "docker", ESP, ["bash", "tools/check_log_contract.sh"], needs=("prod", "qemu"), weight=5),

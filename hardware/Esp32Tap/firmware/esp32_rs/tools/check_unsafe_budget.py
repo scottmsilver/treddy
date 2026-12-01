@@ -98,7 +98,7 @@ QEMU_UNSAFE = {
     # WP-I2: `QT got_ip` posts the IP_EVENT_ETH_GOT_IP a new DHCP lease posts
     # (esp_netif_get_ip_info + esp_event_post), the only way to reach the mDNS
     # re-announce under slirp. Test-image only.
-    "qemu_test/ext/i2.rs": 25,  # +2 (integration): free-heap reads in QT heap_leave; +8 (rjlb): QT heap_block, QT heap_watch
+    "qemu_test/ext/i2.rs": 37,  # +2 (integration): free-heap reads in QT heap_leave; +8 (rjlb): QT heap_block, QT heap_watch; +12 (wxcs): QT mdns_storm/mdns_query (malloc + esp_netif_receive + heap/filter reads)
     # bd q0ho: `QT fdsteal` opens a UDP socket from the server's DISCONNECTED
     # event (a handler counted whole), binds it to an ephemeral port and
     # checks it with fcntl + getsockname (identity), standing in

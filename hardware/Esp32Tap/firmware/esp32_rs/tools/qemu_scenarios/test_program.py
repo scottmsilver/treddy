@@ -106,6 +106,43 @@ def test_executor_hold_is_rechecked_after_acquiring_program_lock():
     assert "drop(p);" in post_lock_gate, post_lock_gate
     assert "continue;" in post_lock_gate, post_lock_gate
 
+
+def test_executor_feeds_wdt_across_sliced_tick_delay():
+    """`interval_exec` must not burn half its 2 s WDT budget sleeping.
+
+    With `CONFIG_ESP_TASK_WDT_TIMEOUT_S = 2`, a single un-fed
+    `delay_ms(EXECUTOR_TICK_MS)` (1000 ms) spends half the watchdog budget
+    before the tick even wakes (precor-9_3x-1syw). The executor must slice the
+    1 s wait to <= 500 ms with `wdt::feed()` before each slice AND feed again
+    after the delay before acquiring `ctx.program` (matching `net/session.rs`).
+    """
+    import re
+
+    sys.path.insert(0, str(HERE.parent))
+    import check_wdt_chain  # noqa: E402
+
+    code = check_wdt_chain.strip_comments(INTERVAL_EXECUTOR_RS.read_text())
+    m = re.search(r"const\s+WDT_SLEEP_SLICE_MS\s*:\s*u32\s*=\s*([0-9_]+)\s*;", code)
+    assert m is not None, "WDT_SLEEP_SLICE_MS constant missing from interval_executor.rs"
+    slice_ms = int(m.group(1).replace("_", ""))
+    assert 0 < slice_ms <= 500, f"WDT_SLEEP_SLICE_MS must be in 1..=500, got {slice_ms}"
+    assert 1000 % slice_ms == 0, f"WDT_SLEEP_SLICE_MS ({slice_ms}) must divide 1000 ms evenly"
+
+    run_start = code.index("pub fn run(")
+    loop_start = code.index("loop {", run_start)
+    lock_at = code.index("let mut p = lock(&ctx.program);", loop_start)
+    pre_work = code[loop_start:lock_at]
+
+    assert "delay_ms(EXECUTOR_TICK_MS)" not in pre_work, (
+        "interval_exec must not sleep a full un-fed EXECUTOR_TICK_MS (1000 ms)"
+    )
+    assert "delay_ms(WDT_SLEEP_SLICE_MS)" in pre_work, pre_work
+    delay_pos = pre_work.index("delay_ms(WDT_SLEEP_SLICE_MS)")
+    assert "wdt::feed();" in pre_work[:delay_pos], "missing wdt::feed() before delay_ms"
+    assert "wdt::feed();" in pre_work[delay_pos:], (
+        "missing wdt::feed() after delay_ms before tick work"
+    )
+
 # hmph is mph*100 in uppercase hex — the wire encoding the motor sees.
 WIRE = {1.0: b"[hmph:64]", 4.0: b"[hmph:190]", 2.0: b"[hmph:C8]"}
 

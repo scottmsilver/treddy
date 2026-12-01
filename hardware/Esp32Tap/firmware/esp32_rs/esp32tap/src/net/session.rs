@@ -97,7 +97,6 @@ const PUSH_FRAME_BYTES: usize = crate::net::program::STATE_BUF
     + SESSION_BUF
     + crate::net::hrm::HR_FRAME_BUF
     + crate::net::hrm::SCAN_FRAME_BUF
-    + crate::net::coach::WS_FRAME_BUF
     + crate::bus::KV_FRAME_BUF
     + CONNECTION_FRAME_BUF
     + 512;
@@ -312,27 +311,7 @@ pub fn push_frames() {
     // tick would make the app's chat transcript grow by one identical line a
     // second, forever, and would spend ~900 bytes of the single httpd worker's
     // send budget on nothing.
-    //
-    // WHICH LATE CLIENTS STILL GET IT, precisely, because "once" alone would be
-    // misleading: the counter only advances when a frame is actually SENT, and
-    // `push_frames` returns early when no socket is open. So a client that
-    // connects after an answer landed with nobody listening DOES receive it, on
-    // the next tick. A client that joins a conversation somebody else was
-    // already watching does not, and reads it from `GET /api/chat` — which is
-    // why that endpoint exists as well as the push.
-    //
-    // PER CLIENT since bd wxcs: each `/ws` records the newest turn it was
-    // actually sent (`WsLiveness::wants`), so a client the push skips this tick
-    // (its send buffer full) is sent the turn on a later one; and a client
-    // that connects counts as having the newest turn delivered to anyone
-    // (`ws::event_marks`).
-    let mut coach: FixedStr<{ crate::net::coach::WS_FRAME_BUF }> = FixedStr::new();
-    let (turn, coach_n) = if crate::net::ws::wants_any(reqbudget::conn::EVENT_COACH, crate::net::coach::published_turn()) {
-        crate::net::coach::render_ws(&mut coach)
-    } else {
-        (0, 0)
-    };
-    // `profile_changed`, owed the same way (`net::profile::announce`). Heap.
+    // `profile_changed`, owed per client (`net::profile::announce`). Heap.
     let gen = crate::net::profile::generation();
     let profile = if crate::net::ws::wants_any(reqbudget::conn::EVENT_PROFILE, gen) {
         crate::net::profile::pending_event(gen)
@@ -386,15 +365,10 @@ pub fn push_frames() {
         frames[k] = f;
         k += 1;
     }
-    let mut events: [crate::net::ws::Event<'_>; 2] = [
-        crate::net::ws::Event { kind: reqbudget::conn::EVENT_COACH, id: 0, bytes: &[] },
+    let mut events: [crate::net::ws::Event<'_>; 1] = [
         crate::net::ws::Event { kind: reqbudget::conn::EVENT_PROFILE, id: 0, bytes: &[] },
     ];
     let mut e = 0;
-    if coach_n > 0 {
-        events[e] = crate::net::ws::Event { kind: reqbudget::conn::EVENT_COACH, id: turn, bytes: coach.as_bytes() };
-        e += 1;
-    }
     if let Some(p) = profile.as_deref() {
         events[e] = crate::net::ws::Event { kind: reqbudget::conn::EVENT_PROFILE, id: gen, bytes: p };
         e += 1;

@@ -225,14 +225,6 @@ pub struct StopEpoch {
     safety_records: u64,
 }
 
-impl StopEpoch {
-    /// Placeholder for a static initialiser; never compared as a real epoch.
-    pub const BOOT: StopEpoch = StopEpoch {
-        stop_events: 0,
-        safety_records: 0,
-    };
-}
-
 /// A user-initiated program pause (HTTP `POST /api/program/pause`, which is
 /// the app's Stop button on a running program, or the coach's
 /// `pause_program`) is a stop for every deferred command accepted before it.

@@ -29,8 +29,8 @@ import synth  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
 
 BOOTED = r"esp32tap phase-1 safety core started"
-RESTARTING = r"supervisor: coach quiet for \d+ s with the belt idle; restarting"
-REFUSED = r"supervisor: coach quiet for \d+ s; NOT restarting: "
+RESTARTING = r"supervisor: ble quiet for \d+ s with the belt idle; restarting"
+REFUSED = r"supervisor: ble quiet for \d+ s; NOT restarting: "
 PACER_INTERVAL = 0.10
 WIRE_3 = b"[hmph:12C]"  # 3.00 mph
 PROGRAM = {
@@ -57,12 +57,12 @@ def boots(s):
     return sum(1 for ln in s.lines() if "esp32tap phase-1 safety core started" in ln)
 
 
-def test_a_wedged_coach_with_the_belt_idle_restarts_the_device(qemu):
+def test_a_wedged_ble_with_the_belt_idle_restarts_the_device(qemu):
     s = qemu(net=True)
     s.wait_log(r"https server up on :8000", timeout=180)
     assert boots(s) == 1
     mark = s.line_count()
-    s.cmd_ok("QT sup_wedge coach")
+    s.cmd_ok("QT sup_wedge ble")
     s.wait_log(RESTARTING, timeout=120, since_line=mark)
     s.wait_log(BOOTED, timeout=120, since_line=mark)
     assert boots(s) == 2
@@ -70,7 +70,7 @@ def test_a_wedged_coach_with_the_belt_idle_restarts_the_device(qemu):
     s.wait_log(r"https server up on :8000", timeout=180, since_line=mark)
 
 
-def test_a_wedged_coach_with_the_belt_moving_does_not_restart(qemu):
+def test_a_wedged_ble_with_the_belt_moving_does_not_restart(qemu):
     s = qemu(net=True)
     s.wait_log(r"https server up on :8000", timeout=180)
     s.cmd_ok("QT tread 1")
@@ -82,7 +82,7 @@ def test_a_wedged_coach_with_the_belt_moving_does_not_restart(qemu):
     s.wait_tx_contains(WIRE_3, timeout=60)
 
     mark = s.line_count()
-    s.cmd_ok("QT sup_wedge coach")
+    s.cmd_ok("QT sup_wedge ble")
     # The supervisor saw the stale tier and refused, and said why.
     line = s.wait_log(REFUSED, timeout=60, since_line=mark)
     assert "emulating" in line or "program is running" in line, line
@@ -98,7 +98,7 @@ def test_a_wedged_coach_with_the_belt_moving_does_not_restart(qemu):
     s.stop_pacer()
 
 
-def test_a_wedged_coach_while_the_console_drives_the_belt_does_not_restart(qemu):
+def test_a_wedged_ble_while_the_console_drives_the_belt_does_not_restart(qemu):
     """Proxy, firmware speed 0, no program: everything the firmware commands
     says idle, but the console is running the belt (3.0 mph on its wire)."""
     s = qemu(net=True)
@@ -110,7 +110,7 @@ def test_a_wedged_coach_while_the_console_drives_the_belt_does_not_restart(qemu)
     assert st == 200 and status["mode"] == "proxy", status
 
     mark = s.line_count()
-    s.cmd_ok("QT sup_wedge coach")
+    s.cmd_ok("QT sup_wedge ble")
     line = s.wait_log(REFUSED, timeout=60, since_line=mark)
     assert "console" in line, line
     s.wait_guest_uptime_delta(NO_RESTART_WINDOW_S, timeout=180)

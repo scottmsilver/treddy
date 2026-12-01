@@ -273,6 +273,31 @@ pub fn config(
     out.push_str("}");
 }
 
+/// The `GET /api/config` body when Gemini runs on the companion app rather
+/// than on the ESP32: no device key, no ephemeral token, `coach_offboarded:true`,
+/// while still advertising the live model, voice, tool declarations (matching
+/// `POST /api/tool`) and system prompt so the Android app can run Voice/Coach
+/// directly against Gemini.
+pub fn config_offboarded(
+    out: &mut FixedStr<CONFIG_BYTES>,
+    chat_model: &str,
+    live_model: &str,
+    voice: &str,
+) {
+    out.clear();
+    out.push_str(r#"{"gemini_api_key":"","has_token":false,"token_pending":false,"coach_offboarded":true,"gemini_model":""#);
+    push_capped(out, chat_model, MODEL_ID_BYTES);
+    out.push_str(r#"","gemini_live_model":""#);
+    push_capped(out, live_model, MODEL_ID_BYTES);
+    out.push_str(r#"","gemini_voice":""#);
+    push_capped(out, voice, VOICE_BYTES);
+    out.push_str(r#"","tools":["#);
+    out.push_str(crate::prompt::TOOL_DECLARATIONS);
+    out.push_str(r#"],"system_prompt":""#);
+    out.push_str(crate::prompt::CHAT_SYSTEM);
+    out.push_str(r#"","smartass_addendum":""}"#);
+}
+
 fn push_capped(out: &mut FixedStr<CONFIG_BYTES>, s: &str, cap: usize) {
     for b in s.bytes().take(cap) {
         out.push_byte(sanitise(b));

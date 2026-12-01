@@ -1,6 +1,6 @@
 //! Field-resilience verbs (WP-I2): the supervisor and the mDNS re-announce.
 //!
-//! * `QT sup_wedge <coach|ble|httpd>`: the tier stops counting as alive, as
+//! * `QT sup_wedge <ble|httpd>`: the tier stops counting as alive, as
 //!   if it had stopped stamping `tasks::supervisor::STALE` ago
 //!   (`supervisor::wedge`). The supervisor's decision is then the real one.
 //! * `QT got_ip`: post the `IP_EVENT_ETH_GOT_IP` the DHCP client posts on a new

@@ -7,7 +7,6 @@
 //! | interval_exec  | 0    | 5    | 16384 | subscribe, ABORT on fail  | 1 s     | tasks/interval_executor |
 //! | session        | 0    | 4    | 12288 | subscribe, ABORT on fail  | 1 s     | net/session (feature `net`) |
 //! | shim_task      | 0    | 4    | 14336 | subscribe, ABORT on fail  | 100 ms  | qemu_test/shim_task (feature `qemu-test`, NEVER flashed) |
-//! | coach          | 0    | 3    | 12288 | EXEMPT, argued below      | idle    | net/coach (feature `net`) |
 //! | ble            | 0    | 3    | 4096  | EXEMPT, argued below      | 1 s     | ble (feature `ble`) |
 //! | supervisor     | 0    | 4    | 4096  | EXEMPT, argued below      | 1 s     | tasks/supervisor (feature `net`) |
 //!
@@ -23,32 +22,9 @@
 //! of those facts — FreeRTOS enforces the ladder it is GIVEN, and cannot know
 //! the ladder was written down differently.
 //!
-//! THE COACH TIER IS EXEMPT FROM THE WATCHDOG, for a reason that is one step
-//! stronger than the radio's. `net::coach::run` (core 0, prio 3, stack 12288,
-//! feature `net`) BLOCKS ON A NETWORK CALL — a Gemini round trip takes seconds
-//! and its duration is a remote server's choice — and a 2 s task watchdog whose
-//! remedy is a panic cannot coexist with that: the first slow answer would
-//! reboot the device and DROP THE RELAY MID-RUN. It is bounded by its own
-//! budgets instead (`HTTP_TIMEOUT_MS` per socket operation, `TURN_BUDGET` over
-//! the whole turn), and a turn that overruns is abandoned and reported.
-//!
-//! What that costs, stated plainly: the watchdog does not catch a wedged coach
-//! task, whose symptom is `POST /api/chat` answering 429 ("still working on
-//! the last one"). The SUPERVISOR does (`tasks/supervisor.rs`): a coach that
-//! has not polled its mailbox for 180 s restarts the device, but only once the
-//! belt is idle and the controller is in Proxy. The belt, the console, the HTTPS
-//! server and `/ws` are all unaffected — the coach task holds NO LOCK ANY
-//! OTHER TASK CAN ACQUIRE across its network call, and touches the belt only
-//! through `control::command`.
-//!
-//! That wording is deliberate and was wrong before. This file used to say
-//! "holds no lock", which `net::coach.rs:86` explicitly denies: `turn_impl`
-//! takes the coach's own `WORK` mutex and holds it across the round trip. The
-//! effect is harmless — `WORK` is the coach's request buffer, scanner and
-//! history ring, private to that module, so nothing else can name it or wait
-//! on it — but this matrix is the normative document somebody consults when
-//! deciding whether a task is safe unsupervised, and it must not assert
-//! something the implementation file denies in the same repository.
+//! (The AI coach runs on the companion app, not on-chip — `net::coach` serves
+//! only local `/api/config`, local `/api/tool`, and 501 offboarded stubs on
+//! `httpd`, with no background task or outbound TLS.)
 //!
 //! THE BLE TIER IS EXEMPT TOO, AND THAT IS A DECISION RATHER THAN A
 //! HOLE. `ble::run` (prio 3 — the lowest in the system) deliberately does NOT

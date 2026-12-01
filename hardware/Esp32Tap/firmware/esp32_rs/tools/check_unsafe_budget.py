@@ -162,18 +162,12 @@ QEMU_UNSAFE = {
     "ble/ftms.rs": 184,
     "ble/central.rs": 233,  # WP-G: on_advert merges names across packets (+1)
     "net/hrm.rs": 65,
-    # Slice 7 the coach tier, behind `feature = "net"` like the rest of it. The
-    # ONLY unsafe here is the `esp_http_client` boundary (init/set_header/open/
-    # write/fetch_headers/read/get_status_code/cleanup — 8 calls) plus four
-    # `unsafe extern "C"` IDF handlers whose bodies the counting rule attributes
-    # in full, which is why each is a thin wrapper that reads one raw field and
-    # delegates. `coach_core` — where every decision about what a model reply
-    # MEANS is made — is forbid + unsafe-free and adds nothing.
-    # +13 (WP-F): the stack watermark read in `sample_stack` (1), and four
-    # thin `unsafe extern "C"` handlers for /api/config, /api/tool,
-    # /api/voice/extract-intent and /api/program/generate (3 each), which
-    # delegate at once to safe code.
-    "net/coach.rs": 82,
+    # AI coach & voice surface (offboarded to companion app): zero outbound HTTP
+    # or TLS FFI, zero background task. The ONLY unsafe here is five thin
+    # `unsafe extern "C"` IDF handlers (/api/config, /api/coach, /api/tool, and
+    # the GET/POST 501 offboarded handlers) plus the handler type alias.
+    # Dropped 82 -> 31 when Gemini was offboarded to Android.
+    "net/coach.rs": 31,
     # WP-H: `POST /api/gpx/upload`. One `unsafe extern "C"` handler, the
     # Content-Type header read (two calls) and the chunked `httpd_req_recv`.
     "net/gpx.rs": 15,

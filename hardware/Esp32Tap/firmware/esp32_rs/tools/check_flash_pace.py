@@ -88,21 +88,20 @@ def references(disassembly: str, words: dict[int, list[int]], suspect: list[str]
         if m := TRANSFER.search(line):
             op, named, offset = m.groups()
             if named in found and named != current:
-                # A call into the middle from a NAMED function is counted (it
-                # is code). From bytes no function symbol covers (objdump's
-                # `<next_symbol-0x...>` label, e.g. the IRAM literal pool before
-                # the first function), a mid-function call whose target is not
-                # an `entry` instruction is data decoded as an instruction: the
-                # erase functions are windowed and cannot be entered past
-                # `entry`. Reviewed, like a mid-function jump. A target that is
-                # an alternate `entry` still counts (codex review). Seen twice:
-                # `call12 <esp_flash_erase_region+0x34>` (safety integration)
-                # and a rodata pointer 0x3c126605 decoding as `call0 <+0x38>`
-                # (the R7 TLS glue).
-                # Only for a WINDOWED guarded function (its first instruction
-                # is `entry`): a call0 into the middle of a call0-ABI function
-                # could be real code (codex review).
-                decoded = offset and UNOWNED.fullmatch(current) \
+                # A windowed call (`call4`/`call8`/`call12`) rotates the
+                # register window and CANNOT legally land on an instruction
+                # other than `entry`; a mid-function target inside a windowed
+                # guarded function whose address is not an `entry` is either
+                # unsymbolled literal-pool data (`ipc_task-0xf24`:
+                # `call12 <esp_flash_erase_region+0x34>`) or objdump desynced
+                # on GCC's 2-byte `00 00` switch-target padding inside a named
+                # function (`httpd_resp_send_err`: `call4
+                # <esp_partition_erase_range+0x24>`). Report it in `suspect`
+                # for review, like a mid-function jump. A `call0` from a named
+                # function, a call into a non-windowed function, or a call to
+                # an alternate `entry` instruction STILL counts.
+                windowed_call = op in ("call4", "call8", "call12")
+                decoded = offset and (UNOWNED.fullmatch(current) or windowed_call) \
                     and f"{targets[named]:x}" in entries \
                     and m.group(0).split()[1] not in entries
                 if (op.startswith("call") and not decoded) or not offset:

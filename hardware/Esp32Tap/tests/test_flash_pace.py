@@ -132,6 +132,29 @@ def test_a_call_from_unsymbolled_bytes_to_an_alternate_entry_is_still_a_caller()
     assert problems(add(image, "ipc_task-0xf24", "call8\t4200c008 <esp_flash_erase_region+0x8>"))
 
 
+def test_a_desynced_windowed_mid_call_inside_a_named_function_is_reported_not_counted() -> None:
+    # GCC emits 2-byte `00 00` alignment padding between switch cases (seen in
+    # `httpd_resp_send_err` on the offboarded hw ELF), desyncing `objdump -d`
+    # into a bogus `call4 <esp_partition_erase_range+0x24>`. A windowed call
+    # cannot legally enter a windowed function past `entry`, so it is reported
+    # in `suspect`; a non-windowed `call0` or a call to an alternate `entry`
+    # from a named function still fails the check.
+    suspect: list[str] = []
+    windowed = PACED.replace(
+        "4200b578 <esp_partition_erase_range>:\n",
+        "4200b578 <esp_partition_erase_range>:\n4200b578:\tentry\ta1, 32\n",
+    )
+    image = add(windowed, "httpd_resp_send_err", "call4\t4200b59c <esp_partition_erase_range+0x24>")
+    found = check_flash_pace.references(image, {}, suspect)
+    assert check_flash_pace.check(found) == [] and len(suspect) == 1 and "httpd_resp_send_err" in suspect[0]
+    assert problems(add(windowed, "sneaky", "call0\t4200b59c <esp_partition_erase_range+0x24>"))
+    alt_entry = windowed.replace(
+        "4200b580:\tj",
+        "4200b580:\tentry\ta1, 32\n4200b583:\tj",
+    )
+    assert problems(add(alt_entry, "sneaky", "call4\t4200b580 <esp_partition_erase_range+0x8>"))
+
+
 def test_a_long_call_through_a_literal_is_credited_to_its_loader() -> None:
     image = add(PACED, "erase_long", "l32r\ta8, 42029ff0 <_stext+0x1ff0>\n42030013:\tcallx8\ta8")
     found = problems(image, {REAL_AT: [0x42029FF0]})

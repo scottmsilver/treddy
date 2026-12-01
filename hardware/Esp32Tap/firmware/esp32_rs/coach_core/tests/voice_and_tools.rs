@@ -462,6 +462,20 @@ fn the_config_body_fits_at_full_width() {
     assert!(valid_json(out.as_str()), "a saturated FixedStr is invalid JSON");
 }
 
+#[test]
+fn the_offboarded_config_body_is_valid_json_with_offboarded_flags() {
+    let mut out = FixedStr::<{ render::CONFIG_BYTES }>::new();
+    render::config_offboarded(&mut out, "gemini-2.5-flash", "gemini-3.1-flash-live-preview", "Kore");
+    let s = out.as_str();
+    assert!(valid_json(s), "{s}");
+    assert!(s.contains(r#""gemini_api_key":"""#));
+    assert!(s.contains(r#""has_token":false"#));
+    assert!(s.contains(r#""token_pending":false"#));
+    assert!(s.contains(r#""coach_offboarded":true"#));
+    assert!(s.contains(r#""tools":[{"functionDeclarations":["#));
+    assert!(s.contains(r#""system_prompt":"You are a warm"#));
+}
+
 // ---------------------------------------------------------------------------
 // POST /api/voice/extract-intent (gap #26)
 // ---------------------------------------------------------------------------

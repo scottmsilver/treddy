@@ -244,9 +244,11 @@ def main() -> int:
     gap = n("gap")
     wall_x, wall_y0, wall_y1, ceil_t = n("wall_x"), n("wall_y0"), n("wall_y1"), n("ceil_t")
     out_l = L + 2 * gap + 2 * wall_x
-    out_w = n("usb_mouth_y") + 2 * gap + wall_y0 + wall_y1
+    out_w = W + 2 * gap + wall_y0 + wall_y1
     z_top = zbt + n("head") + ceil_t
     check(abs((gap + wall_x) + jf) < 0.02, f"RJ45 jack mouths flush with outer end walls (overhang {-jf:.2f}, gap+wall_x {gap+wall_x:.2f})")
+    check(abs((W + gap + wall_y1) - n("usb_mouth_y")) < 0.02,
+          f"J3 USB-C mouth flush with outer Y=board_w wall (usb_mouth_y {n('usb_mouth_y'):.2f}, W+gap+wall_y1 {W+gap+wall_y1:.2f})")
     check(wall_y0 - n("groove_depth") >= 0.4 - 1e-9, f"Y=0 wall behind pigtail groove {wall_y0 - n('groove_depth'):.2f} mm (>= 0.4)")
     check(min((wall_x - gap) / 2, (wall_y0 - gap) / 2, (wall_y1 - gap) / 2) >= 0.5 - 1e-9,
           f"lap joint half-wall thickness >= 0.50 mm ({min((wall_x-gap)/2, (wall_y0-gap)/2, (wall_y1-gap)/2):.2f})")
@@ -260,6 +262,8 @@ def main() -> int:
     recess = sw_tip
     check(recess >= 2.0, f"plunger recess below the outer floor surface {recess:.2f} mm (>= 2.0)")
     check(abs(n("btn_gap") - 0.5) < 1e-9 and n("btn_d") >= 2.2, f"tube stops {n('btn_gap'):.1f} mm short of the switch, bore {n('btn_d'):.1f} mm (>= 2.2)")
+    check("rotate([180, 0, 0]) lid()" in src and "mirror([0, 0, 1])" not in src,
+          "lid_print uses 180 deg rotation (true chirality) rather than mirror([0, 0, 1])")
     # ledges / feet free of components (strip test from the board's own boxes)
     top_boxes = [p["box"] for r, p in P.items() if p["side"] == "top"]
     bot_boxes = [p["box"] for r, p in P.items() if p["side"] == "bot"]
@@ -302,15 +306,32 @@ def main() -> int:
             if "lid_print" in meshes:
                 lo, hi = meshes["lid_print"]
                 print(f"      lid (flipped for print) height {hi[2]-lo[2]:.2f}; assembled total height {z_top:.2f}")
-                target_h = 1.5 + 4.3 + bd["t"] + 12.7 + ceil_t
+                target_h = floor_t + 4.3 + bd["t"] + 12.7 + ceil_t
                 check(abs(z_top - target_h) <= 0.1, f"assembled height {z_top:.2f} matches Rev H target {target_h:.2f}")
 
             probes: dict[str, tuple[str, str]] = {}   # name -> (envelope scad, kind)
             tb, bb_ = [], []
+            uc, um = n("usb_xc"), n("usb_mouth_y")
+            zax = zb0 - n("j3_h") / 2
+            usb_pill = "\n".join(
+                f"translate([{uc + sx * (4.47 - 1.25):.4f},{um - 7.35:.4f},{zax + sz * (n('j3_h') / 2 - 1.25):.4f}]) "
+                f"rotate([-90,0,0]) cylinder(h={40 - (um - 7.35):.4f}, r=1.25, $fn=24);"
+                for sx in (-1, 1) for sz in (-1, 1)
+            )
             for ref, p in P.items():
                 x0, y0, x1, y1 = p["box"]
                 if p["side"] == "top":
                     tb.append(box_scad(x0, y0, zbt, x1, y1, zbt + TOP_H.get(ref, TOP_DEFAULT)))
+                elif ref == "J3":
+                    bb_.append(
+                        f"hull(){{ "
+                        + "\n".join(
+                            f"translate([{uc + sx * (4.47 - 1.25):.4f},{y0:.4f},{zax + sz * (n('j3_h') / 2 - 1.25):.4f}]) "
+                            f"rotate([-90,0,0]) cylinder(h={y1 - y0:.4f}, r=1.25, $fn=24);"
+                            for sx in (-1, 1) for sz in (-1, 1)
+                        )
+                        + " }"
+                    )
                 else:
                     bb_.append(box_scad(x0, y0, zb0 - BOT_H.get(ref, BOT_DEFAULT), x1, y1, zb0))
             probes["top components (J 12.5, K1 5.2, rest 1.2)"] = ("\n".join(tb), "empty")
@@ -323,9 +344,8 @@ def main() -> int:
                 probes[f"{tag} plug envelope (11.7 wide body + latch)"] = ("\n".join(plug), "empty")
                 ap_ = [box_scad(xa, yc - hw, zbt + z0, xb, yc + hw, zbt + z1) for hw, z0, z1 in APERTURE]
                 probes[f"{tag} jack mouth aperture (STL: 12.4 x 7.4 + latch slot) clear of wall"] = ("\n".join(ap_), "empty")
-            uc, um = n("usb_xc"), n("usb_mouth_y")
-            zax = zb0 - n("j3_h") / 2
-            probes["USB-C overmold 12.35 x 6.5 on the J3 tongue axis"] = (box_scad(uc - 6.175, um - 0.3, zax - 3.25, uc + 6.175, 40, zax + 3.25), "empty")
+            probes["USB-C metal shell through flush pill slot (8.94 x 3.26, R1.25)"] = (f"hull(){{ {usb_pill} }}", "empty")
+            probes["USB-C overmold 12.35 x 6.5 outside flush outer wall"] = (box_scad(uc - 6.175, um + 0.05, zax - 3.25, uc + 6.175, 40, zax + 3.25), "empty")
             for k in (1, 2):
                 v = scad_vec(src, f"led{k}")
                 probes[f"LED{k} beam"] = (f"translate([{v[0]},{v[1]},{zbt+0.9}]) cylinder(h=30, d=1.4, $fn=24);", "empty")
@@ -375,7 +395,7 @@ def main() -> int:
             wscad = (
                 'include <../../treddy_case.scad>\n'
                 'module case(){ union(){ base(); lid(); } }\n'
-                'module env(){ union(){ ENV } }\n'
+                'module env(){ translate([0, board_w, 0]) mirror([0, 1, 0]) union(){ ENV } }\n'
                 'intersection(){ case(); env(); }\n'
             )
 

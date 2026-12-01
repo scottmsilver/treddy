@@ -5,8 +5,8 @@ python.  tools/gen_pcb.py turns it into the board.
 
 The board is one RJ45 jack wide and the jacks are in line: J1 (CONSOLE) opens
 off the X=0 short edge, J2 (MOTOR) off the X=BOARD_W edge, K1 sits between
-them on top, U1 is under J1 and J3 (USB-C) is on the bottom with its mouth on
-the Y=BOARD_H long edge.
+them on top, U1 is under J1 and J3 (USB-C) is on the bottom overhanging 1.40 mm
+off the Y=BOARD_H long edge so all three connectors sit flush with the case walls.
 """
 
 from __future__ import annotations
@@ -156,12 +156,13 @@ def _place(side: str, **parts: tuple[float, float, object]) -> None:
         PLACE[ref] = (round(float(x) if ref in UNSTRETCHED else S(x, side), 3), round(y, 3), orientation, side)
 
 
-# Flush RJ45 mouths: end wall (1.2 mm) + gap (0.2 mm) = 1.40 mm overhang past
-# each short edge -> footprint origin 9.55 - 1.53 = 8.02 mm from board end.
+# Flush RJ45 & USB-C mouths: wall (1.2 mm) + gap (0.2 mm) = 1.40 mm overhang past
+# short edges (J1/J2 -> origin 8.02 mm from end) and Y = BOARD_H edge (J3 -> front pads 0.45 mm inside).
 JACK_X = 8.02
 K1_X = 22.65
 J3_X = 25.65
-J3_Y = round(BOARD_H - 3.675, 3)  # shell front flush with the Y = BOARD_H edge
+J3_OVERHANG = 1.40
+J3_Y = round(BOARD_H + J3_OVERHANG - 3.675, 3)  # shell front overhangs 1.40 mm flush with outer Y=BOARD_H wall
 
 _place(
     "F",
@@ -180,34 +181,34 @@ _place(
     C22=(14.7, 15.4, "W"),
     C21=(16.4, 11.8, "W"),
     R6=(16.4, 13.0, "W"),
-    R28=(16.9, 14.2, "E"),
+    R28=(16.4, 14.2, "E"),
     C23=(18.6, 11.8, "E"),
     R34=(18.6, 13.0, "E"),
     D8=(19.7, 14.9, 180),
     Q3=(23.3, 13.9, 0),
-    R26=(25.9, 12.1, "S"),
-    R25=(27.0, 12.1, "S"),
-    R21=(28.1, 12.1, "S"),
-    R22=(29.2, 12.1, "N"),
+    R26=(25.8, 12.85, "S"),
+    R25=(26.95, 12.85, "S"),
+    R21=(28.10, 12.85, "S"),
+    R22=(29.80, 12.85, "N"),
     C16=(26.9, 14.8, "E"),
     # east of K1: gates, relay drive, LDO, LEDs, motor ESD
-    U6=(29.4, 3.2, 90),
+    U6=(29.05, 3.2, 90),
     Q1=(28.9, 6.8, 180),
     R9=(28.4, 8.5, "E"),
-    R27=(29.8, 10.1, "N"),
-    R24=(30.9, 9.45, "N"),
-    D4=(31.8, 1.96, "N"),
-    R10=(31.8, 4.6, "N"),
+    R27=(29.9, 9.9, "N"),
+    R24=(31.0, 9.9, "N"),
+    D4=(31.45, 1.96, "N"),
+    R10=(31.45, 4.6, "N"),
     U5=(R(13.8), 14.1, 0),
     C15=(R(16.6), 14.8, "S"),
-    # LEDs: Y >= 2.3 keeps the 3.0 mm OD light-pipe block clear of the Y=0 antenna pocket
-    R11=(R(12.8), 1.0, "W"),
-    LED1=(R(12.8), 2.3, "E"),
-    R12=(R(14.45), 4.2, "W"),
-    LED2=(R(14.45), 5.5, "E"),
-    D6=(31.2, 7.0, "N"),
+    # LEDs: inline horizontally parallel to the north edge (Y = 2.10, 3.00 mm pitch), clear of J2 pins and Y=0 pocket
+    R11=(R(16.5), 0.90, "W"),
+    LED1=(R(16.5), 2.10, "E"),
+    R12=(R(13.5), 0.90, "W"),
+    LED2=(R(13.5), 2.10, "E"),
+    D6=(31.45, 7.0, "N"),
     # test pads on F.Cu (0.8 x 0.8 mm pads, 1.19 x 1.19 mm courtyards, with label room)
-    TP1=(13.9, 3.0, 0),
+    TP1=(16.8, 5.0, 0),
     TP12=(29.7, 15.1, 0),
 )
 _place(
@@ -237,18 +238,18 @@ _place(
     R4=(26.9, 6.3, "S"),
     R5=(27.95, 6.3, "S"),
     Q2=(30.0, 6.5, 0),
-    # test pads on B.Cu (0.8 x 0.8 mm pads, arranged with clean label lanes)
-    TP2=(29.8, 2.7, 0),
-    TP3=(R(14.95), 15.2, 0),
-    TP4=(36.6, 8.3, 0),
-    TP5=(R(11.0), 15.2, 0),
-    TP6=(34.0, 4.45, 0),
-    TP7=(R(15.4), 13.7, 0),
-    TP8=(17.35, 6.2, 0),
-    TP9=(33.1, 9.7, 0),
-    TP10=(R(14.1), 11.1, 0),
-    TP11=(17.35, 13.9, 0),
-    TP13=(17.3, 9.6, 0),
+    # test pads on B.Cu (0.8 x 0.8 mm pads, arranged in clean aligned columns)
+    TP2=(R(19.6), 2.95, 0),
+    TP3=(R(16.9), 15.20, 0),
+    TP4=(R(16.9), 8.40, 0),
+    TP5=(R(11.8), 15.20, 0),
+    TP6=(R(16.9), 4.60, 0),
+    TP7=(R(16.9), 13.40, 0),
+    TP8=(17.35, 6.20, 0),
+    TP9=(R(16.9), 10.00, 0),
+    TP10=(R(16.9), 11.60, 0),
+    TP11=(17.35, 13.90, 0),
+    TP13=(17.35, 9.60, 0),
     # supervisor, under J2 (clear of J2's pegs at R(9.07), Y=2.50 / 13.70)
     U4=(R(12.5), 2.1, 180),
     R20=(R(12.2), 4.6, "E"),
@@ -256,17 +257,17 @@ _place(
     C19=(R(12.2), 7.2, "E"),
     R18=(R(9.2), 0.9, "W"),
     R33=(R(7.0), 0.9, "E"),
-    C18=(R(6.5), 2.2, "W"),
+    C18=(R(6.4), 2.2, "W"),
     C17=(R(6.4), 4.5, "W"),
     R17=(R(6.4), 5.6, "E"),
     # power entry and buck, under J2 (clear of J2's pegs at R(9.07), Y=2.50 / 13.70)
     F1=(R(10.2), 11.7, "W"),
-    D1=(R(5.3), 11.7, "E"),
+    D1=(R(5.5), 11.7, "E"),
     D3=(R(1.8), 13.0, "N"),
-    C1=(R(5.4), 14.6, "W"),
+    C1=(R(5.5), 14.6, "W"),
     C2=(R(9.3), 7.6, "S"),
     C4=(R(7.6), 7.9, "N"),
-    U2=(R(5.6), 7.7, 0),
+    U2=(R(5.5), 7.7, 0),
     L1=(R(2.2), 6.0, "W"),
     C5=(R(3.1), 8.5, "W"),
     C24=(R(3.1), 9.6, "W"),
@@ -285,7 +286,7 @@ FIDUCIALS = {
     "FID3": (20.5, 11.9, "F"),
     "FID4": (R(9.2), 4.7, "B"),
     "FID5": (R(10.6), 13.7, "B"),
-    "FID6": (33.5, 6.5, "B"),
+    "FID6": (R(16.5), 6.5, "B"),
 }
 FIDUCIALS = {name: (round(float(x), 3) if isinstance(x, _Anchored) else S(x, side), y, side) for name, (x, y, side) in FIDUCIALS.items()}
 NUDGE_FINAL = 0
@@ -297,7 +298,7 @@ FONT_DIR = Path(__file__).resolve().parents[3] / "kotlin" / "app" / "src" / "mai
 SILK_FONT = "Quicksand"
 SILK_FONT_FILE = "quicksand_bold.ttf"
 SILK_SMALL = 1.05
-SILK_NAME = 1.05
+SILK_NAME = 1.15
 SILK_DOT = 0.5
 SILK_DOT_SMALL = 0.35
 BOARD_NAME = "Treddy"
@@ -312,15 +313,15 @@ TP_NET = {
     "TP12": "K1_NC_FB", "TP13": "K1_NO_FB",
 }  # fmt: skip
 TP_LABEL_SIDE = {
-    "TP1": "E", "TP2": "E", "TP3": "E", "TP4": "W", "TP5": "E", "TP6": "W",
-    "TP7": "E", "TP8": "S", "TP9": "E", "TP10": "S", "TP11": "S", "TP12": "N", "TP13": "N",
+    "TP1": "S", "TP2": "E", "TP3": "E", "TP4": "E", "TP5": "E", "TP6": "E",
+    "TP7": "E", "TP8": "E", "TP9": "E", "TP10": "E", "TP11": "E", "TP12": "N", "TP13": "E",
 }  # fmt: skip
 LABELS = (
     [(TP_LABEL[ref], ref, SILK_SMALL, None, tuple(dict.fromkeys((TP_LABEL_SIDE.get(ref, "E"), "E", "W", "N", "S")))) for ref in TP_LABEL]
-    + [("STA", (R(14.8), 1.7), SILK_SMALL, "F", (90, 0)), ("PWR", (R(16.1), 4.9), SILK_SMALL, "F", (90, 0))]
-    + [("CONSOLE", (14.4, 8.6), SILK_SMALL, "F", (90, 0)), ("MOTOR", (R(14.2), 8.9), SILK_SMALL, "F", (90, 0))]
-    + [(BOARD_NAME, (18.40, 3.0), SILK_NAME, "F", (90, 0)), ("Rev " + REVISION, (16.8, 8.10), SILK_SMALL, "F", (0, 90))]
-    + [("RST", (S(18.5, "B"), 2.0), SILK_SMALL, "B", (90, 0)), ("BOOT", (S(31.1, "B"), 0.95), SILK_SMALL, "B", (0, 90))]
+    + [("PWR", (R(14.0), 3.35), SILK_SMALL, "F", (0, 90)), ("STA", (R(16.5), 4.65), SILK_SMALL, "F", (0, 90))]
+    + [("CONSOLE", (14.4, 8.10), SILK_SMALL, "F", (90, 0)), ("MOTOR", (R(14.4), 8.10), SILK_SMALL, "F", (90, 0))]
+    + [(BOARD_NAME, (16.70, 3.45), SILK_NAME, "F", (0, 90)), ("Rev " + REVISION, (16.8, 8.10), SILK_SMALL, "F", (0, 90))]
+    + [("RST", (19.2, 1.60), SILK_SMALL, "B", (0, 90)), ("BOOT", (33.1, 1.60), SILK_SMALL, "B", (0, 90))]
     + [("USB", "J3", SILK_SMALL, "B", (0, 90))]
 )
 LABELS = [(text, (float(a[0]), a[1]) if isinstance(a, tuple) else a, size, side, rot) for text, a, size, side, rot in LABELS]
@@ -330,13 +331,13 @@ PIN1_DOTS = ("U1", "U2", "U3", "U4", "U5", "U6", "U7", "K1", "J1", "J2", "D1", "
 RULE_SEVERITIES = {
     "lib_footprint_mismatch": "ignore",
     "lib_footprint_issues": "ignore",
-    # J1's plastic pegs sit over U1, and J3's under K1, on the far face in both cases.
+    # J1's plastic pegs sit over U1 (J3's pegs shifted clear of K1's courtyard).
     "npth_inside_courtyard": "ignore",
     # KiCad's stroke-weight test for TrueType text does not track glyph stem width;
     # tests/test_pcb.py measures the plotted glyphs instead.
     "text_thickness": "ignore",
 }
-NPTH_UNDER_BODY = {("J1", "U1"), ("J3", "K1")}
+NPTH_UNDER_BODY = {("J1", "U1")}
 NPTH_COPPER_GAP = 0.25
 
 

@@ -143,9 +143,9 @@ async def upload_gerbers(page, upload) -> None:
         await page.wait_for_load_state("networkidle", timeout=20000)
     except Exception:
         pass
-    await page.wait_for_function("document.body.innerText.includes('Add gerber file')")
+    await page.wait_for_function("() => Boolean(document.body && document.body.innerText && document.body.innerText.includes('Add gerber file'))")
     await page.set_input_files("input[type=file]", upload.payload())
-    await page.wait_for_function("document.body.innerText.includes('Re-Upload')", timeout=180_000)
+    await page.wait_for_function("() => Boolean(document.body && document.body.innerText && document.body.innerText.includes('Re-Upload'))", timeout=180_000)
     await page.wait_for_timeout(5000)
 
 

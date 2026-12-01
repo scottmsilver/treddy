@@ -1,0 +1,285 @@
+https://cart.jlcpcb.com/smt-order/?pcbFileNo=40a393d7b7094b5b806cee662c2e2680
+
+24-hour PCB production. Fast Delivery to United States.
+ Coupons
+ Download APP
+USD 
+JLCPCB
+Services
+Capabilities
+Support 
+About Us 
+0
+Order Now
+My Account 
+Treddy-gerbers 
+Automatically saved, last updated on 30 November, 16:51
+PCB
+Bill of Materials
+Component Placements
+Quote & Order
+°
+3D
+2D
+3D
+Simplify Model
+TopBottom
+Select all top parts
+Select all bottom parts
+Top Designator	JLCPCB Part #	Comment	Footprint
+C15,C23
+	
+C52923
+	
+1uF/25VX5R0402
+	
+C_0402_1005Metric
+
+
+C16
+	
+C69335
+	
+4.7uF/25VX5R0603
+	
+C_0603_1608Metric
+
+
+C20,C21,C22
+	
+C307331
+	
+100nF
+	
+C_0402_1005Metric
+
+
+D4
+	
+C118264
+	
+SD05C-01FTG
+	
+D_SOD-323
+
+
+D5,D6,D7
+	
+C97640
+	
+PESD5V0S1BB,115
+	
+D_SOD-523
+
+
+D8
+	
+C78606
+	
+BAT54SW,115
+	
+SOT-323_SC-70
+
+
+J1,J2
+	
+C501473
+	
+MJ56881-B011-HLRN1-C
+	
+RJ45-SMD_MJ56881-B011
+
+
+K1
+	
+C47190
+	
+G6K-2F-Y-TRDC5
+	
+Relay_DPDT_Omron_G6K-2F-Y
+
+
+LED1
+	
+C965793
+	
+XL-1005UGC
+	
+LED_0402_1005Metric
+
+
+LED2
+	
+C25503345
+	
+XL-1005SURC
+	
+LED_0402_1005Metric
+
+
+Q1
+	
+C75565
+	
+BC817-40W,115
+	
+SOT-323_SC-70
+
+
+Q3
+	
+C20917
+	
+AO3400A
+	
+SOT-23
+
+
+R6
+	
+C25076
+	
+100R
+	
+R_0402_1005Metric
+
+
+R9,R35
+	
+C25126
+	
+560R
+	
+R_0402_1005Metric
+
+
+R10,R21,R23,R24,R25,R26,R27,R28
+	
+C25744
+	
+10k
+	
+R_0402_1005Metric
+
+
+R11
+	
+C25104
+	
+330R
+	
+R_0402_1005Metric
+
+
+R12
+	
+C11702
+	
+1k
+	
+R_0402_1005Metric
+
+
+R22,R34
+	
+C25741
+	
+100k
+	
+R_0402_1005Metric
+
+
+R32
+	
+C25900
+	
+4.7k
+	
+R_0402_1005Metric
+
+
+U5
+	
+C96028
+	
+TPS70950DBVR
+	
+SOT-23-5
+
+
+U6
+	
+C456135
+	
+74LVC2G08DC,125
+	
+VSSOP-8_2.3x2mm_P0.5mm
+
+
+U7
+	
+C88039
+	
+SN74LVC1G126DCKR
+	
+SOT-353_SC-70-5
+NEXT
+Online Chat >
+Chat with our live agent for fast reply.
+Mon-Fri: 24 hours, Sat: 9am-6pm, GMT+8
+Email Us >
+Contact us at supportjlcpcb.com
+Typically reply within hours.
+Help Center >
+Get instant answers.
+24/7 Available.
+PCB Service
+FR-4 PCBs
+Flexible PCBs
+Metal Core PCBs
+High-Frequency PCBs
+PCBA Service
+PCB Layout
+SMT Stencil
+Flex Heater
+Support
+Help Center
+Contact Us
+Community
+Shipping Guide
+Payment Methods
+How to Order
+How to Track
+After-Sales Service
+Blog
+Company
+About Us
+Quality Assurance
+How We Work
+Certifications
+Security
+Environment
+JLCAPI
+News
+Cooperation
+Electronics
+EasyEDA
+JLCPCB
+JLCDFM
+LCSC
+OSHWLAB
+Mechanical
+JLC3DP
+JLCCNC
+JLCMC
+Order on JLCONE Desktop, Save $1–$20 Every Time
+Windows
+MAC
+Android
+IOS
+CONNECT WITH US
+© 2026 JLCPCB.COM All Rights Reserved.
+Privacy Policy
+Terms & Conditions
+Cookies Policy
+Do Not Sell or Share My Personal Information

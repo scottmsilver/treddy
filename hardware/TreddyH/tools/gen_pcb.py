@@ -714,7 +714,12 @@ class Generator:
             if net not in PLANE_NETS or not pad["smd"] or key in self.plane_connected:
                 continue
             if POFV:
-                must = net != "GND" or key in GND_VIA_PADS or (pad["ref"], None) in GND_VIA_PADS
+                must = (
+                    net != "GND"
+                    or key in GND_VIA_PADS
+                    or (pad["ref"], None) in GND_VIA_PADS
+                    or key in getattr(self, "extra_ties", ())
+                )
                 size = None if must else GND_TIE_VIA
                 if must:
                     if not (
@@ -880,6 +885,13 @@ class Generator:
                             continue
                         if outline.PointInside(VECTOR2I(MM(ix * grid), MM(iy * grid))):
                             starts.append((ix, iy))
+            if POFV:
+                cx, cy = round(pad["center"][0], 4), round(pad["center"][1], 4)
+                if self.via_ok("GND", cx, cy, GND_TIE_VIA[0], "margin", drill=GND_TIE_VIA[1], allow_in_pad=True):
+                    self.vias.append(("GND", cx, cy, *GND_TIE_VIA))
+                    self._emit_via(self.board, "GND", cx, cy, *GND_TIE_VIA)
+                    added += 1
+                    continue
             for dam in (VIA_PAD_GAP, VIA_PAD_GAP_FLOOR):  # the mask dam, then JLC's floor for it
                 came = {s: None for s in starts}
                 queue = list(starts)
@@ -893,7 +905,9 @@ class Generator:
                         # Or a spot on the way where a new GND_TIE_VIA is legal (tried on a 0.1 mm grid).
                         if cell[0] % 2 == 0 and cell[1] % 2 == 0 and not blocked[cell[0] * ny + cell[1]]:
                             x, y = round(cell[0] * grid, 4), round(cell[1] * grid, 4)
-                            if not in_rect(pad["rect"], x, y, -0.4) and self.via_ok("GND", x, y, GND_TIE_VIA[0], "margin", dam):
+                            if (POFV or not in_rect(pad["rect"], x, y, -0.4)) and self.via_ok(
+                                "GND", x, y, GND_TIE_VIA[0], "margin", dam
+                            ):
                                 goals[cell] = (x, y)
                                 self.vias.append(("GND", x, y, *GND_TIE_VIA))
                                 self._emit_via(self.board, "GND", x, y, *GND_TIE_VIA)
@@ -1700,6 +1714,9 @@ class Generator:
 # 0.203 mm 7628*1 outer prepregs, 0.10 mm cores, and 0.406 mm 7628*2 center prepreg.
 STACKUP = f"""\
 \t\t(stackup
+\t\t\t(layer "F.SilkS" (type "Top Silk Screen") (color "White"))
+\t\t\t(layer "F.Paste" (type "Top Solder Paste"))
+\t\t\t(layer "F.Mask" (type "Top Solder Mask") (color "Black") (thickness 0.01))
 \t\t\t(layer "F.Cu" (type "copper") (thickness 0.035))
 \t\t\t(layer "dielectric 1" (type "prepreg") (thickness 0.203)
 \t\t\t\t(material "7628*1") (epsilon_r 4.4) (loss_tangent 0.02))
@@ -1716,6 +1733,9 @@ STACKUP = f"""\
 \t\t\t(layer "dielectric 5" (type "prepreg") (thickness 0.203)
 \t\t\t\t(material "7628*1") (epsilon_r 4.4) (loss_tangent 0.02))
 \t\t\t(layer "B.Cu" (type "copper") (thickness 0.035))
+\t\t\t(layer "B.Mask" (type "Bottom Solder Mask") (color "Black") (thickness 0.01))
+\t\t\t(layer "B.Paste" (type "Bottom Solder Paste"))
+\t\t\t(layer "B.SilkS" (type "Bottom Silk Screen") (color "White"))
 \t\t\t(copper_finish "ENIG")
 \t\t\t(dielectric_constraints no)
 \t\t)

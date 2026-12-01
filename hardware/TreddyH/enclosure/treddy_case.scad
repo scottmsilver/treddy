@@ -26,10 +26,10 @@ j2_yc   = 8.10;   // J2 (MOTOR)  mouth centre Y, jack open off X=board_l
 jack_front = -1.40;    // each jack's mouth face relative to its short edge (- = overhang)
 jack_h  = 12.5;   // jack height above the board top (MJ56881 datasheet)
 usb_xc  = 27.65;  // J3 USB-C centre X
-usb_mouth_y = 16.20;   // J3 shell front (flush with the Y=board_w edge)
+usb_mouth_y = 17.60;   // J3 shell front (flush with the Y=board_w edge)
 j3_h    = 3.26;   // J3 shell height below the board bottom face
-led1 = [39.20, 2.30];
-led2 = [37.55, 5.50];
+led1 = [35.50, 2.10];
+led2 = [38.50, 2.10];
 sw1  = [23.50, 2.00];  // RST  (SW1) plunger centre
 sw2  = [28.50, 2.00];  // BOOT (SW2) plunger centre
 sw_h = 1.6;       // switch height below the board bottom face (incl. plunger)
@@ -41,16 +41,18 @@ gap      = 0.2;    // print clearance used everywhere
 wall_x   = 1.2;    // X end walls: gap (0.2) + wall_x (1.2) = 1.40 -> flush with RJ45 mouths
 wall_y0  = 1.5;    // Y=0 wall: keeps 0.40 mm backing behind the 1.1 mm pigtail groove
 wall_y1  = 1.2;    // Y=board_w wall (USB-C side)
-floor_t  = 1.5;    // floor: keeps 0.67 mm lip below the USB-C opening
+floor_t  = 1.2;    // floor: symmetric with ceil_t; keeps 0.80 mm solid behind 0.4 mm floor labels & 2.04 mm lip below USB-C
 ceil_t   = 1.2;    // ceiling: keeps 0.80 mm solid plastic under 0.4 mm engraved labels
 half_x   = (wall_x  - gap) / 2;  // 0.50: lap joint half on X walls
 half_y0  = (wall_y0 - gap) / 2;  // 0.65: lap joint half on Y=0 wall
 half_y1  = (wall_y1 - gap) / 2;  // 0.50: lap joint half on Y=board_w wall
+edge_ch  = 0.8;    // 45 deg top/bottom outer perimeter chamfers (support-free FDM)
+seam_ch  = 0.3;    // 45 deg V-groove reveal on both halves at Z = zl parting seam
 // interior (cavity) bounds in PCB coordinates
 xi0 = -gap;                                 // -0.2
 xi1 = board_l + gap;                        // board_l + 0.2
 yi0 = -gap;                                 // -0.2   (Y=0 side: antenna wall)
-yi1 = usb_mouth_y + gap;                    // 16.4   (USB-C side)
+yi1 = board_w + gap;                        // 16.4   (USB-C side)
 // Z levels
 under   = 4.3;                              // floor top -> board underside
 zb0     = floor_t + under;                  // 5.8  board underside
@@ -70,29 +72,34 @@ corner_r = 2.0;
 rj_w  = 15.6;
 rj_z0 = zbt - 0.05;
 rj_h  = head + 0.05;  // top at zc (board top + 12.7)
-// USB-C opening in the Y=board_w wall: cable overmold (spec max 12.35 x 6.5),
-// centred on the plug axis = half the shell height below the board bottom.
-usb_ow = 12.8;
-usb_oh = 7.0;
-usb_zc = zb0 - j3_h / 2;        // 4.17
-usb_ox = usb_xc;
+// USB-C opening in the Y=board_w wall: flush metal shell (8.94 x 3.26, R1.25 ends) passes
+// through a pill-shaped open-top U-slot in the base wall (0.2 mm radial clearance -> 9.34 x 3.66, R1.45),
+// closed from above by a matching pill-arch tab on the lid with a 0.35 mm outer lead-in bevel.
+usb_ow    = 9.34;
+usb_oh    = 3.66;
+usb_r     = 1.45;
+usb_bevel = 0.35;
+usb_zc    = zb0 - j3_h / 2;        // 3.87
+usb_z0    = usb_zc - usb_oh / 2;   // 2.04 (top of lip)
+usb_z1    = usb_zc + usb_oh / 2;   // 5.70 (0.20 mm above J3 shell top)
+usb_ox    = usb_xc;
 
 // board support below (ledges) and clamp above (feet): [edge, a, b]
 // edge: "y0","y1","x0","x1"; a..b = free span along that edge.
 ledge_in = 0.7;    // how far a ledge/foot overlaps the board edge
-ledges = [["y0", 15.7, 20.8], ["y0", 31.2, 37.1], ["y0", 46.3, 51.4], ["y1", 15.7, 22.9], ["y1", 32.4, 36.2], ["y1", 37.9, 40.1], ["y1", 41.9, 44.0], ["y1", 49.2, 51.4]];
-feet   = [["y0", 16.3, 19.7], ["y0", 35.1, 37.9], ["y1", 15.9, 19.9]];
+ledges = [["y0", 15.7, 20.8], ["y0", 31.2, 37.1], ["y0", 46.3, 51.4], ["y1", 15.7, 22.9], ["y1", 32.4, 34.2], ["y1", 36.0, 39.3], ["y1", 41.1, 43.9], ["y1", 49.1, 51.4]];
+feet   = [["y0", 16.3, 19.7], ["y1", 15.9, 19.9], ["y1", 32.6, 34.6]];
 foot_in = 0.7;
 
 // button access: floor hole + guide tube rising toward each switch
 btn_d    = 2.4;                 // hole / tube bore (2.0 mm tool passes)
 btn_od   = 3.8;                 // tube outside diameter
 btn_gap  = 0.5;                 // tube top stops this far below the switch
-sw_tip   = zb0 - sw_h;          // 4.2: plunger tip height above the outer floor
-tube_top = sw_tip - btn_gap;    // 3.7
-lab_size = 2.0;  lab_depth = 0.4;
+sw_tip   = zb0 - sw_h;          // 3.9: plunger tip height above the outer floor
+tube_top = sw_tip - btn_gap;    // 3.4
+lab_size = 1.9;  lab_depth = 0.4;
 
-// light-pipe block on the lid, over LED1/LED2 (merged; 2.4 mm OD clears J2)
+// light-pipe block on the lid, over inline LED1/LED2 (merged; 2.4 mm OD clears J2)
 lp_od = 2.4;
 lp_id = 1.5;
 lp_bottom = zbt + 1.2;   // clear of the 0402 parts (top ~0.6 above board)
@@ -121,7 +128,17 @@ module rrect(x0, y0, x1, y1, h, r) {
   hull() for (x = [x0 + r, x1 - r], y = [y0 + r, y1 - r])
     translate([x, y, 0]) cylinder(h = h, r = r);
 }
+module rrect_chamfer(x0, y0, x1, y1, h, r, ch_bot = 0, ch_top = 0) {
+  hull() {
+    if (ch_bot > 0) rrect(x0 + ch_bot, y0 + ch_bot, x1 - ch_bot, y1 - ch_bot, 0.01, max(0.2, r - ch_bot));
+    translate([0, 0, ch_bot]) rrect(x0, y0, x1, y1, 0.01, r);
+    translate([0, 0, h - ch_top - 0.01]) rrect(x0, y0, x1, y1, 0.01, r);
+    if (ch_top > 0) translate([0, 0, h - 0.01]) rrect(x0 + ch_top, y0 + ch_top, x1 - ch_top, y1 - ch_top, 0.01, max(0.2, r - ch_top));
+  }
+}
 module outer(h) rrect(xi0 - wall_x, yi0 - wall_y0, xi1 + wall_x, yi1 + wall_y1, h, corner_r);
+module outer_ch(h, ch_bot = 0, ch_top = 0)
+  rrect_chamfer(xi0 - wall_x, yi0 - wall_y0, xi1 + wall_x, yi1 + wall_y1, h, corner_r, ch_bot, ch_top);
 module cavity_asym(ix, iy0, iy1, h) rrect(xi0 - ix, yi0 - iy0, xi1 + ix, yi1 + iy1, h, 0.5 + max(ix, max(iy0, iy1)));
 module cavity(inflate, h) cavity_asym(inflate, inflate, inflate, h);
 
@@ -132,10 +149,44 @@ module rj_openings() {
     translate([xa, yc - rj_w/2, rj_z0]) cube([wall_x + 2, rj_w, rj_h]);
   }
 }
-// base + lid skirt notch: with board_t = 1.2, the top of the USB opening / overmold
-// rises slightly above the lid skirt start (z1 + 0.15)
-module usb_opening() {
-  translate([usb_ox - usb_ow/2, yi1 - 0.5, usb_zc - usb_oh/2]) cube([usb_ow, wall_y1 + 1.5, usb_oh]);
+// Pill-shaped USB-C opening in the Y=board_w wall so the board (with overhanging J3)
+// drops straight in from above into the U-slot; closed from above by usb_lid_tab().
+module usb_pill_2d(w, h, r) {
+  hull() for (sx = [-1, 1], sz = [-1, 1])
+    translate([usb_ox + sx * (w/2 - r), usb_zc + sz * (h/2 - r)]) circle(r = r, $fn = 24);
+}
+module usb_pill_y(w, h, r, y0, len) {
+  translate([0, y0 + len, 0]) rotate([90, 0, 0]) linear_extrude(len) usb_pill_2d(w, h, r);
+}
+module usb_outer_bevel(slot_top = false) {
+  y_out = yi1 + wall_y1;
+  d1 = usb_bevel + 0.05;
+  hull() {
+    usb_pill_y(usb_ow, usb_oh, usb_r, y_out - usb_bevel, 0.01);
+    usb_pill_y(usb_ow + 2*d1, usb_oh + 2*d1, usb_r + d1, y_out + 0.05, 0.01);
+    if (slot_top) {
+      translate([usb_ox - usb_ow/2, y_out - usb_bevel, usb_zc]) cube([usb_ow, 0.01, zl + 1 - usb_zc]);
+      translate([usb_ox - usb_ow/2 - d1, y_out + 0.05, usb_zc]) cube([usb_ow + 2*d1, 0.01, zl + 1 - usb_zc]);
+    }
+  }
+}
+module usb_slot_base() {
+  hull() {
+    usb_pill_y(usb_ow, usb_oh, usb_r, yi1 - 0.5, wall_y1 + 1.5);
+    translate([usb_ox - usb_ow/2, yi1 - 0.5, usb_zc]) cube([usb_ow, wall_y1 + 1.5, zl + 1 - usb_zc]);
+  }
+  usb_outer_bevel(slot_top = true);
+}
+module usb_lid_tab() {
+  difference() {
+    hull() {
+      translate([usb_ox - (usb_ow - 2*gap)/2, yi1, usb_zc])
+        cube([usb_ow - 2*gap, wall_y1, zl - seam_ch - usb_zc]);
+      translate([usb_ox - (usb_ow - 2*gap)/2, yi1, zl])
+        cube([usb_ow - 2*gap, wall_y1 - seam_ch, 0.02]);
+    }
+    usb_pill_y(usb_ow, usb_oh, usb_r, yi1 - 0.5, wall_y1 + 1.0);
+  }
 }
 
 // block hugging an edge, from the wall inward to `depth` past the board edge
@@ -147,11 +198,11 @@ module edge_block(e, a, b, depth, z0, h, ext = 1) {
 }
 
 /* ----------------------------- base ----------------------------------- */
-module base() {
+module base_kicad() {
   difference() {
     union() {
       difference() {
-        outer(zl);
+        outer_ch(zl, ch_bot = edge_ch, ch_top = seam_ch);
         translate([0, 0, floor_t]) cavity(0, zl);
         // lap: above z1 only the outer half of the wall remains
         translate([0, 0, z1]) cavity_asym(half_x + gap, half_y0 + gap, half_y1 + gap, zl);
@@ -168,7 +219,7 @@ module base() {
     // button holes through the floor and the tubes
     for (p = [sw1, sw2]) translate([p[0], p[1], -1]) cylinder(h = tube_top + 2, d = btn_d);
     rj_openings();
-    usb_opening();
+    usb_slot_base();
     // snap windows through the tongue (Y walls)
     for (x = snap_x) {
       translate([x - snap_w/2 - 0.2, yi0 - wall_y0 - 0.5, snap_z - 0.7]) cube([snap_w + 0.4, half_y0 + 0.52, 1.4]);
@@ -179,24 +230,24 @@ module base() {
     // shallow groove in the tongue's inner face (lap zone) for the same cable
     translate([groove_x - groove_w/2, yi0 - wall_y0 + half_y0 - 0.01 - tongue_groove, z1 - 0.01])
       cube([groove_w, tongue_groove + 0.02, lap + 1]);
-    // floor labels: engraved into the OUTSIDE face; mirrored in Y so they read
-    // correctly looking at the bottom of the case with X to the right
+    // floor labels: engraved into the OUTSIDE face; base() mirrors Y once from KiCad
+    // coordinates so they read normally looking at the bottom with CONSOLE left and USB-C up.
     if (labels) {
       translate([sw1[0] - 3.0, sw1[1], -0.01]) linear_extrude(lab_depth + 0.01)
-        mirror([0, 1, 0]) text("RST", size = lab_size, halign = "right", valign = "center", font = txt_font);
+        text("RST", size = lab_size, halign = "right", valign = "center", font = txt_font);
       translate([sw2[0] + 3.0, sw2[1], -0.01]) linear_extrude(lab_depth + 0.01)
-        mirror([0, 1, 0]) text("BOOT", size = lab_size, halign = "left", valign = "center", font = txt_font);
+        text("BOOT", size = lab_size, halign = "left", valign = "center", font = txt_font);
     }
   }
 }
 
 /* ----------------------------- lid ------------------------------------ */
-module lid() {
+module lid_kicad() {
   difference() {
     union() {
       difference() {
         union() {
-          translate([0, 0, zl]) outer(z_top - zl);
+          translate([0, 0, zl]) outer_ch(z_top - zl, ch_bot = seam_ch, ch_top = edge_ch);
           // inner-half skirt down into the lap
           translate([0, 0, z1 + 0.15]) difference() {
             cavity_asym(half_x, half_y0, half_y1, zl - z1 - 0.15 + 0.01);
@@ -212,11 +263,13 @@ module lid() {
       }
       // clamp feet: lid skirt end, inward over the board top (gusset 45 deg)
       for (f = feet) foot(f[0], f[1], f[2]);
-      // light-pipe block: two merged 3.0 mm tubes
+      // tab closing the top of the base USB-C drop-in U-slot
+      usb_lid_tab();
+      // light-pipe block: two merged inline 2.4 mm tubes
       hull() for (p = [led1, led2]) translate([p[0], p[1], lp_bottom]) cylinder(h = zc - lp_bottom + 0.5, d = lp_od);
     }
     rj_openings();
-    usb_opening();
+    usb_outer_bevel();
     for (p = [led1, led2]) translate([p[0], p[1], lp_bottom - 1]) cylinder(h = z_top - lp_bottom + 2, d = lp_id);
     // antenna pocket + pigtail groove in the lid wall (Y=0)
     translate([ant_x0 - ant_slop/2, yi0 - ant_pocket, ant_z0 - ant_slop/2])
@@ -226,11 +279,14 @@ module lid() {
     // pigtail notch through the skirt where it crosses the lap
     translate([groove_x - groove_w/2, yi0 - half_y0 - 0.02, z1 - 1])
       cube([groove_w, half_y0 + 0.04, zl - z1 + 1.02]);
-    // labels, engraved 0.4 deep into the top face
+    // labels, engraved 0.4 deep into the top face (mirrored inside KiCad Y-down so lid() reads normal)
     if (labels) {
-      translate([board_l / 2 - 1.0, j1_yc, z_top - 0.4]) linear_extrude(1) text("Treddy", size = 4.2, halign = "center", valign = "center", font = txt_font);
-      translate([5.5, j1_yc, z_top - 0.4]) linear_extrude(1) text("CONSOLE", size = 2.0, halign = "center", valign = "center", font = txt_font);
-      translate([board_l - 5.5, j2_yc, z_top - 0.4]) linear_extrude(1) text("MOTOR", size = 2.0, halign = "center", valign = "center", font = txt_font);
+      translate([board_l / 2, j1_yc, z_top - 0.4]) linear_extrude(1)
+        mirror([0, 1, 0]) text("Treddy", size = 4.4, halign = "center", valign = "center", font = txt_font);
+      translate([6.2, j1_yc, z_top - 0.4]) linear_extrude(1)
+        mirror([0, 1, 0]) text("CONSOLE", size = 1.75, halign = "center", valign = "center", font = txt_font);
+      translate([board_l - 6.2, j2_yc, z_top - 0.4]) linear_extrude(1)
+        mirror([0, 1, 0]) text("MOTOR", size = 1.75, halign = "center", valign = "center", font = txt_font);
     }
   }
 }
@@ -262,7 +318,11 @@ module foot(e, a, b) {
   }
 }
 
+// Convert KiCad (Y-down) coordinates into true right-handed physical space matching the PCB.
+module base() { translate([0, board_w, 0]) mirror([0, 1, 0]) base_kicad(); }
+module lid()  { translate([0, board_w, 0]) mirror([0, 1, 0]) lid_kicad(); }
+
 if (part == "base") base();
 else if (part == "lid") lid();
-else if (part == "lid_print") translate([0, 0, z_top]) mirror([0, 0, 1]) lid();
+else if (part == "lid_print") translate([0, board_w, z_top]) rotate([180, 0, 0]) lid();
 else if (part == "both") { base(); lid(); }

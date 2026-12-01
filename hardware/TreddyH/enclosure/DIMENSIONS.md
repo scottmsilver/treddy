@@ -25,14 +25,14 @@ estimates (see Assumptions).
 
 | Item | Rev H (52.0 mm PCB) | Rev G (61.0 mm PCB) |
 |---|---|---|
-| Outer | **54.80 x 19.30 x 20.90 mm** (`(board_l + 2.80) x 19.30 x 20.90`) | 64.40 x 19.60 x 21.60 mm |
-| Bounding volume | **22.105 cm^3** (-18.9% vs Rev G) | 27.265 cm^3 |
+| Outer | **54.80 x 19.30 x 20.60 mm** (`(board_l + 2.80) x 19.30 x 20.60`) | 64.40 x 19.60 x 21.60 mm |
+| Bounding volume | **21.787 cm^3** (-20.1% vs Rev G) | 27.265 cm^3 |
 | Cavity | 52.40 x 16.60 mm; 4.3 under the board, 12.7 above it | 61.40 x 16.60 mm; 4.3 under, 12.7 above |
 | End walls (`wall_x`) | **1.2 mm** (`+ 0.2 mm` gap = `1.40 mm` -> flush with RJ45 mouths) | 1.5 mm |
 | Long walls (`wall_y0` / `wall_y1`) | **1.5 mm** (`Y=0` antenna/pigtail) / **1.2 mm** (`Y=16.2` USB-C) | 1.5 mm / 1.5 mm |
-| Floor / ceiling (`floor_t` / `ceil_t`) | **1.5 mm** / **1.2 mm** | 1.5 mm / 1.5 mm |
-| Base / lid print height | 11.10 / 13.80 mm (split 4.1 mm above the board top) | 11.50 / 14.10 mm |
-| Print clearance (`gap`) | 0.2 mm everywhere (lap, jacks, USB-C, X and Y) | 0.2 mm |
+| Floor / ceiling (`floor_t` / `ceil_t`) | **1.2 mm** / **1.2 mm** | 1.5 mm / 1.5 mm |
+| Base / lid print height | 10.80 / **15.62 mm** (split 4.1 mm above board top; `0.8 mm` 45° outer chamfers + `0.3 mm` V-groove seam; lid tab extends to Z=3.87; `rotate([180,0,0])` print) | 11.50 / 14.10 mm |
+| Print clearance (`gap`) | 0.2 mm everywhere (lap, jacks, USB-C radial pill, X and Y) | 0.2 mm |
 | Closure | Lap joint (`0.50 mm` X/`Y=16.2` halves, `0.65 mm` `Y=0` halves) + 4 snap bumps (2 per long wall). No screws | Lap (`0.65 mm` halves) + 4 snap bumps |
 | Material | PETG or ABS; the bumps flex ~0.3 mm, PLA will crack. No metal or conductive filament (antenna inside) | PETG or ABS |
 
@@ -40,7 +40,7 @@ Why walls thin asymmetrically (to the printability floor checked by `validate_en
 - **`wall_x = 1.2 mm`**: matches `JACK_X = 8.02` (`1.40 mm` overhang - `0.2 mm` gap = `1.20 mm`) so J1/J2 mouths sit flush with the outer end faces; `0.50 mm` lap halves stay >= 1 perimeter.
 - **`wall_y0 = 1.5 mm`**: keeps `0.40 mm` (one 0.4 mm nozzle line) behind the `1.1 mm` W.FL pigtail groove (`d = 1.13 mm` cable centered at `Y = -0.72`).
 - **`wall_y1 = 1.2 mm`**: no antenna/groove on the USB-C side; `0.50 mm` lap halves.
-- **`floor_t = 1.5 mm`**: keeps the `0.67 mm` bottom lip below the USB-C opening (thinning floor to 1.2 mm would leave `0.37 mm` < 0.4 mm nozzle) and `1.10 mm` above the `0.4 mm` bottom labels.
+- **`floor_t = 1.2 mm`**: symmetric with ceiling; keeps `0.80 mm` (4 × 0.2 mm layers) behind the `0.4 mm` bottom labels and a **`2.04 mm`** solid lip below the flush USB-C pill slot.
 - **`ceil_t = 1.2 mm`**: keeps `0.80 mm` (4 x 0.2 mm layers) under the `0.4 mm` top labels.
 
 ## Board data used (from `hardware/TreddyH/kicad/Treddy.kicad_pcb`)
@@ -49,8 +49,8 @@ Why walls thin asymmetrically (to the printability floor checked by `validate_en
 |---|---|
 | Outline | `52.00 x 16.20 mm`, `1.20 mm` thick (6-layer POFV) |
 | J1 (CONSOLE) / J2 (MOTOR) | MJ56881 mouth `1.40 mm` past `X=0` / `X=52.0` (`jack_front = -1.40`), centre `Y=8.10`; body `12.95 deep x 15.2 wide x 12.5 high` |
-| J3 USB-C | bottom face, centre `X=27.65`, shell front `Y=16.20` (flush), shell `8.94 x 7.35 x 3.26` |
-| LED1 / LED2 | `(39.20, 2.30)` / `(37.55, 5.50)`, face up |
+| J3 USB-C | bottom face, centre `X=27.65`, shell front **`Y=17.60`** (`1.40 mm` overhang flush with outer wall), shell `8.94 x 7.35 x 3.26` (`R1.25` ends) |
+| LED1 / LED2 | **`(35.50, 2.10)` / `(38.50, 2.10)`**, face up, inline parallel to north edge (`3.00 mm` pitch) |
 | SW1 RST / SW2 BOOT | bottom face, plunger centres `(23.50, 2.00)` / `(28.50, 2.00)`; `1.6 mm` high |
 | U1 | bottom face, body `X 0.05..15.45`, `Y 0.40..15.80`; W.FL marker at `(12.25, 2.00)` |
 | Mounting holes | none |
@@ -59,25 +59,25 @@ Why walls thin asymmetrically (to the printability floor checked by `validate_en
 
 | Opening | Size | Notes |
 |---|---|---|
-| RJ45, both ends | `15.6 wide x 12.75 high` (`Z 6.95..19.70`, i.e., `zbt - 0.05 .. zc`), centred `Y=8.10` | Because J1/J2 mouths are flush with the outer end walls (`-1.40`), the front `1.40 mm` of the `15.2 x 12.5 mm` jack body passes through the `1.2 mm` end wall; `15.6 x 12.75` clears the full body (`0.2 mm` gap on sides and above) as well as the plug + latch envelope |
-| USB-C, `Y=16.2` wall | `12.8 wide x 7.0 high`, `X 21.25..34.05`, `Z 0.67..7.67` (base + lid skirt notch) | Centred on the plug axis (`zb0 - 1.63`); passes a `12.35 x 6.5` overmold (`Z 0.92..7.42`). With `board_t = 1.2`, the lid skirt starts at `z1 + 0.15 = 7.25`, so `lid()` notches the bottom `0.42 mm` of the skirt above the opening. `0.67 mm` of wall remains below it |
+| RJ45, both ends | `15.6 wide x 12.75 high` (`Z 6.65..19.40`, i.e., `zbt - 0.05 .. zc`), centred `Y=8.10` | Because J1/J2 mouths are flush with the outer end walls (`-1.40`), the front `1.40 mm` of the `15.2 x 12.5 mm` jack body passes through the `1.2 mm` end wall; `15.6 x 12.75` clears the full body (`0.2 mm` gap on sides and above) as well as the plug + latch envelope |
+| USB-C, `Y=16.2` wall | **`9.34 wide x 3.66 high` pill (`R1.45`)**, `X 22.98..32.32`, `Z 2.04..5.70` + `0.35 mm` outer lead-in bevel (open-top base U-slot + lid pill-arch tab) | Flush `8.94 x 3.26` (`R1.25`) metal shell exits the `Y=17.60` outer wall (`0.2 mm` uniform radial gap); cable overmold (`12.35 x 6.5`) stops outside the case. Base cuts an open-top U-slot so the overhanging PCB drops in straight down, closed from above by `usb_lid_tab()` (curved `R1.45` shoulders hugging the USB-C shell down to `Z=4.99` at the sides); **`2.04 mm`** solid lip remains below |
 | Button holes, floor | `2.4 mm` dia at `(23.50, 2.00)` and `(28.50, 2.00)` | See Button access |
-| LEDs | One merged block (two `2.4 mm` OD tubes) with two `1.5 mm` bores, from `1.2 mm` above the board to the top face | `0.45 mm` radial wall around each `1.5 mm` bore; `2.4 mm` OD (`39.20 + 1.20 = 40.40`) clears `J2` (`40.405`). Print natural or white for a diffuse pipe |
+| LEDs | One merged inline block (two `2.4 mm` OD tubes) with two `1.5 mm` bores at `(35.50, 2.10)` and `(38.50, 2.10)`, from `1.2 mm` above the board to the top face | `0.45 mm` radial wall around each `1.5 mm` bore; `2.4 mm` OD (`38.50 + 1.20 = 39.70`) clears `J2` (`40.405`). Print natural or white for a diffuse pipe |
 | Vents | none | |
 
 ## Button access
 
-* Hole `2.4 mm` through the `1.5 mm` floor, continued by a guide tube (`3.8 mm` OD,
-  `2.4 mm` bore, `0.7 mm` wall) rising to **z = 3.70**, which is **2.2 mm above the
-  floor** and **0.5 mm short of the switch** (plunger tip `z = 5.8 - 1.6 = 4.20`).
-* **Plunger recess below the outer floor surface: 4.20 mm** (`3.70 mm` bore plus
+* Hole `2.4 mm` through the `1.2 mm` floor, continued by a guide tube (`3.8 mm` OD,
+  `2.4 mm` bore, `0.7 mm` wall) rising to **z = 3.40**, which is **2.2 mm above the
+  floor** and **0.5 mm short of the switch** (plunger tip `z = 5.5 - 1.6 = 3.90`).
+* **Plunger recess below the outer floor surface: 3.90 mm** (`3.40 mm` bore plus
   the `0.5 mm` gap). A `2.0 mm` pen tip or paperclip fits the `2.4 mm` bore with
   `0.2 mm` radial play and reaches the plunger; a fingertip cannot.
 * The board cannot be pushed onto the switch plunger: the tube ring (`2.4..3.8`)
   meets the switch body, not the `1.5 mm` plunger, after `0.5 mm` of travel.
-* Labels `"RST"` (left of SW1) and `"BOOT"` (right of SW2), Quicksand Bold `2.0 mm`,
-  engraved `0.4 mm` into the outside floor face (`1.10 mm` solid floor remains),
-  mirrored in Y so they read correctly looking at the bottom with X to the right
+* Labels `"RST"` (left of SW1) and `"BOOT"` (right of SW2), Quicksand Bold `1.9 mm`,
+  engraved `0.4 mm` into the outside floor face (`0.80 mm` solid floor remains),
+  reading normally looking at the bottom with CONSOLE left and USB-C up
   (see `treddy_enclosure_bottom.png`).
 
 ## Board retention
@@ -85,22 +85,22 @@ Why walls thin asymmetrically (to the printability floor checked by `validate_en
 Captured by PCB edges (checked against the board's own footprint boxes with `0.15 mm`
 margin, and by CSG against the component envelopes):
 
-* **Ledges** (base, under the board, `0.7 mm` overlap, top at `zb0 = 5.80`):
+* **Ledges** (base, under the board, `0.7 mm` overlap, top at `zb0 = 5.50`):
   - `Y=0` edge: `X 15.7..20.8`, `31.2..37.1`, `46.3..51.4`
-  - `Y=16.2` edge: `X 15.7..22.9`, `32.4..36.2`, `37.9..40.1`, `41.9..44.0`, `49.2..51.4`
+  - `Y=16.2` edge: `X 15.7..22.9`, `32.4..34.2`, `36.0..39.3`, `41.1..43.9`, `49.1..51.4`
   - (`X=0` end is covered by `U1`, `0.3 mm` above the floor; `X=52.0` end is covered by `C6/L1/R1/D3`.)
-* **Feet** (lid, `0.1 mm` above the board top at `z1 = 7.10`, 45-degree gusset, no supports):
-  - `Y=0` edge: `X 16.3..19.7`, `35.1..37.9`
-  - `Y=16.2` edge: `X 15.9..19.9` (`sync_scad.py` excludes the USB-C opening span on `y1` so no foot collides with the USB-C overmold).
+* **Feet** (lid, `0.1 mm` above the board top at `z1 = 6.80`, 45-degree gusset, no supports):
+  - `Y=0` edge: `X 16.3..19.7`
+  - `Y=16.2` edge: `X 15.9..19.9`, `32.6..34.6` (`sync_scad.py` excludes the `9.34 mm` USB-C slot span on `y1`).
 * Ceiling `0.2 mm` above the jack tops (`12.7 mm` over `board`) acts as a lift backstop.
 
 ## Antenna
 
-* FPC pocket on the **inside of the `Y=0` long wall**, `X 3.0..38.0`, `Z 12.2..18.2`
+* FPC pocket on the **inside of the `Y=0` long wall**, `X 3.0..38.0`, `Z 11.9..17.9`
   (`5.2..11.2` above the board), `0.4 mm` deep into the `1.5 mm` lid wall (`1.1 mm`
-  backing remains): fits a **35 x 6 mm** FPC antenna, clear of the light-pipe block.
+  backing remains): fits a **35 x 6 mm** FPC antenna, clear of the inline light-pipe block.
 * Pigtail: W.FL connector at `(12.25, 2.00)` under `U1`. The `1.13 mm` coax leaves
-  toward `-Y` at `z = 2.6` (middle of the `4.0 mm` budget), crosses the board edge
+  toward `-Y` at `z = 2.3` (middle of the `4.0 mm` budget), crosses the board edge
   below the PCB, and climbs a `2.0 mm` wide groove at `X = 12.25` (`1.1 mm` deep in
   the `1.5 mm` base/lid wall -> `0.40 mm` backing; `0.3 mm` in the `0.65 mm` lap
   tongue -> `0.35 mm` backing; notch through the lid skirt) to the antenna.
@@ -108,18 +108,18 @@ margin, and by CSG against the component envelopes):
 ## Labels
 
 Lid top, engraved `0.4 mm` (`0.80 mm` solid ceiling remains), Quicksand Bold from
-`../../../kotlin/app/src/main/res/font/quicksand_bold.ttf`: `"Treddy"` (size `4.2`,
-`X = board_l / 2 - 1.0 = 25.0`), `"CONSOLE"` (size `2.0`, `X = 5.5`), and `"MOTOR"`
-(size `2.0`, `X = board_l - 5.5 = 46.5`), clear of the LED light-pipe bores.
+`../../../kotlin/app/src/main/res/font/quicksand_bold.ttf`: `"Treddy"` (size `4.4`,
+dead-centered at `X = board_l / 2 = 26.0`), `"CONSOLE"` (size `1.75`, `X = 6.2`), and `"MOTOR"`
+(size `1.75`, `X = board_l - 6.2 = 45.8`), clear of the inline LED light-pipe bores.
 
 ## Validated (by `validate_enclosure.py --write-stl`)
 
 * Ran against `hardware/TreddyH/kicad/Treddy.kicad_pcb` (`52.00 x 16.20 x 1.20 mm`, 94 footprints) with `--write-stl`:
-  - `treddy_base.stl`: closed manifold, `2859 mm^3`, 5948 triangles, 0 OpenSCAD warnings.
-  - `treddy_lid.stl`: closed manifold, `2762 mm^3`, 12400 triangles, 0 OpenSCAD warnings.
-  - Outer size verified: `54.80 x 19.30 x 20.90 mm`.
-  - All wall/floor/ceiling thickness columns verified (`Y=0`: `1.50 mm`, `Y=16.2`: `1.20 mm`, `X=0`: `1.20 mm`, `X=52.0`: `1.20 mm`, `floor`: `1.50 mm`, `ceiling`: `1.20 mm`).
-  - All CSG clearances empty (`0.000 mm^3`): top/bottom components, PCB, J1/J2 plug envelopes and apertures, USB-C overmold, LED1/LED2 beams, SW1/SW2 2.0 mm tools, FPC antenna, W.FL pigtail, and base-vs-lid. All positive probes (ledges, feet, light pipes, guide tubes, negative control) pass.
+  - `treddy_base.stl`: closed manifold, `2537 mm^3`, 6242 triangles, 0 OpenSCAD warnings.
+  - `treddy_lid.stl`: closed manifold, `2734 mm^3`, 12664 triangles, 0 OpenSCAD warnings (`rotate([180,0,0])` true chirality).
+  - Outer size verified: `54.80 x 19.30 x 20.60 mm`.
+  - All wall/floor/ceiling thickness columns verified (`Y=0`: `1.50 mm`, `Y=16.2`: `1.20 mm`, `X=0`: `1.20 mm`, `X=52.0`: `1.20 mm`, `floor`: `1.20 mm`, `ceiling`: `1.20 mm`).
+  - All CSG clearances empty (`0.000 mm^3`): top/bottom components, PCB, J1/J2 plug envelopes and apertures, flush USB-C pill slot (`R1.25` shell) and external overmold envelope, LED1/LED2 beams, SW1/SW2 2.0 mm tools, FPC antenna, W.FL pigtail, and base-vs-lid. All positive probes (ledges, feet, light pipes, guide tubes, negative control) pass.
 
 ## Regenerating PNGs (pinned OpenSCAD docker image)
 
@@ -131,10 +131,10 @@ run_scad() {
     -v "${REPO}:/w" -w /w/hardware/TreddyH/enclosure "$IMG" \
     xvfb-run -a -s "-screen 0 1400x900x24" openscad "$@"
 }
-run_scad --render -D 'part="none"' -D 'mode="closed"' --imgsize=1400,900 --camera=26.0,8.1,10.5,55,0,35,125 -o treddy_enclosure_top.png treddy_render.scad
-run_scad --render -D 'part="none"' -D 'mode="closed"' --imgsize=1400,900 --camera=26.0,8.1,10.5,235,0,0,125 -o treddy_enclosure_bottom.png treddy_render.scad
-run_scad -D 'part="none"' -D 'mode="open"' --imgsize=1400,900 --camera=26.0,8.1,10.5,55,0,35,125 -o treddy_enclosure_open.png treddy_render.scad
-run_scad -D 'part="none"' -D 'mode="section"' --imgsize=1400,900 --projection=o --camera=26.0,2.0,9.0,90,0,0,125 -o treddy_enclosure_section.png treddy_render.scad
+run_scad --render -D 'part="none"' -D 'mode="closed"' --imgsize=1400,900 --camera=26.0,8.1,10.3,55,0,35,125 -o treddy_enclosure_top.png treddy_render.scad
+run_scad --render -D 'part="none"' -D 'mode="closed"' --imgsize=1400,900 --camera=26.0,8.1,10.3,235,0,0,125 -o treddy_enclosure_bottom.png treddy_render.scad
+run_scad -D 'part="none"' -D 'mode="open"' --imgsize=1400,900 --camera=26.0,8.1,10.3,55,0,35,125 -o treddy_enclosure_open.png treddy_render.scad
+run_scad -D 'part="none"' -D 'mode="section"' --imgsize=1400,900 --projection=o --camera=26.0,14.2,9.0,90,0,0,125 -o treddy_enclosure_section.png treddy_render.scad
 ```
 
 ## Assumptions / not validated
@@ -146,5 +146,4 @@ run_scad -D 'part="none"' -D 'mode="section"' --imgsize=1400,900 --projection=o 
   and bend radius are assumed.
 * Switch plunger travel is not modelled (`0.5 mm` tube gap assumes B3U travel < `0.5 mm`).
 * **RF**: antenna is `0.2 mm` from the board edge; no detuning check. RSSI survey needed.
-* Snap strength, `0.50 mm` lap-half flex, `0.40 mm` pigtail groove backing, and `0.67 mm`
-  USB-C bottom lip are untested on a physical print.
+* Snap strength, `0.50 mm` lap-half flex, `0.40 mm` pigtail groove backing, and `usb_lid_tab()` fit are untested on a physical print.

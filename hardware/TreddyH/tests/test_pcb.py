@@ -157,13 +157,13 @@ def test_floorplan_is_in_line(board) -> None:
     assert placed["J1"]["courtyard"][0] == pytest.approx(-1.445, abs=0.01)  # flush jack: 1.40 mm overhang + line
     assert placed["J2"]["courtyard"][2] == pytest.approx(L + 1.445, abs=0.01)
     assert placed["J1"]["courtyard"][2] < placed["K1"]["courtyard"][0] < placed["K1"]["courtyard"][2] < placed["J2"]["courtyard"][0]
-    # U1 under J1; J3's shell front on the Y=W long edge.
+    # U1 under J1; J3 overhangs 1.40 mm off the Y=W long edge (flush with enclosure wall).
     u1, j1 = placed["U1"]["courtyard"], placed["J1"]["courtyard"]
     assert u1[0] < 0.3 and u1[2] < placed["K1"]["courtyard"][0] and u1[2] < j1[2] + 4.5
     assert placed["J3"]["y"] == pytest.approx(layout.J3_Y, abs=1e-3)
     rects = [pad["rect"] for pad in board["pads"] if pad["ref"] == "J3" and pad["smd"]]
     assert all(pad["layers"] == ["B.Cu"] for pad in board["pads"] if pad["ref"] == "J3" and pad["smd"])
-    assert max(r[3] for r in rects) < W - 1.5  # pads well inside; only the shell reaches the edge
+    assert max(r[3] for r in rects) < W - 0.4  # flush USB-C: 1.40 mm overhang, front shell pads 0.45 mm inside Y=W
 
 
 def test_no_plated_component_holes(board) -> None:
@@ -181,7 +181,7 @@ def _in(rect, x, y) -> bool:
 def test_peg_holes_under_a_body_are_only_the_allowed_pairs(board) -> None:
     """KiCad's npth_inside_courtyard check is off (layout.RULE_SEVERITIES); this replaces it.
     A peg hole may lie inside a courtyard only on the far face, and only J1's pegs
-    over U1 (the user's decision) and J3's under K1."""
+    over U1 (the user's decision; J3's pegs clear K1 after moving flush)."""
     found = set()
     for pad in board["pads"]:
         if pad["smd"]:

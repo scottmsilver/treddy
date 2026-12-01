@@ -110,7 +110,7 @@ async def selected(page, label: str) -> str | None:
 
 async def board_state(page) -> dict:
     labels = (
-        "Layers", "Delivery Format", "PCB Thickness", "Material Type", "Surface Finish",
+        "Layers", "Delivery Format", "PCB Thickness", "PCB Color", "Material Type", "Surface Finish",
         "Outer Copper Weight", "Inner Copper Weight", "Specify Stackup", "Layer Stackup",
         "Impedance Control", "Via Covering", "Via Plating Method", "Min via hole size/diameter",
         "Board Outline Tolerance", "Confirm Production file", "Mark on PCB", "Electrical Test",
@@ -276,6 +276,8 @@ async def configure_board(page, args, out: Path, result: dict, uploads: dict) ->
             """() => [...document.querySelectorAll('input')].filter(e => e.offsetParent).map(e => e.value).slice(0, 8)""")
 
     await option(page, "PCB Thickness", args.thickness)
+    if args.pcb_color:
+        await option(page, "PCB Color", args.pcb_color)
     await option(page, "Surface Finish", args.surface_finish)
     if args.inner_copper:
         await option(page, "Inner Copper Weight", args.inner_copper)
@@ -367,10 +369,15 @@ async def flow(page, args, out: Path, result: dict, uploads: dict) -> None:
     if args.stop_after == "smt":
         return
 
-    # 4. BOM and placement upload.
+    # 4. BOM and placement upload (fall back to the enabled Bill of Materials tab if NEXT doesn't advance).
     require_no_blocked(result)
+    await page.wait_for_timeout(1500)
     await next_step(page, result, "smt")
-    await page.wait_for_function("document.querySelectorAll('input[type=file]').length >= 2", timeout=60000)
+    try:
+        await page.wait_for_function("document.querySelectorAll('input[type=file]').length >= 2", timeout=15000)
+    except Exception:
+        await jq.guarded_click(page, "#tab-SmtBill:visible:not(.is-disabled)")
+        await page.wait_for_function("document.querySelectorAll('input[type=file]').length >= 2", timeout=60000)
     await page.wait_for_timeout(2000)
     if await page.locator("button.jlc-wm-button:visible").count() == 0:
         if args.inputs == "panel":
@@ -472,6 +479,7 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--inputs", choices=("single", "panel"), required=True)
     parser.add_argument("--thickness", default="1.2mm")
+    parser.add_argument("--pcb-color", default="Black")
     parser.add_argument("--surface-finish", default="ENIG")
     parser.add_argument("--inner-copper", default="1 oz")
     parser.add_argument("--via-covering", default="Epoxy Filled & Capped")

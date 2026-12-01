@@ -8,8 +8,9 @@ resolved. Nothing here was quoted, ordered or added to a cart.
 
 Treddy Rev H is the 6-layer POFV (epoxy-filled, copper-capped via-in-pad) shrink
 of Rev G: **52.0 x 16.2 x 1.2 mm** (`-9.0 mm` shorter than Rev G's `61.0 x 16.2 mm`
-board), with flush RJ45 jacks (`JACK_X = 8.02 mm`) and a **54.80 x 19.30 x 20.90 mm**
-(`22.105 cm^3`, `-18.9%` vs Rev G's `27.265 cm^3`) two-part snap enclosure.
+board), with Black solder mask + ENIG, flush RJ45 jacks (`JACK_X = 8.02 mm`), flush
+USB-C (`J3_OVERHANG = 1.40 mm`), inline status/power LEDs, and a **54.80 x 19.30 x 20.60 mm**
+(`21.787 cm^3`, `-20.1%` vs Rev G's `27.265 cm^3`) chamfered two-part snap enclosure.
 The directory is `hardware/TreddyH/`; the board, its files and its silkscreen are
 named `Treddy` (`Rev H`).
 
@@ -18,16 +19,16 @@ named `Treddy` (`Rev H`).
 The board in `kicad/Treddy.kicad_pcb` (`52.0 x 16.2 x 1.2 mm`) is locally
 validated and fab-exported:
 - **DRC**: `0 violations, 0 unconnected` at every severity (`kicad-cli pcb drc --format json --severity-all`).
-- **Fab package** (`fab/`): 6-layer Gerbers, Excellon drill with POFV vias (`0.200`, `0.250`, `0.400 mm`) and NPTH pegs (`0.650`, `1.200 mm`), `BOM.csv`, `CPL.csv`, and 3D renders (`Treddy-top.png`, `Treddy-bottom.png`).
-- **Assembly panel** (`kicad/Treddy-panel.kicad_pcb`, `fab/panel/`): 2 x 3 KiKit panel with 5 mouse-bite tabs per board (`y_max: [19.18, 40.08]`, `y_min: [21.375, 30.96, 40.545]`), 0 serious DRC violations, 0 unconnected.
-- **Pass-through thermal**: PASS at 1 oz inner copper (`+4.1 C` at `35 um` / `+5.3 C` at `30 um` conservative JLC finished minimum across the narrowest `3.475 mm` `+8V_RAW` cross-section; 0.5 oz inner copper fails at `+16.3 C`).
-- **Enclosure** (`enclosure/`): validated (`74` probes pass, `0` fail, `0` skip), STLs and 4 PNG renders regenerated for `52.0 mm`.
+- **Fab package & 3D viewer** (`fab/`): 6-layer Gerbers (Black solder mask), Excellon drill with POFV vias (`0.200`, `0.250`, `0.400 mm`) and NPTH pegs (`0.650`, `1.200 mm`), `BOM.csv`, `CPL.csv`, 3D renders (`Treddy-top.png`, `Treddy-bottom.png`), `Treddy-3d.glb`, and self-contained offline interactive 3D viewer (`Treddy-3d-viewer.html`).
+- **Assembly panel** (`kicad/Treddy-panel.kicad_pcb`, `fab/panel/`): 2 x 3 KiKit panel with 5 mouse-bite tabs per board (`y_max: [19.18, 40.03]`, `y_min: [21.375, 31.01, 40.645]`), 0 error DRC violations, 0 unconnected.
+- **Pass-through thermal**: PASS at 1 oz inner copper (`+4.1 C` at `35 um` / `+5.2 C` at `30 um` conservative JLC finished minimum across the narrowest `3.517 mm` `+8V_RAW` cross-section; 0.5 oz inner copper fails at `+16.0 C`).
+- **Enclosure** (`enclosure/`): validated (`76` checks/probes pass, `0` fail, `0` skip), closed-manifold STLs (`treddy_base.stl`, `treddy_lid.stl`) and 4 PNG renders regenerated with `0.8 mm` chamfers, `0.3 mm` V-groove shadow-line seam, beveled pill USB-C slot (`R1.45`), and inline `LED1`/`LED2` light pipes.
 - **Length search**: `50.5 mm` (`0/1`), `51.0 mm` (`0/2`), **`52.0 mm` (`0/0`)**, `53.0 mm` (`0/1`). See `length_log.md`.
 
 ## Stackup and board thickness
 
 Rev H uses JLCPCB's 6-layer controlled-impedance 1 oz inner-copper stackup **`JLC061211-7628`** (`1.202 mm` nominal)
-at **1.2 mm** board thickness with **ENIG** finish and **free POFV** (epoxy-filled,
+at **1.2 mm** board thickness with **Black** solder mask, **ENIG** finish, and **free POFV** (epoxy-filled,
 copper-capped via-in-pad, included free by JLCPCB on 6+ layer boards for 0.15–0.55 mm
 vias with ENIG) and **1 oz inner copper** (`0.030 mm` finished inner thickness in JLC's
 stackup table, vs `JLC06121H-3313` which is `0.5 oz` / `15.2 um` only; `JLC061211-3313` is
@@ -35,17 +36,17 @@ stackup table, vs `JLC06121H-3313` which is `0.5 oz` / `15.2 um` only; `JLC06121
 
 | Layer | Type / Material | Thickness | Assignment |
 |---|---|---|---|
-| `F.Cu` | Copper (1 oz) | 0.035 mm | Signals, GND pour (`478.00 mm^2`), J1/J2, K1, gates, LEDs, U5, TP1, TP12 |
+| `F.Cu` | Copper (1 oz) | 0.035 mm | Signals, GND pour (`491.61 mm^2`), J1/J2, K1, gates, LEDs, U5, TP1, TP12 |
 | `dielectric 1` | Prepreg `7628*1` | 0.203 mm | — |
-| `In1.Cu` | Power plane (1 oz) | 0.030 mm | `+3V3` (`509.88 mm^2`) + `+8V_RAW` band (`182.72 mm^2`) |
+| `In1.Cu` | Power plane (1 oz) | 0.030 mm | `+3V3` (`508.59 mm^2`) + `+8V_RAW` band (`180.63 mm^2`) |
 | `dielectric 2` | Core `NP-155F` (`1/1OZ`) | 0.100 mm | — |
-| `In2.Cu` | Signal (1 oz) | 0.030 mm | Routed signals (`324.115 mm`) |
+| `In2.Cu` | Signal (1 oz) | 0.030 mm | Routed signals (`136` track segments) |
 | `dielectric 3` | Prepreg `7628*2` | 0.406 mm | Two `7628*1` (`0.203 mm`) sheets |
-| `In3.Cu` | Signal (1 oz) | 0.030 mm | Routed signals (`135.599 mm`) |
+| `In3.Cu` | Signal (1 oz) | 0.030 mm | Routed signals (`69` track segments) |
 | `dielectric 4` | Core `NP-155F` (`1/1OZ`) | 0.100 mm | — |
-| `In4.Cu` | Power plane (1 oz) | 0.030 mm | Solid `GND` plane (`742.54 mm^2`), solid reference under U1 |
+| `In4.Cu` | Power plane (1 oz) | 0.030 mm | Solid `GND` plane (`739.57 mm^2`), solid reference under U1 |
 | `dielectric 5` | Prepreg `7628*1` | 0.203 mm | — |
-| `B.Cu` | Copper (1 oz) | 0.035 mm | Signals, GND pour (`497.94 mm^2`), U1, J3, SW1/SW2, buck, supervisor, TP2–TP11, TP13 |
+| `B.Cu` | Copper (1 oz) | 0.035 mm | Signals, GND pour (`516.31 mm^2`), U1, J3, SW1/SW2, buck, supervisor, TP2–TP11, TP13 |
 
 **Why 1.2 mm instead of 1.0 mm:** J1's two 1.2 mm unplated alignment pegs sit directly
 above U1's pad-free centre on the opposite face. Heling's drawing specifies 0.8 mm
@@ -87,10 +88,10 @@ test change from Rev G (`hardware/CouplerTapG/`) is listed below with its reason
 - **Pass vias** (`0.70/0.40 mm` POFV, 20 um barrel plating, `0.0264 mm^2`, `0.78 mOhm`) and **F.Cu stub** (`0.70 mm x 35 um`, `0.0245 mm^2`):
   - Shared (1.0 A/contact): via **`+2.2 C`**, stub **`+2.5 C`** (limit `<= 10 C`).
   - One-contact fault (2.0 A): via **`+10.6 C`**, stub **`+12.0 C`** (limit `<= 20 C`; note MJ56881 is rated 1.5 A/contact).
-- **`+8V_RAW` band on `In1.Cu`** (`30.45 mm` between J1/J2 vias, `6.4 mm` nominal, **`3.475 mm`** narrowest at `X = 38.1 mm`):
-  - At **1 oz (`35.0 um`) model**: **`+4.1 C`** at 2 A (unperforated `+1.5 C`; min width `2.033 mm`, margin `+1.442 mm`; nominal R `2.34 mOhm`) — **PASS**.
-  - At **conservative JLC 1 oz finished minimum (`30.0 um`, `--inner-um 30.0`)**: **`+5.3 C`** at 2 A (unperforated `+1.9 C`; min width `2.372 mm`, margin `+1.103 mm`; nominal R `2.73 mOhm`) — **PASS**.
-  - At **JLC default 0.5 oz (`15.2 um`) inner copper**: **`+16.3 C`** at 2 A (unperforated `+6.0 C`; min width `4.681 mm`, margin `-1.206 mm`) — **FAIL**.
+- **`+8V_RAW` band on `In1.Cu`** (`30.45 mm` between J1/J2 vias, `6.4 mm` nominal, **`3.517 mm`** narrowest at `X = 28.3 mm`):
+  - At **1 oz (`35.0 um`) model**: **`+4.1 C`** at 2 A (unperforated `+1.5 C`; min width `2.033 mm`, margin `+1.484 mm`; nominal R `2.34 mOhm`) — **PASS**.
+  - At **conservative JLC 1 oz finished minimum (`30.0 um`, `--inner-um 30.0`)**: **`+5.2 C`** at 2 A (unperforated `+1.9 C`; min width `2.372 mm`, margin `+1.145 mm`; nominal R `2.73 mOhm`) — **PASS**.
+  - At **JLC default 0.5 oz (`15.2 um`) inner copper**: **`+16.0 C`** at 2 A (unperforated `+6.0 C`; min width `4.681 mm`, margin `-1.164 mm`) — **FAIL**.
   - **Conclusion:** 0.5 oz inner copper is not enough; **1 oz inner copper (`JLC061211-7628`) is required**.
 
 ## Power
@@ -127,10 +128,12 @@ Test pads are `0.8 x 0.8 mm`:
 
 ## Enclosure
 
-See `enclosure/DIMENSIONS.md`. Outer size: **`54.80 x 19.30 x 20.90 mm`**
-(`22.105 cm^3`, **`-18.9%`** vs Rev G's `64.40 x 19.60 x 21.60 mm`, `27.265 cm^3`),
-flush RJ45 mouths, 2.4 mm floor button bores/guide tubes, 35 x 6 mm FPC antenna
-pocket + W.FL pigtail groove on `Y=0`, and merged LED1/LED2 light-pipe block.
+See `enclosure/DIMENSIONS.md`. Outer size: **`54.80 x 19.30 x 20.60 mm`**
+(`21.787 cm^3`, **`-20.1%`** vs Rev G's `64.40 x 19.60 x 21.60 mm`, `27.265 cm^3`),
+`0.8 mm` 45° outer chamfers, `0.3 mm` V-groove shadow-line parting seam, flush RJ45
+mouths, flush pill-shaped USB-C slot (`R1.45` with `0.35 mm` bevel and `2.04 mm` bottom lip),
+2.4 mm floor button bores/guide tubes, 35 x 6 mm FPC antenna pocket + W.FL pigtail groove
+on `Y=0`, and merged inline LED1/LED2 light-pipe block.
 
 ## Regenerate and test
 
@@ -152,9 +155,9 @@ KIKIT_PATH=/tmp/kikit-1.8.1 PCBNEW_PYTHON=/usr/bin/python3 uvx --offline --with 
 ## Quote status and open risks
 
 - **Live JLC quote & placement preview verified (`fab/quote/QUOTE.md`):**
-  - Single PCB (5 bare + 5 Standard PCBA Both Sides, `JLC061211-7628`, `1.2mm`, `ENIG`, `1 oz` inner, `Epoxy Filled & Capped` free `$0.00`, `0.2mm/(0.3/0.35mm)` min via): **`$325.37`** (`$103.56` PCB + `$221.81` PCBA; `$65.07`/board before shipping).
-  - 2 x 3 panel (`Panel by Customer`, `76.6 x 125 mm`, 5 panels = 30 boards bare + 2 panels = 12 boards Standard PCBA Both Sides): **`$411.50`** (`$112.30` PCB + `$299.20` PCBA; `$34.29`/assembled board before shipping, plus 18 bare spares).
-  - All `46/46` BOM parts matched, in stock (`bom/JLC-STOCK-SNAPSHOT.json`), and confirmed (including `J3 C530612` with `$0.0300/pc` special component fee); all 16 `tools/jlc_preview_check.py` parts plus `L1`, `SW1`, `SW2` visual crops (`fab/quote/preview/crops/*.png`) verified OK (`JLC_PREVIEW_PENDING` is empty).
-- **Enclosure is modelled fit only:** component heights, W.FL pigtail bend, snap strength, `0.50 mm` lap flex, `0.40 mm` groove backing, and `0.67 mm` USB-C bottom lip have not been tested on a physical print.
+  - **Order the 2 x 3 panel only (`Panel by Customer`, `Edge Rails/Fiducials = Added by Customer`):** single-board PCBA tooling rails collide with the flush `J1`/`J2` overhangs.
+  - 2 x 3 panel (`76.6 x 125 mm`, 5 panels = 30 boards bare + 2 panels = 12 boards Standard PCBA Both Sides, `JLC061211-7628`, `1.2mm`, `Black`, `ENIG`, `1 oz` inner, `Epoxy Filled & Capped` free `$0.00`, `0.2mm/(0.3/0.35mm)` min via): **`$444.59`** (`$145.40` PCB incl. `$33.10` Black color fee + `$299.19` PCBA; **`$37.05`/assembled board** before shipping, plus 18 bare spares; selecting `Green` on the same files saves `$33.10` -> `$411.49` / `$34.29`/board).
+  - All `46/46` BOM parts matched, in stock (`bom/JLC-STOCK-SNAPSHOT.json`), and confirmed (including `J3 C530612` with `$0.0300/pc` special component fee); all 16 `tools/jlc_preview_check.py` parts plus `J3`, `D6`, `L1`, `SW1`, `SW2` visual previews verified OK (`JLC_PREVIEW_PENDING` is empty).
+- **Enclosure is modelled fit only:** component heights, W.FL pigtail bend, snap strength, `0.50 mm` lap flex, `0.40 mm` groove backing, and `usb_lid_tab()` pill arch fit have not been tested on a physical print.
 - **RF detuning:** FPC antenna sits `0.2 mm` outside the board edge; an RSSI survey on built hardware is still needed.
 - **Inherited Rev E/F/G items:** no schematic (netlist in Python), floating `U2` EN yield sensitivity to flux/conformal residue, B3U-1000P / USB-C shell pad drawing resolution notes, and firmware/bench/harness gates.

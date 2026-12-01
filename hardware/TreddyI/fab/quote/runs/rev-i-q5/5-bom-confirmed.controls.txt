@@ -1,0 +1,226 @@
+A |  | text-decoration-none no-underline inline-block cursor-pointe | Coupons |  | 1092,-1720 70x16
+I |  | iconfont icon-coupon text-16 leading-[1] align-text-bottom |  |  | 1092,-1720 16x16
+A |  | text-decoration-none no-underline inline-block cursor-pointe | Download APP |  | 1182,-1720 103x17
+I |  | iconfont icon-download text-16 leading-[1] align-text-bottom |  |  | 1182,-1720 16x16
+I |  | iconfont icon-down text-16 |  |  | 1364,-1720 16x16
+A |  | mr-[24px] no-underline sm:text-24 | JLCPCB |  | 20,7 145x46
+I |  | iconfont icon-logo text-32 text-primary sm:text-24 |  |  | 20,13 145x32
+I |  | iconfont icon-more-nav text-12 |  |  | 189,21 14x17
+A |  | no-underline hover-nav-item_mark text-16 text-222222 | Capabilities |  | 307,18 87x23
+I |  | iconfont icon-down text-14 |  |  | 492,20 14x20
+I |  | iconfont icon-down text-14 |  |  | 614,20 14x20
+A |  | no-underline |  |  | 1121,24 24x17
+I |  | iconfont icon-shopping text-24 text-[#444] |  |  | 1121,17 24x24
+A |  | no-underline inline-flex items-center px-12 h-[34px] border- | Order Now |  | 1165,12 98x34
+I |  | iconfont icon-down text-12 ml-2 sm:hidden |  |  | 1368,24 12x13
+DIV | tab-SmtPcb | el-tabs__item is-top | PCB |  | 20,-1579 63x40
+DIV | tab-SmtBill | el-tabs__item is-top is-active | Bill of Materials |  | 83,-1579 178x40
+DIV | tab-SmtCompnent | el-tabs__item is-top is-disabled | Component Placements |  | 260,-1579 244x40
+DIV | tab-SmtQuote | el-tabs__item is-top is-disabled | Quote & Order |  | 504,-1579 139x40
+A |  | el-link el-link--primary | 44 |  | 147,-1496 18x20
+A |  | el-link el-link--primary | 44 |  | 290,-1496 18x20
+I |  | el-icon-arrow-down ml-4 rotate-90 |  |  | 1145,-1492 14x14
+BUTTON |  | el-button upload-button ml-30 el-button--default is-plain | Upload BOM/CPL |  | 1189,-1500 147x30
+LABEL |  | el-checkbox is-checked |  |  | 1257,109 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,115 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 1321,112 16x16
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 833,-1358 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-1361 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-1356 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-1308 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-1311 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-1306 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-1258 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-1261 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-1256 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 833,-1208 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-1211 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-1206 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-1158 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-1161 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-1156 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-1108 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-1111 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-1106 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-1058 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-1061 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-1056 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-1008 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-1011 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-1006 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-958 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-961 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-956 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 838,-908 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-911 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-906 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 832,-858 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-861 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-856 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 832,-808 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-811 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-806 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 838,-758 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-761 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-756 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 839,-708 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-711 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-706 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 833,-658 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-661 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-656 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 839,-608 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-611 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-606 0x0
+I |  | el-icon-warning-outline text-[#FFBF00] text-16 el-popover__r |  |  | 683,-568 16x16
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 832,-558 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-561 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-556 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 832,-508 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-511 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-506 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 832,-458 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-461 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-456 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-408 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-411 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-406 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-358 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-361 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-356 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 839,-308 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-311 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-306 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 839,-258 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-261 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-256 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-208 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-211 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-206 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-158 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-161 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-156 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-108 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-111 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-106 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-58 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-61 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-56 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,-8 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,-11 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,-6 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,42 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,39 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,44 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,92 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,89 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,94 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,142 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,139 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,144 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,192 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,189 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,194 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,242 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,239 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,244 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,292 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,289 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,294 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,342 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,339 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,344 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 841,392 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,389 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,394 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 838,442 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,439 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,444 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 832,492 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,489 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,494 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 832,542 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,539 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,544 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 833,592 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,589 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,594 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 832,642 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,639 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,644 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 832,692 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,689 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,694 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 832,742 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,739 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,744 0x0
+I |  | iconfont icon-question_mark cursor-pointer text-C6C9CD hover |  |  | 833,792 16x16
+LABEL |  | el-checkbox is-checked |  |  | 1257,789 14x23
+INPUT |  | el-checkbox__original |  |  | 1271,794 0x0
+BUTTON |  | el-button p-0 text-primary border-[#dbdbdb] min-w-[100px] h- | + Add Part |  | 20,836 100x34
+BUTTON |  | el-button next-button uppercase el-button--primary is-round | NEXT |  | 1204,910 196x40
+I |  | iconfont text-20 mr-4 icon-chat |  |  | 20,1040 20x29
+A |  | no-underline flex | Email Us > |  | 609,1040 232x34
+I |  | iconfont text-24 mr-4 icon-messagenv |  |  | 609,1040 24x34
+I |  | iconfont icon-email mx-[-1px] select-none |  |  | 752,1089 16x16
+A |  | no-underline flex | Help Center > |  | 1152,1040 228x34
+I |  | iconfont text-24 mr-4 icon-a-Group265 |  |  | 1152,1040 24x34
+A |  | text-white no-underline hover:underline cursor-pointer opaci | FR-4 PCBs |  | 20,1247 72x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Flexible PCBs |  | 20,1281 90x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Metal Core PCBs |  | 20,1315 112x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | High-Frequency PCBs |  | 20,1349 147x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | PCBA Service |  | 20,1383 92x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | PCB Layout |  | 20,1417 77x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | SMT Stencil |  | 20,1451 79x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Flex Heater |  | 20,1485 76x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Help Center |  | 283,1247 79x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Contact Us |  | 283,1281 74x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Community |  | 283,1315 76x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Shipping Guide |  | 283,1349 101x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Payment Methods |  | 283,1383 120x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | How to Order |  | 283,1417 88x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | How to Track |  | 283,1451 88x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | After-Sales Service |  | 283,1485 128x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Blog |  | 283,1519 30x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | About Us |  | 527,1247 61x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Quality Assurance |  | 527,1281 121x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | How We Work |  | 527,1315 94x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Certifications |  | 527,1349 88x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Security |  | 527,1383 55x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Environment |  | 527,1417 83x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCAPI |  | 527,1451 48x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | News |  | 527,1485 37x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Cooperation |  | 527,1519 82x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | EasyEDA |  | 764,1247 59x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCPCB |  | 764,1281 54x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCDFM |  | 764,1315 57x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | LCSC |  | 764,1349 37x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | OSHWLAB |  | 764,1383 71x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLC3DP |  | 956,1247 53x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCCNC |  | 956,1281 57x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCMC |  | 956,1315 49x17
+I |  | iconfont text-white text-[35px] icon-logo |  |  | 1152,1209 159x36
+A |  | no-underline flex w-[108px] mr-20 | Windows |  | 1152,1324 108x33
+I |  | text-16 iconfont icon-Windows |  |  | 1163,1329 16x23
+A |  | no-underline flex w-80 | MAC |  | 1280,1324 80x33
+I |  | text-16 iconfont icon-MAC |  |  | 1291,1329 16x23
+A |  | no-underline flex w-[108px] mr-20 | Android |  | 1152,1372 108x33
+I |  | text-16 iconfont icon-android |  |  | 1163,1377 16x23
+A |  | no-underline flex w-80 | IOS |  | 1280,1372 80x33
+I |  | text-16 iconfont icon-ios |  |  | 1291,1377 16x23
+A |  | no-underline |  |  | 1152,1481 28x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1152,1470 28x29
+A |  | no-underline |  |  | 1180,1481 40x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1192,1470 28x29
+A |  | no-underline |  |  | 1220,1481 40x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1232,1470 28x29
+A |  | no-underline |  |  | 1260,1481 40x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1272,1470 28x29
+A |  | no-underline |  |  | 1300,1481 40x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1312,1470 28x29
+A |  | no-underline |  |  | 1340,1481 40x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1352,1470 28x29
+A |  | text-999999 no-underline hover:underline | Privacy Policy |  | 526,1603 79x17
+A |  | text-999999 no-underline hover:underline | Terms & Conditions |  | 635,1603 111x17
+A |  | text-999999 no-underline hover:underline | Cookies Policy |  | 776,1603 83x17
+A |  | text-999999 no-underline hover:underline | Do Not Sell or Share My Personal Information |  | 889,1603 256x17

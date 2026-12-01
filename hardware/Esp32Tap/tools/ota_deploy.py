@@ -270,6 +270,22 @@ class Device:
             return st, {"raw": data.decode(errors="replace")}
 
 
+RELAY_HINT = (
+    " (hold-at-0 keeps the relay closed; press a console button to release "
+    "to proxy or reset the board, then retry)"
+)
+
+
+def _refusal_hint(reason: str) -> str:
+    return RELAY_HINT if "relay" in reason.lower() else ""
+
+
+def _format_restart_refusal(status: dict) -> str:
+    reason = str(status["refusal"])
+    slot = f" ({status['slot']})" if status.get("slot") else ""
+    return f"the device did not restart{slot}: {reason}{_refusal_hint(reason)}"
+
+
 def belt_state(dev: Device) -> str | None:
     """Why the device must not be updated now, or None. deploy.sh's rule."""
     st, s = dev.json("GET", "/api/status", auth=False)
@@ -282,6 +298,8 @@ def belt_state(dev: Device) -> str | None:
     st, p = dev.json("GET", "/api/program", auth=False)
     if st == 200 and p.get("running"):
         return "a program is running"
+    if s.get("relay") is True:
+        return f"the relay is engaged{RELAY_HINT}"
     return None
 
 
@@ -327,7 +345,9 @@ def restore(dev: Device, doc: dict) -> dict[str, int]:
     return counts
 
 
-def upload(dev: Device, image: Image, progress=print) -> dict:
+def upload(dev: Device, image: Image, progress=None) -> dict:
+    if progress is None:
+        progress = lambda m: print(m, flush=True)
     size = len(image.data)
     st, body = dev.json("POST", f"/api/ota?op=begin&size={size}")
     if st != 200:
@@ -358,11 +378,29 @@ def upload(dev: Device, image: Image, progress=print) -> dict:
         if s.get("state") != "receiving" or failures > 5:
             raise DeployError(f"chunk at {offset} refused ({st}): {body.get('error', body)}")
         offset = int(s["received"])
-    st, body = dev.json("POST", "/api/ota?op=commit")
+    if last_report < size:
+        progress("  100%")
+    try:
+        st, body = dev.json("POST", "/api/ota?op=commit")
+    except (http.client.HTTPException, OSError) as e:
+        # The commit answer can be lost if the device restarted immediately or
+        # the link blipped after staging/refusing; inspect /api/ota once so a
+        # recorded refusal surfaces immediately instead of crashing or hanging.
+        dev.close()
+        try:
+            s = ota_status(dev)
+        except (http.client.HTTPException, OSError):
+            return {"ok": True, "restarting": True}
+        if s.get("build") != image.build and s.get("refusal"):
+            raise DeployError(_format_restart_refusal(s)) from None
+        if s.get("build") == image.build or s.get("state") == "staged":
+            return {"ok": True, "restarting": True}
+        raise DeployError(f"commit failed: {e}") from None
     # 202: the device restarts after answering, and may still refuse to (the
     # poll in wait_for_build reports that outcome).
     if st not in (200, 202):
-        raise DeployError(f"commit refused ({st}): {body.get('error', body)}")
+        err = body.get("error", body)
+        raise DeployError(f"commit refused ({st}): {err}{_refusal_hint(str(err))}")
     return body
 
 
@@ -381,10 +419,14 @@ def wait_for_build(dev: Device, build: str, old: str, timeout: float = REBOOT_TI
         last = s
         if s.get("build") == build and s.get("confirmed"):
             return s
-        if s.get("build") == old and s.get("rolled_back"):
+        # Check any restart refusal BEFORE rolled_back and regardless of state:
+        # a prior rolled_back slot persists in otadata, and commit/restart_into
+        # can record refusal under either 'staged' or 'receiving'.
+        if s.get("build") != build and s.get("refusal"):
+            raise DeployError(_format_restart_refusal(s))
+        # After an actual reboot+rollback, RAM upload state resets to 'idle'.
+        if s.get("build") == old and s.get("state") == "idle" and s.get("rolled_back"):
             raise DeployError(f"the new image was rolled back; the device runs the old build again: {s}")
-        if s.get("build") == old and s.get("state") == "staged" and s.get("refusal"):
-            raise DeployError(f"the device did not restart: {s['refusal']}")
     raise DeployError(f"the device did not come back on build {build[:16]} within {timeout:.0f} s (last: {last})")
 
 
@@ -398,20 +440,20 @@ def deploy(dev: Device, image: Image, backup_dir: Path | None, allow_test_image:
         raise DeployError(f"refusing to update: {why}")
     before = ota_status(dev)
     if before.get("build") == image.build:
-        print(f"the device already runs build {image.build[:16]}")
+        print(f"the device already runs build {image.build[:16]}", flush=True)
         return before
     if backup_dir is not None:
         out = backup_dir / f"esp32tap-{before['build'][:12]}-{time.strftime('%Y%m%d-%H%M%S')}.json"
         doc = take_backup(dev, out)
         n = sum(len(doc.get(k, [])) for k in ("history", "workouts", "runs"))
-        print(f"backed up {n} records to {out}")
+        print(f"backed up {n} records to {out}", flush=True)
     why = belt_state(dev)
     if why:
         raise DeployError(f"refusing to update: {why}")
     upload(dev, image)
-    print(f"committed; waiting for build {image.build[:16]}")
+    print(f"committed; waiting for build {image.build[:16]}", flush=True)
     after = wait_for_build(dev, image.build, before["build"])
-    print(f"running build {image.build[:16]} in {after.get('running')}, confirmed")
+    print(f"running build {image.build[:16]} in {after.get('running')}, confirmed", flush=True)
     return after
 
 
@@ -448,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{sum(len(doc.get(k, [])) for k in ('history', 'workouts', 'runs'))} records -> {out}")
         elif args.cmd == "restore":
             print(restore(dev, json.loads(args.file.read_text())))
-    except (DeployError, socket.timeout, ConnectionError) as e:
+    except (DeployError, http.client.HTTPException, socket.timeout, ConnectionError) as e:
         print(f"ota_deploy: {e}", file=sys.stderr)
         return 1
     return 0

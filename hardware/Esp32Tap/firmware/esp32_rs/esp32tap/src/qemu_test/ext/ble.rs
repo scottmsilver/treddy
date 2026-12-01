@@ -35,6 +35,9 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             "hrm_cmd" => hrm_cmd(),
             "hrm_state" => hrm_state(),
             "ble_data" => ble_data(),
+            "ble_adv_sim" => ble_adv_sim(args),
+            "ble_adv_start" => ble_adv_start(),
+            "ble_adv_state" => ble_adv_state(),
             _ => return false,
         }
         true
@@ -134,4 +137,56 @@ fn ble_data() {
     let speed = u16::from_le_bytes([d[2], d[3]]);
     let incline = i16::from_le_bytes([d[7], d[8]]);
     qt!("QTOK ble_data speed={} incline={}", speed, incline);
+}
+
+/// `QT ble_adv_sim <fail_count> <rc> [keep]` — simulate `fail_count` failed
+/// FTMS advertising starts returning `rc` (e.g. 519 = HCI 0x07, 2 = EALREADY),
+/// then success. Pass `keep` to preserve pending retry state.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_adv_sim(args: &str) {
+    let mut it = args.split_whitespace();
+    let (Some(n), Some(rc)) = (it.next().and_then(|s| s.parse::<u32>().ok()), it.next().and_then(|s| s.parse::<i32>().ok())) else {
+        qt!("QTERR ble_adv_sim_args");
+        return;
+    };
+    let keep = match it.next() {
+        None => false,
+        Some("keep") => true,
+        Some(_) => {
+            qt!("QTERR ble_adv_sim_args");
+            return;
+        }
+    };
+    crate::ble::ftms::test_adv_sim(n, rc, keep);
+    qt!("QTOK ble_adv_sim fail_count={} rc={} keep={}", n, rc, u8::from(keep));
+}
+
+/// `QT ble_adv_start` — invoke `ble::ftms::start_advertising()` and report state.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_adv_start() {
+    crate::ble::ftms::start_advertising();
+    let (attempts, ok, pending, failures) = crate::ble::ftms::test_adv_state();
+    qt!(
+        "QTOK ble_adv_start attempts={} ok={} pending={} failures={}",
+        attempts,
+        ok,
+        u8::from(pending),
+        failures
+    );
+}
+
+/// `QT ble_adv_state` — report simulated FTMS advertising attempts and retry state.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_adv_state() {
+    let (attempts, ok, pending, failures) = crate::ble::ftms::test_adv_state();
+    qt!(
+        "QTOK ble_adv_state attempts={} ok={} pending={} failures={}",
+        attempts,
+        ok,
+        u8::from(pending),
+        failures
+    );
 }

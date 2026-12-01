@@ -140,6 +140,25 @@ pub fn apply_program_entry(
     Ok(accepted)
 }
 
+/// Sub-tick sleep slice for the 1 s executor cadence (precor-9_3x-1syw).
+///
+/// `CONFIG_ESP_TASK_WDT_TIMEOUT_S = 2` (2,000 ms) with `PANIC=y`, and a panic
+/// here drops the relay mid-run. Sleeping a full `EXECUTOR_TICK_MS` (1,000 ms)
+/// between WDT feeds burns half the watchdog budget before the tick even wakes
+/// — on Board 1, `interval_exec` hit `task_wdt` 1,999 ms after its prior feed.
+/// Slicing the 1 s wait into two 500 ms sleeps and feeding the WDT before each
+/// slice AND again right after the wait completes (matching `net/session.rs`)
+/// preserves the exact 1 s executor cadence and 2 s stall-detection bound while
+/// giving both wake scheduling (>= 1,500 ms) and post-wake tick work (2,000 ms)
+/// real headroom.
+const WDT_SLEEP_SLICE_MS: u32 = 500;
+const WDT_SLEEP_SLICES: u32 = EXECUTOR_TICK_MS / WDT_SLEEP_SLICE_MS;
+
+const _: () = assert!(WDT_SLEEP_SLICE_MS > 0);
+const _: () = assert!(WDT_SLEEP_SLICE_MS <= EXECUTOR_TICK_MS / 2);
+const _: () = assert!(EXECUTOR_TICK_MS % WDT_SLEEP_SLICE_MS == 0);
+const _: () = assert!(crate::tasks::ms_to_ticks(WDT_SLEEP_SLICE_MS) > 0);
+
 pub fn run(ctx: &'static FirmwareContext) -> ! {
     if !wdt::subscribe_current_task() {
         wdt::abort(c"interval_exec: task WDT subscribe failed");
@@ -154,8 +173,14 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
     let mut was_running = false;
 
     loop {
+        for _ in 0..WDT_SLEEP_SLICES {
+            wdt::feed();
+            delay_ms(WDT_SLEEP_SLICE_MS);
+        }
+        // FED AGAIN AFTER THE DELAY, matching `net/session.rs`: the full 2 s
+        // watchdog budget belongs to tick work (`ctx.program`, `ctx.guarded`,
+        // and the 5 s heartbeat log), not to the sleep that precedes it.
         wdt::feed();
-        delay_ms(EXECUTOR_TICK_MS);
         seconds = seconds.wrapping_add(1);
 
         #[cfg(feature = "qemu-test")]

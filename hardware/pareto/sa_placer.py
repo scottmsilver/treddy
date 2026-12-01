@@ -211,6 +211,7 @@ class _PartModel:
     states: list[tuple[float, int, str, tuple[float, float, float, float], list[tuple[float, float, float, float]], dict[str, tuple[float, float]]]]
     hard_halo: float = 0.0
     is_fid: bool = False
+    is_th_mov: bool = False
 
 
 @dataclass
@@ -324,11 +325,11 @@ def _prepare_parts_and_nets(
 
     mov_refs = [
         ref for ref, part in comps.items()
-        if ref not in ("J1", "J2") and ref not in tp_set and ref not in design.dnp and part[3]
+        if ref not in ("J1", "J2") and ref not in tp_set and ref not in design.dnp and (part[3] or ref == "J_PROG")
     ]
-    # Order J3, K1, U1, then largest area first
+    # Order J3/J_PROG, K1/K2, U1, then largest area first
     def _sort_key(r: str) -> tuple[int, float, str]:
-        if r == "J3":
+        if r in ("J3", "J_PROG"):
             return (0, 0.0, r)
         if r in ("K1", "K2", "U1"):
             return (1, -len(comps[r][7]), r)
@@ -347,12 +348,13 @@ def _prepare_parts_and_nets(
         _val, lib, fp_name = comps[ref][:3]
         npins = len(comps[ref][7])
         is_j3 = ref == "J3"
+        is_th_mov = ref in ("J3", "J_PROG")
         is_u1 = ref == "U1"
-        is_multi_ic = npins >= 4 and not is_j3
+        is_multi_ic = npins >= 4 and not is_th_mov
         if is_u1:
             hard_halo = (0.30 if spec.pofv else 0.42) * halo_scale
             halo = (0.50 if spec.pofv else 0.75) * halo_scale
-        elif npins >= 5 and not is_j3:
+        elif npins >= 5 and not is_th_mov:
             hard_halo = (0.16 if spec.pofv else 0.24) * halo_scale
             halo = (0.30 if spec.pofv else 0.45) * halo_scale
         else:
@@ -363,6 +365,9 @@ def _prepare_parts_and_nets(
         if is_j3:
             rot_cands: tuple[float, ...] = (0.0,)
             side_cands: tuple[str, ...] = ("F",)
+        elif ref == "J_PROG":
+            rot_cands = (0.0, 90.0, 180.0, 270.0)
+            side_cands = ("F",)
         else:
             rot_cands = (0.0, 90.0, 180.0, 270.0)
             side_cands = sides_allowed
@@ -403,6 +408,7 @@ def _prepare_parts_and_nets(
                 escape_halo=halo,
                 hard_halo=hard_halo,
                 states=valid_states,
+                is_th_mov=is_th_mov,
             )
         )
 
@@ -503,9 +509,10 @@ def verify_placement_legal(
     raw_boxes_by_side: dict[str, list[tuple[str, tuple[float, float, float, float]]]] = {"F": [], "B": []}
     j3_th_boxes: list[tuple[float, float, float, float]] = []
 
-    if "J3" in place_res.place:
-        jx, jy, jrot, js = place_res.place["J3"]
-        jc, _, jth, _ = footprint_geom(comps["J3"][1], comps["J3"][2], jrot, js)
+    th_ref = "J3" if "J3" in place_res.place else ("J_PROG" if "J_PROG" in place_res.place else None)
+    if th_ref is not None:
+        jx, jy, jrot, js = place_res.place[th_ref]
+        jc, _, jth, _ = footprint_geom(comps[th_ref][1], comps[th_ref][2], jrot, js)
         j3_th_boxes = [_shift_box(tb, jx, jy, 0.35) for tb in jth]
 
     for ref, (x, y, rot, side) in place_res.place.items():
@@ -526,12 +533,6 @@ def verify_placement_legal(
                 violations.append(f"J3 out of X bounds: {raw_box}")
             if abs(y - fenv.j3_y) > 0.05:
                 violations.append(f"J3 Y drifted: {y} != {fenv.j3_y}")
-            # J3 TH pegs vs J1/J2 TH keepouts
-            for jt in j3_th_boxes:
-                for kb in fenv.thru_both:
-                    if _boxes_overlap(jt, kb):
-                        violations.append(f"J3 TH peg overlaps fixed TH/via keepout {jt} vs {kb}")
-                        break
         elif ref not in tp_set:
             if (
                 raw_box[0] < EDGE_CLEARANCE - 1e-4
@@ -565,14 +566,20 @@ def verify_placement_legal(
                 if _boxes_overlap(raw_box, bk):
                     violations.append(f"{ref} overlaps 4L B.Cu spine/feeder keepout")
                     break
-        if ref != "J3":
+        if ref == th_ref:
+            for jt in j3_th_boxes:
+                for kb in fenv.thru_both:
+                    if _boxes_overlap(jt, kb):
+                        violations.append(f"{ref} TH peg overlaps fixed TH/via keepout {jt} vs {kb}")
+                        break
+        else:
             for kb in fenv.thru_both:
                 if _boxes_overlap(raw_box, kb):
                     violations.append(f"{ref} overlaps J1/J2 TH/via keepout")
                     break
             for jt in j3_th_boxes:
                 if _boxes_overlap(raw_box, jt):
-                    violations.append(f"{ref} overlaps J3 TH peg keepout")
+                    violations.append(f"{ref} overlaps {th_ref} TH peg keepout")
                     break
 
         for oref, obox in gap_boxes_by_side[side]:
@@ -649,6 +656,7 @@ def run_sa_single(
     half_gap = fenv.base_gap * 0.5
     n_nets = len(raw_nets)
     j3_idx = ref_to_idx.get("J3", -1)
+    th_idx = ref_to_idx.get("J3", ref_to_idx.get("J_PROG", -1))
     two_sided = spec.sides == "FB"
     four_layer = spec.copper_layers == 4
     n_slices = 12
@@ -764,7 +772,7 @@ def run_sa_single(
         gap_b = (rx0 - g_pad, ry0 - g_pad, rx1 + g_pad, ry1 + g_pad)
         eh = pm.escape_halo
         esc_b = (rx0 - eh, ry0 - eh, rx1 + eh, ry1 + eh) if eh > 0.0 else raw_b
-        th_b = [(tb[0] + x, tb[1] + y, tb[2] + x, tb[3] + y) for tb in thp] if pm.is_j3 else []
+        th_b = [(tb[0] + x, tb[1] + y, tb[2] + x, tb[3] + y) for tb in thp] if pm.is_th_mov else []
         return sidx, raw_b, gap_b, esc_b, th_b
 
     # Initialize positions according to init_mode ("warm", "cluster", or "random")
@@ -876,10 +884,10 @@ def run_sa_single(
         sidx, raw_b, gap_b, esc_b, th_b = _compute_part_boxes(i, x, y, st_i)
         px[i], py[i], pst[i], pside[i] = x, y, st_i, sidx
         praw[i], pgap[i], pesc[i] = raw_b, gap_b, esc_b
-        if pm.is_j3:
+        if pm.is_th_mov:
             pj3_th = th_b
-            if j3_smd_local is not None:
-                pj3_smd = (j3_smd_local[0] + x, j3_smd_local[1] + y, j3_smd_local[2] + x, j3_smd_local[3] + y)
+        if pm.is_j3 and j3_smd_local is not None:
+            pj3_smd = (j3_smd_local[0] + x, j3_smd_local[1] + y, j3_smd_local[2] + x, j3_smd_local[3] + y)
 
     init_order = sorted(range(m), key=lambda i: 0 if models[i].is_j3 else (1 if models[i].is_u1 else (2 if models[i].ref in ("K1", "K2") else 3)))
     for i in init_order:
@@ -915,7 +923,7 @@ def run_sa_single(
                 for pb in j12_pad_f:
                     esc += _rect_ovl_area(raw_b, pb) * w_pad
 
-        if pm.is_j3:
+        if pm.is_th_mov:
             for jt in th_b:
                 for kb in thru_both:
                     ovl += _rect_ovl_area(jt, kb) * 2.0
@@ -958,14 +966,14 @@ def run_sa_single(
         else:
             if models[i].is_multi_ic and models[j].is_multi_ic:
                 esc += _rect_ovl_area(raw_i, praw[j]) * 2.5
-        if models[i].is_j3:
-            # J3's dynamic TH pegs must not hit part j
+        if models[i].is_th_mov:
+            # Dynamic TH pegs (J3 shell / J_PROG alignment holes) must not hit part j
             raw_j = praw[j]
             for jt in th_i:
                 ovl += _rect_ovl_area(jt, raw_j) * 2.0
             if j3_smd_i is not None and sj == 1 and models[j].is_multi_ic:
                 esc += _rect_ovl_area(j3_smd_i, raw_j) * (25.0 if models[j].is_u1 else 4.0)
-        elif models[j].is_j3:
+        elif models[j].is_th_mov:
             for jt in pj3_th:
                 ovl += _rect_ovl_area(raw_i, jt) * 2.0
             if pj3_smd is not None and sidx_i == 1 and models[i].is_multi_ic:
@@ -976,7 +984,7 @@ def run_sa_single(
     total_ovl = 0.0
     total_esc = 0.0
     for i in range(m):
-        ti = pj3_th if i == j3_idx else []
+        ti = pj3_th if i == th_idx else []
         si_smd = pj3_smd if i == j3_idx else None
         fo, fe = _fixed_ovl_and_esc_for(i, px[i], py[i], pside[i], praw[i], pgap[i], pesc[i], ti)
         total_ovl += fo
@@ -1074,10 +1082,10 @@ def run_sa_single(
     w_cong = 0.12
     w_esc_base = (0.45 if four_layer else 0.40) * esc_scale
 
-    # Index helper lists for swaps (exclude J3 and FIDs from circuit swaps)
-    non_j3_indices = [i for i in range(m) if i != j3_idx and not models[i].is_fid]
+    # Index helper lists for swaps (exclude J3/J_PROG and FIDs from circuit swaps)
+    non_j3_indices = [i for i in range(m) if i != th_idx and not models[i].is_fid]
     rot_indices = [i for i in non_j3_indices if len(models[i].states) > 1]
-    side_indices = [i for i in range(m) if i != j3_idx and two_sided and len(models[i].states) > 1] if two_sided else []
+    side_indices = [i for i in range(m) if i != th_idx and two_sided and len(models[i].states) > 1] if two_sided else []
 
     for step in range(steps):
         frac = step / max(1, steps - 1)
@@ -1102,7 +1110,7 @@ def run_sa_single(
             pm = models[i]
             old_x, old_y, old_st = px[i], py[i], pst[i]
             old_sidx, old_raw, old_gap, old_esc = pside[i], praw[i], pgap[i], pesc[i]
-            old_j3_th = pj3_th if pm.is_j3 else []
+            old_j3_th = pj3_th if pm.is_th_mov else []
 
             new_st = old_st
             x0, x1, y0, y1 = state_bounds[i][new_st]
@@ -1189,6 +1197,7 @@ def run_sa_single(
             nrx0, nry0, nrx1, nry1 = new_raw
             i_halo = pm.escape_halo > 0.0
             i_j3 = pm.is_j3
+            i_thm = pm.is_th_mov
             i_mic = pm.is_multi_ic
             i_u1 = pm.is_u1
             oex0, oey0, oex1, oey1 = old_esc
@@ -1242,22 +1251,22 @@ def run_sa_single(
                                 n_esc += ex * ey * 4.0
                 elif i_mic and mj.is_multi_ic:
                     n_esc += _rect_ovl_area(new_raw, praw[j]) * 2.5
-                if i_j3:
+                if i_thm:
                     for jt in old_j3_th:
                         o_ovl += _rect_ovl_area(jt, praw[j]) * 2.0
                     for jt in new_j3_th:
                         n_ovl += _rect_ovl_area(jt, praw[j]) * 2.0
-                    if sj == 1 and mj.is_multi_ic:
+                    if i_j3 and sj == 1 and mj.is_multi_ic:
                         w_jm = 25.0 if mj.is_u1 else 4.0
                         if old_j3_smd is not None:
                             o_esc += _rect_ovl_area(old_j3_smd, praw[j]) * w_jm
                         if new_j3_smd is not None:
                             n_esc += _rect_ovl_area(new_j3_smd, praw[j]) * w_jm
-                elif mj.is_j3:
+                elif mj.is_th_mov:
                     for jt in pj3_th:
                         o_ovl += _rect_ovl_area(old_raw, jt) * 2.0
                         n_ovl += _rect_ovl_area(new_raw, jt) * 2.0
-                    if pj3_smd is not None and i_mic:
+                    if mj.is_j3 and pj3_smd is not None and i_mic:
                         w_im = 25.0 if i_u1 else 4.0
                         if old_sidx == 1:
                             o_esc += _rect_ovl_area(old_raw, pj3_smd) * w_im
@@ -1270,8 +1279,9 @@ def run_sa_single(
             # Temporarily commit coords for affected net eval
             px[i], py[i], pst[i], pside[i] = nx, ny, new_st, new_sidx
             praw[i], pgap[i], pesc[i] = new_raw, new_gap, new_esc
-            if pm.is_j3:
+            if pm.is_th_mov:
                 pj3_th = new_j3_th
+            if pm.is_j3:
                 pj3_smd = new_j3_smd
 
             inet = part_nets[i]
@@ -1286,7 +1296,7 @@ def run_sa_single(
                 net_x1[n_idx] = nx1
 
             new_hpwl = total_hpwl + d_hpwl
-            new_cong = _eval_congestion() if (pm.is_j3 or pm.npins >= 4 or (step & 3) == 0) else total_cong
+            new_cong = _eval_congestion() if (pm.is_th_mov or pm.npins >= 4 or (step & 3) == 0) else total_cong
 
             new_e = w_ovl * new_ovl + w_hpwl * new_hpwl + w_cong * new_cong + w_esc * new_esc_tot
             de = new_e - cur_e
@@ -1299,8 +1309,9 @@ def run_sa_single(
                 # Rollback
                 px[i], py[i], pst[i], pside[i] = old_x, old_y, old_st, old_sidx
                 praw[i], pgap[i], pesc[i] = old_raw, old_gap, old_esc
-                if pm.is_j3:
+                if pm.is_th_mov:
                     pj3_th = old_j3_th
+                if pm.is_j3:
                     pj3_smd = old_j3_smd
                 for n_idx, ohp, ox0, ox1 in saved_nets:
                     net_hpwl[n_idx] = ohp
@@ -1419,7 +1430,7 @@ def run_sa_single(
         py[i] = round(min(y1, max(y0, round(py[i] * 20.0) / 20.0)), 3)
         sidx, raw_b, gap_b, esc_b, th_b = _compute_part_boxes(i, px[i], py[i], pst[i])
         pside[i], praw[i], pgap[i], pesc[i] = sidx, raw_b, gap_b, esc_b
-        if models[i].is_j3:
+        if models[i].is_th_mov:
             pj3_th = th_b
 
     # Recompute metrics & run greedy spiral overlap resolution if needed
@@ -1445,7 +1456,7 @@ def run_sa_single(
                 for cb in b_ic_corners:
                     if _boxes_overlap(raw_b, cb):
                         return True
-        if pm.is_j3:
+        if pm.is_th_mov:
             for jt in th_b:
                 for kb in thru_both:
                     if _boxes_overlap(jt, kb):
@@ -1454,7 +1465,7 @@ def run_sa_single(
             for kb in thru_both:
                 if _boxes_overlap(raw_b, kb):
                     return True
-            if j3_idx in active_set:
+            if th_idx in active_set:
                 for jt in pj3_th:
                     if _boxes_overlap(raw_b, jt):
                         return True
@@ -1465,17 +1476,17 @@ def run_sa_single(
                 other_box = _shift_box(praw[oidx], 0.0, 0.0, half_gap) if relax_halo else pgap[oidx]
                 if _boxes_overlap(chk_gap_b, other_box):
                     return True
-            if pm.is_j3:
+            if pm.is_th_mov:
                 for jt in th_b:
                     if _boxes_overlap(jt, praw[oidx]):
                         return True
         return False
 
-    # Commit J3, macros, FID1..FID3, then small 2-pin passives last so tiny passives never starve fiducials
+    # Commit J3/J_PROG, macros, FID1..FID3, then small 2-pin passives last so tiny passives never starve fiducials
     order = sorted(
         range(m),
         key=lambda idx: (
-            0 if models[idx].is_j3 else (1 if models[idx].npins >= 4 else (2 if models[idx].is_fid else 3)),
+            0 if models[idx].is_th_mov else (1 if models[idx].npins >= 4 else (2 if models[idx].is_fid else 3)),
             -(praw[idx][2] - praw[idx][0]) * (praw[idx][3] - praw[idx][1]),
         ),
     )
@@ -1507,7 +1518,7 @@ def run_sa_single(
                     px[idx], py[idx], pst[idx] = tx, ty, st_cand
                     sidx, raw_b, gap_b, esc_b, th_b = _compute_part_boxes(idx, tx, ty, st_cand)
                     pside[idx], praw[idx], pgap[idx], pesc[idx] = sidx, raw_b, gap_b, esc_b
-                    if pm.is_j3:
+                    if pm.is_th_mov:
                         pj3_th = th_b
                     resolved = True
                     break
@@ -1515,7 +1526,7 @@ def run_sa_single(
                 break
         if not resolved:
             # Global fallback grid search: first enforce hard_halo, then relax to strict base_gap if needed
-            gstep = 0.20 if (pm.is_fid or pm.is_j3) else 0.35
+            gstep = 0.20 if (pm.is_fid or pm.is_th_mov) else 0.35
             for relax_h, step_try in ((False, gstep), (True, 0.25)):
                 for st_cand in st_try_order:
                     bx0, bx1, by0, by1 = state_bounds[idx][st_cand]
@@ -1529,7 +1540,7 @@ def run_sa_single(
                             if relax_h:
                                 gap_b = _shift_box(raw_b, 0.0, 0.0, half_gap)
                             pside[idx], praw[idx], pgap[idx], pesc[idx] = sidx, raw_b, gap_b, esc_b
-                            if pm.is_j3:
+                            if pm.is_th_mov:
                                 pj3_th = th_b
                             resolved = True
                             break
@@ -1560,7 +1571,7 @@ def run_sa_single(
     final_cong = _eval_congestion()
     final_esc = 0.0
     for i in range(m):
-        ti = pj3_th if i == j3_idx else []
+        ti = pj3_th if i == th_idx else []
         si_smd = pj3_smd if i == j3_idx else None
         _fo, fe = _fixed_ovl_and_esc_for(i, px[i], py[i], pside[i], praw[i], pgap[i], pesc[i], ti)
         final_esc += fe

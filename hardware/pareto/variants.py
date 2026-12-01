@@ -141,6 +141,8 @@ class VariantSpec:
     thickness_mm: float = 1.6
     inner_cu_um: float = 15.2
     compact_bom: bool = False
+    ultra_compact: bool = False
+    pogo_prog: bool = False
     notes: str = ""
 
 
@@ -229,6 +231,40 @@ VARIANTS: dict[str, VariantSpec] = {
         copper_layers=6, sides="FB", pofv=True, jack_overhang=1.4, usbc_overhang=1.4,
         pcb_color="Green", finish="ENIG", thickness_mm=1.2, inner_cu_um=30.0,
         notes="Shortest possible board with 6L POFV + S3 QFN-56 + PhotoMOS",
+    ),
+    "qfn_s3_ssr_pogo_4l": VariantSpec(
+        name="qfn_s3_ssr_pogo_4l",
+        title="4L 1-Side S3FN8 + SSOP-4 SSR + Ultra-Compact + Tag-Connect Pogo",
+        mcu_mode="s3_qfn56", relay_mode="ssr", basic_bom=True, compact_bom=True,
+        ultra_compact=True, pogo_prog=True,
+        copper_layers=4, sides="F", pofv=False, jack_overhang=1.4, usbc_overhang=0.0,
+        notes="Drops USB-C + ESD + VBUS detect + buttons for TC2030-IDC-NL pogo pads + miniature SSR/XTAL/RF (~38-44mm target on 4L Economic)",
+    ),
+    "qfn_s3_ssr_pogo_4l_2side": VariantSpec(
+        name="qfn_s3_ssr_pogo_4l_2side",
+        title="4L 2-Side S3FN8 + SSOP-4 SSR + Ultra-Compact + Tag-Connect Pogo",
+        mcu_mode="s3_qfn56", relay_mode="ssr", basic_bom=True, compact_bom=True,
+        ultra_compact=True, pogo_prog=True,
+        copper_layers=4, sides="FB", pofv=False, jack_overhang=1.4, usbc_overhang=0.0,
+        notes="Two-sided 4L open-via + Tag-Connect pogo flashing + miniature passives pushing well below 40mm on 4L",
+    ),
+    "qfn_s3_ssr_pogo_6l": VariantSpec(
+        name="qfn_s3_ssr_pogo_6l",
+        title="6L POFV 2-Side S3FN8 + SSOP-4 SSR + Ultra-Compact + Tag-Connect Pogo",
+        mcu_mode="s3_qfn56", relay_mode="ssr", basic_bom=True, compact_bom=True,
+        ultra_compact=True, pogo_prog=True,
+        copper_layers=6, sides="FB", pofv=True, jack_overhang=1.4, usbc_overhang=0.0,
+        pcb_color="Green", finish="ENIG", thickness_mm=1.2, inner_cu_um=30.0,
+        notes="Ultra-short 6L POFV + S3FN8 + SSOP-4 SSR + TC2030 pogo pushing toward 30mm",
+    ),
+    "qfn_c3_ssr_pogo_6l": VariantSpec(
+        name="qfn_c3_ssr_pogo_6l",
+        title="6L POFV 2-Side ESP32-C3FH4 + SSOP-4 SSR + Ultra-Compact + Tag-Connect Pogo",
+        mcu_mode="c3_qfn32", relay_mode="ssr", basic_bom=True, compact_bom=True,
+        ultra_compact=True, pogo_prog=True,
+        copper_layers=6, sides="FB", pofv=True, jack_overhang=1.4, usbc_overhang=0.0,
+        pcb_color="Green", finish="ENIG", thickness_mm=1.2, inner_cu_um=30.0,
+        notes="6L POFV with QFN-32 C3FH4 (5x5mm) via-in-pad + SSOP-4 SSR + TC2030 pogo pushing absolute inline RJ45 floor",
     ),
 }
 
@@ -349,6 +385,23 @@ def build_variant(name: str) -> DesignData:
                 nets[n] = [("J3", "S1") if m == ("J3", "SH") else m for m in members]
             nc[:] = [("J3", "S1") if m == ("J3", "SH") else m for m in nc]
 
+    # 2c. Pogo programming option: drop USB-C, ESD, VBUS sense, SW1/SW2 -> TC2030-IDC-NL 6-pad bench flash
+    if spec.pogo_prog:
+        for r in ("J3", "U3", "Q2", "SW1", "SW2", "R4", "R5", "R15", "R16", "R29", "R30", "C11", "C13", "C14"):
+            _remove_ref(r)
+        for n in ("VBUS", "USB_DN", "USB_DP", "USB_DN_R", "USB_DP_R", "USB_DN_MCU", "USB_DP_MCU", "CC1", "CC2", "VBUS_PRESENT_N"):
+            nets.pop(n, None)
+        for r in [k for k in list(comps.keys()) if k.startswith("TP")]:
+            if not any(m[0] == r for ms in nets.values() for m in ms):
+                _remove_ref(r)
+        pins_tc = _pin_set("Connector", "Tag-Connect_TC2030-IDC-NL_2x03_P1.27mm_Vertical")
+        comps["J_PROG"] = (
+            "TC2030-IDC-NL", "Connector", "Tag-Connect_TC2030-IDC-NL_2x03_P1.27mm_Vertical",
+            "", "none", 0.0, "6-pad Tag-Connect pogo flash header (bare PCB pads)", pins_tc,
+        )
+        for pnum, net_name in (("1", "+3V3"), ("2", "U0TXD"), ("3", "U0RXD"), ("4", "EN"), ("5", "IO0"), ("6", "GND")):
+            nets.setdefault(net_name, []).append(("J_PROG", pnum))
+
     # 3. MCU swap (always preserve exact net names used by remaining parts)
     if spec.mcu_mode != "mini1u":
         old_u1_pins = {n: [m for m in ms if m[0] == "U1"] for n, ms in nets.items()}
@@ -400,10 +453,30 @@ def build_variant(name: str) -> DesignData:
             nets["RF_UFL"] = [("L2", "2"), ("J4", "1")]
             nets["GND"].append(("J4", "2"))
 
+    # 3b. Ultra-compact miniature package swaps (saves ~100 mm^2 on SSRs, XTAL, RF, passives, supervisor)
+    if spec.ultra_compact:
+        for kref in ("K1", "K2"):
+            if kref in comps:
+                _swap_part(kref, comps[kref][0], "OptoDevice", "Panasonic_APV-AQY_SSOP-4_4.45x2.65mm_P1.27mm", comps[kref][3], comps[kref][4])
+        if "X1" in comps:
+            _swap_part("X1", "40MHz-2016", "Crystal", "Crystal_SMD_2016-4Pin_2.0x1.6mm", "C9010", "Extended")
+        if "J4" in comps:
+            _swap_part("J4", "2450AT18A100", "RF_Antenna", "Johanson_2450AT18x100", "C5137195", "Extended")
+        if "F1" in comps:
+            _swap_part("F1", "0603L075", "Fuse", "Fuse_0603_1608Metric", "C182448", "Extended")
+        if "D1" in comps:
+            _swap_part("D1", "B5819WS", "Diode_SMD", "D_SOD-323", "C8598", "Basic")
+        if "D3" in comps:
+            _swap_part("D3", "SMF10A-SOD323", "Diode_SMD", "D_SOD-323", "C2689894", "Extended")
+        if "L1" in comps:
+            _swap_part("L1", "2.2uH-2012", "Inductor_SMD", "L_0805_2012Metric", "C408335", "Extended")
+        if "U4" in comps:
+            _swap_part("U4", "TPS3700-SC70", "Package_TO_SOT_SMD", "SOT-363_SC-70-6", "C527548", "Extended")
+
     tp_refs = sorted([r for r in comps if r.startswith("TP")], key=lambda s: int(s[2:]))
     # Filter clusters for parts actually present
     clusters = {
-        "W-UI": [r for r in ("LED1", "R11", "LED2", "R12", "SW1", "SW2") if r in comps],
+        "W-UI": [r for r in ("LED1", "R11", "LED2", "R12", "SW1", "SW2", "J_PROG") if r in comps],
         "W-RLY": [r for r in ("K2", "Q1", "Q3", "R9", "D4", "D8", "R10", "R24", "R25", "R26", "R34", "C23", "C22", "R35") if r in comps],
         "W-BUS": [r for r in ("U6", "R6", "R28", "D5", "U7", "D7", "C20", "C21", "R27", "R23", "R32", "R21", "R22") if r in comps],
         "W-USB": [r for r in ("U3", "Q2", "R15", "R16", "C13", "C14", "C11", "R30", "R4", "R5", "R29") if r in comps],

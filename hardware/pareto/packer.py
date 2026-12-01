@@ -223,24 +223,31 @@ def pack_variant(
     base_placed = dict(placed)
     base_thru = list(thru_hole_boxes)
 
-    j3_lib, j3_name = comps["J3"][1], comps["J3"][2]
+    has_j3 = "J3" in comps
     j3_y = round(board_w - 3.675 + spec.usbc_overhang, 3)
-    anchor_xs = [
-        round(16.2 - spec.jack_overhang + 6.95, 3),
-        round(board_l * 0.44, 3),
-        round(board_l - (16.2 - spec.jack_overhang) - 6.95, 3),
-    ]
-    # Deduplicate close anchors while preserving order:
-    anchors: list[float] = []
-    for ax in anchor_xs:
-        if all(abs(ax - bx) > 1.0 for bx in anchors):
-            anchors.append(ax)
+    if has_j3:
+        j3_lib, j3_name = comps["J3"][1], comps["J3"][2]
+        anchor_xs = [
+            round(16.2 - spec.jack_overhang + 6.95, 3),
+            round(board_l * 0.44, 3),
+            round(board_l - (16.2 - spec.jack_overhang) - 6.95, 3),
+        ]
+        # Deduplicate close anchors while preserving order:
+        anchors: list[float] = []
+        for ax in anchor_xs:
+            if all(abs(ax - bx) > 1.0 for bx in anchors):
+                anchors.append(ax)
+        fp_j3_tpl = pcbnew.FootprintLoad(str(variants.footprint_dir(j3_lib, j3_name)), j3_name)
+    else:
+        j3_lib = j3_name = ""
+        anchors = [round(board_l * 0.5, 3)]
+        fp_j3_tpl = None
 
     fixed_macro = {"J1", "J2", "J3", "K1", "U1"}
     tp_set = set(design_data.tp_refs)
     small_refs = [
         ref for ref, part in comps.items()
-        if ref not in fixed_macro and ref not in tp_set and ref not in design_data.dnp and part[3]
+        if ref not in fixed_macro and ref not in tp_set and ref not in design_data.dnp and (part[3] or ref == "J_PROG")
     ]
 
     def part_area(ref: str) -> float:
@@ -253,7 +260,6 @@ def pack_variant(
     u1_lib, u1_name = comps["U1"][1], comps["U1"][2]
     u1_side_order = ("B", "F") if spec.sides == "FB" else ("F",)
     u1_rots = (0, 90, 270, 180) if spec.mcu_mode in ("wroom1u", "wroom1") else (0, 90)
-    fp_j3_tpl = pcbnew.FootprintLoad(str(variants.footprint_dir(j3_lib, j3_name)), j3_name)
 
     last_fail_reason = "cannot place macros"
     best_result: PlacementResult | None = None
@@ -267,34 +273,37 @@ def pack_variant(
 
         # 2a. J3 (USB-C)
         j3_x = j3_target
-        j3_placed = False
-        for dx in range(0, int(board_l) + 1):
-            for sign in ((1,) if dx == 0 else (1, -1)):
-                cand_x = round(j3_target + sign * dx * 0.5, 3)
-                if fits(j3_lib, j3_name, cand_x, j3_y, 0, "F", 0.15)[0]:
-                    j3_x = cand_x
-                    j3_placed = True
+        if has_j3 and fp_j3_tpl is not None:
+            j3_placed = False
+            for dx in range(0, int(board_l) + 1):
+                for sign in ((1,) if dx == 0 else (1, -1)):
+                    cand_x = round(j3_target + sign * dx * 0.5, 3)
+                    if fits(j3_lib, j3_name, cand_x, j3_y, 0, "F", 0.15)[0]:
+                        j3_x = cand_x
+                        j3_placed = True
+                        break
+                if j3_placed:
                     break
-            if j3_placed:
-                break
-        if not j3_placed:
-            last_fail_reason = "cannot fit J3 USB-C"
-            continue
-        commit("J3", j3_lib, j3_name, j3_x, j3_y, 0, "F", 0.20)
-        fp_j3_tpl.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(j3_x), pcbnew.FromMM(j3_y)))
-        for p in fp_j3_tpl.Pads():
-            if p.GetDrillSize().x > 0:
-                pb = p.GetBoundingBox()
-                rbox = (_mm(pb.GetLeft()) - 0.35, _mm(pb.GetTop()) - 0.35, _mm(pb.GetRight()) + 0.35, _mm(pb.GetBottom()) + 0.35)
-                thru_hole_boxes.append(rbox)
-                if spec.sides == "FB":
-                    raw_crtyd["B"].append(rbox)
-                    occ["B"].append(rbox)
+            if not j3_placed:
+                last_fail_reason = "cannot fit J3 USB-C"
+                continue
+            commit("J3", j3_lib, j3_name, j3_x, j3_y, 0, "F", 0.20)
+            fp_j3_tpl.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(j3_x), pcbnew.FromMM(j3_y)))
+            for p in fp_j3_tpl.Pads():
+                if p.GetDrillSize().x > 0:
+                    pb = p.GetBoundingBox()
+                    rbox = (_mm(pb.GetLeft()) - 0.35, _mm(pb.GetTop()) - 0.35, _mm(pb.GetRight()) + 0.35, _mm(pb.GetBottom()) + 0.35)
+                    thru_hole_boxes.append(rbox)
+                    if spec.sides == "FB":
+                        raw_crtyd["B"].append(rbox)
+                        occ["B"].append(rbox)
+            j3_top = j3_y + footprint_metrics(j3_lib, j3_name, 0, "F")[0][1]
+        else:
+            j3_top = board_w - edge
 
         # 2b. K1 (Relay/SSR): behind J3 if width allows, else beside / B.Cu
         k1_c, _ = footprint_metrics(k1_lib, k1_name, k1_rot, "F")
         k1_h = k1_c[3] - k1_c[1]
-        j3_top = j3_y + footprint_metrics(j3_lib, j3_name, 0, "F")[0][1]
         k1_placed = False
         if j3_top - 0.35 - k1_h >= edge:
             ky = round(edge - k1_c[1] + 0.10, 3)

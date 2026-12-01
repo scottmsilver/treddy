@@ -1,0 +1,49 @@
+{
+  "id": "qfn_s3_ssr_pogo_6l_W16.2_L40.0",
+  "variant": "qfn_s3_ssr_pogo_6l",
+  "title": "6L POFV 2-Side S3FN8 + SSOP-4 SSR + Ultra-Compact + Tag-Connect Pogo",
+  "layers": 6,
+  "sides": "FB",
+  "pofv": true,
+  "width": 16.2,
+  "pack_min": 40.0,
+  "min_pass_length": 40.0,
+  "area_mm2": 648.0,
+  "status": "PASS",
+  "drc_violations": 0,
+  "drc_unconnected": 0,
+  "thermal_raw_c": 5.91,
+  "thermal_gnd_c": 2.32,
+  "thermal_via_1a_c": 2.2,
+  "thermal_via_2a_c": 10.61,
+  "utilization": 0.562,
+  "stage_times_s": {},
+  "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_pogo_6l_W16.2_L40.0/board.kicad_pcb",
+  "cliff": {
+    "board_l": 38.0,
+    "status": "FAIL_DRC",
+    "fail_reason": "SA 24-restarts failed DRC at 38.0x16.2 (24/24 legal)"
+  },
+  "cost": {
+    "pcba_tier": "Standard",
+    "extended_count": 16,
+    "qty_5": {
+      "total_usd": 308.89,
+      "per_board_usd": 61.78,
+      "bare_pcb_usd": 106.52,
+      "pcba_total_usd": 202.37,
+      "bom_parts_usd": 66.99,
+      "feeder_loading_fee_usd": 55.8
+    },
+    "qty_20": {
+      "total_usd": 455.9,
+      "per_board_usd": 22.79,
+      "bare_pcb_usd": 107.78,
+      "pcba_total_usd": 348.12,
+      "bom_parts_usd": 203.11,
+      "feeder_loading_fee_usd": 55.8
+    }
+  },
+  "evals": 0,
+  "elapsed_s": 0.0
+}

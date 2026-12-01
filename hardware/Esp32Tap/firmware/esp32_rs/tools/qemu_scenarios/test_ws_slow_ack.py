@@ -171,13 +171,22 @@ def test_every_writable_ws_is_pinged_every_push_under_slow_acks(qemu):
         )
         assert min(counts) >= 8, f"too few PINGs during {t_end - t_start:.1f}s window: {counts}"
 
-        # 2. The mute /ws was PINGed continuously and reaped on time.
+        # 2. The mute /ws was PINGed continuously and reaped on time (neither
+        #    prematurely nor outlasting the 15 s reap rule).
         assert mute_closed_at is not None, (
             f"mute /ws survived past {WS_UNHEARD_REAP_S + 8.0:.0f}s under slow pushes "
             f"(mute_pings={mute_pings})"
         )
+        assert mute_closed_at - t_start <= WS_UNHEARD_REAP_S + 4.0, (
+            f"mute /ws outlasted the reap window: closed after {mute_closed_at - t_start:.2f}s "
+            f"(bound {WS_UNHEARD_REAP_S + 4.0:.1f}s, reasons={reasons})"
+        )
         assert reasons and min(reasons) >= WS_UNHEARD_REAP_S * 1000, (
             f"mute /ws not reaped for silence: reasons={reasons}"
+        )
+        assert max(reasons) <= (WS_UNHEARD_REAP_S + 3.0) * 1000, (
+            f"mute /ws reaped too late under slow pushes: reasons={reasons} "
+            f"(upper bound {(WS_UNHEARD_REAP_S + 3.0) * 1000:.0f} ms)"
         )
         assert mute_pings >= 8, f"mute /ws was starved of PINGs before reap: mute_pings={mute_pings}"
 

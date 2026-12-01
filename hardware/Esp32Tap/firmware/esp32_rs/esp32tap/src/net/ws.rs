@@ -72,13 +72,23 @@ use std::sync::Mutex;
 /// array below, so it cannot be overflowed.
 const MAX_CLIENTS: usize = crate::net::http::MAX_SESSIONS;
 
-/// How long one push may occupy the single httpd worker.
+/// How long one push may occupy the single httpd worker for state/event data.
 ///
 /// NOT a per-send timeout — that is `send_wait_timeout`, and one blocked call
 /// can still consume a whole second of it. This bounds how many such calls a
-/// tick may make: after it, the rest of the frames are dropped and the socket
-/// that stalled is closed. The Stop button is behind this worker.
+/// tick may make: after it, the rest of the data frames are dropped (remaining
+/// writable sockets still get PING-only records within [`PING_BUDGET`]). The
+/// Stop button is behind this worker.
 const PUSH_BUDGET: Micros = Micros::from_millis(500);
+
+/// Total time one push may spend across `PushPlan::PingOnly` writes (bd cuc5).
+///
+/// Normally every remaining writable socket finishes a 2 B PING record in
+/// < 1 ms total (`POLLOUT` guarantees >= ~2.9 KB free in lwIP's send buffer).
+/// If lwIP/storm pressure ever makes a `PingOnly` send block on `EWOULDBLOCK`
+/// inside `http::bio_io`, this cap stops the stall after that one call so it
+/// cannot cascade serially across 7 sockets in front of Stop.
+const PING_BUDGET: Micros = Micros::from_millis(250);
 
 /// The running server, as an integer.
 ///
@@ -390,12 +400,13 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
     }
     let mut fds = [0; MAX_CLIENTS];
     let n = ws_clients(&mut fds);
-    // A DIFFERENT SOCKET GOES FIRST EACH PUSH. The budget below stops the push
-    // part-way, and a client never reached is never PINGed and so stops
-    // counting as the app (`any_live_client`); in a fixed order a slow first
-    // client could starve a healthy later one push after push.
+    // A DIFFERENT SOCKET GOES FIRST EACH PUSH. The data budget below stops
+    // state/event sends part-way while PING-only records still reach every
+    // remaining writable socket (within [`PING_BUDGET`], bd cuc5); rotating
+    // gives every client fair turns at data frames even when one is slow.
     fds[..n].rotate_left(PUSH_ROTATION.fetch_add(1, Ordering::Relaxed) as usize % n.max(1));
     let started = crate::CTX.clock.now();
+    let mut ping_elapsed_us: i64 = 0;
     // One heap buffer for the whole push, a record at a time, reserved
     // fallibly per socket below (bd xv60).
     let mut rec: Vec<u8> = Vec::new();
@@ -404,9 +415,12 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
         // NOT PINGs (bd cuc5). Every remaining writable socket still gets one
         // tiny PING-only record (non-blocking: POLLOUT guarantees >= ~2.9 KB
         // free in lwIP's send buffer, and a 2 B PING record needs no heap of
-        // its own), so responsive clients stay heard and mute clients cannot
-        // outlast the 11 s / 15 s rules.
+        // its own), capped in total by [`PING_BUDGET`] so an unexpected
+        // `EWOULDBLOCK` stall cannot cascade serially across remaining sockets.
         let data_budget = crate::CTX.clock.now() - started <= PUSH_BUDGET;
+        if !data_budget && ping_elapsed_us > PING_BUDGET.get() {
+            break;
+        }
         if !data_budget && rec.capacity() > 0 {
             // No more data records will go out this push; give the 2 KB buffer
             // back before checking `tls_write_fits` for PING-only writes.
@@ -419,6 +433,9 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
         match http::ws_push_plan(h, *fd, data_budget) {
             PushPlan::Send => {}
             PushPlan::PingOnly => {
+                if ping_elapsed_us > PING_BUDGET.get() {
+                    continue;
+                }
                 if !http::tls_write_fits() && rec.capacity() > 0 {
                     rec = Vec::new();
                 }
@@ -426,7 +443,11 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                     log_short(*fd, "no block for the write's buffer", PING_FRAME.len());
                     continue;
                 }
-                if !send_record(h, *fd, &PING_FRAME) {
+                let ping_began = crate::CTX.clock.now();
+                let ok = send_record(h, *fd, &PING_FRAME);
+                ping_elapsed_us = ping_elapsed_us
+                    .saturating_add((crate::CTX.clock.now() - ping_began).get().max(0));
+                if !ok {
                     http::ws_closed(h, *fd);
                     http::shutdown(*fd);
                 }

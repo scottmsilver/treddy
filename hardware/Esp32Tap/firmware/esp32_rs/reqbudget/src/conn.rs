@@ -450,10 +450,13 @@ pub const EVENTS: usize = 2;
 /// What a `/ws` push does with one socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PushPlan {
-    /// Push to it now.
+    /// Push data (with PING) now.
     Send,
-    /// Skip it this tick, without waiting: its buffer is full, or it is
-    /// backing off after a slow push.
+    /// Socket is writable, so send a PING-only record (no data, no wait):
+    /// either it is backing off after a slow push, or the push as a whole has
+    /// used its data budget (bd cuc5).
+    PingOnly,
+    /// Skip it this tick, without waiting: its send buffer is full.
     Skip,
     /// It has taken nothing for [`WS_STUCK_US`]: close it.
     Gone,
@@ -485,12 +488,6 @@ pub struct WsLiveness {
     seen: [u16; EVENTS],
 }
 
-/// [`WsLiveness::heard`]'s top two bits count PINGs sent since the peer was
-/// last heard ([`WsLiveness::pinged`]). Free for it: a microsecond uptime
-/// reaches bit 62 after ~146,000 years, and the struct gains no byte.
-const PINGS_SHIFT: u32 = 30;
-const PINGS_MASK: u32 = 0b11 << PINGS_SHIFT;
-
 /// `now` (microseconds) as a nonzero wrapping millisecond stamp.
 const fn stamp(now: i64) -> u32 {
     let ms = (now / 1000) as u32;
@@ -512,14 +509,9 @@ impl WsLiveness {
         WsLiveness { heard: [0; 2], stuck: 0, backoff: 0, seen: [0; EVENTS] }
     }
 
-    /// [`Self::heard`] as microseconds (0: never), without the PING count.
+    /// [`Self::heard`] as microseconds (0: never).
     const fn heard_us(&self) -> i64 {
-        (((self.heard[0] & !PINGS_MASK) as u64) << 32 | self.heard[1] as u64) as i64
-    }
-
-    /// PINGs sent since the peer was last heard, saturating at 3.
-    const fn pings(&self) -> u32 {
-        (self.heard[0] & PINGS_MASK) >> PINGS_SHIFT
+        ((self.heard[0] as u64) << 32 | self.heard[1] as u64) as i64
     }
 
     fn set_heard(&mut self, us: i64) {
@@ -587,32 +579,16 @@ impl WsLiveness {
         }
     }
 
-    /// A push's first record, which carries its PING, went out to this
-    /// socket. Counted until the peer is next heard.
-    pub fn pinged(&mut self) {
-        if self.is_open() && self.pings() < 3 {
-            self.heard[0] += 1 << PINGS_SHIFT;
-        }
-    }
-
-    /// How long this open WebSocket has been unheard, counted only once it
-    /// has left two PINGs unanswered; 0 otherwise. What the reaper and
-    /// admission judge (codex, integ-heap-ws): wxcs keeps slow /ws open, so
-    /// with several of them the one push budget can leave a socket unPINGed
-    /// for seconds, and silence nobody asked it to break proves nothing. One
-    /// PING may still have its PONG in flight; two, a push period apart,
-    /// cannot both.
-    pub const fn unanswered(&self, now: i64) -> i64 {
-        if self.is_open() && self.pings() >= 2 {
-            now - self.heard_us()
-        } else {
-            0
-        }
-    }
-
     /// What a push does with this socket at `now`, given whether it has room
-    /// (`writable`). Never waits: the caller polled.
-    pub fn push_plan(&mut self, now: i64, writable: bool) -> PushPlan {
+    /// (`writable`) and whether the push as a whole still has data-push budget
+    /// (`data_budget`). Never waits: the caller polled.
+    ///
+    /// Every writable socket gets at least [`PushPlan::PingOnly`] on every
+    /// push — even when backing off after a slow push or after an earlier slow
+    /// socket spent the 500 ms data budget (bd cuc5) — so responsive clients
+    /// stay heard at ~1 Hz and mute sockets cannot outlast the 11 s / 15 s
+    /// rules.
+    pub fn push_plan(&mut self, now: i64, writable: bool, data_budget: bool) -> PushPlan {
         if !writable {
             if self.stuck == 0 {
                 self.stuck = stamp(now);
@@ -621,9 +597,12 @@ impl WsLiveness {
         }
         self.stuck = 0;
         if self.backoff != 0 && since(now, self.backoff) < 0 {
-            return PushPlan::Skip;
+            return PushPlan::PingOnly;
         }
         self.backoff = 0;
+        if !data_budget {
+            return PushPlan::PingOnly;
+        }
         PushPlan::Send
     }
 
@@ -663,8 +642,8 @@ pub struct Session {
     /// The session has carried a Stop or a Pause (the app's stop lane): it is
     /// never closed to make room, only for age or doom (bd 2ge4).
     pub stop_lane: bool,
-    /// For a WebSocket, how long it has left PINGs unanswered
-    /// ([`WsLiveness::unanswered`]); 0 for anything else.
+    /// For a WebSocket, how long since its peer was last heard
+    /// ([`WsLiveness::unheard`]); 0 for anything else.
     pub unheard_us: i64,
 }
 
@@ -1097,20 +1076,20 @@ mod tests {
         // only a socket that has taken nothing for WS_STUCK_US is gone.
         let mut l = WsLiveness::new();
         l.opened(10 * S);
-        assert_eq!(l.push_plan(11 * S, false), PushPlan::Skip);
-        assert_eq!(l.push_plan(11 * S + WS_STUCK_US, false), PushPlan::Skip);
-        assert_eq!(l.push_plan(11 * S + WS_STUCK_US + MS, false), PushPlan::Gone);
+        assert_eq!(l.push_plan(11 * S, false, true), PushPlan::Skip);
+        assert_eq!(l.push_plan(11 * S + WS_STUCK_US, false, true), PushPlan::Skip);
+        assert_eq!(l.push_plan(11 * S + WS_STUCK_US + MS, false, true), PushPlan::Gone);
     }
 
     #[test]
     fn room_in_the_socket_resets_the_stuck_clock() {
         let mut l = WsLiveness::new();
         l.opened(10 * S);
-        assert_eq!(l.push_plan(11 * S, false), PushPlan::Skip);
-        assert_eq!(l.push_plan(12 * S, true), PushPlan::Send);
-        assert_eq!(l.push_plan(12 * S + WS_STUCK_US, false), PushPlan::Skip);
-        assert_eq!(l.push_plan(12 * S + 2 * WS_STUCK_US, false), PushPlan::Skip);
-        assert_eq!(l.push_plan(12 * S + 2 * WS_STUCK_US + MS, false), PushPlan::Gone);
+        assert_eq!(l.push_plan(11 * S, false, true), PushPlan::Skip);
+        assert_eq!(l.push_plan(12 * S, true, true), PushPlan::Send);
+        assert_eq!(l.push_plan(12 * S + WS_STUCK_US, false, true), PushPlan::Skip);
+        assert_eq!(l.push_plan(12 * S + 2 * WS_STUCK_US, false, true), PushPlan::Skip);
+        assert_eq!(l.push_plan(12 * S + 2 * WS_STUCK_US + MS, false, true), PushPlan::Gone);
     }
 
     #[test]
@@ -1125,31 +1104,54 @@ mod tests {
     }
 
     #[test]
-    fn silence_the_push_never_asked_about_is_not_an_unanswered_ping() {
-        // codex (integ-heap-ws): wxcs keeps slow /ws open, so with many of
-        // them the one push budget can leave a socket unPINGed for seconds.
-        // Its silence then proves nothing; only PINGs it was sent and left
-        // unanswered may cost it its socket. One PING may still have its PONG
-        // in flight; two cannot both be (one push period apart).
+    fn every_writable_ws_is_pinged_even_over_data_budget_or_backing_off() {
+        // bd cuc5: every writable /ws gets a PING-only record on every push,
+        // even when an earlier slow socket spent the 500 ms data budget or
+        // this socket is backing off after a slow push. An unwritable socket
+        // is still skipped (never waited on) and reaped past WS_STUCK_US.
         let mut l = WsLiveness::new();
         l.opened(10 * S);
-        assert_eq!(l.unanswered(10 * S + WS_UNHEARD_REAP_US), 0);
-        l.pinged();
-        assert_eq!(l.unanswered(10 * S + WS_UNHEARD_REAP_US), 0);
-        l.pinged();
-        assert_eq!(l.unanswered(10 * S + WS_UNHEARD_REAP_US), WS_UNHEARD_REAP_US);
-        // The marks never leak into the clock the lease reads.
-        assert!(l.live(10 * S + WS_HEARD_US));
-        assert!(!l.live(10 * S + WS_HEARD_US + 1));
-        // Heard again: asked afresh.
-        l.heard(30 * S);
-        assert_eq!(l.unanswered(30 * S + WS_UNHEARD_REAP_US), 0);
-        assert_eq!(l.unheard(30 * S + S), Some(S));
-        // Closed: never unanswering, however often a stale push PINGs it.
+        // Over data budget while writable -> PingOnly (never Skip).
+        assert_eq!(l.push_plan(11 * S, true, false), PushPlan::PingOnly);
+        // Backed off while writable -> PingOnly, and backoff stays intact until expiry.
+        l.pushed(11 * S + 700 * MS, true);
+        assert_eq!(l.push_plan(12 * S, true, true), PushPlan::PingOnly);
+        assert_eq!(l.push_plan(12 * S, true, false), PushPlan::PingOnly);
+        assert_eq!(l.push_plan(11 * S + 700 * MS + WS_BACKOFF_US, true, false), PushPlan::PingOnly);
+        assert_eq!(l.push_plan(11 * S + 700 * MS + WS_BACKOFF_US, true, true), PushPlan::Send);
+        // Unwritable while over data budget -> Skip (no wait), stuck clock advances to Gone.
+        assert_eq!(l.push_plan(20 * S, false, false), PushPlan::Skip);
+        assert_eq!(l.push_plan(20 * S + WS_STUCK_US, false, false), PushPlan::Skip);
+        assert_eq!(l.push_plan(20 * S + WS_STUCK_US + MS, false, false), PushPlan::Gone);
+        // Becoming writable again even over data budget resets stuck and sends PingOnly.
+        let mut l2 = WsLiveness::new();
+        l2.opened(10 * S);
+        assert_eq!(l2.push_plan(11 * S, false, false), PushPlan::Skip);
+        assert!(l2.is_stuck());
+        assert_eq!(l2.push_plan(12 * S, true, false), PushPlan::PingOnly);
+        assert!(!l2.is_stuck());
+    }
+
+    #[test]
+    fn a_mute_ws_is_reaped_and_shed_by_clean_time_since_heard() {
+        // bd cuc5: with every writable /ws PINGed on every push, silence is
+        // pure time-since-heard (`unheard`), with no 2-PING counter that two
+        // PINGs within one RTT could trip early or starvation could delay past
+        // the 11 s / 15 s rules.
+        assert_eq!(core::mem::size_of::<WsLiveness>(), 20);
+        let mut l = WsLiveness::new();
+        l.opened(10 * S);
+        let at_shed = l.unheard(10 * S + WS_UNANSWERED_US).unwrap();
+        assert_eq!(at_shed, WS_UNANSWERED_US);
+        assert_eq!(shed_for_handshake(&[mute_ws(at_shed)], 0), Some(0));
+        let at_reap = l.unheard(10 * S + WS_UNHEARD_REAP_US).unwrap();
+        assert_eq!(at_reap, WS_UNHEARD_REAP_US);
+        assert_eq!(reap(&[mute_ws(at_reap)], 8), 0b1);
+        // Hearing a PONG resets unheard immediately; closed returns None.
+        l.heard(25 * S);
+        assert_eq!(l.unheard(26 * S), Some(S));
         l.closed();
-        l.pinged();
-        l.pinged();
-        assert_eq!(l.unanswered(60 * S), 0);
+        assert_eq!(l.unheard(60 * S), None);
         assert!(!l.is_open());
     }
 
@@ -1205,28 +1207,29 @@ mod tests {
         // later push happens to revisit and close it.
         let mut l = WsLiveness::new();
         l.opened(10 * S);
-        assert_eq!(l.push_plan(11 * S, false), PushPlan::Skip);
+        assert_eq!(l.push_plan(11 * S, false, true), PushPlan::Skip);
         l.heard(11 * S + WS_STUCK_US + MS);
         assert!(!l.live(11 * S + WS_STUCK_US + MS));
-        assert_eq!(l.push_plan(11 * S + WS_STUCK_US + MS, true), PushPlan::Send);
+        assert_eq!(l.push_plan(11 * S + WS_STUCK_US + MS, true, true), PushPlan::Send);
         assert!(l.live(11 * S + WS_STUCK_US + MS));
     }
 
     #[test]
     fn a_slow_push_backs_off_one_tick_and_never_closes() {
         // A push that went out but slowly (ACKs a second late) used to close
-        // the socket. Now it only skips the next push for WS_BACKOFF_US.
+        // the socket. Now it backs off data for WS_BACKOFF_US while still
+        // sending a PING-only record when writable (bd wxcs, cuc5).
         let mut l = WsLiveness::new();
         l.opened(10 * S);
-        assert_eq!(l.push_plan(11 * S, true), PushPlan::Send);
+        assert_eq!(l.push_plan(11 * S, true, true), PushPlan::Send);
         l.pushed(11 * S + 700 * MS, true);
-        assert_eq!(l.push_plan(12 * S, true), PushPlan::Skip);
+        assert_eq!(l.push_plan(12 * S, true, true), PushPlan::PingOnly);
         assert!(l.live(12 * S));
-        assert_eq!(l.push_plan(11 * S + 700 * MS + WS_BACKOFF_US, true), PushPlan::Send);
+        assert_eq!(l.push_plan(11 * S + 700 * MS + WS_BACKOFF_US, true, true), PushPlan::Send);
         l.pushed(13 * S, true);
         l.pushed(15 * S, true); // slow every time: still never Gone while writable
-        assert_eq!(l.push_plan(15 * S + WS_BACKOFF_US, true), PushPlan::Send);
-        assert_eq!(l.push_plan(15 * S + WS_BACKOFF_US, true), PushPlan::Send);
+        assert_eq!(l.push_plan(15 * S + WS_BACKOFF_US, true, true), PushPlan::Send);
+        assert_eq!(l.push_plan(15 * S + WS_BACKOFF_US, true, true), PushPlan::Send);
     }
 
     #[test]
@@ -1235,7 +1238,7 @@ mod tests {
         l.opened(10 * S);
         l.pushed(11 * S, true);
         l.pushed(11 * S, false);
-        assert_eq!(l.push_plan(11 * S + MS, true), PushPlan::Send);
+        assert_eq!(l.push_plan(11 * S + MS, true, true), PushPlan::Send);
     }
 
     #[test]

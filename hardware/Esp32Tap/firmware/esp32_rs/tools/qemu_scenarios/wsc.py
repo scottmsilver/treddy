@@ -69,6 +69,13 @@ class WsClient:
         self._q: queue.Queue | None = None
         self._halt = threading.Event()
         self._reader: threading.Thread | None = None
+        self._ping_lock = threading.Lock()
+        self._ping_times: list[float] = []
+
+    def ping_times(self) -> list[float]:
+        """Monotonic host timestamps of every PING frame received so far."""
+        with self._ping_lock:
+            return list(self._ping_times)
 
     def __enter__(self) -> "WsClient":
         raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -204,6 +211,8 @@ class WsClient:
             if op == _OP_CLOSE:
                 return None
             if op == _OP_PING:
+                with self._ping_lock:
+                    self._ping_times.append(time.monotonic())
                 # Answered, as every client stack the apps use does (OkHttp,
                 # URLSession, websocket-client): the device drops a /ws that
                 # stops answering (net::ws liveness).

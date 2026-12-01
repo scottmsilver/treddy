@@ -165,20 +165,23 @@ bool mdns_filter_should_accept(const uint8_t *data, size_t len) {
         if (len - rdata < (size_t)rdlen) return false;
         if (matched) return true;
 
+        size_t rdata_end = rdata + (size_t)rdlen;
         if (rtype == DNS_TYPE_PTR && rdlen > 0u) {
             size_t target_end = 0;
             bool target_matched = false;
-            if (walk_name(data, len, rdata, false, &target_end, &target_matched) && target_matched) {
+            if (walk_name(data, len, rdata, false, &target_end, &target_matched) &&
+                target_end <= rdata_end && target_matched) {
                 return true;
             }
         } else if (rtype == DNS_TYPE_SRV && rdlen > 6u) {
             size_t target_end = 0;
             bool target_matched = false;
-            if (walk_name(data, len, rdata + 6u, false, &target_end, &target_matched) && target_matched) {
+            if (walk_name(data, len, rdata + 6u, false, &target_end, &target_matched) &&
+                target_end <= rdata_end && target_matched) {
                 return true;
             }
         }
-        off = rdata + (size_t)rdlen;
+        off = rdata_end;
     }
     return false;
 }

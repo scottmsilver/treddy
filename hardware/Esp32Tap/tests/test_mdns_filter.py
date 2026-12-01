@@ -177,6 +177,19 @@ def test_rejects_malformed_truncated_and_looping_packets_safely(mdns_filter_lib)
     # Truncated RR rdlen claiming 500 bytes when only 2 follow.
     trunc_rr = struct.pack("!HHHHHH", 0, 0x8400, 0, 1, 0, 0) + _name("a", "local") + struct.pack("!HHIH", 16, 1, 60, 500) + b"ab"
     assert not _accepts(mdns_filter_lib, trunc_rr)
+    # Malformed PTR whose rdlen ends BEFORE the NUL terminator, followed by
+    # trailing bytes containing `_treadmill._tcp.local\0`: PTR walk must NOT
+    # cross past rdata + rdlen and false-match.
+    trailing_ours = _name("_treadmill", "_tcp", "local")
+    ptr_header = _name("_airplay", "_tcp", "local") + struct.pack("!HHIH", 12, 1, 60, 4)
+    ptr_unterminated = b"\x03foo"  # 4 bytes, NO NUL terminator!
+    bleed_ptr = struct.pack("!HHHHHH", 0, 0x8400, 0, 1, 0, 0) + ptr_header + ptr_unterminated + trailing_ours
+    assert not _accepts(mdns_filter_lib, bleed_ptr)
+    # Same RDATA boundary check for SRV (rdlen covers prio/weight/port + 4 B unterminated label).
+    srv_header = _name("cast", "_airplay", "_tcp", "local") + struct.pack("!HHIH", 33, 1, 60, 10)
+    srv_unterminated = struct.pack("!HHH", 0, 0, 8000) + b"\x03foo"
+    bleed_srv = struct.pack("!HHHHHH", 0, 0x8400, 0, 1, 0, 0) + srv_header + srv_unterminated + trailing_ours
+    assert not _accepts(mdns_filter_lib, bleed_srv)
 
 
 # --- ELF link gate + wiring assertions -------------------------------------
@@ -197,17 +210,41 @@ UNFILTERED = """
 42011fd0:\tcall8\t4200b578 <_mdns_send_rx_action>
 """
 
+WRAP_UNUSED = """
+42009e00 <__wrap__mdns_send_rx_action>:
+42009e20:\tcall8\t4200b578 <_mdns_send_rx_action>
+4200b578 <_mdns_send_rx_action>:
+4200b580:\tretw.n
+"""
+
+WRAP_NO_REAL = """
+42009e00 <__wrap__mdns_send_rx_action>:
+42009e20:\tretw.n
+42011fbc <_udp_recv>:
+42011fd0:\tcall8\t42009e00 <__wrap__mdns_send_rx_action>
+"""
+
 
 def test_elf_gate_passes_filtered_image_and_prod_without_mdns() -> None:
-    assert check_mdns_filter.check(check_mdns_filter.references(FILTERED, {})) == []
+    assert check_mdns_filter.check(check_mdns_filter.references(FILTERED, {}), require_filter=True) == []
     prod = "42001000 <app_main>:\n42001010:\tcall8\t42002000 <esp_timer_get_time>\n"
-    assert check_mdns_filter.check(check_mdns_filter.references(prod, {})) == []
+    assert check_mdns_filter.check(check_mdns_filter.references(prod, {}), require_filter=False) == []
 
 
-def test_elf_gate_fails_unfiltered_image_and_names_caller() -> None:
-    problems = check_mdns_filter.check(check_mdns_filter.references(UNFILTERED, {}))
+def test_elf_gate_fails_unfiltered_and_require_filter_edge_cases() -> None:
+    problems = check_mdns_filter.check(check_mdns_filter.references(UNFILTERED, {}), require_filter=True)
     assert any("_udp_recv" in p for p in problems)
     assert any("not in the image" in p for p in problems)
+    # Empty reference map (e.g. symbol rename or inlining) must fail under --require-filter.
+    prod = "42001000 <app_main>:\n42001010:\tcall8\t42002000 <esp_timer_get_time>\n"
+    empty_problems = check_mdns_filter.check(check_mdns_filter.references(prod, {}), require_filter=True)
+    assert len(empty_problems) == 2
+    # Wrapper exists and calls REAL, but nobody (_udp_recv) calls WRAP.
+    unused_problems = check_mdns_filter.check(check_mdns_filter.references(WRAP_UNUSED, {}), require_filter=True)
+    assert any("no callers" in p for p in unused_problems)
+    # Wrapper called by _udp_recv, but never delegates to REAL.
+    no_real_problems = check_mdns_filter.check(check_mdns_filter.references(WRAP_NO_REAL, {}), require_filter=True)
+    assert any("exclusively" in p for p in no_real_problems)
 
 
 def test_mdns_filter_and_storm_tuning_are_wired_in() -> None:
@@ -216,9 +253,11 @@ def test_mdns_filter_and_storm_tuning_are_wired_in() -> None:
     cargo = (RS / "esp32tap" / "Cargo.toml").read_text(encoding="utf-8")
     assert 'component_dirs = ["../components/mdns_filter"]' in cargo
     build = (RS / "tools" / "build.sh").read_text(encoding="utf-8")
-    assert 'check_mdns_filter.py" "$T/$APP_NAME"' in build
+    assert 'check_mdns_filter.py" "$T/$APP_NAME" "${mdns_filter_flag[@]}"' in build
+    assert "--require-filter" in build
     sdk = (RS / "sdkconfig.defaults").read_text(encoding="utf-8")
     assert "CONFIG_MDNS_ACTION_QUEUE_LEN=8" in sdk
-    assert "CONFIG_MDNS_TASK_PRIORITY=6" in sdk
+    assert "CONFIG_MDNS_TASK_PRIORITY=3" in sdk
+    assert "CONFIG_MDNS_TASK_AFFINITY_CPU1=y" in sdk
     sdk_hw = (RS / "sdkconfig.defaults.hw").read_text(encoding="utf-8")
     assert "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6" in sdk_hw

@@ -223,6 +223,25 @@ def test_a_new_lease_is_announced_again(mdns_capture):
 import re  # noqa: E402
 
 
+def response_packets_with_times(pcap):
+    """Yield (timestamp_s, parsed_records) for every mDNS response packet."""
+    endian = "<" if struct.unpack("<I", pcap[:4])[0] == 0xA1B2C3D4 else ">"
+    head, off, out = pcap[:24], 24, []
+    while off + 16 <= len(pcap):
+        ts, us, caplen, _ = struct.unpack(endian + "IIII", pcap[off:off + 16])
+        one = head + pcap[off:off + 16 + caplen]
+        off += 16 + caplen
+        for payload in mdnsq.mdns_payloads(one):
+            if len(payload) < 12 or not struct.unpack("!H", payload[2:4])[0] & 0x8000:
+                continue
+            try:
+                recs = mdnsq.parse_records(payload)
+            except (ValueError, struct.error, IndexError):
+                continue
+            out.append((ts + us / 1e6, recs))
+    return sorted(out, key=lambda item: item[0])
+
+
 def test_mdns_storm_does_not_pin_rx_buffers_and_still_answers_queries(mdns_capture):
     s = mdns_capture()
     s.wait_log(r"mdns: _treadmill\._tcp on :8000", timeout=180)
@@ -262,15 +281,23 @@ def test_mdns_storm_does_not_pin_rx_buffers_and_still_answers_queries(mdns_captu
         mark = s.line_count()
 
     pcap = s.flush_capture()
-    times = announcement_times(pcap)
-    assert times, "no mDNS response captured at all"
-    gaps = [(b - a, i) for i, (a, b) in enumerate(zip(times, times[1:]), start=1)]
-    later = [i for gap, i in gaps if gap >= BURST_GAP_S]
-    assert later, f"device did not answer _treadmill query after boot burst; times={times}"
-    recs = mdnsq.announced_records(pcap)
+    pkts = response_packets_with_times(pcap)
+    assert pkts, "no mDNS response captured at all"
+    times = [ts for ts, _ in pkts]
+    later = [i for i, (a, b) in enumerate(zip(times, times[1:]), start=1) if b - a >= BURST_GAP_S]
+    assert later, f"no post-storm replies captured after boot burst; times={times}"
+    post_gap_recs = [r for _, recs in pkts[later[0]:] for r in recs]
+    assert any(
+        r["type"] == mdnsq.TYPE_SRV and r.get("port") == 8000 and r["name"].endswith(SERVICE)
+        for r in post_gap_recs
+    ), f"no post-storm SRV reply for {SERVICE}: {post_gap_recs}"
+    assert any(
+        r["type"] == mdnsq.TYPE_A and r["name"].lower() == "esp32tap.local" and r.get("addr") == "10.0.2.15"
+        for r in post_gap_recs
+    ), f"no post-storm A reply for esp32tap.local: {post_gap_recs}"
     assert any(
         r["type"] == mdnsq.TYPE_PTR
         and r["name"] == "_services._dns-sd._udp.local"
         and r["target"] == SERVICE
-        for r in recs
-    ), f"device did not answer _services._dns-sd._udp.local meta-query: {recs}"
+        for r in post_gap_recs
+    ), f"no post-storm _services._dns-sd._udp.local PTR reply: {post_gap_recs}"

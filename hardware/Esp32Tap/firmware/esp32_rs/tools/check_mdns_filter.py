@@ -39,13 +39,22 @@ def references(disassembly: str, words: dict[int, list[int]], suspect: list[str]
         fp.ALLOWED, fp.WRAP = old_allowed, old_wrap
 
 
-def check(found: dict[str, set[str]]) -> list[str]:
+def check(found: dict[str, set[str]], *, require_filter: bool = False) -> list[str]:
     problems: list[str] = []
     bad = sorted(found.get(REAL, set()) - {WRAP})
     if bad:
         problems.append(f"{REAL} is reached around the mDNS RX filter by: {', '.join(bad)}")
     if found.get(REAL, set()) - {WRAP} and WRAP not in found:
         problems.append(f"{WRAP} is not in the image: the -Wl,--wrap link option did not reach the final link")
+    if require_filter:
+        if found.get(REAL) != {WRAP}:
+            problems.append(
+                f"{REAL} must be called exclusively by {WRAP} (found callers: {sorted(found.get(REAL, set()))})"
+            )
+        if not found.get(WRAP):
+            problems.append(
+                f"{WRAP} has no callers in the image: -Wl,--wrap did not intercept mDNS RX or symbol was renamed/inlined"
+            )
     return problems
 
 
@@ -53,15 +62,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("elf")
     parser.add_argument("--objdump", default="xtensa-esp32s3-elf-objdump")
+    parser.add_argument(
+        "--require-filter",
+        action="store_true",
+        help="fail unless the image links and calls __wrap__mdns_send_rx_action -> _mdns_send_rx_action",
+    )
     args = parser.parse_args(argv)
     disassembly = subprocess.run([args.objdump, "-d", args.elf], check=True, capture_output=True, text=True).stdout
     suspect: list[str] = []
     found = references(disassembly, fp.image_words(args.elf), suspect)
     for line in suspect:
         print(f"review (jump into the middle of a guarded function, not counted): {line}")
-    for referrer in sorted(found.get(REAL, set())):
-        print(f"{REAL} <- {referrer}")
-    problems = check(found)
+    for target in (REAL, WRAP):
+        for referrer in sorted(found.get(target, set())):
+            print(f"{target} <- {referrer}")
+    problems = check(found, require_filter=args.require_filter)
     for problem in problems:
         print(f"FATAL: {problem}", file=sys.stderr)
     if not problems:

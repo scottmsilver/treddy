@@ -12,9 +12,11 @@ import androidx.compose.ui.res.painterResource
 import com.precor.treadmill.ui.theme.Backgrounds
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,9 +28,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.preferences.maskApiKey
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.models.Profile
 import com.precor.treadmill.data.remote.models.UpdateUserRequest
@@ -121,6 +125,7 @@ fun SettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 32.dp),
         ) {
@@ -244,6 +249,106 @@ fun SettingsSheet(
                 } else {
                     TextButton(onClick = onRequestMicrophonePermission) {
                         Text("Not granted · Grant")
+                    }
+                }
+            }
+
+            // Local AI Coach API key (masked; used when server offboards AI coach)
+            val savedApiKey by serverPreferences.geminiApiKey.collectAsState(initial = "")
+            var editingApiKey by remember { mutableStateOf(false) }
+            var apiKeyDraft by remember { mutableStateOf("") }
+            val maskedKey = remember(savedApiKey) { maskApiKey(savedApiKey) }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clickable {
+                        editingApiKey = !editingApiKey
+                        if (editingApiKey) apiKeyDraft = ""
+                    }
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "AI Coach API Key",
+                    color = colors.text,
+                    fontSize = 15.sp,
+                )
+                Text(
+                    text = if (maskedKey.isNotEmpty()) "Saved ($maskedKey)" else "Not set",
+                    color = if (maskedKey.isNotEmpty()) colors.green else colors.text3,
+                    fontSize = 13.sp,
+                )
+            }
+
+            if (editingApiKey) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = apiKeyDraft,
+                        onValueChange = { apiKeyDraft = it.trim() },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        placeholder = {
+                            Text(
+                                text = if (maskedKey.isNotEmpty()) "Enter new key to replace..." else "Paste API key...",
+                                color = colors.text3,
+                                fontSize = 14.sp,
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.purple,
+                            unfocusedBorderColor = colors.separator,
+                            focusedTextColor = colors.text,
+                            unfocusedTextColor = colors.text,
+                            cursorColor = colors.purple,
+                        ),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        if (maskedKey.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    scope.launch { serverPreferences.setGeminiApiKey("") }
+                                    apiKeyDraft = ""
+                                    editingApiKey = false
+                                    haptic(context, 25)
+                                    onToast("AI Coach API key cleared")
+                                },
+                            ) {
+                                Text("Clear", color = colors.red)
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                apiKeyDraft = ""
+                                editingApiKey = false
+                            },
+                        ) {
+                            Text("Cancel", color = colors.text3)
+                        }
+                        TextButton(
+                            enabled = apiKeyDraft.isNotBlank(),
+                            onClick = {
+                                val nextKey = apiKeyDraft.trim()
+                                scope.launch { serverPreferences.setGeminiApiKey(nextKey) }
+                                apiKeyDraft = ""
+                                editingApiKey = false
+                                haptic(context, 25)
+                                onToast("AI Coach API key saved")
+                            },
+                        ) {
+                            Text("Save", color = colors.purple, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

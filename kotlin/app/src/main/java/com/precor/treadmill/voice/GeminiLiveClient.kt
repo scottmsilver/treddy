@@ -49,6 +49,7 @@ class GeminiLiveClient(
     private val serverPrompt: String? = null,
     /** Server-provided smartass addendum */
     private val serverSmartass: String? = null,
+    private val authMode: GeminiLiveAuthMode = GeminiLiveAuthMode.EPHEMERAL_TOKEN,
     private val webSocketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket =
         { client, request, listener -> client.newWebSocket(request, listener) },
     private val debugLog: (String) -> Unit = { message -> Log.d(TAG, message) },
@@ -60,9 +61,6 @@ class GeminiLiveClient(
 ) {
     companion object {
         private const val TAG = "GeminiLive"
-        // Ephemeral tokens require v1alpha/Constrained — v1beta rejects them
-        private const val GEMINI_WS_BASE =
-            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained"
         private const val MODEL_31_FLASH_LIVE = "gemini-3.1-flash-live-preview"
         private const val TURN_COMPLETE_DELAY_MS = 200L
     }
@@ -193,8 +191,8 @@ class GeminiLiveClient(
             .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
             .build()
 
-        val url = "$GEMINI_WS_BASE?access_token=$apiKey"
-        debugLog("Connecting to Gemini Live (model=$model)")
+        val url = buildGeminiLiveWebSocketUrl(apiKey, authMode)
+        debugLog("Connecting to Gemini Live (model=$model, authMode=$authMode)")
         val request = Request.Builder().url(url).build()
 
         ws = webSocketFactory(activeClient, request, object : WebSocketListener() {
@@ -226,7 +224,7 @@ class GeminiLiveClient(
                     webSocket = webSocket,
                     token = token,
                     terminalState = ClientState.ERROR,
-                    logMessage = "WebSocket error: ${t.message}",
+                    logMessage = "WebSocket error: ${redactSecrets(t.message)}",
                     callbackMessage = "WebSocket connection error",
                 )
             }

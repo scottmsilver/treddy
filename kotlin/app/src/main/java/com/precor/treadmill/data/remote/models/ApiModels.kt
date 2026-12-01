@@ -212,9 +212,18 @@ data class RenameWorkoutRequest(val name: String)
 @Serializable
 data class AppConfig(
     @SerialName("gemini_api_key") val geminiApiKey: String = "",
+    @SerialName("ephemeral_token") val ephemeralToken: String = "",
+    @SerialName("auth_token") val authToken: String = "",
     @SerialName("gemini_model") val geminiModel: String = "",
     @SerialName("gemini_live_model") val geminiLiveModel: String = "",
+    @SerialName("live_model") val liveModel: String = "",
     @SerialName("gemini_voice") val geminiVoice: String = "",
+    @Serializable(with = LenientBoolSerializer::class)
+    @SerialName("coach_offboarded") val coachOffboarded: Boolean = false,
+    @Serializable(with = LenientNullableBoolSerializer::class)
+    @SerialName("has_token") val hasToken: Boolean? = null,
+    @Serializable(with = LenientNullableBoolSerializer::class)
+    @SerialName("token_pending") val tokenPending: Boolean? = null,
     @SerialName("tools") val tools: kotlinx.serialization.json.JsonArray? = null,
     @SerialName("system_prompt") val systemPrompt: String? = null,
     @SerialName("smartass_addendum") val smartassAddendum: String? = null,

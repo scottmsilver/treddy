@@ -9,12 +9,14 @@ import kotlinx.serialization.json.Json
 import retrofit2.Response
 
 sealed interface CoachOutcome {
-    /** The coach's answer: the Pi's 200 body, or the ESP32's /ws coach frame. */
+    /** The coach's answer: the Pi's 200 body, the ESP32's /ws coach frame, or on-Android direct Gemini. */
     data class Reply(val text: String, val actions: List<ChatAction>) : CoachOutcome
     /** ESP32 202: accepted, the answer arrives later as a coach frame. */
     data class Waiting(val text: String) : CoachOutcome
     /** ESP32 429: a previous message is still being answered. Not a connection error. */
     data class Busy(val text: String) : CoachOutcome
+    /** Server offboarded coach and no local Android API key is configured. */
+    data class Unconfigured(val text: String) : CoachOutcome
     object Failed : CoachOutcome
 }
 
@@ -24,6 +26,7 @@ fun CoachOutcome.toastText(): String = when (this) {
     }.ifBlank { "No response" }
     is CoachOutcome.Waiting -> text
     is CoachOutcome.Busy -> text
+    is CoachOutcome.Unconfigured -> text
     CoachOutcome.Failed -> "Error connecting to AI"
 }
 
@@ -33,34 +36,63 @@ private const val MAX_AWAITED = 8
 private const val MAX_EARLY = 4
 
 /**
- * POST /api/chat for both servers. The Pi answers 200 with the reply. The ESP32 answers
- * 202 naming a `turn`, then pushes the reply once on /ws as a `coach` frame with that turn;
- * a POST while one is in flight gets 429. Frames are matched to turns this client was
- * handed; a 202 without a turn takes the next frame. Anything else (a late reconnect
- * replaying an old answer, another client's turn) is ignored.
+ * POST /api/chat for both servers, with automatic fallback to on-Android direct Gemini
+ * when the connected treadmill server (Esp32Tap) has offboarded AI coaching (HTTP 501/404).
+ *
+ * The Pi answers 200 with the reply. A legacy ESP32 answers 202 naming a `turn`, then pushes
+ * the reply once on /ws as a `coach` frame with that turn; a POST while one is in flight gets 429.
+ * An offboarded ESP32 answers 501, at which point [directCoach] runs Gemini directly on Android.
  */
-class CoachChat(private val api: TreadmillApi, private val json: Json) {
+class CoachChat(
+    private val api: TreadmillApi,
+    private val json: Json,
+    private val directCoach: (suspend (String) -> CoachOutcome)? = null,
+    private val isServerOffboarded: () -> Boolean = { false },
+) {
     private val lock = Any()
     private val awaited = LinkedHashSet<Long>()
     private var awaitingUnnamed = false
     private var postsInFlight = 0
+    @Volatile
+    private var serverMarkedOffboarded = false
     /** Frames that landed while a POST was in flight, before its 202 named the turn. */
     private val early = ArrayDeque<CoachMessage>()
 
+    /** Call when switching servers so a Pi server isn't treated as offboarded. */
+    fun resetServerMode() {
+        serverMarkedOffboarded = false
+    }
+
     suspend fun send(message: String): CoachOutcome {
-        synchronized(lock) { postsInFlight++ }
-        try {
-            val res = try {
-                api.sendChat(ChatRequest(message))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                return CoachOutcome.Failed
-            }
-            return classify(res)
-        } finally {
-            synchronized(lock) { if (--postsInFlight == 0) early.clear() }
+        val direct = directCoach
+        if (direct != null && (serverMarkedOffboarded || isServerOffboarded())) {
+            return direct(message)
         }
+        var shouldFallbackToDirect = false
+        val outcome = run {
+            synchronized(lock) { postsInFlight++ }
+            try {
+                val res = try {
+                    api.sendChat(ChatRequest(message))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return@run CoachOutcome.Failed
+                }
+                if (direct != null && (res.code() == 501 || res.code() == 404)) {
+                    shouldFallbackToDirect = true
+                    return@run CoachOutcome.Failed
+                }
+                classify(res)
+            } finally {
+                synchronized(lock) { if (--postsInFlight == 0) early.clear() }
+            }
+        }
+        if (shouldFallbackToDirect && direct != null) {
+            serverMarkedOffboarded = true
+            return direct(message)
+        }
+        return outcome
     }
 
     fun onFrame(frame: CoachMessage): CoachOutcome.Reply? = synchronized(lock) {

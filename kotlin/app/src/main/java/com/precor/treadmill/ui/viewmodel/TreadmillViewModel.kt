@@ -4,12 +4,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.CoachChat
+import com.precor.treadmill.data.remote.DirectGeminiCoach
+import com.precor.treadmill.data.remote.GeminiDirectClient
 import com.precor.treadmill.data.remote.TreadmillApi
+import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.toastText
 import com.precor.treadmill.di.AppJson
 import com.precor.treadmill.data.remote.TreadmillWebSocket
 import com.precor.treadmill.data.remote.models.*
 import com.precor.treadmill.data.remote.models.Profile
+import com.precor.treadmill.voice.GeminiDefaults
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import com.precor.treadmill.ui.util.LeadingGuard
@@ -145,6 +149,7 @@ class TreadmillViewModel(
     private val api: TreadmillApi,
     private val webSocket: TreadmillWebSocket,
     private val prefs: ServerPreferences,
+    private val geminiDirectClient: GeminiDirectClient? = null,
 ) : ViewModel() {
 
     // --- Core state ---
@@ -184,7 +189,55 @@ class TreadmillViewModel(
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
     // --- AI coach chat ---
-    private val coachChat = CoachChat(api, AppJson)
+    private val directGeminiCoach: DirectGeminiCoach? = geminiDirectClient?.let { client ->
+        val resolveChatModel: suspend () -> String = {
+            prefs.geminiChatModel.first().trim().ifEmpty { GeminiDefaults.CHAT_MODEL }
+        }
+        val executor = TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = { desc ->
+                val key = prefs.geminiApiKey.first().trim()
+                client.generateWorkout(key, resolveChatModel(), desc)
+            },
+        )
+        DirectGeminiCoach(
+            geminiClient = client,
+            toolExecutor = executor,
+            apiKeyProvider = { prefs.geminiApiKey.first() },
+            chatModelProvider = resolveChatModel,
+            smartassProvider = { prefs.smartassMode.first() },
+            stateContextProvider = ::buildCoachStateContext,
+        )
+    }
+
+    private val coachChat = CoachChat(
+        api = api,
+        json = AppJson,
+        directCoach = directGeminiCoach?.let { coach -> coach::send },
+    )
+
+    private fun buildCoachStateContext(): String {
+        val stat = _status.value
+        val pgm = _program.value
+        val speedMph = if (stat.emulate) stat.emuSpeed / 10.0 else (stat.speed ?: 0.0)
+        val incline = if (stat.emulate) stat.emuIncline else (stat.incline ?: 0.0)
+        val lines = mutableListOf(
+            "Speed: $speedMph mph",
+            "Incline: $incline%",
+            "Mode: ${if (stat.emulate) "emulate" else "proxy"}",
+        )
+        if (stat.hrmConnected && stat.heartRate > 0) {
+            lines += "Heart Rate: ${stat.heartRate} bpm"
+        }
+        if (pgm.running) {
+            lines += "Program: \"${pgm.program?.name ?: "unnamed"}\" running"
+            pgm.program?.intervals?.getOrNull(pgm.currentInterval)?.let { iv ->
+                lines += "Current interval: \"${iv.name}\""
+            }
+            if (pgm.paused) lines += "PAUSED"
+        }
+        return lines.joinToString("\n")
+    }
 
     /** Send [message] to the coach; returns what to show now. A deferred (ESP32) answer is toasted when its /ws frame lands. */
     suspend fun sendChat(message: String): String = coachChat.send(message).toastText()
@@ -290,6 +343,8 @@ class TreadmillViewModel(
             prefs.serverUrl
                 .distinctUntilChanged()
                 .collect { url ->
+                    coachChat.resetServerMode()
+                    directGeminiCoach?.clearHistory()
                     if (url.isNotBlank()) {
                         webSocket.connect(url)
                     }

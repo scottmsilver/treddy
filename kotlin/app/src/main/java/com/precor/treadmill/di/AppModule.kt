@@ -2,6 +2,7 @@ package com.precor.treadmill.di
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.remote.GeminiDirectClient
 import com.precor.treadmill.data.remote.MOTION_LANE
 import com.precor.treadmill.data.remote.REST_BASE_URL
 import com.precor.treadmill.data.remote.STOP_LANE
@@ -24,6 +25,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModel
+import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import retrofit2.Retrofit
 import java.security.SecureRandom
@@ -67,6 +69,18 @@ val appModule = module {
             .build()
     }
 
+    single(named("gemini")) {
+        // Standard system-CA TLS client for outbound Google Gemini API & Live WebSocket.
+        // Never disables certificate verification and never shares the ESP32 1-socket pool.
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    single { GeminiDirectClient(get(named("gemini")), get()) }
+
     single {
         val json: Json = get()
         Retrofit.Builder()
@@ -80,8 +94,8 @@ val appModule = module {
 
     single { TreadmillWebSocket(get(), get()) }
 
-    viewModel { TreadmillViewModel(get(), get(), get()) }
-    viewModel { VoiceViewModel(get(), get()) }
+    viewModel { TreadmillViewModel(get(), get(), get(), get()) }
+    viewModel { VoiceViewModel(get(), get(named("gemini")), get(), get()) }
 }
 
 /**

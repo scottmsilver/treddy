@@ -1,0 +1,418 @@
+package com.precor.treadmill.data.remote
+
+import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
+import com.precor.treadmill.data.remote.models.AppConfig
+import com.precor.treadmill.di.AppJson
+import com.precor.treadmill.voice.FunctionBridge
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import retrofit2.Retrofit
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * End-to-end JVM unit tests for offboarded Android-direct Gemini Coach,
+ * Workout Generation, and Voice FunctionBridge execution.
+ */
+class DirectGeminiCoachTest {
+
+    private lateinit var treadmillServer: MockWebServer
+    private lateinit var geminiServer: MockWebServer
+    private lateinit var api: TreadmillApi
+    private lateinit var geminiClient: GeminiDirectClient
+
+    private val treadmillRequests = CopyOnWriteArrayList<Pair<String, String>>()
+    private val geminiRequests = CopyOnWriteArrayList<RecordedRequest>()
+
+    @Before
+    fun setUp() {
+        treadmillRequests.clear()
+        geminiRequests.clear()
+
+        treadmillServer = MockWebServer()
+        geminiServer = MockWebServer()
+        treadmillServer.start()
+        geminiServer.start()
+
+        val httpClient = OkHttpClient()
+        api = Retrofit.Builder()
+            .baseUrl(treadmillServer.url("/"))
+            .client(
+                httpClient.newBuilder()
+                    .addInterceptor { chain ->
+                        // Rewrite MOTION_LANE / STOP_LANE placeholders to MockWebServer, matching AppModule.
+                        val orig = chain.request().url.toString()
+                        val rewritten = orig
+                            .replace("$MOTION_LANE/", treadmillServer.url("/").toString())
+                            .replace("$STOP_LANE/", treadmillServer.url("/").toString())
+                        chain.proceed(chain.request().newBuilder().url(rewritten).build())
+                    }
+                    .build()
+            )
+            .addConverterFactory(AppJson.asConverterFactory("application/json".toMediaType()))
+            .build()
+            .create(TreadmillApi::class.java)
+
+        geminiClient = GeminiDirectClient(
+            okHttpClient = httpClient,
+            json = AppJson,
+            baseUrl = geminiServer.url("/").toString().trimEnd('/'),
+        )
+    }
+
+    @After
+    fun tearDown() {
+        treadmillServer.shutdown()
+        geminiServer.shutdown()
+    }
+
+    @Test
+    fun `esp32 501 on chat falls back to direct gemini and applies speed via standard treadmill api`() = runBlocking {
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                treadmillRequests += (request.path.orEmpty() to body)
+                return when (request.path) {
+                    "/api/chat" -> MockResponse()
+                        .setResponseCode(501)
+                        .setBody("""{"ok":false,"error":"coach runs on companion app"}""")
+                    "/api/speed" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"type":"status","proxy":false,"emulate":true,"emu_speed":35,"emu_speed_mph":3.5,"emu_incline":0.0,"treadmill_connected":true}""")
+                    else -> MockResponse().setResponseCode(404).setBody("""{"ok":false}""")
+                }
+            }
+        }
+
+        val geminiBodies = ArrayDeque(
+            listOf(
+                // Round 1: Gemini requests set_speed(mph=3.5)
+                """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"set_speed","args":{"mph":3.5}}}]}}]}""",
+                // Round 2: Gemini confirms after receiving functionResponse
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"Bumped you up to 3.5 mph!"}]}}]}""",
+            )
+        )
+        geminiServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                geminiRequests += request
+                return MockResponse().setResponseCode(200).setBody(geminiBodies.removeFirst())
+            }
+        }
+
+        val executor = TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = { desc -> geminiClient.generateWorkout("AIzaSyTestKey", "gemini-2.5-flash", desc) },
+        )
+        val directCoach = DirectGeminiCoach(
+            geminiClient = geminiClient,
+            toolExecutor = executor,
+            apiKeyProvider = { "AIzaSyTestKey" },
+            chatModelProvider = { "gemini-2.5-flash" },
+            smartassProvider = { false },
+            stateContextProvider = { "Speed: 2.0 mph\nIncline: 0.0%" },
+        )
+        val chat = CoachChat(api = api, json = AppJson, directCoach = directCoach::send)
+
+        val outcome = chat.send("speed up to 3.5")
+
+        assertTrue("Expected Reply, got $outcome", outcome is CoachOutcome.Reply)
+        outcome as CoachOutcome.Reply
+        assertEquals("Bumped you up to 3.5 mph!", outcome.text)
+        assertEquals(1, outcome.actions.size)
+        assertEquals("set_speed", outcome.actions.single().name)
+
+        // Verify Gemini was called with x-goog-api-key header (NOT query param)
+        assertEquals(2, geminiRequests.size)
+        geminiRequests.forEach { req ->
+            assertEquals("AIzaSyTestKey", req.getHeader("x-goog-api-key"))
+            assertFalse("API key must not appear in URL", req.path.orEmpty().contains("AIzaSyTestKey"))
+        }
+
+        // Verify standard /api/speed was called on treadmill (NEVER /api/tool)
+        assertTrue(treadmillRequests.any { it.first == "/api/speed" && "3.5" in it.second })
+        assertFalse(treadmillRequests.any { it.first == "/api/tool" })
+    }
+
+    @Test
+    fun `pi 200 on chat takes precedence even when local android key is configured`() = runBlocking {
+        treadmillServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"text":"Pi handled it!","actions":[]}""")
+        )
+
+        var directCalled = false
+        val chat = CoachChat(
+            api = api,
+            json = AppJson,
+            directCoach = {
+                directCalled = true
+                CoachOutcome.Reply("direct", emptyList())
+            },
+        )
+
+        val outcome = chat.send("hello")
+
+        assertTrue(outcome is CoachOutcome.Reply)
+        assertEquals("Pi handled it!", (outcome as CoachOutcome.Reply).text)
+        assertFalse("Direct coach must not run when Pi answers 200", directCalled)
+    }
+
+    @Test
+    fun `esp32 501 without local android key returns helpful unconfigured outcome`() = runBlocking {
+        treadmillServer.enqueue(
+            MockResponse()
+                .setResponseCode(501)
+                .setBody("""{"ok":false,"error":"coach runs on companion app"}""")
+        )
+
+        val executor = TreadmillToolExecutor(api = api)
+        val directCoach = DirectGeminiCoach(
+            geminiClient = geminiClient,
+            toolExecutor = executor,
+            apiKeyProvider = { "" },
+            chatModelProvider = { "gemini-2.5-flash" },
+            smartassProvider = { false },
+            stateContextProvider = { "" },
+        )
+        val chat = CoachChat(api = api, json = AppJson, directCoach = directCoach::send)
+
+        val outcome = chat.send("make a workout")
+
+        assertTrue("Expected Unconfigured, got $outcome", outcome is CoachOutcome.Unconfigured)
+        assertTrue("Should mention Settings", outcome.toastText().contains("Settings", ignoreCase = true))
+        assertEquals(0, geminiRequests.size)
+    }
+
+    @Test
+    fun `direct workout generation clamps unsafe values and loads via standard program load endpoint`() = runBlocking {
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                treadmillRequests += (request.path.orEmpty() to body)
+                return when (request.path) {
+                    "/api/program/load", "/api/program/start" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"type":"program","running":true,"paused":false,"completed":false,"current_interval":0,"interval_elapsed":0,"total_elapsed":0,"total_duration":300}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        // Return an intentionally out-of-bounds workout wrapped in markdown fences
+        geminiServer.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"```json\n{\"name\":\"Hill Blast\",\"intervals\":[{\"name\":\"Warmup\",\"duration\":5,\"speed\":25.0,\"incline\":22.3},{\"name\":\"Cooldown\",\"duration\":120,\"speed\":2.5,\"incline\":0.0}]}\n```"}]}}]}"""
+            )
+        )
+
+        val executor = TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = { desc -> geminiClient.generateWorkout("AIzaSyTestKey", "gemini-2.5-flash", desc) },
+        )
+
+        val result = executor.execute(
+            "start_workout",
+            mapOf("description" to JsonPrimitive("10 min hill workout")),
+        )
+
+        assertTrue("Expected started summary, got: $result", result.contains("Hill Blast"))
+        val loadReq = treadmillRequests.single { it.first == "/api/program/load" }
+        // Speed clamped to 12.0, incline clamped to 15.0, duration clamped to >= 10
+        assertFalse("Unsafe speed 25 must be clamped", "25.0" in loadReq.second)
+        assertTrue("Speed clamped to 12.0", "12.0" in loadReq.second)
+        assertTrue("Incline clamped to 15.0", "15.0" in loadReq.second)
+        assertTrue("Duration clamped to 10", "10" in loadReq.second)
+        assertTrue("start_workout with description must also call /api/program/start", treadmillRequests.any { it.first == "/api/program/start" })
+        assertFalse("Must not call ESP32 /api/program/generate", treadmillRequests.any { it.first == "/api/program/generate" })
+    }
+
+    @Test
+    fun `function bridge in offboarded mode routes voice tools to standard endpoints without api tool`() = runBlocking {
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                treadmillRequests += (request.path.orEmpty() to body)
+                return when (request.path) {
+                    "/api/incline" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"type":"status","proxy":false,"emulate":true,"emu_speed":0,"emu_speed_mph":0.0,"emu_incline":4.5,"treadmill_connected":true}""")
+                    "/api/program/stop" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"type":"program","running":false,"paused":false,"completed":false,"current_interval":0,"interval_elapsed":0,"total_elapsed":0,"total_duration":0}""")
+                    else -> MockResponse().setResponseCode(501).setBody("""{"ok":false}""")
+                }
+            }
+        }
+
+        val executor = TreadmillToolExecutor(api = api)
+        val bridge = FunctionBridge(
+            api = api,
+            directExecutor = executor,
+            preferDirect = true,
+        )
+
+        val inclineResult = bridge.execute("set_incline", mapOf("incline" to JsonPrimitive(4.6)))
+        val stopResult = bridge.execute("stop_treadmill", emptyMap())
+
+        assertTrue("Incline snapped to 4.5%: ${inclineResult.response}", "4.5" in inclineResult.response)
+        assertTrue("Stop confirmed: ${stopResult.response}", "stop" in stopResult.response.lowercase())
+        assertTrue(treadmillRequests.any { it.first == "/api/incline" && "4.5" in it.second })
+        assertTrue(treadmillRequests.any { it.first == "/api/program/stop" })
+        assertFalse("Offboarded FunctionBridge must not call /api/tool", treadmillRequests.any { it.first == "/api/tool" })
+    }
+
+    @Test
+    fun `function bridge falls back to standard endpoints when api tool returns 501`() = runBlocking {
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                treadmillRequests += (request.path.orEmpty() to body)
+                return when (request.path) {
+                    "/api/tool" -> MockResponse().setResponseCode(501).setBody("""{"ok":false}""")
+                    "/api/speed" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"type":"status","proxy":false,"emulate":true,"emu_speed":40,"emu_speed_mph":4.0,"emu_incline":0.0,"treadmill_connected":true}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val bridge = FunctionBridge(
+            api = api,
+            directExecutor = TreadmillToolExecutor(api = api),
+            preferDirect = false,
+        )
+
+        val result = bridge.execute("set_speed", mapOf("mph" to JsonPrimitive(4.0)))
+
+        assertTrue("Expected speed confirmation, got: ${result.response}", "4.0" in result.response)
+        assertTrue(treadmillRequests.any { it.first == "/api/tool" })
+        assertTrue(treadmillRequests.any { it.first == "/api/speed" })
+    }
+
+    @Test
+    fun `coach chat remembers offboarded 501 until resetServerMode switches back to Pi`() = runBlocking {
+        var chatPosts = 0
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/api/chat") {
+                    chatPosts++
+                    return if (chatPosts == 1) {
+                        MockResponse().setResponseCode(501).setBody("""{"ok":false,"error":"coach runs on companion app"}""")
+                    } else {
+                        MockResponse().setResponseCode(200).setBody("""{"text":"Pi reply","actions":[]}""")
+                    }
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+
+        var directCalls = 0
+        val chat = CoachChat(
+            api = api,
+            json = AppJson,
+            directCoach = {
+                directCalls++
+                CoachOutcome.Reply("Direct #$directCalls", emptyList())
+            },
+        )
+
+        // First call sees 501 and falls back to direct
+        val first = chat.send("one")
+        assertEquals("Direct #1", first.toastText())
+        assertEquals(1, chatPosts)
+
+        // Second call goes straight to direct without re-hitting ESP32 /api/chat
+        val second = chat.send("two")
+        assertEquals("Direct #2", second.toastText())
+        assertEquals(1, chatPosts)
+
+        // Switching servers resets mode so Pi /api/chat takes precedence again
+        chat.resetServerMode()
+        val third = chat.send("three")
+        assertEquals("Pi reply", third.toastText())
+        assertEquals(2, chatPosts)
+    }
+
+    @Test
+    fun `direct extractIntent recovers actions excluding already executed tools`() = runBlocking {
+        geminiServer.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"[{\"name\":\"set_speed\",\"args\":{\"mph\":5.0}},{\"name\":\"pause\",\"args\":{}}]"}]}}]}"""
+            )
+        )
+
+        val calls = geminiClient.extractIntent(
+            apiKey = "AIzaSyTestKey",
+            model = "gemini-2.5-flash",
+            narration = "Setting speed to 5 and pausing the program.",
+            alreadyExecuted = listOf("set_speed"),
+        )
+
+        assertEquals(1, calls.size)
+        assertEquals("pause_program", calls.single().name)
+    }
+
+    @Test
+    fun `tool executor handles pause resume skip extend and generate without starting`() = runBlocking {
+        var pausedState = false
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                treadmillRequests += (request.path.orEmpty() to body)
+                return when (request.path) {
+                    "/api/program" -> MockResponse().setResponseCode(200).setBody(
+                        """{"type":"program","running":true,"paused":$pausedState,"completed":false,"current_interval":0,"interval_elapsed":10,"total_elapsed":10,"total_duration":300}"""
+                    )
+                    "/api/program/pause" -> {
+                        pausedState = !pausedState
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"type":"program","running":true,"paused":$pausedState,"completed":false,"current_interval":0,"interval_elapsed":10,"total_elapsed":10,"total_duration":300}"""
+                        )
+                    }
+                    "/api/program/skip" -> MockResponse().setResponseCode(200).setBody(
+                        """{"type":"program","running":true,"paused":false,"completed":false,"current_interval":1,"interval_elapsed":0,"total_elapsed":60,"total_duration":300,"program":{"name":"Test","intervals":[{"name":"Warmup","duration":60,"speed":3.0,"incline":0.0},{"name":"Sprint","duration":60,"speed":7.0,"incline":1.0}]}}"""
+                    )
+                    "/api/program/extend" -> MockResponse().setResponseCode(200).setBody(
+                        """{"type":"program","running":true,"paused":false,"completed":false,"current_interval":1,"interval_elapsed":0,"total_elapsed":60,"total_duration":360}"""
+                    )
+                    "/api/program/load" -> MockResponse().setResponseCode(200).setBody(
+                        """{"type":"program","running":false,"paused":false,"completed":false,"current_interval":0,"interval_elapsed":0,"total_elapsed":0,"total_duration":600}"""
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        geminiServer.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"{\"name\":\"Tempo Run\",\"intervals\":[{\"name\":\"Warmup\",\"duration\":300,\"speed\":3.0,\"incline\":0.0},{\"name\":\"Cooldown\",\"duration\":300,\"speed\":2.5,\"incline\":0.0}]}"}]}}]}"""
+            )
+        )
+
+        val executor = TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = { desc -> geminiClient.generateWorkout("AIzaSyTestKey", "gemini-2.5-flash", desc) },
+        )
+
+        assertEquals("Program paused", executor.execute("pause_program", emptyMap()))
+        assertEquals("Program resumed", executor.execute("resume_program", emptyMap()))
+        assertEquals("Skipped to: Sprint", executor.execute("skip_interval", emptyMap()))
+        assertTrue(executor.execute("extend_interval", mapOf("seconds" to JsonPrimitive(60))).contains("+60s"))
+
+        val genMsg = executor.execute("generate_workout", mapOf("description" to JsonPrimitive("10 min tempo")))
+        assertTrue("Expected Tempo Run summary: $genMsg", "Tempo Run" in genMsg)
+        assertTrue(treadmillRequests.any { it.first == "/api/program/load" })
+        assertFalse("generate_workout must load without starting", treadmillRequests.any { it.first == "/api/program/start" })
+    }
+}

@@ -80,8 +80,8 @@ def test_a_damaged_image_is_refused(where):
 class FakeDevice:
     """Answers the routes ota_deploy uses, from a script of states."""
 
-    def __init__(self, *, speed=0.0, running=False, backup_status=200, fail_chunk_at=None):
-        self.speed, self.running = speed, running
+    def __init__(self, *, speed=0.0, running=False, relay=False, backup_status=200, fail_chunk_at=None):
+        self.speed, self.running, self.relay = speed, running, relay
         self.backup_status = backup_status
         self.fail_chunk_at = fail_chunk_at
         self.received = 0
@@ -100,7 +100,7 @@ class FakeDevice:
     def json(self, method, path, body=None, auth=True):
         self.calls.append((method, path))
         if path == "/api/status":
-            return 200, {"speed": self.speed, "emu_speed_mph": self.speed}
+            return 200, {"speed": self.speed, "emu_speed_mph": self.speed, "relay": self.relay}
         if path == "/api/program":
             return 200, {"running": self.running}
         if path == "/api/backup":
@@ -183,6 +183,240 @@ def test_backup_then_upload_then_poll(tmp_path, monkeypatch):
     assert order.index("/api/backup") < next(i for i, p in enumerate(order) if "op=begin" in p)
     (backup,) = tmp_path.glob("esp32tap-*.json")
     assert backup.stat().st_mode & 0o777 == 0o600
+
+
+def test_deploy_refuses_early_when_relay_is_engaged_at_zero(tmp_path, monkeypatch):
+    """bd precor-9_3x-indx: hold-at-0 keeps speed=0 but relay=true, which
+    blocks OTA restart until a console press or board reset. Refuse before
+    taking a backup or uploading chunks, with actionable guidance."""
+    monkeypatch.setattr(od.time, "sleep", lambda _s: None)
+    clock = [0.0]
+    monkeypatch.setattr(od.time, "monotonic", lambda: clock.__setitem__(0, clock[0] + 60.0) or clock[0])
+    dev = FakeDevice(speed=0.0, running=False, relay=True)
+    with pytest.raises(od.DeployError) as exc:
+        od.deploy(dev, od.parse_image(make_image()), tmp_path, allow_test_image=False)
+    msg = str(exc.value).lower()
+    assert "relay" in msg and ("console" in msg or "reset" in msg), msg
+    assert not any("op=" in p or p == "/api/backup" for _, p in dev.calls)
+
+
+def test_wait_for_build_reports_refusal_immediately_even_with_prior_rollback_or_non_staged_state(monkeypatch):
+    """bd precor-9_3x-indx: wait_for_build must fail on the first poll when
+    GET /api/ota carries a non-null refusal — never hang until timeout when
+    state != 'staged' and never misreport a prior rolled_back slot as a new
+    rollback."""
+    polls = 0
+    monkeypatch.setattr(od.time, "sleep", lambda _s: None)
+    clock = [0.0]
+
+    def fake_mono():
+        clock[0] += 2.0
+        return clock[0]
+
+    monkeypatch.setattr(od.time, "monotonic", fake_mono)
+
+    class RefusingDevice:
+        def __init__(self, doc):
+            self.doc = doc
+
+        def close(self):
+            pass
+
+        def json(self, method, path, body=None, auth=True):
+            nonlocal polls
+            assert method == "GET" and path == "/api/ota"
+            polls += 1
+            return 200, self.doc
+
+    old = "00" * 32
+    new = "22" * 32
+
+    # Case 1: staged + refusal='relay engaged' alongside an earlier rolled_back slot.
+    polls = 0
+    dev = RefusingDevice({
+        "ok": True,
+        "build": old,
+        "running": "ota_0",
+        "confirmed": True,
+        "rolled_back": "ota_1",
+        "state": "staged",
+        "slot": "ota_1",
+        "refusal": "relay engaged",
+    })
+    with pytest.raises(od.DeployError) as exc:
+        od.wait_for_build(dev, new, old, timeout=20.0)
+    assert polls == 1
+    msg = str(exc.value).lower()
+    assert "relay engaged" in msg and ("console" in msg or "reset" in msg), msg
+
+    # Case 2: non-staged state ('receiving') with refusal='belt moving' (ota.rs:800-802).
+    polls = 0
+    dev2 = RefusingDevice({
+        "ok": True,
+        "build": old,
+        "running": "ota_0",
+        "confirmed": True,
+        "rolled_back": None,
+        "state": "receiving",
+        "slot": "ota_1",
+        "refusal": "belt moving",
+    })
+    with pytest.raises(od.DeployError) as exc2:
+        od.wait_for_build(dev2, new, old, timeout=20.0)
+    assert polls == 1, f"hung polling instead of failing immediately (polls={polls})"
+    assert "belt moving" in str(exc2.value).lower(), exc2.value
+
+
+def test_wait_for_build_does_not_false_rollback_while_staged_before_reboot(monkeypatch):
+    """A pre-existing rolled_back slot in otadata must not trip rollback while
+    the device is still staged (pre-reboot), and MUST still trip rollback once
+    the device reboots back to old with state='idle'."""
+    monkeypatch.setattr(od.time, "sleep", lambda _s: None)
+    old, new = "00" * 32, "22" * 32
+
+    class ScriptedDevice:
+        def __init__(self, responses):
+            self.responses = list(responses)
+
+        def close(self):
+            pass
+
+        def json(self, method, path, body=None, auth=True):
+            return 200, self.responses.pop(0)
+
+    # Pre-existing rolled_back while still staged -> wait -> boots new confirmed.
+    dev_ok = ScriptedDevice([
+        {"build": old, "confirmed": True, "rolled_back": "ota_0", "state": "staged", "slot": "ota_1", "refusal": None},
+        {"build": new, "confirmed": True, "rolled_back": None, "running": "ota_1", "state": "idle", "refusal": None},
+    ])
+    res = od.wait_for_build(dev_ok, new, old, timeout=30.0)
+    assert res["build"] == new and res["confirmed"] is True
+
+    # Real rollback: rebooted to old with state='idle' and rolled_back set.
+    dev_rb = ScriptedDevice([
+        {"build": old, "confirmed": True, "rolled_back": "ota_1", "running": "ota_0", "state": "idle", "refusal": None},
+    ])
+    with pytest.raises(od.DeployError, match="rolled back"):
+        od.wait_for_build(dev_rb, new, old, timeout=30.0)
+
+
+def test_main_deploy_exits_nonzero_and_prints_refusal_on_post_commit_relay_engaged(tmp_path, monkeypatch, capsys):
+    """End-to-end CLI check: relay engages between upload and restart_into(),
+    commit answers 202, and GET /api/ota reports state=staged refusal='relay engaged'.
+    main() must print the refusal + guidance to stderr and return 1 immediately."""
+    monkeypatch.setattr(od.time, "sleep", lambda _s: None)
+    monkeypatch.setenv("ESP32TAP_OTA_TOKEN", "aa" * 32)
+    img_bytes = make_image(b"\x33" * 32, extra=b"z" * 5000)
+    img_path = tmp_path / "esp32tap.bin"
+    img_path.write_bytes(img_bytes)
+
+    dev = FakeDevice()
+    real_json = dev.json
+    committed = False
+
+    def json_refuse_after_commit(method, path, body=None, auth=True):
+        nonlocal committed
+        if path == "/api/ota" and method == "GET" and committed:
+            return 200, {
+                "ok": True,
+                "build": dev.build,
+                "running": "ota_0",
+                "confirmed": True,
+                "rolled_back": None,
+                "state": "staged",
+                "slot": "ota_1",
+                "refusal": "relay engaged",
+            }
+        out = real_json(method, path, body, auth)
+        if path == "/api/ota?op=commit":
+            committed = True
+        return out
+
+    dev.json = json_refuse_after_commit
+    monkeypatch.setattr(od, "Device", lambda *a, **kw: dev)
+
+    rc = od.main(["--host", "192.0.2.1", "deploy", "--skip-backup", str(img_path)])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "100%" in captured.out
+    assert "relay engaged" in captured.err.lower()
+    assert "console" in captured.err.lower() or "reset" in captured.err.lower()
+
+
+def test_commit_409_relay_engaged_includes_hold_at_zero_guidance(tmp_path):
+    """If the relay engages mid-upload and POST /api/ota?op=commit answers 409,
+    upload() must include hold-at-0 console/reset guidance in the DeployError."""
+    dev = FakeDevice()
+    real_json = dev.json
+
+    def json_409_commit(method, path, body=None, auth=True):
+        if path == "/api/ota?op=commit":
+            return 409, {"ok": False, "error": "the relay is engaged; stop the belt and wait for it to release"}
+        return real_json(method, path, body, auth)
+
+    dev.json = json_409_commit
+    img = od.parse_image(make_image(b"\x44" * 32, extra=b"y" * 5000))
+    with pytest.raises(od.DeployError) as exc:
+        od.upload(dev, img, progress=lambda _m: None)
+    msg = str(exc.value).lower()
+    assert "commit refused (409)" in msg and "relay" in msg and ("console" in msg or "reset" in msg), msg
+
+
+def test_upload_prints_100_percent_and_surfaces_refusal_if_commit_response_drops():
+    """On a >10-chunk upload the last chunk can be <10% past 90%, so upload()
+    must still report 100%, and if the commit response drops on the wire after
+    the device staged with refusal='relay engaged', upload() must surface that
+    refusal immediately instead of crashing silently or hanging."""
+    dev = FakeDevice()
+    real_json = dev.json
+    commit_attempted = False
+
+    def json_drop_commit(method, path, body=None, auth=True):
+        nonlocal commit_attempted
+        if path == "/api/ota?op=commit":
+            commit_attempted = True
+            raise ConnectionResetError("connection lost during commit")
+        if path == "/api/ota" and method == "GET" and commit_attempted:
+            return 200, {
+                "ok": True,
+                "build": dev.build,
+                "running": "ota_0",
+                "confirmed": True,
+                "rolled_back": None,
+                "state": "staged",
+                "slot": "ota_1",
+                "refusal": "relay engaged",
+            }
+        return real_json(method, path, body, auth)
+
+    dev.json = json_drop_commit
+    lines: list[str] = []
+    # ~50 KB -> 13 chunks of 4096 B; last progress step before 100% is ~92%.
+    img = od.parse_image(make_image(b"\x55" * 32, extra=b"q" * 50_000))
+    with pytest.raises(od.DeployError) as exc:
+        od.upload(dev, img, progress=lines.append)
+    assert any("100%" in line for line in lines), lines
+    msg = str(exc.value).lower()
+    assert "relay engaged" in msg and ("console" in msg or "reset" in msg), msg
+
+    # If the commit drops and /api/ota shows idle with no refusal on old build,
+    # fail fast with commit failed rather than pretending it is restarting.
+    dev2 = FakeDevice()
+    real_json2 = dev2.json
+    dropped = False
+
+    def json_drop_idle(method, path, body=None, auth=True):
+        nonlocal dropped
+        if path == "/api/ota?op=commit":
+            dropped = True
+            raise ConnectionResetError("dropped")
+        if path == "/api/ota" and method == "GET" and dropped:
+            return 200, {"ok": True, "build": dev2.build, "state": "idle", "refusal": None}
+        return real_json2(method, path, body, auth)
+
+    dev2.json = json_drop_idle
+    with pytest.raises(od.DeployError, match="commit failed"):
+        od.upload(dev2, od.parse_image(make_image(b"\x66" * 32)), progress=lambda _m: None)
 
 
 def test_restore_replays_each_set_oldest_first():

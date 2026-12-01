@@ -241,10 +241,12 @@ def check_routes(r: Report, lane: Lane) -> None:
         except Exception as e:  # noqa: BLE001 - a dropped socket is a finding
             missing.append(f"{method} {path}: {type(e).__name__}")
             continue
-        # GET must answer 200. PATCH is registered nowhere, so a URI that exists
-        # answers IDF's 405 and one that does not answers 404; anything else is
-        # unexpected and also a finding.
-        if st != (200 if probe == "GET" else 405):
+        # GET must answer 200 (GET /api/chat may also answer 501 when the AI
+        # coach is offboarded to the companion app). PATCH is registered
+        # nowhere, so a URI that exists answers IDF's 405 and one that does not
+        # answers 404; anything else is unexpected and also a finding.
+        expected = (200, 501) if (method, path) == ("GET", "/api/chat") else ((200,) if probe == "GET" else (405,))
+        if st not in expected:
             missing.append(f"{method} {path}: {probe} -> {st}")
     r.check("routes", not missing, f"{len(ROUTES)} routes answer", "; ".join(missing[:8]))
 

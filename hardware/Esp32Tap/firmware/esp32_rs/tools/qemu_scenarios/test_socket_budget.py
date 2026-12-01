@@ -829,18 +829,21 @@ def test_the_ws_push_never_aborts_the_board_short_of_heap(qemu):
     s.wait_log(r"https server up on :8000", timeout=180)
     with wsc.WsClient(s) as ws:
         assert any(f.get("type") == "status" for f in ws.collect(3.0)), "no /ws push before the hold"
+        first = s.line_count()
         for leave in LEAVE_BYTES:
             mark = s.line_count()
             line = s.cmd_ok(f"QT heap_leave {leave}", timeout=30)
             print(f"xv60 hold: {line}")
-            # The hold reached its level (the ballast stops 1 KB short of it at
-            # most, or when no 1 KB block is left): not a vacuous pass (codex).
-            assert int(re.search(r" free=(\d+)", line).group(1)) <= leave + 2048, line
             # Host time: the shim is not asked anything while the heap is held.
             time.sleep(HOLD_S)
             s.cmd_ok("QT heap_release", timeout=30)
             restarts = [ln for ln in s.lines()[mark:] if any(m in ln for m in RESTART_MARKS)]
             assert not restarts, f"the board restarted short of heap (left {leave} B): {restarts[:6]}"
+        # Not a vacuous pass (codex): the push did run short of heap during
+        # the holds and held back instead of writing. (The ballast cannot
+        # always reach its level, so the level itself is not the proof.)
+        held = [ln for ln in s.lines()[first:] if "held back a tick" in ln]
+        assert held, "the holds never made the push hold a record back: nothing was exercised"
         # Was the app's /ws held back rather than lost? Printed, not required:
         # at 1 KB the emulated NIC itself starves.
         try:

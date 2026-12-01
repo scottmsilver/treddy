@@ -201,10 +201,7 @@ fn main() {
         net::heap::mark("safety tasks");
         net::tls::nvs_init();
         net::profile::load();
-        // The coach's key and endpoint. Read here, with the rest of NVS, and
-        // BEFORE the link comes up: whether a key exists is a fact about the
-        // device, not about the network.
-        net::coach::load();
+        net::coach::purge_legacy_nvs();
         if net::store::mount_once() {
             logi!(
                 "store: mounted, {} bytes to mount",
@@ -228,20 +225,9 @@ fn main() {
         // also run on the interrupted task's stack, so the headroom above that
         // is reserved, not spare.
         spawn_pinned(c"session", net::session::STACK_BYTES, 4, net::session::run);
-        // The AI coach. Spawned with the other network-tier tasks and NOT
-        // WDT-supervised — see net/coach.rs for the whole argument, and
-        // tasks/mod.rs for its named absence from the matrix. It idles until a
-        // message arrives, so a device nobody talks to pays a task and nothing
-        // else.
-        spawn_pinned(
-            c"coach",
-            net::coach::STACK_BYTES,
-            net::coach::PRIORITY,
-            net::coach::run,
-        );
-        // The field supervisor: restarts the device when the coach, the radio
-        // or httpd has wedged, and only with the belt idle and the controller
-        // in Proxy. NOT WDT-supervised; see tasks/supervisor.rs.
+        // The field supervisor: restarts the device when the radio or httpd has
+        // wedged, and only with the belt idle and the controller in Proxy. NOT
+        // WDT-supervised; see tasks/supervisor.rs.
         spawn_pinned(
             c"supervisor",
             tasks::supervisor::STACK_BYTES,

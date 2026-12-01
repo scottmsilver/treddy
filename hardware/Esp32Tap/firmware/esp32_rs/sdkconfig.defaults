@@ -433,4 +433,9 @@ CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=2048
 # connection is admitted sooner too. Costs flash (IDF: up to 29 KB with every
 # curve).
 CONFIG_MBEDTLS_ECP_FIXED_POINT_OPTIM=y
+#
+# Gemini coach runs on the companion app, not on the ESP32. This device only
+# serves LAN HTTPS (self-signed server cert) and makes zero outbound TLS
+# connections, so the ~65 KB Mozilla root CA certificate bundle is unused.
+# CONFIG_MBEDTLS_CERTIFICATE_BUNDLE is not set
 

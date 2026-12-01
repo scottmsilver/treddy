@@ -65,25 +65,26 @@ BODY_READER_ROUTES = {
     ("POST", "/api/workouts"),
     ("PUT", "/api/workouts/*"),
     ("POST", "/api/hrm/select"),
-    ("POST", "/api/chat"),
-    ("POST", "/api/coach/key"),
-    ("POST", "/api/coach/url"),
     ("POST", "/api/tool"),
-    ("POST", "/api/voice/extract-intent"),
-    ("POST", "/api/program/generate"),
     ("POST", "/api/emulate"),
     ("POST", "/api/proxy"),
     ("POST", "/api/device-log"),
     ("POST", "/api/gpx/upload"),
 }
 IMMEDIATE_DECLINE_ROUTES = {
-    # App compatibility endpoints intentionally return their existing payload
-    # while shutting the read side without consuming unsupported input.
+    # App compatibility and offboarded-coach endpoints intentionally return
+    # their existing/501 payload while shutting the read side without consuming
+    # unsupported input.
     ("POST", "/api/profiles"),
     ("POST", "/api/profile/guest"),
     ("POST", "/api/profile/guest/convert"),
     ("POST", "/api/profiles/*"),
     ("DELETE", "/api/profiles/*"),
+    ("POST", "/api/chat"),
+    ("POST", "/api/coach/key"),
+    ("POST", "/api/coach/url"),
+    ("POST", "/api/voice/extract-intent"),
+    ("POST", "/api/program/generate"),
 }
 BODYLESS_ROUTES = {
     ("GET", "/"),
@@ -430,6 +431,7 @@ def test_c_an_unread_declared_body_cannot_park_the_worker(qemu):
         # reference cannot silently regress while the other routes converge.
         ("POST", "/api/hrm/forget", 1_000_000, 0.4, "HRM forget"),
         ("POST", "/api/hrm/scan", 1_000_000, 0.4, "HRM scan"),
+        ("POST", "/api/chat", 1_000_000, 0.4, "offboarded chat 501"),
     )
     outcomes = []
     for method, path, declared, first_periodic, label in periodic_body_cases:

@@ -23,6 +23,7 @@ import socket
 import ssl
 import sys
 import time
+import urllib.error
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -262,20 +263,18 @@ def app_rest_lanes() -> int:
 # freed once app_main returns, the audit ring 256 -> 64 (18 KB of static RAM),
 # Wi-Fi static RX 6 -> 4 and NimBLE msys_2 24 -> 12.
 BOARD_IDLE_FREE_BYTES = 68_152 // 1024 * 1024
-# What the coach's HTTPS call to Google holds while its reply streams in: the
-# 16 KB IN record buffer (CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN, + 341 B overhead)
-# and the session around it. The scenario's coach talks plain HTTP to a stub,
-# so `QT heap_block` holds it for the coach, as ONE contiguous block
-# (`hold_coach_block`).
-COACH_TLS_BYTES = 16_384 + 341 + 3_700
+# Transient ~20 KB contiguous heap spike (historical 16 KB TLS record +
+# overhead), held via `QT heap_block` to prove the reaper still sheds only idle
+# REST lanes — never `/ws` — when heap gets tight right before a Stop.
+TRANSIENT_SPIKE_BYTES = 16_384 + 341 + 3_700
 # The lowest the free heap may fall while the Stop is admitted. QEMU's emulated
 # EMAC stops receiving below ~10 KB free (d61a8a4); the board's Wi-Fi driver
 # likewise allocates a dynamic RX buffer per frame. Below this the next frame,
 # not the next handshake, is what fails.
 HEAP_MARGIN_BYTES = 8 * 1024
 # A failed allocation anywhere on the path: a session with no memory, mbedtls'
-# dynamic buffer ("Dynamic Impl: alloc(N bytes) failed"), the coach's own
-# buffers, or a handshake refused with MBEDTLS_ERR_SSL_ALLOC_FAILED (-0x7F00).
+# dynamic buffer ("Dynamic Impl: alloc(N bytes) failed"), or a handshake refused
+# with MBEDTLS_ERR_SSL_ALLOC_FAILED (-0x7F00).
 # A peer reset ("Dynamic Impl: mbedtls_ssl_fetch_input error=80") and a probe
 # refused for silence (rc -26880) are not memory and are not counted.
 _NO_MEMORY = ("tls: no memory", "alloc(", "has no memory", "short of memory", "rc -32512")
@@ -284,53 +283,6 @@ _NO_MEMORY = ("tls: no memory", "alloc(", "has no memory", "short of memory", "r
 def no_allocation_failed(s, mark):
     failed = [ln for ln in s.lines()[mark:] if any(k in ln for k in _NO_MEMORY)]
     assert not failed, f"an allocation failed for lack of heap: {failed}"
-
-
-class HeldCoach:
-    """A Gemini stand-in that holds each request until released, so a coach turn
-    is IN FLIGHT (its buffers held on the device) for exactly as long as the
-    scenario needs, with no wall-clock sleep deciding when it lands."""
-
-    HELD_MAX_SECONDS = 12.0  # inside the coach's 15 s per-socket timeout
-
-    def __init__(self):
-        import threading
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        self.arrived = threading.Event()
-        self.release = threading.Event()
-        coach = self
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, *_a):
-                pass
-
-            def do_POST(self):  # noqa: N802
-                n = int(self.headers.get("Content-Length", "0"))
-                if n:
-                    self.rfile.read(n)
-                coach.arrived.set()
-                coach.release.wait(timeout=HeldCoach.HELD_MAX_SECONDS)
-                part = {"text": "Steady, good pace."}
-                body = json.dumps(
-                    {"candidates": [{"content": {"parts": [part], "role": "model"}, "finishReason": "STOP"}]}
-                ).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-        self.url = f"http://10.0.2.2:{self.httpd.server_address[1]}/held"
-
-    def close(self):
-        self.release.set()
-        self.httpd.shutdown()
-        self.httpd.server_close()
 
 
 def qt_strict(s, command: str, timeout: float = 20) -> str:
@@ -345,46 +297,18 @@ def qt_strict(s, command: str, timeout: float = 20) -> str:
     return line
 
 
-def hold_coach_block(s) -> str:
-    """Hold the coach's record buffer as ONE block, with the free heap it
-    leaves exactly as if it had been taken in place (bd pwcl).
-
-    Taking it straight out of the scenario's heap depended on layout luck:
-    the largest free block there is 25,600 B in most runs and 19,456 B in
-    some (QEMU, base 0b234ea and branch alike), and 20,425 B does not fit the
-    second. So the ballast is let go, the block taken from the open heap,
-    and the ballast taken again down to the free heap the block alone would
-    have left. The bytes held, and so every assertion after, are unchanged."""
-    target = heap(s) - COACH_TLS_BYTES
+def hold_transient_block(s) -> str:
+    """Hold a 20 KB spike as ONE block, with the free heap it leaves exactly as
+    if it had been taken in place (bd pwcl)."""
+    target = heap(s) - TRANSIENT_SPIKE_BYTES
     s.cmd_ok("QT heap_release", timeout=20)
-    block = qt_strict(s, f"QT heap_block {COACH_TLS_BYTES}")
+    block = qt_strict(s, f"QT heap_block {TRANSIENT_SPIKE_BYTES}")
     # heap_leave stops within its 1 KB step ABOVE what it is asked for, so it
     # is asked for 1 KB less: never lighter than taking the block in place.
     leave = s.cmd_ok(f"QT heap_leave {target - 1024}", timeout=30)
     left = int(re.search(r"free=(\d+)", leave).group(1))
     assert left <= target, f"the ballast could not be taken back: {leave} (target {target})"
     return f"{block}; {leave}"
-
-
-def coach_turn_in_flight(s, coach) -> int:
-    coach.arrived.clear()
-    coach.release.clear()
-    st, chat = httpc.request(s, "POST", "/api/chat", {"message": "how am I doing?"}, 20)
-    assert st == 202, chat
-    assert coach.arrived.wait(timeout=30), "the coach never reached its endpoint"
-    return chat["turn"]
-
-
-def coach_turn_lands(s, coach, turn):
-    coach.release.set()
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline:
-        _st, body = httpc.request(s, "GET", "/api/chat", None, 20)
-        if body.get("turn") == turn and body.get("pending") is False:
-            assert "Steady" in json.dumps(body), f"the coach turn did not get its reply: {body}"
-            return
-        time.sleep(0.25)
-    raise AssertionError(f"coach turn {turn} never landed")
 
 
 def stop_on_a_new_connection(s, label):
@@ -401,77 +325,73 @@ def stop_on_a_new_connection(s, label):
 def test_two_apps_a_coach_turn_and_a_stop_on_a_new_connection_fit_the_boards_heap(qemu):
     """The heap budget, end to end (bead rjlb). QEMU's ~130 KB is held down to
     the board's idle figure; then two Android apps hold what the shipped app
-    holds (a /ws and `REST_LANES` pooled sessions each), a coach turn is in
-    flight, and a Stop arrives on a NEW connection, twice: while the coach waits
-    on the model, and while its reply streams in. Each time the Stop must be
-    admitted with no allocation failing anywhere. While the coach waits (most
-    of a turn) no session may be shed and HEAP_MARGIN_BYTES must stay
-    untouched; while its reply streams in, the reaper may shed idle REST lanes."""
+    holds (a /ws and `REST_LANES` pooled sessions each), an offboarded
+    `POST /api/chat` probe answers 501 with zero heap draw, and a Stop arrives
+    on a NEW connection twice: steady state (no session shed, HEAP_MARGIN_BYTES
+    untouched) and under a 20 KB transient heap spike (the reaper may shed idle
+    REST lanes, never a /ws)."""
     lanes_per_app = app_rest_lanes()
-    coach = HeldCoach()
     s = armed_and_moving(qemu)
-    try:
-        st, body = httpc.request(s, "POST", "/api/coach/url", {"url": coach.url}, 20)
-        assert st == 200 and body["ok"] is True, body
-        line = s.cmd_ok(f"QT heap_leave {BOARD_IDLE_FREE_BYTES}", timeout=30)
-        print(f"rjlb board idle {BOARD_IDLE_FREE_BYTES} B; {line}")
+    line = s.cmd_ok(f"QT heap_leave {BOARD_IDLE_FREE_BYTES}", timeout=30)
+    print(f"rjlb board idle {BOARD_IDLE_FREE_BYTES} B; {line}")
+    mark = s.line_count()
+    with contextlib.ExitStack() as stack:
+        apps = []
+        for name in "AB":
+            ws = stack.enter_context(wsc.WsClient(s))
+            lanes = []
+            for _ in range(lanes_per_app):
+                t = tls_session(s)
+                stack.callback(t.close)
+                assert call(t, "GET", "/api/status")[0] == 200
+                lanes.append(t)
+            apps.append((name, ws, lanes))
+        print(f"rjlb two apps ({2 * (1 + lanes_per_app)} sessions): {heap(s)} B free")
+
+        # 1. Steady state: offboarded POST /api/chat answers 501 immediately
+        # with zero outbound TLS / coach heap draw, and Stop on a new
+        # connection fits with HEAP_MARGIN_BYTES untouched and zero sheds.
+        try:
+            httpc.request(s, "POST", "/api/chat", {"message": "how am I doing?"}, 20)
+            raise AssertionError("expected HTTP 501 from offboarded POST /api/chat")
+        except urllib.error.HTTPError as e:
+            assert e.code == 501, e.code
+            assert json.loads(e.read().decode()) == {
+                "ok": False,
+                "error": "coach runs on companion app",
+            }
+        low_steady = stop_on_a_new_connection(s, "steady state")
+        no_allocation_failed(s, mark)
+        shed = [ln for ln in s.lines()[mark:] if "closing idle session" in ln]
+        assert not shed, f"an app's session was shed to make room: {shed}"
+        for name, ws, lanes in apps:
+            for t in lanes:
+                assert call(t, "GET", "/api/status")[0] == 200, f"app {name}'s lane stopped answering"
+            frames = ws.collect(2.5)
+            assert any(f.get("type") == "status" for f in frames), f"app {name}'s /ws stopped: {frames}"
+        assert low_steady >= HEAP_MARGIN_BYTES, (
+            f"the Stop's handshake left {low_steady} B at its lowest; the margin is {HEAP_MARGIN_BYTES} B"
+        )
+
+        tx0 = len(s.tx_bytes())
+        st, body = call(apps[0][2][0], "POST", "/api/program/start", PROGRAM)
+        assert st == 200 and body["running"] is True, body
+        s.wait_tx_contains(WIRE_3, timeout=60, offset=tx0)
+
+        # 2. Under a 20 KB transient heap spike: Stop must still be admitted
+        # with no allocation failing; the reaper may shed idle REST lanes to
+        # make that room (reqbudget::conn::reap_capacity), never a /ws.
         mark = s.line_count()
-        with contextlib.ExitStack() as stack:
-            apps = []
-            for name in "AB":
-                ws = stack.enter_context(wsc.WsClient(s))
-                lanes = []
-                for _ in range(lanes_per_app):
-                    t = tls_session(s)
-                    stack.callback(t.close)
-                    assert call(t, "GET", "/api/status")[0] == 200
-                    lanes.append(t)
-                apps.append((name, ws, lanes))
-            print(f"rjlb two apps ({2 * (1 + lanes_per_app)} sessions): {heap(s)} B free")
-
-            # 1. The coach waiting on the model (most of a turn: seconds), its
-            # job buffers and HTTP client held. Everything fits, with margin:
-            # nothing fails, nothing is shed, every session still answers.
-            turn = coach_turn_in_flight(s, coach)
-            print(f"rjlb coach turn in flight: {heap(s)} B free")
-            low_waiting = stop_on_a_new_connection(s, "coach waiting")
-            coach_turn_lands(s, coach, turn)
-            no_allocation_failed(s, mark)
-            shed = [ln for ln in s.lines()[mark:] if "closing idle session" in ln]
-            assert not shed, f"an app's session was shed to make room: {shed}"
-            for name, ws, lanes in apps:
-                for t in lanes:
-                    assert call(t, "GET", "/api/status")[0] == 200, f"app {name}'s lane stopped answering"
-                frames = ws.collect(2.5)
-                assert any(f.get("type") == "status" for f in frames), f"app {name}'s /ws stopped: {frames}"
-            assert low_waiting >= HEAP_MARGIN_BYTES, (
-                f"the Stop's handshake left {low_waiting} B at its lowest; the margin is {HEAP_MARGIN_BYTES} B"
-            )
-
-            st, body = call(apps[0][2][0], "POST", "/api/program/start", PROGRAM)
-            assert st == 200 and body["running"] is True, body
-            s.wait_tx_contains(WIRE_3, timeout=60)
-
-            # 2. The reply streaming in (the last moment of a turn), the 16 KB
-            # record buffer held as well. The Stop must still be admitted with
-            # no allocation failing; the reaper may shed idle REST lanes to make
-            # that room (reqbudget::conn::reap_capacity), which the app reopens,
-            # and never a /ws.
-            mark = s.line_count()
-            turn = coach_turn_in_flight(s, coach)
-            print(f"rjlb {hold_coach_block(s)}")
-            s.wait_guest_uptime_delta(3, timeout=120)  # reaper ticks, as a streaming reply gives them
-            low_streaming = stop_on_a_new_connection(s, "coach reply streaming")
-            s.cmd_ok("QT heap_release", timeout=20)
-            coach_turn_lands(s, coach, turn)
-            no_allocation_failed(s, mark)
-            shed = [ln for ln in s.lines()[mark:] if "closing idle session" in ln]
-            print(f"rjlb coach reply streaming: {len(shed)} REST lane(s) shed; lowest free {low_streaming} B")
-            for name, ws, _lanes in apps:
-                frames = ws.collect(2.5)
-                assert any(f.get("type") == "status" for f in frames), f"app {name}'s /ws was shed: {frames}"
-    finally:
-        coach.close()
+        print(f"rjlb {hold_transient_block(s)}")
+        s.wait_guest_uptime_delta(3, timeout=120)
+        low_spike = stop_on_a_new_connection(s, "20 KB transient spike")
+        s.cmd_ok("QT heap_release", timeout=20)
+        no_allocation_failed(s, mark)
+        shed = [ln for ln in s.lines()[mark:] if "closing idle session" in ln]
+        print(f"rjlb transient spike: {len(shed)} REST lane(s) shed; lowest free {low_spike} B")
+        for name, ws, _lanes in apps:
+            frames = ws.collect(2.5)
+            assert any(f.get("type") == "status" for f in frames), f"app {name}'s /ws was shed: {frames}"
     s.stop_pacer()
 
 

@@ -85,20 +85,17 @@ use std::sync::Mutex;
 /// Who is reporting in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tier {
-    /// `net::coach::run`, once per mailbox poll.
-    Coach,
     /// `ble::run`, once per 1 s tick.
     Ble,
     /// `net::ws::push_work`, once per queued `/ws` push (the httpd task).
     WsPush,
 }
 
-const TIERS: [Tier; 3] = [Tier::Coach, Tier::Ble, Tier::WsPush];
+const TIERS: [Tier; 2] = [Tier::Ble, Tier::WsPush];
 
 impl Tier {
     const fn name(self) -> &'static str {
         match self {
-            Tier::Coach => "coach",
             Tier::Ble => "ble",
             Tier::WsPush => "httpd",
         }
@@ -121,16 +118,16 @@ pub const PRIORITY: u8 = 4;
 
 struct Stamps {
     /// Last stamp per tier; `None` = never stamped, so not supervised.
-    last: [Option<Micros>; 3],
+    last: [Option<Micros>; 2],
     /// Test image only: tiers `QT sup_wedge` froze. Their stamps are ignored.
     #[cfg(feature = "qemu-test")]
-    wedged: [bool; 3],
+    wedged: [bool; 2],
 }
 
 static STAMPS: Mutex<Stamps> = Mutex::new(Stamps {
-    last: [None; 3],
+    last: [None; 2],
     #[cfg(feature = "qemu-test")]
-    wedged: [false; 3],
+    wedged: [false; 2],
 });
 
 /// "This tier is still running." Cheap: one uncontended lock and a store.

@@ -2,6 +2,7 @@ package com.precor.treadmill
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
@@ -33,6 +34,7 @@ class MainActivity : ComponentActivity() {
         private const val TAG = "MainActivity"
         const val ACTION_VOICE_TEST = "com.precor.treadmill.VOICE_TEST"
         const val ACTION_VOICE_TOGGLE = "com.precor.treadmill.VOICE_TOGGLE"
+        const val ACTION_SET_GEMINI_KEY = "com.precor.treadmill.SET_GEMINI_KEY"
     }
 
     private val voiceViewModel: VoiceViewModel by viewModel()
@@ -112,6 +114,35 @@ class MainActivity : ComponentActivity() {
                 Log.d(TAG, "Voice toggle (mic mode)")
                 if (!voiceInputPreferenceLoaded) pendingVoiceToggleIntent = true
                 else if (voiceInputEnabled) voiceViewModel.toggle()
+            }
+            ACTION_SET_GEMINI_KEY -> {
+                // Safe debug-only ADB provisioning helper: never active in release builds, never logs key value.
+                val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                if (!isDebuggable) {
+                    Log.w(TAG, "Ignoring SET_GEMINI_KEY on non-debuggable build")
+                    return
+                }
+                val hasKey = intent.hasExtra("key")
+                val key = intent.getStringExtra("key")
+                val liveModel = if (intent.hasExtra("live_model")) intent.getStringExtra("live_model") else null
+                val chatModel = if (intent.hasExtra("chat_model")) intent.getStringExtra("chat_model") else null
+                lifecycleScope.launch {
+                    if (hasKey && key != null) {
+                        val trimmed = key.trim()
+                        if (trimmed.isNotEmpty() && !com.precor.treadmill.data.preferences.isValidApiKeyFormat(trimmed)) {
+                            Log.w(TAG, "Rejected malformed AI coach API key via debug intent")
+                            return@launch
+                        }
+                        serverPreferences.setGeminiApiKey(trimmed)
+                    }
+                    if (liveModel != null) {
+                        serverPreferences.setGeminiLiveModel(liveModel)
+                    }
+                    if (chatModel != null) {
+                        serverPreferences.setGeminiChatModel(chatModel)
+                    }
+                    Log.i(TAG, "Updated local AI coach config via debug intent (keySet=${!key.isNullOrBlank()})")
+                }
             }
             else -> return
         }

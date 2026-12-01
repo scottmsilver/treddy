@@ -3,7 +3,10 @@ package com.precor.treadmill.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.remote.GeminiDirectClient
 import com.precor.treadmill.data.remote.TreadmillApi
+import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.data.remote.models.ExtractIntentRequest
 import com.precor.treadmill.data.remote.models.StatusMessage
@@ -28,6 +31,8 @@ enum class VoiceState { IDLE, CONNECTING, LISTENING, SPEAKING }
 class VoiceViewModel(
     private val api: TreadmillApi,
     private val okHttpClient: OkHttpClient,
+    private val prefs: ServerPreferences? = null,
+    private val geminiDirectClient: GeminiDirectClient? = null,
 ) : ViewModel() {
 
     companion object {
@@ -41,6 +46,8 @@ class VoiceViewModel(
 
     // Connection state
     private var config: AppConfig? = null
+    private var resolvedConfig: ResolvedGeminiVoiceConfig? = null
+    private var activeDirectExecutor: TreadmillToolExecutor? = null
     private var geminiClient: GeminiLiveClient? = null
     private var audioCapture: AudioCapture? = null   // persistent, pre-warmed
     private var audioPlayer: AudioPlayer? = null      // persistent
@@ -59,6 +66,24 @@ class VoiceViewModel(
     private val gate = VoiceActivationGate()
     private var activeSessionGeneration = 0L
     private val voiceInputEnabled: Boolean get() = gate.isEnabled()
+
+    init {
+        prefs?.let { store ->
+            viewModelScope.launch {
+                combine(store.geminiApiKey, store.geminiLiveModel, store.geminiChatModel) { k, l, c ->
+                    Triple(k, l, c)
+                }
+                    .distinctUntilChanged()
+                    .drop(1)
+                    .collect {
+                        if (serverConnected && voiceInputEnabled) {
+                            Log.d(TAG, "Local Gemini settings changed — reconnecting voice session")
+                            connectBackground()
+                        }
+                    }
+            }
+        }
+    }
 
     /** Call this when treadmill status or program state changes to keep voice context current. */
     fun updateTreadmillState(status: StatusMessage?, program: ProgramMessage?) {
@@ -138,9 +163,28 @@ class VoiceViewModel(
                 null
             }
             if (!gate.isActive(generation)) return@launch
-            val cfg = config ?: return@launch
-            if (cfg.geminiApiKey.isEmpty()) {
-                Log.w(TAG, "No Gemini API key — skipping background connect")
+
+            val localApiKey = runCatching { prefs?.geminiApiKey?.first().orEmpty() }.getOrDefault("")
+            val localLiveModel = runCatching { prefs?.geminiLiveModel?.first().orEmpty() }.getOrDefault("")
+            val localChatModel = runCatching { prefs?.geminiChatModel?.first().orEmpty() }.getOrDefault("")
+            val smartass = runCatching { prefs?.smartassMode?.first() ?: false }.getOrDefault(false)
+
+            val resolved = resolveGeminiVoiceConfig(
+                serverConfig = config,
+                localApiKey = localApiKey,
+                localLiveModel = localLiveModel,
+                localChatModel = localChatModel,
+            )
+            resolvedConfig = resolved
+            if (resolved == null) {
+                Log.w(TAG, "No Gemini credential from server or local settings — skipping background connect")
+                gate.runIfActive(generation) {
+                    if (userActivated) {
+                        userActivated = false
+                        pendingPrompt = null
+                        _voiceState.value = VoiceState.IDLE
+                    }
+                }
                 return@launch
             }
 
@@ -157,27 +201,51 @@ class VoiceViewModel(
 
             val player = audioPlayer!!
 
+            val directClient = geminiDirectClient
+            val canUseDirectRest = directClient != null &&
+                com.precor.treadmill.data.preferences.isValidApiKeyFormat(localApiKey) &&
+                !localApiKey.startsWith("auth_tokens/")
+            val directExecutor = TreadmillToolExecutor(
+                api = api,
+                workoutGenerator = if (canUseDirectRest) {
+                    { desc -> directClient!!.generateWorkout(localApiKey, resolved.chatModel, desc) }
+                } else {
+                    null
+                },
+            )
+            activeDirectExecutor = directExecutor
+
             val client = GeminiLiveClient(
-                apiKey = cfg.geminiApiKey,
-                model = cfg.geminiLiveModel.ifEmpty { "gemini-3.1-flash-live-preview" },
-                voice = cfg.geminiVoice.ifEmpty { "Kore" },
+                apiKey = resolved.credential,
+                model = resolved.liveModel,
+                voice = resolved.voice,
                 callbacks = backgroundCallbacks(player, generation),
-                functionBridge = FunctionBridge(api) { start ->
+                functionBridge = FunctionBridge(
+                    api = api,
+                    directExecutor = directExecutor,
+                    preferDirect = resolved.offboarded,
+                ) { start ->
                     gate.runIfActive(generation, start)
                 },
                 stateContext = currentStateContext,
-                smartass = false,
+                smartass = smartass,
                 okHttpClient = okHttpClient,
-                serverTools = cfg.tools,
-                serverPrompt = cfg.systemPrompt,
-                serverSmartass = cfg.smartassAddendum,
+                serverTools = resolved.tools,
+                serverPrompt = resolved.systemPrompt,
+                serverSmartass = resolved.smartassAddendum,
+                authMode = resolved.authMode,
             )
             gate.runIfActive(generation) {
                 geminiClient = client
                 client.speechEndTimestampProvider = { audioCapture?.silenceStartMs ?: 0L }
-                Log.d(TAG, "Opening background Gemini connection (model=${cfg.geminiLiveModel.ifEmpty { "gemini-3.1-flash-live-preview" }})")
+                Log.d(TAG, "Opening background Gemini connection (model=${resolved.liveModel}, offboarded=${resolved.offboarded})")
                 client.connect()
-                startTokenRefresh()
+                if (resolved.authMode == GeminiLiveAuthMode.EPHEMERAL_TOKEN) {
+                    startTokenRefresh()
+                } else {
+                    tokenRefreshJob?.cancel()
+                    tokenRefreshJob = null
+                }
             }
         }
     }
@@ -266,7 +334,29 @@ class VoiceViewModel(
             fallbackJob = viewModelScope.launch {
                 if (!gate.isActive(generation)) return@launch
                 try {
-                    Log.d(TAG, "Extracting intent via Flash...")
+                    val resolved = resolvedConfig
+                    val directClient = geminiDirectClient
+                    val directExecutor = activeDirectExecutor
+                    if (resolved?.offboarded == true && directClient != null && directExecutor != null) {
+                        val localKey = runCatching { prefs?.geminiApiKey?.first().orEmpty() }.getOrDefault("")
+                        if (!com.precor.treadmill.data.preferences.isValidApiKeyFormat(localKey) || localKey.startsWith("auth_tokens/")) {
+                            return@launch
+                        }
+                        Log.d(TAG, "Extracting intent directly on Android...")
+                        val extracted = directClient.extractIntent(
+                            apiKey = localKey,
+                            model = resolved.chatModel,
+                            narration = text,
+                            alreadyExecuted = executedCalls,
+                        )
+                        for (call in extracted) {
+                            if (!gate.isActive(generation)) return@launch
+                            val res = directExecutor.execute(call.name, call.args)
+                            Log.d(TAG, "Direct fallback executed: ${call.name} -> $res")
+                        }
+                        return@launch
+                    }
+                    Log.d(TAG, "Extracting intent via server...")
                     val result = api.extractIntent(
                         ExtractIntentRequest(text, executedCalls)
                     )

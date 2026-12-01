@@ -4,12 +4,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.CoachChat
+import com.precor.treadmill.data.remote.DirectGeminiCoach
+import com.precor.treadmill.data.remote.GeminiDirectClient
 import com.precor.treadmill.data.remote.TreadmillApi
+import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.toastText
 import com.precor.treadmill.di.AppJson
 import com.precor.treadmill.data.remote.TreadmillWebSocket
 import com.precor.treadmill.data.remote.models.*
 import com.precor.treadmill.data.remote.models.Profile
+import com.precor.treadmill.voice.GeminiDefaults
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import com.precor.treadmill.ui.util.LeadingGuard
@@ -21,6 +25,7 @@ import android.util.Log
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.*
 
 // --- Client state data classes ---
@@ -145,6 +150,7 @@ class TreadmillViewModel(
     private val api: TreadmillApi,
     private val webSocket: TreadmillWebSocket,
     private val prefs: ServerPreferences,
+    private val geminiDirectClient: GeminiDirectClient? = null,
 ) : ViewModel() {
 
     // --- Core state ---
@@ -183,8 +189,60 @@ class TreadmillViewModel(
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
+    // --- Safety stop fence for delayed direct AI coach actions ---
+    private val stopGeneration = AtomicLong(0L)
+
     // --- AI coach chat ---
-    private val coachChat = CoachChat(api, AppJson)
+    private val directGeminiCoach: DirectGeminiCoach? = geminiDirectClient?.let { client ->
+        val resolveChatModel: suspend () -> String = {
+            prefs.geminiChatModel.first().trim().ifEmpty { GeminiDefaults.CHAT_MODEL }
+        }
+        val executor = TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = { desc ->
+                val key = prefs.geminiApiKey.first().trim()
+                client.generateWorkout(key, resolveChatModel(), desc)
+            },
+        )
+        DirectGeminiCoach(
+            geminiClient = client,
+            toolExecutor = executor,
+            apiKeyProvider = { prefs.geminiApiKey.first() },
+            chatModelProvider = resolveChatModel,
+            smartassProvider = { prefs.smartassMode.first() },
+            stateContextProvider = ::buildCoachStateContext,
+            stopGenerationProvider = { stopGeneration.get() },
+        )
+    }
+
+    private val coachChat = CoachChat(
+        api = api,
+        json = AppJson,
+        directCoach = directGeminiCoach?.let { coach -> coach::send },
+    )
+
+    private fun buildCoachStateContext(): String {
+        val stat = _status.value
+        val pgm = _program.value
+        val speedMph = if (stat.emulate) stat.emuSpeed / 10.0 else (stat.speed ?: 0.0)
+        val incline = if (stat.emulate) stat.emuIncline else (stat.incline ?: 0.0)
+        val lines = mutableListOf(
+            "Speed: $speedMph mph",
+            "Incline: $incline%",
+            "Mode: ${if (stat.emulate) "emulate" else "proxy"}",
+        )
+        if (stat.hrmConnected && stat.heartRate > 0) {
+            lines += "Heart Rate: ${stat.heartRate} bpm"
+        }
+        if (pgm.running) {
+            lines += "Program: \"${pgm.program?.name ?: "unnamed"}\" running"
+            pgm.program?.intervals?.getOrNull(pgm.currentInterval)?.let { iv ->
+                lines += "Current interval: \"${iv.name}\""
+            }
+            if (pgm.paused) lines += "PAUSED"
+        }
+        return lines.joinToString("\n")
+    }
 
     /** Send [message] to the coach; returns what to show now. A deferred (ESP32) answer is toasted when its /ws frame lands. */
     suspend fun sendChat(message: String): String = coachChat.send(message).toastText()
@@ -290,6 +348,8 @@ class TreadmillViewModel(
             prefs.serverUrl
                 .distinctUntilChanged()
                 .collect { url ->
+                    coachChat.resetServerMode()
+                    directGeminiCoach?.clearHistory()
                     if (url.isNotBlank()) {
                         webSocket.connect(url)
                     }
@@ -335,6 +395,10 @@ class TreadmillViewModel(
     }
 
     private fun handleStatusUpdate(msg: StatusMessage) {
+        val prev = _status.value
+        if ((prev.emulate && !msg.emulate) || (prev.treadmillConnected && !msg.treadmillConnected)) {
+            stopGeneration.incrementAndGet()
+        }
         val now = SystemClock.elapsedRealtime()
         val speedDirty = now - dirtySpeed < DIRTY_GRACE_MS
         val inclineDirty = now - dirtyIncline < DIRTY_GRACE_MS
@@ -389,6 +453,7 @@ class TreadmillViewModel(
             )
         }
         if (!msg.active && msg.endReason != null) {
+            stopGeneration.incrementAndGet()
             val toastMsg = when (msg.endReason) {
                 "disconnect" -> "Belt stopped — treadmill disconnected"
                 else -> null
@@ -414,6 +479,7 @@ class TreadmillViewModel(
     }
 
     private fun handleConnectionUpdate(msg: ConnectionMessage) {
+        if (!msg.connected) stopGeneration.incrementAndGet()
         _status.update { it.copy(treadmillConnected = msg.connected) }
     }
 
@@ -451,6 +517,7 @@ class TreadmillViewModel(
     private fun handleProfileChanged(msg: ProfileChangedMessage) {
         _activeProfile.value = msg.profile
         _guestMode.value = msg.guestMode
+        directGeminiCoach?.clearHistory()
         _profileChanged.tryEmit(Unit)
     }
 
@@ -490,6 +557,7 @@ class TreadmillViewModel(
 
     /** Emergency stop — never debounced, fires all three API calls simultaneously. */
     fun emergencyStop() {
+        stopGeneration.incrementAndGet()
         _status.update { it.copy(emuSpeed = 0, emuIncline = 0.0) }
         dirtySpeed = SystemClock.elapsedRealtime()
         dirtyIncline = SystemClock.elapsedRealtime()
@@ -506,6 +574,7 @@ class TreadmillViewModel(
     }
 
     fun resetAll() {
+        stopGeneration.incrementAndGet()
         viewModelScope.launch {
             resetGuard.tryExecuteSuspend {
                 _status.update { it.copy(emuSpeed = 0, emuIncline = 0.0) }
@@ -530,6 +599,7 @@ class TreadmillViewModel(
     }
 
     fun stopProgram() {
+        stopGeneration.incrementAndGet()
         viewModelScope.launch {
             stopGuard.tryExecuteSuspend {
                 runCatching { api.stopProgram() }
@@ -656,6 +726,7 @@ class TreadmillViewModel(
     }
 
     fun stopAndReset(onDone: () -> Unit) {
+        stopGeneration.incrementAndGet()
         viewModelScope.launch {
             runCatching { api.stopProgram() }
             runCatching { api.reset() }
@@ -668,6 +739,7 @@ class TreadmillViewModel(
             runCatching { api.selectProfile(SelectProfileRequest(id)) }
                 .onSuccess {
                     if (it.ok) {
+                        directGeminiCoach?.clearHistory()
                         fetchActiveProfile()
                         onSuccess()
                     } else {
@@ -686,6 +758,7 @@ class TreadmillViewModel(
             runCatching { api.startGuest() }
                 .onSuccess {
                     if (it.ok) {
+                        directGeminiCoach?.clearHistory()
                         _guestMode.value = true
                         _activeProfile.value = null
                         onSuccess()
@@ -822,6 +895,7 @@ class TreadmillViewModel(
         viewModelScope.launch {
             runCatching { api.convertGuest(ConvertGuestRequest(name, color, initials, weightLbs)) }
                 .onSuccess {
+                    directGeminiCoach?.clearHistory()
                     _activeProfile.value = it
                     _guestMode.value = false
                     fetchProfiles()

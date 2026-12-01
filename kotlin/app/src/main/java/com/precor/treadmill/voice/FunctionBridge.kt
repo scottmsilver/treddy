@@ -2,6 +2,7 @@ package com.precor.treadmill.voice
 
 import android.util.Log
 import com.precor.treadmill.data.remote.TreadmillApi
+import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.models.ToolCallRequest
 import com.precor.treadmill.data.remote.models.ToolCallResponse
 import kotlinx.coroutines.CancellationException
@@ -14,13 +15,16 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Forwards Gemini function calls to the server via /api/tool.
+ * Executes Gemini Live function calls against the treadmill server.
  *
- * All tool execution lives in server.py's _exec_fn() — the single source of
- * truth. This bridge just forwards the call and returns the result.
+ * - On Pi (`preferDirect = false`), forwards calls to `POST /api/tool` (`server.py`'s `_exec_fn()`).
+ * - On offboarded Esp32Tap (`preferDirect = true`, or when `/api/tool` responds 404/501),
+ *   delegates to [directExecutor] using standard `/api/speed`, `/api/incline`, `/api/program/...` endpoints.
  */
 class FunctionBridge(
     private val api: TreadmillApi,
+    private val directExecutor: TreadmillToolExecutor? = null,
+    private val preferDirect: Boolean = false,
     private val authorizeAndStart: ((() -> Unit) -> Boolean) = { start ->
         start()
         true
@@ -42,11 +46,47 @@ class FunctionBridge(
         val response: String,
     )
 
+    private sealed interface RemoteOutcome {
+        data class Done(val result: FunctionResult) : RemoteOutcome
+        object FallbackToDirect : RemoteOutcome
+    }
+
     suspend fun execute(
         name: String,
         args: Map<String, JsonElement>,
         context: String? = null,
-    ): FunctionResult = suspendCancellableCoroutine { continuation ->
+    ): FunctionResult {
+        if (preferDirect && directExecutor != null) {
+            return executeDirect(name, args, directExecutor)
+        }
+        return when (val remote = executeRemote(name, args, context)) {
+            is RemoteOutcome.Done -> remote.result
+            RemoteOutcome.FallbackToDirect -> {
+                val executor = directExecutor
+                if (executor != null) executeDirect(name, args, executor)
+                else FunctionResult(name = name, response = "Error executing $name: endpoint unavailable")
+            }
+        }
+    }
+
+    private suspend fun executeDirect(
+        name: String,
+        args: Map<String, JsonElement>,
+        executor: TreadmillToolExecutor,
+    ): FunctionResult {
+        var authorized = false
+        authorizeAndStart { authorized = true }
+        if (!authorized) {
+            return FunctionResult(name = name, response = "Voice session is no longer active")
+        }
+        return FunctionResult(name = name, response = executor.execute(name, args))
+    }
+
+    private suspend fun executeRemote(
+        name: String,
+        args: Map<String, JsonElement>,
+        context: String?,
+    ): RemoteOutcome = suspendCancellableCoroutine { continuation ->
         val started = authorizeAndStart {
             val request = ToolCallRequest(name, args, context)
             val call = when (name) {
@@ -61,6 +101,10 @@ class FunctionBridge(
                     response: Response<ToolCallResponse>,
                 ) {
                     if (!continuation.isActive) return
+                    if (directExecutor != null && (response.code() == 404 || response.code() == 501)) {
+                        continuation.resume(RemoteOutcome.FallbackToDirect)
+                        return
+                    }
                     val body = response.body()
                     val result = when {
                         !response.isSuccessful -> "Error executing $name: HTTP ${response.code()}"
@@ -68,7 +112,7 @@ class FunctionBridge(
                         body.ok -> body.result ?: "Done"
                         else -> "Error: ${body.error ?: "unknown"}"
                     }
-                    continuation.resume(FunctionResult(name = name, response = result))
+                    continuation.resume(RemoteOutcome.Done(FunctionResult(name = name, response = result)))
                 }
 
                 override fun onFailure(
@@ -82,14 +126,18 @@ class FunctionBridge(
                     }
                     Log.e(TAG, "Error executing $name", error)
                     continuation.resume(
-                        FunctionResult(name = name, response = "Error executing $name: ${error.message}"),
+                        RemoteOutcome.Done(
+                            FunctionResult(name = name, response = "Error executing $name: ${error.message}"),
+                        ),
                     )
                 }
             })
         }
         if (!started && continuation.isActive) {
             continuation.resume(
-                FunctionResult(name = name, response = "Voice session is no longer active"),
+                RemoteOutcome.Done(
+                    FunctionResult(name = name, response = "Voice session is no longer active"),
+                ),
             )
         }
     }

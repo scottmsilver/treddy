@@ -58,6 +58,9 @@ interface TreadmillApi {
     @POST("/api/program/generate")
     suspend fun generateProgram(@Body request: GenerateRequest): GenerateResponse
 
+    @POST("/api/program/load")
+    suspend fun loadProgram(@Body program: Program): ProgramMessage
+
     @POST("/api/program/start")
     suspend fun startProgram(): ProgramMessage
 

@@ -12,7 +12,10 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "server_prefs")
 
-class ServerPreferences(private val context: Context) {
+class ServerPreferences internal constructor(
+    private val dataStore: DataStore<Preferences>,
+) {
+    constructor(context: Context) : this(context.dataStore)
 
     companion object {
         private val KEY_SERVER_URL = stringPreferencesKey("server_url")
@@ -21,56 +24,113 @@ class ServerPreferences(private val context: Context) {
         private val KEY_MICROPHONE_PERMISSION_REQUESTED =
             booleanPreferencesKey("microphone_permission_requested")
         private val KEY_BACKGROUND = stringPreferencesKey("background_image")
+        private val KEY_GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        private val KEY_GEMINI_LIVE_MODEL = stringPreferencesKey("gemini_live_model")
+        private val KEY_GEMINI_CHAT_MODEL = stringPreferencesKey("gemini_chat_model")
     }
 
-    val serverUrl: Flow<String> = context.dataStore.data.map { prefs ->
+    val serverUrl: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_SERVER_URL] ?: ""
     }
 
-    val smartassMode: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    val smartassMode: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_SMARTASS_MODE] ?: false
     }
 
-    val voiceInputEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    val voiceInputEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_VOICE_INPUT_ENABLED] ?: true
     }
 
-    val microphonePermissionRequested: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    val microphonePermissionRequested: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_MICROPHONE_PERMISSION_REQUESTED] ?: false
     }
 
     /** Running-screen background photo key (see Backgrounds registry). */
-    val backgroundImage: Flow<String> = context.dataStore.data.map { prefs ->
+    val backgroundImage: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_BACKGROUND] ?: "ridge"
     }
 
+    /** Optional local Gemini API key for direct Android-to-Gemini calls (Esp32Tap offboard). Never logged. */
+    val geminiApiKey: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_GEMINI_API_KEY] ?: ""
+    }
+
+    /** Optional local override for the Gemini Live model ID (blank = server config / default). */
+    val geminiLiveModel: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_GEMINI_LIVE_MODEL] ?: ""
+    }
+
+    /** Optional local override for the Gemini chat/coach model ID (blank = server config / default). */
+    val geminiChatModel: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_GEMINI_CHAT_MODEL] ?: ""
+    }
+
     suspend fun setBackgroundImage(key: String) {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_BACKGROUND] = key
         }
     }
 
     suspend fun setServerUrl(url: String) {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_SERVER_URL] = url
         }
     }
 
     suspend fun setSmartassMode(enabled: Boolean) {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_SMARTASS_MODE] = enabled
         }
     }
 
     suspend fun setVoiceInputEnabled(enabled: Boolean) {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_VOICE_INPUT_ENABLED] = enabled
         }
     }
 
     suspend fun setMicrophonePermissionRequested(requested: Boolean) {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_MICROPHONE_PERMISSION_REQUESTED] = requested
         }
     }
+
+    suspend fun setGeminiApiKey(key: String) {
+        val trimmed = key.trim()
+        if (trimmed.isNotEmpty() && !isValidApiKeyFormat(trimmed)) {
+            throw IllegalArgumentException("API key contains invalid characters")
+        }
+        dataStore.edit { prefs ->
+            if (trimmed.isEmpty()) prefs.remove(KEY_GEMINI_API_KEY)
+            else prefs[KEY_GEMINI_API_KEY] = trimmed
+        }
+    }
+
+    suspend fun setGeminiLiveModel(model: String) {
+        val trimmed = model.trim()
+        dataStore.edit { prefs ->
+            if (trimmed.isEmpty()) prefs.remove(KEY_GEMINI_LIVE_MODEL)
+            else prefs[KEY_GEMINI_LIVE_MODEL] = trimmed
+        }
+    }
+
+    suspend fun setGeminiChatModel(model: String) {
+        val trimmed = model.trim()
+        dataStore.edit { prefs ->
+            if (trimmed.isEmpty()) prefs.remove(KEY_GEMINI_CHAT_MODEL)
+            else prefs[KEY_GEMINI_CHAT_MODEL] = trimmed
+        }
+    }
+}
+
+/** Validate printable ASCII non-whitespace (0x21..0x7E) so malformed keys never reach OkHttp headers. */
+fun isValidApiKeyFormat(key: String): Boolean =
+    key.isNotEmpty() && key.all { ch -> ch in '\u0021'..'\u007E' }
+
+/** Mask an API key for display in Settings UI without exposing the secret. */
+fun maskApiKey(key: String): String {
+    val trimmed = key.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.length <= 6) return "••••"
+    return "••••${trimmed.takeLast(4)}"
 }

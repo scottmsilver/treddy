@@ -143,6 +143,7 @@ class VariantSpec:
     compact_bom: bool = False
     ultra_compact: bool = False
     pogo_prog: bool = False
+    usbc_ultra: bool = False
     notes: str = ""
 
 
@@ -265,6 +266,22 @@ VARIANTS: dict[str, VariantSpec] = {
         copper_layers=6, sides="FB", pofv=True, jack_overhang=1.4, usbc_overhang=0.0,
         pcb_color="Green", finish="ENIG", thickness_mm=1.2, inner_cu_um=30.0,
         notes="6L POFV with QFN-32 C3FH4 (5x5mm) via-in-pad + SSOP-4 SSR + TC2030 pogo pushing absolute inline RJ45 floor",
+    ),
+    "qfn_s3_ssr_usbc_ultra_4l": VariantSpec(
+        name="qfn_s3_ssr_usbc_ultra_4l",
+        title="4L 1-Side S3FN8 + SSOP-4 SSR + Ultra-Compact USB-C (Flush, No Buttons)",
+        mcu_mode="s3_qfn56", relay_mode="ssr", basic_bom=True, compact_bom=True,
+        ultra_compact=True, pogo_prog=False, usbc_ultra=True,
+        copper_layers=4, sides="F", pofv=False, jack_overhang=1.4, usbc_overhang=1.4,
+        notes="Horizontal TYPE-C-31-M-12 USB-C + ESP32-S3FN8 native USB-JTAG (drops SW1/SW2) + SC-70/VSON-8/0603 ultra-compact swaps targeting 44x21mm on 4L 1-side Economic",
+    ),
+    "qfn_c3_ssr_usbc_ultra_4l": VariantSpec(
+        name="qfn_c3_ssr_usbc_ultra_4l",
+        title="4L 1-Side C3FH4 + SSOP-4 SSR + Ultra-Compact USB-C (Flush, No Buttons)",
+        mcu_mode="c3_qfn32", relay_mode="ssr", basic_bom=True, compact_bom=True,
+        ultra_compact=True, pogo_prog=False, usbc_ultra=True,
+        copper_layers=4, sides="F", pofv=False, jack_overhang=1.4, usbc_overhang=1.4,
+        notes="Horizontal TYPE-C-31-M-12 USB-C + ESP32-C3FH4 QFN-32 + SC-70/VSON-8/0603 ultra-compact swaps targeting <=44x21mm on 4L 1-side Economic",
     ),
 }
 
@@ -472,6 +489,28 @@ def build_variant(name: str) -> DesignData:
             _swap_part("L1", "2.2uH-2012", "Inductor_SMD", "L_0805_2012Metric", "C408335", "Extended")
         if "U4" in comps:
             _swap_part("U4", "TPS3700-SC70", "Package_TO_SOT_SMD", "SOT-363_SC-70-6", "C527548", "Extended")
+
+    # 3c. Ultra-compact USB-C swaps (SC-70 ESD/FET, VSON-8 logic, 0603 bulk caps, drop buttons)
+    if spec.usbc_ultra:
+        # ESP32-S3/C3 native USB-Serial/JTAG handles auto-reset & download mode over USB-C;
+        # drop tactile SW1/SW2 while keeping EN/IO0 pull-ups (R13, C10, R31) and test pads.
+        for sw in ("SW1", "SW2"):
+            if sw in comps:
+                _remove_ref(sw)
+        if "U3" in comps:
+            _swap_part("U3", "ESD-SC70-6", "Package_TO_SOT_SMD", "SOT-363_SC-70-6", "C113514", "Extended")
+        if "Q2" in comps:
+            _swap_part("Q2", "2N7002W-SC70", "Package_TO_SOT_SMD", "SOT-323_SC-70", "C8545", "Extended")
+        if "U6" in comps:
+            _swap_part("U6", "74LVC2G08-VSON8", "Package_SON", "VSON-8_1.5x2mm_P0.5mm", "C144376", "Extended")
+        for cap in ("C1", "C2", "C6"):
+            if cap in comps:
+                _swap_part(cap, "10uF/16V X5R 0603", "Capacitor_SMD", "C_0603_1608Metric", "C15850", "Basic")
+        # Restore J3 shield pad number to match TYPE-C-31-M-12's actual pad ("SH") so PTH shield ties to GND plane
+        if "J3" in comps and "SH" in comps["J3"][7]:
+            for n, members in nets.items():
+                nets[n] = [("J3", "SH") if m == ("J3", "S1") else m for m in members]
+            nc[:] = [("J3", "SH") if m == ("J3", "S1") else m for m in nc]
 
     tp_refs = sorted([r for r in comps if r.startswith("TP")], key=lambda s: int(s[2:]))
     # Filter clusters for parts actually present

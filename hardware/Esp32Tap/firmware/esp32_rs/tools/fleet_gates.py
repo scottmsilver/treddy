@@ -148,8 +148,10 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     _scenario("otabackup", "test_ota_backup.py", 4, weight=240),
     _scenario("wspush", "test_ws.py", 3, weight=90),
     _scenario("wslive", "test_ws_liveness.py", 2, weight=150),
+    _scenario("wsslowack", "test_ws_slow_ack.py", weight=60),
     _scenario("memreview", "test_mem_review.py", 4, k="not storm and not rejected", weight=150),
     _scenario("coach", "test_coach.py", 4, weight=180),
+    _scenario("coachrev", "test_coach_review.py", 2, weight=60),
     _scenario("tls", "test_tls.py", weight=60),
     _scenario("tlspersist", "test_tls_persistence.py", weight=40),
     _scenario("mdns", "test_mdns.py", weight=60),
@@ -158,15 +160,14 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     # DEEP=1 extras in sweep.sh.
     _scenario("adversar", "test_adversarial.py", weight=300),
     _scenario("memheap", "test_mem_review.py", 2, k="storm or rejected", weight=300),
-    _scenario("coachrev", "test_coach_review.py", 2, weight=60),
 ]}
 
 HOST = ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "difftest", "cpphost", "boardtests"]
 QEMU = ["logcontr", "normalexit", "httpentry", "routetable", "profiles", "program", "progmotion", "deadman",
         "reviewer", "stoplease", "handback", "sockreap", "sesslife", "debugsurf", "busobs", "voice", "gpx", "bleident",
-        "recparity", "profmulti", "supervisor", "sockbudget", "freshprobe", "slowhs", "records", "storepers", "storetorn", "otabackup", "wspush", "wslive",
-        "memreview", "coach", "tls", "tlspersist", "mdns", "bledegrade", "blecp", "smoke", "harness"]
-DEEP = ["adversar", "memheap", "coachrev"]
+        "recparity", "profmulti", "supervisor", "sockbudget", "freshprobe", "slowhs", "records", "storepers", "storetorn", "otabackup", "wspush", "wslive", "wsslowack",
+        "memreview", "coach", "coachrev", "tls", "tlspersist", "mdns", "bledegrade", "blecp", "smoke", "harness"]
+DEEP = ["adversar", "memheap"]
 GROUPS = {
     "host": HOST,
     "qemu": QEMU,

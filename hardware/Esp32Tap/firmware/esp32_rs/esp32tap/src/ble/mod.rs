@@ -368,6 +368,11 @@ unsafe extern "C" fn host_task(_param: *mut core::ffi::c_void) {
 /// first one-second tick.
 static SYNCED: AtomicBool = AtomicBool::new(false);
 
+/// Whether the NimBLE host is currently synchronised with the controller.
+pub(crate) fn is_synced() -> bool {
+    SYNCED.load(Ordering::Acquire)
+}
+
 /// The controller and host have synchronised — the radio is usable.
 ///
 /// SAFETY: invoked by NimBLE on its host task with no arguments.

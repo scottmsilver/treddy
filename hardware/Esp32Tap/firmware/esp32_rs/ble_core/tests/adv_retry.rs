@@ -95,3 +95,21 @@ fn bits_round_trip_through_u32_with_zero_as_idle() {
     r.on_success();
     assert_eq!(r.to_bits(), 0);
 }
+
+#[test]
+fn due_tick_bits_are_disjoint_from_idle_and_fresh_failure_bits() {
+    // Prevents ABA in ftms::start_advertising's compare_exchange(before, 0):
+    // a due tick snapshot (`remaining == 0, pending == true`) can never match
+    // idle (`0`) or a fresh `on_failure()` (`remaining >= 1, pending == true`).
+    let mut r = AdvRetry::new();
+    r.on_failure();
+    assert!(r.tick());
+    let due_bits = r.to_bits();
+    assert_ne!(due_bits, 0);
+
+    let mut fresh = AdvRetry::new();
+    for _ in 0..10 {
+        fresh.on_failure();
+        assert_ne!(fresh.to_bits(), due_bits);
+    }
+}

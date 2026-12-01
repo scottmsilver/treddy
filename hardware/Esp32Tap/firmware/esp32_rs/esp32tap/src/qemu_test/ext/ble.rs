@@ -139,8 +139,9 @@ fn ble_data() {
     qt!("QTOK ble_data speed={} incline={}", speed, incline);
 }
 
-/// `QT ble_adv_sim <fail_count> <rc>` — simulate `fail_count` failed FTMS
-/// advertising starts returning `rc` (e.g. 519 = HCI 0x07), then success.
+/// `QT ble_adv_sim <fail_count> <rc> [keep]` — simulate `fail_count` failed
+/// FTMS advertising starts returning `rc` (e.g. 519 = HCI 0x07, 2 = EALREADY),
+/// then success. Pass `keep` to preserve pending retry state.
 #[cfg(feature = "ble")]
 #[inline(never)]
 fn ble_adv_sim(args: &str) {
@@ -149,8 +150,16 @@ fn ble_adv_sim(args: &str) {
         qt!("QTERR ble_adv_sim_args");
         return;
     };
-    crate::ble::ftms::test_adv_sim(n, rc);
-    qt!("QTOK ble_adv_sim fail_count={} rc={}", n, rc);
+    let keep = match it.next() {
+        None => false,
+        Some("keep") => true,
+        Some(_) => {
+            qt!("QTERR ble_adv_sim_args");
+            return;
+        }
+    };
+    crate::ble::ftms::test_adv_sim(n, rc, keep);
+    qt!("QTOK ble_adv_sim fail_count={} rc={} keep={}", n, rc, u8::from(keep));
 }
 
 /// `QT ble_adv_start` — invoke `ble::ftms::start_advertising()` and report state.

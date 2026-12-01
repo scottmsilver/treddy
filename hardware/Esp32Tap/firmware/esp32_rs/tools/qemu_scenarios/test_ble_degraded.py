@@ -497,9 +497,18 @@ def test_failed_ftms_advertising_is_retried_with_backoff_and_recovers(qemu):
     assert adv_state(s)["attempts"] == 1, "must not advertise while a peer is connected"
     s.cmd_ok("QT ble_link down")
 
-    # 3. BLE_HS_EALREADY (rc=2) clears retry without logging a failure.
-    s.cmd_ok("QT ble_adv_sim 1 2")
-    mark2 = s.line_count()
+    # 3. BLE_HS_EALREADY (rc=2) transitions pending 1 -> 0 through the
+    #    production mapping without logging a failure.
+    s.cmd_ok("QT ble_adv_sim 2 519")
     s.cmd_ok("QT ble_adv_start")
-    assert adv_state(s) == {"attempts": 1, "ok": 0, "pending": 0, "failures": 0}
+    assert adv_state(s) == {"attempts": 1, "ok": 0, "pending": 1, "failures": 1}
+    # Inject BLE_HS_EALREADY (rc=2) for the retry WITHOUT clearing ADV_RETRY.
+    s.cmd_ok("QT ble_adv_sim 1 2 keep")
+    assert adv_state(s)["pending"] == 1
+    mark2 = s.line_count()
+    s.cmd_ok("QT ble_tick")
+    assert adv_state(s) == {"attempts": 2, "ok": 0, "pending": 0, "failures": 0}
     assert not any("advertising failed to start" in ln for ln in s.lines()[mark2:])
+    # Subsequent ticks do not retry once cleared by AlreadyActive.
+    s.cmd_ok("QT ble_tick")
+    assert adv_state(s) == {"attempts": 2, "ok": 0, "pending": 0, "failures": 0}

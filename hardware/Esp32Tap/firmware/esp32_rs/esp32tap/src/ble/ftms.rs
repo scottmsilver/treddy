@@ -1000,12 +1000,23 @@ fn adv_retry_clear() {
     ADV_RETRY.store(0, Ordering::Release);
 }
 
-fn adv_retry_tick() -> bool {
-    update_adv_retry(|r| r.tick())
+/// Clear `ADV_RETRY` only if it still holds the snapshot `before` read before
+/// `start_advertising_once()`. Returns the prior failure count when cleared
+/// (or `0` when `before == 0`). If the NimBLE host task already replaced
+/// `ADV_RETRY` during the call (e.g. connect -> disconnect -> failed re-adv),
+/// its newer retry state is left untouched (codex P1, bd qwzb).
+fn adv_retry_clear_if(before: u32) -> u32 {
+    if before == 0 {
+        return 0;
+    }
+    match ADV_RETRY.compare_exchange(before, 0, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => AdvRetry::from_bits(before).failures(),
+        Err(_) => 0,
+    }
 }
 
-fn adv_retry_success() -> u32 {
-    update_adv_retry(|r| r.on_success())
+fn adv_retry_tick() -> bool {
+    update_adv_retry(|r| r.tick())
 }
 
 fn adv_retry_failure() -> AdvFailure {
@@ -1036,18 +1047,23 @@ static ADV_SIM: std::sync::Mutex<AdvSim> = std::sync::Mutex::new(AdvSim {
     ok: 0,
 });
 
-/// TEST IMAGE ONLY (`QT ble_adv_sim <fail_count> <rc>`): simulate `fail_count`
-/// failed advertising starts (returning `rc`, e.g. 519 = HCI 0x07) followed by
-/// success, without touching the absent QEMU radio (bd precor-9_3x-qwzb).
+/// TEST IMAGE ONLY (`QT ble_adv_sim <fail_count> <rc> [keep]`): simulate
+/// `fail_count` failed advertising starts (returning `rc`, e.g. 519 = HCI 0x07
+/// or 2 = BLE_HS_EALREADY) followed by success, without touching the absent
+/// QEMU radio (bd precor-9_3x-qwzb). When `keep_retry` is true, existing
+/// `ADV_RETRY` state and attempt counters are preserved so a test can inject
+/// `BLE_HS_EALREADY` while `pending == 1`.
 #[cfg(feature = "qemu-test")]
-pub(crate) fn test_adv_sim(fail_count: u32, fail_rc: core::ffi::c_int) {
+pub(crate) fn test_adv_sim(fail_count: u32, fail_rc: core::ffi::c_int, keep_retry: bool) {
     let mut g = crate::context::lock(&ADV_SIM);
     g.active = true;
     g.fail_remaining = fail_count;
     g.fail_rc = fail_rc;
-    g.attempts = 0;
-    g.ok = 0;
-    adv_retry_clear();
+    if !keep_retry {
+        g.attempts = 0;
+        g.ok = 0;
+        adv_retry_clear();
+    }
 }
 
 /// TEST IMAGE ONLY (`QT ble_adv_state`): `(attempts, ok, pending, failures)`.
@@ -1058,8 +1074,15 @@ pub(crate) fn test_adv_state() -> (u32, u32, bool, u32) {
     (g.attempts, g.ok, r.is_pending(), r.failures())
 }
 
-/// Perform one NimBLE advertising start attempt.
-fn start_advertising_once() -> AdvOutcome {
+#[cfg(feature = "qemu-test")]
+fn test_adv_sim_active() -> bool {
+    crate::context::lock(&ADV_SIM).active
+}
+
+/// Perform one NimBLE advertising start attempt, routing both production FFI
+/// and `qemu-test` simulation through the same `BLE_HS_EALREADY` outcome
+/// mapping.
+fn start_advertising_raw() -> Result<(), (&'static str, core::ffi::c_int)> {
     #[cfg(feature = "qemu-test")]
     {
         let mut g = crate::context::lock(&ADV_SIM);
@@ -1067,69 +1090,78 @@ fn start_advertising_once() -> AdvOutcome {
             g.attempts += 1;
             if g.fail_remaining > 0 {
                 g.fail_remaining -= 1;
-                if g.fail_rc == sys::BLE_HS_EALREADY as core::ffi::c_int {
-                    return AdvOutcome::AlreadyActive;
-                }
-                return AdvOutcome::Failed("advertising failed to start", g.fail_rc);
+                return Err(("advertising failed to start", g.fail_rc));
             }
             g.ok += 1;
-            return AdvOutcome::Started;
+            return Ok(());
         }
     }
 
     // SAFETY: `ble_hs_adv_fields` and `ble_gap_adv_params` are bindgen PODs
-    // with bitfields; zero is the documented "field absent" value for all of
-    // them, and every field this advertisement uses is set explicitly. `NAME`
-    // and `SVC_UUID` are `'static`, so the pointers stored into `fields`
-    // outlive the call that reads them (NimBLE copies the payload into the
-    // controller). `ble_gap_adv_active` takes no arguments.
+    // with bitfields; zero is the documented "field absent" value for all
+    // of them, and every field this advertisement uses is set explicitly.
+    // `NAME` and `SVC_UUID` are `'static`, so the pointers stored into
+    // `fields` outlive the call that reads them (NimBLE copies the payload
+    // into the controller). `ble_gap_adv_active` takes no arguments.
     let name = super::DEVICE_NAME.to_bytes();
-    let res: Result<(), (&'static str, core::ffi::c_int)> = unsafe {
+    unsafe {
         if sys::ble_gap_adv_active() != 0 {
-            return AdvOutcome::AlreadyActive;
-        }
-        let mut fields: sys::ble_hs_adv_fields = core::mem::zeroed();
-        fields.flags = (sys::BLE_HS_ADV_F_DISC_GEN | sys::BLE_HS_ADV_F_BREDR_UNSUP) as u8;
-        fields.name = name.as_ptr();
-        fields.name_len = name.len() as u8;
-        fields.set_name_is_complete(1);
-        fields.uuids16 = core::ptr::addr_of!(SVC_UUID);
-        fields.num_uuids16 = 1;
-        fields.set_uuids16_is_complete(1);
-        let rc = sys::ble_gap_adv_set_fields(&fields);
-        if rc != 0 {
-            Err(("advertisement payload rejected", rc))
+            Err(("already advertising", sys::BLE_HS_EALREADY as core::ffi::c_int))
         } else {
-            let mut own_addr_type: u8 = 0;
-            let rc = sys::ble_hs_id_infer_auto(0, &mut own_addr_type);
+            let mut fields: sys::ble_hs_adv_fields = core::mem::zeroed();
+            fields.flags = (sys::BLE_HS_ADV_F_DISC_GEN | sys::BLE_HS_ADV_F_BREDR_UNSUP) as u8;
+            fields.name = name.as_ptr();
+            fields.name_len = name.len() as u8;
+            fields.set_name_is_complete(1);
+            fields.uuids16 = core::ptr::addr_of!(SVC_UUID);
+            fields.num_uuids16 = 1;
+            fields.set_uuids16_is_complete(1);
+            let rc = sys::ble_gap_adv_set_fields(&fields);
             if rc != 0 {
-                Err(("no identity address", rc))
+                Err(("advertisement payload rejected", rc))
             } else {
-                let mut params: sys::ble_gap_adv_params = core::mem::zeroed();
-                params.conn_mode = sys::BLE_GAP_CONN_MODE_UND as u8;
-                params.disc_mode = sys::BLE_GAP_DISC_MODE_GEN as u8;
-                // `BLE_HS_FOREVER` is `INT32_MAX` (nimble/host/ble_hs.h).
-                let rc = sys::ble_gap_adv_start(
-                    own_addr_type,
-                    core::ptr::null(),
-                    i32::MAX,
-                    &params,
-                    Some(gap_event),
-                    core::ptr::null_mut(),
-                );
-                if rc == 0 {
-                    Ok(())
+                let mut own_addr_type: u8 = 0;
+                let rc = sys::ble_hs_id_infer_auto(0, &mut own_addr_type);
+                if rc != 0 {
+                    Err(("no identity address", rc))
                 } else {
-                    Err(("advertising failed to start", rc))
+                    let mut params: sys::ble_gap_adv_params = core::mem::zeroed();
+                    params.conn_mode = sys::BLE_GAP_CONN_MODE_UND as u8;
+                    params.disc_mode = sys::BLE_GAP_DISC_MODE_GEN as u8;
+                    // `BLE_HS_FOREVER` is `INT32_MAX` (nimble/host/ble_hs.h).
+                    let rc = sys::ble_gap_adv_start(
+                        own_addr_type,
+                        core::ptr::null(),
+                        i32::MAX,
+                        &params,
+                        Some(gap_event),
+                        core::ptr::null_mut(),
+                    );
+                    if rc == 0 {
+                        Ok(())
+                    } else {
+                        Err(("advertising failed to start", rc))
+                    }
                 }
             }
         }
-    };
-    match res {
+    }
+}
+
+fn start_advertising_once() -> AdvOutcome {
+    match start_advertising_raw() {
         Ok(()) => AdvOutcome::Started,
         Err((_, rc)) if rc == sys::BLE_HS_EALREADY as core::ffi::c_int => AdvOutcome::AlreadyActive,
         Err((what, rc)) => AdvOutcome::Failed(what, rc),
     }
+}
+
+fn adv_synced() -> bool {
+    #[cfg(feature = "qemu-test")]
+    if test_adv_sim_active() {
+        return true;
+    }
+    super::is_synced()
 }
 
 /// Advertising payload and start. Called on sync, after every disconnect, and
@@ -1137,14 +1169,15 @@ fn start_advertising_once() -> AdvOutcome {
 /// peripheral that stops advertising when its peer leaves or when heap is
 /// momentarily short is otherwise invisible until reboot.
 pub fn start_advertising() {
-    if conn().is_some() {
-        adv_retry_clear();
+    let before = ADV_RETRY.load(Ordering::Acquire);
+    if conn().is_some() || !adv_synced() {
+        let _ = adv_retry_clear_if(before);
         return;
     }
     publish_handles();
     match start_advertising_once() {
         AdvOutcome::Started => {
-            let prior = adv_retry_success();
+            let prior = adv_retry_clear_if(before);
             if prior > 0 {
                 logi!(
                     "ble: advertising FTMS as {:?} (recovered after {} failed attempts)",
@@ -1157,11 +1190,11 @@ pub fn start_advertising() {
             super::report_heap("advertising");
         }
         AdvOutcome::AlreadyActive => {
-            adv_retry_clear();
+            let _ = adv_retry_clear_if(before);
         }
         AdvOutcome::Failed(what, rc) => {
-            if conn().is_some() {
-                adv_retry_clear();
+            if conn().is_some() || !adv_synced() {
+                let _ = adv_retry_clear_if(before);
                 return;
             }
             let plan = adv_retry_failure();

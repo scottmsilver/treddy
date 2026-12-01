@@ -185,9 +185,9 @@ Esp32Tap Rev E Board 1 is ready to replace the Raspberry Pi (`rpi-zero`) as the 
 * **Status:** **`NOT RUN`** (never run on physical tablet via mDNS on live treadmill; Gemini key never tested on Board 1)
 * **Safety Rule (MANDATORY):** Never tap Lobby program cards, **Resume**, or **Quick Start** via `adb` on any real device pointed at a live treadmill (`belt-safety-lobby-cards-start.md`). Use `adb` for APK install, log inspection, and read-only checks; drive physical treadmill workout actions manually on-screen with the belt clear (`<= 2.0 mph`) or while walking.
 * **Procedure:**
-  1. Discover paired wireless ADB port on `192.168.1.171`, build & install current Android app:
+  1. Ensure **Developer options → Wireless debugging** is ON at `192.168.1.171` (Android toggles it off after sleep/reboot), discover the port (note: `sukkot`'s `/usr/bin/adb` `34.0.4-debian` has no mDNS support, so `adb mdns services` always returns empty — read the port on-screen or query `_adb-tls-connect._tcp.local` via multicast mDNS / `avahi-browse`), verify installed APK is `>= f19acb3` (which caps `REST_LANES = 1` + dedicated `MOTION_LANE`/`STOP_LANE`; older APKs open 4+ TLS sockets and starve Board 1), and install if older:
      ```bash
-     adb mdns services   # or: avahi-browse -rt _adb-tls-connect._tcp
+     avahi-browse -rt _adb-tls-connect._tcp   # or read port on device screen
      TAB="192.168.1.171:<port>"
      adb connect "$TAB"
      (cd kotlin && ./gradlew assembleDebug)
@@ -241,7 +241,7 @@ Scope: all open and in-progress P0/P1/P2 Esp32Tap beads in `bd` (plus P3 `cuc5`,
 *Recently closed in `integ-heap-ws` (`68a24ca`, Board 1 `a059bb03` + cloud `b90aadd5`):* `precor-9_3x-2ge4`, `precor-9_3x-dn53`, `precor-9_3x-q0ho`, `precor-9_3x-t18x`, `precor-9_3x-xv60`, `precor-9_3x-dwbn`, `precor-9_3x-pwcl`, `precor-9_3x-2a9l`.
 
 *Already implemented on `main` (`68a24ca`), still stale-open in `bd` (verify & close — no new firmware code expected):*
-* `precor-9_3x-iz1z` (P1 — close once `test_ws_slow_ack.py` is registered), `precor-9_3x-3zs` (P1 — HTTPS + NVS TLS persistence shipped), `precor-9_3x-b4m` (P1 — `verify_harness_copy.py` passes on `68a24ca`), `precor-9_3x-4uv` (P2 — `RELAY_PULSE` in `hal/pulse.rs`), `precor-9_3x-800` (P2 — LittleFS + torn-write tests shipped), `precor-9_3x-lsx` (P2 — Kotlin `57b82cd` & iOS handle `202` + `/ws` `"coach"`; close after G7), `precor-9_3x-lyf` (P2 — `POST /api/gpx/upload` landed in `38d85c9`), `precor-9_3x-o6w4` (P2 — all-profile backup & per-profile restore landed in `3997fc0`/`6df32bd`).
+* `precor-9_3x-iz1z` (P1 — close once `test_ws_slow_ack.py` is registered), `precor-9_3x-3zs` (P1 — HTTPS + NVS TLS persistence shipped), `precor-9_3x-b4m` (P1 — `verify_harness_copy.py` passes on `68a24ca`), `precor-9_3x-4uv` (P2 — `RELAY_PULSE` in `hal/pulse.rs`), `precor-9_3x-800` (P2 — LittleFS + torn-write tests shipped), `precor-9_3x-lyf` (P2 — `POST /api/gpx/upload` landed in `38d85c9`), `precor-9_3x-o6w4` (P2 — all-profile backup & per-profile restore landed in `3997fc0`/`6df32bd`).
 
 ### (B) Hardware Rev F / BOM / Manufacturing / DevKit Track (Separate from Board 1 Software Closeout)
 
@@ -267,6 +267,7 @@ Scope: all open and in-progress P0/P1/P2 Esp32Tap beads in `bd` (plus P3 `cuc5`,
 | `precor-9_3x-9cz` | P2 | SoftAP / BLE Wi-Fi provisioning (Board 1 uses `tools/provision_wifi.py` over USB). |
 | `precor-9_3x-6gm` | P2 | Crash-loop Wi-Fi rejoin backoff persisted in RTC memory across reboots. |
 | `precor-9_3x-86x1` | P2 | Coach `load_workout` race against concurrent profile switch / HTTP load. |
+| `precor-9_3x-lsx` | P2 | Android coach `202` + `/ws` `"coach"` + `429` landed (`57b82cd`); `GET /api/chat` poll fallback for missed `/ws` frames still missing (non-blocking for G7 happy path). |
 | `precor-9_3x-kzme` | P2 | `ws::any_client()` (`session.rs:284`) reads HTTPD fd list off-task (lease path `any_live_client()` is already locked). |
 | `precor-9_3x-3p8l` | P2 | `POST` with declared `Content-Length` and empty body returns empty reply instead of 400/408. |
 | `precor-9_3x-cvhn` | P2 | Hostile LAN peer pinning all 8 HTTPS slots (paired with `ds4`). |
@@ -331,6 +332,7 @@ ssh -o BatchMode=yes rpi "uv run --no-project --with websocket-client \
 # verify ble stack low-water >= 1,500 B and 50/50 re-advertisements.
 
 # 10. Gate 7 (Android tablet E2E + live Gemini coach on real treadmill)
-# Discover wireless ADB port on 192.168.1.171 (`adb mdns services`), install main APK via ADB (NEVER tap Lobby cards/Resume/Quick via adb),
-# verify mDNS discovery, full manual workout, live coach turn (key via /api/coach/key), run persistence across reboot, clean & silent disconnect deadman.
+# Enable Wireless debugging on 192.168.1.171, get port via avahi-browse / device screen (adb mdns is empty on sukkot),
+# ensure APK >= f19acb3 via ADB (NEVER tap Lobby cards/Resume/Quick via adb), verify mDNS discovery, full manual workout,
+# live coach turn (key via /api/coach/key), run persistence across reboot, clean & silent disconnect deadman.
 ```

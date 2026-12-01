@@ -48,6 +48,7 @@ Esp32Tap Rev E Board 1 is ready to replace the Raspberry Pi (`rpi-zero`) as the 
      python3 $ESP/tools/check_pins.py
      bash $ESP/tools/check_log_contract.sh
      python3 $ESP/tools/check_sdkconfig.py $ESP/build_hw/sdkconfig --label hardware
+     grep -q '^CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y$' $ESP/build_hw/sdkconfig
      python3 $ESP/tools/verify_harness_copy.py
      ```
   3. OTA deploy + rollback (`precor-9_3x-indx` must report refusal cleanly instead of hanging):
@@ -61,7 +62,7 @@ Esp32Tap Rev E Board 1 is ready to replace the Raspberry Pi (`rpi-zero`) as the 
   * Clean-checkout `ONLY=all` builds `prod`, `qemu`, `hw`, `hwproxy` with exit `0` and zero untracked input dependencies.
   * Static internal DRAM `<= 148,480 B` (`STATIC_DRAM_BUDGET` in `check_ram_budget.py`).
   * `check_flash_pace.py`: `0` unpaced callers of `esp_partition_erase_range`, `esp_flash_erase_region`, or `esp_flash_erase_chip`; `0` relay contact chatter during LittleFS checkpoint on Board 1.
-  * `check_unsafe_budget.py`, `check_wdt_chain.py`, `check_sdkconfig.py`, `verify_harness_copy.py`: all exit `0` (`CONFIG_ESP_DEBUG_OCDAWARE` unset, `CONFIG_ESP_TASK_WDT_PANIC=y`, `CONFIG_FREERTOS_HZ=1000`, `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`).
+  * `check_unsafe_budget.py`, `check_wdt_chain.py`, `check_pins.py`, `check_log_contract.sh`, `check_sdkconfig.py`, `verify_harness_copy.py`: all exit `0` (`check_sdkconfig.py` enforces `CONFIG_ESP_DEBUG_OCDAWARE` unset, `CONFIG_ESP_TASK_WDT_PANIC=y`, `CONFIG_FREERTOS_HZ=1000`); explicit `grep` confirms `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` in `build_hw/sdkconfig`.
   * `ota_deploy.py`: completes backup → chunked upload → reboot → `confirmed=true` matching ELF SHA-256; exits nonzero with explicit refusal message if belt moving or relay engaged (`indx`).
 
 ---
@@ -185,10 +186,9 @@ Esp32Tap Rev E Board 1 is ready to replace the Raspberry Pi (`rpi-zero`) as the 
 * **Status:** **`NOT RUN`** (never run on physical tablet via mDNS on live treadmill; Gemini key never tested on Board 1)
 * **Safety Rule (MANDATORY):** Never tap Lobby program cards, **Resume**, or **Quick Start** via `adb` on any real device pointed at a live treadmill (`belt-safety-lobby-cards-start.md`). Use `adb` for APK install, log inspection, and read-only checks; drive physical treadmill workout actions manually on-screen with the belt clear (`<= 2.0 mph`) or while walking.
 * **Procedure:**
-  1. Ensure **Developer options → Wireless debugging** is ON at `192.168.1.171` (Android toggles it off after sleep/reboot), discover the port (note: `sukkot`'s `/usr/bin/adb` `34.0.4-debian` has no mDNS support, so `adb mdns services` always returns empty — read the port on-screen or query `_adb-tls-connect._tcp.local` via multicast mDNS / `avahi-browse`), verify installed APK is `>= f19acb3` (which caps `REST_LANES = 1` + dedicated `MOTION_LANE`/`STOP_LANE`; older APKs open 4+ TLS sockets and starve Board 1), and install if older:
+  1. Ensure **Developer options → Wireless debugging** is ON at `192.168.1.171` (Android toggles it off after sleep/reboot), read the port from the device screen (or query `_adb-tls-connect._tcp.local` via UDP multicast to `224.0.0.251:5353` — note `sukkot`'s `/usr/bin/adb` `34.0.4-debian` has no mDNS support and `avahi-browse` is not installed on `sukkot`), verify installed APK is `>= f19acb3` (which caps `REST_LANES = 1` + dedicated `MOTION_LANE`/`STOP_LANE`; older APKs open 4+ TLS sockets and starve Board 1), and install if older:
      ```bash
-     avahi-browse -rt _adb-tls-connect._tcp   # or read port on device screen
-     TAB="192.168.1.171:<port>"
+     TAB="192.168.1.171:<port>"   # port from Wireless debugging screen or multicast mDNS query
      adb connect "$TAB"
      (cd kotlin && ./gradlew assembleDebug)
      adb -s "$TAB" install -r kotlin/app/build/outputs/apk/debug/app-debug.apk
@@ -211,7 +211,7 @@ Esp32Tap Rev E Board 1 is ready to replace the Raspberry Pi (`rpi-zero`) as the 
 
 ## 4. Closeout Blockers vs Post-Ship Backlog
 
-Scope: all open and in-progress P0/P1/P2 Esp32Tap beads in `bd` (plus P3 `cuc5`, `2a9l`, and `ye5l`, active in the closeout line). Non-Esp32Tap app/Pi beads (`z1h`, `7ck`, `edf`, `dg1`, `t3e`, `2jy`, `zlx`, `2vs`, `z06`, `4ul`, `41a`) are excluded.
+Scope: all open and in-progress P0/P1/P2 Esp32Tap beads in `bd` (plus open P3 `cuc5` and `ye5l`; recently closed `68a24ca` beads—including P3 `2a9l`—are noted below for traceability). Non-Esp32Tap app/Pi beads (`z1h`, `7ck`, `edf`, `dg1`, `t3e`, `2jy`, `zlx`, `2vs`, `z06`, `4ul`, `41a`) are excluded.
 
 ### (A) Must Close Before Replacing Pi on Board 1
 
@@ -264,7 +264,7 @@ Scope: all open and in-progress P0/P1/P2 Esp32Tap beads in `bd` (plus P3 `cuc5`,
 | `precor-9_3x-wyr` | P1 | Promote `test_coach_review.py` from `DEEP` to default `sweep` (trivial; do alongside `test_ws_slow_ack.py`). |
 | `precor-9_3x-459`, `459.1` | P1 | Fast inner-loop benchmark threshold decision (`fast.sh`). |
 | `precor-9_3x-9aj`, `r7xk`, `kn1p`, `2h4u`, `5iee`, `5xnv`, `a9y`, `bwp`, `e5a`, `l012`, `nrh` | P1/P2 | QEMU harness host-load intermittents & UART1 capture diagnostics (confirm zero firmware cause in `kn1p`/`2h4u`; does not block Board 1 once G2 passes on dedicated quiet worker). |
-| `precor-9_3x-9cz` | P2 | SoftAP / BLE Wi-Fi provisioning (Board 1 uses `tools/provision_wifi.py` over USB). |
+| `precor-9_3x-9cz` | P2 | SoftAP / BLE Wi-Fi provisioning (Board 1 uses `hardware/Esp32Tap/firmware/esp32_rs/tools/provision_wifi.py` over USB). |
 | `precor-9_3x-6gm` | P2 | Crash-loop Wi-Fi rejoin backoff persisted in RTC memory across reboots. |
 | `precor-9_3x-86x1` | P2 | Coach `load_workout` race against concurrent profile switch / HTTP load. |
 | `precor-9_3x-lsx` | P2 | Android coach `202` + `/ws` `"coach"` + `429` landed (`57b82cd`); `GET /api/chat` poll fallback for missed `/ws` frames still missing (non-blocking for G7 happy path). |
@@ -296,6 +296,7 @@ python3 $ESP/tools/check_wdt_chain.py
 python3 $ESP/tools/check_pins.py
 bash $ESP/tools/check_log_contract.sh
 python3 $ESP/tools/check_sdkconfig.py $ESP/build_hw/sdkconfig --label hardware
+grep -q '^CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y$' $ESP/build_hw/sdkconfig
 python3 $ESP/tools/verify_harness_copy.py
 
 # 2. Gate 2 (Fleet / QEMU): full host + QEMU + DEEP + slow-ack sweep
@@ -332,7 +333,7 @@ ssh -o BatchMode=yes rpi "uv run --no-project --with websocket-client \
 # verify ble stack low-water >= 1,500 B and 50/50 re-advertisements.
 
 # 10. Gate 7 (Android tablet E2E + live Gemini coach on real treadmill)
-# Enable Wireless debugging on 192.168.1.171, get port via avahi-browse / device screen (adb mdns is empty on sukkot),
+# Enable Wireless debugging on 192.168.1.171, read port on-screen or query 224.0.0.251:5353 for _adb-tls-connect._tcp.local (adb mdns empty, avahi-browse not installed on sukkot),
 # ensure APK >= f19acb3 via ADB (NEVER tap Lobby cards/Resume/Quick via adb), verify mDNS discovery, full manual workout,
 # live coach turn (key via /api/coach/key), run persistence across reboot, clean & silent disconnect deadman.
 ```

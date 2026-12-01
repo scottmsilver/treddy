@@ -508,6 +508,19 @@
       ]
     },
     {
+      "name": "wsslowack",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_ws_slow_ack.py",
+        "-q"
+      ]
+    },
+    {
       "name": "memreview",
       "argv": [
         "env",
@@ -537,6 +550,21 @@
         "-q",
         "-n",
         "4"
+      ]
+    },
+    {
+      "name": "coachrev",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_coach_review.py",
+        "-q",
+        "-n",
+        "2"
       ]
     },
     {
@@ -661,24 +689,9 @@
         "-k",
         "storm or rejected"
       ]
-    },
-    {
-      "name": "coachrev",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_coach_review.py",
-        "-q",
-        "-n",
-        "2"
-      ]
     }
   ],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "5aa74df3e459bf19cf9d967709ecbdd57eece28dec3d55e0d338666c1f180968"
+  "sweep_sha256": "0bad768bf96510528f8f9a0dbb2fec6bda5d09dd16f27be61c791695e9342161"
 }

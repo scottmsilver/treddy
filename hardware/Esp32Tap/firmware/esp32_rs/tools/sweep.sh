@@ -111,6 +111,8 @@ run otabackup  env -C tools/qemu_scenarios python3 -m pytest test_ota_backup.py 
 run wspush     env -C tools/qemu_scenarios python3 -m pytest test_ws.py -q -n 3
 # How long a manual run outlives its /ws, per way an app can leave (bd 8hri).
 run wslive     env -C tools/qemu_scenarios python3 -m pytest test_ws_liveness.py -q -n 2
+# Slow-ACKing /ws stays open and every writable /ws is PINGed every push (bd wxcs, cuc5).
+run wsslowack  env -C tools/qemu_scenarios python3 -m pytest test_ws_slow_ack.py -q
 # The reviewer's adversarial repros. Three of these were RED when written and
 # name real belt-availability defects (a dribbling client holding the ONE httpd
 # worker with the belt moving; Quick Start writing its progress into another
@@ -132,6 +134,9 @@ run memreview  env -C tools/qemu_scenarios python3 -m pytest test_mem_review.py 
 # handshake budget and the dribbling-body deadline, and it is the reason the
 # round trip is on its own task rather than on the ONE httpd worker.
 run coach      env -C tools/qemu_scenarios python3 -m pytest test_coach.py -q -n 4
+# Promoted from DEEP to default sweep (bd precor-9_3x-wyr): all coach reviewer
+# repros (JSON escaping, actions cap, belt stop, heap convergence) are green.
+run coachrev   env -C tools/qemu_scenarios python3 -m pytest test_coach_review.py -q -n 2
 run tls        env -C tools/qemu_scenarios python3 -m pytest test_tls.py -q
 run tlspersist env -C tools/qemu_scenarios python3 -m pytest test_tls_persistence.py -q
 run mdns       env -C tools/qemu_scenarios python3 -m pytest test_mdns.py -q
@@ -160,20 +165,6 @@ if [ -n "${DEEP:-}" ]; then
   run adversar   env -C tools/qemu_scenarios python3 -m pytest test_adversarial.py -q
   # The two heap-convergence cases held back from the per-commit gate above.
   run memheap    env -C tools/qemu_scenarios python3 -m pytest test_mem_review.py -q -n 2 -k "storm or rejected"
-  # The coach tier's reviewer repros — ALL SEVEN, as one gate. They were the
-  # reviewers' reproductions of five coach defects, and the fix round closed
-  # every one: the truncated args object echoed verbatim into invalid JSON, the
-  # actions buffer saturating mid-entry at the DECLARED maximum of four calls,
-  # the tool name written between quotes UNESCAPED (a `"` injected members, a
-  # control byte made the body unparseable), and `stop_treadmill` reporting
-  # "treadmill stopped" while leaving the belt at speed.
-  #
-  # This block used to run 2 of the 7 and describe the other 5 as "red by
-  # design". They had stopped being red — the comment outlived the defects — so
-  # five passing tests sat outside the sweep, which is EXACTLY the hole
-  # test_store_persistence.py was in and which the block below is careful not
-  # to be. Measured green 7/7 in 59 s before wiring in.
-  run coachrev   env -C tools/qemu_scenarios python3 -m pytest test_coach_review.py -q -n 2
 fi
 echo "SWEEP: $(( $(date +%s)-S ))s  $([ $fail -eq 0 ] && echo ALL GREEN || echo HAS FAILURES)"
 exit $fail

@@ -109,9 +109,19 @@ class SessionTransitionTrackerTest {
 
         assertNull(tracker.onProgramUpdate(programMsg(running = false, encouragement = "Halfway there!")))
         assertEquals("Halfway there!", tracker.onProgramUpdate(programMsg(running = true, encouragement = "Halfway there!")))
-        assertNull("Duplicate encouragement on reconnect must not re-fire", tracker.onProgramUpdate(programMsg(running = true, encouragement = "Halfway there!")))
+        assertNull("Consecutive duplicate encouragement replay must not re-fire", tracker.onProgramUpdate(programMsg(running = true, encouragement = "Halfway there!")))
         assertEquals("Almost there!", tracker.onProgramUpdate(programMsg(running = true, encouragement = "Almost there!")))
         assertNull(tracker.onProgramUpdate(programMsg(running = false, encouragement = "Almost there!")))
+    }
+
+    @Test
+    fun `repeated one-shot encouragement alert surfaces again after intervening null frame`() {
+        val tracker = SessionTransitionTracker()
+        val alert = "Console took over — paused"
+
+        assertEquals(alert, tracker.onProgramUpdate(programMsg(running = true, encouragement = alert)))
+        assertNull("Normal frame with null encouragement clears dedupe state", tracker.onProgramUpdate(programMsg(running = true, encouragement = null)))
+        assertEquals("Second identical alert later in same workout must surface", alert, tracker.onProgramUpdate(programMsg(running = true, encouragement = alert)))
     }
 
     @Test
@@ -124,23 +134,40 @@ class SessionTransitionTrackerTest {
             "TreadmillViewModel must hold a SessionTransitionTracker",
             vmSource.contains("private val sessionTransitions = SessionTransitionTracker()"),
         )
+        val serverUrlCollector = vmSource
+            .substringAfter("prefs.serverUrl")
+            .substringBefore("webSocket.messages.collect")
+        assertTrue("serverUrl switch must reset sessionTransitions", serverUrlCollector.contains("sessionTransitions.reset()"))
+        assertTrue("serverUrl switch must clear stale _encouragement", serverUrlCollector.contains("_encouragement.value = null"))
+
         val sessionHandler = vmSource
             .substringAfter("private fun handleSessionUpdate(")
             .substringBefore("private fun handleProgramUpdate(")
         assertTrue(
             "handleSessionUpdate must delegate to sessionTransitions.onSessionUpdate(msg)",
-            sessionHandler.contains("sessionTransitions.onSessionUpdate(msg)"),
+            sessionHandler.contains("val transition = sessionTransitions.onSessionUpdate(msg)"),
+        )
+        assertTrue(
+            "transition.sessionEnded must gate stopGeneration and toast emission",
+            sessionHandler.contains("if (transition.sessionEnded)") &&
+                sessionHandler.contains("stopGeneration.incrementAndGet()") &&
+                sessionHandler.contains("transition.toastMessage?.let { _toast.tryEmit(it) }"),
         )
         assertFalse(
             "handleSessionUpdate must not unconditionally emit on !msg.active && msg.endReason != null",
             sessionHandler.contains("if (!msg.active && msg.endReason != null)"),
         )
+
         val programHandler = vmSource
             .substringAfter("private fun handleProgramUpdate(")
             .substringBefore("private fun handleConnectionUpdate(")
         assertTrue(
             "handleProgramUpdate must filter encouragement through sessionTransitions.onProgramUpdate(msg)",
             programHandler.contains("sessionTransitions.onProgramUpdate(msg)"),
+        )
+        assertTrue(
+            "handleProgramUpdate must clear _encouragement when !msg.running",
+            programHandler.contains("if (!msg.running)") && programHandler.contains("_encouragement.value = null"),
         )
     }
 }

@@ -48,7 +48,11 @@ internal class SessionTransitionTracker {
             lastEncouragement = null
             return null
         }
-        val text = msg.encouragement?.takeIf { it.isNotBlank() } ?: return null
+        val text = msg.encouragement?.takeIf { it.isNotBlank() }
+        if (text == null) {
+            lastEncouragement = null
+            return null
+        }
         if (text == lastEncouragement) return null
         lastEncouragement = text
         return text

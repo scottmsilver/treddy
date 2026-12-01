@@ -353,6 +353,7 @@ class TreadmillViewModel(
                     directGeminiCoach?.clearHistory()
                     sessionTransitions.reset()
                     _session.value = SessionState()
+                    _encouragement.value = null
                     if (url.isNotBlank()) {
                         webSocket.connect(url)
                     }
@@ -475,7 +476,12 @@ class TreadmillViewModel(
                 totalDuration = msg.totalDuration,
             )
         }
-        sessionTransitions.onProgramUpdate(msg)?.let { _encouragement.value = it }
+        if (!msg.running) {
+            sessionTransitions.onProgramUpdate(msg)
+            _encouragement.value = null
+        } else {
+            sessionTransitions.onProgramUpdate(msg)?.let { _encouragement.value = it }
+        }
     }
 
     private fun handleConnectionUpdate(msg: ConnectionMessage) {

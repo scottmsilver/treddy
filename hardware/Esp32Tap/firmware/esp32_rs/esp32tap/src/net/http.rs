@@ -1211,9 +1211,10 @@ fn sessions(
             doomed: clock.is_some_and(|c| c.doomed()),
             stop_lane: conn.is_some_and(|c| c.stop_lane),
             // Bytes waiting are the peer speaking (a PONG not yet read): heard.
-            // Only PINGs it was sent and left unanswered count (codex,
-            // integ-heap-ws): a /ws the push budget never reached is not mute.
-            unheard_us: if waiting { 0 } else { conn.map(|c| c.ws.unanswered(now)).unwrap_or(0) },
+            // Every writable /ws is PINGed every push regardless of the data
+            // budget (bd cuc5), so time-since-heard is accurate without a PING
+            // counter.
+            unheard_us: if waiting { 0 } else { conn.and_then(|c| c.ws.unheard(now)).unwrap_or(0) },
         };
     }
     n
@@ -1340,18 +1341,29 @@ fn poll_now(fd: core::ffi::c_int, events: i16) -> bool {
     unsafe { sys::poll(&mut p, 1, 0) > 0 }
 }
 
-/// What a `/ws` push does with the session on `fd` now (bd wxcs): poll it for
-/// room (never wait) and let its `WsLiveness` decide. lwIP reports a TCP
-/// socket writable only with at least `TCP_SNDLOWAT` (about half the send
-/// buffer) free. A session with no slot of ours is pushed to, as before.
+/// What a `/ws` push does with the session on `fd` now (bd wxcs, cuc5): poll
+/// it for room (never wait) and let its `WsLiveness` decide given whether the
+/// push as a whole still has `data_budget`. lwIP reports a TCP socket writable
+/// only with at least `TCP_SNDLOWAT` (about half the send buffer) free. A
+/// session with no slot of ours follows the same budget/writability rule.
 /// Httpd task only.
-pub(crate) fn ws_push_plan(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> conn::PushPlan {
+pub(crate) fn ws_push_plan(
+    hd: sys::httpd_handle_t,
+    fd: core::ffi::c_int,
+    data_budget: bool,
+) -> conn::PushPlan {
     let writable = ws_writable(fd);
     let now = now_us();
-    let mut plan = conn::PushPlan::Send;
+    let mut plan = if !writable {
+        conn::PushPlan::Skip
+    } else if data_budget {
+        conn::PushPlan::Send
+    } else {
+        conn::PushPlan::PingOnly
+    };
     with_ws(hd, fd, |l| {
         let was = l.is_stuck();
-        plan = l.push_plan(now, writable);
+        plan = l.push_plan(now, writable, data_budget);
         if l.is_stuck() && !was {
             crate::logi!("ws: fd {} cannot take a push; skipping it until it can", fd);
         }
@@ -1369,12 +1381,6 @@ pub(crate) fn ws_writable(fd: core::ffi::c_int) -> bool {
 pub(crate) fn ws_pushed(hd: sys::httpd_handle_t, fd: core::ffi::c_int, slow: bool) {
     let now = now_us();
     with_ws(hd, fd, |l| l.pushed(now, slow));
-}
-
-/// A push's first record, which carries its PING, went out to the `/ws` on
-/// `fd` (`WsLiveness::pinged`). Httpd task only.
-pub(crate) fn ws_pinged(hd: sys::httpd_handle_t, fd: core::ffi::c_int) {
-    with_ws(hd, fd, |l| l.pinged());
 }
 
 /// Whether the `/ws` on `fd` is still owed event `id` of `kind`. Httpd task.

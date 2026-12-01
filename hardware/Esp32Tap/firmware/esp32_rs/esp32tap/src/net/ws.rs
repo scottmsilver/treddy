@@ -316,6 +316,11 @@ const RECORD_MAX: usize = reqbudget::conn::WS_RECORD_MAX;
 /// The longest WebSocket frame header (RFC 6455 §5.2, unmasked).
 const HEADER_MAX: usize = 10;
 
+/// One unmasked empty WebSocket PING frame (RFC 6455 §5.2): FIN + opcode 9,
+/// length 0. Static/stack-only so a PING-only record never allocates heap
+/// (bd xv60, cuc5).
+const PING_FRAME: [u8; 2] = [0x89, 0x00];
+
 /// Append one unmasked server frame (FIN, `opcode`) to `out` (RFC 6455 §5.2).
 ///
 /// FALLIBLE (bd xv60): it reserves first and returns false, writing nothing,
@@ -395,17 +400,38 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
     // fallibly per socket below (bd xv60).
     let mut rec: Vec<u8> = Vec::new();
     for fd in fds.iter().take(n) {
-        // Out of the WHOLE push's budget: stop, and blame nobody. A socket that
-        // was never written to did nothing wrong, and closing it because an
-        // earlier one was slow would disconnect a healthy tablet.
-        if crate::CTX.clock.now() - started > PUSH_BUDGET {
-            break;
+        // Out of the WHOLE push's data budget: stop sending state/event data,
+        // NOT PINGs (bd cuc5). Every remaining writable socket still gets one
+        // tiny PING-only record (non-blocking: POLLOUT guarantees >= ~2.9 KB
+        // free in lwIP's send buffer, and a 2 B PING record needs no heap of
+        // its own), so responsive clients stay heard and mute clients cannot
+        // outlast the 11 s / 15 s rules.
+        let data_budget = crate::CTX.clock.now() - started <= PUSH_BUDGET;
+        if !data_budget && rec.capacity() > 0 {
+            // No more data records will go out this push; give the 2 KB buffer
+            // back before checking `tls_write_fits` for PING-only writes.
+            rec = Vec::new();
         }
-        // NOT WRITABLE IS NOT GONE (bd wxcs). A socket without room, or
-        // backing off after a slow push, is skipped without waiting; only one
-        // that has taken nothing for `conn::WS_STUCK_US` is closed.
-        match http::ws_push_plan(h, *fd) {
+        // NOT WRITABLE IS NOT GONE (bd wxcs). A socket without room is skipped
+        // without waiting; one that has taken nothing for `conn::WS_STUCK_US`
+        // is closed; one that is writable but backed off (or past the push's
+        // data budget) gets a PING-only record without waiting.
+        match http::ws_push_plan(h, *fd, data_budget) {
             PushPlan::Send => {}
+            PushPlan::PingOnly => {
+                if !http::tls_write_fits() && rec.capacity() > 0 {
+                    rec = Vec::new();
+                }
+                if !http::tls_write_fits() {
+                    log_short(*fd, "no block for the write's buffer", PING_FRAME.len());
+                    continue;
+                }
+                if !send_record(h, *fd, &PING_FRAME) {
+                    http::ws_closed(h, *fd);
+                    http::shutdown(*fd);
+                }
+                continue;
+            }
             PushPlan::Skip => continue,
             PushPlan::Gone => {
                 crate::logi!("ws: fd {} took nothing for {} ms; closing it", fd, reqbudget::conn::WS_STUCK_US / 1000);
@@ -414,31 +440,36 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                 continue;
             }
         }
-        // FALLIBLE (bd xv60): a whole record, else room for the PING alone,
-        // which keeps a healthy app heard through the pressure (codex); else
-        // this socket backs off a tick. After `ws_push_plan`, so a socket that
-        // takes nothing still runs out its stuck window.
+        // FALLIBLE (bd xv60): a whole record, else a stack-allocated PING
+        // alone, which keeps a healthy app heard through the pressure (codex);
+        // else this socket backs off a tick. After `ws_push_plan`, so a socket
+        // that takes nothing still runs out its stuck window.
         //
         // THE WRITE'S OUT BUFFER COMES FIRST (codex): a record buffer
         // reserved first could take the only block a TLS write can use and
         // hold every record back, PING included, push after push. Nothing can
         // go without that block, so without it the socket backs off; the full
-        // record buffer is taken only when both fit, else just the PING's.
+        // record buffer is taken only when both fit, else just `&PING_FRAME`.
         rec.clear();
-        let largest = http::largest_block();
+        let mut largest = http::largest_block();
+        if !reqbudget::conn::tls_write_fits(largest) && rec.capacity() > 0 {
+            rec = Vec::new();
+            largest = http::largest_block();
+        }
         if !reqbudget::conn::tls_write_fits(largest) {
             log_short(*fd, "no block for the write's buffer", 0);
             http::ws_pushed(h, *fd, true);
             continue;
         }
         let full = reqbudget::conn::tls_write_fits(largest.saturating_sub(RECORD_MAX as u32));
-        if rec.capacity() < RECORD_MAX
-            && !(full && rec.try_reserve_exact(RECORD_MAX).is_ok())
-            && rec.capacity() < HEADER_MAX
-            && rec.try_reserve_exact(HEADER_MAX).is_err()
-        {
-            log_short(*fd, "no heap for even a PING", HEADER_MAX);
-            http::ws_pushed(h, *fd, true);
+        if rec.capacity() < RECORD_MAX && !(full && rec.try_reserve_exact(RECORD_MAX).is_ok()) {
+            log_short(*fd, "no heap for a data record; PING only", RECORD_MAX);
+            if send_record(h, *fd, &PING_FRAME) {
+                http::ws_pushed(h, *fd, true);
+            } else {
+                http::ws_closed(h, *fd);
+                http::shutdown(*fd);
+            }
             continue;
         }
         let began = crate::CTX.clock.now();
@@ -486,9 +517,6 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
                     alive = false;
                     break;
                 }
-                if !sent_one {
-                    http::ws_pinged(h, *fd);
-                }
                 sent_one = true;
                 for e in riding.iter_mut().filter_map(|e| e.take()) {
                     http::ws_delivered(h, *fd, e.0, e.1);
@@ -523,9 +551,6 @@ pub fn send_all(frames: &[&[u8]], events: &[Event<'_>]) {
         }
         if alive && !partial && !rec.is_empty() {
             if send_record(h, *fd, &rec) {
-                if !sent_one {
-                    http::ws_pinged(h, *fd);
-                }
                 for e in riding.iter_mut().filter_map(|e| e.take()) {
                     http::ws_delivered(h, *fd, e.0, e.1);
                     DELIVERED[e.0].store(e.1, Ordering::Relaxed);

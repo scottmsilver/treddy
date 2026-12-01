@@ -191,6 +191,7 @@ class TreadmillViewModel(
 
     // --- Safety stop fence for delayed direct AI coach actions ---
     private val stopGeneration = AtomicLong(0L)
+    private val sessionTransitions = SessionTransitionTracker()
 
     // --- AI coach chat ---
     private val directGeminiCoach: DirectGeminiCoach? = geminiDirectClient?.let { client ->
@@ -350,6 +351,8 @@ class TreadmillViewModel(
                 .collect { url ->
                     coachChat.resetServerMode()
                     directGeminiCoach?.clearHistory()
+                    sessionTransitions.reset()
+                    _session.value = SessionState()
                     if (url.isNotBlank()) {
                         webSocket.connect(url)
                     }
@@ -452,13 +455,10 @@ class TreadmillViewModel(
                 endReason = msg.endReason,
             )
         }
-        if (!msg.active && msg.endReason != null) {
+        val transition = sessionTransitions.onSessionUpdate(msg)
+        if (transition.sessionEnded) {
             stopGeneration.incrementAndGet()
-            val toastMsg = when (msg.endReason) {
-                "disconnect" -> "Belt stopped — treadmill disconnected"
-                else -> null
-            }
-            toastMsg?.let { _toast.tryEmit(it) }
+            transition.toastMessage?.let { _toast.tryEmit(it) }
         }
     }
 
@@ -475,7 +475,7 @@ class TreadmillViewModel(
                 totalDuration = msg.totalDuration,
             )
         }
-        msg.encouragement?.let { _encouragement.value = it }
+        sessionTransitions.onProgramUpdate(msg)?.let { _encouragement.value = it }
     }
 
     private fun handleConnectionUpdate(msg: ConnectionMessage) {

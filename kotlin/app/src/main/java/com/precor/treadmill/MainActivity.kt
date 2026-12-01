@@ -128,7 +128,12 @@ class MainActivity : ComponentActivity() {
                 val chatModel = if (intent.hasExtra("chat_model")) intent.getStringExtra("chat_model") else null
                 lifecycleScope.launch {
                     if (hasKey && key != null) {
-                        serverPreferences.setGeminiApiKey(key)
+                        val trimmed = key.trim()
+                        if (trimmed.isNotEmpty() && !com.precor.treadmill.data.preferences.isValidApiKeyFormat(trimmed)) {
+                            Log.w(TAG, "Rejected malformed AI coach API key via debug intent")
+                            return@launch
+                        }
+                        serverPreferences.setGeminiApiKey(trimmed)
                     }
                     if (liveModel != null) {
                         serverPreferences.setGeminiLiveModel(liveModel)

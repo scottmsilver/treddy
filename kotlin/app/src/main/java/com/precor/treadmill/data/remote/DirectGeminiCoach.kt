@@ -1,5 +1,6 @@
 package com.precor.treadmill.data.remote
 
+import com.precor.treadmill.data.preferences.isValidApiKeyFormat
 import com.precor.treadmill.data.remote.models.ChatAction
 import com.precor.treadmill.voice.VOICE_SMARTASS_ADDENDUM
 import kotlinx.coroutines.CancellationException
@@ -14,7 +15,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /**
- * On-Android direct Gemini text coach used when the connected treadmill server
+ * On-Android direct AI text coach used when the connected treadmill server
  * has offboarded AI coaching (e.g., Esp32Tap returning HTTP 501 on `/api/chat`).
  */
 class DirectGeminiCoach(
@@ -24,6 +25,7 @@ class DirectGeminiCoach(
     private val chatModelProvider: suspend () -> String,
     private val smartassProvider: suspend () -> Boolean,
     private val stateContextProvider: () -> String,
+    private val stopGenerationProvider: () -> Long = { 0L },
 ) {
     companion object {
         private const val MAX_HISTORY_TURNS = 10
@@ -107,12 +109,16 @@ class DirectGeminiCoach(
 
     suspend fun send(message: String): CoachOutcome {
         val apiKey = apiKeyProvider().trim()
-        if (apiKey.isEmpty()) {
+        if (apiKey.isEmpty() || !isValidApiKeyFormat(apiKey) || apiKey.startsWith("auth_tokens/")) {
             return CoachOutcome.Unconfigured(UNCONFIGURED_TEXT)
         }
         val model = chatModelProvider().trim()
         val smartass = runCatching { smartassProvider() }.getOrDefault(false)
         val stateCtx = stateContextProvider().trim()
+        // Safety fence: snapshot before outbound model round-trip so a Stop / mode drop
+        // while the AI request is in flight refuses any delayed motion/start tool call.
+        val startStopGen = stopGenerationProvider()
+        val isStale: () -> Boolean = { stopGenerationProvider() != startStopGen }
 
         val systemInstruction = buildString {
             append(SYSTEM_PROMPT)
@@ -155,7 +161,7 @@ class DirectGeminiCoach(
                 candidate.rawContent?.let { workingContents += it }
                 val functionResponses = mutableListOf<JsonObject>()
                 for (call in candidate.functionCalls) {
-                    val result = toolExecutor.execute(call.name, call.args)
+                    val result = toolExecutor.execute(call.name, call.args, isStale = isStale)
                     allActions += ChatAction(name = call.name, args = call.args, result = result)
                     functionResponses += buildJsonObject {
                         putJsonObject("functionResponse") {

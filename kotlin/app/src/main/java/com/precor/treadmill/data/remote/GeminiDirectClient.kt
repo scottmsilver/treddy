@@ -1,5 +1,6 @@
 package com.precor.treadmill.data.remote
 
+import com.precor.treadmill.data.preferences.isValidApiKeyFormat
 import com.precor.treadmill.data.remote.models.Interval
 import com.precor.treadmill.data.remote.models.Program
 import kotlinx.coroutines.CancellationException
@@ -66,7 +67,7 @@ class GeminiDirectClient(
 
         val PROGRAM_GENERATION_SYSTEM_PROMPT = """
             You design treadmill interval workouts. Reply with ONE JSON object and nothing else.
-            Schema: {"name": "<short title>", "intervals": [{"name": "<label under 16 chars>", "duration": <whole seconds >= 10>, "speed": <mph 0.0 to 12.0>, "incline": <percent 0.0 to 15.0 in 0.5 steps>}]}
+            Schema: {"name": "<short title>", "intervals": [{"name": "<label under 16 chars>", "duration": <whole seconds >= 10>, "speed": <mph 0.5 to 12.0>, "incline": <percent 0.0 to 15.0 in 0.5 steps>}]}
             Use at most $MAX_INTERVALS intervals. Always begin with a warm-up interval and end with a cool-down interval.
             Walking: 2.0-4.0 mph. Jogging: 4.0-6.0 mph. Running: 6.0-12.0 mph.
             Emit valid JSON only — no prose, no code fences, no trailing text.
@@ -87,7 +88,11 @@ class GeminiDirectClient(
         responseMimeType: String? = null,
     ): GeminiCandidateResult = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
-        require(key.isNotEmpty()) { "Missing Gemini API key" }
+        if (key.isEmpty()) throw IllegalArgumentException("Missing AI coach API key")
+        if (!isValidApiKeyFormat(key)) throw IllegalArgumentException("Invalid API key format")
+        if (key.startsWith("auth_tokens/")) {
+            throw IllegalArgumentException("Live session token is not valid for direct coach requests")
+        }
 
         val requestPayload = buildJsonObject {
             putJsonObject("system_instruction") {
@@ -118,7 +123,7 @@ class GeminiDirectClient(
         val responseBody = okHttpClient.newCall(request).execute().use { response ->
             val bodyStr = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IOException("Gemini API HTTP ${response.code}")
+                throw IOException("AI coach request failed (HTTP ${response.code})")
             }
             bodyStr
         }
@@ -149,7 +154,7 @@ class GeminiDirectClient(
             responseMimeType = "application/json",
         )
         val rawText = candidate.textParts.joinToString("").trim()
-        if (rawText.isEmpty()) throw IOException("Empty workout response from Gemini")
+        if (rawText.isEmpty()) throw IOException("Empty workout response from AI coach")
         return parseAndClampProgram(rawText)
     }
 
@@ -270,7 +275,8 @@ class GeminiDirectClient(
             val rawDuration = iv["duration"]?.jsonPrimitive?.doubleOrNull ?: 60.0
             val duration = rawDuration.roundToInt().coerceIn(10, 7200).toDouble()
             val rawSpeed = iv["speed"]?.jsonPrimitive?.doubleOrNull ?: 3.0
-            val speed = ((rawSpeed.coerceIn(0.0, 12.0) * 10.0).roundToInt() / 10.0)
+            // Both ESP32 (program_core) and Pi (program_engine) enforce >= 0.5 mph on intervals.
+            val speed = ((rawSpeed.coerceIn(0.5, 12.0) * 10.0).roundToInt() / 10.0)
             val rawIncline = iv["incline"]?.jsonPrimitive?.doubleOrNull ?: 0.0
             val incline = ((rawIncline.coerceIn(0.0, 15.0) * 2.0).roundToInt() / 2.0)
             Interval(name = name, duration = duration, speed = speed, incline = incline)
@@ -292,7 +298,7 @@ class GeminiDirectClient(
             val salvaged = trimmed.substring(0, lastBrace + 1) + "]}"
             runCatching { return json.parseToJsonElement(salvaged).jsonObject }
         }
-        throw IOException("Malformed workout JSON from Gemini")
+        throw IOException("Malformed workout response from AI coach")
     }
 
     private fun stripMarkdownFences(text: String): String {

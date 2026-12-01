@@ -84,10 +84,10 @@ fun resolveGeminiVoiceConfig(
 
     val (credential, authMode, offboarded) = when {
         serverCredential.isNotEmpty() -> {
-            val mode = if (serverCredential.startsWith("AIza")) {
-                GeminiLiveAuthMode.DIRECT_API_KEY
-            } else {
+            val mode = if (serverCredential.startsWith("auth_tokens/")) {
                 GeminiLiveAuthMode.EPHEMERAL_TOKEN
+            } else {
+                GeminiLiveAuthMode.DIRECT_API_KEY
             }
             Triple(serverCredential, mode, serverConfig?.coachOffboarded == true)
         }

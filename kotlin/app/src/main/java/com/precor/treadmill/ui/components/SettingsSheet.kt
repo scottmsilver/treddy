@@ -32,6 +32,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.preferences.isValidApiKeyFormat
 import com.precor.treadmill.data.preferences.maskApiKey
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.models.Profile
@@ -340,11 +341,22 @@ fun SettingsSheet(
                             enabled = apiKeyDraft.isNotBlank(),
                             onClick = {
                                 val nextKey = apiKeyDraft.trim()
-                                scope.launch { serverPreferences.setGeminiApiKey(nextKey) }
-                                apiKeyDraft = ""
-                                editingApiKey = false
-                                haptic(context, 25)
-                                onToast("AI Coach API key saved")
+                                if (!isValidApiKeyFormat(nextKey)) {
+                                    onToast("API key contains invalid characters")
+                                    return@TextButton
+                                }
+                                scope.launch {
+                                    runCatching { serverPreferences.setGeminiApiKey(nextKey) }
+                                        .onSuccess {
+                                            apiKeyDraft = ""
+                                            editingApiKey = false
+                                            haptic(context, 25)
+                                            onToast("AI Coach API key saved")
+                                        }
+                                        .onFailure {
+                                            onToast("API key contains invalid characters")
+                                        }
+                                }
                             },
                         ) {
                             Text("Save", color = colors.purple, fontWeight = FontWeight.SemiBold)

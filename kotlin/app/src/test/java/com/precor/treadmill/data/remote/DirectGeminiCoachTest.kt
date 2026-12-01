@@ -5,7 +5,9 @@ import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.di.AppJson
 import com.precor.treadmill.voice.FunctionBridge
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import java.util.concurrent.atomic.AtomicLong
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -414,5 +416,172 @@ class DirectGeminiCoachTest {
         assertTrue("Expected Tempo Run summary: $genMsg", "Tempo Run" in genMsg)
         assertTrue(treadmillRequests.any { it.first == "/api/program/load" })
         assertFalse("generate_workout must load without starting", treadmillRequests.any { it.first == "/api/program/start" })
+    }
+
+    @Test
+    fun `finding 1 - stop during in-flight coach call refuses motion commands while still allowing stop`() = runBlocking {
+        val stopGen = AtomicLong(1L)
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                treadmillRequests += (request.path.orEmpty() to request.body.readUtf8())
+                return MockResponse().setResponseCode(200).setBody("""{"type":"program","running":false,"paused":false,"completed":false,"current_interval":0,"interval_elapsed":0,"total_elapsed":0,"total_duration":0}""")
+            }
+        }
+        val geminiBodies = ArrayDeque(
+            listOf(
+                // While this call is in flight, rider presses Stop!
+                """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"set_speed","args":{"mph":5.0}}}]}}]}""",
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"Stopped, so I left the belt alone."}]}}]}""",
+                // Next turn: stop_treadmill is STILL allowed even if stopGen bumps in flight
+                """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"stop_treadmill","args":{}}}]}}]}""",
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"Belt stopped."}]}}]}""",
+            )
+        )
+        var callIndex = 0
+        geminiServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                callIndex++
+                if (callIndex == 1 || callIndex == 3) {
+                    stopGen.incrementAndGet() // simulate rider pressing Stop while Gemini is in flight
+                }
+                return MockResponse().setResponseCode(200).setBody(geminiBodies.removeFirst())
+            }
+        }
+
+        val executor = TreadmillToolExecutor(api = api)
+        val coach = DirectGeminiCoach(
+            geminiClient = geminiClient,
+            toolExecutor = executor,
+            apiKeyProvider = { "AIzaSyTestKey" },
+            chatModelProvider = { "gemini-2.5-flash" },
+            smartassProvider = { false },
+            stateContextProvider = { "" },
+            stopGenerationProvider = { stopGen.get() },
+        )
+
+        val motionOutcome = coach.send("speed up to 5")
+        assertTrue(motionOutcome is CoachOutcome.Reply)
+        assertFalse("Delayed set_speed must NEVER hit /api/speed after Stop", treadmillRequests.any { it.first == "/api/speed" })
+        assertTrue(
+            "Action result must explain refusal",
+            (motionOutcome as CoachOutcome.Reply).actions.single().result.contains("stopped", ignoreCase = true),
+        )
+
+        val stopOutcome = coach.send("stop now")
+        assertTrue(stopOutcome is CoachOutcome.Reply)
+        assertTrue("stop_treadmill must still execute even after stopGen bump", treadmillRequests.any { it.first == "/api/program/stop" })
+    }
+
+    @Test
+    fun `finding 2 - pause and resume fail closed when program state cannot be fetched`() = runBlocking {
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                treadmillRequests += (request.path.orEmpty() to request.body.readUtf8())
+                return MockResponse().setResponseCode(500).setBody("""{"ok":false}""")
+            }
+        }
+
+        val executor = TreadmillToolExecutor(api = api)
+        val pauseRes = executor.execute("pause_program", emptyMap())
+        val resumeRes = executor.execute("resume_program", emptyMap())
+
+        assertFalse("Must NOT call /api/program/pause when getProgram fails", treadmillRequests.any { it.first == "/api/program/pause" })
+        assertTrue("Pause refusal should explain safety check: $pauseRes", "unable" in pauseRes.lowercase() || "refused" in pauseRes.lowercase())
+        assertTrue("Resume refusal should explain safety check: $resumeRes", "unable" in resumeRes.lowercase() || "refused" in resumeRes.lowercase())
+    }
+
+    @Test
+    fun `finding 3 - load_workout only auto-starts when start is omitted or explicitly boolean true`() = runBlocking {
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                treadmillRequests += (request.path.orEmpty() to request.body.readUtf8())
+                return when (request.path) {
+                    "/api/workouts/w1/load" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"ok":true,"program":{"name":"Hills","intervals":[{"name":"W","duration":60,"speed":3.0,"incline":2.0}]}}""")
+                    "/api/program/start" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"type":"program","running":true,"paused":false,"completed":false,"current_interval":0,"interval_elapsed":0,"total_elapsed":0,"total_duration":60}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val executor = TreadmillToolExecutor(api = api)
+        // Explicit start: 0, start: null, start: "true" must NOT start belt
+        executor.execute("load_workout", mapOf("id" to JsonPrimitive("w1"), "start" to JsonPrimitive(0)))
+        executor.execute("load_workout", mapOf("id" to JsonPrimitive("w1"), "start" to JsonNull))
+        executor.execute("load_workout", mapOf("id" to JsonPrimitive("w1"), "start" to JsonPrimitive("true")))
+        assertFalse("Non-boolean start must never auto-start belt", treadmillRequests.any { it.first == "/api/program/start" })
+
+        // Omitted start defaults to true
+        executor.execute("load_workout", mapOf("id" to JsonPrimitive("w1")))
+        assertTrue("Omitted start should default to auto-start", treadmillRequests.any { it.first == "/api/program/start" })
+    }
+
+    @Test
+    fun `finding 4 - out of range speed and incline are rejected instead of clamped to max`() = runBlocking {
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                treadmillRequests += (request.path.orEmpty() to request.body.readUtf8())
+                return MockResponse().setResponseCode(200).setBody("{}")
+            }
+        }
+
+        val executor = TreadmillToolExecutor(api = api)
+        val fastRes = executor.execute("set_speed", mapOf("mph" to JsonPrimitive(50.0)))
+        val negSpeedRes = executor.execute("set_speed", mapOf("mph" to JsonPrimitive(-1.0)))
+        val steepRes = executor.execute("set_incline", mapOf("incline" to JsonPrimitive(90.0)))
+        val negIncRes = executor.execute("set_incline", mapOf("incline" to JsonPrimitive(-2.0)))
+
+        assertTrue("Out-of-range speed must not hit treadmill: $treadmillRequests", treadmillRequests.isEmpty())
+        assertTrue("fastRes=$fastRes", "range" in fastRes.lowercase())
+        assertTrue("negSpeedRes=$negSpeedRes", "range" in negSpeedRes.lowercase())
+        assertTrue("steepRes=$steepRes", "range" in steepRes.lowercase())
+        assertTrue("negIncRes=$negIncRes", "range" in negIncRes.lowercase())
+    }
+
+    @Test
+    fun `finding 5 and 7 and 9 - malformed key, auth_tokens key, and http errors never leak secrets or provider names`() = runBlocking {
+        val malformedSecret = "AIzaSecret\nWithNewline42"
+        val malformedErr = runCatching {
+            geminiClient.generateWorkout(malformedSecret, "gemini-2.5-flash", "5 min walk")
+        }.exceptionOrNull()
+        assertTrue("Malformed key must throw", malformedErr != null)
+        assertFalse("Exception must never echo raw key", malformedErr!!.message.orEmpty().contains("AIzaSecret"))
+        assertFalse("Exception must not mention Gemini", malformedErr.message.orEmpty().contains("Gemini", ignoreCase = true))
+
+        // Finding #7: auth_tokens/ ephemeral token rejected by DirectGeminiCoach and GeminiDirectClient
+        val authTokenErr = runCatching {
+            geminiClient.generateWorkout("auth_tokens/live-only", "gemini-2.5-flash", "5 min walk")
+        }.exceptionOrNull()
+        assertTrue("Live ephemeral token must be rejected by direct REST client", authTokenErr != null)
+
+        val coachWithLiveToken = DirectGeminiCoach(
+            geminiClient = geminiClient,
+            toolExecutor = TreadmillToolExecutor(api = api),
+            apiKeyProvider = { "auth_tokens/live-only" },
+            chatModelProvider = { "gemini-2.5-flash" },
+            smartassProvider = { false },
+            stateContextProvider = { "" },
+        )
+        assertTrue(coachWithLiveToken.send("hi") is CoachOutcome.Unconfigured)
+
+        // Finding #9: HTTP error message uses neutral copy (no "Gemini")
+        geminiServer.enqueue(MockResponse().setResponseCode(503).setBody("unavailable"))
+        val httpErr = runCatching {
+            geminiClient.generateWorkout("AIzaValidKey123", "gemini-2.5-flash", "5 min walk")
+        }.exceptionOrNull()
+        assertTrue("HTTP 503 must throw", httpErr != null)
+        assertFalse("User-facing error must not name Gemini: ${httpErr!!.message}", httpErr.message.orEmpty().contains("Gemini", ignoreCase = true))
+        assertTrue("Should mention HTTP 503: ${httpErr.message}", httpErr.message.orEmpty().contains("503"))
+    }
+
+    @Test
+    fun `finding 8 - generated interval speed clamps to minimum 0_5 mph matching esp32 and pi`() {
+        val program = geminiClient.parseAndClampProgram(
+            """{"name":"Recovery","intervals":[{"name":"Rest","duration":60,"speed":0.0,"incline":0.0},{"name":"Sprint","duration":60,"speed":20.0,"incline":25.0}]}"""
+        )
+        assertEquals(0.5, program.intervals[0].speed, 1e-6)
+        assertEquals(12.0, program.intervals[1].speed, 1e-6)
+        assertEquals(15.0, program.intervals[1].incline, 1e-6)
     }
 }

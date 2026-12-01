@@ -25,6 +25,7 @@ import android.util.Log
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.*
 
 // --- Client state data classes ---
@@ -188,6 +189,9 @@ class TreadmillViewModel(
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
+    // --- Safety stop fence for delayed direct AI coach actions ---
+    private val stopGeneration = AtomicLong(0L)
+
     // --- AI coach chat ---
     private val directGeminiCoach: DirectGeminiCoach? = geminiDirectClient?.let { client ->
         val resolveChatModel: suspend () -> String = {
@@ -207,6 +211,7 @@ class TreadmillViewModel(
             chatModelProvider = resolveChatModel,
             smartassProvider = { prefs.smartassMode.first() },
             stateContextProvider = ::buildCoachStateContext,
+            stopGenerationProvider = { stopGeneration.get() },
         )
     }
 
@@ -390,6 +395,10 @@ class TreadmillViewModel(
     }
 
     private fun handleStatusUpdate(msg: StatusMessage) {
+        val prev = _status.value
+        if ((prev.emulate && !msg.emulate) || (prev.treadmillConnected && !msg.treadmillConnected)) {
+            stopGeneration.incrementAndGet()
+        }
         val now = SystemClock.elapsedRealtime()
         val speedDirty = now - dirtySpeed < DIRTY_GRACE_MS
         val inclineDirty = now - dirtyIncline < DIRTY_GRACE_MS
@@ -444,6 +453,7 @@ class TreadmillViewModel(
             )
         }
         if (!msg.active && msg.endReason != null) {
+            stopGeneration.incrementAndGet()
             val toastMsg = when (msg.endReason) {
                 "disconnect" -> "Belt stopped — treadmill disconnected"
                 else -> null
@@ -469,6 +479,7 @@ class TreadmillViewModel(
     }
 
     private fun handleConnectionUpdate(msg: ConnectionMessage) {
+        if (!msg.connected) stopGeneration.incrementAndGet()
         _status.update { it.copy(treadmillConnected = msg.connected) }
     }
 
@@ -506,6 +517,7 @@ class TreadmillViewModel(
     private fun handleProfileChanged(msg: ProfileChangedMessage) {
         _activeProfile.value = msg.profile
         _guestMode.value = msg.guestMode
+        directGeminiCoach?.clearHistory()
         _profileChanged.tryEmit(Unit)
     }
 
@@ -545,6 +557,7 @@ class TreadmillViewModel(
 
     /** Emergency stop — never debounced, fires all three API calls simultaneously. */
     fun emergencyStop() {
+        stopGeneration.incrementAndGet()
         _status.update { it.copy(emuSpeed = 0, emuIncline = 0.0) }
         dirtySpeed = SystemClock.elapsedRealtime()
         dirtyIncline = SystemClock.elapsedRealtime()
@@ -561,6 +574,7 @@ class TreadmillViewModel(
     }
 
     fun resetAll() {
+        stopGeneration.incrementAndGet()
         viewModelScope.launch {
             resetGuard.tryExecuteSuspend {
                 _status.update { it.copy(emuSpeed = 0, emuIncline = 0.0) }
@@ -585,6 +599,7 @@ class TreadmillViewModel(
     }
 
     fun stopProgram() {
+        stopGeneration.incrementAndGet()
         viewModelScope.launch {
             stopGuard.tryExecuteSuspend {
                 runCatching { api.stopProgram() }
@@ -711,6 +726,7 @@ class TreadmillViewModel(
     }
 
     fun stopAndReset(onDone: () -> Unit) {
+        stopGeneration.incrementAndGet()
         viewModelScope.launch {
             runCatching { api.stopProgram() }
             runCatching { api.reset() }
@@ -723,6 +739,7 @@ class TreadmillViewModel(
             runCatching { api.selectProfile(SelectProfileRequest(id)) }
                 .onSuccess {
                     if (it.ok) {
+                        directGeminiCoach?.clearHistory()
                         fetchActiveProfile()
                         onSuccess()
                     } else {
@@ -741,6 +758,7 @@ class TreadmillViewModel(
             runCatching { api.startGuest() }
                 .onSuccess {
                     if (it.ok) {
+                        directGeminiCoach?.clearHistory()
                         _guestMode.value = true
                         _activeProfile.value = null
                         onSuccess()
@@ -877,6 +895,7 @@ class TreadmillViewModel(
         viewModelScope.launch {
             runCatching { api.convertGuest(ConvertGuestRequest(name, color, initials, weightLbs)) }
                 .onSuccess {
+                    directGeminiCoach?.clearHistory()
                     _activeProfile.value = it
                     _guestMode.value = false
                     fetchProfiles()

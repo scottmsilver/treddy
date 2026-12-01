@@ -202,10 +202,13 @@ class VoiceViewModel(
             val player = audioPlayer!!
 
             val directClient = geminiDirectClient
+            val canUseDirectRest = directClient != null &&
+                com.precor.treadmill.data.preferences.isValidApiKeyFormat(localApiKey) &&
+                !localApiKey.startsWith("auth_tokens/")
             val directExecutor = TreadmillToolExecutor(
                 api = api,
-                workoutGenerator = if (directClient != null && localApiKey.isNotBlank()) {
-                    { desc -> directClient.generateWorkout(localApiKey, resolved.chatModel, desc) }
+                workoutGenerator = if (canUseDirectRest) {
+                    { desc -> directClient!!.generateWorkout(localApiKey, resolved.chatModel, desc) }
                 } else {
                     null
                 },
@@ -237,7 +240,12 @@ class VoiceViewModel(
                 client.speechEndTimestampProvider = { audioCapture?.silenceStartMs ?: 0L }
                 Log.d(TAG, "Opening background Gemini connection (model=${resolved.liveModel}, offboarded=${resolved.offboarded})")
                 client.connect()
-                startTokenRefresh()
+                if (resolved.authMode == GeminiLiveAuthMode.EPHEMERAL_TOKEN) {
+                    startTokenRefresh()
+                } else {
+                    tokenRefreshJob?.cancel()
+                    tokenRefreshJob = null
+                }
             }
         }
     }
@@ -331,7 +339,9 @@ class VoiceViewModel(
                     val directExecutor = activeDirectExecutor
                     if (resolved?.offboarded == true && directClient != null && directExecutor != null) {
                         val localKey = runCatching { prefs?.geminiApiKey?.first().orEmpty() }.getOrDefault("")
-                        if (localKey.isBlank()) return@launch
+                        if (!com.precor.treadmill.data.preferences.isValidApiKeyFormat(localKey) || localKey.startsWith("auth_tokens/")) {
+                            return@launch
+                        }
                         Log.d(TAG, "Extracting intent directly on Android...")
                         val extracted = directClient.extractIntent(
                             apiKey = localKey,

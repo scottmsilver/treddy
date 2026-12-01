@@ -2,6 +2,7 @@ package com.precor.treadmill.voice
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.preferences.isValidApiKeyFormat
 import com.precor.treadmill.data.preferences.maskApiKey
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.models.AppConfig
@@ -233,11 +234,67 @@ class GeminiConfigResolverTest {
         val settingsSource = File("src/main/java/com/precor/treadmill/ui/components/SettingsSheet.kt").readText()
         val activitySource = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
         val moduleSource = File("src/main/java/com/precor/treadmill/di/AppModule.kt").readText()
+        val voiceVmSource = File("src/main/java/com/precor/treadmill/ui/viewmodel/VoiceViewModel.kt").readText()
+        val treadmillVmSource = File("src/main/java/com/precor/treadmill/ui/viewmodel/TreadmillViewModel.kt").readText()
 
         assertTrue("Settings UI must mask key input", settingsSource.contains("PasswordVisualTransformation()"))
         assertTrue("Settings UI must mask saved key display", settingsSource.contains("maskApiKey("))
+        assertTrue("Settings UI must validate key format before save", settingsSource.contains("isValidApiKeyFormat("))
         assertTrue("Debug provisioning must check FLAG_DEBUGGABLE", activitySource.contains("FLAG_DEBUGGABLE"))
         assertTrue("AppModule must provide dedicated standard-TLS Gemini OkHttpClient", moduleSource.contains("single(named(\"gemini\"))"))
         assertFalse("Gemini HTTP client must not use trustAllTls", moduleSource.substringAfter("single(named(\"gemini\"))").substringBefore("single { GeminiDirectClient").contains("trustAllTls"))
+        // Finding #7: skip 20-min token refresh timer for direct API keys
+        assertTrue(
+            "VoiceViewModel must only start token refresh for ephemeral tokens",
+            voiceVmSource.contains("if (resolved.authMode == GeminiLiveAuthMode.EPHEMERAL_TOKEN)"),
+        )
+        // Finding #6: clear direct coach history across profile switches & guest flows
+        assertTrue("handleProfileChanged must clear direct coach history", treadmillVmSource.substringAfter("private fun handleProfileChanged").substringBefore("private fun ").contains("directGeminiCoach?.clearHistory()"))
+        assertTrue("selectProfile must clear direct coach history", treadmillVmSource.substringAfter("fun selectProfile(").substringBefore("fun startGuest(").contains("directGeminiCoach?.clearHistory()"))
+        assertTrue("startGuest must clear direct coach history", treadmillVmSource.substringAfter("fun startGuest(").substringBefore("fun createProfile(").contains("directGeminiCoach?.clearHistory()"))
+        assertTrue("convertGuest must clear direct coach history", treadmillVmSource.substringAfter("fun convertGuest(").substringBefore("override fun onCleared()").contains("directGeminiCoach?.clearHistory()"))
+    }
+
+    @Test
+    fun `AQ and non-auth_tokens keys classify as DIRECT_API_KEY and malformed keys are rejected`() = runBlocking {
+        // Finding #7: Google AQ.* keys from server or local prefs must be DIRECT_API_KEY
+        val serverAq = resolveGeminiVoiceConfig(
+            serverConfig = AppConfig(geminiApiKey = "AQ.Ab8RN6DummyKey99"),
+            localApiKey = "",
+        )
+        assertNotNull(serverAq)
+        assertEquals(GeminiLiveAuthMode.DIRECT_API_KEY, serverAq!!.authMode)
+
+        val localAq = resolveGeminiVoiceConfig(
+            serverConfig = AppConfig(coachOffboarded = true),
+            localApiKey = "AQ.Ab8RN6LocalKey99",
+        )
+        assertNotNull(localAq)
+        assertEquals(GeminiLiveAuthMode.DIRECT_API_KEY, localAq!!.authMode)
+
+        // Finding #5: validate printable ASCII non-whitespace
+        assertTrue(isValidApiKeyFormat("AIzaSyValid_Key-123"))
+        assertTrue(isValidApiKeyFormat("AQ.Ab8RN6Valid"))
+        assertFalse(isValidApiKeyFormat(""))
+        assertFalse(isValidApiKeyFormat("bad\nkey"))
+        assertFalse(isValidApiKeyFormat("bad key"))
+        assertFalse(isValidApiKeyFormat("bad\u0007key"))
+        assertFalse(isValidApiKeyFormat("bad\u00e9key"))
+
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val dataStore = PreferenceDataStoreFactory.create(
+                scope = scope,
+                produceFile = { File(tempFolder.root, "bad_key_prefs.preferences_pb") },
+            )
+            val prefs = ServerPreferences(dataStore)
+            val badSecret = "AIzaBad\nSecret99"
+            val error = runCatching { prefs.setGeminiApiKey(badSecret) }.exceptionOrNull()
+            assertNotNull("Malformed key must be rejected on save", error)
+            assertFalse("Error message must never echo the raw key", error!!.message.orEmpty().contains("AIzaBad"))
+            assertEquals("", prefs.geminiApiKey.first())
+        } finally {
+            scope.cancel()
+        }
     }
 }

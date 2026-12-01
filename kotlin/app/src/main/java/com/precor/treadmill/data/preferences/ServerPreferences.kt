@@ -97,6 +97,9 @@ class ServerPreferences internal constructor(
 
     suspend fun setGeminiApiKey(key: String) {
         val trimmed = key.trim()
+        if (trimmed.isNotEmpty() && !isValidApiKeyFormat(trimmed)) {
+            throw IllegalArgumentException("API key contains invalid characters")
+        }
         dataStore.edit { prefs ->
             if (trimmed.isEmpty()) prefs.remove(KEY_GEMINI_API_KEY)
             else prefs[KEY_GEMINI_API_KEY] = trimmed
@@ -119,6 +122,10 @@ class ServerPreferences internal constructor(
         }
     }
 }
+
+/** Validate printable ASCII non-whitespace (0x21..0x7E) so malformed keys never reach OkHttp headers. */
+fun isValidApiKeyFormat(key: String): Boolean =
+    key.isNotEmpty() && key.all { ch -> ch in '\u0021'..'\u007E' }
 
 /** Mask an API key for display in Settings UI without exposing the secret. */
 fun maskApiKey(key: String): String {

@@ -6,11 +6,13 @@ import com.precor.treadmill.data.remote.models.Program
 import com.precor.treadmill.data.remote.models.SpeedRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
 import kotlin.math.roundToInt
 
 /**
@@ -24,10 +26,18 @@ class TreadmillToolExecutor(
     private val api: TreadmillApi,
     private val workoutGenerator: (suspend (String) -> Program)? = null,
 ) {
+    companion object {
+        const val STALE_STOP_REFUSAL = "Refused: treadmill was stopped while the request was in flight."
+    }
+
     suspend fun execute(
         name: String,
         args: Map<String, JsonElement>,
+        isStale: () -> Boolean = { false },
     ): String {
+        if (name != "stop_treadmill" && isStale()) {
+            return STALE_STOP_REFUSAL
+        }
         return try {
             when (name) {
                 "set_speed" -> handleSetSpeed(args)
@@ -38,36 +48,47 @@ class TreadmillToolExecutor(
                 "skip_interval" -> handleSkip()
                 "prev_interval" -> handlePrev()
                 "extend_interval" -> handleExtend(args)
-                "generate_workout" -> handleGenerateWorkout(args)
-                "start_workout" -> handleStartWorkout(args)
-                "load_workout" -> handleLoadWorkout(args)
+                "generate_workout" -> handleGenerateWorkout(args, isStale)
+                "start_workout" -> handleStartWorkout(args, isStale)
+                "load_workout" -> handleLoadWorkout(args, isStale)
                 "add_time" -> "Adding extra intervals is not supported directly on this treadmill; use extend_interval instead"
                 else -> "Unsupported tool: $name"
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            "Error executing $name: ${e.message ?: "request failed"}"
+        } catch (e: IOException) {
+            // Surface controlled, neutral I/O status messages without raw secrets/headers.
+            val msg = e.message?.takeIf { it.startsWith("AI coach ") || it.startsWith("Generated workout ") || it.startsWith("Empty workout ") || it.startsWith("Malformed workout ") }
+            if (msg != null) "Error executing $name: $msg" else "Error executing $name: request failed"
+        } catch (e: IllegalArgumentException) {
+            val msg = e.message?.takeIf { it.startsWith("Invalid API key") || it.startsWith("Missing AI coach") || it.startsWith("Live session token") }
+            if (msg != null) "Error executing $name: $msg" else "Error executing $name: invalid arguments"
+        } catch (_: Exception) {
+            "Error executing $name: request failed"
         }
     }
 
     private suspend fun handleSetSpeed(args: Map<String, JsonElement>): String {
         val raw = args["mph"]?.jsonPrimitive?.doubleOrNull
             ?: return "Invalid speed value"
-        if (raw.isNaN() || raw.isInfinite()) return "Invalid speed value"
-        val clamped = ((raw.coerceIn(0.0, 12.0) * 10.0).roundToInt() / 10.0)
-        api.setSpeed(SpeedRequest(clamped))
-        return "Speed set to $clamped mph"
+        if (raw.isNaN() || raw.isInfinite() || raw < 0.0 || raw > 12.0) {
+            return "Speed out of safe range (0.0-12.0 mph)"
+        }
+        val rounded = (raw * 10.0).roundToInt() / 10.0
+        api.setSpeed(SpeedRequest(rounded))
+        return "Speed set to $rounded mph"
     }
 
     private suspend fun handleSetIncline(args: Map<String, JsonElement>): String {
         val raw = args["incline"]?.jsonPrimitive?.doubleOrNull
             ?: return "Invalid incline value"
-        if (raw.isNaN() || raw.isInfinite()) return "Invalid incline value"
+        if (raw.isNaN() || raw.isInfinite() || raw < 0.0 || raw > 15.0) {
+            return "Incline out of safe range (0.0-15.0%)"
+        }
         // Safety: enforce 0..15% in 0.5% steps (mirrors server.py / TreadmillViewModel).
-        val clamped = ((raw.coerceIn(0.0, 15.0) * 2.0).roundToInt() / 2.0)
-        api.setIncline(InclineRequest(clamped))
-        return "Incline set to $clamped%"
+        val snapped = (raw * 2.0).roundToInt() / 2.0
+        api.setIncline(InclineRequest(snapped))
+        return "Incline set to $snapped%"
     }
 
     private suspend fun handleStop(): String {
@@ -77,15 +98,17 @@ class TreadmillToolExecutor(
 
     private suspend fun handlePause(): String {
         val current = runCatching { api.getProgram() }.getOrNull()
-        if (current != null && !current.running) return "No program running"
-        if (current != null && current.paused) return "Program already paused"
+            ?: return "Unable to verify program state; pause refused for safety"
+        if (!current.running) return "No program running"
+        if (current.paused) return "Program already paused"
         api.pauseProgram()
         return "Program paused"
     }
 
     private suspend fun handleResume(): String {
         val current = runCatching { api.getProgram() }.getOrNull()
-        if (current != null && !current.paused) return "No paused program"
+            ?: return "Unable to verify program state; resume refused for safety"
+        if (!current.running || !current.paused) return "No paused program"
         api.pauseProgram()
         return "Program resumed"
     }
@@ -112,12 +135,16 @@ class TreadmillToolExecutor(
         return "Adjusted current interval by ${sign}${secs}s"
     }
 
-    private suspend fun handleGenerateWorkout(args: Map<String, JsonElement>): String {
+    private suspend fun handleGenerateWorkout(
+        args: Map<String, JsonElement>,
+        isStale: () -> Boolean,
+    ): String {
         val description = args["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (description.isEmpty()) return "Missing workout description"
         val generator = workoutGenerator ?: return "Workout generator is not configured"
 
         val program = generator(description)
+        if (isStale()) return STALE_STOP_REFUSAL
         api.loadProgram(program)
         val mins = (program.intervals.sumOf { it.duration } / 60.0).roundToInt()
         val summary = program.intervals.take(6).joinToString(", ") { iv ->
@@ -126,25 +153,40 @@ class TreadmillToolExecutor(
         return "Generated '${program.name}': ${program.intervals.size} intervals, $mins min ($summary). Ask the user if they want to start."
     }
 
-    private suspend fun handleStartWorkout(args: Map<String, JsonElement>): String {
+    private suspend fun handleStartWorkout(
+        args: Map<String, JsonElement>,
+        isStale: () -> Boolean,
+    ): String {
         val description = args["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (description.isNotEmpty() && workoutGenerator != null) {
             val program = workoutGenerator.invoke(description)
+            if (isStale()) return STALE_STOP_REFUSAL
             api.loadProgram(program)
+            if (isStale()) return STALE_STOP_REFUSAL
             api.startProgram()
             val mins = (program.intervals.sumOf { it.duration } / 60.0).roundToInt()
             return "Started '${program.name}': ${program.intervals.size} intervals, $mins min"
         }
+        if (isStale()) return STALE_STOP_REFUSAL
         val state = api.startProgram()
         val progName = state.program?.name?.ifBlank { null } ?: "loaded workout"
         return "Started '$progName'"
     }
 
-    private suspend fun handleLoadWorkout(args: Map<String, JsonElement>): String {
+    private suspend fun handleLoadWorkout(
+        args: Map<String, JsonElement>,
+        isStale: () -> Boolean,
+    ): String {
         val idOrName = args["id"]?.jsonPrimitive?.contentOrNull?.trim()
             ?: args["name"]?.jsonPrimitive?.contentOrNull?.trim()
             ?: return "Missing workout id"
-        val start = args["start"]?.jsonPrimitive?.booleanOrNull ?: true
+        // Default to true ONLY when omitted; any present non-boolean (0, null, "true") is false.
+        val start = if ("start" !in args) {
+            true
+        } else {
+            val el = args["start"]
+            el is JsonPrimitive && !el.isString && el.booleanOrNull == true
+        }
 
         var loadedName: String? = null
         val savedAttempt = runCatching { api.loadWorkout(idOrName) }.getOrNull()
@@ -184,6 +226,7 @@ class TreadmillToolExecutor(
 
         if (loadedName == null) return "Workout '$idOrName' not found"
         if (start) {
+            if (isStale()) return STALE_STOP_REFUSAL
             api.startProgram()
             return "Loaded and started '$loadedName'"
         }

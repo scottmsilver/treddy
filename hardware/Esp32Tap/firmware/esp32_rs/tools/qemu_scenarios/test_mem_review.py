@@ -425,7 +425,7 @@ def test_quick_start_does_not_write_its_progress_into_the_last_loaded_history(qe
 
     st, body = http(s, "POST", "/api/program/quick-start", {"speed": 2.0, "incline": 0.0, "duration_minutes": 1})
     assert st == 200 and body["running"] is True, body
-    assert body["program"]["name"] == "Quick Start", body
+    assert body["program"]["name"] == "1-Min Manual", body
 
     time.sleep(15)
 

@@ -36,8 +36,8 @@
 //! unchanged) and a TOTAL budget per phase of I/O (3 s). A session that
 //! overruns a phase is DOOMED and every later call on it fails. The rules,
 //! including where a phase begins, are host-tested there. In the handshake
-//! the 3 s is the PEER's time: our own ECC between two transport calls is
-//! credited back, a bounded number of times (`conn::HandshakeClock`, bd 5mue).
+//! the 3 s is the PEER's time: our own work between two transport calls is
+//! credited back, up to a total cap (`conn::HandshakeClock`, bd 5mue, dn53).
 //!
 //! The same per-session clock tells [`reap_idle`] how long each session has
 //! been idle, which closes the other hole (sweep H6): idle keep-alive
@@ -511,8 +511,9 @@ unsafe extern "C" fn bio_send(ctx: *mut core::ffi::c_void, buf: *const u8, len: 
 
 fn bio(ctx: usize, dir: Dir, len: usize) -> core::ffi::c_int {
     let fd = ctx.wrapping_sub(1) as core::ffi::c_int;
-    // In the handshake the deadline is the peer's budget plus OUR ECC,
-    // credited by `conn::HandshakeClock` at the two steps that do it (bd 5mue).
+    // In the handshake the deadline is the peer's budget plus OUR work (every
+    // gap between these callbacks), credited by `conn::HandshakeClock` up to
+    // its cap (bd 5mue, dn53).
     let handshake = HANDSHAKING.load(Ordering::Relaxed);
     let deadline = match handshake {
         true => {

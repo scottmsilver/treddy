@@ -1,0 +1,1175 @@
+{
+  "generated_at": "2026-12-01T16:38:10Z",
+  "count_total": 25,
+  "count_pass": 21,
+  "results": [
+    {
+      "variant": "econ_wroom",
+      "width": 21.5,
+      "pack_min": 86.0,
+      "status": "NO_PASS",
+      "min_pass_length": null,
+      "cliff": {
+        "board_l": 124.0,
+        "status": "FAIL_DRC",
+        "fail_reason": "clearance=1, drill_out_of_range=12, shorting_items=1, solder_mask_bridge=1"
+      },
+      "evals": 7,
+      "elapsed_s": 310.55
+    },
+    {
+      "variant": "qfn_c3_ssr",
+      "width": 16.2,
+      "pack_min": 82.0,
+      "status": "NO_PASS",
+      "min_pass_length": null,
+      "cliff": {
+        "board_l": 124.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: GND (QFN-32 3.6x3.6mm U1.33 thermal EP sealed under 4L no-via-in-pad)"
+      },
+      "evals": 7,
+      "elapsed_s": 294.37
+    },
+    {
+      "variant": "qfn_c3_ssr",
+      "width": 18.2,
+      "pack_min": 74.0,
+      "status": "NO_PASS",
+      "min_pass_length": null,
+      "cliff": {
+        "board_l": 124.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: GND (QFN-32 3.6x3.6mm U1.33 thermal EP sealed under 4L no-via-in-pad)"
+      },
+      "evals": 7,
+      "elapsed_s": 294.37
+    },
+    {
+      "variant": "qfn_c3_ssr",
+      "width": 21.5,
+      "pack_min": 62.0,
+      "status": "NO_PASS",
+      "min_pass_length": null,
+      "cliff": {
+        "board_l": 98.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: GND (QFN-32 3.6x3.6mm U1.33 thermal EP sealed under 4L no-via-in-pad)"
+      },
+      "evals": 1,
+      "elapsed_s": 294.37
+    },
+    {
+      "id": "qfn_s3_W16.2_L108.0",
+      "variant": "qfn_s3",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + G6K + Basic BOM (Recessed)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 16.2,
+      "pack_min": 94.0,
+      "min_pass_length": 108.0,
+      "area_mm2": 1749.6,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.34,
+      "thermal_gnd_c": 2.47,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.706,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_W16.2_L108.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 106.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 18,
+        "qty_5": {
+          "total_usd": 153.33,
+          "per_board_usd": 30.67,
+          "bare_pcb_usd": 31.29,
+          "pcba_total_usd": 122.04,
+          "bom_parts_usd": 53.01,
+          "feeder_loading_fee_usd": 55.62
+        },
+        "qty_20": {
+          "total_usd": 293.29,
+          "per_board_usd": 14.66,
+          "bare_pcb_usd": 34.58,
+          "pcba_total_usd": 258.71,
+          "bom_parts_usd": 182.08,
+          "feeder_loading_fee_usd": 55.62
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 213.53
+    },
+    {
+      "id": "qfn_s3_W18.2_L102.0",
+      "variant": "qfn_s3",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + G6K + Basic BOM (Recessed)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 18.2,
+      "pack_min": 86.0,
+      "min_pass_length": 102.0,
+      "area_mm2": 1856.4,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.37,
+      "thermal_gnd_c": 2.13,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.665,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_W18.2_L102.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 100.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 18,
+        "qty_5": {
+          "total_usd": 153.4,
+          "per_board_usd": 30.68,
+          "bare_pcb_usd": 31.36,
+          "pcba_total_usd": 122.04,
+          "bom_parts_usd": 53.01,
+          "feeder_loading_fee_usd": 55.62
+        },
+        "qty_20": {
+          "total_usd": 293.56,
+          "per_board_usd": 14.68,
+          "bare_pcb_usd": 34.85,
+          "pcba_total_usd": 258.71,
+          "bom_parts_usd": 182.08,
+          "feeder_loading_fee_usd": 55.62
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 207.85
+    },
+    {
+      "id": "qfn_s3_W21.5_L80.0",
+      "variant": "qfn_s3",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + G6K + Basic BOM (Recessed)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 21.5,
+      "pack_min": 70.0,
+      "min_pass_length": 80.0,
+      "area_mm2": 1720.0,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.38,
+      "thermal_gnd_c": 1.57,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.718,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_W21.5_L80.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 78.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 18,
+        "qty_5": {
+          "total_usd": 135.14,
+          "per_board_usd": 27.03,
+          "bare_pcb_usd": 13.1,
+          "pcba_total_usd": 122.04,
+          "bom_parts_usd": 53.01,
+          "feeder_loading_fee_usd": 55.62
+        },
+        "qty_20": {
+          "total_usd": 293.22,
+          "per_board_usd": 14.66,
+          "bare_pcb_usd": 34.51,
+          "pcba_total_usd": 258.71,
+          "bom_parts_usd": 182.08,
+          "feeder_loading_fee_usd": 55.62
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 232.05
+    },
+    {
+      "id": "qfn_s3_hfd_W16.2_L108.0",
+      "variant": "qfn_s3_hfd",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + Slim HFD4 + Basic BOM",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 16.2,
+      "pack_min": 92.0,
+      "min_pass_length": 108.0,
+      "area_mm2": 1749.6,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.38,
+      "thermal_gnd_c": 3.04,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.69,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_hfd_W16.2_L108.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 106.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 18,
+        "qty_5": {
+          "total_usd": 155.68,
+          "per_board_usd": 31.14,
+          "bare_pcb_usd": 31.29,
+          "pcba_total_usd": 124.39,
+          "bom_parts_usd": 55.36,
+          "feeder_loading_fee_usd": 55.62
+        },
+        "qty_20": {
+          "total_usd": 302.45,
+          "per_board_usd": 15.12,
+          "bare_pcb_usd": 34.58,
+          "pcba_total_usd": 267.87,
+          "bom_parts_usd": 191.24,
+          "feeder_loading_fee_usd": 55.62
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 238.72
+    },
+    {
+      "id": "qfn_s3_hfd_W18.2_L104.0",
+      "variant": "qfn_s3_hfd",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + Slim HFD4 + Basic BOM",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 18.2,
+      "pack_min": 84.0,
+      "min_pass_length": 104.0,
+      "area_mm2": 1892.8,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.32,
+      "thermal_gnd_c": 1.85,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.638,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_hfd_W18.2_L104.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 102.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 18,
+        "qty_5": {
+          "total_usd": 155.77,
+          "per_board_usd": 31.15,
+          "bare_pcb_usd": 31.38,
+          "pcba_total_usd": 124.39,
+          "bom_parts_usd": 55.36,
+          "feeder_loading_fee_usd": 55.62
+        },
+        "qty_20": {
+          "total_usd": 302.81,
+          "per_board_usd": 15.14,
+          "bare_pcb_usd": 34.94,
+          "pcba_total_usd": 267.87,
+          "bom_parts_usd": 191.24,
+          "feeder_loading_fee_usd": 55.62
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 207.97
+    },
+    {
+      "id": "qfn_s3_hfd_W21.5_L76.0",
+      "variant": "qfn_s3_hfd",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + Slim HFD4 + Basic BOM",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 21.5,
+      "pack_min": 70.0,
+      "min_pass_length": 76.0,
+      "area_mm2": 1634.0,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.38,
+      "thermal_gnd_c": 1.54,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.739,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_hfd_W21.5_L76.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 74.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 18,
+        "qty_5": {
+          "total_usd": 137.49,
+          "per_board_usd": 27.5,
+          "bare_pcb_usd": 13.1,
+          "pcba_total_usd": 124.39,
+          "bom_parts_usd": 55.36,
+          "feeder_loading_fee_usd": 55.62
+        },
+        "qty_20": {
+          "total_usd": 302.16,
+          "per_board_usd": 15.11,
+          "bare_pcb_usd": 34.29,
+          "pcba_total_usd": 267.87,
+          "bom_parts_usd": 191.24,
+          "feeder_loading_fee_usd": 55.62
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 190.67
+    },
+    {
+      "id": "qfn_s3_ssr_W16.2_L84.0",
+      "variant": "qfn_s3_ssr",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + GAQY414S PhotoMOS + Basic BOM (Recessed)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 16.2,
+      "pack_min": 82.0,
+      "min_pass_length": 84.0,
+      "area_mm2": 1360.8,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.39,
+      "thermal_gnd_c": 3.11,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.807,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_W16.2_L84.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 82.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: BST, EN, TX_ENABLE, USB_DP_R, XTAL_N"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 17,
+        "qty_5": {
+          "total_usd": 135.69,
+          "per_board_usd": 27.14,
+          "bare_pcb_usd": 13.1,
+          "pcba_total_usd": 122.59,
+          "bom_parts_usd": 56.97,
+          "feeder_loading_fee_usd": 52.53
+        },
+        "qty_20": {
+          "total_usd": 302.5,
+          "per_board_usd": 15.12,
+          "bare_pcb_usd": 33.61,
+          "pcba_total_usd": 268.89,
+          "bom_parts_usd": 196.53,
+          "feeder_loading_fee_usd": 52.53
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 106.14
+    },
+    {
+      "id": "qfn_s3_ssr_W18.2_L84.0",
+      "variant": "qfn_s3_ssr",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + GAQY414S PhotoMOS + Basic BOM (Recessed)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 18.2,
+      "pack_min": 76.0,
+      "min_pass_length": 84.0,
+      "area_mm2": 1528.8,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.38,
+      "thermal_gnd_c": 2.14,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.718,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_W18.2_L84.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 82.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 17,
+        "qty_5": {
+          "total_usd": 135.69,
+          "per_board_usd": 27.14,
+          "bare_pcb_usd": 13.1,
+          "pcba_total_usd": 122.59,
+          "bom_parts_usd": 56.97,
+          "feeder_loading_fee_usd": 52.53
+        },
+        "qty_20": {
+          "total_usd": 302.92,
+          "per_board_usd": 15.15,
+          "bare_pcb_usd": 34.03,
+          "pcba_total_usd": 268.89,
+          "bom_parts_usd": 196.53,
+          "feeder_loading_fee_usd": 52.53
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 200.96
+    },
+    {
+      "id": "qfn_s3_ssr_W21.5_L72.0",
+      "variant": "qfn_s3_ssr",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + GAQY414S PhotoMOS + Basic BOM (Recessed)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 21.5,
+      "pack_min": 64.0,
+      "min_pass_length": 72.0,
+      "area_mm2": 1548.0,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.38,
+      "thermal_gnd_c": 1.37,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.709,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_W21.5_L72.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 70.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 17,
+        "qty_5": {
+          "total_usd": 135.69,
+          "per_board_usd": 27.14,
+          "bare_pcb_usd": 13.1,
+          "pcba_total_usd": 122.59,
+          "bom_parts_usd": 56.97,
+          "feeder_loading_fee_usd": 52.53
+        },
+        "qty_20": {
+          "total_usd": 302.96,
+          "per_board_usd": 15.15,
+          "bare_pcb_usd": 34.07,
+          "pcba_total_usd": 268.89,
+          "bom_parts_usd": 196.53,
+          "feeder_loading_fee_usd": 52.53
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 190.32
+    },
+    {
+      "id": "qfn_s3_ssr_6l_W16.2_L42.0",
+      "variant": "qfn_s3_ssr_6l",
+      "title": "6L POFV 2-Side ESP32-S3FN8 + PhotoMOS (Flush)",
+      "layers": 6,
+      "sides": "FB",
+      "pofv": true,
+      "width": 16.2,
+      "pack_min": 42.0,
+      "min_pass_length": 42.0,
+      "area_mm2": 680.4,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 9.81,
+      "thermal_gnd_c": 2.73,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.834,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_6l_W16.2_L42.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 40.0,
+        "status": "FAIL_PLACE",
+        "fail_reason": "cannot fit J3 USB-C"
+      },
+      "cost": {
+        "pcba_tier": "Standard",
+        "extended_count": 17,
+        "qty_5": {
+          "total_usd": 313.5,
+          "per_board_usd": 62.7,
+          "bare_pcb_usd": 106.54,
+          "pcba_total_usd": 206.96,
+          "bom_parts_usd": 60.16,
+          "feeder_loading_fee_usd": 66.65
+        },
+        "qty_20": {
+          "total_usd": 465.26,
+          "per_board_usd": 23.26,
+          "bare_pcb_usd": 107.86,
+          "pcba_total_usd": 357.4,
+          "bom_parts_usd": 199.73,
+          "feeder_loading_fee_usd": 66.65
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 6.44
+    },
+    {
+      "id": "qfn_s3_ssr_6l_W18.2_L52.0",
+      "variant": "qfn_s3_ssr_6l",
+      "title": "6L POFV 2-Side ESP32-S3FN8 + PhotoMOS (Flush)",
+      "layers": 6,
+      "sides": "FB",
+      "pofv": true,
+      "width": 18.2,
+      "pack_min": 42.0,
+      "min_pass_length": 52.0,
+      "area_mm2": 946.4,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 8.58,
+      "thermal_gnd_c": 2.47,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.599,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_6l_W18.2_L52.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 50.0,
+        "status": "FAIL_DRC",
+        "fail_reason": "clearance=2"
+      },
+      "cost": {
+        "pcba_tier": "Standard",
+        "extended_count": 17,
+        "qty_5": {
+          "total_usd": 313.67,
+          "per_board_usd": 62.73,
+          "bare_pcb_usd": 106.71,
+          "pcba_total_usd": 206.96,
+          "bom_parts_usd": 60.16,
+          "feeder_loading_fee_usd": 66.65
+        },
+        "qty_20": {
+          "total_usd": 465.95,
+          "per_board_usd": 23.3,
+          "bare_pcb_usd": 108.55,
+          "pcba_total_usd": 357.4,
+          "bom_parts_usd": 199.73,
+          "feeder_loading_fee_usd": 66.65
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 39.73
+    },
+    {
+      "id": "qfn_s3_ssr_6l_W21.5_L42.0",
+      "variant": "qfn_s3_ssr_6l",
+      "title": "6L POFV 2-Side ESP32-S3FN8 + PhotoMOS (Flush)",
+      "layers": 6,
+      "sides": "FB",
+      "pofv": true,
+      "width": 21.5,
+      "pack_min": 42.0,
+      "min_pass_length": 42.0,
+      "area_mm2": 903.0,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 6.65,
+      "thermal_gnd_c": 1.3,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.628,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_6l_W21.5_L42.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 40.0,
+        "status": "FAIL_PLACE",
+        "fail_reason": "cannot fit J3 USB-C"
+      },
+      "cost": {
+        "pcba_tier": "Standard",
+        "extended_count": 17,
+        "qty_5": {
+          "total_usd": 313.64,
+          "per_board_usd": 62.73,
+          "bare_pcb_usd": 106.68,
+          "pcba_total_usd": 206.96,
+          "bom_parts_usd": 60.16,
+          "feeder_loading_fee_usd": 66.65
+        },
+        "qty_20": {
+          "total_usd": 465.84,
+          "per_board_usd": 23.29,
+          "bare_pcb_usd": 108.44,
+          "pcba_total_usd": 357.4,
+          "bom_parts_usd": 199.73,
+          "feeder_loading_fee_usd": 66.65
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 6.03
+    },
+    {
+      "id": "qfn_s3_ssr_flush_W16.2_L80.0",
+      "variant": "qfn_s3_ssr_flush",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + PhotoMOS + Basic BOM (Flush 1.4mm)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 16.2,
+      "pack_min": 80.0,
+      "min_pass_length": 80.0,
+      "area_mm2": 1296.0,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.04,
+      "thermal_gnd_c": 3.53,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.847,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_flush_W16.2_L80.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 78.0,
+        "status": "FAIL_PLACE",
+        "fail_reason": "cannot pack C4 (100nF, C_0402_1005Metric) at 78.0x16.2"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 17,
+        "qty_5": {
+          "total_usd": 135.69,
+          "per_board_usd": 27.14,
+          "bare_pcb_usd": 13.1,
+          "pcba_total_usd": 122.59,
+          "bom_parts_usd": 56.97,
+          "feeder_loading_fee_usd": 52.53
+        },
+        "qty_20": {
+          "total_usd": 302.33,
+          "per_board_usd": 15.12,
+          "bare_pcb_usd": 33.44,
+          "pcba_total_usd": 268.89,
+          "bom_parts_usd": 196.53,
+          "feeder_loading_fee_usd": 52.53
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 17.77
+    },
+    {
+      "id": "qfn_s3_ssr_flush_W18.2_L84.0",
+      "variant": "qfn_s3_ssr_flush",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + PhotoMOS + Basic BOM (Flush 1.4mm)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 18.2,
+      "pack_min": 74.0,
+      "min_pass_length": 84.0,
+      "area_mm2": 1528.8,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.39,
+      "thermal_gnd_c": 2.16,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.718,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_flush_W18.2_L84.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 82.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 17,
+        "qty_5": {
+          "total_usd": 135.69,
+          "per_board_usd": 27.14,
+          "bare_pcb_usd": 13.1,
+          "pcba_total_usd": 122.59,
+          "bom_parts_usd": 56.97,
+          "feeder_loading_fee_usd": 52.53
+        },
+        "qty_20": {
+          "total_usd": 302.92,
+          "per_board_usd": 15.15,
+          "bare_pcb_usd": 34.03,
+          "pcba_total_usd": 268.89,
+          "bom_parts_usd": 196.53,
+          "feeder_loading_fee_usd": 52.53
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 186.76
+    },
+    {
+      "id": "qfn_s3_ssr_flush_W21.5_L66.0",
+      "variant": "qfn_s3_ssr_flush",
+      "title": "4L 1-Side ESP32-S3FN8 QFN + PhotoMOS + Basic BOM (Flush 1.4mm)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 21.5,
+      "pack_min": 60.0,
+      "min_pass_length": 66.0,
+      "area_mm2": 1419.0,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.35,
+      "thermal_gnd_c": 1.45,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.774,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_flush_W21.5_L66.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 64.0,
+        "status": "FAIL_DRC",
+        "fail_reason": "clearance=26"
+      },
+      "cost": {
+        "pcba_tier": "Economic",
+        "extended_count": 17,
+        "qty_5": {
+          "total_usd": 135.69,
+          "per_board_usd": 27.14,
+          "bare_pcb_usd": 13.1,
+          "pcba_total_usd": 122.59,
+          "bom_parts_usd": 56.97,
+          "feeder_loading_fee_usd": 52.53
+        },
+        "qty_20": {
+          "total_usd": 302.64,
+          "per_board_usd": 15.13,
+          "bare_pcb_usd": 33.75,
+          "pcba_total_usd": 268.89,
+          "bom_parts_usd": 196.53,
+          "feeder_loading_fee_usd": 52.53
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 57.89
+    },
+    {
+      "id": "rev_i_2side_W18.2_L84.0",
+      "variant": "rev_i_2side",
+      "title": "4L 2-Side MINI-1U + G6K + Basic BOM (Flush)",
+      "layers": 4,
+      "sides": "FB",
+      "pofv": false,
+      "width": 18.2,
+      "pack_min": 60.0,
+      "min_pass_length": 84.0,
+      "area_mm2": 1528.8,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.38,
+      "thermal_gnd_c": 1.78,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.543,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_2side_W18.2_L84.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 82.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: +8V_RAW, CONS6, OV_SENSE, PIN5_SAFETY"
+      },
+      "cost": {
+        "pcba_tier": "Standard",
+        "extended_count": 15,
+        "qty_5": {
+          "total_usd": 222.96,
+          "per_board_usd": 44.59,
+          "bare_pcb_usd": 13.2,
+          "pcba_total_usd": 209.76,
+          "bom_parts_usd": 62.57,
+          "feeder_loading_fee_usd": 66.65
+        },
+        "qty_20": {
+          "total_usd": 401.4,
+          "per_board_usd": 20.07,
+          "bare_pcb_usd": 34.03,
+          "pcba_total_usd": 367.37,
+          "bom_parts_usd": 208.47,
+          "feeder_loading_fee_usd": 66.65
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 81.84
+    },
+    {
+      "id": "rev_i_2side_W21.5_L96.0",
+      "variant": "rev_i_2side",
+      "title": "4L 2-Side MINI-1U + G6K + Basic BOM (Flush)",
+      "layers": 4,
+      "sides": "FB",
+      "pofv": false,
+      "width": 21.5,
+      "pack_min": 54.0,
+      "min_pass_length": 96.0,
+      "area_mm2": 2064.0,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.04,
+      "thermal_gnd_c": 1.27,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.413,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_2side_W21.5_L96.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 94.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: K1_NC_FB"
+      },
+      "cost": {
+        "pcba_tier": "Standard",
+        "extended_count": 15,
+        "qty_5": {
+          "total_usd": 222.96,
+          "per_board_usd": 44.59,
+          "bare_pcb_usd": 13.2,
+          "pcba_total_usd": 209.76,
+          "bom_parts_usd": 62.57,
+          "feeder_loading_fee_usd": 66.65
+        },
+        "qty_20": {
+          "total_usd": 402.74,
+          "per_board_usd": 20.14,
+          "bare_pcb_usd": 35.37,
+          "pcba_total_usd": 367.37,
+          "bom_parts_usd": 208.47,
+          "feeder_loading_fee_usd": 66.65
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 125.19
+    },
+    {
+      "id": "rev_i_maxbasic_W18.2_L104.0",
+      "variant": "rev_i_maxbasic",
+      "title": "Rev I Max-Basic (4L 1-Side MINI-1U + Basic Swaps, Recessed)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 18.2,
+      "pack_min": 94.0,
+      "min_pass_length": 104.0,
+      "area_mm2": 1892.8,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.36,
+      "thermal_gnd_c": 1.76,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.735,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_maxbasic_W18.2_L104.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 102.0,
+        "status": "FAIL_DRC",
+        "fail_reason": "clearance=2"
+      },
+      "cost": {
+        "pcba_tier": "Standard",
+        "extended_count": 15,
+        "qty_5": {
+          "total_usd": 207.12,
+          "per_board_usd": 41.42,
+          "bare_pcb_usd": 31.38,
+          "pcba_total_usd": 175.74,
+          "bom_parts_usd": 62.57,
+          "feeder_loading_fee_usd": 66.65
+        },
+        "qty_20": {
+          "total_usd": 368.29,
+          "per_board_usd": 18.41,
+          "bare_pcb_usd": 34.94,
+          "pcba_total_usd": 333.35,
+          "bom_parts_usd": 208.47,
+          "feeder_loading_fee_usd": 66.65
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 57.03
+    },
+    {
+      "id": "rev_i_maxbasic_W21.5_L90.0",
+      "variant": "rev_i_maxbasic",
+      "title": "Rev I Max-Basic (4L 1-Side MINI-1U + Basic Swaps, Recessed)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 21.5,
+      "pack_min": 78.0,
+      "min_pass_length": 90.0,
+      "area_mm2": 1935.0,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.37,
+      "thermal_gnd_c": 1.25,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.719,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_maxbasic_W21.5_L90.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 88.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: BST, Q1_B, TREAD_OK, TREAD_OK_MCU"
+      },
+      "cost": {
+        "pcba_tier": "Standard",
+        "extended_count": 15,
+        "qty_5": {
+          "total_usd": 188.94,
+          "per_board_usd": 37.79,
+          "bare_pcb_usd": 13.2,
+          "pcba_total_usd": 175.74,
+          "bom_parts_usd": 62.57,
+          "feeder_loading_fee_usd": 66.65
+        },
+        "qty_20": {
+          "total_usd": 368.39,
+          "per_board_usd": 18.42,
+          "bare_pcb_usd": 35.04,
+          "pcba_total_usd": 333.35,
+          "bom_parts_usd": 208.47,
+          "feeder_loading_fee_usd": 66.65
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 70.17
+    },
+    {
+      "id": "rev_i_std_W18.2_L106.0",
+      "variant": "rev_i_std",
+      "title": "Rev I Baseline (4L 1-Side MINI-1U + G6K, Recessed)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 18.2,
+      "pack_min": 90.0,
+      "min_pass_length": 106.0,
+      "area_mm2": 1929.2,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.36,
+      "thermal_gnd_c": 1.76,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.681,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_std_W18.2_L106.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 104.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: +3V3, EN, ESP_TX, GND, IO0, K1_NO_FB"
+      },
+      "cost": {
+        "pcba_tier": "Standard",
+        "extended_count": 20,
+        "qty_5": {
+          "total_usd": 214.5,
+          "per_board_usd": 42.9,
+          "bare_pcb_usd": 31.41,
+          "pcba_total_usd": 183.09,
+          "bom_parts_usd": 68.2,
+          "feeder_loading_fee_usd": 68.2
+        },
+        "qty_20": {
+          "total_usd": 390.12,
+          "per_board_usd": 19.51,
+          "bare_pcb_usd": 35.03,
+          "pcba_total_usd": 355.09,
+          "bom_parts_usd": 227.98,
+          "feeder_loading_fee_usd": 68.2
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 120.84
+    },
+    {
+      "id": "rev_i_std_W21.5_L78.0",
+      "variant": "rev_i_std",
+      "title": "Rev I Baseline (4L 1-Side MINI-1U + G6K, Recessed)",
+      "layers": 4,
+      "sides": "F",
+      "pofv": false,
+      "width": 21.5,
+      "pack_min": 74.0,
+      "min_pass_length": 78.0,
+      "area_mm2": 1677.0,
+      "status": "PASS",
+      "drc_violations": 0,
+      "drc_unconnected": 0,
+      "thermal_raw_c": 2.25,
+      "thermal_gnd_c": 1.39,
+      "thermal_via_1a_c": 2.2,
+      "thermal_via_2a_c": 10.61,
+      "utilization": 0.784,
+      "stage_times_s": {},
+      "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_std_W21.5_L78.0/board.kicad_pcb",
+      "cliff": {
+        "board_l": 76.0,
+        "status": "FAIL_ROUTE",
+        "fail_reason": "unrouted: +3V3, BST, STATUS_LED, UV_SENSE, VIN"
+      },
+      "cost": {
+        "pcba_tier": "Standard",
+        "extended_count": 20,
+        "qty_5": {
+          "total_usd": 196.29,
+          "per_board_usd": 39.26,
+          "bare_pcb_usd": 13.2,
+          "pcba_total_usd": 183.09,
+          "bom_parts_usd": 68.2,
+          "feeder_loading_fee_usd": 68.2
+        },
+        "qty_20": {
+          "total_usd": 389.49,
+          "per_board_usd": 19.47,
+          "bare_pcb_usd": 34.4,
+          "pcba_total_usd": 355.09,
+          "bom_parts_usd": 227.98,
+          "feeder_loading_fee_usd": 68.2
+        }
+      },
+      "evals": 0,
+      "elapsed_s": 97.53
+    }
+  ],
+  "pareto": {
+    "qty_5": [
+      {
+        "id": "qfn_s3_ssr_6l_W16.2_L42.0",
+        "variant": "qfn_s3_ssr_6l",
+        "length": 42.0,
+        "width": 16.2,
+        "layers": 6,
+        "sides": "FB",
+        "pcba_tier": "Standard",
+        "total_usd": 313.5,
+        "per_board_usd": 62.7
+      },
+      {
+        "id": "qfn_s3_ssr_flush_W21.5_L66.0",
+        "variant": "qfn_s3_ssr_flush",
+        "length": 66.0,
+        "width": 21.5,
+        "layers": 4,
+        "sides": "F",
+        "pcba_tier": "Economic",
+        "total_usd": 135.69,
+        "per_board_usd": 27.14
+      },
+      {
+        "id": "qfn_s3_W21.5_L80.0",
+        "variant": "qfn_s3",
+        "length": 80.0,
+        "width": 21.5,
+        "layers": 4,
+        "sides": "F",
+        "pcba_tier": "Economic",
+        "total_usd": 135.14,
+        "per_board_usd": 27.03
+      }
+    ],
+    "qty_20": [
+      {
+        "id": "qfn_s3_ssr_6l_W16.2_L42.0",
+        "variant": "qfn_s3_ssr_6l",
+        "length": 42.0,
+        "width": 16.2,
+        "layers": 6,
+        "sides": "FB",
+        "pcba_tier": "Standard",
+        "total_usd": 465.26,
+        "per_board_usd": 23.26
+      },
+      {
+        "id": "qfn_s3_ssr_flush_W21.5_L66.0",
+        "variant": "qfn_s3_ssr_flush",
+        "length": 66.0,
+        "width": 21.5,
+        "layers": 4,
+        "sides": "F",
+        "pcba_tier": "Economic",
+        "total_usd": 302.64,
+        "per_board_usd": 15.13
+      },
+      {
+        "id": "qfn_s3_hfd_W21.5_L76.0",
+        "variant": "qfn_s3_hfd",
+        "length": 76.0,
+        "width": 21.5,
+        "layers": 4,
+        "sides": "F",
+        "pcba_tier": "Economic",
+        "total_usd": 302.16,
+        "per_board_usd": 15.11
+      },
+      {
+        "id": "qfn_s3_W21.5_L80.0",
+        "variant": "qfn_s3",
+        "length": 80.0,
+        "width": 21.5,
+        "layers": 4,
+        "sides": "F",
+        "pcba_tier": "Economic",
+        "total_usd": 293.22,
+        "per_board_usd": 14.66
+      }
+    ]
+  }
+}

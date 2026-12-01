@@ -1,0 +1,1379 @@
+{
+  "probed_at_utc": "2026-12-01T13:53:27Z",
+  "gerbers": "/home/ssilver/development/precor-9.3x-coupler/hardware/TreddyI/fab/Treddy-gerbers.zip",
+  "probes": {
+    "candidates": {
+      "probe": "candidates",
+      "warnings": [],
+      "cart_badge_start": "0",
+      "bare_board_charges": {
+        "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.10\nDeburring/Edge rounding\n$0.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.20\nWeb Price\nFrom $11.20 \nDesktop Price\nSAVE TO CART\nShipping Estimate\nWeight \n0.15kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$8.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.10",
+          "Deburring/Edge rounding": "$0.10",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$13.20"
+        }
+      },
+      "ui_capabilities": {
+        "economic_top_disabled": false,
+        "economic_both_sides_disabled": true,
+        "economic_both_sides_class": "btn btnlg",
+        "standard_both_sides_disabled": false,
+        "economic_disabled_when_both_sides": true,
+        "economic_class_when_both_sides": "btn btnlg"
+      },
+      "pcba_type_selected": "Economic",
+      "assembly_side_selected": "Top Side",
+      "assembly_page_charges": {
+        "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.10\nDeburring/Edge rounding\n$0.10\nEconomic PCBA Price\nComponents\n-\nExtended components fee \n-\nSMT Assembly \n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.20\nWeb Price\nFrom $11.20 \nDesktop Price\nNEXT\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.15kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$8.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.10",
+          "Deburring/Edge rounding": "$0.10",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$13.20",
+          "Shipping Estimate": "$25.51"
+        }
+      },
+      "order_url": "https://cart.jlcpcb.com/smt-order/",
+      "selected_by_lcsc": [],
+      "dialogs": [
+        {
+          "stage": "check-C2980297",
+          "text": "Standard PCBA Parts\n\nDue to limits in package (0201), temperature and other certain conditions, this part is only available for Standard PCBA service. Economic PCBA has been chosen. If you want to place this part, please switch to the Standard PCBA.\n\nNote: The setup fee is $25 per assembly side for Standard PCBA.\n\nThe board size would be modified to be 90*70.2mm for Standard PCBA due to adding two 5mm edge rails on the shorter sides. Learn More>\n\nSwitch to Standard PCBA Do not place this part",
+          "clicked": "Do not place this part"
+        },
+        {
+          "stage": "check-C2913198",
+          "text": "Standard PCBA Parts\n\nDue to limits in package (0201), temperature and other certain conditions, this part is only available for Standard PCBA service. Economic PCBA has been chosen. If you want to place this part, please switch to the Standard PCBA.\n\nNote: The setup fee is $25 per assembly side for Standard PCBA.\n\nThe board size would be modified to be 90*70.2mm for Standard PCBA due to adding two 5mm edge rails on the shorter sides. Learn More>\n\nSwitch to Standard PCBA Do not place this part",
+          "clicked": "Do not place this part"
+        }
+      ],
+      "candidate_verdicts": {
+        "C2980297": {
+          "ref": "U1",
+          "comment": "ESP32-S3-WROOM-1U-N8",
+          "lcsc": "C2980297",
+          "economic_eligible": false,
+          "standard_only_badge": true,
+          "standard_only_dialog": true,
+          "initial_checked": false,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$22.8940",
+          "dialog": "Standard PCBA Parts\n\nDue to limits in package (0201), temperature and other certain conditions, this part is only available for Standard PCBA service. Economic PCBA has been chosen. If you want to place this part, please switch to the Standard PCBA.\n\nNote: The setup fee is $25 per assembly side for Standard PCBA.\n\nThe board size would be modified to be 90*70.2mm for Standard PCBA due to adding two 5mm edge rails on the shorter sides. Learn More>\n\nSwitch to Standard PCBA Do not place this part",
+          "matched": true
+        },
+        "C2913198": {
+          "ref": "U2",
+          "comment": "ESP32-S3-WROOM-1-N8",
+          "lcsc": "C2913198",
+          "economic_eligible": false,
+          "standard_only_badge": true,
+          "standard_only_dialog": true,
+          "initial_checked": false,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$24.6910",
+          "dialog": "Standard PCBA Parts\n\nDue to limits in package (0201), temperature and other certain conditions, this part is only available for Standard PCBA service. Economic PCBA has been chosen. If you want to place this part, please switch to the Standard PCBA.\n\nNote: The setup fee is $25 per assembly side for Standard PCBA.\n\nThe board size would be modified to be 90*70.2mm for Standard PCBA due to adding two 5mm edge rails on the shorter sides. Learn More>\n\nSwitch to Standard PCBA Do not place this part",
+          "matched": true
+        },
+        "C2913196": {
+          "ref": "U3",
+          "comment": "ESP32-S3FN8",
+          "lcsc": "C2913196",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$16.3870",
+          "dialog": null,
+          "matched": true
+        },
+        "C2858491": {
+          "ref": "U4",
+          "comment": "ESP32-C3FH4",
+          "lcsc": "C2858491",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$10.9875",
+          "dialog": null,
+          "matched": true
+        },
+        "C19188667": {
+          "ref": "K1",
+          "comment": "GAQY414S",
+          "lcsc": "C19188667",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$6.7205",
+          "dialog": null,
+          "matched": true
+        },
+        "C64399": {
+          "ref": "K2",
+          "comment": "HFD4/5-SR",
+          "lcsc": "C64399",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$7.2375",
+          "dialog": null,
+          "matched": true
+        },
+        "C2913192": {
+          "ref": "U5",
+          "comment": "ESP32-S3",
+          "lcsc": "C2913192",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$13.7530",
+          "dialog": null,
+          "matched": true
+        },
+        "C9010": {
+          "ref": "X1",
+          "comment": "40MHz-3225",
+          "lcsc": "C9010",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "9",
+          "jlc_total_cost_q5": "$0.9639",
+          "dialog": null,
+          "matched": true
+        },
+        "C5137195": {
+          "ref": "J4",
+          "comment": "U.FL-IPEX",
+          "lcsc": "C5137195",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "13",
+          "jlc_total_cost_q5": "$0.5291",
+          "dialog": null,
+          "matched": true
+        },
+        "C76805": {
+          "ref": "L2",
+          "comment": "2.7nH",
+          "lcsc": "C76805",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "20",
+          "jlc_total_cost_q5": "$0.2000",
+          "dialog": null,
+          "matched": true
+        },
+        "C1547": {
+          "ref": "C30",
+          "comment": "12pF",
+          "lcsc": "C1547",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Basic",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$0.0095",
+          "dialog": null,
+          "matched": true
+        },
+        "C165948": {
+          "ref": "J3",
+          "comment": "TYPE-C-31-M-12",
+          "lcsc": "C165948",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$0.9375",
+          "dialog": null,
+          "matched": true
+        },
+        "C85364": {
+          "ref": "U6",
+          "comment": "SRV05-4-P-T7",
+          "lcsc": "C85364",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$1.0710",
+          "dialog": null,
+          "matched": true
+        },
+        "C71136": {
+          "ref": "U7",
+          "comment": "78L05G-AB3-R",
+          "lcsc": "C71136",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Basic",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$0.3885",
+          "dialog": null,
+          "matched": true
+        },
+        "C318884": {
+          "ref": "SW1",
+          "comment": "TS-1187A",
+          "lcsc": "C318884",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Basic",
+          "jlc_order_qty_q5": "5",
+          "jlc_total_cost_q5": "$0.0985",
+          "dialog": null,
+          "matched": true
+        },
+        "C25769": {
+          "ref": "R19",
+          "comment": "240k",
+          "lcsc": "C25769",
+          "economic_eligible": true,
+          "standard_only_badge": false,
+          "standard_only_dialog": false,
+          "initial_checked": true,
+          "lib_type": "Extended",
+          "jlc_order_qty_q5": "20",
+          "jlc_total_cost_q5": "$0.0220",
+          "dialog": null,
+          "matched": true
+        }
+      },
+      "cart_badge_end": "0"
+    },
+    "economic_4l_q5": {
+      "probe": "economic_4l_q5",
+      "pcba_type_requested": "Economic",
+      "side": "Top Side",
+      "qty": 5,
+      "warnings": [],
+      "cart_badge_start": "0",
+      "bare_board_charges": {
+        "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.10\nDeburring/Edge rounding\n$0.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.20\nWeb Price\nFrom $11.20 \nDesktop Price\nSAVE TO CART\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.15kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$8.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.10",
+          "Deburring/Edge rounding": "$0.10",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$13.20",
+          "Shipping Estimate": "$25.51"
+        }
+      },
+      "pcba_type_selected": "Economic",
+      "assembly_side_selected": "Top Side",
+      "assembly_page_charges": {
+        "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.10\nDeburring/Edge rounding\n$0.10\nEconomic PCBA Price\nComponents\n-\nExtended components fee \n-\nSMT Assembly \n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.20\nWeb Price\nFrom $11.20 \nDesktop Price\nNEXT\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.15kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$8.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.10",
+          "Deburring/Edge rounding": "$0.10",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$13.20",
+          "Shipping Estimate": "$25.51"
+        }
+      },
+      "order_url": "https://cart.jlcpcb.com/smt-order/",
+      "selected_by_lcsc": [],
+      "parts_summary": [
+        {
+          "refs": "C1",
+          "lcsc": "C12891",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.3695",
+          "standard_only": false
+        },
+        {
+          "refs": "C2",
+          "lcsc": "C15850",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.1510",
+          "standard_only": false
+        },
+        {
+          "refs": "C4,C5,C9,C11,C17,C20,C22",
+          "lcsc": "C307331",
+          "lib_type": "Basic",
+          "order_qty": "35",
+          "cost": "$0.2730",
+          "standard_only": false
+        },
+        {
+          "refs": "C6",
+          "lcsc": "C96123",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.4805",
+          "standard_only": false
+        },
+        {
+          "refs": "C8,C16",
+          "lcsc": "C96446",
+          "lib_type": "Basic",
+          "order_qty": "10",
+          "cost": "$0.3300",
+          "standard_only": false
+        },
+        {
+          "refs": "C10,C15",
+          "lcsc": "C52923",
+          "lib_type": "Basic",
+          "order_qty": "10",
+          "cost": "$0.0470",
+          "standard_only": false
+        },
+        {
+          "refs": "C18,C19",
+          "lcsc": "C113780",
+          "lib_type": "Extended",
+          "order_qty": "22",
+          "cost": "$0.2970",
+          "standard_only": false
+        },
+        {
+          "refs": "C21,C23",
+          "lcsc": "C1523",
+          "lib_type": "Basic",
+          "order_qty": "10",
+          "cost": "$0.0170",
+          "standard_only": false
+        },
+        {
+          "refs": "C24",
+          "lcsc": "C1532",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.0200",
+          "standard_only": false
+        },
+        {
+          "refs": "D1",
+          "lcsc": "C8678",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.1725",
+          "standard_only": false
+        },
+        {
+          "refs": "D3",
+          "lcsc": "C207254",
+          "lib_type": "Extended",
+          "order_qty": "7",
+          "cost": "$1.0976",
+          "standard_only": false
+        },
+        {
+          "refs": "D4",
+          "lcsc": "C118264",
+          "lib_type": "Extended",
+          "order_qty": "7",
+          "cost": "$1.1886",
+          "standard_only": false
+        },
+        {
+          "refs": "D5,D6,D7",
+          "lcsc": "C97640",
+          "lib_type": "Extended",
+          "order_qty": "21",
+          "cost": "$2.2869",
+          "standard_only": false
+        },
+        {
+          "refs": "D8",
+          "lcsc": "C78606",
+          "lib_type": "Extended",
+          "order_qty": "10",
+          "cost": "$0.6010",
+          "standard_only": false
+        },
+        {
+          "refs": "F1",
+          "lcsc": "C99563",
+          "lib_type": "Extended",
+          "order_qty": "9",
+          "cost": "$0.4851",
+          "standard_only": false
+        },
+        {
+          "refs": "J1,J2",
+          "lcsc": "C501473",
+          "lib_type": "Extended",
+          "order_qty": "10",
+          "cost": "$4.5960",
+          "standard_only": false
+        },
+        {
+          "refs": "J3",
+          "lcsc": "C530612",
+          "lib_type": "Extended",
+          "order_qty": "5",
+          "cost": "$2.2815",
+          "standard_only": false
+        },
+        {
+          "refs": "K1",
+          "lcsc": "C47190",
+          "lib_type": "Extended",
+          "order_qty": "5",
+          "cost": "$4.8910",
+          "standard_only": false
+        },
+        {
+          "refs": "L1",
+          "lcsc": "C7423318",
+          "lib_type": "Extended",
+          "order_qty": "5",
+          "cost": "$1.3170",
+          "standard_only": false
+        },
+        {
+          "refs": "LED1",
+          "lcsc": "C2290",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.0615",
+          "standard_only": false
+        },
+        {
+          "refs": "LED2",
+          "lcsc": "C2286",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.0385",
+          "standard_only": false
+        },
+        {
+          "refs": "Q1",
+          "lcsc": "C20526",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.0520",
+          "standard_only": false
+        },
+        {
+          "refs": "Q3,Q2",
+          "lcsc": "C20917",
+          "lib_type": "Basic",
+          "order_qty": "10",
+          "cost": "$0.7800",
+          "standard_only": false
+        },
+        {
+          "refs": "R1",
+          "lcsc": "C25792",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.0095",
+          "standard_only": false
+        },
+        {
+          "refs": "R2",
+          "lcsc": "C25756",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.0055",
+          "standard_only": false
+        },
+        {
+          "refs": "R4,R5",
+          "lcsc": "C25905",
+          "lib_type": "Basic",
+          "order_qty": "10",
+          "cost": "$0.0080",
+          "standard_only": false
+        },
+        {
+          "refs": "R6",
+          "lcsc": "C25076",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.0055",
+          "standard_only": false
+        },
+        {
+          "refs": "R7,R8,R10,R13,R18,R20,R21,R23,R24,R25,R26,R27,R28,R29,R30,R31",
+          "lcsc": "C25744",
+          "lib_type": "Basic",
+          "order_qty": "80",
+          "cost": "$0.0800",
+          "standard_only": false
+        },
+        {
+          "refs": "R9,R35",
+          "lcsc": "C25126",
+          "lib_type": "Extended",
+          "order_qty": "20",
+          "cost": "$0.0360",
+          "standard_only": false
+        },
+        {
+          "refs": "R11,R12",
+          "lcsc": "C25123",
+          "lib_type": "Basic",
+          "order_qty": "10",
+          "cost": "$0.0110",
+          "standard_only": false
+        },
+        {
+          "refs": "R15,R16",
+          "lcsc": "C25092",
+          "lib_type": "Basic",
+          "order_qty": "10",
+          "cost": "$0.0100",
+          "standard_only": false
+        },
+        {
+          "refs": "R17",
+          "lcsc": "C22807",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.0080",
+          "standard_only": false
+        },
+        {
+          "refs": "R19",
+          "lcsc": "C270623",
+          "lib_type": "Extended",
+          "order_qty": "20",
+          "cost": "$0.0260",
+          "standard_only": false
+        },
+        {
+          "refs": "R22,R34",
+          "lcsc": "C25741",
+          "lib_type": "Basic",
+          "order_qty": "10",
+          "cost": "$0.0130",
+          "standard_only": false
+        },
+        {
+          "refs": "R32",
+          "lcsc": "C25900",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.0080",
+          "standard_only": false
+        },
+        {
+          "refs": "R33",
+          "lcsc": "C26083",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.0055",
+          "standard_only": false
+        },
+        {
+          "refs": "SW1,SW2",
+          "lcsc": "C231329",
+          "lib_type": "Extended",
+          "order_qty": "12",
+          "cost": "$1.9536",
+          "standard_only": false
+        },
+        {
+          "refs": "U1",
+          "lcsc": "C2913196",
+          "lib_type": "Extended",
+          "order_qty": "5",
+          "cost": "$16.3870",
+          "standard_only": false
+        },
+        {
+          "refs": "U2",
+          "lcsc": "C3200405",
+          "lib_type": "Extended",
+          "order_qty": "5",
+          "cost": "$2.3555",
+          "standard_only": false
+        },
+        {
+          "refs": "U3",
+          "lcsc": "C15999",
+          "lib_type": "Extended",
+          "order_qty": "6",
+          "cost": "$1.6932",
+          "standard_only": false
+        },
+        {
+          "refs": "U4",
+          "lcsc": "C33002",
+          "lib_type": "Extended",
+          "order_qty": "5",
+          "cost": "$7.6890",
+          "standard_only": false
+        },
+        {
+          "refs": "U5",
+          "lcsc": "C96028",
+          "lib_type": "Extended",
+          "order_qty": "5",
+          "cost": "$3.0690",
+          "standard_only": false
+        },
+        {
+          "refs": "U6",
+          "lcsc": "C456135",
+          "lib_type": "Extended",
+          "order_qty": "5",
+          "cost": "$1.9205",
+          "standard_only": false
+        },
+        {
+          "refs": "U7",
+          "lcsc": "C88039",
+          "lib_type": "Extended",
+          "order_qty": "9",
+          "cost": "$0.7551",
+          "standard_only": false
+        }
+      ],
+      "parts_detected": 44,
+      "parts_confirmed": 45,
+      "charges": {
+        "PCB Price": 13.1,
+        "Via Covering": 0.0,
+        "Special Offer": 8.0,
+        "Surface Finish": 5.1,
+        "Economic PCBA Price": 133.15,
+        "Setup Fee": 8.24,
+        "Stencil": 1.55,
+        "Panel": 0.0,
+        "Large Size": 0.0,
+        "Components(44 items)": 57.88,
+        "Extended components fee": 61.8,
+        "SMT Assembly": 2.62,
+        "Special components fee": 0.15,
+        "Nitrogen reflow soldering": 0.91,
+        "3 days": 0.0,
+        "3 - 4 days": 0.0,
+        "Total Price": 146.25
+      },
+      "price_drawer": {
+        "text": "Charge Details\nPCB Price\n$13.10 \nVia Covering:\n$0.00\nSpecial Offer:\n$8.00\nSurface Finish:\n$5.10\nEconomic PCBA Price\n$133.15 \nSetup Fee:\n$8.24\nStencil:\n$1.55\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(44 items):\n$57.88\nExtended components fee: \n$61.80\nSMT Assembly \n$2.62\nSpecial components fee: \n$0.15\nNitrogen reflow soldering:\n$0.91\nBuild Time: \nPCB:\n3 days\n$0.00\nAssembly:\n 3 - 4 days\n$0.00\nTotal Price:\n$146.25\nWeight \n438.90g\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\n",
+        "pairs": {
+          "PCB Price": "$13.10",
+          "Via Covering:": "$0.00",
+          "Special Offer:": "$8.00",
+          "Surface Finish:": "$5.10",
+          "Economic PCBA Price": "$133.15",
+          "Setup Fee:": "$8.24",
+          "Stencil:": "$1.55",
+          "Panel:": "$0.00",
+          "Large Size:": "$0.00",
+          "Components(44 items):": "$57.88",
+          "Extended components fee:": "$61.80",
+          "SMT Assembly": "$2.62",
+          "Special components fee:": "$0.15",
+          "Nitrogen reflow soldering:": "$0.91",
+          "3 days": "$0.00",
+          "3 - 4 days": "$0.00",
+          "Total Price:": "$146.25"
+        }
+      },
+      "cart_badge_end": "0",
+      "u1_substituted": "C2913196"
+    },
+    "economic_4l_q20": {
+      "probe": "economic_4l_q20",
+      "pcba_type_requested": "Economic",
+      "side": "Top Side",
+      "qty": 20,
+      "warnings": [],
+      "cart_badge_start": "0",
+      "bare_board_charges": {
+        "text": "Charge Details\nEngineering fee\n$25.00\nVia Covering\n$0.00\nSurface Finish\n$5.20\nDeburring/Edge rounding\n$0.50\nBoard\n$4.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$34.80\nWeb Price\nFrom $32.80 \nDesktop Price\nSAVE TO CART\nShipping Estimate\nWeight \n0.23kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Engineering fee": "$25.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.20",
+          "Deburring/Edge rounding": "$0.50",
+          "Board": "$4.10",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$34.80"
+        }
+      },
+      "pcba_type_selected": "Economic",
+      "assembly_side_selected": "Top Side",
+      "assembly_page_charges": {
+        "text": "Charge Details\nEngineering fee\n$25.00\nVia Covering\n$0.00\nSurface Finish\n$5.20\nDeburring/Edge rounding\n$0.50\nBoard\n$4.10\nEconomic PCBA Price\nComponents\n-\nExtended components fee \n-\nSMT Assembly \n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$34.80\nWeb Price\nFrom $32.80 \nDesktop Price\nNEXT\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.23kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Engineering fee": "$25.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.20",
+          "Deburring/Edge rounding": "$0.50",
+          "Board": "$4.10",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$34.80",
+          "Shipping Estimate": "$25.51"
+        }
+      },
+      "order_url": "https://cart.jlcpcb.com/smt-order/",
+      "selected_by_lcsc": [],
+      "parts_summary": [
+        {
+          "refs": "C1",
+          "lcsc": "C12891",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$1.4780",
+          "standard_only": false
+        },
+        {
+          "refs": "C2",
+          "lcsc": "C15850",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.6040",
+          "standard_only": false
+        },
+        {
+          "refs": "C4,C5,C9,C11,C17,C20,C22",
+          "lcsc": "C307331",
+          "lib_type": "Basic",
+          "order_qty": "140",
+          "cost": "$1.0920",
+          "standard_only": false
+        },
+        {
+          "refs": "C6",
+          "lcsc": "C96123",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$1.9220",
+          "standard_only": false
+        },
+        {
+          "refs": "C8,C16",
+          "lcsc": "C96446",
+          "lib_type": "Basic",
+          "order_qty": "40",
+          "cost": "$1.3200",
+          "standard_only": false
+        },
+        {
+          "refs": "C10,C15",
+          "lcsc": "C52923",
+          "lib_type": "Basic",
+          "order_qty": "40",
+          "cost": "$0.1880",
+          "standard_only": false
+        },
+        {
+          "refs": "C18,C19",
+          "lcsc": "C113780",
+          "lib_type": "Extended",
+          "order_qty": "52",
+          "cost": "$0.7020",
+          "standard_only": false
+        },
+        {
+          "refs": "C21,C23",
+          "lcsc": "C1523",
+          "lib_type": "Basic",
+          "order_qty": "40",
+          "cost": "$0.0680",
+          "standard_only": false
+        },
+        {
+          "refs": "C24",
+          "lcsc": "C1532",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.0800",
+          "standard_only": false
+        },
+        {
+          "refs": "D1",
+          "lcsc": "C8678",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.6900",
+          "standard_only": false
+        },
+        {
+          "refs": "D3",
+          "lcsc": "C207254",
+          "lib_type": "Extended",
+          "order_qty": "22",
+          "cost": "$3.4496",
+          "standard_only": false
+        },
+        {
+          "refs": "D4",
+          "lcsc": "C118264",
+          "lib_type": "Extended",
+          "order_qty": "22",
+          "cost": "$3.7356",
+          "standard_only": false
+        },
+        {
+          "refs": "D5,D6,D7",
+          "lcsc": "C97640",
+          "lib_type": "Extended",
+          "order_qty": "66",
+          "cost": "$5.6892",
+          "standard_only": false
+        },
+        {
+          "refs": "D8",
+          "lcsc": "C78606",
+          "lib_type": "Extended",
+          "order_qty": "25",
+          "cost": "$1.5025",
+          "standard_only": false
+        },
+        {
+          "refs": "F1",
+          "lcsc": "C99563",
+          "lib_type": "Extended",
+          "order_qty": "24",
+          "cost": "$1.2936",
+          "standard_only": false
+        },
+        {
+          "refs": "J1,J2",
+          "lcsc": "C501473",
+          "lib_type": "Extended",
+          "order_qty": "40",
+          "cost": "$16.3480",
+          "standard_only": false
+        },
+        {
+          "refs": "J3",
+          "lcsc": "C530612",
+          "lib_type": "Extended",
+          "order_qty": "20",
+          "cost": "$7.2220",
+          "standard_only": false
+        },
+        {
+          "refs": "K1",
+          "lcsc": "C47190",
+          "lib_type": "Extended",
+          "order_qty": "20",
+          "cost": "$17.0360",
+          "standard_only": false
+        },
+        {
+          "refs": "L1",
+          "lcsc": "C7423318",
+          "lib_type": "Extended",
+          "order_qty": "20",
+          "cost": "$5.2680",
+          "standard_only": false
+        },
+        {
+          "refs": "LED1",
+          "lcsc": "C2290",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.2460",
+          "standard_only": false
+        },
+        {
+          "refs": "LED2",
+          "lcsc": "C2286",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.1540",
+          "standard_only": false
+        },
+        {
+          "refs": "Q1",
+          "lcsc": "C20526",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.2080",
+          "standard_only": false
+        },
+        {
+          "refs": "Q3,Q2",
+          "lcsc": "C20917",
+          "lib_type": "Basic",
+          "order_qty": "40",
+          "cost": "$3.1200",
+          "standard_only": false
+        },
+        {
+          "refs": "R1",
+          "lcsc": "C25792",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.0380",
+          "standard_only": false
+        },
+        {
+          "refs": "R2",
+          "lcsc": "C25756",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.0220",
+          "standard_only": false
+        },
+        {
+          "refs": "R4,R5",
+          "lcsc": "C25905",
+          "lib_type": "Basic",
+          "order_qty": "40",
+          "cost": "$0.0320",
+          "standard_only": false
+        },
+        {
+          "refs": "R6",
+          "lcsc": "C25076",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.0220",
+          "standard_only": false
+        },
+        {
+          "refs": "R7,R8,R10,R13,R18,R20,R21,R23,R24,R25,R26,R27,R28,R29,R30,R31",
+          "lcsc": "C25744",
+          "lib_type": "Basic",
+          "order_qty": "320",
+          "cost": "$0.3200",
+          "standard_only": false
+        },
+        {
+          "refs": "R9,R35",
+          "lcsc": "C25126",
+          "lib_type": "Extended",
+          "order_qty": "50",
+          "cost": "$0.0900",
+          "standard_only": false
+        },
+        {
+          "refs": "R11,R12",
+          "lcsc": "C25123",
+          "lib_type": "Basic",
+          "order_qty": "40",
+          "cost": "$0.0440",
+          "standard_only": false
+        },
+        {
+          "refs": "R15,R16",
+          "lcsc": "C25092",
+          "lib_type": "Basic",
+          "order_qty": "40",
+          "cost": "$0.0400",
+          "standard_only": false
+        },
+        {
+          "refs": "R17",
+          "lcsc": "C22807",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.0320",
+          "standard_only": false
+        },
+        {
+          "refs": "R19",
+          "lcsc": "C270623",
+          "lib_type": "Extended",
+          "order_qty": "30",
+          "cost": "$0.0390",
+          "standard_only": false
+        },
+        {
+          "refs": "R22,R34",
+          "lcsc": "C25741",
+          "lib_type": "Basic",
+          "order_qty": "40",
+          "cost": "$0.0520",
+          "standard_only": false
+        },
+        {
+          "refs": "R32",
+          "lcsc": "C25900",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.0320",
+          "standard_only": false
+        },
+        {
+          "refs": "R33",
+          "lcsc": "C26083",
+          "lib_type": "Basic",
+          "order_qty": "20",
+          "cost": "$0.0220",
+          "standard_only": false
+        },
+        {
+          "refs": "SW1,SW2",
+          "lcsc": "C231329",
+          "lib_type": "Extended",
+          "order_qty": "42",
+          "cost": "$6.8376",
+          "standard_only": false
+        },
+        {
+          "refs": "U1",
+          "lcsc": "C2913196",
+          "lib_type": "Extended",
+          "order_qty": "20",
+          "cost": "$58.5240",
+          "standard_only": false
+        },
+        {
+          "refs": "U2",
+          "lcsc": "C3200405",
+          "lib_type": "Extended",
+          "order_qty": "20",
+          "cost": "$7.1900",
+          "standard_only": false
+        },
+        {
+          "refs": "U3",
+          "lcsc": "C15999",
+          "lib_type": "Extended",
+          "order_qty": "21",
+          "cost": "$5.9262",
+          "standard_only": false
+        },
+        {
+          "refs": "U4",
+          "lcsc": "C33002",
+          "lib_type": "Extended",
+          "order_qty": "20",
+          "cost": "$25.7660",
+          "standard_only": false
+        },
+        {
+          "refs": "U5",
+          "lcsc": "C96028",
+          "lib_type": "Extended",
+          "order_qty": "20",
+          "cost": "$9.9140",
+          "standard_only": false
+        },
+        {
+          "refs": "U6",
+          "lcsc": "C456135",
+          "lib_type": "Extended",
+          "order_qty": "20",
+          "cost": "$7.6820",
+          "standard_only": false
+        },
+        {
+          "refs": "U7",
+          "lcsc": "C88039",
+          "lib_type": "Extended",
+          "order_qty": "24",
+          "cost": "$2.0136",
+          "standard_only": false
+        }
+      ],
+      "parts_detected": 44,
+      "parts_confirmed": 45,
+      "charges": {
+        "PCB Price": 34.3,
+        "Engineering fee": 25.0,
+        "Via Covering": 0.0,
+        "Surface Finish": 5.2,
+        "Board": 4.1,
+        "Economic PCBA Price": 281.12,
+        "Setup Fee": 8.24,
+        "Stencil": 1.55,
+        "Panel": 0.0,
+        "Large Size": 0.0,
+        "Components(44 items)": 198.05,
+        "Extended components fee": 61.8,
+        "SMT Assembly": 9.72,
+        "Special components fee": 0.6,
+        "Nitrogen reflow soldering": 1.16,
+        "3 days": 0.0,
+        "3 - 4 days": 0.0,
+        "Total Price": 315.42
+      },
+      "price_drawer": {
+        "text": "Charge Details\nPCB Price\n$34.30 \nEngineering fee:\n$25.00\nVia Covering:\n$0.00\nSurface Finish:\n$5.20\nBoard:\n$4.10\nEconomic PCBA Price\n$281.12 \nSetup Fee:\n$8.24\nStencil:\n$1.55\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(44 items):\n$198.05\nExtended components fee: \n$61.80\nSMT Assembly \n$9.72\nSpecial components fee: \n$0.60\nNitrogen reflow soldering:\n$1.16\nBuild Time: \nPCB:\n3 days\n$0.00\nAssembly:\n 3 - 4 days\n$0.00\nTotal Price:\n$315.42\nWeight \n1.32kg\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\n",
+        "pairs": {
+          "PCB Price": "$34.30",
+          "Engineering fee:": "$25.00",
+          "Via Covering:": "$0.00",
+          "Surface Finish:": "$5.20",
+          "Board:": "$4.10",
+          "Economic PCBA Price": "$281.12",
+          "Setup Fee:": "$8.24",
+          "Stencil:": "$1.55",
+          "Panel:": "$0.00",
+          "Large Size:": "$0.00",
+          "Components(44 items):": "$198.05",
+          "Extended components fee:": "$61.80",
+          "SMT Assembly": "$9.72",
+          "Special components fee:": "$0.60",
+          "Nitrogen reflow soldering:": "$1.16",
+          "3 days": "$0.00",
+          "3 - 4 days": "$0.00",
+          "Total Price:": "$315.42"
+        }
+      },
+      "cart_badge_end": "0",
+      "u1_substituted": "C2913196"
+    },
+    "standard_2side_4l_q5": {
+      "probe": "standard_2side_4l_q5",
+      "pcba_type_requested": "Standard",
+      "side": "Both Sides",
+      "qty": 5,
+      "warnings": [],
+      "cart_badge_start": "0",
+      "bare_board_charges": {
+        "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.10\nDeburring/Edge rounding\n$0.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.20\nWeb Price\nFrom $11.20 \nDesktop Price\nSAVE TO CART\nShipping Estimate\nWeight \n0.15kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$8.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.10",
+          "Deburring/Edge rounding": "$0.10",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$13.20"
+        }
+      },
+      "pcba_type_selected": "Standard",
+      "assembly_side_selected": "Both Sides",
+      "assembly_page_charges": {
+        "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.20\nStandard PCBA Price\nComponents\n-\nFeeders Loading fee \n-\nSMT Assembly\n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.20\nWeb Price\nFrom $11.20 \nDesktop Price\nNEXT\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.23kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$8.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.20",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$13.20",
+          "Shipping Estimate": "$25.51"
+        }
+      },
+      "order_url": "https://cart.jlcpcb.com/smt-order/",
+      "selected_by_lcsc": [],
+      "parts_summary": [
+        {
+          "refs": "R1",
+          "lcsc": "C25792",
+          "lib_type": "Basic",
+          "order_qty": "0402WGF4702TCE C25792 -55℃~+155℃ 47kΩ 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+          "cost": "$0.0380",
+          "standard_only": false
+        },
+        {
+          "refs": "R2",
+          "lcsc": "C25756",
+          "lib_type": "Basic",
+          "order_qty": "0402WGF1502TCE C25756 -55℃~+155℃ 15kΩ 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+          "cost": "$0.0220",
+          "standard_only": false
+        },
+        {
+          "refs": "U3",
+          "lcsc": "C85364",
+          "lib_type": "Extended",
+          "order_qty": "SRV05-4-P-T7 C85364 12V 1A@8/20us 3.5pF 500W@8/20us 5V 5uA 6V ESD Four channels IEC 61000-4-2、IEC 61000-4-5、IEC 61000-4-4 SOT-23-6 ESD and Surge Protection (TVS/ESD) ROHS",
+          "cost": "$1.0710",
+          "standard_only": false
+        }
+      ],
+      "parts_detected": 3,
+      "parts_confirmed": 3,
+      "charges": {
+        "PCB Price": 13.2,
+        "Via Covering": 0.0,
+        "Special Offer": 8.0,
+        "Surface Finish": 5.2,
+        "Standard PCBA Price": 74.52,
+        "Setup Fee": 51.5,
+        "Stencil": 16.54,
+        "Panel": 0.0,
+        "Large Size": 0.0,
+        "Components(3 items)": 1.13,
+        "Feeders Loading fee": 4.65,
+        "SMT Assembly": 0.19,
+        "Packaging fee": 0.51,
+        "3 days": 0.0,
+        "3 - 4 days": 0.0,
+        "2 - 3 days": 49.63,
+        "Total Price": 87.72
+      },
+      "price_drawer": {
+        "text": "Charge Details\nPCB Price\n$13.20 \nVia Covering:\n$0.00\nSpecial Offer:\n$8.00\nSurface Finish:\n$5.20\nStandard PCBA Price\n$74.52 \nSetup Fee:\n$51.50\nStencil:\n$16.54\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(3 items):\n$1.13\nFeeders Loading fee: \n$4.65\nSMT Assembly \n$0.19\nPackaging fee:\n$0.51\nBuild Time: \nPCB:\n3 days\n$0.00\nAssembly:\n 3 - 4 days\n$0.00\n 2 - 3 days\n$49.63\nTotal Price:\n$87.72\nWeight \n543.48g\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\n",
+        "pairs": {
+          "PCB Price": "$13.20",
+          "Via Covering:": "$0.00",
+          "Special Offer:": "$8.00",
+          "Surface Finish:": "$5.20",
+          "Standard PCBA Price": "$74.52",
+          "Setup Fee:": "$51.50",
+          "Stencil:": "$16.54",
+          "Panel:": "$0.00",
+          "Large Size:": "$0.00",
+          "Components(3 items):": "$1.13",
+          "Feeders Loading fee:": "$4.65",
+          "SMT Assembly": "$0.19",
+          "Packaging fee:": "$0.51",
+          "3 days": "$0.00",
+          "3 - 4 days": "$0.00",
+          "2 - 3 days": "$49.63",
+          "Total Price:": "$87.72"
+        }
+      },
+      "cart_badge_end": "0"
+    },
+    "economic_preferred_q5": {
+      "probe": "economic_preferred_q5",
+      "pcba_type_requested": "Economic",
+      "side": "Top Side",
+      "qty": 5,
+      "warnings": [],
+      "cart_badge_start": "0",
+      "bare_board_charges": {
+        "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.10\nDeburring/Edge rounding\n$0.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.20\nWeb Price\nFrom $11.20 \nDesktop Price\nSAVE TO CART\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.15kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$8.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.10",
+          "Deburring/Edge rounding": "$0.10",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$13.20",
+          "Shipping Estimate": "$25.51"
+        }
+      },
+      "pcba_type_selected": "Economic",
+      "assembly_side_selected": "Top Side",
+      "assembly_page_charges": {
+        "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.10\nDeburring/Edge rounding\n$0.10\nEconomic PCBA Price\nComponents\n-\nExtended components fee \n-\nSMT Assembly \n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.20\nWeb Price\nFrom $11.20 \nDesktop Price\nNEXT\nShipping Estimate\nWeight \n0.15kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$8.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.10",
+          "Deburring/Edge rounding": "$0.10",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$13.20"
+        }
+      },
+      "order_url": "https://cart.jlcpcb.com/smt-order/",
+      "selected_by_lcsc": [],
+      "parts_summary": [
+        {
+          "refs": "R1",
+          "lcsc": "C25792",
+          "lib_type": "Basic",
+          "order_qty": "5",
+          "cost": "$0.0095",
+          "standard_only": false
+        },
+        {
+          "refs": "U3",
+          "lcsc": "C85364",
+          "lib_type": "Extended",
+          "order_qty": "5",
+          "cost": "$1.0710",
+          "standard_only": false
+        }
+      ],
+      "parts_detected": 2,
+      "parts_confirmed": 2,
+      "charges": {
+        "PCB Price": 13.1,
+        "Via Covering": 0.0,
+        "Special Offer": 8.0,
+        "Surface Finish": 5.1,
+        "Economic PCBA Price": 11.85,
+        "Setup Fee": 8.24,
+        "Stencil": 1.55,
+        "Panel": 0.0,
+        "Large Size": 0.0,
+        "Components(2 items)": 1.08,
+        "SMT Assembly": 0.07,
+        "Nitrogen reflow soldering": 0.91,
+        "3 days": 0.0,
+        "3 - 4 days": 0.0,
+        "Total Price": 24.95
+      },
+      "price_drawer": {
+        "text": "Charge Details\nPCB Price\n$13.10 \nVia Covering:\n$0.00\nSpecial Offer:\n$8.00\nSurface Finish:\n$5.10\nEconomic PCBA Price\n$11.85 \nSetup Fee:\n$8.24\nStencil:\n$1.55\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(2 items):\n$1.08\nSMT Assembly \n$0.07\nNitrogen reflow soldering:\n$0.91\nBuild Time: \nPCB:\n3 days\n$0.00\nAssembly:\n 3 - 4 days\n$0.00\nTotal Price:\n$24.95\nWeight \n294.21g\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\n",
+        "pairs": {
+          "PCB Price": "$13.10",
+          "Via Covering:": "$0.00",
+          "Special Offer:": "$8.00",
+          "Surface Finish:": "$5.10",
+          "Economic PCBA Price": "$11.85",
+          "Setup Fee:": "$8.24",
+          "Stencil:": "$1.55",
+          "Panel:": "$0.00",
+          "Large Size:": "$0.00",
+          "Components(2 items):": "$1.08",
+          "SMT Assembly": "$0.07",
+          "Nitrogen reflow soldering:": "$0.91",
+          "3 days": "$0.00",
+          "3 - 4 days": "$0.00",
+          "Total Price:": "$24.95"
+        }
+      },
+      "cart_badge_end": "0"
+    }
+  },
+  "safety": {
+    "cart_always_zero": true,
+    "blocked_requests_total": 0
+  }
+}

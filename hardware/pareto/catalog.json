@@ -1,0 +1,3249 @@
+{
+ "checked_at_utc": "2026-12-01T12:26:20Z",
+ "groups": {
+  "buck_24v": [
+   "C3200405",
+   "C9865",
+   "C311983",
+   "C53283878",
+   "C2959845",
+   "C6595509",
+   "C18198375",
+   "C14259",
+   "C30197555",
+   "C52205265",
+   "C10002",
+   "C61063",
+   "C74192"
+  ],
+  "esd": [
+   "C15999",
+   "C85364",
+   "C97640",
+   "C118264"
+  ],
+  "inductor": [
+   "C7423318",
+   "C19398",
+   "C50543",
+   "C18734461"
+  ],
+  "ldo_5v": [
+   "C96028",
+   "C16106",
+   "C71136",
+   "C6187"
+  ],
+  "logic_switch_diode_fuse": [
+   "C456135",
+   "C88039",
+   "C5593",
+   "C231329",
+   "C318884",
+   "C78606",
+   "C37704",
+   "C2500",
+   "C2128",
+   "C8598",
+   "C207254",
+   "C86819",
+   "C99563",
+   "C25123",
+   "C1523",
+   "C17168"
+  ],
+  "mcu_c3": [
+   "C2858491",
+   "C2838502",
+   "C2911374"
+  ],
+  "mcu_s3": [
+   "C2980299",
+   "C2980297",
+   "C2913198",
+   "C2913196",
+   "C2913192"
+  ],
+  "relays": [
+   "C47190",
+   "C64399",
+   "C19188667",
+   "C2890346"
+  ],
+  "supervisor": [
+   "C33002",
+   "C7955",
+   "C6970"
+  ],
+  "usbc": [
+   "C530612",
+   "C165948",
+   "C2765186",
+   "C129016",
+   "C129018",
+   "C129019",
+   "C223906",
+   "C223907",
+   "C223908",
+   "C283540",
+   "C283541"
+  ],
+  "xtal_and_rf": [
+   "C9010",
+   "C5137195",
+   "C53433123"
+  ]
+ },
+ "parts": {
+  "C10002": {
+   "brand": "Texas Instruments",
+   "description": "-40\u2103~+125\u2103@(TJ) 1 150kHz 3A 4.5V~40V 5V 5mA Buck Built-in Fixed No Overcurrent Protection Step-down type TO-263-5 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Preferred",
+   "lcsc": "C10002",
+   "library_type": "expand",
+   "model": "LM2596SX-5.0/NOPB",
+   "package": "TO-263-5",
+   "preferred": true,
+   "price_tiers": [
+    [
+     1,
+     9,
+     1.1144
+    ],
+    [
+     10,
+     29,
+     0.9831
+    ],
+    [
+     30,
+     99,
+     0.86
+    ],
+    [
+     100,
+     499,
+     0.7681
+    ],
+    [
+     500,
+     999,
+     0.7303
+    ],
+    [
+     1000,
+     -1,
+     0.7107
+    ]
+   ],
+   "stock": 35958,
+   "unit_price_q5": 1.1144
+  },
+  "C118264": {
+   "brand": "Littelfuse",
+   "description": "18V 1uA 200pF 30A@8/20us 450W 5V 6V Bidirectional IEC 61000-4-2\u3001IEC 61000-4-5 TVS SOD-323 ESD and Surge Protection (TVS/ESD) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C118264",
+   "library_type": "expand",
+   "model": "SD05C-01FTG",
+   "package": "SOD-323",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1698
+    ],
+    [
+     50,
+     149,
+     0.1356
+    ],
+    [
+     150,
+     499,
+     0.1185
+    ],
+    [
+     500,
+     2999,
+     0.1057
+    ],
+    [
+     3000,
+     5999,
+     0.0813
+    ],
+    [
+     6000,
+     -1,
+     0.0762
+    ]
+   ],
+   "stock": 9810,
+   "unit_price_q5": 0.1698
+  },
+  "C129016": {
+   "brand": "Korean Hroparts Elec",
+   "description": "-55\u2103~+85\u2103 1 10,000 cycles 20V 24P 3A 9.95mm Female Laminated board Type-C SMD USB Connectors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C129016",
+   "library_type": "expand",
+   "model": "TYPE-C-31-M-01",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     1.1242
+    ],
+    [
+     10,
+     29,
+     0.9355
+    ],
+    [
+     30,
+     99,
+     0.8321
+    ],
+    [
+     100,
+     499,
+     0.7139
+    ],
+    [
+     500,
+     999,
+     0.6614
+    ],
+    [
+     1000,
+     -1,
+     0.6384
+    ]
+   ],
+   "stock": 972,
+   "unit_price_q5": 1.1242
+  },
+  "C129018": {
+   "brand": "Korean Hroparts Elec",
+   "description": "-30\u2103~+85\u2103 1 10,000 cycles 100V 24P 5A 9.87mm Black Female Surface Mount, Right Angle Type-C SMD USB Connectors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C129018",
+   "library_type": "expand",
+   "model": "TYPE-C-31-M-04",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.732
+    ],
+    [
+     10,
+     29,
+     0.5958
+    ],
+    [
+     30,
+     99,
+     0.5285
+    ],
+    [
+     100,
+     499,
+     0.4628
+    ],
+    [
+     500,
+     999,
+     0.3988
+    ],
+    [
+     1000,
+     -1,
+     0.3791
+    ]
+   ],
+   "stock": 3193,
+   "unit_price_q5": 0.732
+  },
+  "C129019": {
+   "brand": "Korean Hroparts Elec",
+   "description": "-25\u2103~+85\u2103 1 10000 times 24P 5A 5V 8.5mm Female Surface Mount,Vertical Type-C SMD USB Connectors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C129019",
+   "library_type": "expand",
+   "model": "TYPE-C-31-M-06",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.883
+    ],
+    [
+     10,
+     29,
+     0.7139
+    ],
+    [
+     30,
+     99,
+     0.6286
+    ],
+    [
+     100,
+     449,
+     0.5449
+    ],
+    [
+     450,
+     899,
+     0.4924
+    ],
+    [
+     900,
+     -1,
+     0.4661
+    ]
+   ],
+   "stock": 815,
+   "unit_price_q5": 0.883
+  },
+  "C14259": {
+   "brand": "Monolithic Power Systems",
+   "description": "-40\u2103~+85\u2103@(TA) 1 1.2A 1.4MHz 4.5V~24V 810mV~15V Adjustable Buck Buck Built-in No TSOT-23-6 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C14259",
+   "library_type": "expand",
+   "model": "MP2359DJ-LF-Z",
+   "package": "TSOT-23-6",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     2.7086
+    ],
+    [
+     50,
+     99,
+     2.3752
+    ],
+    [
+     100,
+     499,
+     2.1668
+    ],
+    [
+     500,
+     999,
+     1.9446
+    ],
+    [
+     1000,
+     2999,
+     1.6668
+    ],
+    [
+     3000,
+     -1,
+     1.6668
+    ]
+   ],
+   "stock": 4122,
+   "unit_price_q5": 2.7086
+  },
+  "C1523": {
+   "brand": "FH (Guangdong Fenghua Advanced Tech)",
+   "description": "1nF 50V X7R \u00b110% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Basic",
+   "lcsc": "C1523",
+   "library_type": "base",
+   "model": "0402B102K500NT",
+   "package": "0402",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0017
+    ],
+    [
+     1000,
+     2999,
+     0.0013
+    ],
+    [
+     3000,
+     9999,
+     0.0011
+    ],
+    [
+     10000,
+     49999,
+     0.001
+    ],
+    [
+     50000,
+     50199,
+     0.0009
+    ],
+    [
+     50200,
+     -1,
+     0.0009
+    ]
+   ],
+   "stock": 3327043,
+   "unit_price_q5": 0.0017
+  },
+  "C15999": {
+   "brand": "STMicroelectronics",
+   "description": "-40\u2103~+125\u2103 150nA 17V 2 3.5pF 5.25V 5A@8/20us 6V ESD IEC 61000-4-2 Unidirectional SOT-666-6 ESD and Surge Protection (TVS/ESD) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C15999",
+   "library_type": "expand",
+   "model": "USBLC6-2P6",
+   "package": "SOT-666-6",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.2822
+    ],
+    [
+     50,
+     149,
+     0.2103
+    ],
+    [
+     150,
+     499,
+     0.1752
+    ],
+    [
+     500,
+     2999,
+     0.1438
+    ],
+    [
+     3000,
+     5999,
+     0.1284
+    ],
+    [
+     6000,
+     -1,
+     0.1231
+    ]
+   ],
+   "stock": 52494,
+   "unit_price_q5": 0.2822
+  },
+  "C16106": {
+   "brand": "Holtek Semicon",
+   "description": "-40\u2103~+85\u2103@(Ta) 1 150mA 2.5uA 25mV@(1mA) 30V 5V Fixed Positive SOT-89-3 Voltage Regulators - Linear, Low Drop Out (LDO) Regulators ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Preferred",
+   "lcsc": "C16106",
+   "library_type": "expand",
+   "model": "HT7550-1",
+   "package": "SOT-89-3",
+   "preferred": true,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1302
+    ],
+    [
+     50,
+     149,
+     0.1044
+    ],
+    [
+     150,
+     999,
+     0.0911
+    ],
+    [
+     1000,
+     1999,
+     0.0772
+    ],
+    [
+     2000,
+     4999,
+     0.0732
+    ],
+    [
+     5000,
+     -1,
+     0.0708
+    ]
+   ],
+   "stock": 148775,
+   "unit_price_q5": 0.1302
+  },
+  "C165948": {
+   "brand": "Korean Hroparts Elec",
+   "description": "-30\u2103~+80\u2103 1 10,000 cycles 16P 20V 5A 7.35mm Female Surface Mount, Right Angle Type-C SMD USB Connectors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C165948",
+   "library_type": "expand",
+   "model": "TYPE-C-31-M-12",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1875
+    ],
+    [
+     50,
+     149,
+     0.1481
+    ],
+    [
+     150,
+     999,
+     0.1287
+    ],
+    [
+     1000,
+     1999,
+     0.1044
+    ],
+    [
+     2000,
+     4999,
+     0.0997
+    ],
+    [
+     5000,
+     -1,
+     0.0969
+    ]
+   ],
+   "stock": 376593,
+   "unit_price_q5": 0.1875
+  },
+  "C17168": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "description": "-55\u2103~+155\u2103 0\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1800ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Basic",
+   "lcsc": "C17168",
+   "library_type": "base",
+   "model": "0402WGF0000TCE",
+   "package": "0402",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0011
+    ],
+    [
+     1000,
+     2999,
+     0.0009
+    ],
+    [
+     3000,
+     9999,
+     0.0008
+    ],
+    [
+     10000,
+     49999,
+     0.0007
+    ],
+    [
+     50000,
+     50199,
+     0.0006
+    ],
+    [
+     50200,
+     -1,
+     0.0006
+    ]
+   ],
+   "stock": 11500278,
+   "unit_price_q5": 0.0011
+  },
+  "C18198375": {
+   "brand": "JSMSEMI",
+   "description": "-40\u2103~+85\u2103@(TA) 1 1.4MHz 1.5A 4.5V~30V 600uA Adjustable Buck Built-in Overcurrent Protection\u3001Hiccup current limiting Step-down type Yes SOT-23-6 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C18198375",
+   "library_type": "expand",
+   "model": "MP2359DJ-LF-Z-JSM",
+   "package": "SOT-23-6",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.2615
+    ],
+    [
+     50,
+     149,
+     0.2021
+    ],
+    [
+     150,
+     499,
+     0.1766
+    ],
+    [
+     500,
+     2999,
+     0.1448
+    ],
+    [
+     3000,
+     5999,
+     0.1361
+    ],
+    [
+     6000,
+     -1,
+     0.1277
+    ]
+   ],
+   "stock": 19757,
+   "unit_price_q5": 0.2615
+  },
+  "C18734461": {
+   "brand": "ZE",
+   "description": "3.3uH 34m\u03a9 3A Unshielded Inductor \u00b120% SMD,5.8x5.2mm Power Inductors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C18734461",
+   "library_type": "expand",
+   "model": "CD54-3R3M",
+   "package": "SMD,5.8x5.2mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.0371
+    ],
+    [
+     50,
+     149,
+     0.0288
+    ],
+    [
+     150,
+     1499,
+     0.024
+    ],
+    [
+     1500,
+     2999,
+     0.0212
+    ],
+    [
+     3000,
+     4499,
+     0.0188
+    ],
+    [
+     4500,
+     -1,
+     0.0174
+    ]
+   ],
+   "stock": 12110,
+   "unit_price_q5": 0.0371
+  },
+  "C19188667": {
+   "brand": "SUPSiC",
+   "description": "-40\u2103~+85\u2103 1.2V 120mA 2.5kV 20us 20\u03a9 400V 500us 50mA 550mW AC,DC One set of normally closed: 1B (SPST-NC) SOP-4 Solid State Relays (MOS Output) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C19188667",
+   "library_type": "expand",
+   "model": "GAQY414S",
+   "package": "SOP-4",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     1.3441
+    ],
+    [
+     10,
+     29,
+     1.1209
+    ],
+    [
+     30,
+     99,
+     0.9979
+    ],
+    [
+     100,
+     499,
+     0.8584
+    ],
+    [
+     500,
+     999,
+     0.7763
+    ],
+    [
+     1000,
+     -1,
+     0.7484
+    ]
+   ],
+   "stock": 1536,
+   "unit_price_q5": 1.3441
+  },
+  "C19398": {
+   "brand": "Sunlord",
+   "description": "1.09A 1.4A 163m\u03a9 4.7uH \u00b120% SMD,3x3mm Power Inductors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C19398",
+   "library_type": "expand",
+   "model": "SWPA3015S4R7MT",
+   "package": "SMD,3x3mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.0488
+    ],
+    [
+     100,
+     299,
+     0.0403
+    ],
+    [
+     300,
+     1999,
+     0.036
+    ],
+    [
+     2000,
+     3999,
+     0.0304
+    ],
+    [
+     4000,
+     9999,
+     0.0279
+    ],
+    [
+     10000,
+     -1,
+     0.0266
+    ]
+   ],
+   "stock": 25441,
+   "unit_price_q5": 0.0488
+  },
+  "C207254": {
+   "brand": "Littelfuse",
+   "description": "-65\u2103~+150\u2103 10V 11.8A 12.3V 17V 2.5uA 200W@10/1000us IEC 61000-4-2\u3001IEC 61000-4-4 TVS SOD-123FL ESD and Surge Protection (TVS/ESD) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C207254",
+   "library_type": "expand",
+   "model": "SMF10A",
+   "package": "SOD-123FL",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1568
+    ],
+    [
+     50,
+     149,
+     0.1304
+    ],
+    [
+     150,
+     499,
+     0.1171
+    ],
+    [
+     500,
+     2999,
+     0.1072
+    ],
+    [
+     3000,
+     5999,
+     0.0993
+    ],
+    [
+     6000,
+     -1,
+     0.0952
+    ]
+   ],
+   "stock": 3662,
+   "unit_price_q5": 0.1568
+  },
+  "C2128": {
+   "brand": "Jiangsu Changjing Electronics Technology Co., Ltd.",
+   "description": "1.25V@150mA 100V 150mA 1uA@75V 200mW 2A 4ns Independent SOD-323 Switching Diodes ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Basic",
+   "lcsc": "C2128",
+   "library_type": "base",
+   "model": "1N4148WS",
+   "package": "SOD-323",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     499,
+     0.0097
+    ],
+    [
+     500,
+     2999,
+     0.0072
+    ],
+    [
+     3000,
+     5999,
+     0.0064
+    ],
+    [
+     6000,
+     23999,
+     0.0055
+    ],
+    [
+     24000,
+     50999,
+     0.0052
+    ],
+    [
+     51000,
+     -1,
+     0.005
+    ]
+   ],
+   "stock": 4072456,
+   "unit_price_q5": 0.0097
+  },
+  "C223906": {
+   "brand": "Korean Hroparts Elec",
+   "description": "-30\u2103~+85\u2103 1 10,000 cycles 100V 12P 3A 6.5mm Black Female Laminated board Type-C SMD USB Connectors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C223906",
+   "library_type": "expand",
+   "model": "TYPE-C-31-M-13",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.5334
+    ],
+    [
+     10,
+     29,
+     0.4218
+    ],
+    [
+     30,
+     99,
+     0.3742
+    ],
+    [
+     100,
+     499,
+     0.3151
+    ],
+    [
+     500,
+     1399,
+     0.2889
+    ],
+    [
+     1400,
+     -1,
+     0.2725
+    ]
+   ],
+   "stock": 725,
+   "unit_price_q5": 0.5334
+  },
+  "C223907": {
+   "brand": "Korean Hroparts Elec",
+   "description": "-30\u2103~+80\u2103 1 10,000 cycles 16P 1A 30V 7.96mm Female Laminated board Type-C SMD USB Connectors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C223907",
+   "library_type": "expand",
+   "model": "TYPE-C-31-M-14",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.3654
+    ],
+    [
+     50,
+     149,
+     0.3009
+    ],
+    [
+     150,
+     999,
+     0.2731
+    ],
+    [
+     1000,
+     1999,
+     0.1935
+    ],
+    [
+     2000,
+     4999,
+     0.1782
+    ],
+    [
+     5000,
+     -1,
+     0.169
+    ]
+   ],
+   "stock": 1587,
+   "unit_price_q5": 0.3654
+  },
+  "C223908": {
+   "brand": "Korean Hroparts Elec",
+   "description": "1 10,000 cycles 10mm 14P 20V 5A Black Female Through Hole Type-C \u63d2\u4ef6 USB Connectors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C223908",
+   "library_type": "expand",
+   "model": "TYPE-C-31-M-15",
+   "package": "Plugin",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.4546
+    ],
+    [
+     10,
+     29,
+     0.3595
+    ],
+    [
+     30,
+     99,
+     0.3184
+    ],
+    [
+     100,
+     499,
+     0.2676
+    ],
+    [
+     500,
+     999,
+     0.2462
+    ],
+    [
+     1000,
+     -1,
+     0.2314
+    ]
+   ],
+   "stock": 2079,
+   "unit_price_q5": 0.4546
+  },
+  "C231329": {
+   "brand": "Omron Electronics",
+   "description": "-25\u2103~+70\u2103 1.53N 1.6mm 12V 2.5mm 3mm 50mA Round Button SMD(SMT) Tab SPST Surface Mount,Vertical SMD,3x2.5mm Tactile Switches ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C231329",
+   "library_type": "expand",
+   "model": "B3U-1000P",
+   "package": "SMD,3x2.5mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1628
+    ],
+    [
+     50,
+     149,
+     0.1223
+    ],
+    [
+     150,
+     499,
+     0.1026
+    ],
+    [
+     500,
+     3499,
+     0.0849
+    ],
+    [
+     3500,
+     6999,
+     0.0801
+    ],
+    [
+     7000,
+     -1,
+     0.0772
+    ]
+   ],
+   "stock": 30732,
+   "unit_price_q5": 0.1628
+  },
+  "C2500": {
+   "brand": "Nexperia",
+   "description": "1 Pair Series Connection 1.25V@150mA 100V 125mA 250mW 4A 4ns 500nA@80V SOT-23 Switching Diodes ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Basic",
+   "lcsc": "C2500",
+   "library_type": "base",
+   "model": "BAV99,215",
+   "package": "SOT-23",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     499,
+     0.0108
+    ],
+    [
+     500,
+     2999,
+     0.0082
+    ],
+    [
+     3000,
+     5999,
+     0.007
+    ],
+    [
+     6000,
+     23999,
+     0.0061
+    ],
+    [
+     24000,
+     50999,
+     0.0057
+    ],
+    [
+     51000,
+     -1,
+     0.0055
+    ]
+   ],
+   "stock": 1635493,
+   "unit_price_q5": 0.0108
+  },
+  "C25123": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "description": "-55\u2103~+155\u2103 50V 510\u03a9 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Basic",
+   "lcsc": "C25123",
+   "library_type": "base",
+   "model": "0402WGF5100TCE",
+   "package": "0402",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0011
+    ],
+    [
+     1000,
+     2999,
+     0.0009
+    ],
+    [
+     3000,
+     9999,
+     0.0007
+    ],
+    [
+     10000,
+     49999,
+     0.0007
+    ],
+    [
+     50000,
+     50199,
+     0.0006
+    ],
+    [
+     50200,
+     -1,
+     0.0006
+    ]
+   ],
+   "stock": 1897323,
+   "unit_price_q5": 0.0011
+  },
+  "C2765186": {
+   "brand": "SHOU HAN",
+   "description": "-25\u2103~+85\u2103 1 10 thousand cycles 16P 3A 5V Black Female Surface Mount, Right Angle Type-C SMD USB Connectors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C2765186",
+   "library_type": "expand",
+   "model": "TYPE-C 16PIN 2MD(073)",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     199,
+     0.0726
+    ],
+    [
+     200,
+     999,
+     0.058
+    ],
+    [
+     1000,
+     1999,
+     0.0486
+    ],
+    [
+     2000,
+     9999,
+     0.0424
+    ],
+    [
+     10000,
+     19999,
+     0.0403
+    ],
+    [
+     20000,
+     -1,
+     0.0388
+    ]
+   ],
+   "stock": 1126430,
+   "unit_price_q5": 0.0726
+  },
+  "C283540": {
+   "brand": "Korean Hroparts Elec",
+   "description": "-30\u2103~+80\u2103 1 20V 3,000 Cycles 5A 6.8mm 6P Female Surface Mount, Right Angle Type-C SMD USB Connectors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C283540",
+   "library_type": "expand",
+   "model": "TYPE-C-31-M-17",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1998
+    ],
+    [
+     50,
+     149,
+     0.1625
+    ],
+    [
+     150,
+     999,
+     0.1466
+    ],
+    [
+     1000,
+     1999,
+     0.1118
+    ],
+    [
+     2000,
+     4999,
+     0.1029
+    ],
+    [
+     5000,
+     -1,
+     0.0977
+    ]
+   ],
+   "stock": 19280,
+   "unit_price_q5": 0.1998
+  },
+  "C283541": {
+   "brand": "Korean Hroparts Elec",
+   "description": "-30\u2103~+85\u2103 1 20V 3,000 Cycles 3A 6.8mm 6P Female Surface Mount, Right Angle Type-C SMD USB Connectors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C283541",
+   "library_type": "expand",
+   "model": "TYPE-C-31-M-16",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.2956
+    ],
+    [
+     50,
+     149,
+     0.2336
+    ],
+    [
+     150,
+     1499,
+     0.207
+    ],
+    [
+     1500,
+     2999,
+     0.1739
+    ],
+    [
+     3000,
+     4499,
+     0.1591
+    ],
+    [
+     4500,
+     -1,
+     0.1502
+    ]
+   ],
+   "stock": 2587,
+   "unit_price_q5": 0.2956
+  },
+  "C2838502": {
+   "brand": "Espressif Systems",
+   "description": "-40\u2103~+85\u2103 -98dBm 20.5dBm 350mA 3V~3.6V 84mA Integrated temperature sensor\u3001Integrated antenna\u3001Built-in watchdog On-board PCB Antenna SPI\u3001UART\u3001I2C\u3001I2S\u3001USB Transceiver SMD,16.6x13.2mm WiFi Modules ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C2838502",
+   "library_type": "expand",
+   "model": "ESP32-C3-MINI-1-N4",
+   "package": "SMD,16.6x13.2mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     3.1346
+    ],
+    [
+     10,
+     29,
+     2.7686
+    ],
+    [
+     30,
+     99,
+     2.5815
+    ],
+    [
+     100,
+     649,
+     2.2139
+    ],
+    [
+     650,
+     1299,
+     2.1237
+    ],
+    [
+     1300,
+     -1,
+     2.0843
+    ]
+   ],
+   "stock": 24465,
+   "unit_price_q5": 3.1346
+  },
+  "C2858491": {
+   "brand": "Espressif Systems",
+   "description": "160MHz 32 Bit 3V~3.6V 400KB RISC-V Watchdog reset\u3001Software reset\u3001Built-in general-purpose timer\u3001Programmable watchdog\u3001Built-in temperature sensor\u3001True random number generator (TRNG)\u3001Storage encryption\u3001Infrared remote control QFN-32-EP(5x5) Microcontrollers (MCU/MPU/SOC) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C2858491",
+   "library_type": "expand",
+   "model": "ESP32-C3FH4",
+   "package": "QFN-32-EP(5x5)",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     2.1975
+    ],
+    [
+     10,
+     29,
+     1.9136
+    ],
+    [
+     30,
+     99,
+     1.715
+    ],
+    [
+     100,
+     499,
+     1.5066
+    ],
+    [
+     500,
+     999,
+     1.4229
+    ],
+    [
+     1000,
+     -1,
+     1.3884
+    ]
+   ],
+   "stock": 15921,
+   "unit_price_q5": 2.1975
+  },
+  "C2890346": {
+   "brand": "Cosmo Electronics",
+   "description": "-40\u2103~+85\u2103 1 Set Normally Closed: 1B (SPST-NC) 1.2V 1.5kV 130mA 25\u03a9 300us 400V 550mW 600us AC,DC SOP-4-2.54mm Solid State Relays (MOS Output) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C2890346",
+   "library_type": "expand",
+   "model": "KAQY414S",
+   "package": "SOP-4-2.54mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     1.9792
+    ],
+    [
+     10,
+     29,
+     1.7068
+    ],
+    [
+     30,
+     99,
+     1.5378
+    ],
+    [
+     100,
+     499,
+     1.2063
+    ],
+    [
+     500,
+     999,
+     1.1275
+    ],
+    [
+     1000,
+     -1,
+     1.093
+    ]
+   ],
+   "stock": 100,
+   "unit_price_q5": 1.9792
+  },
+  "C2911374": {
+   "brand": "Espressif Systems",
+   "description": "-104dBm -40\u2103~+85\u2103 2.4GHz 20.5dBm 350mA 3V~3.6V 82mA Bluetooth5.0 ESP32-C3FN4 UART\u3001SPI\u3001I2C\u3001I2S\u3001USB SMD,13.2x12.5mm WiFi Modules ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C2911374",
+   "library_type": "expand",
+   "model": "ESP32-C3-MINI-1U-N4",
+   "package": "SMD,13.2x12.5mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     3.0952
+    ],
+    [
+     10,
+     29,
+     2.7621
+    ],
+    [
+     30,
+     99,
+     2.5635
+    ],
+    [
+     100,
+     649,
+     2.3994
+    ],
+    [
+     650,
+     1299,
+     2.2878
+    ],
+    [
+     1300,
+     -1,
+     2.2385
+    ]
+   ],
+   "stock": 1573,
+   "unit_price_q5": 3.0952
+  },
+  "C2913192": {
+   "brand": "Espressif Systems",
+   "description": "-40\u2103~+105\u2103 -98.4dBm 150Mbps 2.412GHz~2.484GHz 2.4GHz 21dBm 340mA 3V~3.6V 88mA SPI\u3001USB\u3001UART\u3001ADC\u3001I2C\u3001I2S\u3001PWM Supports software reset WiFi transceiver QFN-56-EP(7x7) Microcontrollers (MCU/MPU/SOC) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C2913192",
+   "library_type": "expand",
+   "model": "ESP32-S3",
+   "package": "QFN-56-EP(7x7)",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     2.7506
+    ],
+    [
+     10,
+     29,
+     2.442
+    ],
+    [
+     30,
+     99,
+     2.2484
+    ],
+    [
+     100,
+     499,
+     2.0121
+    ],
+    [
+     500,
+     999,
+     1.9054
+    ],
+    [
+     1000,
+     -1,
+     1.8578
+    ]
+   ],
+   "stock": 2099,
+   "unit_price_q5": 2.7506
+  },
+  "C2913196": {
+   "brand": "Espressif Systems",
+   "description": "Watchdog reset\u3001Software reset\u3001Built-in general-purpose timer\u3001Built-in temperature sensor\u3001Touch function\u3001True random number generator (TRNG)\u3001Storage encryption\u3001Infrared remote control QFN-56-EP(7x7) Microcontrollers (MCU/MPU/SOC) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C2913196",
+   "library_type": "expand",
+   "model": "ESP32-S3FN8",
+   "package": "QFN-56-EP(7x7)",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     3.2774
+    ],
+    [
+     10,
+     29,
+     2.9262
+    ],
+    [
+     30,
+     99,
+     2.7177
+    ],
+    [
+     100,
+     499,
+     2.5438
+    ],
+    [
+     500,
+     999,
+     2.4273
+    ],
+    [
+     1000,
+     -1,
+     2.3748
+    ]
+   ],
+   "stock": 2409,
+   "unit_price_q5": 3.2774
+  },
+  "C2913198": {
+   "brand": "Espressif Systems",
+   "description": "-40\u2103~+85\u2103 -98.2dBm 2.4GHz 20.5dBm 355mA 3V~3.6V 95mA Bluetooth5.0 ESP32-S3 Chip On-board PCB Antenna UART\u3001SPI\u3001I2C\u3001I2S\u3001USB SMD,25.5x18mm WiFi Modules ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C2913198",
+   "library_type": "expand",
+   "model": "ESP32-S3-WROOM-1-N8",
+   "package": "SMD,25.5x18mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     4.9382
+    ],
+    [
+     10,
+     29,
+     4.2588
+    ],
+    [
+     30,
+     99,
+     3.855
+    ],
+    [
+     100,
+     649,
+     3.4448
+    ],
+    [
+     650,
+     1299,
+     3.2577
+    ],
+    [
+     1300,
+     -1,
+     3.1723
+    ]
+   ],
+   "stock": 2040,
+   "unit_price_q5": 4.9382
+  },
+  "C2959845": {
+   "brand": "TECH PUBLIC",
+   "description": "-40\u2103~+85\u2103 1 1.2A 1.4MHz 4V~30V Adjustable Buck Buck Built-in Yes SOT-23-6 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C2959845",
+   "library_type": "expand",
+   "model": "TPMP2359DJ",
+   "package": "SOT-23-6",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.4279
+    ],
+    [
+     50,
+     149,
+     0.3375
+    ],
+    [
+     150,
+     499,
+     0.2987
+    ],
+    [
+     500,
+     2999,
+     0.2505
+    ],
+    [
+     3000,
+     5999,
+     0.2022
+    ],
+    [
+     6000,
+     -1,
+     0.1894
+    ]
+   ],
+   "stock": 9510,
+   "unit_price_q5": 0.4279
+  },
+  "C2980297": {
+   "brand": "Espressif Systems",
+   "description": "-103.5dBm -40\u2103~+85\u2103 2.4GHz 20.5dBm 355mA 3V~3.6V 95mA Bluetooth5.0 ESP32-S3 UART\u3001SPI\u3001I2C\u3001I2S\u3001USB SMD,19.2x18mm WiFi Modules ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C2980297",
+   "library_type": "expand",
+   "model": "ESP32-S3-WROOM-1U-N8",
+   "package": "SMD,19.2x18mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     4.5788
+    ],
+    [
+     10,
+     29,
+     4.0881
+    ],
+    [
+     30,
+     99,
+     3.796
+    ],
+    [
+     100,
+     649,
+     3.5531
+    ],
+    [
+     650,
+     1299,
+     3.3906
+    ],
+    [
+     1300,
+     -1,
+     3.3168
+    ]
+   ],
+   "stock": 1419,
+   "unit_price_q5": 4.5788
+  },
+  "C2980299": {
+   "brand": "Espressif Systems",
+   "description": "-40\u2103~+105\u2103 -98.4dBm 1.8V~3.6V\u30013V~3.6V 2.4GHz 21dBm 340mA 88mA Bluetooth5.0 ESP32-S3 UART\u3001SDIO\u3001SPI\u3001I2C\u3001I2S\u3001JTAG\u3001USB VFQFN-56-EP WiFi Modules ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C2980299",
+   "library_type": "expand",
+   "model": "ESP32-S3-MINI-1U-N8",
+   "package": "VFQFN-56-EP",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     4.7511
+    ],
+    [
+     10,
+     29,
+     4.2571
+    ],
+    [
+     30,
+     99,
+     3.9617
+    ],
+    [
+     100,
+     649,
+     3.5859
+    ],
+    [
+     650,
+     1299,
+     3.4218
+    ],
+    [
+     1300,
+     -1,
+     3.3463
+    ]
+   ],
+   "stock": 2302,
+   "unit_price_q5": 4.7511
+  },
+  "C30197555": {
+   "brand": "MSKSEMI",
+   "description": "-40\u2103~+85\u2103 1 1.2A 1.4MHz 4V~30V Adjustable Buck Buck Built-in Yes SOT-23-6 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C30197555",
+   "library_type": "expand",
+   "model": "MP2359DJ-LF-Z-MS",
+   "package": "SOT-23-6",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.183
+    ],
+    [
+     50,
+     149,
+     0.1458
+    ],
+    [
+     150,
+     499,
+     0.1299
+    ],
+    [
+     500,
+     2999,
+     0.11
+    ],
+    [
+     3000,
+     5999,
+     0.0911
+    ],
+    [
+     6000,
+     -1,
+     0.0859
+    ]
+   ],
+   "stock": 13416,
+   "unit_price_q5": 0.183
+  },
+  "C311983": {
+   "brand": "Texas Instruments",
+   "description": "-40\u2103~+125\u2103@(TJ) 1 3A 4.5V~28V 400kHz 45uA Adjustable Buck Buck Built-in Yes TSOT-23-6 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C311983",
+   "library_type": "expand",
+   "model": "TPS54302DDCR",
+   "package": "TSOT-23-6",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.2503
+    ],
+    [
+     50,
+     149,
+     0.2013
+    ],
+    [
+     150,
+     499,
+     0.1772
+    ],
+    [
+     500,
+     2999,
+     0.1558
+    ],
+    [
+     3000,
+     5999,
+     0.1499
+    ],
+    [
+     6000,
+     -1,
+     0.1463
+    ]
+   ],
+   "stock": 38368,
+   "unit_price_q5": 0.2503
+  },
+  "C318884": {
+   "brand": "XKB Connection",
+   "description": "-30\u2103~+85\u2103 1.5mm 1.6N 100,000 cycles 12V 5.1mm 5.1mm 50mA Gold No Round Button SPST Surface Mount,Vertical Without Bracket SMD-4P,5.1x5.1mm Tactile Switches ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Basic",
+   "lcsc": "C318884",
+   "library_type": "base",
+   "model": "TS-1187A-B-A-B",
+   "package": "SMD-4P,5.1x5.1mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     199,
+     0.0197
+    ],
+    [
+     200,
+     599,
+     0.015
+    ],
+    [
+     600,
+     3999,
+     0.0129
+    ],
+    [
+     4000,
+     7999,
+     0.0111
+    ],
+    [
+     8000,
+     19999,
+     0.0105
+    ],
+    [
+     20000,
+     -1,
+     0.0101
+    ]
+   ],
+   "stock": 565152,
+   "unit_price_q5": 0.0197
+  },
+  "C3200405": {
+   "brand": "Texas Instruments",
+   "description": "-40\u2103~+150\u2103@(TJ) 1 12uA 2.2MHz 3.8V~30V 3A 800mV~22V Adjustable Buck Buck Built-in Yes SOT-583 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C3200405",
+   "library_type": "expand",
+   "model": "TPS62933DRLR",
+   "package": "SOT-583",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.4711
+    ],
+    [
+     10,
+     29,
+     0.3595
+    ],
+    [
+     30,
+     99,
+     0.3053
+    ],
+    [
+     100,
+     499,
+     0.2561
+    ],
+    [
+     500,
+     999,
+     0.2446
+    ],
+    [
+     1000,
+     -1,
+     0.238
+    ]
+   ],
+   "stock": 34426,
+   "unit_price_q5": 0.4711
+  },
+  "C33002": {
+   "brand": "Texas Instruments",
+   "description": "-40\u2103~+125\u2103 1.8V~18V 11uA 1nA 2 2.2us 29us 5.5mV Open-drain SOT-23-6 Comparators ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C33002",
+   "library_type": "expand",
+   "model": "TPS3700DDCR",
+   "package": "SOT-23-6",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     1.5378
+    ],
+    [
+     10,
+     29,
+     1.2883
+    ],
+    [
+     30,
+     99,
+     1.1521
+    ],
+    [
+     100,
+     499,
+     0.9979
+    ],
+    [
+     500,
+     999,
+     0.9289
+    ],
+    [
+     1000,
+     -1,
+     0.8977
+    ]
+   ],
+   "stock": 9020,
+   "unit_price_q5": 1.5378
+  },
+  "C37704": {
+   "brand": "Nexperia",
+   "description": "1 Pair Common Cathode 200mA 2uA@25V 30V 600mA 800mV@100mA SOT-23 Schottky Diodes ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Preferred",
+   "lcsc": "C37704",
+   "library_type": "expand",
+   "model": "BAT54C,215",
+   "package": "SOT-23",
+   "preferred": true,
+   "price_tiers": [
+    [
+     1,
+     499,
+     0.0141
+    ],
+    [
+     500,
+     2999,
+     0.0105
+    ],
+    [
+     3000,
+     5999,
+     0.0089
+    ],
+    [
+     6000,
+     23999,
+     0.0076
+    ],
+    [
+     24000,
+     50999,
+     0.0072
+    ],
+    [
+     51000,
+     -1,
+     0.0068
+    ]
+   ],
+   "stock": 344515,
+   "unit_price_q5": 0.0141
+  },
+  "C456135": {
+   "brand": "Nexperia",
+   "description": "-40\u2103~+125\u2103 1.65V~5.5V 2 2 3.8V 3.8ns@5V,50pF 32mA 32mA 4uA 550mV 700mV~800mV 74LVC Series 950mV~3.4V AND Gate Overvoltage-tolerant input\u3001Local shutdown mode Schmitt trigger VSSOP-8 Logic Gates ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C456135",
+   "library_type": "expand",
+   "model": "74LVC2G08DC,125",
+   "package": "VSSOP-8",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.3841
+    ],
+    [
+     50,
+     149,
+     0.3004
+    ],
+    [
+     150,
+     499,
+     0.2659
+    ],
+    [
+     500,
+     2499,
+     0.2216
+    ],
+    [
+     2500,
+     4999,
+     0.2019
+    ],
+    [
+     5000,
+     -1,
+     0.1904
+    ]
+   ],
+   "stock": 20774,
+   "unit_price_q5": 0.3841
+  },
+  "C47190": {
+   "brand": "Omron Electronics",
+   "description": "-40\u2103~+70\u2103 100mW 100m\u03a9 1A 237\u03a9 300mA@125VAC\u30011A@30VDC 3ms 3ms 5V 60V@DC\u3001125V@AC Silver + Gold Plated Two groups of conversions: 2C(Double-pole double-throw conversion) SMD,10x6.5mm Signal Relays ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C47190",
+   "library_type": "expand",
+   "model": "G6K-2F-Y-TR DC5",
+   "package": "SMD,10x6.5mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.9782
+    ],
+    [
+     10,
+     29,
+     0.8518
+    ],
+    [
+     30,
+     99,
+     0.7336
+    ],
+    [
+     100,
+     499,
+     0.6467
+    ],
+    [
+     500,
+     899,
+     0.6089
+    ],
+    [
+     900,
+     -1,
+     0.5925
+    ]
+   ],
+   "stock": 90257,
+   "unit_price_q5": 0.9782
+  },
+  "C50543": {
+   "brand": "Sunlord",
+   "description": "1.65A 2.2uH 3.2A 45m\u03a9 \u00b120% SMD,4x4mm Power Inductors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C50543",
+   "library_type": "expand",
+   "model": "SWPA4018S2R2MT",
+   "package": "SMD,4x4mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.055
+    ],
+    [
+     100,
+     299,
+     0.045
+    ],
+    [
+     300,
+     2999,
+     0.0399
+    ],
+    [
+     3000,
+     5999,
+     0.0362
+    ],
+    [
+     6000,
+     8999,
+     0.0332
+    ],
+    [
+     9000,
+     -1,
+     0.0316
+    ]
+   ],
+   "stock": 25980,
+   "unit_price_q5": 0.055
+  },
+  "C5137195": {
+   "brand": "BAT WIRELESS",
+   "description": "1 1.25mm 2mm 50\u03a9 6GHz Board Side IPEX Inner pin SMD Coaxial Connectors (RF) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C5137195",
+   "library_type": "expand",
+   "model": "BWU.FL-IPEX1",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.0407
+    ],
+    [
+     100,
+     299,
+     0.0324
+    ],
+    [
+     300,
+     999,
+     0.0281
+    ],
+    [
+     1000,
+     4999,
+     0.0247
+    ],
+    [
+     5000,
+     9999,
+     0.0225
+    ],
+    [
+     10000,
+     -1,
+     0.0217
+    ]
+   ],
+   "stock": 490663,
+   "unit_price_q5": 0.0407
+  },
+  "C52205265": {
+   "brand": "TECH PUBLIC",
+   "description": "SOT-23-6 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C52205265",
+   "library_type": "expand",
+   "model": "MP2359DJ-LF-Z-TP",
+   "package": "SOT-23-6",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1684
+    ],
+    [
+     50,
+     149,
+     0.132
+    ],
+    [
+     150,
+     499,
+     0.1164
+    ],
+    [
+     500,
+     2999,
+     0.097
+    ],
+    [
+     3000,
+     5999,
+     0.0883
+    ],
+    [
+     6000,
+     -1,
+     0.0831
+    ]
+   ],
+   "stock": 690,
+   "unit_price_q5": 0.1684
+  },
+  "C530612": {
+   "brand": "Korean Hroparts Elec",
+   "description": "-30\u2103~+85\u2103 1 10,000 cycles 100V 16P 5A 7.68mm Black Female Surface Mount, Right Angle Type-C SMD USB Connectors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C530612",
+   "library_type": "expand",
+   "model": "TYPE-C-31-M-22",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.4563
+    ],
+    [
+     10,
+     29,
+     0.3611
+    ],
+    [
+     30,
+     99,
+     0.3201
+    ],
+    [
+     100,
+     499,
+     0.2692
+    ],
+    [
+     500,
+     999,
+     0.2462
+    ],
+    [
+     1000,
+     -1,
+     0.2331
+    ]
+   ],
+   "stock": 1471,
+   "unit_price_q5": 0.4563
+  },
+  "C53283878": {
+   "brand": "Texas Instruments",
+   "description": "- DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C53283878",
+   "library_type": "expand",
+   "model": "TPS543021DRLR",
+   "package": "-",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.8518
+    ],
+    [
+     10,
+     29,
+     0.6811
+    ],
+    [
+     30,
+     99,
+     0.5958
+    ],
+    [
+     100,
+     499,
+     0.5121
+    ],
+    [
+     500,
+     999,
+     0.4612
+    ],
+    [
+     1000,
+     -1,
+     0.4349
+    ]
+   ],
+   "stock": 7443,
+   "unit_price_q5": 0.8518
+  },
+  "C53433123": {
+   "brand": "XUNPU",
+   "description": "-40\u2103~+85\u2103 1 1.25mm 2mm 50\u03a9 6GHz Board Side IPEX Inner pin SMD Coaxial Connectors (RF) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C53433123",
+   "library_type": "expand",
+   "model": "U.FL-IPEX-1",
+   "package": "SMD",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.0604
+    ],
+    [
+     100,
+     299,
+     0.0481
+    ],
+    [
+     300,
+     999,
+     0.0419
+    ],
+    [
+     1000,
+     4999,
+     0.0373
+    ],
+    [
+     5000,
+     9999,
+     0.0335
+    ],
+    [
+     10000,
+     -1,
+     0.0317
+    ]
+   ],
+   "stock": 2011,
+   "unit_price_q5": 0.0604
+  },
+  "C5593": {
+   "brand": "Nexperia",
+   "description": "-40\u2103~+125\u2103 1.5V~4.2V 1.9V\u30013.7V\u30015.2V 100mV\u3001400mV 2 27ns@4.5V,50pF 2V~6V 2uA 4 5.2mA 5.2mA 500mV~1.8V 74HC Series AND Gate StandardCMOS SO-14 Logic Gates ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Preferred",
+   "lcsc": "C5593",
+   "library_type": "expand",
+   "model": "74HC08D,653",
+   "package": "SO-14",
+   "preferred": true,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.0959
+    ],
+    [
+     50,
+     149,
+     0.075
+    ],
+    [
+     150,
+     499,
+     0.0642
+    ],
+    [
+     500,
+     2499,
+     0.0554
+    ],
+    [
+     2500,
+     4999,
+     0.0522
+    ],
+    [
+     5000,
+     -1,
+     0.0503
+    ]
+   ],
+   "stock": 88082,
+   "unit_price_q5": 0.0959
+  },
+  "C61063": {
+   "brand": "XLSEMI",
+   "description": "-40\u2103~+85\u2103 1 150kHz 2A 2mA 4.5V~40V 5V Buck Buck Built-in Fixed No SOIC-8 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Basic",
+   "lcsc": "C61063",
+   "library_type": "base",
+   "model": "XL1509-5.0E1",
+   "package": "SOIC-8",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.2464
+    ],
+    [
+     50,
+     149,
+     0.1909
+    ],
+    [
+     150,
+     499,
+     0.1638
+    ],
+    [
+     500,
+     2499,
+     0.1397
+    ],
+    [
+     2500,
+     3999,
+     0.1217
+    ],
+    [
+     4000,
+     -1,
+     0.1176
+    ]
+   ],
+   "stock": 426582,
+   "unit_price_q5": 0.2464
+  },
+  "C6187": {
+   "brand": "Advanced Monolithic Systems",
+   "description": "-40\u2103~+125\u2103 1 1.3V 15V 1A 5V 60dB Fixed Positive Short Circuit Protection\u3001Thermal shutdown SOT-223 Voltage Regulators - Linear, Low Drop Out (LDO) Regulators ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Basic",
+   "lcsc": "C6187",
+   "library_type": "base",
+   "model": "AMS1117-5.0",
+   "package": "SOT-223",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.2582
+    ],
+    [
+     50,
+     149,
+     0.1963
+    ],
+    [
+     150,
+     499,
+     0.1663
+    ],
+    [
+     500,
+     2499,
+     0.1394
+    ],
+    [
+     2500,
+     4999,
+     0.132
+    ],
+    [
+     5000,
+     -1,
+     0.1276
+    ]
+   ],
+   "stock": 70408,
+   "unit_price_q5": 0.2582
+  },
+  "C64399": {
+   "brand": "HF(Xiamen Hongfa Electroacoustic)",
+   "description": "-40\u2103~+85\u2103 100m\u03a9 140mW 178\u03a9 2 Form C: 2C (DPDT-CO) 220V@DC\u3001250V@AC 2A 300mA@125VAC\u30011A@30VDC 3ms 3ms 5V 8 AgNi + Gold plated Polarized-Single Coil SMD,10x6.5mm Signal Relays ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C64399",
+   "library_type": "expand",
+   "model": "HFD4/5-SR",
+   "package": "SMD,10x6.5mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     1.4475
+    ],
+    [
+     10,
+     29,
+     1.3097
+    ],
+    [
+     30,
+     99,
+     1.1784
+    ],
+    [
+     100,
+     499,
+     1.0799
+    ],
+    [
+     500,
+     899,
+     1.0405
+    ],
+    [
+     900,
+     -1,
+     1.0208
+    ]
+   ],
+   "stock": 23302,
+   "unit_price_q5": 1.4475
+  },
+  "C6595509": {
+   "brand": "Monolithic Power Systems",
+   "description": "-40\u2103~+85\u2103@(TA) 1 1.2A 1.4MHz 4.5V~24V 800uA 810mV~15V Adjustable Buck Buck Built-in No SOT-23-6 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C6595509",
+   "library_type": "expand",
+   "model": "MP2359DT-LF-Z",
+   "package": "SOT-23-6",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     2.6217
+    ],
+    [
+     50,
+     99,
+     2.2991
+    ],
+    [
+     100,
+     499,
+     2.0974
+    ],
+    [
+     500,
+     999,
+     1.8824
+    ],
+    [
+     1000,
+     2999,
+     1.6134
+    ],
+    [
+     3000,
+     -1,
+     1.5462
+    ]
+   ],
+   "stock": 2845,
+   "unit_price_q5": 2.6217
+  },
+  "C6970": {
+   "brand": "Texas Instruments",
+   "description": "-40\u2103~+85\u2103 100mA 2.495V~36V 2.495V~36V 400uA Adjustable Parallel \u00b11% SOIC-8 Voltage Reference ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C6970",
+   "library_type": "expand",
+   "model": "TL431AIDR",
+   "package": "SOIC-8",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1564
+    ],
+    [
+     50,
+     149,
+     0.1246
+    ],
+    [
+     150,
+     499,
+     0.1087
+    ],
+    [
+     500,
+     2499,
+     0.0969
+    ],
+    [
+     2500,
+     4999,
+     0.081
+    ],
+    [
+     5000,
+     -1,
+     0.0762
+    ]
+   ],
+   "stock": 28744,
+   "unit_price_q5": 0.1564
+  },
+  "C71136": {
+   "brand": "UTC(Unisonic Tech)",
+   "description": "-40\u2103~+85\u2103 1 1.7V@(40mA) 100mA 2mA 30V 40uV 5V 80dB@(120Hz) Fixed Over Current Protection\u3001Short Circuit Protection\u3001Thermal Shutdown Positive SOT-89-3 Voltage Regulators - Linear, Low Drop Out (LDO) Regulators ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Basic",
+   "lcsc": "C71136",
+   "library_type": "base",
+   "model": "78L05G-AB3-R",
+   "package": "SOT-89-3",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.0777
+    ],
+    [
+     50,
+     149,
+     0.0627
+    ],
+    [
+     150,
+     499,
+     0.055
+    ],
+    [
+     500,
+     2499,
+     0.0486
+    ],
+    [
+     2500,
+     3999,
+     0.0444
+    ],
+    [
+     4000,
+     -1,
+     0.0429
+    ]
+   ],
+   "stock": 325327,
+   "unit_price_q5": 0.0777
+  },
+  "C74192": {
+   "brand": "XLSEMI",
+   "description": "-40\u2103~+85\u2103 1 1.23V~37V 127kHz~173kHz 2A 2mA 4.5V~40V Adjustable Buck Buck Built-in No SOIC-8 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Preferred",
+   "lcsc": "C74192",
+   "library_type": "expand",
+   "model": "XL1509-ADJE1",
+   "package": "SOIC-8",
+   "preferred": true,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.2677
+    ],
+    [
+     50,
+     149,
+     0.2124
+    ],
+    [
+     150,
+     499,
+     0.1855
+    ],
+    [
+     500,
+     2499,
+     0.1614
+    ],
+    [
+     2500,
+     3999,
+     0.1246
+    ],
+    [
+     4000,
+     -1,
+     0.1207
+    ]
+   ],
+   "stock": 206254,
+   "unit_price_q5": 0.2677
+  },
+  "C7423318": {
+   "brand": "cjiang (Changjiang Microelectronics Tech)",
+   "description": "2.2uH 37m\u03a9 4.7A 6A Consumer grade \u00b120% SMD,3x3mm Molding Power Inductors ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C7423318",
+   "library_type": "expand",
+   "model": "FTC303020D2R2MBCA",
+   "package": "SMD,3x3mm",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.2634
+    ],
+    [
+     50,
+     149,
+     0.2088
+    ],
+    [
+     150,
+     499,
+     0.1853
+    ],
+    [
+     500,
+     2999,
+     0.1561
+    ],
+    [
+     3000,
+     5999,
+     0.1384
+    ],
+    [
+     6000,
+     -1,
+     0.1305
+    ]
+   ],
+   "stock": 13345,
+   "unit_price_q5": 0.2634
+  },
+  "C78606": {
+   "brand": "Nexperia",
+   "description": "1 Pair Series Connection 200mA 2uA@25V 30V 600mA 800mV@100mA SC-70 Schottky Diodes ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C78606",
+   "library_type": "expand",
+   "model": "BAT54SW,115",
+   "package": "SC-70",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.0601
+    ],
+    [
+     100,
+     299,
+     0.0478
+    ],
+    [
+     300,
+     2999,
+     0.0417
+    ],
+    [
+     3000,
+     5999,
+     0.036
+    ],
+    [
+     6000,
+     8999,
+     0.0324
+    ],
+    [
+     9000,
+     -1,
+     0.0304
+    ]
+   ],
+   "stock": 2607,
+   "unit_price_q5": 0.0601
+  },
+  "C7955": {
+   "brand": "onsemi",
+   "description": "-18V~-1V\u30011V~18V 0\u2103~+70\u2103 1.3us 2 25nA 2V~36V 300ns 36V 400uA 5mV 5nA ESD protection TTL\u3001CMOS SOIC-8 Comparators ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Basic",
+   "lcsc": "C7955",
+   "library_type": "base",
+   "model": "LM393DR2G",
+   "package": "SOIC-8",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.0586
+    ],
+    [
+     100,
+     299,
+     0.0472
+    ],
+    [
+     300,
+     2499,
+     0.0414
+    ],
+    [
+     2500,
+     4999,
+     0.0301
+    ],
+    [
+     5000,
+     9999,
+     0.0284
+    ],
+    [
+     10000,
+     -1,
+     0.0273
+    ]
+   ],
+   "stock": 250200,
+   "unit_price_q5": 0.0586
+  },
+  "C85364": {
+   "brand": "ProTek Devices",
+   "description": "12V 1A@8/20us 3.5pF 500W@8/20us 5V 5uA 6V ESD Four channels IEC 61000-4-2\u3001IEC 61000-4-5\u3001IEC 61000-4-4 SOT-23-6 ESD and Surge Protection (TVS/ESD) ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Preferred",
+   "lcsc": "C85364",
+   "library_type": "expand",
+   "model": "SRV05-4-P-T7",
+   "package": "SOT-23-6",
+   "preferred": true,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.2142
+    ],
+    [
+     50,
+     149,
+     0.1743
+    ],
+    [
+     150,
+     499,
+     0.1573
+    ],
+    [
+     500,
+     2999,
+     0.1359
+    ],
+    [
+     3000,
+     5999,
+     0.1157
+    ],
+    [
+     6000,
+     -1,
+     0.11
+    ]
+   ],
+   "stock": 79645,
+   "unit_price_q5": 0.2142
+  },
+  "C8598": {
+   "brand": "Jiangsu Changjing Electronics Technology Co., Ltd.",
+   "description": "1A 40V 600mV@1A 9A Independent SOD-123 Schottky Diodes ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Basic",
+   "lcsc": "C8598",
+   "library_type": "base",
+   "model": "B5819W SL",
+   "package": "SOD-123",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     199,
+     0.0237
+    ],
+    [
+     200,
+     599,
+     0.0178
+    ],
+    [
+     600,
+     2999,
+     0.0151
+    ],
+    [
+     3000,
+     8999,
+     0.0131
+    ],
+    [
+     9000,
+     20999,
+     0.0124
+    ],
+    [
+     21000,
+     -1,
+     0.0118
+    ]
+   ],
+   "stock": 2056992,
+   "unit_price_q5": 0.0237
+  },
+  "C86819": {
+   "brand": "Brightking",
+   "description": "-65\u2103~+150\u2103 15V 16.4A 16.7V 1uA 24.4V 400W TVS Unidirectional SMA(DO-214AC) ESD and Surge Protection (TVS/ESD) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C86819",
+   "library_type": "expand",
+   "model": "SMAJ15A/TR13",
+   "package": "SMA(DO-214AC)",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.0467
+    ],
+    [
+     100,
+     299,
+     0.0375
+    ],
+    [
+     300,
+     999,
+     0.0329
+    ],
+    [
+     1000,
+     4999,
+     0.0294
+    ],
+    [
+     5000,
+     9999,
+     0.0261
+    ],
+    [
+     10000,
+     -1,
+     0.0248
+    ]
+   ],
+   "stock": 147456,
+   "unit_price_q5": 0.0467
+  },
+  "C88039": {
+   "brand": "Texas Instruments",
+   "description": "-40\u2103~+125\u2103 1 1 1.65V~5.5V 10uA 3.7ns@3.3V,15pF 32mA 32mA 74LVC Tri-State Unidirectional SC-70-5 Buffers, Drivers, Receivers, Transceivers ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C88039",
+   "library_type": "expand",
+   "model": "SN74LVC1G126DCKR",
+   "package": "SC-70-5",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.0783
+    ],
+    [
+     100,
+     299,
+     0.0632
+    ],
+    [
+     300,
+     2999,
+     0.0557
+    ],
+    [
+     3000,
+     5999,
+     0.0472
+    ],
+    [
+     6000,
+     8999,
+     0.0426
+    ],
+    [
+     9000,
+     -1,
+     0.0403
+    ]
+   ],
+   "stock": 31735,
+   "unit_price_q5": 0.0783
+  },
+  "C9010": {
+   "brand": "YXC Crystal Oscillators",
+   "description": "-40\u2103~+85\u2103 15pF 40MHz 40\u03a9 Crystal Oscillator \u00b110ppm \u00b120ppm SMD3225-4P Crystals ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C9010",
+   "library_type": "expand",
+   "model": "X322540MPB4SI",
+   "package": "SMD3225-4P",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1071
+    ],
+    [
+     50,
+     149,
+     0.0849
+    ],
+    [
+     150,
+     499,
+     0.0736
+    ],
+    [
+     500,
+     2999,
+     0.0642
+    ],
+    [
+     3000,
+     5999,
+     0.0547
+    ],
+    [
+     6000,
+     -1,
+     0.0524
+    ]
+   ],
+   "stock": 34456,
+   "unit_price_q5": 0.1071
+  },
+  "C96028": {
+   "brand": "Texas Instruments",
+   "description": "-40\u2103~+125\u2103@(Tj) 1 1.4uA 150mA 190uVrms 245mV@(50mA) 30V 5V 80dB@(10Hz) Fixed Positive Under Voltage Lockout\u3001Over Current Protection\u3001Over Temperature Protection\u3001Enable SOT-23-5 Voltage Regulators - Linear, Low Drop Out (LDO) Regulators ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C96028",
+   "library_type": "expand",
+   "model": "TPS70950DBVR",
+   "package": "SOT-23-5",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.6138
+    ],
+    [
+     10,
+     29,
+     0.4957
+    ],
+    [
+     30,
+     99,
+     0.4366
+    ],
+    [
+     100,
+     499,
+     0.3775
+    ],
+    [
+     500,
+     999,
+     0.3414
+    ],
+    [
+     1000,
+     -1,
+     0.3234
+    ]
+   ],
+   "stock": 11007,
+   "unit_price_q5": 0.6138
+  },
+  "C97640": {
+   "brand": "Nexperia",
+   "description": "-55\u2103~+150\u2103 12A@8/20us 130W@8/20us 14V 35pF 5.5V 5V 5nA Bidirectional ESD IEC 61000-4-2\u3001IEC 61000-4-5 Single-channel SC-79 ESD and Surge Protection (TVS/ESD) ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C97640",
+   "library_type": "expand",
+   "model": "PESD5V0S1BB,115",
+   "package": "SC-79",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1089
+    ],
+    [
+     50,
+     149,
+     0.0862
+    ],
+    [
+     150,
+     499,
+     0.0749
+    ],
+    [
+     500,
+     2999,
+     0.0664
+    ],
+    [
+     3000,
+     5999,
+     0.0596
+    ],
+    [
+     6000,
+     -1,
+     0.0562
+    ]
+   ],
+   "stock": 10697,
+   "unit_price_q5": 0.1089
+  },
+  "C9865": {
+   "brand": "Texas Instruments",
+   "description": "-40\u2103~+150\u2103@(TJ) 1 110uA 3.5V~28V 3A 570kHz 800mV~25V Adjustable Buck Buck Built-in No SOIC-8 DC-DC Converters ROHS",
+   "est_feeder_fee_usd": 0.0,
+   "feeder_class": "Preferred",
+   "lcsc": "C9865",
+   "library_type": "expand",
+   "model": "TPS54331DR",
+   "package": "SOIC-8",
+   "preferred": true,
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.284
+    ],
+    [
+     50,
+     149,
+     0.217
+    ],
+    [
+     150,
+     499,
+     0.1843
+    ],
+    [
+     500,
+     2499,
+     0.1553
+    ],
+    [
+     2500,
+     4999,
+     0.1473
+    ],
+    [
+     5000,
+     -1,
+     0.1425
+    ]
+   ],
+   "stock": 384523,
+   "unit_price_q5": 0.284
+  },
+  "C99563": {
+   "brand": "Littelfuse",
+   "description": "-40\u2103~+85\u2103 1.5A 100A 16V 200ms 290m\u03a9 600mW 750mA 90m\u03a9 1206 Resettable Fuses ROHS",
+   "est_feeder_fee_usd": 3.41,
+   "feeder_class": "Extended",
+   "lcsc": "C99563",
+   "library_type": "expand",
+   "model": "1206L075THYR",
+   "package": "1206",
+   "preferred": false,
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.0539
+    ],
+    [
+     100,
+     299,
+     0.0432
+    ],
+    [
+     300,
+     999,
+     0.0378
+    ],
+    [
+     1000,
+     3999,
+     0.0339
+    ],
+    [
+     4000,
+     7999,
+     0.0306
+    ],
+    [
+     8000,
+     -1,
+     0.0289
+    ]
+   ],
+   "stock": 8783,
+   "unit_price_q5": 0.0539
+  }
+ }
+}

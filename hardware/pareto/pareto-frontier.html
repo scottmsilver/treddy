@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Treddy Coupler — Cost vs. Length Pareto Frontier</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #131a26;
+    --panel-2: #192233;
+    --border: #273248;
+    --text: #e6edf7;
+    --muted: #93a3bc;
+    --econ: #10b981;
+    --std4: #f59e0b;
+    --sixl: #a78bfa;
+    --anchor: #94a3b8;
+    --frontier: #38bdf8;
+    --danger: #f87171;
+    --live: #22d3ee;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  header {
+    padding: 18px 24px 12px;
+    border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, #111827 0%, var(--bg) 100%);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 14px;
+  }
+  h1 { margin: 0 0 4px; font-size: 20px; letter-spacing: -0.01em; }
+  .subtitle { color: var(--muted); font-size: 13px; }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+  }
+  .pill-group {
+    display: inline-flex;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 3px;
+    gap: 3px;
+  }
+  .pill {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  .pill.active {
+    background: #1e293b;
+    color: #fff;
+    box-shadow: inset 0 0 0 1px var(--frontier);
+  }
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+    padding: 14px 24px 0;
+  }
+  .kpi {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .kpi-val { font-size: 20px; font-weight: 700; margin-top: 2px; }
+  .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr);
+    gap: 16px;
+    padding: 16px 24px 24px;
+  }
+  @media (max-width: 1080px) {
+    .layout { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .card h2 { margin: 0 0 10px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  svg#chart { width: 100%; height: auto; display: block; user-select: none; }
+  .pt { cursor: pointer; transition: transform 0.12s; }
+  .pt:hover { filter: brightness(1.25); }
+  .inspector-empty { color: var(--muted); font-size: 13px; padding: 20px 0; text-align: center; }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: #1f2937;
+    color: var(--text);
+    border: 1px solid var(--border);
+  }
+  .badge.econ { color: var(--econ); border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.12); }
+  .badge.std { color: var(--std4); border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); }
+  .badge.sixl { color: var(--sixl); border-color: rgba(167, 139, 250, 0.45); background: rgba(167, 139, 250, 0.12); }
+  .badge.live { color: var(--live); border-color: rgba(34, 211, 238, 0.5); background: rgba(34, 211, 238, 0.12); }
+  .grid-kv {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px 12px;
+    font-size: 12.5px;
+    margin: 10px 0;
+  }
+  .grid-kv .k { color: var(--muted); }
+  .grid-kv .v { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+  .bar-row { margin: 6px 0; font-size: 12px; }
+  .bar-top { display: flex; justify-content: space-between; margin-bottom: 2px; }
+  .bar-track { height: 7px; background: #0f172a; border-radius: 4px; overflow: hidden; border: 1px solid var(--border); }
+  .bar-fill { height: 100%; background: var(--econ); }
+  .cliff-box {
+    margin-top: 10px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: rgba(248, 113, 113, 0.08);
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    font-size: 12px;
+  }
+  .live-box {
+    margin-top: 10px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: rgba(34, 211, 238, 0.08);
+    border: 1px solid rgba(34, 211, 238, 0.38);
+    font-size: 12px;
+  }
+  .table-wrap { overflow-x: auto; margin-top: 16px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: left; font-variant-numeric: tabular-nums; }
+  th { color: var(--muted); font-weight: 600; background: var(--panel-2); position: sticky; top: 0; }
+  tr.clickable { cursor: pointer; }
+  tr.clickable:hover { background: #1c2536; }
+  tr.selected-row { background: rgba(56, 189, 248, 0.14); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+  .walls-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 12px;
+    margin-top: 14px;
+  }
+  .wall-card {
+    background: var(--panel-2);
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    border-radius: 9px;
+    padding: 11px 13px;
+    font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Treddy Coupler — Cost vs. Length Pareto Frontier</h1>
+    <div class="subtitle">21 DRC-clean KiCad designs (0 violations, 0 unconnected, IPC-2221B verified) across 16.2 / 18.2 / 21.5 mm widths · Live JLCPCB qty=5 validated</div>
+  </div>
+  <div class="controls">
+    <div class="pill-group" role="group" aria-label="Order quantity">
+      <button class="pill active" data-qty="qty_5">Qty 5 (Primary)</button>
+      <button class="pill" data-qty="qty_20">Qty 20</button>
+    </div>
+    <div class="pill-group" role="group" aria-label="Width filter">
+      <button class="pill active" data-width="all">All Widths</button>
+      <button class="pill" data-width="16.2">16.2 mm</button>
+      <button class="pill" data-width="18.2">18.2 mm</button>
+      <button class="pill" data-width="21.5">21.5 mm</button>
+    </div>
+  </div>
+</header>
+
+<section class="kpi-strip" id="kpis"></section>
+
+<div class="layout">
+  <div class="card">
+    <h2>
+      <span>Board Length vs. Total Order Cost</span>
+      <span class="subtitle" id="chart-sub">Click any point to inspect</span>
+    </h2>
+    <div class="legend">
+      <span class="legend-item"><span class="dot" style="background:var(--econ)"></span>4L Economic (1-Side)</span>
+      <span class="legend-item"><span class="dot" style="background:var(--std4)"></span>4L Standard</span>
+      <span class="legend-item"><span class="dot" style="background:var(--sixl)"></span>6L POFV Standard</span>
+      <span class="legend-item"><span class="dot" style="background:var(--anchor)"></span>Historical Baseline</span>
+      <span class="legend-item"><span class="dot" style="background:var(--frontier)"></span>Pareto Frontier</span>
+      <span class="legend-item"><span class="dot" style="background:var(--live)"></span>Live Quoted</span>
+    </div>
+    <svg id="chart" viewBox="0 0 820 450" aria-label="Pareto scatter chart"></svg>
+  </div>
+
+  <div class="card" id="inspector">
+    <h2><span>Design Inspector</span><span class="badge" id="insp-badge">Select a point</span></h2>
+    <div id="insp-body" class="inspector-empty">Click any node in the scatter plot or table row.</div>
+  </div>
+</div>
+
+<div style="padding: 0 24px 28px;">
+  <div class="card">
+    <h2><span>All Verified Designs &amp; Historical Baselines</span><span class="subtitle" id="tbl-count"></span></h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Design</th>
+            <th>Size (mm)</th>
+            <th>Stack</th>
+            <th>PCBA Tier</th>
+            <th>Model Cost</th>
+            <th>Per Board</th>
+            <th>Live JLCPCB</th>
+            <th>+8V_RAW / GND Rise</th>
+            <th>Failure Cliff (L - 2 mm)</th>
+          </tr>
+        </thead>
+        <tbody id="tbl-body"></tbody>
+      </table>
+    </div>
+    <div class="walls-grid">
+      <div class="wall-card">
+        <strong>Wall 1 — <span class="mono">econ_wroom</span> (`ESP32-S3-WROOM-1U-N8`)</strong><br>
+        Pack min: 86.0 × 21.5 mm (`NO_PASS` up to 124.0 mm). KiCad footprint <span class="mono">ESP32-S3-WROOM-1U</span> embeds 12 internal 0.20 mm thermal drills (`drill_out_of_range=12`) below JLCPCB's 0.30 mm 4L floor, plus WROOM-1U forces Standard PCBA anyway.
+      </div>
+      <div class="wall-card">
+        <strong>Wall 2 — <span class="mono">qfn_c3_ssr</span> (`ESP32-C3FH4` QFN-32)</strong><br>
+        Pack min: 62.0 / 74.0 / 82.0 mm (`NO_PASS`: `unrouted: GND`). 3.6 × 3.6 mm thermal belly pad (<span class="mono">U1.33</span>) is boxed in by 0.5 mm perimeter pins on all 4 corners, blocking lateral GND escape under 4L strict no-via-in-pad rules.
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const SWEEP_DATA = {"generated_at": "2026-12-01T16:38:10Z", "count_total": 25, "count_pass": 21, "results": [{"variant": "econ_wroom", "width": 21.5, "pack_min": 86.0, "status": "NO_PASS", "min_pass_length": null, "cliff": {"board_l": 124.0, "status": "FAIL_DRC", "fail_reason": "clearance=1, drill_out_of_range=12, shorting_items=1, solder_mask_bridge=1"}, "evals": 7, "elapsed_s": 310.55}, {"variant": "qfn_c3_ssr", "width": 16.2, "pack_min": 82.0, "status": "NO_PASS", "min_pass_length": null, "cliff": {"board_l": 124.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: GND (QFN-32 3.6x3.6mm U1.33 thermal EP sealed under 4L no-via-in-pad)"}, "evals": 7, "elapsed_s": 294.37}, {"variant": "qfn_c3_ssr", "width": 18.2, "pack_min": 74.0, "status": "NO_PASS", "min_pass_length": null, "cliff": {"board_l": 124.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: GND (QFN-32 3.6x3.6mm U1.33 thermal EP sealed under 4L no-via-in-pad)"}, "evals": 7, "elapsed_s": 294.37}, {"variant": "qfn_c3_ssr", "width": 21.5, "pack_min": 62.0, "status": "NO_PASS", "min_pass_length": null, "cliff": {"board_l": 98.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: GND (QFN-32 3.6x3.6mm U1.33 thermal EP sealed under 4L no-via-in-pad)"}, "evals": 1, "elapsed_s": 294.37}, {"id": "qfn_s3_W16.2_L108.0", "variant": "qfn_s3", "title": "4L 1-Side ESP32-S3FN8 QFN + G6K + Basic BOM (Recessed)", "layers": 4, "sides": "F", "pofv": false, "width": 16.2, "pack_min": 94.0, "min_pass_length": 108.0, "area_mm2": 1749.6, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.34, "thermal_gnd_c": 2.47, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.706, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_W16.2_L108.0/board.kicad_pcb", "cliff": {"board_l": 106.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"}, "cost": {"pcba_tier": "Economic", "extended_count": 18, "qty_5": {"total_usd": 153.33, "per_board_usd": 30.67, "bare_pcb_usd": 31.29, "pcba_total_usd": 122.04, "bom_parts_usd": 53.01, "feeder_loading_fee_usd": 55.62}, "qty_20": {"total_usd": 293.29, "per_board_usd": 14.66, "bare_pcb_usd": 34.58, "pcba_total_usd": 258.71, "bom_parts_usd": 182.08, "feeder_loading_fee_usd": 55.62}}, "evals": 0, "elapsed_s": 213.53}, {"id": "qfn_s3_W18.2_L102.0", "variant": "qfn_s3", "title": "4L 1-Side ESP32-S3FN8 QFN + G6K + Basic BOM (Recessed)", "layers": 4, "sides": "F", "pofv": false, "width": 18.2, "pack_min": 86.0, "min_pass_length": 102.0, "area_mm2": 1856.4, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.37, "thermal_gnd_c": 2.13, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.665, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_W18.2_L102.0/board.kicad_pcb", "cliff": {"board_l": 100.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"}, "cost": {"pcba_tier": "Economic", "extended_count": 18, "qty_5": {"total_usd": 153.4, "per_board_usd": 30.68, "bare_pcb_usd": 31.36, "pcba_total_usd": 122.04, "bom_parts_usd": 53.01, "feeder_loading_fee_usd": 55.62}, "qty_20": {"total_usd": 293.56, "per_board_usd": 14.68, "bare_pcb_usd": 34.85, "pcba_total_usd": 258.71, "bom_parts_usd": 182.08, "feeder_loading_fee_usd": 55.62}}, "evals": 0, "elapsed_s": 207.85}, {"id": "qfn_s3_W21.5_L80.0", "variant": "qfn_s3", "title": "4L 1-Side ESP32-S3FN8 QFN + G6K + Basic BOM (Recessed)", "layers": 4, "sides": "F", "pofv": false, "width": 21.5, "pack_min": 70.0, "min_pass_length": 80.0, "area_mm2": 1720.0, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.38, "thermal_gnd_c": 1.57, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.718, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_W21.5_L80.0/board.kicad_pcb", "cliff": {"board_l": 78.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"}, "cost": {"pcba_tier": "Economic", "extended_count": 18, "qty_5": {"total_usd": 135.14, "per_board_usd": 27.03, "bare_pcb_usd": 13.1, "pcba_total_usd": 122.04, "bom_parts_usd": 53.01, "feeder_loading_fee_usd": 55.62}, "qty_20": {"total_usd": 293.22, "per_board_usd": 14.66, "bare_pcb_usd": 34.51, "pcba_total_usd": 258.71, "bom_parts_usd": 182.08, "feeder_loading_fee_usd": 55.62}}, "evals": 0, "elapsed_s": 232.05}, {"id": "qfn_s3_hfd_W16.2_L108.0", "variant": "qfn_s3_hfd", "title": "4L 1-Side ESP32-S3FN8 QFN + Slim HFD4 + Basic BOM", "layers": 4, "sides": "F", "pofv": false, "width": 16.2, "pack_min": 92.0, "min_pass_length": 108.0, "area_mm2": 1749.6, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.38, "thermal_gnd_c": 3.04, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.69, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_hfd_W16.2_L108.0/board.kicad_pcb", "cliff": {"board_l": 106.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"}, "cost": {"pcba_tier": "Economic", "extended_count": 18, "qty_5": {"total_usd": 155.68, "per_board_usd": 31.14, "bare_pcb_usd": 31.29, "pcba_total_usd": 124.39, "bom_parts_usd": 55.36, "feeder_loading_fee_usd": 55.62}, "qty_20": {"total_usd": 302.45, "per_board_usd": 15.12, "bare_pcb_usd": 34.58, "pcba_total_usd": 267.87, "bom_parts_usd": 191.24, "feeder_loading_fee_usd": 55.62}}, "evals": 0, "elapsed_s": 238.72}, {"id": "qfn_s3_hfd_W18.2_L104.0", "variant": "qfn_s3_hfd", "title": "4L 1-Side ESP32-S3FN8 QFN + Slim HFD4 + Basic BOM", "layers": 4, "sides": "F", "pofv": false, "width": 18.2, "pack_min": 84.0, "min_pass_length": 104.0, "area_mm2": 1892.8, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.32, "thermal_gnd_c": 1.85, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.638, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_hfd_W18.2_L104.0/board.kicad_pcb", "cliff": {"board_l": 102.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"}, "cost": {"pcba_tier": "Economic", "extended_count": 18, "qty_5": {"total_usd": 155.77, "per_board_usd": 31.15, "bare_pcb_usd": 31.38, "pcba_total_usd": 124.39, "bom_parts_usd": 55.36, "feeder_loading_fee_usd": 55.62}, "qty_20": {"total_usd": 302.81, "per_board_usd": 15.14, "bare_pcb_usd": 34.94, "pcba_total_usd": 267.87, "bom_parts_usd": 191.24, "feeder_loading_fee_usd": 55.62}}, "evals": 0, "elapsed_s": 207.97}, {"id": "qfn_s3_hfd_W21.5_L76.0", "variant": "qfn_s3_hfd", "title": "4L 1-Side ESP32-S3FN8 QFN + Slim HFD4 + Basic BOM", "layers": 4, "sides": "F", "pofv": false, "width": 21.5, "pack_min": 70.0, "min_pass_length": 76.0, "area_mm2": 1634.0, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.38, "thermal_gnd_c": 1.54, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.739, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_hfd_W21.5_L76.0/board.kicad_pcb", "cliff": {"board_l": 74.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"}, "cost": {"pcba_tier": "Economic", "extended_count": 18, "qty_5": {"total_usd": 137.49, "per_board_usd": 27.5, "bare_pcb_usd": 13.1, "pcba_total_usd": 124.39, "bom_parts_usd": 55.36, "feeder_loading_fee_usd": 55.62}, "qty_20": {"total_usd": 302.16, "per_board_usd": 15.11, "bare_pcb_usd": 34.29, "pcba_total_usd": 267.87, "bom_parts_usd": 191.24, "feeder_loading_fee_usd": 55.62}}, "evals": 0, "elapsed_s": 190.67}, {"id": "qfn_s3_ssr_W16.2_L84.0", "variant": "qfn_s3_ssr", "title": "4L 1-Side ESP32-S3FN8 QFN + GAQY414S PhotoMOS + Basic BOM (Recessed)", "layers": 4, "sides": "F", "pofv": false, "width": 16.2, "pack_min": 82.0, "min_pass_length": 84.0, "area_mm2": 1360.8, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.39, "thermal_gnd_c": 3.11, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.807, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_W16.2_L84.0/board.kicad_pcb", "cliff": {"board_l": 82.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: BST, EN, TX_ENABLE, USB_DP_R, XTAL_N"}, "cost": {"pcba_tier": "Economic", "extended_count": 17, "qty_5": {"total_usd": 135.69, "per_board_usd": 27.14, "bare_pcb_usd": 13.1, "pcba_total_usd": 122.59, "bom_parts_usd": 56.97, "feeder_loading_fee_usd": 52.53}, "qty_20": {"total_usd": 302.5, "per_board_usd": 15.12, "bare_pcb_usd": 33.61, "pcba_total_usd": 268.89, "bom_parts_usd": 196.53, "feeder_loading_fee_usd": 52.53}}, "evals": 0, "elapsed_s": 106.14}, {"id": "qfn_s3_ssr_W18.2_L84.0", "variant": "qfn_s3_ssr", "title": "4L 1-Side ESP32-S3FN8 QFN + GAQY414S PhotoMOS + Basic BOM (Recessed)", "layers": 4, "sides": "F", "pofv": false, "width": 18.2, "pack_min": 76.0, "min_pass_length": 84.0, "area_mm2": 1528.8, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.38, "thermal_gnd_c": 2.14, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.718, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_W18.2_L84.0/board.kicad_pcb", "cliff": {"board_l": 82.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"}, "cost": {"pcba_tier": "Economic", "extended_count": 17, "qty_5": {"total_usd": 135.69, "per_board_usd": 27.14, "bare_pcb_usd": 13.1, "pcba_total_usd": 122.59, "bom_parts_usd": 56.97, "feeder_loading_fee_usd": 52.53}, "qty_20": {"total_usd": 302.92, "per_board_usd": 15.15, "bare_pcb_usd": 34.03, "pcba_total_usd": 268.89, "bom_parts_usd": 196.53, "feeder_loading_fee_usd": 52.53}}, "evals": 0, "elapsed_s": 200.96}, {"id": "qfn_s3_ssr_W21.5_L72.0", "variant": "qfn_s3_ssr", "title": "4L 1-Side ESP32-S3FN8 QFN + GAQY414S PhotoMOS + Basic BOM (Recessed)", "layers": 4, "sides": "F", "pofv": false, "width": 21.5, "pack_min": 64.0, "min_pass_length": 72.0, "area_mm2": 1548.0, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.38, "thermal_gnd_c": 1.37, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.709, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_W21.5_L72.0/board.kicad_pcb", "cliff": {"board_l": 70.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"}, "cost": {"pcba_tier": "Economic", "extended_count": 17, "qty_5": {"total_usd": 135.69, "per_board_usd": 27.14, "bare_pcb_usd": 13.1, "pcba_total_usd": 122.59, "bom_parts_usd": 56.97, "feeder_loading_fee_usd": 52.53}, "qty_20": {"total_usd": 302.96, "per_board_usd": 15.15, "bare_pcb_usd": 34.07, "pcba_total_usd": 268.89, "bom_parts_usd": 196.53, "feeder_loading_fee_usd": 52.53}}, "evals": 0, "elapsed_s": 190.32}, {"id": "qfn_s3_ssr_6l_W16.2_L42.0", "variant": "qfn_s3_ssr_6l", "title": "6L POFV 2-Side ESP32-S3FN8 + PhotoMOS (Flush)", "layers": 6, "sides": "FB", "pofv": true, "width": 16.2, "pack_min": 42.0, "min_pass_length": 42.0, "area_mm2": 680.4, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 9.81, "thermal_gnd_c": 2.73, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.834, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_6l_W16.2_L42.0/board.kicad_pcb", "cliff": {"board_l": 40.0, "status": "FAIL_PLACE", "fail_reason": "cannot fit J3 USB-C"}, "cost": {"pcba_tier": "Standard", "extended_count": 17, "qty_5": {"total_usd": 313.5, "per_board_usd": 62.7, "bare_pcb_usd": 106.54, "pcba_total_usd": 206.96, "bom_parts_usd": 60.16, "feeder_loading_fee_usd": 66.65}, "qty_20": {"total_usd": 465.26, "per_board_usd": 23.26, "bare_pcb_usd": 107.86, "pcba_total_usd": 357.4, "bom_parts_usd": 199.73, "feeder_loading_fee_usd": 66.65}}, "evals": 0, "elapsed_s": 6.44}, {"id": "qfn_s3_ssr_6l_W18.2_L52.0", "variant": "qfn_s3_ssr_6l", "title": "6L POFV 2-Side ESP32-S3FN8 + PhotoMOS (Flush)", "layers": 6, "sides": "FB", "pofv": true, "width": 18.2, "pack_min": 42.0, "min_pass_length": 52.0, "area_mm2": 946.4, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 8.58, "thermal_gnd_c": 2.47, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.599, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_6l_W18.2_L52.0/board.kicad_pcb", "cliff": {"board_l": 50.0, "status": "FAIL_DRC", "fail_reason": "clearance=2"}, "cost": {"pcba_tier": "Standard", "extended_count": 17, "qty_5": {"total_usd": 313.67, "per_board_usd": 62.73, "bare_pcb_usd": 106.71, "pcba_total_usd": 206.96, "bom_parts_usd": 60.16, "feeder_loading_fee_usd": 66.65}, "qty_20": {"total_usd": 465.95, "per_board_usd": 23.3, "bare_pcb_usd": 108.55, "pcba_total_usd": 357.4, "bom_parts_usd": 199.73, "feeder_loading_fee_usd": 66.65}}, "evals": 0, "elapsed_s": 39.73}, {"id": "qfn_s3_ssr_6l_W21.5_L42.0", "variant": "qfn_s3_ssr_6l", "title": "6L POFV 2-Side ESP32-S3FN8 + PhotoMOS (Flush)", "layers": 6, "sides": "FB", "pofv": true, "width": 21.5, "pack_min": 42.0, "min_pass_length": 42.0, "area_mm2": 903.0, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 6.65, "thermal_gnd_c": 1.3, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.628, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_6l_W21.5_L42.0/board.kicad_pcb", "cliff": {"board_l": 40.0, "status": "FAIL_PLACE", "fail_reason": "cannot fit J3 USB-C"}, "cost": {"pcba_tier": "Standard", "extended_count": 17, "qty_5": {"total_usd": 313.64, "per_board_usd": 62.73, "bare_pcb_usd": 106.68, "pcba_total_usd": 206.96, "bom_parts_usd": 60.16, "feeder_loading_fee_usd": 66.65}, "qty_20": {"total_usd": 465.84, "per_board_usd": 23.29, "bare_pcb_usd": 108.44, "pcba_total_usd": 357.4, "bom_parts_usd": 199.73, "feeder_loading_fee_usd": 66.65}}, "evals": 0, "elapsed_s": 6.03}, {"id": "qfn_s3_ssr_flush_W16.2_L80.0", "variant": "qfn_s3_ssr_flush", "title": "4L 1-Side ESP32-S3FN8 QFN + PhotoMOS + Basic BOM (Flush 1.4mm)", "layers": 4, "sides": "F", "pofv": false, "width": 16.2, "pack_min": 80.0, "min_pass_length": 80.0, "area_mm2": 1296.0, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.04, "thermal_gnd_c": 3.53, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.847, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_flush_W16.2_L80.0/board.kicad_pcb", "cliff": {"board_l": 78.0, "status": "FAIL_PLACE", "fail_reason": "cannot pack C4 (100nF, C_0402_1005Metric) at 78.0x16.2"}, "cost": {"pcba_tier": "Economic", "extended_count": 17, "qty_5": {"total_usd": 135.69, "per_board_usd": 27.14, "bare_pcb_usd": 13.1, "pcba_total_usd": 122.59, "bom_parts_usd": 56.97, "feeder_loading_fee_usd": 52.53}, "qty_20": {"total_usd": 302.33, "per_board_usd": 15.12, "bare_pcb_usd": 33.44, "pcba_total_usd": 268.89, "bom_parts_usd": 196.53, "feeder_loading_fee_usd": 52.53}}, "evals": 0, "elapsed_s": 17.77}, {"id": "qfn_s3_ssr_flush_W18.2_L84.0", "variant": "qfn_s3_ssr_flush", "title": "4L 1-Side ESP32-S3FN8 QFN + PhotoMOS + Basic BOM (Flush 1.4mm)", "layers": 4, "sides": "F", "pofv": false, "width": 18.2, "pack_min": 74.0, "min_pass_length": 84.0, "area_mm2": 1528.8, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.39, "thermal_gnd_c": 2.16, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.718, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_flush_W18.2_L84.0/board.kicad_pcb", "cliff": {"board_l": 82.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: autorouter_no_output: ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | ./kicad/include/properties/property.h(607): assert \"m_choices.GetCount() > 0\" failed in PROPERTY_ENUM(): No enum choices defined | freerouting timed out after 120s"}, "cost": {"pcba_tier": "Economic", "extended_count": 17, "qty_5": {"total_usd": 135.69, "per_board_usd": 27.14, "bare_pcb_usd": 13.1, "pcba_total_usd": 122.59, "bom_parts_usd": 56.97, "feeder_loading_fee_usd": 52.53}, "qty_20": {"total_usd": 302.92, "per_board_usd": 15.15, "bare_pcb_usd": 34.03, "pcba_total_usd": 268.89, "bom_parts_usd": 196.53, "feeder_loading_fee_usd": 52.53}}, "evals": 0, "elapsed_s": 186.76}, {"id": "qfn_s3_ssr_flush_W21.5_L66.0", "variant": "qfn_s3_ssr_flush", "title": "4L 1-Side ESP32-S3FN8 QFN + PhotoMOS + Basic BOM (Flush 1.4mm)", "layers": 4, "sides": "F", "pofv": false, "width": 21.5, "pack_min": 60.0, "min_pass_length": 66.0, "area_mm2": 1419.0, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.35, "thermal_gnd_c": 1.45, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.774, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_flush_W21.5_L66.0/board.kicad_pcb", "cliff": {"board_l": 64.0, "status": "FAIL_DRC", "fail_reason": "clearance=26"}, "cost": {"pcba_tier": "Economic", "extended_count": 17, "qty_5": {"total_usd": 135.69, "per_board_usd": 27.14, "bare_pcb_usd": 13.1, "pcba_total_usd": 122.59, "bom_parts_usd": 56.97, "feeder_loading_fee_usd": 52.53}, "qty_20": {"total_usd": 302.64, "per_board_usd": 15.13, "bare_pcb_usd": 33.75, "pcba_total_usd": 268.89, "bom_parts_usd": 196.53, "feeder_loading_fee_usd": 52.53}}, "evals": 0, "elapsed_s": 57.89}, {"id": "rev_i_2side_W18.2_L84.0", "variant": "rev_i_2side", "title": "4L 2-Side MINI-1U + G6K + Basic BOM (Flush)", "layers": 4, "sides": "FB", "pofv": false, "width": 18.2, "pack_min": 60.0, "min_pass_length": 84.0, "area_mm2": 1528.8, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.38, "thermal_gnd_c": 1.78, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.543, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_2side_W18.2_L84.0/board.kicad_pcb", "cliff": {"board_l": 82.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: +8V_RAW, CONS6, OV_SENSE, PIN5_SAFETY"}, "cost": {"pcba_tier": "Standard", "extended_count": 15, "qty_5": {"total_usd": 222.96, "per_board_usd": 44.59, "bare_pcb_usd": 13.2, "pcba_total_usd": 209.76, "bom_parts_usd": 62.57, "feeder_loading_fee_usd": 66.65}, "qty_20": {"total_usd": 401.4, "per_board_usd": 20.07, "bare_pcb_usd": 34.03, "pcba_total_usd": 367.37, "bom_parts_usd": 208.47, "feeder_loading_fee_usd": 66.65}}, "evals": 0, "elapsed_s": 81.84}, {"id": "rev_i_2side_W21.5_L96.0", "variant": "rev_i_2side", "title": "4L 2-Side MINI-1U + G6K + Basic BOM (Flush)", "layers": 4, "sides": "FB", "pofv": false, "width": 21.5, "pack_min": 54.0, "min_pass_length": 96.0, "area_mm2": 2064.0, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.04, "thermal_gnd_c": 1.27, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.413, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_2side_W21.5_L96.0/board.kicad_pcb", "cliff": {"board_l": 94.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: K1_NC_FB"}, "cost": {"pcba_tier": "Standard", "extended_count": 15, "qty_5": {"total_usd": 222.96, "per_board_usd": 44.59, "bare_pcb_usd": 13.2, "pcba_total_usd": 209.76, "bom_parts_usd": 62.57, "feeder_loading_fee_usd": 66.65}, "qty_20": {"total_usd": 402.74, "per_board_usd": 20.14, "bare_pcb_usd": 35.37, "pcba_total_usd": 367.37, "bom_parts_usd": 208.47, "feeder_loading_fee_usd": 66.65}}, "evals": 0, "elapsed_s": 125.19}, {"id": "rev_i_maxbasic_W18.2_L104.0", "variant": "rev_i_maxbasic", "title": "Rev I Max-Basic (4L 1-Side MINI-1U + Basic Swaps, Recessed)", "layers": 4, "sides": "F", "pofv": false, "width": 18.2, "pack_min": 94.0, "min_pass_length": 104.0, "area_mm2": 1892.8, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.36, "thermal_gnd_c": 1.76, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.735, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_maxbasic_W18.2_L104.0/board.kicad_pcb", "cliff": {"board_l": 102.0, "status": "FAIL_DRC", "fail_reason": "clearance=2"}, "cost": {"pcba_tier": "Standard", "extended_count": 15, "qty_5": {"total_usd": 207.12, "per_board_usd": 41.42, "bare_pcb_usd": 31.38, "pcba_total_usd": 175.74, "bom_parts_usd": 62.57, "feeder_loading_fee_usd": 66.65}, "qty_20": {"total_usd": 368.29, "per_board_usd": 18.41, "bare_pcb_usd": 34.94, "pcba_total_usd": 333.35, "bom_parts_usd": 208.47, "feeder_loading_fee_usd": 66.65}}, "evals": 0, "elapsed_s": 57.03}, {"id": "rev_i_maxbasic_W21.5_L90.0", "variant": "rev_i_maxbasic", "title": "Rev I Max-Basic (4L 1-Side MINI-1U + Basic Swaps, Recessed)", "layers": 4, "sides": "F", "pofv": false, "width": 21.5, "pack_min": 78.0, "min_pass_length": 90.0, "area_mm2": 1935.0, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.37, "thermal_gnd_c": 1.25, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.719, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_maxbasic_W21.5_L90.0/board.kicad_pcb", "cliff": {"board_l": 88.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: BST, Q1_B, TREAD_OK, TREAD_OK_MCU"}, "cost": {"pcba_tier": "Standard", "extended_count": 15, "qty_5": {"total_usd": 188.94, "per_board_usd": 37.79, "bare_pcb_usd": 13.2, "pcba_total_usd": 175.74, "bom_parts_usd": 62.57, "feeder_loading_fee_usd": 66.65}, "qty_20": {"total_usd": 368.39, "per_board_usd": 18.42, "bare_pcb_usd": 35.04, "pcba_total_usd": 333.35, "bom_parts_usd": 208.47, "feeder_loading_fee_usd": 66.65}}, "evals": 0, "elapsed_s": 70.17}, {"id": "rev_i_std_W18.2_L106.0", "variant": "rev_i_std", "title": "Rev I Baseline (4L 1-Side MINI-1U + G6K, Recessed)", "layers": 4, "sides": "F", "pofv": false, "width": 18.2, "pack_min": 90.0, "min_pass_length": 106.0, "area_mm2": 1929.2, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.36, "thermal_gnd_c": 1.76, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.681, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_std_W18.2_L106.0/board.kicad_pcb", "cliff": {"board_l": 104.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: +3V3, EN, ESP_TX, GND, IO0, K1_NO_FB"}, "cost": {"pcba_tier": "Standard", "extended_count": 20, "qty_5": {"total_usd": 214.5, "per_board_usd": 42.9, "bare_pcb_usd": 31.41, "pcba_total_usd": 183.09, "bom_parts_usd": 68.2, "feeder_loading_fee_usd": 68.2}, "qty_20": {"total_usd": 390.12, "per_board_usd": 19.51, "bare_pcb_usd": 35.03, "pcba_total_usd": 355.09, "bom_parts_usd": 227.98, "feeder_loading_fee_usd": 68.2}}, "evals": 0, "elapsed_s": 120.84}, {"id": "rev_i_std_W21.5_L78.0", "variant": "rev_i_std", "title": "Rev I Baseline (4L 1-Side MINI-1U + G6K, Recessed)", "layers": 4, "sides": "F", "pofv": false, "width": 21.5, "pack_min": 74.0, "min_pass_length": 78.0, "area_mm2": 1677.0, "status": "PASS", "drc_violations": 0, "drc_unconnected": 0, "thermal_raw_c": 2.25, "thermal_gnd_c": 1.39, "thermal_via_1a_c": 2.2, "thermal_via_2a_c": 10.61, "utilization": 0.784, "stage_times_s": {}, "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_std_W21.5_L78.0/board.kicad_pcb", "cliff": {"board_l": 76.0, "status": "FAIL_ROUTE", "fail_reason": "unrouted: +3V3, BST, STATUS_LED, UV_SENSE, VIN"}, "cost": {"pcba_tier": "Standard", "extended_count": 20, "qty_5": {"total_usd": 196.29, "per_board_usd": 39.26, "bare_pcb_usd": 13.2, "pcba_total_usd": 183.09, "bom_parts_usd": 68.2, "feeder_loading_fee_usd": 68.2}, "qty_20": {"total_usd": 389.49, "per_board_usd": 19.47, "bare_pcb_usd": 34.4, "pcba_total_usd": 355.09, "bom_parts_usd": 227.98, "feeder_loading_fee_usd": 68.2}}, "evals": 0, "elapsed_s": 97.53}], "pareto": {"qty_5": [{"id": "qfn_s3_ssr_6l_W16.2_L42.0", "variant": "qfn_s3_ssr_6l", "length": 42.0, "width": 16.2, "layers": 6, "sides": "FB", "pcba_tier": "Standard", "total_usd": 313.5, "per_board_usd": 62.7}, {"id": "qfn_s3_ssr_flush_W21.5_L66.0", "variant": "qfn_s3_ssr_flush", "length": 66.0, "width": 21.5, "layers": 4, "sides": "F", "pcba_tier": "Economic", "total_usd": 135.69, "per_board_usd": 27.14}, {"id": "qfn_s3_W21.5_L80.0", "variant": "qfn_s3", "length": 80.0, "width": 21.5, "layers": 4, "sides": "F", "pcba_tier": "Economic", "total_usd": 135.14, "per_board_usd": 27.03}], "qty_20": [{"id": "qfn_s3_ssr_6l_W16.2_L42.0", "variant": "qfn_s3_ssr_6l", "length": 42.0, "width": 16.2, "layers": 6, "sides": "FB", "pcba_tier": "Standard", "total_usd": 465.26, "per_board_usd": 23.26}, {"id": "qfn_s3_ssr_flush_W21.5_L66.0", "variant": "qfn_s3_ssr_flush", "length": 66.0, "width": 21.5, "layers": 4, "sides": "F", "pcba_tier": "Economic", "total_usd": 302.64, "per_board_usd": 15.13}, {"id": "qfn_s3_hfd_W21.5_L76.0", "variant": "qfn_s3_hfd", "length": 76.0, "width": 21.5, "layers": 4, "sides": "F", "pcba_tier": "Economic", "total_usd": 302.16, "per_board_usd": 15.11}, {"id": "qfn_s3_W21.5_L80.0", "variant": "qfn_s3", "length": 80.0, "width": 21.5, "layers": 4, "sides": "F", "pcba_tier": "Economic", "total_usd": 293.22, "per_board_usd": 14.66}]}};
+const LIVE_DATA = {"quotes": {"qfn_s3_ssr_flush_W21.5_L66.0": {"live_total_usd": 132.25, "model_estimate_qty5_usd": 135.69, "delta_live_minus_model_usd": -3.44, "parts_confirmed": 43, "parts_detected": 43, "charges": {"PCB Price": 13.0, "Via Covering": 0.0, "Special Offer": 8.0, "Surface Finish": 5.0, "Economic PCBA Price": 119.25, "Setup Fee": 8.24, "Stencil": 1.55, "Panel": 0.0, "Large Size": 0.0, "Components(43 items)": 56.61, "Extended components fee": 49.44, "SMT Assembly": 2.5, "Nitrogen reflow soldering": 0.91, "3 days": 0.0, "3 - 4 days": 0.0, "Total Price": 132.25}}, "qfn_s3_ssr_6l_W16.2_L42.0": {"live_total_usd": 285.67, "model_estimate_qty5_usd": 313.5, "delta_live_minus_model_usd": -27.83, "parts_confirmed": 43, "parts_detected": 43, "charges": {"PCB Price": 87.01, "Via Covering": 0.0, "Special Offer": 32.0, "Surface Finish": 17.2, "Material Type": 3.43, "ENIG Area Surcharge": 0.36, "4-Wire Kelvin Test": 16.87, "Min via hole size/diameter": 17.15, "Standard PCBA Price": 198.66, "Setup Fee": 51.5, "Stencil": 16.54, "Panel": 0.0, "Large Size": 0.0, "Components(43 items)": 59.83, "Feeders Loading fee": 66.65, "SMT Assembly": 3.64, "Packaging fee": 0.5, "7-8 days": 0.0, "3 - 4 days": 0.0, "2 - 3 days": 49.63, "Total Price": 285.67}}}};
+
+const ANCHORS = [
+  {
+    id: "TreddyH_baseline",
+    variant: "TreddyH (Rev H Panel)",
+    title: "Historical 6L POFV 2x3 Panel (12 boards assembled, Green)",
+    min_pass_length: 45.2,
+    width: 16.2,
+    layers: 6,
+    sides: "FB",
+    is_anchor: true,
+    thermal_raw_c: 5.9,
+    thermal_gnd_c: 2.7,
+    thermal_via_1a_c: 2.2,
+    thermal_via_2a_c: 10.61,
+    cliff: { board_l: 43.2, status: "ANCHOR", fail_reason: "Hand-routed 6L POFV historical reference" },
+    cost: {
+      pcba_tier: "Standard",
+      extended_count: 19,
+      qty_5: { total_usd: 411.49, per_board_usd: 34.29, bare_pcb_usd: 158.0, pcba_total_usd: 253.49, bom_parts_usd: 68.0, feeder_loading_fee_usd: 71.3, note: "2x3 panel q=12 anchor" },
+      qty_20: { total_usd: 540.0, per_board_usd: 27.0, bare_pcb_usd: 165.0, pcba_total_usd: 375.0, bom_parts_usd: 120.0, feeder_loading_fee_usd: 71.3, note: "Reference scale" }
+    }
+  },
+  {
+    id: "TreddyI_baseline",
+    variant: "TreddyI (Rev I)",
+    title: "Historical 4L Standard 1-Side Baseline (ESP32-S3-MINI-1U + G6K)",
+    min_pass_length: 90.0,
+    width: 18.2,
+    layers: 4,
+    sides: "F",
+    is_anchor: true,
+    thermal_raw_c: 4.9,
+    thermal_gnd_c: 1.4,
+    thermal_via_1a_c: 2.2,
+    thermal_via_2a_c: 10.61,
+    cliff: { board_l: 88.0, status: "ANCHOR", fail_reason: "Historical 4L hand-routed reference" },
+    cost: {
+      pcba_tier: "Standard",
+      extended_count: 20,
+      qty_5: { total_usd: 196.16, per_board_usd: 39.23, bare_pcb_usd: 13.2, pcba_total_usd: 182.96, bom_parts_usd: 68.2, feeder_loading_fee_usd: 68.2 },
+      qty_20: { total_usd: 389.39, per_board_usd: 19.47, bare_pcb_usd: 34.0, pcba_total_usd: 355.39, bom_parts_usd: 195.0, feeder_loading_fee_usd: 68.2 }
+    }
+  }
+];
+
+let state = { qty: "qty_5", width: "all", selectedId: "qfn_s3_ssr_flush_W21.5_L66.0" };
+
+function computeFrontier(rows, qtyKey) {
+  const sorted = [...rows].sort((a, b) => a.min_pass_length - b.min_pass_length || a.cost[qtyKey].total_usd - b.cost[qtyKey].total_usd);
+  const front = [];
+  let best = Infinity;
+  for (const r of sorted) {
+    const c = r.cost[qtyKey].total_usd;
+    if (c < best - 1e-6) {
+      front.push(r);
+      best = c;
+    }
+  }
+  return front;
+}
+
+function pointColor(r) {
+  if (r.is_anchor) return "var(--anchor)";
+  if (r.layers === 6) return "var(--sixl)";
+  if (r.cost.pcba_tier === "Economic") return "var(--econ)";
+  return "var(--std4)";
+}
+
+function renderKPIs(filtered, frontier) {
+  const q = state.qty;
+  const shortest = frontier[0];
+  const cheapest = frontier[frontier.length - 1];
+  const econ4 = filtered.filter(r => !r.is_anchor && r.layers === 4 && r.cost.pcba_tier === "Economic")
+    .sort((a, b) => a.min_pass_length - b.min_pass_length)[0];
+  const cards = [
+    {
+      label: q === "qty_5" ? "Best 4L Economic (Qty 5)" : "Best 4L Economic (Qty 20)",
+      val: econ4 ? `$${econ4.cost[q].total_usd.toFixed(2)}` : "—",
+      sub: econ4 ? `${econ4.min_pass_length} × ${econ4.width} mm (${econ4.variant}) · ${(LIVE_DATA.quotes[econ4.id] ? "Live: $" + LIVE_DATA.quotes[econ4.id].live_total_usd.toFixed(2) : "$" + econ4.cost[q].per_board_usd.toFixed(2) + "/bd")}` : "None in slice"
+    },
+    {
+      label: "Shortest Overall (6L POFV)",
+      val: shortest ? `${shortest.min_pass_length} × ${shortest.width} mm` : "—",
+      sub: shortest ? `$${shortest.cost[q].total_usd.toFixed(2)} model` + (LIVE_DATA.quotes[shortest.id] ? ` · Live Qty-5: $${LIVE_DATA.quotes[shortest.id].live_total_usd.toFixed(2)}` : "") : ""
+    },
+    {
+      label: "Lowest Total Cost",
+      val: cheapest ? `$${cheapest.cost[q].total_usd.toFixed(2)}` : "—",
+      sub: cheapest ? `${cheapest.min_pass_length} × ${cheapest.width} mm (${cheapest.variant})` : ""
+    },
+    {
+      label: "Verified Pass Count",
+      val: `${filtered.length} / 21`,
+      sub: `${frontier.length} non-dominated frontier points in view`
+    }
+  ];
+  document.getElementById("kpis").innerHTML = cards.map(c => `
+    <div class="kpi">
+      <div class="kpi-label">${c.label}</div>
+      <div class="kpi-val">${c.val}</div>
+      <div class="kpi-sub">${c.sub}</div>
+    </div>
+  `).join("");
+}
+
+function renderChart(passRows, frontier) {
+  const svg = document.getElementById("chart");
+  const W = 820, H = 450;
+  const pad = { l: 64, r: 28, t: 22, b: 48 };
+  const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+  const q = state.qty;
+  const allPts = [...passRows, ...ANCHORS.filter(a => state.width === "all" || a.width === Number(state.width))];
+  const minX = 38, maxX = 114;
+  const costs = allPts.map(r => r.cost[q].total_usd);
+  const minY = Math.max(0, Math.floor((Math.min(...costs) - 20) / 25) * 25);
+  const maxY = Math.ceil((Math.max(...costs) + 25) / 25) * 25;
+  const sx = x => pad.l + ((x - minX) / (maxX - minX)) * pw;
+  const sy = y => pad.t + ph - ((y - minY) / (maxY - minY)) * ph;
+
+  const out = [];
+  // Gridlines
+  for (let x = 40; x <= 110; x += 10) {
+    const px = sx(x);
+    out.push(`<line x1="${px}" y1="${pad.t}" x2="${px}" y2="${pad.t + ph}" stroke="#1f2937" stroke-width="1"/>`);
+    out.push(`<text x="${px}" y="${H - 18}" fill="#93a3bc" font-size="11" text-anchor="middle">${x}</text>`);
+  }
+  const yStep = (maxY - minY) > 250 ? 50 : 25;
+  for (let y = minY; y <= maxY; y += yStep) {
+    const py = sy(y);
+    out.push(`<line x1="${pad.l}" y1="${py}" x2="${pad.l + pw}" y2="${py}" stroke="#1f2937" stroke-width="1"/>`);
+    out.push(`<text x="${pad.l - 10}" y="${py + 4}" fill="#93a3bc" font-size="11" text-anchor="end">$${y}</text>`);
+  }
+  out.push(`<text x="${pad.l + pw / 2}" y="${H - 3}" fill="#cbd5e1" font-size="12" text-anchor="middle">Board Length (mm) — Fixed J1/J2 RJ45 Jacks</text>`);
+  out.push(`<text x="16" y="${pad.t + ph / 2}" fill="#cbd5e1" font-size="12" text-anchor="middle" transform="rotate(-90 16 ${pad.t + ph / 2})">Total Order Cost (${q === "qty_5" ? "Qty 5" : "Qty 20"}, USD)</text>`);
+
+  // 100mm promo line
+  const x100 = sx(100);
+  out.push(`<line x1="${x100}" y1="${pad.t}" x2="${x100}" y2="${pad.t + ph}" stroke="rgba(248,113,113,0.5)" stroke-dasharray="5 4" stroke-width="1.5"/>`);
+  out.push(`<text x="${x100 + 5}" y="${pad.t + 14}" fill="#fca5a5" font-size="10.5">100 mm promo cutoff (+$17.64)</text>`);
+
+  // Frontier polyline + step guides
+  if (frontier.length > 0) {
+    const pts = frontier.map(r => `${sx(r.min_pass_length)},${sy(r.cost[q].total_usd)}`).join(" ");
+    out.push(`<polyline points="${pts}" fill="none" stroke="var(--frontier)" stroke-width="2.5" stroke-opacity="0.9"/>`);
+  }
+
+  const frontIds = new Set(frontier.map(r => r.id));
+  const orderedPts = [...allPts].sort((a, b) => (frontIds.has(a.id) ? 1 : 0) - (frontIds.has(b.id) ? 1 : 0));
+  for (const r of orderedPts) {
+    const cx = sx(r.min_pass_length), cy = sy(r.cost[q].total_usd);
+    const col = pointColor(r);
+    const isSel = r.id === state.selectedId;
+    const isLive = Boolean(LIVE_DATA.quotes[r.id]);
+    const isFront = frontIds.has(r.id);
+    if (isSel) {
+      out.push(`<circle cx="${cx}" cy="${cy}" r="13" fill="none" stroke="#fff" stroke-width="2"/>`);
+    }
+    if (isLive && q === "qty_5") {
+      out.push(`<circle cx="${cx}" cy="${cy}" r="10.5" fill="none" stroke="var(--live)" stroke-width="1.8" stroke-dasharray="2 2"/>`);
+    }
+    if (r.is_anchor) {
+      out.push(`<g class="pt" data-id="${r.id}"><rect x="${cx - 6}" y="${cy - 6}" width="12" height="12" fill="none" stroke="${col}" stroke-width="2" transform="rotate(45 ${cx} ${cy})"/><text x="${cx + 9}" y="${cy + 3}" fill="#cbd5e1" font-size="10.5">${r.id.replace("_baseline", "")}</text></g>`);
+    } else if (r.layers === 6) {
+      out.push(`<g class="pt" data-id="${r.id}"><polygon points="${cx},${cy - 8} ${cx + 8},${cy} ${cx},${cy + 8} ${cx - 8},${cy}" fill="${col}" stroke="${isFront ? "#fff" : "#0b0f17"}" stroke-width="${isFront ? 1.8 : 1}"/></g>`);
+    } else if (r.cost.pcba_tier === "Standard") {
+      out.push(`<g class="pt" data-id="${r.id}"><polygon points="${cx},${cy - 7.5} ${cx + 7},${cy + 6} ${cx - 7},${cy + 6}" fill="${col}" stroke="#0b0f17" stroke-width="1"/></g>`);
+    } else {
+      out.push(`<g class="pt" data-id="${r.id}"><circle cx="${cx}" cy="${cy}" r="${isFront ? 7 : 5.5}" fill="${col}" stroke="${isFront ? "#fff" : "#0b0f17"}" stroke-width="${isFront ? 1.8 : 1}"/></g>`);
+    }
+    if (isFront) {
+      out.push(`<text x="${cx + 9}" y="${cy - 8}" fill="#e2e8f0" font-size="10.5" font-weight="600">${r.min_pass_length}×${r.width}</text>`);
+    }
+  }
+  svg.innerHTML = out.join("");
+  svg.querySelectorAll(".pt").forEach(el => {
+    el.addEventListener("click", () => {
+      state.selectedId = el.getAttribute("data-id");
+      updateAll();
+    });
+  });
+}
+
+function renderInspector(allAvailable) {
+  const row = allAvailable.find(r => r.id === state.selectedId) || allAvailable[0];
+  if (!row) return;
+  const q = state.qty;
+  const c = row.cost[q];
+  const badge = document.getElementById("insp-badge");
+  badge.className = "badge " + (row.layers === 6 ? "sixl" : (row.cost.pcba_tier === "Economic" ? "econ" : "std"));
+  badge.textContent = row.is_anchor ? "Baseline" : `${row.layers}L ${row.cost.pcba_tier}`;
+
+  const live = LIVE_DATA.quotes[row.id];
+  const rawPct = Math.min(100, (row.thermal_raw_c / 10.0) * 100);
+  const gndPct = Math.min(100, (row.thermal_gnd_c / 10.0) * 100);
+  const viaPct = Math.min(100, (row.thermal_via_2a_c / 20.0) * 100);
+
+  document.getElementById("insp-body").className = "";
+  document.getElementById("insp-body").innerHTML = `
+    <div style="font-size:15px;font-weight:700;margin-bottom:2px;">${row.id}</div>
+    <div class="subtitle" style="margin-bottom:10px;">${row.title}</div>
+    <div class="grid-kv">
+      <span class="k">Dimensions</span><span class="v">${row.min_pass_length.toFixed(1)} × ${row.width.toFixed(1)} mm (${(row.min_pass_length * row.width).toFixed(0)} mm²)</span>
+      <span class="k">Stackup / Assembly</span><span class="v">${row.layers}L · ${row.sides === "FB" ? "2-Side (F+B)" : "1-Side (Top)"}</span>
+      <span class="k">PCBA Tier / Extended</span><span class="v">${row.cost.pcba_tier} (${row.cost.extended_count} ext)</span>
+      <span class="k">${q === "qty_5" ? "Model Total (Qty 5)" : "Model Total (Qty 20)"}</span><span class="v">$${c.total_usd.toFixed(2)} ($${c.per_board_usd.toFixed(2)}/bd)</span>
+      <span class="k">Bare PCB / PCBA</span><span class="v">$${c.bare_pcb_usd.toFixed(2)} / $${c.pcba_total_usd.toFixed(2)}</span>
+      <span class="k">Parts / Feeders</span><span class="v">$${c.bom_parts_usd.toFixed(2)} / $${c.feeder_loading_fee_usd.toFixed(2)}</span>
+    </div>
+    ${live ? `
+      <div class="live-box">
+        <span class="badge live">Live Read-Only JLCPCB Quote (Qty 5)</span>
+        <div class="grid-kv" style="margin:6px 0 0;">
+          <span class="k">Live Total (${live.parts_confirmed}/${live.parts_detected} BOM matched)</span>
+          <span class="v" style="color:var(--live);">$${live.live_total_usd.toFixed(2)} (${live.delta_live_minus_model_usd >= 0 ? "+" : ""}$${live.delta_live_minus_model_usd.toFixed(2)} vs model)</span>
+          <span class="k">Live PCB / PCBA</span>
+          <span class="v">$${(live.charges["PCB Price"] || 0).toFixed(2)} / $${(live.charges["Economic PCBA Price"] || live.charges["Standard PCBA Price"] || 0).toFixed(2)}</span>
+        </div>
+      </div>
+    ` : ""}
+    <div style="margin-top:12px;">
+      <div class="bar-row"><div class="bar-top"><span>+8V_RAW Bus Rise (limit 10°C)</span><span>${row.thermal_raw_c.toFixed(2)}°C</span></div><div class="bar-track"><div class="bar-fill" style="width:${rawPct}%"></div></div></div>
+      <div class="bar-row"><div class="bar-top"><span>GND Plane Rise (limit 10°C)</span><span>${row.thermal_gnd_c.toFixed(2)}°C</span></div><div class="bar-track"><div class="bar-fill" style="width:${gndPct}%"></div></div></div>
+      <div class="bar-row"><div class="bar-top"><span>Via Fault 2A Rise (limit 20°C)</span><span>${row.thermal_via_2a_c.toFixed(2)}°C</span></div><div class="bar-track"><div class="bar-fill" style="width:${viaPct}%"></div></div></div>
+    </div>
+    <div class="cliff-box">
+      <strong>Cliff at ${row.cliff.board_l.toFixed(1)} mm:</strong> ${row.cliff.status}<br>
+      <span style="color:var(--muted)">${row.cliff.fail_reason}</span>
+    </div>
+  `;
+}
+
+function renderTable(allRows, frontier) {
+  const q = state.qty;
+  const frontIds = new Set(frontier.map(r => r.id));
+  const sorted = [...allRows].sort((a, b) => a.cost[q].total_usd - b.cost[q].total_usd || a.min_pass_length - b.min_pass_length);
+  document.getElementById("tbl-count").textContent = `${sorted.length} rows (${q === "qty_5" ? "Qty 5" : "Qty 20"})`;
+  document.getElementById("tbl-body").innerHTML = sorted.map(r => {
+    const live = LIVE_DATA.quotes[r.id];
+    const isFront = frontIds.has(r.id);
+    const tierCls = r.layers === 6 ? "sixl" : (r.cost.pcba_tier === "Economic" ? "econ" : "std");
+    return `
+      <tr class="clickable ${r.id === state.selectedId ? "selected-row" : ""}" data-id="${r.id}">
+        <td class="mono">${r.id}${isFront ? ' <span class="badge live">Pareto</span>' : ""}</td>
+        <td>${r.min_pass_length.toFixed(1)} × ${r.width.toFixed(1)}</td>
+        <td>${r.layers}L ${r.sides}</td>
+        <td><span class="badge ${tierCls}">${r.cost.pcba_tier}</span></td>
+        <td><strong>$${r.cost[q].total_usd.toFixed(2)}</strong></td>
+        <td>$${r.cost[q].per_board_usd.toFixed(2)}</td>
+        <td>${live ? `<strong style="color:var(--live)">$${live.live_total_usd.toFixed(2)}</strong>` : "—"}</td>
+        <td>${r.thermal_raw_c.toFixed(2)}°C / ${r.thermal_gnd_c.toFixed(2)}°C</td>
+        <td>${r.cliff.board_l.toFixed(1)}: ${r.cliff.status}</td>
+      </tr>
+    `;
+  }).join("");
+  document.querySelectorAll("#tbl-body tr").forEach(tr => {
+    tr.addEventListener("click", () => {
+      state.selectedId = tr.getAttribute("data-id");
+      updateAll();
+    });
+  });
+}
+
+function updateAll() {
+  const passAll = SWEEP_DATA.results.filter(r => r.status === "PASS");
+  const wFilt = state.width === "all" ? passAll : passAll.filter(r => r.width === Number(state.width));
+  const frontier = computeFrontier(wFilt, state.qty);
+  const withAnchors = [...wFilt, ...ANCHORS.filter(a => state.width === "all" || a.width === Number(state.width))];
+  renderKPIs(wFilt, frontier);
+  renderChart(wFilt, frontier);
+  renderInspector(withAnchors);
+  renderTable(withAnchors, frontier);
+}
+
+document.querySelectorAll("[data-qty]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-qty]").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.qty = btn.getAttribute("data-qty");
+    updateAll();
+  });
+});
+
+document.querySelectorAll("[data-width]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-width]").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.width = btn.getAttribute("data-width");
+    updateAll();
+  });
+});
+
+updateAll();
+</script>
+</body>
+</html>

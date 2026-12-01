@@ -16,12 +16,13 @@ CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
 # QEMU has neither radio, so these only matter here.
 #
 # Wi-Fi: the static RX buffers (1.6 KB each) are reserved for the whole run;
-# the dynamic pools only cap a burst. IDF recommends static >= the RX
-# block-ack window, which is 4 here; 6 -> 4 returns 3.2 KB (bead rjlb). This
-# device moves a few hundred bytes a second plus a coach reply of tens of KB a
-# turn; a frame dropped for want of a buffer is retransmitted (802.11 ack,
-# then TCP), not lost, so the cost is a slower burst, not a wrong one.
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+# the dynamic pools only cap a burst. 7a913c2 cut static RX 6 -> 4 (= the RX
+# block-ack window) when board 1 only had 30 KB free heap; under a DTIM=1
+# multicast burst a 4-slot DMA ring leaves zero headroom above RX_BA_WIN=4
+# (bd precor-9_3x-wxcs). With heap2 + the FreeRTOS IRAM move (70-79 KB idle)
+# and components/mdns_filter reclaiming ~25 KB of peak storm transient heap,
+# restoring 6 (+3.2 KB heap, 0 B static DRAM) is a net ~22 KB storm-heap win.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
 CONFIG_ESP_WIFI_RX_BA_WIN=4

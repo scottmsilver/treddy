@@ -142,6 +142,19 @@ CONFIG_ESP_HTTPS_SERVER_ENABLE=y
 # state we will never use.
 CONFIG_MDNS_MAX_INTERFACES=1
 #
+# BOUND THE ACTION QUEUE AND DRAIN IT ABOVE HTTPD (bd precor-9_3x-wxcs, 2ge4).
+# `components/mdns_filter` already drops foreign mDNS responses and queries
+# before they enter `action_queue`. For packets that DO pass (e.g. a burst of
+# `_treadmill._tcp` or `_services._dns-sd._udp` queries), the default queue
+# depth of 16 equals `CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16` and the default
+# priority of 1 is starved behind `httpd` (prio 5) during a 250 ms TLS
+# handshake. Depth 8 (minimum Kconfig range) leaves at least half of the
+# dynamic RX pool free for TCP at all times, and priority 6 drains queued
+# queries promptly while staying below safety tasks (`emulate_cycle` 9,
+# `serial_engine` 10).
+CONFIG_MDNS_ACTION_QUEUE_LEN=8
+CONFIG_MDNS_TASK_PRIORITY=6
+#
 # PREDEFINED INTERFACES OFF — and this is a CORRECTNESS fix, not a diet.
 #
 # With the predefs on, the component learns about an interface ONLY from an

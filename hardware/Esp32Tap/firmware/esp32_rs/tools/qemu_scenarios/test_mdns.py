@@ -206,3 +206,71 @@ def test_a_new_lease_is_announced_again(mdns_capture):
     # The second burst carries the record a client needs: SRV on 8000 (checked
     # in announcement_times) for the same instance, after the quiet gap.
     assert len(times) - later[0] >= 1, times
+
+
+# --- mDNS storm RX starvation (bd precor-9_3x-wxcs) --------------------------
+#
+# Every 300 s the router queries `_services._dns-sd._udp.local` and LAN hosts
+# answer with ~70-105 multicast packets/s for ~5 s. Without early RX filtering,
+# `espressif__mdns` pushes every foreign response pbuf onto its 16-deep action
+# queue (drained by a prio-1 task), pinning ~24 KB of zero-copy RX buffers and
+# starving TCP/TLS handshakes. Injecting 24 realistic 1350 B foreign responses
+# through `esp_netif_receive` reproduces that exact heap/buffer cliff; our
+# responder must drop them before they pin RX buffers while still answering
+# real queries for `_treadmill._tcp.local`, `esp32tap.local`, and
+# `_services._dns-sd._udp.local`.
+
+import re  # noqa: E402
+
+
+def test_mdns_storm_does_not_pin_rx_buffers_and_still_answers_queries(mdns_capture):
+    s = mdns_capture()
+    s.wait_log(r"mdns: _treadmill\._tcp on :8000", timeout=180)
+    mark = s.line_count()
+    for _ in range(HEARTBEATS_TO_WAIT):  # let the boot burst finish
+        s.wait_log(r"heartbeat uptime=\d+s", timeout=180, since_line=mark)
+        mark = s.line_count()
+
+    # (1) Foreign mDNS response storm (24 x 1350 B, matching storm_replay.py).
+    # Unfiltered: 16 pbufs stay pinned on mdns_action_queue -> drop > 20 KB.
+    # Filtered: dropped immediately in _udp_recv -> drop < 8 KB, filtered == 24.
+    line = s.cmd_ok("QT mdns_storm 24")
+    m = re.search(
+        r"sent=(\d+)\s+before=(\d+)\s+min_free=(\d+)\s+drop=(\d+)\s+filtered=(\d+)\s+passed=(\d+)",
+        line,
+    )
+    assert m, f"unexpected mdns_storm output: {line!r}"
+    sent, _before, _min_free, drop, filtered, passed = (int(m.group(i)) for i in range(1, 7))
+    assert sent == 24, f"expected 24 frames injected, got {line!r}"
+    assert drop < 8192, (
+        f"foreign mDNS storm pinned {drop} B of RX buffers on mdns_action_queue "
+        f"({line!r}); expected < 8192 B"
+    )
+    assert filtered == 24 and passed == 0, (
+        f"expected all 24 foreign storm packets filtered before action_queue, got {line!r}"
+    )
+
+    # (2) Real queries after the quiet gap pass the filter and elicit wire replies;
+    # unrelated queries (_airplay) are filtered out.
+    for kind in ("treadmill", "host", "dnssd"):
+        qline = s.cmd_ok(f"QT mdns_query {kind}")
+        assert "passed=1" in qline and "filtered=0" in qline, (kind, qline)
+    fline = s.cmd_ok("QT mdns_query foreign")
+    assert "filtered=1" in fline and "passed=0" in fline, fline
+    for _ in range(HEARTBEATS_TO_WAIT):
+        s.wait_log(r"heartbeat uptime=\d+s", timeout=180, since_line=mark)
+        mark = s.line_count()
+
+    pcap = s.flush_capture()
+    times = announcement_times(pcap)
+    assert times, "no mDNS response captured at all"
+    gaps = [(b - a, i) for i, (a, b) in enumerate(zip(times, times[1:]), start=1)]
+    later = [i for gap, i in gaps if gap >= BURST_GAP_S]
+    assert later, f"device did not answer _treadmill query after boot burst; times={times}"
+    recs = mdnsq.announced_records(pcap)
+    assert any(
+        r["type"] == mdnsq.TYPE_PTR
+        and r["name"] == "_services._dns-sd._udp.local"
+        and r["target"] == SERVICE
+        for r in recs
+    ), f"device did not answer _services._dns-sd._udp.local meta-query: {recs}"

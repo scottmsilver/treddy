@@ -60,6 +60,16 @@ const NOTIFY_MAX: usize = 32;
 /// How long one scan runs before it is considered finished, in ms.
 const SCAN_MS: i32 = 8_000;
 
+/// Wi-Fi/BLE coexistence scan duty cycle, in 0.625 ms BLE slots (bd wxcs).
+/// NimBLE's `itvl=0, window=0` default expands to `BLE_GAP_SCAN_FAST_INTERVAL_MIN`
+/// (30 ms) / `BLE_GAP_SCAN_FAST_WINDOW` (30 ms) — 100% continuous scanning for
+/// the full 8 s window, starving Wi-Fi on the shared 2.4 GHz radio whenever a
+/// periodic HRM scan overlaps a TLS handshake or mDNS burst. 120 ms interval /
+/// 30 ms window (25% duty, ~66 windows per 8 s scan) still hears every HR strap
+/// while leaving 75% of radio airtime to Wi-Fi.
+const SCAN_ITVL_SLOTS: u16 = 192; // 120 ms (192 * 0.625 ms)
+const SCAN_WINDOW_SLOTS: u16 = 48; // 30 ms (48 * 0.625 ms)
+
 /// Attempt backoff for the idle reconnect/scan path (Pi-parity gap #31). Reset
 /// by anything the user asked for and by a strap actually subscribing, so a
 /// strap that walks out of range is retried at once and then ever less often.
@@ -125,8 +135,8 @@ pub fn start_scan() {
             rc
         } else {
             let mut params: sys::ble_gap_disc_params = core::mem::zeroed();
-            params.itvl = 0; // NimBLE default
-            params.window = 0;
+            params.itvl = SCAN_ITVL_SLOTS;
+            params.window = SCAN_WINDOW_SLOTS;
             params.filter_policy = 0;
             params.set_passive(0); // active: ask for scan responses, which is
                                    // where most straps put their name

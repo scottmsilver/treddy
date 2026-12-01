@@ -516,28 +516,36 @@ class OracleBoard:
                     self.tracks.append(("+8V_RAW", sp_layer, 0.70, (fx, all_y[0]), (fx, all_y[-1])))
 
     def add_usb_ground(self) -> None:
-        shells = [p for p in self.pads if p["ref"] == "J3" and p["number"] == "SH"]
+        shells = [p for p in self.pads if p["ref"] == "J3" and p["number"] in ("SH", "S1")]
         if not shells:
             return
-        (usb_layer,) = shells[0]["layers"] & {F, B}
-        for side_fn in (min, max):
-            x = side_fn(p["center"][0] for p in shells)
-            pair = sorted((p for p in shells if abs(p["center"][0] - x) < 0.2), key=lambda p: p["center"][1])
-            mid = round((pair[0]["rect"][3] + pair[1]["rect"][1]) / 2.0, 3)
-            for dy in (0.0, 0.3, -0.3):
-                for dx in (0.0, -0.6, 0.6, -0.9, 0.9):
-                    vx, vy = round(x + dx, 3), round(mid + dy, 3)
-                    if self.via_ok("GND", vx, vy, self.tie_via[0], self.tie_via[1], clearance=0.12) and all(
-                        self.track_ok("GND", usb_layer, 0.22, sp["center"], (vx, vy), clearance=0.14) for sp in pair
-                    ):
-                        self.vias.append(("GND", vx, vy, self.tie_via[0], self.tie_via[1]))
-                        for sp in pair:
-                            self.tracks.append(("GND", usb_layer, 0.22, sp["center"], (vx, vy)))
-                        self.plane_connected.add(("J3", "SH"))
+        sh_num = shells[0]["number"]
+        ends = [p for p in self.pads if p["ref"] == "J3" and p["net"] == "GND" and p["number"] != sh_num]
+        usb_layer = next(iter(ends[0]["layers"] & {F, B})) if ends else next(iter(shells[0]["layers"] & {F, B}))
+        if len(shells[0]["layers"]) > 2:
+            # PTH shell pads already pierce every inner/outer GND plane layer
+            self.plane_connected.add(("J3", sh_num))
+        else:
+            for side_fn in (min, max):
+                x = side_fn(p["center"][0] for p in shells)
+                pair = sorted((p for p in shells if abs(p["center"][0] - x) < 0.2), key=lambda p: p["center"][1])
+                if not pair:
+                    continue
+                mid = round((pair[0]["rect"][3] + pair[-1]["rect"][1]) / 2.0, 3)
+                for dy in (0.0, 0.3, -0.3):
+                    for dx in (0.0, -0.6, 0.6, -0.9, 0.9):
+                        vx, vy = round(x + dx, 3), round(mid + dy, 3)
+                        if self.via_ok("GND", vx, vy, self.tie_via[0], self.tie_via[1], clearance=0.12) and all(
+                            self.track_ok("GND", usb_layer, 0.22, sp["center"], (vx, vy), clearance=0.14) for sp in pair
+                        ):
+                            self.vias.append(("GND", vx, vy, self.tie_via[0], self.tie_via[1]))
+                            for sp in pair:
+                                self.tracks.append(("GND", usb_layer, 0.22, sp["center"], (vx, vy)))
+                            self.plane_connected.add(("J3", sh_num))
+                            break
+                    if ("J3", sh_num) in self.plane_connected:
                         break
-                if ("J3", "SH") in self.plane_connected:
-                    break
-        for end in [p for p in self.pads if p["ref"] == "J3" and p["net"] == "GND" and p["number"] != "SH"]:
+        for end in [p for p in self.pads if p["ref"] == "J3" and p["net"] == "GND" and p["number"] != sh_num]:
             front = min(shells, key=lambda s: math.dist(s["center"], end["center"]))
             mid_pt = (end["center"][0], front["center"][1])
             if (
@@ -1716,6 +1724,8 @@ def evaluate(
     passes: int = 20,
     timeout: int = 140,
     threads: int = 2,
+    place_res: packer.PlacementResult | None = None,
+    max_attempts: int | None = None,
 ) -> OracleResult:
     t_total = time.monotonic()
     stage_t: dict[str, float] = {}
@@ -1723,7 +1733,8 @@ def evaluate(
     t0 = time.monotonic()
     design = variants.build_variant(variant_name)
     spec = design.spec
-    place_res = packer.pack_variant(design, board_l, board_w)
+    if place_res is None:
+        place_res = packer.pack_variant(design, board_l, board_w)
     stage_t["place"] = round(time.monotonic() - t0, 3)
 
     area = round(board_l * board_w, 2)
@@ -1762,8 +1773,8 @@ def evaluate(
         extra_ties: set[tuple[str, str]] = set()
         prev_drc_state = None
         retry_route = False
-        max_attempts = 2 if spec.copper_layers == 4 else 4
-        for attempt in range(max_attempts):
+        n_attempts = max_attempts if max_attempts is not None else (2 if spec.copper_layers == 4 else 4)
+        for attempt in range(n_attempts):
             t0 = time.monotonic()
             ob = OracleBoard(design, place_res, route_work, extra_ties=extra_ties)
             ob.build_base()
@@ -1782,7 +1793,7 @@ def evaluate(
                     route_ok = True
             stage_t["route"] = round(stage_t.get("route", 0.0) + time.monotonic() - t0, 3)
             if not route_ok:
-                if attempt == 0 and attempt < max_attempts - 1 and 1 <= len(unrouted) <= 3 and not any(u.startswith("autorouter_no_output") for u in unrouted):
+                if attempt == 0 and attempt < n_attempts - 1 and 1 <= len(unrouted) <= 3 and not any(u.startswith("autorouter_no_output") for u in unrouted):
                     retry_route = True
                     continue
                 if prev_drc_state is not None:
@@ -1819,7 +1830,7 @@ def evaluate(
             prev_drc_state = (ob, report, drc_summary, drc_ok, n_viol, n_unconn)
 
             only_dangling = all(v.get("type") in ("via_dangling", "track_dangling") for v in report.get("violations", []))
-            if attempt < max_attempts - 1 and not drc_ok and only_dangling and 1 <= n_unconn <= 18:
+            if attempt < n_attempts - 1 and not drc_ok and only_dangling and 1 <= n_unconn <= 18:
                 trapped: set[tuple[str, str]] = set()
                 for pad in ob._unconnected_pad_targets(report, ("GND", "+3V3")):
                     pad_w = min(pad["rect"][2] - pad["rect"][0], pad["rect"][3] - pad["rect"][1])

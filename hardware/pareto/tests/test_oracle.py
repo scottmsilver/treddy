@@ -49,7 +49,7 @@ print(json.dumps(report))
 """
     )
     names = json.loads(out.strip().splitlines()[-1])
-    assert len(names) == 10
+    assert len(names) >= 10
 
 
 def test_packer_fast_reject_and_feasible():
@@ -101,12 +101,12 @@ def test_sweep_summary_and_pareto_non_dominance():
     """sweep_summary.json has valid schema, non-dominated frontiers, and saved artifacts."""
     assert SUMMARY_JSON.is_file()
     summary = json.loads(SUMMARY_JSON.read_text(encoding="utf-8"))
-    assert summary["count_total"] == 25
-    assert summary["count_pass"] == 21
-    assert len(summary["results"]) == 25
+    assert summary["count_total"] == 28
+    assert summary["count_pass"] == 24
+    assert len(summary["results"]) == 28
 
     pass_rows = [r for r in summary["results"] if r["status"] == "PASS"]
-    assert len(pass_rows) == 21
+    assert len(pass_rows) == 24
     for row in pass_rows:
         res_dir = RESULTS_DIR / row["id"]
         assert (res_dir / "board.kicad_pcb").is_file()
@@ -145,6 +145,9 @@ def test_pareto_winners_real_kicad_drc_and_thermal():
     summary = json.loads(SUMMARY_JSON.read_text(encoding="utf-8"))
     check_ids = {p["id"] for p in summary["pareto"]["qty_5"]} | {
         "qfn_s3_ssr_flush_W16.2_L80.0",
+        "qfn_s3_ssr_flush_W21.5_L62.0",
+        "qfn_s3_ssr_compact_W24.0_L50.0",
+        "qfn_s3_ssr_4l_2side_W21.5_L50.0",
         "qfn_s3_ssr_W18.2_L84.0",
         "qfn_s3_ssr_6l_W18.2_L52.0",
     }
@@ -174,14 +177,16 @@ def test_pareto_winners_real_kicad_drc_and_thermal():
             assert len(rep.get("violations", [])) == 0, f"DRC violations on {wid}"
             assert len(rep.get("unconnected_items", [])) == 0, f"DRC unconnected on {wid}"
             r = row_by_id[wid]
+            pl_file = RESULTS_DIR / wid / "placement.json"
             out = _run_pcbnew(
                 f"""
 import json, sys
 from pathlib import Path
 sys.path.insert(0, {str(PARETO_DIR)!r})
-import pcbnew, oracle, packer, variants
+import pcbnew, oracle, packer, sa_placer, variants
 design = variants.build_variant({r['variant']!r})
-pl = packer.pack_variant(design, {r['min_pass_length']}, {r['width']})
+pl_path = Path({str(pl_file)!r})
+pl = sa_placer.load_placement(pl_path) if pl_path.is_file() else packer.pack_variant(design, {r['min_pass_length']}, {r['width']})
 ob = oracle.OracleBoard(design, pl, Path({td!r}))
 b = pcbnew.LoadBoard({str(pcb)!r})
 for tr in b.GetTracks():

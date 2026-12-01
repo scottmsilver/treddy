@@ -1,0 +1,49 @@
+{
+  "id": "qfn_s3_ssr_compact_W24.0_L50.0",
+  "variant": "qfn_s3_ssr_compact",
+  "title": "4L 1-Side ESP32-S3FN8 + PhotoMOS + Compact BOM (Flush)",
+  "layers": 4,
+  "sides": "F",
+  "pofv": false,
+  "width": 24.0,
+  "pack_min": 50.0,
+  "min_pass_length": 50.0,
+  "area_mm2": 1200.0,
+  "status": "PASS",
+  "drc_violations": 0,
+  "drc_unconnected": 0,
+  "thermal_raw_c": 2.35,
+  "thermal_gnd_c": 0.99,
+  "thermal_via_1a_c": 2.2,
+  "thermal_via_2a_c": 10.61,
+  "utilization": 0.799,
+  "stage_times_s": {},
+  "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/qfn_s3_ssr_compact_W24.0_L50.0/board.kicad_pcb",
+  "cliff": {
+    "board_l": 48.0,
+    "status": "FAIL_PLACE",
+    "fail_reason": "cannot pack C4 (100nF, C_0402_1005Metric) at 48.0x24.0"
+  },
+  "cost": {
+    "pcba_tier": "Economic",
+    "extended_count": 18,
+    "qty_5": {
+      "total_usd": 140.39,
+      "per_board_usd": 28.08,
+      "bare_pcb_usd": 13.1,
+      "pcba_total_usd": 127.29,
+      "bom_parts_usd": 58.58,
+      "feeder_loading_fee_usd": 55.62
+    },
+    "qty_20": {
+      "total_usd": 310.63,
+      "per_board_usd": 15.53,
+      "bare_pcb_usd": 33.2,
+      "pcba_total_usd": 277.43,
+      "bom_parts_usd": 201.98,
+      "feeder_loading_fee_usd": 55.62
+    }
+  },
+  "evals": 0,
+  "elapsed_s": 0.0
+}

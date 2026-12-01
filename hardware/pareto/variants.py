@@ -140,6 +140,7 @@ class VariantSpec:
     finish: str = "HASL lead free"
     thickness_mm: float = 1.6
     inner_cu_um: float = 15.2
+    compact_bom: bool = False
     notes: str = ""
 
 
@@ -192,6 +193,20 @@ VARIANTS: dict[str, VariantSpec] = {
         mcu_mode="s3_qfn56", relay_mode="ssr", basic_bom=True,
         copper_layers=4, sides="F", pofv=False, jack_overhang=1.4, usbc_overhang=1.4,
         notes="Same as qfn_s3_ssr with flush 1.4mm overhang connectors",
+    ),
+    "qfn_s3_ssr_compact": VariantSpec(
+        name="qfn_s3_ssr_compact",
+        title="4L 1-Side ESP32-S3FN8 + PhotoMOS + Compact BOM (Flush)",
+        mcu_mode="s3_qfn56", relay_mode="ssr", basic_bom=True, compact_bom=True,
+        copper_layers=4, sides="F", pofv=False, jack_overhang=1.4, usbc_overhang=1.4,
+        notes="Compact Economic 4L BOM (B3U-1000P, SOD-123, C0805, 0402, M-12 USB-C) chasing 50 mm on 4L",
+    ),
+    "qfn_s3_ssr_4l_2side": VariantSpec(
+        name="qfn_s3_ssr_4l_2side",
+        title="4L 2-Side ESP32-S3FN8 + PhotoMOS + Compact BOM (Flush)",
+        mcu_mode="s3_qfn56", relay_mode="ssr", basic_bom=True, compact_bom=True,
+        copper_layers=4, sides="FB", pofv=False, jack_overhang=1.4, usbc_overhang=1.4,
+        notes="Two-sided 4L open-via + compact QFN/SSR BOM targeting L=50 mm without 6L POFV cost",
     ),
     "qfn_c3_ssr": VariantSpec(
         name="qfn_c3_ssr",
@@ -311,6 +326,28 @@ def build_variant(name: str) -> DesignData:
         nets["GND"].append(("K2", "2"))
         nets["TX_DRV"].append(("K2", "3"))
         nets["MOT6"].append(("K2", "4"))
+
+    # 2b. Compact courtyard swaps (keeps all electrical nets, cuts ~110 mm^2 F-side area)
+    if spec.compact_bom:
+        for sw in ("SW1", "SW2"):
+            if sw in comps:
+                _swap_part(sw, "B3U-1000P", "Button_Switch_SMD", "SW_SPST_B3U-1000P", "C231329", "Extended")
+        if "D1" in comps:
+            _swap_part("D1", "B5819W", "Diode_SMD", "D_SOD-123", "C8598", "Basic")
+        for cap in ("C1", "C6"):
+            if cap in comps:
+                _swap_part(cap, "22uF/16V X5R 0805", "Capacitor_SMD", "C_0805_2012Metric", "C45783", "Basic")
+        if "LED1" in comps:
+            _swap_part("LED1", "LED-0402W", "LED_SMD", "LED_0402_1005Metric", "C72041", "Basic")
+        if "LED2" in comps:
+            _swap_part("LED2", "LED-0402R", "LED_SMD", "LED_0402_1005Metric", "C84256", "Basic")
+        if "R17" in comps:
+            _swap_part("R17", "150k", "Resistor_SMD", "R_0402_1005Metric", "C25757", "Basic")
+        if "J3" in comps:
+            _swap_part("J3", "TYPE-C-31-M-12", "Connector_USB", "USB_C_Receptacle_HRO_TYPE-C-31-M-12", "C165948", "Extended")
+            for n, members in nets.items():
+                nets[n] = [("J3", "S1") if m == ("J3", "SH") else m for m in members]
+            nc[:] = [("J3", "S1") if m == ("J3", "SH") else m for m in nc]
 
     # 3. MCU swap (always preserve exact net names used by remaining parts)
     if spec.mcu_mode != "mini1u":

@@ -144,6 +144,7 @@ class VariantSpec:
     ultra_compact: bool = False
     pogo_prog: bool = False
     usbc_ultra: bool = False
+    usbc_vertical: bool = False
     notes: str = ""
 
 
@@ -282,6 +283,14 @@ VARIANTS: dict[str, VariantSpec] = {
         ultra_compact=True, pogo_prog=False, usbc_ultra=True,
         copper_layers=4, sides="F", pofv=False, jack_overhang=1.4, usbc_overhang=1.4,
         notes="Horizontal TYPE-C-31-M-12 USB-C + ESP32-C3FH4 QFN-32 + SC-70/VSON-8/0603 ultra-compact swaps targeting <=44x21mm on 4L 1-side Economic",
+    ),
+    "qfn_s3_ssr_usbc_vert_4l": VariantSpec(
+        name="qfn_s3_ssr_usbc_vert_4l",
+        title="4L 1-Side S3FN8 + SSOP-4 SSR + Ultra-Compact Vertical USB-C (No Buttons)",
+        mcu_mode="s3_qfn56", relay_mode="ssr", basic_bom=True, compact_bom=True,
+        ultra_compact=True, pogo_prog=False, usbc_ultra=True, usbc_vertical=True,
+        copper_layers=4, sides="F", pofv=False, jack_overhang=1.4, usbc_overhang=0.0,
+        notes="Vertical top-entry GT-USB-7051A (C2843970, 9.99x6.45mm, -37.6mm^2, free 0/90/180/270 placement) + ESP32-S3FN8 native USB-JTAG + ultra-compact swaps on 4L 1-side Economic",
     ),
 }
 
@@ -511,6 +520,12 @@ def build_variant(name: str) -> DesignData:
             for n, members in nets.items():
                 nets[n] = [("J3", "SH") if m == ("J3", "S1") else m for m in members]
             nc[:] = [("J3", "SH") if m == ("J3", "S1") else m for m in nc]
+
+    if spec.usbc_vertical and "J3" in comps:
+        _swap_part("J3", "GT-USB-7051A", "Connector_USB", "USB_C_Receptacle_G-Switch_GT-USB-7051x", "C2843970", "Extended")
+        for n, members in nets.items():
+            nets[n] = [("J3", "SH") if m == ("J3", "S1") else m for m in members]
+        nc[:] = [("J3", "SH") if m == ("J3", "S1") else m for m in nc]
 
     tp_refs = sorted([r for r in comps if r.startswith("TP")], key=lambda s: int(s[2:]))
     # Filter clusters for parts actually present

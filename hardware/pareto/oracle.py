@@ -344,6 +344,7 @@ class OracleBoard:
                     "center": (cx, cy),
                     "layers": lset,
                     "smd": p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD and bool(lset & {F, B}),
+                    "npth": p.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH,
                     "fiducial": is_fid,
                     "drill": drill,
                 })
@@ -410,7 +411,8 @@ class OracleBoard:
             if p["fiducial"]:
                 need = 0.45
             elif not p["smd"]:
-                if gap < HOLE_CLEARANCE + 0.08:
+                min_gap = (EDGE_CLEARANCE + 0.05) if p["npth"] else (HOLE_CLEARANCE + 0.08)
+                if gap < min_gap:
                     return False
                 continue
             elif p["net"] == net:
@@ -456,7 +458,10 @@ class OracleBoard:
             if p["smd"] and layer not in p["layers"] and not p["fiducial"]:
                 continue
             p_clr = max(clearance, 0.135) if _net_class(p["net"]) in ("Power", "Vin") else clearance
-            need = p_clr + width / 2.0 + (0.25 if p["fiducial"] else (0.10 if not p["smd"] else 0.0))
+            if p["npth"]:
+                need = EDGE_CLEARANCE + width / 2.0 + 0.04
+            else:
+                need = p_clr + width / 2.0 + (0.25 if p["fiducial"] else (0.10 if not p["smd"] else 0.0))
             if _seg_rect_dist(a, b, p["rect"]) < need:
                 return False
         for onet, olay, w, ca, cb in self.tracks + self.routed_tracks:
@@ -1085,6 +1090,17 @@ class OracleBoard:
                     ko = self._keepout([(x0 - d, y0 - d), (x1 + d, y0 - d), (x1 + d, y1 + d), (x0 - d, y1 + d)], lays, tracks=False)
                     if ko is not None:
                         temp_keepouts.append(ko)
+            elif p["ref"] == "J3" and p["npth"]:
+                x0, y0, x1, y1 = p["rect"]
+                m = EDGE_CLEARANCE + 0.04
+                mv = EDGE_CLEARANCE + self.min_via_dia / 2.0 + 0.04
+                lays = (F, IN2, IN3, B) if self.layers == 6 else (F, B)
+                ko_t = self._keepout([(x0 - m, y0 - m), (x1 + m, y0 - m), (x1 + m, y1 + m), (x0 - m, y1 + m)], lays, tracks=True)
+                if ko_t is not None:
+                    temp_keepouts.append(ko_t)
+                ko_v = self._keepout([(x0 - mv, y0 - mv), (x1 + mv, y0 - mv), (x1 + mv, y1 + mv), (x0 - mv, y1 + mv)], lays, tracks=False)
+                if ko_v is not None:
+                    temp_keepouts.append(ko_v)
 
         # On 6L, strip GND and already-fanned +3V3 pads; on 4L keep all nets so Freerouting routes native planes.
         stripped = []

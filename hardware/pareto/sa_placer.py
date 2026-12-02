@@ -347,7 +347,7 @@ def _prepare_parts_and_nets(
     for ref in mov_refs:
         _val, lib, fp_name = comps[ref][:3]
         npins = len(comps[ref][7])
-        is_j3 = ref == "J3"
+        is_j3 = (ref == "J3") and (not spec.usbc_vertical)
         is_th_mov = ref in ("J3", "J_PROG")
         is_u1 = ref == "U1"
         is_multi_ic = npins >= 4 and not is_th_mov
@@ -365,7 +365,7 @@ def _prepare_parts_and_nets(
         if is_j3:
             rot_cands: tuple[float, ...] = (0.0,)
             side_cands: tuple[str, ...] = ("F",)
-        elif ref == "J_PROG":
+        elif is_th_mov:
             rot_cands = (0.0, 90.0, 180.0, 270.0)
             side_cands = ("F",)
         else:
@@ -528,7 +528,7 @@ def verify_placement_legal(
         raw_box = _shift_box(crtyd, x, y, 0.0)
         gap_box = _shift_box(crtyd, x, y, half_gap)
 
-        if ref == "J3":
+        if ref == "J3" and not spec.usbc_vertical:
             if raw_box[0] < -0.05 - spec.jack_overhang or raw_box[2] > board_l + 0.05 + spec.jack_overhang:
                 violations.append(f"J3 out of X bounds: {raw_box}")
             if abs(y - fenv.j3_y) > 0.05:
@@ -655,7 +655,7 @@ def run_sa_single(
     m = len(models)
     half_gap = fenv.base_gap * 0.5
     n_nets = len(raw_nets)
-    j3_idx = ref_to_idx.get("J3", -1)
+    j3_idx = ref_to_idx.get("J3", -1) if not spec.usbc_vertical else -1
     th_idx = ref_to_idx.get("J3", ref_to_idx.get("J_PROG", -1))
     two_sided = spec.sides == "FB"
     four_layer = spec.copper_layers == 4
@@ -889,7 +889,7 @@ def run_sa_single(
         if pm.is_j3 and j3_smd_local is not None:
             pj3_smd = (j3_smd_local[0] + x, j3_smd_local[1] + y, j3_smd_local[2] + x, j3_smd_local[3] + y)
 
-    init_order = sorted(range(m), key=lambda i: 0 if models[i].is_j3 else (1 if models[i].is_u1 else (2 if models[i].ref in ("K1", "K2") else 3)))
+    init_order = sorted(range(m), key=lambda i: 0 if models[i].is_th_mov else (1 if models[i].is_u1 else (2 if models[i].ref in ("K1", "K2") else 3)))
     for i in init_order:
         _init_part(i, models[i])
 

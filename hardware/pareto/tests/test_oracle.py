@@ -101,12 +101,12 @@ def test_sweep_summary_and_pareto_non_dominance():
     """sweep_summary.json has valid schema, non-dominated frontiers, and saved artifacts."""
     assert SUMMARY_JSON.is_file()
     summary = json.loads(SUMMARY_JSON.read_text(encoding="utf-8"))
-    assert summary["count_total"] == 36
-    assert summary["count_pass"] == 32
-    assert len(summary["results"]) == 36
+    assert summary["count_total"] == 39
+    assert summary["count_pass"] == 35
+    assert len(summary["results"]) == 39
 
     pass_rows = [r for r in summary["results"] if r["status"] == "PASS"]
-    assert len(pass_rows) == 32
+    assert len(pass_rows) == 35
     for row in pass_rows:
         res_dir = RESULTS_DIR / row["id"]
         assert (res_dir / "board.kicad_pcb").is_file()
@@ -147,6 +147,9 @@ def test_pareto_winners_real_kicad_drc_and_thermal():
         "qfn_s3_ssr_flush_W16.2_L80.0",
         "qfn_s3_ssr_flush_W21.5_L62.0",
         "qfn_s3_ssr_usbc_ultra_4l_W21.0_L54.0",
+        "qfn_s3_ssr_usbc_vert_4l_W26.0_L40.0",
+        "qfn_s3_ssr_usbc_vert_4l_W24.0_L44.0",
+        "qfn_s3_ssr_usbc_vert_4l_W21.5_L50.0",
         "qfn_s3_ssr_compact_W24.0_L50.0",
         "qfn_s3_ssr_4l_2side_W21.5_L50.0",
         "qfn_s3_ssr_pogo_4l_W21.5_L46.0",

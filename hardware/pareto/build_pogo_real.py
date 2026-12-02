@@ -49,8 +49,8 @@ CPL_HEADER = ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Lay
 
 # Additional CPL rotation offsets calibrated for parts not in TreddyI's base table.
 PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
-    "C19188667": 0.0,  # GAQY414S SOP-4
-    "C7435105": 0.0,   # GAQY221S SOP-4
+    "C19188667": 90.0,  # GAQY414S SOP-4 (verified via JLCPCB placement preview)
+    "C7435105": 270.0,  # GAQY221S SOP-4 (verified via JLCPCB placement preview)
     "C2913196": 0.0,   # ESP32-S3FN8 QFN-56
     "C191023": 0.0,    # 1N5819WS SOD-323
     "C726899": 0.0,    # SMF10A SOD-123F

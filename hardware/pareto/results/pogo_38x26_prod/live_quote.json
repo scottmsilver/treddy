@@ -1,0 +1,92 @@
+{
+  "probed_at_utc": "2026-12-02T03:27:45Z",
+  "id": "pogo_38x26_prod",
+  "board_l": 38.0,
+  "board_w": 26.0,
+  "layers": 4,
+  "pcba_type_requested": "Economic",
+  "side": "Top Side",
+  "qty": 5,
+  "warnings": [],
+  "cart_badge_start": "0",
+  "bare_board_charges": {
+    "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.00\nDeburring/Edge rounding\n$0.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.10\nWeb Price\n$7.10\nDesktop Price\nSAVE TO CART\nShipping Estimate\nWeight \n0.14kg\nCoupons \nSave $30.00Save $20.00 \n",
+    "pairs": {
+      "Special Offer": "$8.00",
+      "Via Covering": "$0.00",
+      "Surface Finish": "$5.00",
+      "Deburring/Edge rounding": "$0.10",
+      "3-4 days": "$0.00",
+      "3 days PCBA Only": "$0.00",
+      "2-3 days": "$66.20",
+      "Additional charges may apply for special cases": "$13.10",
+      "Web Price": "$7.10"
+    }
+  },
+  "pcba_type_selected": "Economic",
+  "assembly_side_selected": "Top Side",
+  "assembly_page_charges": {
+    "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.00\nDeburring/Edge rounding\n$0.10\nEconomic PCBA Price\nComponents\n-\nExtended components fee \n-\nSMT Assembly \n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.10\nWeb Price\n$7.10\nDesktop Price\nNEXT\nShipping Estimate\nWeight \n0.14kg\nCoupons \nSave $30.00Save $20.00 \n",
+    "pairs": {
+      "Special Offer": "$8.00",
+      "Via Covering": "$0.00",
+      "Surface Finish": "$5.00",
+      "Deburring/Edge rounding": "$0.10",
+      "3-4 days": "$0.00",
+      "3 days PCBA Only": "$0.00",
+      "2-3 days": "$66.20",
+      "Additional charges may apply for special cases": "$13.10",
+      "Web Price": "$7.10"
+    }
+  },
+  "order_url": "https://cart.jlcpcb.com/smt-order/",
+  "selected_by_lcsc": [],
+  "parts_detected": 38,
+  "parts_confirmed": 38,
+  "placement_preview_png": "/home/ssilver/.gemini/antigravity-cli/brain/e8aac1f0-f419-4954-b676-eb08bfe51c56/pogo_38x26_jlc_preview.png",
+  "charges": {
+    "PCB Price": 13.0,
+    "Via Covering": 0.0,
+    "Special Offer": 8.0,
+    "Surface Finish": 5.0,
+    "Economic PCBA Price": 117.2,
+    "Setup Fee": 8.24,
+    "Stencil": 1.55,
+    "Panel": 0.0,
+    "Large Size": 0.0,
+    "Components(38 items)": 51.8,
+    "Extended components fee": 52.53,
+    "SMT Assembly": 2.17,
+    "Nitrogen reflow soldering": 0.91,
+    "3 days": 0.0,
+    "3 - 4 days": 0.0,
+    "Total Price": 130.2
+  },
+  "price_drawer": {
+    "text": "Charge Details\nPCB Price\n$13.00 \nVia Covering:\n$0.00\nSpecial Offer:\n$8.00\nSurface Finish:\n$5.00\nEconomic PCBA Price\n$117.20 \nSetup Fee:\n$8.24\nStencil:\n$1.55\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(38 items):\n$51.80\nExtended components fee: \n$52.53\nSMT Assembly \n$2.17\nNitrogen reflow soldering:\n$0.91\nBuild Time: \nPCB:\n3 days\n$0.00\nAssembly:\n 3 - 4 days\n$0.00\nTotal Price:\n$130.20\nWeight \n350.70g\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\n",
+    "pairs": {
+      "PCB Price": "$13.00",
+      "Via Covering:": "$0.00",
+      "Special Offer:": "$8.00",
+      "Surface Finish:": "$5.00",
+      "Economic PCBA Price": "$117.20",
+      "Setup Fee:": "$8.24",
+      "Stencil:": "$1.55",
+      "Panel:": "$0.00",
+      "Large Size:": "$0.00",
+      "Components(38 items):": "$51.80",
+      "Extended components fee:": "$52.53",
+      "SMT Assembly": "$2.17",
+      "Nitrogen reflow soldering:": "$0.91",
+      "3 days": "$0.00",
+      "3 - 4 days": "$0.00",
+      "Total Price:": "$130.20"
+    }
+  },
+  "cart_badge_end": "0",
+  "live_total_usd": 130.2,
+  "safety": {
+    "cart_always_zero": true,
+    "blocked_requests_total": 0
+  }
+}

@@ -1,0 +1,1972 @@
+{
+  "checked_at_utc": "2026-12-02T03:23:43Z",
+  "total_components": 70,
+  "assembled_parts": 60,
+  "unique_bom_lines": 38,
+  "extended_lines": 17,
+  "preferred_lines": 1,
+  "basic_lines": 20,
+  "errors": [],
+  "parts": [
+    {
+      "lcsc": "C113780",
+      "refs": [
+        "C18",
+        "C19"
+      ],
+      "value": "1nF/50V C0G 0402",
+      "footprint": "C_0402_1005Metric",
+      "declared_class": "Extended",
+      "model": "CC0402JRNPO9BN102",
+      "brand": "YAGEO",
+      "package": "0402",
+      "description": "1nF 50V NP0 \u00b15% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 190450,
+      "price_tiers": [
+        [
+          1,
+          499,
+          0.0103
+        ],
+        [
+          500,
+          1499,
+          0.008
+        ],
+        [
+          1500,
+          9999,
+          0.0068
+        ],
+        [
+          10000,
+          19999,
+          0.006
+        ],
+        [
+          20000,
+          49999,
+          0.0053
+        ],
+        [
+          50000,
+          -1,
+          0.005
+        ]
+      ],
+      "unit_price_q5": 0.0103
+    },
+    {
+      "lcsc": "C127629",
+      "refs": [
+        "J4"
+      ],
+      "value": "RFANT3216120A5T",
+      "footprint": "Johanson_2450AT18x100",
+      "declared_class": "Extended",
+      "model": "RFANT3216120A5T",
+      "brand": "Walsin Tech Corp",
+      "package": "1206",
+      "description": "-40\u2103~+85\u2103 1.2mm 1.55mm 1.6mm 100MHz 2 2.4GHz 2dBi 3.2mm 1206 Antennas ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 3251,
+      "price_tiers": [
+        [
+          1,
+          99,
+          0.1272
+        ],
+        [
+          100,
+          299,
+          0.1029
+        ],
+        [
+          300,
+          1999,
+          0.0908
+        ],
+        [
+          2000,
+          3999,
+          0.0818
+        ],
+        [
+          4000,
+          9999,
+          0.0744
+        ],
+        [
+          10000,
+          -1,
+          0.0708
+        ]
+      ],
+      "unit_price_q5": 0.1272
+    },
+    {
+      "lcsc": "C1523",
+      "refs": [
+        "C21"
+      ],
+      "value": "1nF/50V X7R 0402",
+      "footprint": "C_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402B102K500NT",
+      "brand": "FH (Guangdong Fenghua Advanced Tech)",
+      "package": "0402",
+      "description": "1nF 50V X7R \u00b110% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 3291069,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0017
+        ],
+        [
+          1000,
+          2999,
+          0.0013
+        ],
+        [
+          3000,
+          9999,
+          0.0011
+        ],
+        [
+          10000,
+          49999,
+          0.001
+        ],
+        [
+          50000,
+          50199,
+          0.0009
+        ],
+        [
+          50200,
+          -1,
+          0.0009
+        ]
+      ],
+      "unit_price_q5": 0.0017
+    },
+    {
+      "lcsc": "C1532",
+      "refs": [
+        "C24"
+      ],
+      "value": "22nF/50V X7R 0402",
+      "footprint": "C_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402B223K500NT",
+      "brand": "FH (Guangdong Fenghua Advanced Tech)",
+      "package": "0402",
+      "description": "22nF 50V X7R \u00b110% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 451914,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.004
+        ],
+        [
+          1000,
+          2999,
+          0.003
+        ],
+        [
+          3000,
+          9999,
+          0.0024
+        ],
+        [
+          10000,
+          49999,
+          0.0022
+        ],
+        [
+          50000,
+          50199,
+          0.0019
+        ],
+        [
+          50200,
+          -1,
+          0.0019
+        ]
+      ],
+      "unit_price_q5": 0.004
+    },
+    {
+      "lcsc": "C1547",
+      "refs": [
+        "C30",
+        "C31"
+      ],
+      "value": "12pF",
+      "footprint": "C_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402CG120J500NT",
+      "brand": "FH (Guangdong Fenghua Advanced Tech)",
+      "package": "0402",
+      "description": "12pF 50V C0G \u00b15% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 1755824,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0019
+        ],
+        [
+          1000,
+          2999,
+          0.0014
+        ],
+        [
+          3000,
+          9999,
+          0.0012
+        ],
+        [
+          10000,
+          49999,
+          0.001
+        ],
+        [
+          50000,
+          50199,
+          0.0009
+        ],
+        [
+          50200,
+          -1,
+          0.0009
+        ]
+      ],
+      "unit_price_q5": 0.0019
+    },
+    {
+      "lcsc": "C15850",
+      "refs": [
+        "C2"
+      ],
+      "value": "10uF/25V X5R 0805",
+      "footprint": "C_0805_2012Metric",
+      "declared_class": "Basic",
+      "model": "CL21A106KAYNNNE",
+      "brand": "Samsung Electro-Mechanics",
+      "package": "0805",
+      "description": "10uF 25V X5R \u00b110% 0805 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 5709990,
+      "price_tiers": [
+        [
+          1,
+          199,
+          0.0302
+        ],
+        [
+          200,
+          599,
+          0.0225
+        ],
+        [
+          600,
+          1999,
+          0.0192
+        ],
+        [
+          2000,
+          9999,
+          0.0166
+        ],
+        [
+          10000,
+          19999,
+          0.0155
+        ],
+        [
+          20000,
+          -1,
+          0.0149
+        ]
+      ],
+      "unit_price_q5": 0.0302
+    },
+    {
+      "lcsc": "C191023",
+      "refs": [
+        "D1"
+      ],
+      "value": "1N5819WS",
+      "footprint": "D_SOD-323",
+      "declared_class": "Basic",
+      "model": "1N5819WS",
+      "brand": "Guangdong Hottech",
+      "package": "SOD-323",
+      "description": "1 Independent 1A 25A 40V 500uA@40V 600mV@1A SOD-323 Schottky Diodes ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 4142018,
+      "price_tiers": [
+        [
+          1,
+          499,
+          0.0108
+        ],
+        [
+          500,
+          2999,
+          0.0089
+        ],
+        [
+          3000,
+          5999,
+          0.0083
+        ],
+        [
+          6000,
+          23999,
+          0.0077
+        ],
+        [
+          24000,
+          50999,
+          0.0074
+        ],
+        [
+          51000,
+          -1,
+          0.0073
+        ]
+      ],
+      "unit_price_q5": 0.0108
+    },
+    {
+      "lcsc": "C19188667",
+      "refs": [
+        "K1"
+      ],
+      "value": "GAQY414S",
+      "footprint": "SOP-4_3.8x4.1mm_P2.54mm",
+      "declared_class": "Extended",
+      "model": "GAQY414S",
+      "brand": "SUPSiC",
+      "package": "SOP-4",
+      "description": "-40\u2103~+85\u2103 1.2V 120mA 2.5kV 20us 20\u03a9 400V 500us 50mA 550mW AC,DC One set of normally closed: 1B (SPST-NC) SOP-4 Solid State Relays (MOS Output) ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 1536,
+      "price_tiers": [
+        [
+          1,
+          9,
+          1.3419
+        ],
+        [
+          10,
+          29,
+          1.1191
+        ],
+        [
+          30,
+          99,
+          0.9962
+        ],
+        [
+          100,
+          499,
+          0.8569
+        ],
+        [
+          500,
+          999,
+          0.775
+        ],
+        [
+          1000,
+          -1,
+          0.7472
+        ]
+      ],
+      "unit_price_q5": 1.3419
+    },
+    {
+      "lcsc": "C19193028",
+      "refs": [
+        "F1"
+      ],
+      "value": "0603L075/12AR",
+      "footprint": "Fuse_0603_1608Metric",
+      "declared_class": "Extended",
+      "model": "0603L075/12AR",
+      "brand": "LUTE",
+      "package": "0603",
+      "description": "-40\u2103~+85\u2103 1.05mm 1.15mm 1.5A 1.85mm 100ms 12V 40A 450m\u03a9 500mW 60m\u03a9 750mA 0603 Resettable Fuses ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 17953,
+      "price_tiers": [
+        [
+          1,
+          99,
+          0.0608
+        ],
+        [
+          100,
+          299,
+          0.0494
+        ],
+        [
+          300,
+          999,
+          0.0436
+        ],
+        [
+          1000,
+          3999,
+          0.0394
+        ],
+        [
+          4000,
+          7999,
+          0.0359
+        ],
+        [
+          8000,
+          -1,
+          0.0341
+        ]
+      ],
+      "unit_price_q5": 0.0608
+    },
+    {
+      "lcsc": "C20885029",
+      "refs": [
+        "X1"
+      ],
+      "value": "T201640MFBDE2X",
+      "footprint": "Crystal_SMD_2016-4Pin_2.0x1.6mm",
+      "declared_class": "Extended",
+      "model": "T201640MFBDE2X",
+      "brand": "Yajingxin",
+      "package": "SMD2016-4P",
+      "description": "-30\u2103~+85\u2103 12pF 40MHz 40\u03a9 Crystal Oscillator \u00b110ppm \u00b130ppm SMD2016-4P Crystals ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 46311,
+      "price_tiers": [
+        [
+          1,
+          49,
+          0.0846
+        ],
+        [
+          50,
+          149,
+          0.0664
+        ],
+        [
+          150,
+          499,
+          0.0574
+        ],
+        [
+          500,
+          2999,
+          0.0507
+        ],
+        [
+          3000,
+          5999,
+          0.0417
+        ],
+        [
+          6000,
+          -1,
+          0.039
+        ]
+      ],
+      "unit_price_q5": 0.0846
+    },
+    {
+      "lcsc": "C2286",
+      "refs": [
+        "LED2"
+      ],
+      "value": "KT-0603R",
+      "footprint": "LED_0603_1608Metric",
+      "declared_class": "Basic",
+      "model": "KT-0603R",
+      "brand": "Hubei KENTO Elec",
+      "package": "0603",
+      "description": "-40\u2103~+85\u2103 1.6mm x 0.8mm square LED 1.8V~2.4V 120\u00b0 20mA 300mcd 40mW 615nm~630nm 645nm Discrete Diode Red Water Clear 0603 LED Indication - Discrete ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 8081907,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0077
+        ],
+        [
+          1000,
+          3999,
+          0.0059
+        ],
+        [
+          4000,
+          7999,
+          0.0046
+        ],
+        [
+          8000,
+          47999,
+          0.004
+        ],
+        [
+          48000,
+          99999,
+          0.0038
+        ],
+        [
+          100000,
+          -1,
+          0.0036
+        ]
+      ],
+      "unit_price_q5": 0.0077
+    },
+    {
+      "lcsc": "C2290",
+      "refs": [
+        "LED1"
+      ],
+      "value": "KT-0603W",
+      "footprint": "LED_0603_1608Metric",
+      "declared_class": "Basic",
+      "model": "KT-0603W",
+      "brand": "Hubei KENTO Elec",
+      "package": "0603",
+      "description": "-40\u2103~+85\u2103 100mW 120\u00b0 2.6V~3.1V 360mcd 5mA Discrete Diode Top-mount White Yellow Lens 0603 LED Indication - Discrete ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 2121904,
+      "price_tiers": [
+        [
+          1,
+          499,
+          0.0123
+        ],
+        [
+          500,
+          1499,
+          0.0095
+        ],
+        [
+          1500,
+          3999,
+          0.0082
+        ],
+        [
+          4000,
+          23999,
+          0.0066
+        ],
+        [
+          24000,
+          47999,
+          0.0062
+        ],
+        [
+          48000,
+          -1,
+          0.0059
+        ]
+      ],
+      "unit_price_q5": 0.0123
+    },
+    {
+      "lcsc": "C25076",
+      "refs": [
+        "R6"
+      ],
+      "value": "100R",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF1000TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 100\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 8196429,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0011
+        ],
+        [
+          1000,
+          2999,
+          0.0008
+        ],
+        [
+          3000,
+          9999,
+          0.0007
+        ],
+        [
+          10000,
+          49999,
+          0.0006
+        ],
+        [
+          50000,
+          50199,
+          0.0006
+        ],
+        [
+          50200,
+          -1,
+          0.0006
+        ]
+      ],
+      "unit_price_q5": 0.0011
+    },
+    {
+      "lcsc": "C25091",
+      "refs": [
+        "R_K1",
+        "R_K2"
+      ],
+      "value": "220R",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF2200TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 220\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 1315251,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0019
+        ],
+        [
+          1000,
+          2999,
+          0.0015
+        ],
+        [
+          3000,
+          9999,
+          0.0012
+        ],
+        [
+          10000,
+          49999,
+          0.0011
+        ],
+        [
+          50000,
+          50199,
+          0.001
+        ],
+        [
+          50200,
+          -1,
+          0.001
+        ]
+      ],
+      "unit_price_q5": 0.0019
+    },
+    {
+      "lcsc": "C25123",
+      "refs": [
+        "R11",
+        "R12"
+      ],
+      "value": "510R",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF5100TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 50V 510\u03a9 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 1859601,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0011
+        ],
+        [
+          1000,
+          2999,
+          0.0009
+        ],
+        [
+          3000,
+          9999,
+          0.0007
+        ],
+        [
+          10000,
+          49999,
+          0.0007
+        ],
+        [
+          50000,
+          50199,
+          0.0006
+        ],
+        [
+          50200,
+          -1,
+          0.0006
+        ]
+      ],
+      "unit_price_q5": 0.0011
+    },
+    {
+      "lcsc": "C25741",
+      "refs": [
+        "R22"
+      ],
+      "value": "100k",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF1003TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 100k\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 10401195,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0013
+        ],
+        [
+          1000,
+          2999,
+          0.001
+        ],
+        [
+          3000,
+          9999,
+          0.0008
+        ],
+        [
+          10000,
+          49999,
+          0.0008
+        ],
+        [
+          50000,
+          50199,
+          0.0007
+        ],
+        [
+          50200,
+          -1,
+          0.0007
+        ]
+      ],
+      "unit_price_q5": 0.0013
+    },
+    {
+      "lcsc": "C25744",
+      "refs": [
+        "R13",
+        "R18",
+        "R20",
+        "R21",
+        "R23",
+        "R27",
+        "R28",
+        "R31",
+        "R7",
+        "R8"
+      ],
+      "value": "10k",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF1002TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 10k\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 28010408,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.001
+        ],
+        [
+          1000,
+          2999,
+          0.0007
+        ],
+        [
+          3000,
+          9999,
+          0.0006
+        ],
+        [
+          10000,
+          49999,
+          0.0005
+        ],
+        [
+          50000,
+          50199,
+          0.0005
+        ],
+        [
+          50200,
+          -1,
+          0.0005
+        ]
+      ],
+      "unit_price_q5": 0.001
+    },
+    {
+      "lcsc": "C25755",
+      "refs": [
+        "R17"
+      ],
+      "value": "150k",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Preferred",
+      "model": "0402WGF1503TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 150k\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "expand",
+      "preferred": true,
+      "feeder_class": "Preferred",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 788087,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0011
+        ],
+        [
+          1000,
+          2999,
+          0.0009
+        ],
+        [
+          3000,
+          9999,
+          0.0008
+        ],
+        [
+          10000,
+          49999,
+          0.0007
+        ],
+        [
+          50000,
+          50199,
+          0.0006
+        ],
+        [
+          50200,
+          -1,
+          0.0006
+        ]
+      ],
+      "unit_price_q5": 0.0011
+    },
+    {
+      "lcsc": "C25756",
+      "refs": [
+        "R2"
+      ],
+      "value": "15k",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF1502TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 15k\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 1739016,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0011
+        ],
+        [
+          1000,
+          2999,
+          0.0009
+        ],
+        [
+          3000,
+          9999,
+          0.0007
+        ],
+        [
+          10000,
+          49999,
+          0.0007
+        ],
+        [
+          50000,
+          50199,
+          0.0006
+        ],
+        [
+          50200,
+          -1,
+          0.0006
+        ]
+      ],
+      "unit_price_q5": 0.0011
+    },
+    {
+      "lcsc": "C25792",
+      "refs": [
+        "R1"
+      ],
+      "value": "47k",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF4702TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 47k\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 4751816,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0019
+        ],
+        [
+          1000,
+          2999,
+          0.0014
+        ],
+        [
+          3000,
+          9999,
+          0.0012
+        ],
+        [
+          10000,
+          49999,
+          0.0011
+        ],
+        [
+          50000,
+          50199,
+          0.0009
+        ],
+        [
+          50200,
+          -1,
+          0.0009
+        ]
+      ],
+      "unit_price_q5": 0.0019
+    },
+    {
+      "lcsc": "C25900",
+      "refs": [
+        "R32"
+      ],
+      "value": "4.7k",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF4701TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 4.7k\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 14433069,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0016
+        ],
+        [
+          1000,
+          2999,
+          0.0012
+        ],
+        [
+          3000,
+          9999,
+          0.001
+        ],
+        [
+          10000,
+          49999,
+          0.0009
+        ],
+        [
+          50000,
+          50199,
+          0.0008
+        ],
+        [
+          50200,
+          -1,
+          0.0008
+        ]
+      ],
+      "unit_price_q5": 0.0016
+    },
+    {
+      "lcsc": "C26083",
+      "refs": [
+        "R33"
+      ],
+      "value": "1M",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF1004TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 1M\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 2750052,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.001
+        ],
+        [
+          1000,
+          2999,
+          0.0008
+        ],
+        [
+          3000,
+          9999,
+          0.0007
+        ],
+        [
+          10000,
+          49999,
+          0.0006
+        ],
+        [
+          50000,
+          50199,
+          0.0005
+        ],
+        [
+          50200,
+          -1,
+          0.0005
+        ]
+      ],
+      "unit_price_q5": 0.001
+    },
+    {
+      "lcsc": "C270623",
+      "refs": [
+        "R19"
+      ],
+      "value": "255k",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Extended",
+      "model": "0402WGF2553TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 255k\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 32483,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0013
+        ],
+        [
+          1000,
+          2999,
+          0.001
+        ],
+        [
+          3000,
+          9999,
+          0.0008
+        ],
+        [
+          10000,
+          49999,
+          0.0008
+        ],
+        [
+          50000,
+          50199,
+          0.0007
+        ],
+        [
+          50200,
+          -1,
+          0.0007
+        ]
+      ],
+      "unit_price_q5": 0.0013
+    },
+    {
+      "lcsc": "C27123",
+      "refs": [
+        "L2"
+      ],
+      "value": "2.7nH SDCL1005",
+      "footprint": "L_0402_1005Metric",
+      "declared_class": "Extended",
+      "model": "SDCL1005C2N7STDF",
+      "brand": "Sunlord",
+      "package": "0402",
+      "description": "2.7nH 200m\u03a9 6GHz 800mA 8@100MHz Multilayer inductor 0402 Inductors (SMD) ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 62865,
+      "price_tiers": [
+        [
+          1,
+          199,
+          0.0044
+        ],
+        [
+          200,
+          599,
+          0.0034
+        ],
+        [
+          600,
+          1999,
+          0.0029
+        ],
+        [
+          2000,
+          9999,
+          0.0026
+        ],
+        [
+          10000,
+          19999,
+          0.0023
+        ],
+        [
+          20000,
+          -1,
+          0.0021
+        ]
+      ],
+      "unit_price_q5": 0.0044
+    },
+    {
+      "lcsc": "C2913196",
+      "refs": [
+        "U1"
+      ],
+      "value": "ESP32-S3FN8",
+      "footprint": "QFN-56-1EP_7x7mm_P0.4mm_EP5.6x5.6mm",
+      "declared_class": "Extended",
+      "model": "ESP32-S3FN8",
+      "brand": "Espressif Systems",
+      "package": "QFN-56-EP(7x7)",
+      "description": "Watchdog reset\u3001Software reset\u3001Built-in general-purpose timer\u3001Built-in temperature sensor\u3001Touch function\u3001True random number generator (TRNG)\u3001Storage encryption\u3001Infrared remote control QFN-56-EP(7x7) Microcontrollers (MCU/MPU/SOC) ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 2408,
+      "price_tiers": [
+        [
+          1,
+          9,
+          3.272
+        ],
+        [
+          10,
+          29,
+          2.9213
+        ],
+        [
+          30,
+          99,
+          2.7133
+        ],
+        [
+          100,
+          499,
+          2.5396
+        ],
+        [
+          500,
+          999,
+          2.4233
+        ],
+        [
+          1000,
+          -1,
+          2.3708
+        ]
+      ],
+      "unit_price_q5": 3.272
+    },
+    {
+      "lcsc": "C307331",
+      "refs": [
+        "C17",
+        "C20",
+        "C4",
+        "C5",
+        "C9"
+      ],
+      "value": "100nF",
+      "footprint": "C_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "CL05B104KB54PNC",
+      "brand": "Samsung Electro-Mechanics",
+      "package": "0402",
+      "description": "100nF 50V X7R \u00b110% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 18853075,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0076
+        ],
+        [
+          1000,
+          2999,
+          0.0057
+        ],
+        [
+          3000,
+          9999,
+          0.0048
+        ],
+        [
+          10000,
+          49999,
+          0.0041
+        ],
+        [
+          50000,
+          99999,
+          0.0039
+        ],
+        [
+          100000,
+          -1,
+          0.0037
+        ]
+      ],
+      "unit_price_q5": 0.0076
+    },
+    {
+      "lcsc": "C3200405",
+      "refs": [
+        "U2"
+      ],
+      "value": "TPS62933DRLR",
+      "footprint": "SOT-583-8",
+      "declared_class": "Extended",
+      "model": "TPS62933DRLR",
+      "brand": "Texas Instruments",
+      "package": "SOT-583",
+      "description": "-40\u2103~+150\u2103@(TJ) 1 12uA 2.2MHz 3.8V~30V 3A 800mV~22V Adjustable Buck Buck Built-in Yes SOT-583 DC-DC Converters ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 31883,
+      "price_tiers": [
+        [
+          1,
+          9,
+          0.4703
+        ],
+        [
+          10,
+          29,
+          0.3589
+        ],
+        [
+          30,
+          99,
+          0.3048
+        ],
+        [
+          100,
+          499,
+          0.2556
+        ],
+        [
+          500,
+          999,
+          0.2442
+        ],
+        [
+          1000,
+          -1,
+          0.2376
+        ]
+      ],
+      "unit_price_q5": 0.4703
+    },
+    {
+      "lcsc": "C33002",
+      "refs": [
+        "U4"
+      ],
+      "value": "TPS3700DDCR",
+      "footprint": "SOT-23-6",
+      "declared_class": "Extended",
+      "model": "TPS3700DDCR",
+      "brand": "Texas Instruments",
+      "package": "SOT-23-6",
+      "description": "-40\u2103~+125\u2103 1.8V~18V 11uA 1nA 2 2.2us 29us 5.5mV Open-drain SOT-23-6 Comparators ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 8964,
+      "price_tiers": [
+        [
+          1,
+          9,
+          1.5352
+        ],
+        [
+          10,
+          29,
+          1.2862
+        ],
+        [
+          30,
+          99,
+          1.1502
+        ],
+        [
+          100,
+          499,
+          0.9962
+        ],
+        [
+          500,
+          999,
+          0.9274
+        ],
+        [
+          1000,
+          -1,
+          0.8963
+        ]
+      ],
+      "unit_price_q5": 1.5352
+    },
+    {
+      "lcsc": "C456135",
+      "refs": [
+        "U6"
+      ],
+      "value": "74LVC2G08DC,125",
+      "footprint": "VSSOP-8_2.3x2mm_P0.5mm",
+      "declared_class": "Extended",
+      "model": "74LVC2G08DC,125",
+      "brand": "Nexperia",
+      "package": "VSSOP-8",
+      "description": "-40\u2103~+125\u2103 1.65V~5.5V 2 2 3.8V 3.8ns@5V,50pF 32mA 32mA 4uA 550mV 700mV~800mV 74LVC Series 950mV~3.4V AND Gate Overvoltage-tolerant input\u3001Local shutdown mode Schmitt trigger VSSOP-8 Logic Gates ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 20774,
+      "price_tiers": [
+        [
+          1,
+          49,
+          0.3834
+        ],
+        [
+          50,
+          149,
+          0.2999
+        ],
+        [
+          150,
+          499,
+          0.2655
+        ],
+        [
+          500,
+          2499,
+          0.2212
+        ],
+        [
+          2500,
+          4999,
+          0.2016
+        ],
+        [
+          5000,
+          -1,
+          0.1901
+        ]
+      ],
+      "unit_price_q5": 0.3834
+    },
+    {
+      "lcsc": "C45783",
+      "refs": [
+        "C1",
+        "C6"
+      ],
+      "value": "22uF/16V X5R 0805",
+      "footprint": "C_0805_2012Metric",
+      "declared_class": "Basic",
+      "model": "CL21A226MAQNNNE",
+      "brand": "Samsung Electro-Mechanics",
+      "package": "0805",
+      "description": "22uF 25V X5R \u00b120% 0805 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 4090019,
+      "price_tiers": [
+        [
+          1,
+          199,
+          0.089
+        ],
+        [
+          200,
+          599,
+          0.0712
+        ],
+        [
+          600,
+          1999,
+          0.0618
+        ],
+        [
+          2000,
+          9999,
+          0.0543
+        ],
+        [
+          10000,
+          19999,
+          0.0517
+        ],
+        [
+          20000,
+          -1,
+          0.0499
+        ]
+      ],
+      "unit_price_q5": 0.089
+    },
+    {
+      "lcsc": "C501473",
+      "refs": [
+        "J1",
+        "J2"
+      ],
+      "value": "MJ56881-B011-HLRN1-C",
+      "footprint": "RJ45-SMD_MJ56881-B011",
+      "declared_class": "Extended",
+      "model": "MJ56881-B011-HLRN1-C",
+      "brand": "Heling",
+      "package": "SMD",
+      "description": "-40\u2103~+80\u2103 1 Gold Non-LED Non-PoE Phosphor bronze RJ45 Jack Surface Mount, Right Angle Unshielded SMD Ethernet Connectors / Modular Connectors (RJ45 RJ11) ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 3486,
+      "price_tiers": [
+        [
+          1,
+          9,
+          0.5751
+        ],
+        [
+          10,
+          29,
+          0.4588
+        ],
+        [
+          30,
+          99,
+          0.408
+        ],
+        [
+          100,
+          499,
+          0.3458
+        ],
+        [
+          500,
+          999,
+          0.3064
+        ],
+        [
+          1000,
+          -1,
+          0.29
+        ]
+      ],
+      "unit_price_q5": 0.5751
+    },
+    {
+      "lcsc": "C52923",
+      "refs": [
+        "C10",
+        "C15"
+      ],
+      "value": "1uF",
+      "footprint": "C_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "CL05A105KA5NQNC",
+      "brand": "Samsung Electro-Mechanics",
+      "package": "0402",
+      "description": "1uF 25V X5R \u00b110% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 10181400,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0047
+        ],
+        [
+          1000,
+          2999,
+          0.0035
+        ],
+        [
+          3000,
+          9999,
+          0.003
+        ],
+        [
+          10000,
+          49999,
+          0.0026
+        ],
+        [
+          50000,
+          99999,
+          0.0025
+        ],
+        [
+          100000,
+          -1,
+          0.0023
+        ]
+      ],
+      "unit_price_q5": 0.0047
+    },
+    {
+      "lcsc": "C726899",
+      "refs": [
+        "D3"
+      ],
+      "value": "SMF10A",
+      "footprint": "D_SOD-123F",
+      "declared_class": "Extended",
+      "model": "SMF10A",
+      "brand": "TWGMC",
+      "package": "SOD-123FL",
+      "description": "-55\u2103~+150\u2103 1 10V 11.8A@10/1000us 12.3V 17V 2.5uA 200W@10/1000us TVS Unidirectional SOD-123FL ESD and Surge Protection (TVS/ESD) ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 51893,
+      "price_tiers": [
+        [
+          1,
+          99,
+          0.0232
+        ],
+        [
+          100,
+          299,
+          0.0181
+        ],
+        [
+          300,
+          2999,
+          0.0153
+        ],
+        [
+          3000,
+          5999,
+          0.0145
+        ],
+        [
+          6000,
+          8999,
+          0.013
+        ],
+        [
+          9000,
+          -1,
+          0.0123
+        ]
+      ],
+      "unit_price_q5": 0.0232
+    },
+    {
+      "lcsc": "C7423318",
+      "refs": [
+        "L1"
+      ],
+      "value": "2.2uH FTC303020D",
+      "footprint": "L_Changjiang_FTC303020D",
+      "declared_class": "Extended",
+      "model": "FTC303020D2R2MBCA",
+      "brand": "cjiang (Changjiang Microelectronics Tech)",
+      "package": "SMD,3x3mm",
+      "description": "2.2uH 37m\u03a9 4.7A 6A Consumer grade \u00b120% SMD,3x3mm Molding Power Inductors ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 14525,
+      "price_tiers": [
+        [
+          1,
+          49,
+          0.263
+        ],
+        [
+          50,
+          149,
+          0.2085
+        ],
+        [
+          150,
+          499,
+          0.185
+        ],
+        [
+          500,
+          2999,
+          0.1559
+        ],
+        [
+          3000,
+          5999,
+          0.1382
+        ],
+        [
+          6000,
+          -1,
+          0.1303
+        ]
+      ],
+      "unit_price_q5": 0.263
+    },
+    {
+      "lcsc": "C7435105",
+      "refs": [
+        "K2"
+      ],
+      "value": "GAQY221S",
+      "footprint": "SOP-4_3.8x4.1mm_P2.54mm",
+      "declared_class": "Extended",
+      "model": "GAQY221S",
+      "brand": "SUPSiC",
+      "package": "SOP-4",
+      "description": "-40\u2103~+85\u2103 1.2V 10000M\u03a9 150us 2.5kV 200mA 2\u03a9 500mW 50us 60V 7mA AC,DC One set normally open: 2A (SPST - normally open) SOP-4 Solid State Relays (MOS Output) ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 23746,
+      "price_tiers": [
+        [
+          1,
+          9,
+          0.58
+        ],
+        [
+          10,
+          29,
+          0.4654
+        ],
+        [
+          30,
+          99,
+          0.4097
+        ],
+        [
+          100,
+          499,
+          0.3589
+        ],
+        [
+          500,
+          999,
+          0.29
+        ],
+        [
+          1000,
+          -1,
+          0.2819
+        ]
+      ],
+      "unit_price_q5": 0.58
+    },
+    {
+      "lcsc": "C88039",
+      "refs": [
+        "U7"
+      ],
+      "value": "SN74LVC1G126DCKR",
+      "footprint": "SOT-353_SC-70-5",
+      "declared_class": "Extended",
+      "model": "SN74LVC1G126DCKR",
+      "brand": "Texas Instruments",
+      "package": "SC-70-5",
+      "description": "-40\u2103~+125\u2103 1 1 1.65V~5.5V 10uA 3.7ns@3.3V,15pF 32mA 32mA 74LVC Tri-State Unidirectional SC-70-5 Buffers, Drivers, Receivers, Transceivers ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 31735,
+      "price_tiers": [
+        [
+          1,
+          99,
+          0.0838
+        ],
+        [
+          100,
+          299,
+          0.0677
+        ],
+        [
+          300,
+          2999,
+          0.0595
+        ],
+        [
+          3000,
+          5999,
+          0.0503
+        ],
+        [
+          6000,
+          8999,
+          0.0456
+        ],
+        [
+          9000,
+          -1,
+          0.0431
+        ]
+      ],
+      "unit_price_q5": 0.0838
+    },
+    {
+      "lcsc": "C96446",
+      "refs": [
+        "C8"
+      ],
+      "value": "10uF/25V X5R 0603",
+      "footprint": "C_0603_1608Metric",
+      "declared_class": "Basic",
+      "model": "CL10A106MA8NRNC",
+      "brand": "Samsung Electro-Mechanics",
+      "package": "0603",
+      "description": "10uF 25V X5R \u00b120% 0603 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 4432828,
+      "price_tiers": [
+        [
+          1,
+          199,
+          0.0328
+        ],
+        [
+          200,
+          599,
+          0.0258
+        ],
+        [
+          600,
+          3999,
+          0.0222
+        ],
+        [
+          4000,
+          7999,
+          0.0191
+        ],
+        [
+          8000,
+          19999,
+          0.0181
+        ],
+        [
+          20000,
+          -1,
+          0.0174
+        ]
+      ],
+      "unit_price_q5": 0.0328
+    },
+    {
+      "lcsc": "C97640",
+      "refs": [
+        "D5",
+        "D6",
+        "D7"
+      ],
+      "value": "PESD5V0S1BB,115",
+      "footprint": "D_SOD-523",
+      "declared_class": "Extended",
+      "model": "PESD5V0S1BB,115",
+      "brand": "Nexperia",
+      "package": "SC-79",
+      "description": "-55\u2103~+150\u2103 12A@8/20us 130W@8/20us 14V 35pF 5.5V 5V 5nA Bidirectional ESD IEC 61000-4-2\u3001IEC 61000-4-5 Single-channel SC-79 ESD and Surge Protection (TVS/ESD) ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 10351,
+      "price_tiers": [
+        [
+          1,
+          49,
+          0.1097
+        ],
+        [
+          50,
+          149,
+          0.0869
+        ],
+        [
+          150,
+          499,
+          0.0754
+        ],
+        [
+          500,
+          2999,
+          0.0669
+        ],
+        [
+          3000,
+          5999,
+          0.06
+        ],
+        [
+          6000,
+          -1,
+          0.0566
+        ]
+      ],
+      "unit_price_q5": 0.1097
+    }
+  ]
+}

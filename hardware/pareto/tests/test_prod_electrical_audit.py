@@ -123,6 +123,15 @@ def test_saved_prod_artifacts_drc_thermal_and_bom_valid(
     assert bom_audit["errors"] == []
     assert all(p["stock"] >= 100 for p in bom_audit["parts"])
 
+    lq = json.loads((bdir / "live_quote.json").read_text(encoding="utf-8"))
+    assert lq["board_l"] == res["board_l"] and lq["board_w"] == res["board_w"]
+    assert lq["pcba_type_selected"] == "Economic"
+    assert lq["assembly_side_selected"] == "Top Side"
+    assert lq["parts_confirmed"] >= lq["parts_detected"] == bom_audit["unique_bom_lines"]
+    assert lq["live_total_usd"] > 0.0
+    assert lq["safety"]["cart_always_zero"] is True
+    assert lq["safety"]["blocked_requests_total"] == 0
+
     # Verify BOM.csv / CPL.csv parity if present (csv is gitignored locally after build)
     bom_csv = bdir / "fab" / "BOM.csv"
     cpl_csv = bdir / "fab" / "CPL.csv"

@@ -1,0 +1,208 @@
+{
+  "status": "PASS",
+  "variant": "qfn_s3_ssr_pogo_4l",
+  "has_usbc": false,
+  "u1_pin_count": 57,
+  "u1_wired_nets": {
+    "+3V3": [
+      [
+        "2",
+        "VDD3P3"
+      ],
+      [
+        "3",
+        "VDD3P3"
+      ],
+      [
+        "20",
+        "VDD3P3_RTC"
+      ],
+      [
+        "46",
+        "VDD3P3_CPU"
+      ],
+      [
+        "55",
+        "VDDA"
+      ],
+      [
+        "56",
+        "VDDA"
+      ]
+    ],
+    "CONS_RX": [
+      [
+        "24",
+        "GPIO18"
+      ]
+    ],
+    "EN": [
+      [
+        "4",
+        "CHIP_PU"
+      ]
+    ],
+    "ESP_TX": [
+      [
+        "23",
+        "GPIO17"
+      ]
+    ],
+    "GND": [
+      [
+        "57",
+        "GND"
+      ]
+    ],
+    "IO0": [
+      [
+        "5",
+        "GPIO0"
+      ]
+    ],
+    "PIN3_RX": [
+      [
+        "22",
+        "XTAL_32K_N"
+      ]
+    ],
+    "RELAY_CMD": [
+      [
+        "27",
+        "GPIO21"
+      ]
+    ],
+    "RELAY_PULSE": [
+      [
+        "13",
+        "GPIO8"
+      ]
+    ],
+    "RF_ANT": [
+      [
+        "1",
+        "LNA_IN"
+      ]
+    ],
+    "STATUS_LED": [
+      [
+        "43",
+        "GPIO38"
+      ]
+    ],
+    "TREAD_OK_MCU": [
+      [
+        "11",
+        "GPIO6"
+      ]
+    ],
+    "TX_ENABLE": [
+      [
+        "21",
+        "XTAL_32K_P"
+      ]
+    ],
+    "U0RXD": [
+      [
+        "50",
+        "U0RXD"
+      ]
+    ],
+    "U0TXD": [
+      [
+        "49",
+        "U0TXD"
+      ]
+    ],
+    "VDD_SPI": [
+      [
+        "29",
+        "VDD_SPI"
+      ]
+    ],
+    "XTAL_N": [
+      [
+        "53",
+        "XTAL_N"
+      ]
+    ],
+    "XTAL_P": [
+      [
+        "54",
+        "XTAL_P"
+      ]
+    ]
+  },
+  "firmware_gpio_matches": {
+    "ESP_TX": {
+      "pad": "23",
+      "symbol": "GPIO17",
+      "gpio": 17
+    },
+    "CONS_RX": {
+      "pad": "24",
+      "symbol": "GPIO18",
+      "gpio": 18
+    },
+    "PIN3_RX": {
+      "pad": "22",
+      "symbol": "XTAL_32K_N",
+      "gpio": 16
+    },
+    "TREAD_OK_MCU": {
+      "pad": "11",
+      "symbol": "GPIO6",
+      "gpio": 6
+    },
+    "RELAY_CMD": {
+      "pad": "27",
+      "symbol": "GPIO21",
+      "gpio": 21
+    },
+    "TX_ENABLE": {
+      "pad": "21",
+      "symbol": "XTAL_32K_P",
+      "gpio": 15
+    },
+    "STATUS_LED": {
+      "pad": "43",
+      "symbol": "GPIO38",
+      "gpio": 38
+    },
+    "RELAY_PULSE": {
+      "pad": "13",
+      "symbol": "GPIO8",
+      "gpio": 8
+    }
+  },
+  "vdd_spi_isolated": true,
+  "rf_pi_match": [
+    "C_RF1(1.5pF/C1552)",
+    "L2(2.7nH/C27123)",
+    "C_RF2(1.5pF/C1552)"
+  ],
+  "xtal_load_caps": [
+    "C30(18pF/C1549)",
+    "C31(18pF/C1549)"
+  ],
+  "liveness_charge_pump": [
+    "R35(510R/C25123)",
+    "C22(100nF/C307331)",
+    "D8(BAT54S/C47546)",
+    "C23(1uF/C52923)",
+    "R34(100k/C25741)",
+    "Q3(AO3400A/C20917)"
+  ],
+  "buck_mlcc_bias": {
+    "vin": {
+      "nominal_uf": 13.18,
+      "worst_uf": 11.58,
+      "rated_uf": 33.2
+    },
+    "cout": {
+      "nominal_uf": 26.96,
+      "worst_uf": 21.57,
+      "rated_uf": 47.0
+    }
+  }
+}

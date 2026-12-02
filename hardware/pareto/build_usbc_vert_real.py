@@ -43,6 +43,7 @@ ARTIFACT_DIR = Path(
 TREDDY_I_STEP = REPO_ROOT / "hardware" / "TreddyI" / "kicad" / "3d" / "MJ56881-B011.step"
 LIVE_QUOTE_JSON = PROD_DIR / "live_quote.json"
 BOM_AUDIT_JSON = PROD_DIR / "bom_audit.json"
+ELECTRICAL_AUDIT_JSON = PROD_DIR / "electrical_audit.json"
 
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 BOM_HEADER = ["Comment", "Designator", "Footprint", "LCSC Part #", "JLC class", "Qty"]
@@ -51,6 +52,8 @@ CPL_HEADER = ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Lay
 PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
     "C19188667": 90.0,  # GAQY414S SOP-4 (0 deg pins are top/bot, KiCad SOP-4 is left/right)
     "C7435105": 270.0,  # GAQY221S SOP-4 (aligns top/bot pins and puts pin 1 at p1 top-right)
+    "C20917": 180.0,    # Q2 & Q3 AO3400A SOT-23 (matches TreddyI SOT-23 180 deg offset)
+    "C47546": 180.0,    # D8 BAT54S SOT-23 (matches Esp32Tap Rev E BAT54S 180 deg offset)
     "C2913196": 0.0,    # ESP32-S3FN8 QFN-56
     "C191023": 0.0,     # 1N5819WS SOD-323
     "C726899": 0.0,     # SMF10A SOD-123F
@@ -59,7 +62,6 @@ PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
     "C20885029": 0.0,   # T201640MFBDE2X 2016-4P
     "C127629": 0.0,     # RFANT3216120A5T 1206
     "C85364": 180.0,    # SRV05-4-P-T7 SOT-23-6 (matches USBLC6 180 deg offset)
-    "C8545": 180.0,     # 2N7002 SOT-23 (matches SOT-23 180 deg offset)
     "C2843970": 0.0,    # GT-USB-7051A vertical USB-C
 }
 
@@ -178,29 +180,8 @@ def build_usbc_vert_prod_design(
     # 16. U6 Dual AND gate -> 74LVC2G08DC,125 (C456135, Extended, VSSOP-8)
     _swap("U6", "74LVC2G08DC,125", "Package_SO", "VSSOP-8_2.3x2mm_P0.5mm", "C456135", "Extended", "Hardware interlock Dual AND")
 
-    # 17. Q2 VBUS-present N-MOSFET -> 2N7002 (C8545, Basic, SOT-23 matching package)
-    _swap("Q2", "2N7002", "Package_TO_SOT_SMD", "SOT-23", "C8545", "Basic", "VBUS-present NFET")
-
-    # 18. C1, C2 -> C96446 (10uF/25V X5R 0603 Basic); C6 -> C45783 (22uF/25V X5R 0805 Basic)
-    _swap("C1", "10uF/25V X5R 0603", "Capacitor_SMD", "C_0603_1608Metric", "C96446", "Basic", "VIN bulk cap 0603 Basic")
-    _swap("C2", "10uF/25V X5R 0603", "Capacitor_SMD", "C_0603_1608Metric", "C96446", "Basic", "VIN bulk cap 0603 Basic")
-    _swap("C6", "22uF/25V X5R 0805", "Capacitor_SMD", "C_0805_2012Metric", "C45783", "Basic", "3V3 buck output cap 0805 Basic")
-
-    # 19. Fix disconnected USB D+/D- netlist (J3 -> R15/R16 + U3 ESD -> U1 pins 24/25)
-    nets.pop("USB_DN_R", None)
-    nets.pop("USB_DP_R", None)
-    nets["USB_DN"] = [("J3", "A7"), ("J3", "B7"), ("U3", "3"), ("R15", "2"), ("C13", "1")]
-    nets["USB_DN_MCU"] = [("R15", "1"), ("U1", "24")]
-    nets["USB_DP"] = [("J3", "A6"), ("J3", "B6"), ("U3", "1"), ("R16", "2"), ("C14", "1")]
-    nets["USB_DP_MCU"] = [("R16", "1"), ("U1", "25")]
-    nc = [m for m in nc if m[0] != "U3"] + [("U3", "4"), ("U3", "6")]
-    dnp.update({"C13", "C14"})
-
-    # Continuity self-checks
-    assert ("J3", "A7") in nets["USB_DN"] and ("R15", "2") in nets["USB_DN"]
-    assert ("R15", "1") in nets["USB_DN_MCU"] and ("U1", "24") in nets["USB_DN_MCU"]
-    assert ("J3", "A6") in nets["USB_DP"] and ("R16", "2") in nets["USB_DP"]
-    assert ("R16", "1") in nets["USB_DP_MCU"] and ("U1", "25") in nets["USB_DP_MCU"]
+    # 17-24. Shared QFN-S3 official pinout, VDD_SPI/RF/decoupling, TreddyI buck MLCCs,
+    # Q2->AO3400A merge, USB D+/D- pins 25/26, and RELAY_PULSE liveness charge pump -> SSR_RTN.
     assert ("U6", "7") in nets["RELAY_GATE"] and ("R_K1", "1") in nets["RELAY_GATE"]
     assert ("R_K1", "2") in nets["K1_LED_A"] and ("K1", "1") in nets["K1_LED_A"]
     assert ("U6", "3") in nets["TX_GATE"] and ("R_K2", "1") in nets["TX_GATE"]
@@ -212,7 +193,10 @@ def build_usbc_vert_prod_design(
         if ref not in clusters["W-RLY"]:
             clusters["W-RLY"].append(ref)
 
-    return variants.DesignData(
+    import qfn_s3_prod_common as qc
+
+    qc.apply_qfn_s3_electrical_fixes(comps, nets, nc, dnp, clusters, has_usbc=True)
+    design = variants.DesignData(
         spec=base.spec,
         components=comps,
         nets=nets,
@@ -221,14 +205,25 @@ def build_usbc_vert_prod_design(
         tp_refs=list(base.tp_refs),
         clusters=clusters,
     )
+    qc.verify_qfn_s3_electrical_audit(design, has_usbc=True)
+    return design
 
 
 def verify_bom_live(use_compact_inductor: bool = False) -> dict:
     """Query JLCPCB catalog API for every LCSC part in the production BOM and assert stock >= 100."""
     sys.path.insert(0, str(PARETO_DIR))
     import catalog_probe as cp
+    import qfn_s3_prod_common as qc
 
     design = build_usbc_vert_prod_design(use_compact_inductor=use_compact_inductor)
+    elec_audit = qc.verify_qfn_s3_electrical_audit(design, has_usbc=True)
+    PROD_DIR.mkdir(parents=True, exist_ok=True)
+    ELECTRICAL_AUDIT_JSON.write_text(json.dumps(elec_audit, indent=2) + "\n", encoding="utf-8")
+    print(
+        f"Electrical audit PASS: VDD_SPI isolated, {len(elec_audit['firmware_gpio_matches'])} GPIOs matched pins.rs, "
+        f"CIN={elec_audit['buck_mlcc_bias']['vin']['nominal_uf']}uF, COUT={elec_audit['buck_mlcc_bias']['cout']['nominal_uf']}uF "
+        f"(worst {elec_audit['buck_mlcc_bias']['cout']['worst_uf']}uF)"
+    )
     groups: dict[str, dict] = {}
     for ref, comp in sorted(design.components.items()):
         lcsc = comp[3]
@@ -324,7 +319,7 @@ def _search_prod_board(
     out_dir: Path,
     restarts: int = 32,
     steps: int = 22000,
-    top_k: int = 8,
+    top_k: int = 10,
     workers: int = 12,
 ) -> dict:
     """Run two-tier SA + parallel fast-fail Oracle funnel for our custom prod DesignData."""
@@ -375,7 +370,7 @@ def _search_prod_board(
         screen_tmp = Path(td)
         screen_tasks = [
             (
-                ("qfn_s3_ssr_usbc_vert_4l_prod", board_l, board_w, 8, 140, 2, pl, idx, screen_tmp / f"cand_{idx}", 1),
+                ("qfn_s3_ssr_usbc_vert_4l_prod", board_l, board_w, 10, 160, 2, pl, idx, screen_tmp / f"cand_{idx}", 1),
                 use_compact_inductor,
             )
             for idx, (pl, _met) in enumerate(diverse)
@@ -430,7 +425,7 @@ def _search_prod_board(
                     board_l,
                     board_w,
                     out_dir=out_dir,
-                    passes=16,
+                    passes=20,
                     timeout=260,
                     threads=2,
                     place_res=pl,
@@ -448,9 +443,11 @@ def _search_prod_board(
 def build_and_verify() -> dict:
     """Place, route, DRC-verify, thermal-verify, and export fab for usbc_vert_40x26_prod."""
     attempts = [
-        (40.0, 26.0, False),  # Primary: FTC303020D 6A inductor at 40x26
-        (42.0, 26.0, False),  # Fallback 1: FTC303020D 6A inductor at 42x26
-        (44.0, 26.0, False),  # Fallback 2: FTC303020D 6A inductor at 44x26
+        (44.0, 26.0, False),  # Target: FTC303020D 6A inductor at 44x26
+        (46.0, 26.0, False),  # Fallback 1: FTC303020D 6A inductor at 46x26
+        (48.0, 26.0, False),  # Fallback 2: FTC303020D 6A inductor at 48x26
+        (50.0, 26.0, False),  # Fallback 3: FTC303020D 6A inductor at 50x26
+        (52.0, 26.0, False),  # Fallback 4: FTC303020D 6A inductor at 52x26
     ]
     winner: dict | None = None
     for bl, bw, compact_l1 in attempts:
@@ -461,7 +458,35 @@ def build_and_verify() -> dict:
     if winner is None:
         raise RuntimeError("All placement/routing attempts failed for usbc_vert prod board")
 
+    _finalize_winner_board(winner)
+    return winner
+
+
+def _finalize_winner_board(winner: dict | None = None) -> dict:
+    """Attach J3 3D model safely (preserving .kicad_pro/.kicad_dru), verify fresh DRC, audit, and export fab."""
+    if winner is None:
+        winner = json.loads((PROD_DIR / "result.json").read_text(encoding="utf-8"))
+        if winner.get("status") != "PASS":
+            raise RuntimeError(f"Cannot finalize non-PASS result.json: {winner.get('status')}")
+
+    import qfn_s3_prod_common as qc
+
+    use_compact = bool(winner.get("use_compact_inductor", False))
+    design = build_usbc_vert_prod_design(use_compact_inductor=use_compact)
+    elec_audit = qc.verify_qfn_s3_electrical_audit(design, has_usbc=True)
+    ELECTRICAL_AUDIT_JSON.write_text(json.dumps(elec_audit, indent=2) + "\n", encoding="utf-8")
+
     board_path = PROD_DIR / "board.kicad_pcb"
+    # Ensure oracle's exact 4L JLC project & DRC rules are intact before & after attaching 3D model
+    _patch_variants_build(use_compact)
+    import oracle
+    import sa_placer
+
+    pl = sa_placer.load_placement(PROD_DIR / "placement.json")
+    rb = oracle.OracleBoard(design, pl, PROD_DIR)
+    rb.write_project(board_path.with_suffix(".kicad_pro"), margin=0.0)
+    rb.write_rules(board_path.with_suffix(".kicad_dru"))
+
     step_dst_dir = PROD_DIR / "3d"
     step_dst_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(TREDDY_I_STEP, step_dst_dir / "MJ56881-B011.step")
@@ -483,7 +508,7 @@ def build_and_verify() -> dict:
         raise RuntimeError(f"Fresh DRC failed: violations={n_viol}, unconnected={n_unconn}")
     print("Fresh kicad-cli DRC (--refill-zones --severity-all): 0 violations, 0 unconnected")
 
-    export_prod_fab(use_compact_inductor=bool(winner.get("use_compact_inductor", False)))
+    export_prod_fab(use_compact_inductor=use_compact)
     return winner
 
 
@@ -722,7 +747,16 @@ def _attach_j3_wrl(board_path: Path) -> None:
                 models[0].m_Filename = target_uri
                 changed = True
     if changed:
+        pro_p = board_path.with_suffix(".kicad_pro")
+        dru_p = board_path.with_suffix(".kicad_dru")
+        pro_bak = pro_p.read_bytes() if pro_p.is_file() else None
+        dru_bak = dru_p.read_bytes() if dru_p.is_file() else None
         pcbnew.SaveBoard(str(board_path), board)
+        # pcbnew.SaveBoard resets .kicad_pro/.kicad_dru to KiCad defaults; restore oracle's JLC constraints.
+        if pro_bak is not None:
+            pro_p.write_bytes(pro_bak)
+        if dru_bak is not None:
+            dru_p.write_bytes(dru_bak)
 
 
 def render_3d_views() -> dict[str, str]:
@@ -824,17 +858,18 @@ def _render_scale_comparison(bl: float, bw: float) -> Path:
         fill=(248, 250, 252), font=f_bold, anchor="mm", align="center", spacing=8,
     )
 
-    # Row 2: usbc_vert_40x26_prod (40.0 x 26.0 mm) with real 1:1 transparent-alpha top render + 38x26 Pogo dashed reference
+    # Row 2: usbc_vert_40x26_prod with real 1:1 transparent-alpha top render + dynamic Pogo reference
     uv_x0, uv_y0 = 2.0, 29.0
     full_l = bl + 2.8
     crop_resized = crop.resize((int(round(full_l * px_per_mm)), int(round(bw * px_per_mm))), Image.Resampling.LANCZOS)
     canvas.paste(crop_resized, px(uv_x0 - 1.4, uv_y0), mask=crop_resized)
     draw.rectangle([px(uv_x0, uv_y0), px(uv_x0 + bl, uv_y0 + bw)], outline=(56, 189, 248), width=3)
-    # Dashed/amber 38.0 x 26.0 reference line inside right edge for +2.0 mm comparison
-    x38 = uv_x0 + 38.0
-    delta_pogo = bl - 38.0
-    draw.line([px(x38, uv_y0), px(x38, uv_y0 + bw)], fill=(251, 191, 36), width=3)
-    draw.text((px(x38, uv_y0)[0], px(x38, uv_y0)[1] - 10), f"Pogo 38.0mm (+{delta_pogo:.1f}mm for USB-C)", fill=(251, 191, 36), font=f_reg, anchor="mb")
+    pogo_res_path = PARETO_DIR / "results" / "pogo_38x26_prod" / "result.json"
+    pogo_l = float(json.loads(pogo_res_path.read_text(encoding="utf-8")).get("board_l", 40.0)) if pogo_res_path.is_file() else 40.0
+    x_pogo = uv_x0 + pogo_l
+    delta_pogo = bl - pogo_l
+    draw.line([px(x_pogo, uv_y0), px(x_pogo, uv_y0 + bw)], fill=(251, 191, 36), width=3)
+    draw.text((px(x_pogo, uv_y0)[0], px(x_pogo, uv_y0)[1] - 10), f"Pogo {pogo_l:.1f}mm (+{delta_pogo:.1f}mm for USB-C)", fill=(251, 191, 36), font=f_reg, anchor="mb")
 
     draw.multiline_text(
         px(uv_x0 + full_l + 3.0, uv_y0 + bw * 0.48),
@@ -1026,6 +1061,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Build, quote, and 3D-render production usbc_vert 40x26 board")
     ap.add_argument("--verify-bom", action="store_true")
     ap.add_argument("--build", action="store_true")
+    ap.add_argument("--finalize-only", action="store_true")
     ap.add_argument("--export-only", action="store_true")
     ap.add_argument("--render", action="store_true")
     ap.add_argument("--scale-only", action="store_true")
@@ -1037,6 +1073,8 @@ def main() -> int:
     if args.build:
         verify_bom_live(use_compact_inductor=False)
         build_and_verify()
+    elif args.finalize_only:
+        _finalize_winner_board()
     elif args.export_only:
         res_meta = json.loads((PROD_DIR / "result.json").read_text(encoding="utf-8"))
         export_prod_fab(use_compact_inductor=bool(res_meta.get("use_compact_inductor", False)))

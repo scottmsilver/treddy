@@ -1198,33 +1198,69 @@ class OracleBoard:
         if self.pofv:
             return
         offsets = []
-        for r in (0.10, 0.16, 0.24, 0.34, 0.46):
+        for r in (0.08, 0.14, 0.22, 0.32, 0.44, 0.58):
             for deg in range(0, 360, 30):
                 offsets.append((round(r * math.cos(math.radians(deg)), 3), round(r * math.sin(math.radians(deg)), 3)))
-        for idx, (net, vx, vy, dia, dr) in enumerate(self.routed_vias):
+        for idx, (net, vx, vy, dia, dr) in enumerate(list(self.routed_vias)):
             rad = dia / 2.0
             too_close = any(
-                p["smd"] and not p["fiducial"] and (_rect_point_dist(p["rect"], vx, vy) - rad) < 0.115
+                (
+                    p["smd"]
+                    and not p["fiducial"]
+                    and (_rect_point_dist(p["rect"], vx, vy) - rad) < 0.115
+                )
+                or (
+                    (not p["smd"])
+                    and (not p["fiducial"])
+                    and (p["net"] != net)
+                    and (_rect_point_dist(p["rect"], vx, vy) - rad)
+                    < ((EDGE_CLEARANCE + 0.05) if p["npth"] else (HOLE_CLEARANCE + 0.08))
+                )
                 for p in self.pads
             )
             if not too_close:
                 continue
+            orig_via = self.routed_vias[idx]
+            # Temporarily move this via far away so via_ok() checks don't collide with its old position
+            self.routed_vias[idx] = ("", -999.0, -999.0, 0.0, 0.0)
+            attached = [
+                (ti, tn, tl, tw, ta, tb, math.dist(ta, (vx, vy)) < 0.02, math.dist(tb, (vx, vy)) < 0.02)
+                for ti, (tn, tl, tw, ta, tb) in enumerate(self.routed_tracks)
+                if tn == net and (math.dist(ta, (vx, vy)) < 0.02 or math.dist(tb, (vx, vy)) < 0.02)
+            ]
+            moved = False
             for try_band in (True, False):
                 nudged = False
                 for dx, dy in offsets:
                     nx, ny = round(vx + dx, 3), round(vy + dy, 3)
-                    if self.via_ok(net, nx, ny, dia, dr, clearance=0.11, dam=0.115, allow_in_pad=False, check_raw_band=try_band):
-                        self.routed_vias[idx] = (net, nx, ny, dia, dr)
-                        for ti, (tn, tl, tw, ta, tb) in enumerate(self.routed_tracks):
-                            if tn == net:
-                                na = (nx, ny) if math.dist(ta, (vx, vy)) < 0.02 else ta
-                                nb = (nx, ny) if math.dist(tb, (vx, vy)) < 0.02 else tb
-                                if na != ta or nb != tb:
-                                    self.routed_tracks[ti] = (tn, tl, tw, na, nb)
-                        nudged = True
-                        break
+                    if not self.via_ok(net, nx, ny, dia, dr, clearance=0.11, dam=0.115, allow_in_pad=False, check_raw_band=try_band):
+                        continue
+                    # Ensure moved connected track segments keep valid clearance
+                    segs_ok = all(
+                        self.track_ok(
+                            tn,
+                            tl,
+                            tw,
+                            (nx, ny) if move_a else ta,
+                            (nx, ny) if move_b else tb,
+                            clearance=0.105,
+                        )
+                        for _ti, tn, tl, tw, ta, tb, move_a, move_b in attached
+                    )
+                    if not segs_ok:
+                        continue
+                    self.routed_vias[idx] = (net, nx, ny, dia, dr)
+                    for ti, tn, tl, tw, ta, tb, move_a, move_b in attached:
+                        na = (nx, ny) if move_a else ta
+                        nb = (nx, ny) if move_b else tb
+                        self.routed_tracks[ti] = (tn, tl, tw, na, nb)
+                    nudged = True
+                    moved = True
+                    break
                 if nudged:
                     break
+            if not moved:
+                self.routed_vias[idx] = orig_via
 
     def finalize_and_drc(self, board_path: Path) -> tuple[bool, dict, dict[str, int]]:
         self._nudge_close_vias()

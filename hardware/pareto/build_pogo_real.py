@@ -42,6 +42,7 @@ ARTIFACT_DIR = Path(
 TREDDY_I_STEP = REPO_ROOT / "hardware" / "TreddyI" / "kicad" / "3d" / "MJ56881-B011.step"
 LIVE_QUOTE_JSON = PROD_DIR / "live_quote.json"
 BOM_AUDIT_JSON = PROD_DIR / "bom_audit.json"
+ELECTRICAL_AUDIT_JSON = PROD_DIR / "electrical_audit.json"
 
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 BOM_HEADER = ["Comment", "Designator", "Footprint", "LCSC Part #", "JLC class", "Qty"]
@@ -51,6 +52,8 @@ CPL_HEADER = ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Lay
 PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
     "C19188667": 90.0,  # GAQY414S SOP-4 (verified via JLCPCB placement preview)
     "C7435105": 270.0,  # GAQY221S SOP-4 (verified via JLCPCB placement preview)
+    "C20917": 180.0,    # Q3 AO3400A SOT-23 (matches TreddyI SOT-23 180 deg offset)
+    "C47546": 180.0,    # D8 BAT54S SOT-23 (matches Esp32Tap Rev E BAT54S 180 deg offset)
     "C2913196": 0.0,   # ESP32-S3FN8 QFN-56
     "C191023": 0.0,    # 1N5819WS SOD-323
     "C726899": 0.0,    # SMF10A SOD-123F
@@ -174,7 +177,10 @@ def build_pogo_prod_design(
         if ref in comps and ref not in clusters["W-RLY"] and ref != "K1":
             clusters["W-RLY"].append(ref)
 
-    return variants.DesignData(
+    import qfn_s3_prod_common as qc
+
+    qc.apply_qfn_s3_electrical_fixes(comps, nets, nc, dnp, clusters, has_usbc=False)
+    design = variants.DesignData(
         spec=base.spec,
         components=comps,
         nets=nets,
@@ -183,14 +189,25 @@ def build_pogo_prod_design(
         tp_refs=list(base.tp_refs),
         clusters=clusters,
     )
+    qc.verify_qfn_s3_electrical_audit(design, has_usbc=False)
+    return design
 
 
 def verify_bom_live(use_compact_inductor: bool = False) -> dict:
     """Query JLCPCB catalog API for every LCSC part in the production BOM and assert stock >= 100."""
     sys.path.insert(0, str(PARETO_DIR))
     import catalog_probe as cp
+    import qfn_s3_prod_common as qc
 
     design = build_pogo_prod_design(use_compact_inductor=use_compact_inductor)
+    elec_audit = qc.verify_qfn_s3_electrical_audit(design, has_usbc=False)
+    PROD_DIR.mkdir(parents=True, exist_ok=True)
+    ELECTRICAL_AUDIT_JSON.write_text(json.dumps(elec_audit, indent=2) + "\n", encoding="utf-8")
+    print(
+        f"Electrical audit PASS: VDD_SPI isolated, {len(elec_audit['firmware_gpio_matches'])} GPIOs matched pins.rs, "
+        f"CIN={elec_audit['buck_mlcc_bias']['vin']['nominal_uf']}uF, COUT={elec_audit['buck_mlcc_bias']['cout']['nominal_uf']}uF "
+        f"(worst {elec_audit['buck_mlcc_bias']['cout']['worst_uf']}uF)"
+    )
     groups: dict[str, dict] = {}
     for ref, comp in sorted(design.components.items()):
         lcsc = comp[3]
@@ -329,7 +346,7 @@ def _search_prod_board(
         return {"status": "FAIL_PLACE", "board_l": board_l, "board_w": board_w, "legal": 0}
 
     diverse = sa_placer._select_diverse(legal, top_k=top_k)
-    screen_workers = min(8, len(diverse), max(1, workers))
+    screen_workers = min(4, len(diverse), max(1, workers))
     screen_outs = []
     final_res = None
 
@@ -337,7 +354,7 @@ def _search_prod_board(
         screen_tmp = Path(td)
         screen_tasks = [
             (
-                ("qfn_s3_ssr_pogo_4l_prod", board_l, board_w, 12, 100, 1, pl, idx, screen_tmp / f"cand_{idx}", 1),
+                ("qfn_s3_ssr_pogo_4l_prod", board_l, board_w, 10, 140, 2, pl, idx, screen_tmp / f"cand_{idx}", 1),
                 use_compact_inductor,
             )
             for idx, (pl, _met) in enumerate(diverse)
@@ -393,8 +410,8 @@ def _search_prod_board(
                     board_l,
                     board_w,
                     out_dir=out_dir,
-                    passes=24,
-                    timeout=180,
+                    passes=20,
+                    timeout=240,
                     threads=2,
                     place_res=pl,
                     max_attempts=2,
@@ -411,9 +428,10 @@ def _search_prod_board(
 def build_and_verify() -> dict:
     """Place, route, DRC-verify, thermal-verify, and export fab for pogo_38x26_prod."""
     attempts = [
-        (38.0, 26.0, False),  # Ideal: FTC303020D 6A inductor at 38x26
-        (38.0, 26.0, True),   # Fallback 1: WPN201610H2R2MT 2.15A inductor at 38x26
-        (40.0, 26.0, False),  # Fallback 2: FTC303020D 6A inductor at 40x26
+        (38.0, 26.0, False),  # Target: FTC303020D 6A inductor at 38x26
+        (40.0, 26.0, False),  # Fallback 1: FTC303020D 6A inductor at 40x26
+        (42.0, 26.0, False),  # Fallback 2: FTC303020D 6A inductor at 42x26
+        (44.0, 26.0, False),  # Fallback 3: FTC303020D 6A inductor at 44x26
     ]
     winner: dict | None = None
     for bl, bw, compact_l1 in attempts:
@@ -423,6 +441,12 @@ def build_and_verify() -> dict:
             break
     if winner is None:
         raise RuntimeError("All placement/routing attempts failed for pogo prod board")
+
+    import qfn_s3_prod_common as qc
+
+    design = build_pogo_prod_design(use_compact_inductor=bool(winner.get("use_compact_inductor", False)))
+    elec_audit = qc.verify_qfn_s3_electrical_audit(design, has_usbc=False)
+    ELECTRICAL_AUDIT_JSON.write_text(json.dumps(elec_audit, indent=2) + "\n", encoding="utf-8")
 
     board_path = PROD_DIR / "board.kicad_pcb"
     # Attach MJ56881-B011 3D STEP model inside PROD_DIR/3d/

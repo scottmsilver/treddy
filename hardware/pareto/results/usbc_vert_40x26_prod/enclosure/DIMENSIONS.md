@@ -16,16 +16,16 @@ All numbers are locked to `../board.kicad_pcb` by [`sync_scad.py`](sync_scad.py)
 | **Chamfers & Waist Reveal** | `0.80 mm` 45° outer, `0.30 mm` V-groove | `0.8 mm` / `0.3 mm` | `0.8 mm` / `0.3 mm` |
 | **Snap-fit joints** | `4.00 mm` lap joint, `2×2` Y-wall snaps | `4.0 mm` lap, `2×2` Y snaps | `4.0 mm` lap, `3×2` Y snaps |
 
-## Vertical Top-Entry USB-C Sculpted Funnel & Dust Seal (`J3` `GT-USB-7051A`)
+## Vertical Top-Entry USB-C Shallow Pocket & Dust Seal (`J3` `GT-USB-7051A`)
 
 * **J3 center:** `(20.95, 22.45)` on `F.Cu` (`8.94 × 3.20 mm`, `R1.60` steel barrel rising `10.50 mm` above `F.Cu` to `z = 13.70 mm`).
-* **Top plug well:** `12.80 × 7.00 mm` (`R3.20` stadium) with `0.50 mm` 45° top lead-in bevel down to `z = 13.55 mm` (`0.15 mm` below `J3`'s rim so standard `12.4 × 6.6 mm` molded plugs seat flush onto `J3` steel rather than bottoming on plastic).
-* **45° dust-sealing funnel & cuff:** At `z = 13.55 -> 11.80 mm`, a ~44.7° support-free inward funnel narrows from `12.80 × 7.00 mm` down to a **`9.34 × 3.60 mm` (`R1.80`) sealing cuff** (`1.10 mm` wall) that hugs `J3`'s stainless barrel with a tight `0.20 mm` radial gap down `3.20 mm` to `z = 10.50 mm` (ending with a `0.30 mm` 45° bottom snap lead-in chamfer). Completely seals off the PCB cavity from dust while clearing all SMDs (`>= 5.8 mm` above nearby components) and `J1` (`0.24 mm` clear).
+* **Top plug well:** `12.80 × 7.00 mm` (`R3.20` stadium) with `0.50 mm` 45° top lead-in bevel descending `3.55 mm` to a **flat dust-sealing deck at `z = 13.55 mm`** (just `0.15 mm` below `J3`'s `13.70 mm` top steel rim so molded `12.4 × 6.6 mm` plugs seat onto `J3` steel without bottoming on plastic).
+* **Tight barrel hug:** A `1.20 mm`-thick deck (`z = 12.35 .. 13.55 mm`) hugs `J3`'s stainless barrel with a `9.34 × 3.60 mm` (`R1.80`, `0.20 mm` radial gap) bore and `0.30 mm` 45° bottom snap-fit lead-in chamfer — sealing off the PCB cavity while clearing all SMDs (`>= 7.6 mm` above SMDs) and `J1` (`0.24 mm` clear).
 
 ## Optical & Connector Features
 
 * **Flush RJ45 mouths (`CONSOLE` / `MOTOR`):** `15.60 × 12.75 mm` openings in both `1.20 mm` X end walls (`0.20 mm` radial gap + `1.20 mm` wall = `1.40 mm`, dead flush with `MJ56881` `-1.40 mm` overhang).
-* **LED light pipes (`LED1` / `LED2`):** Two discrete `2.40 mm` OD / `1.40 mm` ID chimney tubes descending to `z = 6.00 mm` (`0.50 mm` above `K2` SSR height). Supports clear filament light-pipe inserts or open view ports.
+* **Vertically aligned LED light pipes (`LED1` / `LED2`):** Two `2.40 mm` OD / `1.40 mm` ID chimney tubes starting above PCB `LED1` (`15.70, 12.25`) and `LED2` (`16.70, 9.00`) at `z = 6.00 mm` (`0.50 mm` above `K2` SSR) and converging coaxially (`~2.58°`) to vertically aligned top holes at **`X = 16.20` (`Y = 12.25` & `9.00`)**.
 * **Engraved labels:** `0.40 mm` deep `Quicksand Bold` (`"Treddy"`, `"CONSOLE"`, `"MOTOR"`, `"USB-C"`), keeping `0.80 mm` solid plastic behind every glyph.
 
 ## Recommended 3D Printing Settings

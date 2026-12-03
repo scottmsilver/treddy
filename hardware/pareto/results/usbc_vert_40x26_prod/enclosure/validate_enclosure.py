@@ -262,18 +262,19 @@ def main() -> int:
 
     usb_w, usb_d, usb_r, usb_bevel, usb_ct = n("usb_w"), n("usb_d"), n("usb_r"), n("usb_bevel"), n("usb_collar_t")
     usb_cuff_w, usb_cuff_d, usb_cuff_r = n("usb_cuff_w"), n("usb_cuff_d"), n("usb_cuff_r")
-    usb_cuff_t = n("usb_cuff_t")
-    funnel_z1 = zbt + n("j3_h") - 0.15
-    funnel_z0 = funnel_z1 - 1.75
-    cuff_z0 = funnel_z0 - 1.30
+    usb_floor_t = n("usb_floor_t")
+    floor_z1 = zbt + n("j3_h") - 0.15
+    floor_z0 = floor_z1 - usb_floor_t
     check(usb_w >= 12.75 and usb_d >= 6.95, f"USB-C stadium well {usb_w:.2f} x {usb_d:.2f} clears 12.4 x 6.6 mm plug overmold")
     check(usb_cuff_w >= 8.94 + 2 * 0.19 and usb_cuff_d >= 3.20 + 2 * 0.19 and usb_cuff_r >= 1.60 + 0.19,
           f"USB-C sealing cuff {usb_cuff_w:.2f} x {usb_cuff_d:.2f} (R{usb_cuff_r:.2f}) hugs J3 barrel with 0.20 mm radial gap")
-    check(funnel_z1 <= zbt + n("j3_h") - 0.10, f"USB-C funnel shoulder {funnel_z1:.2f} sits below J3 steel rim ({zbt + n('j3_h'):.2f})")
+    check(0.10 <= (zbt + n("j3_h")) - floor_z1 <= 0.25,
+          f"USB-C pocket floor z={floor_z1:.2f} sits just below J3 steel rim ({zbt + n('j3_h'):.2f})")
+    check(usb_floor_t >= 1.0 and floor_z0 >= zbt + 5.0,
+          f"USB-C pocket deck {usb_floor_t:.2f} mm thick (z={floor_z0:.2f}..{floor_z1:.2f}), well clear of SMDs")
     check(uv + usb_d / 2 <= W + gap - 0.2, f"USB-C well stays inside unbroken South wall (Y_max={uv + usb_d/2:.2f} <= yi1 - 0.2={W + gap - 0.2:.2f})")
     check(uv + usb_d / 2 + usb_bevel <= W + gap + wall_y1 - n("edge_ch") - 0.1,
           f"USB-C top bevel clears outer chamfer (Y_bevel={uv + usb_d/2 + usb_bevel:.2f} <= {W + gap + wall_y1 - n('edge_ch'):.2f})")
-    check(cuff_z0 >= zbt + 5.0, f"USB-C cuff bottom z={cuff_z0:.2f} clears all nearby F.Cu SMDs & J3 flange (+{cuff_z0 - (zbt + 1.5):.2f} mm)")
     check(ceil_t - n("lab_depth") >= 0.8 - 1e-9 and floor_t >= 0.8 - 1e-9,
           f"solid plastic behind engraved labels >= 0.8 mm (ceil {ceil_t - n('lab_depth'):.2f}, floor {floor_t:.2f})")
     check("rotate([180, 0, 0]) lid()" in src and "mirror([0, 0, 1])" not in src,
@@ -349,30 +350,44 @@ def main() -> int:
                 ap_ = [box_scad(xa, yc - hw, zbt + z0, xb, yc + hw, zbt + z1) for hw, z0, z1 in APERTURE]
                 probes[f"{tag} jack mouth aperture (STL: 12.4 x 7.4 + latch slot) clear of wall"] = ("\n".join(ap_), "empty")
 
-            # Vertical USB-C barrel up through tight cuff + 12.4 x 6.6 mm plug overmold down to J3 rim (zbt + 10.50)
+            # Vertical USB-C barrel up through flat deck + 12.4 x 6.6 mm plug overmold down to J3 rim (zbt + 10.50)
             probes["USB-C vertical shell (8.94 x 3.20, R1.60) -> top"] = (pill_scad(uc, uv, 8.94, 3.20, 1.60, zbt, 25.0), "empty")
             probes["USB-C plug overmold (12.4 x 6.6, R3.0) seated down to J3 rim"] = (pill_scad(uc, uv, 12.4, 6.6, 3.0, zbt + n("j3_h"), 20.0), "empty")
-            # Positive dust-seal probes: continuous plastic cuff closing the annular gap around J3
-            probes["USB-C dust-seal annular cuff around J3 present"] = (
-                f"difference(){{ {pill_scad(uc, uv, usb_w - 0.2, usb_d - 0.2, usb_r - 0.1, cuff_z0 + 0.5, 0.7)} "
-                f"{pill_scad(uc, uv, usb_cuff_w + 0.2, usb_cuff_d + 0.2, usb_cuff_r + 0.1, cuff_z0 + 0.3, 1.1)} }}",
+            # Positive dust-seal probes: flat deck closing the annular gap around J3 just below rim (z=12.70..13.45)
+            probes["USB-C shallow dust-seal deck around J3 present"] = (
+                f"difference(){{ {pill_scad(uc, uv, usb_w - 0.2, usb_d - 0.2, usb_r - 0.1, floor_z0 + 0.35, 0.7)} "
+                f"{pill_scad(uc, uv, usb_cuff_w + 0.2, usb_cuff_d + 0.2, usb_cuff_r + 0.1, floor_z0 + 0.2, 1.0)} }}",
                 "present",
             )
-            cuff_mid_z = cuff_z0 + 0.65
+            deck_mid_z = floor_z0 + 0.45
             cardinals = {
-                "West (-X)": (uc - usb_cuff_w / 2 - 0.75, uv - 0.25, cuff_mid_z, uc - usb_cuff_w / 2 - 0.15, uv + 0.25, cuff_mid_z + 0.45),
-                "East (+X)": (uc + usb_cuff_w / 2 + 0.15, uv - 0.25, cuff_mid_z, uc + usb_cuff_w / 2 + 0.75, uv + 0.25, cuff_mid_z + 0.45),
-                "North (-Y)": (uc - 0.25, uv - usb_cuff_d / 2 - 0.75, cuff_mid_z, uc + 0.25, uv - usb_cuff_d / 2 - 0.15, cuff_mid_z + 0.45),
-                "South (+Y)": (uc - 0.25, uv + usb_cuff_d / 2 + 0.15, cuff_mid_z, uc + 0.25, uv + usb_cuff_d / 2 + 0.75, cuff_mid_z + 0.45),
+                "West (-X)": (uc - usb_cuff_w / 2 - 1.50, uv - 0.25, deck_mid_z, uc - usb_cuff_w / 2 - 0.20, uv + 0.25, deck_mid_z + 0.50),
+                "East (+X)": (uc + usb_cuff_w / 2 + 0.20, uv - 0.25, deck_mid_z, uc + usb_cuff_w / 2 + 1.50, uv + 0.25, deck_mid_z + 0.50),
+                "North (-Y)": (uc - 0.25, uv - usb_cuff_d / 2 - 1.40, deck_mid_z, uc + 0.25, uv - usb_cuff_d / 2 - 0.20, deck_mid_z + 0.50),
+                "South (+Y)": (uc - 0.25, uv + usb_cuff_d / 2 + 0.20, deck_mid_z, uc + 0.25, uv + usb_cuff_d / 2 + 1.40, deck_mid_z + 0.50),
             }
             for dir_label, coords in cardinals.items():
-                probes[f"USB-C cuff seal {dir_label} continuity present"] = (box_scad(*coords), "present")
+                probes[f"USB-C deck seal {dir_label} continuity present"] = (box_scad(*coords), "present")
 
             lp_bot = zbt + float(re.search(r"lp_bottom\s*=\s*zbt\s*\+\s*([\d.]+)", src).group(1))
+            lp_top_x = (P["LED1"]["at"][0] + P["LED2"]["at"][0]) / 2.0
             for k in (1, 2):
                 v = scad_vec(src, f"led{k}")
-                probes[f"LED{k} beam"] = (f"translate([{v[0]},{v[1]},{zbt+0.9}]) cylinder(h=30, d=1.35, $fn=24);", "empty")
-                probes[f"LED{k} light pipe present above LED"] = (f"translate([{v[0]},{v[1]},{lp_bot+0.4}]) cylinder(h=6, d=2.35, $fn=24);", "present")
+                slope = (lp_top_x - v[0]) / (z_top - lp_bot)
+                xb = v[0] + slope * (zbt + 0.9 - lp_bot)
+                xt = v[0] + slope * (z_top + 6.0 - lp_bot)
+                probes[f"LED{k} coaxial beam (PCB -> aligned X={lp_top_x:.2f})"] = (
+                    f"hull(){{ translate([{xb:.4f},{v[1]:.4f},{zbt+0.9:.4f}]) sphere(d=1.30,$fn=20); "
+                    f"translate([{xt:.4f},{v[1]:.4f},{z_top+6.0:.4f}]) sphere(d=1.30,$fn=20); }}",
+                    "empty",
+                )
+                xa = v[0] + slope * 0.6
+                xc_ = v[0] + slope * (zc - lp_bot - 0.6)
+                probes[f"LED{k} coaxial light pipe chimney present"] = (
+                    f"hull(){{ translate([{xa:.4f},{v[1]:.4f},{lp_bot+0.6:.4f}]) cylinder(h=0.05,d=2.35,$fn=24); "
+                    f"translate([{xc_:.4f},{v[1]:.4f},{zc-0.6:.4f}]) cylinder(h=0.05,d=2.35,$fn=24); }}",
+                    "present",
+                )
 
             for e, a, b in ledges:
                 if e == "y0": r_ = (a - 0.05, 0, b + 0.05, 1.0)

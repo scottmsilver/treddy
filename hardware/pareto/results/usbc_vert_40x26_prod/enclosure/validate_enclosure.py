@@ -266,12 +266,12 @@ def main() -> int:
     floor_z1 = zbt + n("j3_h") - 0.15
     floor_z0 = floor_z1 - usb_floor_t
     check(usb_w >= 12.75 and usb_d >= 6.95, f"USB-C stadium well {usb_w:.2f} x {usb_d:.2f} clears 12.4 x 6.6 mm plug overmold")
-    check(usb_cuff_w >= 8.94 + 2 * 0.19 and usb_cuff_d >= 3.20 + 2 * 0.19 and usb_cuff_r >= 1.60 + 0.19,
-          f"USB-C sealing cuff {usb_cuff_w:.2f} x {usb_cuff_d:.2f} (R{usb_cuff_r:.2f}) hugs J3 barrel with 0.20 mm radial gap")
+    check(usb_cuff_w >= 8.94 + 2 * 0.09 and usb_cuff_d >= 3.20 + 2 * 0.09 and usb_cuff_r >= 1.60 + 0.09,
+          f"USB-C sealing cuff {usb_cuff_w:.2f} x {usb_cuff_d:.2f} (R{usb_cuff_r:.2f}) hugs J3 barrel with 0.10 mm radial slip-fit")
     check(0.10 <= (zbt + n("j3_h")) - floor_z1 <= 0.25,
           f"USB-C pocket floor z={floor_z1:.2f} sits just below J3 steel rim ({zbt + n('j3_h'):.2f})")
-    check(usb_floor_t >= 1.0 and floor_z0 >= zbt + 5.0,
-          f"USB-C pocket deck {usb_floor_t:.2f} mm thick (z={floor_z0:.2f}..{floor_z1:.2f}), well clear of SMDs")
+    check(usb_floor_t >= 1.9 and floor_z0 >= zbt + 5.0,
+          f"USB-C shadow cuff {usb_floor_t:.2f} mm deep (z={floor_z0:.2f}..{floor_z1:.2f}), well clear of SMDs")
     check(uv + usb_d / 2 <= W + gap - 0.2, f"USB-C well stays inside unbroken South wall (Y_max={uv + usb_d/2:.2f} <= yi1 - 0.2={W + gap - 0.2:.2f})")
     check(uv + usb_d / 2 + usb_bevel <= W + gap + wall_y1 - n("edge_ch") - 0.1,
           f"USB-C top bevel clears outer chamfer (Y_bevel={uv + usb_d/2 + usb_bevel:.2f} <= {W + gap + wall_y1 - n('edge_ch'):.2f})")
@@ -353,18 +353,18 @@ def main() -> int:
             # Vertical USB-C barrel up through flat deck + 12.4 x 6.6 mm plug overmold down to J3 rim (zbt + 10.50)
             probes["USB-C vertical shell (8.94 x 3.20, R1.60) -> top"] = (pill_scad(uc, uv, 8.94, 3.20, 1.60, zbt, 25.0), "empty")
             probes["USB-C plug overmold (12.4 x 6.6, R3.0) seated down to J3 rim"] = (pill_scad(uc, uv, 12.4, 6.6, 3.0, zbt + n("j3_h"), 20.0), "empty")
-            # Positive dust-seal probes: flat deck closing the annular gap around J3 just below rim (z=12.70..13.45)
+            # Positive dust-seal probes: flat deck closing the annular gap around J3 just below rim (z=12.05..13.45)
             probes["USB-C shallow dust-seal deck around J3 present"] = (
-                f"difference(){{ {pill_scad(uc, uv, usb_w - 0.2, usb_d - 0.2, usb_r - 0.1, floor_z0 + 0.35, 0.7)} "
-                f"{pill_scad(uc, uv, usb_cuff_w + 0.2, usb_cuff_d + 0.2, usb_cuff_r + 0.1, floor_z0 + 0.2, 1.0)} }}",
+                f"difference(){{ {pill_scad(uc, uv, usb_w - 0.2, usb_d - 0.2, usb_r - 0.1, floor_z0 + 0.50, 1.40)} "
+                f"{pill_scad(uc, uv, usb_cuff_w + 0.2, usb_cuff_d + 0.2, usb_cuff_r + 0.1, floor_z0 + 0.30, 1.80)} }}",
                 "present",
             )
-            deck_mid_z = floor_z0 + 0.45
+            deck_mid_z = floor_z0 + 0.65
             cardinals = {
-                "West (-X)": (uc - usb_cuff_w / 2 - 1.50, uv - 0.25, deck_mid_z, uc - usb_cuff_w / 2 - 0.20, uv + 0.25, deck_mid_z + 0.50),
-                "East (+X)": (uc + usb_cuff_w / 2 + 0.20, uv - 0.25, deck_mid_z, uc + usb_cuff_w / 2 + 1.50, uv + 0.25, deck_mid_z + 0.50),
-                "North (-Y)": (uc - 0.25, uv - usb_cuff_d / 2 - 1.40, deck_mid_z, uc + 0.25, uv - usb_cuff_d / 2 - 0.20, deck_mid_z + 0.50),
-                "South (+Y)": (uc - 0.25, uv + usb_cuff_d / 2 + 0.20, deck_mid_z, uc + 0.25, uv + usb_cuff_d / 2 + 1.40, deck_mid_z + 0.50),
+                "West (-X)": (uc - usb_cuff_w / 2 - 1.50, uv - 0.25, deck_mid_z, uc - usb_cuff_w / 2 - 0.20, uv + 0.25, deck_mid_z + 0.70),
+                "East (+X)": (uc + usb_cuff_w / 2 + 0.20, uv - 0.25, deck_mid_z, uc + usb_cuff_w / 2 + 1.50, uv + 0.25, deck_mid_z + 0.70),
+                "North (-Y)": (uc - 0.25, uv - usb_cuff_d / 2 - 1.40, deck_mid_z, uc + 0.25, uv - usb_cuff_d / 2 - 0.20, deck_mid_z + 0.70),
+                "South (+Y)": (uc - 0.25, uv + usb_cuff_d / 2 + 0.20, deck_mid_z, uc + 0.25, uv + usb_cuff_d / 2 + 1.40, deck_mid_z + 0.70),
             }
             for dir_label, coords in cardinals.items():
                 probes[f"USB-C deck seal {dir_label} continuity present"] = (box_scad(*coords), "present")

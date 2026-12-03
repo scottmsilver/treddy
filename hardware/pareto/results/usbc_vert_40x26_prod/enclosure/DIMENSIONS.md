@@ -20,7 +20,7 @@ All numbers are locked to `../board.kicad_pcb` by [`sync_scad.py`](sync_scad.py)
 
 * **J3 center:** `(20.95, 22.45)` on `F.Cu` (`8.94 × 3.20 mm`, `R1.60` steel barrel rising `10.50 mm` above `F.Cu` to `z = 13.70 mm`).
 * **Top plug well:** `12.80 × 7.00 mm` (`R3.20` stadium) with `0.50 mm` 45° top lead-in bevel descending `3.55 mm` to a **flat dust-sealing deck at `z = 13.55 mm`** (just `0.15 mm` below `J3`'s `13.70 mm` top steel rim so molded `12.4 × 6.6 mm` plugs seat onto `J3` steel without bottoming on plastic).
-* **Tight barrel hug:** A `1.20 mm`-thick deck (`z = 12.35 .. 13.55 mm`) hugs `J3`'s stainless barrel with a `9.34 × 3.60 mm` (`R1.80`, `0.20 mm` radial gap) bore and `0.30 mm` 45° bottom snap-fit lead-in chamfer — sealing off the PCB cavity while clearing all SMDs (`>= 7.6 mm` above SMDs) and `J1` (`0.24 mm` clear).
+* **Tight `0.10 mm` / `2.00 mm`-deep shadow cuff:** A **`2.00 mm`-deep dark shadow channel (`z = 11.55 .. 13.55 mm`)** hugs `J3`'s stainless barrel with a tight **`9.14 × 3.40 mm` (`R1.70`, `0.10 mm` radial slip-fit)** bore and `0.40 mm` 45° bottom snap-fit lead-in chamfer — eliminating daylight while clearing all SMDs (`>= 6.8 mm` above SMDs) and `J1` (`0.24 mm` clear).
 
 ## Optical & Connector Features
 

@@ -66,23 +66,24 @@ rj_w  = 15.6;
 rj_z0 = zbt - 0.05;
 rj_h  = head + 0.05;  // top at zc (board top + 12.7)
 
-// Top-entry vertical USB-C shallow pocket + tight dust-sealing deck right below J3's rim
+// Top-entry vertical USB-C shallow pocket + tight 0.10 mm / 2.00 mm-deep shadow cuff around J3
 // (GT-USB-7051A stainless steel barrel: 8.94 x 3.20 mm, R1.60 ends, top at zbt + 10.50 = 13.70 mm).
 // Upper well (12.80 x 7.00 mm, R3.20) admits standard 12.4 x 6.6 mm molded USB-C plugs down to
 // a flat dust-sealing floor at z = 13.55 mm (just 0.15 mm below J3's steel rim so plugs seat on steel,
-// not plastic), with a tight 9.34 x 3.60 mm (R1.80) cuff hugging J3 at 0.20 mm radial clearance.
+// not plastic), with a tight 9.14 x 3.40 mm (R1.70) shadow cuff hugging J3 at 0.10 mm radial clearance
+// down 2.00 mm to z = 11.55 mm.
 usb_w         = 12.80;
 usb_d         = 7.00;
 usb_r         = 3.20;
 usb_bevel     = 0.50;
-usb_cuff_w    = 9.34;                    // 8.94 + 2*gap (0.20 mm radial hug around J3 barrel)
-usb_cuff_d    = 3.60;                    // 3.20 + 2*gap
-usb_cuff_r    = 1.80;                    // 1.60 + gap (exact concentric offset of GT-USB-7051A)
+usb_cuff_w    = 9.14;                    // 8.94 + 2*0.10 (tight 0.10 mm radial slip-fit around J3 barrel)
+usb_cuff_d    = 3.40;                    // 3.20 + 2*0.10
+usb_cuff_r    = 1.70;                    // 1.60 + 0.10 (exact concentric offset of GT-USB-7051A)
 usb_floor_z1  = zbt + j3_h - 0.15;       // 13.55 (just 0.15 mm below J3 top rim at 13.70)
-usb_floor_t   = 1.20;                    // sturdy 1.20 mm deck hugging top 1.35 mm of J3 barrel
-usb_floor_z0  = usb_floor_z1 - usb_floor_t; // 12.35
+usb_floor_t   = 2.00;                    // 2.00 mm deep dark shadow channel hugging top 2.15 mm of J3 barrel
+usb_floor_z0  = usb_floor_z1 - usb_floor_t; // 11.55
 usb_collar_t  = 0.80;                    // well wall thickness (clears J1 at X >= 13.75)
-usb_lead_in   = 0.30;                    // 45 deg bottom chamfer on underside to self-guide lid over J3
+usb_lead_in   = 0.40;                    // 45 deg bottom chamfer on underside to self-guide lid over J3
 
 // board support below (ledges) and clamp above (feet): [edge, a, b]
 // edge: "y0","y1","x0","x1"; a..b = free span along that edge.

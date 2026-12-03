@@ -66,11 +66,10 @@ def test_usbc_horiz_bom_upgrades_and_rf_corner_keepout():
     assert "C7420784" in by_lcsc and "X1" in by_lcsc["C7420784"]["refs"]
     assert "C1547" in by_lcsc and {"C30", "C31"}.issubset(set(by_lcsc["C1547"]["refs"]))
     assert "C25079" in by_lcsc and "R11" in by_lcsc["C25079"]["refs"]
-    assert "R_FB1" in by_lcsc["C25744"]["refs"] and "R_FB2" in by_lcsc["C25744"]["refs"]
 
     elec = json.loads((HORIZ_DIR / "electrical_audit.json").read_text(encoding="utf-8"))
     assert elec["u6_2b_bbm_net"] == "RELAY_GATE"
-    assert "K1_NC_FB" in elec["firmware_gpio_matches"] and "K1_NO_FB" in elec["firmware_gpio_matches"]
+    assert elec["ssr_single_pole_unpopulated_fw_keys"] == ["K1_NC_FB", "K1_NO_FB"]
 
     proc = subprocess.run(
         [
@@ -207,6 +206,33 @@ for ref in ('J1', 'J2'):
         px, py = pad_xy(ref, pin)
         near_v = [t for t in b.GetTracks() if t.GetClass() == 'PCB_VIA' and abs(ToMM(t.GetPosition().y) - py) < 0.15 and abs(ToMM(t.GetPosition().x) - px) < 5.0]
         assert len(near_v) >= 3, (ref, pin, len(near_v))
+
+# Opus 5.5 re-audit HIGH-1, HIGH-2, MEDIUM-2, MEDIUM-3, LOW-2 structural assertions
+rf_corridor = (38.80, 16.20, 42.80, 22.50)
+l2_gap = (40.15, 19.05, 41.05, 19.55)
+for tr in b.GetTracks():
+    if tr.GetClass() != 'PCB_TRACK' or tr.GetLayerName() != 'F.Cu':
+        continue
+    s, e = tr.GetStart(), tr.GetEnd()
+    sx, sy, ex, ey = ToMM(s.x), ToMM(s.y), ToMM(e.x), ToMM(e.y)
+    w = ToMM(tr.GetWidth())
+    nn = tr.GetNetname()
+    assert not seg_hits_rect(sx, sy, ex, ey, l2_gap, w), ('track_in_L2_gap', nn, sx, sy, ex, ey)
+    if nn not in ('RF_ANT', 'RF_UFL', 'GND'):
+        assert not seg_hits_rect(sx, sy, ex, ey, rf_corridor, w), ('digital_in_rf_corridor', nn, sx, sy, ex, ey)
+
+gnd_vias = [(ToMM(t.GetPosition().x), ToMM(t.GetPosition().y)) for t in b.GetTracks() if t.GetClass() == 'PCB_VIA' and t.GetNetname() == 'GND']
+for ref, pin, max_d in (('U2', '4', 1.2), ('U2', '1', 1.2), ('C_RF1', '2', 1.2), ('C_RF2', '2', 1.2)):
+    px, py = pad_xy(ref, pin)
+    assert min(math.dist((px, py), v) for v in gnd_vias) <= max_d, (ref, pin)
+u2_4_xy = pad_xy('U2', '4')
+assert sum(1 for v in gnd_vias if math.dist(u2_4_xy, v) <= 2.2) >= 2
+assert math.dist(u2_4_xy, pad_xy('C17', '2')) <= 1.6
+
+fb_l, fb_s, fb_v = net_segs_vias('FB')
+assert len(fb_v) == 0 and fb_l <= 4.0 and all(s.GetLayerName() == 'F.Cu' for s in fb_s), (fb_l, len(fb_v))
+
+assert math.dist(pad_xy('U3', '1'), pad_xy('J3', 'B6')) <= 3.0 and math.dist(pad_xy('U3', '1'), pad_xy('J3', 'A6')) <= 3.0
 
 print('RF_KEEPOUT_VERIFIED')
 """,

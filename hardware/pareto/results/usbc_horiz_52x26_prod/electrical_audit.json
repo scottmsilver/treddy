@@ -60,18 +60,6 @@
         "GPIO0"
       ]
     ],
-    "K1_NC_FB": [
-      [
-        "9",
-        "GPIO4"
-      ]
-    ],
-    "K1_NO_FB": [
-      [
-        "10",
-        "GPIO5"
-      ]
-    ],
     "PIN3_RX": [
       [
         "22",
@@ -208,20 +196,14 @@
       "pad": "13",
       "symbol": "GPIO8",
       "gpio": 8
-    },
-    "K1_NC_FB": {
-      "pad": "9",
-      "symbol": "GPIO4",
-      "gpio": 4
-    },
-    "K1_NO_FB": {
-      "pad": "10",
-      "symbol": "GPIO5",
-      "gpio": 5
     }
   },
   "vdd_spi_isolated": true,
   "u6_2b_bbm_net": "RELAY_GATE",
+  "ssr_single_pole_unpopulated_fw_keys": [
+    "K1_NC_FB",
+    "K1_NO_FB"
+  ],
   "rf_pi_match": [
     "C_RF1(1.5pF/C1552)",
     "L2(2.7nH/C27123)",

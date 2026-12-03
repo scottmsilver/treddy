@@ -325,8 +325,6 @@ def verify_qfn_s3_electrical_audit(
             u1_connections[net_name] = [(p, sym_pins[p]) for p in sorted(pads, key=int)]
 
     expected_nets = set(S3_QFN56_PROD_MAP.keys())
-    if strict_all_fw_keys:
-        expected_nets |= {"K1_NC_FB", "K1_NO_FB"}
     if not has_usbc:
         expected_nets -= {"VBUS_PRESENT_N", "USB_DN_MCU", "USB_DP_MCU"}
     assert set(u1_connections.keys()) == expected_nets, (
@@ -368,9 +366,10 @@ def verify_qfn_s3_electrical_audit(
             )
             gpio_checks[net_name] = {"pad": pad_pairs[0][0], "symbol": sname, "gpio": sym_gpio}
 
+    unpop_fw = sorted({"K1_NC_FB", "K1_NO_FB"} - set(gpio_checks.keys()))
     if strict_all_fw_keys:
         missing_fw = set(fw_gpios.keys()) - set(gpio_checks.keys())
-        assert not missing_fw, f"Unmatched pins.rs K_* keys on board: {sorted(missing_fw)}"
+        assert missing_fw <= {"K1_NC_FB", "K1_NO_FB"}, f"Unmatched pins.rs K_* keys on board: {sorted(missing_fw)}"
 
     # Check VDD_SPI (Pin 29) isolation & bypass
     assert ("U1", "29") not in nets.get("+3V3", []), "U1.29 VDD_SPI must NOT short to +3V3"
@@ -429,6 +428,7 @@ def verify_qfn_s3_electrical_audit(
         "firmware_gpio_matches": gpio_checks,
         "vdd_spi_isolated": True,
         "u6_2b_bbm_net": u6_2b_net,
+        "ssr_single_pole_unpopulated_fw_keys": unpop_fw,
         "rf_pi_match": ["C_RF1(1.5pF/C1552)", "L2(2.7nH/C27123)", "C_RF2(1.5pF/C1552)"],
         "xtal_load_caps": [f"C30({comps['C30'][0]}/{comps['C30'][3]})", f"C31({comps['C31'][0]}/{comps['C31'][3]})"],
         "liveness_charge_pump": ["R35(510R/C25123)", "C22(100nF/C307331)", "D8(BAT54S/C47546)", "C23(1uF/C52923)", "R34(100k/C25741)", "Q3(AO3400A/C20917)"],

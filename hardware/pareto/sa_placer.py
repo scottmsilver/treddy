@@ -798,6 +798,7 @@ def run_sa_single(
     b_ic_corners = fenv.b_ic_corners
     raw_bus_box = fenv.raw_bus_box
     extra_keepouts = fenv.extra_keepouts
+    pinned_set = set(pinned_parts or ())
 
     # Pre-clamp J3 valid X range against fixed J1/J2/extra keepouts so J3 never overlaps RJ45s or RF keepouts
     if j3_idx >= 0:
@@ -1024,8 +1025,9 @@ def run_sa_single(
                 ovl += _rect_ovl_area(raw_b, kb) * 2.0
             for jt in pj3_th:
                 ovl += _rect_ovl_area(raw_b, jt) * 2.0
-        for kb in extra_keepouts:
-            ovl += _rect_ovl_area(gap_b, kb) * 2.0
+        if pm.ref not in pinned_set:
+            for kb in extra_keepouts:
+                ovl += _rect_ovl_area(gap_b, kb) * 2.0
 
         if not pm.is_j3 and not pm.is_fid:
             # Protect 2 A North +8V_RAW bus strip (y=0.30..2.35) on ALL stackups from signal/POFV via antipads

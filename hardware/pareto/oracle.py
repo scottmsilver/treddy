@@ -244,6 +244,7 @@ class OracleBoard:
         extra_ties: set[tuple[str, str]] | None = None,
         rf_keepout_rects: list[tuple[float, float, float, float]] | None = None,
         rf_fcu_notrack_rects: list[tuple[float, float, float, float]] | None = None,
+        rf_match_fcu_ko: list[tuple[float, float, float, float]] | None = None,
         ep_via_array: bool = False,
         multi_pass_vias: bool = False,
         define_jlc_stackup: bool = False,
@@ -252,6 +253,7 @@ class OracleBoard:
         self.extra_ties: set[tuple[str, str]] = set(extra_ties or ())
         self.rf_keepout_rects: list[tuple[float, float, float, float]] = list(rf_keepout_rects or ())
         self.rf_fcu_notrack_rects: list[tuple[float, float, float, float]] = list(rf_fcu_notrack_rects or ())
+        self.rf_match_fcu_ko: list[tuple[float, float, float, float]] = list(rf_match_fcu_ko or ())
         self.ep_via_array = ep_via_array
         self.multi_pass_vias = multi_pass_vias
         self.define_jlc_stackup = define_jlc_stackup
@@ -1102,7 +1104,7 @@ class OracleBoard:
         self.tracks.append(("XTAL_N", F, 0.14, x1_3, c31_1))
         self.locked_preroute_nets.update({"XTAL_P", "XTAL_N"})
 
-        # 3. Buck hot loop: SW_NODE (F.Cu 0.40 mm, 0 vias), BST (C5), output (+3V3 -> C6), and VIN chain
+        # 3. Buck hot loop & tight F.Cu GND return: SW_NODE, BST, +3V3, VIN, local GND vias, FB
         u2_5 = self.pad("U2", "5")["center"]
         l1_1 = self.pad("L1", "1")["center"]
         c5_2 = self.pad("C5", "2")["center"]
@@ -1123,9 +1125,68 @@ class OracleBoard:
         c17_1 = self.pad("C17", "1")["center"]
         c2_1 = self.pad("C2", "1")["center"]
         c1_1 = self.pad("C1", "1")["center"]
-        self.tracks.append(("VIN", F, 0.30, c1_1, c17_1))
+        self.tracks.append(("VIN", F, 0.30, c1_1, c2_1))
         self.tracks.append(("VIN", F, 0.30, c2_1, c17_1))
         self.tracks.append(("VIN", F, 0.25, c17_1, u2_3))
+
+        dia, drill = self.tie_via
+        u2_4 = self.pad("U2", "4")["center"]
+        u2_1 = self.pad("U2", "1")["center"]
+        c17_2 = self.pad("C17", "2")["center"]
+        c2_2 = self.pad("C2", "2")["center"]
+        c1_2 = self.pad("C1", "2")["center"]
+        if self.track_ok("GND", F, 0.40, u2_4, c17_2, clearance=0.11):
+            self.tracks.append(("GND", F, 0.40, u2_4, c17_2))
+        if self.track_ok("GND", F, 0.40, c17_2, c2_2, clearance=0.11):
+            self.tracks.append(("GND", F, 0.40, c17_2, c2_2))
+        g_u2_west = None
+        for dx, dy in ((-0.85, 0.0), (-0.70, 0.65), (-0.75, -0.55), (-0.75, 0.0), (-0.95, 0.45), (0.0, -0.80)):
+            cand = (round(u2_4[0] + dx, 3), round(u2_4[1] + dy, 3))
+            if self.via_ok("GND", *cand, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.35, u2_4, cand, clearance=0.11):
+                self.vias.append(("GND", *cand, dia, drill))
+                self.tracks.append(("GND", F, 0.35, u2_4, cand))
+                self.plane_connected.add(("U2", "4"))
+                g_u2_west = cand
+                break
+        g_c17_west = (18.45, round(c17_2[1], 3))
+        if self.via_ok("GND", *g_c17_west, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.40, c17_2, g_c17_west, clearance=0.11):
+            self.vias.append(("GND", *g_c17_west, dia, drill))
+            self.tracks.append(("GND", F, 0.40, c17_2, g_c17_west))
+            if g_u2_west is not None and self.track_ok("GND", F, 0.35, g_u2_west, g_c17_west, clearance=0.11):
+                self.tracks.append(("GND", F, 0.35, g_u2_west, g_c17_west))
+            self.plane_connected.add(("C17", "2"))
+        for vx, vy in ((round(u2_1[0] + 0.75, 3), round(u2_1[1], 3)), (round(u2_1[0], 3), round(u2_1[1] - 0.85, 3))):
+            if self.via_ok("GND", vx, vy, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.35, u2_1, (vx, vy), clearance=0.11):
+                self.vias.append(("GND", vx, vy, dia, drill))
+                self.tracks.append(("GND", F, 0.35, u2_1, (vx, vy)))
+                self.plane_connected.add(("U2", "1"))
+                break
+        for vx, vy in ((round(c2_2[0] - 1.00, 3), round(c2_2[1], 3)), (round(c2_2[0], 3), round(c2_2[1] - 1.00, 3))):
+            if self.via_ok("GND", vx, vy, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.40, c2_2, (vx, vy), clearance=0.11):
+                self.vias.append(("GND", vx, vy, dia, drill))
+                self.tracks.append(("GND", F, 0.40, c2_2, (vx, vy)))
+                self.plane_connected.add(("C2", "2"))
+                break
+        for vx, vy in ((round(c1_2[0], 3), round(c1_2[1] - 1.15, 3)), (round(c1_2[0] - 1.35, 3), round(c1_2[1], 3))):
+            if self.via_ok("GND", vx, vy, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.40, c1_2, (vx, vy), clearance=0.11):
+                self.vias.append(("GND", vx, vy, dia, drill))
+                self.tracks.append(("GND", F, 0.40, c1_2, (vx, vy)))
+                self.plane_connected.add(("C1", "2"))
+                break
+        if any(p["ref"] == "R2" for p in self.pads):
+            u2_8 = self.pad("U2", "8")["center"]
+            r2_1 = self.pad("R2", "1")["center"]
+            r2_2 = self.pad("R2", "2")["center"]
+            r1_2 = self.pad("R1", "2")["center"]
+            self.tracks.append(("FB", F, 0.14, u2_8, r2_1))
+            self.tracks.append(("FB", F, 0.14, r2_1, r1_2))
+            self.locked_preroute_nets.add("FB")
+            for vx, vy in ((round(r2_2[0] + 0.77, 3), round(r2_2[1], 3)), (round(r2_2[0], 3), round(r2_2[1] - 0.85, 3))):
+                if self.via_ok("GND", vx, vy, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.30, r2_2, (vx, vy), clearance=0.11):
+                    self.vias.append(("GND", vx, vy, dia, drill))
+                    self.tracks.append(("GND", F, 0.30, r2_2, (vx, vy)))
+                    self.plane_connected.add(("R2", "2"))
+                    break
 
         # 4. VDD_SPI isolation (0 vias) & U1 decoupling F.Cu ties (no pre-dropped local vias)
         u1_29 = self.pad("U1", "29")["center"]
@@ -1160,11 +1221,34 @@ class OracleBoard:
             self.tracks.append(("+3V3", F, w, up, stub))
             self.tracks.append(("+3V3", F, w, stub, self.pad(cref, "1")["center"]))
 
-        # 5. RF GND via fence flanking SE F.Cu 50-ohm path outside keepout (L=56.0)
-        dia, drill = self.tie_via
-        for fx, fy in ((39.35, 19.30), (41.75, 19.30), (40.10, 21.30), (43.10, 23.10), (43.60, 25.00)):
+        # 5. Shunt RF cap local GND vias, RF GND via fence, and U3 ESD local GND via
+        crf1_2 = self.pad("C_RF1", "2")["center"]
+        g_crf1 = (round(crf1_2[0] + 0.87, 3), round(crf1_2[1], 3))
+        if self.via_ok("GND", *g_crf1, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.35, crf1_2, g_crf1, clearance=0.11):
+            self.vias.append(("GND", *g_crf1, dia, drill))
+            self.tracks.append(("GND", F, 0.35, crf1_2, g_crf1))
+            self.plane_connected.add(("C_RF1", "2"))
+
+        crf2_2 = self.pad("C_RF2", "2")["center"]
+        g_crf2 = (round(crf2_2[0] - 0.87, 3), round(crf2_2[1], 3))
+        if self.via_ok("GND", *g_crf2, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.35, crf2_2, g_crf2, clearance=0.11):
+            self.vias.append(("GND", *g_crf2, dia, drill))
+            self.tracks.append(("GND", F, 0.35, crf2_2, g_crf2))
+            self.plane_connected.add(("C_RF2", "2"))
+
+        for fx, fy in ((39.35, 19.30), (41.75, 19.30), (43.10, 23.10), (43.60, 25.00)):
             if self.via_ok("GND", fx, fy, dia, drill, clearance=0.14):
                 self.vias.append(("GND", fx, fy, dia, drill))
+
+        if any(p["ref"] == "U3" for p in self.pads):
+            u3_2 = self.pad("U3", "2")["center"]
+            for dx, dy in ((0.0, -1.14), (0.0, 0.90), (0.90, 0.0), (-0.90, 0.0)):
+                vx, vy = round(u3_2[0] + dx, 3), round(u3_2[1] + dy, 3)
+                if self.via_ok("GND", vx, vy, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.25, u3_2, (vx, vy), clearance=0.11):
+                    self.vias.append(("GND", vx, vy, dia, drill))
+                    self.tracks.append(("GND", F, 0.25, u3_2, (vx, vy)))
+                    self.plane_connected.add(("U3", "2"))
+                    break
 
     def _keepout(self, poly: list[tuple[float, float]], layers: tuple[int, ...], tracks: bool = True, zone_fills: bool = False) -> pcbnew.ZONE:
         z = pcbnew.ZONE(self.board)
@@ -1196,6 +1280,10 @@ class OracleBoard:
         for fx0, fy0, fx1, fy1 in self.rf_fcu_notrack_rects:
             fpoly = [(fx0, fy0), (fx1, fy0), (fx1, fy1), (fx0, fy1)]
             added.append(self._keepout(fpoly, (F,), tracks=True, zone_fills=permanent))
+        if not permanent:
+            for mx0, my0, mx1, my1 in self.rf_match_fcu_ko:
+                mpoly = [(mx0, my0), (mx1, my0), (mx1, my1), (mx0, my1)]
+                added.append(self._keepout(mpoly, (F,), tracks=True, zone_fills=False))
         return added
 
     def write_project(self, path: Path, margin: float = ROUTER_MARGIN) -> None:
@@ -2058,6 +2146,7 @@ def evaluate(
     max_attempts: int | None = None,
     rf_keepout_rects: list[tuple[float, float, float, float]] | None = None,
     rf_fcu_notrack_rects: list[tuple[float, float, float, float]] | None = None,
+    rf_match_fcu_ko: list[tuple[float, float, float, float]] | None = None,
     ep_via_array: bool = False,
     multi_pass_vias: bool = False,
     define_jlc_stackup: bool = False,
@@ -2119,6 +2208,7 @@ def evaluate(
                 extra_ties=extra_ties,
                 rf_keepout_rects=rf_keepout_rects,
                 rf_fcu_notrack_rects=rf_fcu_notrack_rects,
+                rf_match_fcu_ko=rf_match_fcu_ko,
                 ep_via_array=ep_via_array,
                 multi_pass_vias=multi_pass_vias,
                 define_jlc_stackup=define_jlc_stackup,

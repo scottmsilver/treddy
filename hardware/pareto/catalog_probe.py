@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -114,8 +115,15 @@ def query(keyword: str, page_size: int = 20) -> list[dict]:
         method="POST",
         headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": UA},
     )
-    with urllib.request.urlopen(req, timeout=25) as resp:
-        return json.load(resp)["data"]["componentPageInfo"]["list"] or []
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                return json.load(resp)["data"]["componentPageInfo"]["list"] or []
+        except (TimeoutError, OSError):
+            if attempt == 2:
+                raise
+            time.sleep(1.5 * (attempt + 1))
+    return []
 
 
 def summarize(x: dict) -> dict:

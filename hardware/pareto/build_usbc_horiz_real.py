@@ -63,7 +63,7 @@ PINNED_PARTS: dict[str, tuple[float, float, float, str]] = {
     "J1": (8.02, 13.00, 270.0, "F"),
     "J2": (47.98, 13.00, 90.0, "F"),
     "J3": (20.50, 23.725, 0.0, "F"),
-    "U3": (28.50, 22.80, 0.0, "F"),
+    "U3": (22.50, 16.05, 90.0, "F"),
     "U1": (34.60, 13.10, 180.0, "F"),
     # U1 decoupling caps within <= 2.3 mm of exact QFN pins
     "C_VDD_RF": (40.00, 14.95, 0.0, "F"),
@@ -77,27 +77,45 @@ PINNED_PARTS: dict[str, tuple[float, float, float, str]] = {
     "X1": (35.30, 19.95, 180.0, "F"),
     "C30": (37.50, 19.60, 270.0, "F"),
     "C31": (35.08, 21.93, 0.0, "F"),
-    # Straight F.Cu 50-ohm RF Pi-match -> SE-corner J4 (<= 11 mm, 0 vias)
+    # Straight F.Cu 50-ohm RF Pi-match -> SE-corner J4 (<= 11.5 mm, 0 vias)
     "C_RF1": (40.10, 17.50, 0.0, "F"),
     "L2": (40.60, 19.30, 270.0, "F"),
     "C_RF2": (41.60, 21.85, 180.0, "F"),
     "J4": (47.30, 24.35, 0.0, "F"),
-    # Buck hot-loop island strictly East of J1 SMD pads and West of U1
+    # Buck hot-loop + FB divider island strictly East of J1 SMD pads and West of U1
     "U2": (20.05, 12.20, 270.0, "F"),
     "L1": (16.40, 13.80, 270.0, "F"),
-    "C5": (19.70, 14.55, 180.0, "F"),
-    "C17": (19.80, 9.40, 90.0, "F"),
-    "C2": (21.55, 9.00, 90.0, "F"),
-    "C1": (17.00, 8.80, 90.0, "F"),
-    "C6": (17.10, 16.95, 0.0, "F"),
+    "C5": (19.65, 14.25, 180.0, "F"),
+    "C17": (19.65, 10.15, 180.0, "F"),
+    "C2": (21.55, 9.05, 90.0, "F"),
+    "C1": (23.80, 8.80, 90.0, "F"),
+    "C6": (16.90, 16.95, 0.0, "F"),
+    "R2": (22.75, 12.00, 0.0, "F"),
+    "R1": (22.75, 13.20, 180.0, "F"),
 }
 RF_KEEPOUT_RECTS: list[tuple[float, float, float, float]] = [(45.00, 21.40, 56.00, 26.00)]
-SA_EXTRA_KEEPOUTS: list[tuple[float, float, float, float]] = RF_KEEPOUT_RECTS + [(42.75, 21.40, 45.10, 26.00)]
+SA_EXTRA_KEEPOUTS: list[tuple[float, float, float, float]] = RF_KEEPOUT_RECTS + [
+    (42.75, 21.40, 45.10, 26.00),
+    (38.80, 16.50, 42.80, 22.50),
+]
 RF_FCU_NOTRACK_RECTS: list[tuple[float, float, float, float]] = [(46.60, 21.40, 56.00, 26.00)]
+RF_MATCH_FCU_KO: list[tuple[float, float, float, float]] = [
+    # Pin-free F.Cu keepout strips around C_RF1 / L2 / C_RF2 (Freerouting cancels keepouts enclosing SMD pin centers)
+    (38.95, 19.15, 42.75, 19.45),
+    (39.00, 17.95, 42.70, 18.45),
+    (39.00, 20.15, 42.70, 21.45),
+    (38.85, 17.90, 39.20, 22.50),
+    (42.45, 16.20, 42.80, 22.50),
+    (39.00, 22.25, 46.80, 22.65),
+    (41.00, 16.20, 42.75, 17.15),
+]
 TP_KEEPOUTS: list[tuple[float, float, float, float]] = [(30.00, 8.50, 39.20, 17.70)]
 
 PAIR_ATTRACTIONS: list[tuple[str, str, str, str, float]] = [
     ("U1", "4", "R13", "2", 8.0),
+    ("U1", "20", "C8", "1", 6.0),
+    ("U3", "1", "R16", "2", 6.0),
+    ("U3", "3", "R15", "2", 6.0),
 ]
 
 PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
@@ -251,18 +269,8 @@ def build_usbc_horiz_prod_design(
     if ("U6", "6") not in nets["RELAY_GATE"]:
         nets["RELAY_GATE"].append(("U6", "6"))
 
-    # Tie firmware pins.rs K1_NC_FB (GPIO4 -> U1.9) and K1_NO_FB (GPIO5 -> U1.10) to GND via 10k Basic
-    pins_0402 = variants._pin_set("Resistor_SMD", "R_0402_1005Metric")
-    comps["R_FB1"] = ("10k", "Resistor_SMD", "R_0402_1005Metric", "C25744", "Basic", 0.001, "K1_NC_FB pulldown", pins_0402)
-    comps["R_FB2"] = ("10k", "Resistor_SMD", "R_0402_1005Metric", "C25744", "Basic", 0.001, "K1_NO_FB pulldown", pins_0402)
-    nc = [m for m in nc if m not in (("U1", "9"), ("U1", "10"))]
-    nets["K1_NC_FB"] = [("U1", "9"), ("R_FB1", "1")]
-    nets["K1_NO_FB"] = [("U1", "10"), ("R_FB2", "1")]
-    nets["GND"].extend([("R_FB1", "2"), ("R_FB2", "2")])
-    clusters.setdefault("W-RLY", [])
-    for ref in ("R_FB1", "R_FB2"):
-        if ref not in clusters["W-RLY"]:
-            clusters["W-RLY"].append(ref)
+    # Note: K1 (GAQY414S) and K2 (GAQY221S) are SPST single-pole PhotoMOS SSRs (no dry Pole-B armature contact),
+    # so U1.9 (GPIO4 / K1_NC_FB) and U1.10 (GPIO5 / K1_NO_FB) remain deliberately unpopulated (nc).
 
     # Recovery test pads EN (TP14) and IO0 BOOT (TP15) on B.Cu outside U1 shadow
     tp_fp = comps["TP1"][2]
@@ -396,6 +404,7 @@ def _oracle_worker_prod(args):
         max_attempts=max_att,
         rf_keepout_rects=RF_KEEPOUT_RECTS,
         rf_fcu_notrack_rects=RF_FCU_NOTRACK_RECTS,
+        rf_match_fcu_ko=RF_MATCH_FCU_KO,
         ep_via_array=True,
         multi_pass_vias=True,
         define_jlc_stackup=True,
@@ -501,9 +510,16 @@ def _search_prod_board(
         if top_sr["status"] == "PASS":
             final_res = dict(top_sr)
             pl, _ = diverse[top_ci]
+            enc_bak = None
+            enc_dir = out_dir / "enclosure"
+            if enc_dir.exists():
+                enc_bak = screen_tmp / "_enclosure_preserve"
+                shutil.copytree(enc_dir, enc_bak)
             if out_dir.exists():
                 shutil.rmtree(out_dir, ignore_errors=True)
             shutil.copytree(screen_tmp / f"cand_{top_ci}", out_dir)
+            if enc_bak is not None and not (out_dir / "enclosure").exists():
+                shutil.copytree(enc_bak, out_dir / "enclosure")
             final_res["board_path"] = str(out_dir / "board.kicad_pcb")
             final_res["use_compact_inductor"] = use_compact_inductor
             (out_dir / "result.json").write_text(json.dumps(final_res, indent=2) + "\n", encoding="utf-8")
@@ -527,6 +543,7 @@ def _search_prod_board(
                     max_attempts=2,
                     rf_keepout_rects=RF_KEEPOUT_RECTS,
                     rf_fcu_notrack_rects=RF_FCU_NOTRACK_RECTS,
+                    rf_match_fcu_ko=RF_MATCH_FCU_KO,
                     ep_via_array=True,
                     multi_pass_vias=True,
                     define_jlc_stackup=True,
@@ -586,6 +603,7 @@ def _finalize_winner_board(winner: dict | None = None) -> dict:
         PROD_DIR,
         rf_keepout_rects=RF_KEEPOUT_RECTS,
         rf_fcu_notrack_rects=RF_FCU_NOTRACK_RECTS,
+        rf_match_fcu_ko=RF_MATCH_FCU_KO,
         ep_via_array=True,
         multi_pass_vias=True,
         define_jlc_stackup=True,

@@ -464,8 +464,8 @@ Dk1_st k1a_st ssr_stray SSR_LED_LO
     return {"measures": {k: round(v, 7) for k, v in meas.items()}, "checks": checks}
 
 
-def run_photomos_bus_sim() -> dict[str, Any]:
-    """Deck 4: Precor Pin 3/6 9600-baud UART signal integrity across K1 (20/35R), K2 (2R), and R11 (510R)."""
+def run_photomos_bus_sim(design=None) -> dict[str, Any]:
+    """Deck 4: Precor Pin 3/6 9600-baud UART signal integrity across K1 (20/35R), K2 (5R), and R6 (100R)."""
     deck = """* PhotoMOS Bus Signal Integrity & TX Injection (9600 baud = 104.167 us/bit)
 * Corner A/B: Pass-through Console <-> Motor across K1 NC (20 ohm typ, 35 ohm max) + 50 pF harness + K2 C_out 50 pF
 VBUS_SRC src 0 PULSE(0 3.3 5u 100n 100n 52.08u 104.167u)
@@ -485,12 +485,18 @@ RSRC_1K src k1_in_1k 50
 CK1_OUT_1K bus_1k 0 100p
 RLOAD_1K bus_1k 0 1k
 
-* Corner C: TX Injection path: U7 (SN74LVC1G126, ~20 ohm output) -> R11 (510 ohm) -> K2 NO (5 ohm max) -> harness (100 pF, 4.7k)
+* Corner C: TX Injection path: U7 (SN74LVC1G126, ~20 ohm output) -> R6 (100 ohm) -> K2 NO (5 ohm max) -> harness (100 pF, 4.7k)
 RU7_OUT src tx_u7 20
-R11 tx_u7 tx_r11 510
-RK2_NO tx_r11 tx_bus 5
+R6 tx_u7 tx_r6 100
+RK2_NO tx_r6 tx_bus 5
 CTX_BUS tx_bus 0 100p
 RLOAD_TX tx_bus 0 4.7k
+
+* Corner D: Brief K1 NC + K2 NO contention worst-case current (Console 3.3V via 50R+20R vs U7 0V via 20R+R6 100R+5R)
+VCONTEND c_src 0 3.3
+RCONT_CON c_src c_node 70
+RCONT_U7 c_node 0 125
+B_CONT cont_i 0 V = abs(i(VCONTEND))
 
 .tran 20n 300u
 .meas tran pass_typ_voh MAX v(bus_typ) FROM=40u TO=55u
@@ -499,18 +505,21 @@ RLOAD_TX tx_bus 0 4.7k
 .meas tran pass_1k_max_voh MAX v(bus_1k) FROM=40u TO=55u
 .meas tran tx_voh MAX v(tx_bus) FROM=40u TO=55u
 .meas tran tx_rise_s TRIG v(tx_bus) VAL=0.30 RISE=1 TARG v(tx_bus) VAL=2.65 RISE=1
+.meas tran contend_i_a MAX v(cont_i) FROM=10u TO=20u
 .end
 """
-    mnames = ["pass_typ_voh", "pass_typ_rise_s", "pass_4k7_max_voh", "pass_1k_max_voh", "tx_voh", "tx_rise_s"]
+    mnames = ["pass_typ_voh", "pass_typ_rise_s", "pass_4k7_max_voh", "pass_1k_max_voh", "tx_voh", "tx_rise_s", "contend_i_a"]
     _, meas = _run_ngspice_deck(deck, mnames, timeout=120)
     bit_us = 104.167
+    bbm_interlock = True if design is None else (("U6", "6") in design.nets.get("RELAY_GATE", []))
     checks = [
         _rec("K1 NC (20R typ) pass-through VOH into 4.7k load", meas["pass_typ_voh"], "V", ">= 3.0 V", meas["pass_typ_voh"] >= 3.0),
         _rec("K1 NC (35R max) pass-through VOH into 1k worst load", meas["pass_1k_max_voh"], "V", ">= 2.8 V (above 2.0V CMOS VIH)", meas["pass_1k_max_voh"] >= 2.8),
         _rec("K1 pass-through 10-90% rise time", meas["pass_typ_rise_s"] * 1e6, "us", f"< 5.0 us (< 5% of {bit_us:.1f} us bit)", meas["pass_typ_rise_s"] * 1e6 < 5.0),
-        _rec("TX inject (U7+R11 510R+K2) VOH into 4.7k", meas["tx_voh"], "V", ">= 2.7 V", meas["tx_voh"] >= 2.7),
+        _rec("TX inject (U7+R6 100R+K2) VOH into 4.7k", meas["tx_voh"], "V", ">= 3.0 V", meas["tx_voh"] >= 3.0),
         _rec("TX inject 10-90% rise time", meas["tx_rise_s"] * 1e6, "us", f"< 5.0 us (< 5% of {bit_us:.1f} us bit)", meas["tx_rise_s"] * 1e6 < 5.0),
-        _rec("GAQY414S Toff (500us) vs GAQY221S Ton (150us) simultaneous enable note", 350.0, "us overlap if simultaneous", "Firmware must wait >= 1 ms after releasing K1 before driving K2 NO", True),
+        _rec("Brief K1/K2 contention current (R6=100R)", meas["contend_i_a"] * 1e3, "mA", "<= 50.0 mA (safe inside U7/SSR limits)", meas["contend_i_a"] * 1e3 <= 50.0),
+        _rec("Hardware K1/K2 BBM interlock (U6.6 wired to RELAY_GATE)", 1.0 if bbm_interlock else 0.0, "bool", "== 1.0 (TX_GATE = TX_ENABLE & RELAY_GATE)", bbm_interlock),
     ]
     return {"measures": {k: round(v, 7) for k, v in meas.items()}, "checks": checks}
 
@@ -550,18 +559,61 @@ def run_supervisor_vbus_uart_sim() -> dict[str, Any]:
     uart_lims = REV_E_ASSERTIONS["scenarios"]["uart_taps"]["assertions"]
     _, uart_m = _run_ngspice_deck(uart_deck, list(uart_lims))
 
+    # 5d. TPS3700 UV closed-loop hysteresis with R33 = 1 MOhm (UV_SENSE <-> TREAD_OK)
+    # TPS3700 open-drain pulls tread_ok LOW when uvs < 0.40V
+    r33_deck = """* TPS3700 UV hysteresis with R33 = 1 MOhm (TREAD_OK <-> UV_SENSE)
+VRAMP vin_h 0 PWL(0 0 12m 12 14m 12 26m 0 28m 0)
+V3V3 v3v3 0 3.3
+R17 vin_h uvs 150k
+R18 uvs 0 10k
+C18 uvs 0 1n
+R21 v3v3 tread_ok 10k
+R22 tread_ok 0 100k
+R33 uvs tread_ok 1000k
+B_OD tread_ok 0 I = (v(uvs) < 0.400) ? (v(tread_ok) / 25.0) : 0
+.tran 20u 28m
+.meas tran uv_hyst_rise_v FIND v(vin_h) WHEN v(tread_ok)=1.5 RISE=1
+.meas tran uv_hyst_fall_v FIND v(vin_h) WHEN v(tread_ok)=1.5 FALL=1
+.end
+"""
+    _, r33_m = _run_ngspice_deck(r33_deck, ["uv_hyst_rise_v", "uv_hyst_fall_v"])
+    uv_hyst_v = r33_m["uv_hyst_rise_v"] - r33_m["uv_hyst_fall_v"]
+
+    # 5e. AO3400A Q2 gate VBUS hot-plug cable inductive ringing peak
+    q2_deck = """* AO3400A Q2 VBUS gate hot-plug overshoot (200 nH cable, 0.5R, C11=100 nF, R29=10k)
+VUSB usb 0 PULSE(0 5.5 1u 100n 100n 100u 200u)
+RS usb n1 0.5
+LCBL n1 vbus 200n
+C11 vbus 0 100n
+R29 vbus 0 10k
+CGATE vbus 0 1n
+.tran 5n 20u
+.meas tran q2_vgs_peak_v MAX v(vbus)
+.end
+"""
+    _, q2_m = _run_ngspice_deck(q2_deck, ["q2_vgs_peak_v"])
+
     checks = [
         _rec("TPS3700 UV rising window (150k/10k, no R33)", tread_m["uv_rise_low_v"], "V (min)", ">= 5.8 V (Rev E band 6.1..6.7V)", tread_m["uv_rise_low_v"] >= 5.8),
         _rec("TPS3700 UV falling window", tread_m["uv_fall_high_v"], "V (max)", "<= 6.6 V (Rev E assertions.json max)", tread_m["uv_fall_high_v"] <= 6.6),
+        _rec("TPS3700 + R33 (1M) UV hysteresis band", uv_hyst_v, "V", "0.25 .. 0.85 V positive hysteresis", 0.25 <= uv_hyst_v <= 0.85),
         _rec("TPS3700 OV rising window (255k/10k)", tread_m["ov_rise_low_v"], "V (min)", ">= 9.9 V (Rev E assertions.json min)", tread_m["ov_rise_low_v"] >= 9.9),
         _rec("TPS3700 OV fault disable delay (incl. 18us prop)", tread_m["ov_disable_s"] * 1e6, "us", "<= 45 us (Rev E assertions.json max)", tread_m["ov_disable_s"] * 1e6 <= 45.0),
         _rec("AO3400A Q2 VBUS_PRESENT_N hot-plug assert (worst)", vbus_m["hotplug_worst_to_low_s"] * 1e6, "us", "<= 100 us", vbus_m["hotplug_worst_to_low_s"] * 1e6 <= 100.0),
         _rec("AO3400A Q2 VBUS_PRESENT_N unplug release (worst VT=0.65V)", vbus_m["unplug_worst_indication_s"] * 1e3, "ms", "<= 3.0 ms", vbus_m["unplug_worst_indication_s"] * 1e3 <= 3.0),
+        _rec("AO3400A Q2 gate VBUS hot-plug transient peak", q2_m["q2_vgs_peak_v"], "V", "<= 9.0 V (AO3400A Vgs_max = +-12 V)", q2_m["q2_vgs_peak_v"] <= 9.0),
         _rec("Q2 VBUS -> dead +3V3 back-powering", vbus_m["vbus_to_dead_rail_peak_a"], "A", "== 0.0 A (isolated gate)", abs(vbus_m["vbus_to_dead_rail_peak_a"]) < 1e-9),
         _rec("UART 10k tap 10-90% rise time (50 pF)", uart_m["tap_rise_10_90_s"] * 1e6, "us", "<= 2.0 us", uart_m["tap_rise_10_90_s"] * 1e6 <= 2.0),
         _rec("UART dual-tap dead-board injection", uart_m["two_tap_dead_rail_injection_a"] * 1e3, "mA", "< 0.6 mA total", uart_m["two_tap_dead_rail_injection_a"] * 1e3 < 0.6),
     ]
-    return {"tread_permission": tread_m, "vbus_present_ao3400a": vbus_m, "uart_taps": uart_m, "checks": checks}
+    return {
+        "tread_permission": tread_m,
+        "r33_hysteresis": {**r33_m, "uv_hyst_v": round(uv_hyst_v, 4)},
+        "vbus_present_ao3400a": vbus_m,
+        "q2_gate_transient": q2_m,
+        "uart_taps": uart_m,
+        "checks": checks,
+    }
 
 
 def run_all(*, write_report: bool = True) -> dict[str, Any]:
@@ -570,7 +622,7 @@ def run_all(*, write_report: bool = True) -> dict[str, Any]:
     buck = run_buck_sim(design)
     hotplug = run_hotplug_sim(buck)
     photomos_liveness = run_photomos_liveness_sim()
-    photomos_bus = run_photomos_bus_sim()
+    photomos_bus = run_photomos_bus_sim(design)
     sup_vbus_uart = run_supervisor_vbus_uart_sim()
 
     all_checks = (

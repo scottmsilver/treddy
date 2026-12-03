@@ -157,6 +157,84 @@ def _net_class(net: str) -> str:
     return "Default"
 
 
+JLC_4L_STACKUP_BLOCK = """\t\t(stackup
+\t\t\t(layer "F.SilkS"
+\t\t\t\t(type "Top Silk Screen")
+\t\t\t\t(color "White")
+\t\t\t)
+\t\t\t(layer "F.Paste"
+\t\t\t\t(type "Top Solder Paste")
+\t\t\t)
+\t\t\t(layer "F.Mask"
+\t\t\t\t(type "Top Solder Mask")
+\t\t\t\t(color "Green")
+\t\t\t\t(thickness 0.01)
+\t\t\t)
+\t\t\t(layer "F.Cu"
+\t\t\t\t(type "copper")
+\t\t\t\t(thickness 0.035)
+\t\t\t)
+\t\t\t(layer "dielectric 1"
+\t\t\t\t(type "prepreg")
+\t\t\t\t(thickness 0.2104)
+\t\t\t\t(material "7628")
+\t\t\t\t(epsilon_r 4.4)
+\t\t\t\t(loss_tangent 0.02)
+\t\t\t)
+\t\t\t(layer "In1.Cu"
+\t\t\t\t(type "copper")
+\t\t\t\t(thickness 0.0152)
+\t\t\t)
+\t\t\t(layer "dielectric 2"
+\t\t\t\t(type "core")
+\t\t\t\t(thickness 1.065)
+\t\t\t\t(material "FR4-Core")
+\t\t\t\t(epsilon_r 4.5)
+\t\t\t\t(loss_tangent 0.02)
+\t\t\t)
+\t\t\t(layer "In2.Cu"
+\t\t\t\t(type "copper")
+\t\t\t\t(thickness 0.0152)
+\t\t\t)
+\t\t\t(layer "dielectric 3"
+\t\t\t\t(type "prepreg")
+\t\t\t\t(thickness 0.2104)
+\t\t\t\t(material "7628")
+\t\t\t\t(epsilon_r 4.4)
+\t\t\t\t(loss_tangent 0.02)
+\t\t\t)
+\t\t\t(layer "B.Cu"
+\t\t\t\t(type "copper")
+\t\t\t\t(thickness 0.035)
+\t\t\t)
+\t\t\t(layer "B.Mask"
+\t\t\t\t(type "Bottom Solder Mask")
+\t\t\t\t(color "Green")
+\t\t\t\t(thickness 0.01)
+\t\t\t)
+\t\t\t(layer "B.SilkS"
+\t\t\t\t(type "Bottom Silk Screen")
+\t\t\t\t(color "White")
+\t\t\t)
+\t\t\t(copper_finish "HASL lead free")
+\t\t\t(dielectric_constraints no)
+\t\t)
+\t\t(tenting
+\t\t\t(front yes)
+\t\t\t(back yes)
+\t\t)
+"""
+
+
+def _inject_jlc_4l_stackup(board_path: Path) -> None:
+    """Inject explicit JLCPCB JLC04161H-7628 4-layer stackup + via tenting into ``.kicad_pcb``."""
+    txt = board_path.read_text(encoding="utf-8")
+    if "(stackup" in txt or "(setup\n" not in txt:
+        return
+    txt = txt.replace("\t(setup\n", f"\t(setup\n{JLC_4L_STACKUP_BLOCK}", 1)
+    board_path.write_text(txt, encoding="utf-8")
+
+
 class OracleBoard:
     def __init__(
         self,
@@ -166,10 +244,20 @@ class OracleBoard:
         extra_ties: set[tuple[str, str]] | None = None,
         rf_keepout_rects: list[tuple[float, float, float, float]] | None = None,
         rf_fcu_notrack_rects: list[tuple[float, float, float, float]] | None = None,
+        ep_via_array: bool = False,
+        multi_pass_vias: bool = False,
+        define_jlc_stackup: bool = False,
+        critical_preroutes: bool = False,
     ):
         self.extra_ties: set[tuple[str, str]] = set(extra_ties or ())
         self.rf_keepout_rects: list[tuple[float, float, float, float]] = list(rf_keepout_rects or ())
         self.rf_fcu_notrack_rects: list[tuple[float, float, float, float]] = list(rf_fcu_notrack_rects or ())
+        self.ep_via_array = ep_via_array
+        self.multi_pass_vias = multi_pass_vias
+        self.define_jlc_stackup = define_jlc_stackup
+        self.critical_preroutes = critical_preroutes
+        self.locked_preroute_nets: set[str] = set()
+        self.preroute_ko_rects: list[tuple[tuple[float, float, float, float], tuple[int, ...]]] = []
         self.design = design
         self.spec = design.spec
         self.place = place_res.place
@@ -495,14 +583,22 @@ class OracleBoard:
 
     def add_pass_through(self) -> None:
         raw_ys: dict[str, list[float]] = {"J1": [], "J2": []}
-        for ref, via_x in (("J1", self.j1_via_x), ("J2", self.j2_via_x)):
+        pass_via_spec = (0.55, 0.30) if self.multi_pass_vias else PASS_VIA
+        pass_vias_per_pin = 3 if self.multi_pass_vias else 1
+        for ref, via_x, step_x in (("J1", self.j1_via_x, -0.70), ("J2", self.j2_via_x, 0.70)):
             for num, net in PASS_PINS.items():
                 p = self.pad(ref, num)
                 px, py = p["center"]
                 x0, y0, x1, y1 = p["rect"]
-                w_stub = round(min(x1 - x0, y1 - y0, 0.70), 3)
-                self.vias.append((net, via_x, py, PASS_VIA[0], PASS_VIA[1]))
-                self.tracks.append((net, F, w_stub, (px, py), (via_x, py)))
+                w_stub = round(min(x1 - x0, y1 - y0, 0.65 if self.multi_pass_vias else 0.70), 3)
+                last_vx = via_x
+                for k in range(pass_vias_per_pin):
+                    vx = round(via_x + k * step_x, 3)
+                    self.vias.append((net, vx, py, pass_via_spec[0], pass_via_spec[1]))
+                    last_vx = vx
+                self.tracks.append((net, F, w_stub, (px, py), (last_vx, py)))
+                if self.multi_pass_vias and net == "GND":
+                    self.tracks.append((net, B, 0.70, (via_x, py), (last_vx, py)))
                 self.plane_connected.add((ref, num))
                 if net == "+8V_RAW":
                     raw_ys[ref].append(py)
@@ -513,12 +609,18 @@ class OracleBoard:
         if self.layers == 4:
             x_left = round(self.j1_via_x + RAW_FEED_INSET, 3)
             x_right = round(self.j2_via_x - RAW_FEED_INSET, 3)
-            self.temp_raw_tracks.append(("+8V_RAW", B, 0.30, (x_left, 0.70), (x_right, 0.70)))
-            for vx, fx, ys in ((self.j1_via_x, x_left, raw_ys["J1"]), (self.j2_via_x, x_right, raw_ys["J2"])):
+            b_w = 0.90 if self.multi_pass_vias else 0.70
+            y_top = 0.85 if self.multi_pass_vias else 0.70
+            self.temp_raw_tracks.append(("+8V_RAW", B, 0.30, (x_left, y_top), (x_right, y_top)))
+            for vx, fx, step_x, ys in (
+                (self.j1_via_x, x_left, -0.70, raw_ys["J1"]),
+                (self.j2_via_x, x_right, 0.70, raw_ys["J2"]),
+            ):
+                outer_vx = round(vx + (pass_vias_per_pin - 1) * step_x, 3)
                 for py in ys:
-                    self.tracks.append(("+8V_RAW", B, 0.70, (vx, py), (fx, py)))
-                all_y = sorted([*ys, 0.70, 1.30])
-                self.tracks.append(("+8V_RAW", B, 0.70, (fx, all_y[0]), (fx, all_y[-1])))
+                    self.tracks.append(("+8V_RAW", B, b_w, (outer_vx, py), (fx, py)))
+                all_y = sorted([*ys, y_top, 1.30])
+                self.tracks.append(("+8V_RAW", B, b_w, (fx, all_y[0]), (fx, all_y[-1])))
         else:
             x_left = round(self.j1_via_x + RAW_FEED_INSET, 3)
             x_right = round(self.j2_via_x - RAW_FEED_INSET, 3)
@@ -817,8 +919,19 @@ class OracleBoard:
         pad_w = min(x1 - x0, y1 - y0)
         stub_w = 0.11 if pad_w < 0.30 else 0.18
         dia, drill = self.tie_via
-        # Large thermal/exposed pads: scan interior 0.50 mm grid sorted from center (no stub needed)
+        # Large thermal/exposed pads: optional 3x3 array (e.g. U1.57 QFN-56 EP) else single interior via
         if area >= 4.0:
+            if self.ep_via_array and p["ref"] == "U1":
+                emitted = 0
+                for dx in (-1.40, 0.0, 1.40):
+                    for dy in (-1.40, 0.0, 1.40):
+                        vx, vy = round(cx + dx, 3), round(cy + dy, 3)
+                        if self.via_ok(net, vx, vy, dia, drill, clearance=clearance, dam=0.0, allow_in_pad=True, check_raw_band=check_raw_band):
+                            self.vias.append((net, vx, vy, dia, drill))
+                            emitted += 1
+                if emitted > 0:
+                    self.plane_connected.add((p["ref"], p["number"]))
+                    return True
             cands: list[tuple[float, float]] = []
             gy = y0 + 0.45
             while gy <= y1 - 0.45:
@@ -924,6 +1037,135 @@ class OracleBoard:
                         self.vias.append(("GND", cx, cy, dia, drill))
                         self.plane_connected.add((p["ref"], p["number"]))
 
+    def _drop_local_via(self, net: str, p: dict, layer: int, stub_w: float, offsets: list[tuple[float, float]]) -> bool:
+        """Drop a nearby via on ``net`` and tie pad ``p`` to it on ``layer`` if legal."""
+        dia, drill = self.tie_via
+        cx, cy = p["center"]
+        # Reuse close existing via first
+        for onet, vx, vy, _vd, _vh in self.vias:
+            if onet == net and math.dist((cx, cy), (vx, vy)) <= 1.2:
+                if self.track_ok(net, layer, stub_w, (cx, cy), (vx, vy), clearance=0.11):
+                    self.tracks.append((net, layer, stub_w, (cx, cy), (vx, vy)))
+                    self.plane_connected.add((p["ref"], p["number"]))
+                    return True
+        for dx, dy in offsets:
+            vx, vy = round(cx + dx, 3), round(cy + dy, 3)
+            if self.via_ok(net, vx, vy, dia, drill, clearance=0.11, check_raw_band=(net != "+8V_RAW")):
+                if self.track_ok(net, layer, stub_w, (cx, cy), (vx, vy), clearance=0.11):
+                    self.vias.append((net, vx, vy, dia, drill))
+                    self.tracks.append((net, layer, stub_w, (cx, cy), (vx, vy)))
+                    self.plane_connected.add((p["ref"], p["number"]))
+                    return True
+        return False
+
+    def add_critical_preroutes(self) -> None:
+        """Pre-route SE-corner RF (50-ohm F.Cu + via fence), 40 MHz XTAL (U0RXD-clear), Buck hot loop, and U1 decoupling."""
+        self.locked_preroute_nets = set()
+        self.preroute_ko_rects = []
+
+        # 1. 50-ohm F.Cu RF chain: U1.1 -> neck -> C_RF1.1 -> L2.1 ; L2.2 -> C_RF2.1 -> J4.1
+        u1_1 = self.pad("U1", "1")["center"]
+        crf1_1 = self.pad("C_RF1", "1")["center"]
+        l2_1 = self.pad("L2", "1")["center"]
+        l2_2 = self.pad("L2", "2")["center"]
+        crf2_1 = self.pad("C_RF2", "1")["center"]
+        j4_1 = self.pad("J4", "1")["center"]
+        rf_neck = (round(u1_1[0] + 0.50, 3), u1_1[1])
+        self.tracks.append(("RF_ANT", F, 0.22, u1_1, rf_neck))
+        self.tracks.append(("RF_ANT", F, 0.36, rf_neck, crf1_1))
+        self.tracks.append(("RF_ANT", F, 0.36, crf1_1, l2_1))
+        self.tracks.append(("RF_UFL", F, 0.36, l2_2, crf2_1))
+        self.tracks.append(("RF_UFL", F, 0.36, crf2_1, j4_1))
+        self.locked_preroute_nets.update({"RF_ANT", "RF_UFL"})
+
+        # 2. 40 MHz XTAL_P / XTAL_N cleanly on F.Cu (0 vias, clearing U1.49/50 U0TXD/U0RXD)
+        u1_54 = self.pad("U1", "54")["center"]
+        x1_1 = self.pad("X1", "1")["center"]
+        c30_1 = self.pad("C30", "1")["center"]
+        xtalp_wp = (u1_54[0], round(u1_54[1] + 1.05, 3))
+        self.tracks.append(("XTAL_P", F, 0.14, u1_54, xtalp_wp))
+        self.tracks.append(("XTAL_P", F, 0.14, xtalp_wp, x1_1))
+        self.tracks.append(("XTAL_P", F, 0.14, x1_1, c30_1))
+
+        u1_53 = self.pad("U1", "53")["center"]
+        x1_2 = self.pad("X1", "2")["center"]
+        x1_3 = self.pad("X1", "3")["center"]
+        c31_1 = self.pad("C31", "1")["center"]
+        # Go straight south 1.45 mm before turning West so U1.49/50 (U0TXD/U0RXD) escape freely
+        xn_w1 = (u1_53[0], round(u1_53[1] + 1.45, 3))
+        xn_w2 = (round(x1_2[0] - 0.72, 3), round(x1_2[1] - 0.50, 3))
+        xn_w3 = (round(x1_2[0] - 0.72, 3), round(x1_3[1] - 0.35, 3))
+        self.tracks.append(("XTAL_N", F, 0.14, u1_53, xn_w1))
+        self.tracks.append(("XTAL_N", F, 0.14, xn_w1, xn_w2))
+        self.tracks.append(("XTAL_N", F, 0.14, xn_w2, xn_w3))
+        self.tracks.append(("XTAL_N", F, 0.14, xn_w3, x1_3))
+        self.tracks.append(("XTAL_N", F, 0.14, x1_3, c31_1))
+        self.locked_preroute_nets.update({"XTAL_P", "XTAL_N"})
+
+        # 3. Buck hot loop: SW_NODE (F.Cu 0.40 mm, 0 vias), BST (C5), output (+3V3 -> C6), and VIN chain
+        u2_5 = self.pad("U2", "5")["center"]
+        l1_1 = self.pad("L1", "1")["center"]
+        c5_2 = self.pad("C5", "2")["center"]
+        self.tracks.append(("SW_NODE", F, 0.40, u2_5, l1_1))
+        self.tracks.append(("SW_NODE", F, 0.20, u2_5, c5_2))
+        self.locked_preroute_nets.add("SW_NODE")
+
+        u2_6 = self.pad("U2", "6")["center"]
+        c5_1 = self.pad("C5", "1")["center"]
+        self.tracks.append(("BST", F, 0.20, u2_6, c5_1))
+        self.locked_preroute_nets.add("BST")
+
+        l1_2 = self.pad("L1", "2")["center"]
+        c6_1 = self.pad("C6", "1")["center"]
+        self.tracks.append(("+3V3", F, 0.50, l1_2, c6_1))
+
+        u2_3 = self.pad("U2", "3")["center"]
+        c17_1 = self.pad("C17", "1")["center"]
+        c2_1 = self.pad("C2", "1")["center"]
+        c1_1 = self.pad("C1", "1")["center"]
+        self.tracks.append(("VIN", F, 0.30, c1_1, c17_1))
+        self.tracks.append(("VIN", F, 0.30, c2_1, c17_1))
+        self.tracks.append(("VIN", F, 0.25, c17_1, u2_3))
+
+        # 4. VDD_SPI isolation (0 vias) & U1 decoupling F.Cu ties (no pre-dropped local vias)
+        u1_29 = self.pad("U1", "29")["center"]
+        vspi1 = self.pad("C_VDDSPI1", "1")["center"]
+        vspi2 = self.pad("C_VDDSPI2", "1")["center"]
+        self.tracks.append(("VDD_SPI", F, 0.20, u1_29, vspi1))
+        self.tracks.append(("VDD_SPI", F, 0.20, vspi1, vspi2))
+        self.locked_preroute_nets.add("VDD_SPI")
+
+        u1_4 = self.pad("U1", "4")["center"]
+        u1_4_stub = (round(u1_4[0] + 0.55, 3), u1_4[1])
+        c10_1 = self.pad("C10", "1")["center"]
+        self.tracks.append(("EN", F, 0.14, u1_4, u1_4_stub))
+        self.tracks.append(("EN", F, 0.14, u1_4_stub, c10_1))
+
+        u1_2 = self.pad("U1", "2")["center"]
+        u1_3 = self.pad("U1", "3")["center"]
+        cvrf_1 = self.pad("C_VDD_RF", "1")["center"]
+        self.tracks.append(("+3V3", F, 0.22, u1_2, (round(u1_2[0] + 0.50, 3), u1_2[1])))
+        self.tracks.append(("+3V3", F, 0.22, (round(u1_2[0] + 0.50, 3), u1_2[1]), cvrf_1))
+        self.tracks.append(("+3V3", F, 0.22, u1_3, (round(u1_3[0] + 0.50, 3), u1_3[1])))
+        self.tracks.append(("+3V3", F, 0.22, (round(u1_3[0] + 0.50, 3), u1_3[1]), cvrf_1))
+
+        for u_pin, cref, w, dy in (
+            ("20", "C_VDD_RTC", 0.22, -0.65),
+            ("46", "C_VDD_CPU", 0.22, 0.65),
+            ("55", "C_VDDA", 0.22, 0.65),
+            ("56", "C_VDDA", 0.22, 0.65),
+        ):
+            up = self.pad("U1", u_pin)["center"]
+            stub = (up[0], round(up[1] + dy, 3))
+            self.tracks.append(("+3V3", F, w, up, stub))
+            self.tracks.append(("+3V3", F, w, stub, self.pad(cref, "1")["center"]))
+
+        # 5. RF GND via fence flanking SE F.Cu 50-ohm path outside keepout (L=56.0)
+        dia, drill = self.tie_via
+        for fx, fy in ((39.35, 19.30), (41.75, 19.30), (40.10, 21.30), (43.10, 23.10), (43.60, 25.00)):
+            if self.via_ok("GND", fx, fy, dia, drill, clearance=0.14):
+                self.vias.append(("GND", fx, fy, dia, drill))
+
     def _keepout(self, poly: list[tuple[float, float]], layers: tuple[int, ...], tracks: bool = True, zone_fills: bool = False) -> pcbnew.ZONE:
         z = pcbnew.ZONE(self.board)
         z.SetIsRuleArea(True)
@@ -1014,9 +1256,12 @@ class OracleBoard:
     def write_rules(self, path: Path) -> None:
         dam_rule = ""
         if not self.pofv:
+            cond = "A.Type == 'Via' && B.Type == 'Pad' && B.Pad_Type == 'SMD'"
+            if self.ep_via_array:
+                cond += " && !(A.NetName == 'GND' && B.NetName == 'GND' && A.intersectsCourtyard('U1') && B.intersectsCourtyard('U1'))"
             dam_rule = f"""
 (rule "Solder-mask dam between a via and an SMD pad, own net included"
-    (condition "A.Type == 'Via' && B.Type == 'Pad' && B.Pad_Type == 'SMD'")
+    (condition "{cond}")
     (constraint physical_clearance (min {self.via_pad_gap_floor}mm))
 )
 """
@@ -1089,7 +1334,8 @@ class OracleBoard:
                     temp_keepouts.append(ko)
 
         if self.layers == 4:
-            rx0, _ry0, rx1, _ry1 = self.raw_island_rect
+            rx0 = round(self.j1_via_x + RAW_FEED_INSET + 0.65, 3)
+            rx1 = round(self.j2_via_x - RAW_FEED_INSET - 0.65, 3)
             ko = self._keepout([(rx0, 0.95), (rx1, 0.95), (rx1, 2.25), (rx0, 2.25)], (B,))
             if ko is not None:
                 temp_keepouts.append(ko)
@@ -1107,7 +1353,7 @@ class OracleBoard:
                     ko = self._keepout(ring, lays)
                     if ko is not None:
                         temp_keepouts.append(ko)
-            elif not self.pofv and p["smd"] and not p["fiducial"]:
+            elif not self.pofv and p["smd"] and not p["fiducial"] and not (self.ep_via_array and p["ref"] == "U1" and p["number"] == "57"):
                 lays = tuple(p["layers"] & {F, B})
                 if lays:
                     x0, y0, x1, y1 = p["rect"]
@@ -1127,7 +1373,7 @@ class OracleBoard:
                 if ko_v is not None:
                     temp_keepouts.append(ko_v)
 
-        # On 6L, strip GND and already-fanned +3V3 pads; on 4L keep all nets so Freerouting routes native planes.
+        # On 6L, strip GND and already-fanned +3V3 pads; on 4L keep all nets so pre-routes keep real netclasses.
         stripped = []
         if self.layers != 4:
             for fp in self.footprints.values():
@@ -1170,12 +1416,13 @@ class OracleBoard:
 
         rb = pcbnew.LoadBoard(str(routed))
         pre_v_keys = {(n, round(x, 3), round(y, 3)) for n, x, y, _d, _h in self.vias if (self.layers == 4 or n == "+8V_RAW")}
+        y_top = 0.85 if self.multi_pass_vias else 0.70
         for tr in rb.GetTracks():
             nn = tr.GetNetname()
             if tr.GetClass() == "PCB_VIA":
                 pos = tr.GetPosition()
                 vx, vy = ToMM(pos.x), ToMM(pos.y)
-                if (nn, round(vx, 3), round(vy, 3)) in pre_v_keys:
+                if nn in self.locked_preroute_nets or (nn, round(vx, 3), round(vy, 3)) in pre_v_keys:
                     continue
                 vdia = ToMM(tr.GetWidth(F))
                 if not self.pofv:
@@ -1185,7 +1432,8 @@ class OracleBoard:
                 s, e = tr.GetStart(), tr.GetEnd()
                 pt_a, pt_b = (ToMM(s.x), ToMM(s.y)), (ToMM(e.x), ToMM(e.y))
                 if (
-                    (nn == "+8V_RAW" and abs(pt_a[1] - 0.70) < 0.05 and abs(pt_b[1] - 0.70) < 0.05)
+                    nn in self.locked_preroute_nets
+                    or (nn == "+8V_RAW" and abs(pt_a[1] - y_top) < 0.05 and abs(pt_b[1] - y_top) < 0.05)
                     or any(
                         on == nn and ol == tr.GetLayer()
                         and ((math.dist(pt_a, oa) < 0.01 and math.dist(pt_b, ob) < 0.01) or (math.dist(pt_a, ob) < 0.01 and math.dist(pt_b, oa) < 0.01))
@@ -1481,6 +1729,8 @@ class OracleBoard:
     def _save_board(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         pcbnew.SaveBoard(str(path), self.board)
+        if self.define_jlc_stackup and self.layers == 4:
+            _inject_jlc_4l_stackup(path)
         self.write_project(path.with_suffix(".kicad_pro"), margin=0.0)
         self.write_rules(path.with_suffix(".kicad_dru"))
 
@@ -1732,9 +1982,11 @@ class OracleBoard:
         return True
 
     def thermal_check(self) -> tuple[bool, float, float, float, float]:
-        # 1. Via checks (PASS_VIA 0.70/0.40 mm)
+        # 1. Via checks (per pass-through pin: 3x 0.55/0.30 mm when multi_pass_vias, else 1x 0.70/0.40 mm)
         t = PLATING_UM / 1000.0
-        via_area = math.pi * (PASS_VIA[1] + t) * t
+        pass_dr = 0.30 if self.multi_pass_vias else PASS_VIA[1]
+        pass_n = 3 if self.multi_pass_vias else 1
+        via_area = pass_n * math.pi * (pass_dr + t) * t
         via_1a_c = _rise_c(1.0, via_area, IPC2221_K_EXTERNAL)
         via_2a_c = _rise_c(PASS_CURRENT_A, via_area, IPC2221_K_EXTERNAL)
 
@@ -1806,6 +2058,10 @@ def evaluate(
     max_attempts: int | None = None,
     rf_keepout_rects: list[tuple[float, float, float, float]] | None = None,
     rf_fcu_notrack_rects: list[tuple[float, float, float, float]] | None = None,
+    ep_via_array: bool = False,
+    multi_pass_vias: bool = False,
+    define_jlc_stackup: bool = False,
+    critical_preroutes: bool = False,
 ) -> OracleResult:
     t_total = time.monotonic()
     stage_t: dict[str, float] = {}
@@ -1863,11 +2119,17 @@ def evaluate(
                 extra_ties=extra_ties,
                 rf_keepout_rects=rf_keepout_rects,
                 rf_fcu_notrack_rects=rf_fcu_notrack_rects,
+                ep_via_array=ep_via_array,
+                multi_pass_vias=multi_pass_vias,
+                define_jlc_stackup=define_jlc_stackup,
+                critical_preroutes=critical_preroutes,
             )
             ob.build_base()
             ob.add_pass_through()
             ob.add_usb_ground()
             ob.fan_out_planes()
+            if ob.critical_preroutes:
+                ob.add_critical_preroutes()
             stage_t["build"] = round(stage_t.get("build", 0.0) + time.monotonic() - t0, 3)
 
             t0 = time.monotonic()

@@ -1,15 +1,15 @@
 {
-  "checked_at_utc": "2026-12-03T05:15:59Z",
-  "total_components": 95,
+  "checked_at_utc": "2026-12-03T09:07:52Z",
+  "total_components": 99,
   "dnp_refs": [
     "C13",
     "C14"
   ],
-  "assembled_parts": 84,
-  "unique_bom_lines": 45,
+  "assembled_parts": 86,
+  "unique_bom_lines": 46,
   "extended_lines": 19,
   "preferred_lines": 3,
-  "basic_lines": 23,
+  "basic_lines": 24,
   "errors": [],
   "parts": [
     {
@@ -29,7 +29,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 188238,
+      "stock": 158059,
       "price_tiers": [
         [
           1,
@@ -80,7 +80,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 4090,
+      "stock": 3986,
       "price_tiers": [
         [
           1,
@@ -131,7 +131,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3285728,
+      "stock": 3255232,
       "price_tiers": [
         [
           1,
@@ -182,7 +182,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3244238,
+      "stock": 3220371,
       "price_tiers": [
         [
           1,
@@ -233,7 +233,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 438047,
+      "stock": 430012,
       "price_tiers": [
         [
           1,
@@ -269,28 +269,28 @@
       "unit_price_q5": 0.004
     },
     {
-      "lcsc": "C1549",
+      "lcsc": "C1547",
       "refs": [
         "C30",
         "C31"
       ],
-      "value": "18pF",
+      "value": "12pF C0G",
       "footprint": "C_0402_1005Metric",
       "declared_class": "Basic",
-      "model": "0402CG180J500NT",
+      "model": "0402CG120J500NT",
       "brand": "FH (Guangdong Fenghua Advanced Tech)",
       "package": "0402",
-      "description": "18pF 50V C0G \u00b15% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+      "description": "12pF 50V C0G \u00b15% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
       "library_type": "base",
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 848155,
+      "stock": 1708913,
       "price_tiers": [
         [
           1,
           999,
-          0.0018
+          0.0019
         ],
         [
           1000,
@@ -300,25 +300,25 @@
         [
           3000,
           9999,
-          0.0011
+          0.0012
         ],
         [
           10000,
           49999,
-          0.0009
+          0.001
         ],
         [
           50000,
           50199,
-          0.0008
+          0.0009
         ],
         [
           50200,
           -1,
-          0.0008
+          0.0009
         ]
       ],
-      "unit_price_q5": 0.0018
+      "unit_price_q5": 0.0019
     },
     {
       "lcsc": "C1552",
@@ -337,7 +337,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 137812,
+      "stock": 137928,
       "price_tiers": [
         [
           1,
@@ -388,7 +388,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 367248,
+      "stock": 364980,
       "price_tiers": [
         [
           1,
@@ -439,7 +439,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 1676,
+      "stock": 1536,
       "price_tiers": [
         [
           1,
@@ -475,57 +475,6 @@
       "unit_price_q5": 1.3422
     },
     {
-      "lcsc": "C20885029",
-      "refs": [
-        "X1"
-      ],
-      "value": "T201640MFBDE2X",
-      "footprint": "Crystal_SMD_2016-4Pin_2.0x1.6mm",
-      "declared_class": "Extended",
-      "model": "T201640MFBDE2X",
-      "brand": "Yajingxin",
-      "package": "SMD2016-4P",
-      "description": "-30\u2103~+85\u2103 12pF 40MHz 40\u03a9 Crystal Oscillator \u00b110ppm \u00b130ppm SMD2016-4P Crystals ROHS",
-      "library_type": "expand",
-      "preferred": false,
-      "feeder_class": "Extended",
-      "est_feeder_fee_usd": 3.41,
-      "stock": 46225,
-      "price_tiers": [
-        [
-          1,
-          49,
-          0.0846
-        ],
-        [
-          50,
-          149,
-          0.0664
-        ],
-        [
-          150,
-          499,
-          0.0574
-        ],
-        [
-          500,
-          2999,
-          0.0507
-        ],
-        [
-          3000,
-          5999,
-          0.0417
-        ],
-        [
-          6000,
-          -1,
-          0.0391
-        ]
-      ],
-      "unit_price_q5": 0.0846
-    },
-    {
       "lcsc": "C20917",
       "refs": [
         "Q2",
@@ -542,40 +491,40 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1089787,
+      "stock": 1084824,
       "price_tiers": [
         [
           1,
           49,
-          0.0766
+          0.0782
         ],
         [
           50,
           149,
-          0.0602
+          0.0617
         ],
         [
           150,
           499,
-          0.0517
+          0.0531
         ],
         [
           500,
           2999,
-          0.0446
+          0.0461
         ],
         [
           3000,
           5999,
-          0.0422
+          0.0436
         ],
         [
           6000,
           -1,
-          0.0405
+          0.042
         ]
       ],
-      "unit_price_q5": 0.0766
+      "unit_price_q5": 0.0782
     },
     {
       "lcsc": "C2286",
@@ -593,7 +542,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 7972392,
+      "stock": 7926956,
       "price_tiers": [
         [
           1,
@@ -644,7 +593,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 2068140,
+      "stock": 2047288,
       "price_tiers": [
         [
           1,
@@ -695,7 +644,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 8027309,
+      "stock": 8088715,
       "price_tiers": [
         [
           1,
@@ -731,6 +680,57 @@
       "unit_price_q5": 0.0011
     },
     {
+      "lcsc": "C25079",
+      "refs": [
+        "R11"
+      ],
+      "value": "120R",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF1200TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 120\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 3000382,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0011
+        ],
+        [
+          1000,
+          2999,
+          0.0009
+        ],
+        [
+          3000,
+          9999,
+          0.0007
+        ],
+        [
+          10000,
+          49999,
+          0.0007
+        ],
+        [
+          50000,
+          50199,
+          0.0006
+        ],
+        [
+          50200,
+          -1,
+          0.0006
+        ]
+      ],
+      "unit_price_q5": 0.0011
+    },
+    {
       "lcsc": "C25091",
       "refs": [
         "R_K1",
@@ -747,7 +747,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1111551,
+      "stock": 1087093,
       "price_tiers": [
         [
           1,
@@ -799,7 +799,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 8059596,
+      "stock": 7937266,
       "price_tiers": [
         [
           1,
@@ -837,7 +837,6 @@
     {
       "lcsc": "C25123",
       "refs": [
-        "R11",
         "R12",
         "R35"
       ],
@@ -852,7 +851,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1802499,
+      "stock": 1792313,
       "price_tiers": [
         [
           1,
@@ -904,7 +903,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 10047118,
+      "stock": 10072644,
       "price_tiers": [
         [
           1,
@@ -953,7 +952,9 @@
         "R30",
         "R31",
         "R7",
-        "R8"
+        "R8",
+        "R_FB1",
+        "R_FB2"
       ],
       "value": "10k",
       "footprint": "R_0402_1005Metric",
@@ -966,7 +967,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 27186938,
+      "stock": 26761853,
       "price_tiers": [
         [
           1,
@@ -1017,7 +1018,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 784005,
+      "stock": 781840,
       "price_tiers": [
         [
           1,
@@ -1068,7 +1069,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1559163,
+      "stock": 1533925,
       "price_tiers": [
         [
           1,
@@ -1119,7 +1120,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4715304,
+      "stock": 4621526,
       "price_tiers": [
         [
           1,
@@ -1170,7 +1171,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 14210790,
+      "stock": 14086541,
       "price_tiers": [
         [
           1,
@@ -1222,7 +1223,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4422685,
+      "stock": 4354193,
       "price_tiers": [
         [
           1,
@@ -1273,7 +1274,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 2670717,
+      "stock": 2638310,
       "price_tiers": [
         [
           1,
@@ -1324,7 +1325,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 32183,
+      "stock": 31963,
       "price_tiers": [
         [
           1,
@@ -1375,7 +1376,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 61411,
+      "stock": 61421,
       "price_tiers": [
         [
           1,
@@ -1426,7 +1427,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 4748,
+      "stock": 4579,
       "price_tiers": [
         [
           1,
@@ -1487,40 +1488,40 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 19593597,
+      "stock": 19642099,
       "price_tiers": [
         [
           1,
           999,
-          0.0076
+          0.0101
         ],
         [
           1000,
           2999,
-          0.0057
+          0.0079
         ],
         [
           3000,
           9999,
-          0.0048
+          0.0069
         ],
         [
           10000,
           49999,
-          0.0041
+          0.0062
         ],
         [
           50000,
           99999,
-          0.0039
+          0.0059
         ],
         [
           100000,
           -1,
-          0.0037
+          0.0057
         ]
       ],
-      "unit_price_q5": 0.0076
+      "unit_price_q5": 0.0101
     },
     {
       "lcsc": "C3200405",
@@ -1538,7 +1539,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 23545,
+      "stock": 23350,
       "price_tiers": [
         [
           1,
@@ -1589,7 +1590,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 8907,
+      "stock": 8905,
       "price_tiers": [
         [
           1,
@@ -1640,7 +1641,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 20754,
+      "stock": 20759,
       "price_tiers": [
         [
           1,
@@ -1691,7 +1692,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 584231,
+      "stock": 583979,
       "price_tiers": [
         [
           1,
@@ -1849,7 +1850,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 9710768,
+      "stock": 9616202,
       "price_tiers": [
         [
           1,
@@ -1900,7 +1901,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 33790,
+      "stock": 33770,
       "price_tiers": [
         [
           1,
@@ -1936,6 +1937,57 @@
       "unit_price_q5": 0.0232
     },
     {
+      "lcsc": "C7420784",
+      "refs": [
+        "X1"
+      ],
+      "value": "S201640M9PF10PPM",
+      "footprint": "Crystal_SMD_2016-4Pin_2.0x1.6mm",
+      "declared_class": "Extended",
+      "model": "S201640M9PF10PPM",
+      "brand": "SST",
+      "package": "SMD2016-4P",
+      "description": "40MHz 60\u03a9 9pF SMD crystal oscillator \u00b110ppm \u00b110ppm SMD2016-4P Crystals ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 2878,
+      "price_tiers": [
+        [
+          1,
+          49,
+          0.1089
+        ],
+        [
+          50,
+          149,
+          0.0861
+        ],
+        [
+          150,
+          499,
+          0.0748
+        ],
+        [
+          500,
+          2999,
+          0.0661
+        ],
+        [
+          3000,
+          5999,
+          0.0594
+        ],
+        [
+          6000,
+          -1,
+          0.0559
+        ]
+      ],
+      "unit_price_q5": 0.1089
+    },
+    {
       "lcsc": "C7423318",
       "refs": [
         "L1"
@@ -1951,7 +2003,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 14513,
+      "stock": 14503,
       "price_tiers": [
         [
           1,
@@ -2002,7 +2054,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 22129,
+      "stock": 22128,
       "price_tiers": [
         [
           1,
@@ -2053,7 +2105,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 78738,
+      "stock": 78760,
       "price_tiers": [
         [
           1,
@@ -2063,7 +2115,7 @@
         [
           50,
           149,
-          0.1739
+          0.1738
         ],
         [
           150,
@@ -2104,7 +2156,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1951813,
+      "stock": 1925469,
       "price_tiers": [
         [
           1,
@@ -2155,7 +2207,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 31607,
+      "stock": 31387,
       "price_tiers": [
         [
           1,
@@ -2206,7 +2258,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 575228,
+      "stock": 619850,
       "price_tiers": [
         [
           1,
@@ -2258,7 +2310,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 6232124,
+      "stock": 6156924,
       "price_tiers": [
         [
           1,
@@ -2311,7 +2363,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 10094,
+      "stock": 10067,
       "price_tiers": [
         [
           1,

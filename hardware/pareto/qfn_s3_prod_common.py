@@ -302,7 +302,12 @@ def apply_qfn_s3_electrical_fixes(
             clusters["W-USB"].append("Q2")
 
 
-def verify_qfn_s3_electrical_audit(design: Any, *, has_usbc: bool) -> dict[str, Any]:
+def verify_qfn_s3_electrical_audit(
+    design: Any,
+    *,
+    has_usbc: bool,
+    strict_all_fw_keys: bool = False,
+) -> dict[str, Any]:
     """Audit ``DesignData`` against official KiCad ESP32-S3 symbol, firmware ``pins.rs``,
     RF/power decoupling rules, liveness charge-pump topology, and ``TreddyI`` buck MLCC bias curves.
     """
@@ -320,22 +325,32 @@ def verify_qfn_s3_electrical_audit(design: Any, *, has_usbc: bool) -> dict[str, 
             u1_connections[net_name] = [(p, sym_pins[p]) for p in sorted(pads, key=int)]
 
     expected_nets = set(S3_QFN56_PROD_MAP.keys())
+    if strict_all_fw_keys:
+        expected_nets |= {"K1_NC_FB", "K1_NO_FB"}
     if not has_usbc:
         expected_nets -= {"VBUS_PRESENT_N", "USB_DN_MCU", "USB_DP_MCU"}
     assert set(u1_connections.keys()) == expected_nets, (
         f"U1 net mismatch: actual={sorted(u1_connections.keys())} expected={sorted(expected_nets)}"
     )
 
+    fw_checks_extra = {
+        "K1_NC_FB": ("9", "GPIO4"),
+        "K1_NO_FB": ("10", "GPIO5"),
+    }
     gpio_checks: dict[str, dict[str, Any]] = {}
     for net_name, pad_pairs in u1_connections.items():
         actual_pads = tuple(p for p, _ in pad_pairs)
-        assert actual_pads == S3_QFN56_PROD_MAP[net_name], (
-            f"U1.{net_name} pads mismatch: {actual_pads} vs {S3_QFN56_PROD_MAP[net_name]}"
-        )
-        sym_names = {sname for _, sname in pad_pairs}
-        assert sym_names <= EXPECTED_SYMBOL_PIN_NAMES[net_name], (
-            f"U1.{net_name} symbol name mismatch: {sym_names} vs {EXPECTED_SYMBOL_PIN_NAMES[net_name]}"
-        )
+        if net_name in S3_QFN56_PROD_MAP:
+            assert actual_pads == S3_QFN56_PROD_MAP[net_name], (
+                f"U1.{net_name} pads mismatch: {actual_pads} vs {S3_QFN56_PROD_MAP[net_name]}"
+            )
+            sym_names = {sname for _, sname in pad_pairs}
+            assert sym_names <= EXPECTED_SYMBOL_PIN_NAMES[net_name], (
+                f"U1.{net_name} symbol name mismatch: {sym_names} vs {EXPECTED_SYMBOL_PIN_NAMES[net_name]}"
+            )
+        elif net_name in fw_checks_extra:
+            exp_pad, exp_sym = fw_checks_extra[net_name]
+            assert actual_pads == (exp_pad,) and pad_pairs[0][1] == exp_sym
         # Verify firmware pins.rs K_<NET> GPIO number matches symbol pin
         fw_key = net_name
         if fw_key in fw_gpios:
@@ -353,6 +368,10 @@ def verify_qfn_s3_electrical_audit(design: Any, *, has_usbc: bool) -> dict[str, 
             )
             gpio_checks[net_name] = {"pad": pad_pairs[0][0], "symbol": sname, "gpio": sym_gpio}
 
+    if strict_all_fw_keys:
+        missing_fw = set(fw_gpios.keys()) - set(gpio_checks.keys())
+        assert not missing_fw, f"Unmatched pins.rs K_* keys on board: {sorted(missing_fw)}"
+
     # Check VDD_SPI (Pin 29) isolation & bypass
     assert ("U1", "29") not in nets.get("+3V3", []), "U1.29 VDD_SPI must NOT short to +3V3"
     vdd_spi_members = set(nets.get("VDD_SPI", []))
@@ -364,15 +383,17 @@ def verify_qfn_s3_electrical_audit(design: Any, *, has_usbc: bool) -> dict[str, 
         assert comps[cref][3] == lcsc
         assert (cref, "1") in nets["+3V3"] and (cref, "2") in nets["GND"]
 
-    # Check RF CLC Pi-match and XTAL caps
+    # Check RF CLC Pi-match and XTAL caps (18pF C1549 for 12pF XTAL, or 12pF C1547 for 9pF 10ppm XTAL)
     assert {("U1", "1"), ("L2", "1"), ("C_RF1", "1")} <= set(nets["RF_ANT"])
     assert {("L2", "2"), ("J4", "1"), ("C_RF2", "1")} <= set(nets["RF_UFL"])
     assert comps["C_RF1"][3] == "C1552" and comps["C_RF2"][3] == "C1552"
-    assert comps["C30"][3] == "C1549" and comps["C31"][3] == "C1549"
+    assert comps["C30"][3] in ("C1549", "C1547") and comps["C31"][3] == comps["C30"][3]
 
     # Check U6 interlock & RELAY_PULSE charge pump -> SSR_RTN
     assert ("U6", "7") in nets["RELAY_GATE"] and ("R_K1", "1") in nets["RELAY_GATE"]
     assert set(nets["K1_LED_A"]) == {("R_K1", "2"), ("K1", "1")}
+    if strict_all_fw_keys:
+        assert ("U6", "6") in nets["RELAY_GATE"], "U6.6 must gate TX_GATE on RELAY_GATE for BBM interlock"
     assert ("U6", "3") in nets["TX_GATE"] and ("R_K2", "1") in nets["TX_GATE"]
     assert set(nets["K2_LED_A"]) == {("R_K2", "2"), ("K2", "1")}
 
@@ -397,6 +418,8 @@ def verify_qfn_s3_electrical_audit(design: Any, *, has_usbc: bool) -> dict[str, 
     assert mlcc["cout"]["nominal_uf"] >= 20.0, f"COUT nominal effective cap too low: {mlcc['cout']}"
     assert mlcc["cout"]["worst_uf"] >= 10.0, f"COUT worst effective cap below TI floor: {mlcc['cout']}"
 
+    u6_2b_net = next((nn for nn, members in nets.items() if ("U6", "6") in members), "")
+
     return {
         "status": "PASS",
         "variant": design.spec.name,
@@ -405,8 +428,9 @@ def verify_qfn_s3_electrical_audit(design: Any, *, has_usbc: bool) -> dict[str, 
         "u1_wired_nets": {k: [list(x) for x in v] for k, v in sorted(u1_connections.items())},
         "firmware_gpio_matches": gpio_checks,
         "vdd_spi_isolated": True,
+        "u6_2b_bbm_net": u6_2b_net,
         "rf_pi_match": ["C_RF1(1.5pF/C1552)", "L2(2.7nH/C27123)", "C_RF2(1.5pF/C1552)"],
-        "xtal_load_caps": ["C30(18pF/C1549)", "C31(18pF/C1549)"],
+        "xtal_load_caps": [f"C30({comps['C30'][0]}/{comps['C30'][3]})", f"C31({comps['C31'][0]}/{comps['C31'][3]})"],
         "liveness_charge_pump": ["R35(510R/C25123)", "C22(100nF/C307331)", "D8(BAT54S/C47546)", "C23(1uF/C52923)", "R34(100k/C25741)", "Q3(AO3400A/C20917)"],
         "buck_mlcc_bias": mlcc,
     }

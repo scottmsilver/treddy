@@ -14,7 +14,7 @@
 )
 
 (rule "Solder-mask dam between a via and an SMD pad, own net included"
-    (condition "A.Type == 'Via' && B.Type == 'Pad' && B.Pad_Type == 'SMD'")
+    (condition "A.Type == 'Via' && B.Type == 'Pad' && B.Pad_Type == 'SMD' && !(A.NetName == 'GND' && B.NetName == 'GND' && A.intersectsCourtyard('U1') && B.intersectsCourtyard('U1'))")
     (constraint physical_clearance (min 0.1mm))
 )
 

@@ -50,7 +50,7 @@ usbc = bu.build_usbc_vert_prod_design()
 aud_usbc = qc.verify_qfn_s3_electrical_audit(usbc, has_usbc=True)
 
 horiz = bh.build_usbc_horiz_prod_design()
-aud_horiz = qc.verify_qfn_s3_electrical_audit(horiz, has_usbc=True)
+aud_horiz = qc.verify_qfn_s3_electrical_audit(horiz, has_usbc=True, strict_all_fw_keys=True)
 
 # Spot-check critical QFN-56 pin fixes & isolation
 assert sym["1"] == "LNA_IN" and ("U1", "1") in pogo.nets["RF_ANT"]
@@ -157,10 +157,12 @@ def test_saved_prod_artifacts_drc_thermal_and_bom_valid(
 
 
 def test_horiz_leds_are_horizontally_aligned():
-    """usbc_horiz_52x26_prod pins LED1 and LED2 in an aligned horizontal pair symmetric about X=26."""
-    place = json.loads((RESULTS_DIR / "usbc_horiz_52x26_prod" / "placement.json").read_text(encoding="utf-8"))["place"]
+    """usbc_horiz_52x26_prod pins LED1 and LED2 in an aligned horizontal pair symmetric about board_l/2."""
+    horiz_dir = RESULTS_DIR / "usbc_horiz_52x26_prod"
+    place = json.loads((horiz_dir / "placement.json").read_text(encoding="utf-8"))["place"]
+    res = json.loads((horiz_dir / "result.json").read_text(encoding="utf-8"))
     x1, y1, _, side1 = place["LED1"]
     x2, y2, _, side2 = place["LED2"]
     assert side1 == "F" and side2 == "F"
     assert abs(y1 - y2) < 0.01
-    assert abs((x1 + x2) / 2.0 - 26.0) < 0.01
+    assert abs((x1 + x2) / 2.0 - res["board_l"] / 2.0) < 0.01

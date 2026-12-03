@@ -53,17 +53,52 @@ ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 BOM_HEADER = ["Comment", "Designator", "Footprint", "LCSC Part #", "JLC class", "Qty"]
 CPL_HEADER = ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"]
 
-# Horizontally aligned top status/power LEDs + SE-corner 2.4 GHz chip antenna with 4-layer RF keepout
+# Horizontally aligned top status/power LEDs + complete 56x26 Opus 5.5 RF/XTAL/Buck/U1 macro-island
 PINNED_LEDS: dict[str, tuple[float, float, float, str]] = {
-    "LED1": (24.00, 5.20, 90.0, "F"),
-    "LED2": (28.00, 5.20, 90.0, "F"),
+    "LED1": (26.00, 5.20, 90.0, "F"),
+    "LED2": (30.00, 5.20, 90.0, "F"),
 }
 PINNED_PARTS: dict[str, tuple[float, float, float, str]] = {
     **PINNED_LEDS,
-    "J4": (48.00, 23.80, 0.0, "F"),
+    "J1": (8.02, 13.00, 270.0, "F"),
+    "J2": (47.98, 13.00, 90.0, "F"),
+    "J3": (20.50, 23.725, 0.0, "F"),
+    "U3": (28.50, 22.80, 0.0, "F"),
+    "U1": (34.60, 13.10, 180.0, "F"),
+    # U1 decoupling caps within <= 2.3 mm of exact QFN pins
+    "C_VDD_RF": (40.00, 14.95, 0.0, "F"),
+    "C10": (40.00, 13.70, 0.0, "F"),
+    "C_VDD_RTC": (36.80, 8.10, 0.0, "F"),
+    "C_VDDSPI1": (29.00, 10.50, 180.0, "F"),
+    "C_VDDSPI2": (29.00, 11.90, 180.0, "F"),
+    "C_VDD_CPU": (32.35, 18.35, 270.0, "F"),
+    "C_VDDA": (37.35, 17.90, 0.0, "F"),
+    # 40 MHz XTAL island directly South of U1.53/54 (0 vias, clearing U1.49/50 U0TXD/U0RXD)
+    "X1": (35.30, 19.95, 180.0, "F"),
+    "C30": (37.50, 19.60, 270.0, "F"),
+    "C31": (35.08, 21.93, 0.0, "F"),
+    # Straight F.Cu 50-ohm RF Pi-match -> SE-corner J4 (<= 11 mm, 0 vias)
+    "C_RF1": (40.10, 17.50, 0.0, "F"),
+    "L2": (40.60, 19.30, 270.0, "F"),
+    "C_RF2": (41.60, 21.85, 180.0, "F"),
+    "J4": (47.30, 24.35, 0.0, "F"),
+    # Buck hot-loop island strictly East of J1 SMD pads and West of U1
+    "U2": (20.05, 12.20, 270.0, "F"),
+    "L1": (16.40, 13.80, 270.0, "F"),
+    "C5": (19.70, 14.55, 180.0, "F"),
+    "C17": (19.80, 9.40, 90.0, "F"),
+    "C2": (21.55, 9.00, 90.0, "F"),
+    "C1": (17.00, 8.80, 90.0, "F"),
+    "C6": (17.10, 16.95, 0.0, "F"),
 }
-RF_KEEPOUT_RECTS: list[tuple[float, float, float, float]] = [(44.80, 21.30, 52.00, 26.00)]
-RF_FCU_NOTRACK_RECTS: list[tuple[float, float, float, float]] = [(47.30, 21.30, 52.00, 26.00)]
+RF_KEEPOUT_RECTS: list[tuple[float, float, float, float]] = [(45.00, 21.40, 56.00, 26.00)]
+SA_EXTRA_KEEPOUTS: list[tuple[float, float, float, float]] = RF_KEEPOUT_RECTS + [(42.75, 21.40, 45.10, 26.00)]
+RF_FCU_NOTRACK_RECTS: list[tuple[float, float, float, float]] = [(46.60, 21.40, 56.00, 26.00)]
+TP_KEEPOUTS: list[tuple[float, float, float, float]] = [(30.00, 8.50, 39.20, 17.70)]
+
+PAIR_ATTRACTIONS: list[tuple[str, str, str, str, float]] = [
+    ("U1", "4", "R13", "2", 8.0),
+]
 
 PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
     "C19188667": 90.0,   # GAQY414S SOP-4
@@ -76,7 +111,9 @@ PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
     "C49318369": 0.0,    # 1206L075/24V 24V 750mA 1206 PTC
     "C2290": 0.0,        # KT-0603W
     "C2286": 0.0,        # KT-0603R
-    "C20885029": 0.0,    # T201640MFBDE2X 2016-4P
+    "C7420784": 0.0,     # S201640M9PF10PPM 2016-4P ±10 ppm 9 pF (verify on live JLC 2D preview)
+    "C1547": 0.0,        # 12pF 0402 C0G Basic
+    "C25079": 0.0,       # 120R 0402 Basic
     "C127629": 0.0,      # RFANT3216120A5T 1206
     "C85364": 180.0,     # SRV05-4-P-T7 SOT-23-6
     "C165948": 0.0,      # TYPE-C-31-M-12 horizontal USB-C (verified on live JLC 2D preview)
@@ -166,7 +203,8 @@ def build_usbc_horiz_prod_design(
         _swap("L1", "2.2uH FTC303020D", "Inductor_SMD", "L_Changjiang_FTC303020D", "C7423318", "Extended", "2.2uH 6A Isat buck")
     else:
         _swap("L1", "WPN201610H2R2MT", "Inductor_SMD", "L_0805_2012Metric", "C97005", "Extended", "2.2uH 2.15A Isat buck")
-    _swap("X1", "T201640MFBDE2X", "Crystal", "Crystal_SMD_2016-4Pin_2.0x1.6mm", "C20885029", "Extended", "40MHz 12pF 2016 XTAL")
+    _swap("X1", "S201640M9PF10PPM", "Crystal", "Crystal_SMD_2016-4Pin_2.0x1.6mm", "C7420784", "Extended", "40MHz 9pF +-10ppm 2016 XTAL")
+    _swap("R11", "120R", "Resistor_SMD", "R_0402_1005Metric", "C25079", "Basic", "Status LED resistor 120R ~3.75mA white LED1")
     _swap("J4", "RFANT3216120A5T", "RF_Antenna", "Johanson_2450AT18x100", "C127629", "Extended", "2.4GHz ceramic chip antenna")
     # Monopole chip antenna Pad 2 is a mechanical anchor in the copper-free corner (not shorted to GND)
     nets["GND"] = [m for m in nets["GND"] if m != ("J4", "2")]
@@ -203,16 +241,51 @@ def build_usbc_horiz_prod_design(
     import qfn_s3_prod_common as qc
 
     qc.apply_qfn_s3_electrical_fixes(comps, nets, nc, dnp, clusters, has_usbc=True)
+
+    # Match S201640M9PF10PPM 9pF XTAL (CL = (12//12 + ~3pF stray) = 9pF)
+    _swap("C30", "12pF C0G", "Capacitor_SMD", "C_0402_1005Metric", "C1547", "Basic", "XTAL load cap 12pF C0G")
+    _swap("C31", "12pF C0G", "Capacitor_SMD", "C_0402_1005Metric", "C1547", "Basic", "XTAL load cap 12pF C0G")
+
+    # Hardware break-before-make: U6 2B (pin 6) driven by RELAY_GATE instead of raw TREAD_OK
+    nets["TREAD_OK"] = [m for m in nets["TREAD_OK"] if m != ("U6", "6")]
+    if ("U6", "6") not in nets["RELAY_GATE"]:
+        nets["RELAY_GATE"].append(("U6", "6"))
+
+    # Tie firmware pins.rs K1_NC_FB (GPIO4 -> U1.9) and K1_NO_FB (GPIO5 -> U1.10) to GND via 10k Basic
+    pins_0402 = variants._pin_set("Resistor_SMD", "R_0402_1005Metric")
+    comps["R_FB1"] = ("10k", "Resistor_SMD", "R_0402_1005Metric", "C25744", "Basic", 0.001, "K1_NC_FB pulldown", pins_0402)
+    comps["R_FB2"] = ("10k", "Resistor_SMD", "R_0402_1005Metric", "C25744", "Basic", 0.001, "K1_NO_FB pulldown", pins_0402)
+    nc = [m for m in nc if m not in (("U1", "9"), ("U1", "10"))]
+    nets["K1_NC_FB"] = [("U1", "9"), ("R_FB1", "1")]
+    nets["K1_NO_FB"] = [("U1", "10"), ("R_FB2", "1")]
+    nets["GND"].extend([("R_FB1", "2"), ("R_FB2", "2")])
+    clusters.setdefault("W-RLY", [])
+    for ref in ("R_FB1", "R_FB2"):
+        if ref not in clusters["W-RLY"]:
+            clusters["W-RLY"].append(ref)
+
+    # Recovery test pads EN (TP14) and IO0 BOOT (TP15) on B.Cu outside U1 shadow
+    tp_fp = comps["TP1"][2]
+    comps["TP14"] = ("TP", "TestPoint", tp_fp, "", "none", 0, "Recovery TP EN (B.Cu)", {"1": "1"})
+    comps["TP15"] = ("TP", "TestPoint", tp_fp, "", "none", 0, "Recovery TP IO0 BOOT (B.Cu)", {"1": "1"})
+    nets.setdefault("EN", [])
+    if ("TP14", "1") not in nets["EN"]:
+        nets["EN"].append(("TP14", "1"))
+    nets.setdefault("IO0", [])
+    if ("TP15", "1") not in nets["IO0"]:
+        nets["IO0"].append(("TP15", "1"))
+    tp_refs = list(base.tp_refs) + ["TP14", "TP15"]
+
     design = variants.DesignData(
         spec=base.spec,
         components=comps,
         nets=nets,
         nc=nc,
         dnp=dnp,
-        tp_refs=list(base.tp_refs),
+        tp_refs=tp_refs,
         clusters=clusters,
     )
-    qc.verify_qfn_s3_electrical_audit(design, has_usbc=True)
+    qc.verify_qfn_s3_electrical_audit(design, has_usbc=True, strict_all_fw_keys=True)
     return design
 
 
@@ -223,7 +296,7 @@ def verify_bom_live(use_compact_inductor: bool = False) -> dict:
     import qfn_s3_prod_common as qc
 
     design = build_usbc_horiz_prod_design(use_compact_inductor=use_compact_inductor)
-    elec_audit = qc.verify_qfn_s3_electrical_audit(design, has_usbc=True)
+    elec_audit = qc.verify_qfn_s3_electrical_audit(design, has_usbc=True, strict_all_fw_keys=True)
     PROD_DIR.mkdir(parents=True, exist_ok=True)
     ELECTRICAL_AUDIT_JSON.write_text(json.dumps(elec_audit, indent=2) + "\n", encoding="utf-8")
     print(
@@ -299,7 +372,9 @@ def _sa_worker_prod(args):
     return sa_placer.run_sa_single(
         *args_core,
         pinned_parts=PINNED_PARTS,
-        extra_keepouts=RF_KEEPOUT_RECTS,
+        extra_keepouts=SA_EXTRA_KEEPOUTS,
+        tp_keepouts=TP_KEEPOUTS,
+        pair_attractions=PAIR_ATTRACTIONS,
     )
 
 
@@ -321,6 +396,10 @@ def _oracle_worker_prod(args):
         max_attempts=max_att,
         rf_keepout_rects=RF_KEEPOUT_RECTS,
         rf_fcu_notrack_rects=RF_FCU_NOTRACK_RECTS,
+        ep_via_array=True,
+        multi_pass_vias=True,
+        define_jlc_stackup=True,
+        critical_preroutes=True,
     )
     return cand_idx, asdict(res)
 
@@ -330,9 +409,9 @@ def _search_prod_board(
     board_w: float,
     use_compact_inductor: bool,
     out_dir: Path,
-    restarts: int = 32,
-    steps: int = 22000,
-    top_k: int = 10,
+    restarts: int = 48,
+    steps: int = 24000,
+    top_k: int = 12,
     workers: int = 12,
 ) -> dict:
     """Run two-tier SA (with pinned aligned LEDs) + parallel Oracle funnel."""
@@ -383,7 +462,7 @@ def _search_prod_board(
         screen_tmp = Path(td)
         screen_tasks = [
             (
-                ("qfn_s3_ssr_usbc_horiz_4l_prod", board_l, board_w, 12, 160, 2, pl, idx, screen_tmp / f"cand_{idx}", 1),
+                ("qfn_s3_ssr_usbc_horiz_4l_prod", board_l, board_w, 12, 150, 2, pl, idx, screen_tmp / f"cand_{idx}", 1),
                 use_compact_inductor,
             )
             for idx, (pl, _met) in enumerate(diverse)
@@ -431,7 +510,7 @@ def _search_prod_board(
             sa_placer.save_placement(pl, out_dir / "placement.json")
             return final_res
 
-        # Stage-2 polish with passes=28, timeout=260, max_attempts=2 on top 3 ranked candidates
+        # Stage-2 polish with passes=22, timeout=260, max_attempts=2 on top 3 ranked candidates
         for ci, _sr in screen_outs[: min(3, len(screen_outs))]:
             pl, _ = diverse[ci]
             print(f"  [Stage-2 polish] trying cand {ci}...", flush=True)
@@ -441,13 +520,17 @@ def _search_prod_board(
                     board_l,
                     board_w,
                     out_dir=out_dir,
-                    passes=28,
+                    passes=22,
                     timeout=260,
                     threads=2,
                     place_res=pl,
                     max_attempts=2,
                     rf_keepout_rects=RF_KEEPOUT_RECTS,
                     rf_fcu_notrack_rects=RF_FCU_NOTRACK_RECTS,
+                    ep_via_array=True,
+                    multi_pass_vias=True,
+                    define_jlc_stackup=True,
+                    critical_preroutes=True,
                 )
             )
             print(
@@ -464,11 +547,10 @@ def _search_prod_board(
 
 
 def build_and_verify() -> dict:
-    """Place, route, DRC-verify, thermal-verify, and export fab for usbc_horiz_52x26_prod."""
-    # Stay strictly at 52.0 x 26.0 mm (re-plan if pinned LEDs prevent routing at 52.0 x 26.0)
-    res = _search_prod_board(52.0, 26.0, False, PROD_DIR)
+    """Place, route, DRC-verify, thermal-verify, and export fab for 56.0 x 26.0 mm production board."""
+    res = _search_prod_board(56.0, 26.0, False, PROD_DIR, restarts=32, steps=22000, top_k=10)
     if res.get("status") != "PASS":
-        raise RuntimeError(f"52.0 x 26.0 mm placement/routing failed: {res.get('status')}")
+        raise RuntimeError(f"56.0 x 26.0 mm placement/routing failed: {res.get('status')}")
     _finalize_winner_board(res)
     return res
 
@@ -484,7 +566,7 @@ def _finalize_winner_board(winner: dict | None = None) -> dict:
 
     use_compact = bool(winner.get("use_compact_inductor", False))
     design = build_usbc_horiz_prod_design(use_compact_inductor=use_compact)
-    elec_audit = qc.verify_qfn_s3_electrical_audit(design, has_usbc=True)
+    elec_audit = qc.verify_qfn_s3_electrical_audit(design, has_usbc=True, strict_all_fw_keys=True)
     ELECTRICAL_AUDIT_JSON.write_text(json.dumps(elec_audit, indent=2) + "\n", encoding="utf-8")
 
     board_path = PROD_DIR / "board.kicad_pcb"
@@ -504,6 +586,10 @@ def _finalize_winner_board(winner: dict | None = None) -> dict:
         PROD_DIR,
         rf_keepout_rects=RF_KEEPOUT_RECTS,
         rf_fcu_notrack_rects=RF_FCU_NOTRACK_RECTS,
+        ep_via_array=True,
+        multi_pass_vias=True,
+        define_jlc_stackup=True,
+        critical_preroutes=True,
     )
     rb.write_project(board_path.with_suffix(".kicad_pro"), margin=0.0)
     rb.write_rules(board_path.with_suffix(".kicad_dru"))

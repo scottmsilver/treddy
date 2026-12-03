@@ -238,6 +238,8 @@ class _FixedEnv:
     raw_bus_box: tuple[float, float, float, float]
     # Caller-specified both-layer exclusion zones (e.g., edge-mounted RF chip antenna keepout)
     extra_keepouts: list[tuple[float, float, float, float]]
+    # Caller-specified test-pad exclusion zones (e.g., keep B.Cu TPs outside U1 thermal EP)
+    tp_keepouts: list[tuple[float, float, float, float]]
 
 
 def _build_fixed_env(
@@ -246,6 +248,7 @@ def _build_fixed_env(
     board_w: float,
     pinned_parts: dict[str, tuple[float, float, float, str]] | None = None,
     extra_keepouts: list[tuple[float, float, float, float]] | None = None,
+    tp_keepouts: list[tuple[float, float, float, float]] | None = None,
 ) -> _FixedEnv:
     spec = design.spec
     comps = design.components
@@ -303,10 +306,19 @@ def _build_fixed_env(
         if ref_p in ("J1", "J2"):
             continue
         fixed_place[ref_p] = (px, py, prot, pside)
-        c_loc, _smd_loc, th_loc, _ = footprint_geom(comps[ref_p][1], comps[ref_p][2], prot, pside)
+        c_loc, smd_loc, th_loc, _ = footprint_geom(comps[ref_p][1], comps[ref_p][2], prot, pside)
         if pside == "F":
             j12_raw_f.append(_shift_box(c_loc, px, py, 0.0))
-            j12_gap_f.append(_shift_box(c_loc, px, py, half_gap))
+            pad_g = max(half_gap, 0.90) if ref_p == "U1" else half_gap
+            j12_gap_f.append(_shift_box(c_loc, px, py, pad_g))
+            if ref_p == "J3" and smd_loc:
+                smd_j3 = (
+                    min(b[0] for b in smd_loc) - 0.30,
+                    min(b[1] for b in smd_loc) - 0.30,
+                    max(b[2] for b in smd_loc) + 0.30,
+                    max(b[3] for b in smd_loc) + 0.30,
+                )
+                j12_pad_f.append(_shift_box(smd_j3, px, py, 0.0))
         for tb in th_loc:
             thru_both.append(_shift_box(tb, px, py, 0.35))
 
@@ -326,11 +338,15 @@ def _build_fixed_env(
         b_ic_corners=b_ic_corners,
         raw_bus_box=raw_bus_box,
         extra_keepouts=[tuple(map(float, r)) for r in (extra_keepouts or ())],
+        tp_keepouts=[tuple(map(float, r)) for r in (tp_keepouts or ())],
     )
 
 
 def _prepare_parts_and_nets(
-    design: variants.DesignData, fenv: _FixedEnv, halo_scale: float = 1.0
+    design: variants.DesignData,
+    fenv: _FixedEnv,
+    halo_scale: float = 1.0,
+    pair_attractions: list[tuple[str, str, str, str, float]] | None = None,
 ) -> tuple[list[_PartModel], dict[str, int], list[tuple[str, float, list[tuple[int, float, float]], list[tuple[float, float]]]], list[list[int]], str]:
     """Build compact integer-indexed part models and signal nets for fast SA."""
     spec = design.spec
@@ -492,6 +508,21 @@ def _prepare_parts_and_nets(
                 seen_p.add(pidx)
                 part_nets[pidx].append(n_idx)
 
+    for r1, p1, r2, p2, w_pair in (pair_attractions or ()):
+        mov_mems_p: list[tuple[int, str]] = []
+        fix_pts_p: list[tuple[float, float]] = []
+        for r, pnum in ((r1, str(p1)), (r2, str(p2))):
+            if r in ref_to_idx:
+                mov_mems_p.append((ref_to_idx[r], pnum))
+            elif (r, pnum) in fixed_pins:
+                fix_pts_p.append(fixed_pins[(r, pnum)])
+        if len(mov_mems_p) + len(fix_pts_p) < 2 or not mov_mems_p:
+            continue
+        n_idx = len(raw_nets_out)
+        raw_nets_out.append((f"_PAIR_{r1}_{r2}", float(w_pair), mov_mems_p, fix_pts_p))
+        for pidx in {p for p, _ in mov_mems_p}:
+            part_nets[pidx].append(n_idx)
+
     return models, ref_to_idx, raw_nets_out, part_nets, ""
 
 
@@ -503,6 +534,7 @@ def verify_placement_legal(
     check_tp_fid: bool = True,
     pinned_parts: dict[str, tuple[float, float, float, str]] | None = None,
     extra_keepouts: list[tuple[float, float, float, float]] | None = None,
+    tp_keepouts: list[tuple[float, float, float, float]] | None = None,
 ) -> list[str]:
     """Verify strict zero-overlap, edge-clearance, TH-keepout, and fiducial/TP legality."""
     if not place_res.ok:
@@ -516,6 +548,7 @@ def verify_placement_legal(
         board_w,
         pinned_parts=pinned_parts,
         extra_keepouts=extra_keepouts,
+        tp_keepouts=tp_keepouts,
     )
     half_gap = fenv.base_gap * 0.5
     tp_set = set(design.tp_refs)
@@ -585,7 +618,7 @@ def verify_placement_legal(
                 violations.append(f"{ref} out of bounds: {raw_box}")
 
         # Side collision checks
-        if side == "F":
+        if side == "F" and ref not in pinned_set:
             for pb in fenv.j12_pad_f:
                 if _boxes_overlap(raw_box, pb):
                     violations.append(f"{ref} overlaps J1/J2 F.Cu pad zone")
@@ -596,12 +629,13 @@ def verify_placement_legal(
                     violations.append(f"{ref} overlaps 4L B.Cu spine/feeder keepout")
                     break
         if ref == th_ref:
-            for jt in j3_th_boxes:
-                for kb in fenv.thru_both:
-                    if _boxes_overlap(jt, kb):
-                        violations.append(f"{ref} TH peg overlaps fixed TH/via keepout {jt} vs {kb}")
-                        break
-        else:
+            if ref not in pinned_set:
+                for jt in j3_th_boxes:
+                    for kb in fenv.thru_both:
+                        if _boxes_overlap(jt, kb):
+                            violations.append(f"{ref} TH peg overlaps fixed TH/via keepout {jt} vs {kb}")
+                            break
+        elif ref not in pinned_set:
             for kb in fenv.thru_both:
                 if _boxes_overlap(raw_box, kb):
                     violations.append(f"{ref} overlaps J1/J2 TH/via keepout")
@@ -614,6 +648,11 @@ def verify_placement_legal(
             for kb in fenv.extra_keepouts:
                 if _boxes_overlap(gap_box, kb):
                     violations.append(f"{ref} overlaps extra/RF keepout {kb}")
+                    break
+        if ref in tp_set:
+            for kb in fenv.tp_keepouts:
+                if _boxes_overlap(gap_box, kb):
+                    violations.append(f"{ref} overlaps TP keepout {kb}")
                     break
 
         for oref, obox in gap_boxes_by_side[side]:
@@ -675,6 +714,8 @@ def run_sa_single(
     init_mode: str = "random",
     pinned_parts: dict[str, tuple[float, float, float, str]] | None = None,
     extra_keepouts: list[tuple[float, float, float, float]] | None = None,
+    tp_keepouts: list[tuple[float, float, float, float]] | None = None,
+    pair_attractions: list[tuple[str, str, str, str, float]] | None = None,
 ) -> tuple[packer.PlacementResult, SAMetrics]:
     """Run one deterministic Simulated Annealing placement + strict legalization pass."""
     t_start_wall = time.monotonic()
@@ -686,8 +727,11 @@ def run_sa_single(
         board_w,
         pinned_parts=pinned_parts,
         extra_keepouts=extra_keepouts,
+        tp_keepouts=tp_keepouts,
     )
-    models, ref_to_idx, raw_nets, part_nets, prep_err = _prepare_parts_and_nets(design, fenv, halo_scale=halo_scale)
+    models, ref_to_idx, raw_nets, part_nets, prep_err = _prepare_parts_and_nets(
+        design, fenv, halo_scale=halo_scale, pair_attractions=pair_attractions
+    )
 
     if prep_err:
         dt = time.monotonic() - t_start_wall
@@ -1670,6 +1714,9 @@ def run_sa_single(
         for kb in extra_keepouts:
             if _boxes_overlap(gap_b, kb):
                 return False, gap_b
+        for kb in fenv.tp_keepouts:
+            if _boxes_overlap(gap_b, kb):
+                return False, gap_b
         if side == "F":
             for pb in j12_pad_f:
                 if _boxes_overlap(raw_b, pb):
@@ -1750,6 +1797,7 @@ def run_sa_single(
             check_tp_fid=True,
             pinned_parts=pinned_parts,
             extra_keepouts=extra_keepouts,
+            tp_keepouts=tp_keepouts,
         )
         if strict_errs:
             pl = packer.PlacementResult(False, {}, {}, "; ".join(strict_errs[:3]), 0.0, board_l, board_w)

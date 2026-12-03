@@ -9,6 +9,10 @@ import pytest
 
 PARETO_DIR = Path(__file__).resolve().parents[1]
 PCBNEW_PY = "/usr/bin/python3"
+EXPECTED_OUTER_L = {
+    "usbc_vert_40x26_prod": 54.80,
+    "usbc_horiz_52x26_prod": 58.80,
+}
 
 
 @pytest.mark.parametrize("board_dir_name", ["usbc_vert_40x26_prod", "usbc_horiz_52x26_prod"])
@@ -53,7 +57,8 @@ def test_enclosure_scad_synced_and_validates(board_dir_name: str):
     )
     assert val.returncode == 0, f"validate_enclosure.py --no-render failed:\n{val.stdout}\n{val.stderr}"
     assert "RESULT all checks that ran passed" in val.stdout
-    assert "54.80 x 28.80 x 17.10 mm" in val.stdout
+    expected_l = EXPECTED_OUTER_L[board_dir_name]
+    assert f"{expected_l:.2f} x 28.80 x 17.10 mm" in val.stdout
 
 
 @pytest.mark.parametrize("board_dir_name", ["usbc_vert_40x26_prod", "usbc_horiz_52x26_prod"])
@@ -81,11 +86,12 @@ print(json.dumps(res))
     )
 
     report = json.loads(out.strip())
+    expected_l = EXPECTED_OUTER_L[board_dir_name]
     for name in ("treddy_base.stl", "treddy_lid.stl"):
         m = report[name]
         assert m["closed"] is True, f"{name} is not a closed manifold"
         assert m["vol"] > 2000.0, f"{name} volume unexpectedly low: {m['vol']}"
-        assert abs((m["hi"][0] - m["lo"][0]) - 54.80) < 0.02
+        assert abs((m["hi"][0] - m["lo"][0]) - expected_l) < 0.02
         assert abs((m["hi"][1] - m["lo"][1]) - 28.80) < 0.02
     assert abs((report["treddy_base.stl"]["hi"][2] - report["treddy_base.stl"]["lo"][2]) - 7.30) < 0.02
     assert abs((report["treddy_lid.stl"]["hi"][2] - report["treddy_lid.stl"]["lo"][2]) - 13.80) < 0.02

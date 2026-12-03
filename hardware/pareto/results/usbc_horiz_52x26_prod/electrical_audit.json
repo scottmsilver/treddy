@@ -60,6 +60,18 @@
         "GPIO0"
       ]
     ],
+    "K1_NC_FB": [
+      [
+        "9",
+        "GPIO4"
+      ]
+    ],
+    "K1_NO_FB": [
+      [
+        "10",
+        "GPIO5"
+      ]
+    ],
     "PIN3_RX": [
       [
         "22",
@@ -196,17 +208,28 @@
       "pad": "13",
       "symbol": "GPIO8",
       "gpio": 8
+    },
+    "K1_NC_FB": {
+      "pad": "9",
+      "symbol": "GPIO4",
+      "gpio": 4
+    },
+    "K1_NO_FB": {
+      "pad": "10",
+      "symbol": "GPIO5",
+      "gpio": 5
     }
   },
   "vdd_spi_isolated": true,
+  "u6_2b_bbm_net": "RELAY_GATE",
   "rf_pi_match": [
     "C_RF1(1.5pF/C1552)",
     "L2(2.7nH/C27123)",
     "C_RF2(1.5pF/C1552)"
   ],
   "xtal_load_caps": [
-    "C30(18pF/C1549)",
-    "C31(18pF/C1549)"
+    "C30(12pF C0G/C1547)",
+    "C31(12pF C0G/C1547)"
   ],
   "liveness_charge_pump": [
     "R35(510R/C25123)",

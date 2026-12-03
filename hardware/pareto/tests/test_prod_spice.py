@@ -57,34 +57,58 @@ def test_usbc_horiz_spice_suite_passes_all_five_decks():
 
 
 def test_usbc_horiz_bom_upgrades_and_rf_corner_keepout():
-    """Verify SS34 (C8678), 1206L075/24V (C49318369), and SE corner J4 with 4-layer copper keepout."""
+    """Verify Opus 5.5 BOM upgrades, electrical interlock/feedback, stackup, EP vias, RF/XTAL/Buck geometry."""
     bom_audit = json.loads((HORIZ_DIR / "bom_audit.json").read_text(encoding="utf-8"))
     by_lcsc = {p["lcsc"]: p for p in bom_audit["parts"]}
     assert "C8678" in by_lcsc and "D1" in by_lcsc["C8678"]["refs"]
     assert by_lcsc["C8678"]["feeder_class"] == "Basic"
     assert "C49318369" in by_lcsc and "F1" in by_lcsc["C49318369"]["refs"]
+    assert "C7420784" in by_lcsc and "X1" in by_lcsc["C7420784"]["refs"]
+    assert "C1547" in by_lcsc and {"C30", "C31"}.issubset(set(by_lcsc["C1547"]["refs"]))
+    assert "C25079" in by_lcsc and "R11" in by_lcsc["C25079"]["refs"]
+    assert "R_FB1" in by_lcsc["C25744"]["refs"] and "R_FB2" in by_lcsc["C25744"]["refs"]
+
+    elec = json.loads((HORIZ_DIR / "electrical_audit.json").read_text(encoding="utf-8"))
+    assert elec["u6_2b_bbm_net"] == "RELAY_GATE"
+    assert "K1_NC_FB" in elec["firmware_gpio_matches"] and "K1_NO_FB" in elec["firmware_gpio_matches"]
 
     proc = subprocess.run(
         [
             PCBNEW_PY,
             "-c",
             f"""
-import pcbnew
+import math, pcbnew
+from pathlib import Path
 from pcbnew import ToMM
 
-b = pcbnew.LoadBoard({str(HORIZ_DIR / 'board.kicad_pcb')!r})
+pcb_path = Path({str(HORIZ_DIR / 'board.kicad_pcb')!r})
+txt = pcb_path.read_text(encoding='utf-8')
+assert '(stackup' in txt and '(tenting' in txt
+
+b = pcbnew.LoadBoard(str(pcb_path))
 j4 = b.FindFootprintByReference('J4')
 jx, jy = ToMM(j4.GetPosition().x), ToMM(j4.GetPosition().y)
-assert jx >= 45.0 and jy >= 22.0, (jx, jy)
+assert jx >= 46.0 and jy >= 23.0, (jx, jy)
 p1 = next(p for p in j4.Pads() if str(p.GetNumber()) == '1')
 p2 = next(p for p in j4.Pads() if str(p.GetNumber()) == '2')
 assert p1.GetNetname() == 'RF_UFL'
 assert p2.GetNetname() == ''
 
-ko = (44.80, 21.30, 52.00, 26.00)
-ko_f = (47.30, 21.30, 52.00, 26.00)
+ko = (45.00, 21.40, 56.00, 26.00)
+ko_f = (46.60, 21.40, 56.00, 26.00)
 def ovl(a, c):
     return not (a[2] <= c[0] or a[0] >= c[2] or a[3] <= c[1] or a[1] >= c[3])
+
+def seg_hits_rect(sx, sy, ex, ey, rect, w):
+    pad = w * 0.5
+    rx0, ry0, rx1, ry1 = rect[0] - pad, rect[1] - pad, rect[2] + pad, rect[3] + pad
+    for k in range(41):
+        t = k / 40.0
+        px = sx + t * (ex - sx)
+        py = sy + t * (ey - sy)
+        if rx0 <= px <= rx1 and ry0 <= py <= ry1:
+            return True
+    return False
 
 for fp in b.GetFootprints():
     if fp.GetReference() == 'J4':
@@ -99,12 +123,13 @@ for tr in b.GetTracks():
         assert not ovl((vx - r, vy - r, vx + r, vy + r), ko)
     elif tr.GetClass() == 'PCB_TRACK':
         s, e = tr.GetStart(), tr.GetEnd()
-        sb = (min(ToMM(s.x), ToMM(e.x)), min(ToMM(s.y), ToMM(e.y)), max(ToMM(s.x), ToMM(e.x)), max(ToMM(s.y), ToMM(e.y)))
+        sx, sy, ex, ey = ToMM(s.x), ToMM(s.y), ToMM(e.x), ToMM(e.y)
+        w = ToMM(tr.GetWidth())
         lay = tr.GetLayerName()
         if lay in ('In1.Cu', 'In2.Cu', 'B.Cu'):
-            assert not ovl(sb, ko), (lay, sb)
-        elif lay == 'F.Cu':
-            assert not ovl(sb, ko_f), (lay, sb)
+            assert not seg_hits_rect(sx, sy, ex, ey, ko, w), (lay, sx, sy, ex, ey)
+        elif lay == 'F.Cu' and tr.GetNetname() != 'RF_UFL':
+            assert not seg_hits_rect(sx, sy, ex, ey, ko_f, w), (lay, tr.GetNetname(), sx, sy, ex, ey)
 
 rule_areas = [z for z in b.Zones() if z.GetIsRuleArea()]
 assert len(rule_areas) >= 3
@@ -122,6 +147,67 @@ for z in b.Zones():
                 assert not ps.Contains(pcbnew.VECTOR2I(pcbnew.FromMM(gx), pcbnew.FromMM(gy))), (pcbnew.LayerName(lid), gx, gy)
                 gy += 0.25
             gx += 0.25
+
+# Opus 5.5 structural fixes verification
+def pad_xy(ref, pin):
+    fp = b.FindFootprintByReference(ref)
+    for p in fp.Pads():
+        if str(p.GetNumber()) == str(pin):
+            pos = p.GetPosition()
+            return (ToMM(pos.x), ToMM(pos.y))
+    raise KeyError((ref, pin))
+
+def pad_box(ref, pin):
+    fp = b.FindFootprintByReference(ref)
+    for p in fp.Pads():
+        if str(p.GetNumber()) == str(pin):
+            bb = p.GetBoundingBox()
+            return (ToMM(bb.GetLeft()), ToMM(bb.GetTop()), ToMM(bb.GetRight()), ToMM(bb.GetBottom()))
+    raise KeyError((ref, pin))
+
+ep = pad_box('U1', '57')
+ep_vias = [t for t in b.GetTracks() if t.GetClass() == 'PCB_VIA' and t.GetNetname() == 'GND'
+           and ep[0] <= ToMM(t.GetPosition().x) <= ep[2] and ep[1] <= ToMM(t.GetPosition().y) <= ep[3]]
+assert len(ep_vias) >= 9, len(ep_vias)
+
+tp_refs = {{fp.GetReference() for fp in b.GetFootprints() if fp.GetReference().startswith('TP')}}
+assert 'TP14' in tp_refs and 'TP15' in tp_refs
+for tp in tp_refs:
+    fp = b.FindFootprintByReference(tp)
+    x, y = ToMM(fp.GetPosition().x), ToMM(fp.GetPosition().y)
+    assert not (30.0 <= x <= 39.2 and 8.5 <= y <= 17.7), (tp, x, y)
+
+def net_segs_vias(net):
+    segs = [t for t in b.GetTracks() if t.GetClass() == 'PCB_TRACK' and t.GetNetname() == net]
+    vias = [t for t in b.GetTracks() if t.GetClass() == 'PCB_VIA' and t.GetNetname() == net]
+    tot = sum(math.dist((ToMM(t.GetStart().x), ToMM(t.GetStart().y)), (ToMM(t.GetEnd().x), ToMM(t.GetEnd().y))) for t in segs)
+    return tot, segs, vias
+
+rf1_l, rf1_s, rf1_v = net_segs_vias('RF_ANT')
+rf2_l, rf2_s, rf2_v = net_segs_vias('RF_UFL')
+assert len(rf1_v) == 0 and len(rf2_v) == 0
+assert rf1_l + rf2_l <= 12.0, rf1_l + rf2_l
+assert all(s.GetLayerName() == 'F.Cu' for s in rf1_s + rf2_s)
+
+xp_l, xp_s, xp_v = net_segs_vias('XTAL_P')
+xn_l, xn_s, xn_v = net_segs_vias('XTAL_N')
+assert len(xp_v) == 0 and len(xn_v) == 0
+assert xp_l <= 5.0 and xn_l <= 7.5, (xp_l, xn_l)
+
+sw_l, sw_s, sw_v = net_segs_vias('SW_NODE')
+assert len(sw_v) == 0 and math.dist(pad_xy('U2', '5'), pad_xy('L1', '1')) <= 3.5
+
+assert math.dist(pad_xy('U2', '3'), pad_xy('C17', '1')) <= 2.5
+assert math.dist(pad_xy('U2', '3'), pad_xy('C2', '1')) <= 3.0
+for up, cref in [('29', 'C_VDDSPI1'), ('3', 'C_VDD_RF'), ('20', 'C_VDD_RTC'), ('46', 'C_VDD_CPU'), ('55', 'C_VDDA')]:
+    assert math.dist(pad_xy('U1', up), pad_xy(cref, '1')) <= 3.0, (up, cref)
+
+for ref in ('J1', 'J2'):
+    for pin in ('1', '2', '7', '8'):
+        px, py = pad_xy(ref, pin)
+        near_v = [t for t in b.GetTracks() if t.GetClass() == 'PCB_VIA' and abs(ToMM(t.GetPosition().y) - py) < 0.15 and abs(ToMM(t.GetPosition().x) - px) < 5.0]
+        assert len(near_v) >= 3, (ref, pin, len(near_v))
+
 print('RF_KEEPOUT_VERIFIED')
 """,
         ],

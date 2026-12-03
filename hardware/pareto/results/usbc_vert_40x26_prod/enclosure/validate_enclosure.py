@@ -261,12 +261,19 @@ def main() -> int:
           f"lap joint half-wall thickness >= 0.50 mm ({min((wall_x-gap)/2, (wall_y0-gap)/2, (wall_y1-gap)/2):.2f})")
 
     usb_w, usb_d, usb_r, usb_bevel, usb_ct = n("usb_w"), n("usb_d"), n("usb_r"), n("usb_bevel"), n("usb_collar_t")
-    collar_z0 = zbt + n("j3_h") + 0.30
+    usb_cuff_w, usb_cuff_d, usb_cuff_r = n("usb_cuff_w"), n("usb_cuff_d"), n("usb_cuff_r")
+    usb_cuff_t = n("usb_cuff_t")
+    funnel_z1 = zbt + n("j3_h") - 0.15
+    funnel_z0 = funnel_z1 - 1.75
+    cuff_z0 = funnel_z0 - 1.30
     check(usb_w >= 12.75 and usb_d >= 6.95, f"USB-C stadium well {usb_w:.2f} x {usb_d:.2f} clears 12.4 x 6.6 mm plug overmold")
+    check(usb_cuff_w >= 8.94 + 2 * 0.19 and usb_cuff_d >= 3.20 + 2 * 0.19 and usb_cuff_r >= 1.60 + 0.19,
+          f"USB-C sealing cuff {usb_cuff_w:.2f} x {usb_cuff_d:.2f} (R{usb_cuff_r:.2f}) hugs J3 barrel with 0.20 mm radial gap")
+    check(funnel_z1 <= zbt + n("j3_h") - 0.10, f"USB-C funnel shoulder {funnel_z1:.2f} sits below J3 steel rim ({zbt + n('j3_h'):.2f})")
     check(uv + usb_d / 2 <= W + gap - 0.2, f"USB-C well stays inside unbroken South wall (Y_max={uv + usb_d/2:.2f} <= yi1 - 0.2={W + gap - 0.2:.2f})")
     check(uv + usb_d / 2 + usb_bevel <= W + gap + wall_y1 - n("edge_ch") - 0.1,
           f"USB-C top bevel clears outer chamfer (Y_bevel={uv + usb_d/2 + usb_bevel:.2f} <= {W + gap + wall_y1 - n('edge_ch'):.2f})")
-    check(collar_z0 - (zbt + n("j3_h")) >= 0.25, f"USB-C collar stops {collar_z0 - (zbt + n('j3_h')):.2f} mm above J3 rim (>= 0.25)")
+    check(cuff_z0 >= zbt + 5.0, f"USB-C cuff bottom z={cuff_z0:.2f} clears all nearby F.Cu SMDs & J3 flange (+{cuff_z0 - (zbt + 1.5):.2f} mm)")
     check(ceil_t - n("lab_depth") >= 0.8 - 1e-9 and floor_t >= 0.8 - 1e-9,
           f"solid plastic behind engraved labels >= 0.8 mm (ceil {ceil_t - n('lab_depth'):.2f}, floor {floor_t:.2f})")
     check("rotate([180, 0, 0]) lid()" in src and "mirror([0, 0, 1])" not in src,
@@ -323,8 +330,8 @@ def main() -> int:
                 x0, y0, x1, y1 = p["box"]
                 if p["side"] == "top":
                     if ref == "J3":
-                        # Vertical shell (8.94 x 3.20 x 10.50) + soldered flange base (1.5 mm high)
-                        tb.append(pill_scad(uc, uv, 8.94, 3.20, 1.25, zbt, TOP_H["J3"]))
+                        # Vertical barrel (8.94 x 3.20 x 10.50, R1.60) + soldered flange base (1.5 mm high)
+                        tb.append(pill_scad(uc, uv, 8.94, 3.20, 1.60, zbt, TOP_H["J3"]))
                         tb.append(box_scad(x0, y0, zbt, x1, y1, zbt + 1.5))
                     else:
                         tb.append(box_scad(x0, y0, zbt, x1, y1, zbt + TOP_H.get(ref, TOP_DEFAULT)))
@@ -342,14 +349,24 @@ def main() -> int:
                 ap_ = [box_scad(xa, yc - hw, zbt + z0, xb, yc + hw, zbt + z1) for hw, z0, z1 in APERTURE]
                 probes[f"{tag} jack mouth aperture (STL: 12.4 x 7.4 + latch slot) clear of wall"] = ("\n".join(ap_), "empty")
 
-            # Vertical USB-C shell up through lid well + 12.4 x 6.6 mm plug overmold down to J3 rim (zbt + 10.50)
-            probes["USB-C vertical shell (8.94 x 3.20, R1.25) -> top"] = (pill_scad(uc, uv, 8.94, 3.20, 1.25, zbt, 25.0), "empty")
+            # Vertical USB-C barrel up through tight cuff + 12.4 x 6.6 mm plug overmold down to J3 rim (zbt + 10.50)
+            probes["USB-C vertical shell (8.94 x 3.20, R1.60) -> top"] = (pill_scad(uc, uv, 8.94, 3.20, 1.60, zbt, 25.0), "empty")
             probes["USB-C plug overmold (12.4 x 6.6, R3.0) seated down to J3 rim"] = (pill_scad(uc, uv, 12.4, 6.6, 3.0, zbt + n("j3_h"), 20.0), "empty")
-            probes["USB-C interior protective collar present"] = (
-                f"difference(){{ {pill_scad(uc, uv, usb_w + 1.4, usb_d + 1.4, usb_r + 0.7, collar_z0 + 0.4, 1.0)} "
-                f"{pill_scad(uc, uv, usb_w + 0.1, usb_d + 0.1, usb_r + 0.05, collar_z0 + 0.2, 1.5)} }}",
+            # Positive dust-seal probes: continuous plastic cuff closing the annular gap around J3
+            probes["USB-C dust-seal annular cuff around J3 present"] = (
+                f"difference(){{ {pill_scad(uc, uv, usb_w - 0.2, usb_d - 0.2, usb_r - 0.1, cuff_z0 + 0.5, 0.7)} "
+                f"{pill_scad(uc, uv, usb_cuff_w + 0.2, usb_cuff_d + 0.2, usb_cuff_r + 0.1, cuff_z0 + 0.3, 1.1)} }}",
                 "present",
             )
+            cuff_mid_z = cuff_z0 + 0.65
+            cardinals = {
+                "West (-X)": (uc - usb_cuff_w / 2 - 0.75, uv - 0.25, cuff_mid_z, uc - usb_cuff_w / 2 - 0.15, uv + 0.25, cuff_mid_z + 0.45),
+                "East (+X)": (uc + usb_cuff_w / 2 + 0.15, uv - 0.25, cuff_mid_z, uc + usb_cuff_w / 2 + 0.75, uv + 0.25, cuff_mid_z + 0.45),
+                "North (-Y)": (uc - 0.25, uv - usb_cuff_d / 2 - 0.75, cuff_mid_z, uc + 0.25, uv - usb_cuff_d / 2 - 0.15, cuff_mid_z + 0.45),
+                "South (+Y)": (uc - 0.25, uv + usb_cuff_d / 2 + 0.15, cuff_mid_z, uc + 0.25, uv + usb_cuff_d / 2 + 0.75, cuff_mid_z + 0.45),
+            }
+            for dir_label, coords in cardinals.items():
+                probes[f"USB-C cuff seal {dir_label} continuity present"] = (box_scad(*coords), "present")
 
             lp_bot = zbt + float(re.search(r"lp_bottom\s*=\s*zbt\s*\+\s*([\d.]+)", src).group(1))
             for k in (1, 2):

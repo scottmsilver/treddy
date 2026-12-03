@@ -66,17 +66,24 @@ rj_w  = 15.6;
 rj_z0 = zbt - 0.05;
 rj_h  = head + 0.05;  // top at zc (board top + 12.7)
 
-// Top-entry vertical USB-C stadium well (J3 = 8.94 x 3.20 mm shell rising to zbt + 10.50 = 13.70 mm).
-// Standard molded USB-C plug overmold is 12.4 x 6.6 mm (R3.0) and must drop all the way to the
-// receptacle rim at z = zbt + j3_h (13.70 mm).  A 12.80 x 7.00 mm (R3.20) stadium well with a
-// 0.50 mm 45-deg top lead-in bevel and a support-free interior guide collar stopping 0.30 mm above
-// J3's top rim protects the plug while clearing every PCB component (Y_max = 25.95 < yi1 = 26.20).
-usb_w         = 12.80;
-usb_d         = 7.00;
-usb_r         = 3.20;
-usb_bevel     = 0.50;
-usb_collar_t  = 0.80;
-usb_collar_z0 = zbt + j3_h + 0.30;  // 14.00 (0.30 mm above J3 rim at 13.70)
+// Top-entry vertical USB-C sculpted funnel well + tight dust-sealing cuff around J3
+// (GT-USB-7051A stainless steel barrel: 8.94 x 3.20 mm, R1.60 ends, top at zbt + 10.50 = 13.70 mm).
+// Upper well (12.80 x 7.00 mm, R3.20) admits standard 12.4 x 6.6 mm molded USB-C plugs all the way
+// to J3's top rim, then funnels inward at ~45 deg to a 9.34 x 3.60 mm (R1.80) cuff that hugs J3's
+// steel barrel with a tight 0.20 mm radial clearance down 3.20 mm — sealing off the PCB cavity.
+usb_w          = 12.80;
+usb_d          = 7.00;
+usb_r          = 3.20;
+usb_bevel      = 0.50;
+usb_cuff_w     = 9.34;                   // 8.94 + 2*gap (0.20 mm radial hug around J3 barrel)
+usb_cuff_d     = 3.60;                   // 3.20 + 2*gap
+usb_cuff_r     = 1.80;                   // 1.60 + gap (exact concentric offset of GT-USB-7051A)
+usb_funnel_z1  = zbt + j3_h - 0.15;      // 13.55 (0.15 mm below J3 rim: plug seats on steel, not plastic)
+usb_funnel_z0  = usb_funnel_z1 - 1.75;   // 11.80 (~44.7 deg support-free inward funnel)
+usb_cuff_z0    = usb_funnel_z0 - 1.30;   // 10.50 (3.20 mm vertical engagement around J3 barrel)
+usb_collar_t   = 0.80;                   // upper well wall thickness (clears J1 at X >= 13.75)
+usb_cuff_t     = 1.10;                   // lower cuff wall thickness (>= 1.10 mm everywhere)
+usb_lead_in    = 0.30;                   // 45 deg bottom chamfer to self-guide lid over J3 on snap-fit
 
 // board support below (ledges) and clamp above (feet): [edge, a, b]
 // edge: "y0","y1","x0","x1"; a..b = free span along that edge.
@@ -132,9 +139,9 @@ module usb_stadium_2d(w, d, r) {
 }
 
 module usb_well_cutout() {
-  // Straight stadium bore from below the collar up through the ceiling
-  translate([0, 0, usb_collar_z0 - 1.0])
-    linear_extrude(z_top - usb_collar_z0 + 2.0)
+  // Upper straight stadium pocket for plug overmold down to 0.15 mm below J3 top rim
+  translate([0, 0, usb_funnel_z1 - 0.01])
+    linear_extrude(z_top - usb_funnel_z1 + 1.0)
       usb_stadium_2d(usb_w, usb_d, usb_r);
   // 45-degree top lead-in bevel at z_top
   hull() {
@@ -143,14 +150,47 @@ module usb_well_cutout() {
     translate([0, 0, z_top + 0.05])
       linear_extrude(0.01) usb_stadium_2d(usb_w + 2 * (usb_bevel + 0.05), usb_d + 2 * (usb_bevel + 0.05), usb_r + usb_bevel + 0.05);
   }
+  // Support-free 45-degree inner funnel closing down to J3's steel barrel
+  hull() {
+    translate([0, 0, usb_funnel_z0])
+      linear_extrude(0.01) usb_stadium_2d(usb_cuff_w, usb_cuff_d, usb_cuff_r);
+    translate([0, 0, usb_funnel_z1])
+      linear_extrude(0.01) usb_stadium_2d(usb_w, usb_d, usb_r);
+  }
+  // Tight 0.20 mm sealing cuff around J3 barrel + 45-deg bottom assembly lead-in chamfer
+  translate([0, 0, usb_cuff_z0 - 0.5])
+    linear_extrude(usb_funnel_z0 - usb_cuff_z0 + 0.51)
+      usb_stadium_2d(usb_cuff_w, usb_cuff_d, usb_cuff_r);
+  hull() {
+    translate([0, 0, usb_cuff_z0 - 0.05])
+      linear_extrude(0.01) usb_stadium_2d(usb_cuff_w + 2 * (usb_lead_in + 0.05), usb_cuff_d + 2 * (usb_lead_in + 0.05), usb_cuff_r + usb_lead_in + 0.05);
+    translate([0, 0, usb_cuff_z0 + usb_lead_in])
+      linear_extrude(0.01) usb_stadium_2d(usb_cuff_w, usb_cuff_d, usb_cuff_r);
+  }
 }
 
 module usb_collar_solid() {
   intersection() {
-    translate([0, 0, usb_collar_z0])
-      linear_extrude(zc - usb_collar_z0 + 0.05)
-        usb_stadium_2d(usb_w + 2 * usb_collar_t, usb_d + 2 * usb_collar_t, usb_r + usb_collar_t);
-    translate([0, 0, usb_collar_z0 - 0.1]) cavity(0.02, z_top);
+    union() {
+      // Upper plug-well wall down to funnel shoulder
+      translate([0, 0, usb_funnel_z1 - 0.40])
+        linear_extrude(zc - (usb_funnel_z1 - 0.40) + 0.05)
+          usb_stadium_2d(usb_w + 2 * usb_collar_t, usb_d + 2 * usb_collar_t, usb_r + usb_collar_t);
+      // 45-degree sculpted outer transition between upper well and lower cuff
+      hull() {
+        translate([0, 0, usb_funnel_z0 - 0.40])
+          linear_extrude(0.01)
+            usb_stadium_2d(usb_cuff_w + 2 * usb_cuff_t, usb_cuff_d + 2 * usb_cuff_t, usb_cuff_r + usb_cuff_t);
+        translate([0, 0, usb_funnel_z1 - 0.40])
+          linear_extrude(0.01)
+            usb_stadium_2d(usb_w + 2 * usb_collar_t, usb_d + 2 * usb_collar_t, usb_r + usb_collar_t);
+      }
+      // Lower cuff wall hugging J3's stainless steel barrel
+      translate([0, 0, usb_cuff_z0])
+        linear_extrude(usb_funnel_z0 - 0.39 - usb_cuff_z0)
+          usb_stadium_2d(usb_cuff_w + 2 * usb_cuff_t, usb_cuff_d + 2 * usb_cuff_t, usb_cuff_r + usb_cuff_t);
+    }
+    translate([0, 0, usb_cuff_z0 - 0.1]) cavity(0.02, z_top);
   }
 }
 

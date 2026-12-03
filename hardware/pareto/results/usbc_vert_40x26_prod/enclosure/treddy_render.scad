@@ -21,8 +21,8 @@ module board_and_parts() {
     bx(0, 0, zb0, board_l, board_w, zbt, [0.07, 0.36, 0.16]);
     // F.Cu components (single-sided assembly)
     color([0.85, 0.86, 0.88]) { jack_at(jack_front + 6.475, -90); jack_at(board_l - jack_front - 6.475, 90); }
-    // Vertical GT-USB-7051A receptacle (8.94 x 3.20 x 10.50 mm)
-    color([0.82, 0.84, 0.88]) pill_xy(usb_xy[0], usb_xy[1], 8.94, 3.20, 1.25, zbt, j3_h);
+    // Vertical GT-USB-7051A receptacle (8.94 x 3.20 x 10.50 mm, R1.60)
+    color([0.82, 0.84, 0.88]) pill_xy(usb_xy[0], usb_xy[1], 8.94, 3.20, 1.60, zbt, j3_h);
     // U1 ESP32-S3FN8 QFN-56
     bx(26.33, 9.68, zbt, 34.43, 16.92, zbt + 1.0, [0.15, 0.16, 0.18]);
     // J4 ceramic chip antenna + dual SSRs K1/K2

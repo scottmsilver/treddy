@@ -22,19 +22,25 @@
 use crate::safety::controller::SafeMode;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-/// Half period of the pulse train: 500 us per edge is a 1 kHz square wave.
-///
-/// 1 kHz is a hardware requirement, not a preference: the calculated Q3 gate
-/// level is about 2.55 V at 1 kHz against 2.33 V at 500 Hz, and the AO3400A's
-/// on-resistance is specified at 2.5 V.
+/// Half period of the pulse train: 500 us per edge is a 1 kHz square wave
+/// on default Rev E relay carriers, or 250 us (2 kHz) under `photomos-bbm`
+/// for `usbc_horiz_52x26_prod` PhotoMOS cold-start charge-pump margin.
+#[cfg(not(feature = "photomos-bbm"))]
 pub const PULSE_HALF_PERIOD_US: u32 = 500;
+/// 250 us per edge = 2 kHz square wave for the `photomos-bbm` hardware profile.
+#[cfg(feature = "photomos-bbm")]
+pub const PULSE_HALF_PERIOD_US: u32 = 250;
 
 /// How long one renewal lasts.
 ///
-/// It must outlast one 5 ms loop pass plus the 10 ms relay feedback window
-/// that can run inside a pass, with margin; and it should be short, because
-/// it is how long a hung loop keeps pulsing.
+/// It must outlast one 5 ms loop pass plus the relay feedback window that can
+/// run inside a pass, with margin; and it should be short, because it is how
+/// long a hung loop keeps pulsing.
+#[cfg(not(feature = "photomos-bbm"))]
 pub const PERMIT_US: u32 = 20_000;
+/// 25 ms renewal permit outlasting one 5 ms loop pass + 20 ms `photomos-bbm` feedback window.
+#[cfg(feature = "photomos-bbm")]
+pub const PERMIT_US: u32 = 25_000;
 
 /// Edges one renewal can pay for: a permit's worth plus a little slack for
 /// timer jitter. This is the SECOND bound on a permission, beside its clock
@@ -45,16 +51,12 @@ pub const PERMIT_US: u32 = 20_000;
 pub const PERMIT_EDGES: u32 = PERMIT_US / PULSE_HALF_PERIOD_US + 4;
 
 /// Unbroken edges required before the relay may be commanded: 60 x 500 us is
-/// 30 ms of pulses.
-///
-/// The gate capacitor charges over several milliseconds (model: coil pickup
-/// 4.6-9.6 ms after pulses start at 1 kHz), and the controller allows the
-/// relay only 10 ms to report closed. Commanding K1 into a cold Q3 would fail
-/// every transfer at that deadline. This counts edges the timer actually
-/// emitted since the last interruption, so an outage of any kind (permission
-/// lapsed, cancelled, timer starved) starts the count again. Fails safe if
-/// too small: the transfer is abandoned and the board stays in Proxy.
+/// 30 ms of pulses (default), or 140 x 250 us = 35 ms (`photomos-bbm`).
+#[cfg(not(feature = "photomos-bbm"))]
 pub const PRECHARGE_EDGES: u32 = 60;
+/// 140 x 250 us = 35 ms precharge clears stacked-cold Q3 Vth under `photomos-bbm`.
+#[cfg(feature = "photomos-bbm")]
+pub const PRECHARGE_EDGES: u32 = 140;
 
 /// Whether the liveness switch should be held on in this controller mode.
 ///

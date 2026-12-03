@@ -118,16 +118,18 @@ TP_KEEPOUTS: list[tuple[float, float, float, float]] = [(34.00, 8.50, 43.20, 17.
 PAIR_ATTRACTIONS: list[tuple[str, str, str, str, float]] = [
     ("U1", "4", "R13", "2", 8.0),
     ("U1", "20", "C8", "1", 6.0),
-    ("D1", "1", "D3", "1", 10.0),
-    ("U4", "5", "C_U4", "1", 10.0),
-    ("U6", "8", "C20", "1", 8.0),
-    ("U7", "5", "C21", "1", 8.0),
-    ("U_BBM", "5", "C_BBM_VDD", "1", 8.0),
-    ("U_BBM", "2", "C_BBM", "1", 8.0),
-    ("U_BBM", "2", "R_BBM", "2", 6.0),
-    ("U_BBM", "2", "D_BBM", "1", 6.0),
-    ("U_BBM", "2", "Q_BBM", "3", 6.0),
-    ("U6", "6", "U_BBM", "4", 8.0),
+    ("D1", "1", "D3", "1", 12.0),
+    ("U4", "5", "C_U4", "1", 12.0),
+    ("U6", "8", "C20", "1", 16.0),
+    ("U7", "5", "C21", "1", 10.0),
+    ("U_BBM", "5", "C_BBM_VDD", "1", 16.0),
+    ("U_BBM", "2", "C_BBM", "1", 12.0),
+    ("U_BBM", "2", "R_BBM", "2", 8.0),
+    ("U_BBM", "2", "D_BBM", "1", 8.0),
+    ("D_BBM", "3", "R_BBM_DIS", "2", 14.0),
+    ("D_BBM", "1", "C_BBM", "1", 10.0),
+    ("U_BBM", "2", "Q_BBM", "3", 8.0),
+    ("U6", "6", "U_BBM", "4", 10.0),
     ("U6", "7", "R_K1", "1", 5.0),
     ("U6", "7", "R_K1B", "1", 5.0),
     ("U6", "3", "R_K2", "1", 5.0),
@@ -217,14 +219,14 @@ def build_usbc_horiz_prod_design(
     # Pin-compatible QFN-56 upgrade to ESP32-S3FH4R2 (4MB Quad Flash + 2MB Quad PSRAM)
     _swap("U1", "ESP32-S3FH4R2", "Package_DFN_QFN", "QFN-56-1EP_7x7mm_P0.4mm_EP5.6x5.6mm", "C3013940", "Extended", "ESP32-S3FH4R2 QFN-56 4MB Flash 2MB PSRAM")
 
-    # 3. Restore U6 74LVC2G08 hardware safety interlock + add 330R Basic 0402 LED limiting resistors
+    # 3. Restore U6 74LVC2G08 hardware safety interlock + add 220R Basic 0402 LED limiting resistors
     pins_0402 = variants._pin_set("Resistor_SMD", "R_0402_1005Metric")
     pins_c0402 = variants._pin_set("Capacitor_SMD", "C_0402_1005Metric")
     pins_sop4 = variants._pin_set("Package_SO", "SOP-4_3.8x4.1mm_P2.54mm")
     pins_sot23 = variants._pin_set("Package_TO_SOT_SMD", "SOT-23")
     pins_sc70_5 = variants._pin_set("Package_TO_SOT_SMD", "SOT-353_SC-70-5")
-    comps["R_K1"] = ("330R", "Resistor_SMD", "R_0402_1005Metric", "C25104", "Basic", 0.002, "K1 LED limit", pins_0402)
-    comps["R_K2"] = ("330R", "Resistor_SMD", "R_0402_1005Metric", "C25104", "Basic", 0.002, "K2 LED limit", pins_0402)
+    comps["R_K1"] = ("220R", "Resistor_SMD", "R_0402_1005Metric", "C25091", "Basic", 0.002, "K1 LED limit (>=5mA stacked cold)", pins_0402)
+    comps["R_K2"] = ("220R", "Resistor_SMD", "R_0402_1005Metric", "C25091", "Basic", 0.002, "K2 LED limit (>=5mA stacked cold)", pins_0402)
 
     nets["RELAY_CMD"] = [m for m in nets["RELAY_CMD"] if m != ("K1", "1")]
     nets.setdefault("RELAY_GATE", [])
@@ -291,8 +293,8 @@ def build_usbc_horiz_prod_design(
     # B1: True dual-pole dry-contact relay feedback via auxiliary K1B (GAQY414S) & K2B (GAQY221S) -> GPIO4/GPIO5
     comps["K1B"] = ("GAQY414S", "Package_SO", "SOP-4_3.8x4.1mm_P2.54mm", "C19188667", "Extended", 0.55, "Form-B NC PhotoMOS feedback", pins_sop4)
     comps["K2B"] = ("GAQY221S", "Package_SO", "SOP-4_3.8x4.1mm_P2.54mm", "C7435105", "Extended", 0.45, "Form-A NO PhotoMOS feedback", pins_sop4)
-    comps["R_K1B"] = ("330R", "Resistor_SMD", "R_0402_1005Metric", "C25104", "Basic", 0.002, "K1B feedback LED limit", pins_0402)
-    comps["R_K2B"] = ("330R", "Resistor_SMD", "R_0402_1005Metric", "C25104", "Basic", 0.002, "K2B feedback LED limit", pins_0402)
+    comps["R_K1B"] = ("220R", "Resistor_SMD", "R_0402_1005Metric", "C25091", "Basic", 0.002, "K1B feedback LED limit", pins_0402)
+    comps["R_K2B"] = ("220R", "Resistor_SMD", "R_0402_1005Metric", "C25091", "Basic", 0.002, "K2B feedback LED limit", pins_0402)
     comps["R25"] = ("10k", "Resistor_SMD", "R_0402_1005Metric", "C25744", "Basic", 0.002, "K1_NC_FB pull-up", pins_0402)
     comps["R26"] = ("10k", "Resistor_SMD", "R_0402_1005Metric", "C25744", "Basic", 0.002, "K1_NO_FB pull-up", pins_0402)
 
@@ -308,17 +310,19 @@ def build_usbc_horiz_prod_design(
     for m in (("K1B", "4"), ("K2B", "4")):
         nets["GND"].append(m)
 
-    # B2: True hardware break-before-make delay stage (~4.5 ms entry + Q3 SSR_RTN recovery guard, < 5 us exit)
-    comps["R_BBM"] = ("51k", "Resistor_SMD", "R_0402_1005Metric", "C25794", "Basic", 0.002, "BBM delay resistor", pins_0402)
+    # B2: True hardware break-before-make delay stage (~4.7 ms fast > 3.0 ms K1 T_off max, < 20 ms slow, < 30 mA U6.7 discharge)
+    comps["R_BBM"] = ("100k", "Resistor_SMD", "R_0402_1005Metric", "C25741", "Basic", 0.002, "BBM delay resistor (fast > 3.0 ms K1 Toff)", pins_0402)
     comps["C_BBM"] = ("100nF", "Capacitor_SMD", "C_0402_1005Metric", "C307331", "Basic", 0.01, "BBM delay capacitor", pins_c0402)
     comps["D_BBM"] = ("BAT54S,215", "Package_TO_SOT_SMD", "SOT-23", "C47546", "Extended", 0.02, "BBM fast-discharge Schottky", pins_sot23)
+    comps["R_BBM_DIS"] = ("100R", "Resistor_SMD", "R_0402_1005Metric", "C25076", "Basic", 0.002, "BBM D_BBM discharge current limit (<30 mA at U6.7)", pins_0402)
     comps["Q_BBM"] = ("Si2302CDS", "Package_TO_SOT_SMD", "SOT-23", "C10488", "Extended", 0.09, "BBM SSR_RTN collapse reset NFET", pins_sot23)
     comps["U_BBM"] = ("SN74LVC1G17DCKR", "Package_TO_SOT_SMD", "SOT-353_SC-70-5", "C10425", "Extended", 0.11, "BBM Schmitt-trigger buffer", pins_sc70_5)
     comps["C_BBM_VDD"] = ("100nF", "Capacitor_SMD", "C_0402_1005Metric", "C307331", "Basic", 0.01, "U_BBM local decoupling", pins_c0402)
 
     nets["TREAD_OK"] = [m for m in nets["TREAD_OK"] if m != ("U6", "6")]
     nets["RELAY_GATE"] = [m for m in nets["RELAY_GATE"] if m != ("U6", "6")]
-    nets["RELAY_GATE"].extend([("R_BBM", "1"), ("D_BBM", "3")])
+    nets["RELAY_GATE"].extend([("R_BBM", "1"), ("R_BBM_DIS", "1")])
+    nets["BBM_DIS"] = [("R_BBM_DIS", "2"), ("D_BBM", "3")]
     nets["BBM_RC"] = [("R_BBM", "2"), ("D_BBM", "1"), ("C_BBM", "1"), ("Q_BBM", "3"), ("U_BBM", "2")]
     nets["BBM_READY"] = [("U_BBM", "4"), ("U6", "6")]
     nets["+3V3"].extend([("D_BBM", "2"), ("U_BBM", "5"), ("C_BBM_VDD", "1")])
@@ -341,7 +345,7 @@ def build_usbc_horiz_prod_design(
     nets["PUMP_IN"].append(("C22B", "1"))
     nets["PUMP_AC"].append(("C22B", "2"))
 
-    for ref in ("K1B", "K2B", "R_K1B", "R_K2B", "R25", "R26", "R_BBM", "C_BBM", "D_BBM", "Q_BBM", "U_BBM", "C_BBM_VDD", "C22B"):
+    for ref in ("K1B", "K2B", "R_K1B", "R_K2B", "R25", "R26", "R_BBM", "R_BBM_DIS", "C_BBM", "D_BBM", "Q_BBM", "U_BBM", "C_BBM_VDD", "C22B"):
         if ref not in clusters["W-RLY"]:
             clusters["W-RLY"].append(ref)
     clusters.setdefault("EAST", [])

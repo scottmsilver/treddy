@@ -20,7 +20,11 @@ pub const CONSOLE_FRESH_US: Micros = Micros::new(1_500_000);
 pub const TRANSFER_GAP_DEADLINE_US: Micros = Micros::new(1_000_000);
 
 /// `relay_feedback_seconds = 0.01` — `Controller.RELAY_FEEDBACK_DEADLINE_SECONDS`.
+#[cfg(not(feature = "photomos-bbm"))]
 pub const RELAY_FEEDBACK_DEADLINE_US: Micros = Micros::new(10_000);
+/// `relay_feedback_seconds = 0.02` — PhotoMOS BBM delay + 3 ms max K2 T_on + 1 ms stable.
+#[cfg(feature = "photomos-bbm")]
+pub const RELAY_FEEDBACK_DEADLINE_US: Micros = Micros::new(20_000);
 
 /// `relay_feedback_stable_seconds = 0.001` — `Controller.RELAY_FEEDBACK_STABLE_SECONDS`.
 pub const RELAY_FEEDBACK_STABLE_US: Micros = Micros::new(1_000);

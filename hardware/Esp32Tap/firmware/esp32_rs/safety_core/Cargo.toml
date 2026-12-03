@@ -25,6 +25,11 @@ test-mint = []
 # — the differential caught event_count 18 vs 17).
 exit-ordering-audit = []
 
+# Emulate hardware timing profile for the PhotoMOS + RC/Schmitt BBM carrier
+# (`usbc_horiz_52x26_prod`): 2 kHz liveness pulse, 35 ms precharge, 25 ms
+# permit, and 20 ms relay feedback deadline covering K1/K2 max T_off/T_on.
+photomos-bbm = []
+
 [lib]
 name = "safety_core"
 path = "src/lib.rs"

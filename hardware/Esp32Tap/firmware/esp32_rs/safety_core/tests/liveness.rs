@@ -85,14 +85,16 @@ fn permit_outlasts_a_loop_pass_plus_the_feedback_window() {
 }
 
 #[test]
-fn pulse_rate_is_one_kilohertz() {
-    assert_eq!(1_000_000 / (2 * PULSE_HALF_PERIOD_US), 1000);
+fn pulse_rate_matches_profile() {
+    let expected_hz = if cfg!(feature = "photomos-bbm") { 2000 } else { 1000 };
+    assert_eq!(1_000_000 / (2 * PULSE_HALF_PERIOD_US), expected_hz);
 }
 
 #[test]
-fn precharge_needs_thirty_unbroken_milliseconds_of_edges() {
-    assert_eq!(PRECHARGE_EDGES * TICK, 30_000);
-    // Model: coil pickup 4.6-9.6 ms after pulses start at 1 kHz.
+fn precharge_duration_matches_profile() {
+    let expected_us = if cfg!(feature = "photomos-bbm") { 35_000 } else { 30_000 };
+    assert_eq!(PRECHARGE_EDGES * TICK, expected_us);
+    // Exceeds stacked-cold precharge time with margin.
     assert!(PRECHARGE_EDGES * TICK >= 2 * 9_600);
 
     let budget = PulseBudget::new();

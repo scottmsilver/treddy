@@ -345,7 +345,8 @@ async def go_to_bom_upload_and_process(page, result: dict, bom_up: jq.Upload, cp
     require_no_blocked(result)
     await next_step(page, result, "board")
     await page.wait_for_timeout(5000)
-    if jq.url_parts(page.url) == ("https", "cart.jlcpcb.com", "/quote"):
+    if not re.search(r"smt-order|passport", page.url):
+        print(f"[quote] url after board next_step: {page.url}", flush=True)
         await check_no_captcha_or_login(page)
         await handle_dialogs_stay_economic(page, result, "board-next-retry", allow_switch_to_standard=False)
         diag_loc = page.locator(".el-dialog:visible, .el-message-box:visible, .el-form-item__error:visible")
@@ -353,11 +354,12 @@ async def go_to_bom_upload_and_process(page, result: dict, bom_up: jq.Upload, cp
             txt = " ".join((await diag_loc.nth(idx).inner_text()).split())
             if txt:
                 print(f"[quote][diag] {txt[:220]}", flush=True)
-        if jq.url_parts(page.url) == ("https", "cart.jlcpcb.com", "/quote"):
+        if not re.search(r"smt-order|passport", page.url):
             await next_step(page, result, "board")
             await page.wait_for_timeout(5000)
             await handle_dialogs_stay_economic(page, result, "board-next-retry2", allow_switch_to_standard=False)
-    await page.wait_for_url(re.compile(r"smt-order|passport"), timeout=60000)
+    if not re.search(r"smt-order|passport", page.url):
+        await page.wait_for_url(re.compile(r"smt-order|passport"), timeout=60000, wait_until="domcontentloaded")
     await page.wait_for_timeout(3500)
     await check_no_captcha_or_login(page)
     result["order_url"] = page.url.split("?")[0]

@@ -1,5 +1,5 @@
 {
-  "probed_at_utc": "2026-12-03T17:29:07Z",
+  "probed_at_utc": "2026-12-03T20:14:25Z",
   "id": "usbc_horiz_52x26_prod",
   "board_l": 60.0,
   "board_w": 26.0,
@@ -10,7 +10,7 @@
   "warnings": [],
   "cart_badge_start": "0",
   "bare_board_charges": {
-    "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.10\nDeburring/Edge rounding\n$0.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.20\nWeb Price\nFrom $11.20 \nDesktop Price\nSAVE TO CART\nShipping Estimate\nWeight \n0.15kg\nCoupons \nSave $20.00Save $15.00 \n",
+    "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.10\nDeburring/Edge rounding\n$0.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.20\nWeb Price\nFrom $11.20 \nDesktop Price\nSAVE TO CART\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.15kg\nCoupons \nSave $20.00Save $15.00 \n",
     "pairs": {
       "Special Offer": "$8.00",
       "Via Covering": "$0.00",
@@ -19,7 +19,8 @@
       "3-4 days": "$0.00",
       "3 days PCBA Only": "$0.00",
       "2-3 days": "$66.20",
-      "Additional charges may apply for special cases": "$13.20"
+      "Additional charges may apply for special cases": "$13.20",
+      "Shipping Estimate": "$25.51"
     }
   },
   "pcba_type_selected": "Economic",
@@ -39,7 +40,7 @@
   },
   "order_url": "https://cart.jlcpcb.com/smt-order/",
   "selected_by_lcsc": [],
-  "parts_detected": 50,
+  "parts_detected": 49,
   "parts_confirmed": 59,
   "placement_preview_png": "/home/ssilver/.gemini/antigravity-cli/brain/e8aac1f0-f419-4954-b676-eb08bfe51c56/usbc_horiz_52x26_jlc_preview.png",
   "charges": {
@@ -47,42 +48,42 @@
     "Via Covering": 0.0,
     "Special Offer": 8.0,
     "Surface Finish": 5.1,
-    "Economic PCBA Price": 142.69,
+    "Economic PCBA Price": 142.63,
     "Setup Fee": 8.24,
     "Stencil": 1.55,
     "Panel": 0.0,
     "Large Size": 0.0,
-    "Components(50 items)": 63.91,
+    "Components(49 items)": 63.84,
     "Extended components fee": 64.89,
-    "SMT Assembly": 3.19,
+    "SMT Assembly": 3.2,
     "Nitrogen reflow soldering": 0.91,
     "3 days": 0.0,
     "3 - 4 days": 0.0,
-    "Total Price": 155.79
+    "Total Price": 155.73
   },
   "price_drawer": {
-    "text": "Charge Details\nPCB Price\n$13.10 \nVia Covering:\n$0.00\nSpecial Offer:\n$8.00\nSurface Finish:\n$5.10\nEconomic PCBA Price\n$142.69 \nSetup Fee:\n$8.24\nStencil:\n$1.55\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(50 items):\n$63.91\nExtended components fee: \n$64.89\nSMT Assembly \n$3.19\nNitrogen reflow soldering:\n$0.91\nBuild Time: \nPCB:\n3 days\n$0.00\nAssembly:\n 3 - 4 days\n$0.00\nTotal Price:\n$155.79\nWeight \n438.90g\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\n",
+    "text": "Charge Details\nPCB Price\n$13.10 \nVia Covering:\n$0.00\nSpecial Offer:\n$8.00\nSurface Finish:\n$5.10\nEconomic PCBA Price\n$142.63 \nSetup Fee:\n$8.24\nStencil:\n$1.55\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(49 items):\n$63.84\nExtended components fee: \n$64.89\nSMT Assembly \n$3.20\nNitrogen reflow soldering:\n$0.91\nBuild Time: \nPCB:\n3 days\n$0.00\nAssembly:\n 3 - 4 days\n$0.00\nTotal Price:\n$155.73\nWeight \n438.90g\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\n",
     "pairs": {
       "PCB Price": "$13.10",
       "Via Covering:": "$0.00",
       "Special Offer:": "$8.00",
       "Surface Finish:": "$5.10",
-      "Economic PCBA Price": "$142.69",
+      "Economic PCBA Price": "$142.63",
       "Setup Fee:": "$8.24",
       "Stencil:": "$1.55",
       "Panel:": "$0.00",
       "Large Size:": "$0.00",
-      "Components(50 items):": "$63.91",
+      "Components(49 items):": "$63.84",
       "Extended components fee:": "$64.89",
-      "SMT Assembly": "$3.19",
+      "SMT Assembly": "$3.20",
       "Nitrogen reflow soldering:": "$0.91",
       "3 days": "$0.00",
       "3 - 4 days": "$0.00",
-      "Total Price:": "$155.79"
+      "Total Price:": "$155.73"
     }
   },
   "cart_badge_end": "0",
-  "live_total_usd": 155.79,
+  "live_total_usd": 155.73,
   "safety": {
     "cart_always_zero": true,
     "blocked_requests_total": 0

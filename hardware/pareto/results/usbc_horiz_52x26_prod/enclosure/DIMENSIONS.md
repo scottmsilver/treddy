@@ -30,6 +30,6 @@ All numbers are locked to `../board.kicad_pcb` by [`sync_scad.py`](sync_scad.py)
 ## Recommended 3D Printing Settings
 
 * **Material:** PETG or ABS (matte charcoal / slate PETG recommended). Plastic only — internal 2.4 GHz ceramic chip antenna `J4` requires non-conductive housing.
-* **Orientation:** Print [`treddy_base.stl`](treddy_base.stl) (`2,826 mm³`, `1,088` tris, closed manifold) floor-down and [`treddy_lid.stl`](treddy_lid.stl) (`3,909 mm³`, `12,964` tris, closed manifold) ceiling-down (already pre-oriented via `part="lid_print"`).
+* **Orientation:** Print [`treddy_base.stl`](treddy_base.stl) (`2,826 mm³`, `1,088` tris, closed manifold) floor-down and [`treddy_lid.stl`](treddy_lid.stl) (`3,914 mm³`, `13,036` tris, closed manifold) ceiling-down (already pre-oriented via `part="lid_print"`).
 * **Supports:** **None (`0` supports)**. All overhangs (snap ramps, lap feet, bevels) are 45° or short bridged spans.
 * **Nozzle / Layer height:** `0.4 mm` nozzle, `0.15 mm` or `0.20 mm` layer height, `3` perimeters / `100%` infill for `1.2 mm` walls.

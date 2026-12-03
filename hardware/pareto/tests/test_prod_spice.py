@@ -37,7 +37,7 @@ def test_usbc_horiz_spice_suite_passes_all_five_decks():
     assert saved["summary"]["failed"] == 0
     assert live["summary"]["warnings"] == 0
     assert saved["summary"]["warnings"] == 0
-    assert live["summary"]["passed"] == live["summary"]["total_checks"] >= 55
+    assert live["summary"]["passed"] == live["summary"]["total_checks"] >= 59
     assert live["summary"]["total_checks"] == saved["summary"]["total_checks"]
     assert set(live["decks"].keys()) == {
         "1_buck_averaged",
@@ -74,6 +74,9 @@ def test_usbc_horiz_bom_upgrades_and_rf_corner_keepout():
     assert "C19188667" in by_lcsc and {"K1", "K1B"}.issubset(set(by_lcsc["C19188667"]["refs"]))
     assert "C7435105" in by_lcsc and {"K2", "K2B"}.issubset(set(by_lcsc["C7435105"]["refs"]))
     assert "C47546" in by_lcsc and {"D8", "D_BBM"}.issubset(set(by_lcsc["C47546"]["refs"]))
+    assert "C25076" in by_lcsc and {"R6", "R_BBM_DIS"}.issubset(set(by_lcsc["C25076"]["refs"]))
+    assert "C25741" in by_lcsc and {"R22", "R_BBM"}.issubset(set(by_lcsc["C25741"]["refs"]))
+    assert "C25091" in by_lcsc and {"R35", "R_K1", "R_K1B", "R_K2", "R_K2B"}.issubset(set(by_lcsc["C25091"]["refs"]))
 
     elec = json.loads((HORIZ_DIR / "electrical_audit.json").read_text(encoding="utf-8"))
     assert elec["u6_2b_bbm_net"] == "BBM_READY"
@@ -249,6 +252,9 @@ assert math.dist(pad_xy('U3', '1'), pad_xy('J3', 'B6')) <= 3.0 and math.dist(pad
 # Opus 5.5 second-pass caveats M-1, L-1, L-2
 c6_2_xy = pad_xy('C6', '2')
 assert min(math.dist(c6_2_xy, v) for v in gnd_vias) <= 1.6, c6_2_xy
+d3_2_xy = pad_xy('D3', '2')
+assert min(math.dist(d3_2_xy, v) for v in gnd_vias) <= 1.8, d3_2_xy
+assert math.dist(pad_xy('U_BBM', '5'), pad_xy('C_BBM_VDD', '1')) <= 3.5
 
 dp_l, dp_s, dp_v = net_segs_vias('USB_DP')
 dn_l, dn_s, dn_v = net_segs_vias('USB_DN')
@@ -269,7 +275,7 @@ for p in front_pth:
     assert abs(ToMM(ds.x) - 0.60) <= 0.02 and abs(ToMM(ds.y) - 1.40) <= 0.02, (ToMM(ds.x), ToMM(ds.y))
 smd_j3 = [p for p in j3.Pads() if p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD and p.GetNumber()]
 assert len(smd_j3) == 16
-assert all(abs(ToMM(p.GetPosition().y) - 19.90) <= 0.05 and abs(ToMM(p.GetSize().y) - 1.25) <= 0.05 for p in smd_j3)
+assert all(abs(ToMM(p.GetPosition().y) - 19.99) <= 0.05 and abs(ToMM(p.GetSize().y) - 1.21) <= 0.05 for p in smd_j3)
 
 # M4: +8V_RAW B.Cu wide feeder spines >= 1.25 mm
 v8_bcu_w = [ToMM(t.GetWidth()) for t in b.GetTracks() if t.GetClass() == 'PCB_TRACK' and t.GetLayerName() == 'B.Cu' and t.GetNetname() == '+8V_RAW']

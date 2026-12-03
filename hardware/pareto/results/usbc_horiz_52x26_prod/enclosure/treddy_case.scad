@@ -53,7 +53,7 @@ zb0     = floor_t + under;  // 1.60  board underside
 zbt     = zb0 + board_t;    // 3.20  board top (F.Cu)
 head    = 12.7;             // F.Cu -> inner ceiling (+0.20 mm over J1/J2 12.5 mm jacks)
 zc      = zbt + head;       // 15.90 inner ceiling
-z_top   = zc + ceil_t;      // 17.10 outer top (100% solid unbroken surface)
+z_top   = zc + ceil_t;      // 17.10 outer top (with two 1.40 mm optical LED bores over LED1/LED2)
 z1      = zbt + 0.1;        // 3.30  lap bottom (= clamp foot face)
 lap     = 4.0;
 zl      = z1 + lap;         // 7.30  waist seam
@@ -78,7 +78,7 @@ usb_ox    = usb_xc;
 // Board retention (re-derived from board.kicad_pcb by sync_scad.py)
 ledge_in = 0.7;
 ledges = [["y0", 0.6, 12.6], ["y0", 24.0, 36.0], ["y0", 47.4, 59.4], ["y1", 1.2, 14.2], ["y1", 36.2, 49.2], ["x0", 6.5, 19.5], ["x1", 6.5, 19.5]];
-feet   = [["y0", 1.6, 3.2], ["y0", 7.2, 10.2], ["y0", 57.8, 59.4], ["y1", 1.2, 14.2], ["y1", 37.9, 44.5], ["y1", 46.5, 48.6], ["y1", 53.9, 59.4]];
+feet   = [["y0", 0.6, 5.4], ["y0", 13.6, 15.6], ["y0", 27.0, 30.8], ["y0", 48.4, 51.3], ["y0", 57.4, 59.4], ["y1", 0.6, 7.2], ["y1", 26.1, 32.4], ["y1", 35.1, 37.2], ["y1", 42.2, 48.6], ["y1", 53.9, 59.4]];
 foot_in = 0.7;
 
 // Solid unbroken top face: straight 0 deg coaxial light pipes above aligned LED1 / LED2

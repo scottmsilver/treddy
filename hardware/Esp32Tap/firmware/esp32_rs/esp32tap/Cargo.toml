@@ -141,3 +141,4 @@ net = []
 # sdkconfig.defaults; a build with this feature off simply never references
 # libbt, so the linker drops it.
 ble = []
+photomos-bbm = ["safety_core/photomos-bbm"]

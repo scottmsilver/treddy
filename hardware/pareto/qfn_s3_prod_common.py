@@ -407,7 +407,7 @@ def verify_qfn_s3_electrical_audit(
     if strict_all_fw_keys:
         if "U_BBM" in comps:
             assert set(nets.get("BBM_READY", [])) == {("U_BBM", "4"), ("U6", "6")}
-            assert ("R_BBM", "1") in nets["RELAY_GATE"] and ("D_BBM", "3") in nets["RELAY_GATE"]
+            assert ("R_BBM", "1") in nets["RELAY_GATE"] and (("R_BBM_DIS", "1") in nets["RELAY_GATE"] or ("D_BBM", "3") in nets["RELAY_GATE"])
             assert ("U4", "5") in nets["+3V3"] and ("U4", "5") not in nets["VIN"]
         else:
             assert ("U6", "6") in nets["RELAY_GATE"], "U6.6 must gate TX_GATE on RELAY_GATE for BBM interlock"

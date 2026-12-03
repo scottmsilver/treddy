@@ -363,7 +363,8 @@ class OracleBoard:
             fp = pcbnew.FootprintLoad(str(fp_dir), fp_name)
             if fp_name == "USB_C_Receptacle_HRO_TYPE-C-31-M-12":
                 # Reconcile KiCad HRO footprint against manufacturer drawing (H4):
-                # 0.60x1.40 mm front shield slots and -3.825 mm Y / 1.25 mm length SMD signal pads.
+                # 0.60x1.40 mm front shield slots and -3.735 mm Y / 1.21 mm length SMD signal pads
+                # (board span 19.385-20.595 mm; clears J3 NPTH holes at Y=21.125 by > 0.200 mm).
                 for pad in fp.Pads():
                     py_mm = ToMM(pad.GetPosition().y)
                     if pad.GetAttribute() == pcbnew.PAD_ATTRIB_PTH and abs(py_mm - 1.05) < 0.05:
@@ -371,8 +372,8 @@ class OracleBoard:
                         pad.SetSize(VECTOR2I(MM(0.95), MM(1.75)))
                     elif pad.GetAttribute() == pcbnew.PAD_ATTRIB_SMD and abs(py_mm + 4.045) < 0.05:
                         pos = pad.GetPosition()
-                        pad.SetPosition(VECTOR2I(pos.x, MM(-3.825)))
-                        pad.SetSize(VECTOR2I(pad.GetSize().x, MM(1.25)))
+                        pad.SetPosition(VECTOR2I(pos.x, MM(-3.735)))
+                        pad.SetSize(VECTOR2I(pad.GetSize().x, MM(1.21)))
             fp.SetReference(ref)
             fp.SetValue(val)
             fp.SetDNP(ref in self.design.dnp)
@@ -1275,6 +1276,17 @@ class OracleBoard:
                 self.plane_connected.add(("C6", "2"))
                 break
 
+        # 6b. D3.2 local GND via just south of B.Cu +8V_RAW island (close TVS return loop)
+        if any(p["ref"] == "D3" for p in self.pads):
+            d3_2 = self.pad("D3", "2")["center"]
+            for dx, dy in ((0.0, 1.15), (0.0, 1.35), (1.15, 0.0), (0.0, -0.85), (-1.15, 0.0)):
+                vx, vy = round(d3_2[0] + dx, 3), round(d3_2[1] + dy, 3)
+                if self.via_ok("GND", vx, vy, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.35, d3_2, (vx, vy), clearance=0.11):
+                    self.vias.append(("GND", vx, vy, dia, drill))
+                    self.tracks.append(("GND", F, 0.35, d3_2, (vx, vy)))
+                    self.plane_connected.add(("D3", "2"))
+                    break
+
         # 7. Strict series USB ESD routing: J3 -> U3 -> R16/R15 (no stub, away from J3 shell)
         if any(p["ref"] == "U3" for p in self.pads) and any(p["ref"] == "J3" for p in self.pads):
             a6 = self.pad("J3", "A6")["center"]
@@ -1297,10 +1309,10 @@ class OracleBoard:
             u3_3 = self.pad("U3", "3")["center"]
             r15_2 = self.pad("R15", "2")["center"]
             v_b7 = (b7[0], 18.25)
-            v_a7 = (a7[0], 20.95)
+            v_a7 = (a7[0], 21.05)
             v_u3 = (round(u3_3[0] + 0.30, 3), 18.35)
-            b_wp1 = (b7[0], 20.95)
-            b_wp2 = (22.35, 20.95)
+            b_wp1 = (b7[0], 21.05)
+            b_wp2 = (22.35, 21.05)
             assert self.via_ok("USB_DN", *v_b7, dia, drill, clearance=0.11), v_b7
             assert self.via_ok("USB_DN", *v_a7, dia, drill, clearance=0.11), v_a7
             assert self.via_ok("USB_DN", *v_u3, dia, drill, clearance=0.11), v_u3

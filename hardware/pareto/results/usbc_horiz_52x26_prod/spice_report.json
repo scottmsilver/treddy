@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-03T17:10:27Z",
+  "generated_at_utc": "2026-12-03T20:06:11Z",
   "board_id": "usbc_horiz_52x26_prod",
   "mcu": {
     "ref": "U1",
@@ -17,8 +17,8 @@
     "lcsc": "C49318369"
   },
   "summary": {
-    "total_checks": 56,
-    "passed": 56,
+    "total_checks": 59,
+    "passed": 59,
     "warnings": 0,
     "failed": 0,
     "overall_status": "PASS"
@@ -172,6 +172,10 @@
           "branch": "n_v9_l0p5_r0p1_c43p2",
           "value": 25.8577
         },
+        "d1_i2t_a2s": {
+          "branch": "l_v9_l5_r0p1_c43p2",
+          "value": 0.004443
+        },
         "d1_rev_v": {
           "branch": "n_v9_l5_r0p1_c22",
           "value": 11.4719
@@ -237,8 +241,8 @@
           "status": "PASS"
         },
         {
-          "name": "D1 SS34 worst single-event I2t (10uH/C_rated, D3 fitted)",
-          "value": 0.003873,
+          "name": "D1 SS34 worst single-event I2t (32 D3 branches + 10uH)",
+          "value": 0.004443,
           "unit": "A^2*s",
           "limit": "<= 26.56 A^2*s (from 80A 8.3ms IFSM)",
           "status": "PASS"
@@ -254,86 +258,103 @@
     },
     "3_photomos_ssr_liveness": {
       "measures": {
-        "nom_vg_steady": 2.085444,
-        "nom_if_k1_a": 0.0055514,
-        "nom_pickup_2ma_s": 0.0050234,
-        "nom_release_1ma_s": 0.0587044,
-        "nom_release_0p5ma_s": 0.0587083,
-        "nom_release_0p2ma_s": 0.0587125,
-        "slow_release_1ma_s": 0.1466657,
-        "slow_release_0p5ma_s": 0.1466759,
-        "slow_release_0p2ma_s": 0.1466846,
-        "cold_esp_vg_steady": 1.498523,
-        "cold_esp_if_k1_a": 0.0039174,
-        "cold_esp_pickup_3ma_s": 0.0157561,
-        "weak_stacked_vg_steady": 1.112013,
-        "weak_stacked_if_k1_a": 0.0039074,
-        "hotx_vg_steady": 1.168365,
-        "hotx_if_k1_a": 0.0039174,
-        "strong_if_k1_a": 0.0072683,
-        "stray_vg_peak_v": 0.2124175,
-        "stray_if_peak_a": 0.0
+        "nom_vg_steady": 2.43931,
+        "nom_if_k1_a": 0.0077463,
+        "nom_pickup_2ma_s": 0.0025203,
+        "nom_release_1ma_s": 0.0666379,
+        "nom_release_0p5ma_s": 0.0666477,
+        "nom_release_0p2ma_s": 0.0666541,
+        "slow_release_1ma_s": 0.1558479,
+        "slow_release_0p5ma_s": 0.1558557,
+        "slow_release_0p2ma_s": 0.1558604,
+        "cold_esp_vg_steady": 1.795817,
+        "cold_esp_if_k1_a": 0.0053019,
+        "cold_esp_pickup_3ma_s": 0.0068527,
+        "weak_stacked_vg_35m": 1.127635,
+        "weak_stacked_if_k2_37m": 0.0052908,
+        "weak_stacked_vg_steady": 1.272563,
+        "weak_stacked_if_k1_a": 0.0052994,
+        "hotx_vg_steady": 1.515041,
+        "hotx_if_k1_a": 0.0053019,
+        "strong_if_k1_a": 0.0103886,
+        "stray_vg_peak_v": 0.2124157,
+        "stray_if_peak_a": 0.0,
+        "total_slow_hang_ms": 180.8557
       },
       "checks": [
         {
-          "name": "Nominal steady LED current (4 LEDs, 330R each)",
-          "value": 5.551426,
+          "name": "Nominal steady LED current (4 LEDs, 220R each)",
+          "value": 7.746335,
           "unit": "mA",
-          "limit": ">= 3.0 mA (max IFT) & <= 12 mA (<= 24 mA/2)",
+          "limit": ">= 5.0 mA (GAQY rec) & <= 12 mA (<= 24 mA/2)",
           "status": "PASS"
         },
         {
-          "name": "Cold (-20C) realistic ESP32-S3 swing (2.9V/0.1V) steady LED current",
-          "value": 3.917404,
+          "name": "Cold (-20C) realistic ESP32-S3 swing (2.9V/0.1V, 2kHz) steady LED current",
+          "value": 5.30189,
           "unit": "mA",
-          "limit": ">= 3.0 mA (max IFT)",
+          "limit": ">= 5.0 mA (GAQY rec)",
           "status": "PASS"
         },
         {
-          "name": "Cold (-20C) pickup to 3.0 mA (2.9V/0.1V swing)",
-          "value": 15.75611,
+          "name": "Cold (-20C) pickup to 3.0 mA (2.9V/0.1V, 2kHz)",
+          "value": 6.852687,
           "unit": "ms",
-          "limit": "<= 30.0 ms (firmware precharge window)",
+          "limit": "<= 35.0 ms (PRECHARGE_EDGES=140 @ 2kHz)",
+          "status": "PASS"
+        },
+        {
+          "name": "Coupled stacked-cold Q3_G @ 35 ms precharge end",
+          "value": 1.127635,
+          "unit": "V",
+          "limit": ">= 1.035 V (Si2302CDS cold VT_max)",
+          "status": "PASS"
+        },
+        {
+          "name": "Coupled stacked-cold K2 LED current @ +2 ms post-precharge",
+          "value": 5.290833,
+          "unit": "mA",
+          "limit": ">= 5.0 mA (GAQY rec inside window)",
           "status": "PASS"
         },
         {
           "name": "Cold stacked-4sigma (2.6V/0.4V + VT=1.035V) steady LED current",
-          "value": 3.907417,
+          "value": 5.299427,
           "unit": "mA",
-          "limit": ">= 3.0 mA (Si2302CDS + 44nF hard gate)",
+          "limit": ">= 5.0 mA (GAQY rec)",
           "status": "PASS"
         },
         {
           "name": "Hot-leakage (15uA) corner steady LED current",
-          "value": 3.917404,
+          "value": 5.30189,
           "unit": "mA",
-          "limit": ">= 3.0 mA (max IFT)",
+          "limit": ">= 5.0 mA (GAQY rec)",
           "status": "PASS"
         },
         {
           "name": "Strong corner peak LED current (3.6V, 2 LEDs/gate)",
-          "value": 14.53651,
+          "value": 20.77724,
           "unit": "mA",
           "limit": "<= 24.0 mA (U6 max IOH per gate)",
           "status": "PASS"
         },
         {
           "name": "Nominal MCU hang release (to 0.5 mA typ dropout)",
-          "value": 58.70831,
+          "value": 66.64772,
           "unit": "ms",
           "limit": "<= 200 ms (bounded hang release)",
           "status": "PASS"
         },
         {
-          "name": "Worst slow-corner hang release (hot 70C, VT=0.265V, C23+26.5%) to 0.5 mA",
-          "value": 146.6759,
+          "name": "Worst slow-corner hang release incl. 25ms PERMIT_US (70C, VT=0.265V)",
+          "value": 180.8557,
           "unit": "ms",
           "limit": "<= 200 ms (hard gate)",
           "status": "PASS"
         },
         {
           "name": "Single stray pulse Q3 gate peak (zero-bias C23=0.742u)",
-          "value": 0.212418,
+          "value": 0.212416,
           "unit": "V",
           "limit": "< 0.265 V (lowest Si2302CDS Vth @ 70C)",
           "status": "PASS"
@@ -356,11 +377,13 @@
         "tx_voh": 3.214508,
         "tx_rise_s": 1e-07,
         "contend_i_a": 0.0169231,
-        "bbm_fast_entry_s": 0.0023875,
-        "bbm_slow_entry_s": 0.0067125,
-        "bbm_exit_drop_s": 6e-07,
-        "bbm_q3_drop_v": 5e-06,
-        "bbm_q3_recov_delay_s": 0.0038382
+        "bbm_fast_entry_s": 0.0043938,
+        "bbm_slow_entry_s": 0.0131012,
+        "bbm_exit_drop_s": 1.92e-05,
+        "bbm_u67_dis_peak_a": 0.019637,
+        "bbm_q3_drop_v": 2.6e-06,
+        "bbm_q3_recov_delay_s": 0.0091021,
+        "slow_total_ms": 17.1012
       },
       "checks": [
         {
@@ -406,42 +429,49 @@
           "status": "PASS"
         },
         {
-          "name": "Hardware BBM entry delay (fast corner vs 0.50ms K1 T_off)",
-          "value": 2.387544,
+          "name": "Hardware BBM entry delay (fast corner vs 3.0ms K1 max T_off)",
+          "value": 4.393795,
           "unit": "ms",
-          "limit": ">= 2.0 ms (> 0.5 ms K1 open => 0ms overlap)",
+          "limit": ">= 3.5 ms (> 3.0 ms K1 datasheet max Toff)",
           "status": "PASS"
         },
         {
-          "name": "Hardware BBM slow entry + K2 + 1ms qualify vs 10ms deadline",
-          "value": 7.862544,
+          "name": "Hardware BBM slow entry + 3ms K2 max + 1ms qualify vs 20ms deadline",
+          "value": 17.10123,
           "unit": "ms",
-          "limit": "< 10.0 ms (RELAY_FEEDBACK_DEADLINE_US)",
+          "limit": "< 20.0 ms (photomos-bbm RELAY_FEEDBACK_DEADLINE_US)",
           "status": "PASS"
         },
         {
-          "name": "Hardware BBM exit TX_GATE drop (D_BBM fast discharge)",
-          "value": 0.619096,
+          "name": "Hardware BBM exit U6.7 peak discharge (R_BBM_DIS=100R)",
+          "value": 19.63699,
+          "unit": "mA",
+          "limit": "<= 35.0 mA (<< 50 mA 74LVC2G08 abs max)",
+          "status": "PASS"
+        },
+        {
+          "name": "Hardware BBM exit TX_GATE drop (R_BBM_DIS+D_BBM fast discharge)",
+          "value": 19.23093,
           "unit": "us",
-          "limit": "< 20.0 us (< K1 close)",
+          "limit": "< 40.0 us (<< K1 close)",
           "status": "PASS"
         },
         {
           "name": "BBM Q_BBM reset voltage during Q3 SSR_RTN loss",
-          "value": 5e-06,
+          "value": 3e-06,
           "unit": "V",
           "limit": "< 0.15 V (discharged cleanly)",
           "status": "PASS"
         },
         {
           "name": "BBM Q_BBM recovery delay when Q3 restores w/ requests HIGH",
-          "value": 3.838235,
+          "value": 9.102124,
           "unit": "ms",
-          "limit": ">= 2.0 ms (> 0.50 ms K1 open)",
+          "limit": ">= 3.5 ms (> 3.0 ms K1 max open)",
           "status": "PASS"
         },
         {
-          "name": "Dual-pole feedback + BBM_READY hardware netlist wired",
+          "name": "Dual-pole feedback + R_BBM_DIS + BBM_READY hardware netlist wired",
           "value": 1.0,
           "unit": "bool",
           "limit": "== 1.0",

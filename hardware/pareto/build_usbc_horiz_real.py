@@ -2,9 +2,9 @@
 """Production-audited build, fab export, read-only JLCPCB quote, and 3D render
 for buttonless horizontal side-entry USB-C (``hardware/pareto/results/usbc_horiz_52x26_prod/``).
 
-Features ``LED1`` and ``LED2`` pinned horizontally aligned on the top face (``Y=5.20 mm``,
-symmetric ``X=24.00 / 28.00 mm``), flush ``MJ56881`` RJ45 jacks, and flush side-entry
-``TYPE-C-31-M-12`` (``C165948``) USB-C on the South edge.
+Features `56.0 x 26.0 x 1.60 mm` 4L PCB, ``LED1`` and ``LED2`` pinned horizontally aligned on the
+top face (``Y=5.20 mm``, symmetric ``X=26.00 / 30.00 mm``), flush ``MJ56881`` RJ45 jacks, and
+flush side-entry ``TYPE-C-31-M-12`` (``C165948``) USB-C on the South edge.
 
 Does NOT modify ``variants.py``, ``sweep_summary.json``, or ``live_quotes.json``.
 
@@ -64,6 +64,8 @@ PINNED_PARTS: dict[str, tuple[float, float, float, str]] = {
     "J2": (47.98, 13.00, 90.0, "F"),
     "J3": (20.50, 23.725, 0.0, "F"),
     "U3": (22.50, 16.05, 90.0, "F"),
+    "R16": (20.00, 16.80, 270.0, "F"),
+    "R15": (25.10, 16.80, 270.0, "F"),
     "U1": (34.60, 13.10, 180.0, "F"),
     # U1 decoupling caps within <= 2.3 mm of exact QFN pins
     "C_VDD_RF": (40.00, 14.95, 0.0, "F"),
@@ -114,8 +116,6 @@ TP_KEEPOUTS: list[tuple[float, float, float, float]] = [(30.00, 8.50, 39.20, 17.
 PAIR_ATTRACTIONS: list[tuple[str, str, str, str, float]] = [
     ("U1", "4", "R13", "2", 8.0),
     ("U1", "20", "C8", "1", 6.0),
-    ("U3", "1", "R16", "2", 6.0),
-    ("U3", "3", "R15", "2", 6.0),
 ]
 
 PROD_ROTATION_OFFSET_DEG: dict[str, float] = {

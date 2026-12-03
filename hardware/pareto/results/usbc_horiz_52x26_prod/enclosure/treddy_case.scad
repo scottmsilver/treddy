@@ -78,7 +78,7 @@ usb_ox    = usb_xc;
 // Board retention (re-derived from board.kicad_pcb by sync_scad.py)
 ledge_in = 0.7;
 ledges = [["y0", 0.6, 12.6], ["y0", 22.0, 34.0], ["y0", 43.4, 55.4], ["y1", 1.2, 14.2], ["y1", 34.2, 47.2], ["x0", 6.5, 19.5], ["x1", 6.5, 19.5]];
-feet   = [["y0", 0.6, 4.2], ["y0", 12.7, 25.7], ["y0", 29.6, 41.6], ["y1", 0.6, 6.9], ["y1", 26.1, 29.2], ["y1", 31.4, 44.4], ["y1", 49.9, 55.4]];
+feet   = [["y0", 7.6, 20.6], ["y0", 37.5, 50.5], ["y1", 0.6, 7.2], ["y1", 30.8, 43.8], ["y1", 49.9, 55.4]];
 foot_in = 0.7;
 
 // Solid unbroken top face: straight 0 deg coaxial light pipes above aligned LED1 / LED2

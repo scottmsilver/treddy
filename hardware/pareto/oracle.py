@@ -1250,6 +1250,84 @@ class OracleBoard:
                     self.plane_connected.add(("U3", "2"))
                     break
 
+        # 6. C6.2 local GND via (close buck output cap return loop)
+        c6_2 = self.pad("C6", "2")["center"]
+        for dx, dy in ((0.0, -1.40), (0.20, -1.40), (-0.30, -1.40), (0.0, 1.40), (0.95, -1.05)):
+            vx, vy = round(c6_2[0] + dx, 3), round(c6_2[1] + dy, 3)
+            if self.via_ok("GND", vx, vy, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.40, c6_2, (vx, vy), clearance=0.11):
+                self.vias.append(("GND", vx, vy, dia, drill))
+                self.tracks.append(("GND", F, 0.40, c6_2, (vx, vy)))
+                self.plane_connected.add(("C6", "2"))
+                break
+
+        # 7. Strict series USB ESD routing: J3 -> U3 -> R16/R15 (no stub, away from J3 shell)
+        if any(p["ref"] == "U3" for p in self.pads) and any(p["ref"] == "J3" for p in self.pads):
+            a6 = self.pad("J3", "A6")["center"]
+            b6 = self.pad("J3", "B6")["center"]
+            u3_1 = self.pad("U3", "1")["center"]
+            r16_2 = self.pad("R16", "2")["center"]
+            dp_a = (a6[0], 18.55)
+            dp_b = (b6[0], 18.55)
+            dp_c = (u3_1[0], 18.25)
+            self.tracks.append(("USB_DP", F, 0.15, a6, dp_a))
+            self.tracks.append(("USB_DP", F, 0.15, dp_a, dp_b))
+            self.tracks.append(("USB_DP", F, 0.15, dp_b, b6))
+            self.tracks.append(("USB_DP", F, 0.15, dp_b, dp_c))
+            self.tracks.append(("USB_DP", F, 0.15, dp_c, u3_1))
+            self.tracks.append(("USB_DP", F, 0.15, u3_1, r16_2))
+            self.locked_preroute_nets.add("USB_DP")
+
+            b7 = self.pad("J3", "B7")["center"]
+            a7 = self.pad("J3", "A7")["center"]
+            u3_3 = self.pad("U3", "3")["center"]
+            r15_2 = self.pad("R15", "2")["center"]
+            v_b7 = (b7[0], 18.25)
+            v_a7 = (a7[0], 20.95)
+            v_u3 = (round(u3_3[0] + 0.30, 3), 18.35)
+            b_wp1 = (b7[0], 20.95)
+            b_wp2 = (22.35, 20.95)
+            assert self.via_ok("USB_DN", *v_b7, dia, drill, clearance=0.11), v_b7
+            assert self.via_ok("USB_DN", *v_a7, dia, drill, clearance=0.11), v_a7
+            assert self.via_ok("USB_DN", *v_u3, dia, drill, clearance=0.11), v_u3
+            self.vias.append(("USB_DN", v_b7[0], v_b7[1], dia, drill))
+            self.vias.append(("USB_DN", v_a7[0], v_a7[1], dia, drill))
+            self.vias.append(("USB_DN", v_u3[0], v_u3[1], dia, drill))
+            self.tracks.append(("USB_DN", F, 0.15, b7, v_b7))
+            self.tracks.append(("USB_DN", F, 0.15, a7, v_a7))
+            self.tracks.append(("USB_DN", B, 0.15, v_b7, b_wp1))
+            self.tracks.append(("USB_DN", B, 0.15, b_wp1, v_a7))
+            self.tracks.append(("USB_DN", B, 0.15, v_a7, b_wp2))
+            self.tracks.append(("USB_DN", B, 0.15, b_wp2, v_u3))
+            self.tracks.append(("USB_DN", F, 0.15, v_u3, u3_3))
+            self.tracks.append(("USB_DN", F, 0.15, u3_3, r15_2))
+            self.locked_preroute_nets.add("USB_DN")
+
+            # Keep J3 VBUS A4/B9 and A9/B4 unblocked with pre-escaped B.Cu vias + bridge clear of y=18.35
+            a4 = self.pad("J3", "A4")["center"]
+            a9 = self.pad("J3", "A9")["center"]
+            vbus_via = self.netclasses["Vin"][2:]  # (0.55, 0.30)
+            v_l = (18.10, 18.40)
+            v_r = (22.85, 18.42)
+            l_ok = self.via_ok("VBUS", *v_l, *vbus_via, clearance=0.13) and self.track_ok("VBUS", F, 0.25, a4, v_l, clearance=0.13)
+            r_ok = self.via_ok("VBUS", *v_r, *vbus_via, clearance=0.13) and self.track_ok("VBUS", F, 0.25, a9, v_r, clearance=0.13)
+            if l_ok:
+                self.vias.append(("VBUS", *v_l, *vbus_via))
+                self.tracks.append(("VBUS", F, 0.25, a4, v_l))
+            if r_ok:
+                self.vias.append(("VBUS", *v_r, *vbus_via))
+                self.tracks.append(("VBUS", F, 0.25, a9, v_r))
+            if l_ok and r_ok:
+                vb1 = (18.45, 22.10)
+                vb2 = (22.35, 22.10)
+                if (
+                    self.track_ok("VBUS", B, 0.25, v_l, vb1, clearance=0.13)
+                    and self.track_ok("VBUS", B, 0.25, vb1, vb2, clearance=0.13)
+                    and self.track_ok("VBUS", B, 0.25, vb2, v_r, clearance=0.13)
+                ):
+                    self.tracks.append(("VBUS", B, 0.25, v_l, vb1))
+                    self.tracks.append(("VBUS", B, 0.25, vb1, vb2))
+                    self.tracks.append(("VBUS", B, 0.25, vb2, v_r))
+
     def _keepout(self, poly: list[tuple[float, float]], layers: tuple[int, ...], tracks: bool = True, zone_fills: bool = False) -> pcbnew.ZONE:
         z = pcbnew.ZONE(self.board)
         z.SetIsRuleArea(True)

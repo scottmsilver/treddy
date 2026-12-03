@@ -1,5 +1,5 @@
 {
-  "checked_at_utc": "2026-12-03T09:56:16Z",
+  "checked_at_utc": "2026-12-03T13:50:45Z",
   "total_components": 97,
   "dnp_refs": [
     "C13",
@@ -29,7 +29,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 154159,
+      "stock": 154015,
       "price_tiers": [
         [
           1,
@@ -80,40 +80,40 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 4005,
+      "stock": 17970,
       "price_tiers": [
         [
           1,
           99,
-          0.1269
+          0.1157
         ],
         [
           100,
           299,
-          0.1026
+          0.0938
         ],
         [
           300,
           1999,
-          0.0905
+          0.0826
         ],
         [
           2000,
           3999,
-          0.0815
+          0.0744
         ],
         [
           4000,
           9999,
-          0.0743
+          0.0677
         ],
         [
           10000,
           -1,
-          0.0707
+          0.0645
         ]
       ],
-      "unit_price_q5": 0.1269
+      "unit_price_q5": 0.1157
     },
     {
       "lcsc": "C12891",
@@ -131,7 +131,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3254674,
+      "stock": 3254358,
       "price_tiers": [
         [
           1,
@@ -182,7 +182,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3212101,
+      "stock": 3221014,
       "price_tiers": [
         [
           1,
@@ -233,40 +233,40 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 429407,
+      "stock": 437535,
       "price_tiers": [
         [
           1,
           999,
-          0.004
+          0.0049
         ],
         [
           1000,
           2999,
-          0.003
+          0.0038
         ],
         [
           3000,
           9999,
-          0.0024
+          0.0032
         ],
         [
           10000,
           49999,
-          0.0022
+          0.0028
         ],
         [
           50000,
-          50199,
-          0.0019
+          99999,
+          0.0025
         ],
         [
-          50200,
+          100000,
           -1,
-          0.0019
+          0.0024
         ]
       ],
-      "unit_price_q5": 0.004
+      "unit_price_q5": 0.0049
     },
     {
       "lcsc": "C1547",
@@ -285,7 +285,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1708226,
+      "stock": 1706515,
       "price_tiers": [
         [
           1,
@@ -337,7 +337,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 137623,
+      "stock": 137637,
       "price_tiers": [
         [
           1,
@@ -388,7 +388,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 364547,
+      "stock": 364428,
       "price_tiers": [
         [
           1,
@@ -491,7 +491,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1085464,
+      "stock": 1087880,
       "price_tiers": [
         [
           1,
@@ -542,7 +542,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 7874239,
+      "stock": 7856345,
       "price_tiers": [
         [
           1,
@@ -593,7 +593,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 2044072,
+      "stock": 2041299,
       "price_tiers": [
         [
           1,
@@ -644,7 +644,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 8068646,
+      "stock": 8163104,
       "price_tiers": [
         [
           1,
@@ -695,7 +695,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3000411,
+      "stock": 3000198,
       "price_tiers": [
         [
           1,
@@ -747,7 +747,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1086660,
+      "stock": 1110780,
       "price_tiers": [
         [
           1,
@@ -799,7 +799,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 7932321,
+      "stock": 7922065,
       "price_tiers": [
         [
           1,
@@ -851,40 +851,40 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1791386,
+      "stock": 2496338,
       "price_tiers": [
         [
           1,
           999,
-          0.0011
+          0.001
         ],
         [
           1000,
           2999,
-          0.0009
+          0.0008
         ],
         [
           3000,
           9999,
-          0.0007
+          0.0006
         ],
         [
           10000,
           49999,
-          0.0007
+          0.0006
         ],
         [
           50000,
           50199,
-          0.0006
+          0.0005
         ],
         [
           50200,
           -1,
-          0.0006
+          0.0005
         ]
       ],
-      "unit_price_q5": 0.0011
+      "unit_price_q5": 0.001
     },
     {
       "lcsc": "C25741",
@@ -903,7 +903,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 10073020,
+      "stock": 10107128,
       "price_tiers": [
         [
           1,
@@ -918,7 +918,7 @@
         [
           3000,
           9999,
-          0.0008
+          0.0009
         ],
         [
           10000,
@@ -965,7 +965,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 26727715,
+      "stock": 26893020,
       "price_tiers": [
         [
           1,
@@ -1016,7 +1016,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 778863,
+      "stock": 778988,
       "price_tiers": [
         [
           1,
@@ -1067,7 +1067,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1535583,
+      "stock": 1534294,
       "price_tiers": [
         [
           1,
@@ -1118,7 +1118,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4627116,
+      "stock": 4693936,
       "price_tiers": [
         [
           1,
@@ -1169,7 +1169,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 14087466,
+      "stock": 14129964,
       "price_tiers": [
         [
           1,
@@ -1221,7 +1221,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4332748,
+      "stock": 6382020,
       "price_tiers": [
         [
           1,
@@ -1272,7 +1272,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 2642987,
+      "stock": 2678794,
       "price_tiers": [
         [
           1,
@@ -1425,7 +1425,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 4579,
+      "stock": 4571,
       "price_tiers": [
         [
           1,
@@ -1486,7 +1486,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 19600633,
+      "stock": 19610125,
       "price_tiers": [
         [
           1,
@@ -1537,7 +1537,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 23318,
+      "stock": 23291,
       "price_tiers": [
         [
           1,
@@ -1588,7 +1588,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 8905,
+      "stock": 11910,
       "price_tiers": [
         [
           1,
@@ -1639,7 +1639,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 20744,
+      "stock": 20739,
       "price_tiers": [
         [
           1,
@@ -1690,7 +1690,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 584087,
+      "stock": 583989,
       "price_tiers": [
         [
           1,
@@ -1848,7 +1848,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 9589435,
+      "stock": 9630336,
       "price_tiers": [
         [
           1,
@@ -1950,7 +1950,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 2878,
+      "stock": 2864,
       "price_tiers": [
         [
           1,
@@ -2001,7 +2001,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 14503,
+      "stock": 14478,
       "price_tiers": [
         [
           1,
@@ -2103,7 +2103,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 78750,
+      "stock": 78595,
       "price_tiers": [
         [
           1,
@@ -2154,7 +2154,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1922056,
+      "stock": 1915650,
       "price_tiers": [
         [
           1,
@@ -2205,7 +2205,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 31387,
+      "stock": 31357,
       "price_tiers": [
         [
           1,
@@ -2256,7 +2256,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 617863,
+      "stock": 617728,
       "price_tiers": [
         [
           1,
@@ -2308,40 +2308,40 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 6146345,
+      "stock": 6154480,
       "price_tiers": [
         [
           1,
           199,
-          0.0328
+          0.0282
         ],
         [
           200,
           599,
-          0.0258
+          0.0214
         ],
         [
           600,
           3999,
-          0.0222
+          0.0182
         ],
         [
           4000,
           7999,
-          0.0191
+          0.0159
         ],
         [
           8000,
           19999,
-          0.0181
+          0.0149
         ],
         [
           20000,
           -1,
-          0.0174
+          0.0143
         ]
       ],
-      "unit_price_q5": 0.0328
+      "unit_price_q5": 0.0282
     },
     {
       "lcsc": "C97640",
@@ -2361,40 +2361,40 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 10057,
+      "stock": 25073,
       "price_tiers": [
         [
           1,
           49,
-          0.1097
+          0.1074
         ],
         [
           50,
           149,
-          0.0869
+          0.0851
         ],
         [
           150,
           499,
-          0.0754
+          0.074
         ],
         [
           500,
           2999,
-          0.0669
+          0.0656
         ],
         [
           3000,
           5999,
-          0.06
+          0.0589
         ],
         [
           6000,
           -1,
-          0.0566
+          0.0554
         ]
       ],
-      "unit_price_q5": 0.1097
+      "unit_price_q5": 0.1074
     }
   ]
 }

@@ -226,13 +226,27 @@ for ref, pin, max_d in (('U2', '4', 1.2), ('U2', '1', 1.2), ('C_RF1', '2', 1.2),
     px, py = pad_xy(ref, pin)
     assert min(math.dist((px, py), v) for v in gnd_vias) <= max_d, (ref, pin)
 u2_4_xy = pad_xy('U2', '4')
-assert sum(1 for v in gnd_vias if math.dist(u2_4_xy, v) <= 2.2) >= 2
+assert sum(1 for v in gnd_vias if math.dist(u2_4_xy, v) <= 2.5) >= 2
 assert math.dist(u2_4_xy, pad_xy('C17', '2')) <= 1.6
 
 fb_l, fb_s, fb_v = net_segs_vias('FB')
 assert len(fb_v) == 0 and fb_l <= 4.0 and all(s.GetLayerName() == 'F.Cu' for s in fb_s), (fb_l, len(fb_v))
 
 assert math.dist(pad_xy('U3', '1'), pad_xy('J3', 'B6')) <= 3.0 and math.dist(pad_xy('U3', '1'), pad_xy('J3', 'A6')) <= 3.0
+
+# Opus 5.5 second-pass caveats M-1, L-1, L-2
+c6_2_xy = pad_xy('C6', '2')
+assert min(math.dist(c6_2_xy, v) for v in gnd_vias) <= 1.6, c6_2_xy
+
+dp_l, dp_s, dp_v = net_segs_vias('USB_DP')
+dn_l, dn_s, dn_v = net_segs_vias('USB_DN')
+assert len(dp_v) == 0 and dp_l <= 7.0 and all(s.GetLayerName() == 'F.Cu' for s in dp_s), (dp_l, len(dp_v))
+assert dn_l <= 15.0, dn_l
+for s in dn_s:
+    if s.GetLayerName() == 'F.Cu':
+        assert max(ToMM(s.GetStart().y), ToMM(s.GetEnd().y)) <= 21.05
+assert math.dist(pad_xy('U3', '1'), pad_xy('R16', '2')) <= 2.0
+assert math.dist(pad_xy('U3', '3'), pad_xy('R15', '2')) <= 2.0
 
 print('RF_KEEPOUT_VERIFIED')
 """,

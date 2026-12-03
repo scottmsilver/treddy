@@ -250,12 +250,12 @@ module lid_kicad() {
       lp_tube(p, lp_id, lp_bottom - 0.5, z_top + 0.5);
     // labels, engraved 0.4 deep into the top face (mirrored inside KiCad Y-down so lid() reads normal)
     if (labels) {
-      translate([30.5, 8.2, z_top - lab_depth]) linear_extrude(1)
-        mirror([0, 1, 0]) text("Treddy", size = 4.6, halign = "center", valign = "center", font = txt_font);
-      translate([6.2, j1_yc, z_top - lab_depth]) linear_extrude(1)
-        mirror([0, 1, 0]) text("CONSOLE", size = 1.75, halign = "center", valign = "center", font = txt_font);
-      translate([board_l - 6.2, j2_yc, z_top - lab_depth]) linear_extrude(1)
-        mirror([0, 1, 0]) text("MOTOR", size = 1.75, halign = "center", valign = "center", font = txt_font);
+      translate([31.5, 8.8, z_top - lab_depth]) linear_extrude(1)
+        mirror([0, 1, 0]) text("Treddy", size = 4.8, halign = "center", valign = "center", font = txt_font);
+      translate([0.40, j1_yc, z_top - lab_depth]) linear_extrude(1)
+        mirror([0, 1, 0]) rotate([0, 0, -90]) text("CONSOLE", size = 2.0, halign = "center", valign = "bottom", font = txt_font);
+      translate([board_l - 0.40, j2_yc, z_top - lab_depth]) linear_extrude(1)
+        mirror([0, 1, 0]) rotate([0, 0, 90]) text("MOTOR", size = 2.0, halign = "center", valign = "bottom", font = txt_font);
       translate([33.2, usb_xy[1], z_top - lab_depth]) linear_extrude(1)
         mirror([0, 1, 0]) text("USB-C", size = 1.65, halign = "center", valign = "center", font = txt_font);
     }

@@ -11,18 +11,18 @@
   "drc_unconnected": 0,
   "drc_summary": {},
   "thermal_raw_c": 2.39,
-  "thermal_gnd_c": 1.03,
+  "thermal_gnd_c": 0.9,
   "thermal_via_1a_c": 2.2,
   "thermal_via_2a_c": 10.61,
-  "utilization": 0.711,
+  "utilization": 0.73,
   "stage_times_s": {
-    "place": 1.064,
-    "build": 1.156,
-    "route": 40.72,
-    "drc": 2.078,
-    "thermal": 0.002
+    "place": 1.537,
+    "build": 1.219,
+    "route": 40.795,
+    "drc": 2.013,
+    "thermal": 0.001
   },
-  "total_time_s": 45.02,
+  "total_time_s": 45.566,
   "fail_reason": "",
   "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/usbc_horiz_52x26_prod/board.kicad_pcb",
   "use_compact_inductor": false

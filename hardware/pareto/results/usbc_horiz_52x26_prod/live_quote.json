@@ -1,5 +1,5 @@
 {
-  "probed_at_utc": "2026-12-03T04:54:07Z",
+  "probed_at_utc": "2026-12-03T05:33:00Z",
   "id": "usbc_horiz_52x26_prod",
   "board_l": 52.0,
   "board_w": 26.0,
@@ -49,42 +49,42 @@
     "Via Covering": 0.0,
     "Special Offer": 8.0,
     "Surface Finish": 5.0,
-    "Economic PCBA Price": 127.45,
+    "Economic PCBA Price": 127.6,
     "Setup Fee": 8.24,
     "Stencil": 1.55,
     "Panel": 0.0,
     "Large Size": 0.0,
-    "Components(45 items)": 55.22,
+    "Components(45 items)": 55.37,
     "Extended components fee": 58.71,
     "SMT Assembly": 2.82,
     "Nitrogen reflow soldering": 0.91,
     "3 days": 0.0,
     "3 - 4 days": 0.0,
-    "Total Price": 140.45
+    "Total Price": 140.6
   },
   "price_drawer": {
-    "text": "Charge Details\nPCB Price\n$13.00 \nVia Covering:\n$0.00\nSpecial Offer:\n$8.00\nSurface Finish:\n$5.00\nEconomic PCBA Price\n$127.45 \nSetup Fee:\n$8.24\nStencil:\n$1.55\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(45 items):\n$55.22\nExtended components fee: \n$58.71\nSMT Assembly \n$2.82\nNitrogen reflow soldering:\n$0.91\nBuild Time: \nPCB:\n3 days\n$0.00\nAssembly:\n 3 - 4 days\n$0.00\nTotal Price:\n$140.45\nWeight \n409.50g\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\n",
+    "text": "Charge Details\nPCB Price\n$13.00 \nVia Covering:\n$0.00\nSpecial Offer:\n$8.00\nSurface Finish:\n$5.00\nEconomic PCBA Price\n$127.60 \nSetup Fee:\n$8.24\nStencil:\n$1.55\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(45 items):\n$55.37\nExtended components fee: \n$58.71\nSMT Assembly \n$2.82\nNitrogen reflow soldering:\n$0.91\nBuild Time: \nPCB:\n3 days\n$0.00\nAssembly:\n 3 - 4 days\n$0.00\nTotal Price:\n$140.60\nWeight \n409.50g\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\n",
     "pairs": {
       "PCB Price": "$13.00",
       "Via Covering:": "$0.00",
       "Special Offer:": "$8.00",
       "Surface Finish:": "$5.00",
-      "Economic PCBA Price": "$127.45",
+      "Economic PCBA Price": "$127.60",
       "Setup Fee:": "$8.24",
       "Stencil:": "$1.55",
       "Panel:": "$0.00",
       "Large Size:": "$0.00",
-      "Components(45 items):": "$55.22",
+      "Components(45 items):": "$55.37",
       "Extended components fee:": "$58.71",
       "SMT Assembly": "$2.82",
       "Nitrogen reflow soldering:": "$0.91",
       "3 days": "$0.00",
       "3 - 4 days": "$0.00",
-      "Total Price:": "$140.45"
+      "Total Price:": "$140.60"
     }
   },
   "cart_badge_end": "0",
-  "live_total_usd": 140.45,
+  "live_total_usd": 140.6,
   "safety": {
     "cart_always_zero": true,
     "blocked_requests_total": 0

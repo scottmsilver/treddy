@@ -164,8 +164,12 @@ class OracleBoard:
         place_res: packer.PlacementResult,
         work_dir: Path,
         extra_ties: set[tuple[str, str]] | None = None,
+        rf_keepout_rects: list[tuple[float, float, float, float]] | None = None,
+        rf_fcu_notrack_rects: list[tuple[float, float, float, float]] | None = None,
     ):
         self.extra_ties: set[tuple[str, str]] = set(extra_ties or ())
+        self.rf_keepout_rects: list[tuple[float, float, float, float]] = list(rf_keepout_rects or ())
+        self.rf_fcu_notrack_rects: list[tuple[float, float, float, float]] = list(rf_fcu_notrack_rects or ())
         self.design = design
         self.spec = design.spec
         self.place = place_res.place
@@ -348,6 +352,12 @@ class OracleBoard:
                     "fiducial": is_fid,
                     "drill": drill,
                 })
+        inner_rf_lays = {IN1, IN2, B} if self.layers == 4 else {IN1, IN2, IN3, IN4, B}
+        for krect in self.rf_keepout_rects:
+            self.fp_keepouts.append((krect, inner_rf_lays, True, True))
+            self.fp_keepouts.append((krect, {F}, False, True))
+        for frect in self.rf_fcu_notrack_rects:
+            self.fp_keepouts.append((frect, {F}, True, True))
 
     def pad(self, ref: str, num: str) -> dict:
         return next(p for p in self.pads if p["ref"] == ref and p["number"] == num)
@@ -914,13 +924,13 @@ class OracleBoard:
                         self.vias.append(("GND", cx, cy, dia, drill))
                         self.plane_connected.add((p["ref"], p["number"]))
 
-    def _keepout(self, poly: list[tuple[float, float]], layers: tuple[int, ...], tracks: bool = True) -> pcbnew.ZONE:
+    def _keepout(self, poly: list[tuple[float, float]], layers: tuple[int, ...], tracks: bool = True, zone_fills: bool = False) -> pcbnew.ZONE:
         z = pcbnew.ZONE(self.board)
         z.SetIsRuleArea(True)
         z.SetDoNotAllowVias(True)
         z.SetDoNotAllowTracks(tracks)
         z.SetDoNotAllowPads(False)
-        z.SetDoNotAllowZoneFills(False)
+        z.SetDoNotAllowZoneFills(zone_fills)
         z.SetDoNotAllowFootprints(False)
         ls = pcbnew.LSET()
         for lay in layers:
@@ -932,6 +942,19 @@ class OracleBoard:
             outline.Append(MM(px), MM(py))
         self.board.Add(z)
         return z
+
+    def _emit_rf_keepouts(self, *, permanent: bool) -> list[pcbnew.ZONE]:
+        """Add temporary (autoroute) or permanent (all-layer pour + via + East-track) RF keepouts."""
+        added: list[pcbnew.ZONE] = []
+        inner_lays = (IN1, IN2, B) if self.layers == 4 else (IN1, IN2, IN3, IN4, B)
+        for rx0, ry0, rx1, ry1 in self.rf_keepout_rects:
+            poly = [(rx0, ry0), (rx1, ry0), (rx1, ry1), (rx0, ry1)]
+            added.append(self._keepout(poly, inner_lays if permanent else (B,), tracks=True, zone_fills=permanent))
+            added.append(self._keepout(poly, (F,), tracks=False, zone_fills=permanent))
+        for fx0, fy0, fx1, fy1 in self.rf_fcu_notrack_rects:
+            fpoly = [(fx0, fy0), (fx1, fy0), (fx1, fy1), (fx0, fy1)]
+            added.append(self._keepout(fpoly, (F,), tracks=True, zone_fills=permanent))
+        return added
 
     def write_project(self, path: Path, margin: float = ROUTER_MARGIN) -> None:
         classes = []
@@ -1070,6 +1093,8 @@ class OracleBoard:
             ko = self._keepout([(rx0, 0.95), (rx1, 0.95), (rx1, 2.25), (rx0, 2.25)], (B,))
             if ko is not None:
                 temp_keepouts.append(ko)
+
+        temp_keepouts.extend(self._emit_rf_keepouts(permanent=False))
 
         # Note: 6L uses post-route In2/In3 +8V_RAW solid zones (no separate keepout box needed).
 
@@ -1300,6 +1325,7 @@ class OracleBoard:
         if self.layers == 6:
             self._add_zone("GND", F, full, priority=0, clearance=POUR_CLEARANCE, min_width=POUR_MIN_WIDTH, solid=False)
         self._add_zone("GND", B, full, priority=0, clearance=POUR_CLEARANCE, min_width=POUR_MIN_WIDTH, solid=False)
+        self._emit_rf_keepouts(permanent=True)
 
         # Add GND stitching vias across board
         pitch = 2.4
@@ -1778,6 +1804,8 @@ def evaluate(
     threads: int = 2,
     place_res: packer.PlacementResult | None = None,
     max_attempts: int | None = None,
+    rf_keepout_rects: list[tuple[float, float, float, float]] | None = None,
+    rf_fcu_notrack_rects: list[tuple[float, float, float, float]] | None = None,
 ) -> OracleResult:
     t_total = time.monotonic()
     stage_t: dict[str, float] = {}
@@ -1828,7 +1856,14 @@ def evaluate(
         n_attempts = max_attempts if max_attempts is not None else (2 if spec.copper_layers == 4 else 4)
         for attempt in range(n_attempts):
             t0 = time.monotonic()
-            ob = OracleBoard(design, place_res, route_work, extra_ties=extra_ties)
+            ob = OracleBoard(
+                design,
+                place_res,
+                route_work,
+                extra_ties=extra_ties,
+                rf_keepout_rects=rf_keepout_rects,
+                rf_fcu_notrack_rects=rf_fcu_notrack_rects,
+            )
             ob.build_base()
             ob.add_pass_through()
             ob.add_usb_ground()

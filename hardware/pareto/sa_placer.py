@@ -236,6 +236,8 @@ class _FixedEnv:
     b_ic_corners: list[tuple[float, float, float, float]]
     # Shared North +8V_RAW 2A bus strip (protected from U1/IC antipads on ALL 4L and 6L boards)
     raw_bus_box: tuple[float, float, float, float]
+    # Caller-specified both-layer exclusion zones (e.g., edge-mounted RF chip antenna keepout)
+    extra_keepouts: list[tuple[float, float, float, float]]
 
 
 def _build_fixed_env(
@@ -243,6 +245,7 @@ def _build_fixed_env(
     board_l: float,
     board_w: float,
     pinned_parts: dict[str, tuple[float, float, float, str]] | None = None,
+    extra_keepouts: list[tuple[float, float, float, float]] | None = None,
 ) -> _FixedEnv:
     spec = design.spec
     comps = design.components
@@ -322,6 +325,7 @@ def _build_fixed_env(
         b_keepouts_4l=b_keepouts_4l,
         b_ic_corners=b_ic_corners,
         raw_bus_box=raw_bus_box,
+        extra_keepouts=[tuple(map(float, r)) for r in (extra_keepouts or ())],
     )
 
 
@@ -497,6 +501,8 @@ def verify_placement_legal(
     board_l: float,
     board_w: float,
     check_tp_fid: bool = True,
+    pinned_parts: dict[str, tuple[float, float, float, str]] | None = None,
+    extra_keepouts: list[tuple[float, float, float, float]] | None = None,
 ) -> list[str]:
     """Verify strict zero-overlap, edge-clearance, TH-keepout, and fiducial/TP legality."""
     if not place_res.ok:
@@ -504,9 +510,16 @@ def verify_placement_legal(
     violations: list[str] = []
     spec = design.spec
     comps = design.components
-    fenv = _build_fixed_env(design, board_l, board_w)
+    fenv = _build_fixed_env(
+        design,
+        board_l,
+        board_w,
+        pinned_parts=pinned_parts,
+        extra_keepouts=extra_keepouts,
+    )
     half_gap = fenv.base_gap * 0.5
     tp_set = set(design.tp_refs)
+    pinned_set = set(pinned_parts or ())
 
     # Verify J1 and J2 preserved at expected positions
     for jref in ("J1", "J2"):
@@ -597,6 +610,11 @@ def verify_placement_legal(
                 if _boxes_overlap(raw_box, jt):
                     violations.append(f"{ref} overlaps {th_ref} TH peg keepout")
                     break
+        if ref not in pinned_set:
+            for kb in fenv.extra_keepouts:
+                if _boxes_overlap(gap_box, kb):
+                    violations.append(f"{ref} overlaps extra/RF keepout {kb}")
+                    break
 
         for oref, obox in gap_boxes_by_side[side]:
             if _boxes_overlap(gap_box, obox):
@@ -638,6 +656,9 @@ def verify_placement_legal(
             for oref, obox in gap_boxes_by_side[fs]:
                 if _boxes_overlap(f_gap, obox):
                     violations.append(f"{fk} overlaps {oref}")
+            for kb in fenv.extra_keepouts:
+                if _boxes_overlap(f_gap, kb):
+                    violations.append(f"{fk} overlaps extra/RF keepout {kb}")
             gap_boxes_by_side[fs].append((fk, f_gap))
 
     return violations
@@ -653,12 +674,19 @@ def run_sa_single(
     halo_scale: float = 1.0,
     init_mode: str = "random",
     pinned_parts: dict[str, tuple[float, float, float, str]] | None = None,
+    extra_keepouts: list[tuple[float, float, float, float]] | None = None,
 ) -> tuple[packer.PlacementResult, SAMetrics]:
     """Run one deterministic Simulated Annealing placement + strict legalization pass."""
     t_start_wall = time.monotonic()
     design = variants.build_variant(variant_name)
     spec = design.spec
-    fenv = _build_fixed_env(design, board_l, board_w, pinned_parts=pinned_parts)
+    fenv = _build_fixed_env(
+        design,
+        board_l,
+        board_w,
+        pinned_parts=pinned_parts,
+        extra_keepouts=extra_keepouts,
+    )
     models, ref_to_idx, raw_nets, part_nets, prep_err = _prepare_parts_and_nets(design, fenv, halo_scale=halo_scale)
 
     if prep_err:
@@ -725,8 +753,9 @@ def run_sa_single(
     b_keep4l = fenv.b_keepouts_4l
     b_ic_corners = fenv.b_ic_corners
     raw_bus_box = fenv.raw_bus_box
+    extra_keepouts = fenv.extra_keepouts
 
-    # Pre-clamp J3 valid X range against fixed J1/J2 keepouts so J3 never overlaps RJ45s
+    # Pre-clamp J3 valid X range against fixed J1/J2/extra keepouts so J3 never overlaps RJ45s or RF keepouts
     if j3_idx >= 0:
         jx0, jx1, jy0, _jy1 = state_bounds[j3_idx][0]
         jcrtyd, _jsmd, jthp, _jpxy = (
@@ -744,6 +773,8 @@ def run_sa_single(
             rb = (jcrtyd[0] + cx, jcrtyd[1] + jy0, jcrtyd[2] + cx, jcrtyd[3] + jy0)
             gb = (rb[0] - half_gap, rb[1] - half_gap, rb[2] + half_gap, rb[3] + half_gap)
             if any(_boxes_overlap(gb, jb) for jb in j12_gap_f):
+                continue
+            if any(_boxes_overlap(gb, kb) for kb in extra_keepouts):
                 continue
             if any(_boxes_overlap(rb, pb) for pb in j12_pad_f):
                 continue
@@ -949,6 +980,8 @@ def run_sa_single(
                 ovl += _rect_ovl_area(raw_b, kb) * 2.0
             for jt in pj3_th:
                 ovl += _rect_ovl_area(raw_b, jt) * 2.0
+        for kb in extra_keepouts:
+            ovl += _rect_ovl_area(gap_b, kb) * 2.0
 
         if not pm.is_j3 and not pm.is_fid:
             # Protect 2 A North +8V_RAW bus strip (y=0.30..2.35) on ALL stackups from signal/POFV via antipads
@@ -1634,6 +1667,9 @@ def run_sa_single(
         for kb in thru_both + pj3_th:
             if _boxes_overlap(raw_b, kb):
                 return False, gap_b
+        for kb in extra_keepouts:
+            if _boxes_overlap(gap_b, kb):
+                return False, gap_b
         if side == "F":
             for pb in j12_pad_f:
                 if _boxes_overlap(raw_b, pb):
@@ -1706,7 +1742,15 @@ def run_sa_single(
         board_w=board_w,
     )
     if pl.ok:
-        strict_errs = verify_placement_legal(design, pl, board_l, board_w, check_tp_fid=True)
+        strict_errs = verify_placement_legal(
+            design,
+            pl,
+            board_l,
+            board_w,
+            check_tp_fid=True,
+            pinned_parts=pinned_parts,
+            extra_keepouts=extra_keepouts,
+        )
         if strict_errs:
             pl = packer.PlacementResult(False, {}, {}, "; ".join(strict_errs[:3]), 0.0, board_l, board_w)
 

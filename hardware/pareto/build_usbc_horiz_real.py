@@ -53,11 +53,17 @@ ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 BOM_HEADER = ["Comment", "Designator", "Footprint", "LCSC Part #", "JLC class", "Qty"]
 CPL_HEADER = ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"]
 
-# Horizontally aligned top status/power LEDs, symmetric about X = 26.00 mm, clear of North +8V_RAW bus
+# Horizontally aligned top status/power LEDs + SE-corner 2.4 GHz chip antenna with 4-layer RF keepout
 PINNED_LEDS: dict[str, tuple[float, float, float, str]] = {
     "LED1": (24.00, 5.20, 90.0, "F"),
     "LED2": (28.00, 5.20, 90.0, "F"),
 }
+PINNED_PARTS: dict[str, tuple[float, float, float, str]] = {
+    **PINNED_LEDS,
+    "J4": (48.00, 23.80, 0.0, "F"),
+}
+RF_KEEPOUT_RECTS: list[tuple[float, float, float, float]] = [(44.80, 21.30, 52.00, 26.00)]
+RF_FCU_NOTRACK_RECTS: list[tuple[float, float, float, float]] = [(47.30, 21.30, 52.00, 26.00)]
 
 PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
     "C19188667": 90.0,   # GAQY414S SOP-4
@@ -65,8 +71,9 @@ PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
     "C20917": 180.0,     # Q2 & Q3 AO3400A SOT-23
     "C47546": 180.0,     # D8 BAT54S SOT-23
     "C3013940": 270.0,   # ESP32-S3FH4R2 QFN-56 (EasyEDA 0 deg is +90 deg CCW ahead of C2913196)
-    "C191023": 0.0,      # 1N5819WS SOD-323
+    "C8678": 0.0,        # SS34 SMA Basic reverse-polarity Schottky (matches KiCad D_SMA)
     "C726899": 0.0,      # SMF10A SOD-123F
+    "C49318369": 0.0,    # 1206L075/24V 24V 750mA 1206 PTC
     "C2290": 0.0,        # KT-0603W
     "C2286": 0.0,        # KT-0603R
     "C20885029": 0.0,    # T201640MFBDE2X 2016-4P
@@ -150,17 +157,21 @@ def build_usbc_horiz_prod_design(
     nets["TX_GATE"].append(("R_K2", "1"))
     nets["K2_LED_A"] = [("R_K2", "2"), ("K2", "1")]
 
-    # 4-13. Production verified packages & values matching usbc_vert_40x26_prod
+    # 4-13. Production verified packages & values + hot-plug/RF upgrades (SS34 SMA Basic, 24V 1206 PTC, floating J4.2)
     _swap("U4", "TPS3700DDCR", "Package_TO_SOT_SMD", "SOT-23-6", "C33002", "Extended", "Window supervisor")
-    _swap("D1", "1N5819WS", "Diode_SMD", "D_SOD-323", "C191023", "Basic", "Reverse polarity Schottky")
+    _swap("D1", "SS34", "Diode_SMD", "D_SMA", "C8678", "Basic", "3A 40V 80A IFSM reverse polarity Schottky")
     _swap("D3", "SMF10A", "Diode_SMD", "D_SOD-123F", "C726899", "Extended", "10V TVS clamp")
-    _swap("F1", "0603L075/12AR", "Fuse", "Fuse_0603_1608Metric", "C19193028", "Extended", "12V 750mA 0603 PTC")
+    _swap("F1", "1206L075/24V", "Fuse", "Fuse_1206_3216Metric", "C49318369", "Extended", "24V 750mA 1206 PTC")
     if not use_compact_inductor:
         _swap("L1", "2.2uH FTC303020D", "Inductor_SMD", "L_Changjiang_FTC303020D", "C7423318", "Extended", "2.2uH 6A Isat buck")
     else:
         _swap("L1", "WPN201610H2R2MT", "Inductor_SMD", "L_0805_2012Metric", "C97005", "Extended", "2.2uH 2.15A Isat buck")
     _swap("X1", "T201640MFBDE2X", "Crystal", "Crystal_SMD_2016-4Pin_2.0x1.6mm", "C20885029", "Extended", "40MHz 12pF 2016 XTAL")
     _swap("J4", "RFANT3216120A5T", "RF_Antenna", "Johanson_2450AT18x100", "C127629", "Extended", "2.4GHz ceramic chip antenna")
+    # Monopole chip antenna Pad 2 is a mechanical anchor in the copper-free corner (not shorted to GND)
+    nets["GND"] = [m for m in nets["GND"] if m != ("J4", "2")]
+    if ("J4", "2") not in nc:
+        nc.append(("J4", "2"))
     _swap("L2", "2.7nH SDCL1005", "Inductor_SMD", "L_0402_1005Metric", "C27123", "Extended", "2.7nH 0402 RF match")
     _swap("LED1", "KT-0603W", "LED_SMD", "LED_0603_1608Metric", "C2290", "Basic", "Status LED white 0603")
     _swap("LED2", "KT-0603R", "LED_SMD", "LED_0603_1608Metric", "C2286", "Basic", "Power LED red 0603")
@@ -285,7 +296,11 @@ def _sa_worker_prod(args):
     _patch_variants_build(use_compact)
     import sa_placer
 
-    return sa_placer.run_sa_single(*args_core, pinned_parts=PINNED_LEDS)
+    return sa_placer.run_sa_single(
+        *args_core,
+        pinned_parts=PINNED_PARTS,
+        extra_keepouts=RF_KEEPOUT_RECTS,
+    )
 
 
 def _oracle_worker_prod(args):
@@ -304,6 +319,8 @@ def _oracle_worker_prod(args):
         threads=threads,
         place_res=pl,
         max_attempts=max_att,
+        rf_keepout_rects=RF_KEEPOUT_RECTS,
+        rf_fcu_notrack_rects=RF_FCU_NOTRACK_RECTS,
     )
     return cand_idx, asdict(res)
 
@@ -351,7 +368,7 @@ def _search_prod_board(
     t_sa = round(time.monotonic() - t_all, 2)
     legal = [r for r in sa_results if r[0].ok]
     print(
-        f"[SA usbc_horiz L={board_l:.1f} W={board_w:.1f} compact_L1={use_compact_inductor} pinned={list(PINNED_LEDS)}] "
+        f"[SA usbc_horiz L={board_l:.1f} W={board_w:.1f} compact_L1={use_compact_inductor} pinned={list(PINNED_PARTS)}] "
         f"legal={len(legal)}/{restarts} in {t_sa}s",
         flush=True,
     )
@@ -429,6 +446,8 @@ def _search_prod_board(
                     threads=2,
                     place_res=pl,
                     max_attempts=2,
+                    rf_keepout_rects=RF_KEEPOUT_RECTS,
+                    rf_fcu_notrack_rects=RF_FCU_NOTRACK_RECTS,
                 )
             )
             print(
@@ -474,12 +493,18 @@ def _finalize_winner_board(winner: dict | None = None) -> dict:
     import sa_placer
 
     pl = sa_placer.load_placement(PROD_DIR / "placement.json")
-    for ref, exp in PINNED_LEDS.items():
+    for ref, exp in PINNED_PARTS.items():
         got = pl.place[ref]
         if abs(got[0] - exp[0]) > 0.02 or abs(got[1] - exp[1]) > 0.02 or got[3] != exp[3]:
             raise RuntimeError(f"Pinned {ref} drifted from {exp}: got {got}")
 
-    rb = oracle.OracleBoard(design, pl, PROD_DIR)
+    rb = oracle.OracleBoard(
+        design,
+        pl,
+        PROD_DIR,
+        rf_keepout_rects=RF_KEEPOUT_RECTS,
+        rf_fcu_notrack_rects=RF_FCU_NOTRACK_RECTS,
+    )
     rb.write_project(board_path.with_suffix(".kicad_pro"), margin=0.0)
     rb.write_rules(board_path.with_suffix(".kicad_dru"))
 
@@ -1039,11 +1064,18 @@ async def _run_live_quote_async() -> dict:
 
             preview_local = PROD_DIR / "jlc_placement_preview.png"
             preview_art = ARTIFACT_DIR / "usbc_horiz_52x26_jlc_preview.png"
+            try:
+                await page.wait_for_function(
+                    "() => !document.body.innerText.includes('Rendering 3D models')",
+                    timeout=30_000,
+                )
+            except Exception:
+                pass
             canvas_loc = page.locator("canvas").first
             await page.evaluate(
                 "() => { const c = document.querySelector('canvas'); if (c) c.scrollIntoView({block: 'center', inline: 'center'}); }"
             )
-            await page.wait_for_timeout(1200)
+            await page.wait_for_timeout(1800)
             await canvas_loc.screenshot(path=str(preview_local))
             shutil.copy2(preview_local, preview_art)
             result["placement_preview_png"] = str(preview_art)

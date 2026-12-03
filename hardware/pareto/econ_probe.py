@@ -346,11 +346,17 @@ async def go_to_bom_upload_and_process(page, result: dict, bom_up: jq.Upload, cp
     await next_step(page, result, "board")
     await page.wait_for_timeout(5000)
     if jq.url_parts(page.url) == ("https", "cart.jlcpcb.com", "/quote"):
-        result["_arm_temp_board_record"] = True
-        await page.evaluate("window.scrollTo(0, 0)")
-        await page.wait_for_timeout(400)
-        await jq.guarded_click(page, "#savetocart")
-        await page.wait_for_timeout(3000)
+        await check_no_captcha_or_login(page)
+        await handle_dialogs_stay_economic(page, result, "board-next-retry", allow_switch_to_standard=False)
+        diag_loc = page.locator(".el-dialog:visible, .el-message-box:visible, .el-form-item__error:visible")
+        for idx in range(await diag_loc.count()):
+            txt = " ".join((await diag_loc.nth(idx).inner_text()).split())
+            if txt:
+                print(f"[quote][diag] {txt[:220]}", flush=True)
+        if jq.url_parts(page.url) == ("https", "cart.jlcpcb.com", "/quote"):
+            await next_step(page, result, "board")
+            await page.wait_for_timeout(5000)
+            await handle_dialogs_stay_economic(page, result, "board-next-retry2", allow_switch_to_standard=False)
     await page.wait_for_url(re.compile(r"smt-order|passport"), timeout=60000)
     await page.wait_for_timeout(3500)
     await check_no_captcha_or_login(page)
@@ -374,20 +380,29 @@ async def go_to_bom_upload_and_process(page, result: dict, bom_up: jq.Upload, cp
     await files.nth(0).set_input_files(bom_up.payload())
     await files.nth(1).set_input_files(cpl_up.payload())
     print("  Uploaded BOM+CPL; waiting for Process BOM...", flush=True)
-    await page.wait_for_timeout(4000)
-    proc_btn = page.locator('button:visible:has-text("Process BOM")').first
-    await proc_btn.wait_for(state="visible", timeout=30000)
-    await jq.guarded_click(page, 'button:visible:has-text("Process BOM")')
+    proc_sel = 'button:visible:has-text("Process BOM"):not([disabled]):not(.is-disabled)'
+    await page.locator(proc_sel).first.wait_for(state="visible", timeout=30000)
+    await page.wait_for_timeout(1500)
+    await jq.guarded_click(page, proc_sel)
     print("  Clicked Process BOM; waiting for parts detected...", flush=True)
     try:
         await page.wait_for_function(
             "() => document.body.innerText.includes('parts detected') || [...document.querySelectorAll('.el-dialog__wrapper, .el-message-box__wrapper')].some(e => e.offsetParent !== null)",
-            timeout=120_000,
+            timeout=20_000,
         )
     except Exception:
-        txt = await jq.body_text(page)
-        print("  [DEBUG] Process BOM body_text snippet:\n" + txt[:2500], flush=True)
-        raise
+        if await page.locator(proc_sel).count():
+            print("  Process BOM still visible; clicking once more...", flush=True)
+            await jq.guarded_click(page, proc_sel)
+        try:
+            await page.wait_for_function(
+                "() => document.body.innerText.includes('parts detected') || [...document.querySelectorAll('.el-dialog__wrapper, .el-message-box__wrapper')].some(e => e.offsetParent !== null)",
+                timeout=100_000,
+            )
+        except Exception:
+            txt = await jq.body_text(page)
+            print("  [DEBUG] Process BOM body_text snippet:\n" + txt[:2500], flush=True)
+            raise
     await page.wait_for_timeout(2500)
     # Dismiss any initial notice without switching to Standard
     await handle_dialogs_stay_economic(page, result, "process-bom")

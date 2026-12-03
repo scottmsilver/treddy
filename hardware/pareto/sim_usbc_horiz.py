@@ -6,7 +6,7 @@ Executes 5 ngspice-42 decks parameterized directly from the production BOM
 DC-bias curves:
 
   1. ``buck_averaged`` + ``TPS62933`` SLUSEA4D analytic checks (``C1/C2/C15/C6/L1``)
-  2. ``hotplug_ringing`` (``F1 0603L075/12AR``, ``D1 1N5819WS``, ``D3 SMF10A``)
+  2. ``hotplug_ringing`` (``F1 1206L075/24V``, ``D1 SS34``, ``D3 SMF10A``)
   3. ``photomos_ssr_liveness`` (``U6``, ``R_K1/R_K2 220R``, ``GAQY414S/GAQY221S``,
      ``RELAY_PULSE`` pump ``R35=510R, C22=100nF, D8=BAT54S, C23=1uF, R34=100k, Q3=AO3400A``)
   4. ``photomos_bus_signal`` (Precor Pin 3/Pin 6 9600-baud UART pass-through & TX inject)
@@ -148,7 +148,7 @@ def run_buck_sim(design) -> dict[str, Any]:
 
 
 def run_hotplug_sim(buck_info: dict[str, Any]) -> dict[str, Any]:
-    """Deck 2: hotplug_ringing updated with real F1 0603L075/12AR (0.08/0.30R) + D1 1N5819WS + D3 SMF10A."""
+    """Deck 2: hotplug_ringing updated with real F1 1206L075/24V (0.09/0.50R) + D1 SS34 (80A IFSM) + D3 SMF10A."""
     # Calibrate SMF10A corners at Ipp=11.8A -> Vc=17.0V
     vbr_min, vbr_max, ibv, vc, ipp = 11.1, 12.3, 1e-3, 17.0, 11.8
     vt = 0.025852
@@ -159,8 +159,6 @@ def run_hotplug_sim(buck_info: dict[str, Any]) -> dict[str, Any]:
         "COUP_SMF10A_HIGH": f".model COUP_SMF10A_HIGH D(Is=1n N=1.1 Rs={rs_high:.4f} Cjo=1n Bv={vbr_max} Ibv=1m Nbv=1)",
         "COUP_SMF10A_LOWRS": f".model COUP_SMF10A_LOWRS D(Is=1n N=1.1 Rs={rs_high:.4f} Cjo=1n Bv={vbr_min} Ibv=1m Nbv=1)",
     }
-    # 1N5819WS (C191023, SOD-323, 1A/40V Schottky, Vf <= 0.6V @ 1A, IFSM = 9A @ 8.3ms)
-    d1_model = ".model PROD_1N5819WS D(Is=10u N=1.15 Rs=0.12 Cjo=110p Tt=10n Bv=40 Ibv=1m)"
 
     d3_cal: dict[str, float] = {}
     for mname, mdef in smf_models.items():
@@ -173,13 +171,12 @@ def run_hotplug_sim(buck_info: dict[str, Any]) -> dict[str, Any]:
         "43p2": buck_info["mlcc_vin_7v5_uf"]["rated_uf"],
     }
     base_deck = (REV_E_SIM / "decks" / "hotplug_ringing.cir").read_text(encoding="utf-8")
-    extra_models = "\n".join([*smf_models.values(), d1_model])
+    extra_models = "\n".join(smf_models.values())
     deck, n = re.subn(r"(?m)^\.include models/behavioral\.inc$", f".include {REV_E_MODELS}/behavioral.inc\n{extra_models}", base_deck)
     assert n == 1
-    # Apply production C_VIN corners, 1N5819WS for D1, SMF10A for D3, and 0603L075/12AR 0.08R R_min for F1
+    # Apply production C_VIN corners, SMF10A for D3, and 1206L075/24V 0.09R R_min for F1 (D1 uses ESP_SS34)
     deck = re.sub(r"(?m)^(C[hln]_v\d_l\w+?_r\w+?_c(22|26|43p2) \S+ 0 )[\d.]+u$", lambda m: f"{m.group(1)}{cap_map[m.group(2)]}u", deck)
-    deck = re.sub(r"(?m)^(R[hln]_\S+_F1 \S+ \S+ )0\.11$", r"\g<1>0.08", deck)
-    deck = re.sub(r"\bESP_SS34\b", "PROD_1N5819WS", deck)
+    deck = re.sub(r"(?m)^(R[hln]_\S+_F1 \S+ \S+ )0\.11$", r"\g<1>0.09", deck)
     deck = re.sub(r"\bESP_SMBJ10A_HIGH\b", "COUP_SMF10A_HIGH", deck)
     deck = re.sub(r"\bESP_SMBJ10A\b(?!_)", "COUP_SMF10A", deck)
 
@@ -199,52 +196,51 @@ def run_hotplug_sim(buck_info: dict[str, Any]) -> dict[str, Any]:
     w_d3_e = _worst("d3_energy_j", "hl")
     d3_e_limit = 200.0 * 1000e-6 / math.log(2.0)
 
-    # Also measure F1 0603L075/12AR reverse voltage / source spike and D1 I2t pulse energy
+    # Also measure F1 1206L075/24V corners (0.09R R_min / 0.50R R1_max) and D1 SS34 I2t pulse energy
     f1_worst_b = w_d1_i[0]
-    supp_deck = f"""* Supplemental F1=0.08R/0.30R and D1 I2t probe on worst current branch {f1_worst_b}
+    supp_deck = f"""* Supplemental F1=0.09R/0.50R and D1 SS34 I2t probe on worst current branch {f1_worst_b}
 .include {REV_E_MODELS}/behavioral.inc
 {smf_models['COUP_SMF10A_LOWRS']}
 {smf_models['COUP_SMF10A_HIGH']}
-{d1_model}
-V_r0p08 src1 0 PWL(0 0 2u 9)
+V_r0p09 src1 0 PWL(0 0 2u 9)
 Rrs1 src1 l1 0.1
 Ll1 l1 f1 0.5u
-Rf1_min f1 a1 0.08
+Rf1_min f1 a1 0.09
 Vd1s1 a1 d1a 0
-Dd1_1 d1a vin1 PROD_1N5819WS
+Dd1_1 d1a vin1 ESP_SS34
 Vd3s1 d3a1 0 0
 Dd3_1 d3a1 vin1 COUP_SMF10A_LOWRS
 Rload1 vin1 0 10k
 Resr1 vin1 cx1 5m
 Cvin1 cx1 0 {buck_info['mlcc_vin_17v_uf']['worst_uf']}u
 
-V_r0p30 src2 0 PWL(0 0 2u 9)
+V_r0p50 src2 0 PWL(0 0 2u 9)
 Rrs2 src2 l2 0.1
 Ll2 l2 f2 0.5u
-Rf1_max f2 a2 0.30
+Rf1_max f2 a2 0.50
 Vd1s2 a2 d1a2 0
-Dd1_2 d1a2 vin2 PROD_1N5819WS
+Dd1_2 d1a2 vin2 ESP_SS34
 Vd3s2 d3a2 0 0
 Dd3_2 d3a2 vin2 COUP_SMF10A_HIGH
 Rload2 vin2 0 10k
 Resr2 vin2 cx2 5m
 Cvin2 cx2 0 {cap_map['22']}u
 .tran 0.05u 200u
-.meas tran z_d1_peak_r0p08_a MAX par('i(Vd1s1)') FROM=0 TO=200u
-.meas tran z_d1_i2t_r0p08_a2s INTEG par('i(Vd1s1)*i(Vd1s1)') FROM=0 TO=200u
+.meas tran z_d1_peak_r0p09_a MAX par('i(Vd1s1)') FROM=0 TO=200u
+.meas tran z_d1_i2t_r0p09_a2s INTEG par('i(Vd1s1)*i(Vd1s1)') FROM=0 TO=200u
 .meas tran z_vin_peak_17vcap_v MAX v(vin1) FROM=0 TO=200u
-.meas tran z_vin_peak_r0p30_v MAX v(vin2) FROM=0 TO=200u
+.meas tran z_vin_peak_r0p50_v MAX v(vin2) FROM=0 TO=200u
 .meas tran z_d3_peak_17vcap_a MAX par('abs(i(Vd3s1))') FROM=0 TO=200u
 .end
 """
     _, supp = _run_ngspice_deck(
         supp_deck,
-        ["z_d1_peak_r0p08_a", "z_d1_i2t_r0p08_a2s", "z_vin_peak_17vcap_v", "z_vin_peak_r0p30_v", "z_d3_peak_17vcap_a"],
+        ["z_d1_peak_r0p09_a", "z_d1_i2t_r0p09_a2s", "z_vin_peak_17vcap_v", "z_vin_peak_r0p50_v", "z_d3_peak_17vcap_a"],
     )
-    # 1N5819WS datasheet IFSM = 9 A (8.3 ms half-sine): I2t_limit ~ 0.5 * 9^2 * 0.0083 = 0.336 A^2*s
-    d1_ifsm_a = 9.0
+    # SS34 datasheet IFSM = 80 A (8.3 ms half-sine): I2t_limit ~ 0.5 * 80^2 * 0.0083 = 26.56 A^2*s
+    d1_ifsm_a = 80.0
     d1_i2t_limit = 0.5 * (d1_ifsm_a ** 2) * 8.3e-3
-    f1_v_rated = 12.0
+    f1_v_rated = 24.0
 
     checks = [
         _rec("Worst clamped VIN peak (all 44 branches)", w_vin[1], "V", "<= 17.0 V (SMF10A Vc) & < 20.0 V (TPS3700 abs max)", w_vin[1] <= 17.0),
@@ -252,9 +248,9 @@ Cvin2 cx2 0 {cap_map['22']}u
         _rec("Worst unclamped ringing VIN (D3 absent diagnostic)", w_vin_no_d3[1], "V", "< 20.0 V (TPS3700 abs max)", w_vin_no_d3[1] < 20.0),
         _rec("D3 SMF10A worst peak surge current", w_d3_i[1], "A", "<= 11.8 A (Ipp)", w_d3_i[1] <= 11.8),
         _rec("D3 SMF10A worst pulse energy", w_d3_e[1], "J", f"<= {d3_e_limit:.4f} J (200 W 10/1000us)", w_d3_e[1] <= d3_e_limit),
-        _rec("D1 1N5819WS worst peak surge current vs 9A 8.3ms IFSM", w_d1_i[1], "A", "<= 9.0 A (IFSM 8.3ms; warn if short us spike)", w_d1_i[1] <= d1_ifsm_a, warn_only=True),
-        _rec("D1 1N5819WS worst single-event I2t", supp["z_d1_i2t_r0p08_a2s"], "A^2*s", f"<= {d1_i2t_limit:.3f} A^2*s (from 9A 8.3ms IFSM)", supp["z_d1_i2t_r0p08_a2s"] <= d1_i2t_limit),
-        _rec("F1 0603L075/12AR 12V rating vs worst transient peak", w_vin[1], "V", f"<= {f1_v_rated} V (0603L075/12AR Vmax; source is 8-10.6V, clamp reaches {w_vin[1]:.2f}V)", w_vin[1] <= f1_v_rated, warn_only=True),
+        _rec("D1 SS34 worst peak surge current vs 80A 8.3ms IFSM", w_d1_i[1], "A", "<= 80.0 A (SS34 IFSM 8.3ms)", w_d1_i[1] <= d1_ifsm_a),
+        _rec("D1 SS34 worst single-event I2t", supp["z_d1_i2t_r0p09_a2s"], "A^2*s", f"<= {d1_i2t_limit:.2f} A^2*s (from 80A 8.3ms IFSM)", supp["z_d1_i2t_r0p09_a2s"] <= d1_i2t_limit),
+        _rec("F1 1206L075/24V 24V rating vs worst transient peak", w_vin[1], "V", f"<= {f1_v_rated} V (1206L075/24V Vmax vs {w_vin[1]:.2f}V peak)", w_vin[1] <= f1_v_rated),
     ]
     return {
         "d3_clamp_at_ipp_v": d3_cal,
@@ -592,6 +588,8 @@ def run_all(*, write_report: bool = True) -> dict[str, Any]:
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "board_id": "usbc_horiz_52x26_prod",
         "mcu": {"ref": "U1", "value": design.components["U1"][0], "lcsc": design.components["U1"][3]},
+        "d1": {"ref": "D1", "value": design.components["D1"][0], "lcsc": design.components["D1"][3]},
+        "f1": {"ref": "F1", "value": design.components["F1"][0], "lcsc": design.components["F1"][3]},
         "summary": {
             "total_checks": len(all_checks),
             "passed": len(passes),

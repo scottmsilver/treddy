@@ -1,5 +1,5 @@
 {
-  "checked_at_utc": "2026-12-03T04:49:53Z",
+  "checked_at_utc": "2026-12-03T05:15:59Z",
   "total_components": 95,
   "dnp_refs": [
     "C13",
@@ -131,7 +131,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3283307,
+      "stock": 3285728,
       "price_tiers": [
         [
           1,
@@ -182,7 +182,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3243524,
+      "stock": 3244238,
       "price_tiers": [
         [
           1,
@@ -233,7 +233,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 437685,
+      "stock": 438047,
       "price_tiers": [
         [
           1,
@@ -285,7 +285,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 847319,
+      "stock": 848155,
       "price_tiers": [
         [
           1,
@@ -337,7 +337,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 137802,
+      "stock": 137812,
       "price_tiers": [
         [
           1,
@@ -388,7 +388,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 367141,
+      "stock": 367248,
       "price_tiers": [
         [
           1,
@@ -422,57 +422,6 @@
         ]
       ],
       "unit_price_q5": 0.1872
-    },
-    {
-      "lcsc": "C191023",
-      "refs": [
-        "D1"
-      ],
-      "value": "1N5819WS",
-      "footprint": "D_SOD-323",
-      "declared_class": "Basic",
-      "model": "1N5819WS",
-      "brand": "Guangdong Hottech",
-      "package": "SOD-323",
-      "description": "1 Independent 1A 25A 40V 500uA@40V 600mV@1A SOD-323 Schottky Diodes ROHS",
-      "library_type": "base",
-      "preferred": false,
-      "feeder_class": "Basic",
-      "est_feeder_fee_usd": 0.0,
-      "stock": 4081699,
-      "price_tiers": [
-        [
-          1,
-          499,
-          0.0108
-        ],
-        [
-          500,
-          2999,
-          0.0089
-        ],
-        [
-          3000,
-          5999,
-          0.0083
-        ],
-        [
-          6000,
-          23999,
-          0.0077
-        ],
-        [
-          24000,
-          50999,
-          0.0074
-        ],
-        [
-          51000,
-          -1,
-          0.0073
-        ]
-      ],
-      "unit_price_q5": 0.0108
     },
     {
       "lcsc": "C19188667",
@@ -524,57 +473,6 @@
         ]
       ],
       "unit_price_q5": 1.3422
-    },
-    {
-      "lcsc": "C19193028",
-      "refs": [
-        "F1"
-      ],
-      "value": "0603L075/12AR",
-      "footprint": "Fuse_0603_1608Metric",
-      "declared_class": "Extended",
-      "model": "0603L075/12AR",
-      "brand": "LUTE",
-      "package": "0603",
-      "description": "-40\u2103~+85\u2103 1.05mm 1.15mm 1.5A 1.85mm 100ms 12V 40A 450m\u03a9 500mW 60m\u03a9 750mA 0603 Resettable Fuses ROHS",
-      "library_type": "expand",
-      "preferred": false,
-      "feeder_class": "Extended",
-      "est_feeder_fee_usd": 3.41,
-      "stock": 17953,
-      "price_tiers": [
-        [
-          1,
-          99,
-          0.0608
-        ],
-        [
-          100,
-          299,
-          0.0494
-        ],
-        [
-          300,
-          999,
-          0.0436
-        ],
-        [
-          1000,
-          3999,
-          0.0394
-        ],
-        [
-          4000,
-          7999,
-          0.0359
-        ],
-        [
-          8000,
-          -1,
-          0.0341
-        ]
-      ],
-      "unit_price_q5": 0.0608
     },
     {
       "lcsc": "C20885029",
@@ -644,7 +542,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1088962,
+      "stock": 1089787,
       "price_tiers": [
         [
           1,
@@ -695,7 +593,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 7974339,
+      "stock": 7972392,
       "price_tiers": [
         [
           1,
@@ -746,7 +644,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 2068258,
+      "stock": 2068140,
       "price_tiers": [
         [
           1,
@@ -797,7 +695,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 8023990,
+      "stock": 8027309,
       "price_tiers": [
         [
           1,
@@ -849,7 +747,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1110950,
+      "stock": 1111551,
       "price_tiers": [
         [
           1,
@@ -901,7 +799,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 8063474,
+      "stock": 8059596,
       "price_tiers": [
         [
           1,
@@ -954,7 +852,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1802644,
+      "stock": 1802499,
       "price_tiers": [
         [
           1,
@@ -1006,7 +904,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 10044423,
+      "stock": 10047118,
       "price_tiers": [
         [
           1,
@@ -1068,7 +966,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 27175357,
+      "stock": 27186938,
       "price_tiers": [
         [
           1,
@@ -1119,7 +1017,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 784123,
+      "stock": 784005,
       "price_tiers": [
         [
           1,
@@ -1170,7 +1068,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1558614,
+      "stock": 1559163,
       "price_tiers": [
         [
           1,
@@ -1221,7 +1119,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4715102,
+      "stock": 4715304,
       "price_tiers": [
         [
           1,
@@ -1272,40 +1170,40 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 14187738,
+      "stock": 14210790,
       "price_tiers": [
         [
           1,
           999,
-          0.0016
+          0.0012
         ],
         [
           1000,
           2999,
-          0.0012
+          0.0009
         ],
         [
           3000,
           9999,
-          0.001
+          0.0008
         ],
         [
           10000,
           49999,
-          0.0009
+          0.0007
         ],
         [
           50000,
           50199,
-          0.0008
+          0.0006
         ],
         [
           50200,
           -1,
-          0.0008
+          0.0006
         ]
       ],
-      "unit_price_q5": 0.0016
+      "unit_price_q5": 0.0012
     },
     {
       "lcsc": "C25905",
@@ -1324,7 +1222,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4421484,
+      "stock": 4422685,
       "price_tiers": [
         [
           1,
@@ -1375,7 +1273,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 2671470,
+      "stock": 2670717,
       "price_tiers": [
         [
           1,
@@ -1589,7 +1487,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 18383426,
+      "stock": 19593597,
       "price_tiers": [
         [
           1,
@@ -1691,7 +1589,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 8917,
+      "stock": 8907,
       "price_tiers": [
         [
           1,
@@ -1793,7 +1691,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 584256,
+      "stock": 584231,
       "price_tiers": [
         [
           1,
@@ -1827,6 +1725,57 @@
         ]
       ],
       "unit_price_q5": 0.0182
+    },
+    {
+      "lcsc": "C49318369",
+      "refs": [
+        "F1"
+      ],
+      "value": "1206L075/24V",
+      "footprint": "Fuse_1206_3216Metric",
+      "declared_class": "Extended",
+      "model": "1206L075/24V",
+      "brand": "YTL",
+      "package": "1206",
+      "description": "-40\u2103~+85\u2103 1.5A 1.6mm 1W 200ms 24V 3.2mm 40A 500m\u03a9 750mA 90m\u03a9 1206 Resettable Fuses ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 3387,
+      "price_tiers": [
+        [
+          1,
+          99,
+          0.0645
+        ],
+        [
+          100,
+          299,
+          0.0509
+        ],
+        [
+          300,
+          999,
+          0.0441
+        ],
+        [
+          1000,
+          3499,
+          0.0389
+        ],
+        [
+          3500,
+          10499,
+          0.035
+        ],
+        [
+          10500,
+          -1,
+          0.0328
+        ]
+      ],
+      "unit_price_q5": 0.0645
     },
     {
       "lcsc": "C501473",
@@ -1900,7 +1849,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 9707843,
+      "stock": 9710768,
       "price_tiers": [
         [
           1,
@@ -2140,6 +2089,57 @@
       "unit_price_q5": 0.2136
     },
     {
+      "lcsc": "C8678",
+      "refs": [
+        "D1"
+      ],
+      "value": "SS34",
+      "footprint": "D_SMA",
+      "declared_class": "Basic",
+      "model": "SS34",
+      "brand": "MDD(Microdiode Semiconductor)",
+      "package": "SMA(DO-214AC)",
+      "description": "-55\u2103~+125\u2103 3A 40V 500uA@40V 550mV@3A Independent SMA(DO-214AC) Schottky Diodes ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 1951813,
+      "price_tiers": [
+        [
+          1,
+          199,
+          0.0345
+        ],
+        [
+          200,
+          599,
+          0.0274
+        ],
+        [
+          600,
+          4999,
+          0.0245
+        ],
+        [
+          5000,
+          9999,
+          0.0163
+        ],
+        [
+          10000,
+          19999,
+          0.0154
+        ],
+        [
+          20000,
+          -1,
+          0.0147
+        ]
+      ],
+      "unit_price_q5": 0.0345
+    },
+    {
       "lcsc": "C88039",
       "refs": [
         "U7"
@@ -2155,7 +2155,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 31635,
+      "stock": 31607,
       "price_tiers": [
         [
           1,
@@ -2206,7 +2206,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 575139,
+      "stock": 575228,
       "price_tiers": [
         [
           1,
@@ -2258,7 +2258,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4235863,
+      "stock": 6232124,
       "price_tiers": [
         [
           1,

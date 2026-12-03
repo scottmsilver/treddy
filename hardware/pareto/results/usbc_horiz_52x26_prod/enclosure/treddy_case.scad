@@ -24,7 +24,7 @@ j1_yc   = 13.00;  // J1 (CONSOLE) mouth centre Y, jack open off X=0
 j2_yc   = 13.00;  // J2 (MOTOR)   mouth centre Y, jack open off X=board_l
 jack_front = -1.40;   // each jack's mouth face relative to its short edge (- = overhang)
 jack_h  = 12.5;
-usb_xc  = 21.75;      // J3 (TYPE-C-31-M-12) horizontal centre X along South edge
+usb_xc  = 20.35;      // J3 (TYPE-C-31-M-12) horizontal centre X along South edge
 usb_mouth_y = 27.37;  // J3 F.Fab mouth face Y (flush with outer South wall yi1 + wall_y1)
 j3_h    = 3.26;       // J3 horizontal metal shell height above F.Cu
 led1    = [24.00, 5.20];
@@ -77,8 +77,8 @@ usb_ox    = usb_xc;
 
 // Board retention (re-derived from board.kicad_pcb by sync_scad.py)
 ledge_in = 0.7;
-ledges = [["y0", 0.6, 12.6], ["y0", 20.0, 32.0], ["y0", 39.4, 51.4], ["y1", 1.9, 14.9], ["y1", 32.9, 45.9], ["x0", 6.5, 19.5], ["x1", 6.5, 19.5]];
-feet   = [["y0", 0.6, 10.3], ["y0", 23.4, 27.9], ["y0", 34.0, 35.9], ["y0", 38.5, 42.6], ["y1", 0.6, 11.5], ["y1", 27.4, 34.6], ["y1", 40.1, 44.1]];
+ledges = [["y0", 0.6, 12.6], ["y0", 20.0, 32.0], ["y0", 39.4, 51.4], ["y1", 1.1, 14.1], ["y1", 32.2, 45.2], ["x0", 6.5, 19.5], ["x1", 6.5, 19.5]];
+feet   = [["y0", 0.6, 6.8], ["y0", 10.1, 17.1], ["y0", 19.1, 23.5], ["y0", 27.2, 28.7], ["y1", 0.6, 3.8], ["y1", 6.3, 12.2], ["y1", 31.7, 35.9], ["y1", 38.0, 51.0]];
 foot_in = 0.7;
 
 // Solid unbroken top face: straight 0 deg coaxial light pipes above aligned LED1 / LED2

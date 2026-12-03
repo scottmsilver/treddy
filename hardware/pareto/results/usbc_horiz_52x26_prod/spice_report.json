@@ -1,15 +1,25 @@
 {
-  "generated_at_utc": "2026-12-03T04:54:04Z",
+  "generated_at_utc": "2026-12-03T05:15:53Z",
   "board_id": "usbc_horiz_52x26_prod",
   "mcu": {
     "ref": "U1",
     "value": "ESP32-S3FH4R2",
     "lcsc": "C3013940"
   },
+  "d1": {
+    "ref": "D1",
+    "value": "SS34",
+    "lcsc": "C8678"
+  },
+  "f1": {
+    "ref": "F1",
+    "value": "1206L075/24V",
+    "lcsc": "C49318369"
+  },
   "summary": {
     "total_checks": 47,
-    "passed": 44,
-    "warnings": 3,
+    "passed": 46,
+    "warnings": 1,
     "failed": 0,
     "overall_status": "PASS_WITH_WARNINGS"
   },
@@ -152,92 +162,92 @@
       "worst": {
         "vin_peak_v": {
           "branch": "h_v9_l5_r0p1_c22",
-          "value": 12.5974
+          "value": 13.0333
         },
         "vin_peak_no_d3_v": {
           "branch": "n_v9_l5_r0p1_c22",
-          "value": 12.6544
+          "value": 13.4018
         },
         "d1_peak_a": {
           "branch": "n_v9_l0p5_r0p1_c43p2",
-          "value": 21.8795
+          "value": 25.8577
         },
         "d1_rev_v": {
           "branch": "n_v9_l5_r0p1_c22",
-          "value": 9.5421
+          "value": 11.4719
         },
         "d3_peak_a": {
           "branch": "l_v9_l5_r0p1_c22",
-          "value": 1.6941
+          "value": 2.4806
         },
         "d3_energy_j": {
-          "branch": "l_v9_l5_r0p1_c22",
-          "value": 0.000218
+          "branch": "l_v9_l5_r0p1_c26",
+          "value": 0.000348
         }
       },
       "supplemental": {
-        "z_d1_peak_r0p08_a": 13.60055,
-        "z_d1_i2t_r0p08_a2s": 0.0004597,
-        "z_vin_peak_17vcap_v": 10.20927,
-        "z_vin_peak_r0p30_v": 8.8311,
-        "z_d3_peak_17vcap_a": 0.0014602
+        "z_d1_peak_r0p09_a": 15.0329,
+        "z_d1_i2t_r0p09_a2s": 0.0005529,
+        "z_vin_peak_17vcap_v": 11.00906,
+        "z_vin_peak_r0p50_v": 8.824716,
+        "z_d3_peak_17vcap_a": 0.0015461
       },
       "checks": [
         {
           "name": "Worst clamped VIN peak (all 44 branches)",
-          "value": 12.59744,
+          "value": 13.03327,
           "unit": "V",
           "limit": "<= 17.0 V (SMF10A Vc) & < 20.0 V (TPS3700 abs max)",
           "status": "PASS"
         },
         {
           "name": "Worst clamped VIN peak (17V-biased worst C_VIN)",
-          "value": 10.20927,
+          "value": 11.00906,
           "unit": "V",
           "limit": "<= 17.0 V & < 20.0 V",
           "status": "PASS"
         },
         {
           "name": "Worst unclamped ringing VIN (D3 absent diagnostic)",
-          "value": 12.65441,
+          "value": 13.40177,
           "unit": "V",
           "limit": "< 20.0 V (TPS3700 abs max)",
           "status": "PASS"
         },
         {
           "name": "D3 SMF10A worst peak surge current",
-          "value": 1.694069,
+          "value": 2.480625,
           "unit": "A",
           "limit": "<= 11.8 A (Ipp)",
           "status": "PASS"
         },
         {
           "name": "D3 SMF10A worst pulse energy",
-          "value": 0.000218,
+          "value": 0.000348,
           "unit": "J",
           "limit": "<= 0.2885 J (200 W 10/1000us)",
           "status": "PASS"
         },
         {
-          "name": "D1 1N5819WS worst peak surge current vs 9A 8.3ms IFSM",
-          "value": 21.87949,
+          "name": "D1 SS34 worst peak surge current vs 80A 8.3ms IFSM",
+          "value": 25.8577,
           "unit": "A",
-          "limit": "<= 9.0 A (IFSM 8.3ms; warn if short us spike)",
-          "status": "WARN"
-        },
-        {
-          "name": "D1 1N5819WS worst single-event I2t",
-          "value": 0.00046,
-          "unit": "A^2*s",
-          "limit": "<= 0.336 A^2*s (from 9A 8.3ms IFSM)",
+          "limit": "<= 80.0 A (SS34 IFSM 8.3ms)",
           "status": "PASS"
         },
         {
-          "name": "F1 0603L075/12AR 12V rating vs worst transient peak",
-          "value": 12.59744,
+          "name": "D1 SS34 worst single-event I2t",
+          "value": 0.000553,
+          "unit": "A^2*s",
+          "limit": "<= 26.56 A^2*s (from 80A 8.3ms IFSM)",
+          "status": "PASS"
+        },
+        {
+          "name": "F1 1206L075/24V 24V rating vs worst transient peak",
+          "value": 13.03327,
           "unit": "V",
-          "limit": "<= 12.0 V (0603L075/12AR Vmax; source is 8-10.6V, clamp reaches 12.60V)",
-          "status": "WARN"
+          "limit": "<= 24.0 V (1206L075/24V Vmax vs 13.03V peak)",
+          "status": "PASS"
         }
       ]
     },
@@ -498,20 +508,6 @@
     }
   },
   "warnings": [
-    {
-      "name": "D1 1N5819WS worst peak surge current vs 9A 8.3ms IFSM",
-      "value": 21.87949,
-      "unit": "A",
-      "limit": "<= 9.0 A (IFSM 8.3ms; warn if short us spike)",
-      "status": "WARN"
-    },
-    {
-      "name": "F1 0603L075/12AR 12V rating vs worst transient peak",
-      "value": 12.59744,
-      "unit": "V",
-      "limit": "<= 12.0 V (0603L075/12AR Vmax; source is 8-10.6V, clamp reaches 12.60V)",
-      "status": "WARN"
-    },
     {
       "name": "Cold stacked-4sigma (2.6V/0.4V + VT=1.585V) diagnostic LED current",
       "value": -0.0,

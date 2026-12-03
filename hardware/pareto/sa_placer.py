@@ -238,7 +238,12 @@ class _FixedEnv:
     raw_bus_box: tuple[float, float, float, float]
 
 
-def _build_fixed_env(design: variants.DesignData, board_l: float, board_w: float) -> _FixedEnv:
+def _build_fixed_env(
+    design: variants.DesignData,
+    board_l: float,
+    board_w: float,
+    pinned_parts: dict[str, tuple[float, float, float, str]] | None = None,
+) -> _FixedEnv:
     spec = design.spec
     comps = design.components
     yc = board_w * 0.5
@@ -291,6 +296,17 @@ def _build_fixed_env(design: variants.DesignData, board_l: float, board_w: float
     ]
     raw_bus_box = (max(1.0, j1_via_x - 0.6), 0.30, min(board_l - 1.0, j2_via_x + 0.6), 2.35)
 
+    for ref_p, (px, py, prot, pside) in (pinned_parts or {}).items():
+        if ref_p in ("J1", "J2"):
+            continue
+        fixed_place[ref_p] = (px, py, prot, pside)
+        c_loc, _smd_loc, th_loc, _ = footprint_geom(comps[ref_p][1], comps[ref_p][2], prot, pside)
+        if pside == "F":
+            j12_raw_f.append(_shift_box(c_loc, px, py, 0.0))
+            j12_gap_f.append(_shift_box(c_loc, px, py, half_gap))
+        for tb in th_loc:
+            thru_both.append(_shift_box(tb, px, py, 0.35))
+
     return _FixedEnv(
         board_l=board_l,
         board_w=board_w,
@@ -325,7 +341,7 @@ def _prepare_parts_and_nets(
 
     mov_refs = [
         ref for ref, part in comps.items()
-        if ref not in ("J1", "J2") and ref not in tp_set and ref not in design.dnp and (part[3] or ref == "J_PROG")
+        if ref not in fenv.fixed_place and ref not in tp_set and ref not in design.dnp and (part[3] or ref == "J_PROG")
     ]
     # Order J3/J_PROG, K1/K2, U1, then largest area first
     def _sort_key(r: str) -> tuple[int, float, str]:
@@ -437,9 +453,9 @@ def _prepare_parts_and_nets(
             )
         )
 
-    # Fixed pin lookup for J1, J2
+    # Fixed pin lookup for J1, J2, and any caller-pinned parts
     fixed_pins: dict[tuple[str, str], tuple[float, float]] = {}
-    for fj in ("J1", "J2"):
+    for fj in fenv.fixed_place:
         fx, fy, frot, fs = fenv.fixed_place[fj]
         _, _, _, pxy = footprint_geom(comps[fj][1], comps[fj][2], frot, fs)
         for pnum, (dx, dy) in pxy.items():
@@ -636,12 +652,13 @@ def run_sa_single(
     esc_scale: float = 1.0,
     halo_scale: float = 1.0,
     init_mode: str = "random",
+    pinned_parts: dict[str, tuple[float, float, float, str]] | None = None,
 ) -> tuple[packer.PlacementResult, SAMetrics]:
     """Run one deterministic Simulated Annealing placement + strict legalization pass."""
     t_start_wall = time.monotonic()
     design = variants.build_variant(variant_name)
     spec = design.spec
-    fenv = _build_fixed_env(design, board_l, board_w)
+    fenv = _build_fixed_env(design, board_l, board_w, pinned_parts=pinned_parts)
     models, ref_to_idx, raw_nets, part_nets, prep_err = _prepare_parts_and_nets(design, fenv, halo_scale=halo_scale)
 
     if prep_err:

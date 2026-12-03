@@ -26,7 +26,7 @@ All numbers are locked to `../board.kicad_pcb` by [`sync_scad.py`](sync_scad.py)
 
 * **Flush RJ45 mouths (`CONSOLE` / `MOTOR`):** `15.60 × 12.75 mm` openings in both `1.20 mm` X end walls (`0.20 mm` radial gap + `1.20 mm` wall = `1.40 mm`, dead flush with `MJ56881` `-1.40 mm` overhang).
 * **Vertically aligned LED light pipes (`LED1` / `LED2`):** Two `2.40 mm` OD / `1.40 mm` ID chimney tubes starting above PCB `LED1` (`15.70, 12.25`) and `LED2` (`16.70, 9.00`) at `z = 6.00 mm` (`0.50 mm` above `K2` SSR) and converging coaxially (`~2.58°`) to vertically aligned top holes at **`X = 16.20` (`Y = 12.25` & `9.00`)**.
-* **Engraved labels:** `0.40 mm` deep `Quicksand Bold` (`"Treddy"`, `"CONSOLE"`, `"MOTOR"`, `"USB-C"`), keeping `0.80 mm` solid plastic behind every glyph.
+* **Engraved labels:** `0.40 mm` deep `Quicksand Bold` (`"Treddy"`, `"CONSOLE"`, `"MOTOR"`), keeping `0.80 mm` solid plastic behind every glyph.
 
 ## Recommended 3D Printing Settings
 

@@ -256,8 +256,6 @@ module lid_kicad() {
         mirror([0, 1, 0]) rotate([0, 0, -90]) text("CONSOLE", size = 2.0, halign = "center", valign = "bottom", font = txt_font);
       translate([board_l - 0.40, j2_yc, z_top - lab_depth]) linear_extrude(1)
         mirror([0, 1, 0]) rotate([0, 0, 90]) text("MOTOR", size = 2.0, halign = "center", valign = "bottom", font = txt_font);
-      translate([33.2, usb_xy[1], z_top - lab_depth]) linear_extrude(1)
-        mirror([0, 1, 0]) text("USB-C", size = 1.65, halign = "center", valign = "center", font = txt_font);
     }
   }
 }

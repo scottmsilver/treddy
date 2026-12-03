@@ -29,13 +29,14 @@ def _run_pcbnew(code: str) -> str:
 
 
 def test_prod_designs_pass_electrical_and_firmware_pin_audit():
-    """Both production QFN+SSR designs match KiCad's ESP32-S3 symbol and firmware pins.rs."""
+    """All three production QFN+SSR designs match KiCad's ESP32-S3 symbol and firmware pins.rs."""
     out = _run_pcbnew(
         f"""
 import json, sys
 sys.path.insert(0, {str(PARETO_DIR)!r})
 import build_pogo_real as bp
 import build_usbc_vert_real as bu
+import build_usbc_horiz_real as bh
 import qfn_s3_prod_common as qc
 
 sym = qc.parse_kicad_esp32s3_pins()
@@ -48,6 +49,9 @@ aud_pogo = qc.verify_qfn_s3_electrical_audit(pogo, has_usbc=False)
 usbc = bu.build_usbc_vert_prod_design()
 aud_usbc = qc.verify_qfn_s3_electrical_audit(usbc, has_usbc=True)
 
+horiz = bh.build_usbc_horiz_prod_design()
+aud_horiz = qc.verify_qfn_s3_electrical_audit(horiz, has_usbc=True)
+
 # Spot-check critical QFN-56 pin fixes & isolation
 assert sym["1"] == "LNA_IN" and ("U1", "1") in pogo.nets["RF_ANT"]
 assert sym["4"] == "CHIP_PU" and ("U1", "4") in pogo.nets["EN"]
@@ -55,8 +59,9 @@ assert sym["5"] == "GPIO0" and ("U1", "5") in pogo.nets["IO0"]
 assert sym["29"] == "VDD_SPI" and ("U1", "29") not in pogo.nets["+3V3"]
 assert ("U1", "29") in pogo.nets["VDD_SPI"]
 assert sym["46"] == "VDD3P3_CPU" and ("U1", "46") in pogo.nets["+3V3"]
-assert sym["25"] == "GPIO19/USB_D-" and ("U1", "25") in usbc.nets["USB_DN_MCU"]
-assert sym["26"] == "GPIO20/USB_D+" and ("U1", "26") in usbc.nets["USB_DP_MCU"]
+for u_des in (usbc, horiz):
+    assert sym["25"] == "GPIO19/USB_D-" and ("U1", "25") in u_des.nets["USB_DN_MCU"]
+    assert sym["26"] == "GPIO20/USB_D+" and ("U1", "26") in u_des.nets["USB_DP_MCU"]
 assert sym["49"] == "U0TXD" and ("U1", "49") in pogo.nets["U0TXD"]
 assert sym["50"] == "U0RXD" and ("U1", "50") in pogo.nets["U0RXD"]
 
@@ -65,18 +70,23 @@ for net_name in ("TREAD_OK_MCU", "RELAY_PULSE", "TX_ENABLE", "PIN3_RX", "ESP_TX"
     assert net_name in aud_pogo["firmware_gpio_matches"]
     assert aud_pogo["firmware_gpio_matches"][net_name]["gpio"] == fw[net_name]
 assert aud_usbc["firmware_gpio_matches"]["VBUS_PRESENT_N"]["gpio"] == fw["VBUS_PRESENT_N"]
+assert aud_horiz["firmware_gpio_matches"]["VBUS_PRESENT_N"]["gpio"] == fw["VBUS_PRESENT_N"]
 
 # RELAY_PULSE liveness charge pump gates K1 & K2 cathodes (never tied to GND)
-for d in (pogo, usbc):
+for d in (pogo, usbc, horiz):
     assert set(d.nets["SSR_RTN"]) == {{("Q3", "3"), ("K1", "2"), ("K2", "2")}}
     assert ("K1", "2") not in d.nets["GND"] and ("K2", "2") not in d.nets["GND"]
     assert d.components["C1"][3] == "C12891" and d.components["C6"][3] == "C96123"
 
-print(json.dumps({{"pogo": aud_pogo["buck_mlcc_bias"], "usbc": aud_usbc["buck_mlcc_bias"]}}))
+print(json.dumps({{
+    "pogo": aud_pogo["buck_mlcc_bias"],
+    "usbc": aud_usbc["buck_mlcc_bias"],
+    "horiz": aud_horiz["buck_mlcc_bias"],
+}}))
 """
     )
     bias = json.loads(out.strip().splitlines()[-1])
-    for key in ("pogo", "usbc"):
+    for key in ("pogo", "usbc", "horiz"):
         assert bias[key]["vin"]["nominal_uf"] >= 12.0
         assert bias[key]["cout"]["nominal_uf"] >= 20.0
         assert bias[key]["cout"]["worst_uf"] >= 10.0
@@ -87,6 +97,7 @@ print(json.dumps({{"pogo": aud_pogo["buck_mlcc_bias"], "usbc": aud_usbc["buck_ml
     [
         ("pogo_38x26_prod", "pogo_38x26_prod-gerbers.zip", False),
         ("usbc_vert_40x26_prod", "usbc_vert_40x26_prod-gerbers.zip", True),
+        ("usbc_horiz_52x26_prod", "usbc_horiz_52x26_prod-gerbers.zip", True),
     ],
 )
 def test_saved_prod_artifacts_drc_thermal_and_bom_valid(
@@ -143,3 +154,13 @@ def test_saved_prod_artifacts_drc_thermal_and_bom_valid(
     with cpl_csv.open(newline="", encoding="utf-8") as fh:
         cpl_refs = {row["Designator"].strip() for row in csv.DictReader(fh) if row["Designator"].strip()}
     assert bom_refs == cpl_refs
+
+
+def test_horiz_leds_are_horizontally_aligned():
+    """usbc_horiz_52x26_prod pins LED1 and LED2 in an aligned horizontal pair symmetric about X=26."""
+    place = json.loads((RESULTS_DIR / "usbc_horiz_52x26_prod" / "placement.json").read_text(encoding="utf-8"))["place"]
+    x1, y1, _, side1 = place["LED1"]
+    x2, y2, _, side2 = place["LED2"]
+    assert side1 == "F" and side2 == "F"
+    assert abs(y1 - y2) < 0.01
+    assert abs((x1 + x2) / 2.0 - 26.0) < 0.01

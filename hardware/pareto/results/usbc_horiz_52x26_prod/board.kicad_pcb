@@ -107,7 +107,7 @@
 				)
 			)
 		)
-		(property "Value" "ESP32-S3FN8"
+		(property "Value" "ESP32-S3FH4R2"
 			(at 0 4.83 270)
 			(layer "F.Fab")
 			(hide yes)
@@ -153,7 +153,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C2913196"
+		(property "LCSC" "C3013940"
 			(at 0 0 270)
 			(layer "F.Fab")
 			(hide yes)

@@ -1,5 +1,5 @@
 {
-  "checked_at_utc": "2026-12-03T03:52:38Z",
+  "checked_at_utc": "2026-12-03T04:49:53Z",
   "total_components": 95,
   "dnp_refs": [
     "C13",
@@ -80,7 +80,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 4081,
+      "stock": 4090,
       "price_tiers": [
         [
           1,
@@ -131,7 +131,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3285031,
+      "stock": 3283307,
       "price_tiers": [
         [
           1,
@@ -182,7 +182,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3245118,
+      "stock": 3243524,
       "price_tiers": [
         [
           1,
@@ -233,7 +233,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 437920,
+      "stock": 437685,
       "price_tiers": [
         [
           1,
@@ -285,7 +285,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 847475,
+      "stock": 847319,
       "price_tiers": [
         [
           1,
@@ -337,7 +337,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 137782,
+      "stock": 137802,
       "price_tiers": [
         [
           1,
@@ -388,7 +388,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 367227,
+      "stock": 367141,
       "price_tiers": [
         [
           1,
@@ -439,7 +439,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4081844,
+      "stock": 4081699,
       "price_tiers": [
         [
           1,
@@ -644,7 +644,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1092235,
+      "stock": 1088962,
       "price_tiers": [
         [
           1,
@@ -695,7 +695,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 7974432,
+      "stock": 7974339,
       "price_tiers": [
         [
           1,
@@ -746,7 +746,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 2070567,
+      "stock": 2068258,
       "price_tiers": [
         [
           1,
@@ -797,7 +797,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 8022118,
+      "stock": 8023990,
       "price_tiers": [
         [
           1,
@@ -849,7 +849,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1104429,
+      "stock": 1110950,
       "price_tiers": [
         [
           1,
@@ -901,7 +901,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 8071101,
+      "stock": 8063474,
       "price_tiers": [
         [
           1,
@@ -954,7 +954,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1803028,
+      "stock": 1802644,
       "price_tiers": [
         [
           1,
@@ -1006,7 +1006,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 10053169,
+      "stock": 10044423,
       "price_tiers": [
         [
           1,
@@ -1068,7 +1068,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 27165339,
+      "stock": 27175357,
       "price_tiers": [
         [
           1,
@@ -1119,7 +1119,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 784115,
+      "stock": 784123,
       "price_tiers": [
         [
           1,
@@ -1170,7 +1170,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1559600,
+      "stock": 1558614,
       "price_tiers": [
         [
           1,
@@ -1221,7 +1221,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4712816,
+      "stock": 4715102,
       "price_tiers": [
         [
           1,
@@ -1272,7 +1272,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 14193328,
+      "stock": 14187738,
       "price_tiers": [
         [
           1,
@@ -1324,7 +1324,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4425497,
+      "stock": 4421484,
       "price_tiers": [
         [
           1,
@@ -1375,7 +1375,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 2671277,
+      "stock": 2671470,
       "price_tiers": [
         [
           1,
@@ -1426,7 +1426,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 32163,
+      "stock": 32183,
       "price_tiers": [
         [
           1,
@@ -1513,55 +1513,55 @@
       "unit_price_q5": 0.0044
     },
     {
-      "lcsc": "C2913196",
+      "lcsc": "C3013940",
       "refs": [
         "U1"
       ],
-      "value": "ESP32-S3FN8",
+      "value": "ESP32-S3FH4R2",
       "footprint": "QFN-56-1EP_7x7mm_P0.4mm_EP5.6x5.6mm",
       "declared_class": "Extended",
-      "model": "ESP32-S3FN8",
+      "model": "ESP32-S3FH4R2",
       "brand": "Espressif Systems",
-      "package": "QFN-56-EP(7x7)",
-      "description": "Watchdog reset\u3001Software reset\u3001Built-in general-purpose timer\u3001Built-in temperature sensor\u3001Touch function\u3001True random number generator (TRNG)\u3001Storage encryption\u3001Infrared remote control QFN-56-EP(7x7) Microcontrollers (MCU/MPU/SOC) ROHS",
+      "package": "QFN-56(7x7)",
+      "description": "-104.5dBm -40\u2103~+85\u2103 2.4GHz 21dBm 340mA 3V~3.6V 88mA Bluetooth5.0 LX7 Chip UART\u3001SDIO\u3001SPI\u3001I2C\u3001JTAG QFN-56(7x7) WiFi Modules ROHS",
       "library_type": "expand",
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 2283,
+      "stock": 4748,
       "price_tiers": [
         [
           1,
           9,
-          3.2726
+          3.2955
         ],
         [
           10,
           29,
-          2.9219
+          2.8826
         ],
         [
           30,
           99,
-          2.7138
+          2.6728
         ],
         [
           100,
           499,
-          2.5401
+          2.391
         ],
         [
           500,
           999,
-          2.4237
+          2.2894
         ],
         [
           1000,
           -1,
-          2.3713
+          2.2451
         ]
       ],
-      "unit_price_q5": 3.2726
+      "unit_price_q5": 3.2955
     },
     {
       "lcsc": "C307331",
@@ -1589,7 +1589,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 18338688,
+      "stock": 18383426,
       "price_tiers": [
         [
           1,
@@ -1640,7 +1640,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 23636,
+      "stock": 23545,
       "price_tiers": [
         [
           1,
@@ -1691,7 +1691,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 8909,
+      "stock": 8917,
       "price_tiers": [
         [
           1,
@@ -1742,7 +1742,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 20739,
+      "stock": 20754,
       "price_tiers": [
         [
           1,
@@ -1793,7 +1793,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 584251,
+      "stock": 584256,
       "price_tiers": [
         [
           1,
@@ -1900,7 +1900,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 9717273,
+      "stock": 9707843,
       "price_tiers": [
         [
           1,
@@ -2104,7 +2104,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 78658,
+      "stock": 78738,
       "price_tiers": [
         [
           1,
@@ -2155,7 +2155,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 31641,
+      "stock": 31635,
       "price_tiers": [
         [
           1,
@@ -2206,7 +2206,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 575401,
+      "stock": 575139,
       "price_tiers": [
         [
           1,
@@ -2258,7 +2258,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4229511,
+      "stock": 4235863,
       "price_tiers": [
         [
           1,

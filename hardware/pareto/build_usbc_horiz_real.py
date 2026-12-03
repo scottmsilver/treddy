@@ -64,7 +64,7 @@ PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
     "C7435105": 270.0,   # GAQY221S SOP-4
     "C20917": 180.0,     # Q2 & Q3 AO3400A SOT-23
     "C47546": 180.0,     # D8 BAT54S SOT-23
-    "C2913196": 0.0,     # ESP32-S3FN8 QFN-56
+    "C3013940": 270.0,   # ESP32-S3FH4R2 QFN-56 (EasyEDA 0 deg is +90 deg CCW ahead of C2913196)
     "C191023": 0.0,      # 1N5819WS SOD-323
     "C726899": 0.0,      # SMF10A SOD-123F
     "C2290": 0.0,        # KT-0603W
@@ -132,6 +132,8 @@ def build_usbc_horiz_prod_design(
     # 1-2. Real Form-B / Form-A SOP-4 PhotoMOS relays
     _swap("K1", "GAQY414S", "Package_SO", "SOP-4_3.8x4.1mm_P2.54mm", "C19188667", "Extended", "Form-B NC PhotoMOS")
     _swap("K2", "GAQY221S", "Package_SO", "SOP-4_3.8x4.1mm_P2.54mm", "C7435105", "Extended", "Form-A NO PhotoMOS")
+    # Pin-compatible QFN-56 upgrade to ESP32-S3FH4R2 (4MB Quad Flash + 2MB Quad PSRAM)
+    _swap("U1", "ESP32-S3FH4R2", "Package_DFN_QFN", "QFN-56-1EP_7x7mm_P0.4mm_EP5.6x5.6mm", "C3013940", "Extended", "ESP32-S3FH4R2 QFN-56 4MB Flash 2MB PSRAM")
 
     # 3. Restore U6 74LVC2G08 hardware safety interlock + add 220R Basic 0402 LED limiting resistors
     pins_0402 = variants._pin_set("Resistor_SMD", "R_0402_1005Metric")
@@ -484,6 +486,7 @@ def _finalize_winner_board(winner: dict | None = None) -> dict:
     step_dst_dir = PROD_DIR / "3d"
     step_dst_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(TREDDY_I_STEP, step_dst_dir / "MJ56881-B011.step")
+    _sync_board_properties(board_path, design)
     _attach_j3_wrl(board_path)
 
     FAB_DIR.mkdir(parents=True, exist_ok=True)
@@ -717,6 +720,35 @@ def _write_type_c_31_m_12_wrl(wrl_path: Path) -> None:
 
     wrl_path.parent.mkdir(parents=True, exist_ok=True)
     wrl_path.write_text("".join(parts), encoding="utf-8")
+
+
+def _sync_board_properties(board_path: Path, design) -> None:
+    """Sync footprint Value and LCSC fields in ``board.kicad_pcb`` with ``design``."""
+    import pcbnew
+
+    board = pcbnew.LoadBoard(str(board_path))
+    changed = False
+    for fp in board.GetFootprints():
+        comp = design.components.get(fp.GetReference())
+        if comp is None:
+            continue
+        if fp.GetValue() != comp[0]:
+            fp.SetValue(comp[0])
+            changed = True
+        for fld in fp.GetFields():
+            if fld.GetName() == "LCSC" and fld.GetText() != comp[3]:
+                fld.SetText(comp[3])
+                changed = True
+    if changed:
+        pro_p = board_path.with_suffix(".kicad_pro")
+        dru_p = board_path.with_suffix(".kicad_dru")
+        pro_bak = pro_p.read_bytes() if pro_p.is_file() else None
+        dru_bak = dru_p.read_bytes() if dru_p.is_file() else None
+        pcbnew.SaveBoard(str(board_path), board)
+        if pro_bak is not None:
+            pro_p.write_bytes(pro_bak)
+        if dru_bak is not None:
+            dru_p.write_bytes(dru_bak)
 
 
 def _attach_j3_wrl(board_path: Path) -> None:

@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-03T13:50:50Z",
+  "generated_at_utc": "2026-12-03T17:10:27Z",
   "board_id": "usbc_horiz_52x26_prod",
   "mcu": {
     "ref": "U1",
@@ -17,11 +17,11 @@
     "lcsc": "C49318369"
   },
   "summary": {
-    "total_checks": 50,
-    "passed": 49,
-    "warnings": 1,
+    "total_checks": 56,
+    "passed": 56,
+    "warnings": 0,
     "failed": 0,
-    "overall_status": "PASS_WITH_WARNINGS"
+    "overall_status": "PASS"
   },
   "decks": {
     "1_buck_averaged": {
@@ -54,70 +54,70 @@
       },
       "checks": [
         {
-          "name": "ngspice startup_90pct_s",
+          "name": "ngspice output-network startup_90pct_s (averaged ramp)",
           "value": 0.004651,
           "unit": "",
           "limit": "unit=s, min=0.004, max=0.0055, abs_tolerance=1e-09, rel_tolerance=1e-05",
           "status": "PASS"
         },
         {
-          "name": "ngspice nominal_vout_before_step_v",
+          "name": "ngspice output-network nominal_vout_before_step_v (averaged ramp)",
           "value": 3.295,
           "unit": "",
           "limit": "unit=V, min=3.28, max=3.31, abs_tolerance=1e-06, rel_tolerance=1e-06",
           "status": "PASS"
         },
         {
-          "name": "ngspice worst_vout_step_min_v",
+          "name": "ngspice output-network worst_vout_step_min_v (averaged ramp)",
           "value": 3.2325,
           "unit": "",
           "limit": "unit=V, min=3.2, max=3.3, abs_tolerance=1e-06, rel_tolerance=1e-06",
           "status": "PASS"
         },
         {
-          "name": "ngspice worst_vout_recovery_max_v",
+          "name": "ngspice output-network worst_vout_recovery_max_v (averaged ramp)",
           "value": 3.2925,
           "unit": "",
           "limit": "unit=V, min=3.28, max=3.31, abs_tolerance=1e-06, rel_tolerance=1e-06",
           "status": "PASS"
         },
         {
-          "name": "ngspice worst_vin_step_min_v",
+          "name": "ngspice output-network worst_vin_step_min_v (averaged ramp)",
           "value": 6.864982,
           "unit": "",
           "limit": "unit=V, min=6.5, max=8.0, abs_tolerance=1e-06, rel_tolerance=1e-06",
           "status": "PASS"
         },
         {
-          "name": "ngspice worst_source_peak_a",
+          "name": "ngspice output-network worst_source_peak_a (averaged ramp)",
           "value": 0.448159,
           "unit": "",
           "limit": "unit=A, min=0.35, max=0.6, abs_tolerance=1e-05, rel_tolerance=1e-06",
           "status": "PASS"
         },
         {
-          "name": "ngspice worst_input_energy_j",
+          "name": "ngspice output-network worst_input_energy_j (averaged ramp)",
           "value": 0.012692,
           "unit": "",
           "limit": "unit=J, min=0.01, max=0.02, abs_tolerance=1e-07, rel_tolerance=1e-05",
           "status": "PASS"
         },
         {
-          "name": "ngspice worst_load_energy_j",
+          "name": "ngspice output-network worst_load_energy_j (averaged ramp)",
           "value": 0.005377,
           "unit": "",
           "limit": "unit=J, min=0.004, max=0.007, abs_tolerance=1e-07, rel_tolerance=1e-05",
           "status": "PASS"
         },
         {
-          "name": "ngspice nominal_input_energy_j",
+          "name": "ngspice output-network nominal_input_energy_j (averaged ramp)",
           "value": 0.012149,
           "unit": "",
           "limit": "unit=J, min=0.01, max=0.02, abs_tolerance=1e-07, rel_tolerance=1e-05",
           "status": "PASS"
         },
         {
-          "name": "ngspice nominal_load_energy_j",
+          "name": "ngspice output-network nominal_load_energy_j (averaged ramp)",
           "value": 0.0054,
           "unit": "",
           "limit": "unit=J, min=0.004, max=0.007, abs_tolerance=1e-07, rel_tolerance=1e-05",
@@ -186,8 +186,9 @@
         }
       },
       "supplemental": {
-        "z_d1_peak_r0p09_a": 15.0329,
+        "z_d1_peak_r0p09_a": 15.03291,
         "z_d1_i2t_r0p09_a2s": 0.0005529,
+        "z_d1_i2t_maxe_a2s": 0.0038734,
         "z_vin_peak_17vcap_v": 11.00906,
         "z_vin_peak_r0p50_v": 8.824716,
         "z_d3_peak_17vcap_a": 0.0015461
@@ -236,8 +237,8 @@
           "status": "PASS"
         },
         {
-          "name": "D1 SS34 worst single-event I2t",
-          "value": 0.000553,
+          "name": "D1 SS34 worst single-event I2t (10uH/C_rated, D3 fitted)",
+          "value": 0.003873,
           "unit": "A^2*s",
           "limit": "<= 26.56 A^2*s (from 80A 8.3ms IFSM)",
           "status": "PASS"
@@ -253,88 +254,88 @@
     },
     "3_photomos_ssr_liveness": {
       "measures": {
-        "nom_vg_steady": 2.687124,
-        "nom_if_k1_a": 0.0085221,
-        "nom_pickup_2ma_s": 0.0040556,
-        "nom_release_1ma_s": 0.0923216,
-        "nom_release_0p5ma_s": 0.0923263,
-        "nom_release_0p2ma_s": 0.092329,
-        "slow_release_1ma_s": 0.243525,
-        "slow_release_0p5ma_s": 0.2435277,
-        "slow_release_0p2ma_s": 0.2435294,
-        "cold_esp_vg_steady": 1.985971,
-        "cold_esp_if_k1_a": 0.0060888,
-        "cold_esp_pickup_3ma_s": 0.0157725,
-        "weak_stacked_vg_steady": 1.465176,
-        "weak_stacked_if_k1_a": -0.0,
-        "hotx_vg_steady": 1.652264,
-        "hotx_if_k1_a": 0.0060885,
-        "strong_if_k1_a": 0.0110452,
-        "stray_vg_peak_v": 0.4953524,
+        "nom_vg_steady": 2.085444,
+        "nom_if_k1_a": 0.0055514,
+        "nom_pickup_2ma_s": 0.0050234,
+        "nom_release_1ma_s": 0.0587044,
+        "nom_release_0p5ma_s": 0.0587083,
+        "nom_release_0p2ma_s": 0.0587125,
+        "slow_release_1ma_s": 0.1466657,
+        "slow_release_0p5ma_s": 0.1466759,
+        "slow_release_0p2ma_s": 0.1466846,
+        "cold_esp_vg_steady": 1.498523,
+        "cold_esp_if_k1_a": 0.0039174,
+        "cold_esp_pickup_3ma_s": 0.0157561,
+        "weak_stacked_vg_steady": 1.112013,
+        "weak_stacked_if_k1_a": 0.0039074,
+        "hotx_vg_steady": 1.168365,
+        "hotx_if_k1_a": 0.0039174,
+        "strong_if_k1_a": 0.0072683,
+        "stray_vg_peak_v": 0.2124175,
         "stray_if_peak_a": 0.0
       },
       "checks": [
         {
-          "name": "Nominal steady LED current (GAQY414S/GAQY221S)",
-          "value": 8.522092,
+          "name": "Nominal steady LED current (4 LEDs, 330R each)",
+          "value": 5.551426,
           "unit": "mA",
-          "limit": ">= 3.0 mA (max IFT) & <= 24 mA (74LVC2G08)",
+          "limit": ">= 3.0 mA (max IFT) & <= 12 mA (<= 24 mA/2)",
           "status": "PASS"
         },
         {
           "name": "Cold (-20C) realistic ESP32-S3 swing (2.9V/0.1V) steady LED current",
-          "value": 6.088788,
+          "value": 3.917404,
           "unit": "mA",
           "limit": ">= 3.0 mA (max IFT)",
           "status": "PASS"
         },
         {
           "name": "Cold (-20C) pickup to 3.0 mA (2.9V/0.1V swing)",
-          "value": 15.77249,
+          "value": 15.75611,
           "unit": "ms",
           "limit": "<= 30.0 ms (firmware precharge window)",
           "status": "PASS"
         },
         {
-          "name": "Cold stacked-4sigma (2.6V/0.4V + VT=1.585V) diagnostic LED current",
-          "value": -0.0,
+          "name": "Cold stacked-4sigma (2.6V/0.4V + VT=1.035V) steady LED current",
+          "value": 3.907417,
           "unit": "mA",
-          "limit": ">= 3.0 mA (known Rev E stacked corner limitation)",
-          "status": "WARN"
+          "limit": ">= 3.0 mA (Si2302CDS + 44nF hard gate)",
+          "status": "PASS"
         },
         {
           "name": "Hot-leakage (15uA) corner steady LED current",
-          "value": 6.08851,
+          "value": 3.917404,
           "unit": "mA",
           "limit": ">= 3.0 mA (max IFT)",
           "status": "PASS"
         },
         {
-          "name": "Strong corner peak LED current (3.6V)",
-          "value": 11.04525,
+          "name": "Strong corner peak LED current (3.6V, 2 LEDs/gate)",
+          "value": 14.53651,
           "unit": "mA",
-          "limit": "<= 24.0 mA (U6 max IOL) & <= 50 mA (LED abs max)",
+          "limit": "<= 24.0 mA (U6 max IOH per gate)",
           "status": "PASS"
         },
         {
           "name": "Nominal MCU hang release (to 0.5 mA typ dropout)",
-          "value": 92.32626,
+          "value": 58.70831,
           "unit": "ms",
-          "limit": "<= 200 ms (bounded hang release; TreddyI G6K was ~60-155 ms)",
+          "limit": "<= 200 ms (bounded hang release)",
           "status": "PASS"
         },
         {
-          "name": "Worst slow-corner hang release (hot 70C, VT=0.515V, C23+26.5%) to 0.5 mA",
-          "value": 243.5277,
+          "name": "Worst slow-corner hang release (hot 70C, VT=0.265V, C23+26.5%) to 0.5 mA",
+          "value": 146.6759,
           "unit": "ms",
-          "limit": "<= 250 ms (informational vs 200 ms G6K benchmark)",
+          "limit": "<= 200 ms (hard gate)",
           "status": "PASS"
         },
         {
           "name": "Single stray pulse Q3 gate peak (zero-bias C23=0.742u)",
-          "value": 0.495352,
+          "value": 0.212418,
           "unit": "V",
-          "limit": "< 0.515 V (lowest Q3 Vth @ 70C)",
+          "limit": "< 0.265 V (lowest Si2302CDS Vth @ 70C)",
           "status": "PASS"
         },
         {
@@ -354,7 +355,12 @@
         "pass_1k_max_voh": 3.041475,
         "tx_voh": 3.214508,
         "tx_rise_s": 1e-07,
-        "contend_i_a": 0.0169231
+        "contend_i_a": 0.0169231,
+        "bbm_fast_entry_s": 0.0023875,
+        "bbm_slow_entry_s": 0.0067125,
+        "bbm_exit_drop_s": 6e-07,
+        "bbm_q3_drop_v": 5e-06,
+        "bbm_q3_recov_delay_s": 0.0038382
       },
       "checks": [
         {
@@ -393,17 +399,52 @@
           "status": "PASS"
         },
         {
-          "name": "Brief K1/K2 contention current (R6=100R)",
+          "name": "Brief contention bound if forced (R6=100R)",
           "value": 16.92308,
           "unit": "mA",
           "limit": "<= 50.0 mA (safe inside U7/SSR limits)",
           "status": "PASS"
         },
         {
-          "name": "Hardware K1/K2 BBM interlock (U6.6 wired to RELAY_GATE)",
+          "name": "Hardware BBM entry delay (fast corner vs 0.50ms K1 T_off)",
+          "value": 2.387544,
+          "unit": "ms",
+          "limit": ">= 2.0 ms (> 0.5 ms K1 open => 0ms overlap)",
+          "status": "PASS"
+        },
+        {
+          "name": "Hardware BBM slow entry + K2 + 1ms qualify vs 10ms deadline",
+          "value": 7.862544,
+          "unit": "ms",
+          "limit": "< 10.0 ms (RELAY_FEEDBACK_DEADLINE_US)",
+          "status": "PASS"
+        },
+        {
+          "name": "Hardware BBM exit TX_GATE drop (D_BBM fast discharge)",
+          "value": 0.619096,
+          "unit": "us",
+          "limit": "< 20.0 us (< K1 close)",
+          "status": "PASS"
+        },
+        {
+          "name": "BBM Q_BBM reset voltage during Q3 SSR_RTN loss",
+          "value": 5e-06,
+          "unit": "V",
+          "limit": "< 0.15 V (discharged cleanly)",
+          "status": "PASS"
+        },
+        {
+          "name": "BBM Q_BBM recovery delay when Q3 restores w/ requests HIGH",
+          "value": 3.838235,
+          "unit": "ms",
+          "limit": ">= 2.0 ms (> 0.50 ms K1 open)",
+          "status": "PASS"
+        },
+        {
+          "name": "Dual-pole feedback + BBM_READY hardware netlist wired",
           "value": 1.0,
           "unit": "bool",
-          "limit": "== 1.0 (TX_GATE = TX_ENABLE & RELAY_GATE)",
+          "limit": "== 1.0",
           "status": "PASS"
         }
       ]
@@ -430,15 +471,16 @@
       "r33_hysteresis": {
         "uv_hyst_rise_v": 6.467557,
         "uv_hyst_fall_v": 6.000051,
+        "tread_vin0_max_v": 0.008227172,
         "uv_hyst_v": 0.4675
       },
       "vbus_present_ao3400a": {
-        "hotplug_worst_to_low_s": 4.082906e-06,
-        "hotplug_fast_to_low_s": 7.339268e-07,
-        "unplug_worst_indication_s": 0.00191177,
-        "unplug_nominal_indication_s": 0.00069677,
-        "unplug_fast_indication_s": 0.00050677,
-        "present_n_low_v": 0.001649175,
+        "hotplug_worst_to_low_s": 1.9015e-06,
+        "hotplug_fast_to_low_s": 5.149047e-07,
+        "unplug_worst_indication_s": 0.00240227,
+        "unplug_nominal_indication_s": 0.00124727,
+        "unplug_fast_indication_s": 0.0009972702,
+        "present_n_low_v": 1.649992e-05,
         "absent_n_high_v": 3.3,
         "gpio_unpowered_vmax_v": 0.0,
         "vbus_to_dead_rail_peak_a": 0.0
@@ -479,6 +521,13 @@
           "status": "PASS"
         },
         {
+          "name": "TPS3700 U4.5=+3V3 active TREAD_OK LOW at VIN=0V (no sub-POR float)",
+          "value": 0.008227,
+          "unit": "V",
+          "limit": "< 0.10 V (U4 biased from +3V3)",
+          "status": "PASS"
+        },
+        {
           "name": "TPS3700 OV rising window (255k/10k)",
           "value": 10.29996,
           "unit": "V (min)",
@@ -494,14 +543,14 @@
         },
         {
           "name": "AO3400A Q2 VBUS_PRESENT_N hot-plug assert (worst)",
-          "value": 4.082906,
+          "value": 1.9015,
           "unit": "us",
           "limit": "<= 100 us",
           "status": "PASS"
         },
         {
           "name": "AO3400A Q2 VBUS_PRESENT_N unplug release (worst VT=0.65V)",
-          "value": 1.91177,
+          "value": 2.40227,
           "unit": "ms",
           "limit": "<= 3.0 ms",
           "status": "PASS"
@@ -537,14 +586,6 @@
       ]
     }
   },
-  "warnings": [
-    {
-      "name": "Cold stacked-4sigma (2.6V/0.4V + VT=1.585V) diagnostic LED current",
-      "value": -0.0,
-      "unit": "mA",
-      "limit": ">= 3.0 mA (known Rev E stacked corner limitation)",
-      "status": "WARN"
-    }
-  ],
+  "warnings": [],
   "failures": []
 }

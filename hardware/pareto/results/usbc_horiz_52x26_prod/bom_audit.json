@@ -1,17 +1,120 @@
 {
-  "checked_at_utc": "2026-12-03T13:50:45Z",
-  "total_components": 97,
+  "checked_at_utc": "2026-12-03T17:10:22Z",
+  "total_components": 111,
   "dnp_refs": [
     "C13",
     "C14"
   ],
-  "assembled_parts": 84,
-  "unique_bom_lines": 46,
-  "extended_lines": 19,
+  "assembled_parts": 98,
+  "unique_bom_lines": 50,
+  "extended_lines": 21,
   "preferred_lines": 3,
-  "basic_lines": 24,
+  "basic_lines": 26,
   "errors": [],
   "parts": [
+    {
+      "lcsc": "C10425",
+      "refs": [
+        "U_BBM"
+      ],
+      "value": "SN74LVC1G17DCKR",
+      "footprint": "SOT-353_SC-70-5",
+      "declared_class": "Extended",
+      "model": "SN74LVC1G17DCKR",
+      "brand": "Texas Instruments",
+      "package": "SC-70-5",
+      "description": "-40\u2103~+85\u2103 1 1 1.65V~5.5V 10uA 32mA 32mA 4.6ns@3.3V,50pF 74LVC Power-off isolation Schmitt trigger Unidirectional SC-70-5 Buffers, Drivers, Receivers, Transceivers ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 16853,
+      "price_tiers": [
+        [
+          1,
+          49,
+          0.1084
+        ],
+        [
+          50,
+          149,
+          0.0864
+        ],
+        [
+          150,
+          499,
+          0.0753
+        ],
+        [
+          500,
+          2999,
+          0.0671
+        ],
+        [
+          3000,
+          5999,
+          0.0605
+        ],
+        [
+          6000,
+          -1,
+          0.0572
+        ]
+      ],
+      "unit_price_q5": 0.1084
+    },
+    {
+      "lcsc": "C10488",
+      "refs": [
+        "Q3",
+        "Q_BBM"
+      ],
+      "value": "Si2302CDS",
+      "footprint": "SOT-23",
+      "declared_class": "Extended",
+      "model": "Si2302CDS-T1-GE3",
+      "brand": "Vishay Intertech",
+      "package": "SOT-23",
+      "description": "1 N-channel 2.9A 20V 3.5nC@10V,4.5V 550mW 75m\u03a9@2.5V 850mV N-Channel SOT-23 MOSFETs ROHS",
+      "library_type": "expand",
+      "preferred": false,
+      "feeder_class": "Extended",
+      "est_feeder_fee_usd": 3.41,
+      "stock": 86823,
+      "price_tiers": [
+        [
+          1,
+          49,
+          0.0912
+        ],
+        [
+          50,
+          149,
+          0.074
+        ],
+        [
+          150,
+          499,
+          0.0651
+        ],
+        [
+          500,
+          2999,
+          0.0577
+        ],
+        [
+          3000,
+          5999,
+          0.0482
+        ],
+        [
+          6000,
+          -1,
+          0.0464
+        ]
+      ],
+      "unit_price_q5": 0.0912
+    },
     {
       "lcsc": "C113780",
       "refs": [
@@ -29,7 +132,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 154015,
+      "stock": 154047,
       "price_tiers": [
         [
           1,
@@ -80,40 +183,40 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 17970,
+      "stock": 18920,
       "price_tiers": [
         [
           1,
           99,
-          0.1157
+          0.1164
         ],
         [
           100,
           299,
-          0.0938
+          0.0941
         ],
         [
           300,
           1999,
-          0.0826
+          0.0831
         ],
         [
           2000,
           3999,
-          0.0744
+          0.0748
         ],
         [
           4000,
           9999,
-          0.0677
+          0.0681
         ],
         [
           10000,
           -1,
-          0.0645
+          0.0648
         ]
       ],
-      "unit_price_q5": 0.1157
+      "unit_price_q5": 0.1164
     },
     {
       "lcsc": "C12891",
@@ -131,7 +234,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3254358,
+      "stock": 3253659,
       "price_tiers": [
         [
           1,
@@ -182,7 +285,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3221014,
+      "stock": 3225144,
       "price_tiers": [
         [
           1,
@@ -220,9 +323,11 @@
     {
       "lcsc": "C1532",
       "refs": [
+        "C22",
+        "C22B",
         "C24"
       ],
-      "value": "22nF/50V X7R 0402",
+      "value": "22nF",
       "footprint": "C_0402_1005Metric",
       "declared_class": "Basic",
       "model": "0402B223K500NT",
@@ -233,7 +338,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 437535,
+      "stock": 440035,
       "price_tiers": [
         [
           1,
@@ -285,7 +390,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1706515,
+      "stock": 1705217,
       "price_tiers": [
         [
           1,
@@ -337,7 +442,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 137637,
+      "stock": 137567,
       "price_tiers": [
         [
           1,
@@ -388,7 +493,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 364428,
+      "stock": 369189,
       "price_tiers": [
         [
           1,
@@ -426,7 +531,8 @@
     {
       "lcsc": "C19188667",
       "refs": [
-        "K1"
+        "K1",
+        "K1B"
       ],
       "value": "GAQY414S",
       "footprint": "SOP-4_3.8x4.1mm_P2.54mm",
@@ -439,7 +545,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 1536,
+      "stock": 1496,
       "price_tiers": [
         [
           1,
@@ -477,8 +583,7 @@
     {
       "lcsc": "C20917",
       "refs": [
-        "Q2",
-        "Q3"
+        "Q2"
       ],
       "value": "AO3400A",
       "footprint": "SOT-23",
@@ -491,7 +596,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1087880,
+      "stock": 1089032,
       "price_tiers": [
         [
           1,
@@ -542,7 +647,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 7856345,
+      "stock": 7846125,
       "price_tiers": [
         [
           1,
@@ -593,7 +698,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 2041299,
+      "stock": 2040404,
       "price_tiers": [
         [
           1,
@@ -644,7 +749,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 8163104,
+      "stock": 8243412,
       "price_tiers": [
         [
           1,
@@ -695,7 +800,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 3000198,
+      "stock": 2997495,
       "price_tiers": [
         [
           1,
@@ -733,8 +838,7 @@
     {
       "lcsc": "C25091",
       "refs": [
-        "R_K1",
-        "R_K2"
+        "R35"
       ],
       "value": "220R",
       "footprint": "R_0402_1005Metric",
@@ -747,7 +851,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1110780,
+      "stock": 1099564,
       "price_tiers": [
         [
           1,
@@ -799,7 +903,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 7922065,
+      "stock": 7915615,
       "price_tiers": [
         [
           1,
@@ -835,10 +939,63 @@
       "unit_price_q5": 0.001
     },
     {
+      "lcsc": "C25104",
+      "refs": [
+        "R_K1",
+        "R_K1B",
+        "R_K2",
+        "R_K2B"
+      ],
+      "value": "330R",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF3300TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 330\u03a9 50V 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 1768720,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0011
+        ],
+        [
+          1000,
+          2999,
+          0.0009
+        ],
+        [
+          3000,
+          9999,
+          0.0008
+        ],
+        [
+          10000,
+          49999,
+          0.0007
+        ],
+        [
+          50000,
+          50199,
+          0.0005
+        ],
+        [
+          50200,
+          -1,
+          0.0005
+        ]
+      ],
+      "unit_price_q5": 0.0011
+    },
+    {
       "lcsc": "C25123",
       "refs": [
-        "R12",
-        "R35"
+        "R12"
       ],
       "value": "510R",
       "footprint": "R_0402_1005Metric",
@@ -851,7 +1008,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 2496338,
+      "stock": 2501172,
       "price_tiers": [
         [
           1,
@@ -889,8 +1046,7 @@
     {
       "lcsc": "C25741",
       "refs": [
-        "R22",
-        "R34"
+        "R22"
       ],
       "value": "100k",
       "footprint": "R_0402_1005Metric",
@@ -903,7 +1059,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 10107128,
+      "stock": 10091314,
       "price_tiers": [
         [
           1,
@@ -946,6 +1102,8 @@
         "R20",
         "R21",
         "R23",
+        "R25",
+        "R26",
         "R27",
         "R28",
         "R29",
@@ -965,7 +1123,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 26893020,
+      "stock": 26894996,
       "price_tiers": [
         [
           1,
@@ -1016,7 +1174,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 778988,
+      "stock": 778776,
       "price_tiers": [
         [
           1,
@@ -1067,7 +1225,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1534294,
+      "stock": 1534486,
       "price_tiers": [
         [
           1,
@@ -1118,7 +1276,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 4693936,
+      "stock": 4691124,
       "price_tiers": [
         [
           1,
@@ -1154,6 +1312,58 @@
       "unit_price_q5": 0.0017
     },
     {
+      "lcsc": "C25794",
+      "refs": [
+        "R34",
+        "R_BBM"
+      ],
+      "value": "51k",
+      "footprint": "R_0402_1005Metric",
+      "declared_class": "Basic",
+      "model": "0402WGF5102TCE",
+      "brand": "UNI-ROYAL(Uniroyal Elec)",
+      "package": "0402",
+      "description": "-55\u2103~+155\u2103 50V 51k\u03a9 62.5mW Thick Film Resistor \u00b11% \u00b1100ppm/\u2103 0402 Chip Resistor - Surface Mount ROHS",
+      "library_type": "base",
+      "preferred": false,
+      "feeder_class": "Basic",
+      "est_feeder_fee_usd": 0.0,
+      "stock": 1060516,
+      "price_tiers": [
+        [
+          1,
+          999,
+          0.0013
+        ],
+        [
+          1000,
+          2999,
+          0.001
+        ],
+        [
+          3000,
+          9999,
+          0.0009
+        ],
+        [
+          10000,
+          49999,
+          0.0008
+        ],
+        [
+          50000,
+          50199,
+          0.0007
+        ],
+        [
+          50200,
+          -1,
+          0.0007
+        ]
+      ],
+      "unit_price_q5": 0.0013
+    },
+    {
       "lcsc": "C25900",
       "refs": [
         "R32"
@@ -1169,7 +1379,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 14129964,
+      "stock": 14128198,
       "price_tiers": [
         [
           1,
@@ -1221,7 +1431,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 6382020,
+      "stock": 6381208,
       "price_tiers": [
         [
           1,
@@ -1272,7 +1482,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 2678794,
+      "stock": 2676996,
       "price_tiers": [
         [
           1,
@@ -1323,7 +1533,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 31963,
+      "stock": 31943,
       "price_tiers": [
         [
           1,
@@ -1374,7 +1584,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 61401,
+      "stock": 61381,
       "price_tiers": [
         [
           1,
@@ -1466,10 +1676,12 @@
         "C11",
         "C17",
         "C20",
-        "C22",
         "C4",
         "C5",
         "C9",
+        "C_BBM",
+        "C_BBM_VDD",
+        "C_U4",
         "C_VDDA",
         "C_VDDSPI1",
         "C_VDD_CPU",
@@ -1486,7 +1698,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 19610125,
+      "stock": 19630372,
       "price_tiers": [
         [
           1,
@@ -1537,7 +1749,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 23291,
+      "stock": 23199,
       "price_tiers": [
         [
           1,
@@ -1588,7 +1800,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 11910,
+      "stock": 11885,
       "price_tiers": [
         [
           1,
@@ -1639,7 +1851,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 20739,
+      "stock": 20744,
       "price_tiers": [
         [
           1,
@@ -1677,7 +1889,8 @@
     {
       "lcsc": "C47546",
       "refs": [
-        "D8"
+        "D8",
+        "D_BBM"
       ],
       "value": "BAT54S,215",
       "footprint": "SOT-23",
@@ -1690,7 +1903,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 583989,
+      "stock": 583900,
       "price_tiers": [
         [
           1,
@@ -1848,7 +2061,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 9630336,
+      "stock": 9622859,
       "price_tiers": [
         [
           1,
@@ -1899,40 +2112,40 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 33770,
+      "stock": 54710,
       "price_tiers": [
         [
           1,
           99,
-          0.0232
+          0.0228
         ],
         [
           100,
           299,
-          0.0181
+          0.0179
         ],
         [
           300,
           2999,
-          0.0153
+          0.0152
         ],
         [
           3000,
           5999,
-          0.0145
+          0.0143
         ],
         [
           6000,
           8999,
-          0.013
+          0.0129
         ],
         [
           9000,
           -1,
-          0.0123
+          0.0121
         ]
       ],
-      "unit_price_q5": 0.0232
+      "unit_price_q5": 0.0228
     },
     {
       "lcsc": "C7420784",
@@ -2039,7 +2252,8 @@
     {
       "lcsc": "C7435105",
       "refs": [
-        "K2"
+        "K2",
+        "K2B"
       ],
       "value": "GAQY221S",
       "footprint": "SOP-4_3.8x4.1mm_P2.54mm",
@@ -2103,7 +2317,7 @@
       "preferred": true,
       "feeder_class": "Preferred",
       "est_feeder_fee_usd": 0.0,
-      "stock": 78595,
+      "stock": 78585,
       "price_tiers": [
         [
           1,
@@ -2154,7 +2368,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 1915650,
+      "stock": 1914887,
       "price_tiers": [
         [
           1,
@@ -2256,7 +2470,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 617728,
+      "stock": 617083,
       "price_tiers": [
         [
           1,
@@ -2308,7 +2522,7 @@
       "preferred": false,
       "feeder_class": "Basic",
       "est_feeder_fee_usd": 0.0,
-      "stock": 6154480,
+      "stock": 6140703,
       "price_tiers": [
         [
           1,
@@ -2361,7 +2575,7 @@
       "preferred": false,
       "feeder_class": "Extended",
       "est_feeder_fee_usd": 3.41,
-      "stock": 25073,
+      "stock": 25012,
       "price_tiers": [
         [
           1,

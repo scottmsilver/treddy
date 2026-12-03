@@ -71,12 +71,21 @@ for net_name in ("TREAD_OK_MCU", "RELAY_PULSE", "TX_ENABLE", "PIN3_RX", "ESP_TX"
     assert aud_pogo["firmware_gpio_matches"][net_name]["gpio"] == fw[net_name]
 assert aud_usbc["firmware_gpio_matches"]["VBUS_PRESENT_N"]["gpio"] == fw["VBUS_PRESENT_N"]
 assert aud_horiz["firmware_gpio_matches"]["VBUS_PRESENT_N"]["gpio"] == fw["VBUS_PRESENT_N"]
+assert len(aud_horiz["firmware_gpio_matches"]) == 11
+for fb_net in ("K1_NC_FB", "K1_NO_FB"):
+    assert aud_horiz["firmware_gpio_matches"][fb_net]["gpio"] == fw[fb_net]
 
 # RELAY_PULSE liveness charge pump gates K1 & K2 cathodes (never tied to GND)
-for d in (pogo, usbc, horiz):
+for d in (pogo, usbc):
     assert set(d.nets["SSR_RTN"]) == {{("Q3", "3"), ("K1", "2"), ("K2", "2")}}
     assert ("K1", "2") not in d.nets["GND"] and ("K2", "2") not in d.nets["GND"]
     assert d.components["C1"][3] == "C12891" and d.components["C6"][3] == "C96123"
+assert set(horiz.nets["SSR_RTN"]) == {{("Q3", "3"), ("K1", "2"), ("K1B", "2"), ("K2", "2"), ("K2B", "2"), ("Q_BBM", "1")}}
+for kref in ("K1", "K1B", "K2", "K2B"):
+    assert (kref, "2") not in horiz.nets["GND"]
+assert ("U4", "5") in horiz.nets["+3V3"] and ("U4", "5") not in horiz.nets["VIN"]
+assert set(horiz.nets["BBM_READY"]) == {{("U_BBM", "4"), ("U6", "6")}}
+assert horiz.components["C1"][3] == "C12891" and horiz.components["C6"][3] == "C96123"
 
 print(json.dumps({{
     "pogo": aud_pogo["buck_mlcc_bias"],

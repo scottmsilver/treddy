@@ -2,8 +2,8 @@
 """Production-audited build, fab export, read-only JLCPCB quote, and 3D render
 for buttonless horizontal side-entry USB-C (``hardware/pareto/results/usbc_horiz_52x26_prod/``).
 
-Features `56.0 x 26.0 x 1.60 mm` 4L PCB, ``LED1`` and ``LED2`` pinned horizontally aligned on the
-top face (``Y=5.20 mm``, symmetric ``X=26.00 / 30.00 mm``), flush ``MJ56881`` RJ45 jacks, and
+Features `60.0 x 26.0 x 1.60 mm` 4L PCB, ``LED1`` and ``LED2`` pinned horizontally aligned on the
+top face (``Y=5.20 mm``, symmetric ``X=28.00 / 32.00 mm``), flush ``MJ56881`` RJ45 jacks, and
 flush side-entry ``TYPE-C-31-M-12`` (``C165948``) USB-C on the South edge.
 
 Does NOT modify ``variants.py``, ``sweep_summary.json``, or ``live_quotes.json``.
@@ -53,37 +53,37 @@ ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 BOM_HEADER = ["Comment", "Designator", "Footprint", "LCSC Part #", "JLC class", "Qty"]
 CPL_HEADER = ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"]
 
-# Horizontally aligned top status/power LEDs + complete 56x26 Opus 5.5 RF/XTAL/Buck/U1 macro-island
+# Horizontally aligned top status/power LEDs + complete 60x26 RF/XTAL/Buck/U1 macro-island
 PINNED_LEDS: dict[str, tuple[float, float, float, str]] = {
-    "LED1": (26.00, 5.20, 90.0, "F"),
-    "LED2": (30.00, 5.20, 90.0, "F"),
+    "LED1": (28.00, 5.20, 90.0, "F"),
+    "LED2": (32.00, 5.20, 90.0, "F"),
 }
 PINNED_PARTS: dict[str, tuple[float, float, float, str]] = {
     **PINNED_LEDS,
     "J1": (8.02, 13.00, 270.0, "F"),
-    "J2": (47.98, 13.00, 90.0, "F"),
+    "J2": (51.98, 13.00, 90.0, "F"),
     "J3": (20.50, 23.725, 0.0, "F"),
     "U3": (22.50, 16.05, 90.0, "F"),
     "R16": (20.00, 16.80, 270.0, "F"),
     "R15": (25.10, 16.80, 270.0, "F"),
-    "U1": (34.60, 13.10, 180.0, "F"),
+    "U1": (38.60, 13.10, 180.0, "F"),
     # U1 decoupling caps within <= 2.3 mm of exact QFN pins
-    "C_VDD_RF": (40.00, 14.95, 0.0, "F"),
-    "C10": (40.00, 13.70, 0.0, "F"),
-    "C_VDD_RTC": (36.80, 8.10, 0.0, "F"),
-    "C_VDDSPI1": (29.00, 10.50, 180.0, "F"),
-    "C_VDDSPI2": (29.00, 11.90, 180.0, "F"),
-    "C_VDD_CPU": (32.35, 18.35, 270.0, "F"),
-    "C_VDDA": (37.35, 17.90, 0.0, "F"),
+    "C_VDD_RF": (44.00, 14.95, 0.0, "F"),
+    "C10": (44.00, 13.70, 0.0, "F"),
+    "C_VDD_RTC": (40.80, 8.10, 0.0, "F"),
+    "C_VDDSPI1": (33.00, 10.50, 180.0, "F"),
+    "C_VDDSPI2": (33.00, 11.90, 180.0, "F"),
+    "C_VDD_CPU": (36.35, 18.35, 270.0, "F"),
+    "C_VDDA": (41.35, 17.90, 0.0, "F"),
     # 40 MHz XTAL island directly South of U1.53/54 (0 vias, clearing U1.49/50 U0TXD/U0RXD)
-    "X1": (35.30, 19.95, 180.0, "F"),
-    "C30": (37.50, 19.60, 270.0, "F"),
-    "C31": (35.08, 21.93, 0.0, "F"),
+    "X1": (39.30, 19.95, 180.0, "F"),
+    "C30": (41.50, 19.60, 270.0, "F"),
+    "C31": (39.08, 21.93, 0.0, "F"),
     # Straight F.Cu 50-ohm RF Pi-match -> SE-corner J4 (<= 11.5 mm, 0 vias)
-    "C_RF1": (40.10, 17.50, 0.0, "F"),
-    "L2": (40.60, 19.30, 270.0, "F"),
-    "C_RF2": (41.60, 21.85, 180.0, "F"),
-    "J4": (47.30, 24.35, 0.0, "F"),
+    "C_RF1": (44.10, 17.50, 0.0, "F"),
+    "L2": (44.60, 19.30, 270.0, "F"),
+    "C_RF2": (45.60, 21.85, 180.0, "F"),
+    "J4": (51.30, 24.35, 0.0, "F"),
     # Buck hot-loop + FB divider island strictly East of J1 SMD pads and West of U1
     "U2": (20.05, 12.20, 270.0, "F"),
     "L1": (16.40, 13.80, 270.0, "F"),
@@ -95,34 +95,54 @@ PINNED_PARTS: dict[str, tuple[float, float, float, str]] = {
     "R2": (22.75, 12.00, 0.0, "F"),
     "R1": (22.75, 13.20, 180.0, "F"),
 }
-RF_KEEPOUT_RECTS: list[tuple[float, float, float, float]] = [(45.00, 21.40, 56.00, 26.00)]
+RF_KEEPOUT_RECTS: list[tuple[float, float, float, float]] = [(49.00, 21.40, 60.00, 26.00)]
 SA_EXTRA_KEEPOUTS: list[tuple[float, float, float, float]] = RF_KEEPOUT_RECTS + [
-    (42.75, 21.40, 45.10, 26.00),
-    (38.80, 16.50, 42.80, 22.50),
+    (46.75, 21.40, 49.10, 26.00),
+    (42.80, 16.50, 46.80, 22.50),
+    # Keep movable parts out of the J3 -> U3/R15/R16 USB-C/VBUS preroute escape corridor
+    (17.60, 17.75, 24.45, 19.15),
 ]
-RF_FCU_NOTRACK_RECTS: list[tuple[float, float, float, float]] = [(46.60, 21.40, 56.00, 26.00)]
+RF_FCU_NOTRACK_RECTS: list[tuple[float, float, float, float]] = [(50.60, 21.40, 60.00, 26.00)]
 RF_MATCH_FCU_KO: list[tuple[float, float, float, float]] = [
     # Pin-free F.Cu keepout strips around C_RF1 / L2 / C_RF2 (Freerouting cancels keepouts enclosing SMD pin centers)
-    (38.95, 19.15, 42.75, 19.45),
-    (39.00, 17.95, 42.70, 18.45),
-    (39.00, 20.15, 42.70, 21.45),
-    (38.85, 17.90, 39.20, 22.50),
-    (42.45, 16.20, 42.80, 22.50),
-    (39.00, 22.25, 46.80, 22.65),
-    (41.00, 16.20, 42.75, 17.15),
+    (42.95, 19.15, 46.75, 19.45),
+    (43.00, 17.95, 46.70, 18.45),
+    (43.00, 20.15, 46.70, 21.45),
+    (42.85, 17.90, 43.20, 22.50),
+    (46.45, 16.20, 46.80, 22.50),
+    (43.00, 22.25, 50.80, 22.65),
+    (45.00, 16.20, 46.75, 17.15),
 ]
-TP_KEEPOUTS: list[tuple[float, float, float, float]] = [(30.00, 8.50, 39.20, 17.70)]
+TP_KEEPOUTS: list[tuple[float, float, float, float]] = [(34.00, 8.50, 43.20, 17.70)]
 
 PAIR_ATTRACTIONS: list[tuple[str, str, str, str, float]] = [
     ("U1", "4", "R13", "2", 8.0),
     ("U1", "20", "C8", "1", 6.0),
+    ("D1", "1", "D3", "1", 10.0),
+    ("U4", "5", "C_U4", "1", 10.0),
+    ("U6", "8", "C20", "1", 8.0),
+    ("U7", "5", "C21", "1", 8.0),
+    ("U_BBM", "5", "C_BBM_VDD", "1", 8.0),
+    ("U_BBM", "2", "C_BBM", "1", 8.0),
+    ("U_BBM", "2", "R_BBM", "2", 6.0),
+    ("U_BBM", "2", "D_BBM", "1", 6.0),
+    ("U_BBM", "2", "Q_BBM", "3", 6.0),
+    ("U6", "6", "U_BBM", "4", 8.0),
+    ("U6", "7", "R_K1", "1", 5.0),
+    ("U6", "7", "R_K1B", "1", 5.0),
+    ("U6", "3", "R_K2", "1", 5.0),
+    ("U6", "3", "R_K2B", "1", 5.0),
+    ("U6", "3", "U7", "1", 5.0),
+    ("C22", "1", "C22B", "1", 8.0),
 ]
 
 PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
     "C19188667": 90.0,   # GAQY414S SOP-4
     "C7435105": 270.0,   # GAQY221S SOP-4
-    "C20917": 180.0,     # Q2 & Q3 AO3400A SOT-23
-    "C47546": 180.0,     # D8 BAT54S SOT-23
+    "C20917": 180.0,     # Q2 AO3400A SOT-23
+    "C10488": 180.0,     # Q3 & Q_BBM Si2302CDS SOT-23 (verified on live JLC 2D preview)
+    "C10425": 180.0,     # U_BBM SN74LVC1G17DCKR SC-70-5 (verified on live JLC 2D preview: matches C88039)
+    "C47546": 180.0,     # D8 & D_BBM BAT54S SOT-23
     "C3013940": 270.0,   # ESP32-S3FH4R2 QFN-56 (EasyEDA 0 deg is +90 deg CCW ahead of C2913196)
     "C8678": 0.0,        # SS34 SMA Basic reverse-polarity Schottky (matches KiCad D_SMA)
     "C726899": 0.0,      # SMF10A SOD-123F
@@ -197,10 +217,14 @@ def build_usbc_horiz_prod_design(
     # Pin-compatible QFN-56 upgrade to ESP32-S3FH4R2 (4MB Quad Flash + 2MB Quad PSRAM)
     _swap("U1", "ESP32-S3FH4R2", "Package_DFN_QFN", "QFN-56-1EP_7x7mm_P0.4mm_EP5.6x5.6mm", "C3013940", "Extended", "ESP32-S3FH4R2 QFN-56 4MB Flash 2MB PSRAM")
 
-    # 3. Restore U6 74LVC2G08 hardware safety interlock + add 220R Basic 0402 LED limiting resistors
+    # 3. Restore U6 74LVC2G08 hardware safety interlock + add 330R Basic 0402 LED limiting resistors
     pins_0402 = variants._pin_set("Resistor_SMD", "R_0402_1005Metric")
-    comps["R_K1"] = ("220R", "Resistor_SMD", "R_0402_1005Metric", "C25091", "Basic", 0.002, "K1 LED limit", pins_0402)
-    comps["R_K2"] = ("220R", "Resistor_SMD", "R_0402_1005Metric", "C25091", "Basic", 0.002, "K2 LED limit", pins_0402)
+    pins_c0402 = variants._pin_set("Capacitor_SMD", "C_0402_1005Metric")
+    pins_sop4 = variants._pin_set("Package_SO", "SOP-4_3.8x4.1mm_P2.54mm")
+    pins_sot23 = variants._pin_set("Package_TO_SOT_SMD", "SOT-23")
+    pins_sc70_5 = variants._pin_set("Package_TO_SOT_SMD", "SOT-353_SC-70-5")
+    comps["R_K1"] = ("330R", "Resistor_SMD", "R_0402_1005Metric", "C25104", "Basic", 0.002, "K1 LED limit", pins_0402)
+    comps["R_K2"] = ("330R", "Resistor_SMD", "R_0402_1005Metric", "C25104", "Basic", 0.002, "K2 LED limit", pins_0402)
 
     nets["RELAY_CMD"] = [m for m in nets["RELAY_CMD"] if m != ("K1", "1")]
     nets.setdefault("RELAY_GATE", [])
@@ -264,13 +288,65 @@ def build_usbc_horiz_prod_design(
     _swap("C30", "12pF C0G", "Capacitor_SMD", "C_0402_1005Metric", "C1547", "Basic", "XTAL load cap 12pF C0G")
     _swap("C31", "12pF C0G", "Capacitor_SMD", "C_0402_1005Metric", "C1547", "Basic", "XTAL load cap 12pF C0G")
 
-    # Hardware break-before-make: U6 2B (pin 6) driven by RELAY_GATE instead of raw TREAD_OK
-    nets["TREAD_OK"] = [m for m in nets["TREAD_OK"] if m != ("U6", "6")]
-    if ("U6", "6") not in nets["RELAY_GATE"]:
-        nets["RELAY_GATE"].append(("U6", "6"))
+    # B1: True dual-pole dry-contact relay feedback via auxiliary K1B (GAQY414S) & K2B (GAQY221S) -> GPIO4/GPIO5
+    comps["K1B"] = ("GAQY414S", "Package_SO", "SOP-4_3.8x4.1mm_P2.54mm", "C19188667", "Extended", 0.55, "Form-B NC PhotoMOS feedback", pins_sop4)
+    comps["K2B"] = ("GAQY221S", "Package_SO", "SOP-4_3.8x4.1mm_P2.54mm", "C7435105", "Extended", 0.45, "Form-A NO PhotoMOS feedback", pins_sop4)
+    comps["R_K1B"] = ("330R", "Resistor_SMD", "R_0402_1005Metric", "C25104", "Basic", 0.002, "K1B feedback LED limit", pins_0402)
+    comps["R_K2B"] = ("330R", "Resistor_SMD", "R_0402_1005Metric", "C25104", "Basic", 0.002, "K2B feedback LED limit", pins_0402)
+    comps["R25"] = ("10k", "Resistor_SMD", "R_0402_1005Metric", "C25744", "Basic", 0.002, "K1_NC_FB pull-up", pins_0402)
+    comps["R26"] = ("10k", "Resistor_SMD", "R_0402_1005Metric", "C25744", "Basic", 0.002, "K1_NO_FB pull-up", pins_0402)
 
-    # Note: K1 (GAQY414S) and K2 (GAQY221S) are SPST single-pole PhotoMOS SSRs (no dry Pole-B armature contact),
-    # so U1.9 (GPIO4 / K1_NC_FB) and U1.10 (GPIO5 / K1_NO_FB) remain deliberately unpopulated (nc).
+    nets["RELAY_GATE"].append(("R_K1B", "1"))
+    nets["K1B_LED_A"] = [("R_K1B", "2"), ("K1B", "1")]
+    nets["TX_GATE"].append(("R_K2B", "1"))
+    nets["K2B_LED_A"] = [("R_K2B", "2"), ("K2B", "1")]
+    nc[:] = [m for m in nc if m not in {("U1", "9"), ("U1", "10")}]
+    nets["K1_NC_FB"] = [("U1", "9"), ("R25", "2"), ("K1B", "3")]
+    nets["K1_NO_FB"] = [("U1", "10"), ("R26", "2"), ("K2B", "3")]
+    for m in (("R25", "1"), ("R26", "1")):
+        nets["+3V3"].append(m)
+    for m in (("K1B", "4"), ("K2B", "4")):
+        nets["GND"].append(m)
+
+    # B2: True hardware break-before-make delay stage (~4.5 ms entry + Q3 SSR_RTN recovery guard, < 5 us exit)
+    comps["R_BBM"] = ("51k", "Resistor_SMD", "R_0402_1005Metric", "C25794", "Basic", 0.002, "BBM delay resistor", pins_0402)
+    comps["C_BBM"] = ("100nF", "Capacitor_SMD", "C_0402_1005Metric", "C307331", "Basic", 0.01, "BBM delay capacitor", pins_c0402)
+    comps["D_BBM"] = ("BAT54S,215", "Package_TO_SOT_SMD", "SOT-23", "C47546", "Extended", 0.02, "BBM fast-discharge Schottky", pins_sot23)
+    comps["Q_BBM"] = ("Si2302CDS", "Package_TO_SOT_SMD", "SOT-23", "C10488", "Extended", 0.09, "BBM SSR_RTN collapse reset NFET", pins_sot23)
+    comps["U_BBM"] = ("SN74LVC1G17DCKR", "Package_TO_SOT_SMD", "SOT-353_SC-70-5", "C10425", "Extended", 0.11, "BBM Schmitt-trigger buffer", pins_sc70_5)
+    comps["C_BBM_VDD"] = ("100nF", "Capacitor_SMD", "C_0402_1005Metric", "C307331", "Basic", 0.01, "U_BBM local decoupling", pins_c0402)
+
+    nets["TREAD_OK"] = [m for m in nets["TREAD_OK"] if m != ("U6", "6")]
+    nets["RELAY_GATE"] = [m for m in nets["RELAY_GATE"] if m != ("U6", "6")]
+    nets["RELAY_GATE"].extend([("R_BBM", "1"), ("D_BBM", "3")])
+    nets["BBM_RC"] = [("R_BBM", "2"), ("D_BBM", "1"), ("C_BBM", "1"), ("Q_BBM", "3"), ("U_BBM", "2")]
+    nets["BBM_READY"] = [("U_BBM", "4"), ("U6", "6")]
+    nets["+3V3"].extend([("D_BBM", "2"), ("U_BBM", "5"), ("C_BBM_VDD", "1")])
+    nets["GND"].extend([("Q_BBM", "2"), ("C_BBM", "2"), ("U_BBM", "3"), ("C_BBM_VDD", "2")])
+    nc.append(("U_BBM", "1"))
+    nets["SSR_RTN"] = [("Q3", "3"), ("K1", "2"), ("K1B", "2"), ("K2", "2"), ("K2B", "2"), ("Q_BBM", "1")]
+
+    # H1: Power U4 (TPS3700DDCR) from +3V3 with local C_U4 instead of VIN (eliminates sub-POR TREAD_OK float)
+    nets["VIN"] = [m for m in nets["VIN"] if m != ("U4", "5")]
+    comps["C_U4"] = ("100nF", "Capacitor_SMD", "C_0402_1005Metric", "C307331", "Basic", 0.01, "U4 +3V3 local decoupling", pins_c0402)
+    nets["+3V3"].extend([("U4", "5"), ("C_U4", "1")])
+    nets["GND"].append(("C_U4", "2"))
+
+    # H2: Zero-WARN liveness charge pump margin (Si2302CDS Q3 + 220R R35 + 2x22nF C22/C22B + 51k R34)
+    _swap("Q3", "Si2302CDS", "Package_TO_SOT_SMD", "SOT-23", "C10488", "Extended", "Relay liveness low-Vth NFET switch")
+    _swap("R35", "220R", "Resistor_SMD", "R_0402_1005Metric", "C25091", "Basic", "Relay liveness charge-pump limit")
+    _swap("R34", "51k", "Resistor_SMD", "R_0402_1005Metric", "C25794", "Basic", "Q3 gate bleed resistor")
+    _swap("C22", "22nF", "Capacitor_SMD", "C_0402_1005Metric", "C1532", "Basic", "Relay liveness pump coupling A")
+    comps["C22B"] = ("22nF", "Capacitor_SMD", "C_0402_1005Metric", "C1532", "Basic", 0.005, "Relay liveness pump coupling B", pins_c0402)
+    nets["PUMP_IN"].append(("C22B", "1"))
+    nets["PUMP_AC"].append(("C22B", "2"))
+
+    for ref in ("K1B", "K2B", "R_K1B", "R_K2B", "R25", "R26", "R_BBM", "C_BBM", "D_BBM", "Q_BBM", "U_BBM", "C_BBM_VDD", "C22B"):
+        if ref not in clusters["W-RLY"]:
+            clusters["W-RLY"].append(ref)
+    clusters.setdefault("EAST", [])
+    if "C_U4" not in clusters["EAST"]:
+        clusters["EAST"].append("C_U4")
 
     # Recovery test pads EN (TP14) and IO0 BOOT (TP15) on B.Cu outside U1 shadow
     tp_fp = comps["TP1"][2]
@@ -526,8 +602,8 @@ def _search_prod_board(
             sa_placer.save_placement(pl, out_dir / "placement.json")
             return final_res
 
-        # Stage-2 polish with passes=22, timeout=260, max_attempts=2 on top 3 ranked candidates
-        for ci, _sr in screen_outs[: min(3, len(screen_outs))]:
+        # Stage-2 polish with passes=35, timeout=360, threads=4, max_attempts=2 on top 4 ranked candidates
+        for ci, _sr in screen_outs[: min(4, len(screen_outs))]:
             pl, _ = diverse[ci]
             print(f"  [Stage-2 polish] trying cand {ci}...", flush=True)
             r = asdict(
@@ -536,9 +612,9 @@ def _search_prod_board(
                     board_l,
                     board_w,
                     out_dir=out_dir,
-                    passes=22,
-                    timeout=260,
-                    threads=2,
+                    passes=35,
+                    timeout=360,
+                    threads=4,
                     place_res=pl,
                     max_attempts=2,
                     rf_keepout_rects=RF_KEEPOUT_RECTS,
@@ -564,10 +640,10 @@ def _search_prod_board(
 
 
 def build_and_verify() -> dict:
-    """Place, route, DRC-verify, thermal-verify, and export fab for 56.0 x 26.0 mm production board."""
-    res = _search_prod_board(56.0, 26.0, False, PROD_DIR, restarts=32, steps=22000, top_k=10)
+    """Place, route, DRC-verify, thermal-verify, and export fab for 60.0 x 26.0 mm production board."""
+    res = _search_prod_board(60.0, 26.0, False, PROD_DIR, restarts=36, steps=32000, top_k=10)
     if res.get("status") != "PASS":
-        raise RuntimeError(f"56.0 x 26.0 mm placement/routing failed: {res.get('status')}")
+        raise RuntimeError(f"60.0 x 26.0 mm placement/routing failed: {res.get('status')}")
     _finalize_winner_board(res)
     return res
 
@@ -1127,6 +1203,7 @@ async def _run_live_quote_async() -> dict:
             result["assembly_page_charges"] = ep.charges_block(await jq.body_text(page))
             print(f"[quote] Selected: PCBA={result['pcba_type_selected']} Side={result['assembly_side_selected']}", flush=True)
 
+            await page.wait_for_timeout(3000)
             await ep.go_to_bom_upload_and_process(page, result, bom_up, cpl_up)
             lcsc_map = jq.bom_lcsc_by_reference(bom_up.data)
             for _ in range(55):
@@ -1135,6 +1212,11 @@ async def _run_live_quote_async() -> dict:
                     cells = await r.evaluate("r => [...r.querySelectorAll('td')].map(c => c.innerText.trim().replace(/\\s+/g, ' '))")
                     info = ep.bom_row_info(cells)
                     if info:
+                        for c_txt in cells[:2]:
+                            c_refs = [x.strip() for x in c_txt.split(",") if x.strip()]
+                            if c_refs and all(x in lcsc_map for x in c_refs):
+                                info["refs"] = c_refs
+                                break
                         cand = (r, info)
                         break
                 if cand is None:

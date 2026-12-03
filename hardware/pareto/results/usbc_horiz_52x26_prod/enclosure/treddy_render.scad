@@ -23,12 +23,14 @@ module board_and_parts() {
     color([0.85, 0.86, 0.88]) { jack_at(jack_front + 6.475, -90); jack_at(board_l - jack_front - 6.475, 90); }
     // Flush TYPE-C-31-M-12 horizontal receptacle (8.94 x 7.35 x 3.26 mm, R1.25)
     color([0.82, 0.84, 0.88]) horiz_pill_y(usb_xc, usb_zc, 8.94, j3_h, 1.25, usb_mouth_y - 7.35, 7.35);
-    // U1 ESP32-S3FN8 QFN-56
-    bx(25.95, 9.45, zbt, 34.05, 17.55, zbt + 1.0, [0.15, 0.16, 0.18]);
-    // J4 ceramic chip antenna + dual SSRs K1/K2
-    bx(22.73, 12.13, zbt, 25.07, 16.07, zbt + 1.2, [0.85, 0.82, 0.72]);
-    bx(15.60, 0.32, zbt, 23.10, 4.97, zbt + 2.3, [0.16, 0.16, 0.19]);
-    bx(16.05, 6.88, zbt, 23.55, 11.52, zbt + 2.3, [0.16, 0.16, 0.19]);
+    // U1 ESP32-S3FH4R2 QFN-56
+    bx(34.55, 9.05, zbt, 42.65, 17.15, zbt + 1.0, [0.15, 0.16, 0.18]);
+    // J4 ceramic chip antenna + dual-pole SSRs K1/K1B/K2/K2B
+    bx(49.70, 23.55, zbt, 52.90, 25.15, zbt + 1.2, [0.85, 0.82, 0.72]);
+    bx(30.09, 20.68, zbt, 37.60, 25.32, zbt + 2.3, [0.16, 0.16, 0.19]);
+    bx(45.30, 0.32, zbt, 52.80, 4.97, zbt + 2.3, [0.16, 0.16, 0.19]);
+    bx(11.68, 0.34, zbt, 16.32, 7.85, zbt + 2.3, [0.16, 0.16, 0.19]);
+    bx(34.92, 0.32, zbt, 39.58, 7.83, zbt + 2.3, [0.16, 0.16, 0.19]);
     // Aligned status/power LEDs
     for (p = [led1, led2]) bx(p[0] - 0.5, p[1] - 0.8, zbt, p[0] + 0.5, p[1] + 0.8, zbt + 0.6, [0.95, 0.35, 0.2]);
   }

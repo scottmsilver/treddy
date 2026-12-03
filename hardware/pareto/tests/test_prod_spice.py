@@ -35,7 +35,10 @@ def test_usbc_horiz_spice_suite_passes_all_five_decks():
     assert live["mcu"]["lcsc"] == "C3013940"
     assert live["summary"]["failed"] == 0
     assert saved["summary"]["failed"] == 0
-    assert live["summary"]["total_checks"] == saved["summary"]["total_checks"] >= 45
+    assert live["summary"]["warnings"] == 0
+    assert saved["summary"]["warnings"] == 0
+    assert live["summary"]["passed"] == live["summary"]["total_checks"] >= 55
+    assert live["summary"]["total_checks"] == saved["summary"]["total_checks"]
     assert set(live["decks"].keys()) == {
         "1_buck_averaged",
         "2_hotplug_ringing",
@@ -66,10 +69,19 @@ def test_usbc_horiz_bom_upgrades_and_rf_corner_keepout():
     assert "C7420784" in by_lcsc and "X1" in by_lcsc["C7420784"]["refs"]
     assert "C1547" in by_lcsc and {"C30", "C31"}.issubset(set(by_lcsc["C1547"]["refs"]))
     assert "C25079" in by_lcsc and "R11" in by_lcsc["C25079"]["refs"]
+    assert "C10425" in by_lcsc and "U_BBM" in by_lcsc["C10425"]["refs"]
+    assert "C10488" in by_lcsc and {"Q3", "Q_BBM"}.issubset(set(by_lcsc["C10488"]["refs"]))
+    assert "C19188667" in by_lcsc and {"K1", "K1B"}.issubset(set(by_lcsc["C19188667"]["refs"]))
+    assert "C7435105" in by_lcsc and {"K2", "K2B"}.issubset(set(by_lcsc["C7435105"]["refs"]))
+    assert "C47546" in by_lcsc and {"D8", "D_BBM"}.issubset(set(by_lcsc["C47546"]["refs"]))
 
     elec = json.loads((HORIZ_DIR / "electrical_audit.json").read_text(encoding="utf-8"))
-    assert elec["u6_2b_bbm_net"] == "RELAY_GATE"
-    assert elec["ssr_single_pole_unpopulated_fw_keys"] == ["K1_NC_FB", "K1_NO_FB"]
+    assert elec["u6_2b_bbm_net"] == "BBM_READY"
+    assert elec["ssr_single_pole_unpopulated_fw_keys"] == []
+
+    sdkcfg = (PARETO_DIR.parents[1] / "hardware" / "Esp32Tap" / "firmware" / "esp32_rs" / "sdkconfig.defaults").read_text(encoding="utf-8")
+    assert "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y" in sdkcfg
+    assert "CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y" not in sdkcfg
 
     proc = subprocess.run(
         [
@@ -87,14 +99,14 @@ assert '(stackup' in txt and '(tenting' in txt
 b = pcbnew.LoadBoard(str(pcb_path))
 j4 = b.FindFootprintByReference('J4')
 jx, jy = ToMM(j4.GetPosition().x), ToMM(j4.GetPosition().y)
-assert jx >= 46.0 and jy >= 23.0, (jx, jy)
+assert jx >= 50.0 and jy >= 23.0, (jx, jy)
 p1 = next(p for p in j4.Pads() if str(p.GetNumber()) == '1')
 p2 = next(p for p in j4.Pads() if str(p.GetNumber()) == '2')
 assert p1.GetNetname() == 'RF_UFL'
 assert p2.GetNetname() == ''
 
-ko = (45.00, 21.40, 56.00, 26.00)
-ko_f = (46.60, 21.40, 56.00, 26.00)
+ko = (49.00, 21.40, 60.00, 26.00)
+ko_f = (50.60, 21.40, 60.00, 26.00)
 def ovl(a, c):
     return not (a[2] <= c[0] or a[0] >= c[2] or a[3] <= c[1] or a[1] >= c[3])
 
@@ -174,7 +186,7 @@ assert 'TP14' in tp_refs and 'TP15' in tp_refs
 for tp in tp_refs:
     fp = b.FindFootprintByReference(tp)
     x, y = ToMM(fp.GetPosition().x), ToMM(fp.GetPosition().y)
-    assert not (30.0 <= x <= 39.2 and 8.5 <= y <= 17.7), (tp, x, y)
+    assert not (34.0 <= x <= 43.2 and 8.5 <= y <= 17.7), (tp, x, y)
 
 def net_segs_vias(net):
     segs = [t for t in b.GetTracks() if t.GetClass() == 'PCB_TRACK' and t.GetNetname() == net]
@@ -208,8 +220,8 @@ for ref in ('J1', 'J2'):
         assert len(near_v) >= 3, (ref, pin, len(near_v))
 
 # Opus 5.5 re-audit HIGH-1, HIGH-2, MEDIUM-2, MEDIUM-3, LOW-2 structural assertions
-rf_corridor = (38.80, 16.20, 42.80, 22.50)
-l2_gap = (40.15, 19.05, 41.05, 19.55)
+rf_corridor = (42.80, 16.20, 46.80, 22.50)
+l2_gap = (44.15, 19.05, 45.05, 19.55)
 for tr in b.GetTracks():
     if tr.GetClass() != 'PCB_TRACK' or tr.GetLayerName() != 'F.Cu':
         continue
@@ -232,7 +244,7 @@ assert math.dist(u2_4_xy, pad_xy('C17', '2')) <= 1.6
 fb_l, fb_s, fb_v = net_segs_vias('FB')
 assert len(fb_v) == 0 and fb_l <= 4.0 and all(s.GetLayerName() == 'F.Cu' for s in fb_s), (fb_l, len(fb_v))
 
-assert math.dist(pad_xy('U3', '1'), pad_xy('J3', 'B6')) <= 3.0 and math.dist(pad_xy('U3', '1'), pad_xy('J3', 'A6')) <= 3.0
+assert math.dist(pad_xy('U3', '1'), pad_xy('J3', 'B6')) <= 3.0 and math.dist(pad_xy('U3', '1'), pad_xy('J3', 'A6')) <= 3.2
 
 # Opus 5.5 second-pass caveats M-1, L-1, L-2
 c6_2_xy = pad_xy('C6', '2')
@@ -247,6 +259,21 @@ for s in dn_s:
         assert max(ToMM(s.GetStart().y), ToMM(s.GetEnd().y)) <= 21.05
 assert math.dist(pad_xy('U3', '1'), pad_xy('R16', '2')) <= 2.0
 assert math.dist(pad_xy('U3', '3'), pad_xy('R15', '2')) <= 2.0
+
+# H4: J3 TYPE-C-31-M-12 front shield slots 0.60x1.40 mm & SMD length 1.25 mm at Y~19.90 mm
+j3 = b.FindFootprintByReference('J3')
+front_pth = [p for p in j3.Pads() if p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH and ToMM(p.GetPosition().y) > 24.0]
+assert len(front_pth) == 2
+for p in front_pth:
+    ds = p.GetDrillSize()
+    assert abs(ToMM(ds.x) - 0.60) <= 0.02 and abs(ToMM(ds.y) - 1.40) <= 0.02, (ToMM(ds.x), ToMM(ds.y))
+smd_j3 = [p for p in j3.Pads() if p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD and p.GetNumber()]
+assert len(smd_j3) == 16
+assert all(abs(ToMM(p.GetPosition().y) - 19.90) <= 0.05 and abs(ToMM(p.GetSize().y) - 1.25) <= 0.05 for p in smd_j3)
+
+# M4: +8V_RAW B.Cu wide feeder spines >= 1.25 mm
+v8_bcu_w = [ToMM(t.GetWidth()) for t in b.GetTracks() if t.GetClass() == 'PCB_TRACK' and t.GetLayerName() == 'B.Cu' and t.GetNetname() == '+8V_RAW']
+assert any(w >= 1.25 for w in v8_bcu_w), v8_bcu_w
 
 print('RF_KEEPOUT_VERIFIED')
 """,

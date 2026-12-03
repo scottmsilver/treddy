@@ -11,7 +11,7 @@ PARETO_DIR = Path(__file__).resolve().parents[1]
 PCBNEW_PY = "/usr/bin/python3"
 EXPECTED_OUTER_L = {
     "usbc_vert_40x26_prod": 54.80,
-    "usbc_horiz_52x26_prod": 58.80,
+    "usbc_horiz_52x26_prod": 62.80,
 }
 
 

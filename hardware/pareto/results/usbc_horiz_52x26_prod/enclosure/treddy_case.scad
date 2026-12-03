@@ -17,7 +17,7 @@ part = "both";   // "base" | "lid" | "lid_print" | "both" | "none"
 labels = true;   // false = skip all text (the validator's fit probes do)
 
 /* ----------------------------- board (from the PCB) ------------------- */
-board_l = 56.0;
+board_l = 60.0;
 board_w = 26.0;
 board_t = 1.60;
 j1_yc   = 13.00;  // J1 (CONSOLE) mouth centre Y, jack open off X=0
@@ -27,8 +27,8 @@ jack_h  = 12.5;
 usb_xc  = 20.50;      // J3 (TYPE-C-31-M-12) horizontal centre X along South edge
 usb_mouth_y = 27.37;  // J3 F.Fab mouth face Y (flush with outer South wall yi1 + wall_y1)
 j3_h    = 3.26;       // J3 horizontal metal shell height above F.Cu
-led1    = [26.00, 5.20];
-led2    = [30.00, 5.20];
+led1    = [28.00, 5.20];
+led2    = [32.00, 5.20];
 
 /* ----------------------------- enclosure ------------------------------ */
 gap      = 0.2;             // PCB-to-inner-wall clearance
@@ -77,8 +77,8 @@ usb_ox    = usb_xc;
 
 // Board retention (re-derived from board.kicad_pcb by sync_scad.py)
 ledge_in = 0.7;
-ledges = [["y0", 0.6, 12.6], ["y0", 22.0, 34.0], ["y0", 43.4, 55.4], ["y1", 1.2, 14.2], ["y1", 34.2, 47.2], ["x0", 6.5, 19.5], ["x1", 6.5, 19.5]];
-feet   = [["y0", 7.6, 20.6], ["y0", 37.5, 50.5], ["y1", 0.6, 7.2], ["y1", 30.8, 43.8], ["y1", 49.9, 55.4]];
+ledges = [["y0", 0.6, 12.6], ["y0", 24.0, 36.0], ["y0", 47.4, 59.4], ["y1", 1.2, 14.2], ["y1", 36.2, 49.2], ["x0", 6.5, 19.5], ["x1", 6.5, 19.5]];
+feet   = [["y0", 1.6, 3.2], ["y0", 7.2, 10.2], ["y0", 57.8, 59.4], ["y1", 1.2, 14.2], ["y1", 37.9, 44.5], ["y1", 46.5, 48.6], ["y1", 53.9, 59.4]];
 foot_in = 0.7;
 
 // Solid unbroken top face: straight 0 deg coaxial light pipes above aligned LED1 / LED2
@@ -87,7 +87,7 @@ lp_od     = 2.4;
 lp_id     = 1.4;
 lp_bottom = zbt + 2.80;              // 6.00 mm (clears 2.3 mm SSRs and F.Cu passives)
 
-snap_x = [12.9, 43.1];               // snap bump centres on both Y walls
+snap_x = [13.8, 46.2];               // snap bump centres on both Y walls
 snap_w = 5.0;
 snap_z = z1 + 2.2;
 bump   = 0.5;

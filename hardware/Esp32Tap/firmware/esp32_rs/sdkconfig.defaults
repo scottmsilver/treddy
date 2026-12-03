@@ -176,7 +176,11 @@ CONFIG_MDNS_MAX_INTERFACES=1
 # its own CMake project under target/.../esp-idf-sys-<HASH>/out/ and resolves
 # against THAT, and <HASH> is not knowable in advance. tools/build.sh always
 # bind-mounts the worktree at /project, so this path is stable.
-CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+# U1 on usbc_horiz_52x26_prod uses ESP32-S3FH4R2 (4 MB flash + 2 MB PSRAM), and
+# partitions_esp32tap.csv ends at 0x310000 (3.06 MB < 4 MB). Setting 4MB avoids
+# esptool header(8192k) > detected(4096k) boot-loops on 4 MB modules while still
+# booting on 8 MB modules.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="/project/hardware/Esp32Tap/firmware/esp32_rs/partitions_esp32tap.csv"
 

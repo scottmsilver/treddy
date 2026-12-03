@@ -7,10 +7,10 @@ DC-bias curves:
 
   1. ``buck_averaged`` + ``TPS62933`` SLUSEA4D analytic checks (``C1/C2/C15/C6/L1``)
   2. ``hotplug_ringing`` (``F1 1206L075/24V``, ``D1 SS34``, ``D3 SMF10A``)
-  3. ``photomos_ssr_liveness`` (``U6``, ``R_K1/R_K2 220R``, ``GAQY414S/GAQY221S``,
-     ``RELAY_PULSE`` pump ``R35=510R, C22=100nF, D8=BAT54S, C23=1uF, R34=100k, Q3=AO3400A``)
-  4. ``photomos_bus_signal`` (Precor Pin 3/Pin 6 9600-baud UART pass-through & TX inject)
-  5. ``supervisor_vbus_uart`` (``TPS3700DDCR`` + ``R33`` hysteresis, ``Q2 AO3400A``, ``R7/R8 10k``)
+  3. ``photomos_ssr_liveness`` (``U6``, ``R_K1/R_K1B/R_K2/R_K2B 330R``, ``GAQY414S/GAQY221S``,
+     ``RELAY_PULSE`` pump ``R35=220R, C22+C22B=44nF, D8=BAT54S, C23=1uF, R34=51k, Q3=Si2302CDS``)
+  4. ``photomos_bus_signal`` (Precor Pin 3/Pin 6 9600-baud UART + ``R_BBM/C_BBM/D_BBM/Q_BBM/U_BBM`` BBM delay)
+  5. ``supervisor_vbus_uart`` (``TPS3700DDCR`` powered from ``+3V3`` + ``R33`` hysteresis, ``Q2 AO3400A``, ``R7/R8 10k``)
 
 Writes ``hardware/pareto/results/usbc_horiz_52x26_prod/spice_report.json``.
 """
@@ -121,7 +121,7 @@ def run_buck_sim(design) -> dict[str, Any]:
         except rev_e_runner.SimulationError:
             ok = False
         lim_s = ", ".join(f"{lk}={lv}" for lk, lv in limits[k].items())
-        checks.append(_rec(f"ngspice {k}", v, "", lim_s, ok))
+        checks.append(_rec(f"ngspice output-network {k} (averaged ramp)", v, "", lim_s, ok))
 
     # TPS62933 analytic margin summary (matching sim_buck.py)
     l_lo = 2.2 * 0.80
@@ -196,12 +196,13 @@ def run_hotplug_sim(buck_info: dict[str, Any]) -> dict[str, Any]:
     w_d3_e = _worst("d3_energy_j", "hl")
     d3_e_limit = 200.0 * 1000e-6 / math.log(2.0)
 
-    # Also measure F1 1206L075/24V corners (0.09R R_min / 0.50R R1_max) and D1 SS34 I2t pulse energy
+    # Measure F1 1206L075/24V corners (0.09R/0.50R), worst voltage (0.5uH), and worst D1 I2t (10uH + rated C_VIN)
     f1_worst_b = w_d1_i[0]
-    supp_deck = f"""* Supplemental F1=0.09R/0.50R and D1 SS34 I2t probe on worst current branch {f1_worst_b}
+    supp_deck = f"""* Supplemental F1=0.09R/0.50R and D1 SS34 max-I2t probe
 .include {REV_E_MODELS}/behavioral.inc
 {smf_models['COUP_SMF10A_LOWRS']}
 {smf_models['COUP_SMF10A_HIGH']}
+* Branch 1: worst clamping voltage (0.5 uH, worst 17V-biased C_VIN, F1=0.09R)
 V_r0p09 src1 0 PWL(0 0 2u 9)
 Rrs1 src1 l1 0.1
 Ll1 l1 f1 0.5u
@@ -214,6 +215,7 @@ Rload1 vin1 0 10k
 Resr1 vin1 cx1 5m
 Cvin1 cx1 0 {buck_info['mlcc_vin_17v_uf']['worst_uf']}u
 
+* Branch 2: F1 R_max = 0.50R check
 V_r0p50 src2 0 PWL(0 0 2u 9)
 Rrs2 src2 l2 0.1
 Ll2 l2 f2 0.5u
@@ -225,9 +227,24 @@ Dd3_2 d3a2 vin2 COUP_SMF10A_HIGH
 Rload2 vin2 0 10k
 Resr2 vin2 cx2 5m
 Cvin2 cx2 0 {cap_map['22']}u
+
+* Branch 3: true worst D1 I2t across cable/MLCC sweep (10 uH, rated C_VIN, F1=0.09R, D3 fitted)
+V_maxe src3 0 PWL(0 0 2u 9)
+Rrs3 src3 l3 0.1
+Ll3 l3 f3 10u
+Rf1_maxe f3 a3 0.09
+Vd1s3 a3 d1a3 0
+Dd1_3 d1a3 vin3 ESP_SS34
+Vd3s3 d3a3 0 0
+Dd3_3 d3a3 vin3 COUP_SMF10A_LOWRS
+Rload3 vin3 0 10k
+Resr3 vin3 cx3 5m
+Cvin3 cx3 0 {cap_map['43p2']}u
+
 .tran 0.05u 200u
 .meas tran z_d1_peak_r0p09_a MAX par('i(Vd1s1)') FROM=0 TO=200u
 .meas tran z_d1_i2t_r0p09_a2s INTEG par('i(Vd1s1)*i(Vd1s1)') FROM=0 TO=200u
+.meas tran z_d1_i2t_maxe_a2s INTEG par('i(Vd1s3)*i(Vd1s3)') FROM=0 TO=200u
 .meas tran z_vin_peak_17vcap_v MAX v(vin1) FROM=0 TO=200u
 .meas tran z_vin_peak_r0p50_v MAX v(vin2) FROM=0 TO=200u
 .meas tran z_d3_peak_17vcap_a MAX par('abs(i(Vd3s1))') FROM=0 TO=200u
@@ -235,12 +252,13 @@ Cvin2 cx2 0 {cap_map['22']}u
 """
     _, supp = _run_ngspice_deck(
         supp_deck,
-        ["z_d1_peak_r0p09_a", "z_d1_i2t_r0p09_a2s", "z_vin_peak_17vcap_v", "z_vin_peak_r0p50_v", "z_d3_peak_17vcap_a"],
+        ["z_d1_peak_r0p09_a", "z_d1_i2t_r0p09_a2s", "z_d1_i2t_maxe_a2s", "z_vin_peak_17vcap_v", "z_vin_peak_r0p50_v", "z_d3_peak_17vcap_a"],
     )
     # SS34 datasheet IFSM = 80 A (8.3 ms half-sine): I2t_limit ~ 0.5 * 80^2 * 0.0083 = 26.56 A^2*s
     d1_ifsm_a = 80.0
     d1_i2t_limit = 0.5 * (d1_ifsm_a ** 2) * 8.3e-3
     f1_v_rated = 24.0
+    worst_d1_i2t = max(supp["z_d1_i2t_r0p09_a2s"], supp["z_d1_i2t_maxe_a2s"])
 
     checks = [
         _rec("Worst clamped VIN peak (all 44 branches)", w_vin[1], "V", "<= 17.0 V (SMF10A Vc) & < 20.0 V (TPS3700 abs max)", w_vin[1] <= 17.0),
@@ -249,7 +267,7 @@ Cvin2 cx2 0 {cap_map['22']}u
         _rec("D3 SMF10A worst peak surge current", w_d3_i[1], "A", "<= 11.8 A (Ipp)", w_d3_i[1] <= 11.8),
         _rec("D3 SMF10A worst pulse energy", w_d3_e[1], "J", f"<= {d3_e_limit:.4f} J (200 W 10/1000us)", w_d3_e[1] <= d3_e_limit),
         _rec("D1 SS34 worst peak surge current vs 80A 8.3ms IFSM", w_d1_i[1], "A", "<= 80.0 A (SS34 IFSM 8.3ms)", w_d1_i[1] <= d1_ifsm_a),
-        _rec("D1 SS34 worst single-event I2t", supp["z_d1_i2t_r0p09_a2s"], "A^2*s", f"<= {d1_i2t_limit:.2f} A^2*s (from 80A 8.3ms IFSM)", supp["z_d1_i2t_r0p09_a2s"] <= d1_i2t_limit),
+        _rec("D1 SS34 worst single-event I2t (10uH/C_rated, D3 fitted)", worst_d1_i2t, "A^2*s", f"<= {d1_i2t_limit:.2f} A^2*s (from 80A 8.3ms IFSM)", worst_d1_i2t <= d1_i2t_limit),
         _rec("F1 1206L075/24V 24V rating vs worst transient peak", w_vin[1], "V", f"<= {f1_v_rated} V (1206L075/24V Vmax vs {w_vin[1]:.2f}V peak)", w_vin[1] <= f1_v_rated),
     ]
     return {
@@ -268,14 +286,13 @@ Cvin2 cx2 0 {cap_map['22']}u
 
 
 def run_photomos_liveness_sim() -> dict[str, Any]:
-    """Deck 3: U6 (74LVC2G08) + R_K1/R_K2 (220R) + K1/K2 PhotoMOS LEDs + RELAY_PULSE pump + Q3 (AO3400A)."""
-    # Production topology:
-    #   RELAY_PULSE (U1.13) -> R35 (510R) -> C22 (100nF) -> D8 (BAT54S) -> Q3_G (C23=1uF || R34=100k)
-    #   Q3 (AO3400A, Vth 0.65..1.45V, +25C/-20C/+70C) sinks SSR_RTN.
-    #   U6.7 (RELAY_GATE) -> R_K1 (220R) -> K1.1..K1.2 (GAQY414S IR LED, Vf ~ 1.2V) -> SSR_RTN
-    #   U6.3 (TX_GATE)    -> R_K2 (220R) -> K2.1..K2.2 (GAQY221S IR LED, Vf ~ 1.2V) -> SSR_RTN
-    # Corner models match liveness_corners.cir (BAT54S corners, C22/C23 deratings, Vth tempco -3mV/C).
-    deck = f"""* PhotoMOS SSR Liveness & Drive Simulation (usbc_horiz_52x26_prod)
+    """Deck 3: U6 (74LVC2G08) + R_K1/K1B/K2/K2B (330R) + K1/K1B/K2/K2B LEDs + RELAY_PULSE pump + Q3 (Si2302CDS)."""
+    # Production topology (H2):
+    #   RELAY_PULSE (U1.13) -> R35 (220R) -> C22+C22B (2x22nF = 44nF 50V X7R) -> D8 (BAT54S) -> Q3_G (C23=1uF || R34=51k)
+    #   Q3 (Si2302CDS, Vth 0.40..0.90V @25C -> 1.035V @-20C / 0.265V @+70C, Ron ~75mOhm) sinks SSR_RTN.
+    #   U6.7 (RELAY_GATE) -> R_K1 (330R) -> K1.1 & R_K1B (330R) -> K1B.1 -> SSR_RTN
+    #   U6.3 (TX_GATE)    -> R_K2 (330R) -> K2.1 & R_K2B (330R) -> K2B.1 -> SSR_RTN
+    deck = f"""* PhotoMOS SSR Liveness & Drive Simulation (usbc_horiz_52x26_prod, Si2302CDS + 44nF + 51k + 330R x4)
 .model D8_COLD D(Is=1.432e-10 N=0.9475 Rs=4 Cjo=10p)
 .model D8_ROOM D(Is=1.686e-07 N=1.451 Rs=4 Cjo=10p)
 .model D8_HOTX D(Is=2.226e-07 N=0.9475 Rs=4 Cjo=10p)
@@ -285,18 +302,14 @@ def run_photomos_liveness_sim() -> dict[str, Any]:
 .model SSR_LED_LO  D(Is=1e-16 N=1.20 Rs=2.0 Cjo=20p)
 .model SW_IDEAL SW(Ron=0.05 Roff=1e12 Vt=1.65 Vh=0.05)
 
-* AO3400A smooth conductance approximation (Ron ~ 30 mOhm saturated; smooth ramp over VT..VT+0.4V)
-.subckt Q3_FET d g params: VT=1.05
-BQ3 d 0 I={{v(d)*30*min(max((v(g)-VT)/0.4,0),1)}}
-CQ3 g 0 630p
+* Si2302CDS smooth conductance approximation (Ron ~ 75 mOhm saturated; smooth ramp over VT..VT+0.35V)
+.subckt Q3_FET d g params: VT=0.65
+BQ3 d 0 I={{v(d)*13*min(max((v(g)-VT)/0.35,0),1)}}
+CQ3 g 0 240p
 RQ3G g 0 26meg
 .ends Q3_FET
 
-.subckt PUMP_PROD pin gate model_kind=0 R35=510 R34=100k C22=100n C23=1u IL=0.07u
-* Parametric diode selection using 3 parallel instances enabled/replaced via explicit copies below
-.ends PUMP_PROD
-
-.subckt PUMP_COLD pin gate params: R35=510 R34=100k C22=100n C23=1u IL=0.003u
+.subckt PUMP_COLD pin gate params: R35=220 R34=51k C22=37.4n C23=0.742u IL=0.003u
 R35 pin pi {{R35}}
 C22 pi pa {{C22}}
 D8A 0 pa D8_COLD
@@ -307,7 +320,7 @@ C23 gate 0 {{C23}}
 R34 gate 0 {{R34}}
 .ends PUMP_COLD
 
-.subckt PUMP_ROOM pin gate params: R35=510 R34=100k C22=100n C23=1u IL=0.07u
+.subckt PUMP_ROOM pin gate params: R35=220 R34=51k C22=44n C23=1u IL=0.07u
 R35 pin pi {{R35}}
 C22 pi pa {{C22}}
 D8A 0 pa D8_ROOM
@@ -318,7 +331,7 @@ C23 gate 0 {{C23}}
 R34 gate 0 {{R34}}
 .ends PUMP_ROOM
 
-.subckt PUMP_HOTX pin gate params: R35=510 R34=100k C22=100n C23=1u IL=15u
+.subckt PUMP_HOTX pin gate params: R35=220 R34=51k C22=37.4n C23=0.557u IL=15u
 R35 pin pi {{R35}}
 C22 pi pa {{C22}}
 D8A 0 pa D8_HOTX
@@ -335,81 +348,101 @@ VENVN envn 0 PULSE(0 3.3 100m 1u 1u 1 2)
 VSQ_NOM sq_nom 0 PULSE(0 3.3 0 1u 1u 0.5m 1m)
 SRUN_NL p_nom_l 0 envn 0 SW_IDEAL
 SRUN_NP sq_nom p_nom_l env 0 SW_IDEAL
-SRUN_NH p_nom_h 3v3_nom envn 0 SW_IDEAL
-SRUN_NHP sq_nom p_nom_h env 0 SW_IDEAL
 V33_NOM 3v3_nom 0 3.3
 
-* Corner 1: Nominal (25C, VDD=3.3V, R_OH=25, R_K1/K2=220, Q3 VT=1.05V, both K1+K2 on) - Hung LOW
-XP_NOM p_nom_l g_nom PUMP_ROOM R35=510 R34=100k C22=100n C23=1u IL=0.07u
-XQ3_NOM ssr_nom g_nom Q3_FET VT=1.05
-Ru6_k1_nom 3v3_nom k1in_nom 245
+* Corner 1: Nominal (25C, VDD=3.3V, 4 LEDs via 330R, U6 Roh=25 ohm/gate, Q3 VT=0.65V)
+XP_NOM p_nom_l g_nom PUMP_ROOM R35=220 R34=51k C22=44n C23=1u IL=0.07u
+XQ3_NOM ssr_nom g_nom Q3_FET VT=0.65
+Ru6a_nom 3v3_nom u6a_nom 25
+Rk1_nom u6a_nom k1in_nom 330
 Vk1s_nom k1in_nom k1a_nom 0
 Dk1_nom k1a_nom ssr_nom SSR_LED_NOM
-Ru6_k2_nom 3v3_nom k2in_nom 245
-Vk2s_nom k2in_nom k2a_nom 0
+Rk1b_nom u6a_nom k1ba_nom 330
+Dk1b_nom k1ba_nom ssr_nom SSR_LED_NOM
+Ru6b_nom 3v3_nom u6b_nom 25
+Rk2_nom u6b_nom k2a_nom 330
 Dk2_nom k2a_nom ssr_nom SSR_LED_NOM
+Rk2b_nom u6b_nom k2ba_nom 330
+Dk2b_nom k2ba_nom ssr_nom SSR_LED_NOM
 
-* Corner 2: Slowest release bound (HOTX 70C? Actually COLD strong pump or HOT low-VT with max C23=1.265u & held HIGH)
-* Test low VT (0.515V @ 70C) + max C23=1.265uF + strong pump (VDD=3.6V, IL=0.07u) - Hung HIGH (worst case slow release)
+* Corner 2: Slowest release bound (70C, VT=0.265V, max C23=1.265uF, max C22=49.3nF, strong 3.6V pump hung HIGH)
 VSQ_STR sq_str 0 PULSE(0 3.6 0 1u 1u 0.6m 1m)
 V36 3v6 0 3.6
 SRUN_SH1 p_slow 3v6 envn 0 SW_IDEAL
 SRUN_SH2 sq_str p_slow env 0 SW_IDEAL
-XP_SLOW p_slow g_slow PUMP_ROOM R35=505 R34=101k C22=126.5n C23=1.265u IL=0.07u
-XQ3_SLOW ssr_slow g_slow Q3_FET VT=0.515
-Ru6_k1_s 3v6 k1in_s 233
+XP_SLOW p_slow g_slow PUMP_ROOM R35=217.8 R34=51.51k C22=49.3n C23=1.265u IL=0.07u
+XQ3_SLOW ssr_slow g_slow Q3_FET VT=0.265
+Ru6a_s 3v6 u6a_s 15
+Rk1_s u6a_s k1in_s 326.7
 Vk1s_s k1in_s k1a_s 0
 Dk1_s k1a_s ssr_slow SSR_LED_LO
-Ru6_k2_s 3v6 k2in_s 233
-Vk2s_s k2in_s k2a_s 0
+Rk1b_s u6a_s k1ba_s 326.7
+Dk1b_s k1ba_s ssr_slow SSR_LED_LO
+Ru6b_s 3v6 u6b_s 15
+Rk2_s u6b_s k2a_s 326.7
 Dk2_s k2a_s ssr_slow SSR_LED_LO
+Rk2b_s u6b_s k2ba_s 326.7
+Dk2b_s k2ba_s ssr_slow SSR_LED_LO
 
-* Corner 3a: Cold (-20C) realistic ESP32-S3 low-load (<5mA) swing (0.1V..2.9V, VT=1.585V)
+* Corner 3a: Cold (-20C) realistic ESP32-S3 low-load (<5mA) swing (0.1V..2.9V, VT=1.035V)
 VLO_WC lo_wc 0 0.1
-VHI_WC hi_wc 0 2.9
+V30 3v0 0 3.0
 VSQ_WKC sq_wkc 0 PULSE(0.1 2.9 0 1u 1u 0.45m 1.05m)
 SRUN_WK1C p_wkc sq_wkc env 0 SW_IDEAL
 SRUN_WK2C p_wkc lo_wc envn 0 SW_IDEAL
-XP_WKC p_wkc g_wkc PUMP_COLD R35=515 R34=99k C22=70.5n C23=0.742u IL=0.003u
-XQ3_WKC ssr_wkc g_wkc Q3_FET VT=1.585
-Ru6_k1_wc 3v0 k1in_wc 262
+XP_WKC p_wkc g_wkc PUMP_COLD R35=222.2 R34=50.49k C22=37.4n C23=0.742u IL=0.003u
+XQ3_WKC ssr_wkc g_wkc Q3_FET VT=1.035
+Ru6a_wc 3v0 u6a_wc 40
+Rk1_wc u6a_wc k1in_wc 333.3
 Vk1s_wc k1in_wc k1a_wc 0
 Dk1_wc k1a_wc ssr_wkc SSR_LED_HI
-Ru6_k2_wc 3v0 k2in_wc 262
-Vk2s_wc k2in_wc k2a_wc 0
+Rk1b_wc u6a_wc k1ba_wc 333.3
+Dk1b_wc k1ba_wc ssr_wkc SSR_LED_HI
+Ru6b_wc 3v0 u6b_wc 40
+Rk2_wc u6b_wc k2a_wc 333.3
 Dk2_wc k2a_wc ssr_wkc SSR_LED_HI
+Rk2b_wc u6b_wc k2ba_wc 333.3
+Dk2b_wc k2ba_wc ssr_wkc SSR_LED_HI
 
-* Corner 3b: Extreme stacked Rev E corner (-20C, degraded 2.6V/0.4V = 2.2V swing, VT=1.585V)
+* Corner 3b: Extreme stacked 4-sigma cold corner (-20C, 2.6V/0.4V = 2.2V swing, VT=1.035V) -> NOW HARD PASS GATE
 VLO_W lo_w 0 0.4
-VHI_W hi_w 0 2.6
 VSQ_WK sq_wk 0 PULSE(0.4 2.6 0 1u 1u 0.4m 1.05m)
 SRUN_WK1 p_wk sq_wk env 0 SW_IDEAL
 SRUN_WK2 p_wk lo_w envn 0 SW_IDEAL
-XP_WK p_wk g_wk PUMP_COLD R35=515 R34=99k C22=70.5n C23=0.742u IL=0.003u
-XQ3_WK ssr_wk g_wk Q3_FET VT=1.585
-V30 3v0 0 3.0
-Ru6_k1_w 3v0 k1in_w 262
+XP_WK p_wk g_wk PUMP_COLD R35=222.2 R34=50.49k C22=37.4n C23=0.742u IL=0.003u
+XQ3_WK ssr_wk g_wk Q3_FET VT=1.035
+Ru6a_w 3v0 u6a_w 40
+Rk1_w u6a_w k1in_w 333.3
 Vk1s_w k1in_w k1a_w 0
 Dk1_w k1a_w ssr_wk SSR_LED_HI
-Ru6_k2_w 3v0 k2in_w 262
-Vk2s_w k2in_w k2a_w 0
+Rk1b_w u6a_w k1ba_w 333.3
+Dk1b_w k1ba_w ssr_wk SSR_LED_HI
+Ru6b_w 3v0 u6b_w 40
+Rk2_w u6b_w k2a_w 333.3
 Dk2_w k2a_w ssr_wk SSR_LED_HI
+Rk2b_w u6b_w k2ba_w 333.3
+Dk2b_w k2ba_w ssr_wk SSR_LED_HI
 
-* Corner 4: Hot max-leakage (70C, realistic 2.9V/0.1V or degraded 2.6V/0.4V driver, BAT54S 15uA leak, C23=0.557uF)
-XP_HX p_wk g_hx PUMP_HOTX R35=515 R34=99k C22=70.5n C23=0.557u IL=15u
-XQ3_HX ssr_hx g_hx Q3_FET VT=1.315
-Ru6_k1_hx 3v0 k1in_hx 262
+* Corner 4: Hot max-leakage (70C, 2.2V degraded swing, BAT54S 15uA leak, C23=0.557uF, VT=0.765V)
+XP_HX p_wk g_hx PUMP_HOTX R35=222.2 R34=50.49k C22=37.4n C23=0.557u IL=15u
+XQ3_HX ssr_hx g_hx Q3_FET VT=0.765
+Ru6a_hx 3v0 u6a_hx 40
+Rk1_hx u6a_hx k1in_hx 333.3
 Vk1s_hx k1in_hx k1a_hx 0
 Dk1_hx k1a_hx ssr_hx SSR_LED_HI
-Ru6_k2_hx 3v0 k2in_hx 262
-Vk2s_hx k2in_hx k2a_hx 0
+Rk1b_hx u6a_hx k1ba_hx 333.3
+Dk1b_hx k1ba_hx ssr_hx SSR_LED_HI
+Ru6b_hx 3v0 u6b_hx 40
+Rk2_hx u6b_hx k2a_hx 333.3
 Dk2_hx k2a_hx ssr_hx SSR_LED_HI
+Rk2b_hx u6b_hx k2ba_hx 333.3
+Dk2b_hx k2ba_hx ssr_hx SSR_LED_HI
 
-* Corner 5: Single stray edge stuck HIGH (strong 3.6V driver, rest C23=0.742uF @ 0V bias)
+* Corner 5: Single stray edge stuck HIGH (3.6V driver, C23=0.742uF @ 0V bias, C22=49.3nF, VT=0.265V @ 70C)
 V_STRAY p_stray 0 PULSE(0 3.6 1m 1u 1u 1 2)
-XP_STRAY p_stray g_stray PUMP_ROOM R35=505 R34=101k C22=126.5n C23=0.742u IL=0.07u
-XQ3_STRAY ssr_stray g_stray Q3_FET VT=0.515
-Ru6_st 3v6 k1in_st 233
+XP_STRAY p_stray g_stray PUMP_ROOM R35=217.8 R34=51.51k C22=49.3n C23=0.742u IL=0.07u
+XQ3_STRAY ssr_stray g_stray Q3_FET VT=0.265
+Ru6_st 3v6 k1in_st 341.7
 Vk1s_st k1in_st k1a_st 0
 Dk1_st k1a_st ssr_stray SSR_LED_LO
 
@@ -450,15 +483,15 @@ Dk1_st k1a_st ssr_stray SSR_LED_LO
     _, meas = _run_ngspice_deck(deck, mnames, timeout=300)
 
     checks = [
-        _rec("Nominal steady LED current (GAQY414S/GAQY221S)", meas["nom_if_k1_a"] * 1e3, "mA", ">= 3.0 mA (max IFT) & <= 24 mA (74LVC2G08)", 3.0 <= meas["nom_if_k1_a"] * 1e3 <= 24.0),
+        _rec("Nominal steady LED current (4 LEDs, 330R each)", meas["nom_if_k1_a"] * 1e3, "mA", ">= 3.0 mA (max IFT) & <= 12 mA (<= 24 mA/2)", 3.0 <= meas["nom_if_k1_a"] * 1e3 <= 12.0),
         _rec("Cold (-20C) realistic ESP32-S3 swing (2.9V/0.1V) steady LED current", meas["cold_esp_if_k1_a"] * 1e3, "mA", ">= 3.0 mA (max IFT)", meas["cold_esp_if_k1_a"] * 1e3 >= 3.0),
         _rec("Cold (-20C) pickup to 3.0 mA (2.9V/0.1V swing)", meas["cold_esp_pickup_3ma_s"] * 1e3, "ms", "<= 30.0 ms (firmware precharge window)", meas["cold_esp_pickup_3ma_s"] <= 0.030),
-        _rec("Cold stacked-4sigma (2.6V/0.4V + VT=1.585V) diagnostic LED current", meas["weak_stacked_if_k1_a"] * 1e3, "mA", ">= 3.0 mA (known Rev E stacked corner limitation)", meas["weak_stacked_if_k1_a"] * 1e3 >= 3.0, warn_only=True),
+        _rec("Cold stacked-4sigma (2.6V/0.4V + VT=1.035V) steady LED current", meas["weak_stacked_if_k1_a"] * 1e3, "mA", ">= 3.0 mA (Si2302CDS + 44nF hard gate)", meas["weak_stacked_if_k1_a"] * 1e3 >= 3.0),
         _rec("Hot-leakage (15uA) corner steady LED current", meas["hotx_if_k1_a"] * 1e3, "mA", ">= 3.0 mA (max IFT)", meas["hotx_if_k1_a"] * 1e3 >= 3.0),
-        _rec("Strong corner peak LED current (3.6V)", meas["strong_if_k1_a"] * 1e3, "mA", "<= 24.0 mA (U6 max IOL) & <= 50 mA (LED abs max)", meas["strong_if_k1_a"] * 1e3 <= 24.0),
-        _rec("Nominal MCU hang release (to 0.5 mA typ dropout)", meas["nom_release_0p5ma_s"] * 1e3, "ms", "<= 200 ms (bounded hang release; TreddyI G6K was ~60-155 ms)", meas["nom_release_0p5ma_s"] <= 0.200),
-        _rec("Worst slow-corner hang release (hot 70C, VT=0.515V, C23+26.5%) to 0.5 mA", meas["slow_release_0p5ma_s"] * 1e3, "ms", "<= 250 ms (informational vs 200 ms G6K benchmark)", meas["slow_release_0p5ma_s"] <= 0.250, warn_only=True),
-        _rec("Single stray pulse Q3 gate peak (zero-bias C23=0.742u)", meas["stray_vg_peak_v"], "V", "< 0.515 V (lowest Q3 Vth @ 70C)", meas["stray_vg_peak_v"] < 0.515),
+        _rec("Strong corner peak LED current (3.6V, 2 LEDs/gate)", meas["strong_if_k1_a"] * 2e3, "mA", "<= 24.0 mA (U6 max IOH per gate)", meas["strong_if_k1_a"] * 2e3 <= 24.0),
+        _rec("Nominal MCU hang release (to 0.5 mA typ dropout)", meas["nom_release_0p5ma_s"] * 1e3, "ms", "<= 200 ms (bounded hang release)", meas["nom_release_0p5ma_s"] <= 0.200),
+        _rec("Worst slow-corner hang release (hot 70C, VT=0.265V, C23+26.5%) to 0.5 mA", meas["slow_release_0p5ma_s"] * 1e3, "ms", "<= 200 ms (hard gate)", meas["slow_release_0p5ma_s"] <= 0.200),
+        _rec("Single stray pulse Q3 gate peak (zero-bias C23=0.742u)", meas["stray_vg_peak_v"], "V", "< 0.265 V (lowest Si2302CDS Vth @ 70C)", meas["stray_vg_peak_v"] < 0.265),
         _rec("Single stray pulse LED peak leakage", meas["stray_if_peak_a"] * 1e6, "uA", "< 10 uA (SSR stays off)", meas["stray_if_peak_a"] < 10e-6),
     ]
     return {"measures": {k: round(v, 7) for k, v in meas.items()}, "checks": checks}
@@ -510,18 +543,95 @@ B_CONT cont_i 0 V = abs(i(VCONTEND))
 """
     mnames = ["pass_typ_voh", "pass_typ_rise_s", "pass_4k7_max_voh", "pass_1k_max_voh", "tx_voh", "tx_rise_s", "contend_i_a"]
     _, meas = _run_ngspice_deck(deck, mnames, timeout=120)
+
+    # Dynamic BBM RC + BAT54S + Q_BBM + SN74LVC1G17 transient verification (B2)
+    # Checks (1) fast-corner Entry delay > K1 typical turn-off (0.50 ms) with 0 ms overlap,
+    #        (2) slow-corner Entry total (BBM + K2 close 0.15ms + 1ms stable) < 10.0 ms firmware deadline,
+    #        (3) Exit TX_GATE drop < 20 us (before K1 closes), and
+    #        (4) Q3 SSR_RTN collapse + recovery with RELAY_CMD & TX_ENABLE both held HIGH still waits >= 2.0 ms.
+    bbm_deck = """* Hardware BBM Delay Stage Transient (R_BBM=51k, C_BBM=100n, D_BBM=BAT54S, Q_BBM=Si2302CDS, U_BBM=74LVC1G17)
+.model BAT54_FAST D(Is=1.686e-07 N=1.451 Rs=4 Cjo=10p)
+.model BAT54_COLD D(Is=1.432e-10 N=0.9475 Rs=4 Cjo=10p)
+.model SSR_LED_NOM D(Is=1e-18 N=1.25 Rs=3.0 Cjo=20p)
+
+.subckt BBM_CHAN rg vcc tx_en ssr_rtn rc_out bbm_rdy tx_gate params: RBBM=51k CBBM=100n VTP=1.95 VTN=1.05 VTH_Q=0.65
+Rbbm rg rc_out {RBBM}
+Cbbm rc_out 0 {CBBM}
+D1 rc_out rg BAT54_FAST
+D2 rg vcc BAT54_FAST
+* Q_BBM Si2302CDS: gate=ssr_rtn, drain=rc_out, source=0
+BQbbm rc_out 0 I={v(rc_out)*13*min(max((v(ssr_rtn)-VTH_Q)/0.35,0),1)}
+* U_BBM SN74LVC1G17 Schmitt buffer + RC memoryless hysteresis approximation
+Rdrv1 bbm_drv 0 1G
+B_SCH bbm_rdy 0 V={v(vcc)*0.5*(1+tanh((v(rc_out) - (VTP - (VTP-VTN)*u(v(bbm_rdy)-v(vcc)*0.5)))/0.02))}
+Rbbm_rdy bbm_rdy 0 1meg
+B_AND tx_gate 0 V={v(vcc)*u(v(bbm_rdy)-v(vcc)*0.5)*u(v(tx_en)-v(vcc)*0.5)}
+Rtxg tx_gate 0 1meg
+.ends BBM_CHAN
+
+* Case 1 & 3: Fast entry corner (VDD=3.6V, R=50.49k, C=85nF, VT+=1.54V) & Exit @ t=12ms
+V36_f v36_f 0 3.6
+Vrg_f rg_f 0 PULSE(0 3.6 1m 10n 10n 11m 30m)
+Vtxen_f txen_f 0 3.6
+Vssr_f ssr_f 0 0
+XBBM_F rg_f v36_f txen_f ssr_f rc_f rdy_f txg_f BBM_CHAN RBBM=50.49k CBBM=85n VTP=1.54 VTN=0.76 VTH_Q=0.65
+
+* Case 2: Slow entry corner (VDD=3.0V, R=51.51k, C=115nF, VT+=2.04V)
+V30_s v30_s 0 3.0
+Vrg_s rg_s 0 PULSE(0 3.0 1m 10n 10n 18m 30m)
+Vtxen_s txen_s 0 3.0
+Vssr_s ssr_s 0 0
+XBBM_S rg_s v30_s txen_s ssr_s rc_s rdy_s txg_s BBM_CHAN RBBM=51.51k CBBM=115n VTP=2.04 VTN=1.05 VTH_Q=0.65
+
+* Case 4: Q3 SSR_RTN collapse (t=10..15ms) and recovery (t=15..25ms) with BOTH RELAY_CMD & TX_ENABLE held HIGH
+V33_q v33_q 0 3.3
+Vrg_q rg_q 0 3.3
+Vtxen_q txen_q 0 3.3
+* Model K1+K1B LED pull-up to SSR_RTN when Q3 opens; Q3 closed (Ron=0.075) except open during 10..15ms
+Rlk1 rg_q lk1_a 330
+Dlk1 lk1_a ssr_q SSR_LED_NOM
+Rlk1b rg_q lk1b_a 330
+Dlk1b lk1b_a ssr_q SSR_LED_NOM
+Vq3_ctrl q3c 0 PWL(0 3.3 9.99m 3.3 10m 0 14.99m 0 15m 3.3)
+BQ3_sw ssr_q 0 I={v(ssr_q)*(13*u(v(q3c)-1.65) + 1e-9)}
+XBBM_Q rg_q v33_q txen_q ssr_q rc_q rdy_q txg_q BBM_CHAN RBBM=51k CBBM=100n VTP=1.75 VTN=0.95 VTH_Q=0.90
+
+.tran 5u 25m
+.meas tran bbm_fast_entry_s TRIG v(rg_f) VAL=1.8 RISE=1 TARG v(txg_f) VAL=1.8 RISE=1
+.meas tran bbm_slow_entry_s TRIG v(rg_s) VAL=1.5 RISE=1 TARG v(txg_s) VAL=1.5 RISE=1
+.meas tran bbm_exit_drop_s TRIG v(rg_f) VAL=1.8 FALL=1 TARG v(txg_f) VAL=1.8 FALL=1
+.meas tran bbm_q3_drop_v MIN v(rc_q) FROM=14m TO=14.99m
+.meas tran bbm_q3_recov_delay_s TRIG v(q3c) VAL=1.65 RISE=1 TARG v(txg_q) VAL=1.65 RISE=1
+.end
+"""
+    _, bbm_m = _run_ngspice_deck(
+        bbm_deck,
+        ["bbm_fast_entry_s", "bbm_slow_entry_s", "bbm_exit_drop_s", "bbm_q3_drop_v", "bbm_q3_recov_delay_s"],
+        timeout=120,
+    )
+    k1_typ_open_ms = 0.50
+    fast_delay_ms = bbm_m["bbm_fast_entry_s"] * 1e3
+    slow_total_ms = bbm_m["bbm_slow_entry_s"] * 1e3 + 0.15 + 1.0  # BBM + K2 close + 1ms feedback stable
+    exit_drop_us = bbm_m["bbm_exit_drop_s"] * 1e6
+    q3_recov_ms = bbm_m["bbm_q3_recov_delay_s"] * 1e3
+
     bit_us = 104.167
-    bbm_interlock = True if design is None else (("U6", "6") in design.nets.get("RELAY_GATE", []))
+    has_bbm_hw = True if design is None else (set(design.nets.get("BBM_READY", [])) == {("U_BBM", "4"), ("U6", "6")} and "K1B" in design.components and "K2B" in design.components)
     checks = [
         _rec("K1 NC (20R typ) pass-through VOH into 4.7k load", meas["pass_typ_voh"], "V", ">= 3.0 V", meas["pass_typ_voh"] >= 3.0),
         _rec("K1 NC (35R max) pass-through VOH into 1k worst load", meas["pass_1k_max_voh"], "V", ">= 2.8 V (above 2.0V CMOS VIH)", meas["pass_1k_max_voh"] >= 2.8),
         _rec("K1 pass-through 10-90% rise time", meas["pass_typ_rise_s"] * 1e6, "us", f"< 5.0 us (< 5% of {bit_us:.1f} us bit)", meas["pass_typ_rise_s"] * 1e6 < 5.0),
         _rec("TX inject (U7+R6 100R+K2) VOH into 4.7k", meas["tx_voh"], "V", ">= 3.0 V", meas["tx_voh"] >= 3.0),
         _rec("TX inject 10-90% rise time", meas["tx_rise_s"] * 1e6, "us", f"< 5.0 us (< 5% of {bit_us:.1f} us bit)", meas["tx_rise_s"] * 1e6 < 5.0),
-        _rec("Brief K1/K2 contention current (R6=100R)", meas["contend_i_a"] * 1e3, "mA", "<= 50.0 mA (safe inside U7/SSR limits)", meas["contend_i_a"] * 1e3 <= 50.0),
-        _rec("Hardware K1/K2 BBM interlock (U6.6 wired to RELAY_GATE)", 1.0 if bbm_interlock else 0.0, "bool", "== 1.0 (TX_GATE = TX_ENABLE & RELAY_GATE)", bbm_interlock),
+        _rec("Brief contention bound if forced (R6=100R)", meas["contend_i_a"] * 1e3, "mA", "<= 50.0 mA (safe inside U7/SSR limits)", meas["contend_i_a"] * 1e3 <= 50.0),
+        _rec("Hardware BBM entry delay (fast corner vs 0.50ms K1 T_off)", fast_delay_ms, "ms", f">= 2.0 ms (> {k1_typ_open_ms} ms K1 open => 0ms overlap)", fast_delay_ms >= 2.0),
+        _rec("Hardware BBM slow entry + K2 + 1ms qualify vs 10ms deadline", slow_total_ms, "ms", "< 10.0 ms (RELAY_FEEDBACK_DEADLINE_US)", slow_total_ms < 10.0),
+        _rec("Hardware BBM exit TX_GATE drop (D_BBM fast discharge)", exit_drop_us, "us", "< 20.0 us (< K1 close)", exit_drop_us < 20.0),
+        _rec("BBM Q_BBM reset voltage during Q3 SSR_RTN loss", bbm_m["bbm_q3_drop_v"], "V", "< 0.15 V (discharged cleanly)", bbm_m["bbm_q3_drop_v"] < 0.15),
+        _rec("BBM Q_BBM recovery delay when Q3 restores w/ requests HIGH", q3_recov_ms, "ms", ">= 2.0 ms (> 0.50 ms K1 open)", q3_recov_ms >= 2.0),
+        _rec("Dual-pole feedback + BBM_READY hardware netlist wired", 1.0 if has_bbm_hw else 0.0, "bool", "== 1.0", has_bbm_hw),
     ]
-    return {"measures": {k: round(v, 7) for k, v in meas.items()}, "checks": checks}
+    return {"measures": {**{k: round(v, 7) for k, v in meas.items()}, **{k: round(v, 7) for k, v in bbm_m.items()}}, "checks": checks}
 
 
 def run_supervisor_vbus_uart_sim() -> dict[str, Any]:
@@ -532,24 +642,26 @@ def run_supervisor_vbus_uart_sim() -> dict[str, Any]:
     tread_lims = REV_E_ASSERTIONS["scenarios"]["tread_permission"]["assertions"]
     _, tread_m = _run_ngspice_deck(tread_deck, list(tread_lims))
 
-    # 5b. vbus_present.cir updated for AO3400A Q2 Vth (0.65V .. 1.45V instead of 2N7002 1.0..2.5V)
+    # 5b. vbus_present.cir updated cleanly (distinct model & subckt names) for AO3400A Q2 Vth (0.65..1.45 V)
     vbus_deck = (REV_E_SIM / "decks" / "vbus_present.cir").read_text(encoding="utf-8")
-    vbus_deck, _ = re.subn(r"(?m)^\.include models/", f".include {REV_E_MODELS}/", vbus_deck)
-    vbus_deck = vbus_deck.replace(
-        ".include",
-        ".model PROD_Q2_LO SW(Ron=0.05 Roff=1e12 Vt=0.65 Vh=0.02)\n"
-        ".model PROD_Q2_HI SW(Ron=0.05 Roff=1e12 Vt=1.45 Vh=0.02)\n.include",
-        1,
-    )
-    # Behavioral file still comes after? Actually put model def AFTER .include
-    vbus_deck = (REV_E_SIM / "decks" / "vbus_present.cir").read_text(encoding="utf-8")
-    vbus_deck, _ = re.subn(
+    vbus_deck, n_inc = re.subn(
         r"(?m)^\.include models/behavioral\.inc$",
         f".include {REV_E_MODELS}/behavioral.inc\n"
-        ".model ESP_SWITCH_1V SW(Ron=0.05 Roff=1e12 Vt=0.65 Vh=0.02)\n"
-        ".model ESP_SWITCH_2V5 SW(Ron=0.05 Roff=1e12 Vt=1.45 Vh=0.02)",
+        ".model PROD_Q2_LO SW(Ron=0.05 Roff=1e12 Vt=0.65 Vh=0.02)\n"
+        ".model PROD_Q2_HI SW(Ron=0.05 Roff=1e12 Vt=1.45 Vh=0.02)\n"
+        ".subckt PROD_VBUS_DET_LO gate rail out\n"
+        "RPULL rail out 10k\n"
+        "SDET out 0 gate 0 PROD_Q2_LO\n"
+        ".ends PROD_VBUS_DET_LO\n"
+        ".subckt PROD_VBUS_DET_HI gate rail out\n"
+        "RPULL rail out 10k\n"
+        "SDET out 0 gate 0 PROD_Q2_HI\n"
+        ".ends PROD_VBUS_DET_HI",
         vbus_deck,
     )
+    assert n_inc == 1
+    vbus_deck = re.sub(r"\bESP_VBUS_DETECTOR_2V5\b", "PROD_VBUS_DET_HI", vbus_deck)
+    vbus_deck = re.sub(r"\bESP_VBUS_DETECTOR\b", "PROD_VBUS_DET_LO", vbus_deck)
     vbus_lims = REV_E_ASSERTIONS["scenarios"]["vbus_present"]["assertions"]
     _, vbus_m = _run_ngspice_deck(vbus_deck, list(vbus_lims))
 
@@ -559,9 +671,9 @@ def run_supervisor_vbus_uart_sim() -> dict[str, Any]:
     uart_lims = REV_E_ASSERTIONS["scenarios"]["uart_taps"]["assertions"]
     _, uart_m = _run_ngspice_deck(uart_deck, list(uart_lims))
 
-    # 5d. TPS3700 UV closed-loop hysteresis with R33 = 1 MOhm (UV_SENSE <-> TREAD_OK)
-    # TPS3700 open-drain pulls tread_ok LOW when uvs < 0.40V
-    r33_deck = """* TPS3700 UV hysteresis with R33 = 1 MOhm (TREAD_OK <-> UV_SENSE)
+    # 5d. TPS3700 UV closed-loop hysteresis with R33 = 1 MOhm (UV_SENSE <-> TREAD_OK) + H1 VIN-collapse check
+    # Because U4.5 is powered from +3V3 (3.3V > 1.8V min), U4 stays actively biased to VIN=0.00V!
+    r33_deck = """* TPS3700 UV hysteresis with R33 = 1 MOhm + VIN-collapse-while-+3V3-alive (H1)
 VRAMP vin_h 0 PWL(0 0 12m 12 14m 12 26m 0 28m 0)
 V3V3 v3v3 0 3.3
 R17 vin_h uvs 150k
@@ -570,13 +682,15 @@ C18 uvs 0 1n
 R21 v3v3 tread_ok 10k
 R22 tread_ok 0 100k
 R33 uvs tread_ok 1000k
-B_OD tread_ok 0 I = (v(uvs) < 0.400) ? (v(tread_ok) / 25.0) : 0
+* Open-drain active whenever VDD (+3V3) >= 1.8 V and UVS < 0.400 V
+B_OD tread_ok 0 I = ((v(v3v3) >= 1.8) && (v(uvs) < 0.400)) ? (v(tread_ok) / 25.0) : 0
 .tran 20u 28m
 .meas tran uv_hyst_rise_v FIND v(vin_h) WHEN v(tread_ok)=1.5 RISE=1
 .meas tran uv_hyst_fall_v FIND v(vin_h) WHEN v(tread_ok)=1.5 FALL=1
+.meas tran tread_vin0_max_v MAX v(tread_ok) FROM=26.5m TO=28m
 .end
 """
-    _, r33_m = _run_ngspice_deck(r33_deck, ["uv_hyst_rise_v", "uv_hyst_fall_v"])
+    _, r33_m = _run_ngspice_deck(r33_deck, ["uv_hyst_rise_v", "uv_hyst_fall_v", "tread_vin0_max_v"])
     uv_hyst_v = r33_m["uv_hyst_rise_v"] - r33_m["uv_hyst_fall_v"]
 
     # 5e. AO3400A Q2 gate VBUS hot-plug cable inductive ringing peak
@@ -597,6 +711,7 @@ CGATE vbus 0 1n
         _rec("TPS3700 UV rising window (150k/10k, no R33)", tread_m["uv_rise_low_v"], "V (min)", ">= 5.8 V (Rev E band 6.1..6.7V)", tread_m["uv_rise_low_v"] >= 5.8),
         _rec("TPS3700 UV falling window", tread_m["uv_fall_high_v"], "V (max)", "<= 6.6 V (Rev E assertions.json max)", tread_m["uv_fall_high_v"] <= 6.6),
         _rec("TPS3700 + R33 (1M) UV hysteresis band", uv_hyst_v, "V", "0.25 .. 0.85 V positive hysteresis", 0.25 <= uv_hyst_v <= 0.85),
+        _rec("TPS3700 U4.5=+3V3 active TREAD_OK LOW at VIN=0V (no sub-POR float)", r33_m["tread_vin0_max_v"], "V", "< 0.10 V (U4 biased from +3V3)", r33_m["tread_vin0_max_v"] < 0.10),
         _rec("TPS3700 OV rising window (255k/10k)", tread_m["ov_rise_low_v"], "V (min)", ">= 9.9 V (Rev E assertions.json min)", tread_m["ov_rise_low_v"] >= 9.9),
         _rec("TPS3700 OV fault disable delay (incl. 18us prop)", tread_m["ov_disable_s"] * 1e6, "us", "<= 45 us (Rev E assertions.json max)", tread_m["ov_disable_s"] * 1e6 <= 45.0),
         _rec("AO3400A Q2 VBUS_PRESENT_N hot-plug assert (worst)", vbus_m["hotplug_worst_to_low_s"] * 1e6, "us", "<= 100 us", vbus_m["hotplug_worst_to_low_s"] * 1e6 <= 100.0),

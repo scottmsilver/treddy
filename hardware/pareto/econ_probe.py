@@ -382,7 +382,7 @@ async def go_to_bom_upload_and_process(page, result: dict, bom_up: jq.Upload, cp
     print("  Uploaded BOM+CPL; waiting for Process BOM...", flush=True)
     proc_sel = 'button:visible:has-text("Process BOM"):not([disabled]):not(.is-disabled)'
     await page.locator(proc_sel).first.wait_for(state="visible", timeout=30000)
-    await page.wait_for_timeout(1500)
+    await page.wait_for_timeout(4000)
     await jq.guarded_click(page, proc_sel)
     print("  Clicked Process BOM; waiting for parts detected...", flush=True)
     try:

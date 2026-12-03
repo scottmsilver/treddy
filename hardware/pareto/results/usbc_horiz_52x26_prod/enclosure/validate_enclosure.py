@@ -417,8 +417,8 @@ def main() -> int:
                 r = run_openscad(["-D", 'part="none"', "-D", "labels=false", "-o", "out.stl", "probe.scad"], d)
                 tri = read_stl(d / "out.stl") if (d / "out.stl").exists() else np.zeros((0, 3, 3))
                 vol = abs(mesh_report(tri)[0]) if len(tri) else 0.0
-                empty = "empty" in r.stderr.lower() or not (d / "out.stl").exists()
-                bad = r.returncode != 0 and not empty
+                empty = "current top level object is empty" in r.stderr.lower()
+                bad = (r.returncode != 0 or not (d / "out.stl").exists()) and not empty
                 return name, kind, bad, vol, (r.stderr[-300:] if bad else "")
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=opts.jobs) as ex:

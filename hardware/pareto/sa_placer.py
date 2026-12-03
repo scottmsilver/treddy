@@ -1565,6 +1565,10 @@ def run_sa_single(
                 for jt in pj3_th:
                     if _boxes_overlap(raw_b, jt):
                         return True
+        if pm.ref not in pinned_set:
+            for kb in extra_keepouts:
+                if _boxes_overlap(chk_gap_b, kb):
+                    return True
         for oidx in active_set:
             if oidx == idx:
                 continue
@@ -1578,11 +1582,11 @@ def run_sa_single(
                         return True
         return False
 
-    # Commit J3/J_PROG, macros, FID1..FID3, then small 2-pin passives last so tiny passives never starve fiducials
+    # Commit pinned parts, J3/J_PROG, macros, FID1..FID3, then small 2-pin passives last so tiny passives never starve anchors/fiducials
     order = sorted(
         range(m),
         key=lambda idx: (
-            0 if models[idx].is_th_mov else (1 if models[idx].npins >= 4 else (2 if models[idx].is_fid else 3)),
+            -1 if models[idx].ref in pinned_set else (0 if models[idx].is_th_mov else (1 if models[idx].npins >= 4 else (2 if models[idx].is_fid else 3))),
             -(praw[idx][2] - praw[idx][0]) * (praw[idx][3] - praw[idx][1]),
         ),
     )

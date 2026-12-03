@@ -361,6 +361,18 @@ class OracleBoard:
             val, lib, fp_name, lcsc, jlc_class, cost, desc, _pins = comp
             fp_dir = variants.footprint_dir(lib, fp_name)
             fp = pcbnew.FootprintLoad(str(fp_dir), fp_name)
+            if fp_name == "USB_C_Receptacle_HRO_TYPE-C-31-M-12":
+                # Reconcile KiCad HRO footprint against manufacturer drawing (H4):
+                # 0.60x1.40 mm front shield slots and -3.825 mm Y / 1.25 mm length SMD signal pads.
+                for pad in fp.Pads():
+                    py_mm = ToMM(pad.GetPosition().y)
+                    if pad.GetAttribute() == pcbnew.PAD_ATTRIB_PTH and abs(py_mm - 1.05) < 0.05:
+                        pad.SetDrillSize(VECTOR2I(MM(0.60), MM(1.40)))
+                        pad.SetSize(VECTOR2I(MM(0.95), MM(1.75)))
+                    elif pad.GetAttribute() == pcbnew.PAD_ATTRIB_SMD and abs(py_mm + 4.045) < 0.05:
+                        pos = pad.GetPosition()
+                        pad.SetPosition(VECTOR2I(pos.x, MM(-3.825)))
+                        pad.SetSize(VECTOR2I(pad.GetSize().x, MM(1.25)))
             fp.SetReference(ref)
             fp.SetValue(val)
             fp.SetDNP(ref in self.design.dnp)
@@ -612,7 +624,8 @@ class OracleBoard:
             x_left = round(self.j1_via_x + RAW_FEED_INSET, 3)
             x_right = round(self.j2_via_x - RAW_FEED_INSET, 3)
             b_w = 0.90 if self.multi_pass_vias else 0.70
-            y_top = 0.85 if self.multi_pass_vias else 0.70
+            spine_w = 1.30 if self.multi_pass_vias else 0.70
+            y_top = 0.95 if self.multi_pass_vias else 0.70
             self.temp_raw_tracks.append(("+8V_RAW", B, 0.30, (x_left, y_top), (x_right, y_top)))
             for vx, fx, step_x, ys in (
                 (self.j1_via_x, x_left, -0.70, raw_ys["J1"]),
@@ -622,7 +635,7 @@ class OracleBoard:
                 for py in ys:
                     self.tracks.append(("+8V_RAW", B, b_w, (outer_vx, py), (fx, py)))
                 all_y = sorted([*ys, y_top, 1.30])
-                self.tracks.append(("+8V_RAW", B, b_w, (fx, all_y[0]), (fx, all_y[-1])))
+                self.tracks.append(("+8V_RAW", B, spine_w, (fx, all_y[0]), (fx, all_y[-1])))
         else:
             x_left = round(self.j1_via_x + RAW_FEED_INSET, 3)
             x_right = round(self.j2_via_x - RAW_FEED_INSET, 3)
@@ -1236,9 +1249,11 @@ class OracleBoard:
             self.tracks.append(("GND", F, 0.35, crf2_2, g_crf2))
             self.plane_connected.add(("C_RF2", "2"))
 
+        dx_rf = round(self.L - 56.0, 3)
         for fx, fy in ((39.35, 19.30), (41.75, 19.30), (43.10, 23.10), (43.60, 25.00)):
-            if self.via_ok("GND", fx, fy, dia, drill, clearance=0.14):
-                self.vias.append(("GND", fx, fy, dia, drill))
+            fx_s = round(fx + dx_rf, 3)
+            if self.via_ok("GND", fx_s, fy, dia, drill, clearance=0.14):
+                self.vias.append(("GND", fx_s, fy, dia, drill))
 
         if any(p["ref"] == "U3" for p in self.pads):
             u3_2 = self.pad("U3", "2")["center"]
@@ -1582,7 +1597,7 @@ class OracleBoard:
 
         rb = pcbnew.LoadBoard(str(routed))
         pre_v_keys = {(n, round(x, 3), round(y, 3)) for n, x, y, _d, _h in self.vias if (self.layers == 4 or n == "+8V_RAW")}
-        y_top = 0.85 if self.multi_pass_vias else 0.70
+        y_top = 0.95 if self.multi_pass_vias else 0.70
         for tr in rb.GetTracks():
             nn = tr.GetNetname()
             if tr.GetClass() == "PCB_VIA":
@@ -2180,6 +2195,9 @@ class OracleBoard:
             sx += 0.25
         n_raw_layers = 2 if self.layers == 6 else 1
         raw_c = _rise_c(PASS_CURRENT_A, n_raw_layers * raw_min_w * raw_cu_um / 1000.0, raw_k)
+        if self.layers == 4 and self.multi_pass_vias:
+            feeder_c = _rise_c(PASS_CURRENT_A, 1.30 * raw_cu_um / 1000.0, raw_k)
+            raw_c = max(raw_c, feeder_c)
 
         # 3. GND In1.Cu narrowest Y-slice between J1_via and J2_via (exact Y-interval union complement)
         g_y0, g_y1 = EDGE_CLEARANCE, self.W - EDGE_CLEARANCE

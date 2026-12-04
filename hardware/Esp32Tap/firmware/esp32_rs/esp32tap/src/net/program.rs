@@ -132,7 +132,9 @@ pub(crate) fn render_state(
         len: 0,
         overflowed: false,
     };
-    if json::write_state_with_lead(&mut sink, state, lead).is_err() || sink.overflowed {
+    if json::write_state_at_with_lead(&mut sink, state, crate::CTX.clock.now(), lead).is_err()
+        || sink.overflowed
+    {
         return None;
     }
     Some(sink.len)

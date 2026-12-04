@@ -136,11 +136,51 @@ def test_executor_feeds_wdt_across_sliced_tick_delay():
     assert "delay_ms(EXECUTOR_TICK_MS)" not in pre_work, (
         "interval_exec must not sleep a full un-fed EXECUTOR_TICK_MS (1000 ms)"
     )
-    assert "delay_ms(WDT_SLEEP_SLICE_MS)" in pre_work, pre_work
-    delay_pos = pre_work.index("delay_ms(WDT_SLEEP_SLICE_MS)")
+    assert "sleep_slice_ms(" in pre_work, pre_work
+    assert "next_deadline(" in pre_work, pre_work
+    delay_pos = pre_work.index("delay_ms(")
     assert "wdt::feed();" in pre_work[:delay_pos], "missing wdt::feed() before delay_ms"
     assert "wdt::feed();" in pre_work[delay_pos:], (
         "missing wdt::feed() after delay_ms before tick work"
+    )
+
+
+def test_session_publishes_ws_push_before_checkpoint_and_uses_fixed_cadence():
+    """`net/session.rs` must push `/ws` before 30 s LittleFS erases and hold 1 Hz.
+
+    Running 200-400 ms flash sector erases BEFORE `publish()` +
+    `ws::request_push()` stretches every 30 s push interval, and relative
+    `delay_ms(TICK_MS)` drifts longer on every tick. The recorder must use
+    fixed-rate `next_deadline` + WDT-safe `sleep_slice_ms` (<= 500 ms) and
+    queue the `/ws` push before running the in-progress checkpoint writes.
+    """
+    import re
+
+    sys.path.insert(0, str(HERE.parent))
+    import check_wdt_chain  # noqa: E402
+
+    session_rs = HERE.parents[1] / "esp32tap" / "src" / "net" / "session.rs"
+    code = check_wdt_chain.strip_comments(session_rs.read_text())
+
+    m = re.search(r"const\s+WDT_SLEEP_SLICE_MS\s*:\s*u32\s*=\s*([0-9_]+)\s*;", code)
+    assert m is not None, "WDT_SLEEP_SLICE_MS constant missing from net/session.rs"
+    slice_ms = int(m.group(1).replace("_", ""))
+    assert 0 < slice_ms <= 500, f"WDT_SLEEP_SLICE_MS must be in 1..=500, got {slice_ms}"
+
+    run_start = code.index("pub fn run(")
+    loop_body = code[code.index("loop {", run_start) :]
+    assert "delay_ms(TICK_MS)" not in loop_body, (
+        "session.rs must not use relative delay_ms(TICK_MS) — use fixed-rate sliced sleep"
+    )
+    assert "next_deadline(" in loop_body, "session.rs must advance a fixed-rate deadline"
+    assert "sleep_slice_ms(" in loop_body, "session.rs must sleep in WDT-safe slices"
+
+    push_pos = loop_body.index("crate::net::ws::request_push();")
+    publish_pos = loop_body.index("publish(&s, active, final_reason);")
+    ckpt_pos = loop_body.index("persist(&mut s, EndReason::InProgress, false)")
+    assert publish_pos < push_pos < ckpt_pos, (
+        f"publish ({publish_pos}) and request_push ({push_pos}) must run BEFORE "
+        f"in-progress checkpoint persist ({ckpt_pos})"
     )
 
 # hmph is mph*100 in uppercase hex — the wire encoding the motor sees.

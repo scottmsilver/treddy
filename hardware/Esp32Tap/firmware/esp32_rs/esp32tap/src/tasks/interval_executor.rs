@@ -146,13 +146,15 @@ pub fn apply_program_entry(
 /// here drops the relay mid-run. Sleeping a full `EXECUTOR_TICK_MS` (1,000 ms)
 /// between WDT feeds burns half the watchdog budget before the tick even wakes
 /// — on Board 1, `interval_exec` hit `task_wdt` 1,999 ms after its prior feed.
-/// Slicing the 1 s wait into two 500 ms sleeps and feeding the WDT before each
+/// Tracking a fixed 1.000 Hz monotonic grid (`program_core::cadence`, phase 0)
+/// while slicing each wait to `<= 500 ms` and feeding the WDT before each
 /// slice AND again right after the wait completes (matching `net/session.rs`)
-/// preserves the exact 1 s executor cadence and 2 s stall-detection bound while
-/// giving both wake scheduling (>= 1,500 ms) and post-wake tick work (2,000 ms)
-/// real headroom.
+/// eliminates cumulative relative-sleep drift (`+1.6 ms/tick` measured on
+/// Board 1) while preserving the exact 2 s stall-detection bound and giving
+/// both wake scheduling (>= 1,500 ms) and post-wake tick work (2,000 ms) real
+/// headroom.
 const WDT_SLEEP_SLICE_MS: u32 = 500;
-const WDT_SLEEP_SLICES: u32 = EXECUTOR_TICK_MS / WDT_SLEEP_SLICE_MS;
+const TICK_PERIOD_US: i64 = EXECUTOR_TICK_MS as i64 * 1000;
 
 const _: () = assert!(WDT_SLEEP_SLICE_MS > 0);
 const _: () = assert!(WDT_SLEEP_SLICE_MS <= EXECUTOR_TICK_MS / 2);
@@ -171,16 +173,25 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
     // an idle device would take the safety lock once a second forever, for
     // nothing.
     let mut was_running = false;
+    let mut last_deadline = Micros::new(
+        program_core::cadence::initial_deadline(ctx.clock.now(), TICK_PERIOD_US, 0).get()
+            - TICK_PERIOD_US,
+    );
 
     loop {
-        for _ in 0..WDT_SLEEP_SLICES {
+        let deadline =
+            program_core::cadence::next_deadline(last_deadline, ctx.clock.now(), TICK_PERIOD_US);
+        while let Some(slice_ms) =
+            program_core::cadence::sleep_slice_ms(ctx.clock.now(), deadline, WDT_SLEEP_SLICE_MS)
+        {
             wdt::feed();
-            delay_ms(WDT_SLEEP_SLICE_MS);
+            delay_ms(slice_ms);
         }
         // FED AGAIN AFTER THE DELAY, matching `net/session.rs`: the full 2 s
         // watchdog budget belongs to tick work (`ctx.program`, `ctx.guarded`,
         // and the 5 s heartbeat log), not to the sleep that precedes it.
         wdt::feed();
+        last_deadline = deadline;
         seconds = seconds.wrapping_add(1);
 
         #[cfg(feature = "qemu-test")]

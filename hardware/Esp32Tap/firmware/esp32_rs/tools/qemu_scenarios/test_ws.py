@@ -189,3 +189,41 @@ def test_a_client_that_goes_away_costs_a_frame_and_not_the_device(qemu):
 
     http(s, "POST", "/api/program/stop")
     s.stop_pacer()
+
+
+def test_ws_program_elapsed_advances_monotonically_without_duplicate_seconds(qemu):
+    """Steady-state 1 Hz `/ws` `program` frames must not stall on duplicate seconds.
+
+    Previously `session` and `interval_executor` ran unsynchronized relative
+    `delay_ms(1000)` loops and `render_state` emitted only the executor's last
+    cached integer second, so phase drift produced repeated `interval_elapsed` /
+    `total_elapsed` values followed by +2 s jumps. With fixed-rate 1 Hz phase
+    alignment and live elapsed rendering, consecutive steady-state pushes
+    advance strictly monotonically.
+    """
+    s = armed(qemu)
+    with wsc.WsClient(s) as ws:
+        ws.frame(timeout=20)  # hello
+        st, body = http(s, "POST", "/api/program/start", PROGRAM)
+        assert st == 200 and body["running"] is True, body
+        # Wait past the initial start burst so we observe steady-state 1 Hz pushes.
+        frames = ws.collect(18)
+
+    prog = [
+        f
+        for f in frames
+        if f.get("type") == "program"
+        and f.get("running") is True
+        and f.get("paused") is False
+        and f.get("total_elapsed", 0) >= 1
+    ]
+    assert len(prog) >= 6, f"need >= 6 steady-state program frames, got {len(prog)}: {prog}"
+    iv_seq = [p["interval_elapsed"] for p in prog]
+    tot_seq = [p["total_elapsed"] for p in prog]
+    for prev, curr in zip(iv_seq, iv_seq[1:]):
+        assert curr > prev, f"duplicate or non-monotonic interval_elapsed across 1 Hz pushes: {iv_seq}"
+    for prev, curr in zip(tot_seq, tot_seq[1:]):
+        assert curr > prev, f"duplicate or non-monotonic total_elapsed across 1 Hz pushes: {tot_seq}"
+
+    http(s, "POST", "/api/program/stop")
+    s.stop_pacer()

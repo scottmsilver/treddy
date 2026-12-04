@@ -47,8 +47,10 @@ use crate::context::{lock, FirmwareContext};
 use crate::hal::wdt;
 use crate::net::store::{self, Which};
 use crate::tasks::delay_ms;
+use program_core::cadence;
 use program_core::metrics::{self, Metrics};
 use program_core::record::{EndReason, Run};
+use safety_core::units::Micros;
 use safety_core::FixedStr;
 use std::sync::Mutex;
 
@@ -58,9 +60,21 @@ const CHECKPOINT_S: u32 = 30;
 const MIN_RUN_S: u32 = 5;
 
 const TICK_MS: u32 = 1000;
+const TICK_PERIOD_US: i64 = TICK_MS as i64 * 1000;
+/// Max sleep slice before re-feeding the 2 s task WDT (matching
+/// `tasks/interval_executor.rs`).
+const WDT_SLEEP_SLICE_MS: u32 = 500;
+/// Phase offset after `interval_executor` (which ticks at phase 0 on the
+/// shared 1 Hz monotonic grid) so every 1 Hz `/ws` push runs strictly after
+/// `interval_executor` has advanced `ctx.program`.
+const SESSION_PHASE_OFFSET_US: i64 = 50_000;
+
 // The app's leases are renewed once per tick; the /ws silence window
 // (`reqbudget::conn::APP_SILENCE_US`) counts on that period.
-const _: () = assert!(reqbudget::conn::APP_RENEW_PERIOD_US == TICK_MS as i64 * 1000);
+const _: () = assert!(reqbudget::conn::APP_RENEW_PERIOD_US == TICK_PERIOD_US);
+const _: () = assert!(WDT_SLEEP_SLICE_MS > 0 && WDT_SLEEP_SLICE_MS <= TICK_MS / 2);
+const _: () = assert!(crate::tasks::ms_to_ticks(WDT_SLEEP_SLICE_MS) > 0);
+const _: () = assert!(SESSION_PHASE_OFFSET_US > 0 && SESSION_PHASE_OFFSET_US < TICK_PERIOD_US);
 
 /// This task's stack, in bytes. Named here rather than at the spawn site so
 /// the frame below can be asserted against it at COMPILE time.
@@ -556,22 +570,29 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         .max()
         .unwrap_or(0);
 
+    let mut last_deadline = Micros::new(
+        cadence::initial_deadline(ctx.clock.now(), TICK_PERIOD_US, SESSION_PHASE_OFFSET_US).get()
+            - TICK_PERIOD_US,
+    );
+
     loop {
-        wdt::feed();
-        delay_ms(TICK_MS);
+        let deadline = cadence::next_deadline(last_deadline, ctx.clock.now(), TICK_PERIOD_US);
+        while let Some(slice_ms) =
+            cadence::sleep_slice_ms(ctx.clock.now(), deadline, WDT_SLEEP_SLICE_MS)
+        {
+            wdt::feed();
+            delay_ms(slice_ms);
+        }
         // FED AGAIN AFTER THE DELAY, and this is arithmetic rather than
         // belt-and-braces. The budget is CONFIG_ESP_TASK_WDT_TIMEOUT_S = 2 with
         // PANIC=y, and a panic here is a reboot, which drops the relay mid-run.
-        // Feeding only at the top of the loop spent HALF the budget on the
-        // delay before any work began, leaving ~1000 ms for a tick that can
-        // perform TWO read-modify-writes (`persist` and `persist_progress`, and
-        // both again at session end) — each a 4 KB sector erase, datasheet
-        // worst case ~400 ms on the W25Q/GD25Q-class parts, before any wait on
-        // the STORES mutex behind an HTTP handler doing its own erase. 800 ms
-        // of work inside a 1000 ms remainder is not a margin. `wdt::feed()` is
-        // one register write; the full 2 s belongs to the work, not to the
-        // sleep that precedes it.
+        // Slicing the wait to <= 500 ms and feeding again right after waking
+        // gives both wake scheduling (>= 1500 ms) and post-wake tick work (two
+        // 4 KB LittleFS sector erases, ~400 ms worst case each) the full 2 s
+        // budget, while `next_deadline` absorbs flash write time into the next
+        // sleep remainder instead of stretching the 1 Hz cadence.
         wdt::feed();
+        last_deadline = deadline;
 
         // KEEP THE APP'S MANUAL LEASE ALIVE while it is connected (bd
         // precor-9_3x-3yk; the why and the limit are on
@@ -679,6 +700,8 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             s.cut_by_safety = true;
         }
 
+        let mut checkpoint_due = false;
+        let mut checkpoint_elapsed_s = 0u32;
         if active && live {
             s.metrics.tick(
                 dt_ms,
@@ -689,20 +712,9 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             );
 
             let elapsed_s = s.metrics.elapsed_s();
-            let due = elapsed_s >= MIN_RUN_S
+            checkpoint_due = elapsed_s >= MIN_RUN_S
                 && (s.run_pos.is_none() || elapsed_s - s.last_checkpoint_s >= CHECKPOINT_S);
-            if due {
-                // The checkpoint clock advances only on a WRITE THAT LANDED.
-                // Advancing it first meant a failed write waited another 30 s
-                // to be retried, which contradicted the comment that said the
-                // next tick would try again.
-                if persist(&mut s, EndReason::InProgress, false) {
-                    s.last_checkpoint_s = elapsed_s;
-                }
-                if running {
-                    persist_progress(&hist_id, prog.as_ref(), interval, prog_elapsed, false);
-                }
-            }
+            checkpoint_elapsed_s = elapsed_s;
         }
 
         if active && !live {
@@ -727,11 +739,28 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             }
         }
 
-        // LAST, after every lock is released and every flash write is done.
-        // This only PUBLISHES and ASKS — the frames are rendered and sent on
-        // the httpd task (see `net::ws`), so nothing here can block on a
-        // network write and nothing here is a second writer to a TLS session.
+        // PUBLISH AND REQUEST THE /ws PUSH BEFORE ANY 30 s FLASH CHECKPOINT.
+        // Both `ctx.program` and `ctx.guarded` are already released, `s.metrics`
+        // is up to date, and `persist`/`persist_progress` do not change any
+        // field `Snapshot` publishes. Queuing the push first lets `httpd`
+        // (prio 5) transmit the 1 Hz frame without waiting 200-400 ms behind
+        // LittleFS sector erases on this prio-4 task; `next_deadline` then
+        // absorbs the erase duration into the remaining sleep so the next push
+        // lands on schedule too.
         publish(&s, active, final_reason);
         crate::net::ws::request_push();
+
+        if checkpoint_due {
+            // The checkpoint clock advances only on a WRITE THAT LANDED.
+            // Advancing it first meant a failed write waited another 30 s
+            // to be retried, which contradicted the comment that said the
+            // next tick would try again.
+            if persist(&mut s, EndReason::InProgress, false) {
+                s.last_checkpoint_s = checkpoint_elapsed_s;
+            }
+            if running {
+                persist_progress(&hist_id, prog.as_ref(), interval, prog_elapsed, false);
+            }
+        }
     }
 }

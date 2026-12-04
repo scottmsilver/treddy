@@ -554,6 +554,29 @@ pub fn write_state<W: Write>(w: &mut W, s: &ProgramState) -> core::fmt::Result {
 /// caller-supplied prefix rather than a bool so this module keeps no opinion
 /// about which verbs the Pi decorates.
 pub fn write_state_with_lead<W: Write>(w: &mut W, s: &ProgramState, lead: &str) -> core::fmt::Result {
+    write_state_elapsed(w, s, s.interval_elapsed(), s.total_elapsed(), lead)
+}
+
+/// As [`write_state_with_lead`], rendering live elapsed seconds at `now`
+/// ([`ProgramState::live_elapsed`]) so `/ws` pushes and HTTP reads never
+/// repeat a stale second between `interval_executor` ticks.
+pub fn write_state_at_with_lead<W: Write>(
+    w: &mut W,
+    s: &ProgramState,
+    now: safety_core::units::Micros,
+    lead: &str,
+) -> core::fmt::Result {
+    let (interval_elapsed, total_elapsed) = s.live_elapsed(now);
+    write_state_elapsed(w, s, interval_elapsed, total_elapsed, lead)
+}
+
+fn write_state_elapsed<W: Write>(
+    w: &mut W,
+    s: &ProgramState,
+    interval_elapsed: i64,
+    total_elapsed: i64,
+    lead: &str,
+) -> core::fmt::Result {
     w.write_char('{')?;
     w.write_str(lead)?;
     w.write_str(r#""type":"program","program":"#)?;
@@ -568,8 +591,8 @@ pub fn write_state_with_lead<W: Write>(w: &mut W, s: &ProgramState, lead: &str) 
         s.paused(),
         s.completed(),
         s.current_interval(),
-        s.interval_elapsed(),
-        s.total_elapsed(),
+        interval_elapsed,
+        total_elapsed,
         s.total_duration()
     )?;
     if let Some(e) = s.encouragement() {
@@ -925,5 +948,24 @@ mod tests {
         s.clear();
         write_half_pct(&mut s, 30).unwrap();
         assert_eq!(s, "15.0");
+    }
+
+    #[test]
+    fn write_state_at_with_lead_renders_live_elapsed_without_mutating_state() {
+        let mut st = ProgramState::new();
+        st.load(
+            parse_program(
+                br#"{"name":"T","intervals":[{"name":"A","duration":60,"speed":2,"incline":0}]}"#,
+            )
+            .unwrap(),
+        );
+        st.start(safety_core::units::Micros::ZERO, 0, 0);
+        st.tick(safety_core::units::Micros::from_secs(3));
+        let mut out = String::new();
+        write_state_at_with_lead(&mut out, &st, safety_core::units::Micros::new(4_100_000), "")
+            .unwrap();
+        assert!(out.contains(r#""interval_elapsed":4,"total_elapsed":4"#), "{out}");
+        assert_eq!(st.interval_elapsed(), 3);
+        assert_eq!(st.total_elapsed(), 3);
     }
 }

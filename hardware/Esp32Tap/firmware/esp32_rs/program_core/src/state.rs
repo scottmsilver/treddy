@@ -267,6 +267,29 @@ impl ProgramState {
     pub fn total_elapsed(&self) -> i64 {
         self.total_elapsed
     }
+
+    /// Live `(interval_elapsed, total_elapsed)` at `now`, without mutating
+    /// interval transitions (which remain `interval_executor`'s sole job).
+    ///
+    /// Stopped, paused, and completed programs stay frozen at their stored
+    /// counters. While running and unpaused, reads `elapsed_at(now)` so a
+    /// `/ws` push or `GET /api/program` never emits a stale duplicate second
+    /// if it lands slightly before `interval_executor`'s tick, clamping
+    /// `interval_elapsed` to `[self.interval_elapsed, current_duration]` so
+    /// the rendered fields stay monotonic and self-consistent right up to an
+    /// interval boundary.
+    pub fn live_elapsed(&self, now: Micros) -> (i64, i64) {
+        if !self.running || self.paused || self.completed {
+            return (self.interval_elapsed, self.total_elapsed);
+        }
+        let live_total = self.elapsed_at(now).max(self.total_elapsed);
+        let raw_iv = (live_total - self.interval_start_elapsed).max(self.interval_elapsed);
+        let iv_elapsed = match self.current_iv() {
+            Some(iv) => raw_iv.min(iv.duration_s() as i64),
+            None => raw_iv,
+        };
+        (iv_elapsed, self.interval_start_elapsed + iv_elapsed)
+    }
     pub fn total_duration(&self) -> i64 {
         self.program.as_ref().map_or(0, Program::total_duration_s)
     }
@@ -2290,5 +2313,34 @@ mod parity_tests {
             "{loud}"
         );
         assert!(loud.len() <= crate::model::max_program_json_bytes() + crate::json::STATE_ENVELOPE_BYTES);
+    }
+
+    #[test]
+    fn live_elapsed_advances_between_executor_ticks_and_freezes_when_not_running() {
+        let mut s = ProgramState::new();
+        s.load(crate::model::tests::fixture()); // Warmup 60 s, Main 120 s, Cooldown 60 s
+        s.start(at(0), 0, 0);
+        s.tick(at(4));
+        assert_eq!((s.interval_elapsed(), s.total_elapsed()), (4, 4));
+
+        // A /ws push landing at 5.05 s before the executor's 5 s tick must see
+        // (5, 5), not stale (4, 4), so consecutive 1 Hz pushes never repeat a second.
+        assert_eq!(s.live_elapsed(Micros::new(5_050_000)), (5, 5));
+
+        // Right past an interval boundary before tick() advances current_interval,
+        // live_elapsed clamps to the current interval's duration without exceeding it
+        // or mutating current_interval.
+        assert_eq!(s.live_elapsed(Micros::new(62_500_000)), (60, 60));
+        assert_eq!(s.current_interval(), 0);
+
+        // Once paused, live_elapsed freezes at the paused position regardless of clock.
+        s.tick(at(10));
+        s.toggle_pause(at(10));
+        assert_eq!(s.live_elapsed(at(45)), (10, 10));
+
+        // After stopping, live_elapsed stays frozen at the stopped values (10, 10).
+        s.stop();
+        assert_eq!(s.live_elapsed(at(99)), (s.interval_elapsed(), s.total_elapsed()));
+        assert_eq!(s.live_elapsed(at(99)), (10, 10));
     }
 }

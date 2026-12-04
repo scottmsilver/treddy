@@ -1,6 +1,5 @@
 package com.precor.treadmill.ui.screens.running
 
-import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 
@@ -11,9 +10,10 @@ import kotlin.math.max
  * frames (which cancelled `+1.0 * dt` at `serverMd + 1.11s` and snapped
  * backward at `3.0s`), this anchors `expectedPosition` to the arrival timestamp
  * of each server update and extrapolates forward at `1.0 s/s` while advancing.
- * Small clock drift blends smoothly into the moving anchor without pulling
- * backward across integer seconds; genuine seeks (skip / prev / extend / reset)
- * and pause / stop / complete transitions snap immediately.
+ * Small clock drift (and delayed forward ticks after a `/ws` stall) blends
+ * smoothly without pulling backward across integer seconds; genuine seeks
+ * (forward skip `> 3.0s`, backward seek, unexpected interval jump) and
+ * pause / stop / complete transitions snap immediately.
  */
 internal class ProgramPositionClock(
     totalDuration: Double,
@@ -28,10 +28,11 @@ internal class ProgramPositionClock(
         private const val DRIFT_BLEND = 0.2
         private const val EASE_RATE = 1.5
         private const val MAX_NEGATIVE_CORRECTION_RATE = 0.75
+        private const val MAX_NEGATIVE_DRIFT_DELTA = 1.0
         private const val BACKWARD_SEEK_EPSILON = 0.05
     }
 
-    private val maxPosition: Double = totalDuration.coerceAtLeast(0.0)
+    private var maxPosition: Double = totalDuration.coerceAtLeast(0.0)
     var position: Double = initialPosition.coerceIn(0.0, maxPosition)
         private set
 
@@ -55,12 +56,21 @@ internal class ProgramPositionClock(
         advancing: Boolean,
         completed: Boolean,
         nowNanos: Long,
+        totalDuration: Double = maxPosition,
     ) {
+        val newMax = totalDuration.coerceAtLeast(0.0)
+        if (newMax != maxPosition) {
+            maxPosition = newMax
+            position = position.coerceIn(0.0, maxPosition)
+            anchorPosition = anchorPosition.coerceIn(0.0, maxPosition)
+            lastServerPosition = lastServerPosition.coerceIn(0.0, maxPosition)
+        }
         val clampedServer = serverPosition.coerceIn(0.0, maxPosition)
         val effectiveAdvancing = advancing && !completed
 
         // Ignore duplicate live snapshots carrying the exact same server tick so
-        // repeated integer-second pushes never pull the moving anchor backward.
+        // repeated integer-second pushes or live extend/shorten edits never pull
+        // the moving anchor backward.
         if (
             this.advancing && effectiveAdvancing &&
             !this.completed && !completed &&
@@ -100,15 +110,21 @@ internal class ProgramPositionClock(
         val delta = clampedServer - expected
         val intervalJumped = currentInterval < lastServerInterval || currentInterval > lastServerInterval + 1
         val movedBackward = clampedServer < lastServerPosition - BACKWARD_SEEK_EPSILON
-        val largeGap = abs(delta) > SNAP_THRESHOLD_SEC
+        // Only snap on forward jumps (> 3s); a delayed forward tick after a >3s /ws
+        // stall has delta < -3s with clampedServer >= lastServerPosition and must
+        // blend gently rather than rewinding the countdown.
+        val largeForwardJump = delta > SNAP_THRESHOLD_SEC
 
-        if (intervalJumped || movedBackward || largeGap) {
+        if (intervalJumped || movedBackward || largeForwardJump) {
             this.anchorPosition = clampedServer
             this.anchorTimeNs = nowNanos
             this.lastTickNs = nowNanos
             this.position = clampedServer
         } else {
-            this.anchorPosition = (expected + delta * DRIFT_BLEND).coerceIn(0.0, maxPosition)
+            // Cap a single delayed packet's negative pull so a queued pre-stall frame
+            // draining just ahead of the live frame cannot yank the anchor far behind.
+            val boundedDelta = if (delta < 0.0) max(delta, -MAX_NEGATIVE_DRIFT_DELTA) else delta
+            this.anchorPosition = (expected + boundedDelta * DRIFT_BLEND).coerceIn(0.0, maxPosition)
             this.anchorTimeNs = nowNanos
         }
         this.lastServerInterval = currentInterval

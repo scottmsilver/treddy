@@ -115,6 +115,7 @@ const val SEE_THROUGH_MAP = true
 
 private data class ProgramClockSnapshot(
     val serverMd: Double,
+    val totalDuration: Double,
     val currentInterval: Int,
     val advancing: Boolean,
     val completed: Boolean,
@@ -170,22 +171,23 @@ fun RidgelineHud(
 
     // Smooth, frame-driven marker & COUNT_DOWN position. Anchors expected server
     // progress to each incoming server update's monotonic timestamp so brief /ws
-    // delays never stall the countdown or snap backward. Re-keyed on route so a
-    // new program resets cleanly.
-    var animatedMd by remember(route) { mutableStateOf(serverMd) }
+    // delays never stall the countdown or snap backward, and updates totalDuration
+    // in place so live extend/shorten edits never tear down or rewind the clock.
+    var animatedMd by remember { mutableStateOf(serverMd) }
     val snapshotState = rememberUpdatedState(
         ProgramClockSnapshot(
             serverMd = serverMd,
+            totalDuration = route.total,
             currentInterval = pgm.currentInterval,
             advancing = advancing,
             completed = pgm.completed,
         ),
     )
-    LaunchedEffect(route) {
+    LaunchedEffect(Unit) {
         val firstFrameNs = withFrameNanos { it }
         var lastSnapshot = snapshotState.value
         val clock = ProgramPositionClock(
-            totalDuration = route.total,
+            totalDuration = lastSnapshot.totalDuration,
             initialPosition = lastSnapshot.serverMd,
             initialInterval = lastSnapshot.currentInterval,
             initialAdvancing = lastSnapshot.advancing,
@@ -203,6 +205,7 @@ fun RidgelineHud(
                     advancing = snap.advancing,
                     completed = snap.completed,
                     nowNanos = now,
+                    totalDuration = snap.totalDuration,
                 )
                 lastSnapshot = snap
             }

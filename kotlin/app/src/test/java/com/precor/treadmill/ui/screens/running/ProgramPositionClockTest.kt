@@ -274,14 +274,121 @@ class ProgramPositionClockTest {
     }
 
     @Test
-    fun `RidgelineHud uses ProgramPositionClock instead of static serverMd spring`() {
+    fun `delayed queued forward tick after 4_5s ws gap does not rewind countdown and catch-up reconciles smoothly`() {
+        val clock = ProgramPositionClock(
+            totalDuration = 600.0,
+            initialPosition = 10.0,
+            initialInterval = 0,
+            initialAdvancing = true,
+            initialCompleted = false,
+            initialTimeNs = 0L,
+        )
+
+        // 4.5s /ws outage: extrapolated position reaches ~14.5s
+        val at45 = advanceFrames(clock, 0L, 4.5)
+        assertEquals(14.5, at45, 0.02)
+
+        // Queued delayed forward tick (11.0 > lastServerPosition 10.0, delta = -3.5s) arrives first
+        val tDelayed = (4.5 * SEC).toLong()
+        clock.onServerUpdate(
+            serverPosition = 11.0,
+            currentInterval = 0,
+            advancing = true,
+            completed = false,
+            nowNanos = tDelayed,
+        )
+        val afterDelayed = clock.tick(tDelayed)
+        assertTrue(
+            "Delayed forward tick must NOT snap backward from $at45 to 11.0 (got $afterDelayed)",
+            afterDelayed >= at45 - 1e-6,
+        )
+
+        // 7ms later (matching #146's 7.3ms recovery pair), catch-up tick 15.0 arrives
+        val tCatchup = tDelayed + 7_000_000L
+        clock.onServerUpdate(
+            serverPosition = 15.0,
+            currentInterval = 0,
+            advancing = true,
+            completed = false,
+            nowNanos = tCatchup,
+        )
+        val afterCatchup = clock.tick(tCatchup)
+        assertTrue("Catch-up tick must not move backward: $afterCatchup", afterCatchup >= afterDelayed - 1e-6)
+        val oneSecLater = advanceFrames(clock, tCatchup, 1.0)
+        assertTrue("Clock should continue tracking near 16.0s smoothly, got $oneSecLater", oneSecLater in 15.2..16.2)
+    }
+
+    @Test
+    fun `live extend and shorten update totalDuration without rewinding extrapolated position`() {
+        val clock = ProgramPositionClock(
+            totalDuration = 600.0,
+            initialPosition = 10.0,
+            initialInterval = 0,
+            initialAdvancing = true,
+            initialCompleted = false,
+            initialTimeNs = 0L,
+        )
+
+        val beforeExtend = advanceFrames(clock, 0L, 2.5)
+        assertEquals(12.5, beforeExtend, 0.02)
+
+        // Extend +60s while serverMd is still at 10.0 (no new 1s tick yet)
+        clock.onServerUpdate(
+            serverPosition = 10.0,
+            currentInterval = 0,
+            advancing = true,
+            completed = false,
+            nowNanos = (2.5 * SEC).toLong(),
+            totalDuration = 660.0,
+        )
+        val afterExtend = clock.tick((2.5 * SEC).toLong())
+        assertEquals("Extend must preserve extrapolated position", beforeExtend, afterExtend, 1e-6)
+        // Countdown immediately reflects +60s extra duration
+        assertEquals(
+            "10:48",
+            runningTimer(afterExtend, afterExtend, 660.0, TimerMode.COUNT_DOWN).text,
+        )
+
+        // Shorten -120s (660 -> 540) while advancing
+        val beforeShorten = advanceFrames(clock, (2.5 * SEC).toLong(), 1.0)
+        assertEquals(13.5, beforeShorten, 0.02)
+        clock.onServerUpdate(
+            serverPosition = 10.0,
+            currentInterval = 0,
+            advancing = true,
+            completed = false,
+            nowNanos = (3.5 * SEC).toLong(),
+            totalDuration = 540.0,
+        )
+        val afterShorten = clock.tick((3.5 * SEC).toLong())
+        assertEquals("Shorten above current position must not rewind", beforeShorten, afterShorten, 1e-6)
+
+        // Shorten below current position (540 -> 12.0) clamps cleanly to new maxPosition
+        clock.onServerUpdate(
+            serverPosition = 12.0,
+            currentInterval = 0,
+            advancing = true,
+            completed = false,
+            nowNanos = (3.5 * SEC).toLong(),
+            totalDuration = 12.0,
+        )
+        assertEquals(12.0, clock.tick((3.5 * SEC).toLong()), 1e-6)
+    }
+
+    @Test
+    fun `RidgelineHud uses ProgramPositionClock without restarting clock on route duration edits`() {
         val hudSource = File(
             "src/main/java/com/precor/treadmill/ui/screens/running/RidgelineHud.kt",
         ).readText()
 
         assertTrue("RidgelineHud must use ProgramPositionClock", hudSource.contains("ProgramPositionClock("))
         assertTrue("RidgelineHud must feed server updates into clock", hudSource.contains("clock.onServerUpdate("))
+        assertTrue("RidgelineHud must pass totalDuration to clock", hudSource.contains("totalDuration = snap.totalDuration"))
         assertTrue("RidgelineHud must advance via clock.tick(", hudSource.contains("clock.tick("))
+        assertTrue(
+            "Program clock loop must not tear down on route duration edits",
+            hudSource.contains("LaunchedEffect(Unit) {\n        val firstFrameNs = withFrameNanos"),
+        )
         assertFalse(
             "Old static-serverMd spring that stalled at +1.11s must be removed",
             hudSource.contains("val gap = serverMdState.value - animatedMd"),

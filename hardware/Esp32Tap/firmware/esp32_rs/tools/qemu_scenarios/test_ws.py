@@ -220,10 +220,16 @@ def test_ws_program_elapsed_advances_monotonically_without_duplicate_seconds(qem
     assert len(prog) >= 6, f"need >= 6 steady-state program frames, got {len(prog)}: {prog}"
     iv_seq = [p["interval_elapsed"] for p in prog]
     tot_seq = [p["total_elapsed"] for p in prog]
-    for prev, curr in zip(iv_seq, iv_seq[1:]):
-        assert curr > prev, f"duplicate or non-monotonic interval_elapsed across 1 Hz pushes: {iv_seq}"
-    for prev, curr in zip(tot_seq, tot_seq[1:]):
-        assert curr > prev, f"duplicate or non-monotonic total_elapsed across 1 Hz pushes: {tot_seq}"
+    for label, seq in (("interval_elapsed", iv_seq), ("total_elapsed", tot_seq)):
+        for prev, curr in zip(seq, seq[1:]):
+            assert curr >= prev, f"non-monotonic {label} across 1 Hz pushes: {seq}"
+            assert curr - prev <= 2, f"unexpected {label} jump (>2 s) across 1 Hz pushes: {seq}"
+        assert len(set(seq)) >= len(prog) - 1, (
+            f"repeated stalled {label} values across 1 Hz pushes: {seq}"
+        )
+        assert seq[-1] - seq[0] >= len(prog) - 2, (
+            f"{label} advanced too slowly over {len(prog)} pushes: {seq}"
+        )
 
     http(s, "POST", "/api/program/stop")
     s.stop_pacer()

@@ -283,12 +283,17 @@ impl ProgramState {
             return (self.interval_elapsed, self.total_elapsed);
         }
         let live_total = self.elapsed_at(now).max(self.total_elapsed);
-        let raw_iv = (live_total - self.interval_start_elapsed).max(self.interval_elapsed);
+        let raw_iv = live_total.saturating_sub(self.interval_start_elapsed);
         let iv_elapsed = match self.current_iv() {
             Some(iv) => raw_iv.min(iv.duration_s() as i64),
             None => raw_iv,
-        };
-        (iv_elapsed, self.interval_start_elapsed + iv_elapsed)
+        }
+        .max(self.interval_elapsed);
+        let total_elapsed = self
+            .interval_start_elapsed
+            .saturating_add(iv_elapsed)
+            .max(self.total_elapsed);
+        (iv_elapsed, total_elapsed)
     }
     pub fn total_duration(&self) -> i64 {
         self.program.as_ref().map_or(0, Program::total_duration_s)
@@ -2342,5 +2347,20 @@ mod parity_tests {
         s.stop();
         assert_eq!(s.live_elapsed(at(99)), (s.interval_elapsed(), s.total_elapsed()));
         assert_eq!(s.live_elapsed(at(99)), (10, 10));
+    }
+
+    #[test]
+    fn live_elapsed_does_not_rewind_when_interval_is_shortened_below_elapsed() {
+        let mut s = ProgramState::new();
+        s.load(crate::model::tests::fixture()); // Warmup 60 s
+        s.start(at(0), 0, 0);
+        s.tick(at(40));
+        assert_eq!((s.interval_elapsed(), s.total_elapsed()), (40, 40));
+
+        // Shortening interval 0 from 60 s to 20 s while already at 40 s must
+        // never rewind live_elapsed below the stored (40, 40) before the next
+        // executor tick advances to interval 1.
+        assert!(s.extend_current(-40));
+        assert_eq!(s.live_elapsed(Micros::new(40_500_000)), (40, 40));
     }
 }

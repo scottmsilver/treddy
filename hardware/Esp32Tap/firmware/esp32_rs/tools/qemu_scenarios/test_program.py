@@ -138,7 +138,8 @@ def test_executor_feeds_wdt_across_sliced_tick_delay():
     )
     assert "sleep_slice_ms(" in pre_work, pre_work
     assert "next_deadline(" in pre_work, pre_work
-    delay_pos = pre_work.index("delay_ms(")
+    assert "delay_ms(slice_ms)" in pre_work, pre_work
+    delay_pos = pre_work.index("delay_ms(slice_ms)")
     assert "wdt::feed();" in pre_work[:delay_pos], "missing wdt::feed() before delay_ms"
     assert "wdt::feed();" in pre_work[delay_pos:], (
         "missing wdt::feed() after delay_ms before tick work"
@@ -174,13 +175,21 @@ def test_session_publishes_ws_push_before_checkpoint_and_uses_fixed_cadence():
     )
     assert "next_deadline(" in loop_body, "session.rs must advance a fixed-rate deadline"
     assert "sleep_slice_ms(" in loop_body, "session.rs must sleep in WDT-safe slices"
+    assert "delay_ms(slice_ms)" in loop_body, "session.rs must sleep using slice_ms"
 
     push_pos = loop_body.index("crate::net::ws::request_push();")
     publish_pos = loop_body.index("publish(&s, active, final_reason);")
     ckpt_pos = loop_body.index("persist(&mut s, EndReason::InProgress, false)")
+    prog_ckpt_pos = loop_body.index(
+        "persist_progress(&hist_id, prog.as_ref(), interval, prog_elapsed, false)"
+    )
     assert publish_pos < push_pos < ckpt_pos, (
         f"publish ({publish_pos}) and request_push ({push_pos}) must run BEFORE "
         f"in-progress checkpoint persist ({ckpt_pos})"
+    )
+    assert push_pos < prog_ckpt_pos, (
+        f"request_push ({push_pos}) must run BEFORE "
+        f"in-progress checkpoint persist_progress ({prog_ckpt_pos})"
     )
 
 # hmph is mph*100 in uppercase hex — the wire encoding the motor sees.

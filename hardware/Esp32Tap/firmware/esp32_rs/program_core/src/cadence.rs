@@ -37,8 +37,8 @@ pub fn next_deadline(prev: Micros, now: Micros, period_us: i64) -> Micros {
     if candidate > now.get() {
         Micros::new(candidate)
     } else {
-        let behind = now.get() - candidate;
-        let skips = behind / period_us + 1;
+        let behind = now.get().saturating_sub(candidate);
+        let skips = (behind / period_us).saturating_add(1);
         Micros::new(candidate.saturating_add(skips.saturating_mul(period_us)))
     }
 }
@@ -51,11 +51,11 @@ pub fn next_deadline(prev: Micros, now: Micros, period_us: i64) -> Micros {
 /// wait), and caps each slice to `max_slice_ms`.
 pub fn sleep_slice_ms(now: Micros, deadline: Micros, max_slice_ms: u32) -> Option<u32> {
     debug_assert!(max_slice_ms > 0);
-    let remaining_us = deadline.get() - now.get();
+    let remaining_us = deadline.get().saturating_sub(now.get());
     if remaining_us <= 0 {
         return None;
     }
-    let remaining_ms = ((remaining_us + 999) / 1000).min(u32::MAX as i64) as u32;
+    let remaining_ms = (remaining_us.saturating_add(999) / 1000).min(u32::MAX as i64) as u32;
     Some(remaining_ms.min(max_slice_ms).max(1))
 }
 
@@ -128,5 +128,27 @@ mod tests {
         // the current second's +50 ms slot rather than skipping a whole second.
         assert_eq!(initial_deadline(Micros::new(2_010_000), SEC, 50_000).get(), 2_050_000);
         assert_eq!(initial_deadline(Micros::new(2_050_000), SEC, 50_000).get(), 3_050_000);
+    }
+
+    #[test]
+    fn extreme_i64_boundaries_saturate_without_overflow_panic() {
+        assert_eq!(
+            sleep_slice_ms(Micros::ZERO, Micros::new(i64::MAX), 500),
+            Some(500)
+        );
+        assert_eq!(
+            sleep_slice_ms(Micros::new(i64::MIN), Micros::new(i64::MAX), 500),
+            Some(500)
+        );
+        assert_eq!(
+            sleep_slice_ms(Micros::new(i64::MAX), Micros::new(i64::MIN), 500),
+            None
+        );
+        let d = next_deadline(Micros::new(i64::MIN), Micros::new(i64::MAX), SEC);
+        assert!(d.get() >= 0);
+        assert_eq!(
+            next_deadline(Micros::new(i64::MAX), Micros::new(i64::MAX), SEC).get(),
+            i64::MAX
+        );
     }
 }

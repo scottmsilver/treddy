@@ -113,6 +113,13 @@ private const val SYNC_TAG = "RidgelineSync"
 // area and scrims live only under the information (trail band, minimap strip).
 const val SEE_THROUGH_MAP = true
 
+private data class ProgramClockSnapshot(
+    val serverMd: Double,
+    val currentInterval: Int,
+    val advancing: Boolean,
+    val completed: Boolean,
+)
+
 @Composable
 fun RidgelineHud(
     viewModel: TreadmillViewModel,
@@ -161,31 +168,45 @@ fun RidgelineHud(
     // Live belt speed (mph) — still shown in the metrics pill's power estimate.
     val curSpdMph = status.emuSpeed / 10.0
 
-    // Smooth, frame-driven marker position. In the time domain the local advance is
-    // just the wall clock (+dt while running), gently reconciled toward the server's
-    // program clock so it never drifts. Re-keyed on the route so a new program resets.
+    // Smooth, frame-driven marker & COUNT_DOWN position. Anchors expected server
+    // progress to each incoming server update's monotonic timestamp so brief /ws
+    // delays never stall the countdown or snap backward. Re-keyed on route so a
+    // new program resets cleanly.
     var animatedMd by remember(route) { mutableStateOf(serverMd) }
-    // Latch live inputs so the long-lived frame loop always reads current values.
-    val advancingState = rememberUpdatedState(advancing)
-    val serverMdState = rememberUpdatedState(serverMd)
+    val snapshotState = rememberUpdatedState(
+        ProgramClockSnapshot(
+            serverMd = serverMd,
+            currentInterval = pgm.currentInterval,
+            advancing = advancing,
+            completed = pgm.completed,
+        ),
+    )
     LaunchedEffect(route) {
-        var last = withFrameNanos { it }
+        val firstFrameNs = withFrameNanos { it }
+        var lastSnapshot = snapshotState.value
+        val clock = ProgramPositionClock(
+            totalDuration = route.total,
+            initialPosition = lastSnapshot.serverMd,
+            initialInterval = lastSnapshot.currentInterval,
+            initialAdvancing = lastSnapshot.advancing,
+            initialCompleted = lastSnapshot.completed,
+            initialTimeNs = firstFrameNs,
+        )
+        animatedMd = clock.position
         while (true) {
             val now = withFrameNanos { it }
-            val dt = (now - last) / 1e9
-            last = now
-            // Local advance while the program is running (frozen when paused/stopped).
-            if (advancingState.value && dt > 0) animatedMd += dt
-            // Reconcile toward the server position. Snap on a large gap in seconds
-            // (skip / seek / reset); otherwise ease so it glides.
-            // easeTo: cur + (tgt-cur)*(1-e^-rate*dt).
-            val gap = serverMdState.value - animatedMd
-            animatedMd = if (kotlin.math.abs(gap) > 3.0) {
-                serverMdState.value
-            } else {
-                animatedMd + gap * (1.0 - kotlin.math.exp(-0.9 * dt))
+            val snap = snapshotState.value
+            if (snap != lastSnapshot) {
+                clock.onServerUpdate(
+                    serverPosition = snap.serverMd,
+                    currentInterval = snap.currentInterval,
+                    advancing = snap.advancing,
+                    completed = snap.completed,
+                    nowNanos = now,
+                )
+                lastSnapshot = snap
             }
-            animatedMd = animatedMd.coerceIn(0.0, route.total)
+            animatedMd = clock.tick(now)
         }
     }
     val markerDist = animatedMd

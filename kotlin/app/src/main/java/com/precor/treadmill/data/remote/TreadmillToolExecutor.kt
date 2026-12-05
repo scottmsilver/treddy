@@ -77,7 +77,6 @@ class TreadmillToolExecutor(
         }
         val rounded = (raw * 10.0).roundToInt() / 10.0
         api.setSpeed(SpeedRequest(rounded))
-        if (rounded > 0.0) onWorkoutStarted()
         return "Speed set to $rounded mph"
     }
 
@@ -111,7 +110,11 @@ class TreadmillToolExecutor(
         val current = runCatching { api.getProgram() }.getOrNull()
             ?: return "Unable to verify program state; resume refused for safety"
         if (!current.running || !current.paused) return "No paused program"
-        api.pauseProgram()
+        val res = api.pauseProgram()
+        if (!res.error.isNullOrBlank() || !res.running || res.paused) {
+            val reason = res.error?.takeIf { it.isNotBlank() } ?: "treadmill refused resume"
+            return "Failed to resume program: $reason"
+        }
         onWorkoutStarted()
         return "Program resumed"
     }
@@ -133,7 +136,10 @@ class TreadmillToolExecutor(
             ?: args["seconds"]?.jsonPrimitive?.doubleOrNull?.roundToInt()
             ?: return "Invalid seconds value"
         val secs = raw.coerceIn(-3600, 3600)
-        api.extendInterval(ExtendRequest(secs))
+        val res = api.extendInterval(ExtendRequest(secs))
+        if (!res.error.isNullOrBlank()) {
+            return "Failed to adjust interval: ${res.error}"
+        }
         val sign = if (secs > 0) "+" else ""
         return "Adjusted current interval by ${sign}${secs}s"
     }
@@ -243,7 +249,8 @@ class TreadmillToolExecutor(
             if (isStale()) return STALE_STOP_REFUSAL
             val state = api.startProgram()
             if (!state.running) {
-                return "Loaded '$loadedName', but failed to start: treadmill refused start"
+                val reason = state.error?.takeIf { it.isNotBlank() } ?: "treadmill refused start"
+                return "Loaded '$loadedName', but failed to start: $reason"
             }
             onWorkoutStarted()
             return "Loaded and started '$loadedName'"

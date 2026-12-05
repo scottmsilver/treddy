@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.GeminiDirectClient
+import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.models.AppConfig
@@ -40,6 +41,7 @@ class VoiceViewModel(
     private val okHttpClient: OkHttpClient,
     private val prefs: ServerPreferences? = null,
     private val geminiDirectClient: GeminiDirectClient? = null,
+    private val stopFence: StopFence = StopFence(),
 ) : ViewModel() {
 
     companion object {
@@ -56,8 +58,6 @@ class VoiceViewModel(
 
     private val _workoutStarted = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val workoutStarted: SharedFlow<Unit> = _workoutStarted.asSharedFlow()
-
-    private val voiceStopGeneration = AtomicLong(0L)
 
     // Connection state
     private var config: AppConfig? = null
@@ -325,7 +325,7 @@ class VoiceViewModel(
                     api = api,
                     directExecutor = directExecutor,
                     preferDirect = resolved.offboarded,
-                    stopGenerationProvider = { voiceStopGeneration.get() },
+                    stopGenerationProvider = { stopFence.current() },
                 ) { start ->
                     gate.runIfActive(generation, start)
                 },
@@ -336,7 +336,7 @@ class VoiceViewModel(
                 serverPrompt = resolved.systemPrompt,
                 serverSmartass = resolved.smartassAddendum,
                 authMode = resolved.authMode,
-                onEmergencyStop = { voiceStopGeneration.incrementAndGet() },
+                stopFence = stopFence,
             )
             gate.runIfActive(generation) {
                 if (!userActivated) return@runIfActive
@@ -486,11 +486,12 @@ class VoiceViewModel(
 
         override fun onTextFallback(text: String, executedCalls: List<String>) {
             if (!gate.isActive(generation) || !userActivated) return
+            val fallbackStopGen = stopFence.current()
             Log.d(TAG, "Text fallback triggered: $text")
             Log.d(TAG, "Already executed by Live: $executedCalls")
             fallbackJob?.cancel()
             fallbackJob = viewModelScope.launch {
-                if (!gate.isActive(generation)) return@launch
+                if (!gate.isActive(generation) || stopFence.isStale(fallbackStopGen)) return@launch
                 try {
                     val resolved = resolvedConfig
                     val directClient = geminiDirectClient
@@ -509,11 +510,18 @@ class VoiceViewModel(
                         )
                         for (call in extracted) {
                             if (!gate.isActive(generation)) return@launch
-                            val res = directExecutor.execute(call.name, call.args)
+                            if (call.name != "stop_treadmill" && stopFence.isStale(fallbackStopGen)) {
+                                Log.w(TAG, "Refusing stale fallback tool ${call.name} after Stop")
+                                continue
+                            }
+                            val res = directExecutor.execute(call.name, call.args) {
+                                stopFence.isStale(fallbackStopGen)
+                            }
                             Log.d(TAG, "Direct fallback executed: ${call.name} -> $res")
                         }
                         return@launch
                     }
+                    if (stopFence.isStale(fallbackStopGen)) return@launch
                     Log.d(TAG, "Extracting intent via server...")
                     val result = api.extractIntent(
                         ExtractIntentRequest(text, executedCalls)

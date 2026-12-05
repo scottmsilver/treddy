@@ -228,7 +228,7 @@ class DirectGeminiCoachTest {
             mapOf("description" to JsonPrimitive("10 min hill workout")),
         )
 
-        assertTrue("Expected started summary, got: $result", result.contains("Hill Blast"))
+        assertTrue("Expected started summary, got: $result", result.startsWith("Started 'Hill Blast'"))
         val loadReq = treadmillRequests.single { it.first == "/api/program/load" }
         // Speed clamped to 12.0, incline clamped to 15.0, duration clamped to >= 10
         assertFalse("Unsafe speed 25 must be clamped", "25.0" in loadReq.second)
@@ -605,7 +605,34 @@ class DirectGeminiCoachTest {
         )
         val res = executor.execute("start_workout", emptyMap())
         assertTrue("Must report failure when running=false, got: $res", res.startsWith("Failed to start workout"))
+        assertTrue("Must surface ESP32 error reason, got: $res", "No program loaded" in res)
         assertFalse("Must never falsely claim Started when running=false", res.startsWith("Started"))
         assertEquals("onWorkoutStarted must not fire when start refused", 0, startedSignals)
+    }
+
+    @Test
+    fun `resume_program and extend_interval surface ESP32 error JSON instead of false success`() = runBlocking {
+        var startedSignals = 0
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/api/program" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"type":"program","running":true,"paused":true,"completed":false,"current_interval":0,"interval_elapsed":10,"total_elapsed":10,"total_duration":300}""")
+                    "/api/program/pause", "/api/program/extend" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"ok":false,"error":"No program running"}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val executor = TreadmillToolExecutor(
+            api = api,
+            onWorkoutStarted = { startedSignals++ },
+        )
+        val resumeRes = executor.execute("resume_program", emptyMap())
+        assertTrue("resume_program must fail on ESP32 error JSON: $resumeRes", resumeRes.startsWith("Failed to resume program") && "No program running" in resumeRes)
+        assertEquals("onWorkoutStarted must not fire when resume fails", 0, startedSignals)
+
+        val extendRes = executor.execute("extend_interval", mapOf("seconds" to JsonPrimitive(60)))
+        assertTrue("extend_interval must fail on ESP32 error JSON: $extendRes", extendRes.startsWith("Failed to adjust interval") && "No program running" in extendRes)
     }
 }

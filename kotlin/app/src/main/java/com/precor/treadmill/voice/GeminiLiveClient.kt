@@ -4,6 +4,8 @@ package com.precor.treadmill.voice
 
 import android.os.SystemClock
 import android.util.Log
+import com.precor.treadmill.data.remote.StopFence
+import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.json.*
@@ -71,7 +73,9 @@ class GeminiLiveClient(
     private val terminalCallbackDispatch: ((() -> Unit) -> Unit) = { callback ->
         (okHttpClient?.dispatcher?.executorService ?: ForkJoinPool.commonPool()).execute(callback)
     },
-    /** Called immediately on emergency stop_treadmill before queued tools run (e.g. to bump stopGeneration). */
+    /** Shared stop fence bumped on UI Stop or voice stop_treadmill to invalidate queued/in-flight tools. */
+    private val stopFence: StopFence = StopFence(),
+    /** Optional additional callback on voice emergency stop_treadmill. */
     private val onEmergencyStop: () -> Unit = {},
 ) {
     companion object {
@@ -85,7 +89,7 @@ class GeminiLiveClient(
     private var ownedClient: OkHttpClient? = null  // only created if no injected client
     private var scope: CoroutineScope? = null
     private var toolCallChannel: Channel<PendingToolBatch>? = null
-    private val emergencyStopEpoch = AtomicLong(0L)
+    private val activeToolBatchCount = AtomicInteger(0)
     private var state: ClientState = ClientState.DISCONNECTED
     private var setupDone = false
     private var connectionToken: ConnectionToken? = null
@@ -222,7 +226,14 @@ class GeminiLiveClient(
         // start_workout runs) without blocking incoming audio playback or emergency stop.
         connScope.launch {
             for (batch in toolQueue) {
-                executeToolBatch(batch)
+                try {
+                    executeToolBatch(batch)
+                } catch (e: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                    errorLog("Tool batch cancelled unexpectedly: ${e.message}")
+                } catch (e: Exception) {
+                    errorLog("Unexpected error in tool batch: ${e.message}")
+                }
             }
         }
         // WebSockets need infinite read timeout — derive from injected client
@@ -248,18 +259,20 @@ class GeminiLiveClient(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (!isCurrentConnection(webSocket, token)) return
+                val receivedStopEpoch = stopFence.current()
                 debugLog("onMessage(text): ${text.take(300)}")
                 scope?.launch {
-                    if (isCurrentConnection(webSocket, token)) handleMessage(text)
+                    if (isCurrentConnection(webSocket, token)) handleMessage(text, receivedStopEpoch)
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
                 if (!isCurrentConnection(webSocket, token)) return
+                val receivedStopEpoch = stopFence.current()
                 val text = bytes.utf8()
                 debugLog("onMessage(binary, ${bytes.size} bytes): ${text.take(300)}")
                 scope?.launch {
-                    if (isCurrentConnection(webSocket, token)) handleMessage(text)
+                    if (isCurrentConnection(webSocket, token)) handleMessage(text, receivedStopEpoch)
                 }
             }
 
@@ -456,7 +469,7 @@ class GeminiLiveClient(
         ws?.send(setupStr)
     }
 
-    private suspend fun handleMessage(raw: String) {
+    private suspend fun handleMessage(raw: String, receivedStopEpoch: Long) {
         val msg = try {
             json.parseToJsonElement(raw).jsonObject
         } catch (e: Exception) {
@@ -613,26 +626,45 @@ class GeminiLiveClient(
                 val queuedCalls = parsedCalls.filter { it.name != "stop_treadmill" }
 
                 if (emergencyStops.isNotEmpty()) {
-                    // Safety priority: trip stopEpoch + stopGeneration and execute stop_treadmill
-                    // immediately without waiting behind a slow generate_workout in toolCallChannel.
-                    val newEpoch = emergencyStopEpoch.incrementAndGet()
+                    // Safety priority: trip shared stopFence immediately, clear pending narration
+                    // fallback text, refuse all non-stop sibling calls in this same frame right
+                    // away (preserving exact call id), and execute stop_treadmill immediately.
+                    val newEpoch = stopFence.trip()
                     onEmergencyStop()
+                    turnTextParts.clear()
+                    for (sibling in queuedCalls) {
+                        turnToolCalls.add(sibling.name)
+                        debugLog("toolCall refused (same-frame stop_treadmill): ${sibling.name} id=${sibling.id}")
+                        sendToolResponse(
+                            sibling.name,
+                            TreadmillToolExecutor.STALE_STOP_REFUSAL,
+                            sibling.id,
+                        )
+                    }
                     val stopBatch = PendingToolBatch(
                         calls = emergencyStops,
                         context = context,
-                        fallbackText = if (queuedCalls.isEmpty()) fallbackText else null,
+                        fallbackText = null,
                         stopEpoch = newEpoch,
                         isEmergencyStop = true,
                     )
-                    scope?.launch { executeToolBatch(stopBatch) }
-                }
-                if (queuedCalls.isNotEmpty()) {
+                    scope?.launch {
+                        try {
+                            executeToolBatch(stopBatch)
+                        } catch (e: CancellationException) {
+                            if (!currentCoroutineContext().isActive) throw e
+                            errorLog("Emergency stop batch cancelled unexpectedly: ${e.message}")
+                        } catch (e: Exception) {
+                            errorLog("Unexpected error in emergency stop batch: ${e.message}")
+                        }
+                    }
+                } else if (queuedCalls.isNotEmpty()) {
                     toolCallChannel?.trySend(
                         PendingToolBatch(
                             calls = queuedCalls,
                             context = context,
                             fallbackText = fallbackText,
-                            stopEpoch = emergencyStopEpoch.get(),
+                            stopEpoch = receivedStopEpoch,
                         ),
                     )
                 }
@@ -641,28 +673,37 @@ class GeminiLiveClient(
     }
 
     private suspend fun executeToolBatch(batch: PendingToolBatch) {
-        callbacks.onToolCallStart()
+        if (activeToolBatchCount.incrementAndGet() == 1) {
+            callbacks.onToolCallStart()
+        }
+        var anyRefusedAsStale = false
         try {
             for (call in batch.calls) {
                 turnToolCalls.add(call.name)
-                if (!batch.isEmergencyStop && batch.stopEpoch != emergencyStopEpoch.get()) {
+                if (!batch.isEmergencyStop && stopFence.isStale(batch.stopEpoch)) {
+                    anyRefusedAsStale = true
                     debugLog("toolCall refused (superseded by stop): ${call.name} id=${call.id}")
                     sendToolResponse(
                         call.name,
-                        com.precor.treadmill.data.remote.TreadmillToolExecutor.STALE_STOP_REFUSAL,
+                        TreadmillToolExecutor.STALE_STOP_REFUSAL,
                         call.id,
                     )
                     continue
                 }
                 debugLog("toolCall: ${call.name}(${call.args}) id=${call.id}")
                 val result = functionBridge.execute(call.name, call.args, batch.context)
+                if (result.response == TreadmillToolExecutor.STALE_STOP_REFUSAL) {
+                    anyRefusedAsStale = true
+                }
                 sendToolResponse(result.name, result.response, call.id)
             }
         } finally {
-            callbacks.onToolCallEnd()
+            if (activeToolBatchCount.decrementAndGet() == 0) {
+                callbacks.onToolCallEnd()
+            }
         }
         val fallback = batch.fallbackText
-        if (fallback != null) {
+        if (fallback != null && !anyRefusedAsStale && (batch.isEmergencyStop || !stopFence.isStale(batch.stopEpoch))) {
             debugLog("Fallback (post-toolCall): already_executed=$turnToolCalls")
             callbacks.onTextFallback(fallback, turnToolCalls.toList())
         }

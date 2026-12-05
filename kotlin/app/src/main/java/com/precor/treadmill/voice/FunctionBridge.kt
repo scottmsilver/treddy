@@ -57,14 +57,15 @@ class FunctionBridge(
         args: Map<String, JsonElement>,
         context: String? = null,
     ): FunctionResult {
+        val startStopGen = stopGenerationProvider()
         if (preferDirect && directExecutor != null) {
-            return executeDirect(name, args, directExecutor)
+            return executeDirect(name, args, directExecutor, startStopGen)
         }
         return when (val remote = executeRemote(name, args, context)) {
             is RemoteOutcome.Done -> remote.result
             RemoteOutcome.FallbackToDirect -> {
                 val executor = directExecutor
-                if (executor != null) executeDirect(name, args, executor)
+                if (executor != null) executeDirect(name, args, executor, startStopGen)
                 else FunctionResult(name = name, response = "Error executing $name: endpoint unavailable")
             }
         }
@@ -74,13 +75,13 @@ class FunctionBridge(
         name: String,
         args: Map<String, JsonElement>,
         executor: TreadmillToolExecutor,
+        startStopGen: Long,
     ): FunctionResult {
         var authorized = false
         authorizeAndStart { authorized = true }
         if (!authorized) {
             return FunctionResult(name = name, response = "Voice session is no longer active")
         }
-        val startStopGen = stopGenerationProvider()
         return FunctionResult(
             name = name,
             response = executor.execute(name, args) { stopGenerationProvider() != startStopGen },

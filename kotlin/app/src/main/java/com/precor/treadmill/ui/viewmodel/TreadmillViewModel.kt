@@ -6,6 +6,7 @@ import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.CoachChat
 import com.precor.treadmill.data.remote.DirectGeminiCoach
 import com.precor.treadmill.data.remote.GeminiDirectClient
+import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.toastText
@@ -156,6 +157,7 @@ class TreadmillViewModel(
     private val prefs: ServerPreferences,
     private val geminiDirectClient: GeminiDirectClient? = null,
     private val bleDiscovery: BleTreadmillDiscovery? = null,
+    private val stopFence: StopFence = StopFence(),
 ) : ViewModel() {
 
     // --- Core state ---
@@ -198,8 +200,8 @@ class TreadmillViewModel(
     private val _workoutStarted = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val workoutStarted: SharedFlow<Unit> = _workoutStarted.asSharedFlow()
 
-    // --- Safety stop fence for delayed direct AI coach actions ---
-    private val stopGeneration = AtomicLong(0L)
+    // --- Safety stop fence shared across UI Stop, Direct Coach, and Voice ---
+    private val stopGeneration: AtomicLong = stopFence.counter
     private val sessionTransitions = SessionTransitionTracker()
     private val dhcpRecoveryGate = BleDhcpRecoveryGate()
 

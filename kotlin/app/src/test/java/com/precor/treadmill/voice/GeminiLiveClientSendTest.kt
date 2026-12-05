@@ -1,5 +1,6 @@
 package com.precor.treadmill.voice
 
+import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.models.Interval
@@ -284,7 +285,7 @@ class GeminiLiveClientSendTest {
     fun emergencyStopToolCall_bypassesQueuedGenerateWorkout_andRefusesStaleQueuedStartWorkout() {
         val events = CopyOnWriteArrayList<String>()
         val genGate = CompletableDeferred<Unit>()
-        val stopGen = AtomicLong(0L)
+        val stopFence = StopFence()
         val api = fakeProgramApi(
             onLoad = { events += "loadProgram" },
             onStart = {
@@ -307,12 +308,16 @@ class GeminiLiveClientSendTest {
                 api = api,
                 directExecutor = executor,
                 preferDirect = true,
-                stopGenerationProvider = { stopGen.get() },
+                stopGenerationProvider = { stopFence.current() },
             ),
-            onEmergencyStop = { stopGen.incrementAndGet() },
+            stopFence = stopFence,
         )
         val connection = harness.connectAndReady()
 
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"text":"Starting your run now!"}]}}}""",
+        )
         connection.listener.onMessage(
             connection.socket,
             """{"toolCall":{"functionCalls":[{"id":"fc1","name":"generate_workout","args":{"description":"10 min run"}}]}}""",
@@ -329,23 +334,141 @@ class GeminiLiveClientSendTest {
         )
 
         assertTrue("stop_treadmill must run immediately without waiting for generate_workout", harness.await { "stopProgram" in events })
-        assertEquals(1L, stopGen.get())
+        assertEquals(1L, stopFence.current())
 
         // Release generate_workout -> both loadProgram and queued startProgram must be refused!
         genGate.complete(Unit)
         assertTrue(harness.await { connection.socket.sentTexts.count { "\"toolResponse\"" in it } == 3 })
         assertFalse("loadProgram must be refused after emergency stop", "loadProgram" in events)
         assertFalse("queued startProgram must be refused after emergency stop", "startProgram" in events)
-        assertEquals(
-            2,
-            connection.socket.sentTexts.count { TreadmillToolExecutor.STALE_STOP_REFUSAL in it },
+        assertTrue(
+            "fc3 stop_treadmill response must succeed",
+            connection.socket.sentTexts.any { "\"id\":\"fc3\"" in it && "\"name\":\"stop_treadmill\"" in it && "Treadmill stopped" in it },
         )
+        assertTrue(
+            "fc1 generate_workout response must be STALE_STOP_REFUSAL",
+            connection.socket.sentTexts.any { "\"id\":\"fc1\"" in it && "\"name\":\"generate_workout\"" in it && TreadmillToolExecutor.STALE_STOP_REFUSAL in it },
+        )
+        assertTrue(
+            "fc2 start_workout response must be STALE_STOP_REFUSAL",
+            connection.socket.sentTexts.any { "\"id\":\"fc2\"" in it && "\"name\":\"start_workout\"" in it && TreadmillToolExecutor.STALE_STOP_REFUSAL in it },
+        )
+        assertEquals("Refused stale batch must NOT invoke onTextFallback", 0, harness.callbacks.textFallbacks.size)
+        assertEquals(
+            "Concurrent fc1+fc3 share one ref-counted bracket, plus sequential fc2 -> 2 balanced brackets (not 3)",
+            2,
+            harness.callbacks.toolCallStarts,
+        )
+        assertEquals(
+            "Ref-counted toolCallStarts/Ends must stay balanced",
+            harness.callbacks.toolCallStarts,
+            harness.callbacks.toolCallEnds,
+        )
+    }
+
+    @Test
+    fun sameFrameStopAndSiblingStart_refusesSiblingImmediatelyWithExactIdAndSkipsFallback() {
+        val events = CopyOnWriteArrayList<String>()
+        val stopFence = StopFence()
+        val api = fakeProgramApi(
+            onLoad = { events += "loadProgram" },
+            onStart = {
+                events += "startProgram"
+                testProgramMessage(running = true)
+            },
+            onStop = { events += "stopProgram" },
+        )
+        val executor = TreadmillToolExecutor(api = api)
+        val harness = Harness(
+            functionBridge = FunctionBridge(
+                api = api,
+                directExecutor = executor,
+                preferDirect = true,
+                stopGenerationProvider = { stopFence.current() },
+            ),
+            stopFence = stopFence,
+        )
+        val connection = harness.connectAndReady()
+
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"text":"Stopping and starting."}]}}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"fc-stop","name":"stop_treadmill","args":{}},{"id":"fc-start","name":"start_workout","args":{}}]}}""",
+        )
+
+        assertTrue(harness.await { connection.socket.sentTexts.count { "\"toolResponse\"" in it } == 2 })
+        assertEquals(listOf("stopProgram"), events.toList())
+        assertTrue(
+            "Same-frame sibling start_workout must be refused with exact id",
+            connection.socket.sentTexts.any { "\"id\":\"fc-start\"" in it && "\"name\":\"start_workout\"" in it && TreadmillToolExecutor.STALE_STOP_REFUSAL in it },
+        )
+        assertTrue(
+            "Same-frame stop_treadmill must succeed with exact id",
+            connection.socket.sentTexts.any { "\"id\":\"fc-stop\"" in it && "\"name\":\"stop_treadmill\"" in it && "Treadmill stopped" in it },
+        )
+        assertEquals("Stop-bearing frame must not trigger onTextFallback", 0, harness.callbacks.textFallbacks.size)
+    }
+
+    @Test
+    fun sharedStopFenceFromUiStop_invalidatesInFlightAndQueuedVoiceTools() {
+        val events = CopyOnWriteArrayList<String>()
+        val genGate = CompletableDeferred<Unit>()
+        val sharedStopFence = StopFence()
+        val api = fakeProgramApi(
+            onLoad = { events += "loadProgram" },
+            onStart = {
+                events += "startProgram"
+                testProgramMessage(running = true)
+            },
+            onStop = { events += "stopProgram" },
+        )
+        val executor = TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = {
+                events += "generate_begin"
+                genGate.await()
+                Program(name = "UI Stopped", intervals = listOf(Interval("Run", 300.0, 5.0, 0.0)))
+            },
+        )
+        val harness = Harness(
+            functionBridge = FunctionBridge(
+                api = api,
+                directExecutor = executor,
+                preferDirect = true,
+                stopGenerationProvider = { sharedStopFence.current() },
+            ),
+            stopFence = sharedStopFence,
+        )
+        val connection = harness.connectAndReady()
+
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"u1","name":"generate_workout","args":{"description":"5 min run"}}]}}""",
+        )
+        assertTrue(harness.await { "generate_begin" in events })
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"u2","name":"start_workout","args":{}}]}}""",
+        )
+        // Simulate user tapping the red UI Emergency Stop button (TreadmillViewModel.stopGeneration)
+        sharedStopFence.trip()
+        genGate.complete(Unit)
+
+        assertTrue(harness.await { connection.socket.sentTexts.count { "\"toolResponse\"" in it } == 2 })
+        assertFalse("UI Stop must prevent loadProgram", "loadProgram" in events)
+        assertFalse("UI Stop must prevent queued startProgram", "startProgram" in events)
+        assertTrue(connection.socket.sentTexts.any { "\"id\":\"u1\"" in it && TreadmillToolExecutor.STALE_STOP_REFUSAL in it })
+        assertTrue(connection.socket.sentTexts.any { "\"id\":\"u2\"" in it && TreadmillToolExecutor.STALE_STOP_REFUSAL in it })
     }
 
     private class Harness(
         model: String = "gemini-3.1-flash-live-preview",
         terminalCallbackDispatch: ((() -> Unit) -> Unit) = { callback -> callback() },
         functionBridge: FunctionBridge = FunctionBridge(fakeApi()),
+        stopFence: StopFence = StopFence(),
         onEmergencyStop: () -> Unit = {},
     ) {
         val callbacks = RecordingCallbacks()
@@ -369,6 +492,7 @@ class GeminiLiveClientSendTest {
             errorLog = { errorLogs += it },
             elapsedRealtime = { 1L },
             terminalCallbackDispatch = terminalCallbackDispatch,
+            stopFence = stopFence,
             onEmergencyStop = onEmergencyStop,
         )
 
@@ -430,6 +554,7 @@ class GeminiLiveClientSendTest {
     private class RecordingCallbacks : GeminiLiveCallbacks {
         val states = CopyOnWriteArrayList<ClientState>()
         val errors = CopyOnWriteArrayList<String>()
+        val textFallbacks = CopyOnWriteArrayList<Pair<String, List<String>>>()
         @Volatile var interruptions = 0
         @Volatile var serverResponses = 0
         @Volatile var toolCallStarts = 0
@@ -456,6 +581,9 @@ class GeminiLiveClientSendTest {
         override fun onServerResponse() { serverResponses += 1 }
         override fun onToolCallStart() { toolCallStarts += 1 }
         override fun onToolCallEnd() { toolCallEnds += 1 }
+        override fun onTextFallback(text: String, executedCalls: List<String>) {
+            textFallbacks += text to executedCalls
+        }
     }
 
     companion object {

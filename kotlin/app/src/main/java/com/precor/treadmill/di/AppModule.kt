@@ -6,6 +6,7 @@ import com.precor.treadmill.data.remote.GeminiDirectClient
 import com.precor.treadmill.data.remote.MOTION_LANE
 import com.precor.treadmill.data.remote.REST_BASE_URL
 import com.precor.treadmill.data.remote.STOP_LANE
+import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillWebSocket
 import com.precor.treadmill.discovery.BleTreadmillDiscovery
@@ -98,8 +99,10 @@ val appModule = module {
 
     single { BleTreadmillDiscovery(androidContext()) }
 
-    viewModel { TreadmillViewModel(get(), get(), get(), get(), get()) }
-    viewModel { VoiceViewModel(get(), get(named("gemini")), get(), get()) }
+    single { StopFence() }
+
+    viewModel { TreadmillViewModel(get(), get(), get(), get(), get(), get()) }
+    viewModel { VoiceViewModel(get(), get(named("gemini")), get(), get(), get()) }
 }
 
 /**

@@ -284,6 +284,9 @@ fun AppNavigation(
     // (edge-triggered so tapping Home while a workout is already running never fights the user).
     val latestRoute by rememberUpdatedState(currentRoute)
     val workoutAutoNavTracker = remember { WorkoutAutoNavTracker() }
+    LaunchedEffect(wsConnected) {
+        if (!wsConnected) workoutAutoNavTracker.reset()
+    }
     val navigateToRunningIfInLobby: () -> Unit = {
         if (latestRoute == Routes.LOBBY) {
             showChat = false

@@ -13,6 +13,9 @@ import com.precor.treadmill.di.AppJson
 import com.precor.treadmill.data.remote.TreadmillWebSocket
 import com.precor.treadmill.data.remote.models.*
 import com.precor.treadmill.data.remote.models.Profile
+import com.precor.treadmill.discovery.BleDhcpRecoveryGate
+import com.precor.treadmill.discovery.BleTreadmillDiscovery
+import com.precor.treadmill.discovery.selectRecoveredServerUrl
 import com.precor.treadmill.voice.GeminiDefaults
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -22,6 +25,7 @@ import com.precor.treadmill.ui.util.fmtDur
 import com.precor.treadmill.ui.util.paceDisplay
 import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -151,6 +155,7 @@ class TreadmillViewModel(
     private val webSocket: TreadmillWebSocket,
     private val prefs: ServerPreferences,
     private val geminiDirectClient: GeminiDirectClient? = null,
+    private val bleDiscovery: BleTreadmillDiscovery? = null,
 ) : ViewModel() {
 
     // --- Core state ---
@@ -192,6 +197,7 @@ class TreadmillViewModel(
     // --- Safety stop fence for delayed direct AI coach actions ---
     private val stopGeneration = AtomicLong(0L)
     private val sessionTransitions = SessionTransitionTracker()
+    private val dhcpRecoveryGate = BleDhcpRecoveryGate()
 
     // --- AI coach chat ---
     private val directGeminiCoach: DirectGeminiCoach? = geminiDirectClient?.let { client ->
@@ -349,6 +355,7 @@ class TreadmillViewModel(
             prefs.serverUrl
                 .distinctUntilChanged()
                 .collect { url ->
+                    stopGeneration.incrementAndGet()
                     coachChat.resetServerMode()
                     directGeminiCoach?.clearHistory()
                     sessionTransitions.reset()
@@ -370,6 +377,7 @@ class TreadmillViewModel(
         viewModelScope.launch {
             webSocket.connected.collect { connected ->
                 if (connected) {
+                    dhcpRecoveryGate.onConnected()
                     runCatching {
                         val pgm = api.getProgram()
                         if (pgm.program != null) {
@@ -377,6 +385,38 @@ class TreadmillViewModel(
                         }
                     }
                 }
+            }
+        }
+
+        // Silent DHCP-change auto-recovery: if /ws stays disconnected >= 6s with a saved
+        // serverUrl and BLE scan permission is already granted, run a bounded 5s passive
+        // BLE scan (rate-limited to >= 30s) and switch automatically on an unambiguous match.
+        bleDiscovery?.let { ble ->
+            viewModelScope.launch {
+                combine(webSocket.connected, prefs.serverUrl) { connected, url -> connected to url }
+                    .distinctUntilChanged()
+                    .collectLatest { (connected, savedUrl) ->
+                        if (connected || savedUrl.isBlank()) return@collectLatest
+                        delay(6_000L)
+                        while (!webSocket.connected.value) {
+                            if (dhcpRecoveryGate.shouldScanNow(SystemClock.elapsedRealtime(), connected = false, savedUrl = savedUrl)) {
+                                val found = try {
+                                    ble.scanOnce(durationMs = 5_000L)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    emptyList()
+                                }
+                                val recovered = selectRecoveredServerUrl(savedUrl, found)
+                                if (!webSocket.connected.value && recovered != null) {
+                                    Log.i(TAG, "Recovered treadmill URL via passive BLE beacon: $recovered")
+                                    prefs.setServerUrl(recovered)
+                                    return@collectLatest
+                                }
+                            }
+                            delay(30_000L)
+                        }
+                    }
             }
         }
     }

@@ -55,9 +55,11 @@ class TreadmillDiscovery(context: Context) {
         nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, l)
     }
 
-    fun stop() {
+    fun stop(clearResults: Boolean = true) {
         listener?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         listener = null
-        _found.value = emptyList()
+        if (clearResults) {
+            _found.value = emptyList()
+        }
     }
 }

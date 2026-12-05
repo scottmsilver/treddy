@@ -214,7 +214,7 @@ pub(crate) fn netif() -> *mut sys::esp_netif_t {
 }
 
 /// Current IPv4 address of the link's netif, or 0 if none is bound.
-fn ipv4() -> u32 {
+pub fn ipv4() -> u32 {
     let netif = netif();
     if netif.is_null() {
         return 0;
@@ -271,15 +271,15 @@ pub fn watch_ip_events() -> NetResult {
 #[rustfmt::skip]
 unsafe extern "C" fn on_ip_event(_arg: *mut core::ffi::c_void, _base: sys::esp_event_base_t, id: i32, data: *mut core::ffi::c_void) {
     let is_got = id == sys::ip_event_t_IP_EVENT_STA_GOT_IP as i32 || id == sys::ip_event_t_IP_EVENT_ETH_GOT_IP as i32;
-    let addr = if is_got && !data.is_null() { (*(data as *const sys::ip_event_got_ip_t)).ip_info.ip.addr } else { 0 };
+    let addr = if is_got && !data.is_null() { Some((*(data as *const sys::ip_event_got_ip_t)).ip_info.ip.addr) } else { None };
     handle_ip_event(id, addr);
 }
 
-fn handle_ip_event(id: i32, event_addr: u32) {
+fn handle_ip_event(id: i32, event_addr: Option<u32>) {
     if id == sys::ip_event_t_IP_EVENT_STA_GOT_IP as i32
         || id == sys::ip_event_t_IP_EVENT_ETH_GOT_IP as i32
     {
-        let addr = if event_addr != 0 { event_addr } else { ipv4() };
+        let addr = event_addr.unwrap_or_else(ipv4);
         #[cfg(feature = "ble")]
         crate::ble::ftms::set_endpoint(addr.to_le_bytes(), http::port(), true);
         let _ = addr;

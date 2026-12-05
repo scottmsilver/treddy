@@ -49,6 +49,32 @@ def test_ble_beacon_rejects_malformed_payloads() -> None:
     assert ble_beacon.decode_ble_beacon(bytes(mut)) is None
 
 
+def test_match_treddy_beacon_requires_same_ftms_peripheral() -> None:
+    payload = bytes([0x54, 0x52, 0x44, 0x59, 0x01, 0x01, 192, 168, 1, 194, 0x1F, 0x40])
+    # A Treddy FTMS hit without the TRDY beacon fails even if another device elsewhere has it.
+    match, decoded = ble_beacon.match_treddy_beacon(
+        [("AA:BB:CC:DD:EE:01", "Treddy", {})],
+        "192.168.1.194",
+        8000,
+    )
+    assert match is None and decoded == []
+
+    # Same Treddy FTMS peripheral carrying the matching TRDY beacon succeeds.
+    match2, decoded2 = ble_beacon.match_treddy_beacon(
+        [("AA:BB:CC:DD:EE:01", "Treddy", {ble_beacon.BLE_BEACON_COMPANY_ID: payload})],
+        "192.168.1.194",
+        8000,
+    )
+    assert match2 == ("AA:BB:CC:DD:EE:01", "Treddy", (True, "192.168.1.194", 8000))
+    assert decoded2 == [match2]
+
+
+def test_ship_check_matches_beacon_only_on_treddy_hits() -> None:
+    ship = (ROOT / "tools" / "ship_check.py").read_text(encoding="utf-8")
+    assert "match_treddy_beacon(" in ship
+    assert "for addr, name, a in treddy_hits" in ship
+
+
 def test_ble_device_name_is_treddy() -> None:
     ble_mod = (RS / "esp32tap" / "src" / "ble" / "mod.rs").read_text(encoding="utf-8")
     assert 'pub const DEVICE_NAME: &core::ffi::CStr = c"Treddy";' in ble_mod

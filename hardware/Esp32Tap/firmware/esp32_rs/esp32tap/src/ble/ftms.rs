@@ -983,11 +983,15 @@ pub fn tick() {
 /// `ENDPOINT_IP` holds `u32::from_be_bytes(ipv4)` or `0` when unjoined/cleared
 /// (so the scan response omits Manufacturer Specific Data and apps never see a
 /// bogus `0.0.0.0` URL). `ENDPOINT_PORT_FLAGS` holds
-/// `(port as u32) | ((https as u32) << 16)`. Two `AtomicU32`s + one `AtomicBool`
-/// = 9 B static RAM, 0 heap, lock-free across the IDF event loop and BLE tasks.
+/// `(port as u32) | ((https as u32) << 16)`. `ENDPOINT_SEQ` increments on every
+/// mutation and `APPLY_IN_FLIGHT` serializes `ble_gap_adv_rsp_set_fields` across
+/// `tick()` and NimBLE GAP callbacks so a slower caller can never overwrite a
+/// newer lease (14 B static RAM, 0 heap, 0 unsafe).
 static ENDPOINT_IP: AtomicU32 = AtomicU32::new(0);
 static ENDPOINT_PORT_FLAGS: AtomicU32 = AtomicU32::new(0);
+static ENDPOINT_SEQ: AtomicU32 = AtomicU32::new(0);
 static ENDPOINT_DIRTY: AtomicBool = AtomicBool::new(false);
+static APPLY_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// Encode the currently stored endpoint into the 14-byte `"TRDY"` Manufacturer
 /// Specific Data payload, or `None` when no valid unicast IPv4 is bound.
@@ -1017,12 +1021,14 @@ pub fn set_endpoint(ipv4: [u8; 4], port: u16, https: bool) {
     let pf = (port as u32) | (u32::from(https) << 16);
     ENDPOINT_PORT_FLAGS.store(pf, Ordering::Release);
     ENDPOINT_IP.store(u32::from_be_bytes(ipv4), Ordering::Release);
+    ENDPOINT_SEQ.fetch_add(1, Ordering::AcqRel);
     ENDPOINT_DIRTY.store(true, Ordering::Release);
 }
 
 /// Clear the LAN endpoint from the BLE Scan Response (e.g. on `LOST_IP`).
 pub fn clear_endpoint() {
     ENDPOINT_IP.store(0, Ordering::Release);
+    ENDPOINT_SEQ.fetch_add(1, Ordering::AcqRel);
     ENDPOINT_DIRTY.store(true, Ordering::Release);
 }
 
@@ -1052,18 +1058,29 @@ fn set_scan_response_raw(mfg: Option<&[u8; MFG_DATA_LEN]>) -> core::ffi::c_int {
 }
 
 fn apply_scan_response() -> bool {
-    // Clear dirty BEFORE reading so a concurrent update during the HCI call
-    // re-sets dirty and is retried on the next 1 Hz tick.
+    if APPLY_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        ENDPOINT_DIRTY.store(true, Ordering::Release);
+        return false;
+    }
+    // Snapshot generation BEFORE clearing dirty and reading payload so any
+    // concurrent update during the HCI call is detected and re-applied on the
+    // next 1 Hz tick, and APPLY_IN_FLIGHT prevents stale overwrites.
+    let seq = ENDPOINT_SEQ.load(Ordering::Acquire);
     ENDPOINT_DIRTY.swap(false, Ordering::AcqRel);
     let mfg = current_endpoint_mfg_data();
     let rc = set_scan_response_raw(mfg.as_ref());
-    if rc == 0 {
-        true
-    } else {
+    let changed = ENDPOINT_SEQ.load(Ordering::Acquire) != seq;
+    if rc != 0 || changed {
         ENDPOINT_DIRTY.store(true, Ordering::Release);
-        logw!("ble: scan response update failed ({}); retrying", rc);
-        false
     }
+    APPLY_IN_FLIGHT.store(false, Ordering::Release);
+    if rc != 0 {
+        logw!("ble: scan response update failed ({}); retrying", rc);
+    }
+    rc == 0 && !changed
 }
 
 // ---------------------------------------------------------------------------

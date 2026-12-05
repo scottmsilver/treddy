@@ -31,7 +31,8 @@ import mdnsq  # noqa: E402
 import pytest  # noqa: E402
 
 ESP32_RS = HERE.parents[1]
-MDNS_MULTICAST_MAC = b"\x01\x00\x5e\x00\x00\xfb"
+MDNS_MULTICAST_MAC_V4 = b"\x01\x00\x5e\x00\x00\xfb"  # 224.0.0.251
+MDNS_MULTICAST_MAC_V6 = b"\x33\x33\x00\x00\x00\xfb"  # ff02::fb
 
 
 @pytest.fixture
@@ -111,7 +112,14 @@ def test_ble_beacon_tracks_dhcp_lease_and_emits_zero_mdns(net_capture):
     raw_new = bytes.fromhex(mfg_new)
     assert ble_beacon.decode_ble_beacon(raw_new[2:]) == (True, "192.168.1.194", 8000)
 
-    # 4. Wait one heartbeat and prove zero mDNS / 224.0.0.251 traffic on the wire.
+    # 3b. Explicit 0.0.0.0 lease event clears the beacon (never falls back to stale ipv4()).
+    mark = s.line_count()
+    s.cmd_ok("QT got_ip 0.0.0.0", timeout=20)
+    s.wait_log(r"discovery: BLE beacon endpoint updated on new lease", timeout=30, since_line=mark)
+    mfg_zero, dirty_zero = read_beacon(s)
+    assert mfg_zero == "none" and dirty_zero == 1, (mfg_zero, dirty_zero)
+
+    # 4. Wait one heartbeat and prove zero IPv4/IPv6 mDNS traffic on the wire.
     mark = s.line_count()
     s.wait_log(r"heartbeat uptime=\d+s", timeout=180, since_line=mark)
     pcap = s.flush_capture()
@@ -119,5 +127,9 @@ def test_ble_beacon_tracks_dhcp_lease_and_emits_zero_mdns(net_capture):
     assert frames, "pcap captured zero Ethernet frames; capture filter broken"
     assert mdnsq.mdns_payloads(pcap) == [], "device transmitted mDNS UDP/5353 frames"
     assert "224.0.0.251" not in mdnsq.multicast_destinations(pcap)
-    mdns_mac_frames = [f for f in frames if len(f) >= 6 and f[:6] == MDNS_MULTICAST_MAC]
-    assert not mdns_mac_frames, f"device sent {len(mdns_mac_frames)} frame(s) to 224.0.0.251 MAC"
+    mdns_mac_frames = [
+        f
+        for f in frames
+        if len(f) >= 6 and f[:6] in (MDNS_MULTICAST_MAC_V4, MDNS_MULTICAST_MAC_V6)
+    ]
+    assert not mdns_mac_frames, f"device sent {len(mdns_mac_frames)} frame(s) to mDNS multicast MAC"

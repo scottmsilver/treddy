@@ -38,3 +38,28 @@ def decode_ble_beacon(payload: bytes) -> tuple[bool, str, int] | None:
         return None
     https = (payload[5] & BLE_BEACON_FLAG_HTTPS) != 0
     return (https, f"{a}.{b}.{c}.{d}", port)
+
+
+def match_treddy_beacon(
+    treddy_hits: list[tuple[str, str, dict[int, bytes]]],
+    target_ip: str,
+    port: int,
+    *,
+    https: bool = True,
+) -> tuple[tuple[str, str, tuple[bool, str, int]] | None, list[tuple[str, str, tuple[bool, str, int]]]]:
+    """Find a matching TRDY beacon strictly among `"Treddy"` FTMS peripherals.
+
+    Each element of `treddy_hits` is `(address, name, manufacturer_data)` for a
+    peripheral that already matched `BLE_DEVICE_NAME` and FTMS `0x1826`.
+    Returns `(first_match, all_decoded_on_treddy_hits)`.
+    """
+    decoded: list[tuple[str, str, tuple[bool, str, int]]] = []
+    for addr, name, mfg_map in treddy_hits:
+        raw = (mfg_map or {}).get(BLE_BEACON_COMPANY_ID)
+        if raw is None:
+            continue
+        parsed = decode_ble_beacon(bytes(raw))
+        if parsed is not None:
+            decoded.append((addr, name, parsed))
+    match = next((x for x in decoded if x[2] == (https, target_ip, port)), None)
+    return match, decoded

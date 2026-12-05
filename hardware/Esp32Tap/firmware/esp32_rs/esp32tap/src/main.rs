@@ -380,22 +380,27 @@ fn main() {
                                     // exact point). A no-op today.
                                     net::ota::confirm_boot();
                                     // Advertised LAST, and only once HTTPS is
-                                    // actually listening: publish the IPv4 +
-                                    // port into the BLE Scan Response beacon
-                                    // and watch for DHCP lease changes/drops.
+                                    // actually listening: subscribe to IP
+                                    // events FIRST so no lease change/loss
+                                    // during TLS/HTTP startup can be missed,
+                                    // then snapshot the live IPv4 into the
+                                    // BLE Scan Response beacon.
+                                    let watch_res = net::watch_ip_events();
+                                    let current = net::ipv4();
+                                    let co = current.to_le_bytes();
                                     #[cfg(feature = "ble")]
                                     ble::ftms::set_endpoint(
-                                        addr.to_le_bytes(),
+                                        co,
                                         net::http::port(),
                                         true,
                                     );
-                                    match net::watch_ip_events() {
+                                    match watch_res {
                                         Ok(()) => logi!(
                                             "discovery: BLE beacon active for {}.{}.{}.{}:{}",
-                                            o[0],
-                                            o[1],
-                                            o[2],
-                                            o[3],
+                                            co[0],
+                                            co[1],
+                                            co[2],
+                                            co[3],
                                             net::http::port()
                                         ),
                                         Err(e) => logi!("discovery: IP event watch failed (err {})", e),

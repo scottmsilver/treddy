@@ -52,6 +52,7 @@ from ble_beacon import (  # noqa: E402
     BLE_BEACON_COMPANY_ID,
     BLE_DEVICE_NAME,
     decode_ble_beacon,
+    match_treddy_beacon,
 )
 
 DEFAULT_PORT = 8000
@@ -319,23 +320,16 @@ def check_ble(r: Report, host: str, port: int) -> None:
             target_ip = socket.gethostbyname(host)
         except OSError:
             target_ip = host
-        decoded: list[tuple[str, str, tuple[bool, str, int]]] = []
-        for d, a in found.values():
-            raw = (a.manufacturer_data or {}).get(BLE_BEACON_COMPANY_ID)
-            if raw is None:
-                continue
-            parsed = decode_ble_beacon(bytes(raw))
-            if parsed is not None:
-                decoded.append((d.address, a.local_name or d.name or "", parsed))
-        match = next(
-            (x for x in decoded if x[2] == (True, target_ip, port)),
-            None,
+        match, decoded = match_treddy_beacon(
+            [(addr, name or "", a.manufacturer_data or {}) for addr, name, a in treddy_hits],
+            target_ip,
+            port,
         )
         r.check(
             "ble_beacon",
             match is not None,
             f"TRDY beacon advertises https://{target_ip}:{port} ({match[0]} {match[1]})" if match else "",
-            f"no TRDY beacon matched https://{target_ip}:{port}; saw {[(a, n, p) for a, n, p in decoded]}",
+            f"no {BLE_DEVICE_NAME!r} FTMS peripheral advertised TRDY beacon https://{target_ip}:{port}; saw {decoded}",
         )
     # The HRM is a BLE *central* (it connects to a strap); it advertises nothing.
     r.info("ble_hrm", "HRM is a GATT client: checked via GET /api/hrm, not by advertisement")

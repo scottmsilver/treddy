@@ -25,6 +25,7 @@ import com.precor.treadmill.ui.util.fmtDur
 import com.precor.treadmill.ui.util.paceDisplay
 import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -354,6 +355,7 @@ class TreadmillViewModel(
             prefs.serverUrl
                 .distinctUntilChanged()
                 .collect { url ->
+                    stopGeneration.incrementAndGet()
                     coachChat.resetServerMode()
                     directGeminiCoach?.clearHistory()
                     sessionTransitions.reset()
@@ -398,10 +400,15 @@ class TreadmillViewModel(
                         delay(6_000L)
                         while (!webSocket.connected.value) {
                             if (dhcpRecoveryGate.shouldScanNow(SystemClock.elapsedRealtime(), connected = false, savedUrl = savedUrl)) {
-                                val found = runCatching { ble.scanOnce(durationMs = 5_000L) }
-                                    .getOrDefault(emptyList())
+                                val found = try {
+                                    ble.scanOnce(durationMs = 5_000L)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    emptyList()
+                                }
                                 val recovered = selectRecoveredServerUrl(savedUrl, found)
-                                if (recovered != null) {
+                                if (!webSocket.connected.value && recovered != null) {
                                     Log.i(TAG, "Recovered treadmill URL via passive BLE beacon: $recovered")
                                     prefs.setServerUrl(recovered)
                                     return@collectLatest

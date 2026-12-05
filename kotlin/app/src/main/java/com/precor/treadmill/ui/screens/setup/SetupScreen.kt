@@ -21,8 +21,10 @@ import com.precor.treadmill.discovery.hasBleScanPermission
 import com.precor.treadmill.discovery.mergeDiscoveredTreadmills
 import com.precor.treadmill.discovery.requiredBleScanPermission
 import com.precor.treadmill.ui.theme.LocalPrecorColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 @Composable
@@ -34,12 +36,14 @@ fun SetupScreen(
     val scope = rememberCoroutineScope()
 
     var url by remember { mutableStateOf("https://192.168.1.14:8000") }
+    var userEditedUrl by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf(false) }
 
     // Run both passive BLE beacon discovery (Esp32Tap) and mDNS discovery (Pi),
     // merging and deduplicating by normalized baseUrl. Auto-connect on a single
-    // result, show picker on multiple, fall through to manual entry on zero.
+    // result once BLE permission is resolved (unless the user is typing manually),
+    // show picker on multiple, fall through to manual entry on zero.
     val context = LocalContext.current
     val mdnsDiscovery = remember { TreadmillDiscovery(context) }
     val bleDiscovery = remember { BleTreadmillDiscovery(context) }
@@ -48,11 +52,13 @@ fun SetupScreen(
     val found = remember(bleFound, mdnsFound) { mergeDiscoveredTreadmills(bleFound, mdnsFound) }
 
     var blePermissionGranted by remember { mutableStateOf(hasBleScanPermission(context)) }
+    var blePermissionResolved by remember { mutableStateOf(blePermissionGranted) }
     var blePermissionRequested by remember { mutableStateOf(false) }
     val blePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         blePermissionGranted = granted
+        blePermissionResolved = true
     }
 
     var scanning by remember { mutableStateOf(true) }
@@ -73,23 +79,26 @@ fun SetupScreen(
         }
     }
 
-    LaunchedEffect(blePermissionGranted) {
+    // Single coherent scan window starting once BLE permission is resolved,
+    // dispatching Binder scan registration off the main thread.
+    LaunchedEffect(blePermissionResolved) {
+        if (!blePermissionResolved) return@LaunchedEffect
+        scanning = true
         if (blePermissionGranted) {
-            scanning = true
-            bleDiscovery.start()
-            delay(4000)
-            scanning = false
+            withContext(Dispatchers.IO) { bleDiscovery.start() }
         }
+        delay(4000)
+        scanning = false
+        withContext(Dispatchers.IO) { bleDiscovery.stop() }
+        mdnsDiscovery.stop()
     }
 
-    LaunchedEffect(Unit) { delay(4000); scanning = false }
-
-    LaunchedEffect(found) {
-        if (found.size == 1 && !hasAutoConnected) {
+    LaunchedEffect(found, blePermissionResolved, userEditedUrl, connecting) {
+        if (found.size == 1 && !hasAutoConnected && !connecting && !userEditedUrl && blePermissionResolved) {
             hasAutoConnected = true
             serverPreferences.setServerUrl(found.first().baseUrl.trimEnd('/'))
             mdnsDiscovery.stop()
-            bleDiscovery.stop()
+            withContext(Dispatchers.IO) { bleDiscovery.stop() }
             onConnected()
         }
     }
@@ -107,6 +116,8 @@ fun SetupScreen(
         error = null
         connecting = true
         scope.launch {
+            mdnsDiscovery.stop()
+            withContext(Dispatchers.IO) { bleDiscovery.stop() }
             serverPreferences.setServerUrl(trimmed.trimEnd('/'))
             onConnected()
         }
@@ -133,7 +144,7 @@ fun SetupScreen(
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 Text(
-                    text = "Precor Treadmill",
+                    text = "Treddy",
                     style = MaterialTheme.typography.headlineMedium,
                     color = colors.text,
                 )
@@ -157,7 +168,7 @@ fun SetupScreen(
                                     hasAutoConnected = true
                                     serverPreferences.setServerUrl(d.baseUrl.trimEnd('/'))
                                     mdnsDiscovery.stop()
-                                    bleDiscovery.stop()
+                                    withContext(Dispatchers.IO) { bleDiscovery.stop() }
                                     onConnected()
                                 }
                             },
@@ -194,6 +205,7 @@ fun SetupScreen(
                     value = url,
                     onValueChange = {
                         url = it
+                        userEditedUrl = true
                         error = null
                     },
                     modifier = Modifier.fillMaxWidth(),

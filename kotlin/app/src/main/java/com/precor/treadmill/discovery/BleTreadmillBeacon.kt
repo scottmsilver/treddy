@@ -47,8 +47,9 @@ object BleTreadmillBeacon {
         val b = payload[7].toInt() and 0xFF
         val c = payload[8].toInt() and 0xFF
         val d = payload[9].toInt() and 0xFF
-        // Reject 0.x.x.x (incl. 0.0.0.0), loopback 127.x.x.x, multicast 224-239.x, reserved/broadcast 240-255.x
-        if (a == 0 || a == 127 || a >= 224) return null
+        // Security: accept only private LAN IPv4 ranges (RFC 1918 + RFC 3927 link-local).
+        // Rejects 0.x, loopback 127.x, multicast/broadcast >= 224.x, and public internet IPs.
+        if (!isPrivateLanIpv4(a, b, c, d)) return null
 
         val port = ((payload[10].toInt() and 0xFF) shl 8) or (payload[11].toInt() and 0xFF)
         if (port == 0) return null
@@ -60,6 +61,29 @@ object BleTreadmillBeacon {
             baseUrl = "$scheme://$a.$b.$c.$d:$port",
         )
     }
+}
+
+/** True iff `a.b.c.d` is a private LAN IPv4 address (RFC 1918 or RFC 3927 link-local). */
+internal fun isPrivateLanIpv4(a: Int, b: Int, c: Int, d: Int): Boolean {
+    if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+    return when {
+        a == 10 -> true                         // 10.0.0.0/8
+        a == 172 && b in 16..31 -> true         // 172.16.0.0/12
+        a == 192 && b == 168 -> true            // 192.168.0.0/16
+        a == 169 && b == 254 -> true            // 169.254.0.0/16
+        else -> false
+    }
+}
+
+private val IPV4_HOST_REGEX = Regex("""^https?://(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::\d+)?$""", RegexOption.IGNORE_CASE)
+
+internal fun isPrivateLanUrl(url: String): Boolean {
+    val m = IPV4_HOST_REGEX.matchEntire(normalizeBaseUrl(url)) ?: return false
+    val a = m.groupValues[1].toIntOrNull() ?: return false
+    val b = m.groupValues[2].toIntOrNull() ?: return false
+    val c = m.groupValues[3].toIntOrNull() ?: return false
+    val d = m.groupValues[4].toIntOrNull() ?: return false
+    return isPrivateLanIpv4(a, b, c, d)
 }
 
 internal fun normalizeBaseUrl(url: String): String = url.trim().trimEnd('/')
@@ -109,6 +133,7 @@ fun selectRecoveredServerUrl(
     if (unique.size != 1) return null
 
     val candidate = unique.single().baseUrl
+    if (!isPrivateLanUrl(candidate)) return null
     if (candidate.equals(current, ignoreCase = true)) return null
 
     if (current.startsWith("https://", ignoreCase = true) && !candidate.startsWith("https://", ignoreCase = true)) {

@@ -14,10 +14,13 @@ import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -51,6 +54,7 @@ class BleTreadmillDiscovery(context: Context) {
     private val _found = MutableStateFlow<List<DiscoveredTreadmill>>(emptyList())
     val found: StateFlow<List<DiscoveredTreadmill>> = _found
 
+    private val scanLock = Any()
     private var activeScanner: BluetoothLeScanner? = null
     private var activeCallback: ScanCallback? = null
 
@@ -85,7 +89,6 @@ class BleTreadmillDiscovery(context: Context) {
 
     @SuppressLint("MissingPermission")
     fun start() {
-        if (activeCallback != null) return
         val scanner = currentScanner() ?: return
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -104,23 +107,28 @@ class BleTreadmillDiscovery(context: Context) {
                 Log.w(TAG, "Passive BLE scan failed: code=$errorCode")
             }
         }
-        try {
-            scanner.startScan(buildFilters(), buildSettings(), callback)
-            activeScanner = scanner
-            activeCallback = callback
-        } catch (e: SecurityException) {
-            Log.w(TAG, "BLE scan permission unavailable", e)
-        } catch (e: Exception) {
-            Log.w(TAG, "Unable to start passive BLE scan", e)
+        synchronized(scanLock) {
+            if (activeCallback != null) return
+            try {
+                scanner.startScan(buildFilters(), buildSettings(), callback)
+                activeScanner = scanner
+                activeCallback = callback
+            } catch (e: SecurityException) {
+                Log.w(TAG, "BLE scan permission unavailable", e)
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to start passive BLE scan", e)
+            }
         }
     }
 
     @SuppressLint("MissingPermission")
     fun stop() {
-        val cb = activeCallback
-        val scanner = activeScanner
-        activeCallback = null
-        activeScanner = null
+        val (scanner, cb) = synchronized(scanLock) {
+            val pair = activeScanner to activeCallback
+            activeScanner = null
+            activeCallback = null
+            pair
+        }
         if (cb != null && scanner != null) {
             runCatching { scanner.stopScan(cb) }
         }
@@ -129,12 +137,13 @@ class BleTreadmillDiscovery(context: Context) {
 
     /**
      * Runs a bounded passive BLE scan (default 5s) for silent DHCP IP recovery.
-     * Exits early (after a short grace window to detect multiple boards) once a beacon arrives.
-     * Always stops the scanner in `finally`, and silently returns empty if permission/BT is unavailable.
+     * Binder `startScan`/`stopScan` calls run on [Dispatchers.IO], the multi-beacon grace
+     * window is capped to remaining [durationMs], and cleanup always runs in `finally`.
      */
     @SuppressLint("MissingPermission")
     suspend fun scanOnce(durationMs: Long = 5_000L): List<DiscoveredTreadmill> {
-        val scanner = currentScanner() ?: return emptyList()
+        if (durationMs <= 0L) return emptyList()
+        val scanner = withContext(Dispatchers.IO) { currentScanner() } ?: return emptyList()
         val seenLock = Any()
         var seen = emptyList<DiscoveredTreadmill>()
         val firstHit = CompletableDeferred<Unit>()
@@ -156,25 +165,33 @@ class BleTreadmillDiscovery(context: Context) {
             }
         }
 
-        val started = try {
-            scanner.startScan(buildFilters(), buildSettings(), callback)
-            true
-        } catch (_: SecurityException) {
-            false
-        } catch (_: Exception) {
-            false
+        val startNs = System.nanoTime()
+        val started = withContext(Dispatchers.IO) {
+            try {
+                scanner.startScan(buildFilters(), buildSettings(), callback)
+                true
+            } catch (_: SecurityException) {
+                false
+            } catch (_: Exception) {
+                false
+            }
         }
         if (!started) return emptyList()
 
         try {
             val gotHit = withTimeoutOrNull(durationMs) { firstHit.await() } != null
             if (gotHit) {
-                // Brief grace window so a second treadmill advertising nearby is also seen
-                // before DHCP recovery decides whether the match is unambiguous.
-                delay(MULTI_BEACON_GRACE_MS)
+                val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+                val remainingMs = (durationMs - elapsedMs).coerceAtLeast(0L)
+                val graceMs = minOf(MULTI_BEACON_GRACE_MS, remainingMs)
+                // Brief grace window (capped to remaining budget) so a second treadmill
+                // advertising nearby is also seen before DHCP recovery decides.
+                if (graceMs > 0L) delay(graceMs)
             }
         } finally {
-            runCatching { scanner.stopScan(callback) }
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { scanner.stopScan(callback) }
+            }
         }
 
         return synchronized(seenLock) { seen }

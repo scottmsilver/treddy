@@ -5,11 +5,13 @@ package com.precor.treadmill.voice
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.json.*
 import okhttp3.*
 import java.util.concurrent.ForkJoinPool
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * WebSocket client for Gemini Live (BidiGenerateContentConstrained) API.
@@ -69,6 +71,8 @@ class GeminiLiveClient(
     private val terminalCallbackDispatch: ((() -> Unit) -> Unit) = { callback ->
         (okHttpClient?.dispatcher?.executorService ?: ForkJoinPool.commonPool()).execute(callback)
     },
+    /** Called immediately on emergency stop_treadmill before queued tools run (e.g. to bump stopGeneration). */
+    private val onEmergencyStop: () -> Unit = {},
 ) {
     companion object {
         private const val TAG = "GeminiLive"
@@ -80,6 +84,8 @@ class GeminiLiveClient(
     private var ws: WebSocket? = null
     private var ownedClient: OkHttpClient? = null  // only created if no injected client
     private var scope: CoroutineScope? = null
+    private var toolCallChannel: Channel<PendingToolBatch>? = null
+    private val emergencyStopEpoch = AtomicLong(0L)
     private var state: ClientState = ClientState.DISCONNECTED
     private var setupDone = false
     private var connectionToken: ConnectionToken? = null
@@ -102,6 +108,20 @@ class GeminiLiveClient(
         var audioSendInFlight = false
         var pendingTerminal: TerminalEvent? = null
     }
+
+    private data class PendingToolCall(
+        val name: String,
+        val id: String?,
+        val args: Map<String, JsonElement>,
+    )
+
+    private data class PendingToolBatch(
+        val calls: List<PendingToolCall>,
+        val context: String?,
+        val fallbackText: String?,
+        val stopEpoch: Long,
+        val isEmergencyStop: Boolean = false,
+    )
 
     private data class TerminalEvent(
         val state: ClientState,
@@ -193,7 +213,18 @@ class GeminiLiveClient(
         // CRITICAL: limitedParallelism(1) ensures messages are processed
         // sequentially. Without this, audio chunks get enqueued out of order
         // because Dispatchers.IO is a thread pool.
-        scope = CoroutineScope(Dispatchers.IO.limitedParallelism(1) + SupervisorJob())
+        val connScope = CoroutineScope(Dispatchers.IO.limitedParallelism(1) + SupervisorJob())
+        val toolQueue = Channel<PendingToolBatch>(Channel.UNLIMITED)
+        scope = connScope
+        toolCallChannel = toolQueue
+        // Single-consumer FIFO tool worker: guarantees sequential tool execution across
+        // back-to-back WS frames (e.g. generate_workout completes loadProgram() before
+        // start_workout runs) without blocking incoming audio playback or emergency stop.
+        connScope.launch {
+            for (batch in toolQueue) {
+                executeToolBatch(batch)
+            }
+        }
         // WebSockets need infinite read timeout — derive from injected client
         // (shares connection pool + SSL config + pingInterval) or create a standalone one.
         val activeClient = (okHttpClient ?: OkHttpClient.Builder()
@@ -326,6 +357,8 @@ class GeminiLiveClient(
             turnToolCalls.clear()
             turnCompleteJob?.cancel()
             turnCompleteJob = null
+            toolCallChannel?.close()
+            toolCallChannel = null
             scope?.cancel()
             scope = null
             // Only shutdown client we created ourselves, not the injected shared one
@@ -550,39 +583,88 @@ class GeminiLiveClient(
             }
         }
 
-        // Tool call
+        // Tool call — serialize non-stop tool calls strictly FIFO via toolCallChannel so
+        // back-to-back frames (e.g. generate_workout followed 17 ms later by start_workout)
+        // never race, while emergency stop_treadmill bypasses the queue immediately.
         val toolCall = (msg["toolCall"] ?: msg["tool_call"])?.jsonObject
         val functionCalls = toolCall?.get("functionCalls")?.jsonArray
         if (functionCalls != null) {
             markTurnInProgress()
             callbacks.onServerResponse()
-            callbacks.onToolCallStart()
-            try {
-                for (fc in functionCalls) {
-                    val fcObj = fc.jsonObject
-                    val name = fcObj["name"]?.jsonPrimitive?.content ?: continue
-                    val fcId = fcObj["id"]?.jsonPrimitive?.contentOrNull
-                    val args = fcObj["args"]?.jsonObject?.let { argsObj ->
-                        argsObj.entries.associate { (k, v) -> k to v }
-                    } ?: emptyMap()
 
-                    turnToolCalls.add(name)
-                    debugLog("toolCall: $name($args) id=$fcId")
-
-                    val context = turnTextParts.takeIf { it.isNotEmpty() }?.joinToString(" ")
-                    val result = functionBridge.execute(name, args, context)
-                    sendToolResponse(result.name, result.response, fcId)
+            val parsedCalls = mutableListOf<PendingToolCall>()
+            for (fc in functionCalls) {
+                val fcObj = fc.jsonObject
+                val name = fcObj["name"]?.jsonPrimitive?.content ?: continue
+                val fcId = fcObj["id"]?.jsonPrimitive?.contentOrNull
+                val args = fcObj["args"]?.jsonObject?.let { argsObj ->
+                    argsObj.entries.associate { (k, v) -> k to v }
+                } ?: emptyMap()
+                parsedCalls.add(PendingToolCall(name = name, id = fcId, args = args))
+            }
+            if (parsedCalls.isNotEmpty()) {
+                val context = turnTextParts.takeIf { it.isNotEmpty() }?.joinToString(" ")
+                val fallbackText = if (turnTextParts.isNotEmpty()) {
+                    turnTextParts.joinToString(" ").also { turnTextParts.clear() }
+                } else {
+                    null
                 }
-            } finally {
-                callbacks.onToolCallEnd()
+                val emergencyStops = parsedCalls.filter { it.name == "stop_treadmill" }
+                val queuedCalls = parsedCalls.filter { it.name != "stop_treadmill" }
+
+                if (emergencyStops.isNotEmpty()) {
+                    // Safety priority: trip stopEpoch + stopGeneration and execute stop_treadmill
+                    // immediately without waiting behind a slow generate_workout in toolCallChannel.
+                    val newEpoch = emergencyStopEpoch.incrementAndGet()
+                    onEmergencyStop()
+                    val stopBatch = PendingToolBatch(
+                        calls = emergencyStops,
+                        context = context,
+                        fallbackText = if (queuedCalls.isEmpty()) fallbackText else null,
+                        stopEpoch = newEpoch,
+                        isEmergencyStop = true,
+                    )
+                    scope?.launch { executeToolBatch(stopBatch) }
+                }
+                if (queuedCalls.isNotEmpty()) {
+                    toolCallChannel?.trySend(
+                        PendingToolBatch(
+                            calls = queuedCalls,
+                            context = context,
+                            fallbackText = fallbackText,
+                            stopEpoch = emergencyStopEpoch.get(),
+                        ),
+                    )
+                }
             }
-            // Fire fallback immediately if there was narration text alongside tool calls
-            if (turnTextParts.isNotEmpty()) {
-                val textJoined = turnTextParts.joinToString(" ")
-                debugLog("Fallback (post-toolCall): already_executed=$turnToolCalls")
-                callbacks.onTextFallback(textJoined, turnToolCalls.toList())
-                turnTextParts.clear()
+        }
+    }
+
+    private suspend fun executeToolBatch(batch: PendingToolBatch) {
+        callbacks.onToolCallStart()
+        try {
+            for (call in batch.calls) {
+                turnToolCalls.add(call.name)
+                if (!batch.isEmergencyStop && batch.stopEpoch != emergencyStopEpoch.get()) {
+                    debugLog("toolCall refused (superseded by stop): ${call.name} id=${call.id}")
+                    sendToolResponse(
+                        call.name,
+                        com.precor.treadmill.data.remote.TreadmillToolExecutor.STALE_STOP_REFUSAL,
+                        call.id,
+                    )
+                    continue
+                }
+                debugLog("toolCall: ${call.name}(${call.args}) id=${call.id}")
+                val result = functionBridge.execute(call.name, call.args, batch.context)
+                sendToolResponse(result.name, result.response, call.id)
             }
+        } finally {
+            callbacks.onToolCallEnd()
+        }
+        val fallback = batch.fallbackText
+        if (fallback != null) {
+            debugLog("Fallback (post-toolCall): already_executed=$turnToolCalls")
+            callbacks.onTextFallback(fallback, turnToolCalls.toList())
         }
     }
 

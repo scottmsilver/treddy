@@ -1,6 +1,12 @@
 package com.precor.treadmill.voice
 
 import com.precor.treadmill.data.remote.TreadmillApi
+import com.precor.treadmill.data.remote.TreadmillToolExecutor
+import com.precor.treadmill.data.remote.models.Interval
+import com.precor.treadmill.data.remote.models.Program
+import com.precor.treadmill.data.remote.models.ProgramMessage
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.WebSocket
@@ -13,6 +19,7 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicLong
 
 class GeminiLiveClientSendTest {
 
@@ -222,9 +229,124 @@ class GeminiLiveClientSendTest {
         assertTrue("gemini-2.5 text must use client_content", g2Conn.socket.sentTexts.any { "\"client_content\":" in it })
     }
 
+    @Test
+    fun backToBackToolCalls_executeStrictlyFifo_soGenerateWorkoutFinishesBeforeStartWorkout() {
+        val events = CopyOnWriteArrayList<String>()
+        var loaded = false
+        val api = fakeProgramApi(
+            onLoad = {
+                loaded = true
+                events += "loadProgram"
+            },
+            onStart = {
+                events += if (loaded) "startProgram(loaded)" else "startProgram(NOT_LOADED)"
+                testProgramMessage(
+                    running = loaded,
+                    program = if (loaded) Program(name = "30 Min Walk", intervals = listOf(Interval("Walk", 1800.0, 4.0, 0.0))) else null,
+                )
+            },
+            onStop = { events += "stopProgram" },
+        )
+        val executor = TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = {
+                events += "generate_begin"
+                delay(120)
+                events += "generate_done"
+                Program(name = "30 Min Walk", intervals = listOf(Interval("Walk", 1800.0, 4.0, 0.0)))
+            },
+        )
+        val harness = Harness(
+            functionBridge = FunctionBridge(api = api, directExecutor = executor, preferDirect = true),
+        )
+        val connection = harness.connectAndReady()
+
+        // Reproduces #250: Gemini emits generate_workout and start_workout 10ms apart in back-to-back WS frames.
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"fc1","name":"generate_workout","args":{"description":"30 min at 4 mph"}}]}}""",
+        )
+        Thread.sleep(10)
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"fc2","name":"start_workout","args":{}}]}}""",
+        )
+
+        assertTrue(harness.await { connection.socket.sentTexts.count { "\"toolResponse\"" in it } == 2 })
+        assertEquals(
+            listOf("generate_begin", "generate_done", "loadProgram", "startProgram(loaded)"),
+            events.toList(),
+        )
+        assertTrue(connection.socket.sentTexts.any { "Started '30 Min Walk'" in it })
+    }
+
+    @Test
+    fun emergencyStopToolCall_bypassesQueuedGenerateWorkout_andRefusesStaleQueuedStartWorkout() {
+        val events = CopyOnWriteArrayList<String>()
+        val genGate = CompletableDeferred<Unit>()
+        val stopGen = AtomicLong(0L)
+        val api = fakeProgramApi(
+            onLoad = { events += "loadProgram" },
+            onStart = {
+                events += "startProgram"
+                testProgramMessage(running = true)
+            },
+            onStop = { events += "stopProgram" },
+        )
+        val executor = TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = {
+                events += "generate_begin"
+                genGate.await()
+                events += "generate_done"
+                Program(name = "Blocked Run", intervals = listOf(Interval("Run", 600.0, 5.0, 0.0)))
+            },
+        )
+        val harness = Harness(
+            functionBridge = FunctionBridge(
+                api = api,
+                directExecutor = executor,
+                preferDirect = true,
+                stopGenerationProvider = { stopGen.get() },
+            ),
+            onEmergencyStop = { stopGen.incrementAndGet() },
+        )
+        val connection = harness.connectAndReady()
+
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"fc1","name":"generate_workout","args":{"description":"10 min run"}}]}}""",
+        )
+        assertTrue(harness.await { "generate_begin" in events })
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"fc2","name":"start_workout","args":{}}]}}""",
+        )
+        // Emergency stop arrives while generate_workout is still suspended and start_workout is queued
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"fc3","name":"stop_treadmill","args":{}}]}}""",
+        )
+
+        assertTrue("stop_treadmill must run immediately without waiting for generate_workout", harness.await { "stopProgram" in events })
+        assertEquals(1L, stopGen.get())
+
+        // Release generate_workout -> both loadProgram and queued startProgram must be refused!
+        genGate.complete(Unit)
+        assertTrue(harness.await { connection.socket.sentTexts.count { "\"toolResponse\"" in it } == 3 })
+        assertFalse("loadProgram must be refused after emergency stop", "loadProgram" in events)
+        assertFalse("queued startProgram must be refused after emergency stop", "startProgram" in events)
+        assertEquals(
+            2,
+            connection.socket.sentTexts.count { TreadmillToolExecutor.STALE_STOP_REFUSAL in it },
+        )
+    }
+
     private class Harness(
         model: String = "gemini-3.1-flash-live-preview",
         terminalCallbackDispatch: ((() -> Unit) -> Unit) = { callback -> callback() },
+        functionBridge: FunctionBridge = FunctionBridge(fakeApi()),
+        onEmergencyStop: () -> Unit = {},
     ) {
         val callbacks = RecordingCallbacks()
         val debugLogs = CopyOnWriteArrayList<String>()
@@ -236,7 +358,7 @@ class GeminiLiveClientSendTest {
             model = model,
             voice = "Kore",
             callbacks = callbacks,
-            functionBridge = FunctionBridge(fakeApi()),
+            functionBridge = functionBridge,
             okHttpClient = OkHttpClient(),
             webSocketFactory = { _, request, listener ->
                 FakeWebSocket(request).also { socket ->
@@ -247,6 +369,7 @@ class GeminiLiveClientSendTest {
             errorLog = { errorLogs += it },
             elapsedRealtime = { 1L },
             terminalCallbackDispatch = terminalCallbackDispatch,
+            onEmergencyStop = onEmergencyStop,
         )
 
         fun connectAndReady(sendOnOpen: Boolean = false): FakeConnection {
@@ -341,5 +464,42 @@ class GeminiLiveClientSendTest {
             TreadmillApi::class.java.classLoader,
             arrayOf(TreadmillApi::class.java),
         ) { _, _, _ -> null } as TreadmillApi
+
+        private fun testProgramMessage(
+            running: Boolean = false,
+            program: Program? = null,
+        ) = ProgramMessage(
+            program = program,
+            running = running,
+            paused = false,
+            completed = false,
+            currentInterval = 0,
+            intervalElapsed = 0.0,
+            totalElapsed = 0.0,
+            totalDuration = 0.0,
+        )
+
+        @Suppress("UNCHECKED_CAST")
+        private fun fakeProgramApi(
+            onLoad: () -> Unit,
+            onStart: () -> ProgramMessage,
+            onStop: () -> Unit,
+        ): TreadmillApi = Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "loadProgram" -> {
+                    onLoad()
+                    testProgramMessage(running = false)
+                }
+                "startProgram" -> onStart()
+                "stopProgram" -> {
+                    onStop()
+                    testProgramMessage(running = false)
+                }
+                else -> null
+            }
+        } as TreadmillApi
     }
 }

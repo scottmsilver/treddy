@@ -194,6 +194,10 @@ class TreadmillViewModel(
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
+    /** Emits Unit when direct AI coach tools start/resume a workout or belt motion. */
+    private val _workoutStarted = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val workoutStarted: SharedFlow<Unit> = _workoutStarted.asSharedFlow()
+
     // --- Safety stop fence for delayed direct AI coach actions ---
     private val stopGeneration = AtomicLong(0L)
     private val sessionTransitions = SessionTransitionTracker()
@@ -210,6 +214,7 @@ class TreadmillViewModel(
                 val key = prefs.geminiApiKey.first().trim()
                 client.generateWorkout(key, resolveChatModel(), desc)
             },
+            onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
         )
         DirectGeminiCoach(
             geminiClient = client,

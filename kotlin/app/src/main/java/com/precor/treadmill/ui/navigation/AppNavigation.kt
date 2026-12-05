@@ -178,6 +178,7 @@ fun AppNavigation(
     // Keep voice context updated with treadmill state
     val treadmillStatus by viewModel.status.collectAsState()
     val programState by viewModel.program.collectAsState()
+    val sessionState by viewModel.session.collectAsState()
     LaunchedEffect(treadmillStatus, programState) {
         // Build a StatusMessage from current state for voice context
         val statusMsg = com.precor.treadmill.data.remote.models.StatusMessage(
@@ -279,10 +280,40 @@ fun AppNavigation(
         }
     }
 
-    // Auto-navigate to Running when a program starts (e.g. via voice command from Lobby)
-    LaunchedEffect(programState.running) {
-        if (programState.running && currentRoute == Routes.LOBBY) {
-            navController.navigate(Routes.RUNNING)
+    // Auto-navigate to Running when a workout or belt starts/resumes from Lobby
+    // (edge-triggered so tapping Home while a workout is already running never fights the user).
+    val latestRoute by rememberUpdatedState(currentRoute)
+    val workoutAutoNavTracker = remember { WorkoutAutoNavTracker() }
+    val navigateToRunningIfInLobby: () -> Unit = {
+        if (latestRoute == Routes.LOBBY) {
+            showChat = false
+            showSettings = false
+            navController.navigate(Routes.RUNNING) {
+                launchSingleTop = true
+            }
+        }
+    }
+    LaunchedEffect(programState, sessionState) {
+        val snapshot = WorkoutAutoNavSnapshot(
+            programRunning = programState.running,
+            programPaused = programState.paused,
+            programName = programState.program?.name,
+            programDuration = programState.totalDuration,
+            programElapsed = programState.totalElapsed,
+            sessionActive = sessionState.active,
+        )
+        if (workoutAutoNavTracker.onSnapshot(snapshot, latestRoute)) {
+            navigateToRunningIfInLobby()
+        }
+    }
+    LaunchedEffect(Unit) {
+        voiceViewModel.workoutStarted.collect {
+            navigateToRunningIfInLobby()
+        }
+    }
+    LaunchedEffect(Unit) {
+        viewModel.workoutStarted.collect {
+            navigateToRunningIfInLobby()
         }
     }
 

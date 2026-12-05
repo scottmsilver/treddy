@@ -1,0 +1,184 @@
+package com.precor.treadmill.ui.navigation
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class WorkoutAutoNavTrackerTest {
+
+    private fun snap(
+        programRunning: Boolean = false,
+        programPaused: Boolean = false,
+        programName: String? = null,
+        programDuration: Double = 0.0,
+        programElapsed: Double = 0.0,
+        sessionActive: Boolean = false,
+    ) = WorkoutAutoNavSnapshot(
+        programRunning = programRunning,
+        programPaused = programPaused,
+        programName = programName,
+        programDuration = programDuration,
+        programElapsed = programElapsed,
+        sessionActive = sessionActive,
+    )
+
+    @Test
+    fun idleToProgramStartOrManualBeltStartFromLobbyNavigatesToRunning() {
+        // Case 1: Idle -> structured program starts from Lobby
+        val progTracker = WorkoutAutoNavTracker()
+        assertFalse(progTracker.onSnapshot(snap(), Routes.LOBBY))
+        assertTrue(
+            "Starting a program from Lobby must flip to Running",
+            progTracker.onSnapshot(
+                snap(programRunning = true, programName = "Hill Run", programDuration = 1200.0),
+                Routes.LOBBY,
+            ),
+        )
+
+        // Case 2: Idle -> manual belt start / set_speed(>0) where session.active flips true while program.running stays false
+        val beltTracker = WorkoutAutoNavTracker()
+        assertFalse(beltTracker.onSnapshot(snap(), Routes.LOBBY))
+        assertTrue(
+            "Starting manual belt (session.active=true, program.running=false) from Lobby must flip to Running",
+            beltTracker.onSnapshot(snap(sessionActive = true), Routes.LOBBY),
+        )
+    }
+
+    @Test
+    fun doesNotFightUserWhoIntentionallyTapsHomeWhileWorkoutIsAlreadyRunning() {
+        val tracker = WorkoutAutoNavTracker()
+        assertFalse(tracker.onSnapshot(snap(), Routes.LOBBY))
+        // Workout starts while on Running (user tapped Manual)
+        assertFalse(
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Tempo", programDuration = 900.0, sessionActive = true),
+                Routes.RUNNING,
+            ),
+        )
+        // User intentionally taps Home -> arrives on Lobby while same workout is still ticking
+        assertFalse(
+            "Tapping Home during an already-running workout must NOT yank back to Running",
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Tempo", programDuration = 900.0, programElapsed = 12.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+        assertFalse(
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Tempo", programDuration = 900.0, programElapsed = 13.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+    }
+
+    @Test
+    fun startingNewProgramRestartingSameProgramOrResumingPausedProgramFromLobbyNavigatesToRunning() {
+        val tracker = WorkoutAutoNavTracker()
+        assertFalse(tracker.onSnapshot(snap(), Routes.LOBBY))
+
+        // Workout A running on Running screen, then user returns to Lobby
+        assertFalse(
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Easy Walk", programDuration = 600.0, programElapsed = 30.0, sessionActive = true),
+                Routes.RUNNING,
+            ),
+        )
+        // Program A paused while user is on Lobby -> should not navigate on pause
+        assertFalse(
+            tracker.onSnapshot(
+                snap(programRunning = true, programPaused = true, programName = "Easy Walk", programDuration = 600.0, programElapsed = 30.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+        // User resumes via voice from Lobby -> paused true->false flips to Running!
+        assertTrue(
+            "Resuming a paused program from Lobby must flip to Running",
+            tracker.onSnapshot(
+                snap(programRunning = true, programPaused = false, programName = "Easy Walk", programDuration = 600.0, programElapsed = 31.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+
+        // User starts a DIFFERENT program while previous program was already running -> flips to Running!
+        assertTrue(
+            "Starting a new program while another was running must flip to Running",
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Intervals", programDuration = 1200.0, programElapsed = 0.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+
+        // Advance elapsed to 45s on Lobby, then restart the SAME program (elapsed resets to 0s) -> flips to Running!
+        assertFalse(
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Intervals", programDuration = 1200.0, programElapsed = 45.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+        assertTrue(
+            "Restarting the same program from Lobby (elapsed reset) must flip to Running",
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Intervals", programDuration = 1200.0, programElapsed = 0.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+    }
+
+    @Test
+    fun startingProgramWhileManualBeltWasAlreadyMovingFromLobbyNavigatesToRunning() {
+        val tracker = WorkoutAutoNavTracker()
+        assertFalse(tracker.onSnapshot(snap(), Routes.LOBBY))
+        // Belt started manually while user was on Running
+        assertFalse(tracker.onSnapshot(snap(sessionActive = true), Routes.RUNNING))
+        // User goes to Lobby and starts a structured program via voice -> programRunning false->true flips to Running!
+        assertTrue(
+            "Starting a program from Lobby while manual belt was already active must flip to Running",
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "5K Prep", programDuration = 1800.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+    }
+
+    @Test
+    fun neverNavigatesFromSetupProfilesDebugOrAlreadyRunningRoutes() {
+        for (route in listOf(Routes.SETUP, Routes.PROFILES, Routes.DEBUG, Routes.RUNNING)) {
+            val tracker = WorkoutAutoNavTracker()
+            assertFalse(tracker.onSnapshot(snap(), route))
+            assertFalse(
+                "Must not auto-navigate from $route",
+                tracker.onSnapshot(snap(programRunning = true, sessionActive = true), route),
+            )
+        }
+    }
+
+    @Test
+    fun appNavigationWiresEdgeTriggeredTrackerSessionStateLaunchSingleTopAndDismissesSheets() {
+        val navSource = File(
+            "src/main/java/com/precor/treadmill/ui/navigation/AppNavigation.kt",
+        ).readText()
+        assertTrue(
+            "AppNavigation must collect viewModel.session for belt-start auto-navigation",
+            navSource.contains("viewModel.session.collectAsState()"),
+        )
+        assertTrue(
+            "AppNavigation must use WorkoutAutoNavTracker",
+            navSource.contains("WorkoutAutoNavTracker()"),
+        )
+        assertTrue(
+            "AppNavigation must collect explicit workoutStarted signals from voiceViewModel and viewModel",
+            navSource.contains("voiceViewModel.workoutStarted.collect") &&
+                navSource.contains("viewModel.workoutStarted.collect"),
+        )
+        val autoNavBlock = navSource
+            .substringAfter("val navigateToRunningIfInLobby")
+            .substringBefore("// Orientation detection")
+        assertTrue(
+            "Auto-navigation to Running must dismiss open chat/settings sheets and use launchSingleTop = true",
+            autoNavBlock.contains("showChat = false") &&
+                autoNavBlock.contains("showSettings = false") &&
+                autoNavBlock.contains("launchSingleTop = true"),
+        )
+    }
+}

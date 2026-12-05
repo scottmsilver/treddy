@@ -1,0 +1,45 @@
+package com.precor.treadmill.ui.navigation
+
+internal data class WorkoutAutoNavSnapshot(
+    val programRunning: Boolean,
+    val programPaused: Boolean,
+    val programName: String?,
+    val programDuration: Double,
+    val programElapsed: Double,
+    val sessionActive: Boolean,
+)
+
+/**
+ * Edge-triggered tracker that decides when the app should auto-navigate from
+ * [Routes.LOBBY] to [Routes.RUNNING] without fighting a user who intentionally
+ * tapped Home while a workout was already in progress.
+ */
+internal class WorkoutAutoNavTracker {
+    private var previous: WorkoutAutoNavSnapshot? = null
+
+    fun onSnapshot(snapshot: WorkoutAutoNavSnapshot, currentRoute: String): Boolean {
+        val prev = previous
+        previous = snapshot
+        if (prev == null) return false
+
+        val wasActive = prev.programRunning || prev.sessionActive
+        val isActive = snapshot.programRunning || snapshot.sessionActive
+
+        val becameActive = !wasActive && isActive
+        val programStarted = !prev.programRunning && snapshot.programRunning
+        val programResumed = prev.programRunning && prev.programPaused &&
+            snapshot.programRunning && !snapshot.programPaused
+        val newOrRestartedProgram = snapshot.programRunning && prev.programRunning && (
+            snapshot.programName != prev.programName ||
+                snapshot.programDuration != prev.programDuration ||
+                snapshot.programElapsed + 1.0 < prev.programElapsed
+            )
+
+        return currentRoute == Routes.LOBBY &&
+            (becameActive || programStarted || programResumed || newOrRestartedProgram)
+    }
+
+    fun reset() {
+        previous = null
+    }
+}

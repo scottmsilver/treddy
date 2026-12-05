@@ -25,6 +25,7 @@ import kotlin.math.roundToInt
 class TreadmillToolExecutor(
     private val api: TreadmillApi,
     private val workoutGenerator: (suspend (String) -> Program)? = null,
+    private val onWorkoutStarted: () -> Unit = {},
 ) {
     companion object {
         const val STALE_STOP_REFUSAL = "Refused: treadmill was stopped while the request was in flight."
@@ -76,6 +77,7 @@ class TreadmillToolExecutor(
         }
         val rounded = (raw * 10.0).roundToInt() / 10.0
         api.setSpeed(SpeedRequest(rounded))
+        if (rounded > 0.0) onWorkoutStarted()
         return "Speed set to $rounded mph"
     }
 
@@ -110,6 +112,7 @@ class TreadmillToolExecutor(
             ?: return "Unable to verify program state; resume refused for safety"
         if (!current.running || !current.paused) return "No paused program"
         api.pauseProgram()
+        onWorkoutStarted()
         return "Program resumed"
     }
 
@@ -163,12 +166,23 @@ class TreadmillToolExecutor(
             if (isStale()) return STALE_STOP_REFUSAL
             api.loadProgram(program)
             if (isStale()) return STALE_STOP_REFUSAL
-            api.startProgram()
+            val state = api.startProgram()
+            if (!state.running) {
+                val reason = state.error?.takeIf { it.isNotBlank() } ?: "treadmill refused start"
+                return "Failed to start workout '${program.name}': $reason"
+            }
+            onWorkoutStarted()
             val mins = (program.intervals.sumOf { it.duration } / 60.0).roundToInt()
             return "Started '${program.name}': ${program.intervals.size} intervals, $mins min"
         }
         if (isStale()) return STALE_STOP_REFUSAL
         val state = api.startProgram()
+        if (!state.running) {
+            val reason = state.error?.takeIf { it.isNotBlank() }
+                ?: "no program loaded or treadmill refused start"
+            return "Failed to start workout: $reason"
+        }
+        onWorkoutStarted()
         val progName = state.program?.name?.ifBlank { null } ?: "loaded workout"
         return "Started '$progName'"
     }
@@ -227,7 +241,11 @@ class TreadmillToolExecutor(
         if (loadedName == null) return "Workout '$idOrName' not found"
         if (start) {
             if (isStale()) return STALE_STOP_REFUSAL
-            api.startProgram()
+            val state = api.startProgram()
+            if (!state.running) {
+                return "Loaded '$loadedName', but failed to start: treadmill refused start"
+            }
+            onWorkoutStarted()
             return "Loaded and started '$loadedName'"
         }
         return "Loaded '$loadedName' (not started yet)"

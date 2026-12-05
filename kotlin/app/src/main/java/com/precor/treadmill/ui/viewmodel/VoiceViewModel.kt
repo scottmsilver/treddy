@@ -54,6 +54,11 @@ class VoiceViewModel(
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
+    private val _workoutStarted = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val workoutStarted: SharedFlow<Unit> = _workoutStarted.asSharedFlow()
+
+    private val voiceStopGeneration = AtomicLong(0L)
+
     // Connection state
     private var config: AppConfig? = null
     @Volatile
@@ -307,6 +312,7 @@ class VoiceViewModel(
                 } else {
                     null
                 },
+                onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
             )
             activeDirectExecutor = directExecutor
 
@@ -319,6 +325,7 @@ class VoiceViewModel(
                     api = api,
                     directExecutor = directExecutor,
                     preferDirect = resolved.offboarded,
+                    stopGenerationProvider = { voiceStopGeneration.get() },
                 ) { start ->
                     gate.runIfActive(generation, start)
                 },
@@ -329,6 +336,7 @@ class VoiceViewModel(
                 serverPrompt = resolved.systemPrompt,
                 serverSmartass = resolved.smartassAddendum,
                 authMode = resolved.authMode,
+                onEmergencyStop = { voiceStopGeneration.incrementAndGet() },
             )
             gate.runIfActive(generation) {
                 if (!userActivated) return@runIfActive

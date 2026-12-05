@@ -25,6 +25,7 @@ class FunctionBridge(
     private val api: TreadmillApi,
     private val directExecutor: TreadmillToolExecutor? = null,
     private val preferDirect: Boolean = false,
+    private val stopGenerationProvider: () -> Long = { 0L },
     private val authorizeAndStart: ((() -> Unit) -> Boolean) = { start ->
         start()
         true
@@ -79,7 +80,11 @@ class FunctionBridge(
         if (!authorized) {
             return FunctionResult(name = name, response = "Voice session is no longer active")
         }
-        return FunctionResult(name = name, response = executor.execute(name, args))
+        val startStopGen = stopGenerationProvider()
+        return FunctionResult(
+            name = name,
+            response = executor.execute(name, args) { stopGenerationProvider() != startStopGen },
+        )
     }
 
     private suspend fun executeRemote(

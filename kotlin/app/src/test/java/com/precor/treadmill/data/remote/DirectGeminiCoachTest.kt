@@ -584,4 +584,28 @@ class DirectGeminiCoachTest {
         assertEquals(12.0, program.intervals[1].speed, 1e-6)
         assertEquals(15.0, program.intervals[1].incline, 1e-6)
     }
+
+    @Test
+    fun `start_workout reports failure instead of Started when treadmill returns running=false`() = runBlocking {
+        var startedSignals = 0
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/api/program/start" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"ok":false,"error":"No program loaded"}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val executor = TreadmillToolExecutor(
+            api = api,
+            onWorkoutStarted = { startedSignals++ },
+        )
+        val res = executor.execute("start_workout", emptyMap())
+        assertTrue("Must report failure when running=false, got: $res", res.startsWith("Failed to start workout"))
+        assertFalse("Must never falsely claim Started when running=false", res.startsWith("Started"))
+        assertEquals("onWorkoutStarted must not fire when start refused", 0, startedSignals)
+    }
 }

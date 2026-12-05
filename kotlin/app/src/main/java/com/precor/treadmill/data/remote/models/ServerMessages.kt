@@ -89,14 +89,15 @@ data class Program(
 data class ProgramMessage(
     val type: String = "program",
     val program: Program? = null,
-    @Serializable(with = LenientBoolSerializer::class) val running: Boolean,
-    @Serializable(with = LenientBoolSerializer::class) val paused: Boolean,
-    @Serializable(with = LenientBoolSerializer::class) val completed: Boolean,
-    @Serializable(with = LenientIntSerializer::class) @SerialName("current_interval") val currentInterval: Int,
-    @Serializable(with = LenientDoubleSerializer::class) @SerialName("interval_elapsed") val intervalElapsed: Double,
-    @Serializable(with = LenientDoubleSerializer::class) @SerialName("total_elapsed") val totalElapsed: Double,
-    @Serializable(with = LenientDoubleSerializer::class) @SerialName("total_duration") val totalDuration: Double,
+    @Serializable(with = LenientBoolSerializer::class) val running: Boolean = false,
+    @Serializable(with = LenientBoolSerializer::class) val paused: Boolean = false,
+    @Serializable(with = LenientBoolSerializer::class) val completed: Boolean = false,
+    @Serializable(with = LenientIntSerializer::class) @SerialName("current_interval") val currentInterval: Int = 0,
+    @Serializable(with = LenientDoubleSerializer::class) @SerialName("interval_elapsed") val intervalElapsed: Double = 0.0,
+    @Serializable(with = LenientDoubleSerializer::class) @SerialName("total_elapsed") val totalElapsed: Double = 0.0,
+    @Serializable(with = LenientDoubleSerializer::class) @SerialName("total_duration") val totalDuration: Double = 0.0,
     val encouragement: String? = null,
+    val error: String? = null,
 ) : ServerMessage
 
 @Serializable

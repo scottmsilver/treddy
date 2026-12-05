@@ -1,5 +1,7 @@
 package com.precor.treadmill.ui.screens.setup
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
@@ -13,7 +15,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.discovery.BleTreadmillDiscovery
 import com.precor.treadmill.discovery.TreadmillDiscovery
+import com.precor.treadmill.discovery.hasBleScanPermission
+import com.precor.treadmill.discovery.mergeDiscoveredTreadmills
+import com.precor.treadmill.discovery.requiredBleScanPermission
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -31,22 +37,59 @@ fun SetupScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf(false) }
 
-    // mDNS discovery: ~4s background scan, auto-connect on a single result,
-    // picker on multiple, fall through to the manual field on zero. See spec
-    // docs/superpowers/specs/2026-05-18-mdns-device-discovery-design.md.
+    // Run both passive BLE beacon discovery (Esp32Tap) and mDNS discovery (Pi),
+    // merging and deduplicating by normalized baseUrl. Auto-connect on a single
+    // result, show picker on multiple, fall through to manual entry on zero.
     val context = LocalContext.current
-    val discovery = remember { TreadmillDiscovery(context) }
-    val found by discovery.found.collectAsState()
-    var scanning by remember { mutableStateOf(true) }
-    DisposableEffect(Unit) {
-        discovery.start()
-        onDispose { discovery.stop() }
+    val mdnsDiscovery = remember { TreadmillDiscovery(context) }
+    val bleDiscovery = remember { BleTreadmillDiscovery(context) }
+    val mdnsFound by mdnsDiscovery.found.collectAsState()
+    val bleFound by bleDiscovery.found.collectAsState()
+    val found = remember(bleFound, mdnsFound) { mergeDiscoveredTreadmills(bleFound, mdnsFound) }
+
+    var blePermissionGranted by remember { mutableStateOf(hasBleScanPermission(context)) }
+    var blePermissionRequested by remember { mutableStateOf(false) }
+    val blePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        blePermissionGranted = granted
     }
+
+    var scanning by remember { mutableStateOf(true) }
+    var hasAutoConnected by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        mdnsDiscovery.start()
+        onDispose {
+            mdnsDiscovery.stop()
+            bleDiscovery.stop()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!blePermissionGranted && !blePermissionRequested) {
+            blePermissionRequested = true
+            blePermissionLauncher.launch(requiredBleScanPermission())
+        }
+    }
+
+    LaunchedEffect(blePermissionGranted) {
+        if (blePermissionGranted) {
+            scanning = true
+            bleDiscovery.start()
+            delay(4000)
+            scanning = false
+        }
+    }
+
     LaunchedEffect(Unit) { delay(4000); scanning = false }
+
     LaunchedEffect(found) {
-        if (found.size == 1) {
+        if (found.size == 1 && !hasAutoConnected) {
+            hasAutoConnected = true
             serverPreferences.setServerUrl(found.first().baseUrl.trimEnd('/'))
-            discovery.stop()
+            mdnsDiscovery.stop()
+            bleDiscovery.stop()
             onConnected()
         }
     }
@@ -111,8 +154,10 @@ fun SetupScreen(
                         Button(
                             onClick = {
                                 scope.launch {
+                                    hasAutoConnected = true
                                     serverPreferences.setServerUrl(d.baseUrl.trimEnd('/'))
-                                    discovery.stop()
+                                    mdnsDiscovery.stop()
+                                    bleDiscovery.stop()
                                     onConnected()
                                 }
                             },

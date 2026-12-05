@@ -8,6 +8,7 @@ import com.precor.treadmill.data.remote.REST_BASE_URL
 import com.precor.treadmill.data.remote.STOP_LANE
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillWebSocket
+import com.precor.treadmill.discovery.BleTreadmillDiscovery
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import com.precor.treadmill.ui.viewmodel.VoiceViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -94,7 +95,9 @@ val appModule = module {
 
     single { TreadmillWebSocket(get(), get()) }
 
-    viewModel { TreadmillViewModel(get(), get(), get(), get()) }
+    single { BleTreadmillDiscovery(androidContext()) }
+
+    viewModel { TreadmillViewModel(get(), get(), get(), get(), get()) }
     viewModel { VoiceViewModel(get(), get(named("gemini")), get(), get()) }
 }
 

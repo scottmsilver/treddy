@@ -14,12 +14,26 @@ Original TensorFlow model: Copyright Google LLC
 ONNX conversion: Copyright (c) 2022-2024 David Scripka (OpenWakeWord Project)
 Licensed under the Apache License, Version 2.0
 
-3. hey_treddy.onnx
-------------------
-Internal prototype model trained with HAwake/openWakeWord. Synthetic positive
-samples used a LibriTTS-R Piper voice whose source dataset is CC BY 4.0;
-background samples may retain additional source-level terms. Do not redistribute
-this prototype until its training-data attribution and licensing are reviewed.
+3. hey_treddy.onnx (v2)
+-----------------------
+Trained from scratch by this repository (see tools/wake_word/MODEL_LICENSES.md for
+the complete audited provenance & attribution record resolving precor-9_3x-z1h).
+Cleared for repository and APK redistribution under the Apache License, Version 2.0.
+
+All training and evaluation inputs are exclusively permissively licensed (zero NC/SA):
+  - Kokoro-82M (hexgrad/Kokoro-82M): Apache License 2.0
+  - Piper voices (rhasspy/piper-voices, individually MODEL_CARD-audited allowlist):
+      * en_US-libritts_r-medium (LibriTTS-R): CC BY 4.0
+      * en_GB-vctk-medium (CSTR VCTK): CC BY 4.0
+      * en_GB-alba-medium, en_GB-cori-medium (Hi-Fi TTS): CC BY 4.0
+      * en_US-sam-medium: Apache License 2.0
+      * en_US-joe-medium: CC0 1.0
+      * en_US-ljspeech-medium, en_US-kristin-medium, en_US-john-medium,
+        en_US-bryce-medium, en_US-norman-medium: Public Domain
+  - LibriSpeech ASR Corpus (OpenSLR SLR12; Panayotov et al., ICASSP 2015): CC BY 4.0
+  - Google Speech Commands v0.02 (Warden, 2018): CC BY 4.0
+  - Treadmill noise & shoebox RIR augmentation: original procedural code in
+    tools/wake_word/acoustics.py (no third-party audio samples).
 
 ================================================================================
 

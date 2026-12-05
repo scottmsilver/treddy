@@ -1,0 +1,411 @@
+"""2-stage PyTorch training + full-corpus hard-negative mining for Hey Treddy v2.
+
+Trains HeyTreddyNet on streaming openWakeWord [16, 96] embeddings with:
+  - Feature-space SpecAugment (time-masking, channel dropout, ±1 frame jitter, additive noise)
+  - Asymmetric focal BCE loss (strong FP penalty to push negatives cleanly near 0.0)
+  - 2 rounds of full-corpus Hard-Negative Mining over ~45 hours of real LibriSpeech +
+    SpeechCommands human speech + adversarial phonetic near-misses
+  - Drop-in ONNX export verified against PyTorch (< 1e-5 parity)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from tools.wake_word.model import HeyTreddyNet, export_dropin_onnx
+
+
+def asymmetric_focal_bce_with_logits(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    weights: torch.Tensor,
+    gamma_pos: float = 1.0,
+    gamma_neg: float = 2.5,
+    pos_label_smooth: float = 0.01,
+    neg_label_smooth: float = 0.0,
+) -> torch.Tensor:
+    """Focal BCE with asymmetric focusing & per-sample importance weights."""
+    smooth_targets = targets * (1.0 - pos_label_smooth) + (1.0 - targets) * neg_label_smooth
+    bce = F.binary_cross_entropy_with_logits(logits, smooth_targets, reduction="none")
+    probs = torch.sigmoid(logits)
+    pt = targets * probs + (1.0 - targets) * (1.0 - probs)
+    gamma = targets * gamma_pos + (1.0 - targets) * gamma_neg
+    focal = ((1.0 - pt).clamp(min=1e-6) ** gamma) * bce
+    return (focal * weights).sum() / weights.sum().clamp(min=1e-6)
+
+
+def augment_feature_batch(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """Fast GPU/CPU feature-space regularization on [B, 16, 96] embedding windows."""
+    b, t, d = x.shape
+    out = x.clone()
+
+    # 1. Mild additive Gaussian jitter (models quantization / acoustic variance)
+    out.add_(torch.randn_like(out) * 0.12)
+
+    # 2. Random feature channel dropout (8% of 96 embedding dims per sample)
+    ch_mask = (torch.rand(b, 1, d, device=x.device) > 0.08).to(out.dtype)
+    out.mul_(ch_mask)
+
+    # 3. Random time-step masking (1 random frame zeroed for 35% of batch)
+    mask_prob = torch.rand(b, device=x.device) < 0.35
+    if mask_prob.any():
+        idx_b = torch.nonzero(mask_prob, as_tuple=False).squeeze(1)
+        idx_t = torch.randint(0, t, (idx_b.numel(),), device=x.device)
+        out[idx_b, idx_t, :] = 0.0
+
+    # 4. Random +-1 frame shift with edge padding for 25% of batch (temporal shift robustness)
+    shift_r = torch.rand(b, device=x.device)
+    left_idx = torch.nonzero(shift_r < 0.12, as_tuple=False).squeeze(1)
+    if left_idx.numel() > 0:
+        shifted = torch.cat([out[left_idx, 1:, :], out[left_idx, -1:, :]], dim=1)
+        out[left_idx] = shifted
+    right_idx = torch.nonzero((shift_r >= 0.12) & (shift_r < 0.24), as_tuple=False).squeeze(1)
+    if right_idx.numel() > 0:
+        shifted = torch.cat([out[right_idx, :1, :], out[right_idx, :-1, :]], dim=1)
+        out[right_idx] = shifted
+
+    return out
+
+
+class EmbeddingStreamPool:
+    """Memory-efficient random window sampler & full-corpus scanner over (N, 96) streams."""
+
+    def __init__(self, arrays: list[np.ndarray], stream_probs: list[float] | None = None) -> None:
+        self.streams = [a for a in arrays if a.shape[0] >= 16]
+        self.counts = [a.shape[0] - 15 for a in self.streams]
+        self.total_windows = sum(self.counts)
+        if stream_probs is not None and len(stream_probs) == len(self.streams):
+            p = np.array(stream_probs, dtype=np.float64)
+            self.stream_probs = p / p.sum()
+        else:
+            p = np.array(self.counts, dtype=np.float64)
+            self.stream_probs = p / p.sum()
+
+    def sample_windows(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        out = np.empty((n, 16, 96), dtype=np.float32)
+        stream_choices = rng.choice(len(self.streams), size=n, p=self.stream_probs)
+        for s_idx, arr in enumerate(self.streams):
+            mask = stream_choices == s_idx
+            k = int(np.sum(mask))
+            if k == 0:
+                continue
+            local_starts = rng.integers(0, self.counts[s_idx], size=k)
+            idx_mat = local_starts[:, None] + np.arange(16, dtype=np.int64)[None, :]
+            out[mask] = arr[idx_mat].astype(np.float32)
+        return out
+
+    @torch.no_grad()
+    def mine_hard_negatives(
+        self,
+        model: HeyTreddyNet,
+        device: torch.device,
+        top_k: int = 60_000,
+        min_score: float = 0.08,
+        batch_size: int = 4096,
+        stride: int = 2,
+    ) -> tuple[np.ndarray, dict[str, float]]:
+        """Scan every sliding window in the real-speech corpus and harvest top false positives."""
+        model.eval()
+        scored_chunks: list[tuple[np.ndarray, int, np.ndarray]] = []
+        total_scanned = 0
+        above_05 = 0
+        above_01 = 0
+
+        for s_idx, arr in enumerate(self.streams):
+            n_win = arr.shape[0] - 15
+            starts = np.arange(0, n_win, stride, dtype=np.int64)
+            total_scanned += starts.size
+            scores_s = np.empty(starts.size, dtype=np.float32)
+            for i in range(0, starts.size, batch_size):
+                st = starts[i : i + batch_size]
+                idx_mat = st[:, None] + np.arange(16, dtype=np.int64)[None, :]
+                batch = torch.from_numpy(arr[idx_mat].astype(np.float32)).to(device)
+                probs = model(batch).squeeze(1).cpu().numpy()
+                scores_s[i : i + batch_size] = probs
+            above_05 += int(np.sum(scores_s >= 0.5))
+            above_01 += int(np.sum(scores_s >= 0.1))
+            keep = np.flatnonzero(scores_s >= min_score)
+            if keep.size > 0:
+                scored_chunks.append((scores_s[keep], s_idx, starts[keep]))
+
+        if not scored_chunks:
+            return np.empty((0, 16, 96), dtype=np.float16), {
+                "scanned": total_scanned,
+                "above_05": above_05,
+                "above_01": above_01,
+                "mined": 0,
+            }
+
+        all_scores = np.concatenate([c[0] for c in scored_chunks])
+        all_sidx = np.concatenate([np.full(c[0].size, c[1], dtype=np.int32) for c in scored_chunks])
+        all_starts = np.concatenate([c[2] for c in scored_chunks])
+
+        if all_scores.size > top_k:
+            # Take top 75% highest scores + 25% stratified from remaining hard candidates
+            top_n = int(top_k * 0.75)
+            order = np.argpartition(all_scores, -top_n)
+            hard_idx = order[-top_n:]
+            rest_idx = order[:-top_n]
+            rng = np.random.default_rng(777)
+            extra = rng.choice(rest_idx, size=min(top_k - top_n, rest_idx.size), replace=False)
+            chosen = np.concatenate([hard_idx, extra])
+        else:
+            chosen = np.arange(all_scores.size)
+
+        mined = np.empty((chosen.size, 16, 96), dtype=np.float16)
+        for s_idx, arr in enumerate(self.streams):
+            m = all_sidx[chosen] == s_idx
+            if not np.any(m):
+                continue
+            st = all_starts[chosen[m]]
+            idx_mat = st[:, None] + np.arange(16, dtype=np.int64)[None, :]
+            mined[m] = arr[idx_mat].astype(np.float16)
+
+        stats = {
+            "scanned": int(total_scanned),
+            "above_05": int(above_05),
+            "above_01": int(above_01),
+            "mined": int(mined.shape[0]),
+            "max_neg_score": float(all_scores.max()),
+            "p99_mined_score": float(np.percentile(all_scores[chosen], 99)),
+        }
+        return mined, stats
+
+
+@torch.no_grad()
+def evaluate_internal_dev(
+    model: HeyTreddyNet,
+    dev_pos: np.ndarray,
+    dev_adv: np.ndarray,
+    dev_real: np.ndarray,
+    device: torch.device,
+) -> dict[str, float]:
+    model.eval()
+
+    def score_arr(arr: np.ndarray) -> np.ndarray:
+        out = []
+        for i in range(0, arr.shape[0], 2048):
+            b = torch.from_numpy(arr[i : i + 2048].astype(np.float32)).to(device)
+            out.append(model(b).squeeze(1).cpu().numpy())
+        return np.concatenate(out) if out else np.empty(0, dtype=np.float32)
+
+    sp = score_arr(dev_pos)
+    sa = score_arr(dev_adv)
+    sr = score_arr(dev_real)
+    return {
+        "pos_rec@0.5": float(np.mean(sp >= 0.5)),
+        "pos_rec@0.8": float(np.mean(sp >= 0.8)),
+        "pos_med": float(np.median(sp)),
+        "adv_fp@0.5": float(np.mean(sa >= 0.5)),
+        "adv_fp@0.8": float(np.mean(sa >= 0.8)),
+        "adv_p99": float(np.percentile(sa, 99)),
+        "real_fp@0.5": float(np.mean(sr >= 0.5)),
+        "real_fp@0.8": float(np.mean(sr >= 0.8)),
+        "real_p99": float(np.percentile(sr, 99)),
+    }
+
+
+def train_pipeline(
+    work_dir: Path,
+    output_onnx: Path,
+    seed: int = 42,
+    stage1_epochs: int = 32,
+    stage2_epochs: int = 24,
+    stage3_epochs: int = 16,
+    batch_size: int = 512,
+    steps_per_epoch: int = 180,
+) -> dict[str, object]:
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    rng = np.random.default_rng(seed)
+
+    # Use CUDA if actually functional, else all CPU cores
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cpu":
+        torch.set_num_threads(min(16, torch.get_num_threads()))
+    print(f"Training HeyTreddyNet on device={device} (threads={torch.get_num_threads()})")
+
+    feat_dir = work_dir / "features"
+    pos_all = np.load(feat_dir / "train_pos_windows.npy")
+    pre_all = np.load(feat_dir / "train_prefix_neg_windows.npy")
+    adv_all = np.load(feat_dir / "train_adv_windows.npy")
+    noise_all = np.load(feat_dir / "train_noise_windows.npy")
+
+    real_streams = [
+        np.load(feat_dir / "train_librispeech_clean_embs.npy"),
+        np.load(feat_dir / "train_librispeech_noisy_embs.npy"),
+    ]
+    sc_path = feat_dir / "train_speech_commands_embs.npy"
+    if sc_path.exists():
+        real_streams.append(np.load(sc_path))
+    real_pool = EmbeddingStreamPool(real_streams)
+
+    print(
+        f"Loaded training tensors: pos={pos_all.shape}, prefix_neg={pre_all.shape}, "
+        f"adv_neg={adv_all.shape}, noise_neg={noise_all.shape}, real_speech_windows={real_pool.total_windows:,}"
+    )
+
+    # Hold out 8% of training windows for internal training-monitor checkpointing
+    # (completely separate from the strictly held-out eval suites!)
+    def split_dev(arr: np.ndarray, frac: float = 0.08) -> tuple[np.ndarray, np.ndarray]:
+        perm = rng.permutation(arr.shape[0])
+        n_dev = max(1, int(arr.shape[0] * frac))
+        return arr[perm[n_dev:]], arr[perm[:n_dev]]
+
+    tr_pos, dev_pos = split_dev(pos_all)
+    tr_adv, dev_adv = split_dev(adv_all)
+    tr_pre = pre_all
+    tr_noise = noise_all
+    dev_real = real_pool.sample_windows(20_000, rng).astype(np.float16)
+
+    model = HeyTreddyNet(in_dim=96, branch_ch=48, mid_ch=64, dropout=0.22).to(device)
+    print(f"Model params: {sum(p.numel() for p in model.parameters()):,}")
+
+    mined_negs = np.empty((0, 16, 96), dtype=np.float16)
+    best_score = -1e9
+    best_state = None
+    history: list[dict[str, object]] = []
+
+    def run_stage(stage_name: str, epochs: int, lr: float, mined_frac: float, neg_weight: float) -> None:
+        nonlocal best_score, best_state
+        opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-4)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=lr * 0.03)
+
+        # Composition of each batch (batch_size = 512):
+        #   - 32% positives (164)
+        #   - 22% adversarial TTS hard negatives (112)
+        #   - 6%  prefix hard negatives (30)
+        #   - 8%  pure treadmill/room/silence noise (41)
+        #   - remaining 32% split between mined hard real-speech negs & fresh random real-speech negs
+        n_pos = int(batch_size * 0.32)
+        n_adv = int(batch_size * 0.22)
+        n_pre = int(batch_size * 0.06)
+        n_noi = int(batch_size * 0.08)
+        n_real_total = batch_size - (n_pos + n_adv + n_pre + n_noi)
+        n_mined = int(n_real_total * mined_frac) if mined_negs.shape[0] > 0 else 0
+        n_real = n_real_total - n_mined
+
+        t_stage = time.time()
+        for ep in range(1, epochs + 1):
+            model.train()
+            loss_sum = 0.0
+            for _ in range(steps_per_epoch):
+                x_pos = tr_pos[rng.integers(0, tr_pos.shape[0], size=n_pos)].astype(np.float32)
+                x_adv = tr_adv[rng.integers(0, tr_adv.shape[0], size=n_adv)].astype(np.float32)
+                x_pre = tr_pre[rng.integers(0, tr_pre.shape[0], size=n_pre)].astype(np.float32)
+                x_noi = tr_noise[rng.integers(0, tr_noise.shape[0], size=n_noi)].astype(np.float32)
+                x_real = real_pool.sample_windows(n_real, rng)
+
+                parts = [x_pos, x_adv, x_pre, x_noi, x_real]
+                weights_p = [
+                    np.full(n_pos, 1.0, dtype=np.float32),
+                    np.full(n_adv, neg_weight * 1.4, dtype=np.float32),
+                    np.full(n_pre, neg_weight * 1.2, dtype=np.float32),
+                    np.full(n_noi, neg_weight * 1.0, dtype=np.float32),
+                    np.full(n_real, neg_weight * 1.1, dtype=np.float32),
+                ]
+                if n_mined > 0:
+                    x_min = mined_negs[rng.integers(0, mined_negs.shape[0], size=n_mined)].astype(np.float32)
+                    parts.append(x_min)
+                    weights_p.append(np.full(n_mined, neg_weight * 1.8, dtype=np.float32))
+
+                xb = torch.from_numpy(np.concatenate(parts, axis=0)).to(device)
+                yb = torch.zeros(batch_size, dtype=torch.float32, device=device)
+                yb[:n_pos] = 1.0
+                wb = torch.from_numpy(np.concatenate(weights_p, axis=0)).to(device)
+
+                xb = augment_feature_batch(xb, yb)
+                logits = model.forward_logits(xb).squeeze(1)
+                loss = asymmetric_focal_bce_with_logits(logits, yb, wb)
+
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+                opt.step()
+                loss_sum += float(loss.item())
+            sched.step()
+
+            if ep % 4 == 0 or ep == epochs:
+                m = evaluate_internal_dev(model, dev_pos, dev_adv, dev_real, device)
+                # Composite selection metric: reward high recall@0.8, heavily penalize adv & real FPs
+                score = m["pos_rec@0.8"] - 2.5 * m["adv_fp@0.5"] - 4.0 * m["real_fp@0.5"]
+                if stage_name != "stage1" and score > best_score:
+                    best_score = score
+                    best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                history.append({"stage": stage_name, "epoch": ep, "loss": loss_sum / steps_per_epoch, **m})
+                print(
+                    f"  [{stage_name} ep {ep:2d}/{epochs}] loss={loss_sum/steps_per_epoch:.4f} | "
+                    f"pos@0.8={100*m['pos_rec@0.8']:.2f}% (med={m['pos_med']:.3f}) | "
+                    f"advFP@0.5={100*m['adv_fp@0.5']:.2f}% (p99={m['adv_p99']:.3f}) | "
+                    f"realFP@0.5={100*m['real_fp@0.5']:.3f}% (p99={m['real_p99']:.3f}) "
+                    f"[{time.time()-t_stage:.1f}s]"
+                )
+
+    print("\n=== Stage 1: Base Multi-Voice + Adversarial + Real-Speech Training ===")
+    run_stage("stage1", stage1_epochs, lr=1.5e-3, mined_frac=0.0, neg_weight=1.6)
+
+    print("\n=== Mining Hard Negatives (Round 1) over full ~63h real-speech corpus ===")
+    t_m = time.time()
+    mined1, stats1 = real_pool.mine_hard_negatives(model, device, top_k=65_000, min_score=0.05, stride=2)
+    print(f"  HNM Round 1 ({time.time()-t_m:.1f}s): {stats1}")
+    mined_negs = mined1
+
+    print("\n=== Stage 2: Hard-Negative Fine-Tuning (Round 1) ===")
+    run_stage("stage2", stage2_epochs, lr=4.5e-4, mined_frac=0.60, neg_weight=2.2)
+
+    print("\n=== Mining Hard Negatives (Round 2) over full ~63h real-speech corpus ===")
+    t_m = time.time()
+    mined2, stats2 = real_pool.mine_hard_negatives(model, device, top_k=50_000, min_score=0.04, stride=1)
+    print(f"  HNM Round 2 ({time.time()-t_m:.1f}s): {stats2}")
+    if mined2.shape[0] > 0:
+        mined_negs = np.concatenate([mined1[:30_000], mined2], axis=0) if mined1.shape[0] > 0 else mined2
+
+    print("\n=== Stage 3: Final Precision & Margin Calibration ===")
+    run_stage("stage3", stage3_epochs, lr=1.8e-4, mined_frac=0.65, neg_weight=2.5)
+
+    if best_state is not None:
+        model.load_state_dict(best_state)
+        print(f"\nLoaded best post-HNM checkpoint (composite score={best_score:.4f}).")
+
+    # Save PyTorch checkpoint outside git & export drop-in ONNX
+    ckpt_dir = work_dir / "models"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    torch.save(model.state_dict(), ckpt_dir / "hey_treddy_v2.pt")
+    export_info = export_dropin_onnx(model, output_onnx, opset_version=13)
+    print("Exported drop-in ONNX:", json.dumps(export_info, indent=2))
+
+    summary = {"export": export_info, "hnm_round1": stats1, "hnm_round2": stats2, "history": history}
+    (ckpt_dir / "train_summary.json").write_text(json.dumps(summary, indent=2))
+    return summary
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train Hey Treddy v2 wake-word classifier.")
+    parser.add_argument("--work-dir", type=Path, default=Path("/tmp/hey-treddy-train"))
+    parser.add_argument("--output-onnx", type=Path, default=Path("/tmp/hey-treddy-train/models/hey_treddy_v2.onnx"))
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--stage1-epochs", type=int, default=32)
+    parser.add_argument("--stage2-epochs", type=int, default=24)
+    parser.add_argument("--stage3-epochs", type=int, default=16)
+    args = parser.parse_args()
+
+    train_pipeline(
+        work_dir=args.work_dir,
+        output_onnx=args.output_onnx,
+        seed=args.seed,
+        stage1_epochs=args.stage1_epochs,
+        stage2_epochs=args.stage2_epochs,
+        stage3_epochs=args.stage3_epochs,
+    )
+
+
+if __name__ == "__main__":
+    main()

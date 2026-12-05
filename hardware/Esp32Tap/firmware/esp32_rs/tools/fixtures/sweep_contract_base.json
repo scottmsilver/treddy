@@ -1,5 +1,4 @@
 {
-  "base_sha": "ad5d55a20abf210a6bf9998c697323780352c184",
   "normal": [
     {
       "name": "harnesslock",
@@ -594,7 +593,7 @@
       ]
     },
     {
-      "name": "mdns",
+      "name": "blebeacon",
       "argv": [
         "env",
         "-C",
@@ -602,7 +601,7 @@
         "python3",
         "-m",
         "pytest",
-        "test_mdns.py",
+        "test_ble_beacon.py",
         "-q"
       ]
     },
@@ -693,5 +692,5 @@
   ],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "0bad768bf96510528f8f9a0dbb2fec6bda5d09dd16f27be61c791695e9342161"
+  "sweep_sha256": "d158d89992f13d636144aa7583185f2374f0b08e9236cf0f32795098abfcb79c"
 }

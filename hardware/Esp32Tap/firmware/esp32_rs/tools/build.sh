@@ -734,11 +734,14 @@ if [ "$ARTIFACT_KIND" != devkit-bringup ]; then
     # check the linked image, not the build files, and before any output is
     # written: a failed check must not leave a fresh image behind.
     python3 "$RS_DIR/tools/check_flash_pace.py" "$T/$APP_NAME"
-    # Every mDNS RX enqueue must go through components/mdns_filter so LAN
-    # multicast storms are dropped before pinning Wi-Fi RX pbufs (bd wxcs).
-    mdns_filter_flag=()
-    if [ "$ARTIFACT_KIND" != production ]; then mdns_filter_flag=(--require-filter); fi
-    python3 "$RS_DIR/tools/check_mdns_filter.py" "$T/$APP_NAME" "${mdns_filter_flag[@]}"
+    # mDNS is completely removed in favor of passive BLE Scan Response beacon
+    # discovery: fail if espressif/mdns symbols ever sneak back into any image.
+    mdns_symbols="$(xtensa-esp32s3-elf-nm "$T/$APP_NAME")"
+    if grep -qE ' (mdns_init|_mdns_send_rx_action)$' <<<"$mdns_symbols"; then
+        echo "FATAL: espressif/mdns symbols found in $ARTIFACT_KIND image (mDNS must remain removed)" >&2
+        exit 1
+    fi
+    echo "no-mdns: zero espressif/mdns symbols in image"
 fi
 if [ "$ARTIFACT_KIND" = hardware ] || [ "$ARTIFACT_KIND" = hardware-proxy ]; then
     # No PSRAM on the N8 module: a static is heap the radio and TLS never get.

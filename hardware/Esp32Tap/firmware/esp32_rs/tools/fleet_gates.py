@@ -111,7 +111,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     # The firmware-facing part of hardware/Esp32Tap/tests. The rest of that
     # directory is the PCB/enclosure suite (KiCad pcbnew, trimesh): "boardall".
     Gate("boardtests", "host", BOARD, ["{py}", "-m", "pytest", "-q", "tests/test_firmware_pins.py",
-         "tests/test_firmware_safety_model.py", "tests/test_flash_pace.py", "tests/test_mdns_filter.py",
+         "tests/test_firmware_safety_model.py", "tests/test_flash_pace.py", "tests/test_ble_beacon_contract.py",
          "tests/test_provision_wifi.py", "tests/test_bringup.py", "tests/test_ota_tools.py"], pytest=True,
          weight=15, env={"PYTHONPATH": str(REPO)}),
     Gate("boardall", "host", BOARD, ["{py}", "-m", "pytest", "-q", "tests"], pytest=True, weight=120,
@@ -154,7 +154,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     _scenario("coachrev", "test_coach_review.py", 2, weight=60),
     _scenario("tls", "test_tls.py", weight=60),
     _scenario("tlspersist", "test_tls_persistence.py", weight=40),
-    _scenario("mdns", "test_mdns.py", weight=60),
+    _scenario("blebeacon", "test_ble_beacon.py", weight=60),
     _scenario("bledegrade", "test_ble_degraded.py", 3, weight=90),
     _scenario("blecp", "test_ble_control_point.py", 4, weight=120),
     # DEEP=1 extras in sweep.sh.
@@ -166,7 +166,7 @@ HOST = ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore"
 QEMU = ["logcontr", "normalexit", "httpentry", "routetable", "profiles", "program", "progmotion", "deadman",
         "reviewer", "stoplease", "handback", "sockreap", "sesslife", "debugsurf", "busobs", "voice", "gpx", "bleident",
         "recparity", "profmulti", "supervisor", "sockbudget", "freshprobe", "slowhs", "records", "storepers", "storetorn", "otabackup", "wspush", "wslive", "wsslowack",
-        "memreview", "coach", "coachrev", "tls", "tlspersist", "mdns", "bledegrade", "blecp", "smoke", "harness"]
+        "memreview", "coach", "coachrev", "tls", "tlspersist", "blebeacon", "bledegrade", "blecp", "smoke", "harness"]
 DEEP = ["adversar", "memheap"]
 GROUPS = {
     "host": HOST,

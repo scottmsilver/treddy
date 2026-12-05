@@ -66,6 +66,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backoff;
+pub mod beacon;
 pub mod ftms;
 pub mod hrm;
 pub mod peer;

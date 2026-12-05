@@ -379,17 +379,28 @@ fn main() {
                                     // OTA boot confirmation (WP-I1 decides the
                                     // exact point). A no-op today.
                                     net::ota::confirm_boot();
-                                    // Advertised LAST, and only on success: a
-                                    // record pointing at a server that failed
-                                    // to start sends the app to a dead port.
-                                    match net::mdns::advertise(net::http::port()) {
+                                    // Advertised LAST, and only once HTTPS is
+                                    // actually listening: publish the IPv4 +
+                                    // port into the BLE Scan Response beacon
+                                    // and watch for DHCP lease changes/drops.
+                                    #[cfg(feature = "ble")]
+                                    ble::ftms::set_endpoint(
+                                        addr.to_le_bytes(),
+                                        net::http::port(),
+                                        true,
+                                    );
+                                    match net::watch_ip_events() {
                                         Ok(()) => logi!(
-                                            "mdns: _treadmill._tcp on :{}",
+                                            "discovery: BLE beacon active for {}.{}.{}.{}:{}",
+                                            o[0],
+                                            o[1],
+                                            o[2],
+                                            o[3],
                                             net::http::port()
                                         ),
-                                        Err(e) => logi!("net: mdns failed (err {})", e),
+                                        Err(e) => logi!("discovery: IP event watch failed (err {})", e),
                                     }
-                                    net::heap::mark("mdns");
+                                    net::heap::mark("discovery");
                                 }
                                 Err(e) => logi!("net: https start failed (err {})", e),
                             }

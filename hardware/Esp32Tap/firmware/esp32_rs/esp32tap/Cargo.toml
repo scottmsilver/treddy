@@ -52,39 +52,6 @@ esp-idf-sys = "0.37.2"
 [build-dependencies]
 embuild = "0.33"
 
-# --- mDNS: a MANAGED (remote) component, not part of base ESP-IDF ----------
-#
-# READ THIS BEFORE CHANGING IT. The previous attempt at this reached for
-# `[package.metadata.esp-idf-sys] esp_idf_components = [...]` and was burned:
-# that key is an EXCLUSIVE whitelist ("this list is used to TRIM the esp-idf
-# build"), so naming a handful of components dropped every other one and CMake
-# failed outright. It is the wrong lever entirely — it removes components, it
-# does not add them.
-#
-# The documented lever is `extra_components` with a `remote_component`
-# (esp-idf-sys 0.37 BUILD-OPTIONS.md, "Remote components (idf component
-# registry)"), which maps 1:1 onto an `idf_component.yml` dependency and is
-# resolved by the IDF component manager (on by default). It ADDS to the build
-# instead of trimming it, so nothing else is disturbed.
-#
-# NO `bindings_header` IS NEEDED, and that is not an oversight. esp-idf-sys's
-# own src/include/esp-idf/bindings.h already carries
-#
-#     #if defined(ESP_IDF_COMP_MDNS_ENABLED) || defined(ESP_IDF_COMP_ESPRESSIF__MDNS_ENABLED)
-#     #include "mdns.h"
-#     #endif
-#
-# and `-DESP_IDF_COMP_<NAME>_ENABLED` is emitted for every component that was
-# actually built (build/common.rs, `clang_args`). Pulling the component in is
-# therefore sufficient to make `mdns_*` appear in the generated bindings; the
-# slash in the name becomes `__`, hence ESPRESSIF__MDNS.
-#
-# The version is pinned to a compatible range rather than floating; the exact
-# resolution is recorded in the generated `components_esp32s3.lock`
-# (1.8.2 at the time of writing).
-[[package.metadata.esp-idf-sys.extra_components]]
-remote_component = { name = "espressif/mdns", version = "~1.8.0" }
-
 # --- LittleFS: a MANAGED component that ALSO needs a bindings header -------
 #
 # This is the mDNS entry above with ONE extra field, and that field is the
@@ -141,21 +108,6 @@ bindings_module = "flash_pace"
 component_dirs = ["../components/wifi_sta"]
 bindings_header = "../components/wifi_sta/include/wifi_sta.h"
 bindings_module = "wifi_sta"
-
-# --- mDNS RX storm filter: a LOCAL component, linked by --wrap -------------
-#
-# The LAN router's 5-minute `_services._dns-sd._udp.local` sweep triggers a
-# ~70-105 pkt/s multicast response storm for ~5 s (bd precor-9_3x-wxcs, 2ge4).
-# Stock espressif/mdns enqueues every UDP/5353 pbuf onto its action queue,
-# pinning zero-copy Wi-Fi dynamic RX buffers (~25 KB heap dip) and starving
-# TCP/TLS handshakes. components/mdns_filter wraps `_mdns_send_rx_action` via
-# `-Wl,--wrap=_mdns_send_rx_action` and drops foreign responses/queries before
-# they pin a buffer. tools/check_mdns_filter.py verifies the wrap in the ELF.
-[[package.metadata.esp-idf-sys.extra_components]]
-component_dirs = ["../components/mdns_filter"]
-bindings_header = "../components/mdns_filter/include/mdns_filter.h"
-bindings_module = "mdns_filter"
-
 
 [features]
 default = []

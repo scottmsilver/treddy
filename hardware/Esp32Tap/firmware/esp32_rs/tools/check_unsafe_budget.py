@@ -95,10 +95,9 @@ QEMU_UNSAFE = {
     # asserted from a return code. Test-image only — `feature = "qemu-test"`
     # is never enabled in the flashed build, so nothing can reboot a treadmill.
     "qemu_test/shim_task.rs": 11,
-    # WP-I2: `QT got_ip` posts the IP_EVENT_ETH_GOT_IP a new DHCP lease posts
-    # (esp_netif_get_ip_info + esp_event_post), the only way to reach the mDNS
-    # re-announce under slirp. Test-image only.
-    "qemu_test/ext/i2.rs": 37,  # +2 (integration): free-heap reads in QT heap_leave; +8 (rjlb): QT heap_block, QT heap_watch; +12 (wxcs): QT mdns_storm/mdns_query (malloc + esp_netif_receive + heap/filter reads)
+    # WP-I2: `QT got_ip` / `QT lost_ip` post IP_EVENT_ETH_{GOT,LOST}_IP to
+    # drive BLE beacon lease updates under slirp. Test-image only.
+    "qemu_test/ext/i2.rs": 29,  # removed QT mdns_storm/mdns_query (-12), added QT lost_ip (+4)
     # bd q0ho: `QT fdsteal` opens a UDP socket from the server's DISCONNECTED
     # event (a handler counted whole), binds it to an ephemeral port and
     # checks it with fcntl + getsockname (identity), standing in
@@ -108,7 +107,7 @@ QEMU_UNSAFE = {
     # production image does NOT enable, so none of this is flashed to a
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier
     # ships — deliberately, with the budget re-counted at that point.
-    "net/mod.rs": 22,
+    "net/mod.rs": 28,  # +6: IP_EVENT watch_ip_events + thin on_ip_event callback for BLE beacon (replaced net/mdns.rs -20)
     # +3 (bd 8hri): `ws_handler`, an `unsafe extern "C"` callback counted
     # whole, answers PING and CLOSE itself (`httpd_ws_send_frame` on the
     # frame it just read), because IDF v5.5.4 neither dispatches nor
@@ -125,9 +124,6 @@ QEMU_UNSAFE = {
     # the clock is `std::time`, so there is no other FFI in the file.
     "net/time.rs": 5,
     "net/tls.rs": 141,  # +1: nvs_erase for one-shot legacy coach_key/coach_url purge on boot
-    # +5 (WP-I2): the GOT_IP handler registration and the `unsafe extern "C"`
-    # handler, a one-line wrapper that delegates to safe code (re-announce).
-    "net/mdns.rs": 20,
     "net/program.rs": 34,
     # The debug surface (WP-D): five thin `unsafe extern "C"` handlers plus the
     # chunked-send, uri-read and content-type calls. The ring, the parsers and
@@ -159,7 +155,7 @@ QEMU_UNSAFE = {
     # FFI at all and is `#![forbid(unsafe_code)]`, which is why it is in
     # FORBID_MODULES instead.
     "ble/mod.rs": 44,
-    "ble/ftms.rs": 176,  # qwzb: moved adv logging/result handling out of unsafe (-8)
+    "ble/ftms.rs": 184,  # +8: set_scan_response_raw (ble_gap_adv_rsp_set_fields for passive BLE beacon)
     "ble/central.rs": 233,  # WP-G: on_advert merges names across packets (+1)
     "net/hrm.rs": 65,
     # AI coach & voice surface (offboarded to companion app): zero outbound HTTP

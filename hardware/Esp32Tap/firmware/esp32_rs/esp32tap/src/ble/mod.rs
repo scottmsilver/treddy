@@ -74,22 +74,11 @@ use crate::{logi, logw};
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use esp_idf_sys as sys;
 
-/// Advertised name — THE DAEMON'S, not this firmware's codename.
+/// Advertised BLE GAP device name ("Treddy").
 ///
-/// `rust/ftms/src/ftms_service.rs` advertises `local_name: Some("Precor 9.31")`
-/// and has done for the life of the Pi deployment. Zwift and QZ both key their
-/// device pickers and their saved-device lists on the advertised name, so a
-/// phone with a remembered "Precor 9.31" simply would not find a peripheral
-/// calling itself `esp32tap`: the user has to hunt for an unfamiliar name and
-/// re-select it, and every written setup instruction naming "Precor 9.31" is
-/// wrong.
-///
-/// This matters more than it looks, because the whole premise of the
-/// `ble_core` port is compatibility with a device the user may already have
-/// ridden — `ble_core::ftms` keeps a one-count truncation bug on purpose
-/// rather than move every speed a paired phone sees. Changing the far more
-/// visible identifier while preserving that was inconsistent.
-pub const DEVICE_NAME: &core::ffi::CStr = c"Precor 9.31";
+/// Uses our own product brand rather than a third-party trademark, and saves
+/// 5 bytes in the 31-byte Primary ADV packet alongside FTMS service `0x1826`.
+pub const DEVICE_NAME: &core::ffi::CStr = c"Treddy";
 
 /// Sentinel for "bring-up has not run yet". `esp_err_t` is `i32` and IDF never
 /// uses `i32::MIN` as an error code.

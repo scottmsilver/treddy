@@ -30,7 +30,6 @@ pub mod session;
 pub mod store;
 pub mod tls;
 pub mod http;
-pub mod mdns;
 pub mod program;
 pub mod ws;
 // WP0 contract stubs (Pi-parity plan v2, H2): each owned by one Wave-1
@@ -252,5 +251,50 @@ pub fn wait_for_ip(timeout_ms: u32) -> Result<u32, sys::esp_err_t> {
         // 15 s startup wait was 1.5 s: enough for QEMU's DHCP, not for Wi-Fi.
         crate::tasks::delay_ms(100);
         waited += 100;
+    }
+}
+
+/// Subscribe to IDF `IP_EVENT` changes so the passive BLE Scan Response beacon
+/// tracks DHCP lease acquisitions, IP changes, and IP loss without mDNS.
+pub fn watch_ip_events() -> NetResult {
+    // SAFETY: `IP_EVENT` is an immutable IDF base-name pointer read by value;
+    // `on_ip_event` is a `'static` callback taking a null context pointer, so no
+    // Rust borrow outlives this call.
+    #[rustfmt::skip]
+    let rc = unsafe { sys::esp_event_handler_register(sys::IP_EVENT, sys::ESP_EVENT_ANY_ID, Some(on_ip_event), core::ptr::null_mut()) };
+    check(rc)
+}
+
+/// SAFETY: invoked by the IDF default event loop with the null arg registered
+/// above; `data` points to `ip_event_got_ip_t` when `id` is a `*_GOT_IP` event
+/// and is read synchronously without being retained.
+#[rustfmt::skip]
+unsafe extern "C" fn on_ip_event(_arg: *mut core::ffi::c_void, _base: sys::esp_event_base_t, id: i32, data: *mut core::ffi::c_void) {
+    let is_got = id == sys::ip_event_t_IP_EVENT_STA_GOT_IP as i32 || id == sys::ip_event_t_IP_EVENT_ETH_GOT_IP as i32;
+    let addr = if is_got && !data.is_null() { (*(data as *const sys::ip_event_got_ip_t)).ip_info.ip.addr } else { 0 };
+    handle_ip_event(id, addr);
+}
+
+fn handle_ip_event(id: i32, event_addr: u32) {
+    if id == sys::ip_event_t_IP_EVENT_STA_GOT_IP as i32
+        || id == sys::ip_event_t_IP_EVENT_ETH_GOT_IP as i32
+    {
+        let addr = if event_addr != 0 { event_addr } else { ipv4() };
+        #[cfg(feature = "ble")]
+        crate::ble::ftms::set_endpoint(addr.to_le_bytes(), http::port(), true);
+        let _ = addr;
+        crate::log::write_line(
+            crate::log::LEVEL_INFO,
+            "discovery: BLE beacon endpoint updated on new lease",
+        );
+    } else if id == sys::ip_event_t_IP_EVENT_STA_LOST_IP as i32
+        || id == sys::ip_event_t_IP_EVENT_ETH_LOST_IP as i32
+    {
+        #[cfg(feature = "ble")]
+        crate::ble::ftms::clear_endpoint();
+        crate::log::write_line(
+            crate::log::LEVEL_INFO,
+            "discovery: BLE beacon endpoint cleared on lost IP",
+        );
     }
 }

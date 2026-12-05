@@ -33,6 +33,8 @@ interface GeminiLiveCallbacks {
     fun onError(msg: String)
     fun onTextFallback(text: String, executedCalls: List<String>) {}
     fun onServerResponse() {}
+    fun onToolCallStart() {}
+    fun onToolCallEnd() {}
 }
 
 class GeminiLiveClient(
@@ -547,20 +549,25 @@ class GeminiLiveClient(
         if (functionCalls != null) {
             markTurnInProgress()
             callbacks.onServerResponse()
-            for (fc in functionCalls) {
-                val fcObj = fc.jsonObject
-                val name = fcObj["name"]?.jsonPrimitive?.content ?: continue
-                val fcId = fcObj["id"]?.jsonPrimitive?.contentOrNull
-                val args = fcObj["args"]?.jsonObject?.let { argsObj ->
-                    argsObj.entries.associate { (k, v) -> k to v }
-                } ?: emptyMap()
+            callbacks.onToolCallStart()
+            try {
+                for (fc in functionCalls) {
+                    val fcObj = fc.jsonObject
+                    val name = fcObj["name"]?.jsonPrimitive?.content ?: continue
+                    val fcId = fcObj["id"]?.jsonPrimitive?.contentOrNull
+                    val args = fcObj["args"]?.jsonObject?.let { argsObj ->
+                        argsObj.entries.associate { (k, v) -> k to v }
+                    } ?: emptyMap()
 
-                turnToolCalls.add(name)
-                debugLog("toolCall: $name($args) id=$fcId")
+                    turnToolCalls.add(name)
+                    debugLog("toolCall: $name($args) id=$fcId")
 
-                val context = turnTextParts.takeIf { it.isNotEmpty() }?.joinToString(" ")
-                val result = functionBridge.execute(name, args, context)
-                sendToolResponse(result.name, result.response, fcId)
+                    val context = turnTextParts.takeIf { it.isNotEmpty() }?.joinToString(" ")
+                    val result = functionBridge.execute(name, args, context)
+                    sendToolResponse(result.name, result.response, fcId)
+                }
+            } finally {
+                callbacks.onToolCallEnd()
             }
             // Fire fallback immediately if there was narration text alongside tool calls
             if (turnTextParts.isNotEmpty()) {

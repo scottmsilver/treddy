@@ -182,6 +182,12 @@ class GeminiLiveClientSendTest {
             """{"serverContent":{"turnComplete":true}}""",
         )
         assertTrue(harness.await { harness.callbacks.serverResponses == 2 })
+
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"fc1","name":"get_status","args":{}}]}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.toolCallStarts == 1 && harness.callbacks.toolCallEnds == 1 })
     }
 
     private class Harness(
@@ -261,6 +267,8 @@ class GeminiLiveClientSendTest {
         val errors = CopyOnWriteArrayList<String>()
         @Volatile var interruptions = 0
         @Volatile var serverResponses = 0
+        @Volatile var toolCallStarts = 0
+        @Volatile var toolCallEnds = 0
 
         override fun onStateChange(state: ClientState) {
             states += state
@@ -281,6 +289,8 @@ class GeminiLiveClientSendTest {
         override fun onInterrupted() { interruptions += 1 }
         override fun onError(msg: String) { errors += msg }
         override fun onServerResponse() { serverResponses += 1 }
+        override fun onToolCallStart() { toolCallStarts += 1 }
+        override fun onToolCallEnd() { toolCallEnds += 1 }
     }
 
     companion object {

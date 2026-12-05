@@ -146,6 +146,89 @@ class VoiceSessionLifecycleTest {
     }
 
     @Test
+    fun fastGeminiReplyBetweenPollsDoesNotTriggerBogusTimeoutToast() {
+        val watchdog = VoiceSessionWatchdog()
+        watchdog.onConnecting(nowMs = 1_000L)
+        watchdog.onListeningReady(nowMs = 1_500L)
+
+        // SPEECH_END happens at t=2_000 and Gemini responds at t=2_150 BEFORE any 250ms poll runs
+        watchdog.onServerResponse(nowMs = 2_150L)
+        watchdog.onSpeakingActivity(nowMs = 2_150L)
+        watchdog.onSpeakingEnded(nowMs = 4_000L)
+
+        // Next poll still sees stale micSilenceStartMs=2_000 from the already-answered turn:
+        // must NOT arm awaitingResponseSinceMs; after 10s silence it must AUTO_SLEEP, NOT TIMEOUT_TOAST.
+        assertEquals(
+            WatchdogAction.NONE,
+            watchdog.evaluate(nowMs = 4_250L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 1_900L, micSilenceStartMs = 2_000L),
+        )
+        assertEquals(
+            WatchdogAction.NONE,
+            watchdog.evaluate(nowMs = 13_999L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 1_900L, micSilenceStartMs = 2_000L),
+        )
+        assertEquals(
+            WatchdogAction.AUTO_SLEEP,
+            watchdog.evaluate(nowMs = 14_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 1_900L, micSilenceStartMs = 2_000L),
+        )
+    }
+
+    @Test
+    fun slowToolCallSurvivesIdleSilenceAndStalledSpeakingRecoversCleanly() {
+        // 1. Slow tool call (e.g. generate_workout taking 15s) must NOT auto-sleep at 10s,
+        //    caps at TOOL_CALL_TIMEOUT_MS (45s), and re-arms NO_RESPONSE_TIMEOUT_MS on end.
+        val toolWatchdog = VoiceSessionWatchdog()
+        toolWatchdog.onConnecting(nowMs = 1_000L)
+        toolWatchdog.onListeningReady(nowMs = 1_500L)
+        toolWatchdog.onToolCallStart(nowMs = 3_000L)
+
+        assertEquals(
+            WatchdogAction.NONE,
+            toolWatchdog.evaluate(nowMs = 18_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 2_000L, micSilenceStartMs = 2_500L),
+        )
+        assertEquals(
+            WatchdogAction.NONE,
+            toolWatchdog.evaluate(nowMs = 47_999L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 2_000L, micSilenceStartMs = 2_500L),
+        )
+        assertEquals(
+            WatchdogAction.TIMEOUT_TOAST,
+            toolWatchdog.evaluate(nowMs = 48_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 2_000L, micSilenceStartMs = 2_500L),
+        )
+
+        // Tool completes at t=18_000 -> re-arms 10s no-response deadline for Gemini's spoken confirmation
+        val toolDoneWatchdog = VoiceSessionWatchdog()
+        toolDoneWatchdog.onConnecting(nowMs = 1_000L)
+        toolDoneWatchdog.onListeningReady(nowMs = 1_500L)
+        toolDoneWatchdog.onToolCallStart(nowMs = 3_000L)
+        toolDoneWatchdog.onToolCallEnd(nowMs = 18_000L)
+        assertEquals(
+            WatchdogAction.NONE,
+            toolDoneWatchdog.evaluate(nowMs = 27_999L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 2_000L, micSilenceStartMs = 2_500L),
+        )
+        assertEquals(
+            WatchdogAction.TIMEOUT_TOAST,
+            toolDoneWatchdog.evaluate(nowMs = 28_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 2_000L, micSilenceStartMs = 2_500L),
+        )
+
+        // 2. Stalled SPEAKING (1 audio chunk then silence forever) recovers at SPEAKING_STALL_TIMEOUT_MS (20s),
+        //    while active streaming audio chunks keep refreshing the deadline cleanly.
+        val speakWatchdog = VoiceSessionWatchdog()
+        speakWatchdog.onConnecting(nowMs = 1_000L)
+        speakWatchdog.onListeningReady(nowMs = 1_500L)
+        speakWatchdog.onSpeakingActivity(nowMs = 4_000L)
+        // Fresh chunk at t=18_000 refreshes speaking liveness past 24_000
+        speakWatchdog.onSpeakingActivity(nowMs = 18_000L)
+        assertEquals(
+            WatchdogAction.NONE,
+            speakWatchdog.evaluate(nowMs = 37_999L, isConnecting = false, isSpeakingOut = true, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+        // 20s after last chunk (18_000 + 20_000 = 38_000) -> recovers cleanly
+        assertEquals(
+            WatchdogAction.TIMEOUT_TOAST,
+            speakWatchdog.evaluate(nowMs = 38_000L, isConnecting = false, isSpeakingOut = true, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+    }
+
+    @Test
     fun onDemandVoiceWsPingAudioCaptureStopOrderAndScopedStorageGuards() {
         val appModule = File("src/main/java/com/precor/treadmill/di/AppModule.kt").readText()
         val voiceVm = File("src/main/java/com/precor/treadmill/ui/viewmodel/VoiceViewModel.kt").readText()
@@ -177,7 +260,31 @@ class VoiceSessionLifecycleTest {
             "setVoiceInputEnabled(true) must not pre-open an idle background Gemini Live WS",
             setEnabledBody.contains("connectBackground()"),
         )
-        assertTrue("VoiceViewModel must buffer PCM audio during on-demand handshake", voiceVm.contains("pendingAudioBuffer"))
+        assertTrue(
+            "VoiceViewModel must buffer and drain PCM audio during on-demand handshake",
+            voiceVm.contains("pendingAudioBuffer.enqueue(") && voiceVm.contains("drainPendingAudioLocked("),
+        )
+        val disconnectedBranch = voiceVm
+            .substringAfter("ClientState.DISCONNECTED, ClientState.ERROR ->")
+            .substringBefore("ClientState.CONNECTING ->")
+        assertTrue(
+            "DISCONNECTED/ERROR must invalidate generation and cancel fallbackJob via endSessionLocked()",
+            disconnectedBranch.contains("endSessionLocked()"),
+        )
+        val resolvedNullBranch = voiceVm
+            .substringAfter("if (resolved == null)")
+            .substringBefore("if (audioPlayer == null)")
+        assertTrue(
+            "resolved == null must invalidate generation via endSessionLocked()",
+            resolvedNullBranch.contains("endSessionLocked()"),
+        )
+        val endSessionLockedBody = voiceVm
+            .substringAfter("private fun endSessionLocked()")
+            .substringBefore("private fun teardownConnection()")
+        assertFalse(
+            "endSessionLocked() runs inside gate monitor and must NOT call stopMicCapture() directly (lock inversion)",
+            endSessionLockedBody.contains("stopMicCapture()") || endSessionLockedBody.contains("teardownConnection()"),
+        )
         assertTrue("VoiceViewModel must expose toast flow for timeout notifications", voiceVm.contains("val toast: SharedFlow<String>"))
         assertTrue("AppNavigation must collect voiceViewModel.toast", nav.contains("voiceViewModel.toast.collect"))
         assertFalse(

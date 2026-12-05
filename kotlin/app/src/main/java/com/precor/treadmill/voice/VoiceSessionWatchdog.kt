@@ -8,8 +8,7 @@ internal enum class WatchdogAction {
 
 /**
  * Pure state machine guarding an active voice session against wedging in
- * CONNECTING or LISTENING (e.g. silent dead upstream socket, unresponsive
- * model turn after SPEECH_END / text prompt, or idle post-reply silence).
+ * CONNECTING, LISTENING, active tool execution, or stalled SPEAKING.
  */
 internal class VoiceSessionWatchdog {
     companion object {
@@ -17,31 +16,39 @@ internal class VoiceSessionWatchdog {
         const val IDLE_SILENCE_TIMEOUT_MS = 10_000L
         const val NO_RESPONSE_TIMEOUT_MS = 10_000L
         const val MAX_LISTENING_WITHOUT_RESPONSE_MS = 30_000L
+        const val TOOL_CALL_TIMEOUT_MS = 45_000L
+        const val SPEAKING_STALL_TIMEOUT_MS = 20_000L
     }
 
-    private var sessionStartMs: Long = 0L
+    private var turnEpochMs: Long = 0L
     private var connectingSinceMs: Long = 0L
     private var listeningSinceMs: Long = 0L
     private var idleSilenceSinceMs: Long = 0L
     private var awaitingResponseSinceMs: Long = 0L
     private var observedSpeechEndMs: Long = 0L
     private var sawSpeechInTurn: Boolean = false
+    private var activeToolCalls: Int = 0
+    private var toolCallSinceMs: Long = 0L
+    private var lastSpeakingActivityMs: Long = 0L
 
     @Synchronized
     fun reset() {
-        sessionStartMs = 0L
+        turnEpochMs = 0L
         connectingSinceMs = 0L
         listeningSinceMs = 0L
         idleSilenceSinceMs = 0L
         awaitingResponseSinceMs = 0L
         observedSpeechEndMs = 0L
         sawSpeechInTurn = false
+        activeToolCalls = 0
+        toolCallSinceMs = 0L
+        lastSpeakingActivityMs = 0L
     }
 
     @Synchronized
     fun onConnecting(nowMs: Long) {
         reset()
-        sessionStartMs = nowMs
+        turnEpochMs = nowMs
         connectingSinceMs = nowMs
     }
 
@@ -52,11 +59,13 @@ internal class VoiceSessionWatchdog {
         idleSilenceSinceMs = nowMs
         awaitingResponseSinceMs = 0L
         sawSpeechInTurn = false
+        lastSpeakingActivityMs = 0L
     }
 
     @Synchronized
     fun onPromptSent(nowMs: Long) {
         connectingSinceMs = 0L
+        turnEpochMs = nowMs
         listeningSinceMs = nowMs
         idleSilenceSinceMs = nowMs
         awaitingResponseSinceMs = nowMs
@@ -66,6 +75,7 @@ internal class VoiceSessionWatchdog {
     @Synchronized
     fun onServerResponse(nowMs: Long) {
         connectingSinceMs = 0L
+        turnEpochMs = nowMs
         awaitingResponseSinceMs = 0L
         listeningSinceMs = nowMs
         idleSilenceSinceMs = nowMs
@@ -73,8 +83,45 @@ internal class VoiceSessionWatchdog {
     }
 
     @Synchronized
+    fun onToolCallStart(nowMs: Long) {
+        if (activeToolCalls == 0) {
+            toolCallSinceMs = nowMs
+        }
+        activeToolCalls++
+        connectingSinceMs = 0L
+        turnEpochMs = nowMs
+        awaitingResponseSinceMs = 0L
+        idleSilenceSinceMs = nowMs
+        sawSpeechInTurn = false
+    }
+
+    @Synchronized
+    fun onToolCallEnd(nowMs: Long) {
+        activeToolCalls = (activeToolCalls - 1).coerceAtLeast(0)
+        if (activeToolCalls == 0) {
+            toolCallSinceMs = 0L
+            turnEpochMs = nowMs
+            listeningSinceMs = nowMs
+            idleSilenceSinceMs = nowMs
+            awaitingResponseSinceMs = nowMs
+            sawSpeechInTurn = false
+        }
+    }
+
+    @Synchronized
+    fun onSpeakingActivity(nowMs: Long) {
+        connectingSinceMs = 0L
+        lastSpeakingActivityMs = nowMs
+        turnEpochMs = nowMs
+        awaitingResponseSinceMs = 0L
+        sawSpeechInTurn = false
+    }
+
+    @Synchronized
     fun onSpeakingEnded(nowMs: Long) {
         connectingSinceMs = 0L
+        lastSpeakingActivityMs = 0L
+        turnEpochMs = nowMs
         awaitingResponseSinceMs = 0L
         listeningSinceMs = nowMs
         idleSilenceSinceMs = nowMs
@@ -97,7 +144,20 @@ internal class VoiceSessionWatchdog {
             return WatchdogAction.NONE
         }
 
+        if (activeToolCalls > 0) {
+            if (toolCallSinceMs > 0L && nowMs - toolCallSinceMs >= TOOL_CALL_TIMEOUT_MS) {
+                return WatchdogAction.TIMEOUT_TOAST
+            }
+            return WatchdogAction.NONE
+        }
+
         if (isSpeakingOut) {
+            if (lastSpeakingActivityMs == 0L) {
+                lastSpeakingActivityMs = nowMs
+            }
+            if (nowMs - lastSpeakingActivityMs >= SPEAKING_STALL_TIMEOUT_MS) {
+                return WatchdogAction.TIMEOUT_TOAST
+            }
             return WatchdogAction.NONE
         }
 
@@ -118,9 +178,10 @@ internal class VoiceSessionWatchdog {
             return WatchdogAction.NONE
         }
 
-        // Detect a fresh SPEECH_END transition from AudioCapture (including speech that
-        // finished while buffering during the ~600ms on-demand WebSocket handshake).
-        val speechEpochMs = if (sessionStartMs > 0L) sessionStartMs else listeningSinceMs
+        // Detect a fresh SPEECH_END transition strictly within the current unanswered turn
+        // (advancing turnEpochMs on server response / speaking end prevents stale timestamps
+        // from an already-answered turn from triggering a bogus timeout 10s later).
+        val speechEpochMs = if (turnEpochMs > 0L) turnEpochMs else listeningSinceMs
         if (micSilenceStartMs > 0L && micSilenceStartMs != observedSpeechEndMs && micSilenceStartMs >= speechEpochMs) {
             observedSpeechEndMs = micSilenceStartMs
             sawSpeechInTurn = false

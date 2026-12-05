@@ -202,6 +202,7 @@ class BleTreadmillBeaconTest {
     fun `manifest, scanner, SetupScreen, and TreadmillViewModel obey BLE safety and lifecycle invariants`() {
         val manifest = File("src/main/AndroidManifest.xml").readText()
         val scanner = File("src/main/java/com/precor/treadmill/discovery/BleTreadmillDiscovery.kt").readText()
+        val mdns = File("src/main/java/com/precor/treadmill/discovery/TreadmillDiscovery.kt").readText()
         val setup = File("src/main/java/com/precor/treadmill/ui/screens/setup/SetupScreen.kt").readText()
         val vm = File("src/main/java/com/precor/treadmill/ui/viewmodel/TreadmillViewModel.kt").readText()
 
@@ -214,10 +215,13 @@ class BleTreadmillBeaconTest {
         assertFalse("Scanner must never call device.name (requires BLUETOOTH_CONNECT on API 31+)", scanner.contains(".device.name") || scanner.contains(".device?.name"))
         assertTrue("scanOnce must dispatch Binder scan ops onto Dispatchers.IO", scanner.contains("Dispatchers.IO"))
         assertTrue("scanOnce must cap grace delay to remaining durationMs", scanner.contains("minOf(MULTI_BEACON_GRACE_MS"))
+        assertTrue("BleTreadmillDiscovery.stop must support clearResults = false", scanner.contains("fun stop(clearResults: Boolean = true)") && scanner.contains("if (clearResults)"))
+        assertTrue("TreadmillDiscovery.stop must support clearResults = false", mdns.contains("fun stop(clearResults: Boolean = true)") && mdns.contains("if (clearResults)"))
 
         assertTrue("SetupScreen must merge BLE and mDNS discovery", setup.contains("mergeDiscoveredTreadmills("))
         assertTrue("SetupScreen must wait for BLE permission resolution before auto-connecting", setup.contains("blePermissionResolved"))
         assertTrue("SetupScreen must not auto-connect while user is editing manual URL or connecting", setup.contains("!userEditedUrl") && setup.contains("!connecting"))
+        assertTrue("SetupScreen timeout must preserve discovered picker results", setup.contains("bleDiscovery.stop(clearResults = false)") && setup.contains("mdnsDiscovery.stop(clearResults = false)"))
 
         // Finding #1: serverUrl switch bumps stopGeneration; DHCP recovery rethrows CancellationException & re-checks connected
         val urlCollector = vm.substringAfter("prefs.serverUrl").substringBefore("webSocket.messages.collect")

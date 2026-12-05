@@ -122,7 +122,7 @@ class BleTreadmillDiscovery(context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun stop() {
+    fun stop(clearResults: Boolean = true) {
         val (scanner, cb) = synchronized(scanLock) {
             val pair = activeScanner to activeCallback
             activeScanner = null
@@ -132,7 +132,9 @@ class BleTreadmillDiscovery(context: Context) {
         if (cb != null && scanner != null) {
             runCatching { scanner.stopScan(cb) }
         }
-        _found.value = emptyList()
+        if (clearResults) {
+            _found.value = emptyList()
+        }
     }
 
     /**

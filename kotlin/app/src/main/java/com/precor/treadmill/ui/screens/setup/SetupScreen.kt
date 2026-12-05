@@ -89,8 +89,8 @@ fun SetupScreen(
         }
         delay(4000)
         scanning = false
-        withContext(Dispatchers.IO) { bleDiscovery.stop() }
-        mdnsDiscovery.stop()
+        withContext(Dispatchers.IO) { bleDiscovery.stop(clearResults = false) }
+        mdnsDiscovery.stop(clearResults = false)
     }
 
     LaunchedEffect(found, blePermissionResolved, userEditedUrl, connecting) {

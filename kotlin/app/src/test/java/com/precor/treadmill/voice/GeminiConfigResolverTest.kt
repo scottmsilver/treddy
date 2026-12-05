@@ -302,8 +302,20 @@ class GeminiConfigResolverTest {
     fun `isReusableVoiceConfig caches static Esp32Tap config and rejects single-use ephemeral tokens`() {
         assertFalse("null config is not reusable", isReusableVoiceConfig(null))
         assertFalse(
+            "Transient empty Pi response (coachOffboarded=false, empty key) must never be cached",
+            isReusableVoiceConfig(AppConfig(coachOffboarded = false, geminiApiKey = "", ephemeralToken = "")),
+        )
+        assertFalse(
+            "Pi tokenPending response must never be cached",
+            isReusableVoiceConfig(AppConfig(coachOffboarded = true, tokenPending = true)),
+        )
+        assertFalse(
             "Pi ephemeralToken must never be cached",
             isReusableVoiceConfig(AppConfig(ephemeralToken = "auth_tokens/single-use-1")),
+        )
+        assertFalse(
+            "Pi authToken must never be cached",
+            isReusableVoiceConfig(AppConfig(authToken = "auth_tokens/single-use-auth")),
         )
         assertFalse(
             "Pi auth_tokens/ geminiApiKey must never be cached",

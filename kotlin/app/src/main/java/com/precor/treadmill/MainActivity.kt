@@ -323,6 +323,7 @@ class MainActivity : ComponentActivity() {
         wakeWordActivationPolicy.invalidatePendingHandoffs()
         wakeWordActivationPolicy.onListeningStopped()
         wakeWordEngine?.stop()
+        voiceViewModel.cancelPendingWakeHandoff()
         super.onPause()
     }
 

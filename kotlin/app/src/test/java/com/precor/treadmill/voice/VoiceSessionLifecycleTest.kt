@@ -320,16 +320,25 @@ class VoiceSessionLifecycleTest {
             ensureConnectedBody.contains("prefetchStaticConfig()"),
         )
         assertTrue(
-            "VoiceViewModel must reuse cached static config only when isReusableVoiceConfig() is true",
-            voiceVm.contains("cachedReusableConfig") && voiceVm.contains("isReusableVoiceConfig"),
+            "VoiceViewModel must reuse cached static config only when isReusableVoiceConfig() and epoch match",
+            voiceVm.contains("cachedReusableConfig") &&
+                voiceVm.contains("isReusableVoiceConfig") &&
+                voiceVm.contains("configCacheEpoch"),
         )
         assertTrue(
-            "VoiceViewModel.activateAfterWakeWord must overlap WS connect with delayed mic handoff",
-            voiceVm.contains("fun activateAfterWakeWord(micDelayMs: Long") && voiceVm.contains("micDelayJob"),
+            "VoiceViewModel.activateAfterWakeWord must overlap WS connect with delayed mic handoff and warmUp retry",
+            voiceVm.contains("fun activateAfterWakeWord(micDelayMs: Long") &&
+                voiceVm.contains("micDelayJob") &&
+                voiceVm.contains("fun cancelPendingWakeHandoff()"),
         )
         assertFalse(
             "MainActivity must not block wake WS connect behind a 300ms sequential delay",
             activity.contains("delay(300)"),
+        )
+        val onPause = activity.substringAfter("override fun onPause()").substringBefore("override fun onDestroy()")
+        assertTrue(
+            "MainActivity.onPause must cancel any pending wake mic handoff so mic never opens in background",
+            onPause.contains("voiceViewModel.cancelPendingWakeHandoff()"),
         )
     }
 }

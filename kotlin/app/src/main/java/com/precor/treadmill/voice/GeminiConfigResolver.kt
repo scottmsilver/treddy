@@ -67,10 +67,12 @@ fun redactSecrets(message: String?): String {
  */
 fun isReusableVoiceConfig(config: AppConfig?): Boolean {
     if (config == null) return false
+    if (config.tokenPending == true) return false
     if (config.ephemeralToken.trim().isNotEmpty()) return false
     if (config.authToken.trim().isNotEmpty()) return false
-    if (config.geminiApiKey.trim().startsWith("auth_tokens/")) return false
-    return true
+    val apiKey = config.geminiApiKey.trim()
+    if (apiKey.startsWith("auth_tokens/")) return false
+    return config.coachOffboarded || apiKey.isNotEmpty()
 }
 
 /**

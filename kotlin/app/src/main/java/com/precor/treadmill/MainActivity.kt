@@ -281,7 +281,11 @@ class MainActivity : ComponentActivity() {
                         Log.i(TAG, "WAKE_WORD_LISTENING phrase=hey_treddy sensitivity=${wakeWordSensitivity.key}")
                         startWakeWordListening(engine)
                     } else {
+                        wakeWordHandoffJob?.cancel()
+                        wakeWordHandoffJob = null
+                        wakeWordHandoffInProgress = false
                         wakeWordListening = false
+                        wakeWordActivationPolicy.invalidatePendingHandoffs()
                         wakeWordActivationPolicy.onListeningStopped()
                         engine.stop()
                     }

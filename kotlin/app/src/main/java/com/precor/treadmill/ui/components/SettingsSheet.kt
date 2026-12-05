@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -259,12 +260,16 @@ fun SettingsSheet(
                                     .height(36.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (selected) colors.purple else colors.fill)
-                                    .clickable {
-                                        scope.launch {
-                                            serverPreferences.setWakeWordSensitivity(preset.key)
-                                        }
-                                        haptic(context, 25)
-                                    },
+                                    .selectable(
+                                        selected = selected,
+                                        role = Role.RadioButton,
+                                        onClick = {
+                                            scope.launch {
+                                                serverPreferences.setWakeWordSensitivity(preset.key)
+                                            }
+                                            haptic(context, 25)
+                                        },
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(

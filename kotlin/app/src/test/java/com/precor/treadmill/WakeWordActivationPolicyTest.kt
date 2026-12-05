@@ -78,14 +78,27 @@ class WakeWordActivationPolicyTest {
         val policy = WakeWordActivationPolicy()
         policy.onListeningStarted(nowMs = 1_000L)
 
-        // Simulate stale hot audio/mel/embedding buffers emitting 0.99 immediately after start.
-        // Even if wall-clock time exceeds STARTUP_WARMUP_MS (slow CPU), fewer than
-        // FLUSH_FRAMES_REQUIRED frames must still be rejected.
+        // Simulate stale hot audio/mel/embedding buffers after start.
+        // Even after wall-clock time exceeds STARTUP_WARMUP_MS (20 * 150ms = 3_000ms),
+        // feeding a quiet frame (0.10f) followed by 3 high frames (0.95f) BEFORE frame 26
+        // must still be rejected — proving FLUSH_FRAMES_REQUIRED is enforced independently
+        // of seenQuietBaseline and STARTUP_WARMUP_MS.
         var t = 1_000L
-        repeat(WakeWordActivationPolicy.FLUSH_FRAMES_REQUIRED - 1) {
-            t += 150L // wall clock reaches 4_750ms (> warmup), but only 25 frames processed!
+        repeat(20) {
+            t += 150L
             assertFalse("Stale buffer frame must be suppressed until flush completes", policy.shouldActivate(0.99f, t))
         }
+        // Frames 21..25 (wall clock > 4_000ms > 1_000 + 2_200, still < 26 frames)
+        t += 80L
+        assertFalse(policy.shouldActivate(0.10f, t)) // frame 21
+        t += 80L
+        assertFalse(policy.shouldActivate(0.95f, t)) // frame 22
+        t += 80L
+        assertFalse(policy.shouldActivate(0.95f, t)) // frame 23
+        t += 80L
+        assertFalse("Must still reject before frame 26 even after quiet+3x0.95", policy.shouldActivate(0.95f, t)) // frame 24
+        t += 80L
+        assertFalse(policy.shouldActivate(0.95f, t)) // frame 25
 
         // Frame 26+ staying continuously stuck at 0.90 (never drops to quiet baseline) -> STILL rejected!
         repeat(6) {
@@ -102,6 +115,40 @@ class WakeWordActivationPolicyTest {
         assertTrue(policy.shouldActivate(0.84f, t + 320L))  // frame 3 -> fires!
         // Immediate 4th frame must NOT double-fire
         assertFalse(policy.shouldActivate(0.89f, t + 400L))
+    }
+
+    @Test
+    fun rejectsRapidShortReadBurstsFasterThanMinFrameInterval() {
+        val policy = WakeWordActivationPolicy()
+        policy.onListeningStarted(nowMs = 1_000L)
+
+        // Rapid 10 ms short-read bursts (40 frames in 400 ms) must NOT fast-forward FLUSH_FRAMES_REQUIRED
+        var t = 1_000L
+        repeat(40) {
+            t += 10L
+            assertFalse(policy.shouldActivate(0.35f, t))
+        }
+        // Jump past STARTUP_WARMUP_MS (t = 4_000ms); only ~8 frames were spaced >= 50ms apart,
+        // so flush is NOT complete yet and 3 high frames at 80ms spacing must still be rejected.
+        assertFalse(policy.shouldActivate(0.35f, 4_000L))
+        assertFalse(policy.shouldActivate(0.92f, 4_080L))
+        assertFalse(policy.shouldActivate(0.92f, 4_160L))
+        assertFalse(policy.shouldActivate(0.92f, 4_240L))
+
+        // Properly flush & arm, then verify rapid 10 ms burst of 5 high scores (same hot window)
+        // counts as only 1 frame and cannot trigger a 3-frame Balanced activation.
+        val armedPolicy = WakeWordActivationPolicy()
+        armedPolicy.onListeningStarted(nowMs = 1_000L)
+        val tArmed = warmAndFlush(armedPolicy, startMs = 1_000L, frameCount = 30)
+        assertFalse(armedPolicy.shouldActivate(0.95f, tArmed + 80L))
+        assertFalse(armedPolicy.shouldActivate(0.95f, tArmed + 90L))
+        assertFalse(armedPolicy.shouldActivate(0.95f, tArmed + 100L))
+        assertFalse(armedPolicy.shouldActivate(0.95f, tArmed + 110L))
+        assertFalse(armedPolicy.shouldActivate(0.95f, tArmed + 120L))
+        // Still only 1 accepted frame (< 50ms since tArmed+80); next real 80ms frame is only #2
+        assertFalse(armedPolicy.shouldActivate(0.95f, tArmed + 160L))
+        // 3rd properly spaced 80ms frame activates cleanly
+        assertTrue(armedPolicy.shouldActivate(0.95f, tArmed + 240L))
     }
 
     @Test
@@ -202,16 +249,24 @@ class WakeWordActivationPolicyTest {
         assertFalse(highPolicy.shouldActivate(0.76f, tHigh + 240L)) // frame 1
         assertTrue(highPolicy.shouldActivate(0.79f, tHigh + 320L))  // frame 2 -> fires
 
-        // Changing sensitivity mid-streak resets the streak
-        val switchPolicy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.BALANCED)
+        // Changing sensitivity mid-streak resets both streak AND quiet baseline
+        // (so a LOW baseline 0.68 < 0.70 cannot carry over to HIGH where resetThreshold is 0.60).
+        val switchPolicy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.LOW)
         switchPolicy.onListeningStarted(nowMs = 1_000L)
-        val tSw = warmAndFlush(switchPolicy, startMs = 1_000L, frameCount = 30)
-        assertFalse(switchPolicy.shouldActivate(0.85f, tSw + 80L))
-        assertFalse(switchPolicy.shouldActivate(0.85f, tSw + 160L))
+        val tSw = warmAndFlush(switchPolicy, startMs = 1_000L, frameCount = 30, score = 0.68f)
+        assertFalse(switchPolicy.shouldActivate(0.86f, tSw + 80L))
+        assertFalse(switchPolicy.shouldActivate(0.86f, tSw + 160L))
         switchPolicy.setSensitivity(WakeWordSensitivity.HIGH)
-        // Must not fire on a single frame carrying over the pre-switch streak
+        // Must not fire without first seeing a fresh quiet frame < HIGH.resetThreshold (0.60)
         assertFalse(switchPolicy.shouldActivate(0.85f, tSw + 240L))
-        assertTrue(switchPolicy.shouldActivate(0.85f, tSw + 320L))
+        assertFalse(switchPolicy.shouldActivate(0.85f, tSw + 320L))
+        assertFalse(switchPolicy.shouldActivate(0.65f, tSw + 400L)) // >= 0.60, still not quiet for HIGH
+        assertFalse(switchPolicy.shouldActivate(0.85f, tSw + 480L))
+        assertFalse(switchPolicy.shouldActivate(0.85f, tSw + 560L))
+        // After dropping below HIGH.resetThreshold (0.60), 2 consecutive frames activate cleanly
+        assertFalse(switchPolicy.shouldActivate(0.45f, tSw + 640L))
+        assertFalse(switchPolicy.shouldActivate(0.85f, tSw + 720L))
+        assertTrue(switchPolicy.shouldActivate(0.85f, tSw + 800L))
     }
 
     @Test
@@ -237,11 +292,11 @@ class WakeWordActivationPolicyTest {
         assertFalse(policy.shouldActivate(score = 0.88f, nowMs = 14_880L))
         assertFalse(policy.shouldActivate(score = 0.87f, nowMs = 14_960L))
 
-        // After 15_000 + quiet baseline -> allowed again
-        assertFalse(policy.shouldActivate(score = 0.35f, nowMs = 15_000L))
-        assertFalse(policy.shouldActivate(score = 0.83f, nowMs = 15_080L))
-        assertFalse(policy.shouldActivate(score = 0.87f, nowMs = 15_160L))
-        assertTrue(policy.shouldActivate(score = 0.85f, nowMs = 15_240L))
+        // After 15_000 + quiet baseline (80ms after 14_960) -> allowed again
+        assertFalse(policy.shouldActivate(score = 0.35f, nowMs = 15_040L))
+        assertFalse(policy.shouldActivate(score = 0.83f, nowMs = 15_120L))
+        assertFalse(policy.shouldActivate(score = 0.87f, nowMs = 15_200L))
+        assertTrue(policy.shouldActivate(score = 0.85f, nowMs = 15_280L))
     }
 
     @Test
@@ -292,6 +347,15 @@ class WakeWordActivationPolicyTest {
             "MainActivity must notify policy when wake listening stops",
             activity.contains("wakeWordActivationPolicy.onListeningStopped()"),
         )
+        val stateElseBranch = activity
+            .substringAfter("voiceViewModel.voiceState.collect")
+            .substringAfter("} else {")
+            .substringBefore("} catch (e: Exception)")
+        assertTrue(
+            "MainActivity voiceState non-IDLE branch must invalidate pending wake handoffs",
+            stateElseBranch.contains("wakeWordHandoffJob?.cancel()") &&
+                stateElseBranch.contains("wakeWordActivationPolicy.invalidatePendingHandoffs()"),
+        )
 
         assertTrue(
             "ServerPreferences must persist wake_word_sensitivity",
@@ -303,8 +367,11 @@ class WakeWordActivationPolicyTest {
             settings.contains("Wake Word Sensitivity"),
         )
         assertTrue(
-            "SettingsSheet must render human-centered preset labels",
-            settings.contains("WakeWordSensitivity.entries"),
+            "SettingsSheet must render human-centered preset labels with RadioButton semantics",
+            settings.contains("WakeWordSensitivity.entries") &&
+                settings.contains("text = preset.label") &&
+                settings.contains(".selectable(") &&
+                settings.contains("role = Role.RadioButton"),
         )
         // UI feel rule: never leak internal model names or raw thresholds in Settings UI
         val lowerSettings = settings.lowercase()

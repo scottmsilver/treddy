@@ -85,6 +85,13 @@ internal class WakeWordActivationPolicy(
 
         /** Max gap between adjacent 80 ms frames before resetting an in-progress streak. */
         const val MAX_STREAK_GAP_MS = 300L
+
+        /**
+         * Minimum spacing between distinct 80 ms feature frames.
+         * Guards against short AudioRecord.read() bursts re-scoring the same feature window
+         * multiple times inside a single 80 ms hop.
+         */
+        const val MIN_FRAME_INTERVAL_MS = 50L
     }
 
     private var sensitivity: WakeWordSensitivity = initialSensitivity
@@ -92,6 +99,7 @@ internal class WakeWordActivationPolicy(
     private var waitingForListeningRestart = false
     private var suppressUntilMs = Long.MIN_VALUE
     private var framesSinceListeningStarted = 0
+    private var lastAcceptedFrameMs = Long.MIN_VALUE
     private var seenQuietBaseline = false
     private var consecutiveHits = 0
     private var streakPeak = 0f
@@ -102,11 +110,12 @@ internal class WakeWordActivationPolicy(
     fun setSensitivity(next: WakeWordSensitivity) {
         if (sensitivity == next) return
         sensitivity = next
+        seenQuietBaseline = false
         resetStreak()
         if (!next.isEnabled) {
             listening = false
             framesSinceListeningStarted = 0
-            seenQuietBaseline = false
+            lastAcceptedFrameMs = Long.MIN_VALUE
         }
     }
 
@@ -128,6 +137,7 @@ internal class WakeWordActivationPolicy(
     fun onListeningStopped() {
         listening = false
         framesSinceListeningStarted = 0
+        lastAcceptedFrameMs = Long.MIN_VALUE
         seenQuietBaseline = false
         resetStreak()
     }
@@ -143,6 +153,7 @@ internal class WakeWordActivationPolicy(
     fun onListeningStarted(nowMs: Long) {
         listening = true
         framesSinceListeningStarted = 0
+        lastAcceptedFrameMs = Long.MIN_VALUE
         seenQuietBaseline = false
         resetStreak()
         if (waitingForListeningRestart) {
@@ -163,6 +174,10 @@ internal class WakeWordActivationPolicy(
             resetStreak()
             return false
         }
+        if (lastAcceptedFrameMs != Long.MIN_VALUE && (nowMs < lastAcceptedFrameMs || nowMs - lastAcceptedFrameMs < MIN_FRAME_INTERVAL_MS)) {
+            return false
+        }
+        lastAcceptedFrameMs = nowMs
 
         if (framesSinceListeningStarted < FLUSH_FRAMES_REQUIRED) {
             framesSinceListeningStarted++

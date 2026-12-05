@@ -22,7 +22,8 @@ import java.nio.ByteOrder
  * without starting capture, so start() is near-instant.
  */
 class AudioCapture(
-    private var onAudioChunk: (pcmBase64: String) -> Unit,
+    @Volatile
+    private var onAudioChunk: ((pcmBase64: String) -> Unit)? = null,
 ) {
     companion object {
         private const val TAG = "AudioCapture"
@@ -39,6 +40,10 @@ class AudioCapture(
     private var captureThread: Thread? = null
     @Volatile
     private var isRecording = false
+    @Volatile
+    private var onRawPcmChunk: ((pcmBytes: ByteArray, length: Int) -> Unit)? = null
+
+    val isCapturing: Boolean get() = isRecording
 
     // Speech/silence tracking — timestamps accessible from GeminiLiveClient
     @Volatile
@@ -55,8 +60,19 @@ class AudioCapture(
     var recordingPath: String? = null
     private var recordingStream: BufferedOutputStream? = null
 
-    fun updateCallback(cb: (String) -> Unit) {
+    fun updateCallback(cb: ((String) -> Unit)?) {
         onAudioChunk = cb
+    }
+
+    fun setRawPcmCallback(cb: ((ByteArray, Int) -> Unit)?) {
+        onRawPcmChunk = cb
+    }
+
+    /** Resets speech/silence tracking without stopping the live microphone stream. */
+    fun resetSpeechTracking() {
+        lastSpeechMs = 0L
+        silenceStartMs = 0L
+        isSpeaking = false
     }
 
     /** Pre-create AudioRecord + AEC without starting recording. Makes start() near-instant. */
@@ -133,33 +149,48 @@ class AudioCapture(
                         // Save raw PCM for replay testing
                         recordingStream?.write(buffer, 0, bytesRead)
 
-                        // RMS amplitude for speech/silence detection
-                        val rms = computeRms(buffer, bytesRead)
-                        val now = SystemClock.elapsedRealtime()
-                        if (rms >= SILENCE_RMS_THRESHOLD) {
-                            if (!isSpeaking) {
-                                isSpeaking = true
-                                Log.i("VoiceTiming", "SPEECH_START: rms=$rms")
-                            }
-                            lastSpeechMs = now
-                            silentChunks = 0
-                        } else {
-                            silentChunks++
-                            if (isSpeaking && silentChunks >= SILENCE_CHUNKS_REQUIRED) {
-                                isSpeaking = false
-                                silenceStartMs = now
-                                Log.i("VoiceTiming", "SPEECH_END: silent after ${now - lastSpeechMs}ms, rms=$rms")
+                        // Zero-copy raw PCM tap (used by native ONNX wake-word runner while IDLE)
+                        onRawPcmChunk?.let { rawCb ->
+                            try {
+                                rawCb(buffer, bytesRead)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Error in onRawPcmChunk callback", e)
                             }
                         }
 
-                        val encoded = Base64.encodeToString(
-                            buffer, 0, bytesRead, Base64.NO_WRAP
-                        )
-                        try {
-                            onAudioChunk(encoded)
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Error in onAudioChunk callback", e)
-                            break
+                        // Only compute RMS speech-end tracking and Base64-encode when an active
+                        // Gemini Live voice session is consuming audio.
+                        val chunkCb = onAudioChunk
+                        if (chunkCb != null) {
+                            val rms = computeRms(buffer, bytesRead)
+                            val now = SystemClock.elapsedRealtime()
+                            if (rms >= SILENCE_RMS_THRESHOLD) {
+                                if (!isSpeaking) {
+                                    isSpeaking = true
+                                    Log.i("VoiceTiming", "SPEECH_START: rms=$rms")
+                                }
+                                lastSpeechMs = now
+                                silentChunks = 0
+                            } else {
+                                silentChunks++
+                                if (isSpeaking && silentChunks >= SILENCE_CHUNKS_REQUIRED) {
+                                    isSpeaking = false
+                                    silenceStartMs = now
+                                    Log.i("VoiceTiming", "SPEECH_END: silent after ${now - lastSpeechMs}ms, rms=$rms")
+                                }
+                            }
+
+                            val encoded = Base64.encodeToString(
+                                buffer, 0, bytesRead, Base64.NO_WRAP
+                            )
+                            try {
+                                chunkCb(encoded)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Error in onAudioChunk callback", e)
+                                break
+                            }
+                        } else {
+                            silentChunks = 0
                         }
                     }
                 }

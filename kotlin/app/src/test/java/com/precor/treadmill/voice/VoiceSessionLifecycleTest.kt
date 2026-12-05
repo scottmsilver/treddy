@@ -326,9 +326,10 @@ class VoiceSessionLifecycleTest {
                 voiceVm.contains("configCacheEpoch"),
         )
         assertTrue(
-            "VoiceViewModel.activateAfterWakeWord must overlap WS connect with delayed mic handoff and warmUp retry",
-            voiceVm.contains("fun activateAfterWakeWord(micDelayMs: Long") &&
-                voiceVm.contains("micDelayJob") &&
+            "VoiceViewModel.activateAfterWakeWord must use shared AudioCapture zero-handoff with pre-roll and pause cancellation",
+            voiceVm.contains("fun activateAfterWakeWord(preRollPcmBase64:") &&
+                voiceVm.contains("fun attachWakeWordTap(") &&
+                voiceVm.contains("fun detachWakeWordTap(") &&
                 voiceVm.contains("fun cancelPendingWakeHandoff()"),
         )
         assertFalse(

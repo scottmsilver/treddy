@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -19,14 +20,18 @@ import androidx.lifecycle.lifecycleScope
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.ui.navigation.AppNavigation
 import com.precor.treadmill.ui.theme.PrecorTreadmillTheme
-import com.precor.treadmill.ui.viewmodel.VoiceViewModel
 import com.precor.treadmill.ui.viewmodel.VoiceState
-import com.rementia.openwakeword.lib.WakeWordEngine
-import com.rementia.openwakeword.lib.model.WakeWordModel
+import com.precor.treadmill.ui.viewmodel.VoiceViewModel
+import com.precor.treadmill.voice.OnnxWakeWordDetector
+import com.precor.treadmill.voice.PreRollAudioBuffer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.koin.androidx.viewmodel.ext.android.viewModel
+import kotlinx.coroutines.withContext
 import org.koin.android.ext.android.inject
+import org.koin.androidx.viewmodel.ext.android.viewModel
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -38,10 +43,12 @@ class MainActivity : ComponentActivity() {
 
     private val voiceViewModel: VoiceViewModel by viewModel()
     private val serverPreferences: ServerPreferences by inject()
-    private var wakeWordEngine: WakeWordEngine? = null
+    private var wakeWordDetector: OnnxWakeWordDetector? = null
+    private var wakeWordInitJob: Job? = null
     private var wakeWordDetectionJob: Job? = null
     private var wakeWordStateJob: Job? = null
     private var wakeWordHandoffJob: Job? = null
+    private var wakeWordRearmJob: Job? = null
     private var wakeWordForeground = false
     private var wakeWordListening = false
     private var wakeWordHandoffInProgress = false
@@ -51,6 +58,7 @@ class MainActivity : ComponentActivity() {
     private var wakeWordSensitivityLoaded = false
     private var pendingVoiceToggleIntent = false
     private val wakeWordActivationPolicy = WakeWordActivationPolicy()
+    private val preRollBuffer = PreRollAudioBuffer()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -91,11 +99,13 @@ class MainActivity : ComponentActivity() {
                 if (!enabled) {
                     wakeWordHandoffJob?.cancel()
                     wakeWordHandoffJob = null
+                    wakeWordRearmJob?.cancel()
+                    wakeWordRearmJob = null
                     wakeWordHandoffInProgress = false
                     wakeWordListening = false
                     wakeWordActivationPolicy.invalidatePendingHandoffs()
                     wakeWordActivationPolicy.onListeningStopped()
-                    wakeWordEngine?.stop()
+                    stopWakeWordCapture(releaseMicIfIdle = true)
                 } else {
                     if (activatePendingVoice) voiceViewModel.toggle()
                     if (wakeWordForeground) startWakeWordPrototype()
@@ -111,11 +121,13 @@ class MainActivity : ComponentActivity() {
                 if (!sensitivity.isEnabled) {
                     wakeWordHandoffJob?.cancel()
                     wakeWordHandoffJob = null
+                    wakeWordRearmJob?.cancel()
+                    wakeWordRearmJob = null
                     wakeWordHandoffInProgress = false
                     wakeWordListening = false
                     wakeWordActivationPolicy.invalidatePendingHandoffs()
                     wakeWordActivationPolicy.onListeningStopped()
-                    wakeWordEngine?.stop()
+                    stopWakeWordCapture(releaseMicIfIdle = true)
                 } else if (voiceInputEnabled && wakeWordForeground) {
                     startWakeWordPrototype()
                 }
@@ -128,11 +140,20 @@ class MainActivity : ComponentActivity() {
         pendingVoiceToggleIntent = false
         wakeWordHandoffJob?.cancel()
         wakeWordHandoffJob = null
+        wakeWordRearmJob?.cancel()
+        wakeWordRearmJob = null
         wakeWordHandoffInProgress = false
         wakeWordListening = false
         wakeWordActivationPolicy.invalidatePendingHandoffs()
         wakeWordActivationPolicy.onListeningStopped()
-        wakeWordEngine?.stop()
+        stopWakeWordCapture(releaseMicIfIdle = true)
+    }
+
+    private fun stopWakeWordCapture(releaseMicIfIdle: Boolean) {
+        wakeWordDetector?.setActive(false)
+        wakeWordDetector?.reset()
+        preRollBuffer.clear()
+        voiceViewModel.detachWakeWordTap(releaseIfIdle = releaseMicIfIdle)
     }
 
     private fun handleVoiceTestIntent(intent: Intent) {
@@ -181,15 +202,15 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * OpenWakeWord integration using the wrapper's AudioRecord and the bundled
-     * full-precision Hey Treddy classifier. Voice activation recreates AudioCapture
-     * after the detector releases the microphone.
+     * Native ONNX Runtime wake-word pipeline running on the single shared [AudioCapture].
+     * Persistent OrtSessions eliminate per-frame model reloads; zero-handoff mic tee +
+     * trailing pre-roll let same-breath commands flow straight into Gemini Live.
      */
     private fun startWakeWordPrototype() {
         if (!voiceInputEnabled || !wakeWordSensitivityLoaded || !wakeWordSensitivity.isEnabled) return
-        wakeWordEngine?.let { engine ->
-            if (voiceViewModel.voiceState.value == VoiceState.IDLE) {
-                startWakeWordListening(engine)
+        wakeWordDetector?.let { detector ->
+            if (voiceViewModel.voiceState.value == VoiceState.IDLE && wakeWordRearmJob?.isActive != true) {
+                startWakeWordListening(detector)
             }
             return
         }
@@ -197,45 +218,52 @@ class MainActivity : ComponentActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            Log.w(TAG, "Wake-word prototype disabled: RECORD_AUDIO not granted")
+            Log.w(TAG, "Wake-word detector disabled: RECORD_AUDIO not granted")
             return
         }
 
-        try {
-            val engine = WakeWordEngine(
-                context = applicationContext,
-                models = listOf(
-                    WakeWordModel(
-                        name = "Hey Treddy",
-                        modelPath = "hey_treddy.onnx",
-                        // Delegate thresholding, multi-frame confirmation, buffer-flush warmup,
-                        // and cooldowns to WakeWordActivationPolicy via the per-frame scores flow.
-                        threshold = 1.01f,
-                    )
-                ),
-                detectionCooldownMs = 0L,
-            )
-            wakeWordEngine = engine
+        if (wakeWordInitJob?.isActive == true) return
+        wakeWordInitJob = lifecycleScope.launch {
+            val detector = try {
+                withContext(Dispatchers.Default) {
+                    OnnxWakeWordDetector(assetManager = applicationContext.assets)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Native ONNX wake-word detector failed to initialize", e)
+                return@launch
+            }
+
+            if (isDestroyed || isFinishing) {
+                detector.close()
+                return@launch
+            }
+            wakeWordDetector = detector
 
             wakeWordDetectionJob = lifecycleScope.launch {
-                engine.scores.collect { sample ->
+                detector.scores.collect { sample ->
                     if (!wakeWordActivationPolicy.shouldActivate(
                             score = sample.score,
-                            nowMs = SystemClock.elapsedRealtime(),
+                            nowMs = sample.timestampMs,
                         )
                     ) {
                         return@collect
                     }
                     Log.i(
                         TAG,
-                        "WAKE_WORD_DETECTED name=${sample.model.name} score=${sample.score} sensitivity=${wakeWordSensitivity.key}",
+                        "WAKE_WORD_DETECTED name=${sample.name} score=${sample.score} sensitivity=${wakeWordSensitivity.key}",
                     )
                     val handoffGeneration = wakeWordActivationPolicy.currentHandoffGeneration()
-                    // Stop detector immediately and kick off Gemini Live WS connect right away
-                    // in parallel with AudioRecord release (overlap cuts ~300 ms + ~700 ms).
+                    // Pause + instantly reset ONNX ring buffers and drain trailing pre-roll PCM
+                    // for same-breath forwarding into Gemini Live with 0 ms mic handoff gap.
                     wakeWordListening = false
                     wakeWordActivationPolicy.onListeningStopped()
-                    engine.stop()
+                    detector.setActive(false)
+                    detector.reset()
+                    val preRollBase64 = preRollBuffer.drainAll().map { pcm ->
+                        Base64.encodeToString(pcm, Base64.NO_WRAP)
+                    }
                     wakeWordHandoffJob?.cancel()
                     wakeWordHandoffInProgress = true
                     wakeWordHandoffJob = lifecycleScope.launch {
@@ -246,7 +274,7 @@ class MainActivity : ComponentActivity() {
                                 wakeWordActivationPolicy.isHandoffCurrent(handoffGeneration) &&
                                 voiceViewModel.voiceState.value == VoiceState.IDLE
                             ) {
-                                voiceViewModel.activateAfterWakeWord()
+                                voiceViewModel.activateAfterWakeWord(preRollPcmBase64 = preRollBase64)
                             }
                         } finally {
                             if (wakeWordActivationPolicy.isHandoffCurrent(handoffGeneration)) {
@@ -254,14 +282,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         // If activation could not leave IDLE (e.g. server disconnected or mic unavailable),
-                        // resume listening cleanly so policy arms its re-arm cooldown instead of stalling.
+                        // resume listening cleanly with failed-activation backoff instead of stalling.
                         if (
                             voiceViewModel.voiceState.value == VoiceState.IDLE &&
                             voiceInputEnabled && wakeWordForeground &&
                             wakeWordSensitivity.isEnabled &&
                             wakeWordActivationPolicy.isHandoffCurrent(handoffGeneration)
                         ) {
-                            startWakeWordListening(engine)
+                            startWakeWordListening(detector)
                         }
                     }
                 }
@@ -272,37 +300,70 @@ class MainActivity : ComponentActivity() {
                 voiceViewModel.voiceState.collect { state ->
                     val endedVoiceSession = lastObservedVoiceState != VoiceState.IDLE && state == VoiceState.IDLE
                     lastObservedVoiceState = state
+                    val playedTts = if (endedVoiceSession) voiceViewModel.consumeLastSessionPlayedTts() else false
                     if (endedVoiceSession) {
-                        wakeWordActivationPolicy.onVoiceSessionEnded(SystemClock.elapsedRealtime())
+                        wakeWordActivationPolicy.onVoiceSessionEnded(
+                            nowMs = SystemClock.elapsedRealtime(),
+                            playedTts = playedTts,
+                        )
                     }
                     if (state == VoiceState.IDLE && wakeWordForeground && voiceInputEnabled && wakeWordSensitivity.isEnabled) {
-                        Log.i(TAG, "WAKE_WORD_LISTENING phrase=hey_treddy sensitivity=${wakeWordSensitivity.key}")
-                        startWakeWordListening(engine)
+                        wakeWordRearmJob?.cancel()
+                        if (endedVoiceSession && playedTts) {
+                            // Wait out AudioPlayer's speaker echo tail with detector paused so zero
+                            // TTS echo enters the ONNX ring buffers, then reset() and re-arm cleanly.
+                            wakeWordRearmJob = lifecycleScope.launch {
+                                delay(WakeWordActivationPolicy.POST_TTS_COOLDOWN_MS)
+                                if (
+                                    voiceViewModel.voiceState.value == VoiceState.IDLE &&
+                                    wakeWordForeground && voiceInputEnabled && wakeWordSensitivity.isEnabled
+                                ) {
+                                    startWakeWordListening(detector)
+                                }
+                            }
+                        } else {
+                            startWakeWordListening(detector)
+                        }
                     } else {
                         wakeWordHandoffJob?.cancel()
                         wakeWordHandoffJob = null
+                        wakeWordRearmJob?.cancel()
+                        wakeWordRearmJob = null
                         wakeWordHandoffInProgress = false
                         wakeWordListening = false
                         wakeWordActivationPolicy.invalidatePendingHandoffs()
                         wakeWordActivationPolicy.onListeningStopped()
-                        engine.stop()
+                        stopWakeWordCapture(releaseMicIfIdle = false)
                     }
                 }
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Wake-word prototype failed to initialize", e)
         }
     }
 
-    private fun startWakeWordListening(engine: WakeWordEngine) {
+    private fun startWakeWordListening(detector: OnnxWakeWordDetector) {
         if (wakeWordListening || wakeWordHandoffInProgress) return
         if (!voiceInputEnabled || !wakeWordForeground || !wakeWordSensitivity.isEnabled) return
+        if (voiceViewModel.voiceState.value != VoiceState.IDLE) return
         try {
+            preRollBuffer.clear()
+            detector.reset()
+            detector.setActive(true)
             wakeWordActivationPolicy.onListeningStarted(SystemClock.elapsedRealtime())
-            engine.start()
-            wakeWordListening = true
+            val attached = voiceViewModel.attachWakeWordTap { pcmBytes, len ->
+                preRollBuffer.push(pcmBytes, len)
+                detector.submitPcm16(pcmBytes, len)
+            }
+            if (attached) {
+                wakeWordListening = true
+                Log.i(TAG, "WAKE_WORD_LISTENING phrase=hey_treddy sensitivity=${wakeWordSensitivity.key}")
+            } else {
+                wakeWordListening = false
+                detector.setActive(false)
+                wakeWordActivationPolicy.onListeningStopped()
+            }
         } catch (e: Exception) {
             wakeWordListening = false
+            detector.setActive(false)
             wakeWordActivationPolicy.onListeningStopped()
             Log.w(TAG, "Unable to start wake-word listening", e)
         }
@@ -318,22 +379,28 @@ class MainActivity : ComponentActivity() {
         wakeWordForeground = false
         wakeWordHandoffJob?.cancel()
         wakeWordHandoffJob = null
+        wakeWordRearmJob?.cancel()
+        wakeWordRearmJob = null
         wakeWordHandoffInProgress = false
         wakeWordListening = false
         wakeWordActivationPolicy.invalidatePendingHandoffs()
         wakeWordActivationPolicy.onListeningStopped()
-        wakeWordEngine?.stop()
+        stopWakeWordCapture(releaseMicIfIdle = true)
         voiceViewModel.cancelPendingWakeHandoff()
         super.onPause()
     }
 
     override fun onDestroy() {
+        wakeWordInitJob?.cancel()
         wakeWordHandoffJob?.cancel()
+        wakeWordRearmJob?.cancel()
         wakeWordDetectionJob?.cancel()
         wakeWordStateJob?.cancel()
         wakeWordListening = false
         wakeWordActivationPolicy.onListeningStopped()
-        wakeWordEngine?.release()
+        stopWakeWordCapture(releaseMicIfIdle = true)
+        wakeWordDetector?.close()
+        wakeWordDetector = null
         super.onDestroy()
     }
 

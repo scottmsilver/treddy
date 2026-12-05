@@ -107,8 +107,8 @@ dependencies {
     // DataStore
     implementation(libs.datastore.preferences)
 
-    // Prototype: run the complete openWakeWord ONNX pipeline on-device.
-    implementation("xyz.rementia:openwakeword:0.1.5")
+    // Native on-device ONNX Runtime for Hey Treddy wake-word pipeline (persistent OrtSessions).
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.18.0")
 
     // Testing
     testImplementation(libs.junit)

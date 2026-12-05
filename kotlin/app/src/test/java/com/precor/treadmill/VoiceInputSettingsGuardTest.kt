@@ -62,7 +62,7 @@ class VoiceInputSettingsGuardTest {
             .substringAfter("if (!enabled) {")
             .substringBefore("} else {")
         assertTrue(disabledPreferenceBranch.contains("wakeWordActivationPolicy.invalidatePendingHandoffs()"))
-        assertTrue(disabledPreferenceBranch.contains("wakeWordEngine?.stop()"))
+        assertTrue(disabledPreferenceBranch.contains("stopWakeWordCapture(releaseMicIfIdle = true)"))
         assertTrue(activitySource.contains("state == VoiceState.IDLE && wakeWordForeground && voiceInputEnabled"))
         assertTrue(activitySource.contains("if (voiceInputEnabled) startWakeWordPrototype()"))
         assertTrue(activitySource.contains("pendingVoiceToggleIntent"))

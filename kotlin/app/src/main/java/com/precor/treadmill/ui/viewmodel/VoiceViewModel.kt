@@ -62,20 +62,25 @@ class VoiceViewModel(
     private var resolvedConfig: ResolvedGeminiVoiceConfig? = null
     private var activeDirectExecutor: TreadmillToolExecutor? = null
     private var geminiClient: GeminiLiveClient? = null
-    private var audioCapture: AudioCapture? = null   // persistent, pre-warmed
+    private val audioLock = Any()
+    @Volatile
+    private var audioCapture: AudioCapture? = null   // persistent, shared single AudioRecord
     private var audioPlayer: AudioPlayer? = null      // persistent
     private var tokenRefreshJob: Job? = null
     private var reconnectJob: Job? = null
     private var connectJob: Job? = null
     private var configPrefetchJob: Job? = null
-    private var micDelayJob: Job? = null
     private var fallbackJob: Job? = null
     private var watchdogJob: Job? = null
     private var serverConnected = false
     @Volatile
-    private var deferMicUntilReady = false
+    private var keepRunningMicForNextConnect = false
     @Volatile
-    private var pendingDeferMicForNextConnect = false
+    private var wakeTriggeredConnecting = false
+    @Volatile
+    private var wakeWordTapActive = false
+    @Volatile
+    private var lastSessionPlayedTts = false
 
     private val pendingAudioBuffer = PendingAudioBuffer()
     private val watchdog = VoiceSessionWatchdog()
@@ -191,10 +196,8 @@ class VoiceViewModel(
     fun onServerDisconnected() {
         serverConnected = false
         invalidateConfigCache()
-        micDelayJob?.cancel()
-        micDelayJob = null
-        deferMicUntilReady = false
-        pendingDeferMicForNextConnect = false
+        keepRunningMicForNextConnect = false
+        wakeTriggeredConnecting = false
         tokenRefreshJob?.cancel()
         reconnectJob?.cancel()
         connectJob?.cancel()
@@ -208,25 +211,24 @@ class VoiceViewModel(
         if (!voiceInputEnabled) return
         val generation = gate.beginSession()
         activeSessionGeneration = generation
-        val deferMic = pendingDeferMicForNextConnect
-        pendingDeferMicForNextConnect = false
+        val keepRunningMic = keepRunningMicForNextConnect
+        keepRunningMicForNextConnect = false
         var resetActiveCapture = false
         gate.runIfActive(generation) {
-            deferMicUntilReady = deferMic
-            if (!deferMic) {
-                micDelayJob?.cancel()
-                micDelayJob = null
-            }
             if (userActivated) {
-                resetActiveCapture = true
-                micActive = false
+                lastSessionPlayedTts = false
+                if (!keepRunningMic) {
+                    resetActiveCapture = true
+                    micActive = false
+                }
                 audioPlayer?.flush()
                 _voiceState.value = VoiceState.CONNECTING
                 watchdog.onConnecting(SystemClock.elapsedRealtime())
                 startWatchdog(generation)
             }
         }
-        // Stop any previous capture thread OUTSIDE gate's monitor to prevent lock inversion.
+        // Stop any previous capture thread OUTSIDE gate's monitor to prevent lock inversion
+        // (skipped when handing off the already-running shared AudioCapture from wake-word tap).
         if (resetActiveCapture) {
             if (userActivated) {
                 stopMicCapture()
@@ -284,10 +286,10 @@ class VoiceViewModel(
                 audioPlayer = AudioPlayer(sampleRate = 24000)
             }
 
-            // Warm up mic (pre-create AudioRecord + AEC) unless wake-word mic handoff is still releasing
-            if (!deferMicUntilReady) {
+            // Warm up shared mic (pre-create AudioRecord + AEC) if not already created
+            synchronized(audioLock) {
                 if (audioCapture == null) {
-                    audioCapture = AudioCapture { /* callback set on toggle */ }
+                    audioCapture = AudioCapture()
                 }
                 audioCapture?.warmUp()
             }
@@ -363,6 +365,7 @@ class VoiceViewModel(
                             return@runIfActive
                         }
                         if (_voiceState.value == VoiceState.CONNECTING) {
+                            wakeTriggeredConnecting = false
                             _voiceState.value = VoiceState.LISTENING
                             val now = SystemClock.elapsedRealtime()
                             val prompt = pendingPrompt
@@ -373,7 +376,7 @@ class VoiceViewModel(
                                 watchdog.onPromptSent(now)
                             } else {
                                 geminiClient?.let(::drainPendingAudioLocked)
-                                if (!isMicActive() && !deferMicUntilReady) {
+                                if (!isMicActive()) {
                                     shouldStartMic = true
                                 }
                                 watchdog.onListeningReady(now)
@@ -424,6 +427,7 @@ class VoiceViewModel(
         override fun onAudioChunk(pcmBase64: String) {
             gate.runIfActive(generation) {
                 if (userActivated) {
+                    lastSessionPlayedTts = true
                     watchdog.onSpeakingActivity(SystemClock.elapsedRealtime())
                     player.enqueue(pcmBase64)
                 }
@@ -433,6 +437,7 @@ class VoiceViewModel(
         override fun onSpeakingStart() {
             gate.runIfActive(generation) {
                 if (userActivated) {
+                    lastSessionPlayedTts = true
                     watchdog.onSpeakingActivity(SystemClock.elapsedRealtime())
                     _voiceState.value = VoiceState.SPEAKING
                 }
@@ -692,14 +697,63 @@ class VoiceViewModel(
         }
     }
 
+    /** Returns true if the most recently ended voice session played TTS audio through AudioPlayer. */
+    fun consumeLastSessionPlayedTts(): Boolean = lastSessionPlayedTts
+
     /**
-     * Handoff from the wake-word detector that temporarily owned the microphone.
-     *
-     * Starts the fresh on-demand Gemini Live WS connection immediately so the ~550 ms
-     * TLS/WS handshake overlaps the brief [micDelayMs] wait for WakeWordEngine's
-     * AudioRecord to finish releasing instead of running sequentially after it.
+     * Attaches the native ONNX wake-word raw PCM tap to the single shared [AudioCapture]
+     * (VOICE_COMMUNICATION + AcousticEchoCanceler) while [VoiceState.IDLE].
      */
-    fun activateAfterWakeWord(micDelayMs: Long = 150L) {
+    fun attachWakeWordTap(onRawPcm: (ByteArray, Int) -> Unit): Boolean {
+        if (!voiceInputEnabled || userActivated || _voiceState.value != VoiceState.IDLE) return false
+        return synchronized(audioLock) {
+            if (!voiceInputEnabled || userActivated || _voiceState.value != VoiceState.IDLE) {
+                return@synchronized false
+            }
+            if (audioCapture == null) {
+                audioCapture = AudioCapture()
+            }
+            val capture = audioCapture ?: return@synchronized false
+            capture.updateCallback(null)
+            capture.setRawPcmCallback(onRawPcm)
+            val started = capture.isCapturing || capture.start()
+            wakeWordTapActive = started
+            started
+        }
+    }
+
+    /**
+     * Detaches the wake-word raw PCM tap from the shared [AudioCapture]. When [VoiceState.IDLE],
+     * stops (or fully releases when [releaseIfIdle] is true, e.g. onPause / OFF / voice disabled)
+     * so zero microphone handle stays open in the background.
+     */
+    fun detachWakeWordTap(releaseIfIdle: Boolean = false) {
+        synchronized(audioLock) {
+            audioCapture?.setRawPcmCallback(null)
+            wakeWordTapActive = false
+            if (!userActivated && _voiceState.value == VoiceState.IDLE) {
+                if (releaseIfIdle) {
+                    audioCapture?.release()
+                    audioCapture = null
+                    micActive = false
+                } else {
+                    audioCapture?.updateCallback(null)
+                    audioCapture?.stop()
+                    micActive = false
+                }
+            }
+        }
+    }
+
+    /**
+     * Zero-handoff wake-word activation on the single shared [AudioCapture].
+     *
+     * Never stops or reopens [android.media.AudioRecord]: immediately detaches the wake-word tap,
+     * seeds [PendingAudioBuffer] with the same-breath trailing [preRollPcmBase64] chunks so
+     * "Hey Treddy, set speed to three" is never clipped, starts the fresh on-demand Gemini Live
+     * WebSocket using cached static config, and attaches the Gemini audio sink on the live stream.
+     */
+    fun activateAfterWakeWord(preRollPcmBase64: List<String> = emptyList()) {
         if (!voiceInputEnabled) return
         if (!gate.isActive(activeSessionGeneration)) {
             activeSessionGeneration = gate.beginSession()
@@ -709,49 +763,34 @@ class VoiceViewModel(
         gate.runIfActive(generation) {
             if (_voiceState.value != VoiceState.IDLE) return@runIfActive
             userActivated = true
+            lastSessionPlayedTts = false
+            wakeTriggeredConnecting = true
             pendingPrompt = null
             pendingAudioBuffer.clear()
-            pendingDeferMicForNextConnect = micDelayMs > 0L
+            for (chunk in preRollPcmBase64) {
+                pendingAudioBuffer.enqueue(chunk)
+            }
+            keepRunningMicForNextConnect = true
             shouldActivate = true
         }
         if (!shouldActivate) return
 
-        connectBackground()
-        val sessionGen = activeSessionGeneration
-        micDelayJob?.cancel()
-        micDelayJob = viewModelScope.launch {
-            if (micDelayMs > 0L) delay(micDelayMs)
-            if (!gate.isActive(sessionGen) || !userActivated) return@launch
-            var oldCaptureToRelease: AudioCapture? = null
-            val freshCapture = AudioCapture { /* callback installed by startMicCapture */ }
-            val stillActive = gate.runIfActive(sessionGen) {
-                if (!userActivated) return@runIfActive
-                oldCaptureToRelease = audioCapture
-                audioCapture = freshCapture
-            }
-            if (!stillActive) return@launch
-            oldCaptureToRelease?.release()
-            var warmed = freshCapture.warmUp()
-            if (!warmed && micDelayMs > 0L) {
-                // Retry once if WakeWordEngine's AudioRecord took slightly >150 ms to release.
-                delay(micDelayMs)
-                if (!gate.isActive(sessionGen) || !userActivated) return@launch
-                warmed = freshCapture.warmUp()
-            }
-            val shouldStart = gate.runIfActive(sessionGen) {
-                if (userActivated) deferMicUntilReady = false
-            }
-            if (shouldStart && userActivated) {
-                startMicCapture(sessionGen)
-            }
+        // Zero-gap handoff: detach wake tap & reset speech tracking WITHOUT stopping AudioCapture.
+        synchronized(audioLock) {
+            audioCapture?.setRawPcmCallback(null)
+            wakeWordTapActive = false
+            audioCapture?.resetSpeechTracking()
         }
+
+        connectBackground()
+        startMicCapture(activeSessionGeneration)
     }
 
-    /** Cancels an in-flight wake-word mic handoff if the activity pauses before the mic attaches. */
+    /** Cancels an in-flight wake-word session if the activity pauses before Gemini finishes connecting. */
     fun cancelPendingWakeHandoff() {
         var shouldStopMic = false
         gate.runIfActive(activeSessionGeneration) {
-            if (deferMicUntilReady) {
+            if (wakeTriggeredConnecting && _voiceState.value == VoiceState.CONNECTING) {
                 endSessionLocked()
                 shouldStopMic = true
             }
@@ -777,11 +816,21 @@ class VoiceViewModel(
     private fun isMicActive() = micActive
 
     private fun startMicCapture(sessionGeneration: Long = activeSessionGeneration) {
-        var failed = false
+        var shouldStart = false
         gate.runIfActive(sessionGeneration) {
-            if (!userActivated) return@runIfActive
+            shouldStart = userActivated
+        }
+        if (!shouldStart) return
+
+        val started = synchronized(audioLock) {
+            if (!gate.isActive(sessionGeneration) || !userActivated) return@synchronized true
             if (audioCapture == null) {
-                audioCapture = AudioCapture { /* callback set below */ }
+                audioCapture = AudioCapture()
+            }
+            audioCapture?.setRawPcmCallback(null)
+            wakeWordTapActive = false
+            if (!micActive) {
+                audioCapture?.resetSpeechTracking()
             }
             Log.d(TAG, "Starting mic capture...")
             audioCapture?.updateCallback { pcmBase64 ->
@@ -792,22 +841,30 @@ class VoiceViewModel(
                     } ?: pendingAudioBuffer.enqueue(pcmBase64)
                 }
             }
-            val started = audioCapture?.start() ?: false
-            if (started) {
+            val ok = audioCapture?.start() ?: false
+            if (ok) {
                 micActive = true
                 Log.d(TAG, "Mic capture started successfully")
-            } else {
-                Log.e(TAG, "Failed to start mic capture — check RECORD_AUDIO permission")
-                endSessionLocked()
-                failed = true
             }
+            ok
         }
-        if (failed) stopMicCapture()
+        if (!started) {
+            Log.e(TAG, "Failed to start mic capture — check RECORD_AUDIO permission")
+            gate.runIfActive(sessionGeneration) {
+                endSessionLocked()
+            }
+            stopMicCapture()
+        }
     }
 
     private fun stopMicCapture() {
-        audioCapture?.stop()  // keeps AudioRecord alive for reuse
-        micActive = false
+        synchronized(audioLock) {
+            audioCapture?.updateCallback(null)
+            audioCapture?.setRawPcmCallback(null)
+            wakeWordTapActive = false
+            audioCapture?.stop()  // keeps AudioRecord alive for reuse while foregrounded
+            micActive = false
+        }
     }
 
     // ── Teardown ───────────────────────────────────────────────────────
@@ -821,9 +878,7 @@ class VoiceViewModel(
     private fun endSessionLocked() {
         connectJob?.cancel()
         connectJob = null
-        micDelayJob?.cancel()
-        micDelayJob = null
-        deferMicUntilReady = false
+        wakeTriggeredConnecting = false
         reconnectJob?.cancel()
         reconnectJob = null
         fallbackJob?.cancel()
@@ -833,10 +888,8 @@ class VoiceViewModel(
     }
 
     private fun teardownStateLocked() {
-        micDelayJob?.cancel()
-        micDelayJob = null
-        deferMicUntilReady = false
-        pendingDeferMicForNextConnect = false
+        keepRunningMicForNextConnect = false
+        wakeTriggeredConnecting = false
         watchdogJob?.cancel()
         watchdogJob = null
         watchdog.reset()
@@ -857,20 +910,31 @@ class VoiceViewModel(
         Log.d(TAG, "teardownConnection()")
         teardownStateLocked()
         stopMicCapture()
+        if (!voiceInputEnabled) {
+            synchronized(audioLock) {
+                audioCapture?.release()
+                audioCapture = null
+            }
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
         configPrefetchJob?.cancel()
-        micDelayJob?.cancel()
         tokenRefreshJob?.cancel()
         reconnectJob?.cancel()
         connectJob?.cancel()
         fallbackJob?.cancel()
         watchdogJob?.cancel()
         pendingAudioBuffer.clear()
-        stopMicCapture()
-        audioCapture?.release()
+        synchronized(audioLock) {
+            audioCapture?.updateCallback(null)
+            audioCapture?.setRawPcmCallback(null)
+            wakeWordTapActive = false
+            micActive = false
+            audioCapture?.release()
+            audioCapture = null
+        }
         geminiClient?.disconnect()
         audioPlayer?.release()
     }

@@ -21,7 +21,7 @@ class WakeWordLifecycleGuardTest {
         assertTrue(onResume.contains("wakeWordForeground = true"))
         assertTrue(onResume.contains("startWakeWordPrototype()"))
         assertTrue(onPause.contains("wakeWordForeground = false"))
-        assertTrue(onPause.contains("wakeWordEngine?.stop()"))
+        assertTrue(onPause.contains("stopWakeWordCapture(releaseMicIfIdle = true)"))
         assertTrue(source.contains("state == VoiceState.IDLE && wakeWordForeground"))
     }
 }

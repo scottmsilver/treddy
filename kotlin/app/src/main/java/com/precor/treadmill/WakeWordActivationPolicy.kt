@@ -67,21 +67,29 @@ internal class WakeWordActivationPolicy(
         val MINIMUM_SCORE: Float = WakeWordSensitivity.DEFAULT.threshold
 
         /**
-         * OpenWakeWord's AudioProcessor keeps a 76-frame mel window (10 x 80 ms steps)
-         * feeding a 16-frame embedding window (16 x 80 ms steps) and never clears those
-         * buffers on stop(). Requiring 26 processed frames (~2.08 s) guarantees 100% of
-         * the classifier input is fresh post-resume audio even if CPU inference lags.
+         * With our native ONNX runner calling instant reset() on all mel/embedding buffers
+         * before re-arming, zero stale audio carries across sessions. Requiring 2 frames
+         * (~160 ms) guards only against initial AudioRecord open transient pops.
          */
-        const val FLUSH_FRAMES_REQUIRED = 26
+        const val FLUSH_FRAMES_REQUIRED = 2
 
-        /** Minimum wall-clock warmup on every listening start (AudioRecord open pop + flush). */
-        const val STARTUP_WARMUP_MS = 2_200L
+        /** Minimum wall-clock warmup on initial listening start (AudioRecord open transient). */
+        const val STARTUP_WARMUP_MS = 200L
 
-        /** Post-voice-session cooldown (covers AudioPlayer's 1.5 s tail drain + room TTS echo). */
-        const val POST_VOICE_COOLDOWN_MS = 4_000L
+        /** Post-TTS cooldown when Gemini actually spoke (covers AudioPlayer 1.5 s tail + room echo). */
+        const val POST_TTS_COOLDOWN_MS = 1_800L
 
-        /** Refractory cooldown after a wake-word activation returns to listening. */
-        const val REARM_INTERVAL_MS = 10_000L
+        /** Brief debounce after manual tap-stop or silent timeout when zero TTS played. */
+        const val POST_MANUAL_STOP_COOLDOWN_MS = 400L
+
+        /** Backoff if wake activation could not leave IDLE (e.g. server disconnected). */
+        const val FAILED_ACTIVATION_REARM_MS = 3_000L
+
+        /** Backward-compatible alias for post-TTS cooldown. */
+        const val POST_VOICE_COOLDOWN_MS = POST_TTS_COOLDOWN_MS
+
+        /** Backward-compatible alias for failed-activation backoff. */
+        const val REARM_INTERVAL_MS = FAILED_ACTIVATION_REARM_MS
 
         /** Max gap between adjacent 80 ms frames before resetting an in-progress streak. */
         const val MAX_STREAK_GAP_MS = 300L
@@ -143,8 +151,10 @@ internal class WakeWordActivationPolicy(
     }
 
     @Synchronized
-    fun onVoiceSessionEnded(nowMs: Long) {
-        suppressUntilMs = maxOf(suppressUntilMs, nowMs + POST_VOICE_COOLDOWN_MS)
+    fun onVoiceSessionEnded(nowMs: Long, playedTts: Boolean = true) {
+        waitingForListeningRestart = false
+        val cooldownMs = if (playedTts) POST_TTS_COOLDOWN_MS else POST_MANUAL_STOP_COOLDOWN_MS
+        suppressUntilMs = maxOf(suppressUntilMs, nowMs + cooldownMs)
         seenQuietBaseline = false
         resetStreak()
     }
@@ -158,7 +168,7 @@ internal class WakeWordActivationPolicy(
         resetStreak()
         if (waitingForListeningRestart) {
             waitingForListeningRestart = false
-            suppressUntilMs = maxOf(suppressUntilMs, nowMs + REARM_INTERVAL_MS)
+            suppressUntilMs = maxOf(suppressUntilMs, nowMs + FAILED_ACTIVATION_REARM_MS)
         } else {
             suppressUntilMs = maxOf(suppressUntilMs, nowMs + STARTUP_WARMUP_MS)
         }

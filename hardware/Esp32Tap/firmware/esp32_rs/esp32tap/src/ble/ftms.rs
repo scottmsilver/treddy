@@ -48,8 +48,9 @@
 use crate::control;
 use crate::{logi, logw};
 use ble_core::backoff::{AdvFailure, AdvRetry};
+use ble_core::beacon::{self, MFG_DATA_LEN};
 use ble_core::ftms as proto;
-use core::sync::atomic::{AtomicU16, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use esp_idf_sys as sys;
 use safety_core::safety::controller::SafeMode;
 
@@ -949,6 +950,9 @@ fn indicate(conn_handle: u16, attr_handle: u16, data: &[u8]) {
 /// the belt ([`peer_disconnected`]); a stalled BLE task stops renewing and the
 /// lease stops it.
 pub fn tick() {
+    if ENDPOINT_DIRTY.load(Ordering::Acquire) && adv_synced() && conn().is_none() {
+        apply_scan_response();
+    }
     let Some(c) = conn() else {
         if adv_retry_tick() {
             start_advertising();
@@ -968,6 +972,115 @@ pub fn tick() {
         SUB_TREADMILL_DATA,
         &data,
     );
+}
+
+// ---------------------------------------------------------------------------
+// Passive BLE endpoint discovery beacon (Scan Response Manufacturer Data)
+// ---------------------------------------------------------------------------
+
+/// Current LAN endpoint advertised in the BLE Scan Response (`0xFF` mfg data).
+///
+/// `ENDPOINT_IP` holds `u32::from_be_bytes(ipv4)` or `0` when unjoined/cleared
+/// (so the scan response omits Manufacturer Specific Data and apps never see a
+/// bogus `0.0.0.0` URL). `ENDPOINT_PORT_FLAGS` holds
+/// `(port as u32) | ((https as u32) << 16)`. `ENDPOINT_SEQ` increments on every
+/// mutation and `APPLY_IN_FLIGHT` serializes `ble_gap_adv_rsp_set_fields` across
+/// `tick()` and NimBLE GAP callbacks so a slower caller can never overwrite a
+/// newer lease (14 B static RAM, 0 heap, 0 unsafe).
+static ENDPOINT_IP: AtomicU32 = AtomicU32::new(0);
+static ENDPOINT_PORT_FLAGS: AtomicU32 = AtomicU32::new(0);
+static ENDPOINT_SEQ: AtomicU32 = AtomicU32::new(0);
+static ENDPOINT_DIRTY: AtomicBool = AtomicBool::new(false);
+static APPLY_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Encode the currently stored endpoint into the 14-byte `"TRDY"` Manufacturer
+/// Specific Data payload, or `None` when no valid unicast IPv4 is bound.
+pub fn current_endpoint_mfg_data() -> Option<[u8; MFG_DATA_LEN]> {
+    let ip = ENDPOINT_IP.load(Ordering::Acquire);
+    if ip == 0 {
+        return None;
+    }
+    let pf = ENDPOINT_PORT_FLAGS.load(Ordering::Acquire);
+    let port = (pf & 0xFFFF) as u16;
+    let https = ((pf >> 16) & 1) != 0;
+    beacon::encode_endpoint_mfg_data(ip.to_be_bytes(), port, https)
+}
+
+/// Update the LAN endpoint advertised in the BLE Scan Response.
+///
+/// Invalid/unjoined inputs (`0.0.0.0`, broadcast, multicast, or port 0) clear
+/// the scan response so clients never observe a bogus URL. Safe to call from
+/// `main` or the IDF system event loop (lock-free, zero heap, no FFI on the
+/// caller's stack); [`start_advertising`] and [`tick`] push the payload to
+/// NimBLE via `ble_gap_adv_rsp_set_fields`.
+pub fn set_endpoint(ipv4: [u8; 4], port: u16, https: bool) {
+    if beacon::encode_endpoint_mfg_data(ipv4, port, https).is_none() {
+        clear_endpoint();
+        return;
+    }
+    let pf = (port as u32) | (u32::from(https) << 16);
+    ENDPOINT_PORT_FLAGS.store(pf, Ordering::Release);
+    ENDPOINT_IP.store(u32::from_be_bytes(ipv4), Ordering::Release);
+    ENDPOINT_SEQ.fetch_add(1, Ordering::AcqRel);
+    ENDPOINT_DIRTY.store(true, Ordering::Release);
+}
+
+/// Clear the LAN endpoint from the BLE Scan Response (e.g. on `LOST_IP`).
+pub fn clear_endpoint() {
+    ENDPOINT_IP.store(0, Ordering::Release);
+    ENDPOINT_SEQ.fetch_add(1, Ordering::AcqRel);
+    ENDPOINT_DIRTY.store(true, Ordering::Release);
+}
+
+#[cfg(feature = "qemu-test")]
+pub(crate) fn is_endpoint_dirty() -> bool {
+    ENDPOINT_DIRTY.load(Ordering::Acquire)
+}
+
+fn set_scan_response_raw(mfg: Option<&[u8; MFG_DATA_LEN]>) -> core::ffi::c_int {
+    #[cfg(feature = "qemu-test")]
+    if test_adv_sim_active() {
+        return 0;
+    }
+    // SAFETY: `ble_hs_adv_fields` is a zero-initialised bindgen POD; when
+    // `mfg` is `Some`, its slice pointer and length (14 B) outlive the
+    // synchronous `ble_gap_adv_rsp_set_fields` call (NimBLE copies the bytes
+    // into the controller). When `None`, `mfg_data` is null and `mfg_data_len`
+    // is 0, clearing Manufacturer Specific Data from the scan response.
+    unsafe {
+        let mut rsp: sys::ble_hs_adv_fields = core::mem::zeroed();
+        if let Some(m) = mfg {
+            rsp.mfg_data = m.as_ptr();
+            rsp.mfg_data_len = m.len() as u8;
+        }
+        sys::ble_gap_adv_rsp_set_fields(&rsp)
+    }
+}
+
+fn apply_scan_response() -> bool {
+    if APPLY_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        ENDPOINT_DIRTY.store(true, Ordering::Release);
+        return false;
+    }
+    // Snapshot generation BEFORE clearing dirty and reading payload so any
+    // concurrent update during the HCI call is detected and re-applied on the
+    // next 1 Hz tick, and APPLY_IN_FLIGHT prevents stale overwrites.
+    let seq = ENDPOINT_SEQ.load(Ordering::Acquire);
+    ENDPOINT_DIRTY.swap(false, Ordering::AcqRel);
+    let mfg = current_endpoint_mfg_data();
+    let rc = set_scan_response_raw(mfg.as_ref());
+    let changed = ENDPOINT_SEQ.load(Ordering::Acquire) != seq;
+    if rc != 0 || changed {
+        ENDPOINT_DIRTY.store(true, Ordering::Release);
+    }
+    APPLY_IN_FLIGHT.store(false, Ordering::Release);
+    if rc != 0 {
+        logw!("ble: scan response update failed ({}); retrying", rc);
+    }
+    rc == 0 && !changed
 }
 
 // ---------------------------------------------------------------------------
@@ -1175,6 +1288,7 @@ pub fn start_advertising() {
         return;
     }
     publish_handles();
+    let _ = apply_scan_response();
     match start_advertising_once() {
         AdvOutcome::Started => {
             let prior = adv_retry_clear_if(before);

@@ -42,16 +42,3 @@ CONFIG_ETH_USE_OPENETH=y
 #    reboot behaviour itself is identical. `tools/check_sdkconfig.py`
 #    --allow-qemu relaxes exactly these two keys and nothing else.
 CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
-#
-# 4. QEMU-only mDNS core affinity: hardware images keep mDNS on Core 1 at
-#    priority 3 (sdkconfig.defaults) so it drains concurrently with Core 0 TLS
-#    without preempting WDT-supervised tasks. Espressif's QEMU cache model does
-#    not stall the other vCPU during flash MMU writes (the same simulator bug
-#    documented in net/ota.rs `on_cpu0` and sdkconfig.defaults.hw): spawning
-#    the mDNS task on CPU1 immediately after `net::ota::confirm_boot()` maps
-#    otadata on CPU0 caused `qemu-system-xtensa` to SIGSEGV (exit 139) right at
-#    `mdns_mem: mDNS task will be created from internal RAM`. Pinning mDNS to
-#    CPU0 (still priority 3, below WDT tasks 4-10 and httpd 5) eliminates the
-#    QEMU cross-vCPU MMU race without altering hardware builds.
-CONFIG_MDNS_TASK_AFFINITY_CPU0=y
-# CONFIG_MDNS_TASK_AFFINITY_CPU1 is not set

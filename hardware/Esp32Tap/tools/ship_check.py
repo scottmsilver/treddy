@@ -7,8 +7,9 @@ way the Android app does (appsim.Lane for REST, appsim.live_ws for /ws).
   --nobelt   Never moves the belt. Checks: status shape, profiles, history and
              workouts, the /ws frame shapes the app parses
              (ServerMessages.kt), every documented route answering, TLS,
-             mDNS _treadmill._tcp (when resolvable) and the FTMS advertisement
-             (bleak; skipped with a note when there is no adapter).
+             the FTMS advertisement (0x1826) and passive BLE "TRDY" discovery
+             beacon (0xFFFF Manufacturer Specific Data matching HOST:PORT;
+             bleak, skipped with a note when there is no adapter).
   --belt     Moves the belt, at most MAX_MPH, and ONLY with --i-confirm-belt-clear
              (nobody on it, belt physically clear). Steps: quick start 1.0 mph,
              speed change, incline 1 %, pause and resume, stop holding at 0,
@@ -47,6 +48,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from appsim import TLS, Lane, live_ws  # noqa: E402
+from ble_beacon import (  # noqa: E402
+    BLE_BEACON_COMPANY_ID,
+    BLE_DEVICE_NAME,
+    decode_ble_beacon,
+    match_treddy_beacon,
+)
 
 DEFAULT_PORT = 8000
 MAX_MPH = 2.0  # belt steps never command more than this
@@ -59,7 +66,6 @@ SETTLE_S = 20.0  # how long a commanded change may take to show in /api/status
 FRAME_WINDOW_S = 8.0
 SERVICE_FTMS = 0x1826
 BLE_SCAN_S = 8.0
-MDNS_SERVICE = "_treadmill._tcp"
 BLE_SERVICE_UUID_TMPL = "0000{:04x}-0000-1000-8000-00805f9b34fb"
 
 # Every route the firmware documents. Keep in step with ROUTES in
@@ -274,35 +280,12 @@ def check_tls(r: Report, host: str, port: int) -> None:
         r.ok("tls_only", "plain HTTP refused")
 
 
-def check_mdns(r: Report, host: str) -> None:
-    if host in ("127.0.0.1", "localhost", "::1"):
-        r.skip("mdns", "target is loopback (QEMU): mDNS is not on the LAN")
-        return
-    if shutil.which("avahi-browse") is None:
-        r.skip("mdns", "avahi-browse not installed")
-        return
-    try:
-        out = subprocess.run(["avahi-browse", "-rpt", MDNS_SERVICE], capture_output=True, text=True, timeout=15).stdout
-    except (subprocess.SubprocessError, OSError) as e:
-        r.skip("mdns", f"avahi-browse failed: {e}")
-        return
-    rows = [ln for ln in out.splitlines() if ln.startswith("=")]
-    if not rows:
-        r.skip("mdns", f"no {MDNS_SERVICE} record resolved (not on this LAN segment?)")
-        return
-    mine = [ln for ln in rows if host in ln]
-    if not mine:
-        r.skip("mdns", f"{MDNS_SERVICE} records exist but none for {host}")
-        return
-    r.check("mdns", any("scheme=https" in ln for ln in mine), f"{MDNS_SERVICE} resolves with scheme=https",
-            f"record without scheme=https: {mine[0][:120]}")
-
-
-def check_ble(r: Report) -> None:
+def check_ble(r: Report, host: str, port: int) -> None:
     try:
         from bleak import BleakScanner
     except ImportError:
         r.skip("ble_ftms", "bleak not installed (uv run --with bleak)")
+        r.skip("ble_beacon", "bleak not installed (uv run --with bleak)")
         r.skip("ble_hrm", "bleak not installed")
         return
 
@@ -313,12 +296,41 @@ def check_ble(r: Report) -> None:
         found = asyncio.run(scan())
     except Exception as e:  # noqa: BLE001 - no adapter, no BlueZ, no permission
         r.skip("ble_ftms", f"no usable Bluetooth adapter: {type(e).__name__}: {e}")
+        r.skip("ble_beacon", f"no usable Bluetooth adapter: {type(e).__name__}: {e}")
         r.skip("ble_hrm", "no usable Bluetooth adapter")
         return
     ftms = BLE_SERVICE_UUID_TMPL.format(SERVICE_FTMS)
-    hits = [(d.address, a.local_name or d.name) for d, a in found.values() if ftms in [u.lower() for u in a.service_uuids]]
-    r.check("ble_ftms", bool(hits), f"FTMS (0x1826) advertised by {hits[0] if hits else ''}",
-            f"no device advertises FTMS among {len(found)} seen")
+    hits = [
+        (d.address, a.local_name or d.name, a)
+        for d, a in found.values()
+        if ftms in [u.lower() for u in a.service_uuids]
+    ]
+    treddy_hits = [h for h in hits if h[1] == BLE_DEVICE_NAME]
+    r.check(
+        "ble_ftms",
+        bool(treddy_hits),
+        f"FTMS (0x1826) advertised by {(treddy_hits[0][0], treddy_hits[0][1]) if treddy_hits else ''}",
+        f"no {BLE_DEVICE_NAME!r} device advertises FTMS among {[(h[0], h[1]) for h in hits]} ({len(found)} seen)",
+    )
+
+    if host in ("127.0.0.1", "localhost", "::1"):
+        r.skip("ble_beacon", "target is loopback (QEMU): BLE scan response is not on the air")
+    else:
+        try:
+            target_ip = socket.gethostbyname(host)
+        except OSError:
+            target_ip = host
+        match, decoded = match_treddy_beacon(
+            [(addr, name or "", a.manufacturer_data or {}) for addr, name, a in treddy_hits],
+            target_ip,
+            port,
+        )
+        r.check(
+            "ble_beacon",
+            match is not None,
+            f"TRDY beacon advertises https://{target_ip}:{port} ({match[0]} {match[1]})" if match else "",
+            f"no {BLE_DEVICE_NAME!r} FTMS peripheral advertised TRDY beacon https://{target_ip}:{port}; saw {decoded}",
+        )
     # The HRM is a BLE *central* (it connects to a strap); it advertises nothing.
     r.info("ble_hrm", "HRM is a GATT client: checked via GET /api/hrm, not by advertisement")
 
@@ -334,8 +346,7 @@ def run_nobelt(r: Report, host: str, port: int, timeout: float) -> None:
         r.fail("reachable", f"{type(e).__name__}: {e}")
         return
     check_tls(r, host, port)
-    check_mdns(r, host)
-    check_ble(r)
+    check_ble(r, host, port)
 
 
 # ------------------------------------------------------------------ belt checks

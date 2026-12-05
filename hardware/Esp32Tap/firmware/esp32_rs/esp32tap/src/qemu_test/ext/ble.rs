@@ -38,6 +38,7 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             "ble_adv_sim" => ble_adv_sim(args),
             "ble_adv_start" => ble_adv_start(),
             "ble_adv_state" => ble_adv_state(),
+            "ble_beacon" => ble_beacon(),
             _ => return false,
         }
         true
@@ -189,4 +190,25 @@ fn ble_adv_state() {
         u8::from(pending),
         failures
     );
+}
+
+/// `QT ble_beacon` — report the encoded 14-byte Scan Response Manufacturer
+/// Specific Data hex (or `none`) and whether a NimBLE update is pending.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_beacon() {
+    let dirty = u8::from(crate::ble::ftms::is_endpoint_dirty());
+    match crate::ble::ftms::current_endpoint_mfg_data() {
+        Some(raw) => {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut out = [0u8; ble_core::beacon::MFG_DATA_LEN * 2];
+            for (i, b) in raw.iter().enumerate() {
+                out[2 * i] = HEX[(b >> 4) as usize];
+                out[2 * i + 1] = HEX[(b & 0x0F) as usize];
+            }
+            let s = core::str::from_utf8(&out).unwrap_or("");
+            qt!("QTOK ble_beacon mfg={} dirty={}", s, dirty);
+        }
+        None => qt!("QTOK ble_beacon mfg=none dirty={}", dirty),
+    }
 }

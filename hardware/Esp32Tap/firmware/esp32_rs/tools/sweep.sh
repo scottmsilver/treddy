@@ -139,7 +139,7 @@ run coach      env -C tools/qemu_scenarios python3 -m pytest test_coach.py -q -n
 run coachrev   env -C tools/qemu_scenarios python3 -m pytest test_coach_review.py -q -n 2
 run tls        env -C tools/qemu_scenarios python3 -m pytest test_tls.py -q
 run tlspersist env -C tools/qemu_scenarios python3 -m pytest test_tls_persistence.py -q
-run mdns       env -C tools/qemu_scenarios python3 -m pytest test_mdns.py -q
+run blebeacon  env -C tools/qemu_scenarios python3 -m pytest test_ble_beacon.py -q
 # The device with NO WORKING RADIO. This is the one BLE property QEMU can
 # prove, and it was NOT free: the first BLE-enabled image REBOOT-LOOPED, because
 # `nimble_port_init` does not return an error when the controller cannot come

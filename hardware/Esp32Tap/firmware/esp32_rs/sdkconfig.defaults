@@ -130,54 +130,11 @@ CONFIG_LWIP_MAX_SOCKETS=12
 # is already satisfied by the defaults, so this key takes effect as written.
 CONFIG_ESP_HTTPS_SERVER_ENABLE=y
 
-# --- Slice 3: mDNS. The component itself is pulled in as a remote (managed)
-# component from esp32tap/Cargo.toml — see the long note there. These are its
-# knobs.
-#
-# The console CLI defaults to y and drags the `console` component (and an
-# argtable/linenoise-shaped surface) into an image whose only job is to answer
-# DNS-SD queries. There is no UART shell on this device; refuse it.
-# CONFIG_MDNS_ENABLE_CONSOLE_CLI is not set
-# One netif (ETH today, WiFi later) — the default of 3 sizes per-interface
-# state we will never use.
-CONFIG_MDNS_MAX_INTERFACES=1
-#
-# BOUND THE ACTION QUEUE AND PIN MDNS TO CORE 1 (bd precor-9_3x-wxcs, 2ge4).
-# `components/mdns_filter` already drops foreign mDNS responses and queries
-# before they enter `action_queue`. For packets that DO pass (e.g. a burst of
-# `_treadmill._tcp` or `_services._dns-sd._udp` queries), the default queue
-# depth of 16 equals `CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16` and the default
-# Core 0 prio-1 task is starved behind `httpd` (prio 5) during a 250 ms TLS
-# handshake. Depth 8 (minimum Kconfig range) leaves at least half of the
-# dynamic RX pool free for TCP at all times. Pinning mDNS to Core 1 at
-# conservative priority 3 lets it drain concurrently with Core 0 TLS handshakes
-# without ever preempting Core 0 WDT-supervised tasks (`interval_exec` 5,
-# `session` 4) or `httpd` (5, Stop button).
-CONFIG_MDNS_ACTION_QUEUE_LEN=8
-CONFIG_MDNS_TASK_PRIORITY=3
-# CONFIG_MDNS_TASK_AFFINITY_CPU0 is not set
-CONFIG_MDNS_TASK_AFFINITY_CPU1=y
-#
-# PREDEFINED INTERFACES OFF — and this is a CORRECTNESS fix, not a diet.
-#
-# With the predefs on, the component learns about an interface ONLY from an
-# event: `mdns_preset_if_handle_system_event` enables the PCB when it sees
-# ETHERNET_EVENT_CONNECTED / IP_EVENT_ETH_GOT_IP. The firmware brings the link
-# up and waits for DHCP BEFORE it starts mDNS (a record must not advertise an
-# address the device does not have yet), so those events have already fired by
-# the time `mdns_init` registers the handler. The result is a responder that
-# starts, logs success, answers `mdns_service_add` with ESP_OK — and never
-# replies to a single query, because no PCB was ever enabled. That is exactly
-# the failure this cost a debugging cycle to find, and it is silent.
-#
-# With the predefs off, `MDNS_MAX_INTERFACES` slots are all CUSTOM, so
-# net/mdns.rs registers ETH_DEF explicitly and drives ENABLE_IP4/ANNOUNCE_IP4
-# itself. That works whatever order the link and the responder come up in, and
-# it says in the source which interface serves discovery — which matters when
-# this board moves from openeth to WiFi.
-# CONFIG_MDNS_PREDEF_NETIF_STA is not set
-# CONFIG_MDNS_PREDEF_NETIF_AP is not set
-# CONFIG_MDNS_PREDEF_NETIF_ETH is not set
+# --- Discovery: passive BLE Scan Response beacon (no mDNS) ---
+# Esp32Tap does NOT link espressif/mdns and never joins 224.0.0.251 (silicon
+# drops 100% of LAN mDNS multicast storms). Instead, the BLE Scan Response on
+# "Treddy" carries a 14-byte Manufacturer Specific Data ("TRDY") beacon
+# with the board's current IPv4 + HTTPS port (ble_core::beacon, ble/ftms.rs).
 
 # --- 8 MB layout with a data partition (added 2026-07-28) ---
 #

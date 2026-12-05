@@ -1,11 +1,11 @@
-//! Field-resilience verbs (WP-I2): the supervisor and the mDNS re-announce.
+//! Field-resilience verbs (WP-I2): the supervisor, DHCP lease events, and heap probes.
 //!
 //! * `QT sup_wedge <ble|httpd>`: the tier stops counting as alive, as
 //!   if it had stopped stamping `tasks::supervisor::STALE` ago
 //!   (`supervisor::wedge`). The supervisor's decision is then the real one.
-//! * `QT got_ip`: post the `IP_EVENT_ETH_GOT_IP` the DHCP client posts on a new
-//!   lease, carrying the netif's current address. QEMU's slirp DHCP never
-//!   changes the lease, so this is the only way to reach the re-announce.
+//! * `QT got_ip [a.b.c.d]`: post the `IP_EVENT_ETH_GOT_IP` the DHCP client posts
+//!   on a new lease, carrying either the netif's current address or the given
+//!   IPv4 override. `QT lost_ip` posts `IP_EVENT_ETH_LOST_IP`.
 //! * `QT heap_leave <bytes>` / `QT heap_release`: hold heap as ballast until
 //!   only <bytes> are free, so QEMU's ~130 KB can stand in for the ~30 KB
 //!   board 1 has after BLE. `QT heap_block <bytes>` holds one contiguous
@@ -29,7 +29,12 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
         }
         #[cfg(feature = "net")]
         "got_ip" => {
-            let rc = post_got_ip();
+            let override_ip = parse_ipv4(args.trim());
+            if !args.trim().is_empty() && override_ip.is_none() {
+                qt!("QTERR got_ip bad_ip");
+                return true;
+            }
+            let rc = post_got_ip(override_ip);
             if rc == sys::ESP_OK {
                 qt!("QTOK got_ip rc=0");
             } else {
@@ -37,47 +42,13 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             }
             true
         }
-        // `QT mdns_storm <count>`: inject <count> realistic ~1400 B foreign mDNS
-        // storm responses (same shape as `tools/storm_replay.py`) through the
-        // live `esp_netif_receive` -> lwIP -> `espressif__mdns` RX path and
-        // measure the peak heap drop from pinned RX buffers (bd wxcs, 2ge4).
         #[cfg(feature = "net")]
-        "mdns_storm" => {
-            let count: usize = args.trim().parse().unwrap_or(24).clamp(1, 64);
-            let (d0, a0) = mdns_filter_counts();
-            let (sent, before, min_free) = inject_mdns_storm(count);
-            let (d1, a1) = mdns_filter_counts();
-            let drop = before.saturating_sub(min_free);
-            qt!(
-                "QTOK mdns_storm sent={} before={} min_free={} drop={} filtered={} passed={}",
-                sent,
-                before,
-                min_free,
-                drop,
-                d1.saturating_sub(d0),
-                a1.saturating_sub(a0)
-            );
-            true
-        }
-        // `QT mdns_query <treadmill|host|dnssd|foreign>`: inject one multicast
-        // mDNS query through `esp_netif_receive` to prove the responder answers
-        // our names and ignores unrelated ones (bd wxcs).
-        #[cfg(feature = "net")]
-        "mdns_query" => {
-            let kind = args.trim();
-            let (d0, a0) = mdns_filter_counts();
-            match inject_mdns_query(kind) {
-                Some(rc) if rc == sys::ESP_OK => {
-                    let (d1, a1) = mdns_filter_counts();
-                    qt!(
-                        "QTOK mdns_query kind={} rc=0 filtered={} passed={}",
-                        kind,
-                        d1.saturating_sub(d0),
-                        a1.saturating_sub(a0)
-                    );
-                }
-                Some(rc) => qt!("QTERR mdns_query kind={} rc={}", kind, rc),
-                None => qt!("QTERR mdns_query unknown_kind"),
+        "lost_ip" => {
+            let rc = post_lost_ip();
+            if rc == sys::ESP_OK {
+                qt!("QTOK lost_ip rc=0");
+            } else {
+                qt!("QTERR lost_ip rc={}", rc);
             }
             true
         }
@@ -175,7 +146,20 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
 static BALLAST: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(feature = "net")]
-fn post_got_ip() -> sys::esp_err_t {
+fn parse_ipv4(text: &str) -> Option<[u8; 4]> {
+    let mut parts = text.split('.');
+    let a: u8 = parts.next()?.parse().ok()?;
+    let b: u8 = parts.next()?.parse().ok()?;
+    let c: u8 = parts.next()?.parse().ok()?;
+    let d: u8 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some([a, b, c, d])
+}
+
+#[cfg(feature = "net")]
+fn post_got_ip(override_ip: Option<[u8; 4]>) -> sys::esp_err_t {
     let netif = crate::net::netif();
     if netif.is_null() {
         return sys::ESP_ERR_INVALID_STATE;
@@ -193,6 +177,9 @@ fn post_got_ip() -> sys::esp_err_t {
         if rc != sys::ESP_OK {
             return rc;
         }
+        if let Some(octets) = override_ip {
+            ev.ip_info.ip.addr = u32::from_le_bytes(octets);
+        }
         sys::esp_event_post(
             sys::IP_EVENT,
             sys::ip_event_t_IP_EVENT_ETH_GOT_IP as i32,
@@ -204,165 +191,11 @@ fn post_got_ip() -> sys::esp_err_t {
 }
 
 #[cfg(feature = "net")]
-fn ipv4_checksum(hdr: &[u8; 20]) -> u16 {
-    let mut sum: u32 = 0;
-    let mut i = 0;
-    while i < 20 {
-        sum += u16::from_be_bytes([hdr[i], hdr[i + 1]]) as u32;
-        i += 2;
-    }
-    while (sum >> 16) != 0 {
-        sum = (sum & 0xFFFF) + (sum >> 16);
-    }
-    !(sum as u16)
-}
-
-/// Wrap a DNS payload in an Ethernet + IPv4 + UDP multicast frame from
-/// 10.0.2.2:5353 -> 224.0.0.251:5353 (same subnet as QEMU's 10.0.2.15/24)
-/// and hand it to `esp_netif_receive`.
-#[cfg(feature = "net")]
-fn inject_mdns_frame(dns: &[u8]) -> sys::esp_err_t {
-    let netif = crate::net::netif();
-    if netif.is_null() {
-        return sys::ESP_ERR_INVALID_STATE;
-    }
-    let udp_len = 8 + dns.len();
-    let ip_len = 20 + udp_len;
-    let frame_len = 14 + ip_len;
-    let mut eth_ip_udp = [0u8; 42];
-    // Ethernet: IPv4 multicast MAC for 224.0.0.251 + peer src MAC + IPv4 ethertype.
-    eth_ip_udp[0..6].copy_from_slice(&[0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb]);
-    eth_ip_udp[6..12].copy_from_slice(&[0x02, 0x00, 0x00, 0x00, 0x00, 0x02]);
-    eth_ip_udp[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
-    // IPv4 header: 10.0.2.2 -> 224.0.0.251, TTL 255, UDP (17).
-    let mut ip = [0u8; 20];
-    ip[0] = 0x45;
-    ip[2..4].copy_from_slice(&(ip_len as u16).to_be_bytes());
-    ip[8] = 255;
-    ip[9] = 17;
-    ip[12..16].copy_from_slice(&[10, 0, 2, 2]);
-    ip[16..20].copy_from_slice(&[224, 0, 0, 251]);
-    let csum = ipv4_checksum(&ip);
-    ip[10..12].copy_from_slice(&csum.to_be_bytes());
-    eth_ip_udp[14..34].copy_from_slice(&ip);
-    // UDP header: 5353 -> 5353, checksum 0 (valid per RFC 768 for IPv4).
-    eth_ip_udp[34..36].copy_from_slice(&5353u16.to_be_bytes());
-    eth_ip_udp[36..38].copy_from_slice(&5353u16.to_be_bytes());
-    eth_ip_udp[38..40].copy_from_slice(&(udp_len as u16).to_be_bytes());
-
-    // SAFETY: `malloc` returns a C-heap buffer matching `eth_l2_free` (`free`);
-    // we copy `42 + dns.len() == frame_len` bytes into it before transferring
-    // ownership to `esp_netif_receive`, which frees `buf` on every exit path
-    // (`ethernetif_input`). `netif` was checked non-null above.
-    unsafe {
-        let buf = sys::malloc(frame_len as u32) as *mut u8;
-        if buf.is_null() {
-            return sys::ESP_ERR_NO_MEM;
-        }
-        core::ptr::copy_nonoverlapping(eth_ip_udp.as_ptr(), buf, 42);
-        core::ptr::copy_nonoverlapping(dns.as_ptr(), buf.add(42), dns.len());
-        sys::esp_netif_receive(netif, buf.cast(), frame_len, core::ptr::null_mut())
-    }
-}
-
-/// Build a ~1,350-byte foreign mDNS storm response matching `storm_replay.py`:
-/// QR=1, AA=1, AN=2 (`_googlecast._tcp.local` PTR + padded TXT).
-#[cfg(feature = "net")]
-fn build_storm_response(seq: u8) -> [u8; 1350] {
-    let mut pkt = [0u8; 1350];
-    // DNS header: flags=0x8400 (QR|AA), QD=0, AN=2, NS=0, AR=0.
-    pkt[2..4].copy_from_slice(&0x8400u16.to_be_bytes());
-    pkt[6..8].copy_from_slice(&2u16.to_be_bytes());
-    let mut p = 12;
-    let svc = b"\x0b_googlecast\x04_tcp\x05local\x00";
-    // Answer 1: PTR _googlecast._tcp.local -> storm-XX._googlecast._tcp.local
-    pkt[p..p + svc.len()].copy_from_slice(svc);
-    p += svc.len();
-    let rdata_len: u16 = 9 + svc.len() as u16;
-    pkt[p..p + 2].copy_from_slice(&12u16.to_be_bytes()); // PTR
-    pkt[p + 2..p + 4].copy_from_slice(&1u16.to_be_bytes()); // IN
-    pkt[p + 4..p + 8].copy_from_slice(&120u32.to_be_bytes()); // TTL
-    pkt[p + 8..p + 10].copy_from_slice(&rdata_len.to_be_bytes());
-    p += 10;
-    let inst = [
-        8,
-        b's',
-        b't',
-        b'o',
-        b'r',
-        b'm',
-        b'-',
-        b'0' + (seq / 10) % 10,
-        b'0' + seq % 10,
-    ];
-    pkt[p..p + 9].copy_from_slice(&inst);
-    p += 9;
-    pkt[p..p + svc.len()].copy_from_slice(svc);
-    p += svc.len();
-    // Answer 2: TXT storm-XX._googlecast._tcp.local with padded TXT chunks to fill 1350 B.
-    pkt[p..p + 9].copy_from_slice(&inst);
-    p += 9;
-    pkt[p..p + svc.len()].copy_from_slice(svc);
-    p += svc.len();
-    let txt_len = (pkt.len() - p - 10) as u16;
-    pkt[p..p + 2].copy_from_slice(&16u16.to_be_bytes()); // TXT
-    pkt[p + 2..p + 4].copy_from_slice(&0x8001u16.to_be_bytes()); // IN + flush
-    pkt[p + 4..p + 8].copy_from_slice(&4500u32.to_be_bytes());
-    pkt[p + 8..p + 10].copy_from_slice(&txt_len.to_be_bytes());
-    p += 10;
-    while p < pkt.len() {
-        let rem = pkt.len() - p;
-        let chunk = (rem - 1).min(60);
-        pkt[p] = chunk as u8;
-        p += 1;
-        for b in &mut pkt[p..p + chunk] {
-            *b = b'k';
-        }
-        p += chunk;
-    }
-    pkt
-}
-
-#[cfg(feature = "net")]
-fn inject_mdns_storm(count: usize) -> (usize, u32, u32) {
-    // SAFETY: argument-free IDF heap accessor returning an integer.
-    let before = unsafe { sys::esp_get_free_heap_size() };
-    let mut min_free = before;
-    let mut sent = 0;
-    for i in 0..count {
-        let pkt = build_storm_response(i as u8);
-        if inject_mdns_frame(&pkt) == sys::ESP_OK {
-            sent += 1;
-        }
-        // SAFETY: argument-free IDF heap accessor returning an integer.
-        let free = unsafe { sys::esp_get_free_heap_size() };
-        if free < min_free {
-            min_free = free;
-        }
-    }
-    (sent, before, min_free)
-}
-
-#[cfg(feature = "net")]
-fn mdns_filter_counts() -> (u32, u32) {
-    // SAFETY: argument-free atomic counter reads exported by components/mdns_filter.
-    unsafe { (sys::mdns_filter::mdns_filter_dropped(), sys::mdns_filter::mdns_filter_accepted()) }
-}
-
-#[cfg(feature = "net")]
-fn inject_mdns_query(kind: &str) -> Option<sys::esp_err_t> {
-    let (qname, qtype): (&[u8], u16) = match kind {
-        "treadmill" => (b"\x0a_treadmill\x04_tcp\x05local\x00", 12), // PTR
-        "host" => (b"\x08esp32tap\x05local\x00", 1),                  // A
-        "dnssd" => (b"\x09_services\x07_dns-sd\x04_udp\x05local\x00", 12), // PTR
-        "foreign" => (b"\x08_airplay\x04_tcp\x05local\x00", 12),     // PTR
-        _ => return None,
-    };
-    let mut pkt = [0u8; 64];
-    pkt[4..6].copy_from_slice(&1u16.to_be_bytes()); // QD=1, QR=0
-    let end = 12 + qname.len();
-    pkt[12..end].copy_from_slice(qname);
-    pkt[end..end + 2].copy_from_slice(&qtype.to_be_bytes());
-    pkt[end + 2..end + 4].copy_from_slice(&1u16.to_be_bytes()); // QCLASS=IN
-    Some(inject_mdns_frame(&pkt[..end + 4]))
+fn post_lost_ip() -> sys::esp_err_t {
+    let ticks = crate::tasks::ms_to_ticks(1000);
+    // SAFETY: `IP_EVENT` is an immutable IDF base-name pointer read by value;
+    // `IP_EVENT_ETH_LOST_IP` carries no event payload (null pointer, 0 bytes).
+    #[rustfmt::skip]
+    let rc = unsafe { sys::esp_event_post(sys::IP_EVENT, sys::ip_event_t_IP_EVENT_ETH_LOST_IP as i32, core::ptr::null(), 0, ticks) };
+    rc
 }

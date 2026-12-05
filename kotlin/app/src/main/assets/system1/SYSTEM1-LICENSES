@@ -1,0 +1,72 @@
+System 1 On-Device Intent/Addressee Router — Model & Training Data Licenses
+===========================================================================
+
+This directory contains Treddy's on-device System 1 intent and addressee router
+model artifacts:
+
+  - system1_router.onnx   (PyTorch -> ONNX opset 13 weights & graph)
+  - system1_vocab.json    (Deterministic word vocabulary, tokenizer spec,
+                           calibrated asymmetric thresholds, and parity vectors)
+
+All model code, weights, tokenizer assets, and training data sources used to
+produce these artifacts are 100% permissively licensed (Apache License 2.0 and
+Creative Commons Attribution 4.0 International — zero NC, zero SA, zero
+proprietary or unknown-license datasets).
+
+---------------------------------------------------------------------------
+1. System 1 Model Architecture, Training Pipeline, & Synthetic Data
+---------------------------------------------------------------------------
+Component:   tools/system1/{tokenizer.py, dataset.py, model.py, train.py, test_system1.py}
+             kotlin/app/src/main/assets/system1/{system1_router.onnx, system1_vocab.json}
+Copyright:   Copyright (c) 2026 Treddy Contributors
+License:     Apache License, Version 2.0
+URL:         https://www.apache.org/licenses/LICENSE-2.0
+
+Includes original synthetic treadmill command templates, spoken-number and
+STT-homophone augmentations, hard adversarial non-treadmill negative traps,
+short living-room/TV conversational chatter, and System 2 workout/coaching/
+compound-command utterances authored specifically for Treddy.
+
+---------------------------------------------------------------------------
+2. LibriSpeech ASR Corpus (Text Transcripts Only — Background English Negatives)
+---------------------------------------------------------------------------
+Dataset:     LibriSpeech ASR Corpus (OpenSLR SLR12)
+             Splits used: train-clean-100 (train), dev-clean + dev-other (dev),
+             test-clean + test-other (held-out eval)
+Authors:     Vassil Panayotov, Guoguo Chen, Daniel Povey, and Sanjeev Khudanpur
+             "LibriSpeech: an ASR corpus based on public domain audio books",
+             ICASSP 2015, pp. 5206-5210.
+Source:      https://www.openslr.org/12/
+             https://huggingface.co/datasets/openslr/librispeech_asr
+License:     Creative Commons Attribution 4.0 International (CC BY 4.0)
+URL:         https://creativecommons.org/licenses/by/4.0/
+Modifications:
+             Text transcripts only (no audio waveforms included). Transcripts
+             were lowercased, tokenized, and optionally sliced into 2-10 word
+             contiguous text windows to model realistic background English
+             speech negatives during training and held-out evaluation.
+
+---------------------------------------------------------------------------
+3. Runtime Dependency (Android Inference)
+---------------------------------------------------------------------------
+Runtime:     ONNX Runtime (com.microsoft.onnxruntime:onnxruntime-android:1.18.0)
+Copyright:   Copyright (c) Microsoft Corporation
+License:     MIT License
+URL:         https://github.com/microsoft/onnxruntime/blob/main/LICENSE
+
+===========================================================================
+License Summaries
+===========================================================================
+
+Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0):
+  Licensed under the Apache License, Version 2.0 (the "License"); you may not
+  use these files except in compliance with the License. Unless required by
+  applicable law or agreed to in writing, software distributed under the
+  License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS
+  OF ANY KIND, either express or implied.
+
+Creative Commons Attribution 4.0 International (CC BY 4.0):
+  https://creativecommons.org/licenses/by/4.0/legalcode
+  You are free to share and adapt the material for any purpose, even
+  commercially, provided appropriate credit is given, a link to the license is
+  provided, and any changes are indicated.

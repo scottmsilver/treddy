@@ -106,6 +106,9 @@ class AudioCapture(
         val record = audioRecord ?: return false
 
         return try {
+            lastSpeechMs = 0L
+            silenceStartMs = 0L
+            isSpeaking = false
             isRecording = true
             record.startRecording()
 
@@ -174,15 +177,18 @@ class AudioCapture(
     /** Stop recording but keep AudioRecord + AEC alive for reuse. */
     fun stop() {
         isRecording = false
+        isSpeaking = false
+        // Stop AudioRecord FIRST so a blocking record.read() returns promptly
+        // before joining the capture thread (avoids a 2s stall on every stop).
+        runCatching { audioRecord?.stop() }
         captureThread?.let { thread ->
-            thread.join(2000)
+            thread.join(500)
             if (thread.isAlive) {
                 Log.w(TAG, "Capture thread did not exit, interrupting")
                 thread.interrupt()
             }
         }
         captureThread = null
-        try { audioRecord?.stop() } catch (_: Exception) {}
         recordingStream?.let {
             try { it.flush(); it.close() } catch (_: Exception) {}
             Log.i(TAG, "Recording saved to: $recordingPath")

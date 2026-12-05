@@ -32,6 +32,7 @@ interface GeminiLiveCallbacks {
     fun onInterrupted()
     fun onError(msg: String)
     fun onTextFallback(text: String, executedCalls: List<String>) {}
+    fun onServerResponse() {}
 }
 
 class GeminiLiveClient(
@@ -185,8 +186,11 @@ class GeminiLiveClient(
         // because Dispatchers.IO is a thread pool.
         scope = CoroutineScope(Dispatchers.IO.limitedParallelism(1) + SupervisorJob())
         // WebSockets need infinite read timeout — derive from injected client
-        // (shares connection pool + SSL config) or create a standalone one.
-        val activeClient = (okHttpClient ?: OkHttpClient.Builder().build().also { ownedClient = it })
+        // (shares connection pool + SSL config + pingInterval) or create a standalone one.
+        val activeClient = (okHttpClient ?: OkHttpClient.Builder()
+            .pingInterval(20, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+            .also { ownedClient = it })
             .newBuilder()
             .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
             .build()
@@ -464,6 +468,7 @@ class GeminiLiveClient(
             if (serverContent["turnComplete"]?.jsonPrimitive?.booleanOrNull == true ||
                 serverContent["turn_complete"]?.jsonPrimitive?.booleanOrNull == true
             ) {
+                callbacks.onServerResponse()
                 val textJoined = turnTextParts.joinToString(" ")
                 debugLog("Turn complete: toolCalls=$turnToolCalls, text=${textJoined.ifEmpty { "(none)" }}")
                 if (lastAudioSentMs > 0L) {
@@ -501,6 +506,7 @@ class GeminiLiveClient(
             val parts = modelTurn?.get("parts")?.jsonArray
             if (parts != null) {
                 markTurnInProgress()
+                callbacks.onServerResponse()
                 for (part in parts) {
                     val partObj = part.jsonObject
 
@@ -540,6 +546,7 @@ class GeminiLiveClient(
         val functionCalls = toolCall?.get("functionCalls")?.jsonArray
         if (functionCalls != null) {
             markTurnInProgress()
+            callbacks.onServerResponse()
             for (fc in functionCalls) {
                 val fcObj = fc.jsonObject
                 val name = fcObj["name"]?.jsonPrimitive?.content ?: continue

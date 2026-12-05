@@ -273,6 +273,11 @@ fun AppNavigation(
             showToast(msg)
         }
     }
+    LaunchedEffect(Unit) {
+        voiceViewModel.toast.collect { msg ->
+            showToast(msg)
+        }
+    }
 
     // Auto-navigate to Running when a program starts (e.g. via voice command from Lobby)
     LaunchedEffect(programState.running) {

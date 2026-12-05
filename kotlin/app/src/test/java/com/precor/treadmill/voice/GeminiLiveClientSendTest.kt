@@ -165,6 +165,25 @@ class GeminiLiveClientSendTest {
         assertTrue(harness.await { connection.socket.sentTexts.any { "Incline: 5.0%" in it } })
     }
 
+    @Test
+    fun serverResponseCallbackFiresOnModelTurnAndTurnComplete() {
+        val harness = Harness()
+        val connection = harness.connectAndReady()
+        assertEquals(0, harness.callbacks.serverResponses)
+
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"text":"Setting speed to 5."}]}}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.serverResponses == 1 })
+
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.serverResponses == 2 })
+    }
+
     private class Harness(
         terminalCallbackDispatch: ((() -> Unit) -> Unit) = { callback -> callback() },
     ) {
@@ -241,6 +260,7 @@ class GeminiLiveClientSendTest {
         val states = CopyOnWriteArrayList<ClientState>()
         val errors = CopyOnWriteArrayList<String>()
         @Volatile var interruptions = 0
+        @Volatile var serverResponses = 0
 
         override fun onStateChange(state: ClientState) {
             states += state
@@ -260,6 +280,7 @@ class GeminiLiveClientSendTest {
         override fun onSpeakingEnd() = Unit
         override fun onInterrupted() { interruptions += 1 }
         override fun onError(msg: String) { errors += msg }
+        override fun onServerResponse() { serverResponses += 1 }
     }
 
     companion object {

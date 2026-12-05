@@ -262,15 +262,16 @@ class NativeOnnxWakeRunnerTest {
         val preRoll = PreRollAudioBuffer(maxChunks = 3)
         assertEquals(0, preRoll.size())
 
-        val scratch = byteArrayOf(1, 2, 3, 4)
-        preRoll.push(scratch, 4)
-        // Mutating caller's scratch buffer must not alter stored audio
-        scratch[0] = 99
-        preRoll.push(byteArrayOf(5, 6), 2)
+        preRoll.push(byteArrayOf(1, 2, 3, 4), 4)
+        val retainedScratch = byteArrayOf(5, 6)
+        preRoll.push(retainedScratch, 2)
+        // Mutating caller's scratch buffer on a RETAINED chunk must not corrupt stored audio
+        retainedScratch[0] = 99
+        retainedScratch[1] = 88
         preRoll.push(byteArrayOf(7, 8), 2)
         assertEquals(3, preRoll.size())
 
-        // Overflow drops oldest chunk (1,2,3,4)
+        // Overflow drops oldest chunk (1,2,3,4), retaining (5,6), (7,8), (9,10)
         preRoll.push(byteArrayOf(9, 10), 2)
         assertEquals(3, preRoll.size())
 
@@ -285,6 +286,61 @@ class NativeOnnxWakeRunnerTest {
         preRoll.clear()
         assertEquals(0, preRoll.size())
         assertTrue(preRoll.drainAll().isEmpty())
+    }
+
+    @Test
+    fun consecutive2048SampleReadsEmitMonotonic80MsTimestampsWithoutDroppingHopsInPolicy() {
+        val policy = WakeWordActivationPolicy(WakeWordSensitivity.BALANCED)
+        policy.onListeningStarted(nowMs = 1_000L)
+
+        // Simulate real 2048-sample (128 ms) AudioCapture reads producing alternating 1-hop / 2-hop chunks:
+        // Read 0 (t=1_128): 1 hop -> quiet (0.20)
+        // Read 1 (t=1_256): 2 hops -> quiet (0.20), quiet (0.20)
+        // Read 2 (t=1_384): 1 hop -> wake frame 1 (0.82)
+        // Read 3 (t=1_512): 2 hops -> wake frame 2 (0.87) on FIRST hop of 2-hop read!
+        // Previously nowMs - 80 = 1_512 - 80 = 1_432 -> delta = 48 ms < MIN_FRAME_INTERVAL_MS (50 ms)
+        // silently dropped wake frame 2! With computeWakeFrameTimestampMs, every hop is >= 80 ms apart.
+        val reads = listOf(
+            1_128L to floatArrayOf(0.20f),
+            1_256L to floatArrayOf(0.20f, 0.20f),
+            1_384L to floatArrayOf(0.82f),
+            1_512L to floatArrayOf(0.87f, 0.40f),
+        )
+
+        var lastTs = Long.MIN_VALUE
+        var firedOnHop = -1
+        var globalHop = 0
+        for ((readNowMs, hopScores) in reads) {
+            for (i in hopScores.indices) {
+                val ts = computeWakeFrameTimestampMs(
+                    lastEmittedMs = lastTs,
+                    nowMs = readNowMs,
+                    hopIndex = i,
+                    totalHops = hopScores.size,
+                )
+                if (lastTs != Long.MIN_VALUE) {
+                    val delta = ts - lastTs
+                    assertTrue(
+                        "Adjacent hops must be >= MIN_FRAME_INTERVAL_MS (got ${delta}ms at hop=$globalHop)",
+                        delta >= WakeWordActivationPolicy.MIN_FRAME_INTERVAL_MS,
+                    )
+                    assertTrue(
+                        "Adjacent hops must stay <= MAX_STREAK_GAP_MS (got ${delta}ms at hop=$globalHop)",
+                        delta <= WakeWordActivationPolicy.MAX_STREAK_GAP_MS,
+                    )
+                }
+                lastTs = ts
+                if (policy.shouldActivate(hopScores[i], ts)) {
+                    firedOnHop = globalHop
+                }
+                globalHop++
+            }
+        }
+        assertEquals(
+            "2-frame wake utterance straddling 1-hop -> 2-hop 2048-sample boundary must fire on hop #4",
+            4,
+            firedOnHop,
+        )
     }
 
     @Test
@@ -355,17 +411,46 @@ class NativeOnnxWakeRunnerTest {
         )
         assertFalse("MainActivity must have zero com.rementia.openwakeword imports", activity.contains("com.rementia.openwakeword"))
 
-        // 2. Persistent OrtSessions loaded once (never recreated per frame) and dynamic input names
+        // 2. Persistent OrtSessions loaded once (never recreated per frame), dynamic input names,
+        //    and worker-owned closeNativeSessions() in processLoop() finally block (no caller-thread close race)
         assertTrue("OnnxWakeWordDetector must hold persistent OrtSessions", detector.contains("melSession: OrtSession") && detector.contains("embeddingSession: OrtSession") && detector.contains("classifierSession: OrtSession"))
         assertTrue("OnnxWakeWordDetector must query inputNames dynamically", detector.contains("inputNames.first()"))
         assertFalse("OnnxWakeWordDetector must not hardcode classifier input name onnx::Flatten_0", detector.contains("onnx::Flatten_0"))
+        val closeBody = detector.substringAfter("override fun close()")
+        assertFalse("close() must not call OrtSession.close() directly from caller thread", closeBody.contains("Session.close()"))
+        assertTrue("processLoop() must close native sessions in finally on worker thread", detector.contains("} finally {") && detector.contains("closeNativeSessions()"))
 
-        // 3. Single shared AudioCapture tee with zero-handoff wake activation & pre-roll forwarding
+        // 3. Single shared AudioCapture tee with atomic zero-handoff wake activation & pre-roll forwarding
         assertTrue("AudioCapture must support raw PCM tap callback for wake word", audioCapture.contains("setRawPcmCallback"))
+        assertTrue("AudioCapture must support atomic handoffRawTapToGemini between chunks", audioCapture.contains("fun handoffRawTapToGemini("))
         assertTrue("AudioCapture must support resetSpeechTracking for continuous mic handoff", audioCapture.contains("fun resetSpeechTracking()"))
         assertTrue("VoiceViewModel must expose attachWakeWordTap/detachWakeWordTap on shared AudioCapture", voiceVm.contains("fun attachWakeWordTap(") && voiceVm.contains("fun detachWakeWordTap("))
-        assertTrue("VoiceViewModel.activateAfterWakeWord must accept pre-roll PCM chunks", voiceVm.contains("fun activateAfterWakeWord(preRollPcmBase64:"))
+        assertTrue("VoiceViewModel.activateAfterWakeWord must atomically drain pre-roll via handoffRawTapToGemini", voiceVm.contains("fun activateAfterWakeWord(drainPreRollBase64:") && voiceVm.contains("capture.handoffRawTapToGemini("))
         assertFalse("VoiceViewModel must no longer use a delayed AudioRecord teardown/reopen micDelayJob", voiceVm.contains("micDelayJob"))
         assertTrue("MainActivity must reset detector and forward pre-roll on wake trigger", activity.contains("preRollBuffer") && activity.contains("detector.reset()"))
+
+        // 4. Concurrency & lifecycle guards (verifier #233)
+        val stopMicBody = voiceVm
+            .substringAfter("private fun stopMicCapture()")
+            .substringBefore("// ── Teardown")
+        assertFalse("stopMicCapture() must never clear wake-word raw PCM callback", stopMicBody.contains("setRawPcmCallback"))
+        assertTrue("stopMicCapture() must not stop AudioCapture while wakeWordTapActive is true", stopMicBody.contains("if (!wakeWordTapActive)"))
+
+        val startMicSyncBlock = voiceVm
+            .substringAfter("private fun startMicCapture(")
+            .substringAfter("val started = synchronized(audioLock) {")
+            .substringBefore("audioCapture?.updateCallback")
+        assertFalse("audioLock must remain a strict leaf lock (never call gate.* inside audioLock)", startMicSyncBlock.contains("gate."))
+
+        val onPause = activity.substringAfter("override fun onPause()").substringBefore("override fun onDestroy()")
+        assertTrue(
+            "MainActivity.onPause must call cancelPendingWakeHandoff() BEFORE stopWakeWordCapture(releaseMicIfIdle = true)",
+            onPause.indexOf("voiceViewModel.cancelPendingWakeHandoff()") in
+                0 until onPause.indexOf("stopWakeWordCapture(releaseMicIfIdle = true)"),
+        )
+        assertTrue(
+            "MainActivity wakeWordInitJob must construct OnnxWakeWordDetector under NonCancellable and close on cancellation",
+            activity.contains("Dispatchers.Default + NonCancellable") && activity.contains("if (!isActive || isDestroyed || isFinishing)"),
+        )
     }
 }

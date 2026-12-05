@@ -748,12 +748,13 @@ class VoiceViewModel(
     /**
      * Zero-handoff wake-word activation on the single shared [AudioCapture].
      *
-     * Never stops or reopens [android.media.AudioRecord]: immediately detaches the wake-word tap,
-     * seeds [PendingAudioBuffer] with the same-breath trailing [preRollPcmBase64] chunks so
-     * "Hey Treddy, set speed to three" is never clipped, starts the fresh on-demand Gemini Live
-     * WebSocket using cached static config, and attaches the Gemini audio sink on the live stream.
+     * Never stops or reopens [android.media.AudioRecord]: atomically detaches the wake-word tap,
+     * drains same-breath trailing pre-roll via [drainPreRollBase64] into [PendingAudioBuffer]
+     * between consecutive audio chunks (zero lost or duplicated 128 ms chunks), resets speech
+     * tracking, opens the fresh on-demand Gemini Live WebSocket using cached static config,
+     * and attaches the Gemini audio sink on the live stream.
      */
-    fun activateAfterWakeWord(preRollPcmBase64: List<String> = emptyList()) {
+    fun activateAfterWakeWord(drainPreRollBase64: () -> List<String> = { emptyList() }) {
         if (!voiceInputEnabled) return
         if (!gate.isActive(activeSessionGeneration)) {
             activeSessionGeneration = gate.beginSession()
@@ -767,23 +768,49 @@ class VoiceViewModel(
             wakeTriggeredConnecting = true
             pendingPrompt = null
             pendingAudioBuffer.clear()
-            for (chunk in preRollPcmBase64) {
-                pendingAudioBuffer.enqueue(chunk)
-            }
             keepRunningMicForNextConnect = true
             shouldActivate = true
         }
         if (!shouldActivate) return
 
-        // Zero-gap handoff: detach wake tap & reset speech tracking WITHOUT stopping AudioCapture.
-        synchronized(audioLock) {
-            audioCapture?.setRawPcmCallback(null)
-            wakeWordTapActive = false
-            audioCapture?.resetSpeechTracking()
-        }
-
         connectBackground()
-        startMicCapture(activeSessionGeneration)
+        val sessionGeneration = activeSessionGeneration
+        var needStartMic = false
+        synchronized(audioLock) {
+            wakeWordTapActive = false
+            val capture = audioCapture
+            if (capture != null && capture.isCapturing && userActivated) {
+                capture.handoffRawTapToGemini(
+                    onAtomicBoundary = {
+                        for (chunk in drainPreRollBase64()) {
+                            pendingAudioBuffer.enqueue(chunk)
+                        }
+                    },
+                    geminiCallback = { pcmBase64 ->
+                        gate.runIfActive(sessionGeneration) {
+                            geminiClient?.takeIf { it.isConnected }?.let { client ->
+                                drainPendingAudioLocked(client)
+                                client.sendAudio(pcmBase64)
+                            } ?: pendingAudioBuffer.enqueue(pcmBase64)
+                        }
+                    },
+                )
+                micActive = true
+            } else {
+                capture?.setRawPcmCallback(null)
+                for (chunk in drainPreRollBase64()) {
+                    pendingAudioBuffer.enqueue(chunk)
+                }
+                needStartMic = true
+            }
+        }
+        if (!gate.isActive(sessionGeneration)) {
+            stopMicCapture()
+            return
+        }
+        if (needStartMic) {
+            startMicCapture(sessionGeneration)
+        }
     }
 
     /** Cancels an in-flight wake-word session if the activity pauses before Gemini finishes connecting. */
@@ -822,8 +849,9 @@ class VoiceViewModel(
         }
         if (!shouldStart) return
 
+        // Keep audioLock strictly a leaf lock — never invoke gate.* inside synchronized(audioLock).
         val started = synchronized(audioLock) {
-            if (!gate.isActive(sessionGeneration) || !userActivated) return@synchronized true
+            if (!userActivated) return@synchronized true
             if (audioCapture == null) {
                 audioCapture = AudioCapture()
             }
@@ -848,6 +876,10 @@ class VoiceViewModel(
             }
             ok
         }
+        if (!gate.isActive(sessionGeneration)) {
+            stopMicCapture()
+            return
+        }
         if (!started) {
             Log.e(TAG, "Failed to start mic capture — check RECORD_AUDIO permission")
             gate.runIfActive(sessionGeneration) {
@@ -857,13 +889,18 @@ class VoiceViewModel(
         }
     }
 
+    /**
+     * Stops ONLY the Gemini Live voice session sink ([onAudioChunk]). Never touches
+     * [onRawPcmChunk] or [wakeWordTapActive] (owned exclusively by [detachWakeWordTap])
+     * so server disconnects or late session teardowns cannot deafen wake-word listening.
+     */
     private fun stopMicCapture() {
         synchronized(audioLock) {
             audioCapture?.updateCallback(null)
-            audioCapture?.setRawPcmCallback(null)
-            wakeWordTapActive = false
-            audioCapture?.stop()  // keeps AudioRecord alive for reuse while foregrounded
             micActive = false
+            if (!wakeWordTapActive) {
+                audioCapture?.stop()  // keeps AudioRecord alive for reuse while foregrounded
+            }
         }
     }
 
@@ -912,6 +949,8 @@ class VoiceViewModel(
         stopMicCapture()
         if (!voiceInputEnabled) {
             synchronized(audioLock) {
+                audioCapture?.setRawPcmCallback(null)
+                wakeWordTapActive = false
                 audioCapture?.release()
                 audioCapture = null
             }

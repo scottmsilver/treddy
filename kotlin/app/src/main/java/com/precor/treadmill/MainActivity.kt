@@ -24,10 +24,11 @@ import com.precor.treadmill.ui.viewmodel.VoiceState
 import com.precor.treadmill.ui.viewmodel.VoiceViewModel
 import com.precor.treadmill.voice.OnnxWakeWordDetector
 import com.precor.treadmill.voice.PreRollAudioBuffer
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.android.ext.android.inject
@@ -224,18 +225,18 @@ class MainActivity : ComponentActivity() {
 
         if (wakeWordInitJob?.isActive == true) return
         wakeWordInitJob = lifecycleScope.launch {
+            // Construct under NonCancellable so if onDestroy() cancels wakeWordInitJob mid-load,
+            // we still receive the detector reference and immediately close() its native OrtSessions.
             val detector = try {
-                withContext(Dispatchers.Default) {
+                withContext(Dispatchers.Default + NonCancellable) {
                     OnnxWakeWordDetector(assetManager = applicationContext.assets)
                 }
-            } catch (e: CancellationException) {
-                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Native ONNX wake-word detector failed to initialize", e)
                 return@launch
             }
 
-            if (isDestroyed || isFinishing) {
+            if (!isActive || isDestroyed || isFinishing) {
                 detector.close()
                 return@launch
             }
@@ -255,15 +256,13 @@ class MainActivity : ComponentActivity() {
                         "WAKE_WORD_DETECTED name=${sample.name} score=${sample.score} sensitivity=${wakeWordSensitivity.key}",
                     )
                     val handoffGeneration = wakeWordActivationPolicy.currentHandoffGeneration()
-                    // Pause + instantly reset ONNX ring buffers and drain trailing pre-roll PCM
-                    // for same-breath forwarding into Gemini Live with 0 ms mic handoff gap.
+                    // Pause + instantly reset ONNX ring buffers; VoiceViewModel atomically detaches
+                    // the raw PCM tap, drains preRollBuffer, and attaches Gemini streaming between
+                    // consecutive AudioCapture chunks (0 ms gap, zero lost or duplicated chunks).
                     wakeWordListening = false
                     wakeWordActivationPolicy.onListeningStopped()
                     detector.setActive(false)
                     detector.reset()
-                    val preRollBase64 = preRollBuffer.drainAll().map { pcm ->
-                        Base64.encodeToString(pcm, Base64.NO_WRAP)
-                    }
                     wakeWordHandoffJob?.cancel()
                     wakeWordHandoffInProgress = true
                     wakeWordHandoffJob = lifecycleScope.launch {
@@ -274,7 +273,13 @@ class MainActivity : ComponentActivity() {
                                 wakeWordActivationPolicy.isHandoffCurrent(handoffGeneration) &&
                                 voiceViewModel.voiceState.value == VoiceState.IDLE
                             ) {
-                                voiceViewModel.activateAfterWakeWord(preRollPcmBase64 = preRollBase64)
+                                voiceViewModel.activateAfterWakeWord(
+                                    drainPreRollBase64 = {
+                                        preRollBuffer.drainAll().map { pcm ->
+                                            Base64.encodeToString(pcm, Base64.NO_WRAP)
+                                        }
+                                    },
+                                )
                             }
                         } finally {
                             if (wakeWordActivationPolicy.isHandoffCurrent(handoffGeneration)) {
@@ -385,8 +390,10 @@ class MainActivity : ComponentActivity() {
         wakeWordListening = false
         wakeWordActivationPolicy.invalidatePendingHandoffs()
         wakeWordActivationPolicy.onListeningStopped()
-        stopWakeWordCapture(releaseMicIfIdle = true)
+        // Cancel any wake-triggered CONNECTING session FIRST so userActivated/voiceState
+        // return to IDLE before releasing the shared AudioRecord below.
         voiceViewModel.cancelPendingWakeHandoff()
+        stopWakeWordCapture(releaseMicIfIdle = true)
         super.onPause()
     }
 

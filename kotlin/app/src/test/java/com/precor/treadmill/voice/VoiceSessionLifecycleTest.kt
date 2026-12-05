@@ -326,8 +326,8 @@ class VoiceSessionLifecycleTest {
                 voiceVm.contains("configCacheEpoch"),
         )
         assertTrue(
-            "VoiceViewModel.activateAfterWakeWord must use shared AudioCapture zero-handoff with pre-roll and pause cancellation",
-            voiceVm.contains("fun activateAfterWakeWord(preRollPcmBase64:") &&
+            "VoiceViewModel.activateAfterWakeWord must use shared AudioCapture atomic zero-handoff with pre-roll and pause cancellation",
+            voiceVm.contains("fun activateAfterWakeWord(drainPreRollBase64:") &&
                 voiceVm.contains("fun attachWakeWordTap(") &&
                 voiceVm.contains("fun detachWakeWordTap(") &&
                 voiceVm.contains("fun cancelPendingWakeHandoff()"),

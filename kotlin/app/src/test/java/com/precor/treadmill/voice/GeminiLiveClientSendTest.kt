@@ -190,7 +190,40 @@ class GeminiLiveClientSendTest {
         assertTrue(harness.await { harness.callbacks.toolCallStarts == 1 && harness.callbacks.toolCallEnds == 1 })
     }
 
+    @Test
+    fun modernLiveProtocolAppliesToGemini3And4ModelsWhilePreservingGemini2LegacyFormat() {
+        assertTrue(usesModernLiveProtocol("gemini-4-live"))
+        assertTrue(usesModernLiveProtocol("models/gemini-4-live"))
+        assertTrue(usesModernLiveProtocol("gemini-3.8-live"))
+        assertTrue(usesModernLiveProtocol("gemini-3.1-flash-live-preview"))
+        assertFalse(usesModernLiveProtocol("gemini-2.5-flash-native-audio-latest"))
+        assertFalse(usesModernLiveProtocol("models/gemini-2.5-flash-native-audio-preview-09-2025"))
+
+        // Gemini 4 Live uses thinking_level, realtimeInput.audio, and realtimeInput.text
+        val g4 = Harness(model = "gemini-4-live")
+        val g4Conn = g4.connectAndReady(sendOnOpen = true)
+        g4.client.sendAudio("pcm-chunk")
+        g4.client.sendTextPrompt("hello")
+        val g4Setup = g4Conn.socket.sentTexts.first()
+        assertTrue("gemini-4-live setup must use thinking_level: $g4Setup", "\"thinking_level\":\"minimal\"" in g4Setup)
+        assertFalse("gemini-4-live setup must not send thinking_budget: $g4Setup", "\"thinking_budget\"" in g4Setup)
+        assertTrue("gemini-4-live audio must use realtimeInput.audio", g4Conn.socket.sentTexts.any { "\"realtimeInput\":{\"audio\":" in it })
+        assertTrue("gemini-4-live text must use realtimeInput.text", g4Conn.socket.sentTexts.any { "\"realtimeInput\":{\"text\":\"hello\"}" in it })
+
+        // Gemini 2.5 legacy model keeps thinking_budget, mediaChunks, and client_content
+        val g2 = Harness(model = "gemini-2.5-flash-native-audio-latest")
+        val g2Conn = g2.connectAndReady(sendOnOpen = true)
+        g2.client.sendAudio("pcm-chunk")
+        g2.client.sendTextPrompt("hello")
+        val g2Setup = g2Conn.socket.sentTexts.first()
+        assertTrue("gemini-2.5 setup must use thinking_budget: $g2Setup", "\"thinking_budget\":0" in g2Setup)
+        assertFalse("gemini-2.5 setup must not send thinking_level: $g2Setup", "\"thinking_level\"" in g2Setup)
+        assertTrue("gemini-2.5 audio must use mediaChunks", g2Conn.socket.sentTexts.any { "\"mediaChunks\":" in it })
+        assertTrue("gemini-2.5 text must use client_content", g2Conn.socket.sentTexts.any { "\"client_content\":" in it })
+    }
+
     private class Harness(
+        model: String = "gemini-3.1-flash-live-preview",
         terminalCallbackDispatch: ((() -> Unit) -> Unit) = { callback -> callback() },
     ) {
         val callbacks = RecordingCallbacks()
@@ -200,7 +233,7 @@ class GeminiLiveClientSendTest {
 
         val client = GeminiLiveClient(
             apiKey = "test-token",
-            model = "gemini-3.1-flash-live-preview",
+            model = model,
             voice = "Kore",
             callbacks = callbacks,
             functionBridge = FunctionBridge(fakeApi()),
@@ -216,10 +249,19 @@ class GeminiLiveClientSendTest {
             terminalCallbackDispatch = terminalCallbackDispatch,
         )
 
-        fun connectAndReady(): FakeConnection {
+        fun connectAndReady(sendOnOpen: Boolean = false): FakeConnection {
             val expectedCount = connections.size + 1
             client.connect()
             val connection = connections.last()
+            if (sendOnOpen) {
+                val dummyResponse = okhttp3.Response.Builder()
+                    .request(connection.socket.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(101)
+                    .message("Switching Protocols")
+                    .build()
+                connection.listener.onOpen(connection.socket, dummyResponse)
+            }
             connection.listener.onMessage(connection.socket, "{\"setupComplete\":{}}")
             assertTrue(callbacks.awaitConnectedCount(expectedCount))
             return connection

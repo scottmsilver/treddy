@@ -37,6 +37,14 @@ interface GeminiLiveCallbacks {
     fun onToolCallEnd() {}
 }
 
+/**
+ * Returns true for Gemini 3+/4+ Live models that require the modern Live wire format
+ * (`thinking_level`, `realtimeInput.audio`, `realtimeInput.text`), and false for legacy
+ * Gemini 2.x native-audio models (`thinking_budget`, `mediaChunks`, `client_content`).
+ */
+internal fun usesModernLiveProtocol(model: String): Boolean =
+    !model.trim().removePrefix("models/").startsWith("gemini-2.", ignoreCase = true)
+
 class GeminiLiveClient(
     private val apiKey: String,
     private val model: String,
@@ -64,11 +72,10 @@ class GeminiLiveClient(
 ) {
     companion object {
         private const val TAG = "GeminiLive"
-        private const val MODEL_31_FLASH_LIVE = "gemini-3.1-flash-live-preview"
         private const val TURN_COMPLETE_DELAY_MS = 200L
     }
 
-    private val isV31: Boolean = model == MODEL_31_FLASH_LIVE
+    private val isV31: Boolean = usesModernLiveProtocol(model)
     private val json = Json { ignoreUnknownKeys = true }
     private var ws: WebSocket? = null
     private var ownedClient: OkHttpClient? = null  // only created if no injected client
@@ -373,7 +380,7 @@ class GeminiLiveClient(
 
         val setup = buildJsonObject {
             putJsonObject("setup") {
-                put("model", "models/$model")
+                put("model", "models/${model.trim().removePrefix("models/")}")
                 putJsonObject("system_instruction") {
                     putJsonArray("parts") {
                         addJsonObject { put("text", systemText) }

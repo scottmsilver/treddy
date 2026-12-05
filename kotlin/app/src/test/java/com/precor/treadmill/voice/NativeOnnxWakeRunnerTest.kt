@@ -301,10 +301,10 @@ class NativeOnnxWakeRunnerTest {
         // Previously nowMs - 80 = 1_512 - 80 = 1_432 -> delta = 48 ms < MIN_FRAME_INTERVAL_MS (50 ms)
         // silently dropped wake frame 2! With computeWakeFrameTimestampMs, every hop is >= 80 ms apart.
         val reads = listOf(
-            1_128L to floatArrayOf(0.20f),
-            1_256L to floatArrayOf(0.20f, 0.20f),
+            1_128L to floatArrayOf(0.15f),
+            1_256L to floatArrayOf(0.15f, 0.15f),
             1_384L to floatArrayOf(0.82f),
-            1_512L to floatArrayOf(0.87f, 0.40f),
+            1_512L to floatArrayOf(0.91f, 0.25f),
         )
 
         var lastTs = Long.MIN_VALUE
@@ -373,9 +373,9 @@ class NativeOnnxWakeRunnerTest {
         assertFalse(manualPolicy.shouldActivate(0.90f, 10_290L))
         assertFalse(manualPolicy.shouldActivate(0.90f, 10_370L))
         // Quiet baseline + Try #3 at +2.0s (12_000ms) -> fires immediately!
-        assertFalse(manualPolicy.shouldActivate(0.20f, 11_800L))
+        assertFalse(manualPolicy.shouldActivate(0.15f, 11_800L))
         assertFalse(manualPolicy.shouldActivate(0.851f, 11_920L))
-        assertTrue(manualPolicy.shouldActivate(0.866f, 12_000L))
+        assertTrue(manualPolicy.shouldActivate(0.90f, 12_000L))
 
         // Scenario B: Session WITH TTS played -> echo at +1.0s is blocked, genuine try at +2.2s fires!
         val ttsPolicy = WakeWordActivationPolicy(WakeWordSensitivity.BALANCED)

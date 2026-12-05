@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.precor.treadmill.WakeWordSensitivity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -21,6 +22,7 @@ class ServerPreferences internal constructor(
         private val KEY_SERVER_URL = stringPreferencesKey("server_url")
         private val KEY_SMARTASS_MODE = booleanPreferencesKey("smartass_mode")
         private val KEY_VOICE_INPUT_ENABLED = booleanPreferencesKey("voice_input_enabled")
+        private val KEY_WAKE_WORD_SENSITIVITY = stringPreferencesKey("wake_word_sensitivity")
         private val KEY_MICROPHONE_PERMISSION_REQUESTED =
             booleanPreferencesKey("microphone_permission_requested")
         private val KEY_BACKGROUND = stringPreferencesKey("background_image")
@@ -39,6 +41,10 @@ class ServerPreferences internal constructor(
 
     val voiceInputEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_VOICE_INPUT_ENABLED] ?: true
+    }
+
+    val wakeWordSensitivity: Flow<String> = dataStore.data.map { prefs ->
+        WakeWordSensitivity.fromKey(prefs[KEY_WAKE_WORD_SENSITIVITY]).key
     }
 
     val microphonePermissionRequested: Flow<Boolean> = dataStore.data.map { prefs ->
@@ -86,6 +92,13 @@ class ServerPreferences internal constructor(
     suspend fun setVoiceInputEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_VOICE_INPUT_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setWakeWordSensitivity(sensitivity: String) {
+        val normalized = WakeWordSensitivity.fromKey(sensitivity).key
+        dataStore.edit { prefs ->
+            prefs[KEY_WAKE_WORD_SENSITIVITY] = normalized
         }
     }
 

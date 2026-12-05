@@ -1,43 +1,315 @@
 package com.precor.treadmill
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.precor.treadmill.data.preferences.ServerPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import kotlin.io.path.createTempDirectory
 
 class WakeWordActivationPolicyTest {
-    @Test
-    fun rejectsMeasuredAmbientPeakButAcceptsMeasuredIntentionalPhrase() {
-        val policy = WakeWordActivationPolicy()
 
-        assertFalse(policy.shouldActivate(score = 0.504f, nowMs = 1_000L))
-        assertTrue(policy.shouldActivate(score = 0.725f, nowMs = 1_000L))
+    /**
+     * Drives [WakeWordActivationPolicy.FLUSH_FRAMES_REQUIRED] quiet frames across the
+     * warmup window so the policy is freshly flushed, past warmup, and quiet-baseline armed.
+     */
+    private fun warmAndFlush(
+        policy: WakeWordActivationPolicy,
+        startMs: Long,
+        frameCount: Int = WakeWordActivationPolicy.FLUSH_FRAMES_REQUIRED,
+        stepMs: Long = 80L,
+        score: Float = 0.35f,
+    ): Long {
+        var now = startMs
+        repeat(frameCount) {
+            now += stepMs
+            assertFalse("Warmup/flush frame must never activate", policy.shouldActivate(score, now))
+        }
+        return now
     }
 
     @Test
-    fun suppressesRepeatedActivationUntilRearmIntervalExpires() {
+    fun rejectsSingleFrameSpikesTwoFrameBurstsAndTreadmillAmbientNoise() {
         val policy = WakeWordActivationPolicy()
+        policy.onListeningStarted(nowMs = 1_000L)
+        var t = warmAndFlush(policy, startMs = 1_000L, frameCount = 30) // t = 3_400ms (> 1_000 + 2_200)
 
-        assertTrue(policy.shouldActivate(score = 0.725f, nowMs = 1_000L))
-        assertFalse(policy.shouldActivate(score = 0.725f, nowMs = 60_000L))
+        // Ambient treadmill hum / low confidence
+        assertFalse(policy.shouldActivate(score = 0.504f, nowMs = t + 80L))
+        assertFalse(policy.shouldActivate(score = 0.725f, nowMs = t + 160L))
 
-        policy.onListeningStarted(nowMs = 60_000L)
+        // Single-frame high spike (e.g. footstep thump / cough / random word) -> rejected
+        t += 240L
+        assertFalse(policy.shouldActivate(score = 0.96f, nowMs = t))
+        assertFalse(policy.shouldActivate(score = 0.35f, nowMs = t + 80L))
 
-        assertFalse(policy.shouldActivate(score = 0.725f, nowMs = 69_999L))
-        assertTrue(policy.shouldActivate(score = 0.725f, nowMs = 70_000L))
+        // Two-frame burst on Balanced (requires 3 consecutive frames) -> rejected
+        t += 160L
+        assertFalse(policy.shouldActivate(score = 0.88f, nowMs = t))
+        assertFalse(policy.shouldActivate(score = 0.91f, nowMs = t + 80L))
+        assertFalse(policy.shouldActivate(score = 0.42f, nowMs = t + 160L))
+
+        // Non-finite scores reset any active streak
+        t += 240L
+        assertFalse(policy.shouldActivate(score = 0.86f, nowMs = t))
+        assertFalse(policy.shouldActivate(score = 0.88f, nowMs = t + 80L))
+        assertFalse(policy.shouldActivate(score = Float.NaN, nowMs = t + 160L))
+        assertFalse(policy.shouldActivate(score = 0.90f, nowMs = t + 240L))
+        assertFalse(policy.shouldActivate(score = 0.90f, nowMs = t + 320L)) // only 2 frames since NaN
+        assertFalse(policy.shouldActivate(score = 0.35f, nowMs = t + 400L))
+
+        // Large time gap (> MAX_STREAK_GAP_MS) breaks a streak so isolated spikes cannot chain
+        t += 480L
+        assertFalse(policy.shouldActivate(score = 0.86f, nowMs = t))
+        assertFalse(policy.shouldActivate(score = 0.88f, nowMs = t + 80L))
+        assertFalse(policy.shouldActivate(score = 0.87f, nowMs = t + 500L))
+    }
+
+    @Test
+    fun rejectsStaleBuffersDuringFlushAndRequiresQuietBaselineBeforeActivating() {
+        val policy = WakeWordActivationPolicy()
+        policy.onListeningStarted(nowMs = 1_000L)
+
+        // Simulate stale hot audio/mel/embedding buffers emitting 0.99 immediately after start.
+        // Even if wall-clock time exceeds STARTUP_WARMUP_MS (slow CPU), fewer than
+        // FLUSH_FRAMES_REQUIRED frames must still be rejected.
+        var t = 1_000L
+        repeat(WakeWordActivationPolicy.FLUSH_FRAMES_REQUIRED - 1) {
+            t += 150L // wall clock reaches 4_750ms (> warmup), but only 25 frames processed!
+            assertFalse("Stale buffer frame must be suppressed until flush completes", policy.shouldActivate(0.99f, t))
+        }
+
+        // Frame 26+ staying continuously stuck at 0.90 (never drops to quiet baseline) -> STILL rejected!
+        repeat(6) {
+            t += 80L
+            assertFalse("Stuck elevated noise floor without quiet baseline must never trigger", policy.shouldActivate(0.90f, t))
+        }
+
+        // Once score drops below resetThreshold (quiet baseline), a real rising utterance fires cleanly!
+        t += 80L
+        assertFalse(policy.shouldActivate(0.40f, t))
+        assertFalse(policy.shouldActivate(0.72f, t + 80L))  // natural rising edge
+        assertFalse(policy.shouldActivate(0.81f, t + 160L)) // frame 1
+        assertFalse(policy.shouldActivate(0.87f, t + 240L)) // frame 2
+        assertTrue(policy.shouldActivate(0.84f, t + 320L))  // frame 3 -> fires!
+        // Immediate 4th frame must NOT double-fire
+        assertFalse(policy.shouldActivate(0.89f, t + 400L))
+    }
+
+    @Test
+    fun ignoresScoresWhileStoppedAndEnforcesPostTriggerAndPostVoiceCooldowns() {
+        val policy = WakeWordActivationPolicy()
+        policy.onListeningStarted(nowMs = 1_000L)
+        var t = warmAndFlush(policy, startMs = 1_000L, frameCount = 30)
+
+        // Genuine wake-word activation
+        assertFalse(policy.shouldActivate(0.82f, t + 80L))
+        assertFalse(policy.shouldActivate(0.88f, t + 160L))
+        assertTrue(policy.shouldActivate(0.85f, t + 240L))
+
+        // Late in-flight frames after stop() are ignored and cannot advance flush count
+        policy.onListeningStopped()
+        repeat(30) { idx ->
+            assertFalse(policy.shouldActivate(0.95f, t + 320L + idx * 80L))
+        }
+
+        // Resume listening after voice session -> requires full REARM_INTERVAL_MS (10s) AND flush frames
+        val resumeMs = 60_000L
+        policy.onListeningStarted(nowMs = resumeMs)
+        // Flush 26 quiet frames (ends at 62_080ms)
+        warmAndFlush(policy, startMs = resumeMs, frameCount = WakeWordActivationPolicy.FLUSH_FRAMES_REQUIRED)
+
+        // Still inside 10s rearm cooldown (69_700..69_860 < 70_000) -> suppressed
+        assertFalse(policy.shouldActivate(0.86f, 69_700L))
+        assertFalse(policy.shouldActivate(0.88f, 69_780L))
+        assertFalse(policy.shouldActivate(0.87f, 69_860L))
+
+        // Elevated tail during cooldown cleared quiet baseline; right at 70_000ms must drop quiet first
+        assertFalse(policy.shouldActivate(0.87f, 70_000L))
+        assertFalse(policy.shouldActivate(0.88f, 70_080L))
+        assertFalse(policy.shouldActivate(0.89f, 70_160L))
+
+        // Drop to quiet baseline, then genuine utterance activates cleanly
+        assertFalse(policy.shouldActivate(0.38f, 70_240L))
+        assertFalse(policy.shouldActivate(0.82f, 70_320L))
+        assertFalse(policy.shouldActivate(0.87f, 70_400L))
+        assertTrue(policy.shouldActivate(0.84f, 70_480L))
+
+        // Manual tap-to-talk / TTS voice session end (without prior wake trigger):
+        val manualPolicy = WakeWordActivationPolicy()
+        manualPolicy.onListeningStarted(nowMs = 1_000L)
+        warmAndFlush(manualPolicy, startMs = 1_000L, frameCount = 30)
+        manualPolicy.onListeningStopped()
+        manualPolicy.onVoiceSessionEnded(nowMs = 20_000L)
+        manualPolicy.onListeningStarted(nowMs = 20_000L)
+        warmAndFlush(manualPolicy, startMs = 20_000L, frameCount = WakeWordActivationPolicy.FLUSH_FRAMES_REQUIRED)
+
+        // Inside POST_VOICE_COOLDOWN_MS (23_500 < 24_000) -> TTS echo rejected
+        assertFalse(manualPolicy.shouldActivate(0.88f, 23_500L))
+        assertFalse(manualPolicy.shouldActivate(0.90f, 23_580L))
+        assertFalse(manualPolicy.shouldActivate(0.89f, 23_660L))
+
+        // After POST_VOICE_COOLDOWN_MS (24_000) + quiet baseline -> genuine utterance activates
+        assertFalse(manualPolicy.shouldActivate(0.35f, 24_000L))
+        assertFalse(manualPolicy.shouldActivate(0.83f, 24_080L))
+        assertFalse(manualPolicy.shouldActivate(0.86f, 24_160L))
+        assertTrue(manualPolicy.shouldActivate(0.84f, 24_240L))
+    }
+
+    @Test
+    fun respectsSensitivityPresetsOffLowBalancedAndHigh() {
+        // OFF never activates
+        val offPolicy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.OFF)
+        offPolicy.onListeningStarted(nowMs = 1_000L)
+        val tOff = warmAndFlush(offPolicy, startMs = 1_000L, frameCount = 30)
+        repeat(6) { i ->
+            assertFalse(offPolicy.shouldActivate(0.99f, tOff + (i + 1) * 80L))
+        }
+
+        // BALANCED rejects 3 frames that stay below peakScore (0.82)
+        val balPolicy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.BALANCED)
+        balPolicy.onListeningStarted(nowMs = 1_000L)
+        val tBal = warmAndFlush(balPolicy, startMs = 1_000L, frameCount = 30)
+        assertFalse(balPolicy.shouldActivate(0.805f, tBal + 80L))
+        assertFalse(balPolicy.shouldActivate(0.810f, tBal + 160L))
+        assertFalse(balPolicy.shouldActivate(0.815f, tBal + 240L))
+        // 4th frame reaches peak >= 0.82 -> activates
+        assertTrue(balPolicy.shouldActivate(0.83f, tBal + 320L))
+
+        // LOW requires 4 consecutive frames >= 0.85 with peak >= 0.88
+        val lowPolicy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.LOW)
+        lowPolicy.onListeningStarted(nowMs = 1_000L)
+        val tLow = warmAndFlush(lowPolicy, startMs = 1_000L, frameCount = 30)
+        assertFalse(lowPolicy.shouldActivate(0.86f, tLow + 80L))
+        assertFalse(lowPolicy.shouldActivate(0.89f, tLow + 160L))
+        assertFalse(lowPolicy.shouldActivate(0.87f, tLow + 240L)) // only 3 frames -> still false
+        assertTrue(lowPolicy.shouldActivate(0.86f, tLow + 320L))  // 4th frame, peak 0.89 >= 0.88 -> fires
+
+        // HIGH activates on 2 consecutive frames >= 0.75 with peak >= 0.78, still rejects 1-frame spike
+        val highPolicy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.HIGH)
+        highPolicy.onListeningStarted(nowMs = 1_000L)
+        val tHigh = warmAndFlush(highPolicy, startMs = 1_000L, frameCount = 30)
+        assertFalse(highPolicy.shouldActivate(0.82f, tHigh + 80L))  // 1 frame -> rejected
+        assertFalse(highPolicy.shouldActivate(0.40f, tHigh + 160L))
+        assertFalse(highPolicy.shouldActivate(0.76f, tHigh + 240L)) // frame 1
+        assertTrue(highPolicy.shouldActivate(0.79f, tHigh + 320L))  // frame 2 -> fires
+
+        // Changing sensitivity mid-streak resets the streak
+        val switchPolicy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.BALANCED)
+        switchPolicy.onListeningStarted(nowMs = 1_000L)
+        val tSw = warmAndFlush(switchPolicy, startMs = 1_000L, frameCount = 30)
+        assertFalse(switchPolicy.shouldActivate(0.85f, tSw + 80L))
+        assertFalse(switchPolicy.shouldActivate(0.85f, tSw + 160L))
+        switchPolicy.setSensitivity(WakeWordSensitivity.HIGH)
+        // Must not fire on a single frame carrying over the pre-switch streak
+        assertFalse(switchPolicy.shouldActivate(0.85f, tSw + 240L))
+        assertTrue(switchPolicy.shouldActivate(0.85f, tSw + 320L))
     }
 
     @Test
     fun invalidatesAcceptedHandoffAcrossDisableAndReenable() {
         val policy = WakeWordActivationPolicy()
+        policy.onListeningStarted(nowMs = 1_000L)
+        val t = warmAndFlush(policy, startMs = 1_000L, frameCount = 30)
 
-        assertTrue(policy.shouldActivate(score = 0.725f, nowMs = 1_000L))
+        assertFalse(policy.shouldActivate(score = 0.82f, nowMs = t + 80L))
+        assertFalse(policy.shouldActivate(score = 0.87f, nowMs = t + 160L))
+        assertTrue(policy.shouldActivate(score = 0.84f, nowMs = t + 240L))
         val staleHandoff = policy.currentHandoffGeneration()
 
         policy.invalidatePendingHandoffs()
-        policy.onListeningStarted(nowMs = 2_000L)
+        policy.onListeningStopped()
+        policy.onListeningStarted(nowMs = 5_000L)
 
         assertFalse(policy.isHandoffCurrent(staleHandoff))
-        assertFalse(policy.shouldActivate(score = 0.725f, nowMs = 11_999L))
-        assertTrue(policy.shouldActivate(score = 0.725f, nowMs = 12_000L))
+        warmAndFlush(policy, startMs = 5_000L, frameCount = WakeWordActivationPolicy.FLUSH_FRAMES_REQUIRED)
+
+        // Still inside 10s rearm interval (< 15_000)
+        assertFalse(policy.shouldActivate(score = 0.86f, nowMs = 14_800L))
+        assertFalse(policy.shouldActivate(score = 0.88f, nowMs = 14_880L))
+        assertFalse(policy.shouldActivate(score = 0.87f, nowMs = 14_960L))
+
+        // After 15_000 + quiet baseline -> allowed again
+        assertFalse(policy.shouldActivate(score = 0.35f, nowMs = 15_000L))
+        assertFalse(policy.shouldActivate(score = 0.83f, nowMs = 15_080L))
+        assertFalse(policy.shouldActivate(score = 0.87f, nowMs = 15_160L))
+        assertTrue(policy.shouldActivate(score = 0.85f, nowMs = 15_240L))
+    }
+
+    @Test
+    fun serverPreferencesPersistsWakeWordSensitivityAndNormalizesUnknownKeys() = runBlocking<Unit> {
+        val dir = createTempDirectory("wake_pref_test").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val dataStore = PreferenceDataStoreFactory.create(
+                scope = scope,
+                produceFile = { File(dir, "server_prefs.preferences_pb") },
+            )
+            val prefs = ServerPreferences(dataStore)
+
+            assertEquals(WakeWordSensitivity.DEFAULT.key, prefs.wakeWordSensitivity.first())
+            prefs.setWakeWordSensitivity("low")
+            assertEquals("low", prefs.wakeWordSensitivity.first())
+            prefs.setWakeWordSensitivity("off")
+            assertEquals("off", prefs.wakeWordSensitivity.first())
+            prefs.setWakeWordSensitivity("HIGH")
+            assertEquals("high", prefs.wakeWordSensitivity.first())
+            prefs.setWakeWordSensitivity("bogus-value")
+            assertEquals(WakeWordSensitivity.DEFAULT.key, prefs.wakeWordSensitivity.first())
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mainActivityAndSettingsWireScoreStreamFlushCooldownAndCleanUiCopy() {
+        val activity = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
+        val settings = File("src/main/java/com/precor/treadmill/ui/components/SettingsSheet.kt").readText()
+        val prefs = File("src/main/java/com/precor/treadmill/data/preferences/ServerPreferences.kt").readText()
+
+        assertTrue(
+            "MainActivity must collect per-frame engine.scores (not single-frame engine.detections)",
+            activity.contains("engine.scores.collect") && !activity.contains("engine.detections.collect"),
+        )
+        assertTrue(
+            "MainActivity must observe persisted wakeWordSensitivity",
+            activity.contains("serverPreferences.wakeWordSensitivity.collect"),
+        )
+        assertTrue(
+            "MainActivity must notify policy when a voice session ends (TTS echo cooldown)",
+            activity.contains("wakeWordActivationPolicy.onVoiceSessionEnded("),
+        )
+        assertTrue(
+            "MainActivity must notify policy when wake listening stops",
+            activity.contains("wakeWordActivationPolicy.onListeningStopped()"),
+        )
+
+        assertTrue(
+            "ServerPreferences must persist wake_word_sensitivity",
+            prefs.contains("stringPreferencesKey(\"wake_word_sensitivity\")"),
+        )
+
+        assertTrue(
+            "SettingsSheet must expose Wake Word Sensitivity control",
+            settings.contains("Wake Word Sensitivity"),
+        )
+        assertTrue(
+            "SettingsSheet must render human-centered preset labels",
+            settings.contains("WakeWordSensitivity.entries"),
+        )
+        // UI feel rule: never leak internal model names or raw thresholds in Settings UI
+        val lowerSettings = settings.lowercase()
+        assertFalse("SettingsSheet must not leak openwakeword name", lowerSettings.contains("openwakeword"))
+        assertFalse("SettingsSheet must not leak onnx model filename", lowerSettings.contains("hey_treddy"))
+        assertFalse("SettingsSheet must not leak melspectrogram", lowerSettings.contains("melspectrogram"))
     }
 }

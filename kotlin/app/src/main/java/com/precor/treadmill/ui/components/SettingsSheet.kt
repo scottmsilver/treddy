@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.precor.treadmill.WakeWordSensitivity
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.preferences.isValidApiKeyFormat
 import com.precor.treadmill.data.preferences.maskApiKey
@@ -226,6 +227,56 @@ fun SettingsSheet(
                         uncheckedThumbColor = colors.text3,
                     ),
                 )
+            }
+
+            if (voiceInputEnabled) {
+                val savedSensitivityKey by serverPreferences.wakeWordSensitivity.collectAsState(
+                    initial = WakeWordSensitivity.DEFAULT.key,
+                )
+                val selectedSensitivity = remember(savedSensitivityKey) {
+                    WakeWordSensitivity.fromKey(savedSensitivityKey)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Wake Word Sensitivity",
+                        color = colors.text,
+                        fontSize = 15.sp,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WakeWordSensitivity.entries.forEach { preset ->
+                            val selected = preset == selectedSensitivity
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) colors.purple else colors.fill)
+                                    .clickable {
+                                        scope.launch {
+                                            serverPreferences.setWakeWordSensitivity(preset.key)
+                                        }
+                                        haptic(context, 25)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    color = if (selected) colors.text else colors.text2,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Row(

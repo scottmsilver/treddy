@@ -1,20 +1,20 @@
-"""Reproducible, strictly permissively-licensed dataset builder for Hey Treddy v2.
+"""Reproducible, strictly end-to-end permissively-licensed dataset builder for Hey Treddy v2.
 
-Every audio/TTS source is verified permissive (Apache 2.0, MIT, CC0, Public Domain, CC BY 4.0)
-with zero NonCommercial (NC) or ShareAlike (SA) dependencies.
+Every audio/TTS voice AND its upstream training base model is individually audited and
+cleared under permissive terms (Apache 2.0, MIT, CC0, Public Domain, CC BY 4.0) with
+zero NonCommercial (NC), zero ShareAlike (SA), zero Blizzard/lessac ancestry, and zero
+undocumented base models.
+
 All generated raw data and extracted features live outside git under --work-dir
-(default: /tmp/hey-treddy-train).
-
-Strict speaker/dataset separation:
-  - Train voices/speakers and LibriSpeech train/validation splits NEVER overlap with eval.
-  - Eval sets (unseen positive speakers, unseen adversarial speakers, 36 repo command clips,
-    and 10.5 h LibriSpeech test-clean + test-other) are strictly held out.
+(default: /tmp/hey-treddy-train), keyed by a SHA256 registry manifest so voice-list
+changes automatically invalidate stale caches.
 """
 
 from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import io
 import json
 import multiprocessing as mp
@@ -44,14 +44,20 @@ from tools.wake_word.acoustics import (
 from tools.wake_word.features import (
     EMBEDDING_WINDOW_FRAMES,
     HOP_SAMPLES,
+    MEL_BINS,
+    MEL_CHUNK_SAMPLES,
+    MEL_CONTEXT_SAMPLES,
+    MEL_FRAMES_PER_HOP,
+    MEL_WINDOW_FRAMES,
     StreamingFeatureExtractor,
 )
 
 # ---------------------------------------------------------------------------
-# Strict Train vs Held-Out Eval Voice Registries (ALL verified permissive!)
+# Strict End-to-End Cleared Train vs Held-Out Eval Voice Registries
+# (Every voice AND its ## Training base model verified permissive!)
 # ---------------------------------------------------------------------------
 
-# Kokoro-82M (hexgrad/Kokoro-82M): Apache 2.0
+# Kokoro-82M (hexgrad/Kokoro-82M): Apache 2.0 (trained from scratch)
 KOKORO_TRAIN_VOICES = [
     ("af_alloy", "en-us"),
     ("af_aoede", "en-us"),
@@ -87,27 +93,37 @@ KOKORO_EVAL_VOICES = [
     ("bm_george", "en-gb"),
 ]
 
-# Piper single-speaker verified permissive voices
+# Piper single-speaker end-to-end cleared voices (zero lessac/bryce ancestry!):
+#   - en_US-joe-medium:      CC0 (OHF-Voice/voice-datasets), base rdh (CC0)
+#   - en_US-sam-medium:      Apache 2.0 (Sam-Accenture), base rdh (CC0)
+#   - en_US-ljspeech-medium: Public Domain (LJ Speech), trained from scratch
+#   - en_US-kristin-medium:  Public Domain (LibriVox), trained from scratch
+#   - en_US-john-medium:     Public Domain (LibriVox), base kristin (PD, from scratch)
+#   - en_GB-alba-medium:     CC BY 4.0 (Edinburgh DataShare 10283/3270), base hifi_tts_92 (CC BY 4.0)
+#   - en_GB-cori-medium:     CC BY 4.0 (NVIDIA Hi-Fi TTS reader 92, OpenSLR 109), base hifi_tts_92 (CC BY 4.0)
 PIPER_SINGLE_TRAIN = [
-    "en_US-joe-medium",       # CC0
-    "en_US-john-medium",      # Public Domain
-    "en_US-ljspeech-medium",  # Public Domain
-    "en_US-kristin-medium",   # Public Domain
-    "en_GB-alba-medium",      # CC BY 4.0
-    "en_US-sam-medium",       # Apache 2.0
+    "en_US-joe-medium",
+    "en_US-sam-medium",
+    "en_US-ljspeech-medium",
+    "en_US-kristin-medium",
+    "en_US-john-medium",
+    "en_GB-alba-medium",
+    "en_GB-cori-medium",
 ]
 
+# Strictly held-out single-speaker Piper voice:
+#   - en_US-norman-medium: Public Domain (LibriVox), trained from scratch (zero shared base with train!)
 PIPER_SINGLE_EVAL = [
-    "en_US-bryce-medium",     # Public Domain
-    "en_US-norman-medium",    # Public Domain
-    "en_GB-cori-medium",      # CC BY 4.0
+    "en_US-norman-medium",
 ]
 
-# Piper multi-speaker verified CC BY 4.0 speaker ID splits (disjoint!)
-LIBRITTS_TRAIN_SPK = list(range(0, 800, 3))[:240]     # 240 speakers from [0..799]
-LIBRITTS_EVAL_SPK = list(range(800, 904, 2))[:48]     # 48 unseen speakers from [800..903]
-VCTK_TRAIN_SPK = list(range(0, 84))                   # 84 speakers from [0..83]
-VCTK_EVAL_SPK = list(range(85, 109))                  # 24 unseen speakers from [85..108]
+# Piper multi-speaker end-to-end cleared CC BY 4.0 voices (base hifi_tts_92 CC BY 4.0):
+#   - en_GB-vctk-medium (109 speakers, CSTR VCTK 0.92, Edinburgh DataShare 10283/3443)
+#   - en_GB-aru-medium  (12 speakers, Univ. of Liverpool ARU Speech Corpus)
+VCTK_TRAIN_SPK = list(range(0, 85))      # 85 speakers [0..84]
+VCTK_EVAL_SPK = list(range(85, 109))     # 24 unseen speakers [85..108]
+ARU_TRAIN_SPK = list(range(0, 8))        # 8 speakers [0..7]
+ARU_EVAL_SPK = list(range(8, 12))        # 4 unseen speakers [8..11]
 
 # ---------------------------------------------------------------------------
 # Phrases
@@ -121,7 +137,6 @@ POSITIVE_PHRASES = [
     "Hey... Treddy",
 ]
 
-# Continuation tails spliced after "Hey Treddy" for same-breath command robustness
 CONTINUATION_TAILS = [
     "set speed to three",
     "set speed to five",
@@ -141,9 +156,8 @@ CONTINUATION_TAILS = [
     "flatten the incline",
 ]
 
-# Adversarial phonetic near-misses & conversational hard negatives
 ADVERSARIAL_PHRASES = [
-    # Direct 1-phoneme minimal pairs (highest priority!)
+    # Direct 1-phoneme minimal pairs & "-ay tr-" phonetic neighbors
     "hey ready",
     "hey, ready",
     "hey teddy",
@@ -165,6 +179,22 @@ ADVERSARIAL_PHRASES = [
     "hey hetty",
     "hey neddy",
     "hey steady",
+    "hey training",
+    "hey trainer",
+    "hey trading",
+    "okay training",
+    "okay treadmill",
+    "okay ready",
+    "day trading",
+    "stay training",
+    "great training",
+    "today training",
+    "training run",
+    "five k training",
+    "ten k training",
+    "training program",
+    "personal trainer",
+    "say ready",
     # Other wake words & "hey ..." openers
     "hey siri",
     "hey google",
@@ -232,8 +262,64 @@ ADVERSARIAL_PHRASES = [
 ]
 
 
+def registry_cache_key() -> str:
+    """Deterministic hash of the cleared voice & phrase registry to auto-invalidate stale TTS caches."""
+    payload = json.dumps(
+        {
+            "version": 3,
+            "kokoro_train": KOKORO_TRAIN_VOICES,
+            "kokoro_eval": KOKORO_EVAL_VOICES,
+            "kokoro_blends": True,
+            "piper_single_train": PIPER_SINGLE_TRAIN,
+            "piper_single_eval": PIPER_SINGLE_EVAL,
+            "vctk_train": VCTK_TRAIN_SPK,
+            "vctk_eval": VCTK_EVAL_SPK,
+            "aru_train": ARU_TRAIN_SPK,
+            "aru_eval": ARU_EVAL_SPK,
+            "pos_phrases": POSITIVE_PHRASES,
+            "adv_phrases": ADVERSARIAL_PHRASES,
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _ensure_cache_manifest(work_dir: Path) -> None:
+    """Auto-invalidate TTS/eval caches whenever the voice/phrase registry changes (preserving real-speech streams)."""
+    key = registry_cache_key()
+    manifest_path = work_dir / "cache_manifest.json"
+    if manifest_path.exists():
+        try:
+            old = json.loads(manifest_path.read_text())
+            if old.get("registry_key") == key:
+                return
+        except Exception:
+            pass
+    print(f"Registry cache key changed -> clearing stale TTS raw/window/eval caches (key={key})")
+    for sub in ("raw", "eval"):
+        d = work_dir / sub
+        if d.exists():
+            for p in d.glob("*"):
+                if p.is_file():
+                    p.unlink()
+        d.mkdir(parents=True, exist_ok=True)
+    feat_dir = work_dir / "features"
+    feat_dir.mkdir(parents=True, exist_ok=True)
+    for fname in (
+        "train_pos_windows.npy",
+        "dev_pos_windows.npy",
+        "train_prefix_neg_windows.npy",
+        "train_adv_windows.npy",
+        "dev_adv_windows.npy",
+    ):
+        p = feat_dir / fname
+        if p.exists():
+            p.unlink()
+    manifest_path.write_text(json.dumps({"registry_key": key}, indent=2))
+
+
 # ---------------------------------------------------------------------------
-# Worker helpers (each worker initializes its own ONNX sessions cleanly)
+# Worker helpers
 # ---------------------------------------------------------------------------
 
 def _force_single_thread_ort() -> None:
@@ -249,8 +335,8 @@ def _force_single_thread_ort() -> None:
             sess_options = ort.SessionOptions()
         sess_options.intra_op_num_threads = 1
         sess_options.inter_op_num_threads = 1
-        if providers is None:
-            providers = ["CPUExecutionProvider"]
+        # Unconditionally pin TTS worker processes to CPU so 16 workers never fight over GPU VRAM
+        providers = ["CPUExecutionProvider"]
         return _orig_init(self, path_or_bytes, sess_options=sess_options, providers=providers, **kwargs)
 
     ort.InferenceSession.__init__ = _patched_init
@@ -258,7 +344,6 @@ def _force_single_thread_ort() -> None:
 
 
 def _synth_kokoro_batch(args: tuple[str, list[tuple[str, str]], list[str], list[float], int]) -> list[tuple[str, np.ndarray]]:
-    """Synthesize (tag, float32_16k) clips for a subset of Kokoro voices."""
     work_dir, voices, phrases, speeds, seed = args
     _force_single_thread_ort()
     from kokoro_onnx import Kokoro
@@ -275,7 +360,7 @@ def _synth_kokoro_batch(args: tuple[str, list[tuple[str, str]], list[str], list[
                     samples, sr = k.create(phrase, voice=voice, speed=max(0.7, spd + jitter), lang=lang)
                     wav = resample_to_16k(samples, sr)
                     wav = trim_silence(wav, thresh_db=-38.0, pad_samples=640)
-                    if wav.size >= 3200:  # >= 0.2 s
+                    if wav.size >= 3200:
                         results.append((f"kokoro:{voice}:{phrase}", wav.astype(np.float32)))
                 except Exception:
                     continue
@@ -285,7 +370,6 @@ def _synth_kokoro_batch(args: tuple[str, list[tuple[str, str]], list[str], list[
 def _synth_piper_multi_batch(
     args: tuple[str, str, list[int], list[str], list[float], int]
 ) -> list[tuple[str, np.ndarray]]:
-    """Synthesize (tag, float32_16k) clips for a multi-speaker Piper model."""
     work_dir, model_name, speaker_ids, phrases, length_scales, seed = args
     _force_single_thread_ort()
     from piper_tts.config import SynthesisConfig
@@ -318,7 +402,6 @@ def _synth_piper_multi_batch(
 def _synth_piper_single_batch(
     args: tuple[str, list[str], list[str], list[float], int]
 ) -> list[tuple[str, np.ndarray]]:
-    """Synthesize (tag, float32_16k) clips for single-speaker Piper models."""
     work_dir, model_names, phrases, length_scales, seed = args
     _force_single_thread_ort()
     from piper_tts.config import SynthesisConfig
@@ -348,7 +431,7 @@ def _synth_piper_single_batch(
 
 
 def _save_clips_npz(path: Path, clips: list[tuple[str, np.ndarray]]) -> None:
-    """Save variable-length float32 clips compactly as int16 + offsets in .npz."""
+    """Save variable-length clips compactly as int16 + offsets + UTF-8 tags (no pickle)."""
     offsets = np.zeros(len(clips) + 1, dtype=np.int64)
     chunks = []
     tags = []
@@ -356,111 +439,216 @@ def _save_clips_npz(path: Path, clips: list[tuple[str, np.ndarray]]) -> None:
         i16 = float_to_int16(wav)
         chunks.append(i16)
         offsets[i + 1] = offsets[i] + i16.size
-        tags.append(tag)
+        tags.append(str(tag))
     flat = np.concatenate(chunks) if chunks else np.empty(0, dtype=np.int16)
-    np.savez(path, pcm=flat, offsets=offsets, tags=np.array(tags, dtype=object))
+    np.savez(path, pcm=flat, offsets=offsets, tags=np.array(tags, dtype=str))
 
 
 def load_clips_npz(path: Path) -> tuple[list[str], list[np.ndarray]]:
-    d = np.load(path, allow_pickle=True)
+    d = np.load(path, allow_pickle=False)
     pcm = d["pcm"]
     offsets = d["offsets"]
-    tags = d["tags"].tolist()
+    tags = [str(t) for t in d["tags"].tolist()]
     clips = [pcm[offsets[i] : offsets[i + 1]].astype(np.float32) / 32767.0 for i in range(len(tags))]
     return tags, clips
 
 
+def _speaker_key_from_tag(tag: str) -> str:
+    """Extract canonical speaker identifier from clip tag (e.g. 'kokoro:af_heart' or 'piper:en_GB-vctk-medium:s12')."""
+    parts = tag.split(":")
+    if len(parts) >= 3 and parts[0] == "piper" and parts[2].startswith("s"):
+        return f"{parts[0]}:{parts[1]}:{parts[2]}"
+    return ":".join(parts[:2])
+
+
+def _split_train_dev_by_speaker(clips: list[tuple[str, np.ndarray]], dev_frac: float = 0.10, seed: int = 123) -> tuple[list[tuple[str, np.ndarray]], list[tuple[str, np.ndarray]]]:
+    """Split raw clips strictly by speaker identity before augmentation/windowing (zero frame leakage!)."""
+    speakers = sorted({_speaker_key_from_tag(tag) for tag, _ in clips})
+    rng = np.random.default_rng(seed)
+    perm = rng.permutation(len(speakers))
+    n_dev = max(2, int(round(len(speakers) * dev_frac)))
+    dev_spks = {speakers[i] for i in perm[:n_dev]}
+    tr = [(t, w) for t, w in clips if _speaker_key_from_tag(t) not in dev_spks]
+    dv = [(t, w) for t, w in clips if _speaker_key_from_tag(t) in dev_spks]
+    return tr, dv
+
+
+def _save_streams_npz(path: Path, streams: list[np.ndarray]) -> None:
+    """Save variable-length (T_i, 96) float16 embedding streams with exact chunk boundaries (no pickle)."""
+    valid = [s.astype(np.float16) for s in streams if s.shape[0] >= EMBEDDING_WINDOW_FRAMES]
+    offsets = np.zeros(len(valid) + 1, dtype=np.int64)
+    for i, s in enumerate(valid):
+        offsets[i + 1] = offsets[i] + s.shape[0]
+    flat = np.concatenate(valid, axis=0) if valid else np.empty((0, 96), dtype=np.float16)
+    np.savez(path, embs=flat, offsets=offsets)
+
+
+def load_streams_npz(path: Path) -> list[np.ndarray]:
+    d = np.load(path, allow_pickle=False)
+    flat = d["embs"]
+    offsets = d["offsets"]
+    return [flat[offsets[i] : offsets[i + 1]] for i in range(offsets.size - 1)]
+
+
 # ---------------------------------------------------------------------------
-# Stage 1: Synthesize Raw TTS Pools (Train & Strictly Held-Out Eval)
+# Stage 1: Synthesize Raw TTS Pools (End-to-End Cleared Voices Only!)
 # ---------------------------------------------------------------------------
+
+def _synth_kokoro_blend_batch(
+    args: tuple[str, list[tuple[str, str, float, str]], list[str], list[float], int]
+) -> list[tuple[str, np.ndarray]]:
+    """Synthesize diverse Apache-2.0 speakers by blending pairs of KOKORO_TRAIN_VOICES style vectors."""
+    work_dir, blends, phrases, speeds, seed = args
+    _force_single_thread_ort()
+    from kokoro_onnx import Kokoro
+
+    kokoro_dir = Path(work_dir) / "voices" / "kokoro"
+    k = Kokoro(str(kokoro_dir / "kokoro-v1.0.onnx"), str(kokoro_dir / "voices-v1.0.bin"))
+    rng = np.random.default_rng(seed)
+    results: list[tuple[str, np.ndarray]] = []
+    for va, vb, alpha, lang in blends:
+        style = (alpha * k.get_voice_style(va) + (1.0 - alpha) * k.get_voice_style(vb)).astype(np.float32)
+        tag_spk = f"kokoro_blend:{va}+{vb}+{int(round(alpha*100))}"
+        for phrase in phrases:
+            for spd in speeds:
+                try:
+                    jitter = float(rng.uniform(-0.03, 0.03))
+                    samples, sr = k.create(phrase, voice=style, speed=max(0.75, spd + jitter), lang=lang)
+                    wav = resample_to_16k(samples, sr)
+                    wav = trim_silence(wav, thresh_db=-38.0, pad_samples=640)
+                    if wav.size >= 3200:
+                        results.append((f"{tag_spk}:{phrase}", wav.astype(np.float32)))
+                except Exception:
+                    continue
+    return results
+
+
+def _run_synth_tasks(tasks: list[tuple[str, tuple]], workers: int) -> list[tuple[str, np.ndarray]]:
+    fn_map = {
+        "kokoro": _synth_kokoro_batch,
+        "kokoro_blend": _synth_kokoro_blend_batch,
+        "piper_multi": _synth_piper_multi_batch,
+        "piper_single": _synth_piper_single_batch,
+    }
+    all_clips: list[tuple[str, np.ndarray]] = []
+    with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:
+        futs = [ex.submit(fn_map[kind], arg) for kind, arg in tasks]
+        for fut in as_completed(futs):
+            all_clips.extend(fut.result())
+    return all_clips
+
 
 def build_raw_tts_pools(work_dir: Path, workers: int) -> None:
     raw_dir = work_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
-
     t0 = time.time()
-    print("[1/4] Synthesizing raw TTS pools (train + strictly held-out eval)...")
+    print("[1/4] Synthesizing end-to-end cleared raw TTS pools (train, speaker-split dev, & held-out eval)...")
 
-    # --- Train Positives ---
+    # --- Train + Leak-Free Speaker-Split Dev Positives ---
     pos_train_path = raw_dir / "train_pos_clips.npz"
-    if not pos_train_path.exists():
+    pos_dev_path = raw_dir / "dev_pos_clips.npz"
+    if not (pos_train_path.exists() and pos_dev_path.exists()):
         tasks = []
-        # Kokoro train voices (22 voices x 3 phrases x 2 speeds = 132 clips, 1-2 voices/task for max parallelism)
-        for idx in range(0, len(KOKORO_TRAIN_VOICES), 2):
-            tasks.append(("kokoro", (str(work_dir), KOKORO_TRAIN_VOICES[idx : idx + 2], POSITIVE_PHRASES[:3], [0.92, 1.08], 100 + idx)))
-        # Piper LibriTTS-R train speakers (240 speakers x 3 phrases x 2 speeds = 1440 clips)
-        for idx in range(0, len(LIBRITTS_TRAIN_SPK), 30):
-            tasks.append(("piper_multi", (str(work_dir), "en_US-libritts_r-medium", LIBRITTS_TRAIN_SPK[idx : idx + 30], POSITIVE_PHRASES[:3], [0.90, 1.08], 200 + idx)))
-        # Piper VCTK train speakers (84 speakers x 3 phrases x 2 speeds = 504 clips)
-        for idx in range(0, len(VCTK_TRAIN_SPK), 21):
-            tasks.append(("piper_multi", (str(work_dir), "en_GB-vctk-medium", VCTK_TRAIN_SPK[idx : idx + 21], POSITIVE_PHRASES[:3], [0.92, 1.08], 300 + idx)))
-        # Piper single-speaker train (6 voices x 5 phrases x 4 speeds = 120 clips)
-        tasks.append(("piper_single", (str(work_dir), PIPER_SINGLE_TRAIN, POSITIVE_PHRASES, [0.85, 0.95, 1.05, 1.18], 400)))
+        # Kokoro train voices (22 voices x 5 phrases x 3 speeds = 330 clips)
+        for idx, v in enumerate(KOKORO_TRAIN_VOICES):
+            tasks.append(("kokoro", (str(work_dir), [v], POSITIVE_PHRASES, [0.88, 1.00, 1.14], 100 + idx)))
+        # Kokoro train-only style blends: 96 diverse synthetic US+GB speakers strictly from KOKORO_TRAIN_VOICES!
+        us_tr = [v for v, l in KOKORO_TRAIN_VOICES if l == "en-us"]
+        gb_tr = [v for v, l in KOKORO_TRAIN_VOICES if l == "en-gb"]
+        rng_b = np.random.default_rng(777)
+        blends: list[tuple[str, str, float, str]] = []
+        for _ in range(78):
+            a, b = rng_b.choice(len(us_tr), size=2, replace=False)
+            blends.append((us_tr[int(a)], us_tr[int(b)], float(rng_b.uniform(0.25, 0.75)), "en-us"))
+        for _ in range(18):
+            a, b = rng_b.choice(len(gb_tr), size=2, replace=False)
+            blends.append((gb_tr[int(a)], gb_tr[int(b)], float(rng_b.uniform(0.25, 0.75)), "en-gb"))
+        for idx in range(0, len(blends), 6):
+            tasks.append(("kokoro_blend", (str(work_dir), blends[idx : idx + 6], POSITIVE_PHRASES[:3], [0.95, 1.05], 150 + idx)))
+        # Piper VCTK train speakers (85 speakers x 4 phrases x 2 speeds = 680 clips)
+        for idx in range(0, len(VCTK_TRAIN_SPK), 17):
+            tasks.append(("piper_multi", (str(work_dir), "en_GB-vctk-medium", VCTK_TRAIN_SPK[idx : idx + 17], POSITIVE_PHRASES[:4], [0.90, 1.10], 200 + idx)))
+        # Piper ARU train speakers (8 speakers x 4 phrases x 2 speeds = 64 clips)
+        tasks.append(("piper_multi", (str(work_dir), "en_GB-aru-medium", ARU_TRAIN_SPK, POSITIVE_PHRASES[:4], [0.90, 1.10], 280)))
+        # Piper single-speaker cleared train voices (7 voices x 5 phrases x 5 speeds = 175 clips)
+        for idx, m in enumerate(PIPER_SINGLE_TRAIN):
+            tasks.append(("piper_single", (str(work_dir), [m], POSITIVE_PHRASES, [0.84, 0.92, 1.00, 1.08, 1.18], 300 + idx)))
 
         clips = _run_synth_tasks(tasks, workers)
-        _save_clips_npz(pos_train_path, clips)
-        print(f"  Saved {len(clips)} raw train positive clips -> {pos_train_path} ({time.time()-t0:.1f}s)")
+        # Keep blended voices in train only so dev speakers never share a blended parent with train!
+        base_clips = [(t, w) for t, w in clips if not t.startswith("kokoro_blend:")]
+        blend_clips = [(t, w) for t, w in clips if t.startswith("kokoro_blend:")]
+        tr_base, dv_clips = _split_train_dev_by_speaker(base_clips, dev_frac=0.10, seed=101)
+        dev_spks = {_speaker_key_from_tag(t) for t, _ in dv_clips}
+        # Exclude any blend that references a dev speaker so train/dev stays 100% speaker-disjoint
+        clean_blends = [
+            (t, w) for t, w in blend_clips
+            if not any(f"kokoro:{p}" in dev_spks for p in t.split(":")[1].split("+")[:2])
+        ]
+        tr_clips = tr_base + clean_blends
+        _save_clips_npz(pos_train_path, tr_clips)
+        _save_clips_npz(pos_dev_path, dv_clips)
+        print(f"  Saved raw positives: train={len(tr_clips)} (incl. {len(clean_blends)} Kokoro blends), speaker-disjoint dev={len(dv_clips)} ({time.time()-t0:.1f}s)")
     else:
-        print(f"  Cached: {pos_train_path}")
+        print(f"  Cached: {pos_train_path} & {pos_dev_path}")
 
-    # --- Train Continuation Tails (for same-breath splicing) ---
+    # --- Train Continuation Tails (same-breath splicing) ---
     tails_path = raw_dir / "train_continuation_tails.npz"
     if not tails_path.exists():
         tasks = [
             ("kokoro", (str(work_dir), KOKORO_TRAIN_VOICES[0:4], CONTINUATION_TAILS[:8], [1.0], 500)),
             ("kokoro", (str(work_dir), KOKORO_TRAIN_VOICES[4:8], CONTINUATION_TAILS[8:], [1.0], 501)),
-            ("piper_multi", (str(work_dir), "en_US-libritts_r-medium", LIBRITTS_TRAIN_SPK[:30], CONTINUATION_TAILS[:8], [1.0], 502)),
+            ("piper_multi", (str(work_dir), "en_GB-vctk-medium", VCTK_TRAIN_SPK[:20], CONTINUATION_TAILS[:8], [1.0], 502)),
             ("piper_single", (str(work_dir), PIPER_SINGLE_TRAIN, CONTINUATION_TAILS, [1.0], 503)),
         ]
         clips = _run_synth_tasks(tasks, workers)
         _save_clips_npz(tails_path, clips)
-        print(f"  Saved {len(clips)} raw continuation tails -> {tails_path} ({time.time()-t0:.1f}s)")
+        print(f"  Saved {len(clips)} raw continuation tails ({time.time()-t0:.1f}s)")
     else:
         print(f"  Cached: {tails_path}")
 
-    # --- Train Adversarial Hard Negatives ---
+    # --- Train + Leak-Free Speaker-Split Dev Adversarial Hard Negatives ---
     adv_train_path = raw_dir / "train_adv_clips.npz"
-    if not adv_train_path.exists():
+    adv_dev_path = raw_dir / "dev_adv_clips.npz"
+    if not (adv_train_path.exists() and adv_dev_path.exists()):
         tasks = []
-        # Kokoro train voices: every voice gets 16 rotating adversarial phrases (covering all 80+ phrases, 352 clips total)
+        # Kokoro train voices: 22 voices x 18 rotating adversarial phrases = 396 clips
         for idx, v in enumerate(KOKORO_TRAIN_VOICES):
-            ph = [ADVERSARIAL_PHRASES[(idx * 5 + j) % len(ADVERSARIAL_PHRASES)] for j in range(16)]
+            ph = [ADVERSARIAL_PHRASES[(idx * 5 + j) % len(ADVERSARIAL_PHRASES)] for j in range(18)]
             tasks.append(("kokoro", (str(work_dir), [v], ph, [1.0], 600 + idx)))
-        # Piper LibriTTS-R train speakers: 120 speakers x 16 rotating phrases = 1920 clips
-        for b in range(8):
-            spks = LIBRITTS_TRAIN_SPK[b * 15 : (b + 1) * 15]
-            ph = [ADVERSARIAL_PHRASES[(b * 10 + j) % len(ADVERSARIAL_PHRASES)] for j in range(16)]
-            tasks.append(("piper_multi", (str(work_dir), "en_US-libritts_r-medium", spks, ph, [1.0], 700 + b)))
-        # Piper VCTK train speakers: 48 speakers x 16 rotating phrases = 768 clips
-        for b in range(4):
-            spks = VCTK_TRAIN_SPK[b * 12 : (b + 1) * 12]
-            ph = [ADVERSARIAL_PHRASES[(b * 12 + j) % len(ADVERSARIAL_PHRASES)] for j in range(16)]
-            tasks.append(("piper_multi", (str(work_dir), "en_GB-vctk-medium", spks, ph, [1.0], 750 + b)))
-        # Piper single-speaker train: 6 voices x ALL adversarial phrases = ~480 clips
+        # Piper VCTK train speakers: 85 speakers x 18 rotating phrases = 1,530 clips
+        for b in range(5):
+            spks = VCTK_TRAIN_SPK[b * 17 : (b + 1) * 17]
+            ph = [ADVERSARIAL_PHRASES[(b * 14 + j) % len(ADVERSARIAL_PHRASES)] for j in range(18)]
+            tasks.append(("piper_multi", (str(work_dir), "en_GB-vctk-medium", spks, ph, [1.0], 700 + b)))
+        # Piper ARU train speakers: 8 speakers x 24 phrases = 192 clips
+        tasks.append(("piper_multi", (str(work_dir), "en_GB-aru-medium", ARU_TRAIN_SPK, ADVERSARIAL_PHRASES[:24], [1.0], 740)))
+        # Piper single-speaker cleared train voices: 7 voices x ALL adversarial phrases = ~574 clips
         for idx, m in enumerate(PIPER_SINGLE_TRAIN):
-            tasks.append(("piper_single", (str(work_dir), [m], ADVERSARIAL_PHRASES, [1.0], 780 + idx)))
+            tasks.append(("piper_single", (str(work_dir), [m], ADVERSARIAL_PHRASES, [1.0], 760 + idx)))
 
         clips = _run_synth_tasks(tasks, workers)
-        _save_clips_npz(adv_train_path, clips)
-        print(f"  Saved {len(clips)} raw train adversarial clips -> {adv_train_path} ({time.time()-t0:.1f}s)")
+        tr_clips, dv_clips = _split_train_dev_by_speaker(clips, dev_frac=0.10, seed=101)
+        _save_clips_npz(adv_train_path, tr_clips)
+        _save_clips_npz(adv_dev_path, dv_clips)
+        print(f"  Saved raw adversarial negs: train={len(tr_clips)}, speaker-disjoint dev={len(dv_clips)} ({time.time()-t0:.1f}s)")
     else:
-        print(f"  Cached: {adv_train_path}")
+        print(f"  Cached: {adv_train_path} & {adv_dev_path}")
 
-    # --- STRICTLY HELD-OUT Eval Positives (UNSEEN speakers ONLY!) ---
+    # --- STRICTLY HELD-OUT Eval Positives (35 UNSEEN speakers ONLY!) ---
     pos_eval_path = raw_dir / "eval_pos_clips.npz"
     if not pos_eval_path.exists():
         tasks = [
-            ("kokoro", (str(work_dir), KOKORO_EVAL_VOICES[0:2], POSITIVE_PHRASES[:3], [0.92, 1.08], 800)),
-            ("kokoro", (str(work_dir), KOKORO_EVAL_VOICES[2:4], POSITIVE_PHRASES[:3], [0.92, 1.08], 801)),
-            ("kokoro", (str(work_dir), KOKORO_EVAL_VOICES[4:6], POSITIVE_PHRASES[:3], [0.92, 1.08], 802)),
-            ("piper_multi", (str(work_dir), "en_US-libritts_r-medium", LIBRITTS_EVAL_SPK[:24], POSITIVE_PHRASES[:2], [0.95, 1.05], 803)),
-            ("piper_multi", (str(work_dir), "en_US-libritts_r-medium", LIBRITTS_EVAL_SPK[24:], POSITIVE_PHRASES[:2], [0.95, 1.05], 804)),
-            ("piper_multi", (str(work_dir), "en_GB-vctk-medium", VCTK_EVAL_SPK, POSITIVE_PHRASES[:2], [1.0], 805)),
-            ("piper_single", (str(work_dir), PIPER_SINGLE_EVAL, POSITIVE_PHRASES[:3], [0.90, 1.0, 1.10], 806)),
+            ("kokoro", (str(work_dir), KOKORO_EVAL_VOICES[0:2], POSITIVE_PHRASES[:4], [0.90, 1.00, 1.12], 800)),
+            ("kokoro", (str(work_dir), KOKORO_EVAL_VOICES[2:4], POSITIVE_PHRASES[:4], [0.90, 1.00, 1.12], 801)),
+            ("kokoro", (str(work_dir), KOKORO_EVAL_VOICES[4:6], POSITIVE_PHRASES[:4], [0.90, 1.00, 1.12], 802)),
+            ("piper_multi", (str(work_dir), "en_GB-vctk-medium", VCTK_EVAL_SPK, POSITIVE_PHRASES[:3], [0.92, 1.08], 803)),
+            ("piper_multi", (str(work_dir), "en_GB-aru-medium", ARU_EVAL_SPK, POSITIVE_PHRASES[:3], [0.92, 1.08], 804)),
+            ("piper_single", (str(work_dir), PIPER_SINGLE_EVAL, POSITIVE_PHRASES[:4], [0.88, 1.00, 1.12], 805)),
         ]
         clips = _run_synth_tasks(tasks, workers)
         _save_clips_npz(pos_eval_path, clips)
-        print(f"  Saved {len(clips)} STRICTLY HELD-OUT eval positive clips -> {pos_eval_path} ({time.time()-t0:.1f}s)")
+        print(f"  Saved {len(clips)} STRICTLY HELD-OUT eval positive clips ({time.time()-t0:.1f}s)")
     else:
         print(f"  Cached: {pos_eval_path}")
 
@@ -478,54 +666,38 @@ def build_raw_tts_pools(work_dir: Path, workers: int) -> None:
         tasks = [
             ("kokoro", (str(work_dir), KOKORO_EVAL_VOICES[0:3], sb_phrases[:4], [1.0], 850)),
             ("kokoro", (str(work_dir), KOKORO_EVAL_VOICES[3:6], sb_phrases[2:], [1.0], 851)),
-            ("piper_multi", (str(work_dir), "en_US-libritts_r-medium", LIBRITTS_EVAL_SPK[:20], sb_phrases[:4], [1.0], 852)),
-            ("piper_single", (str(work_dir), PIPER_SINGLE_EVAL, sb_phrases, [1.0], 853)),
+            ("piper_multi", (str(work_dir), "en_GB-vctk-medium", VCTK_EVAL_SPK[:12], sb_phrases[:4], [1.0], 852)),
+            ("piper_multi", (str(work_dir), "en_GB-aru-medium", ARU_EVAL_SPK, sb_phrases[:4], [1.0], 853)),
+            ("piper_single", (str(work_dir), PIPER_SINGLE_EVAL, sb_phrases, [1.0], 854)),
         ]
         clips = _run_synth_tasks(tasks, workers)
         _save_clips_npz(pos_sb_eval_path, clips)
-        print(f"  Saved {len(clips)} STRICTLY HELD-OUT same-breath eval positive clips -> {pos_sb_eval_path} ({time.time()-t0:.1f}s)")
+        print(f"  Saved {len(clips)} STRICTLY HELD-OUT same-breath eval positive clips ({time.time()-t0:.1f}s)")
     else:
         print(f"  Cached: {pos_sb_eval_path}")
 
     # --- STRICTLY HELD-OUT Eval Adversarial Near-Misses (UNSEEN speakers ONLY!) ---
     adv_eval_path = raw_dir / "eval_adv_clips.npz"
     if not adv_eval_path.exists():
-        eval_adv_phrases = ADVERSARIAL_PHRASES[:55]  # All core minimal pairs & conversational near-misses
+        eval_adv_phrases = ADVERSARIAL_PHRASES[:55]
         tasks = []
         for idx, v in enumerate(KOKORO_EVAL_VOICES):
             tasks.append(("kokoro", (str(work_dir), [v], eval_adv_phrases[:22], [1.0], 900 + idx)))
-        tasks.append(("piper_multi", (str(work_dir), "en_US-libritts_r-medium", LIBRITTS_EVAL_SPK[:16], eval_adv_phrases[:22], [1.0], 910)))
-        tasks.append(("piper_multi", (str(work_dir), "en_GB-vctk-medium", VCTK_EVAL_SPK[:10], eval_adv_phrases[:22], [1.0], 911)))
+        tasks.append(("piper_multi", (str(work_dir), "en_GB-vctk-medium", VCTK_EVAL_SPK[:16], eval_adv_phrases[:26], [1.0], 910)))
+        tasks.append(("piper_multi", (str(work_dir), "en_GB-aru-medium", ARU_EVAL_SPK, eval_adv_phrases[:26], [1.0], 911)))
         tasks.append(("piper_single", (str(work_dir), PIPER_SINGLE_EVAL, eval_adv_phrases, [1.0], 912)))
         clips = _run_synth_tasks(tasks, workers)
         _save_clips_npz(adv_eval_path, clips)
-        print(f"  Saved {len(clips)} STRICTLY HELD-OUT eval adversarial clips -> {adv_eval_path} ({time.time()-t0:.1f}s)")
+        print(f"  Saved {len(clips)} STRICTLY HELD-OUT eval adversarial clips ({time.time()-t0:.1f}s)")
     else:
         print(f"  Cached: {adv_eval_path}")
 
 
-def _run_synth_tasks(tasks: list[tuple[str, tuple]], workers: int) -> list[tuple[str, np.ndarray]]:
-    fn_map = {
-        "kokoro": _synth_kokoro_batch,
-        "piper_multi": _synth_piper_multi_batch,
-        "piper_single": _synth_piper_single_batch,
-    }
-    all_clips: list[tuple[str, np.ndarray]] = []
-    with ProcessPoolExecutor(max_workers=workers) as ex:
-        futs = [ex.submit(fn_map[kind], arg) for kind, arg in tasks]
-        for fut in as_completed(futs):
-            all_clips.extend(fut.result())
-    return all_clips
-
-
 # ---------------------------------------------------------------------------
-# Stage 2: Extract Streaming Embeddings for Real Speech Corpora (CPU mel -> GPU emb)
+# Stage 2: Real Human Speech Corpora (CPU mel -> GPU emb, exact stream boundaries!)
 # ---------------------------------------------------------------------------
 
 def _mel_from_pcm_cpu(ext: StreamingFeatureExtractor, pcm_int16: np.ndarray, pad_end: bool = False) -> np.ndarray:
-    """Fast CPU-only streaming melspectrogram -> compact (n_hops*8, 32) float32 array."""
-    from tools.wake_word.features import MEL_BINS, MEL_CHUNK_SAMPLES, MEL_CONTEXT_SAMPLES, MEL_FRAMES_PER_HOP
-
     pcm = np.asarray(pcm_int16, dtype=np.int16)
     if pcm.size == 0:
         return np.empty((0, MEL_BINS), dtype=np.float32)
@@ -549,9 +721,6 @@ def _mel_from_pcm_cpu(ext: StreamingFeatureExtractor, pcm_int16: np.ndarray, pad
 
 
 def _embed_mel_streams_gpu(gpu_ext: StreamingFeatureExtractor, mel_streams: list[np.ndarray]) -> list[np.ndarray]:
-    """Batch-run embedding_model.onnx on GPU over a list of (n_hops*8, 32) mel streams."""
-    from tools.wake_word.features import MEL_FRAMES_PER_HOP, MEL_WINDOW_FRAMES
-
     sil_prefix = np.tile(gpu_ext.silence_mel_frame[None, :], (MEL_WINDOW_FRAMES - MEL_FRAMES_PER_HOP, 1))
     all_wins: list[np.ndarray] = []
     lengths: list[int] = []
@@ -582,7 +751,6 @@ def _embed_mel_streams_gpu(gpu_ext: StreamingFeatureExtractor, mel_streams: list
 
 
 def _extract_parquet_mels_worker(args: tuple[list[tuple[str, int, int]], str, bool, int]) -> tuple[list[np.ndarray], float, int]:
-    """Decode & augment parquet rows into compact float16 mel streams on CPU."""
     shards, assets_dir, add_treadmill_noise, seed = args
     ext = StreamingFeatureExtractor(assets_dir=assets_dir, intra_threads=1, use_cuda=False)
     rng = np.random.default_rng(seed)
@@ -642,13 +810,10 @@ def _extract_parquet_mels_worker(args: tuple[list[tuple[str, int, int]], str, bo
     return mel_streams, total_samples / SAMPLE_RATE / 3600.0, utt_count
 
 
-def _shard_parquets(parquet_files: list[str], n_shards: int, max_rows_per_file: int = 0) -> list[list[tuple[str, int, int]]]:
-    """Split rows across parquet files into n_shards balanced worker assignments."""
+def _shard_parquets(parquet_files: list[str], n_shards: int) -> list[list[tuple[str, int, int]]]:
     slices: list[tuple[str, int, int]] = []
     for pf in parquet_files:
         n_rows = pq.read_metadata(pf).num_rows
-        if max_rows_per_file > 0:
-            n_rows = min(n_rows, max_rows_per_file)
         chunks = max(1, (n_shards + len(parquet_files) - 1) // len(parquet_files))
         step = max(1, (n_rows + chunks - 1) // chunks)
         for s in range(0, n_rows, step):
@@ -661,16 +826,16 @@ def _shard_parquets(parquet_files: list[str], n_shards: int, max_rows_per_file: 
     return buckets
 
 
-def _run_sharded_extract(
+def _run_sharded_extract_streams(
     parquet_files: list[str],
     assets_dir: Path,
     gpu_ext: StreamingFeatureExtractor,
     workers: int,
     add_treadmill_noise: bool,
     seed_base: int,
-) -> tuple[np.ndarray, float, int]:
+) -> tuple[list[np.ndarray], float, int]:
     buckets = _shard_parquets(parquet_files, workers)
-    parts: list[np.ndarray] = []
+    streams_out: list[np.ndarray] = []
     hrs, utts = 0.0, 0
     with ProcessPoolExecutor(max_workers=len(buckets), mp_context=mp.get_context("spawn")) as ex:
         futs = [
@@ -682,13 +847,11 @@ def _run_sharded_extract(
             hrs += h
             utts += u
             if mel_streams:
-                # Immediately embed on GPU & free mel memory
                 embs_list = _embed_mel_streams_gpu(gpu_ext, mel_streams)
                 for e in embs_list:
                     if e.shape[0] >= EMBEDDING_WINDOW_FRAMES:
-                        parts.append(e.astype(np.float16))
-    embs = np.concatenate(parts, axis=0) if parts else np.empty((0, 96), dtype=np.float16)
-    return embs, hrs, utts
+                        streams_out.append(e.astype(np.float16))
+    return streams_out, hrs, utts
 
 
 def build_real_speech_negatives(work_dir: Path, assets_dir: Path, gpu_ext: StreamingFeatureExtractor, workers: int) -> None:
@@ -697,11 +860,11 @@ def build_real_speech_negatives(work_dir: Path, assets_dir: Path, gpu_ext: Strea
     ls_root = work_dir / "datasets" / "librispeech_hf"
     sc_root = work_dir / "datasets" / "speech_commands_hf"
 
-    print(f"[2/4] Extracting streaming embeddings for real human speech corpora (GPU={gpu_ext.use_cuda})...")
+    print(f"[2/4] Extracting boundary-preserved streaming embeddings for real human speech corpora (GPU={gpu_ext.use_cuda})...")
 
-    # --- Train LibriSpeech (~40 h clean: dev-clean + dev-other + train.100 shards 0..3!) ---
-    train_ls_clean_path = feat_dir / "train_librispeech_clean_embs.npy"
-    train_ls_noisy_path = feat_dir / "train_librispeech_noisy_embs.npy"
+    # Train LibriSpeech clean: dev-clean + dev-other + train.100 shards 0000..0003
+    train_ls_clean_path = feat_dir / "train_librispeech_clean_streams.npz"
+    train_ls_noisy_path = feat_dir / "train_librispeech_noisy_streams.npz"
     train_clean_parquets = sorted(
         glob.glob(str(ls_root / "clean" / "validation" / "*.parquet"))
         + glob.glob(str(ls_root / "other" / "validation" / "*.parquet"))
@@ -709,12 +872,14 @@ def build_real_speech_negatives(work_dir: Path, assets_dir: Path, gpu_ext: Strea
     )
     if not train_ls_clean_path.exists():
         t0 = time.time()
-        embs, hrs, utts = _run_sharded_extract(train_clean_parquets, assets_dir, gpu_ext, workers, False, 1000)
-        np.save(train_ls_clean_path, embs)
-        print(f"  Train LibriSpeech clean: {embs.shape} ({hrs:.2f} h, {utts} utts) in {time.time()-t0:.1f}s")
+        streams, hrs, utts = _run_sharded_extract_streams(train_clean_parquets, assets_dir, gpu_ext, workers, False, 1000)
+        _save_streams_npz(train_ls_clean_path, streams)
+        n_frames = sum(s.shape[0] for s in streams)
+        print(f"  Train LibriSpeech clean: {len(streams)} streams, {n_frames:,} frames ({hrs:.2f} h, {utts} utts) in {time.time()-t0:.1f}s")
     else:
         print(f"  Cached: {train_ls_clean_path}")
 
+    # Train LibriSpeech noisy: dev-clean + dev-other + train.100 shard 0004
     if not train_ls_noisy_path.exists():
         t0 = time.time()
         noisy_parquets = sorted(
@@ -722,68 +887,90 @@ def build_real_speech_negatives(work_dir: Path, assets_dir: Path, gpu_ext: Strea
             + glob.glob(str(ls_root / "other" / "validation" / "*.parquet"))
             + glob.glob(str(ls_root / "clean" / "train.100" / "0004.parquet"))
         )
-        embs, hrs, utts = _run_sharded_extract(noisy_parquets, assets_dir, gpu_ext, workers, True, 2000)
-        np.save(train_ls_noisy_path, embs)
-        print(f"  Train LibriSpeech + treadmill noise: {embs.shape} ({hrs:.2f} h, {utts} utts) in {time.time()-t0:.1f}s")
+        streams, hrs, utts = _run_sharded_extract_streams(noisy_parquets, assets_dir, gpu_ext, workers, True, 2000)
+        _save_streams_npz(train_ls_noisy_path, streams)
+        n_frames = sum(s.shape[0] for s in streams)
+        print(f"  Train LibriSpeech + treadmill noise: {len(streams)} streams, {n_frames:,} frames ({hrs:.2f} h, {utts} utts) in {time.time()-t0:.1f}s")
     else:
         print(f"  Cached: {train_ls_noisy_path}")
 
-    # --- Train SpeechCommands (validation split: real crowdsourced phone/tablet mics!) ---
-    train_sc_path = feat_dir / "train_speech_commands_embs.npy"
+    # Train SpeechCommands v0.02 validation split
+    train_sc_path = feat_dir / "train_speech_commands_streams.npz"
     sc_val_parquets = sorted(glob.glob(str(sc_root / "data" / "validation" / "*.parquet")))
     if sc_val_parquets and not train_sc_path.exists():
         t0 = time.time()
-        embs, hrs, utts = _run_sharded_extract(sc_val_parquets, assets_dir, gpu_ext, workers, False, 2500)
-        np.save(train_sc_path, embs)
-        print(f"  Train SpeechCommands v0.02: {embs.shape} ({hrs:.2f} h, {utts} utts) in {time.time()-t0:.1f}s")
+        streams, hrs, utts = _run_sharded_extract_streams(sc_val_parquets, assets_dir, gpu_ext, workers, False, 2500)
+        _save_streams_npz(train_sc_path, streams)
+        n_frames = sum(s.shape[0] for s in streams)
+        print(f"  Train SpeechCommands v0.02: {len(streams)} streams, {n_frames:,} frames ({hrs:.2f} h, {utts} utts) in {time.time()-t0:.1f}s")
     else:
         print(f"  Cached: {train_sc_path}")
 
-    # --- STRICTLY HELD-OUT Multi-Hour Eval: LibriSpeech test-clean + test-other (~10.5 h!) ---
-    eval_ls_clean_path = feat_dir / "eval_librispeech_test_clean_embs.npy"
-    eval_ls_noisy_path = feat_dir / "eval_librispeech_test_noisy_embs.npy"
+    # STRICTLY HELD-OUT Multi-Hour Eval: LibriSpeech test-clean + test-other
+    eval_ls_clean_path = feat_dir / "eval_librispeech_test_clean_streams.npz"
+    eval_ls_noisy_path = feat_dir / "eval_librispeech_test_noisy_streams.npz"
+    eval_meta_path = feat_dir / "eval_librispeech_meta.json"
     eval_parquets = sorted(
         glob.glob(str(ls_root / "clean" / "test" / "*.parquet"))
         + glob.glob(str(ls_root / "other" / "test" / "*.parquet"))
     )
+    meta: dict[str, Any] = json.loads(eval_meta_path.read_text()) if eval_meta_path.exists() else {}
+
     if not eval_ls_clean_path.exists():
         t0 = time.time()
-        embs, hrs, utts = _run_sharded_extract(eval_parquets, assets_dir, gpu_ext, workers, False, 3000)
-        np.save(eval_ls_clean_path, embs)
-        (feat_dir / "eval_librispeech_meta.json").write_text(
-            json.dumps({"hours_clean": hrs, "utterances": utts, "frames": int(embs.shape[0])}, indent=2)
-        )
-        print(f"  HELD-OUT Eval LibriSpeech test (clean): {embs.shape} ({hrs:.2f} h, {utts} utts) in {time.time()-t0:.1f}s")
+        streams, hrs, utts = _run_sharded_extract_streams(eval_parquets, assets_dir, gpu_ext, workers, False, 3000)
+        _save_streams_npz(eval_ls_clean_path, streams)
+        n_frames = sum(s.shape[0] for s in streams)
+        meta.update({"hours_clean": hrs, "utterances_clean": utts, "frames_clean": int(n_frames), "streams_clean": len(streams)})
+        eval_meta_path.write_text(json.dumps(meta, indent=2))
+        print(f"  HELD-OUT Eval LibriSpeech test (clean): {len(streams)} streams, {n_frames:,} frames ({hrs:.2f} h) in {time.time()-t0:.1f}s")
     else:
         print(f"  Cached: {eval_ls_clean_path}")
 
     if not eval_ls_noisy_path.exists():
         t0 = time.time()
-        embs, hrs, utts = _run_sharded_extract(eval_parquets, assets_dir, gpu_ext, workers, True, 3500)
-        np.save(eval_ls_noisy_path, embs)
-        print(f"  HELD-OUT Eval LibriSpeech test (+treadmill noise): {embs.shape} ({hrs:.2f} h) in {time.time()-t0:.1f}s")
+        streams, hrs, utts = _run_sharded_extract_streams(eval_parquets, assets_dir, gpu_ext, workers, True, 3500)
+        _save_streams_npz(eval_ls_noisy_path, streams)
+        n_frames = sum(s.shape[0] for s in streams)
+        meta.update({"hours_noisy": hrs, "utterances_noisy": utts, "frames_noisy": int(n_frames), "streams_noisy": len(streams)})
+        eval_meta_path.write_text(json.dumps(meta, indent=2))
+        print(f"  HELD-OUT Eval LibriSpeech test (+treadmill noise): {len(streams)} streams, {n_frames:,} frames ({hrs:.2f} h) in {time.time()-t0:.1f}s")
     else:
         print(f"  Cached: {eval_ls_noisy_path}")
 
 
 # ---------------------------------------------------------------------------
-# Stage 3: Augment & Extract Training Positive + Adversarial + Noise Windows (CPU mel -> GPU emb)
+# Stage 3: Augment & Extract Train + Speaker-Disjoint Internal Dev Windows
 # ---------------------------------------------------------------------------
 
-def _augment_positives_mels_worker(args: tuple[str, str, int, int]) -> list[tuple[np.ndarray, int, int]]:
-    """Augment positive clips on CPU and return (mel_stream_fp16, end_frame, mid_frame)."""
-    work_dir, assets_dir, n_clips, seed = args
+def _weighted_clip_probs(tags: list[str]) -> np.ndarray:
+    """Balance US (Kokoro + US Piper) and UK (VCTK/ARU/UK Piper) so neither dominates."""
+    w = np.ones(len(tags), dtype=np.float64)
+    for i, t in enumerate(tags):
+        if t.startswith("kokoro:"):
+            w[i] = 2.0
+        elif "en_US-" in t:
+            w[i] = 2.2
+        elif "en_GB-vctk" in t:
+            w[i] = 0.8
+    return w / w.sum()
+
+
+def _augment_positives_mels_worker(args: tuple[str, str, str, int, int]) -> list[tuple[np.ndarray, int, int]]:
+    work_dir, assets_dir, pos_file, n_clips, seed = args
     raw_dir = Path(work_dir) / "raw"
-    _, pos_clips = load_clips_npz(raw_dir / "train_pos_clips.npz")
+    pos_tags, pos_clips = load_clips_npz(raw_dir / pos_file)
     _, tail_clips = load_clips_npz(raw_dir / "train_continuation_tails.npz")
     _, adv_clips = load_clips_npz(raw_dir / "train_adv_clips.npz")
 
+    probs = _weighted_clip_probs(pos_tags)
     ext = StreamingFeatureExtractor(assets_dir=assets_dir, intra_threads=1, use_cuda=False)
     rng = np.random.default_rng(seed)
     results: list[tuple[np.ndarray, int, int]] = []
 
-    for _ in range(n_clips):
-        base = pos_clips[int(rng.integers(0, len(pos_clips)))]
+    picks = rng.choice(len(pos_clips), size=n_clips, p=probs)
+    for pick in picks:
+        base = pos_clips[int(pick)]
         if rng.random() < 0.5:
             base = apply_speed_jitter(base, float(rng.uniform(0.92, 1.08)))
 
@@ -838,18 +1025,19 @@ def _augment_positives_mels_worker(args: tuple[str, str, int, int]) -> list[tupl
     return results
 
 
-def _augment_adversarial_mels_worker(args: tuple[str, str, int, int]) -> list[tuple[np.ndarray, int]]:
-    """Augment adversarial near-miss clips on CPU and return (mel_stream_fp16, end_frame)."""
-    work_dir, assets_dir, n_clips, seed = args
+def _augment_adversarial_mels_worker(args: tuple[str, str, str, int, int]) -> list[tuple[np.ndarray, int]]:
+    work_dir, assets_dir, adv_file, n_clips, seed = args
     raw_dir = Path(work_dir) / "raw"
-    _, adv_clips = load_clips_npz(raw_dir / "train_adv_clips.npz")
+    adv_tags, adv_clips = load_clips_npz(raw_dir / adv_file)
+    probs = _weighted_clip_probs(adv_tags)
 
     ext = StreamingFeatureExtractor(assets_dir=assets_dir, intra_threads=1, use_cuda=False)
     rng = np.random.default_rng(seed)
     results: list[tuple[np.ndarray, int]] = []
 
-    for _ in range(n_clips):
-        base = adv_clips[int(rng.integers(0, len(adv_clips)))]
+    picks = rng.choice(len(adv_clips), size=n_clips, p=probs)
+    for pick in picks:
+        base = adv_clips[int(pick)]
         if rng.random() < 0.45:
             base = apply_speed_jitter(base, float(rng.uniform(0.92, 1.08)))
 
@@ -877,7 +1065,6 @@ def _augment_adversarial_mels_worker(args: tuple[str, str, int, int]) -> list[tu
 
 
 def _generate_noise_mels_worker(args: tuple[str, int, int]) -> list[np.ndarray]:
-    """Generate pure treadmill / room / fan / footfall / silence mel streams on CPU."""
     assets_dir, n_clips, seed = args
     ext = StreamingFeatureExtractor(assets_dir=assets_dir, intra_threads=1, use_cuda=False)
     rng = np.random.default_rng(seed)
@@ -899,6 +1086,71 @@ def _generate_noise_mels_worker(args: tuple[str, int, int]) -> list[np.ndarray]:
     return results
 
 
+def _build_pos_split(
+    work_dir: Path,
+    assets_dir: Path,
+    gpu_ext: StreamingFeatureExtractor,
+    workers: int,
+    pos_file: str,
+    n_clips: int,
+    seed_base: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    n_tasks = max(workers * 2, n_clips // 250)
+    per_t = max(1, (n_clips + n_tasks - 1) // n_tasks)
+    pos_windows: list[np.ndarray] = []
+    pre_windows: list[np.ndarray] = []
+    with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:
+        futs = [
+            ex.submit(_augment_positives_mels_worker, (str(work_dir), str(assets_dir), pos_file, per_t, seed_base + i))
+            for i in range(n_tasks)
+        ]
+        for fut in as_completed(futs):
+            items = fut.result()
+            embs_list = _embed_mel_streams_gpu(gpu_ext, [it[0] for it in items])
+            for embs, (_, end_frame, mid_frame) in zip(embs_list, items):
+                wins = gpu_ext.embeddings_to_windows(embs, prepend_silence=True)
+                if wins.shape[0] == 0:
+                    continue
+                for off in (0, 1, 2):
+                    idx = end_frame + off
+                    if 0 <= idx < wins.shape[0]:
+                        pos_windows.append(wins[idx].astype(np.float16))
+                if 0 <= mid_frame < wins.shape[0] and mid_frame <= end_frame - 4:
+                    pre_windows.append(wins[mid_frame].astype(np.float16))
+    return np.stack(pos_windows, axis=0), np.stack(pre_windows, axis=0)
+
+
+def _build_adv_split(
+    work_dir: Path,
+    assets_dir: Path,
+    gpu_ext: StreamingFeatureExtractor,
+    workers: int,
+    adv_file: str,
+    n_clips: int,
+    seed_base: int,
+) -> np.ndarray:
+    n_tasks = max(workers * 2, n_clips // 250)
+    per_t = max(1, (n_clips + n_tasks - 1) // n_tasks)
+    adv_windows: list[np.ndarray] = []
+    with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:
+        futs = [
+            ex.submit(_augment_adversarial_mels_worker, (str(work_dir), str(assets_dir), adv_file, per_t, seed_base + i))
+            for i in range(n_tasks)
+        ]
+        for fut in as_completed(futs):
+            items = fut.result()
+            embs_list = _embed_mel_streams_gpu(gpu_ext, [it[0] for it in items])
+            for embs, (_, end_frame) in zip(embs_list, items):
+                wins = gpu_ext.embeddings_to_windows(embs, prepend_silence=True)
+                if wins.shape[0] == 0:
+                    continue
+                for off in (-1, 0, 1, 2):
+                    idx = end_frame + off
+                    if 0 <= idx < wins.shape[0]:
+                        adv_windows.append(wins[idx].astype(np.float16))
+    return np.stack(adv_windows, axis=0)
+
+
 def build_training_windows(
     work_dir: Path,
     assets_dir: Path,
@@ -910,70 +1162,33 @@ def build_training_windows(
 ) -> None:
     feat_dir = work_dir / "features"
     feat_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[3/4] Building augmented training feature windows on GPU ({n_pos_clips} pos, {n_adv_clips} adv, {n_noise_clips} noise)...")
+    print(f"[3/4] Building augmented train + leak-free speaker-disjoint dev windows on GPU...")
 
     pos_path = feat_dir / "train_pos_windows.npy"
     pre_path = feat_dir / "train_prefix_neg_windows.npy"
-    if not pos_path.exists():
+    dev_pos_path = feat_dir / "dev_pos_windows.npy"
+    if not (pos_path.exists() and dev_pos_path.exists()):
         t0 = time.time()
-        # Process in chunks of ~240 clips per worker task so memory stays low & GPU pipelines cleanly
-        n_tasks = max(workers * 4, n_pos_clips // 250)
-        per_t = max(1, (n_pos_clips + n_tasks - 1) // n_tasks)
-        pos_windows: list[np.ndarray] = []
-        pre_windows: list[np.ndarray] = []
-        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:
-            futs = [
-                ex.submit(_augment_positives_mels_worker, (str(work_dir), str(assets_dir), per_t, 4000 + i))
-                for i in range(n_tasks)
-            ]
-            for fut in as_completed(futs):
-                items = fut.result()
-                embs_list = _embed_mel_streams_gpu(gpu_ext, [it[0] for it in items])
-                for embs, (_, end_frame, mid_frame) in zip(embs_list, items):
-                    wins = gpu_ext.embeddings_to_windows(embs, prepend_silence=True)
-                    if wins.shape[0] == 0:
-                        continue
-                    for off in (0, 1, 2):
-                        idx = end_frame + off
-                        if 0 <= idx < wins.shape[0]:
-                            pos_windows.append(wins[idx].astype(np.float16))
-                    if 0 <= mid_frame < wins.shape[0] and mid_frame <= end_frame - 4:
-                        pre_windows.append(wins[mid_frame].astype(np.float16))
-        pos_arr = np.stack(pos_windows, axis=0)
-        pre_arr = np.stack(pre_windows, axis=0)
+        pos_arr, pre_arr = _build_pos_split(work_dir, assets_dir, gpu_ext, workers, "train_pos_clips.npz", n_pos_clips, 4000)
+        dev_pos_arr, _ = _build_pos_split(work_dir, assets_dir, gpu_ext, workers, "dev_pos_clips.npz", max(1200, n_pos_clips // 12), 4500)
         np.save(pos_path, pos_arr)
         np.save(pre_path, pre_arr)
-        print(f"  Positives: {pos_arr.shape}, Prefix hard-negs: {pre_arr.shape} in {time.time()-t0:.1f}s")
+        np.save(dev_pos_path, dev_pos_arr)
+        print(f"  Train pos: {pos_arr.shape}, Prefix neg: {pre_arr.shape}, Disjoint dev pos: {dev_pos_arr.shape} ({time.time()-t0:.1f}s)")
     else:
-        print(f"  Cached: {pos_path}")
+        print(f"  Cached: {pos_path} & {dev_pos_path}")
 
     adv_path = feat_dir / "train_adv_windows.npy"
-    if not adv_path.exists():
+    dev_adv_path = feat_dir / "dev_adv_windows.npy"
+    if not (adv_path.exists() and dev_adv_path.exists()):
         t0 = time.time()
-        n_tasks = max(workers * 4, n_adv_clips // 250)
-        per_t = max(1, (n_adv_clips + n_tasks - 1) // n_tasks)
-        adv_windows: list[np.ndarray] = []
-        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:
-            futs = [
-                ex.submit(_augment_adversarial_mels_worker, (str(work_dir), str(assets_dir), per_t, 5000 + i))
-                for i in range(n_tasks)
-            ]
-            for fut in as_completed(futs):
-                items = fut.result()
-                embs_list = _embed_mel_streams_gpu(gpu_ext, [it[0] for it in items])
-                for embs, (_, end_frame) in zip(embs_list, items):
-                    wins = gpu_ext.embeddings_to_windows(embs, prepend_silence=True)
-                    if wins.shape[0] == 0:
-                        continue
-                    for off in (-1, 0, 1, 2):
-                        idx = end_frame + off
-                        if 0 <= idx < wins.shape[0]:
-                            adv_windows.append(wins[idx].astype(np.float16))
-        adv_arr = np.stack(adv_windows, axis=0)
+        adv_arr = _build_adv_split(work_dir, assets_dir, gpu_ext, workers, "train_adv_clips.npz", n_adv_clips, 5000)
+        dev_adv_arr = _build_adv_split(work_dir, assets_dir, gpu_ext, workers, "dev_adv_clips.npz", max(1200, n_adv_clips // 12), 5500)
         np.save(adv_path, adv_arr)
-        print(f"  Adversarial hard-negs: {adv_arr.shape} in {time.time()-t0:.1f}s")
+        np.save(dev_adv_path, dev_adv_arr)
+        print(f"  Train adv: {adv_arr.shape}, Disjoint dev adv: {dev_adv_arr.shape} ({time.time()-t0:.1f}s)")
     else:
-        print(f"  Cached: {adv_path}")
+        print(f"  Cached: {adv_path} & {dev_adv_path}")
 
     noise_path = feat_dir / "train_noise_windows.npy"
     if not noise_path.exists():
@@ -995,7 +1210,7 @@ def build_training_windows(
                         noise_windows.append(wins[j].astype(np.float16))
         noise_arr = np.stack(noise_windows, axis=0)
         np.save(noise_path, noise_arr)
-        print(f"  Treadmill/room/silence negs: {noise_arr.shape} in {time.time()-t0:.1f}s")
+        print(f"  Treadmill/room/silence negs: {noise_arr.shape} ({time.time()-t0:.1f}s)")
     else:
         print(f"  Cached: {noise_path}")
 
@@ -1005,7 +1220,6 @@ def build_training_windows(
 # ---------------------------------------------------------------------------
 
 def build_heldout_eval_suites(work_dir: Path) -> None:
-    """Create fixed, deterministic PCM16 eval suites (so BEFORE vs AFTER ROC is 100% apples-to-apples)."""
     raw_dir = work_dir / "raw"
     eval_dir = work_dir / "eval"
     eval_dir.mkdir(parents=True, exist_ok=True)
@@ -1022,7 +1236,6 @@ def build_heldout_eval_suites(work_dir: Path) -> None:
     sb_tags, sb_clips = load_clips_npz(raw_dir / "eval_pos_same_breath_clips.npz")
     adv_tags, adv_clips = load_clips_npz(raw_dir / "eval_adv_clips.npz")
 
-    # Combine standalone + same-breath unseen-speaker positives
     all_pos = list(zip(pos_tags, pos_clips)) + list(zip(sb_tags, sb_clips))
 
     def pack_condition(items: list[tuple[str, np.ndarray]], snr_db: float | None, add_rir: bool) -> list[tuple[str, np.ndarray]]:
@@ -1051,7 +1264,7 @@ def build_heldout_eval_suites(work_dir: Path) -> None:
         "adv_noisy": pack_condition(list(zip(adv_tags, adv_clips)), snr_db=8.0, add_rir=True),
     }
 
-    manifest: dict[str, Any] = {}
+    manifest: dict[str, Any] = {"registry_key": registry_cache_key()}
     for name, items in suites.items():
         p = eval_dir / f"{name}.npz"
         _save_clips_npz(p, items)
@@ -1061,15 +1274,16 @@ def build_heldout_eval_suites(work_dir: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build Hey Treddy v2 permissively-licensed train & eval datasets.")
+    parser = argparse.ArgumentParser(description="Build end-to-end cleared Hey Treddy v2 train & eval datasets.")
     parser.add_argument("--work-dir", type=Path, default=Path("/tmp/hey-treddy-train"))
     parser.add_argument("--assets-dir", type=Path, default=Path("kotlin/app/src/main/assets"))
     parser.add_argument("--workers", type=int, default=min(16, os.cpu_count() or 4))
-    parser.add_argument("--pos-clips", type=int, default=20_000)
-    parser.add_argument("--adv-clips", type=int, default=16_000)
-    parser.add_argument("--noise-clips", type=int, default=1_600)
+    parser.add_argument("--pos-clips", type=int, default=24_000)
+    parser.add_argument("--adv-clips", type=int, default=18_000)
+    parser.add_argument("--noise-clips", type=int, default=1_800)
     args = parser.parse_args()
 
+    _ensure_cache_manifest(args.work_dir)
     build_raw_tts_pools(args.work_dir, args.workers)
     gpu_ext = StreamingFeatureExtractor(assets_dir=args.assets_dir, intra_threads=2, use_cuda=True)
     build_real_speech_negatives(args.work_dir, args.assets_dir, gpu_ext, args.workers)

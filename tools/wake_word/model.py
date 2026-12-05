@@ -132,8 +132,10 @@ def export_dropin_onnx(
         with torch.no_grad():
             pt_val = float(model_cpu(torch.from_numpy(sample))[0, 0])
         ort_val = float(sess.run(["25"], {"onnx::Flatten_0": sample})[0][0, 0])
+        assert np.isfinite(pt_val) and np.isfinite(ort_val), f"Non-finite output: pt={pt_val}, ort={ort_val}"
+        assert 0.0 <= ort_val <= 1.0, f"Probability out of [0, 1]: {ort_val}"
         max_diff = max(max_diff, abs(pt_val - ort_val))
-    assert max_diff < 1e-5, f"ONNX vs PyTorch parity error: {max_diff}"
+    assert np.isfinite(max_diff) and max_diff < 1e-5, f"ONNX vs PyTorch parity error: {max_diff}"
 
     return {
         "path": str(out_path),

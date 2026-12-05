@@ -312,5 +312,24 @@ class VoiceSessionLifecycleTest {
             "AudioCapture.stop() must stop AudioRecord BEFORE joining captureThread to avoid 2s hang",
             recordStopIdx < threadJoinIdx,
         )
+
+        // 5. Latency optimizations (#214): prefetch reusable static config & overlap WS connect with mic handoff
+        val activity = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
+        assertTrue(
+            "ensureConnected() must prefetch reusable static /api/config without opening a Gemini WS",
+            ensureConnectedBody.contains("prefetchStaticConfig()"),
+        )
+        assertTrue(
+            "VoiceViewModel must reuse cached static config only when isReusableVoiceConfig() is true",
+            voiceVm.contains("cachedReusableConfig") && voiceVm.contains("isReusableVoiceConfig"),
+        )
+        assertTrue(
+            "VoiceViewModel.activateAfterWakeWord must overlap WS connect with delayed mic handoff",
+            voiceVm.contains("fun activateAfterWakeWord(micDelayMs: Long") && voiceVm.contains("micDelayJob"),
+        )
+        assertFalse(
+            "MainActivity must not block wake WS connect behind a 300ms sequential delay",
+            activity.contains("delay(300)"),
+        )
     }
 }

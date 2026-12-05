@@ -24,7 +24,6 @@ import com.precor.treadmill.ui.viewmodel.VoiceState
 import com.rementia.openwakeword.lib.WakeWordEngine
 import com.rementia.openwakeword.lib.model.WakeWordModel
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.androidx.viewmodel.ext.android.viewModel
 import org.koin.android.ext.android.inject
@@ -232,8 +231,8 @@ class MainActivity : ComponentActivity() {
                         "WAKE_WORD_DETECTED name=${sample.model.name} score=${sample.score} sensitivity=${wakeWordSensitivity.key}",
                     )
                     val handoffGeneration = wakeWordActivationPolicy.currentHandoffGeneration()
-                    // Stop detector immediately and give AudioRecord time to release before Gemini's
-                    // AudioCapture claims the microphone.
+                    // Stop detector immediately and kick off Gemini Live WS connect right away
+                    // in parallel with AudioRecord release (overlap cuts ~300 ms + ~700 ms).
                     wakeWordListening = false
                     wakeWordActivationPolicy.onListeningStopped()
                     engine.stop()
@@ -241,7 +240,6 @@ class MainActivity : ComponentActivity() {
                     wakeWordHandoffInProgress = true
                     wakeWordHandoffJob = lifecycleScope.launch {
                         try {
-                            delay(300)
                             if (
                                 voiceInputEnabled && wakeWordForeground &&
                                 wakeWordSensitivity.isEnabled &&

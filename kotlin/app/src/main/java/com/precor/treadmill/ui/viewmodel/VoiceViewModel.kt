@@ -55,6 +55,8 @@ class VoiceViewModel(
 
     // Connection state
     private var config: AppConfig? = null
+    @Volatile
+    private var cachedReusableConfig: AppConfig? = null
     private var resolvedConfig: ResolvedGeminiVoiceConfig? = null
     private var activeDirectExecutor: TreadmillToolExecutor? = null
     private var geminiClient: GeminiLiveClient? = null
@@ -63,9 +65,13 @@ class VoiceViewModel(
     private var tokenRefreshJob: Job? = null
     private var reconnectJob: Job? = null
     private var connectJob: Job? = null
+    private var configPrefetchJob: Job? = null
+    private var micDelayJob: Job? = null
     private var fallbackJob: Job? = null
     private var watchdogJob: Job? = null
     private var serverConnected = false
+    @Volatile
+    private var deferMicUntilReady = false
 
     private val pendingAudioBuffer = PendingAudioBuffer()
     private val watchdog = VoiceSessionWatchdog()
@@ -83,6 +89,18 @@ class VoiceViewModel(
 
     init {
         prefs?.let { store ->
+            viewModelScope.launch {
+                store.serverUrl
+                    .distinctUntilChanged()
+                    .drop(1)
+                    .collect {
+                        Log.d(TAG, "Server URL changed — invalidating cached voice config")
+                        config = null
+                        cachedReusableConfig = null
+                        configPrefetchJob?.cancel()
+                        configPrefetchJob = null
+                    }
+            }
             viewModelScope.launch {
                 combine(store.geminiApiKey, store.geminiLiveModel, store.geminiChatModel) { k, l, c ->
                     Triple(k, l, c)
@@ -133,18 +151,44 @@ class VoiceViewModel(
     fun onProfileChanged() {
         Log.d(TAG, "Profile changed — invalidating cached config")
         config = null
+        cachedReusableConfig = null
+        configPrefetchJob?.cancel()
+        configPrefetchJob = null
+        if (serverConnected) prefetchStaticConfig()
     }
 
     // ── On-demand connection lifecycle ──────────────────────────────────
 
-    /** Called when server WebSocket connects. Marks server reachable without opening an idle Gemini WS. */
+    /** Called when server WebSocket connects. Prefetches reusable static config without opening an idle Gemini WS. */
     fun ensureConnected() {
         serverConnected = true
+        prefetchStaticConfig()
+    }
+
+    private fun prefetchStaticConfig() {
+        if (cachedReusableConfig != null) return
+        if (configPrefetchJob?.isActive == true) return
+        configPrefetchJob = viewModelScope.launch {
+            val fetched = try { api.getConfig() } catch (e: Exception) {
+                Log.d(TAG, "Prefetch /api/config skipped: ${e.message}")
+                null
+            }
+            if (serverConnected && isReusableVoiceConfig(fetched)) {
+                cachedReusableConfig = fetched
+                Log.d(TAG, "Cached reusable static voice config for instant on-demand wake")
+            }
+        }
     }
 
     /** Called when server WebSocket disconnects. Tears down any active Gemini connection. */
     fun onServerDisconnected() {
         serverConnected = false
+        cachedReusableConfig = null
+        configPrefetchJob?.cancel()
+        configPrefetchJob = null
+        micDelayJob?.cancel()
+        micDelayJob = null
+        deferMicUntilReady = false
         tokenRefreshJob?.cancel()
         reconnectJob?.cancel()
         connectJob?.cancel()
@@ -178,12 +222,18 @@ class VoiceViewModel(
         connectJob?.cancel()
         connectJob = viewModelScope.launch {
             // Gemini ephemeral tokens are single-use. Close any connection attempt
-            // being superseded and fetch a fresh token for every new WebSocket.
+            // being superseded and fetch a fresh token unless the server provides
+            // a reusable static config with no single-use token (e.g. Esp32Tap offboard).
             geminiClient?.disconnect()
             geminiClient = null
-            config = try { api.getConfig() } catch (e: Exception) {
+            val reusable = cachedReusableConfig?.takeIf(::isReusableVoiceConfig)
+            config = reusable ?: try { api.getConfig() } catch (e: Exception) {
                 Log.e(TAG, "Failed to fetch config for voice connect", e)
                 null
+            }.also { fetched ->
+                if (serverConnected && isReusableVoiceConfig(fetched)) {
+                    cachedReusableConfig = fetched
+                }
             }
             if (!gate.isActive(generation)) return@launch
 
@@ -220,11 +270,13 @@ class VoiceViewModel(
                 audioPlayer = AudioPlayer(sampleRate = 24000)
             }
 
-            // Warm up mic (pre-create AudioRecord + AEC) without starting recording if not yet active
-            if (audioCapture == null) {
-                audioCapture = AudioCapture { /* callback set on toggle */ }
+            // Warm up mic (pre-create AudioRecord + AEC) unless wake-word mic handoff is still releasing
+            if (!deferMicUntilReady) {
+                if (audioCapture == null) {
+                    audioCapture = AudioCapture { /* callback set on toggle */ }
+                }
+                audioCapture?.warmUp()
             }
-            audioCapture?.warmUp()
 
             val player = audioPlayer!!
 
@@ -307,7 +359,7 @@ class VoiceViewModel(
                                 watchdog.onPromptSent(now)
                             } else {
                                 geminiClient?.let(::drainPendingAudioLocked)
-                                if (!isMicActive()) {
+                                if (!isMicActive() && !deferMicUntilReady) {
                                     shouldStartMic = true
                                 }
                                 watchdog.onListeningReady(now)
@@ -626,26 +678,53 @@ class VoiceViewModel(
         }
     }
 
-    /** Handoff from the wake-word detector that temporarily owned the microphone. */
-    fun activateAfterWakeWord() {
+    /**
+     * Handoff from the wake-word detector that temporarily owned the microphone.
+     *
+     * Starts the fresh on-demand Gemini Live WS connection immediately so the ~550 ms
+     * TLS/WS handshake overlaps the brief [micDelayMs] wait for WakeWordEngine's
+     * AudioRecord to finish releasing instead of running sequentially after it.
+     */
+    fun activateAfterWakeWord(micDelayMs: Long = 150L) {
         if (!voiceInputEnabled) return
         if (!gate.isActive(activeSessionGeneration)) {
             activeSessionGeneration = gate.beginSession()
         }
         val generation = activeSessionGeneration
-        var followUp = ToggleFollowUp.NONE
-        var oldCaptureToRelease: AudioCapture? = null
+        var shouldActivate = false
         gate.runIfActive(generation) {
             if (_voiceState.value != VoiceState.IDLE) return@runIfActive
-            oldCaptureToRelease = audioCapture
-            audioCapture = AudioCapture { /* callback installed by startMicCapture */ }
-            followUp = toggleActive(null, generation)
+            userActivated = true
+            pendingPrompt = null
+            pendingAudioBuffer.clear()
+            deferMicUntilReady = micDelayMs > 0L
+            shouldActivate = true
         }
-        oldCaptureToRelease?.release()
-        if (followUp == ToggleFollowUp.CONNECT_AND_START_MIC || followUp == ToggleFollowUp.START_HOT_MIC) {
-            audioCapture?.warmUp()
+        if (!shouldActivate) return
+
+        connectBackground()
+        val sessionGen = activeSessionGeneration
+        micDelayJob?.cancel()
+        micDelayJob = viewModelScope.launch {
+            if (micDelayMs > 0L) delay(micDelayMs)
+            if (!gate.isActive(sessionGen) || !userActivated) return@launch
+            var oldCaptureToRelease: AudioCapture? = null
+            val freshCapture = AudioCapture { /* callback installed by startMicCapture */ }
+            val stillActive = gate.runIfActive(sessionGen) {
+                if (!userActivated) return@runIfActive
+                oldCaptureToRelease = audioCapture
+                audioCapture = freshCapture
+            }
+            if (!stillActive) return@launch
+            oldCaptureToRelease?.release()
+            freshCapture.warmUp()
+            val shouldStart = gate.runIfActive(sessionGen) {
+                if (userActivated) deferMicUntilReady = false
+            }
+            if (shouldStart && userActivated) {
+                startMicCapture(sessionGen)
+            }
         }
-        executeToggleFollowUp(followUp, generation)
     }
 
     fun interrupt() {
@@ -710,6 +789,9 @@ class VoiceViewModel(
     private fun endSessionLocked() {
         connectJob?.cancel()
         connectJob = null
+        micDelayJob?.cancel()
+        micDelayJob = null
+        deferMicUntilReady = false
         reconnectJob?.cancel()
         reconnectJob = null
         fallbackJob?.cancel()
@@ -719,6 +801,9 @@ class VoiceViewModel(
     }
 
     private fun teardownStateLocked() {
+        micDelayJob?.cancel()
+        micDelayJob = null
+        deferMicUntilReady = false
         watchdogJob?.cancel()
         watchdogJob = null
         watchdog.reset()
@@ -743,6 +828,8 @@ class VoiceViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        configPrefetchJob?.cancel()
+        micDelayJob?.cancel()
         tokenRefreshJob?.cancel()
         reconnectJob?.cancel()
         connectJob?.cancel()

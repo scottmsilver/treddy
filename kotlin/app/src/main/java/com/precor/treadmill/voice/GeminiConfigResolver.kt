@@ -58,6 +58,22 @@ fun redactSecrets(message: String?): String {
 }
 
 /**
+ * Returns true if [config] carries no single-use ephemeral token and can safely be
+ * cached in memory across on-demand voice sessions (e.g. Esp32Tap offboarded / direct
+ * API key mode) to eliminate the ~700 ms GET /api/config round-trip on every wake.
+ *
+ * Pi servers that mint single-use `ephemeral_token` / `auth_token` / `auth_tokens/...`
+ * credentials return false so every connection fetches a fresh token.
+ */
+fun isReusableVoiceConfig(config: AppConfig?): Boolean {
+    if (config == null) return false
+    if (config.ephemeralToken.trim().isNotEmpty()) return false
+    if (config.authToken.trim().isNotEmpty()) return false
+    if (config.geminiApiKey.trim().startsWith("auth_tokens/")) return false
+    return true
+}
+
+/**
  * Resolve Gemini voice configuration from server `/api/config` and local Android preferences.
  *
  * Precedence:

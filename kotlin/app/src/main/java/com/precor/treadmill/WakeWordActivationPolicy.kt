@@ -24,26 +24,26 @@ enum class WakeWordSensitivity(
     LOW(
         key = "low",
         label = "Low",
-        threshold = 0.85f,
-        consecutiveFrames = 4,
-        peakScore = 0.88f,
-        resetThreshold = 0.70f,
+        threshold = 0.78f,
+        consecutiveFrames = 3,
+        peakScore = 0.86f,
+        resetThreshold = 0.65f,
     ),
     BALANCED(
         key = "balanced",
         label = "Balanced",
-        threshold = 0.80f,
-        consecutiveFrames = 3,
-        peakScore = 0.82f,
-        resetThreshold = 0.65f,
+        threshold = 0.77f,
+        consecutiveFrames = 2,
+        peakScore = 0.84f,
+        resetThreshold = 0.62f,
     ),
     HIGH(
         key = "high",
         label = "High",
-        threshold = 0.75f,
+        threshold = 0.72f,
         consecutiveFrames = 2,
-        peakScore = 0.78f,
-        resetThreshold = 0.60f,
+        peakScore = 0.80f,
+        resetThreshold = 0.58f,
     );
 
     val isEnabled: Boolean get() = this != OFF

@@ -32,5 +32,6 @@
 # Voice layer models (used by JSON building)
 -keep class com.precor.treadmill.voice.** { *; }
 
-# ONNX Runtime JNI constructs these Java classes by their original names.
+# ONNX Runtime & sherpa-onnx JNI construct these Java/Kotlin classes by their original names.
 -keep class ai.onnxruntime.** { *; }
+-keep class com.k2fsa.sherpa.onnx.** { *; }

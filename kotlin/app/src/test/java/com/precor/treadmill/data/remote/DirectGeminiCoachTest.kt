@@ -7,6 +7,8 @@ import com.precor.treadmill.voice.FunctionBridge
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.atomic.AtomicLong
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -634,5 +636,91 @@ class DirectGeminiCoachTest {
 
         val extendRes = executor.execute("extend_interval", mapOf("seconds" to JsonPrimitive(60)))
         assertTrue("extend_interval must fail on ESP32 error JSON: $extendRes", extendRes.startsWith("Failed to adjust interval") && "No program running" in extendRes)
+    }
+
+    @Test
+    fun `generateWorkout and extractIntent send zero or minimal thinkingConfig only for supported models`() = runBlocking {
+        // 1. gemini-2.5-flash -> thinkingBudget = 0 on generateWorkout
+        geminiServer.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"parts":[{"text":"{\"name\":\"Quick Walk\",\"intervals\":[{\"name\":\"Warmup\",\"duration\":60,\"speed\":2.5,\"incline\":0}]}"}]}}]}"""
+            )
+        )
+        geminiClient.generateWorkout("AIzaValidKey123", "gemini-2.5-flash", "quick 1 min walk")
+        val req25 = geminiServer.takeRequest()
+        val body25 = AppJson.parseToJsonElement(req25.body.readUtf8()).jsonObject
+        val think25 = body25["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject
+        assertEquals("0", think25["thinkingBudget"]!!.jsonPrimitive.content)
+
+        // 1b. gemini-2.5-pro -> thinkingBudget = 128
+        geminiServer.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}"""
+            )
+        )
+        geminiClient.extractIntent("AIzaValidKey123", "gemini-2.5-pro", "Setting speed")
+        val req25Pro = geminiServer.takeRequest()
+        val body25Pro = AppJson.parseToJsonElement(req25Pro.body.readUtf8()).jsonObject
+        assertEquals("128", body25Pro["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingBudget"]!!.jsonPrimitive.content)
+
+        // 2. gemini-3-flash-preview -> thinkingLevel = "minimal"
+        geminiServer.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}"""
+            )
+        )
+        geminiClient.extractIntent("AIzaValidKey123", "gemini-3-flash-preview", "Setting speed to 4")
+        val req3Flash = geminiServer.takeRequest()
+        val body3Flash = AppJson.parseToJsonElement(req3Flash.body.readUtf8()).jsonObject
+        assertEquals("minimal", body3Flash["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content)
+
+        // 3. gemini-3-pro-preview, gemini-4-*, and gemini-2.0-flash -> thinkingConfig omitted cleanly (no HTTP 400)
+        for (model in listOf("gemini-3-pro-preview", "gemini-4-flash", "gemini-2.0-flash")) {
+            geminiServer.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}"""
+                )
+            )
+            geminiClient.extractIntent("AIzaValidKey123", model, "Stopping")
+            val req = geminiServer.takeRequest()
+            val body = AppJson.parseToJsonElement(req.body.readUtf8()).jsonObject
+            assertEquals("thinkingConfig must be omitted for $model", null, body["generationConfig"]!!.jsonObject["thinkingConfig"])
+        }
+    }
+
+    @Test
+    fun `generate_workout response is user-safe and pause_program returns typed failure when state unverifiable`() = runBlocking {
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/api/program/load" -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                    "/api/program" -> MockResponse().setResponseCode(500).setBody("internal error")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val executor = TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = {
+                com.precor.treadmill.data.remote.models.Program(
+                    name = "30 Min Intervals",
+                    intervals = listOf(
+                        com.precor.treadmill.data.remote.models.Interval("Warmup", 300.0, 3.0, 0.0),
+                        com.precor.treadmill.data.remote.models.Interval("Run", 1200.0, 6.0, 1.0),
+                        com.precor.treadmill.data.remote.models.Interval("Cooldown", 300.0, 2.5, 0.0),
+                    ),
+                )
+            },
+        )
+        val genRes = executor.executeTyped("generate_workout", mapOf("description" to JsonPrimitive("30 minute interval workout")))
+        assertTrue(genRes.succeeded)
+        assertTrue("Must indicate loaded and ready: ${genRes.message}", "Loaded and ready to start." in genRes.message)
+        assertFalse("Must not force a second confirmation prompt: ${genRes.message}", "Ask the user if they want to start." in genRes.message)
+        assertFalse("Must not leak internal tool-call directives into user-visible text: ${genRes.message}", "start_workout" in genRes.message)
+
+        // Pause refusal when /api/program fails must return succeeded=false (never speak false "Paused"!)
+        val pauseRes = executor.executeTyped("pause_program", emptyMap())
+        assertFalse("Unverifiable program state must return succeeded=false: $pauseRes", pauseRes.succeeded)
+        assertTrue("Must explain refusal: ${pauseRes.message}", "Unable to verify" in pauseRes.message)
     }
 }

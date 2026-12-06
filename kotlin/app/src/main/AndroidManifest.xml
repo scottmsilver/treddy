@@ -29,6 +29,13 @@
         android:name="android.hardware.bluetooth"
         android:required="false" />
 
+    <!-- Android 11+ package visibility for local TextToSpeech confirmation engine -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".TreadmillApp"
         android:allowBackup="false"

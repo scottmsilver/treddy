@@ -28,6 +28,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.Locale
 import kotlin.math.roundToInt
 
 data class GeminiFunctionCall(
@@ -75,6 +76,27 @@ class GeminiDirectClient(
 
         private val EXTRACT_INTENT_SYSTEM_PROMPT =
             "You extract structured treadmill function calls from text. Return valid JSON only."
+
+        /**
+         * Builds minimal/disabled `thinkingConfig` for low-latency structured JSON calls
+         * (`generateWorkout`, `extractIntent`) so Gemini 2.5/3/4 models return JSON immediately
+         * instead of burning 5–8 s of hidden thinking tokens.
+         */
+        internal fun buildThinkingConfig(model: String): JsonObject? {
+            val normalized = model.trim().removePrefix("models/").lowercase(Locale.ROOT)
+            return when {
+                normalized.startsWith("gemini-2.5-pro") -> buildJsonObject {
+                    put("thinkingBudget", 128)
+                }
+                normalized.startsWith("gemini-2.5-") -> buildJsonObject {
+                    put("thinkingBudget", 0)
+                }
+                normalized.startsWith("gemini-3") && normalized.contains("flash") -> buildJsonObject {
+                    put("thinkingLevel", "minimal")
+                }
+                else -> null
+            }
+        }
     }
 
     suspend fun generateContent(
@@ -86,6 +108,7 @@ class GeminiDirectClient(
         temperature: Double = 0.7,
         maxOutputTokens: Int = 1024,
         responseMimeType: String? = null,
+        disableThinking: Boolean = false,
     ): GeminiCandidateResult = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
         if (key.isEmpty()) throw IllegalArgumentException("Missing AI coach API key")
@@ -109,6 +132,9 @@ class GeminiDirectClient(
                 put("maxOutputTokens", maxOutputTokens)
                 if (!responseMimeType.isNullOrBlank()) {
                     put("responseMimeType", responseMimeType)
+                }
+                if (disableThinking) {
+                    buildThinkingConfig(model)?.let { put("thinkingConfig", it) }
                 }
             }
         }
@@ -152,6 +178,7 @@ class GeminiDirectClient(
             temperature = 0.7,
             maxOutputTokens = 4096,
             responseMimeType = "application/json",
+            disableThinking = true,
         )
         val rawText = candidate.textParts.joinToString("").trim()
         if (rawText.isEmpty()) throw IOException("Empty workout response from AI coach")
@@ -205,6 +232,7 @@ class GeminiDirectClient(
                 temperature = 0.0,
                 maxOutputTokens = 512,
                 responseMimeType = "application/json",
+                disableThinking = true,
             )
         } catch (e: CancellationException) {
             throw e

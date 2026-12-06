@@ -201,7 +201,7 @@ def tokenizer_spec_dict() -> dict[str, Any]:
         "unk_token": UNK_TOKEN,
         "unk_id": UNK_ID,
         "steps": [
-            "lowercase (Locale.ROOT / ASCII lowercase)",
+            "lowercase (Locale.ROOT)",
             "replace Unicode curly apostrophes U+2018 and U+2019 with ASCII apostrophe '",
             "regex replace [^a-z0-9'.\\s] with single space ' '",
             "regex replace (?<![0-9])\\.|\\.(?![0-9]) with single space ' ' (keeps decimal points strictly between digits)",
@@ -209,6 +209,11 @@ def tokenizer_spec_dict() -> dict[str, Any]:
             "trim and split on \\s+, dropping empty tokens",
             "map each token via vocab (default unk_id=1), truncate to 32, right-pad with pad_id=0 to length 32",
         ],
+        "slot_parsing_note": (
+            "Downstream numeric slot parsers (e.g. System1SlotParser) MUST parse raw transcript text "
+            "rather than normalized tokens, because standalone leading dots such as '.5' are stripped "
+            "to '5' by step 4."
+        ),
         "regexes": {
             "non_allowed": r"[^a-z0-9'.\s]",
             "non_decimal_dot": r"(?<![0-9])\.|\.(?![0-9])",

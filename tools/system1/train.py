@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -25,6 +27,7 @@ from tools.system1.dataset import (
     DEFAULT_LIBRISPEECH_CACHE,
     DEFAULT_TRAIN_DIR,
     HARD_TRAP_TEMPLATES,
+    NEGATION_AND_DISMISS_TRAPS,
     Sample,
     build_datasets,
     load_splits,
@@ -60,16 +63,33 @@ def softmax_np(logits: np.ndarray, temperature: float = 1.0) -> np.ndarray:
 
 def route_logits(
     logits: np.ndarray,
-    post_wake_word: float,
+    context: Sequence[float] | np.ndarray,
     thresholds: Mapping[str, Any],
 ) -> tuple[str, float, str, str]:
     """Deterministic asymmetric router matching the Android Kotlin contract.
 
+    context = [is_workout_active, is_paused, post_wake_word, had_recent_treddy_turn].
+    Safety guards:
+    1. Non-finite logits (NaN/Inf) ALWAYS fail closed to IGNORE.
+    2. Hands-free mode (post_wake_word < 0.5) requires is_workout_active >= 0.5;
+       when idle without wake word, ALWAYS fails closed to IGNORE.
+
     Returns (routed_label, top1_prob, mode_name, raw_top1_label).
     """
-    probs = softmax_np(logits.reshape(-1), temperature=float(thresholds["temperature"]))
-    mode = "post_wake_word" if float(post_wake_word) >= 0.5 else "hands_free_workout"
+    arr = np.asarray(logits, dtype=np.float64).reshape(-1)
+    if arr.size != len(LABELS) or not np.all(np.isfinite(arr)):
+        return str(thresholds.get("nonfinite_fallback", "IGNORE")), 0.0, "fail_closed_nonfinite", "IGNORE"
+
+    is_workout_active = float(context[0])
+    post_wake_word = float(context[2])
+    mode = "post_wake_word" if post_wake_word >= 0.5 else "hands_free_workout"
     profile = thresholds[mode]
+
+    # Workout-only hands-free invariant: never actuate or escalate while treadmill is idle without wake word
+    if mode == "hands_free_workout" and profile.get("requires_workout_active", True) and is_workout_active < 0.5:
+        return "IGNORE", 1.0, "idle_no_wake", "IGNORE"
+
+    probs = softmax_np(arr, temperature=float(thresholds["temperature"]))
     fallback = str(profile["default_fallback"])
     per_class = profile["per_class"]
     min_margin = float(profile["min_margin"])
@@ -106,8 +126,8 @@ def expected_calibration_error(probs: np.ndarray, y_true: np.ndarray, n_bins: in
     return float(ece)
 
 
-# Core treadmill trigger/function words preserved during trap <UNK> augmentation so
-# e.g. "skip the commercial" -> "skip the <UNK>" teaches OOV trap generalization!
+# Core treadmill trigger/function words + negation words preserved during trap <UNK> augmentation
+# so e.g. "skip the commercial" -> "skip the <UNK>" and "do not stop the belt" preserves negation!
 _TRAP_KEEP_WORDS = {
     "stop", "pause", "resume", "continue", "skip", "next", "previous", "prev", "back",
     "speed", "pace", "faster", "slower", "slow", "fast", "incline", "inclined", "grade",
@@ -115,6 +135,8 @@ _TRAP_KEEP_WORDS = {
     "shorten", "subtract", "take", "how", "much", "time", "is", "left", "what", "what's",
     "my", "the", "a", "an", "to", "by", "at", "in", "on", "of", "for", "up", "down",
     "running", "run", "more", "minutes", "seconds", "percent", "limit", "status",
+    "don't", "do", "not", "never", "please", "me", "listening", "hearing", "ignore",
+    "sleep", "mind", "treadmill", "belt", "workout", "interval",
 }
 
 
@@ -142,15 +164,20 @@ def encode_split(
 
         w = float(class_weights[s.label_id])
         if s.label == "STOP":
-            w *= 2.2
+            w *= 2.3
         elif s.label == "PAUSE":
             w *= 1.4
+        elif s.bucket in ("neg_dismiss_trap", "neg_dismiss_trap_wake"):
+            w *= 3.0
+            is_neg_aug[i] = True
         elif s.bucket in ("hard_trap", "hard_trap_wake"):
-            w *= 2.4
+            w *= 2.8
             is_neg_aug[i] = True
         elif s.bucket in ("chatter", "librispeech", "librispeech_wake"):
             w *= 1.2
             is_neg_aug[i] = True
+        elif s.bucket == "idle_no_wake":
+            w *= 1.3
         elif s.bucket == "sys2_explicit":
             w *= 2.0
         elif s.bucket == "empty_filler":
@@ -256,15 +283,25 @@ def calibrate_thresholds_on_dev(
 ) -> dict[str, Any]:
     """Select asymmetric hands_free_workout and post_wake_word thresholds strictly on dev.
 
-    Uses a smooth utility objective (recall - lambda * fpr) instead of single-outlier max
-    clamping, so thresholds stay well-calibrated and fail-closed on room/TV chatter while
-    preserving high recall on direct commands and STOP/PAUSE.
+    Scores the EXACT margin-aware decision rule used by route_logits() at runtime
+    (top1 == cid AND p1 >= t AND (p1 - p2) >= req_margin), so dev calibration and
+    runtime inference match 1:1.
     """
     probs = softmax_np(dev_logits, temperature)
+    top2 = np.argsort(probs, axis=1)[:, ::-1][:, :2]
+    top1_cls = top2[:, 0]
+    top1_p = probs[np.arange(len(probs)), top1_cls]
+    top2_p = probs[np.arange(len(probs)), top2[:, 1]]
+    margins = top1_p - top2_p
+
+    hf_min_margin = 0.12
+    hf_safety_margin = 0.04
+    wk_min_margin = 0.08
+    wk_safety_margin = 0.03
 
     hf_neg_idx = [
         i for i, s in enumerate(dev_samples)
-        if s.context[2] < 0.5 and s.label == "IGNORE"
+        if s.context[2] < 0.5 and s.context[0] >= 0.5 and s.label == "IGNORE"
     ]
     wake_non_cmd_idx = [
         i for i, s in enumerate(dev_samples)
@@ -274,26 +311,27 @@ def calibrate_thresholds_on_dev(
     hf_per_class: dict[str, float] = {"IGNORE": 0.0}
     wake_per_class: dict[str, float] = {"ESCALATE_SYS2": 0.0}
 
-    # 1. Calibrate hands_free_workout (post_wake_word=0): strict fail-closed to IGNORE
+    # 1. Calibrate hands_free_workout (post_wake_word=0, is_workout_active=1): fail-closed to IGNORE
     for lbl in LABELS:
         if lbl == "IGNORE":
             continue
         cid = LABEL_TO_ID[lbl]
-        pos_idx = [i for i, s in enumerate(dev_samples) if s.context[2] < 0.5 and s.label == lbl]
-        neg_top1_probs = [
-            float(probs[i, cid])
-            for i in hf_neg_idx
-            if int(np.argmax(probs[i])) == cid
+        req_m = hf_safety_margin if lbl in ("STOP", "PAUSE") else hf_min_margin
+        pos_idx = [
+            i for i, s in enumerate(dev_samples)
+            if s.context[2] < 0.5 and s.context[0] >= 0.5 and s.label == lbl
         ]
+        # Candidate probabilities that also pass the exact margin check
+        pos_pass_p = [float(top1_p[i]) for i in pos_idx if top1_cls[i] == cid and margins[i] >= req_m]
+        neg_pass_p = [float(top1_p[i]) for i in hf_neg_idx if top1_cls[i] == cid and margins[i] >= req_m]
 
         if lbl == "STOP":
-            # Safety-critical: high recall (>=99.5%) while beating chatter traps
             candidates = np.linspace(0.45, 0.72, 28)
-            best_t, best_score = 0.52, -1e9
+            best_t, best_score = 0.50, -1e9
             for t in candidates:
-                rec = sum(1 for i in pos_idx if int(np.argmax(probs[i])) == cid and probs[i, cid] >= t) / max(len(pos_idx), 1)
-                fpr = sum(1 for p in neg_top1_probs if p >= t) / max(len(hf_neg_idx), 1)
-                score = 2.0 * rec - 40.0 * fpr - 0.02 * float(t)
+                rec = sum(1 for p in pos_pass_p if p >= t) / max(len(pos_idx), 1)
+                fpr = sum(1 for p in neg_pass_p if p >= t) / max(len(hf_neg_idx), 1)
+                score = 2.0 * rec - 45.0 * fpr - 0.02 * float(t)
                 if score > best_score:
                     best_score, best_t = score, float(t)
             hf_per_class[lbl] = round(best_t, 3)
@@ -301,36 +339,34 @@ def calibrate_thresholds_on_dev(
             candidates = np.linspace(0.55, 0.80, 26)
             best_t, best_score = 0.62, -1e9
             for t in candidates:
-                rec = sum(1 for i in pos_idx if int(np.argmax(probs[i])) == cid and probs[i, cid] >= t) / max(len(pos_idx), 1)
-                fpr = sum(1 for p in neg_top1_probs if p >= t) / max(len(hf_neg_idx), 1)
-                score = 1.5 * rec - 40.0 * fpr - 0.02 * float(t)
+                rec = sum(1 for p in pos_pass_p if p >= t) / max(len(pos_idx), 1)
+                fpr = sum(1 for p in neg_pass_p if p >= t) / max(len(hf_neg_idx), 1)
+                score = 1.5 * rec - 45.0 * fpr - 0.02 * float(t)
                 if score > best_score:
                     best_score, best_t = score, float(t)
             hf_per_class[lbl] = round(best_t, 3)
         elif lbl == "ESCALATE_SYS2":
-            # Require high confidence to escalate hands-free without waking Gemini on TV chatter
             candidates = np.linspace(0.72, 0.90, 19)
             best_t, best_score = 0.80, -1e9
             for t in candidates:
-                rec = sum(1 for i in pos_idx if int(np.argmax(probs[i])) == cid and probs[i, cid] >= t) / max(len(pos_idx), 1)
-                fpr = sum(1 for p in neg_top1_probs if p >= t) / max(len(hf_neg_idx), 1)
+                rec = sum(1 for p in pos_pass_p if p >= t) / max(len(pos_idx), 1)
+                fpr = sum(1 for p in neg_pass_p if p >= t) / max(len(hf_neg_idx), 1)
                 score = rec - 20.0 * fpr + 0.05 * float(t)
                 if score > best_score:
                     best_score, best_t = score, float(t)
             hf_per_class[lbl] = round(best_t, 3)
         else:
-            # Motion / interval / status commands: require strong confidence to prevent false actuation
             candidates = np.linspace(0.65, 0.88, 24)
             best_t, best_score = 0.72, -1e9
             for t in candidates:
-                rec = sum(1 for i in pos_idx if int(np.argmax(probs[i])) == cid and probs[i, cid] >= t) / max(len(pos_idx), 1)
-                fpr = sum(1 for p in neg_top1_probs if p >= t) / max(len(hf_neg_idx), 1)
+                rec = sum(1 for p in pos_pass_p if p >= t) / max(len(pos_idx), 1)
+                fpr = sum(1 for p in neg_pass_p if p >= t) / max(len(hf_neg_idx), 1)
                 score = rec - 60.0 * fpr + 0.03 * float(t)
                 if score > best_score:
                     best_score, best_t = score, float(t)
             hf_per_class[lbl] = round(best_t, 3)
 
-    # 2. Calibrate post_wake_word (post_wake_word=1): fast-path local commands, fail-open to ESCALATE_SYS2
+    # 2. Calibrate post_wake_word (post_wake_word=1): fast-path local, fail-open to ESCALATE_SYS2
     for lbl in LABELS:
         if lbl == "ESCALATE_SYS2":
             continue
@@ -345,34 +381,36 @@ def calibrate_thresholds_on_dev(
             wake_per_class[lbl] = 0.52
             continue
 
+        req_m = wk_min_margin
         pos_idx = [i for i, s in enumerate(dev_samples) if s.context[2] >= 0.5 and s.label == lbl]
-        neg_top1_probs = [
-            float(probs[i, cid])
-            for i in wake_non_cmd_idx
-            if int(np.argmax(probs[i])) == cid
-        ]
-        candidates = np.linspace(0.55, 0.82, 28)
-        best_t, best_score = 0.62, -1e9
+        pos_pass_p = [float(top1_p[i]) for i in pos_idx if top1_cls[i] == cid and margins[i] >= req_m]
+        neg_pass_p = [float(top1_p[i]) for i in wake_non_cmd_idx if top1_cls[i] == cid and margins[i] >= req_m]
+
+        candidates = np.linspace(0.62, 0.85, 24)
+        best_t, best_score = 0.68, -1e9
         for t in candidates:
-            rec = sum(1 for i in pos_idx if int(np.argmax(probs[i])) == cid and probs[i, cid] >= t) / max(len(pos_idx), 1)
-            fpr = sum(1 for p in neg_top1_probs if p >= t) / max(len(wake_non_cmd_idx), 1)
-            score = rec - 35.0 * fpr + 0.02 * float(t)
+            rec = sum(1 for p in pos_pass_p if p >= t) / max(len(pos_idx), 1)
+            fpr = sum(1 for p in neg_pass_p if p >= t) / max(len(wake_non_cmd_idx), 1)
+            score = rec - 60.0 * fpr + 0.02 * float(t)
             if score > best_score:
                 best_score, best_t = score, float(t)
         wake_per_class[lbl] = round(best_t, 3)
 
     return {
         "temperature": temperature,
+        "nonfinite_fallback": "IGNORE",
         "hands_free_workout": {
+            "requires_workout_active": True,
             "default_fallback": "IGNORE",
-            "min_margin": 0.12,
-            "safety_min_margin": 0.04,
+            "min_margin": hf_min_margin,
+            "safety_min_margin": hf_safety_margin,
             "per_class": hf_per_class,
         },
         "post_wake_word": {
+            "requires_workout_active": False,
             "default_fallback": "ESCALATE_SYS2",
-            "min_margin": 0.08,
-            "safety_min_margin": 0.03,
+            "min_margin": wk_min_margin,
+            "safety_min_margin": wk_safety_margin,
             "per_class": wake_per_class,
         },
     }
@@ -390,7 +428,7 @@ def evaluate_predictions(
     top1_probs: list[float] = []
 
     for i, s in enumerate(samples):
-        r_lbl, p1, _, raw_lbl = route_logits(logits[i], s.context[2], thresholds)
+        r_lbl, p1, _, raw_lbl = route_logits(logits[i], s.context, thresholds)
         routed_labels.append(r_lbl)
         raw_labels.append(raw_lbl)
         top1_probs.append(p1)
@@ -455,10 +493,15 @@ def evaluate_predictions(
         }
 
     fa_hard_trap_hf = false_actuation_stats({"hard_trap"}, 0.0)
-    fa_chatter_hf = false_actuation_stats({"hard_trap", "chatter"}, 0.0)
+    fa_neg_dismiss_hf = false_actuation_stats({"neg_dismiss_trap"}, 0.0)
+    fa_chatter_hf = false_actuation_stats({"hard_trap", "neg_dismiss_trap", "chatter"}, 0.0)
     fa_librispeech_hf = false_actuation_stats({"librispeech"}, 0.0)
-    fa_all_chatter_hf = false_actuation_stats({"hard_trap", "chatter", "librispeech", "empty_filler"}, 0.0)
+    fa_all_chatter_hf = false_actuation_stats(
+        {"hard_trap", "neg_dismiss_trap", "chatter", "librispeech", "empty_filler"}, 0.0
+    )
     fa_hard_trap_wake = false_actuation_stats({"hard_trap_wake"}, 1.0)
+    fa_neg_dismiss_wake = false_actuation_stats({"neg_dismiss_trap_wake"}, 1.0)
+    fa_librispeech_wake = false_actuation_stats({"librispeech_wake"}, 1.0)
 
     # ESCALATE_SYS2 recall
     sys2_all = [(s, p) for s, p in zip(samples, routed_labels) if s.label == "ESCALATE_SYS2"]
@@ -497,10 +540,13 @@ def evaluate_predictions(
         "sys2_recall_explicit_hf": sys2_rec_explicit_hf,
         "sys2_recall_wake_all": sys2_rec_wake_all,
         "fa_hard_trap_hf": fa_hard_trap_hf,
+        "fa_neg_dismiss_hf": fa_neg_dismiss_hf,
         "fa_chatter_hf": fa_chatter_hf,
         "fa_librispeech_hf": fa_librispeech_hf,
         "fa_all_chatter_hf": fa_all_chatter_hf,
         "fa_hard_trap_wake": fa_hard_trap_wake,
+        "fa_neg_dismiss_wake": fa_neg_dismiss_wake,
+        "fa_librispeech_wake": fa_librispeech_wake,
         "per_class": per_class,
         "direct_errors_sample": direct_errors,
     }
@@ -549,10 +595,12 @@ def evaluate_canonical_traps(
     rows: list[dict[str, Any]] = []
     for text in canonical_10:
         tids = np.array([tokenize_to_ids(text, vocab)], dtype=np.int64)
-        hf_logits = sess.run(["logits"], {"token_ids": tids, "context": np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32)})[0][0]
-        wk_logits = sess.run(["logits"], {"token_ids": tids, "context": np.array([[1.0, 0.0, 1.0, 0.0]], dtype=np.float32)})[0][0]
-        hf_routed, hf_p, _, hf_raw = route_logits(hf_logits, 0.0, thresholds)
-        wk_routed, wk_p, _, wk_raw = route_logits(wk_logits, 1.0, thresholds)
+        hf_ctx = np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32)
+        wk_ctx = np.array([[1.0, 0.0, 1.0, 0.0]], dtype=np.float32)
+        hf_logits = sess.run(["logits"], {"token_ids": tids, "context": hf_ctx})[0][0]
+        wk_logits = sess.run(["logits"], {"token_ids": tids, "context": wk_ctx})[0][0]
+        hf_routed, hf_p, _, hf_raw = route_logits(hf_logits, hf_ctx[0], thresholds)
+        wk_routed, wk_p, _, wk_raw = route_logits(wk_logits, wk_ctx[0], thresholds)
         rows.append(
             {
                 "text": text,
@@ -606,17 +654,18 @@ def write_eval_report(
 
     lines.append("## 2. Strictly Disjoint Dataset Splits (Zero Leakage Verified)")
     lines.append("")
-    lines.append("- **Template-family disjointness:** Every synthetic command, System 2 request, short room chatter, and hard-negative trap pattern is partitioned at the template-family level across `train` / `dev` / `test` (`0` overlapping templates, `0` overlapping normalized texts).")
-    lines.append("- **LibriSpeech (CC BY 4.0) official splits:** `train.100` -> train, `validation` (clean+other) -> dev, `test` (clean+other) -> test (`0` speaker/book overlap).")
+    lines.append("- **Template-family disjointness:** Every synthetic command, System 2 request, short room chatter, negated/dismissal trap, filler, and hard-negative trap pattern is partitioned at the template-family level across `train` / `dev` / `test` (`0` overlapping templates, `0` overlapping normalized texts).")
+    lines.append("- **LibriSpeech (CC BY 4.0) official splits:** `train.100` -> train, `validation` (clean+other) -> dev, `test` (clean+other) -> test (`0` speaker/chapter overlap).")
     lines.append("")
-    lines.append("| Split | Total Samples | Unique Texts | Direct Cmds | Explicit Sys2 | Hard Traps (HF) | LibriSpeech (HF) |")
+    lines.append("| Split | Total Samples | Unique Texts | Direct Cmds | Explicit Sys2 | Hard+Neg Traps (HF) | LibriSpeech (HF) |")
     lines.append("|---|---:|---:|---:|---:|---:|---:|")
     for sp in ("train", "dev", "test"):
         s = split_summary[sp]
         b = s["by_bucket"]
+        traps_hf = b.get("hard_trap", 0) + b.get("neg_dismiss_trap", 0)
         lines.append(
             f"| `{sp}` | {s['total']:,} | {s['unique_texts']:,} | {b.get('direct_cmd', 0):,} | "
-            f"{b.get('sys2_explicit', 0):,} | {b.get('hard_trap', 0):,} | {b.get('librispeech', 0):,} |"
+            f"{b.get('sys2_explicit', 0):,} | {traps_hf:,} | {b.get('librispeech', 0):,} |"
         )
     lines.append("")
 
@@ -625,10 +674,13 @@ def write_eval_report(
     t = test_metrics
     gates = [
         ("`STOP` recall (all held-out)", f"{t['stop_recall_all']*100:.2f}% (HF {t['stop_recall_hf']*100:.2f}%, Wake {t['stop_recall_wake']*100:.2f}%, n={t['stop_support']})", ">= 99.5%", t["stop_recall_all"] >= 0.995),
-        ("Hard-chatter false-actuation rate (HF: traps + room + LibriSpeech)", f"{t['fa_all_chatter_hf']['false_actuation_rate']*100:.3f}% ({t['fa_all_chatter_hf']['false_actuations']}/{t['fa_all_chatter_hf']['total']})", "<= 0.5%", t["fa_all_chatter_hf"]["false_actuation_rate"] <= 0.005),
+        ("Hard-chatter false-actuation rate (HF: traps + neg/dismiss + room + LibriSpeech)", f"{t['fa_all_chatter_hf']['false_actuation_rate']*100:.3f}% ({t['fa_all_chatter_hf']['false_actuations']}/{t['fa_all_chatter_hf']['total']})", "<= 0.5%", t["fa_all_chatter_hf"]["false_actuation_rate"] <= 0.005),
         ("Unseen hard-trap false-actuation rate (HF)", f"{t['fa_hard_trap_hf']['false_actuation_rate']*100:.3f}% ({t['fa_hard_trap_hf']['false_actuations']}/{t['fa_hard_trap_hf']['total']})", "<= 0.5%", t["fa_hard_trap_hf"]["false_actuation_rate"] <= 0.005),
+        ("Unseen negated/dismissal-trap false-actuation rate (HF)", f"{t['fa_neg_dismiss_hf']['false_actuation_rate']*100:.3f}% ({t['fa_neg_dismiss_hf']['false_actuations']}/{t['fa_neg_dismiss_hf']['total']})", "<= 0.5%", t["fa_neg_dismiss_hf"]["false_actuation_rate"] <= 0.005),
         ("Unseen LibriSpeech false-actuation rate (HF)", f"{t['fa_librispeech_hf']['false_actuation_rate']*100:.3f}% ({t['fa_librispeech_hf']['false_actuations']}/{t['fa_librispeech_hf']['total']})", "<= 0.5%", t["fa_librispeech_hf"]["false_actuation_rate"] <= 0.005),
         ("Unseen hard-trap false-actuation rate (Post-Wake)", f"{t['fa_hard_trap_wake']['false_actuation_rate']*100:.3f}% ({t['fa_hard_trap_wake']['false_actuations']}/{t['fa_hard_trap_wake']['total']})", "<= 0.5%", t["fa_hard_trap_wake"]["false_actuation_rate"] <= 0.005),
+        ("Unseen negated/dismissal-trap false-actuation rate (Post-Wake)", f"{t['fa_neg_dismiss_wake']['false_actuation_rate']*100:.3f}% ({t['fa_neg_dismiss_wake']['false_actuations']}/{t['fa_neg_dismiss_wake']['total']})", "<= 0.5%", t["fa_neg_dismiss_wake"]["false_actuation_rate"] <= 0.005),
+        ("Unseen LibriSpeech false-actuation rate (Post-Wake)", f"{t['fa_librispeech_wake']['false_actuation_rate']*100:.3f}% ({t['fa_librispeech_wake']['false_actuations']}/{t['fa_librispeech_wake']['total']})", "<= 0.5%", t["fa_librispeech_wake"]["false_actuation_rate"] <= 0.005),
         ("`ESCALATE_SYS2` recall (all held-out)", f"{t['sys2_recall_all']*100:.2f}% (explicit {t['sys2_recall_explicit']*100:.2f}%, post-wake {t['sys2_recall_wake_all']*100:.2f}%)", ">= 97.0%", t["sys2_recall_all"] >= 0.97),
         ("Overall direct-command accuracy (13 action classes)", f"{t['direct_cmd_accuracy_all']*100:.2f}% (HF {t['direct_cmd_accuracy_hf']*100:.2f}%, Wake {t['direct_cmd_accuracy_wake']*100:.2f}%)", ">= 96.0%", t["direct_cmd_accuracy_all"] >= 0.96),
     ]
@@ -698,12 +750,13 @@ def write_eval_report(
 
 def train_pipeline(
     seed: int = 42,
-    epochs: int = 26,
+    epochs: int = 28,
     batch_size: int = 256,
-    lr: float = 1.8e-3,
+    lr: float = 1.4e-3,
     weight_decay: float = 1.5e-2,
     label_smoothing: float = 0.02,
     trap_unk_dropout: float = 0.22,
+    ema_decay: float = 0.992,
     max_vocab_size: int = 4096,
     rebuild_data: bool = True,
 ) -> dict[str, Any]:
@@ -780,6 +833,18 @@ def train_pipeline(
     best_state: dict[str, torch.Tensor] | None = None
     best_epoch = 0
 
+    # Exponential Moving Average (EMA) of model weights for low-variance generalization
+    ema_state: dict[str, torch.Tensor] = {
+        k: v.detach().clone() for k, v in model.state_dict().items()
+    }
+    ema_model = System1RouterNet(
+        vocab_size=len(vocab),
+        num_classes=len(LABELS),
+        embed_dim=56,
+        hidden_dim=128,
+        dropout=0.25,
+    ).to(device)
+
     for epoch in range(1, epochs + 1):
         model.train()
         total_loss = 0.0
@@ -801,19 +866,29 @@ def train_pipeline(
             torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
             optimizer.step()
 
+            # Update EMA weights after warmup
+            with torch.no_grad():
+                d = ema_decay if epoch >= 4 else 0.0
+                for k, v in model.state_dict().items():
+                    if v.is_floating_point():
+                        ema_state[k].mul_(d).add_(v.detach(), alpha=1.0 - d)
+                    else:
+                        ema_state[k].copy_(v.detach())
+
             total_loss += float(loss.item()) * len(b_y)
             total_n += len(b_y)
         scheduler.step()
 
-        # Dev evaluation for checkpoint selection
-        dev_logits = predict_pytorch(model, dv_ids, dv_ctx, device)
+        # Evaluate EMA weights on dev for smooth, low-variance checkpoint selection
+        ema_model.load_state_dict(ema_state)
+        dev_logits = predict_pytorch(ema_model, dv_ids, dv_ctx, device)
         dev_preds = np.argmax(dev_logits, axis=1)
 
         direct_mask = np.array([s.bucket == "direct_cmd" for s in dev_samples])
         stop_mask = np.array([s.label == "STOP" for s in dev_samples])
         sys2_mask = np.array([s.label == "ESCALATE_SYS2" for s in dev_samples])
         neg_hf_mask = np.array([s.context[2] < 0.5 and s.label == "IGNORE" for s in dev_samples])
-        trap_wake_mask = np.array([s.bucket == "hard_trap_wake" for s in dev_samples])
+        trap_wake_mask = np.array([s.bucket in ("hard_trap_wake", "neg_dismiss_trap_wake") for s in dev_samples])
 
         direct_acc = float(np.mean(dev_preds[direct_mask] == dv_y[direct_mask]))
         stop_rec = float(np.mean(dev_preds[stop_mask] == LABEL_TO_ID["STOP"]))
@@ -821,16 +896,16 @@ def train_pipeline(
         neg_fa = float(np.mean(np.isin(dev_preds[neg_hf_mask], list(DIRECT_ACTION_IDS))))
         wake_trap_fa = float(np.mean(np.isin(dev_preds[trap_wake_mask], list(DIRECT_ACTION_IDS))))
 
-        score = 2.0 * direct_acc + 2.0 * stop_rec + 1.5 * sys2_rec - 15.0 * neg_fa - 4.0 * wake_trap_fa
+        score = 2.0 * direct_acc + 2.5 * stop_rec + 1.8 * sys2_rec - 18.0 * neg_fa - 6.0 * wake_trap_fa
         if score > best_dev_score:
             best_dev_score = score
             best_epoch = epoch
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            best_state = {k: v.detach().cpu().clone() for k, v in ema_state.items()}
 
-        if epoch in (1, 5, 10, 15, 20, epochs):
+        if epoch in (1, 5, 10, 15, 20, 25, epochs):
             print(
                 f"Epoch {epoch:02d}/{epochs} | loss={total_loss/total_n:.4f} | "
-                f"dev direct={direct_acc*100:.2f}% stop={stop_rec*100:.2f}% "
+                f"dev(EMA) direct={direct_acc*100:.2f}% stop={stop_rec*100:.2f}% "
                 f"sys2={sys2_rec*100:.2f}% hf_fa={neg_fa*100:.3f}% wk_trap_fa={wake_trap_fa*100:.2f}% | best_ep={best_epoch}"
             )
 
@@ -848,19 +923,22 @@ def train_pipeline(
     thresholds = calibrate_thresholds_on_dev(dev_logits, dev_samples, temperature)
     print(f"Dev calibration: temp={temperature}, ECE {ece_before:.4f} -> {ece_after:.4f}")
 
-    # Export single-file opset 13 ONNX model to assets/system1/
-    onnx_path = ASSETS_DIR / "system1_router.onnx"
-    export_info = export_onnx(model, onnx_path, opset_version=13)
-    onnx_sha256 = hashlib.sha256(onnx_path.read_bytes()).hexdigest()
+    # Stage ONNX + vocab under /tmp/system1-train/staged/ first; promote to assets/system1/
+    # ONLY after every held-out safety & accuracy gate passes!
+    staged_dir = DEFAULT_TRAIN_DIR / "staged"
+    staged_dir.mkdir(parents=True, exist_ok=True)
+    staged_onnx_path = staged_dir / "system1_router.onnx"
+    staged_vocab_path = staged_dir / "system1_vocab.json"
+
+    export_info = export_onnx(model, staged_onnx_path, opset_version=13)
+    onnx_sha256 = hashlib.sha256(staged_onnx_path.read_bytes()).hexdigest()
     print(
-        f"Exported ONNX: {export_info['size_bytes']:,} bytes, opset={export_info['opsets']}, "
+        f"Staged ONNX: {export_info['size_bytes']:,} bytes, opset={export_info['opsets']}, "
         f"parity_diff={export_info['max_parity_diff']:.2e}"
     )
 
-    # Save system1_vocab.json with exact contract, calibrated thresholds, & parity test vectors
-    vocab_json_path = ASSETS_DIR / "system1_vocab.json"
     save_vocab_json(
-        vocab_json_path,
+        staged_vocab_path,
         vocab=vocab,
         thresholds=thresholds,
         extra_metadata={
@@ -873,33 +951,16 @@ def train_pipeline(
         },
     )
 
-    # End-to-end ONNX evaluation on dev & strictly held-out test
-    dev_onnx_logits = predict_onnx(onnx_path, dv_ids, dv_ctx)
-    test_onnx_logits = predict_onnx(onnx_path, te_ids, te_ctx)
+    # End-to-end ONNX evaluation on dev & strictly held-out test using STAGED artifacts
+    dev_onnx_logits = predict_onnx(staged_onnx_path, dv_ids, dv_ctx)
+    test_onnx_logits = predict_onnx(staged_onnx_path, te_ids, te_ctx)
     dev_metrics = evaluate_predictions(dev_onnx_logits, dev_samples, thresholds)
     test_metrics = evaluate_predictions(test_onnx_logits, test_samples, thresholds)
-    latency = benchmark_onnx_cpu_latency(onnx_path)
-    canonical_traps = evaluate_canonical_traps(onnx_path, vocab, thresholds)
+    latency = benchmark_onnx_cpu_latency(staged_onnx_path)
+    canonical_traps = evaluate_canonical_traps(staged_onnx_path, vocab, thresholds)
     train_seconds = time.time() - t_start
 
-    write_eval_report(
-        report_path=EVAL_REPORT_PATH,
-        split_summary=split_summary,
-        export_info=export_info,
-        onnx_sha256=onnx_sha256,
-        latency=latency,
-        ece_before=ece_before,
-        ece_after=ece_after,
-        thresholds=thresholds,
-        dev_metrics=dev_metrics,
-        test_metrics=test_metrics,
-        canonical_traps=canonical_traps,
-        vocab_size=len(vocab),
-        device_name=device_name,
-        train_seconds=train_seconds,
-    )
-
-    # Save full numeric metrics to /tmp/system1-train/eval_metrics.json
+    # Save full numeric metrics to /tmp/system1-train/eval_metrics.json (always, for diagnostics)
     (DEFAULT_TRAIN_DIR / "eval_metrics.json").write_text(
         json.dumps(
             {
@@ -924,9 +985,61 @@ def train_pipeline(
     print(f"ESCALATE_SYS2 recall:  {test_metrics['sys2_recall_all']*100:.2f}% (explicit {test_metrics['sys2_recall_explicit']*100:.2f}%, wake {test_metrics['sys2_recall_wake_all']*100:.2f}%)")
     print(f"Hard-chatter FA (HF):  {test_metrics['fa_all_chatter_hf']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_all_chatter_hf']['false_actuations']}/{test_metrics['fa_all_chatter_hf']['total']})")
     print(f"Hard-trap FA (HF):     {test_metrics['fa_hard_trap_hf']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_hard_trap_hf']['false_actuations']}/{test_metrics['fa_hard_trap_hf']['total']})")
+    print(f"Neg/Dismiss FA (HF):   {test_metrics['fa_neg_dismiss_hf']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_neg_dismiss_hf']['false_actuations']}/{test_metrics['fa_neg_dismiss_hf']['total']})")
     print(f"LibriSpeech FA (HF):   {test_metrics['fa_librispeech_hf']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_librispeech_hf']['false_actuations']}/{test_metrics['fa_librispeech_hf']['total']})")
     print(f"Hard-trap FA (Wake):   {test_metrics['fa_hard_trap_wake']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_hard_trap_wake']['false_actuations']}/{test_metrics['fa_hard_trap_wake']['total']})")
+    print(f"Neg/Dismiss FA (Wake): {test_metrics['fa_neg_dismiss_wake']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_neg_dismiss_wake']['false_actuations']}/{test_metrics['fa_neg_dismiss_wake']['total']})")
+    print(f"LibriSpeech FA (Wake): {test_metrics['fa_librispeech_wake']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_librispeech_wake']['false_actuations']}/{test_metrics['fa_librispeech_wake']['total']})")
     print(f"CPU latency:           p50={latency['p50_ms']:.3f}ms, p95={latency['p95_ms']:.3f}ms, p99={latency['p99_ms']:.3f}ms")
+
+    # Enforce ALL promotion gates before touching kotlin/app/src/main/assets/system1/
+    gate_failures: list[str] = []
+    if test_metrics["stop_recall_all"] < 0.995:
+        gate_failures.append(f"STOP recall {test_metrics['stop_recall_all']*100:.2f}% < 99.5%")
+    if test_metrics["direct_cmd_accuracy_all"] < 0.96:
+        gate_failures.append(f"Direct cmd accuracy {test_metrics['direct_cmd_accuracy_all']*100:.2f}% < 96.0%")
+    if test_metrics["sys2_recall_all"] < 0.97:
+        gate_failures.append(f"ESCALATE_SYS2 recall {test_metrics['sys2_recall_all']*100:.2f}% < 97.0%")
+    if test_metrics["fa_all_chatter_hf"]["false_actuation_rate"] > 0.005:
+        gate_failures.append(f"Hard-chatter FA (HF) {test_metrics['fa_all_chatter_hf']['false_actuation_rate']*100:.3f}% > 0.5%")
+    if test_metrics["fa_hard_trap_hf"]["false_actuation_rate"] > 0.005:
+        gate_failures.append(f"Hard-trap FA (HF) {test_metrics['fa_hard_trap_hf']['false_actuation_rate']*100:.3f}% > 0.5%")
+    if test_metrics["fa_neg_dismiss_hf"]["false_actuation_rate"] > 0.005:
+        gate_failures.append(f"Neg/Dismiss FA (HF) {test_metrics['fa_neg_dismiss_hf']['false_actuation_rate']*100:.3f}% > 0.5%")
+    if test_metrics["fa_neg_dismiss_wake"]["false_actuation_rate"] > 0.005:
+        gate_failures.append(f"Neg/Dismiss FA (Wake) {test_metrics['fa_neg_dismiss_wake']['false_actuation_rate']*100:.3f}% > 0.5%")
+    if test_metrics["fa_librispeech_wake"]["false_actuation_rate"] > 0.005:
+        gate_failures.append(f"LibriSpeech FA (Wake) {test_metrics['fa_librispeech_wake']['false_actuation_rate']*100:.3f}% > 0.5%")
+    if latency["p99_ms"] >= 5.0:
+        gate_failures.append(f"CPU p99 latency {latency['p99_ms']:.3f} ms >= 5.0 ms")
+
+    if gate_failures:
+        print("\nGATE FAILURE — staged artifacts NOT promoted to assets/system1/:", file=sys.stderr)
+        for msg in gate_failures:
+            print(f"  - {msg}", file=sys.stderr)
+        raise SystemExit(1)
+
+    # Promote verified artifacts atomically into kotlin/app/src/main/assets/system1/
+    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(staged_onnx_path, ASSETS_DIR / "system1_router.onnx")
+    shutil.copy2(staged_vocab_path, ASSETS_DIR / "system1_vocab.json")
+    write_eval_report(
+        report_path=EVAL_REPORT_PATH,
+        split_summary=split_summary,
+        export_info=export_info,
+        onnx_sha256=onnx_sha256,
+        latency=latency,
+        ece_before=ece_before,
+        ece_after=ece_after,
+        thresholds=thresholds,
+        dev_metrics=dev_metrics,
+        test_metrics=test_metrics,
+        canonical_traps=canonical_traps,
+        vocab_size=len(vocab),
+        device_name=device_name,
+        train_seconds=train_seconds,
+    )
+    print(f"\nALL GATES PASSED — promoted ONNX + vocab to {ASSETS_DIR} and updated {EVAL_REPORT_PATH}")
 
     return {"test_metrics": test_metrics, "export_info": export_info, "latency": latency}
 

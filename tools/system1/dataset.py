@@ -212,6 +212,9 @@ DIRECT_CMD_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "lock the speed at {spd}",
             "hold the speed at {spd}",
             "hold speed at {spd} mph",
+            "hold it at {spd} mph",
+            "keep speed at {spd} mph",
+            "stay at {spd} mph",
             "set the belt to {spd}",
             "set the treadmill to {spd} mph",
             "let's go {spd} mph",
@@ -1512,11 +1515,137 @@ GENERAL_CHATTER_TEMPLATES: dict[str, list[str]] = {
     ],
 }
 
-# Empty / non-speech / pure filler -> IGNORE even post-wake (no command, no query)
+# Empty / non-speech / pure filler -> IGNORE in both modes (strictly disjoint across splits!)
 EMPTY_FILLER_TEMPLATES: dict[str, list[str]] = {
     "train": ["", "uh", "um", "hmm", "ah", "oh", "er", "uhh", "umm", "hm", "mhm"],
-    "dev": ["", "uh", "um", "hmm", "eh"],
-    "test": ["", "uh", "um", "hmm", "ahh", "mmm"],
+    "dev": ["eh", "uhm", "hmmm", "huh"],
+    "test": ["ahh", "mmm", "err", "mm"],
+}
+
+# Negated commands & voice-dismissal hard traps (strictly disjoint across splits!)
+#   post_wake_word=0 -> IGNORE (MUST NEVER actuate!)
+#   post_wake_word=1 -> ESCALATE_SYS2 (MUST NEVER actuate!)
+NEGATION_AND_DISMISS_TRAPS: dict[str, list[str]] = {
+    "train": [
+        # Negated STOP / PAUSE / RESUME
+        "don't stop",
+        "do not stop",
+        "don't stop the belt",
+        "do not stop the belt",
+        "don't stop my workout",
+        "do not stop my run",
+        "never stop the treadmill",
+        "don't shut down the treadmill",
+        "do not end the workout",
+        "don't pause",
+        "do not pause",
+        "don't pause the treadmill",
+        "do not pause the belt",
+        "don't pause my run",
+        "never pause the workout",
+        "don't resume",
+        "do not resume",
+        "don't resume yet",
+        "do not unpause",
+        "don't start the belt yet",
+        # Negated SPEED / INCLINE / INTERVAL
+        "don't speed up",
+        "don't go faster",
+        "do not go faster",
+        "don't increase speed",
+        "do not increase the speed",
+        "never raise the speed",
+        "don't set speed to 5",
+        "do not change the speed",
+        "don't change speed",
+        "don't slow down",
+        "do not slow down",
+        "don't go slower",
+        "do not decrease speed",
+        "don't lower the speed",
+        "don't raise the incline",
+        "do not increase incline",
+        "don't make it steeper",
+        "do not set incline to 6",
+        "don't change the incline",
+        "don't lower the incline",
+        "do not flatten the belt",
+        "don't make it flatter",
+        "don't skip",
+        "do not skip",
+        "don't skip this interval",
+        "do not skip the warmup",
+        "don't repeat this interval",
+        "do not go back an interval",
+        "don't extend this interval",
+        "do not add time",
+        "do not shorten this interval",
+        # Voice-dismissal / stop-listening phrasings (NEVER belt STOP!)
+        "stop listening",
+        "stop listening to me",
+        "stop paying attention",
+        "stop hearing me",
+        "stop recording me",
+        "stop responding to me",
+        "stop talking to me",
+        "ignore me",
+        "ignore what i said",
+        "disregard that",
+        "cancel listening",
+        "go to sleep treddy",
+        "go to sleep now",
+        "never mind treddy",
+        "forget what i said",
+        "be quiet treddy",
+        "mute yourself",
+        "stand by treddy",
+        "you can stop listening",
+    ],
+    "dev": [
+        "do not stop the workout",
+        "don't stop running yet",
+        "do not pause the program",
+        "don't unpause yet",
+        "do not bump up the speed",
+        "don't drop the speed",
+        "do not change incline",
+        "don't decrease the incline",
+        "do not skip to the next interval",
+        "don't extend the warmup",
+        "please stop paying attention to me",
+        "stop listening right now",
+        "treddy go to sleep",
+        "ignore that last command",
+        "never mind forget it",
+    ],
+    "test": [
+        # Exact verifier repros + diverse unseen negated commands & dismissals
+        "do not stop the treadmill",
+        "do not speed up",
+        "please stop hearing me",
+        "don't stop the treadmill",
+        "never stop the belt",
+        "don't pause the workout",
+        "do not pause my workout",
+        "don't resume the treadmill",
+        "do not increase speed",
+        "don't go any faster",
+        "do not slow the belt down",
+        "don't change the speed yet",
+        "never raise the incline",
+        "do not lower the incline",
+        "don't set incline to 4",
+        "do not skip the interval",
+        "don't restart this interval",
+        "do not extend the interval",
+        "can you stop listening to me",
+        "please stop listening",
+        "stop listening for now",
+        "stop recording right now",
+        "please ignore me",
+        "go to sleep please",
+        "dismiss voice",
+    ],
 }
 
 # ---------------------------------------------------------------------------
@@ -1531,6 +1660,10 @@ HARD_TRAP_TEMPLATES: dict[str, list[str]] = {
     "train": [
         # STOP traps (non-treadmill contexts)
         "we need to stop at the gas station",
+        "stop by the office",
+        "stop by the bank",
+        "stop by the post office",
+        "stop by the library",
         "stop at the red light",
         "don't stop believing",
         "there's a bus stop on the corner",
@@ -1559,9 +1692,6 @@ HARD_TRAP_TEMPLATES: dict[str, list[str]] = {
         "stop putting dishes in the sink",
         "full stop on that contract until monday",
         "stop yelling at the television",
-        "stop listening to me",
-        "stop listening",
-        "go to sleep now",
         # PAUSE traps
         "pause the tv",
         "pause netflix for a minute",
@@ -1633,6 +1763,8 @@ HARD_TRAP_TEMPLATES: dict[str, list[str]] = {
         "ease off the gas pedal",
         "that restaurant has 4.5 stars on yelp",
         "it was rated 4.5 out of 5",
+        "three point five out of five stars",
+        "two point five out of ten stars",
         "the coffee costs four fifty",
         "meet me at 5 o'clock",
         "we have a 3.5 hour layover",
@@ -1716,6 +1848,12 @@ HARD_TRAP_TEMPLATES: dict[str, list[str]] = {
         "extend our hotel reservation by one night",
         "just five more minutes of sleep",
         "give me five more minutes to get dressed",
+        "ten more minutes in the shower",
+        "two more minutes in the oven",
+        "five more minutes in the car",
+        "five more minutes in class",
+        "ten more minutes in line",
+        "five more minutes at home",
         "cut the onions into small pieces",
         "take 20 percent off the retail price",
         "shorten the sleeves on that shirt",
@@ -1742,6 +1880,9 @@ HARD_TRAP_TEMPLATES: dict[str, list[str]] = {
         "she's running a small bakery downtown",
         "the bath water is running",
         "i'm running errands all saturday",
+        "i'm running behind schedule",
+        "i'm running out of battery",
+        "i'm running to the kitchen",
     ],
     "dev": [
         "stop at the bakery for bread",
@@ -2259,6 +2400,51 @@ def build_datasets(
                         )
                     )
 
+        # 4b. Negated commands & voice-dismissal hard traps (NEVER actuate belt!)
+        for tidx, tmpl in enumerate(NEGATION_AND_DISMISS_TRAPS[split]):
+            n_var = 10 if split == "train" else 4
+            neg_wrappers = ["", "", "please ", "hey ", "treddy ", "hey treddy ", "uh ", "wait "]
+            neg_suffixes = ["", "", " please", " now", " right now", " yet"]
+            variants = [tmpl]
+            extra = _expand_template(tmpl, rng, n_var, neg_wrappers, neg_suffixes)
+            for e in extra:
+                if e != tmpl:
+                    variants.append(e)
+            tid = f"negtrap:{split}:{tidx}"
+            for txt in variants:
+                if not can_add_text(split, txt):
+                    continue
+                hf_ctxs = (
+                    [CTX_HF_RUN, CTX_HF_PAUSED, CTX_HF_RECENT, CTX_IDLE_NO_WAKE]
+                    if split == "train"
+                    else [CTX_HF_RUN]
+                )
+                for ctx in hf_ctxs:
+                    splits[split].append(
+                        Sample(
+                            text=txt,
+                            context=ctx,
+                            label="IGNORE",
+                            label_id=LABEL_TO_ID["IGNORE"],
+                            split=split,
+                            bucket="neg_dismiss_trap",
+                            template_id=tid,
+                        )
+                    )
+                wake_ctxs = [CTX_WAKE_RUN, CTX_WAKE_IDLE] if split == "train" else [CTX_WAKE_RUN]
+                for wake_ctx in wake_ctxs:
+                    splits[split].append(
+                        Sample(
+                            text=txt,
+                            context=wake_ctx,
+                            label="ESCALATE_SYS2",
+                            label_id=LABEL_TO_ID["ESCALATE_SYS2"],
+                            split=split,
+                            bucket="neg_dismiss_trap_wake",
+                            template_id=tid,
+                        )
+                    )
+
         # 5. LibriSpeech real human speech negatives (CC BY 4.0, official disjoint splits!)
         if split == "train":
             ls_items = _sample_librispeech_windows(
@@ -2332,6 +2518,8 @@ def verify_zero_leakage(splits: dict[str, list[Sample]]) -> None:
         ("GENERAL_CHATTER", GENERAL_CHATTER_TEMPLATES),
         ("SHORT_ROOM_CHATTER", SHORT_ROOM_CHATTER),
         ("HARD_TRAP", HARD_TRAP_TEMPLATES),
+        ("NEGATION_AND_DISMISS_TRAPS", NEGATION_AND_DISMISS_TRAPS),
+        ("EMPTY_FILLER", EMPTY_FILLER_TEMPLATES),
     ] + [(f"CMD_{lbl}", d) for lbl, d in DIRECT_CMD_TEMPLATES.items()]
 
     for name, pool in pool_groups:
@@ -2340,15 +2528,13 @@ def verify_zero_leakage(splits: dict[str, list[Sample]]) -> None:
             ov = sets[a] & sets[b]
             assert not ov, f"Template string overlap in {name} ({a} vs {b}): {list(ov)[:5]}"
 
-    # 2. Verify generated normalized texts & template_ids have 0% overlap across splits
+    # 2. Verify ALL generated normalized texts & template_ids have 0% overlap across splits
     split_texts: dict[str, set[str]] = {}
     split_templates: dict[str, set[str]] = {}
     for split, samples in splits.items():
-        # Exclude empty/1-word pure fillers from exact text check
         split_texts[split] = {
             " ".join(normalize_and_split(s.text))
             for s in samples
-            if s.bucket != "empty_filler" and normalize_and_split(s.text)
         }
         split_templates[split] = {s.template_id for s in samples}
 

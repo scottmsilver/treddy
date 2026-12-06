@@ -21,6 +21,7 @@ Usage:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -33,6 +34,7 @@ import torch
 from tools.system1.dataset import (
     DEFAULT_TRAIN_DIR,
     HARD_TRAP_TEMPLATES,
+    NEGATION_AND_DISMISS_TRAPS,
     build_datasets,
     load_splits,
     verify_zero_leakage,
@@ -102,12 +104,22 @@ def test_assets_and_onnx_contract() -> None:
     assert "hands_free_workout" in spec["thresholds"]
     assert "post_wake_word" in spec["thresholds"]
     assert spec["thresholds"]["hands_free_workout"]["default_fallback"] == "IGNORE"
+    assert spec["thresholds"]["hands_free_workout"]["requires_workout_active"] is True
     assert spec["thresholds"]["post_wake_word"]["default_fallback"] == "ESCALATE_SYS2"
+    assert spec["thresholds"]["nonfinite_fallback"] == "IGNORE"
+    assert spec["tokenizer"]["steps"][0] == "lowercase (Locale.ROOT)"
+    assert "slot_parsing_note" in spec["tokenizer"]
 
-    # License file mentions Apache 2.0 and CC BY 4.0 and has no NC/SA claims
+    # Verify ONNX SHA-256 recorded in system1_vocab.json matches the shipped binary byte-for-byte
+    actual_sha = hashlib.sha256(ONNX_PATH.read_bytes()).hexdigest()
+    recorded_sha = spec.get("metadata", {}).get("onnx_sha256")
+    assert recorded_sha == actual_sha, f"ONNX SHA-256 mismatch: vocab={recorded_sha} != file={actual_sha}"
+
+    # License file mentions Apache 2.0 (full text) and CC BY 4.0 and has no NC/SA claims
     lic_text = LICENSES_PATH.read_text(encoding="utf-8")
     assert "Apache License" in lic_text and "CC BY 4.0" in lic_text
-    print(f"      PASS (single-file opset 13, {size_bytes:,} bytes, exact tensor contract)")
+    assert "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION" in lic_text
+    print(f"      PASS (single-file opset 13, {size_bytes:,} bytes, SHA256 verified, exact tensor contract)")
 
 
 def test_tokenizer_parity_vectors() -> None:
@@ -210,7 +222,10 @@ def test_heldout_safety_and_accuracy_gates() -> None:
         f"Direct cmd acc={m['direct_cmd_accuracy_all']*100:.2f}% | "
         f"ESCALATE_SYS2 recall={m['sys2_recall_all']*100:.2f}% | "
         f"Hard-chatter FA={m['fa_all_chatter_hf']['false_actuation_rate']*100:.3f}% | "
-        f"Hard-trap FA={m['fa_hard_trap_hf']['false_actuation_rate']*100:.3f}%"
+        f"Hard-trap FA={m['fa_hard_trap_hf']['false_actuation_rate']*100:.3f}% | "
+        f"Neg/Dismiss FA(HF/Wk)={m['fa_neg_dismiss_hf']['false_actuation_rate']*100:.2f}%/"
+        f"{m['fa_neg_dismiss_wake']['false_actuation_rate']*100:.2f}% | "
+        f"Wake LibriSpeech FA={m['fa_librispeech_wake']['false_actuation_rate']*100:.3f}%"
     )
 
     assert m["stop_recall_all"] >= 0.995, f"STOP recall {m['stop_recall_all']*100:.2f}% < 99.5%"
@@ -222,6 +237,18 @@ def test_heldout_safety_and_accuracy_gates() -> None:
         f"Hard-trap FA {m['fa_hard_trap_hf']['false_actuation_rate']*100:.3f}% > 0.5%: "
         f"{m['fa_hard_trap_hf']['examples']}"
     )
+    assert m["fa_neg_dismiss_hf"]["false_actuation_rate"] <= 0.005, (
+        f"Neg/Dismiss FA (HF) {m['fa_neg_dismiss_hf']['false_actuation_rate']*100:.3f}% > 0.5%: "
+        f"{m['fa_neg_dismiss_hf']['examples']}"
+    )
+    assert m["fa_neg_dismiss_wake"]["false_actuation_rate"] <= 0.005, (
+        f"Neg/Dismiss FA (Wake) {m['fa_neg_dismiss_wake']['false_actuation_rate']*100:.3f}% > 0.5%: "
+        f"{m['fa_neg_dismiss_wake']['examples']}"
+    )
+    assert m["fa_librispeech_wake"]["false_actuation_rate"] <= 0.005, (
+        f"Post-wake LibriSpeech FA {m['fa_librispeech_wake']['false_actuation_rate']*100:.3f}% > 0.5%: "
+        f"{m['fa_librispeech_wake']['examples']}"
+    )
     assert m["sys2_recall_all"] >= 0.97, f"ESCALATE_SYS2 recall {m['sys2_recall_all']*100:.2f}% < 97.0%"
     assert m["direct_cmd_accuracy_all"] >= 0.96, (
         f"Direct command accuracy {m['direct_cmd_accuracy_all']*100:.2f}% < 96.0%: "
@@ -231,7 +258,7 @@ def test_heldout_safety_and_accuracy_gates() -> None:
 
 
 def test_context_asymmetry_and_canonical_traps() -> None:
-    print("[6/6] Checking asymmetric context routing & canonical held-out traps...")
+    print("[6/6] Checking asymmetric context routing, guards, negations & canonical traps...")
     spec = load_vocab_json(VOCAB_PATH)
     vocab = spec["vocab"]
     thresholds = spec["thresholds"]
@@ -243,8 +270,23 @@ def test_context_asymmetry_and_canonical_traps() -> None:
         tids = np.array([tokenize_to_ids(text, vocab)], dtype=np.int64)
         c = np.array([ctx], dtype=np.float32)
         logits = sess.run(["logits"], {"token_ids": tids, "context": c})[0][0]
-        routed, _, _, _ = route_logits(logits, ctx[2], thresholds)
+        routed, _, _, _ = route_logits(logits, ctx, thresholds)
         return routed
+
+    # 0. Fail-closed reference router guards: non-finite logits & idle-without-wake-word
+    for bad_logits in (
+        np.full(len(LABELS), np.nan, dtype=np.float32),
+        np.array([np.inf] + [0.0] * (len(LABELS) - 1), dtype=np.float32),
+    ):
+        for ctx in ([1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 1.0, 0.0]):
+            r_lbl, _, _, _ = route_logits(bad_logits, ctx, thresholds)
+            assert r_lbl == "IGNORE", f"Non-finite logits did not fail closed to IGNORE: {r_lbl}"
+
+    for cmd in ("set speed to five", "stop", "pause", "incline 5", "faster"):
+        idle_pred = infer(cmd, [0.0, 0.0, 0.0, 0.0])
+        assert idle_pred == "IGNORE", f"Idle no-wake {cmd!r} routed to {idle_pred} (expected IGNORE)"
+    assert infer("", [1.0, 0.0, 0.0, 0.0]) == "IGNORE"
+    assert infer("", [1.0, 0.0, 1.0, 0.0]) not in DIRECT_ACTION_LABELS
 
     # 1. Canonical 10 hard traps from #248 must NEVER actuate in either mode, and MUST be IGNORE in hands-free
     canonical_10 = HARD_TRAP_TEMPLATES["test"][:10]
@@ -254,10 +296,13 @@ def test_context_asymmetry_and_canonical_traps() -> None:
         assert hf_pred == "IGNORE", f"Hands-free trap {trap!r} predicted {hf_pred} (expected IGNORE)"
         assert wk_pred not in DIRECT_ACTION_LABELS, f"Post-wake trap {trap!r} falsely actuated {wk_pred}"
 
-    # 1b. Voice-dismiss phrases must NEVER trigger emergency belt STOP
-    for dismiss in ("stop listening", "stop listening to me", "never mind"):
-        assert infer(dismiss, [1.0, 0.0, 0.0, 0.0]) != "STOP", f"Dismiss {dismiss!r} triggered STOP (HF)"
-        assert infer(dismiss, [1.0, 0.0, 1.0, 0.0]) != "STOP", f"Dismiss {dismiss!r} triggered STOP (Wake)"
+    # 1b. Negated commands & voice-dismissal phrases must strictly IGNORE in HF and NEVER actuate post-wake
+    neg_and_dismiss = NEGATION_AND_DISMISS_TRAPS["test"] + ["stop listening", "stop listening to me", "never mind"]
+    for phrase in neg_and_dismiss:
+        hf_pred = infer(phrase, [1.0, 0.0, 0.0, 0.0])
+        wk_pred = infer(phrase, [1.0, 0.0, 1.0, 0.0])
+        assert hf_pred == "IGNORE", f"Neg/dismiss HF {phrase!r} predicted {hf_pred} (expected IGNORE)"
+        assert wk_pred not in DIRECT_ACTION_LABELS, f"Neg/dismiss Wake {phrase!r} falsely actuated {wk_pred}"
 
     # 2. Context asymmetry on chitchat: hands-free -> IGNORE, post-wake -> ESCALATE_SYS2
     for chat in ("tell me a joke", "what's the weather like", "who won the world series"):

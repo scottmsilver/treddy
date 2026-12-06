@@ -8,6 +8,93 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.sqrt
+
+internal const val TARGET_STT_RMS = 0.08f
+internal const val MAX_STT_GAIN = 12.0f
+internal const val STT_ACTIVE_FRAME_SAMPLES = 320 // 20 ms @ 16 kHz
+internal const val STT_ACTIVE_FRAME_RMS_FLOOR = 0.0025f
+internal const val STT_NOISE_FLOOR_RMS = 0.0018f
+internal const val QUIET_SPEECH_RECOVERY_RMS = 0.03f
+
+/**
+ * Computes active-speech RMS across 20 ms (320-sample) frames with frame RMS >= 0.0025,
+ * falling back to whole-clip RMS if no frame exceeds the active threshold.
+ */
+internal fun computeActiveSpeechRms(samples: FloatArray): Float {
+    if (samples.isEmpty()) return 0f
+    var activeSumSq = 0.0
+    var activeSamples = 0
+    var totalSumSq = 0.0
+    var idx = 0
+    while (idx < samples.size) {
+        val end = min(idx + STT_ACTIVE_FRAME_SAMPLES, samples.size)
+        var frameSumSq = 0.0
+        for (i in idx until end) {
+            val s = samples[i].toDouble()
+            frameSumSq += s * s
+        }
+        val frameLen = end - idx
+        totalSumSq += frameSumSq
+        val frameRms = sqrt(frameSumSq / frameLen).toFloat()
+        if (frameRms >= STT_ACTIVE_FRAME_RMS_FLOOR) {
+            activeSumSq += frameSumSq
+            activeSamples += frameLen
+        }
+        idx = end
+    }
+    return if (activeSamples > 0) {
+        sqrt(activeSumSq / activeSamples).toFloat()
+    } else {
+        sqrt(totalSumSq / samples.size).toFloat()
+    }
+}
+
+/** Computes active-speech RMS directly from 16-bit little-endian mono PCM chunks. */
+internal fun computeActiveSpeechRmsFromPcm16(chunks: List<ByteArray>): Float {
+    val totalSamples = chunks.sumOf { it.size / 2 }
+    if (totalSamples <= 0) return 0f
+    val samples = FloatArray(totalSamples)
+    var outPos = 0
+    for (chunk in chunks) {
+        val count = chunk.size / 2
+        var bytePos = 0
+        for (i in 0 until count) {
+            val lo = chunk[bytePos].toInt() and 0xFF
+            val hi = chunk[bytePos + 1].toInt()
+            val s = ((hi shl 8) or lo).toShort()
+            samples[outPos++] = s.toFloat() / 32768.0f
+            bytePos += 2
+        }
+    }
+    return computeActiveSpeechRms(samples)
+}
+
+/**
+ * Normalizes quiet speech toward [TARGET_STT_RMS] (~-22 dBFS) capped by [MAX_STT_GAIN] and
+ * peak headroom (`0.92f / maxAbs`), while leaving silence/hiss below [STT_NOISE_FLOOR_RMS]
+ * (`~-55 dBFS`) completely unamplified.
+ */
+internal fun normalizeSpeechSamplesForStt(samples: FloatArray): FloatArray {
+    if (samples.isEmpty()) return samples
+    val activeRms = computeActiveSpeechRms(samples)
+    if (!activeRms.isFinite() || activeRms < STT_NOISE_FLOOR_RMS || activeRms >= TARGET_STT_RMS) {
+        return samples
+    }
+    var maxAbs = 0f
+    for (s in samples) {
+        val a = abs(s)
+        if (a > maxAbs) maxAbs = a
+    }
+    if (!maxAbs.isFinite() || maxAbs <= 1e-7f) return samples
+    val gain = min(MAX_STT_GAIN, min(TARGET_STT_RMS / activeRms, 0.92f / maxAbs))
+    if (!gain.isFinite() || gain <= 1.05f) return samples
+    return FloatArray(samples.size) { i ->
+        (samples[i] * gain).coerceIn(-0.98f, 0.98f)
+    }
+}
 
 /**
  * Clean streaming English STT interface (allows full JVM testing without native JNI).
@@ -183,7 +270,7 @@ internal class ManagedSherpaStreamingStt<S>(
         if (closed || chunks.isEmpty() || isCancelled()) return ""
         val totalSamples = chunks.sumOf { it.size / 2 }
         if (totalSamples <= 0) return ""
-        val samples = FloatArray(totalSamples)
+        val rawSamples = FloatArray(totalSamples)
         var outPos = 0
         for (chunk in chunks) {
             val count = chunk.size / 2
@@ -192,10 +279,11 @@ internal class ManagedSherpaStreamingStt<S>(
                 val lo = chunk[bytePos].toInt() and 0xFF
                 val hi = chunk[bytePos + 1].toInt()
                 val s = ((hi shl 8) or lo).toShort()
-                samples[outPos++] = s.toFloat() / 32768.0f
+                rawSamples[outPos++] = s.toFloat() / 32768.0f
                 bytePos += 2
             }
         }
+        val samples = normalizeSpeechSamplesForStt(rawSamples)
         val warmStart = (samples.size - ONE_SHOT_WARMUP_SAMPLES).coerceAtLeast(0)
         val warmSlice = if (warmStart == 0) samples else samples.copyOfRange(warmStart, samples.size)
 

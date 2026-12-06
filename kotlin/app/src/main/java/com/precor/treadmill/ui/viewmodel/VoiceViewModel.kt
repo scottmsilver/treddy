@@ -102,6 +102,7 @@ class VoiceViewModel(
             onStopTripped = { stopFence.trip() },
             isProgramRunningUnpaused = { val c = _liveWorkoutContext.value; c.programRunning && !c.programPaused },
             isProgramPausedAtRest = ::isLiveProgramPausedAtRest,
+            liveProgramProvider = { latestProgramMessage },
         )
     }
 
@@ -224,7 +225,10 @@ class VoiceViewModel(
     private var lastInterval: Int = -1
     private var lastProgramRunning: Boolean? = null
     private var lastProgramPaused: Boolean? = null
+    private var lastProgramSignature: String? = null
     private var lastWeightKey: String? = null
+    @Volatile
+    private var latestProgramMessage: ProgramMessage? = null
     internal var currentStateContext: String = ""
         private set
     /** True only when the user explicitly activated voice (wake, tap, or VOICE_TEST). */
@@ -316,10 +320,12 @@ class VoiceViewModel(
             physicalSpeedMph = physicalSpeedMph,
         )
 
+        latestProgramMessage = program
         val parts = mutableListOf<String>()
         parts.add("Speed: $speedMph mph")
         parts.add("Incline: $incline%")
         parts.add("Mode: ${if (status.emulate) "emulate" else "proxy"}")
+        val activeProg = program?.program?.takeIf { it.intervals.isNotEmpty() }
         if (programRunning) {
             parts.add("Program: \"${program?.program?.name ?: "unnamed"}\" running")
             program?.program?.let { prog ->
@@ -334,10 +340,23 @@ class VoiceViewModel(
                 )
             }
             if (programPaused) parts.add("PAUSED")
-        } else if (program?.program != null && program.program.intervals.isNotEmpty()) {
+        } else if (activeProg != null) {
             val loadedDur = program.totalDuration.takeIf { it > 0.0 }
-                ?: program.program.intervals.sumOf { it.duration }
-            parts.add("Loaded program: \"${program.program.name}\" (stopped, ${formatStateDuration(loadedDur)})")
+                ?: activeProg.intervals.sumOf { it.duration }
+            parts.add("Loaded program: \"${activeProg.name}\" (stopped, ${formatStateDuration(loadedDur)})")
+        }
+        if (activeProg != null) {
+            parts.add(
+                "Workout schedule:\n" + com.precor.treadmill.data.remote.formatProgramOverview(
+                    program = activeProg,
+                    running = programRunning,
+                    paused = programPaused,
+                    currentInterval = program.currentInterval,
+                    intervalElapsed = program.intervalElapsed,
+                    totalElapsed = program.totalElapsed,
+                    maxInlineIntervals = 20,
+                ),
+            )
         }
         if (sessionActive || sessionElapsed > 0.0 || sessionCalories > 0.0 || sessionDistance > 0.0) {
             parts.add("Session elapsed: ${formatStateDuration(sessionElapsed)}")
@@ -361,15 +380,23 @@ class VoiceViewModel(
         parts.add(weightLine)
         currentStateContext = parts.joinToString("\n")
 
+        val programSignature = activeProg?.let { p ->
+            val first = p.intervals.first()
+            val last = p.intervals.last()
+            val totalSec = p.intervals.sumOf { it.duration }.roundToInt()
+            "${p.name}|${p.intervals.size}|$totalSec|${first.speed}/${first.incline}|${last.speed}/${last.incline}"
+        }
+
         // Push mid-session updates ONLY on discrete state changes (speed, incline, interval,
-        // running/paused, or profile weight) — never spam WS every second on ticking counters.
-        // Fresh calories/elapsed/distance/HR are always included in setup and flushed right
-        // before every turn escalation / sendTextPrompt.
+        // running/paused, loaded/replaced program, or profile weight) — never spam WS every second
+        // on ticking counters. Fresh calories/elapsed/distance/HR are always included in setup and
+        // flushed right before every turn escalation / sendTextPrompt.
         val discreteChanged = speedTenths != lastSpeed ||
             incline != lastIncline ||
             currentInterval != lastInterval ||
             programRunning != lastProgramRunning ||
             programPaused != lastProgramPaused ||
+            programSignature != lastProgramSignature ||
             weightLine != lastWeightKey
         if (discreteChanged) {
             lastSpeed = speedTenths
@@ -377,6 +404,7 @@ class VoiceViewModel(
             lastInterval = currentInterval
             lastProgramRunning = programRunning
             lastProgramPaused = programPaused
+            lastProgramSignature = programSignature
             lastWeightKey = weightLine
             geminiClient?.updateStateContext(currentStateContext)
         }
@@ -678,6 +706,7 @@ class VoiceViewModel(
             },
             isProgramRunningUnpaused = { val c = _liveWorkoutContext.value; c.programRunning && !c.programPaused },
             isProgramPausedAtRest = ::isLiveProgramPausedAtRest,
+            liveProgramProvider = { latestProgramMessage },
             clockMs = clockMs,
         )
     }
@@ -868,7 +897,9 @@ class VoiceViewModel(
         lastInterval = -1
         lastProgramRunning = null
         lastProgramPaused = null
+        lastProgramSignature = null
         lastWeightKey = null
+        latestProgramMessage = null
         currentStateContext = ""
         invalidateConfigCache()
         keepRunningMicForNextConnect = false

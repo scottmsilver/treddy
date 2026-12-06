@@ -942,4 +942,157 @@ class Sys2LatencyOptimizationTest {
         assertTrue("HeadCalloutCache must key on floor seconds and interval index", mapSrc.contains("val sec = clamped.toInt()") && mapSrc.contains("ivIdxKey == idx"))
         assertTrue("VoiceGlyph must reuse remembered sparklePath", glyphSrc.contains("val sparklePath = remember { Path() }") && glyphSrc.contains("path.reset()"))
     }
+
+    @Test
+    fun `gemini live defers state updates across toolCall turnComplete and toolResponse until post-tool reply finishes and merges get_workout`() {
+        val sentFrames = mutableListOf<String>()
+        lateinit var capturedListener: WebSocketListener
+        val fakeWs = object : WebSocket {
+            override fun request(): Request = Request.Builder().url("https://example.com").build()
+            override fun queueSize(): Long = 0L
+            override fun send(text: String): Boolean {
+                synchronized(sentFrames) { sentFrames.add(text) }
+                return true
+            }
+            override fun send(bytes: ByteString): Boolean = true
+            override fun close(code: Int, reason: String?): Boolean = true
+            override fun cancel() {}
+        }
+        val toolStartedLatch = CountDownLatch(1)
+        val allowToolFinishLatch = CountDownLatch(1)
+        val toolResponseSentLatch = CountDownLatch(1)
+        val fakeApi = Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "startProgram" -> {
+                    toolStartedLatch.countDown()
+                    allowToolFinishLatch.await(3, TimeUnit.SECONDS)
+                    ProgramMessage(
+                        running = true,
+                        paused = false,
+                        program = Program(name = "Hill Climb", intervals = listOf(Interval("Climb", 300.0, 5.0, 6.0))),
+                    )
+                }
+                else -> error("Unexpected API call: ${method.name}")
+            }
+        } as TreadmillApi
+
+        val legacyServerTools = kotlinx.serialization.json.buildJsonArray {
+            add(
+                kotlinx.serialization.json.buildJsonObject {
+                    put("name", JsonPrimitive("set_speed"))
+                    put("description", JsonPrimitive("Set speed"))
+                    put("parameters", kotlinx.serialization.json.buildJsonObject {
+                        put("type", JsonPrimitive("OBJECT"))
+                        put("properties", kotlinx.serialization.json.buildJsonObject {})
+                    })
+                },
+            )
+        }
+        val connectedLatch = CountDownLatch(1)
+        val client = GeminiLiveClient(
+            apiKey = "AIzaSyTestKey1234567890",
+            model = "gemini-4-live",
+            voice = "Kore",
+            callbacks = object : GeminiLiveCallbacks {
+                override fun onStateChange(state: ClientState) {
+                    if (state == ClientState.CONNECTED) connectedLatch.countDown()
+                }
+                override fun onAudioChunk(pcmBase64: String) {}
+                override fun onSpeakingStart() {}
+                override fun onSpeakingEnd() {}
+                override fun onInterrupted() {}
+                override fun onError(msg: String) {}
+                override fun onToolCallEnd() { toolResponseSentLatch.countDown() }
+            },
+            functionBridge = FunctionBridge(
+                api = fakeApi,
+                directExecutor = TreadmillToolExecutor(api = fakeApi),
+                preferDirect = true,
+            ),
+            stateContext = "Speed: 0.0 mph\nIncline: 0.0%",
+            serverTools = legacyServerTools,
+            serverPrompt = "Legacy prompt without extra tools",
+            authMode = GeminiLiveAuthMode.DIRECT_API_KEY,
+            webSocketFactory = { _, _, listener ->
+                capturedListener = listener
+                fakeWs
+            },
+            debugLog = {},
+            infoLog = { _, _ -> },
+            errorLog = {},
+            elapsedRealtime = { 1_000L },
+            terminalCallbackDispatch = { it() },
+        )
+
+        client.connect()
+        capturedListener.onOpen(fakeWs, Response.Builder().request(fakeWs.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(101).message("Switching").build())
+        capturedListener.onMessage(fakeWs, """{"setupComplete":{}}""")
+        assertTrue(connectedLatch.await(3, TimeUnit.SECONDS))
+
+        // Setup must merge BOTH close_mic and get_workout even when legacy serverTools omitted them
+        val setupFrame = synchronized(sentFrames) { sentFrames.first() }
+        assertTrue("Setup must merge close_mic", setupFrame.contains("\"close_mic\""))
+        assertTrue("Setup must merge get_workout", setupFrame.contains("\"get_workout\""))
+
+        // 1. Model emits toolCall + Turn 1 turnComplete (simulating the 14:52:46.150 timeline!)
+        capturedListener.onMessage(fakeWs, """{"toolCall":{"functionCalls":[{"id":"c1","name":"start_workout","args":{}}]}}""")
+        assertTrue(toolStartedLatch.await(3, TimeUnit.SECONDS))
+        capturedListener.onMessage(fakeWs, """{"serverContent":{"turnComplete":true}}""")
+
+        // 2. /ws running=true state update arrives DURING tool execution -> MUST be deferred!
+        client.updateStateContext("Speed: 5.0 mph\nProgram: \"Hill Climb\" running")
+        assertEquals(
+            "State update during tool execution must NOT interrupt Gemini",
+            0,
+            synchronized(sentFrames) { sentFrames.count { it.contains("State update") } },
+        )
+
+        // 3. Tool finishes and sendToolResponse executes; another state update arrives right before Gemini speaks -> MUST STILL be deferred!
+        allowToolFinishLatch.countDown()
+        assertTrue(toolResponseSentLatch.await(3, TimeUnit.SECONDS))
+        client.updateStateContext("Speed: 5.0 mph\nIncline: 6.0%\nProgram: \"Hill Climb\" running")
+        assertEquals(
+            "State update after toolResponse before post-tool reply completes must NOT self-interrupt",
+            0,
+            synchronized(sentFrames) { sentFrames.count { it.contains("State update") } },
+        )
+
+        // 4. Post-tool confirmation audio arrives and Turn 2 turnComplete finishes -> deferred state update flushes cleanly!
+        capturedListener.onMessage(fakeWs, """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"AAAA"}}]}}}""")
+        capturedListener.onMessage(fakeWs, """{"serverContent":{"turnComplete":true}}""")
+        // Wait briefly for limitedParallelism(1) IO dispatcher to process turnComplete
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadline &&
+            synchronized(sentFrames) { sentFrames.count { it.contains("State update") } } == 0
+        ) {
+            Thread.sleep(20L)
+        }
+        val flushed = synchronized(sentFrames) { sentFrames.filter { it.contains("State update") } }
+        assertEquals("Deferred state update must flush once post-tool reply turnComplete arrives", 1, flushed.size)
+        assertTrue("Flushed state update must contain latest state", flushed.single().contains("Incline: 6.0%"))
+        client.disconnect()
+
+        // 5. VoiceViewModel.updateTreadmillState enriches currentStateContext with full workout schedule
+        val vm = VoiceViewModel(api = fakeApi, okHttpClient = OkHttpClient(), clockMs = { 1_000L })
+        val st = com.precor.treadmill.data.remote.models.StatusMessage(
+            proxy = false, emulate = true, emuSpeed = 50, emuSpeedMph = 5.0, emuIncline = 6.0, treadmillConnected = true,
+        )
+        val progA = Program(
+            name = "Peak Run",
+            intervals = listOf(
+                Interval("Warm-up", 300.0, 3.5, 1.0),
+                Interval("Hill", 600.0, 7.5, 8.0),
+            ),
+        )
+        vm.updateTreadmillState(
+            status = st,
+            program = ProgramMessage(program = progA, running = true, paused = false, currentInterval = 1, intervalElapsed = 60.0, totalElapsed = 360.0, totalDuration = 900.0),
+        )
+        assertTrue("currentStateContext must include Top speed", vm.currentStateContext.contains("Top speed: 7.5 mph in \"Hill\""))
+        assertTrue("currentStateContext must include Max incline", vm.currentStateContext.contains("Max incline: 8.0% in \"Hill\""))
+        assertTrue("currentStateContext must include interval schedule", vm.currentStateContext.contains("1/2 Warm-up 0:00-5:00"))
+    }
 }

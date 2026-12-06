@@ -656,6 +656,101 @@ async def generate_program(prompt, api_key=None):
     return program
 
 
+def _fmt_overview_time(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    hrs, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    return f"{hrs}:{mins:02d}:{secs:02d}" if hrs > 0 else f"{mins}:{secs:02d}"
+
+
+def format_program_overview(
+    program: dict,
+    *,
+    running: bool = False,
+    paused: bool = False,
+    current_interval: int = 0,
+    interval_elapsed: float = 0.0,
+    total_elapsed: float = 0.0,
+    max_inline_intervals: int = 20,
+) -> str:
+    """Format a bounded workout overview (top speed, max incline, distance, climb, interval schedule)."""
+    prog_name = (program.get("name") or "Workout").strip() or "Workout"
+    intervals = program.get("intervals") or []
+    if not intervals:
+        return f"Program '{prog_name}': 0 intervals."
+
+    total_duration = 0.0
+    planned_miles = 0.0
+    planned_climb_ft = 0.0
+    top_speed_iv = intervals[0]
+    max_incline_iv = intervals[0]
+    starts: list[float] = []
+
+    for iv in intervals:
+        starts.append(total_duration)
+        dur = max(0.0, float(iv.get("duration", 0.0)))
+        spd = max(0.0, float(iv.get("speed", 0.0)))
+        inc = max(0.0, float(iv.get("incline", 0.0)))
+        total_duration += dur
+        seg_miles = (dur / 3600.0) * spd
+        planned_miles += seg_miles
+        planned_climb_ft += seg_miles * (inc / 100.0) * 5280.0
+        if float(iv.get("speed", 0.0)) > float(top_speed_iv.get("speed", 0.0)):
+            top_speed_iv = iv
+        if float(iv.get("incline", 0.0)) > float(max_incline_iv.get("incline", 0.0)):
+            max_incline_iv = iv
+
+    n = len(intervals)
+    unit = "interval" if n == 1 else "intervals"
+    lines = [
+        f"'{prog_name}': {n} {unit}, {_fmt_overview_time(total_duration)}, "
+        f"{planned_miles:.2f} mi, {round(planned_climb_ft):,} ft climb | "
+        f"Top speed: {float(top_speed_iv.get('speed', 0.0)):.1f} mph in \"{top_speed_iv.get('name', 'Interval')}\" | "
+        f"Max incline: {float(max_incline_iv.get('incline', 0.0)):.1f}% in \"{max_incline_iv.get('name', 'Interval')}\""
+    ]
+
+    clamped_idx = max(0, min(int(current_interval), n - 1))
+    if running:
+        cur = intervals[clamped_idx]
+        state_label = "PAUSED" if paused else "RUNNING"
+        lines.append(
+            f"Status: {state_label} — interval {clamped_idx + 1}/{n} \"{cur.get('name', f'Interval {clamped_idx + 1}')}\" "
+            f"({_fmt_overview_time(interval_elapsed)} / {_fmt_overview_time(float(cur.get('duration', 0.0)))}), "
+            f"total {_fmt_overview_time(total_elapsed)} / {_fmt_overview_time(total_duration)}"
+        )
+
+    def _row(idx: int) -> str:
+        iv = intervals[idx]
+        start = starts[idx]
+        end = start + max(0.0, float(iv.get("duration", 0.0)))
+        marker = " [CURRENT]" if (running and idx == clamped_idx) else ""
+        return (
+            f"{idx + 1}/{n} {iv.get('name', f'Interval {idx + 1}')} "
+            f"{_fmt_overview_time(start)}-{_fmt_overview_time(end)}: "
+            f"{float(iv.get('speed', 0.0)):.1f} mph @ {float(iv.get('incline', 0.0)):.1f}%{marker}"
+        )
+
+    cap = max(4, int(max_inline_intervals))
+    if n <= cap:
+        for i in range(n):
+            lines.append(_row(i))
+    else:
+        head = (cap * 2) // 3
+        tail = max(2, cap - head)
+        for i in range(head):
+            lines.append(_row(i))
+        omitted = n - head - tail
+        lines.append(
+            f"... ({omitted} more intervals omitted; peak speed {float(top_speed_iv.get('speed', 0.0)):.1f} mph "
+            f"in \"{top_speed_iv.get('name', 'Interval')}\", peak incline {float(max_incline_iv.get('incline', 0.0)):.1f}% "
+            f"in \"{max_incline_iv.get('name', 'Interval')}\") ..."
+        )
+        for i in range(n - tail, n):
+            lines.append(_row(i))
+
+    return "\n".join(lines)
+
+
 # --- Chat / Agentic Function Calling ---
 
 CHAT_SYSTEM_PROMPT = """You are Treddy. If asked your name, say it is Treddy.
@@ -669,6 +764,7 @@ Tools:
 - set_incline: change incline (0-15%, 0.5 steps)
 - generate_workout: create an interval program from a description (does NOT start it)
 - start_workout: start the currently loaded program (call after generate_workout or load_workout)
+- get_workout: inspect the currently running or loaded workout program (all intervals, speeds, inclines, top speed, max incline, distance, climb, progress)
 - stop_treadmill: emergency stop (speed 0, incline 0, end program)
 - pause_program / resume_program: pause/resume interval programs
 - skip_interval: skip to next interval
@@ -679,6 +775,7 @@ Tools:
 CRITICAL RULE — never change speed, incline, or any treadmill setting unless the user explicitly asks you to. Do NOT proactively adjust settings to "push" or "challenge" the user. Only use tools in direct response to a clear user request.
 
 Guidelines:
+- When asked about the current or loaded workout (top speed, max incline, intervals, distance, climb, remaining time), use your state context or call get_workout — NEVER guess.
 - For workout requests, FIRST call generate_workout to create the program, THEN describe it to the user, THEN call start_workout only after the user confirms. Never skip the confirmation step.
 - For simple adjustments ("faster", "more incline"), use set_speed/set_incline
 - Walking: 2-4 mph. Jogging: 4-6 mph. Running: 6+ mph
@@ -727,6 +824,11 @@ TOOL_DECLARATIONS = [
             {
                 "name": "start_workout",
                 "description": "Start the currently loaded workout program. Only call this after generate_workout or load_workout, and after the user confirms they want to start.",
+                "parameters": {"type": "OBJECT", "properties": {}},
+            },
+            {
+                "name": "get_workout",
+                "description": "Inspect the currently running or loaded workout program, including all intervals, speeds, inclines, top speed, max incline, distance, elevation, and current progress",
                 "parameters": {"type": "OBJECT", "properties": {}},
             },
             {
@@ -866,6 +968,7 @@ INTENT_TOOL_SCHEMA = json.dumps(
         {"name": "set_incline", "args": {"incline": "number 0-15 (0.5 steps)"}},
         {"name": "generate_workout", "args": {"description": "string"}},
         {"name": "start_workout", "args": {}},
+        {"name": "get_workout", "args": {}},
         {"name": "stop_treadmill", "args": {"reset": "optional boolean"}},
         {"name": "pause", "args": {}},
         {"name": "resume", "args": {}},

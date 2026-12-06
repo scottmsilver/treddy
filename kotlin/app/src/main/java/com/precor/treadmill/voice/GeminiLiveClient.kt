@@ -139,6 +139,8 @@ class GeminiLiveClient(
     private var connectionToken: ConnectionToken? = null
     private var receivingAudio = false
     private var turnInProgress = false
+    @Volatile
+    private var awaitingPostToolTurn = false
     private var pendingStateContext: String? = null
     private var turnCompleteJob: Job? = null
     private val turnTextParts = mutableListOf<String>()
@@ -230,7 +232,7 @@ class GeminiLiveClient(
             }
             if (ctx == stateContext) return
             stateContext = ctx
-            if (turnInProgress) {
+            if (turnInProgress || activeToolBatchCount.get() > 0 || awaitingPostToolTurn) {
                 pendingStateContext = ctx
                 false
             } else {
@@ -240,7 +242,7 @@ class GeminiLiveClient(
         if (sendNow) {
             sendStateUpdate(ctx)
         } else {
-            debugLog("Deferring state update until turn complete")
+            debugLog("Deferring state update until turn/tool cycle completes")
         }
     }
 
@@ -254,9 +256,16 @@ class GeminiLiveClient(
         if (started) debugLog("Turn activity started")
     }
 
-    private fun completeTurnAndTakePendingState(): String? = synchronized(this) {
+    private fun completeTurnAndTakePendingState(clearAwaitingPostTool: Boolean): String? = synchronized(this) {
         turnInProgress = false
-        pendingStateContext.also { pendingStateContext = null }
+        if (clearAwaitingPostTool) {
+            awaitingPostToolTurn = false
+        }
+        if (activeToolBatchCount.get() == 0 && !awaitingPostToolTurn) {
+            pendingStateContext.also { pendingStateContext = null }
+        } else {
+            null
+        }
     }
 
     private fun sendStateUpdate(ctx: String) {
@@ -446,6 +455,7 @@ class GeminiLiveClient(
             setupDone = false
             receivingAudio = false
             turnInProgress = false
+            awaitingPostToolTurn = false
             pendingStateContext = null
             turnTextParts.clear()
             turnOutputTranscriptionParts.clear()
@@ -493,10 +503,15 @@ class GeminiLiveClient(
 
     private fun sendSetup() {
         val rawPrompt = serverPrompt ?: VOICE_SYSTEM_PROMPT
-        val prompt = if ("close_mic" in rawPrompt) {
+        val promptWithCloseMic = if ("close_mic" in rawPrompt) {
             rawPrompt
         } else {
             "$rawPrompt\n- close_mic: end the active voice session and close the microphone when the user says \"close the mic\", \"turn off the mic\", \"stop listening\", \"mute\", \"that's all\", \"go to sleep\", or \"we're done\"."
+        }
+        val prompt = if ("get_workout" in promptWithCloseMic) {
+            promptWithCloseMic
+        } else {
+            "$promptWithCloseMic\n- get_workout: inspect the currently running or loaded workout program (intervals, speeds, inclines, top speed, max incline, distance, climb, progress). Always use state context or get_workout — never guess."
         }
         val smartassText = serverSmartass ?: VOICE_SMARTASS_ADDENDUM
         val basePrompt = if (smartass) prompt + smartassText else prompt
@@ -507,7 +522,8 @@ class GeminiLiveClient(
         }
 
         // Use server-provided tools (Pi mode) or Android's up-to-date TOOL_DECLARATIONS.
-        // Always ensure Android's `close_mic` tool is merged in even when serverTools omits it.
+        // Always ensure Android's `close_mic` and `get_workout` tools are merged in even when
+        // legacy/Pi serverTools omits them.
         val rawToolDecls = if (serverTools != null && serverTools.isNotEmpty()) {
             // Server sends [{functionDeclarations: [...]}] — extract the inner array
             val first = serverTools[0] as? kotlinx.serialization.json.JsonObject
@@ -520,21 +536,19 @@ class GeminiLiveClient(
                 }
             }
         }
-        val hasCloseMic = rawToolDecls.any { el ->
-            (el as? kotlinx.serialization.json.JsonObject)
-                ?.get("name")?.jsonPrimitive?.contentOrNull == "close_mic"
+        val existingToolNames = rawToolDecls.mapNotNull { el ->
+            (el as? kotlinx.serialization.json.JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
+        }.toSet()
+        val missingRequiredDecls = listOf("close_mic", "get_workout").mapNotNull { reqName ->
+            if (reqName in existingToolNames) null
+            else TOOL_DECLARATIONS.firstOrNull { it.name == reqName }
         }
-        val toolDecls = if (hasCloseMic) {
+        val toolDecls = if (missingRequiredDecls.isEmpty()) {
             rawToolDecls
         } else {
-            val closeMicDecl = TOOL_DECLARATIONS.firstOrNull { it.name == "close_mic" }
-            if (closeMicDecl != null) {
-                buildJsonArray {
-                    for (el in rawToolDecls) add(el)
-                    add(closeMicDecl.toJsonObject())
-                }
-            } else {
-                rawToolDecls
+            buildJsonArray {
+                for (el in rawToolDecls) add(el)
+                for (decl in missingRequiredDecls) add(decl.toJsonObject())
             }
         }
 
@@ -631,6 +645,10 @@ class GeminiLiveClient(
             if (activityType == "ACTIVITY_END") {
                 debugLog("Server VAD: ACTIVITY_END")
                 callbacks.onUserSpeechEnd()
+            } else if (activityType == "ACTIVITY_START") {
+                synchronized(this) {
+                    awaitingPostToolTurn = false
+                }
             }
         }
 
@@ -655,6 +673,10 @@ class GeminiLiveClient(
             // Interrupted
             if (serverContent["interrupted"]?.jsonPrimitive?.booleanOrNull == true) {
                 debugLog(">>> INTERRUPTED by server (barge-in detected)")
+                synchronized(this) {
+                    turnInProgress = false
+                    awaitingPostToolTurn = false
+                }
                 receivingAudio = false
                 // Reset timing so next turn measures from fresh
                 firstResponseMs = 0L
@@ -734,7 +756,9 @@ class GeminiLiveClient(
                 firstTurnOriginStopEpoch = null
                 turnStartStopEpoch = null
 
-                completeTurnAndTakePendingState()?.let { pending ->
+                completeTurnAndTakePendingState(
+                    clearAwaitingPostTool = !hadToolCall && activeToolBatchCount.get() == 0,
+                )?.let { pending ->
                     debugLog("Sending deferred state update after turn complete")
                     sendStateUpdate(pending)
                 }
@@ -803,16 +827,6 @@ class GeminiLiveClient(
         val toolCall = (msg["toolCall"] ?: msg["tool_call"])?.jsonObject
         val functionCalls = toolCall?.get("functionCalls")?.jsonArray
         if (functionCalls != null) {
-            turnHadToolCall = true
-            markTurnInProgress()
-            callbacks.onServerResponse()
-            val now = elapsedRealtime()
-            val turnSentMs = if (lastTurnSentMs > 0L) lastTurnSentMs else lastAudioSentMs
-            if (firstResponseMs == 0L && turnSentMs > 0L) {
-                firstResponseMs = now
-                onFirstResponseLatency?.invoke((now - turnSentMs).coerceAtLeast(0L))
-            }
-
             val parsedCalls = mutableListOf<PendingToolCall>()
             for (fc in functionCalls) {
                 val fcObj = fc.jsonObject
@@ -823,6 +837,23 @@ class GeminiLiveClient(
                 } ?: emptyMap()
                 parsedCalls.add(PendingToolCall(name = name, id = fcId, args = args))
             }
+            turnHadToolCall = true
+            if (parsedCalls.any { it.name != "close_mic" }) {
+                synchronized(this) {
+                    awaitingPostToolTurn = true
+                    turnInProgress = true
+                }
+            } else {
+                markTurnInProgress()
+            }
+            callbacks.onServerResponse()
+            val now = elapsedRealtime()
+            val turnSentMs = if (lastTurnSentMs > 0L) lastTurnSentMs else lastAudioSentMs
+            if (firstResponseMs == 0L && turnSentMs > 0L) {
+                firstResponseMs = now
+                onFirstResponseLatency?.invoke((now - turnSentMs).coerceAtLeast(0L))
+            }
+
             if (parsedCalls.isNotEmpty()) {
                 val context = turnTextParts.takeIf { it.isNotEmpty() }?.joinToString(" ")
                 val fallbackText = if (turnTextParts.isNotEmpty()) {
@@ -982,8 +1013,14 @@ class GeminiLiveClient(
     private fun sendToolResponse(name: String, response: String, id: String? = null) {
         if (ws == null) return
         // Mark the upcoming Gemini confirmation audio as a post-toolResponse turn so
-        // outputTranscription onTextFallback cannot re-extract tools from Gemini's confirmation.
+        // outputTranscription onTextFallback cannot re-extract tools from Gemini's confirmation,
+        // and keep state updates deferred until Gemini finishes speaking its confirmation.
         isPostToolResponseTurn = true
+        if (name != "close_mic") {
+            synchronized(this) {
+                awaitingPostToolTurn = true
+            }
+        }
         val msg = buildJsonObject {
             putJsonObject("toolResponse") {
                 putJsonArray("functionResponses") {
@@ -1037,6 +1074,9 @@ class GeminiLiveClient(
             }
         }
         val sentAt = elapsedRealtime()
+        synchronized(this) {
+            awaitingPostToolTurn = false
+        }
         isPostToolResponseTurn = false
         turnHadToolCall = false
         if (turnStartStopEpoch == null) turnStartStopEpoch = stopFence.current()

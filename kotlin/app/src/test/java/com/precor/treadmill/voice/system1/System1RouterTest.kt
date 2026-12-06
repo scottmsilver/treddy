@@ -815,6 +815,68 @@ class System1RouterTest {
     }
 
     @Test
+    fun sttRmsNormalizationBoostsQuietSpeechWithoutAmplifyingSilenceAndRecoversQuietOpeners() {
+        // 1. Silence / hiss below 0.0018 RMS must NOT be amplified
+        val hiss = FloatArray(1600) { i -> if (i % 2 == 0) 0.001f else -0.001f }
+        val normHiss = normalizeSpeechSamplesForStt(hiss)
+        assertTrue("Noise floor below 0.0018 must stay unamplified", normHiss === hiss)
+
+        // 2. Quiet speech (active RMS ~0.01) boosts toward TARGET_STT_RMS (0.08) cleanly clamped within [-0.98, 0.98]
+        val quiet = FloatArray(1600) { i -> if (i % 2 == 0) 0.01f else -0.01f }
+        val normQuiet = normalizeSpeechSamplesForStt(quiet)
+        val outRms = computeActiveSpeechRms(normQuiet)
+        assertTrue("Expected normalized RMS near 0.08, got $outRms", outRms in 0.07f..0.09f)
+        assertTrue("Peak must stay <= 0.98", normQuiet.all { kotlin.math.abs(it) <= 0.98f })
+
+        // 3. Loud speech (>= 0.08 RMS) stays unchanged
+        val loud = FloatArray(1600) { i -> if (i % 2 == 0) 0.12f else -0.12f }
+        assertTrue("Loud speech must not be modified", normalizeSpeechSamplesForStt(loud) === loud)
+
+        // 4. Quiet 1-2 word opener ("you" on RMS ~0.01 PCM16) triggers one-shot recovery when not already resolved locally
+        val quietPcm = ByteArray(1024)
+        for (i in 0 until 512) {
+            val s = if (i % 2 == 0) 320 else -320 // ~0.01 RMS (< 0.03 threshold)
+            quietPcm[i * 2] = (s and 0xFF).toByte()
+            quietPcm[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+        }
+        var oneShotCalls = 0
+        val vadQueue = ArrayDeque<List<VadEvent>>()
+        val fakeStt = object : StreamingSttEngine {
+            override val isAvailable = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = "you"
+            override fun finishUtterance(): String = "you"
+            override fun transcribeOneShot(chunks: List<ByteArray>, isCancelled: () -> Boolean): String {
+                oneShotCalls++
+                return "you there"
+            }
+            override fun reset() {}
+            override fun close() {}
+        }
+        val fakeRouter = object : System1IntentClassifier {
+            override val isAvailable = true
+            override val config = System1VocabConfig(vocab = emptyMap(), labels = System1Intent.ORDERED)
+            override fun classify(transcript: String, context: System1Context) =
+                System1Prediction(System1Intent.ESCALATE_SYS2, 0.90f, 0.05f)
+            override fun close() {}
+        }
+        val engine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadQueue.removeFirst() },
+            vadReset = {},
+            stt = fakeStt,
+            router = fakeRouter,
+        )
+        engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = listOf(quietPcm))
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        engine.onPcmChunk(quietPcm, quietPcm.size, 1_300L, false, false, false, true)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+        val res = engine.onPcmChunk(quietPcm, quietPcm.size, 1_428L, false, false, false, true)!!
+        assertEquals(1, oneShotCalls)
+        assertTrue(res.recoveredByOneShot)
+        assertEquals("you there", res.transcript)
+    }
+
+    @Test
     fun activeLiveListeningFastCommandsRouteSafetyControlsDismissAndDeferRestToLive() {
         var currentTranscript = ""
         var currentPrediction = System1Prediction(System1Intent.STOP, 0.88f, 0.05f)

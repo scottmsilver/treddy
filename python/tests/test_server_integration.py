@@ -2380,3 +2380,36 @@ class TestProgramDurationValidation:
             assert r5.json()["paused"] is False
         finally:
             client.post("/api/program/stop")
+
+    def test_get_workout_and_enriched_start_workout_tool(self, test_app):
+        client, server, _ = test_app
+        server.sess.prog.program = None
+        server.sess.prog.running = False
+
+        empty = client.post("/api/tool", json={"name": "get_workout", "args": {}})
+        assert empty.status_code == 200
+        assert "No workout program is currently running or loaded." in empty.json()["result"]
+
+        server.sess.prog.load({
+            "name": "Ridge Tempo",
+            "intervals": [
+                {"name": "Warm-up", "duration": 300, "speed": 3.5, "incline": 1.0},
+                {"name": "Climb", "duration": 600, "speed": 7.5, "incline": 8.0},
+            ],
+        })
+        try:
+            loaded = client.post("/api/tool", json={"name": "get_workout", "args": {}})
+            assert loaded.status_code == 200
+            res = loaded.json()["result"]
+            assert "'Ridge Tempo'" in res
+            assert 'Top speed: 7.5 mph in "Climb"' in res
+            assert 'Max incline: 8.0% in "Climb"' in res
+            assert "1/2 Warm-up 0:00-5:00" in res
+
+            started = client.post("/api/tool", json={"name": "start_workout", "args": {}})
+            assert started.status_code == 200
+            start_res = started.json()["result"]
+            assert "Started 'Ridge Tempo'" in start_res
+            assert 'Top speed: 7.5 mph in "Climb"' in start_res
+        finally:
+            client.post("/api/program/stop")

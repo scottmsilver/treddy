@@ -41,6 +41,7 @@ from program_engine import (
     build_tts_config,
     call_gemini,
     extract_intent_from_text,
+    format_program_overview,
     generate_program,
     get_client,
     read_api_key,
@@ -1882,15 +1883,8 @@ async def _exec_fn(name, args):
             sess.prog.load(program)
             # Loaded but NOT started, NOT saved to history yet.
             # Gemini should describe it and ask user to confirm before calling start_workout.
-            n = len(program["intervals"])
-            mins = sum(iv["duration"] for iv in program["intervals"]) // 60
-            intervals_summary = ", ".join(
-                f"{iv['name']} ({iv['duration']//60}min, {iv['speed']}mph, {iv['incline']}%)"
-                for iv in program["intervals"][:6]
-            )
-            if n > 6:
-                intervals_summary += f", ... ({n - 6} more)"
-            return f"Generated '{program['name']}': {n} intervals, {mins} min. Intervals: {intervals_summary}. Loaded and ready to start."
+            overview = format_program_overview(program)
+            return f"Generated and loaded (not started yet): {overview}"
         except Exception as e:
             return f"Failed: {e}"
 
@@ -1901,9 +1895,28 @@ async def _exec_fn(name, args):
         program = sess.prog.program
         _add_to_history(program, args.get("description", ""))
         await sess.start_program(_prog_on_change(), _prog_on_update())
-        n = len(program.get("intervals", []))
-        mins = sum(iv["duration"] for iv in program.get("intervals", [])) // 60
-        return f"Started '{program.get('name')}': {n} intervals, {mins} min"
+        overview = format_program_overview(
+            program,
+            running=sess.prog.running,
+            paused=sess.prog.paused,
+            current_interval=sess.prog.current_interval,
+            interval_elapsed=sess.prog.interval_elapsed,
+            total_elapsed=sess.prog.total_elapsed,
+        )
+        return f"Started {overview}"
+
+    elif name == "get_workout":
+        program = sess.prog.program
+        if not program or not program.get("intervals"):
+            return "No workout program is currently running or loaded."
+        return format_program_overview(
+            program,
+            running=sess.prog.running,
+            paused=sess.prog.paused,
+            current_interval=sess.prog.current_interval,
+            interval_elapsed=sess.prog.interval_elapsed,
+            total_elapsed=sess.prog.total_elapsed,
+        )
 
     elif name == "stop_treadmill":
         reset = args.get("reset") is True

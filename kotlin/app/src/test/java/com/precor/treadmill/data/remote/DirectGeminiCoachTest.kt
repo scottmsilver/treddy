@@ -977,4 +977,87 @@ class DirectGeminiCoachTest {
         assertEquals(3, stopTrips)
         assertEquals(2, stopCalls)
     }
+
+    @Test
+    fun `formatProgramOverview and read-only get_workout expose top speed, max incline, schedule, and 20-interval cap`() = runBlocking {
+        val sampleProg = com.precor.treadmill.data.remote.models.Program(
+            name = "Summit Intervals",
+            intervals = listOf(
+                com.precor.treadmill.data.remote.models.Interval("Warm-up", 300.0, 3.5, 1.0),
+                com.precor.treadmill.data.remote.models.Interval("Steep Climb", 600.0, 5.0, 9.5),
+                com.precor.treadmill.data.remote.models.Interval("Fast Surge", 300.0, 8.5, 2.0),
+                com.precor.treadmill.data.remote.models.Interval("Cool-down", 300.0, 3.0, 0.0),
+            ),
+        )
+        val overview = formatProgramOverview(
+            program = sampleProg,
+            running = true,
+            paused = false,
+            currentInterval = 1,
+            intervalElapsed = 120.0,
+            totalElapsed = 420.0,
+        )
+        assertTrue("Must include name & duration: $overview", "'Summit Intervals'" in overview && "25:00" in overview)
+        assertTrue("Must include top speed & interval: $overview", "Top speed: 8.5 mph in \"Fast Surge\"" in overview)
+        assertTrue("Must include max incline & interval: $overview", "Max incline: 9.5% in \"Steep Climb\"" in overview)
+        assertTrue("Must include planned miles & climb: $overview", "mi," in overview && "ft climb" in overview)
+        assertTrue("Must mark current interval: $overview", "2/4 Steep Climb 5:00-15:00: 5.0 mph @ 9.5% [CURRENT]" in overview)
+
+        // > 20 intervals (dense GPX route) caps inline listing with omitted peak summary
+        val gpxIntervals = (1..35).map { i ->
+            com.precor.treadmill.data.remote.models.Interval(
+                name = "Seg $i",
+                duration = 60.0,
+                speed = if (i == 18) 9.2 else 5.0,
+                incline = if (i == 22) 11.5 else 2.0,
+            )
+        }
+        val gpxOverview = formatProgramOverview(
+            com.precor.treadmill.data.remote.models.Program(name = "Big GPX", intervals = gpxIntervals),
+            maxInlineIntervals = 20,
+        )
+        assertTrue("Dense GPX must summarize omitted intervals: $gpxOverview", "15 more intervals omitted" in gpxOverview)
+        assertTrue("Dense GPX must surface peak speed from middle: $gpxOverview", "9.2 mph in \"Seg 18\"" in gpxOverview)
+        assertTrue("Dense GPX must surface peak incline from middle: $gpxOverview", "11.5% in \"Seg 22\"" in gpxOverview)
+
+        // Read-only get_workout works via liveProgramProvider EVEN when isStale() == true, and handles empty state
+        var liveProg: com.precor.treadmill.data.remote.models.ProgramMessage? =
+            com.precor.treadmill.data.remote.models.ProgramMessage(
+                program = sampleProg,
+                running = true,
+                paused = true,
+                currentInterval = 2,
+                intervalElapsed = 30.0,
+                totalElapsed = 930.0,
+                totalDuration = 1500.0,
+            )
+        var apiGetProgramCalls = 0
+        val fakeApi = java.lang.reflect.Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getProgram" -> {
+                    apiGetProgramCalls++
+                    com.precor.treadmill.data.remote.models.ProgramMessage(running = false, paused = false, program = null)
+                }
+                else -> error("Unexpected API call: ${method.name}")
+            }
+        } as TreadmillApi
+
+        val executor = TreadmillToolExecutor(
+            api = fakeApi,
+            liveProgramProvider = { liveProg },
+        )
+        val liveRes = executor.executeTyped("get_workout", emptyMap(), isStale = { true })
+        assertTrue("Read-only get_workout must succeed even when stale", liveRes.succeeded)
+        assertTrue("Must contain PAUSED status & top speed: ${liveRes.message}", "PAUSED" in liveRes.message && "8.5 mph" in liveRes.message)
+        assertEquals("Should read live WS program without hitting REST when available", 0, apiGetProgramCalls)
+
+        liveProg = null
+        val emptyRes = executor.executeTyped("get_workout", emptyMap())
+        assertTrue(emptyRes.succeeded)
+        assertEquals("No workout program is currently running or loaded.", emptyRes.message)
+        assertEquals("Should fall back to api.getProgram() when live provider is null", 1, apiGetProgramCalls)
+    }
 }

@@ -87,6 +87,13 @@ val TOOL_DECLARATIONS: List<FunctionDeclaration> = listOf(
         ),
     ),
     FunctionDeclaration(
+        name = "get_workout",
+        description = "Inspect the currently running or loaded workout program, including all intervals, speeds, inclines, top speed, max incline, distance, elevation, and current progress",
+        parameters = FunctionParameters(
+            properties = emptyMap(),
+        ),
+    ),
+    FunctionDeclaration(
         name = "stop_treadmill",
         description = "Stop the belt immediately. Pauses a running workout so the user can resume, unless reset=true is passed when the user explicitly says cancel, reset, or end workout.",
         parameters = FunctionParameters(
@@ -157,6 +164,7 @@ Tools:
 - start_workout: create & immediately start an interval program from a description (or start the already-loaded program if description is omitted)
 - generate_workout: preview/load a workout WITHOUT starting (only if the user explicitly asks to preview or not start yet)
 - load_workout: load a saved or recent workout by id or name
+- get_workout: inspect the currently running or loaded workout program (all intervals, speeds, inclines, top speed, max incline, planned distance, planned elevation, and progress)
 - stop_treadmill: stop the belt immediately (pauses a running workout so the user can resume; pass reset=true only if the user explicitly asks to cancel/reset/end the workout)
 - pause_program / resume_program: pause/resume interval programs
 - skip_interval / prev_interval: skip to next or previous interval
@@ -166,6 +174,7 @@ Tools:
 CRITICAL RULE — never change speed, incline, or any treadmill setting unless the user explicitly asks you to. Do NOT proactively adjust settings to "push" or "challenge" the user. Only use tools in direct response to a clear user request.
 
 Guidelines:
+- When asked about the current or loaded workout (top speed, max incline, intervals, remaining time, distance, climb, what's coming next), use the workout schedule in your state context or call get_workout — NEVER guess or make up numbers.
 - When the user asks to start, run, or do a workout — or gives a workout goal (e.g. "20 minute hill run", "target 800 calories over the next hour") — call start_workout(description) directly to generate and start it immediately WITHOUT asking for confirmation. Only call generate_workout (without starting) if the user asks for ideas or explicitly says "generate without starting".
 - Calorie & pace math: You CAN estimate calorie burn and build calorie-targeted workouts using standard ACSM treadmill equations (walking < 4 mph: VO2 = 3.5 + 0.1*v + 1.8*v*grade; running >= 4 mph: VO2 = 3.5 + 0.2*v + 0.9*v*grade, where v = mph*26.82 m/min, grade = incline/100; kcal/min = VO2 * weight_kg / 200) with the user's weight and live session stats in the treadmill state context. If user weight is unset, briefly state your ~170 lb assumption and do the math!
 - Pace conversions: mph = 60 / minutes_per_mile (e.g., 8-minute mile = 7.5 mph, 10-minute mile = 6.0 mph).

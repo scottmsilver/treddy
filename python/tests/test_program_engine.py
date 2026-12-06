@@ -1511,3 +1511,50 @@ class TestWallClockTiming:
             assert on_change.await_count == 0, "prev() while paused must not command belt speed/incline"
         finally:
             await prog.stop()
+
+
+class TestWorkoutOverviewAndGetWorkoutDecl:
+    def test_format_program_overview_and_20_interval_cap(self):
+        from program_engine import INTENT_TOOL_SCHEMA, TOOL_DECLARATIONS, format_program_overview
+
+        decls = TOOL_DECLARATIONS[0]["functionDeclarations"]
+        assert any(d["name"] == "get_workout" for d in decls)
+        assert "get_workout" in INTENT_TOOL_SCHEMA
+
+        prog = {
+            "name": "Summit Intervals",
+            "intervals": [
+                {"name": "Warm-up", "duration": 300, "speed": 3.5, "incline": 1.0},
+                {"name": "Steep Climb", "duration": 600, "speed": 5.0, "incline": 9.5},
+                {"name": "Fast Surge", "duration": 300, "speed": 8.5, "incline": 2.0},
+            ],
+        }
+        text = format_program_overview(
+            prog,
+            running=True,
+            paused=False,
+            current_interval=1,
+            interval_elapsed=60,
+            total_elapsed=360,
+        )
+        assert "'Summit Intervals'" in text
+        assert 'Top speed: 8.5 mph in "Fast Surge"' in text
+        assert 'Max incline: 9.5% in "Steep Climb"' in text
+        assert "2/3 Steep Climb 5:00-15:00: 5.0 mph @ 9.5% [CURRENT]" in text
+
+        dense = {
+            "name": "Dense GPX",
+            "intervals": [
+                {
+                    "name": f"Seg {i}",
+                    "duration": 60,
+                    "speed": 9.2 if i == 18 else 5.0,
+                    "incline": 11.5 if i == 22 else 2.0,
+                }
+                for i in range(1, 36)
+            ],
+        }
+        capped = format_program_overview(dense, max_inline_intervals=20)
+        assert "15 more intervals omitted" in capped
+        assert '9.2 mph in "Seg 18"' in capped
+        assert '11.5% in "Seg 22"' in capped

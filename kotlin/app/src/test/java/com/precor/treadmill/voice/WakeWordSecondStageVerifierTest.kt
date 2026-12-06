@@ -72,7 +72,6 @@ class WakeWordSecondStageVerifierTest {
             "DY",
             "DIE",
             "DDY PAWS",
-            "", // noise-suppressed isolated wake fails open (Fix 1 prevents silence escalation)
         )
         for (txt in acceptedTranscripts) {
             val res = WakeWordSecondStageVerifier.verify(
@@ -83,6 +82,29 @@ class WakeWordSecondStageVerifierTest {
             )
             assertTrue("Expected Stage 2 ACCEPT for '$txt' (got $res)", res.accepted)
             assertEquals(Stage2Decision.ACCEPTED, res.decision)
+        }
+
+        // Closed blank_or_short_fail_open: blank and short non-wake transcripts on borderline spikes are REJECTED
+        val blankRes = WakeWordSecondStageVerifier.verify(
+            score = 0.933f,
+            peekPreRoll = { listOf(ByteArray(4096)) },
+            transcribe = { _, _ -> "   " },
+            clockMs = { 5_000L },
+        )
+        assertFalse("Blank STT on borderline spike must be rejected", blankRes.accepted)
+        assertEquals(Stage2Decision.REJECTED, blankRes.decision)
+        assertEquals("blank_rejected", blankRes.matchReason)
+
+        for (shortNonWake in listOf("A", "I", "NO", "UH", "OK")) {
+            val shortRes = WakeWordSecondStageVerifier.verify(
+                score = 0.933f,
+                peekPreRoll = { listOf(ByteArray(4096)) },
+                transcribe = { _, _ -> shortNonWake },
+                clockMs = { 5_000L },
+            )
+            assertFalse("Short non-wake '$shortNonWake' must be rejected", shortRes.accepted)
+            assertEquals(Stage2Decision.REJECTED, shortRes.decision)
+            assertEquals("short_non_wake", shortRes.matchReason)
         }
 
         val rejectedTvChatter = listOf(

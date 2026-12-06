@@ -90,15 +90,14 @@ object WakeWordSecondStageVerifier {
     /**
      * Evaluates a one-shot `zipformer-en-20M` transcript from the wake pre-roll buffer.
      *
-     * Returns `(accepted, reason)`. Blank or <= 2-character noise-suppressed outputs fail open so
-     * genuine treadmill-noise wakes (`+10 dB` SNR) are not dropped (post-wake silence timeout
-     * safely dismisses back to IDLE without opening Gemini Live if no command follows).
-     * Any multi-character non-wake room/TV transcript is rejected.
+     * Returns `(accepted, reason)`. Blank (`blank_rejected`) and non-wake short/multi-word
+     * room/TV transcripts are rejected so borderline `< 0.96f` spikes cannot misfire on TV or
+     * distant dialogue (with RMS normalization now lifting genuine quiet wakes before decode).
      */
     fun matchesWakePhrase(transcript: String): Pair<Boolean, String> {
         val trimmed = transcript.trim()
-        if (trimmed.length <= 2) {
-            return true to "blank_or_short_fail_open"
+        if (trimmed.isEmpty()) {
+            return false to "blank_rejected"
         }
         if (WAKE_PHRASE_REGEX.containsMatchIn(trimmed)) {
             return true to "wake_phonetic_match"
@@ -106,7 +105,7 @@ object WakeWordSecondStageVerifier {
         if (WAKE_SHORT_TAIL_REGEX.containsMatchIn(trimmed)) {
             return true to "wake_tail_match"
         }
-        return false to "non_wake_speech"
+        return false to if (trimmed.length <= 2) "short_non_wake" else "non_wake_speech"
     }
 
     suspend fun verify(

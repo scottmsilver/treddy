@@ -227,6 +227,21 @@ class TreadmillViewModel(
                     s.emulate && s.emuSpeed == 0 &&
                     (s.speed ?: 0.0) <= 0.05
             },
+            liveProgramProvider = {
+                val p = _program.value
+                p.program?.let { prog ->
+                    ProgramMessage(
+                        program = prog,
+                        running = p.running,
+                        paused = p.paused,
+                        completed = p.completed,
+                        currentInterval = p.currentInterval,
+                        intervalElapsed = p.intervalElapsed,
+                        totalElapsed = p.totalElapsed,
+                        totalDuration = p.totalDuration,
+                    )
+                }
+            },
         )
         DirectGeminiCoach(
             geminiClient = client,

@@ -451,13 +451,17 @@ internal class System1UtteranceEngine(
                     System1Tokenizer.isDismissPhrase(transcript)
                 ))
         // Never delay valid short commands ("stop", "pause", "skip", "mute") with one-shot STT.
-        // Only run cooperative one-shot recovery when streaming STT returned empty OR an unresolved
-        // clipped post-wake fragment that would otherwise fail fast-text escalation.
+        // Only run cooperative one-shot recovery when streaming STT returned empty, OR a quiet
+        // 1-2 word opener (active RMS < 0.03), OR an unresolved clipped post-wake fragment.
+        val wordCount = if (transcript.isEmpty()) 0 else transcript.split(Regex("\\s+")).size
+        val isQuietShortTranscript = wordCount in 1..2 &&
+            computeActiveSpeechRmsFromPcm16(buffered) < QUIET_SPEECH_RECOVERY_RMS
         val shouldAttemptOneShotRecovery = buffered.isNotEmpty() &&
             !alreadyResolvedLocally &&
             !isOneShotCancelled() &&
             (
                 transcript.isEmpty() ||
+                    isQuietShortTranscript ||
                     (inPostWake && buffered.size >= 4 && !shouldUseFastTextEscalation(transcript, "check", truncatedByMaxLength))
                 )
         if (shouldAttemptOneShotRecovery) {

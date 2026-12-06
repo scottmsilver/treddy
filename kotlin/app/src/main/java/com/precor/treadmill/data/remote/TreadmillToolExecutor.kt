@@ -3,6 +3,7 @@ package com.precor.treadmill.data.remote
 import com.precor.treadmill.data.remote.models.ExtendRequest
 import com.precor.treadmill.data.remote.models.InclineRequest
 import com.precor.treadmill.data.remote.models.Program
+import com.precor.treadmill.data.remote.models.ProgramMessage
 import com.precor.treadmill.data.remote.models.SpeedRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -21,6 +22,95 @@ data class ToolExecutionResult(
     val message: String,
     val succeeded: Boolean,
 )
+
+private fun fmtOverviewTime(seconds: Double): String {
+    val total = seconds.roundToInt().coerceAtLeast(0)
+    val hrs = total / 3600
+    val mins = (total % 3600) / 60
+    val secs = total % 60
+    return if (hrs > 0) "%d:%02d:%02d".format(hrs, mins, secs) else "%d:%02d".format(mins, secs)
+}
+
+/**
+ * Formats a bounded, human- and LLM-readable full workout overview including name, interval count,
+ * total duration, planned distance, planned vertical climb, top speed (with interval), max incline
+ * (with interval), active progress if running, and interval-by-interval schedule capped cleanly at
+ * [maxInlineIntervals] so dense GPX routes stay token-bounded.
+ */
+fun formatProgramOverview(
+    program: Program,
+    running: Boolean = false,
+    paused: Boolean = false,
+    currentInterval: Int = 0,
+    intervalElapsed: Double = 0.0,
+    totalElapsed: Double = 0.0,
+    maxInlineIntervals: Int = 20,
+): String {
+    val progName = program.name.trim().ifEmpty { "Workout" }
+    val intervals = program.intervals
+    if (intervals.isEmpty()) {
+        return "Program '$progName': 0 intervals."
+    }
+    var totalDuration = 0.0
+    var plannedMiles = 0.0
+    var plannedClimbFt = 0.0
+    var topSpeedIv = intervals[0]
+    var maxInclineIv = intervals[0]
+    val starts = DoubleArray(intervals.size)
+    for (i in intervals.indices) {
+        val iv = intervals[i]
+        starts[i] = totalDuration
+        val dur = iv.duration.coerceAtLeast(0.0)
+        val spd = iv.speed.coerceAtLeast(0.0)
+        val inc = iv.incline.coerceAtLeast(0.0)
+        totalDuration += dur
+        val segMiles = (dur / 3600.0) * spd
+        plannedMiles += segMiles
+        plannedClimbFt += segMiles * (inc / 100.0) * 5280.0
+        if (iv.speed > topSpeedIv.speed) topSpeedIv = iv
+        if (iv.incline > maxInclineIv.incline) maxInclineIv = iv
+    }
+
+    val lines = mutableListOf<String>()
+    lines += "'$progName': ${intervals.size} ${if (intervals.size == 1) "interval" else "intervals"}, " +
+        "${fmtOverviewTime(totalDuration)}, ${"%.2f".format(plannedMiles)} mi, " +
+        "${"%,d".format(plannedClimbFt.roundToInt())} ft climb | " +
+        "Top speed: ${"%.1f".format(topSpeedIv.speed)} mph in \"${topSpeedIv.name}\" | " +
+        "Max incline: ${"%.1f".format(maxInclineIv.incline)}% in \"${maxInclineIv.name}\""
+
+    if (running) {
+        val idx = currentInterval.coerceIn(0, intervals.lastIndex)
+        val cur = intervals[idx]
+        val stateLabel = if (paused) "PAUSED" else "RUNNING"
+        lines += "Status: $stateLabel — interval ${idx + 1}/${intervals.size} \"${cur.name}\" " +
+            "(${fmtOverviewTime(intervalElapsed)} / ${fmtOverviewTime(cur.duration)}), " +
+            "total ${fmtOverviewTime(totalElapsed)} / ${fmtOverviewTime(totalDuration)}"
+    }
+
+    fun formatRow(i: Int): String {
+        val iv = intervals[i]
+        val start = starts[i]
+        val end = start + iv.duration.coerceAtLeast(0.0)
+        val marker = if (running && i == currentInterval.coerceIn(0, intervals.lastIndex)) " [CURRENT]" else ""
+        return "${i + 1}/${intervals.size} ${iv.name} ${fmtOverviewTime(start)}-${fmtOverviewTime(end)}: " +
+            "${"%.1f".format(iv.speed)} mph @ ${"%.1f".format(iv.incline)}%$marker"
+    }
+
+    val cap = maxInlineIntervals.coerceAtLeast(4)
+    if (intervals.size <= cap) {
+        for (i in intervals.indices) lines += formatRow(i)
+    } else {
+        val headCount = (cap * 2) / 3
+        val tailCount = (cap - headCount).coerceAtLeast(2)
+        for (i in 0 until headCount) lines += formatRow(i)
+        val omitted = intervals.size - headCount - tailCount
+        lines += "... ($omitted more intervals omitted; peak speed ${"%.1f".format(topSpeedIv.speed)} mph in " +
+            "\"${topSpeedIv.name}\", peak incline ${"%.1f".format(maxInclineIv.incline)}% in \"${maxInclineIv.name}\") ..."
+        for (i in (intervals.size - tailCount) until intervals.size) lines += formatRow(i)
+    }
+
+    return lines.joinToString("\n")
+}
 
 /**
  * Executes AI coach / voice tool calls directly against standard treadmill REST
@@ -41,6 +131,8 @@ class TreadmillToolExecutor(
     private val isProgramRunningUnpaused: (() -> Boolean)? = null,
     /** Live `/ws` state supplier returning true when program is already paused at rest (`speed <= 0.05`). */
     private val isProgramPausedAtRest: (() -> Boolean)? = null,
+    /** Live `/ws` program supplier for instant read-only `get_workout` inspection (falls back to `api.getProgram()`). */
+    private val liveProgramProvider: (() -> ProgramMessage?)? = null,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     companion object {
@@ -58,7 +150,7 @@ class TreadmillToolExecutor(
         args: Map<String, JsonElement>,
         isStale: () -> Boolean = { false },
     ): ToolExecutionResult {
-        if (name != "stop_treadmill" && name != "close_mic" && isStale()) {
+        if (name != "stop_treadmill" && name != "close_mic" && name != "get_workout" && isStale()) {
             return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
         }
         return try {
@@ -70,6 +162,7 @@ class TreadmillToolExecutor(
                     onCloseMic()
                     ToolExecutionResult("Microphone closed", succeeded = true)
                 }
+                "get_workout" -> handleGetWorkout()
                 "pause_program", "pause" -> handlePause()
                 "resume_program", "resume" -> handleResume()
                 "skip_interval" -> handleSkip()
@@ -243,6 +336,30 @@ class TreadmillToolExecutor(
         return program
     }
 
+    private suspend fun handleGetWorkout(): ToolExecutionResult {
+        val live = liveProgramProvider?.invoke()
+        val state = if (live?.program != null && live.program.intervals.isNotEmpty()) {
+            live
+        } else {
+            runCatching { api.getProgram() }.getOrNull() ?: live
+        }
+        val program = state?.program
+        if (program == null || program.intervals.isEmpty()) {
+            return ToolExecutionResult("No workout program is currently running or loaded.", succeeded = true)
+        }
+        return ToolExecutionResult(
+            formatProgramOverview(
+                program = program,
+                running = state.running,
+                paused = state.paused,
+                currentInterval = state.currentInterval,
+                intervalElapsed = state.intervalElapsed,
+                totalElapsed = state.totalElapsed,
+            ),
+            succeeded = true,
+        )
+    }
+
     private suspend fun handleGenerateWorkout(
         args: Map<String, JsonElement>,
         isStale: () -> Boolean,
@@ -254,12 +371,9 @@ class TreadmillToolExecutor(
         if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
         if (program == null) return ToolExecutionResult("Workout generator is not configured", succeeded = false)
         api.loadProgram(program)
-        val mins = (program.intervals.sumOf { it.duration } / 60.0).roundToInt()
-        val summary = program.intervals.take(6).joinToString(", ") { iv ->
-            "${iv.name} (${(iv.duration / 60.0).roundToInt()}m, ${iv.speed}mph, ${iv.incline}%)"
-        }
+        val overview = formatProgramOverview(program)
         return ToolExecutionResult(
-            "Generated '${program.name}': ${program.intervals.size} intervals, $mins min ($summary). Loaded and ready to start.",
+            "Generated $overview. Loaded and ready to start.",
             succeeded = true,
         )
     }
@@ -281,8 +395,16 @@ class TreadmillToolExecutor(
                 return ToolExecutionResult("Failed to start workout '${program.name}': $reason", succeeded = false)
             }
             onWorkoutStarted()
-            val mins = (program.intervals.sumOf { it.duration } / 60.0).roundToInt()
-            return ToolExecutionResult("Started '${program.name}': ${program.intervals.size} intervals, $mins min", succeeded = true)
+            val activeProgram = state.program?.takeIf { it.intervals.isNotEmpty() } ?: program
+            val overview = formatProgramOverview(
+                program = activeProgram,
+                running = true,
+                paused = state.paused,
+                currentInterval = state.currentInterval,
+                intervalElapsed = state.intervalElapsed,
+                totalElapsed = state.totalElapsed,
+            )
+            return ToolExecutionResult("Started $overview", succeeded = true)
         }
         if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
         val state = api.startProgram()
@@ -292,6 +414,19 @@ class TreadmillToolExecutor(
             return ToolExecutionResult("Failed to start workout: $reason", succeeded = false)
         }
         onWorkoutStarted()
+        val activeProgram = state.program?.takeIf { it.intervals.isNotEmpty() }
+            ?: liveProgramProvider?.invoke()?.program?.takeIf { it.intervals.isNotEmpty() }
+        if (activeProgram != null) {
+            val overview = formatProgramOverview(
+                program = activeProgram,
+                running = true,
+                paused = state.paused,
+                currentInterval = state.currentInterval,
+                intervalElapsed = state.intervalElapsed,
+                totalElapsed = state.totalElapsed,
+            )
+            return ToolExecutionResult("Started $overview", succeeded = true)
+        }
         val progName = state.program?.name?.ifBlank { null } ?: "loaded workout"
         return ToolExecutionResult("Started '$progName'", succeeded = true)
     }
@@ -312,14 +447,17 @@ class TreadmillToolExecutor(
         }
 
         var loadedName: String? = null
+        var loadedProgram: Program? = null
         val savedAttempt = runCatching { api.loadWorkout(idOrName) }.getOrNull()
         if (savedAttempt?.ok == true) {
+            loadedProgram = savedAttempt.program
             loadedName = savedAttempt.program?.name ?: idOrName
         }
 
         if (loadedName == null) {
             val histAttempt = runCatching { api.loadFromHistory(idOrName) }.getOrNull()
             if (histAttempt?.ok == true) {
+                loadedProgram = histAttempt.program
                 loadedName = histAttempt.program?.name ?: idOrName
             }
         }
@@ -332,7 +470,10 @@ class TreadmillToolExecutor(
             }
             if (matchedSaved != null) {
                 val res = api.loadWorkout(matchedSaved.id)
-                if (res.ok) loadedName = res.program?.name ?: matchedSaved.name
+                if (res.ok) {
+                    loadedProgram = res.program ?: matchedSaved.program
+                    loadedName = loadedProgram?.name ?: matchedSaved.name
+                }
             }
         }
 
@@ -343,7 +484,10 @@ class TreadmillToolExecutor(
             }
             if (matchedHistory != null) {
                 val res = api.loadFromHistory(matchedHistory.id)
-                if (res.ok) loadedName = res.program?.name ?: idOrName
+                if (res.ok) {
+                    loadedProgram = res.program ?: matchedHistory.program
+                    loadedName = loadedProgram?.name ?: idOrName
+                }
             }
         }
 
@@ -356,7 +500,23 @@ class TreadmillToolExecutor(
                 return ToolExecutionResult("Loaded '$loadedName', but failed to start: $reason", succeeded = false)
             }
             onWorkoutStarted()
+            val activeProgram = state.program?.takeIf { it.intervals.isNotEmpty() } ?: loadedProgram
+            if (activeProgram != null && activeProgram.intervals.isNotEmpty()) {
+                val overview = formatProgramOverview(
+                    program = activeProgram,
+                    running = true,
+                    paused = state.paused,
+                    currentInterval = state.currentInterval,
+                    intervalElapsed = state.intervalElapsed,
+                    totalElapsed = state.totalElapsed,
+                )
+                return ToolExecutionResult("Loaded and started $overview", succeeded = true)
+            }
             return ToolExecutionResult("Loaded and started '$loadedName'", succeeded = true)
+        }
+        val activeProgram = loadedProgram?.takeIf { it.intervals.isNotEmpty() }
+        if (activeProgram != null) {
+            return ToolExecutionResult("Loaded (not started yet): ${formatProgramOverview(activeProgram)}", succeeded = true)
         }
         return ToolExecutionResult("Loaded '$loadedName' (not started yet)", succeeded = true)
     }

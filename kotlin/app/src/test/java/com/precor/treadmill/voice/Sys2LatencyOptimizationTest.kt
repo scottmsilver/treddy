@@ -10,6 +10,7 @@ import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.data.remote.models.Interval
 import com.precor.treadmill.data.remote.models.Program
 import com.precor.treadmill.data.remote.models.ProgramMessage
+import com.precor.treadmill.ui.viewmodel.VoiceState
 import com.precor.treadmill.ui.viewmodel.VoiceViewModel
 import com.precor.treadmill.voice.system1.ManagedSherpaStreamingStt
 import com.precor.treadmill.voice.system1.SherpaStreamBackend
@@ -702,6 +703,7 @@ class Sys2LatencyOptimizationTest {
             debugLog = {},
             infoLog = { _, _ -> },
             errorLog = {},
+            elapsedRealtime = { 1_000L },
             terminalCallbackDispatch = { it() },
         )
 
@@ -720,5 +722,138 @@ class Sys2LatencyOptimizationTest {
         }
         assertEquals("Handshake state update must be sent exactly once upon setupComplete", 1, stateFrames.size)
         client.disconnect()
+    }
+
+    @Test
+    fun `voice state PROCESSING transitions, silent turn recovery, live fast-command gating, and VoiceGlyph invariants`() {
+        var fakeClock = 1_000L
+        val fakeApi = Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ -> error("Unexpected API call: ${method.name}") } as TreadmillApi
+        val vm = VoiceViewModel(
+            api = fakeApi,
+            okHttpClient = okhttp3.OkHttpClient(),
+            clockMs = { fakeClock },
+        )
+        vm.setVoiceInputEnabled(true)
+
+        val callbacks = vm.activateLiveCallbacksForTest(initialState = VoiceState.LISTENING)
+        assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+        assertTrue("Active Live LISTENING must allow fast local commands", vm.isLiveListeningForFastCommands)
+
+        // 1. Server VAD ACTIVITY_END -> immediate PROCESSING (speaker silent, fast commands stay eligible)
+        fakeClock += 500L
+        callbacks.onUserSpeechEnd()
+        assertEquals(VoiceState.PROCESSING, vm.voiceState.value)
+        assertTrue("PROCESSING without active tool call keeps fast local commands eligible", vm.isLiveListeningForFastCommands)
+
+        // 2. Silent turnComplete (0 audio chunks) -> guaranteed exit back to LISTENING (zero wedging!)
+        fakeClock += 400L
+        callbacks.onTurnCompleteWithoutSpeech()
+        assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+
+        // 3. onToolCallStart -> PROCESSING + toolCallActive=true + fast commands disabled
+        fakeClock += 300L
+        callbacks.onToolCallStart()
+        assertEquals(VoiceState.PROCESSING, vm.voiceState.value)
+        assertTrue(vm.toolCallActive.value)
+        assertFalse("Fast local commands must pause during active tool execution", vm.isLiveListeningForFastCommands)
+
+        // 4. onToolCallEnd -> stays PROCESSING while awaiting spoken reply, toolCallActive=false
+        fakeClock += 300L
+        callbacks.onToolCallEnd()
+        assertEquals(VoiceState.PROCESSING, vm.voiceState.value)
+        assertFalse(vm.toolCallActive.value)
+        assertTrue(vm.isLiveListeningForFastCommands)
+
+        // 5. onSpeakingStart -> SPEAKING + fast commands strictly disabled
+        callbacks.onSpeakingStart()
+        assertEquals(VoiceState.SPEAKING, vm.voiceState.value)
+        assertFalse("Fast local commands must NEVER run while Gemini is SPEAKING", vm.isLiveListeningForFastCommands)
+
+        // 6. toggle() during PROCESSING cleanly ends the session back to IDLE
+        val callbacks2 = vm.activateLiveCallbacksForTest(initialState = VoiceState.PROCESSING)
+        assertEquals(VoiceState.PROCESSING, vm.voiceState.value)
+        vm.toggle()
+        assertEquals(VoiceState.IDLE, vm.voiceState.value)
+        assertFalse(vm.isLiveListeningForFastCommands)
+        // Late stale callback on old generation must not move IDLE back to PROCESSING
+        callbacks2.onUserSpeechEnd()
+        assertEquals(VoiceState.IDLE, vm.voiceState.value)
+
+        // 7. GeminiLiveClient emits onUserSpeechEnd on ACTIVITY_END and onTurnCompleteWithoutSpeech on silent turnComplete
+        var userSpeechEnds = 0
+        var silentTurnCompletes = 0
+        lateinit var capturedListener: WebSocketListener
+        val fakeWs = object : WebSocket {
+            override fun request(): Request = Request.Builder().url("https://example.com").build()
+            override fun queueSize(): Long = 0L
+            override fun send(text: String): Boolean = true
+            override fun send(bytes: ByteString): Boolean = true
+            override fun close(code: Int, reason: String?): Boolean = true
+            override fun cancel() {}
+        }
+        val speechEndLatch = CountDownLatch(1)
+        val silentTurnLatch = CountDownLatch(1)
+        val client = GeminiLiveClient(
+            apiKey = "AIzaSyTestKey1234567890",
+            model = "gemini-4-live",
+            voice = "Kore",
+            callbacks = object : GeminiLiveCallbacks {
+                override fun onStateChange(state: ClientState) {}
+                override fun onAudioChunk(pcmBase64: String) {}
+                override fun onSpeakingStart() {}
+                override fun onSpeakingEnd() {}
+                override fun onInterrupted() {}
+                override fun onError(msg: String) {}
+                override fun onUserSpeechEnd() {
+                    userSpeechEnds++
+                    speechEndLatch.countDown()
+                }
+                override fun onTurnCompleteWithoutSpeech() {
+                    silentTurnCompletes++
+                    silentTurnLatch.countDown()
+                }
+            },
+            functionBridge = FunctionBridge(api = fakeApi),
+            authMode = GeminiLiveAuthMode.DIRECT_API_KEY,
+            webSocketFactory = { _, _, listener ->
+                capturedListener = listener
+                fakeWs
+            },
+            debugLog = {},
+            infoLog = { _, _ -> },
+            errorLog = {},
+            elapsedRealtime = { 1_000L },
+            terminalCallbackDispatch = { it() },
+        )
+        client.connect()
+        capturedListener.onOpen(fakeWs, Response.Builder().request(fakeWs.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(101).message("Switching").build())
+        capturedListener.onMessage(fakeWs, """{"setupComplete":{}}""")
+        capturedListener.onMessage(fakeWs, """{"voiceActivity":{"voiceActivityType":"ACTIVITY_END"}}""")
+        capturedListener.onMessage(fakeWs, """{"serverContent":{"turnComplete":true}}""")
+        assertTrue(speechEndLatch.await(3, TimeUnit.SECONDS))
+        assertTrue(silentTurnLatch.await(3, TimeUnit.SECONDS))
+        assertEquals(1, userSpeechEnds)
+        assertEquals(1, silentTurnCompletes)
+        client.disconnect()
+
+        // 8. VoiceGlyph / UI invariants: 0.00 fps in IDLE, zero Icons.Default.Mic in BottomBar/NavRail
+        val glyphSrc = File("src/main/java/com/precor/treadmill/ui/components/VoiceGlyph.kt").readText()
+        assertTrue(
+            "VoiceWaveformGlyph must return before rememberInfiniteTransition when IDLE",
+            glyphSrc.indexOf("if (voiceState == VoiceState.IDLE)") in 1 until glyphSrc.indexOf("rememberInfiniteTransition("),
+        )
+        val bottomBarSrc = File("src/main/java/com/precor/treadmill/ui/screens/running/BottomBar.kt").readText()
+        val navRailSrc = File("src/main/java/com/precor/treadmill/ui/components/NavRail.kt").readText()
+        assertFalse("BottomBar must replace Icons.Default.Mic with VoiceWaveformGlyph", bottomBarSrc.contains("Icons.Default.Mic"))
+        assertFalse("NavRail must replace Icons.Default.Mic with VoiceWaveformGlyph", navRailSrc.contains("Icons.Default.Mic"))
+        assertTrue(bottomBarSrc.contains("VoiceWaveformGlyph("))
+        assertTrue(navRailSrc.contains("VoiceWaveformGlyph("))
+        assertEquals("Thinking", com.precor.treadmill.ui.components.voiceStateMicroCaption(VoiceState.PROCESSING))
+        assertEquals("Listening", com.precor.treadmill.ui.components.voiceStateMicroCaption(VoiceState.LISTENING))
+        assertEquals("Speaking", com.precor.treadmill.ui.components.voiceStateMicroCaption(VoiceState.SPEAKING))
+        assertNull(com.precor.treadmill.ui.components.voiceStateMicroCaption(VoiceState.IDLE))
     }
 }

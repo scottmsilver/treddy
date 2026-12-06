@@ -11,21 +11,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,7 +35,7 @@ import com.precor.treadmill.data.remote.models.Profile
 @Composable
 fun NavRail(
     currentRoute: String,
-    voiceState: String, // "idle", "connecting", "listening", "speaking"
+    voiceState: String, // "idle", "connecting", "listening", "processing", "speaking"
     onNavigate: (String) -> Unit,
     onVoiceToggle: () -> Unit,
     onSettingsToggle: () -> Unit,
@@ -186,37 +185,15 @@ private fun VoiceTabItem(
     onClick: () -> Unit,
     showLabel: Boolean = true,
 ) {
-    val active = voiceState == "connecting" || voiceState == "listening" || voiceState == "speaking"
-    val shouldPulse = voiceState == "connecting" || voiceState == "listening"
-    val glowColor = when (voiceState) {
-        "connecting" -> Color(0xFFB8A87A)
-        "listening" -> Color(0xFF6BC89B)
-        "speaking" -> Color(0xFF8B7FA0)
-        else -> Color.Transparent
-    }
-
-    // Only run the infinite pulse animation while actively connecting/listening so idle
-    // Lobby/Settings screens burn 0 fps overnight.
-    val pulseAlphaState = if (shouldPulse) {
-        val infiniteTransition = rememberInfiniteTransition(label = "tabMicGlow")
-        infiniteTransition.animateFloat(
-            initialValue = 0.6f,
-            targetValue = if (voiceState == "listening") 0.15f else 0.4f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(if (voiceState == "listening") 1000 else 1600, easing = EaseInOut),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "tabPulseAlpha",
-        )
-    } else {
-        null
-    }
-
-    val color = when (voiceState) {
-        "connecting" -> Color(0xFFB8A87A)
-        "listening" -> Color(0xFF6BC89B)
-        "speaking" -> Color(0xFF8B7FA0)
-        else -> Color(0x59E8E4DF)
+    val stateEnum = voiceStateFromKey(voiceState)
+    val idleTint = Color(0x59E8E4DF)
+    val color = voiceStateTint(stateEnum, idleColor = idleTint)
+    val labelText = when (voiceState) {
+        "connecting" -> "Connecting..."
+        "listening" -> "Listening"
+        "processing" -> "Thinking"
+        "speaking" -> "Speaking"
+        else -> "Voice"
     }
 
     Column(
@@ -226,39 +203,19 @@ private fun VoiceTabItem(
                 indication = null,
                 onClick = onClick,
             )
+            .semantics { contentDescription = labelText }
             .padding(vertical = if (showLabel) 4.dp else 10.dp, horizontal = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(
-            imageVector = Icons.Default.Mic,
-            contentDescription = when (voiceState) {
-                "connecting" -> "Connecting"
-                "listening" -> "Listening"
-                "speaking" -> "Speaking"
-                else -> "Voice"
-            },
-            tint = color,
-            modifier = Modifier
-                .size(24.dp)
-                .drawBehind {
-                    if (active) {
-                        val alpha = pulseAlphaState?.value ?: 0.5f
-                        drawCircle(
-                            color = glowColor.copy(alpha = alpha),
-                            radius = size.minDimension * 0.9f,
-                        )
-                    }
-                },
+        VoiceWaveformGlyph(
+            voiceState = stateEnum,
+            idleColor = idleTint,
+            modifier = Modifier.size(26.dp),
         )
         if (showLabel) {
             Spacer(Modifier.height(2.dp))
             Text(
-                text = when (voiceState) {
-                    "connecting" -> "Connecting..."
-                    "listening" -> "Listening"
-                    "speaking" -> "Speaking"
-                    else -> "Voice"
-                },
+                text = labelText,
                 color = color,
                 fontSize = 10.sp,
             )

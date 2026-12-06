@@ -700,4 +700,159 @@ class System1RouterTest {
             System1UtteranceEngine.shouldUseFastTextEscalation("", "empty_transcript"),
         )
     }
+
+    @Test
+    fun onsetPadFeedsFourChunksAndOneShotRecoveryRescuesEmptyOrClippedStt() {
+        assertEquals(4, System1UtteranceEngine.ONSET_PAD_CHUNKS)
+        var totalSttBytes = 0
+        var streamingResult = ""
+        var oneShotResult = "can we stop"
+        var oneShotCalls = 0
+        val vadQueue = ArrayDeque<List<VadEvent>>()
+
+        val fakeStt = object : StreamingSttEngine {
+            override val isAvailable = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String {
+                totalSttBytes += length
+                return streamingResult
+            }
+            override fun finishUtterance(): String = streamingResult
+            override fun transcribeOneShot(chunks: List<ByteArray>, isCancelled: () -> Boolean): String {
+                oneShotCalls++
+                return oneShotResult
+            }
+            override fun reset() {}
+            override fun close() {}
+        }
+        val fakeRouter = object : System1IntentClassifier {
+            override val isAvailable = true
+            override val config = System1VocabConfig(vocab = emptyMap(), labels = System1Intent.ORDERED)
+            override fun classify(transcript: String, context: System1Context): System1Prediction =
+                when {
+                    "stop" in transcript.lowercase() -> System1Prediction(System1Intent.STOP, 0.90f, 0.05f)
+                    else -> System1Prediction(System1Intent.ESCALATE_SYS2, 0.92f, 0.04f)
+                }
+            override fun close() {}
+        }
+
+        val engine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadQueue.removeFirst() },
+            vadReset = {},
+            stt = fakeStt,
+            router = fakeRouter,
+        )
+
+        val pcm = ByteArray(4096) { 1 }
+        val fourPreRoll = List(4) { idx -> ByteArray(4096) { (idx + 2).toByte() } }
+        engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = fourPreRoll)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, 1_300L, true, false, false, true))
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+        val recovered = engine.onPcmChunk(pcm, pcm.size, 1_428L, true, false, false, true)
+
+        assertTrue("One-shot recovery should rescue empty streaming STT into STOP: $recovered",
+            recovered?.decision is System1Decision.ExecuteLocal &&
+                (recovered.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
+        assertTrue("recoveredByOneShot must be flagged true", recovered!!.recoveredByOneShot)
+        assertEquals("can we stop", recovered.transcript)
+        assertEquals(1, oneShotCalls)
+        assertEquals("4 onset pad chunks + 1 speech chunk = 5 chunks fed to STT", 5 * 4096, totalSttBytes)
+
+        // Clipped short post-wake fragment ("ve") on >= 4 chunks also triggers one-shot recovery
+        streamingResult = "ve"
+        oneShotResult = "build me a 20 minute hill climb"
+        engine.beginPostWakeCapture(nowMs = 5_000L, preRollChunks = fourPreRoll)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        engine.onPcmChunk(pcm, pcm.size, 5_300L, true, false, false, true)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+        val rescuedClipped = engine.onPcmChunk(pcm, pcm.size, 5_428L, true, false, false, true)!!
+        assertTrue(rescuedClipped.recoveredByOneShot)
+        assertEquals("build me a 20 minute hill climb", rescuedClipped.transcript)
+        assertTrue(rescuedClipped.decision is System1Decision.EscalateToSystem2)
+    }
+
+    @Test
+    fun activeLiveListeningFastCommandsRouteSafetyControlsDismissAndDeferRestToLive() {
+        var currentTranscript = ""
+        var currentPrediction = System1Prediction(System1Intent.STOP, 0.88f, 0.05f)
+        var fastModeObserved = false
+        var stopTrips = 0
+        val vadQueue = ArrayDeque<List<VadEvent>>()
+
+        val fakeStt = object : StreamingSttEngine {
+            override val isAvailable = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = ""
+            override fun finishUtterance(): String = currentTranscript
+            override fun reset() {}
+            override fun close() {}
+        }
+        val fakeRouter = object : System1IntentClassifier {
+            override val isAvailable = true
+            override val config = System1VocabConfig(vocab = emptyMap(), labels = System1Intent.ORDERED)
+            override fun classify(transcript: String, context: System1Context): System1Prediction = currentPrediction
+            override fun close() {}
+        }
+        val engine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadQueue.removeFirst() },
+            vadProcessWithMode = { _, _, fastMode ->
+                fastModeObserved = fastMode
+                vadQueue.removeFirst()
+            },
+            vadReset = {},
+            stt = fakeStt,
+            router = fakeRouter,
+            onImmediateStopDetected = { stopTrips++ },
+        )
+
+        val pcm = ByteArray(1024) { 1 }
+        fun runLiveUtterance(transcript: String, pred: System1Prediction, now: Long): System1PipelineResult {
+            currentTranscript = transcript
+            currentPrediction = pred
+            vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+            engine.onPcmChunk(pcm, pcm.size, now, workoutActive = false, programPaused = true, hadRecentTreddyTurn = true, handsFreeEnabled = false, activeLiveListening = true)
+            vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+            return engine.onPcmChunk(pcm, pcm.size, now + 128L, workoutActive = false, programPaused = true, hadRecentTreddyTurn = true, handsFreeEnabled = false, activeLiveListening = true)!!
+        }
+
+        // 1. STOP fires at postWakeThresholds (0.88) even while paused/workoutActive=false, using fast 320 ms VAD mode
+        val stopRes = runLiveUtterance("can we stop", System1Prediction(System1Intent.STOP, 0.88f, 0.05f), 1_000L)
+        assertTrue("Active Live must use fast 320 ms VAD endpointing", fastModeObserved)
+        assertEquals(320L, stopRes.vadEndMs)
+        assertTrue(stopRes.decision is System1Decision.ExecuteLocal && (stopRes.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
+        assertEquals(1, stopTrips)
+
+        // 2. Direct control (SET_SPEED) fires at strict handsFreeThresholds
+        val speedRes = runLiveUtterance("speed five", System1Prediction(System1Intent.SET_SPEED, 0.96f, 0.01f), 2_000L)
+        assertTrue(speedRes.decision is System1Decision.ExecuteLocal && (speedRes.decision as System1Decision.ExecuteLocal).intent == System1Intent.SET_SPEED)
+
+        // 3. Low-confidence direct control (below strict handsFreeThresholds 0.67 / margin 0.12) defers cleanly to Gemini Live
+        val lowConfSpeed = runLiveUtterance("speed five", System1Prediction(System1Intent.SET_SPEED, 0.60f, 0.25f), 3_000L)
+        assertEquals(System1Decision.Ignore("live_session_handles"), lowConfSpeed.decision)
+        val narrowMarginSpeed = runLiveUtterance("speed five", System1Prediction(System1Intent.SET_SPEED, 0.72f, 0.65f), 3_500L)
+        assertEquals(System1Decision.Ignore("live_session_handles"), narrowMarginSpeed.decision)
+
+        // 4. Dismiss phrase returns live_user_dismiss
+        val dismissRes = runLiveUtterance("never mind", System1Prediction(System1Intent.ESCALATE_SYS2, 0.95f, 0.01f), 4_000L)
+        assertEquals(System1Decision.DismissSession("live_user_dismiss"), dismissRes.decision)
+
+        // 5. Negated commands, advice questions, STATUS_QUERY, and ESCALATE_SYS2 all defer to Gemini Live
+        assertEquals(
+            System1Decision.Ignore("live_session_handles"),
+            runLiveUtterance("don't stop", System1Prediction(System1Intent.STOP, 0.99f, 0.0f), 5_000L).decision,
+        )
+        assertEquals(
+            System1Decision.Ignore("live_session_handles"),
+            runLiveUtterance("should I go faster", System1Prediction(System1Intent.SPEED_UP, 0.99f, 0.0f), 6_000L).decision,
+        )
+        assertEquals(
+            System1Decision.Ignore("live_session_handles"),
+            runLiveUtterance("what's my speed", System1Prediction(System1Intent.STATUS_QUERY, 0.99f, 0.0f), 7_000L).decision,
+        )
+        assertEquals(
+            System1Decision.Ignore("live_session_handles"),
+            runLiveUtterance("build me a 30 minute hill climb", System1Prediction(System1Intent.ESCALATE_SYS2, 0.99f, 0.0f), 8_000L).decision,
+        )
+    }
 }

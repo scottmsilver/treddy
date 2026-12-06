@@ -33,12 +33,16 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
@@ -547,6 +551,8 @@ fun RidgelineMap(
     manualCamLo: Double? = null,
     inspectPosSec: Double? = null,
     isActivelyDragging: Boolean = false,
+    intervalNames: List<String> = emptyList(),
+    trailThickness: TrailThicknessPreset = TrailThicknessPreset.THIN,
     metricsPillRect: Rect? = null,
 ) {
     // All layouts are retained by route-scoped models below, rather than an LRU that a
@@ -667,6 +673,7 @@ fun RidgelineMap(
         // changes update the slot key; marker-pulse redraws reuse its shader and blur.
         val steepnessPaint = remember(route) { SteepnessPaintSlot() }
         val minimapRibbon = remember(route) { MinimapRibbonSlot() }
+        val headCalloutCache = remember(route, overlayBg, measurer) { HeadCalloutCache() }
         // The viewport height is stable for a windowed route, so this brush and its
         // size-keyed shader are reused across marker-pulse and camera-position frames.
         val viewportLensBrush = remember {
@@ -682,7 +689,8 @@ fun RidgelineMap(
             clipRect(0f, 0f, size.width, size.height) {
                 drawRidgeline(
                     route, markerPos, pulseR?.value ?: 8f, pulseA?.value ?: 0f, elevLo.value.toDouble(),
-                    inspectPosSec, metricsPillRect, preparedLabels, staticLabels, labelFrameCache,
+                    inspectPosSec, intervalNames, trailThickness, overlayBg, measurer, headCalloutCache,
+                    metricsPillRect, preparedLabels, staticLabels, labelFrameCache,
                     steepnessPaint, minimapRibbon, viewportLensBrush,
                 )
             }
@@ -750,6 +758,11 @@ private fun DrawScope.drawRidgeline(
     pulseA: Float,
     elevLo: Double,
     inspectPosSec: Double?,
+    intervalNames: List<String>,
+    trailThickness: TrailThicknessPreset,
+    overlayBg: Color,
+    measurer: TextMeasurer,
+    headCalloutCache: HeadCalloutCache,
     metricsPillRect: Rect?,
     preparedLabels: TransitionLabelModel<androidx.compose.ui.text.TextLayoutResult>,
     staticLabels: PreparedRidgelineStaticLabels<androidx.compose.ui.text.TextLayoutResult>,
@@ -938,32 +951,100 @@ private fun DrawScope.drawRidgeline(
                 0f to c.copy(alpha = 0f), 1f to c,
                 startY = topY, endY = topY + fade,
             )
+            val isSpeedWave = trailThickness == TrailThicknessPreset.SPEED_WAVE
+            val baseStrokeDp = trailThickness.baseStrokeDp
+            val scrimWidthPx = if (isSpeedWave) 36f * dp else max(26f, baseStrokeDp * 3.2f) * dp
+            val glowWidthPx = if (isSpeedWave) 16f * dp else (baseStrokeDp + 6.6f) * dp
             if (SEE_THROUGH_MAP) {
                 // localized scrim: a soft blurred dark band under the trail is the
                 // ONLY thing dimming the photo along the route (Paint cached — the
                 // pulse animation redraws every frame; codex review)
                 drawIntoCanvas { c ->
-                    val paint = if (cutTop) trailScrimSlot.get(dp, topY, topY + fade, 165)
-                    else trailScrimSlot.get(dp, Float.NaN, Float.NaN, 165)
+                    val paint = if (cutTop) trailScrimSlot.get(dp, topY, topY + fade, 165, scrimWidthPx)
+                    else trailScrimSlot.get(dp, Float.NaN, Float.NaN, 165, scrimWidthPx)
                     c.nativeCanvas.drawPath(thread(0, last).asAndroidPath(), paint)
                 }
             }
-            // soft shadow under the whole thread
-            drawPath(thread(0, last), fadeBrush(Color.Black), alpha = 0.40f,
-                style = Stroke(width = 6.2f * dp, cap = StrokeCap.Round, join = StrokeJoin.Round))
             // Ahead trail warms from ivory toward elevation amber with grade. The
             // matching high-grade halo adds weight without lowering photo contrast.
-            steepnessPaint.update(route, camLo, EW, W, H, topY, botY, cutTop, fade, dp)
+            steepnessPaint.update(route, camLo, EW, W, H, topY, botY, cutTop, fade, dp, glowWidthPx)
             val threadBrush = steepnessPaint.brush
             val glowPaint = steepnessPaint.glowPaint
-            if (sp < last && glowPaint != null) drawIntoCanvas { canvas ->
-                canvas.nativeCanvas.drawPath(thread(sp, last).asAndroidPath(), glowPaint)
+            if (isSpeedWave) {
+                val ribbon = buildSpeedWaveTrailRibbon(samplePos, route, ::worldX, ::screenY, dp)
+                if (ribbon.size >= 2) {
+                    fun ribbonPoly(fromIdx: Int, toIdx: Int, inflatePx: Float = 0f): Path {
+                        val p = Path()
+                        for (i in fromIdx..toIdx) {
+                            val pt = ribbon[i]
+                            val cx = (pt.leftX + pt.rightX) * 0.5f
+                            val cy = (pt.leftY + pt.rightY) * 0.5f
+                            val scale = if (inflatePx > 0f && pt.halfWidthPx > 1e-4f) {
+                                (pt.halfWidthPx + inflatePx) / pt.halfWidthPx
+                            } else 1f
+                            val lx = cx + (pt.leftX - cx) * scale
+                            val ly = cy + (pt.leftY - cy) * scale
+                            if (i == fromIdx) p.moveTo(lx, ly) else p.lineTo(lx, ly)
+                        }
+                        for (i in toIdx downTo fromIdx) {
+                            val pt = ribbon[i]
+                            val cx = (pt.leftX + pt.rightX) * 0.5f
+                            val cy = (pt.leftY + pt.rightY) * 0.5f
+                            val scale = if (inflatePx > 0f && pt.halfWidthPx > 1e-4f) {
+                                (pt.halfWidthPx + inflatePx) / pt.halfWidthPx
+                            } else 1f
+                            val rx = cx + (pt.rightX - cx) * scale
+                            val ry = cy + (pt.rightY - cy) * scale
+                            p.lineTo(rx, ry)
+                        }
+                        p.close()
+                        return p
+                    }
+                    val rLast = ribbon.lastIndex
+                    val rSp = sp.coerceIn(0, rLast)
+                    // Soft shadow under the full variable-width speed ribbon
+                    drawPath(ribbonPoly(0, rLast, inflatePx = 1.4f * dp), fadeBrush(Color.Black), alpha = 0.36f)
+                    if (sp < last && glowPaint != null) drawIntoCanvas { canvas ->
+                        canvas.nativeCanvas.drawPath(thread(sp, last).asAndroidPath(), glowPaint)
+                    }
+                    // Travelled portion dim, ahead full strength
+                    if (rSp >= 1) {
+                        drawPath(ribbonPoly(0, rSp), threadBrush, alpha = 0.38f)
+                    }
+                    if (rSp < rLast) {
+                        drawPath(ribbonPoly(rSp, rLast), threadBrush, alpha = 0.95f)
+                    }
+                    // Smooth round caps at route start and finish
+                    val startPt = ribbon.first()
+                    drawCircle(
+                        brush = threadBrush,
+                        radius = startPt.halfWidthPx,
+                        center = Offset((startPt.leftX + startPt.rightX) * 0.5f, (startPt.leftY + startPt.rightY) * 0.5f),
+                        alpha = if (rSp > 0) 0.38f else 0.95f,
+                    )
+                    val endPt = ribbon.last()
+                    drawCircle(
+                        brush = threadBrush,
+                        radius = endPt.halfWidthPx,
+                        center = Offset((endPt.leftX + endPt.rightX) * 0.5f, (endPt.leftY + endPt.rightY) * 0.5f),
+                        alpha = if (rSp < rLast) 0.95f else 0.38f,
+                    )
+                }
+            } else {
+                val trailStrokePx = baseStrokeDp * dp
+                val shadowStrokePx = (baseStrokeDp + 2.8f) * dp
+                // soft shadow under the whole thread
+                drawPath(thread(0, last), fadeBrush(Color.Black), alpha = 0.40f,
+                    style = Stroke(width = shadowStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                if (sp < last && glowPaint != null) drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawPath(thread(sp, last).asAndroidPath(), glowPaint)
+                }
+                // Travelled trail remains deliberately dim; ahead retains full strength.
+                drawPath(thread(0, sp), threadBrush, alpha = 0.38f,
+                    style = Stroke(width = trailStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                if (sp < last) drawPath(thread(sp, last), threadBrush, alpha = 0.95f,
+                    style = Stroke(width = trailStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
-            // Travelled trail remains deliberately dim; ahead retains full strength.
-            drawPath(thread(0, sp), threadBrush, alpha = 0.38f,
-                style = Stroke(width = 3.4f * dp, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            if (sp < last) drawPath(thread(sp, last), threadBrush, alpha = 0.95f,
-                style = Stroke(width = 3.4f * dp, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     } else for (sg in segs) {
         if (sg.pts.size < 2) continue
@@ -1231,14 +1312,82 @@ private fun DrawScope.drawRidgeline(
     drawCircle(RidgelineTheme.bg, radius = 9.5f, center = mPos)
     drawCircle(RidgelineTheme.accent, radius = 7f, center = mPos)
 
-    // Subtle amber inspection marker on the center trail when user scrolls/scrubs the route.
-    if (inspectPosSec != null && route.total > 0.0) {
+    // Live head callout on the center trail while user scrolls/scrubs the route.
+    val headCallout = if (inspectPosSec != null && route.total > 0.0) {
+        val ip = inspectPosSec.coerceIn(0.0, route.total)
+        val ivIdx = route.idxAt(ip).coerceIn(0, route.count - 1)
+        val ivName = intervalNames.getOrNull(ivIdx)?.takeIf { it.isNotBlank() } ?: "Interval ${ivIdx + 1}"
+        headCalloutCache.get(
+            route = route,
+            posSec = ip,
+            ivName = ivName,
+            overlayBg = overlayBg,
+            measurer = measurer,
+            maxTrailPillWidthPx = max(120f, mapW - 28f * dp),
+        )
+    } else {
+        null
+    }
+    if (inspectPosSec != null && headCallout != null && route.total > 0.0) {
         val ip = inspectPosSec.coerceIn(0.0, route.total)
         if (ip in camLo..camHi) {
             val iPos = Offset(worldX(ip), screenY(ip))
-            drawCircle(RidgelineTheme.elev.copy(alpha = 0.25f), radius = 13f, center = iPos)
-            drawCircle(RidgelineTheme.bg, radius = 6.5f, center = iPos)
-            drawCircle(RidgelineTheme.elev, radius = 4.5f, center = iPos)
+            drawCircle(RidgelineTheme.elev.copy(alpha = 0.24f), radius = 14f, center = iPos)
+            drawCircle(RidgelineTheme.bg, radius = 9f, center = iPos)
+            drawCircle(RidgelineTheme.elev, radius = 6.5f, center = iPos)
+
+            val padX = 11f * dp
+            val padY = 7f * dp
+            val lineGap = 2f * dp
+            val l1 = headCallout.trailLine1
+            val l2 = headCallout.trailLine2
+            val pillW = max(l1.size.width, l2.size.width).toFloat() + padX * 2f
+            val pillH = l1.size.height.toFloat() + l2.size.height.toFloat() + lineGap + padY * 2f
+            val placed = placeTrailHeadCallout(
+                anchorX = iPos.x,
+                anchorY = iPos.y,
+                pillW = pillW,
+                pillH = pillH,
+                centerX = centerX,
+                mapW = mapW,
+                topY = topY,
+                botY = botY,
+                metricsGuard = metricsPillRect,
+                gapPx = 18f * dp,
+            )
+            val edgeX = if (placed.placedRight) placed.left else placed.left + pillW
+            val edgeY = placed.top + pillH * 0.5f
+            drawLine(
+                color = RidgelineTheme.elev.copy(alpha = 0.72f),
+                start = iPos,
+                end = Offset(edgeX, edgeY),
+                strokeWidth = 1.5f * dp,
+                cap = StrokeCap.Round,
+            )
+            val cornerR = 10f * dp
+            drawRoundRectCompat(
+                x = placed.left,
+                y = placed.top,
+                w = pillW,
+                h = pillH,
+                radius = cornerR,
+                color = Color(0xD90A0F12),
+            )
+            drawRoundRect(
+                color = RidgelineTheme.elev.copy(alpha = 0.65f),
+                topLeft = Offset(placed.left, placed.top),
+                size = Size(pillW, pillH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerR, cornerR),
+                style = Stroke(width = 1.2f * dp),
+            )
+            drawText( // legible-exempt: crisp ivory/amber on dedicated dark head-callout island
+                l1,
+                topLeft = Offset(placed.left + padX, placed.top + padY),
+            )
+            drawText( // legible-exempt: crisp muted ivory on dedicated dark head-callout island
+                l2,
+                topLeft = Offset(placed.left + padX, placed.top + padY + l1.size.height + lineGap),
+            )
         }
     }
 
@@ -1327,17 +1476,6 @@ private fun DrawScope.drawRidgeline(
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(trackRadius, trackRadius),
             style = Stroke(width = 1f),
         )
-        // Inspection crosshair tick on the minimap when user scrolls/scrubs the route
-        if (inspectPosSec != null && route.total > 0.0) {
-            val yInspect = yOf(inspectPosSec.coerceIn(mStart, mEnd))
-            drawLine(
-                color = RidgelineTheme.elev,
-                start = Offset(mx - mW / 2f - 4f * dp, yInspect),
-                end = Offset(mx + mW / 2f + 4f * dp, yInspect),
-                strokeWidth = 2f * dp,
-                cap = StrokeCap.Round,
-            )
-        }
         // viewport box highlighting the detailed slice (only meaningful when windowed)
         if (hasMini) {
             val vTop = yOf(min(mEnd, camHi))
@@ -1412,12 +1550,69 @@ private fun DrawScope.drawRidgeline(
         }
         // (no finish flag on the strip — the strip's top edge IS the finish, and
         // the main map already flies the flag)
-        // --- last/next transition ticks (replaces the NEXT pill) ---
-        // The boundary you just crossed (dim, time only) and the one coming up
-        // (accent, time PLUS the incoming grade/speed — the actual change the tick
-        // announces), left of the strip, so "where am I between transitions and
-        // what's coming" reads at a glance.
-        run {
+        // --- last/next transition ticks OR live amber inspection head callout ---
+        // While inspecting, suppress static live last/next transition ticks so the amber
+        // head callout never collides with them; they reappear cleanly when recentered.
+        if (inspectPosSec != null && headCallout != null && route.total > 0.0) {
+            val yInspect = yOf(inspectPosSec.coerceIn(mStart, mEnd))
+            drawLine(
+                color = RidgelineTheme.elev,
+                start = Offset(mx - mW / 2f - 5f, yInspect),
+                end = Offset(mx + mW / 2f + 5f, yInspect),
+                strokeWidth = 2f * dp,
+                cap = StrokeCap.Round,
+            )
+            val labelRight = mx - mW / 2f - 10f
+            val timeTl = headCallout.miniTime
+            val gradeTl = headCallout.miniGrade
+            val spdTl = headCallout.miniSpeed
+            val rowGap = 6f
+            val lineGap = 2f
+            val padX = 7f
+            val padY = 4f
+            val rowW = gradeTl.size.width + rowGap + spdTl.size.width
+            val contentW = max(timeTl.size.width.toFloat(), rowW)
+            val rowH = max(gradeTl.size.height, spdTl.size.height)
+            val contentH = timeTl.size.height + lineGap + rowH
+            val blockW = contentW + padX * 2f
+            val blockH = contentH + padY * 2f
+            val boxTop = (yInspect - blockH * 0.5f).coerceAtMost(mBot - blockH).coerceAtLeast(mTop)
+            val boxLeft = (labelRight - blockW).coerceAtLeast(8f)
+            val cornerR = 7f
+            drawRoundRectCompat(
+                x = boxLeft,
+                y = boxTop,
+                w = blockW,
+                h = blockH,
+                radius = cornerR,
+                color = Color(0xD90A0F12),
+            )
+            drawRoundRect(
+                color = RidgelineTheme.elev.copy(alpha = 0.72f),
+                topLeft = Offset(boxLeft, boxTop),
+                size = Size(blockW, blockH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerR, cornerR),
+                style = Stroke(width = 1.1f * dp),
+            )
+            val textRight = boxLeft + blockW - padX
+            val timeY = boxTop + padY
+            val rowY = timeY + timeTl.size.height + lineGap
+            drawText( // legible-exempt: amber timestamp on dedicated dark island
+                timeTl,
+                topLeft = Offset(textRight - timeTl.size.width, timeY),
+            )
+            drawText( // legible-exempt: speed on dedicated dark island
+                spdTl,
+                topLeft = Offset(textRight - spdTl.size.width, rowY),
+            )
+            drawText( // legible-exempt: grade on dedicated dark island
+                gradeTl,
+                topLeft = Offset(textRight - spdTl.size.width - rowGap - gradeTl.size.width, rowY),
+            )
+            // Amber head dot on the strip (mirrors the green live marker)
+            drawCircle(RidgelineTheme.bg, radius = 7f, center = Offset(mx, yInspect))
+            drawCircle(RidgelineTheme.elev, radius = 5f, center = Offset(mx, yInspect))
+        } else run {
             val curIvIdx = route.idxAt(md)
             val lastB = route.startOf(curIvIdx)
             val nextB = route.endOf(curIvIdx)
@@ -2111,6 +2306,7 @@ private class SteepnessPaintSlot {
     private var botYBits = 0
     private var fadeBits = 0
     private var densityBits = 0
+    private var glowWidthBits = 0
     private var cutTopKey = false
 
     var brush: Brush = SolidColor(RidgelineTheme.fg)
@@ -2130,6 +2326,7 @@ private class SteepnessPaintSlot {
         cutTop: Boolean,
         fade: Float,
         density: Float,
+        glowWidthPx: Float = 10f * density,
     ) {
         val paintCamLo = quantizedSteepnessPaintCamLo(camLo, ew, topY, botY)
         val sameKey = routeKey === route &&
@@ -2138,6 +2335,7 @@ private class SteepnessPaintSlot {
             canvasHeightBits == canvasHeight.toRawBits() &&
             topYBits == topY.toRawBits() && botYBits == botY.toRawBits() &&
             fadeBits == fade.toRawBits() && densityBits == density.toRawBits() &&
+            glowWidthBits == glowWidthPx.toRawBits() &&
             cutTopKey == cutTop
         if (sameKey) return
 
@@ -2150,6 +2348,7 @@ private class SteepnessPaintSlot {
         botYBits = botY.toRawBits()
         fadeBits = fade.toRawBits()
         densityBits = density.toRawBits()
+        glowWidthBits = glowWidthPx.toRawBits()
         cutTopKey = cutTop
 
         if (botY - topY < 1f) {
@@ -2188,7 +2387,7 @@ private class SteepnessPaintSlot {
         glowPaint = android.graphics.Paint().apply {
             isAntiAlias = true
             style = android.graphics.Paint.Style.STROKE
-            strokeWidth = 10f * density
+            strokeWidth = glowWidthPx
             strokeCap = android.graphics.Paint.Cap.ROUND
             strokeJoin = android.graphics.Paint.Join.ROUND
             shader = android.graphics.LinearGradient(
@@ -2210,24 +2409,33 @@ private class SteepnessPaintSlot {
 
 // Cached scrim paints (see-through mode), one slot per drawing (trail, ghost) so
 // the two callers don't thrash each other's cache every frame. Rebuilt only when
-// density or the fade anchors change. The vertical shader fades the scrim from
-// transparent at `fadeTopY` to `baseAlpha` at `fadeBotY` (pass NaN for no fade).
+// density, fade anchors, alpha, or stroke width change.
 private class ScrimPaintSlot {
     private var paint: android.graphics.Paint? = null
     private var dp = 0f
     private var fadeTopY = 0f
     private var fadeBotY = 0f
+    private var baseAlphaKey = 0
+    private var strokeWidthBits = 0
 
-    fun get(dp: Float, fadeTopY: Float, fadeBotY: Float, baseAlpha: Int): android.graphics.Paint {
+    fun get(
+        dp: Float,
+        fadeTopY: Float,
+        fadeBotY: Float,
+        baseAlpha: Int,
+        strokeWidthPx: Float = 26f * dp,
+    ): android.graphics.Paint {
         val cached = paint
         if (cached != null && this.dp == dp &&
             this.fadeTopY.toRawBits() == fadeTopY.toRawBits() &&
-            this.fadeBotY.toRawBits() == fadeBotY.toRawBits()
+            this.fadeBotY.toRawBits() == fadeBotY.toRawBits() &&
+            this.baseAlphaKey == baseAlpha &&
+            this.strokeWidthBits == strokeWidthPx.toRawBits()
         ) return cached
         val p = android.graphics.Paint().apply {
             isAntiAlias = true
             style = android.graphics.Paint.Style.STROKE
-            strokeWidth = 26f * dp
+            strokeWidth = strokeWidthPx
             strokeCap = android.graphics.Paint.Cap.ROUND
             strokeJoin = android.graphics.Paint.Join.ROUND
             color = android.graphics.Color.argb(baseAlpha, 5, 8, 10)
@@ -2245,7 +2453,149 @@ private class ScrimPaintSlot {
         this.dp = dp
         this.fadeTopY = fadeTopY
         this.fadeBotY = fadeBotY
+        this.baseAlphaKey = baseAlpha
+        this.strokeWidthBits = strokeWidthPx.toRawBits()
         return p
+    }
+}
+
+/**
+ * Cached `TextLayoutResult` bundle for the minimap + center-trail live inspection head callouts.
+ * Keyed on `(route, posSec.roundToInt(), ivName, overlayBg)` so steady frames allocate nothing.
+ */
+private data class MeasuredHeadCallout(
+    val miniTime: TextLayoutResult,
+    val miniGrade: TextLayoutResult,
+    val miniSpeed: TextLayoutResult,
+    val trailLine1: TextLayoutResult,
+    val trailLine2: TextLayoutResult,
+)
+
+private class HeadCalloutCache {
+    private var routeKey: RidgelineRoute? = null
+    private var secKey: Int = Int.MIN_VALUE
+    private var ivNameKey: String = ""
+    private var overlayBgKey: Color = Color.Unspecified
+    private var maxWidthKey: Int = -1
+    private var cached: MeasuredHeadCallout? = null
+
+    fun get(
+        route: RidgelineRoute,
+        posSec: Double,
+        ivName: String,
+        overlayBg: Color,
+        measurer: TextMeasurer,
+        maxTrailPillWidthPx: Float,
+    ): MeasuredHeadCallout {
+        val sec = posSec.roundToInt()
+        val maxWInt = maxTrailPillWidthPx.roundToInt().coerceAtLeast(120)
+        val existing = cached
+        if (existing != null &&
+            routeKey === route &&
+            secKey == sec &&
+            ivNameKey == ivName &&
+            overlayBgKey == overlayBg &&
+            maxWidthKey == maxWInt
+        ) {
+            return existing
+        }
+
+        val clamped = posSec.coerceIn(0.0, route.total)
+        val idx = route.idxAt(clamped).coerceIn(0, route.count - 1)
+        val grade = route.gradeIdx(idx)
+        val speed = route.speedIdx(idx)
+        val distMi = route.distAt(clamped)
+        val vertFt = route.vertAt(clamped)
+        val timeText = ridgelineFmtTime(clamped)
+
+        val amberColor = RidgelineTheme.elev.legibleOn(overlayBg, targetLc = 60.0)
+        val gradeColor = RidgelineTheme.mutedGradeColor(grade).legibleOn(overlayBg, targetLc = 60.0)
+        val speedColor = RidgelineTheme.mutedSpeedColor(speed).legibleOn(overlayBg, targetLc = 60.0)
+        val ivoryColor = RidgelineTheme.fg.legibleOn(overlayBg, targetLc = 75.0)
+        val mutedIvoryColor = RidgelineTheme.fg.copy(alpha = 0.78f).legibleOn(overlayBg, targetLc = 60.0)
+
+        val miniTime = measurer.measure(
+            text = timeText,
+            style = TextStyle(
+                color = amberColor,
+                fontFamily = RidgelineLabelFamily,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            softWrap = false,
+            maxLines = 1,
+        )
+        val miniGrade = measurer.measure(
+            text = "%.1f%%".format(grade),
+            style = TextStyle(
+                color = gradeColor,
+                fontFamily = RidgelineLabelFamily,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            softWrap = false,
+            maxLines = 1,
+        )
+        val miniSpeed = measurer.measure(
+            text = "%.1f".format(speed),
+            style = TextStyle(
+                color = speedColor,
+                fontFamily = RidgelineLabelFamily,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            softWrap = false,
+            maxLines = 1,
+        )
+        val trailLine1Text = buildAnnotatedString {
+            withStyle(SpanStyle(color = ivoryColor)) {
+                append(ivName)
+                append(" · ")
+            }
+            withStyle(SpanStyle(color = amberColor)) {
+                append(timeText)
+            }
+        }
+        val trailConstraints = Constraints(maxWidth = maxWInt)
+        val trailLine1 = measurer.measure(
+            text = trailLine1Text,
+            style = TextStyle(
+                fontFamily = RidgelineLabelFamily,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
+            maxLines = 1,
+            constraints = trailConstraints,
+        )
+        val trailLine2 = measurer.measure(
+            text = "${"%.1f".format(grade)}% · ${"%.1f".format(speed)} mph · ${"%.2f".format(distMi)} mi · ${"%,d".format(vertFt.roundToInt())} ft",
+            style = TextStyle(
+                color = mutedIvoryColor,
+                fontFamily = RidgelineLabelFamily,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
+            maxLines = 1,
+            constraints = trailConstraints,
+        )
+        val measured = MeasuredHeadCallout(
+            miniTime = miniTime,
+            miniGrade = miniGrade,
+            miniSpeed = miniSpeed,
+            trailLine1 = trailLine1,
+            trailLine2 = trailLine2,
+        )
+        routeKey = route
+        secKey = sec
+        ivNameKey = ivName
+        overlayBgKey = overlayBg
+        maxWidthKey = maxWInt
+        cached = measured
+        return measured
     }
 }
 

@@ -219,6 +219,12 @@ class TreadmillViewModel(
             onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
             onStopTripped = { tripStopAndCancelDebounces() },
             isProgramRunningUnpaused = { val p = _program.value; p.running && !p.paused },
+            isProgramPausedAtRest = {
+                val p = _program.value
+                val s = _status.value
+                val speedMph = if (s.emulate) s.emuSpeed / 10.0 else (s.speed ?: 0.0)
+                p.running && p.paused && speedMph <= 0.05
+            },
         )
         DirectGeminiCoach(
             geminiClient = client,

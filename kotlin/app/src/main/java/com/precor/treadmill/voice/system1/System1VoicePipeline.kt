@@ -25,6 +25,7 @@ data class System1PipelineResult(
     val endedAtMs: Long = 0L,
     val vadEndMs: Long = 0L,
     val truncatedByMaxLength: Boolean = false,
+    val recoveredByOneShot: Boolean = false,
 )
 
 /**
@@ -61,8 +62,22 @@ internal class System1UtteranceEngine(
         const val POST_WAKE_EARCON_BLANK_MS = 260L
         /** Speech elapsed threshold (ms) after which non-direct post-wake speech prewarms System 2. */
         const val PREWARM_SPEECH_DURATION_MS = 1_200L
-        private const val ONSET_PAD_CHUNKS = 2
+        /** 4 x 128 ms = 512 ms pre-roll so Zipformer-20M never clips opening syllables. */
+        internal const val ONSET_PAD_CHUNKS = 4
         private const val MAX_UTTERANCE_CHUNKS = PreRollAudioBuffer.DEFAULT_MAX_CHUNKS
+
+        /** Direct treadmill controls eligible for fast local execution while Gemini Live is LISTENING. */
+        private val LIVE_FAST_CONTROL_INTENTS = setOf(
+            System1Intent.SPEED_UP,
+            System1Intent.SPEED_DOWN,
+            System1Intent.SET_SPEED,
+            System1Intent.INCLINE_UP,
+            System1Intent.INCLINE_DOWN,
+            System1Intent.SET_INCLINE,
+            System1Intent.RESUME,
+            System1Intent.SKIP_INTERVAL,
+            System1Intent.PREV_INTERVAL,
+        )
 
         /**
          * First-word prefixes that can still be direct System 1 treadmill commands (speed/incline/
@@ -246,10 +261,12 @@ internal class System1UtteranceEngine(
         programPaused: Boolean,
         hadRecentTreddyTurn: Boolean,
         handsFreeEnabled: Boolean,
+        activeLiveListening: Boolean = false,
     ): System1PipelineResult? {
         val inPostWake = postWakeActive
-        val handsFreeActive = !inPostWake && handsFreeEnabled && workoutActive && (router?.isAvailable == true)
-        if (!inPostWake && !handsFreeActive) {
+        val liveFastActive = !inPostWake && activeLiveListening && (router?.isAvailable == true)
+        val handsFreeActive = !inPostWake && !liveFastActive && handsFreeEnabled && workoutActive && (router?.isAvailable == true)
+        if (!inPostWake && !liveFastActive && !handsFreeActive) {
             if (capturingSpeech) reset()
             return null
         }
@@ -265,7 +282,8 @@ internal class System1UtteranceEngine(
             }
         }
 
-        val events = vadProcessWithMode?.invoke(chunkCopy, chunkCopy.size, inPostWake)
+        val useFastEndpoint = inPostWake || liveFastActive
+        val events = vadProcessWithMode?.invoke(chunkCopy, chunkCopy.size, useFastEndpoint)
             ?: vadProcess(chunkCopy, chunkCopy.size)
         var speechEnded = false
         var truncatedByMaxLength = false
@@ -365,44 +383,78 @@ internal class System1UtteranceEngine(
 
         if (!speechEnded) return null
 
-        val transcript = stt.finishUtterance().trim()
+        var transcript = stt.finishUtterance().trim()
         val buffered = utterancePcm.drainAll()
+        var recoveredByOneShot = false
+        val shouldAttemptOneShotRecovery = buffered.isNotEmpty() && (
+            transcript.isEmpty() ||
+                (inPostWake && buffered.size >= 4 && !shouldUseFastTextEscalation(transcript, "check", truncatedByMaxLength))
+            )
+        if (shouldAttemptOneShotRecovery) {
+            val recovered = runCatching { stt.transcribeOneShot(buffered).trim() }.getOrDefault("")
+            if (recovered.isNotEmpty() && (transcript.isEmpty() || recovered.length > transcript.length)) {
+                transcript = recovered
+                recoveredByOneShot = true
+            }
+        }
         val stopGen = utteranceStopGeneration
         val vadTrailingMs = if (truncatedByMaxLength) {
             0L
         } else {
             (
-                if (inPostWake) VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES
+                if (useFastEndpoint) VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES
                 else VadEndpointTracker.HANDS_FREE_SILENCE_END_FRAMES
                 ) * VadEndpointTracker.FRAME_DURATION_MS
         }
-        val ctx = System1Context(
-            isWorkoutActive = workoutActive,
-            isPaused = programPaused,
-            postWakeWord = inPostWake,
-            hadRecentTreddyTurn = hadRecentTreddyTurn,
-        )
-        val prediction = if (transcript.isNotEmpty() && router != null && router.isAvailable) {
-            router.classify(transcript, ctx)
-        } else {
-            null
-        }
         val config = router?.config
-        val rawDecision = System1DecisionEngine.decide(
-            transcript = transcript,
-            prediction = prediction,
-            context = ctx,
-            handsFreeThresholds = config?.handsFreeThresholds ?: System1VocabConfig.DEFAULT_HANDS_FREE_THRESHOLDS,
-            postWakeThresholds = config?.postWakeThresholds ?: System1VocabConfig.DEFAULT_POST_WAKE_THRESHOLDS,
-        )
+        val handsFreeThresholds = config?.handsFreeThresholds ?: System1VocabConfig.DEFAULT_HANDS_FREE_THRESHOLDS
+        val postWakeThresholds = config?.postWakeThresholds ?: System1VocabConfig.DEFAULT_POST_WAKE_THRESHOLDS
+        val rawDecision = if (liveFastActive) {
+            val liveCtx = System1Context(
+                isWorkoutActive = workoutActive,
+                isPaused = programPaused,
+                postWakeWord = true,
+                hadRecentTreddyTurn = true,
+            )
+            val livePrediction = if (transcript.isNotEmpty()) {
+                router?.classify(transcript, liveCtx)
+            } else {
+                null
+            }
+            decideDuringActiveLive(
+                transcript = transcript,
+                prediction = livePrediction,
+                handsFreeThresholds = handsFreeThresholds,
+                postWakeThresholds = postWakeThresholds,
+            )
+        } else {
+            val ctx = System1Context(
+                isWorkoutActive = workoutActive,
+                isPaused = programPaused,
+                postWakeWord = inPostWake,
+                hadRecentTreddyTurn = hadRecentTreddyTurn,
+            )
+            val prediction = if (transcript.isNotEmpty() && router != null && router.isAvailable) {
+                router.classify(transcript, ctx)
+            } else {
+                null
+            }
+            System1DecisionEngine.decide(
+                transcript = transcript,
+                prediction = prediction,
+                context = ctx,
+                handsFreeThresholds = handsFreeThresholds,
+                postWakeThresholds = postWakeThresholds,
+            )
+        }
         val isSafetyStopOrPause = rawDecision is System1Decision.ExecuteLocal &&
             (rawDecision.intent == System1Intent.STOP || rawDecision.intent == System1Intent.PAUSE)
         val decision = if (truncatedByMaxLength && !isSafetyStopOrPause) {
             // Never execute local non-stop motion commands from a 6 s hard-cutoff partial utterance.
-            if (inPostWake) {
-                System1Decision.EscalateToSystem2("max_utterance_truncated")
-            } else {
-                System1Decision.Ignore("max_utterance_truncated")
+            when {
+                inPostWake -> System1Decision.EscalateToSystem2("max_utterance_truncated")
+                liveFastActive -> System1Decision.Ignore("live_session_handles")
+                else -> System1Decision.Ignore("max_utterance_truncated")
             }
         } else {
             rawDecision
@@ -424,7 +476,64 @@ internal class System1UtteranceEngine(
             endedAtMs = nowMs,
             vadEndMs = vadTrailingMs,
             truncatedByMaxLength = truncatedByMaxLength,
+            recoveredByOneShot = recoveredByOneShot,
         )
+    }
+
+    private fun decideDuringActiveLive(
+        transcript: String,
+        prediction: System1Prediction?,
+        handsFreeThresholds: System1ModeThresholds,
+        postWakeThresholds: System1ModeThresholds,
+    ): System1Decision {
+        val trimmed = transcript.trim()
+        if (trimmed.isEmpty()) return System1Decision.Ignore("live_session_handles")
+        if (System1Tokenizer.isDismissPhrase(trimmed)) {
+            return System1Decision.DismissSession("live_user_dismiss")
+        }
+        if (System1DecisionEngine.isNegatedCommand(trimmed) || System1DecisionEngine.isAdviceQuestion(trimmed)) {
+            return System1Decision.Ignore("live_session_handles")
+        }
+        if (System1DecisionEngine.isEmergencyStopPhrase(trimmed)) {
+            return System1Decision.ExecuteLocal(
+                intent = System1Intent.STOP,
+                slot = System1ParsedSlot.None,
+                confidence = prediction?.confidence?.takeIf { it.isFinite() } ?: 1.0f,
+            )
+        }
+        if (prediction == null) return System1Decision.Ignore("live_session_handles")
+        val conf = prediction.confidence
+        val margin = prediction.margin
+        if (!conf.isFinite() || !margin.isFinite()) {
+            return System1Decision.Ignore("live_session_handles")
+        }
+        val intent = prediction.intent
+        // Safety STOP/PAUSE uses postWakeThresholds so "stop", "can we stop", "please stop", "pause" fire in ~250 ms.
+        if (intent == System1Intent.STOP || intent == System1Intent.PAUSE) {
+            if (conf >= postWakeThresholds.thresholdFor(intent) && margin >= postWakeThresholds.marginFor(intent)) {
+                return System1Decision.ExecuteLocal(
+                    intent = intent,
+                    slot = System1ParsedSlot.None,
+                    confidence = conf,
+                )
+            }
+            return System1Decision.Ignore("live_session_handles")
+        }
+        // Fast direct treadmill controls require strict handsFreeThresholds + valid slot.
+        if (intent in LIVE_FAST_CONTROL_INTENTS &&
+            conf >= handsFreeThresholds.thresholdFor(intent) &&
+            margin >= handsFreeThresholds.marginFor(intent)
+        ) {
+            val slotRes = System1SlotParser.parse(intent, trimmed)
+            if (slotRes is System1SlotResult.Valid) {
+                return System1Decision.ExecuteLocal(
+                    intent = intent,
+                    slot = slotRes.slot,
+                    confidence = conf,
+                )
+            }
+        }
+        return System1Decision.Ignore("live_session_handles")
     }
 }
 
@@ -479,6 +588,7 @@ class System1VoicePipeline private constructor(
         val programPaused: Boolean = false,
         val hadRecentTreddyTurn: Boolean = false,
         val handsFreeEnabled: Boolean = true,
+        val activeLiveListening: Boolean = false,
     )
 
     private sealed interface WorkerItem {
@@ -548,9 +658,11 @@ class System1VoicePipeline private constructor(
         val prev = runtimeContext.getAndSet(ctx)
         val wasHandsFree = prev.handsFreeEnabled && prev.workoutActive
         val isHandsFree = ctx.handsFreeEnabled && ctx.workoutActive
-        if (wasHandsFree && !isHandsFree && !postWakeRequested.get()) {
+        val wasActiveLive = prev.activeLiveListening
+        val isActiveLive = ctx.activeLiveListening
+        if (((wasHandsFree && !isHandsFree) || (wasActiveLive && !isActiveLive)) && !postWakeRequested.get()) {
             // Immediately clear any in-progress partial utterance so stale speech cannot
-            // survive a workout stop / hands-free disable and fire later when re-enabled.
+            // survive a workout stop / hands-free disable / Live exit and fire later when re-enabled.
             reset()
         }
     }
@@ -589,9 +701,10 @@ class System1VoicePipeline private constructor(
     fun submitPcm16(bytes: ByteArray, length: Int = bytes.size) {
         if (!active.get() || closed.get()) return
         val ctx = runtimeContext.get()
-        // Fast-path skip when neither hands-free workout mode (with router loaded) nor post-wake needs VAD
+        // Fast-path skip when neither hands-free workout mode, active Live fast commands, nor post-wake needs VAD
         val handsFreeNeedsVad = isRouterAvailable && ctx.handsFreeEnabled && ctx.workoutActive
-        if (!postWakeRequested.get() && !handsFreeNeedsVad) return
+        val activeLiveNeedsVad = isRouterAvailable && ctx.activeLiveListening
+        if (!postWakeRequested.get() && !handsFreeNeedsVad && !activeLiveNeedsVad) return
         val len = minOf(length, bytes.size)
         if (len <= 0) return
         synchronized(queueLock) {
@@ -664,6 +777,7 @@ class System1VoicePipeline private constructor(
                                 programPaused = ctx.programPaused,
                                 hadRecentTreddyTurn = recentTurn,
                                 handsFreeEnabled = ctx.handsFreeEnabled,
+                                activeLiveListening = ctx.activeLiveListening,
                             )
                         } catch (e: Exception) {
                             Log.e(TAG, "System 1 utterance processing error", e)

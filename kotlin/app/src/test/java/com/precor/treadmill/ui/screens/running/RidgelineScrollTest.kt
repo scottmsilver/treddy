@@ -1,5 +1,14 @@
 package com.precor.treadmill.ui.screens.running
 
+import androidx.compose.ui.geometry.Rect
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.precor.treadmill.data.preferences.ServerPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -7,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 class RidgelineScrollTest {
 
@@ -57,7 +67,7 @@ class RidgelineScrollTest {
         assertEquals(300.0, pannedDown.manualCamLo!!, 1e-3)
         assertEquals(600.0, pannedDown.inspectPosSec!!, 1e-3)
 
-        // Drag UP back toward start -> clamps cleanly to 0.0
+        // Drag UP back toward start -> camera clamps to 0.0 and head slides smoothly all the way to 0:00!
         val pannedBack = panTrailByDeltaY(
             currentCamLo = pannedDown.manualCamLo!!,
             currentInspectPosSec = pannedDown.inspectPosSec,
@@ -67,9 +77,9 @@ class RidgelineScrollTest {
             route = route,
         )
         assertEquals(0.0, pannedBack.manualCamLo!!, 1e-6)
-        assertEquals(300.0, pannedBack.inspectPosSec!!, 1e-3)
+        assertEquals(0.0, pannedBack.inspectPosSec!!, 1e-3)
 
-        // Drag far DOWN -> clamps cleanly at maxCamLo = route.total - POS_WINDOW (3000s)
+        // Drag far DOWN -> camera clamps at maxCamLo = route.total - POS_WINDOW (3000s) and head reaches FINISH (3600s)!
         val pannedMax = panTrailByDeltaY(
             currentCamLo = 2800.0,
             currentInspectPosSec = 3100.0,
@@ -79,7 +89,19 @@ class RidgelineScrollTest {
             route = route,
         )
         assertEquals(3000.0, pannedMax.manualCamLo!!, 1e-6)
-        assertEquals(3300.0, pannedMax.inspectPosSec!!, 1e-3)
+        assertEquals(3600.0, pannedMax.inspectPosSec!!, 1e-3)
+
+        // Smooth edge inspection step-by-step: pinned at camLo=0.0, inspectPosSec glides smoothly across [0, 300]
+        val edgeStep = panTrailByDeltaY(
+            currentCamLo = 0.0,
+            currentInspectPosSec = 300.0,
+            deltaY = -drawableH * 0.25f, // -150s
+            topY = topY,
+            botY = botY,
+            route = route,
+        )
+        assertEquals(0.0, edgeStep.manualCamLo!!, 1e-6)
+        assertEquals(150.0, edgeStep.inspectPosSec!!, 1e-3)
     }
 
     @Test
@@ -189,6 +211,118 @@ class RidgelineScrollTest {
             hudSource.contains("var dragCamLo = 0.0") &&
                 hudSource.contains("var dragInspectPosSec: Double? = null") &&
                 hudSource.contains("currentCamLo = dragCamLo"),
+        )
+        assertFalse(
+            "Old bottom TrailInspectorPill must be removed in favor of live head callouts",
+            hudSource.contains("TrailInspectorPill"),
+        )
+    }
+
+    @Test
+    fun `placeTrailHeadCallout picks freer side, flips on edge or metricsGuard collision, and clamps cleanly`() {
+        val mapW = 700f
+        val centerX = 350f
+        val topY = 74f
+        val botY = 700f
+        val pillW = 240f
+        val pillH = 52f
+
+        // Anchor left of center -> prefers right side
+        val rightSide = placeTrailHeadCallout(
+            anchorX = 250f, anchorY = 400f, pillW = pillW, pillH = pillH,
+            centerX = centerX, mapW = mapW, topY = topY, botY = botY,
+        )
+        assertTrue("Anchor left of center should place callout on right", rightSide.placedRight)
+        assertEquals(268f, rightSide.left, 1e-3f)
+
+        // Anchor right of center -> prefers left side
+        val leftSide = placeTrailHeadCallout(
+            anchorX = 480f, anchorY = 400f, pillW = pillW, pillH = pillH,
+            centerX = centerX, mapW = mapW, topY = topY, botY = botY,
+        )
+        assertFalse("Anchor right of center should place callout on left", leftSide.placedRight)
+        assertEquals(480f - 18f - pillW, leftSide.left, 1e-3f)
+
+        // Anchor near left edge where left would clip -> flips to right and stays in [8f, mapW - 6f - pillW]
+        val flippedRight = placeTrailHeadCallout(
+            anchorX = 120f, anchorY = 400f, pillW = pillW, pillH = pillH,
+            centerX = 80f, mapW = mapW, topY = topY, botY = botY,
+        )
+        assertTrue("Clipped left preference must flip to right", flippedRight.placedRight)
+        assertTrue(flippedRight.left >= 8f && flippedRight.left + pillW <= mapW - 6f)
+
+        // Collision with top-left metricsGuard -> flips right (or nudges below) so final rect never overlaps guard
+        val metricsGuard = Rect(left = 16f, top = 16f, right = 260f, bottom = 220f)
+        val dodged = placeTrailHeadCallout(
+            anchorX = 360f, anchorY = 120f, pillW = pillW, pillH = pillH,
+            centerX = 300f, mapW = mapW, topY = topY, botY = botY,
+            metricsGuard = metricsGuard,
+        )
+        val dodgedRect = Rect(dodged.left, dodged.top, dodged.left + pillW, dodged.top + pillH)
+        assertFalse("Callout must never overlap metricsGuard: $dodgedRect vs $metricsGuard", dodgedRect.overlaps(metricsGuard))
+
+        // Vertical bounds clamping at top and bottom extremes
+        val atTop = placeTrailHeadCallout(250f, topY - 40f, pillW, pillH, centerX, mapW, topY, botY)
+        assertEquals(topY, atTop.top, 1e-3f)
+        val atBot = placeTrailHeadCallout(250f, botY + 40f, pillW, pillH, centerX, mapW, topY, botY)
+        assertEquals(botY - pillH, atBot.top, 1e-3f)
+    }
+
+    @Test
+    fun `trail thickness presets parse, persist in ServerPreferences, and speed wave ribbon extrudes safely`() = runBlocking {
+        assertEquals(TrailThicknessPreset.THIN, TrailThicknessPreset.fromKey(null))
+        assertEquals(TrailThicknessPreset.THIN, TrailThicknessPreset.fromKey("unknown"))
+        assertEquals(TrailThicknessPreset.MEDIUM, TrailThicknessPreset.fromKey("medium"))
+        assertEquals(TrailThicknessPreset.BOLD, TrailThicknessPreset.fromKey("BOLD"))
+        assertEquals(TrailThicknessPreset.EXTRA_BOLD, TrailThicknessPreset.fromKey("xl"))
+        assertEquals(TrailThicknessPreset.SPEED_WAVE, TrailThicknessPreset.fromKey("speed"))
+
+        val tempDir = Files.createTempDirectory("trail-thickness-prefs-test").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = PreferenceDataStoreFactory.create(scope = scope) {
+                File(tempDir, "prefs.preferences_pb")
+            }
+            val prefs = ServerPreferences(store)
+            assertEquals(TrailThicknessPreset.THIN.key, prefs.trailThickness.first())
+            prefs.setTrailThickness(TrailThicknessPreset.SPEED_WAVE.key)
+            assertEquals(TrailThicknessPreset.SPEED_WAVE.key, prefs.trailThickness.first())
+            prefs.setTrailThickness("invalid-key")
+            assertEquals(TrailThicknessPreset.THIN.key, prefs.trailThickness.first())
+        } finally {
+            scope.cancel()
+            tempDir.deleteRecursively()
+        }
+
+        // Speed wave width mapping: 3.5 dp at <= 2 mph -> 11.5 dp at >= 10 mph
+        assertEquals(3.5f, trailSpeedWaveWidthDp(1.0), 1e-3f)
+        assertEquals(3.5f, trailSpeedWaveWidthDp(2.0), 1e-3f)
+        assertEquals(7.5f, trailSpeedWaveWidthDp(6.0), 1e-3f)
+        assertEquals(11.5f, trailSpeedWaveWidthDp(10.0), 1e-3f)
+        assertEquals(11.5f, trailSpeedWaveWidthDp(12.0), 1e-3f)
+
+        // Ribbon extrusion with coincident points (zero-length tangent guard) produces finite widths & wider fast section
+        val route = RidgelineRoute(
+            listOf(
+                RouteInterval(grade = 1.0, speed = 2.0, durSec = 300.0),
+                RouteInterval(grade = 3.0, speed = 10.0, durSec = 300.0),
+            ),
+        )
+        val samples = listOf(0.0, 50.0, 50.0, 150.0, 300.0, 450.0, 550.0, 600.0)
+        val ribbon = buildSpeedWaveTrailRibbon(
+            samplePos = samples,
+            route = route,
+            xAt = { p -> 300f + (p * 0.1).toFloat() },
+            yAt = { p -> 600f - p.toFloat() },
+            density = 2f,
+        )
+        assertEquals(samples.size, ribbon.size)
+        for (pt in ribbon) {
+            assertTrue("All ribbon coords must be finite", pt.leftX.isFinite() && pt.leftY.isFinite() && pt.rightX.isFinite() && pt.rightY.isFinite() && pt.halfWidthPx > 0f)
+        }
+        assertTrue(
+            "Fast 10 mph section must be wider than slow 2 mph section",
+            ribbon.last().halfWidthPx > ribbon.first().halfWidthPx * 1.5f,
         )
     }
 }

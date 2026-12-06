@@ -260,6 +260,7 @@ fun AppNavigation(
         VoiceState.IDLE -> "idle"
         VoiceState.CONNECTING -> "connecting"
         VoiceState.LISTENING -> "listening"
+        VoiceState.PROCESSING -> "processing"
         VoiceState.SPEAKING -> "speaking"
     }
 

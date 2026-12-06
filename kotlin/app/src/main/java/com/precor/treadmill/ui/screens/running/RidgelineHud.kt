@@ -80,6 +80,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.CompositionLocalProvider
+import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.ui.theme.LegibleGlassPanel
 import com.precor.treadmill.ui.theme.LegibleText
 import com.precor.treadmill.ui.theme.LocalOpacityGroup
@@ -92,6 +93,7 @@ import com.precor.treadmill.ui.viewmodel.VoiceState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
 
 /**
  * Ridgeline HUD — landscape running console.
@@ -289,12 +291,12 @@ fun RidgelineHud(
     val latestOverlayVisible by rememberUpdatedState(overlayVisible)
     val intervalNames = remember(intervals) { intervals.map { it.name } }
     val hasRealIntervals = intervals.isNotEmpty()
-    val inspectionInfo = if (hasRealIntervals) {
-        scrollState.inspectPosSec?.let { pos ->
-            inspectTrailAt(route, pgm.program?.name, intervalNames, pos)
-        }
-    } else {
-        null
+    val serverPreferences: ServerPreferences = koinInject()
+    val trailThicknessKey by serverPreferences.trailThickness.collectAsState(
+        initial = TrailThicknessPreset.THIN.key,
+    )
+    val trailThickness = remember(trailThicknessKey) {
+        TrailThicknessPreset.fromKey(trailThicknessKey)
     }
     LaunchedEffect(route) {
         scrollState = RidgelineScrollState()
@@ -496,6 +498,8 @@ fun RidgelineHud(
                     manualCamLo = scrollState.manualCamLo,
                     inspectPosSec = scrollState.inspectPosSec,
                     isActivelyDragging = isActivelyDragging,
+                    intervalNames = intervalNames,
+                    trailThickness = trailThickness,
                     metricsPillRect = metricsRect,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -562,15 +566,6 @@ fun RidgelineHud(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 16.dp, end = 64.dp),
-                )
-
-                // Translucent Trail Inspector pill while scrolling/scrubbing the trail or minimap.
-                AnimatedTrailInspectorPill(
-                    visible = scrollState.isInspecting && inspectionInfo != null && !overlayVisible,
-                    info = inspectionInfo,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(start = 16.dp, end = 64.dp, bottom = 12.dp),
                 )
 
                 // Double-tap skip feedback flashes (left / right halves).
@@ -1070,56 +1065,6 @@ private fun RecenterChip(
             fontFamily = RidgelineLabelFamily,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
-        )
-    }
-}
-
-@Composable
-private fun AnimatedTrailInspectorPill(
-    visible: Boolean,
-    info: TrailInspectionInfo?,
-    modifier: Modifier = Modifier,
-) {
-    AnimatedVisibility(
-        visible = visible && info != null,
-        enter = fadeIn() + scaleIn(initialScale = 0.95f),
-        exit = fadeOut() + scaleOut(targetScale = 0.95f),
-        modifier = modifier,
-    ) {
-        info?.let { TrailInspectorPill(info = it) }
-    }
-}
-
-@Composable
-private fun TrailInspectorPill(
-    info: TrailInspectionInfo,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xD60A0F12))
-            .border(1.dp, RidgelineTheme.elev.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-            .semantics { contentDescription = "Trail inspector: ${info.primaryLine()}" },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text( // legible-exempt: crisp ivory on dedicated dark pill scrim
-            text = info.primaryLine(),
-            color = RidgelineTheme.fg,
-            fontFamily = RidgelineLabelFamily,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
-        Text( // legible-exempt: muted ivory on dedicated dark pill scrim
-            text = info.summaryLine(),
-            color = RidgelineTheme.fg.copy(alpha = 0.72f),
-            fontFamily = RidgelineLabelFamily,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
         )
     }
 }

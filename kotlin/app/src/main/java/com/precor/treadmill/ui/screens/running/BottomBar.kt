@@ -1,21 +1,13 @@
 package com.precor.treadmill.ui.screens.running
 
-import androidx.compose.animation.core.EaseInOut
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.max
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -32,6 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
+import com.precor.treadmill.ui.components.VoiceWaveformGlyph
+import com.precor.treadmill.ui.components.voiceStateMicroCaption
+import com.precor.treadmill.ui.components.voiceStateTint
 import com.precor.treadmill.ui.theme.LegibleGlassPanel
 import com.precor.treadmill.ui.theme.OpacityGroup
 import com.precor.treadmill.ui.theme.LocalOpacityGroup
@@ -166,9 +161,10 @@ fun BottomBar(
 }
 
 /**
- * Square mic glass button: same [LegibleGlassPanel] adaptive-scrim language as [ActionButton]
- * (neutral glass surface, icon color solved as the panel accent). While the voice session is
- * active the mic tints to the session color and pulses — mirroring NavRail's VoiceTabItem.
+ * Square voice glass button: same [LegibleGlassPanel] adaptive-scrim language as [ActionButton].
+ * Uses [VoiceWaveformGlyph] (0.00 fps static when IDLE; emerald equalizer when LISTENING,
+ * warm amber orbiting spinner when CONNECTING/PROCESSING, violet harmonic wave when SPEAKING)
+ * paired with a compact human micro-caption while active.
  */
 @Composable
 private fun VoiceButton(
@@ -177,65 +173,65 @@ private fun VoiceButton(
     modifier: Modifier = Modifier,
 ) {
     val active = voiceState != VoiceState.IDLE
-    val shouldPulse = voiceState == VoiceState.CONNECTING || voiceState == VoiceState.LISTENING
-    // Same session palette as NavRail's mic: gold=connecting, green=listening, violet=speaking.
-    val tint = when (voiceState) {
-        VoiceState.CONNECTING -> Color(0xFFB8A87A)
-        VoiceState.LISTENING -> Color(0xFF6BC89B)
-        VoiceState.SPEAKING -> Color(0xFF8B7FA0)
-        VoiceState.IDLE -> Color.White
-    }
-
-    // Only run the infinite pulse animation while actively connecting/listening so IDLE
-    // never drives 60 fps redraws overnight.
-    val pulseAlphaState = if (shouldPulse) {
-        val infiniteTransition = rememberInfiniteTransition(label = "micGlow")
-        infiniteTransition.animateFloat(
-            initialValue = 0.6f,
-            targetValue = if (voiceState == VoiceState.LISTENING) 0.15f else 0.4f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(if (voiceState == VoiceState.LISTENING) 1000 else 1600, easing = EaseInOut),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "micPulseAlpha",
-        )
-    } else {
-        null
-    }
+    val tint = voiceStateTint(voiceState, idleColor = Color.White)
+    val caption = voiceStateMicroCaption(voiceState)
+    val buttonShape = RoundedCornerShape(14.dp)
 
     LegibleGlassPanel(
         accents = listOf(tint),
-        modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.then(
+            if (active) Modifier.border(1.25.dp, tint.copy(alpha = 0.65f), buttonShape)
+            else Modifier,
+        ),
+        shape = buttonShape,
         targetLc = 60.0,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .drawBehind {
+                    if (active) {
+                        drawCircle(
+                            color = tint.copy(alpha = 0.14f),
+                            radius = size.minDimension * 0.44f,
+                        )
+                    }
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onClick,
                 )
-                .semantics { contentDescription = "Voice control" },
+                .semantics {
+                    contentDescription = caption?.let { "Voice control: $it" } ?: "Voice control"
+                },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Default.Mic,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier
-                    .size(24.dp)
-                    .drawBehind {
-                        if (active) {
-                            val alpha = pulseAlphaState?.value ?: 0.5f
-                            drawCircle(
-                                color = tint.copy(alpha = alpha),
-                                radius = size.minDimension * 0.9f,
-                            )
-                        }
-                    },
-            )
+            if (caption != null) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    VoiceWaveformGlyph(
+                        voiceState = voiceState,
+                        idleColor = Color.White,
+                        modifier = Modifier.size(26.dp),
+                    )
+                    Text( // legible-exempt: solved via LegibleGlassPanel accents
+                        text = caption,
+                        color = tint,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                VoiceWaveformGlyph(
+                    voiceState = voiceState,
+                    idleColor = Color.White,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
         }
     }
 }

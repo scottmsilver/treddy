@@ -39,6 +39,7 @@ import com.precor.treadmill.data.preferences.maskApiKey
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.models.Profile
 import com.precor.treadmill.data.remote.models.UpdateUserRequest
+import com.precor.treadmill.ui.screens.running.TrailThicknessPreset
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.haptic
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
@@ -501,6 +502,59 @@ fun SettingsSheet(
                                 color = if (selected) colors.text else colors.text3,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(top = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Trail Thickness preset selector
+            val savedTrailThicknessKey by serverPreferences.trailThickness.collectAsState(
+                initial = TrailThicknessPreset.DEFAULT.key,
+            )
+            val selectedTrailThickness = remember(savedTrailThicknessKey) {
+                TrailThicknessPreset.fromKey(savedTrailThicknessKey)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Trail Thickness",
+                    color = colors.text,
+                    fontSize = 15.sp,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TrailThicknessPreset.entries.forEach { preset ->
+                        val selected = preset == selectedTrailThickness
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) colors.purple else colors.fill)
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        scope.launch {
+                                            serverPreferences.setTrailThickness(preset.key)
+                                        }
+                                        haptic(context, 25)
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = preset.label,
+                                color = if (selected) colors.text else colors.text2,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             )
                         }
                     }

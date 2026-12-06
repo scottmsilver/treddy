@@ -52,6 +52,8 @@ class MainActivity : ComponentActivity() {
         const val ACTION_VOICE_TOGGLE = "com.precor.treadmill.VOICE_TOGGLE"
         const val ACTION_SET_GEMINI_KEY = "com.precor.treadmill.SET_GEMINI_KEY"
         private const val LOCAL_TTS_ECHO_TAIL_MS = 650L
+        /** Speaker echo-tail delay on Gemini SPEAKING -> LISTENING before re-arming fast local commands. */
+        private const val LIVE_SPEAKING_ECHO_TAIL_MS = 400L
     }
 
     private val voiceViewModel: VoiceViewModel by viewModel()
@@ -75,6 +77,10 @@ class MainActivity : ComponentActivity() {
     private var system1PrewarmJob: Job? = null
     private var system1ContextJob: Job? = null
     private var system1CommandJob: Job? = null
+    private var liveFastCommandJob: Job? = null
+    private var toolCallObserverJob: Job? = null
+    @Volatile
+    private var liveFastCommandArmed = false
     private var lastObservedPostWake = false
     private var localTtsRearmJob: Job? = null
     private var wakeWordForeground = false
@@ -217,14 +223,65 @@ class MainActivity : ComponentActivity() {
 
     private fun syncSystem1RuntimeContext() {
         val ctx = voiceViewModel.liveWorkoutContext.value
+        val activeLive = liveFastCommandArmed &&
+            voiceViewModel.isLiveListeningForFastCommands &&
+            voiceInputEnabled && wakeWordForeground && !localTtsSpeaking
         system1Pipeline?.updateRuntimeContext(
             System1VoicePipeline.RuntimeContext(
                 workoutActive = ctx.workoutActive,
                 programPaused = ctx.programPaused,
                 hadRecentTreddyTurn = voiceViewModel.hadRecentTreddyTurn(),
                 handsFreeEnabled = handsFreeWorkoutCommands && voiceInputEnabled && wakeWordForeground,
+                activeLiveListening = activeLive,
             ),
         )
+    }
+
+    private fun disableLiveFastCommandTap() {
+        liveFastCommandJob?.cancel()
+        liveFastCommandJob = null
+        liveFastCommandArmed = false
+        voiceViewModel.detachLiveFastCommandTap()
+        syncSystem1RuntimeContext()
+    }
+
+    private fun scheduleLiveFastCommandTap(fromSpeaking: Boolean) {
+        val sys1 = system1Pipeline
+        if (sys1 == null || !sys1.isRouterAvailable) return
+        if (!voiceInputEnabled || !wakeWordForeground || localTtsSpeaking) return
+        if (!voiceViewModel.isLiveListeningForFastCommands) return
+        if (liveFastCommandArmed && !fromSpeaking) {
+            syncSystem1RuntimeContext()
+            return
+        }
+        liveFastCommandJob?.cancel()
+        liveFastCommandJob = lifecycleScope.launch {
+            if (fromSpeaking) {
+                delay(LIVE_SPEAKING_ECHO_TAIL_MS)
+            }
+            if (!voiceInputEnabled || !wakeWordForeground || localTtsSpeaking) return@launch
+            if (!voiceViewModel.isLiveListeningForFastCommands) return@launch
+            var attached = voiceViewModel.attachLiveFastCommandTap { pcmBytes, len ->
+                system1Pipeline?.submitPcm16(pcmBytes, len)
+            }
+            if (!attached) {
+                delay(150L)
+                if (voiceInputEnabled && wakeWordForeground && !localTtsSpeaking &&
+                    voiceViewModel.isLiveListeningForFastCommands
+                ) {
+                    attached = voiceViewModel.attachLiveFastCommandTap { pcmBytes, len ->
+                        system1Pipeline?.submitPcm16(pcmBytes, len)
+                    }
+                }
+            }
+            if (attached && voiceViewModel.isLiveListeningForFastCommands) {
+                liveFastCommandArmed = true
+                system1Pipeline?.reset()
+                system1Pipeline?.setActive(true)
+                syncSystem1RuntimeContext()
+                Log.i(TAG, "SYS1_LIVE_FAST_ARMED fromSpeaking=$fromSpeaking")
+            }
+        }
     }
 
     private fun disableVoiceInputImmediately() {
@@ -239,6 +296,7 @@ class MainActivity : ComponentActivity() {
         wakeWordRearmJob = null
         localTtsRearmJob?.cancel()
         localTtsRearmJob = null
+        disableLiveFastCommandTap()
         wakeWordHandoffInProgress = false
         wakeWordListening = false
         wakeWordActivationPolicy.invalidatePendingHandoffs()
@@ -513,10 +571,23 @@ class MainActivity : ComponentActivity() {
 
             var lastObservedVoiceState = voiceViewModel.voiceState.value
             lastObservedPostWake = voiceViewModel.isPostWakeListening
+            toolCallObserverJob?.cancel()
+            toolCallObserverJob = lifecycleScope.launch {
+                voiceViewModel.toolCallActive.collect { activeTool ->
+                    if (activeTool) {
+                        disableLiveFastCommandTap()
+                        system1Pipeline?.setActive(false)
+                        system1Pipeline?.reset()
+                    } else if (voiceViewModel.isLiveListeningForFastCommands) {
+                        scheduleLiveFastCommandTap(fromSpeaking = false)
+                    }
+                }
+            }
             wakeWordStateJob = lifecycleScope.launch {
                 voiceViewModel.voiceState.collect { state ->
+                    val prevState = lastObservedVoiceState
                     val isPostWakeNow = state == VoiceState.LISTENING && voiceViewModel.isPostWakeListening
-                    val endedVoiceSession = lastObservedVoiceState != VoiceState.IDLE && state == VoiceState.IDLE
+                    val endedVoiceSession = prevState != VoiceState.IDLE && state == VoiceState.IDLE
                     val endedPostWakeSession = lastObservedPostWake && state == VoiceState.IDLE
                     lastObservedVoiceState = state
                     lastObservedPostWake = isPostWakeNow
@@ -541,6 +612,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (state == VoiceState.IDLE && wakeWordForeground && voiceInputEnabled && needsAudioTap) {
+                        disableLiveFastCommandTap()
                         wakeWordRearmJob?.cancel()
                         if (endedVoiceSession && playedTts) {
                             // Wait out AudioPlayer's speaker echo tail with detector + VAD paused so zero
@@ -580,7 +652,23 @@ class MainActivity : ComponentActivity() {
                         wakeWordListening = false
                         wakeWordActivationPolicy.invalidatePendingHandoffs()
                         wakeWordActivationPolicy.onListeningStopped()
-                        stopWakeWordCapture(releaseMicIfIdle = false)
+                        if (voiceViewModel.isLiveListeningForFastCommands) {
+                            // Keep fast local System 1 safety & control commands armed during silent-speaker
+                            // Gemini Live LISTENING/PROCESSING (400 ms echo-tail on SPEAKING -> LISTENING).
+                            wakeWordDetector?.setActive(false)
+                            wakeWordDetector?.reset()
+                            preRollBuffer.clear()
+                            voiceViewModel.detachWakeWordTap(releaseIfIdle = false)
+                            if (prevState == VoiceState.SPEAKING) {
+                                disableLiveFastCommandTap()
+                                system1Pipeline?.setActive(false)
+                                system1Pipeline?.reset()
+                            }
+                            scheduleLiveFastCommandTap(fromSpeaking = prevState == VoiceState.SPEAKING)
+                        } else {
+                            disableLiveFastCommandTap()
+                            stopWakeWordCapture(releaseMicIfIdle = false)
+                        }
                     }
                 }
             }
@@ -719,6 +807,7 @@ class MainActivity : ComponentActivity() {
                 sys1.results.collect { result ->
                     if (!voiceInputEnabled || !wakeWordForeground) return@collect
                     val inPostWakeUi = voiceViewModel.isPostWakeListening
+                    val inActiveLiveFast = !result.postWakeWord && voiceViewModel.isLiveListeningForFastCommands
                     val isSafetyStopOrPause =
                         result.decision is System1Decision.ExecuteLocal &&
                             (result.decision.intent == System1Intent.STOP || result.decision.intent == System1Intent.PAUSE)
@@ -732,18 +821,30 @@ class MainActivity : ComponentActivity() {
                     } else {
                         // Never drop a hands-free safety STOP/PAUSE that raced enterPostWakeListening().
                         val allowHandsFreeDuringPostWake = inPostWakeUi && isSafetyStopOrPause
-                        if (voiceViewModel.voiceState.value != VoiceState.IDLE && !allowHandsFreeDuringPostWake) {
-                            return@collect
-                        }
-                        if (inPostWakeUi && !isSafetyStopOrPause) return@collect
-                        if (!handsFreeWorkoutCommands || !voiceViewModel.liveWorkoutContext.value.workoutActive) {
-                            return@collect
+                        if (!inActiveLiveFast) {
+                            if (voiceViewModel.voiceState.value != VoiceState.IDLE && !allowHandsFreeDuringPostWake) {
+                                return@collect
+                            }
+                            if (inPostWakeUi && !isSafetyStopOrPause) return@collect
+                            if (!handsFreeWorkoutCommands || !voiceViewModel.liveWorkoutContext.value.workoutActive) {
+                                return@collect
+                            }
                         }
                     }
                     when (val decision = result.decision) {
                         is System1Decision.ExecuteLocal -> {
-                            Log.i(TAG, "SYS1_LOCAL intent=${decision.intent} conf=${"%.2f".format(decision.confidence)}")
-                            if (result.postWakeWord || (inPostWakeUi && isSafetyStopOrPause)) {
+                            Log.i(
+                                TAG,
+                                "SYS1_LOCAL intent=${decision.intent} conf=${"%.2f".format(decision.confidence)} " +
+                                    "liveFast=$inActiveLiveFast recovered=${result.recoveredByOneShot}",
+                            )
+                            val rearmPostSession = result.postWakeWord || inActiveLiveFast
+                            if (inActiveLiveFast) {
+                                // Preempt Gemini Live FIRST so WS closes immediately (zero double-execution,
+                                // zero audio collision), then execute the local command & confirm locally.
+                                disableLiveFastCommandTap()
+                                voiceViewModel.dismissVoiceSession()
+                            } else if (result.postWakeWord || (inPostWakeUi && isSafetyStopOrPause)) {
                                 voiceViewModel.exitPostWakeListening()
                             }
                             if (decision.intent == System1Intent.STOP || decision.intent == System1Intent.PAUSE) {
@@ -761,15 +862,15 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     if (!isActive) return@launch
-                                    val speaking = speakLocalConfirmation(spoken, result.postWakeWord)
-                                    if (!speaking && result.postWakeWord) {
+                                    val speaking = speakLocalConfirmation(spoken, rearmPostSession)
+                                    if (!speaking && rearmPostSession) {
                                         rearmAfterLocalSystem1(detector)
                                     }
                                 }
                                 return@collect
                             }
                             if (stopFence.isStale(result.stopGeneration)) {
-                                if (result.postWakeWord) rearmAfterLocalSystem1(detector)
+                                if (rearmPostSession) rearmAfterLocalSystem1(detector)
                                 return@collect
                             }
                             // Launch non-stop HTTP dispatch off the collect loop so STOP/PAUSE can preempt immediately.
@@ -780,8 +881,8 @@ class MainActivity : ComponentActivity() {
                                     expectedStopGeneration = result.stopGeneration,
                                 )
                                 if (!isActive) return@launch
-                                val speaking = speakLocalConfirmation(spoken, result.postWakeWord)
-                                if (!speaking && result.postWakeWord) {
+                                val speaking = speakLocalConfirmation(spoken, rearmPostSession)
+                                if (!speaking && rearmPostSession) {
                                     rearmAfterLocalSystem1(detector)
                                 }
                             }
@@ -808,6 +909,7 @@ class MainActivity : ComponentActivity() {
                         }
                         is System1Decision.DismissSession -> {
                             Log.i(TAG, "SYS1_DISMISS reason=${decision.reason}")
+                            if (inActiveLiveFast) disableLiveFastCommandTap()
                             voiceViewModel.dismissVoiceSession()
                             if (decision.reason != "post_wake_silence_timeout") {
                                 localVoiceFeedback?.playAckEarcon()
@@ -975,6 +1077,7 @@ class MainActivity : ComponentActivity() {
         localTtsRearmJob = null
         system1CommandJob?.cancel()
         system1CommandJob = null
+        disableLiveFastCommandTap()
         // P0 #1: stop local TTS and clear localTtsSpeaking so resume can never stay stuck muted.
         localVoiceFeedback?.stopSpeaking()
         localTtsSpeaking = false
@@ -1007,6 +1110,9 @@ class MainActivity : ComponentActivity() {
         system1ResultJob?.cancel()
         system1ContextJob?.cancel()
         system1CommandJob?.cancel()
+        liveFastCommandJob?.cancel()
+        toolCallObserverJob?.cancel()
+        liveFastCommandArmed = false
         wakeWordListening = false
         localTtsSpeaking = false
         pendingPostWakeLocalTts = false

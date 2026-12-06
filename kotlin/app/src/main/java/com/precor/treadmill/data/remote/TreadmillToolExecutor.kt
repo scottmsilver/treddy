@@ -39,6 +39,8 @@ class TreadmillToolExecutor(
     private val onWorkoutGenerated: (source: String, elapsedMs: Long) -> Unit = { _, _ -> },
     /** Live `/ws` state supplier so emergency stop never awaits REST_BASE_URL `getProgram()`. */
     private val isProgramRunningUnpaused: (() -> Boolean)? = null,
+    /** Live `/ws` state supplier returning true when program is already paused at rest (`speed <= 0.05`). */
+    private val isProgramPausedAtRest: (() -> Boolean)? = null,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     companion object {
@@ -130,6 +132,12 @@ class TreadmillToolExecutor(
         // getProgram()), so slow REST calls can never head-of-line block emergency stop and
         // caller/scope cancellation can never prevent the belt from stopping.
         return withContext(NonCancellable) {
+            if (!reset && isProgramPausedAtRest?.invoke() == true) {
+                return@withContext ToolExecutionResult(
+                    "Treadmill is already paused — say reset to end the workout",
+                    succeeded = true,
+                )
+            }
             if (!reset && isProgramRunningUnpaused?.invoke() == true) {
                 val pausedRes = runCatching { api.pauseProgram() }.getOrNull()
                 if (pausedRes != null && pausedRes.error.isNullOrBlank() && pausedRes.paused) {

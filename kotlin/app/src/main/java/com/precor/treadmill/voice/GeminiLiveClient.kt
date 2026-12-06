@@ -40,6 +40,8 @@ interface GeminiLiveCallbacks {
     fun onToolCallStart() {}
     fun onToolCallEnd() {}
     fun onCloseMicRequested() {}
+    fun onUserSpeechEnd() {}
+    fun onTurnCompleteWithoutSpeech() {}
 }
 
 /**
@@ -618,6 +620,20 @@ class GeminiLiveClient(
             return
         }
 
+        // Server-side automatic voice activity detection (e.g. ACTIVITY_END -> immediate "Thinking" feedback)
+        val voiceActivity = (msg["voiceActivity"] ?: msg["voice_activity"])?.jsonObject
+        if (voiceActivity != null) {
+            val activityType = (
+                voiceActivity["voiceActivityType"]
+                    ?: voiceActivity["voice_activity_type"]
+                    ?: voiceActivity["type"]
+                )?.jsonPrimitive?.contentOrNull
+            if (activityType == "ACTIVITY_END") {
+                debugLog("Server VAD: ACTIVITY_END")
+                callbacks.onUserSpeechEnd()
+            }
+        }
+
         // Server content (audio, turn complete, interrupted)
         val serverContent = (msg["serverContent"] ?: msg["server_content"])?.jsonObject
         if (serverContent != null) {
@@ -684,6 +700,8 @@ class GeminiLiveClient(
                     infoLog("VoiceTiming", "TURN_COMPLETE: ${now - turnSentMs}ms after last mic/text turn, $audioChunkCount audio chunks received")
                 }
                 // Reset timing for next turn
+                val turnAudioChunks = audioChunkCount
+                val closeMicRequestedInTurn = turnCloseMicRequested
                 firstResponseMs = 0L
                 firstAudioChunkMs = 0L
                 audioChunkCount = 0
@@ -703,7 +721,7 @@ class GeminiLiveClient(
                         looksLikeActionNarration(transcriptionJoined) -> transcriptionJoined
                     else -> ""
                 }
-                if (fallbackNarration.isNotEmpty() && !turnGenerateWorkoutFailed && !originStale && !turnCloseMicRequested) {
+                if (fallbackNarration.isNotEmpty() && !turnGenerateWorkoutFailed && !originStale && !closeMicRequestedInTurn) {
                     callbacks.onTextFallback(fallbackNarration, turnToolCalls.toList())
                 }
                 turnTextParts.clear()
@@ -719,6 +737,10 @@ class GeminiLiveClient(
                 completeTurnAndTakePendingState()?.let { pending ->
                     debugLog("Sending deferred state update after turn complete")
                     sendStateUpdate(pending)
+                }
+
+                if (turnAudioChunks == 0 && activeToolBatchCount.get() == 0 && !closeMicRequestedInTurn) {
+                    callbacks.onTurnCompleteWithoutSpeech()
                 }
 
                 // Small delay to let last audio chunks finish before signaling speaking end

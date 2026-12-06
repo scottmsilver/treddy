@@ -922,4 +922,59 @@ class DirectGeminiCoachTest {
             stopDecl != null && stopDecl.parameters.properties["reset"]?.type == "BOOLEAN" && stopDecl.parameters.required == null,
         )
     }
+
+    @Test
+    fun `paused-stop idempotency preserves paused workout unless reset=true or belt moving`() = runBlocking {
+        var pauseCalls = 0
+        var stopCalls = 0
+        var stopTrips = 0
+        var pausedAtRest = true
+
+        val fakeApi = java.lang.reflect.Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "pauseProgram" -> {
+                    pauseCalls++
+                    com.precor.treadmill.data.remote.models.ProgramMessage(running = true, paused = true)
+                }
+                "stopProgram" -> {
+                    stopCalls++
+                    com.precor.treadmill.data.remote.models.ProgramMessage(running = false, paused = false)
+                }
+                else -> error("Unexpected API call: ${method.name}")
+            }
+        } as TreadmillApi
+
+        val executor = TreadmillToolExecutor(
+            api = fakeApi,
+            onStopTripped = { stopTrips++ },
+            isProgramRunningUnpaused = { false },
+            isProgramPausedAtRest = { pausedAtRest },
+        )
+
+        // 1. Already paused at rest + !reset -> idempotent response, ZERO stopProgram/pauseProgram calls!
+        val idempotent = executor.executeTyped("stop_treadmill", emptyMap())
+        assertTrue(idempotent.succeeded)
+        assertEquals("Treadmill is already paused — say reset to end the workout", idempotent.message)
+        assertEquals(1, stopTrips)
+        assertEquals(0, pauseCalls)
+        assertEquals(0, stopCalls)
+
+        // 2. Explicit reset=true while paused at rest -> hard stops immediately via api.stopProgram()!
+        val hardReset = executor.executeTyped("stop_treadmill", mapOf("reset" to JsonPrimitive(true)))
+        assertTrue(hardReset.succeeded)
+        assertEquals("Treadmill stopped", hardReset.message)
+        assertEquals(2, stopTrips)
+        assertEquals(0, pauseCalls)
+        assertEquals(1, stopCalls)
+
+        // 3. Belt still moving (pausedAtRest == false) -> falls through to api.stopProgram() unconditionally!
+        pausedAtRest = false
+        val beltMovingStop = executor.executeTyped("stop_treadmill", emptyMap())
+        assertTrue(beltMovingStop.succeeded)
+        assertEquals(3, stopTrips)
+        assertEquals(2, stopCalls)
+    }
 }

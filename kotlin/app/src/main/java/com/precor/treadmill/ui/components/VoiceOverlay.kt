@@ -22,12 +22,13 @@ import com.precor.treadmill.ui.theme.PillShape
 
 @Composable
 fun VoiceOverlay(
-    voiceState: String, // "idle", "listening", "speaking"
+    voiceState: String, // "idle", "listening", "processing", "speaking"
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalPrecorColors.current
-    val active = voiceState == "listening" || voiceState == "speaking"
+    val active = voiceState == "listening" || voiceState == "processing" || voiceState == "speaking"
     val isListening = voiceState == "listening"
+    val isProcessing = voiceState == "processing"
 
     AnimatedVisibility(
         visible = active,
@@ -44,7 +45,11 @@ fun VoiceOverlay(
             // App-level overlay: no photo sampler here, so make the pill its own SOLID-enough
             // surface (so whatever's behind doesn't bleed through) and run the label through the
             // legibility guard against that surface (fixes the old red-on-red translucent pill).
-            val pillColor = if (isListening) colors.red else colors.purple
+            val pillColor = when {
+                isListening -> colors.red
+                isProcessing -> VoiceThinkingAmber
+                else -> colors.purple
+            }
             val pillBg = pillColor.copy(alpha = 0.9f)
             Row(
                 modifier = Modifier
@@ -54,13 +59,13 @@ fun VoiceOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (isListening) {
+                if (isListening || isProcessing) {
                     val infiniteTransition = rememberInfiniteTransition(label = "voicePulse")
                     val pulseAlpha by infiniteTransition.animateFloat(
                         initialValue = 1f,
                         targetValue = 0.3f,
                         animationSpec = infiniteRepeatable(
-                            animation = tween(1200, easing = EaseInOut),
+                            animation = tween(if (isProcessing) 900 else 1200, easing = EaseInOut),
                             repeatMode = RepeatMode.Reverse,
                         ),
                         label = "pulseAlpha",
@@ -70,11 +75,15 @@ fun VoiceOverlay(
                             .size(8.dp)
                             .alpha(pulseAlpha)
                             .clip(CircleShape)
-                            .background(Color.White),
+                            .background(Color.White.legibleOn(pillColor)),
                     )
                 }
                 Text(
-                    text = if (isListening) "Listening..." else "Speaking...",
+                    text = when {
+                        isListening -> "Listening..."
+                        isProcessing -> "Thinking..."
+                        else -> "Speaking..."
+                    },
                     color = Color.White.legibleOn(pillColor),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,

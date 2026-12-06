@@ -408,25 +408,34 @@ class ProgramPositionClockTest {
         val bottomBarSource = File(
             "src/main/java/com/precor/treadmill/ui/screens/running/BottomBar.kt",
         ).readText()
-        assertTrue(
-            "BottomBar VoiceButton must only run micGlow infinite transition when shouldPulse",
-            bottomBarSource.contains("val pulseAlphaState = if (shouldPulse) {\n        val infiniteTransition = rememberInfiniteTransition(label = \"micGlow\")"),
+        assertFalse(
+            "BottomBar must delegate voice animation to VoiceWaveformGlyph with zero direct infinite transitions",
+            bottomBarSource.contains("rememberInfiniteTransition("),
         )
 
         val navRailSource = File(
             "src/main/java/com/precor/treadmill/ui/components/NavRail.kt",
         ).readText()
+        assertFalse(
+            "NavRail must delegate voice animation to VoiceWaveformGlyph with zero direct infinite transitions",
+            navRailSource.contains("rememberInfiniteTransition("),
+        )
+
+        val voiceGlyphSource = File(
+            "src/main/java/com/precor/treadmill/ui/components/VoiceGlyph.kt",
+        ).readText()
         assertTrue(
-            "NavRail VoiceTabItem must only run tabMicGlow infinite transition when shouldPulse",
-            navRailSource.contains("val pulseAlphaState = if (shouldPulse) {\n        val infiniteTransition = rememberInfiniteTransition(label = \"tabMicGlow\")"),
+            "VoiceWaveformGlyph must return static Canvas before rememberInfiniteTransition when IDLE",
+            voiceGlyphSource.indexOf("if (voiceState == VoiceState.IDLE)") in
+                1 until voiceGlyphSource.indexOf("rememberInfiniteTransition(label = \"voiceGlyph\")"),
         )
 
         val voiceOverlaySource = File(
             "src/main/java/com/precor/treadmill/ui/components/VoiceOverlay.kt",
         ).readText()
         assertTrue(
-            "VoiceOverlay must only run voicePulse infinite transition inside if (isListening)",
-            voiceOverlaySource.contains("if (isListening) {\n                    val infiniteTransition = rememberInfiniteTransition(label = \"voicePulse\")"),
+            "VoiceOverlay must only run voicePulse infinite transition inside if (isListening || isProcessing)",
+            voiceOverlaySource.contains("if (isListening || isProcessing) {\n                    val infiniteTransition = rememberInfiniteTransition(label = \"voicePulse\")"),
         )
 
         val metricsRowSource = File(

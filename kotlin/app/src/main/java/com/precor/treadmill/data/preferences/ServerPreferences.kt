@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.precor.treadmill.WakeWordSensitivity
+import com.precor.treadmill.ui.screens.running.TrailThicknessPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -28,6 +29,7 @@ class ServerPreferences internal constructor(
         private val KEY_MICROPHONE_PERMISSION_REQUESTED =
             booleanPreferencesKey("microphone_permission_requested")
         private val KEY_BACKGROUND = stringPreferencesKey("background_image")
+        private val KEY_TRAIL_THICKNESS = stringPreferencesKey("trail_thickness")
         private val KEY_GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         private val KEY_GEMINI_LIVE_MODEL = stringPreferencesKey("gemini_live_model")
         private val KEY_GEMINI_CHAT_MODEL = stringPreferencesKey("gemini_chat_model")
@@ -63,6 +65,11 @@ class ServerPreferences internal constructor(
         prefs[KEY_BACKGROUND] ?: "ridge"
     }
 
+    /** Center switchback trail thickness preset key (see [TrailThicknessPreset]). */
+    val trailThickness: Flow<String> = dataStore.data.map { prefs ->
+        TrailThicknessPreset.fromKey(prefs[KEY_TRAIL_THICKNESS]).key
+    }
+
     /** Optional local Gemini API key for direct Android-to-Gemini calls (Esp32Tap offboard). Never logged. */
     val geminiApiKey: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_GEMINI_API_KEY] ?: ""
@@ -81,6 +88,13 @@ class ServerPreferences internal constructor(
     suspend fun setBackgroundImage(key: String) {
         dataStore.edit { prefs ->
             prefs[KEY_BACKGROUND] = key
+        }
+    }
+
+    suspend fun setTrailThickness(key: String) {
+        val normalized = TrailThicknessPreset.fromKey(key).key
+        dataStore.edit { prefs ->
+            prefs[KEY_TRAIL_THICKNESS] = normalized
         }
     }
 

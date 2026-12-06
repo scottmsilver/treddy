@@ -46,7 +46,7 @@ import java.util.concurrent.atomic.AtomicLong
  * slow tool execution, or stalled SPEAKING.
  */
 
-enum class VoiceState { IDLE, CONNECTING, LISTENING, SPEAKING }
+enum class VoiceState { IDLE, CONNECTING, LISTENING, PROCESSING, SPEAKING }
 
 data class LiveWorkoutContext(
     val workoutActive: Boolean = false,
@@ -98,6 +98,7 @@ class VoiceViewModel(
             onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
             onStopTripped = { stopFence.trip() },
             isProgramRunningUnpaused = { val c = _liveWorkoutContext.value; c.programRunning && !c.programPaused },
+            isProgramPausedAtRest = { val c = _liveWorkoutContext.value; c.programRunning && c.programPaused && c.speedMph <= 0.05 },
         )
     }
 
@@ -125,7 +126,17 @@ class VoiceViewModel(
     @Volatile
     private var wakeTriggeredConnecting = false
     @Volatile
+    private var wakeEscalatedWithUtterance = false
+    @Volatile
     private var wakeWordTapActive = false
+    @Volatile
+    private var liveFastCommandTapActive = false
+    @Volatile
+    private var liveFastCommandTapCallback: ((ByteArray, Int) -> Unit)? = null
+    @Volatile
+    private var isToolCallActive = false
+    private val _toolCallActive = MutableStateFlow(false)
+    val toolCallActive: StateFlow<Boolean> = _toolCallActive.asStateFlow()
     @Volatile
     private var lastSessionPlayedTts = false
 
@@ -152,6 +163,8 @@ class VoiceViewModel(
         override fun onToolCallStart() = delegate.onToolCallStart()
         override fun onToolCallEnd() = delegate.onToolCallEnd()
         override fun onCloseMicRequested() = delegate.onCloseMicRequested()
+        override fun onUserSpeechEnd() = delegate.onUserSpeechEnd()
+        override fun onTurnCompleteWithoutSpeech() = delegate.onTurnCompleteWithoutSpeech()
     }
 
     private class PrewarmSlot(
@@ -209,6 +222,14 @@ class VoiceViewModel(
     @Volatile
     private var postWakeListening = false
     val isPostWakeListening: Boolean get() = postWakeListening
+    /**
+     * True while an active Gemini Live session has a silent speaker (LISTENING or PROCESSING,
+     * not in local post-wake window, and not executing a tool call) so fast local System 1
+     * safety & direct treadmill commands can preempt Gemini in < 250 ms.
+     */
+    val isLiveListeningForFastCommands: Boolean
+        get() = (_voiceState.value == VoiceState.LISTENING || _voiceState.value == VoiceState.PROCESSING) &&
+            userActivated && !postWakeListening && !isToolCallActive
     private val gate = VoiceActivationGate()
     private var activeSessionGeneration = 0L
     private val voiceInputEnabled: Boolean get() = gate.isEnabled()
@@ -636,6 +657,7 @@ class VoiceViewModel(
                 }
             },
             isProgramRunningUnpaused = { val c = _liveWorkoutContext.value; c.programRunning && !c.programPaused },
+            isProgramPausedAtRest = { val c = _liveWorkoutContext.value; c.programRunning && c.programPaused && c.speedMph <= 0.05 },
             clockMs = clockMs,
         )
     }
@@ -998,7 +1020,8 @@ class VoiceViewModel(
                         }
                         if (_voiceState.value == VoiceState.CONNECTING || wakeTriggeredConnecting) {
                             wakeTriggeredConnecting = false
-                            _voiceState.value = VoiceState.LISTENING
+                            val hadWakeUtterance = wakeEscalatedWithUtterance
+                            wakeEscalatedWithUtterance = false
                             val now = clockMs()
                             activeLatencyTrace?.let { trace ->
                                 if (trace.wsSetupMs == 0L && !trace.wsPrewarmHit) {
@@ -1012,12 +1035,14 @@ class VoiceViewModel(
                             val escalated = pendingEscalatedText
                             if (prompt != null) {
                                 Log.d(TAG, "Sending pending prompt (mic deferred): $prompt")
+                                _voiceState.value = VoiceState.PROCESSING
                                 geminiClient?.sendTextPrompt(prompt, endTurnSignal = true)
                                 pendingPrompt = null
                                 watchdog.onPromptSent(now)
                             } else if (escalated != null) {
                                 Log.d(TAG, "Sending escalated text turn on connected WS (len=${escalated.length})")
                                 pendingEscalatedText = null
+                                _voiceState.value = VoiceState.PROCESSING
                                 // Send the escalated text turn FIRST, then immediately flush any
                                 // post-escalation live mic audio (e.g. "no, stop!" barge-in spoken
                                 // during WS handshake) so live speech is never dropped.
@@ -1030,11 +1055,17 @@ class VoiceViewModel(
                                 }
                                 watchdog.onPromptSent(now)
                             } else {
-                                geminiClient?.let(::drainPendingAudioLocked)
+                                val flushedChunks = geminiClient?.let(::drainPendingAudioLocked) ?: 0
                                 if (!isMicActive()) {
                                     shouldStartMic = true
                                 }
-                                watchdog.onListeningReady(now)
+                                if (hadWakeUtterance && flushedChunks > 0) {
+                                    _voiceState.value = VoiceState.PROCESSING
+                                    watchdog.onPromptSent(now)
+                                } else {
+                                    _voiceState.value = VoiceState.LISTENING
+                                    watchdog.onListeningReady(now)
+                                }
                             }
                             startWatchdog(generation)
                         }
@@ -1057,7 +1088,7 @@ class VoiceViewModel(
         override fun onServerResponse() {
             gate.runIfActive(generation) {
                 if (userActivated) {
-                    watchdog.onServerResponse(SystemClock.elapsedRealtime())
+                    watchdog.onServerResponse(clockMs())
                 }
             }
         }
@@ -1065,7 +1096,10 @@ class VoiceViewModel(
         override fun onToolCallStart() {
             gate.runIfActive(generation) {
                 if (userActivated) {
-                    watchdog.onToolCallStart(SystemClock.elapsedRealtime())
+                    isToolCallActive = true
+                    _toolCallActive.value = true
+                    _voiceState.value = VoiceState.PROCESSING
+                    watchdog.onToolCallStart(clockMs())
                 }
             }
         }
@@ -1073,7 +1107,27 @@ class VoiceViewModel(
         override fun onToolCallEnd() {
             gate.runIfActive(generation) {
                 if (userActivated) {
-                    watchdog.onToolCallEnd(SystemClock.elapsedRealtime())
+                    isToolCallActive = false
+                    _toolCallActive.value = false
+                    watchdog.onToolCallEnd(clockMs())
+                }
+            }
+        }
+
+        override fun onUserSpeechEnd() {
+            gate.runIfActive(generation) {
+                if (userActivated && _voiceState.value == VoiceState.LISTENING) {
+                    _voiceState.value = VoiceState.PROCESSING
+                    watchdog.onPromptSent(clockMs())
+                }
+            }
+        }
+
+        override fun onTurnCompleteWithoutSpeech() {
+            gate.runIfActive(generation) {
+                if (userActivated && _voiceState.value == VoiceState.PROCESSING && !isToolCallActive) {
+                    _voiceState.value = VoiceState.LISTENING
+                    watchdog.onListeningReady(clockMs())
                 }
             }
         }
@@ -1093,7 +1147,7 @@ class VoiceViewModel(
             gate.runIfActive(generation) {
                 if (userActivated) {
                     lastSessionPlayedTts = true
-                    watchdog.onSpeakingActivity(SystemClock.elapsedRealtime())
+                    watchdog.onSpeakingActivity(clockMs())
                     player.enqueue(pcmBase64)
                 }
             }
@@ -1103,7 +1157,7 @@ class VoiceViewModel(
             gate.runIfActive(generation) {
                 if (userActivated) {
                     lastSessionPlayedTts = true
-                    watchdog.onSpeakingActivity(SystemClock.elapsedRealtime())
+                    watchdog.onSpeakingActivity(clockMs())
                     _voiceState.value = VoiceState.SPEAKING
                 }
             }
@@ -1113,9 +1167,10 @@ class VoiceViewModel(
             var shouldStartMic = false
             gate.runIfActive(generation) {
                 if (!userActivated) return@runIfActive
-                lastTreddyTurnMs = SystemClock.elapsedRealtime()
+                val now = clockMs()
+                lastTreddyTurnMs = now
                 _voiceState.value = VoiceState.LISTENING
-                watchdog.onSpeakingEnded(SystemClock.elapsedRealtime())
+                watchdog.onSpeakingEnded(now)
                 // Start mic if not already running (deferred from text prompt)
                 if (audioCapture?.let { !isMicActive() } == true) {
                     Log.d(TAG, "Starting deferred mic capture after speaking")
@@ -1132,7 +1187,7 @@ class VoiceViewModel(
                 player.flush()
                 if (userActivated) {
                     _voiceState.value = VoiceState.LISTENING
-                    watchdog.onListeningReady(SystemClock.elapsedRealtime())
+                    watchdog.onListeningReady(clockMs())
                     startWatchdog(generation)
                 }
             }
@@ -1215,14 +1270,17 @@ class VoiceViewModel(
         }
     }
 
-    private fun drainPendingAudioLocked(client: GeminiLiveClient) {
+    private fun drainPendingAudioLocked(client: GeminiLiveClient): Int {
         val buffered = pendingAudioBuffer.drainAll()
-        if (buffered.isEmpty()) return
+        if (buffered.isEmpty()) return 0
         Log.d(TAG, "Flushing ${buffered.size} buffered PCM chunks to Gemini Live")
+        var sent = 0
         for (chunk in buffered) {
             if (!client.isConnected) break
             client.sendAudio(chunk)
+            sent++
         }
+        return sent
     }
 
     private fun startWatchdog(generation: Long) {
@@ -1306,7 +1364,7 @@ class VoiceViewModel(
             userActivated = true
             if (geminiClient?.isConnected == true) {
                 Log.d(TAG, "Sending test command: $text")
-                _voiceState.value = VoiceState.LISTENING
+                _voiceState.value = VoiceState.PROCESSING
                 if (currentStateContext.isNotEmpty()) {
                     geminiClient?.updateStateContext(currentStateContext)
                 }
@@ -1358,7 +1416,7 @@ class VoiceViewModel(
                     if (prompt != null) {
                         geminiClient?.sendTextPrompt(prompt)
                         pendingPrompt = null
-                        _voiceState.value = VoiceState.LISTENING
+                        _voiceState.value = VoiceState.PROCESSING
                         watchdog.onPromptSent(now)
                         startWatchdog(generation)
                         ToggleFollowUp.NONE
@@ -1384,8 +1442,9 @@ class VoiceViewModel(
                 }
             }
             VoiceState.CONNECTING,
+            VoiceState.PROCESSING,
             VoiceState.SPEAKING -> {
-                // Tap during CONNECTING / SPEAKING deactivates cleanly
+                // Tap during CONNECTING / PROCESSING / SPEAKING deactivates cleanly
                 // and closes the WebSocket so no zombie session idles in the background.
                 endSessionLocked()
                 ToggleFollowUp.STOP_MIC
@@ -1452,7 +1511,9 @@ class VoiceViewModel(
      */
     fun detachWakeWordTap(releaseIfIdle: Boolean = false) {
         synchronized(audioLock) {
-            audioCapture?.setRawPcmCallback(null)
+            if (!liveFastCommandTapActive) {
+                audioCapture?.setRawPcmCallback(null)
+            }
             wakeWordTapActive = false
             if (!userActivated && _voiceState.value == VoiceState.IDLE) {
                 if (releaseIfIdle) {
@@ -1463,6 +1524,37 @@ class VoiceViewModel(
                     audioCapture?.updateCallback(null)
                     audioCapture?.stop()
                     micActive = false
+                }
+            }
+        }
+    }
+
+    /**
+     * Attaches a parallel raw PCM tap for fast local System 1 safety & control commands while
+     * Gemini Live is actively listening/processing (speaker silent), without interrupting
+     * Gemini's ongoing [AudioCapture] base64 audio stream.
+     */
+    fun attachLiveFastCommandTap(onRawPcm: (ByteArray, Int) -> Unit): Boolean {
+        if (!voiceInputEnabled || !isLiveListeningForFastCommands) return false
+        return synchronized(audioLock) {
+            if (!voiceInputEnabled || !isLiveListeningForFastCommands) return@synchronized false
+            val capture = audioCapture ?: return@synchronized false
+            if (!capture.isCapturing) return@synchronized false
+            liveFastCommandTapCallback = onRawPcm
+            liveFastCommandTapActive = true
+            capture.setRawPcmCallback(onRawPcm)
+            true
+        }
+    }
+
+    /** Detaches the active-Live fast-command raw PCM tap without stopping Gemini mic capture. */
+    fun detachLiveFastCommandTap() {
+        synchronized(audioLock) {
+            if (liveFastCommandTapActive || liveFastCommandTapCallback != null) {
+                liveFastCommandTapActive = false
+                liveFastCommandTapCallback = null
+                if (!wakeWordTapActive) {
+                    audioCapture?.setRawPcmCallback(null)
                 }
             }
         }
@@ -1590,18 +1682,20 @@ class VoiceViewModel(
                     activeLatencyTrace = activeLatencyTrace?.copy(wsPrewarmHit = true)
                     wakeTriggeredConnecting = false
                     pendingEscalatedText = null
-                    emitState = VoiceState.LISTENING
                     if (currentStateContext.isNotEmpty() && currentStateContext != promoted.initialStateContext) {
                         promoted.client.updateStateContext(currentStateContext)
                     }
                     if (cleanText != null) {
+                        emitState = VoiceState.PROCESSING
                         promoted.client.sendTextPrompt(cleanText, endTurnSignal = true)
                         watchdog.onPromptSent(now)
                     } else {
+                        emitState = VoiceState.LISTENING
                         watchdog.onListeningReady(now)
                     }
                 } else {
                     pendingEscalatedText = cleanText
+                    wakeEscalatedWithUtterance = cleanText != null
                     emitState = VoiceState.CONNECTING
                     watchdog.onConnecting(now)
                 }
@@ -1629,6 +1723,7 @@ class VoiceViewModel(
         }
 
         var needStartMic = false
+        var drainedUtteranceAudio = false
         synchronized(audioLock) {
             wakeWordTapActive = false
             val capture = audioCapture
@@ -1637,7 +1732,9 @@ class VoiceViewModel(
                     onAtomicBoundary = {
                         // In fast-text mode, callers return ONLY trailing audio spoken after VAD
                         // endpoint (not utteranceChunks), so enqueue it to flush after sendTextPrompt().
-                        for (chunk in drainPreRollBase64()) {
+                        val chunks = drainPreRollBase64()
+                        if (chunks.isNotEmpty()) drainedUtteranceAudio = true
+                        for (chunk in chunks) {
                             pendingAudioBuffer.enqueue(chunk)
                         }
                     },
@@ -1659,15 +1756,24 @@ class VoiceViewModel(
                 micActive = true
             } else {
                 capture?.setRawPcmCallback(null)
-                for (chunk in drainPreRollBase64()) {
+                val chunks = drainPreRollBase64()
+                if (chunks.isNotEmpty()) drainedUtteranceAudio = true
+                for (chunk in chunks) {
                     pendingAudioBuffer.enqueue(chunk)
                 }
                 needStartMic = true
             }
         }
+        if (cleanText != null || drainedUtteranceAudio) {
+            wakeEscalatedWithUtterance = true
+        }
         if (promotedReady) {
             gate.runIfActive(sessionGeneration) {
-                geminiClient?.takeIf { it.isConnected }?.let(::drainPendingAudioLocked)
+                val flushed = geminiClient?.takeIf { it.isConnected }?.let(::drainPendingAudioLocked) ?: 0
+                if (cleanText == null && flushed > 0 && _voiceState.value == VoiceState.LISTENING) {
+                    _voiceState.value = VoiceState.PROCESSING
+                    watchdog.onPromptSent(clockMs())
+                }
             }
         }
         if (!gate.isActive(sessionGeneration)) {
@@ -1747,7 +1853,8 @@ class VoiceViewModel(
             if (audioCapture == null) {
                 audioCapture = AudioCapture()
             }
-            audioCapture?.setRawPcmCallback(null)
+            val keepLiveTap = liveFastCommandTapActive && isLiveListeningForFastCommands
+            audioCapture?.setRawPcmCallback(if (keepLiveTap) liveFastCommandTapCallback else null)
             wakeWordTapActive = false
             if (!micActive) {
                 audioCapture?.resetSpeechTracking()
@@ -1825,6 +1932,9 @@ class VoiceViewModel(
         postWakeListening = false
         keepRunningMicForNextConnect = false
         wakeTriggeredConnecting = false
+        wakeEscalatedWithUtterance = false
+        isToolCallActive = false
+        _toolCallActive.value = false
         pendingInitialStopEpoch = null
         pendingEscalatedText = null
         activeLatencyTrace = null
@@ -1843,16 +1953,36 @@ class VoiceViewModel(
         pendingPrompt = null
     }
 
+    /** Internal JVM test seam: activates a Live session directly and returns its callbacks for deterministic state-machine tests. */
+    internal fun activateLiveCallbacksForTest(
+        initialState: VoiceState = VoiceState.LISTENING,
+        player: AudioPlayer = AudioPlayer(),
+    ): GeminiLiveCallbacks {
+        val gen = gate.beginSession()
+        activeSessionGeneration = gen
+        gate.runIfActive(gen) {
+            postWakeListening = false
+            userActivated = true
+            isToolCallActive = false
+            _toolCallActive.value = false
+            _voiceState.value = initialState
+        }
+        return backgroundCallbacks(player, gen)
+    }
+
     /** Full teardown called outside [gate]'s monitor (e.g. voice disable / server disconnect). */
     private fun teardownConnection() {
         Log.d(TAG, "teardownConnection()")
         teardownStateLocked()
+        detachLiveFastCommandTap()
         stopMicCapture()
         _voiceState.value = VoiceState.IDLE
         if (!voiceInputEnabled) {
             synchronized(audioLock) {
                 audioCapture?.setRawPcmCallback(null)
                 wakeWordTapActive = false
+                liveFastCommandTapActive = false
+                liveFastCommandTapCallback = null
                 audioCapture?.release()
                 audioCapture = null
             }
@@ -1861,6 +1991,7 @@ class VoiceViewModel(
 
     /** Stops mic capture and emits IDLE strictly outside [gate]'s monitor (prevents AB/BA deadlock). */
     private fun finishSessionEndedOutsideGate(endedGeneration: Long) {
+        detachLiveFastCommandTap()
         stopMicCapture()
         if (activeSessionGeneration == endedGeneration && !userActivated) {
             _voiceState.value = VoiceState.IDLE
@@ -1881,6 +2012,8 @@ class VoiceViewModel(
             audioCapture?.updateCallback(null)
             audioCapture?.setRawPcmCallback(null)
             wakeWordTapActive = false
+            liveFastCommandTapActive = false
+            liveFastCommandTapCallback = null
             micActive = false
             audioCapture?.release()
             audioCapture = null

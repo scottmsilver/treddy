@@ -187,14 +187,8 @@ private fun VoiceTabItem(
 ) {
     val stateEnum = voiceStateFromKey(voiceState)
     val idleTint = Color(0x59E8E4DF)
-    val color = voiceStateTint(stateEnum, idleColor = idleTint)
-    val labelText = when (voiceState) {
-        "connecting" -> "Connecting..."
-        "listening" -> "Listening"
-        "processing" -> "Thinking"
-        "speaking" -> "Speaking"
-        else -> "Voice"
-    }
+    val activeTint = Color(0xFFE8E4DF)
+    val color = voiceStateTint(stateEnum, idleColor = idleTint, activeColor = activeTint)
 
     Column(
         modifier = Modifier
@@ -203,19 +197,20 @@ private fun VoiceTabItem(
                 indication = null,
                 onClick = onClick,
             )
-            .semantics { contentDescription = labelText }
+            .semantics { contentDescription = "Voice" }
             .padding(vertical = if (showLabel) 4.dp else 10.dp, horizontal = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         VoiceWaveformGlyph(
             voiceState = stateEnum,
             idleColor = idleTint,
+            activeColor = activeTint,
             modifier = Modifier.size(26.dp),
         )
         if (showLabel) {
             Spacer(Modifier.height(2.dp))
             Text(
-                text = labelText,
+                text = "Voice",
                 color = color,
                 fontSize = 10.sp,
             )

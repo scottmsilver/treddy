@@ -16,7 +16,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.theme.legibleOn
 import com.precor.treadmill.ui.theme.PillShape
 
@@ -25,7 +24,6 @@ fun VoiceOverlay(
     voiceState: String, // "idle", "listening", "processing", "speaking"
     modifier: Modifier = Modifier,
 ) {
-    val colors = LocalPrecorColors.current
     val active = voiceState == "listening" || voiceState == "processing" || voiceState == "speaking"
     val isListening = voiceState == "listening"
     val isProcessing = voiceState == "processing"
@@ -42,15 +40,9 @@ fun VoiceOverlay(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.TopCenter,
         ) {
-            // App-level overlay: no photo sampler here, so make the pill its own SOLID-enough
-            // surface (so whatever's behind doesn't bleed through) and run the label through the
-            // legibility guard against that surface (fixes the old red-on-red translucent pill).
-            val pillColor = when {
-                isListening -> colors.red
-                isProcessing -> VoiceThinkingAmber
-                else -> colors.purple
-            }
-            val pillBg = pillColor.copy(alpha = 0.9f)
+            // Consistent neutral dark-glass surface + uniform white dot/text across all active states.
+            val pillSurface = Color(0xFF11171B)
+            val pillBg = Color(0xD911171B)
             Row(
                 modifier = Modifier
                     .padding(top = 8.dp)
@@ -75,7 +67,7 @@ fun VoiceOverlay(
                             .size(8.dp)
                             .alpha(pulseAlpha)
                             .clip(CircleShape)
-                            .background(Color.White.legibleOn(pillColor)),
+                            .background(Color.White),
                     )
                 }
                 Text(
@@ -84,7 +76,7 @@ fun VoiceOverlay(
                         isProcessing -> "Thinking..."
                         else -> "Speaking..."
                     },
-                    color = Color.White.legibleOn(pillColor),
+                    color = Color.White.legibleOn(pillSurface),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 )

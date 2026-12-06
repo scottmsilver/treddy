@@ -25,8 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import com.precor.treadmill.ui.components.VoiceWaveformGlyph
-import com.precor.treadmill.ui.components.voiceStateMicroCaption
-import com.precor.treadmill.ui.components.voiceStateTint
 import com.precor.treadmill.ui.theme.LegibleGlassPanel
 import com.precor.treadmill.ui.theme.OpacityGroup
 import com.precor.treadmill.ui.theme.LocalOpacityGroup
@@ -162,9 +160,8 @@ fun BottomBar(
 
 /**
  * Square voice glass button: same [LegibleGlassPanel] adaptive-scrim language as [ActionButton].
- * Uses [VoiceWaveformGlyph] (0.00 fps static when IDLE; emerald equalizer when LISTENING,
- * warm amber orbiting spinner when CONNECTING/PROCESSING, violet harmonic wave when SPEAKING)
- * paired with a compact human micro-caption while active.
+ * Renders only the monochrome [VoiceWaveformGlyph] (`0.00 fps` static when IDLE; distinct motion
+ * per active state with a subtle neutral white border/halo and zero visible state text labels).
  */
 @Composable
 private fun VoiceButton(
@@ -173,14 +170,12 @@ private fun VoiceButton(
     modifier: Modifier = Modifier,
 ) {
     val active = voiceState != VoiceState.IDLE
-    val tint = voiceStateTint(voiceState, idleColor = Color.White)
-    val caption = voiceStateMicroCaption(voiceState)
     val buttonShape = RoundedCornerShape(14.dp)
 
     LegibleGlassPanel(
-        accents = listOf(tint),
+        accents = listOf(Color.White),
         modifier = modifier.then(
-            if (active) Modifier.border(1.25.dp, tint.copy(alpha = 0.65f), buttonShape)
+            if (active) Modifier.border(1.25.dp, Color.White.copy(alpha = 0.45f), buttonShape)
             else Modifier,
         ),
         shape = buttonShape,
@@ -192,7 +187,7 @@ private fun VoiceButton(
                 .drawBehind {
                     if (active) {
                         drawCircle(
-                            color = tint.copy(alpha = 0.14f),
+                            color = Color.White.copy(alpha = 0.10f),
                             radius = size.minDimension * 0.44f,
                         )
                     }
@@ -202,36 +197,15 @@ private fun VoiceButton(
                     indication = null,
                     onClick = onClick,
                 )
-                .semantics {
-                    contentDescription = caption?.let { "Voice control: $it" } ?: "Voice control"
-                },
+                .semantics { contentDescription = "Voice control" },
             contentAlignment = Alignment.Center,
         ) {
-            if (caption != null) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    VoiceWaveformGlyph(
-                        voiceState = voiceState,
-                        idleColor = Color.White,
-                        modifier = Modifier.size(26.dp),
-                    )
-                    Text( // legible-exempt: solved via LegibleGlassPanel accents
-                        text = caption,
-                        color = tint,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            } else {
-                VoiceWaveformGlyph(
-                    voiceState = voiceState,
-                    idleColor = Color.White,
-                    modifier = Modifier.size(28.dp),
-                )
-            }
+            VoiceWaveformGlyph(
+                voiceState = voiceState,
+                idleColor = Color.White,
+                activeColor = Color.White,
+                modifier = Modifier.size(28.dp),
+            )
         }
     }
 }

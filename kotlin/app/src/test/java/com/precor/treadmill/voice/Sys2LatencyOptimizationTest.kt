@@ -839,22 +839,42 @@ class Sys2LatencyOptimizationTest {
         assertEquals(1, silentTurnCompletes)
         client.disconnect()
 
-        // 8. VoiceGlyph / UI invariants: 0.00 fps in IDLE, zero Icons.Default.Mic in BottomBar/NavRail
+        // 8. VoiceGlyph / UI invariants: 0.00 fps in IDLE, monochrome uniform tint across active states,
+        //    zero Icons.Default.Mic, zero visible state text labels in BottomBar/NavRail
         val glyphSrc = File("src/main/java/com/precor/treadmill/ui/components/VoiceGlyph.kt").readText()
         assertTrue(
             "VoiceWaveformGlyph must return before rememberInfiniteTransition when IDLE",
             glyphSrc.indexOf("if (voiceState == VoiceState.IDLE)") in 1 until glyphSrc.indexOf("rememberInfiniteTransition("),
         )
+        val idleC = androidx.compose.ui.graphics.Color(0x59E8E4DF)
+        val activeC = androidx.compose.ui.graphics.Color(0xFFE8E4DF)
+        assertEquals(idleC, com.precor.treadmill.ui.components.voiceStateTint(VoiceState.IDLE, idleColor = idleC, activeColor = activeC))
+        for (activeState in listOf(VoiceState.CONNECTING, VoiceState.LISTENING, VoiceState.PROCESSING, VoiceState.SPEAKING)) {
+            assertEquals(
+                "All active states must share one uniform color without state-color jumping ($activeState)",
+                activeC,
+                com.precor.treadmill.ui.components.voiceStateTint(activeState, idleColor = idleC, activeColor = activeC),
+            )
+            assertEquals(
+                "Default uniform white tint for $activeState",
+                androidx.compose.ui.graphics.Color.White,
+                com.precor.treadmill.ui.components.voiceStateTint(activeState),
+            )
+        }
         val bottomBarSrc = File("src/main/java/com/precor/treadmill/ui/screens/running/BottomBar.kt").readText()
         val navRailSrc = File("src/main/java/com/precor/treadmill/ui/components/NavRail.kt").readText()
+        val voiceOverlaySrc = File("src/main/java/com/precor/treadmill/ui/components/VoiceOverlay.kt").readText()
         assertFalse("BottomBar must replace Icons.Default.Mic with VoiceWaveformGlyph", bottomBarSrc.contains("Icons.Default.Mic"))
         assertFalse("NavRail must replace Icons.Default.Mic with VoiceWaveformGlyph", navRailSrc.contains("Icons.Default.Mic"))
         assertTrue(bottomBarSrc.contains("VoiceWaveformGlyph("))
         assertTrue(navRailSrc.contains("VoiceWaveformGlyph("))
-        assertEquals("Thinking", com.precor.treadmill.ui.components.voiceStateMicroCaption(VoiceState.PROCESSING))
-        assertEquals("Listening", com.precor.treadmill.ui.components.voiceStateMicroCaption(VoiceState.LISTENING))
-        assertEquals("Speaking", com.precor.treadmill.ui.components.voiceStateMicroCaption(VoiceState.SPEAKING))
-        assertNull(com.precor.treadmill.ui.components.voiceStateMicroCaption(VoiceState.IDLE))
+        val voiceButtonBody = bottomBarSrc.substringAfter("private fun VoiceButton(").substringBefore("private fun ActionButton(")
+        for (forbidden in listOf("\"Listening\"", "\"Thinking\"", "\"Processing\"", "\"Speaking\"", "\"Connecting")) {
+            assertFalse("BottomBar VoiceButton must not render visible state text $forbidden", voiceButtonBody.contains(forbidden))
+            assertFalse("NavRail VoiceTabItem must not switch tab label to $forbidden", navRailSrc.contains(forbidden))
+        }
+        assertTrue("NavRail VoiceTabItem must keep fixed \"Voice\" label", navRailSrc.contains("text = \"Voice\""))
+        assertFalse("VoiceOverlay must not use multi-color VoiceThinkingAmber palette", voiceOverlaySrc.contains("VoiceThinkingAmber"))
 
         // 9. Silent turn after deferred-mic text prompt MUST start deferred mic capture!
         var deferredMicStarts = 0

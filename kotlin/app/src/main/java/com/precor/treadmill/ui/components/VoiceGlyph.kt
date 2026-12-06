@@ -23,30 +23,16 @@ import com.precor.treadmill.ui.viewmodel.VoiceState
 import kotlin.math.PI
 import kotlin.math.sin
 
-internal val VoiceListeningEmerald = Color(0xFF6BC89B)
-internal val VoiceThinkingAmber = Color(0xFFFFB35C)
-internal val VoiceSpeakingViolet = Color(0xFFA894D6)
-
-/** State accent color shared across BottomBar, NavRail, and VoiceOverlay. */
+/**
+ * Monochrome state tint shared across BottomBar and NavRail: returns [idleColor] when
+ * [VoiceState.IDLE] and one uniform [activeColor] across all active states so motion
+ * alone distinguishes Listening / Thinking / Speaking without color jumping.
+ */
 internal fun voiceStateTint(
     voiceState: VoiceState,
     idleColor: Color = Color.White,
-): Color = when (voiceState) {
-    VoiceState.IDLE -> idleColor
-    VoiceState.LISTENING -> VoiceListeningEmerald
-    VoiceState.CONNECTING,
-    VoiceState.PROCESSING -> VoiceThinkingAmber
-    VoiceState.SPEAKING -> VoiceSpeakingViolet
-}
-
-/** Simple human-facing caption for active voice states (null when IDLE; zero internal model names). */
-internal fun voiceStateMicroCaption(voiceState: VoiceState): String? = when (voiceState) {
-    VoiceState.IDLE -> null
-    VoiceState.LISTENING -> "Listening"
-    VoiceState.CONNECTING,
-    VoiceState.PROCESSING -> "Thinking"
-    VoiceState.SPEAKING -> "Speaking"
-}
+    activeColor: Color = Color.White,
+): Color = if (voiceState == VoiceState.IDLE) idleColor else activeColor
 
 /** Maps string voice states from NavRail / VoiceOverlay back to [VoiceState]. */
 internal fun voiceStateFromKey(key: String): VoiceState = when (key.lowercase()) {
@@ -61,16 +47,17 @@ internal fun voiceStateFromKey(key: String): VoiceState = when (key.lowercase())
  * Modern non-microphone voice emblem: 4 vertical rounded-pill waveform bars paired with a crisp
  * 4-point sparkle star at top-right.
  *
- * Distinct visual language per state AND strictly `0.00 fps` when [VoiceState.IDLE]
- * (never instantiates [rememberInfiniteTransition] in `IDLE`).
+ * Distinct motion/geometry per state in one uniform monochrome color AND strictly `0.00 fps`
+ * when [VoiceState.IDLE] (never instantiates [rememberInfiniteTransition] in `IDLE`).
  */
 @Composable
 fun VoiceWaveformGlyph(
     voiceState: VoiceState,
     modifier: Modifier = Modifier,
     idleColor: Color = Color.White,
+    activeColor: Color = Color.White,
 ) {
-    val tint = voiceStateTint(voiceState, idleColor)
+    val tint = voiceStateTint(voiceState, idleColor = idleColor, activeColor = activeColor)
     val sparklePath = remember { Path() }
     if (voiceState == VoiceState.IDLE) {
         Canvas(modifier = modifier) {

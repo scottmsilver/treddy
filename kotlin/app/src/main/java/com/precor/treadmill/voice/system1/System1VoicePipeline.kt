@@ -382,13 +382,25 @@ internal class System1UtteranceEngine(
             null
         }
         val config = router?.config
-        val decision = System1DecisionEngine.decide(
+        val rawDecision = System1DecisionEngine.decide(
             transcript = transcript,
             prediction = prediction,
             context = ctx,
             handsFreeThresholds = config?.handsFreeThresholds ?: System1VocabConfig.DEFAULT_HANDS_FREE_THRESHOLDS,
             postWakeThresholds = config?.postWakeThresholds ?: System1VocabConfig.DEFAULT_POST_WAKE_THRESHOLDS,
         )
+        val isSafetyStopOrPause = rawDecision is System1Decision.ExecuteLocal &&
+            (rawDecision.intent == System1Intent.STOP || rawDecision.intent == System1Intent.PAUSE)
+        val decision = if (truncatedByMaxLength && !isSafetyStopOrPause) {
+            // Never execute local non-stop motion commands from a 6 s hard-cutoff partial utterance.
+            if (inPostWake) {
+                System1Decision.EscalateToSystem2("max_utterance_truncated")
+            } else {
+                System1Decision.Ignore("max_utterance_truncated")
+            }
+        } else {
+            rawDecision
+        }
         if (decision is System1Decision.ExecuteLocal &&
             (decision.intent == System1Intent.STOP || decision.intent == System1Intent.PAUSE)
         ) {

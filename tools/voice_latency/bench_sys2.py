@@ -272,13 +272,18 @@ _COMPLEX_KEYWORDS = re.compile(
     r"recovery|recoveries|then|after|followed\s+by|starting\s+at|start\s+at|finishing\s+at|"
     r"finish\s+at|ending\s+at|end\s+at|slow\s+to|slow\s+down|speed\s+up|increase|decrease|"
     r"switch|change|drop\s+to|bump\s+to|step\s+up|step\s+down|build\s+to|ramp\s+to|"
-    r"cool\s+down\s+to|warm\s+up\s+at|for\s+the\s+last|for\s+the\s+first|halfway)\b",
+    r"cool\s+down\s+to|warm\s+up\s+at|for\s+the\s+last|for\s+the\s+first|halfway|"
+    r"decline|downhill|negative|minus|between|varying|vary|varies)\b",
     re.IGNORECASE,
 )
+_NEGATIVE_NUM_RE = re.compile(r"(?<!\w)-\s*\d")
 _RANGE_TRANSITION_RE = re.compile(
-    r"\bfrom\s+\d+(?:\.\d+)?\b.*\bto\s+\d+(?:\.\d+)?\b|\bevery\s+\d+(?:\.\d+)?\b",
+    r"\bfrom\s+\d+(?:\.\d+)?\b.*\bto\s+\d+(?:\.\d+)?\b"
+    r"|\bevery\s+\d+(?:\.\d+)?\b"
+    r"|\b\d+(?:\.\d+)?\s*(?:to|and|-)\s*\d+(?:\.\d+)?\s*(?:mph|miles?\s+per\s+hour|%|percent\b)",
     re.IGNORECASE,
 )
+_ADJ_HR_MIN_SEP_RE = re.compile(r"^\s*(?:,|and\s+)?$", re.IGNORECASE)
 _DURATION_MIN_RE = re.compile(
     r"\b(\d+(?:\.\d+)?)\s*(?:-|\s)?\s*(?:minutes?|mins?|min)\b",
     re.IGNORECASE,
@@ -299,16 +304,26 @@ _INCLINE_RE = re.compile(
 
 
 def try_build_local_steady_state(description: str) -> dict[str, Any] | None:
-    if not description or _COMPLEX_KEYWORDS.search(description):
+    if not description or _NEGATIVE_NUM_RE.search(description) or _COMPLEX_KEYWORDS.search(description):
+        return None
+    if _RANGE_TRANSITION_RE.search(description):
         return None
     norm = re.sub(r"(?<!\d)\.(\d+)", r"0.\1", description.lower())
     if _RANGE_TRANSITION_RE.search(norm):
         return None
-    min_matches = _DURATION_MIN_RE.findall(norm)
-    hr_matches = _DURATION_HR_RE.findall(norm)
+    min_matches = list(_DURATION_MIN_RE.finditer(norm))
+    hr_matches = list(_DURATION_HR_RE.finditer(norm))
     if len(min_matches) > 1 or len(hr_matches) > 1 or (not min_matches and not hr_matches):
         return None
-    total_min = (float(hr_matches[0]) * 60.0 if hr_matches else 0.0) + (float(min_matches[0]) if min_matches else 0.0)
+    if len(hr_matches) == 1 and len(min_matches) == 1:
+        if hr_matches[0].end() > min_matches[0].start():
+            return None
+        if not _ADJ_HR_MIN_SEP_RE.match(norm[hr_matches[0].end():min_matches[0].start()]):
+            return None
+    total_min = (
+        (float(hr_matches[0].group(1)) * 60.0 if hr_matches else 0.0)
+        + (float(min_matches[0].group(1)) if min_matches else 0.0)
+    )
     spd_matches = _SPEED_RE.findall(norm)
     if len(spd_matches) != 1:
         return None

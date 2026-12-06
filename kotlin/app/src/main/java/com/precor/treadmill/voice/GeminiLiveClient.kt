@@ -170,6 +170,18 @@ class GeminiLiveClient(
     /** Update the treadmill state context. Sends to Gemini mid-session if connected. */
     fun updateStateContext(ctx: String) {
         val sendNow = synchronized(this) {
+            if (ws == null) {
+                stateContext = ctx
+                return
+            }
+            if (!setupDone) {
+                // Handshake/setup already sent or in flight; queue for immediate flush on setupComplete
+                // without overwriting stateContext so a post-connect sync never drops the change.
+                if (ctx != stateContext) {
+                    pendingStateContext = ctx
+                }
+                return
+            }
             if (ctx == stateContext) return
             stateContext = ctx
             if (turnInProgress) {
@@ -506,7 +518,17 @@ class GeminiLiveClient(
         // Setup complete
         if ("setupComplete" in msg || "setup_complete" in msg) {
             debugLog("Setup complete, ready for audio")
-            setupDone = true
+            val pendingBeforeSetup = synchronized(this) {
+                setupDone = true
+                pendingStateContext?.takeIf { it != stateContext }?.also {
+                    stateContext = it
+                    pendingStateContext = null
+                }
+            }
+            pendingBeforeSetup?.let { pending ->
+                debugLog("Flushing state update received during handshake")
+                sendStateUpdate(pending)
+            }
             setState(ClientState.CONNECTED)
             return
         }

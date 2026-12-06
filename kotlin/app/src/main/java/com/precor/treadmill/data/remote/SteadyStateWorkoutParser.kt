@@ -36,15 +36,22 @@ object SteadyStateWorkoutParser {
             "then|after|followed\\s+by|starting\\s+at|start\\s+at|finishing\\s+at|finish\\s+at|" +
             "ending\\s+at|end\\s+at|slow\\s+to|slow\\s+down|speed\\s+up|increase|decrease|" +
             "switch|change|drop\\s+to|bump\\s+to|step\\s+up|step\\s+down|build\\s+to|ramp\\s+to|" +
-            "cool\\s+down\\s+to|warm\\s+up\\s+at|for\\s+the\\s+last|for\\s+the\\s+first|halfway" +
+            "cool\\s+down\\s+to|warm\\s+up\\s+at|for\\s+the\\s+last|for\\s+the\\s+first|halfway|" +
+            "decline|downhill|negative|minus|between|varying|vary|varies" +
             ")\\b",
         RegexOption.IGNORE_CASE,
     )
 
+    private val NEGATIVE_NUMBER_REGEX = Regex("(?<!\\w)-\\s*\\d")
+
     private val RANGE_TRANSITION_REGEX = Regex(
-        "\\bfrom\\s+\\d+(?:\\.\\d+)?\\b.*\\bto\\s+\\d+(?:\\.\\d+)?\\b|\\bevery\\s+\\d+(?:\\.\\d+)?\\b",
+        "\\bfrom\\s+\\d+(?:\\.\\d+)?\\b.*\\bto\\s+\\d+(?:\\.\\d+)?\\b" +
+            "|\\bevery\\s+\\d+(?:\\.\\d+)?\\b" +
+            "|\\b\\d+(?:\\.\\d+)?\\s*(?:to|and|-)\\s*\\d+(?:\\.\\d+)?\\s*(?:mph|miles?\\s+per\\s+hour|%|percent\\b)",
         RegexOption.IGNORE_CASE,
     )
+
+    private val ADJACENT_HOUR_MIN_SEPARATOR = Regex("^\\s*(?:,|and\\s+)?$", RegexOption.IGNORE_CASE)
 
     private val DURATION_MIN_REGEX = Regex(
         "\\b(\\d+(?:\\.\\d+)?)\\s*(?:-|\\s)?\\s*(?:minutes?|mins?|min)\\b",
@@ -206,7 +213,9 @@ object SteadyStateWorkoutParser {
      */
     fun tryBuild(description: String): Program? {
         if (description.isBlank()) return null
+        if (NEGATIVE_NUMBER_REGEX.containsMatchIn(description)) return null
         if (COMPLEX_KEYWORDS.containsMatchIn(description)) return null
+        if (RANGE_TRANSITION_REGEX.containsMatchIn(description)) return null
 
         val normalized = normalizeSpokenNumbers(description)
         if (COMPLEX_KEYWORDS.containsMatchIn(normalized)) return null
@@ -277,6 +286,15 @@ object SteadyStateWorkoutParser {
         // Reject multi-stage durations like "20 min at 4 mph and 10 min at 6 mph".
         if (minMatches.size > 1 || hourMatches.size > 1) return null
         if (minMatches.isEmpty() && hourMatches.isEmpty()) return null
+        if (hourMatches.size == 1 && minMatches.size == 1) {
+            val hrMatch = hourMatches[0]
+            val minMatch = minMatches[0]
+            // Only combine hours + minutes when adjacent ("1 hour [and] 15 minutes"); reject
+            // separate mentions like "5 minute run ... 1 hour workout".
+            if (hrMatch.range.last >= minMatch.range.first) return null
+            val between = normalized.substring(hrMatch.range.last + 1, minMatch.range.first)
+            if (!ADJACENT_HOUR_MIN_SEPARATOR.matches(between)) return null
+        }
         var total = 0.0
         hourMatches.firstOrNull()?.let { m ->
             val hrs = m.groupValues[1].toDoubleOrNull() ?: return null
@@ -294,7 +312,6 @@ object SteadyStateWorkoutParser {
             .mapNotNull { it.groupValues[1].toDoubleOrNull() }
             .filter { it.isFinite() }
             .map { (it * 10.0).roundToInt() / 10.0 }
-            .sorted()
             .toList()
 
     internal fun extractAllInclinesPct(normalized: String): List<Double> =
@@ -302,7 +319,6 @@ object SteadyStateWorkoutParser {
             .mapNotNull { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).toDoubleOrNull() }
             .filter { it.isFinite() }
             .map { (it * 2.0).roundToInt() / 2.0 }
-            .sorted()
             .toList()
 
     private fun formatOneDecimal(v: Double): String = String.format(Locale.US, "%.1f", v)

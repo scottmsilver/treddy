@@ -730,7 +730,15 @@ class MainActivity : ComponentActivity() {
                                 vadEndMs = result.vadEndMs,
                                 drainPreRollBase64 = {
                                     val trailingSinceEndpoint = preRollBuffer.drainSince(endedAtMs)
-                                    (utteranceChunks + trailingSinceEndpoint).map { pcm ->
+                                    // Fast-text mode already sends the utterance transcript as text,
+                                    // so preserve ONLY trailing audio spoken after VAD endpoint
+                                    // (e.g. immediate "no, stop!" barge-in) instead of replaying utteranceChunks.
+                                    val chunksToSend = if (fastText != null) {
+                                        trailingSinceEndpoint
+                                    } else {
+                                        utteranceChunks + trailingSinceEndpoint
+                                    }
+                                    chunksToSend.map { pcm ->
                                         Base64.encodeToString(pcm, Base64.NO_WRAP)
                                     }
                                 },

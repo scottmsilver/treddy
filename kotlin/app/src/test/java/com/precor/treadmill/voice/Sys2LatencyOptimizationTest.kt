@@ -14,8 +14,13 @@ import com.precor.treadmill.ui.viewmodel.VoiceViewModel
 import com.precor.treadmill.voice.system1.ManagedSherpaStreamingStt
 import com.precor.treadmill.voice.system1.SherpaStreamBackend
 import com.precor.treadmill.voice.system1.StreamingSttEngine
+import com.precor.treadmill.voice.system1.System1Context
 import com.precor.treadmill.voice.system1.System1Decision
+import com.precor.treadmill.voice.system1.System1Intent
+import com.precor.treadmill.voice.system1.System1IntentClassifier
+import com.precor.treadmill.voice.system1.System1Prediction
 import com.precor.treadmill.voice.system1.System1UtteranceEngine
+import com.precor.treadmill.voice.system1.System1VocabConfig
 import com.precor.treadmill.voice.system1.VadEndpointTracker
 import com.precor.treadmill.voice.system1.VadEvent
 import kotlinx.coroutines.CompletableDeferred
@@ -89,6 +94,11 @@ class Sys2LatencyOptimizationTest {
             "30 minute walk at 3 mph with 2% and 8%",
             "20 minute run from 4 to 7 mph",
             "20 minute jog starting at 4 mph",
+            "20 minute walk at 3 mph with decline of -10%",
+            "20 minute walk at 3 mph at -5%",
+            "20 minute walk varying between 2 and 8 mph",
+            "20 minute walk at 2-8 mph",
+            "5 minute run at 6 mph for a 1 hour workout",
             "20 minute walk", // missing speed
             "walk at 3.5 mph", // missing duration
             "30 minute run at 18 mph", // unsafe speed
@@ -389,6 +399,13 @@ class Sys2LatencyOptimizationTest {
             ),
         )
         assertFalse(
+            "Reversed speed sequence (10 -> 2 mph vs 2 -> 10 mph) must NOT match",
+            SpeculativeWorkoutCache.intentsMatch(
+                "20 minute interval workout from 10 mph down to 2 mph",
+                "20 minute interval workout from 2 mph up to 10 mph",
+            ),
+        )
+        assertFalse(
             "Explicit incline mismatch must reject speculative reuse",
             SpeculativeWorkoutCache.intentsMatch(
                 "Build a 20 minute hill climb at 10% incline",
@@ -568,6 +585,136 @@ class Sys2LatencyOptimizationTest {
         )
         assertTrue(latch.await(3, TimeUnit.SECONDS))
         assertEquals("send_to_first_ms must stay anchored to sendTextPrompt()", 900L, measuredLatency.get())
+        client.disconnect()
+    }
+
+    @Test
+    fun `max-utterance 6s cutoff blocks local non-stop motion commands while preserving emergency STOP`() {
+        val fakeRouter = object : System1IntentClassifier {
+            override val isAvailable: Boolean = true
+            override val config: System1VocabConfig = System1VocabConfig(
+                vocab = emptyMap(),
+                labels = System1Intent.entries,
+                maxLen = 32,
+                handsFreeThresholds = System1VocabConfig.DEFAULT_HANDS_FREE_THRESHOLDS,
+                postWakeThresholds = System1VocabConfig.DEFAULT_POST_WAKE_THRESHOLDS,
+            )
+            override fun classify(transcript: String, context: System1Context): System1Prediction =
+                if (transcript.contains("stop")) {
+                    System1Prediction(System1Intent.STOP, 0.99f, 0.01f)
+                } else {
+                    System1Prediction(System1Intent.SET_SPEED, 0.99f, 0.01f)
+                }
+            override fun close() {}
+        }
+
+        var transcript = "set speed to 8"
+        val vadQueue = ArrayDeque<List<VadEvent>>()
+        val fakeStt = object : StreamingSttEngine {
+            override val isAvailable: Boolean = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = transcript
+            override fun finishUtterance(): String = transcript
+            override fun reset() {}
+            override fun close() {}
+        }
+        val engine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadQueue.removeFirst() },
+            vadReset = {},
+            stt = fakeStt,
+            router = fakeRouter,
+        )
+
+        // Post-wake 6s cutoff on SET_SPEED -> MUST escalate to System 2 (not actuate speed locally)
+        engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = emptyList())
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        engine.onPcmChunk(ByteArray(32), 32, 1_300L, true, false, false, true)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END_TRUNCATED))
+        val postWakeRes = engine.onPcmChunk(ByteArray(32), 32, 7_300L, true, false, false, true)
+        assertNotNull(postWakeRes)
+        assertTrue(postWakeRes!!.decision is System1Decision.EscalateToSystem2)
+        assertEquals("max_utterance_truncated", (postWakeRes.decision as System1Decision.EscalateToSystem2).reason)
+
+        // Hands-free 6s cutoff on SET_SPEED -> MUST ignore (never actuate partial motion)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        engine.onPcmChunk(ByteArray(32), 32, 8_000L, true, false, false, true)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END_TRUNCATED))
+        val handsFreeRes = engine.onPcmChunk(ByteArray(32), 32, 14_000L, true, false, false, true)
+        assertNotNull(handsFreeRes)
+        assertTrue(handsFreeRes!!.decision is System1Decision.Ignore)
+
+        // Hands-free 6s cutoff on STOP -> MUST still execute STOP for safety
+        transcript = "stop"
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        engine.onPcmChunk(ByteArray(32), 32, 15_000L, true, false, false, true)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END_TRUNCATED))
+        val stopRes = engine.onPcmChunk(ByteArray(32), 32, 21_000L, true, false, false, true)
+        assertNotNull(stopRes)
+        assertTrue(stopRes!!.decision is System1Decision.ExecuteLocal)
+        assertEquals(System1Intent.STOP, (stopRes.decision as System1Decision.ExecuteLocal).intent)
+    }
+
+    @Test
+    fun `gemini live updateStateContext during handshake flushes on setupComplete instead of being deduplicated`() {
+        val sentFrames = mutableListOf<String>()
+        lateinit var capturedListener: WebSocketListener
+        val fakeWs = object : WebSocket {
+            override fun request(): Request = Request.Builder().url("https://example.com").build()
+            override fun queueSize(): Long = 0L
+            override fun send(text: String): Boolean {
+                synchronized(sentFrames) { sentFrames.add(text) }
+                return true
+            }
+            override fun send(bytes: ByteString): Boolean = true
+            override fun close(code: Int, reason: String?): Boolean = true
+            override fun cancel() {}
+        }
+        val fakeApi = Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ -> error("Unexpected API call: ${method.name}") } as TreadmillApi
+        val connectedLatch = CountDownLatch(1)
+        val client = GeminiLiveClient(
+            apiKey = "AIzaSyTestKey1234567890",
+            model = "gemini-4-live",
+            voice = "Kore",
+            callbacks = object : GeminiLiveCallbacks {
+                override fun onStateChange(state: ClientState) {
+                    if (state == ClientState.CONNECTED) connectedLatch.countDown()
+                }
+                override fun onAudioChunk(pcmBase64: String) {}
+                override fun onSpeakingStart() {}
+                override fun onSpeakingEnd() {}
+                override fun onInterrupted() {}
+                override fun onError(msg: String) {}
+            },
+            functionBridge = FunctionBridge(api = fakeApi),
+            stateContext = "Speed: 0.0 mph\nIncline: 0.0%",
+            authMode = GeminiLiveAuthMode.DIRECT_API_KEY,
+            webSocketFactory = { _, _, listener ->
+                capturedListener = listener
+                fakeWs
+            },
+            debugLog = {},
+            infoLog = { _, _ -> },
+            errorLog = {},
+            terminalCallbackDispatch = { it() },
+        )
+
+        client.connect()
+        capturedListener.onOpen(fakeWs, Response.Builder().request(fakeWs.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(101).message("Switching").build())
+        // Treadmill speed changes mid-handshake (after setup sent with 0.0 mph, before setupComplete)
+        client.updateStateContext("Speed: 5.5 mph\nIncline: 2.0%")
+        capturedListener.onMessage(fakeWs, """{"setupComplete":{}}""")
+        assertTrue(connectedLatch.await(3, TimeUnit.SECONDS))
+
+        // Post-connect redundant call with same state should NOT send a duplicate
+        client.updateStateContext("Speed: 5.5 mph\nIncline: 2.0%")
+
+        val stateFrames = synchronized(sentFrames) {
+            sentFrames.filter { it.contains("Speed: 5.5 mph") }
+        }
+        assertEquals("Handshake state update must be sent exactly once upon setupComplete", 1, stateFrames.size)
         client.disconnect()
     }
 }

@@ -21,9 +21,12 @@ import com.precor.treadmill.voice.system1.System1SlotParser
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.atomic.AtomicLong
@@ -347,6 +350,15 @@ class VoiceViewModel(
      * a hard [PREWARM_IDLE_TIMEOUT_MS] (8 s) idle auto-close, skips single-use ephemeral tokens,
      * and is closed immediately by [cancelPrewarm] on local execution, cancel, stop, or pause.
      */
+    private suspend fun <T> readPrefOrDefault(default: T, block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            default
+        }
+
     fun prewarmSystem2() {
         if (!voiceInputEnabled || !postWakeListening || userActivated) return
         // Only prewarm from an already-cached reusable static config (e.g. Esp32Tap offboarded).
@@ -356,12 +368,13 @@ class VoiceViewModel(
         synchronized(prewarmLock) {
             if (prewarmSlot != null || prewarmConnectJob?.isActive == true) return
             prewarmConnectJob = viewModelScope.launch {
-                if (!voiceInputEnabled || !postWakeListening || userActivated) return@launch
+                val myJob = currentCoroutineContext()[Job]
+                if (!isActive || !voiceInputEnabled || !postWakeListening || userActivated) return@launch
 
-                val localApiKey = runCatching { prefs?.geminiApiKey?.first().orEmpty() }.getOrDefault("")
-                val localLiveModel = runCatching { prefs?.geminiLiveModel?.first().orEmpty() }.getOrDefault("")
-                val localChatModel = runCatching { prefs?.geminiChatModel?.first().orEmpty() }.getOrDefault("")
-                val smartass = runCatching { prefs?.smartassMode?.first() ?: false }.getOrDefault(false)
+                val localApiKey = readPrefOrDefault("") { prefs?.geminiApiKey?.first().orEmpty() }
+                val localLiveModel = readPrefOrDefault("") { prefs?.geminiLiveModel?.first().orEmpty() }
+                val localChatModel = readPrefOrDefault("") { prefs?.geminiChatModel?.first().orEmpty() }
+                val smartass = readPrefOrDefault(false) { prefs?.smartassMode?.first() ?: false }
 
                 val resolved = resolveGeminiVoiceConfig(
                     serverConfig = cfg,
@@ -372,7 +385,7 @@ class VoiceViewModel(
 
                 // Never consume a single-use server ephemeral token speculatively.
                 if (resolved.authMode == GeminiLiveAuthMode.EPHEMERAL_TOKEN) return@launch
-                if (!voiceInputEnabled || !postWakeListening || userActivated) return@launch
+                if (!isActive || !voiceInputEnabled || !postWakeListening || userActivated) return@launch
 
                 if (audioPlayer == null) {
                     audioPlayer = AudioPlayer(sampleRate = 24000)
@@ -450,7 +463,13 @@ class VoiceViewModel(
                     initialStateContext = snapshotStateContext,
                 )
                 val installed = synchronized(prewarmLock) {
-                    if (!voiceInputEnabled || !postWakeListening || userActivated || prewarmSlot != null) {
+                    if (!isActive ||
+                        prewarmConnectJob !== myJob ||
+                        !voiceInputEnabled ||
+                        !postWakeListening ||
+                        userActivated ||
+                        prewarmSlot != null
+                    ) {
                         false
                     } else {
                         prewarmSlot = slotRef
@@ -1494,7 +1513,6 @@ class VoiceViewModel(
             sessionGeneration = activeSessionGeneration
         }
 
-        val useFastText = cleanText != null
         var needStartMic = false
         synchronized(audioLock) {
             wakeWordTapActive = false
@@ -1502,14 +1520,10 @@ class VoiceViewModel(
             if (capture != null && capture.isCapturing && userActivated) {
                 capture.handoffRawTapToGemini(
                     onAtomicBoundary = {
-                        if (!useFastText) {
-                            for (chunk in drainPreRollBase64()) {
-                                pendingAudioBuffer.enqueue(chunk)
-                            }
-                        } else {
-                            // Drain and discard old utterance pre-roll so it is not replayed on top
-                            // of the fast-text turn, while still buffering any post-escalation live mic audio.
-                            drainPreRollBase64()
+                        // In fast-text mode, callers return ONLY trailing audio spoken after VAD
+                        // endpoint (not utteranceChunks), so enqueue it to flush after sendTextPrompt().
+                        for (chunk in drainPreRollBase64()) {
+                            pendingAudioBuffer.enqueue(chunk)
                         }
                     },
                     geminiCallback = { pcmBase64 ->
@@ -1530,12 +1544,8 @@ class VoiceViewModel(
                 micActive = true
             } else {
                 capture?.setRawPcmCallback(null)
-                if (!useFastText) {
-                    for (chunk in drainPreRollBase64()) {
-                        pendingAudioBuffer.enqueue(chunk)
-                    }
-                } else {
-                    drainPreRollBase64()
+                for (chunk in drainPreRollBase64()) {
+                    pendingAudioBuffer.enqueue(chunk)
                 }
                 needStartMic = true
             }

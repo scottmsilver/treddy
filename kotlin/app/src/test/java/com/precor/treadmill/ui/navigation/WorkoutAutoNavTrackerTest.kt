@@ -276,6 +276,29 @@ class WorkoutAutoNavTrackerTest {
             ),
         )
 
+        // Case 1b: Reopening Running before delayed sessionActive=false arrives must NOT double-eject!
+        val reopenTracker = WorkoutAutoNavTracker()
+        reopenTracker.onSnapshotAction(
+            snap(programRunning = true, programName = "Hill Run", sessionActive = true),
+            Routes.RUNNING,
+        )
+        assertEquals(
+            WorkoutAutoNavAction.TO_LOBBY,
+            reopenTracker.onSnapshotAction(
+                snap(programRunning = false, programPaused = false, programName = "Hill Run", sessionActive = true),
+                Routes.RUNNING,
+            ),
+        )
+        // User immediately reopens Running before trailing session.active: true->false frame arrives
+        assertEquals(
+            "Delayed session.active=false after structured program stop must NOT double-eject Running",
+            WorkoutAutoNavAction.NONE,
+            reopenTracker.onSnapshotAction(
+                snap(programRunning = false, programPaused = false, programName = "Hill Run", sessionActive = false),
+                Routes.RUNNING,
+            ),
+        )
+
         // Case 2: Paused program reset/stopped on Running route -> returns to Lobby
         val resetTracker = WorkoutAutoNavTracker()
         assertEquals(
@@ -355,9 +378,11 @@ class WorkoutAutoNavTrackerTest {
             "src/main/java/com/precor/treadmill/ui/screens/running/BottomBar.kt",
         ).readText()
         assertTrue(
-            "BottomBar must render Start / Quick Start when neither paused nor running",
+            "BottomBar must render Start / Quick Start when neither paused nor running and guard against moving physical console",
             bottomBarSource.contains("else if (isRunning)") &&
-                bottomBarSource.contains("""if (hasLoadedProgram) "Start" else "Quick Start""""),
+                bottomBarSource.contains("""if (hasLoadedProgram) "Start" else "Quick Start"""") &&
+                bottomBarSource.contains("val physicalBeltMoving = !status.emulate && (status.speed ?: 0.0) > 0.0") &&
+                bottomBarSource.contains("enabled = canStart"),
         )
         assertFalse(
             "BottomBar must not leave a disabled Stop button when stopped",

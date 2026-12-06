@@ -951,6 +951,7 @@ private fun ActionBar(
 ) {
     val context = LocalContext.current
     val isRunning = status.emulate && (status.emuSpeed > 0 || (pgm.running && !pgm.paused))
+    val physicalBeltMoving = !status.emulate && (status.speed ?: 0.0) > 0.0
     val paused = pgm.paused
 
     // Group the two buttons so they share one uniform opacity (consistent glass across the row).
@@ -964,13 +965,17 @@ private fun ActionBar(
         ) {
             if (!isRunning && !paused) {
                 val hasLoadedProgram = pgm.program?.intervals?.isNotEmpty() == true
+                val canStart = !physicalBeltMoving
                 HudActionButton(
                     text = if (hasLoadedProgram) "START" else "QUICK START",
                     brand = RidgelineTheme.accent,
                     onClick = {
-                        if (hasLoadedProgram) viewModel.startProgram() else viewModel.quickStart()
-                        haptic(context, 25)
+                        if (canStart) {
+                            if (hasLoadedProgram) viewModel.startProgram() else viewModel.quickStart()
+                            haptic(context, 25)
+                        }
                     },
+                    enabled = canStart,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             } else {

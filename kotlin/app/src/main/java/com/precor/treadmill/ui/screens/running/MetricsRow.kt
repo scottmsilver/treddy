@@ -42,6 +42,9 @@ fun MetricsRow(
 ) {
     val sess by viewModel.derivedSession.collectAsState()
     val status by viewModel.status.collectAsState()
+    val pgm by viewModel.derivedProgram.collectAsState()
+    val advancing = sess.active && !pgm.paused &&
+        (pgm.running || status.emuSpeed > 0 || (status.speed ?: 0.0) > 0.0)
 
     AnimatedVisibility(
         visible = sess.active,
@@ -63,7 +66,7 @@ fun MetricsRow(
             // Heart rate — only when there's an actual reading (not merely "connected", which
             // would otherwise show a bare "---" with no real HR behind it).
             if (status.hrmConnected && status.heartRate > 0) {
-                HeartRateMetric(bpm = status.heartRate, scale = scale)
+                HeartRateMetric(bpm = status.heartRate, scale = scale, advancing = advancing)
                 Spacer(Modifier.width((20 * scale).dp))
             }
             MetricItem(
@@ -101,9 +104,9 @@ fun MetricsRow(
 }
 
 @Composable
-private fun HeartRateMetric(bpm: Int, scale: Float = 1f) {
+private fun HeartRateMetric(bpm: Int, scale: Float = 1f, advancing: Boolean = true) {
     val color = hrColor(bpm)
-    val pulseScale = if (bpm > 0) {
+    val pulseScale = if (bpm > 0 && advancing) {
         val pulseDurationMs = max(400, (60_000 / bpm))
         val infiniteTransition = rememberInfiniteTransition(label = "hrPulse")
         infiniteTransition.animateFloat(

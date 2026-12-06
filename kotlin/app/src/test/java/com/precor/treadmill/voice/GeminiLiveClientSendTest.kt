@@ -19,7 +19,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 class GeminiLiveClientSendTest {
@@ -221,15 +223,17 @@ class GeminiLiveClientSendTest {
         assertFalse("gemini-4-live setup must omit thinking_config for adaptive thinking: $g4Setup", "\"thinking_config\"" in g4Setup)
         assertFalse("gemini-4-live setup must not send thinking_level: $g4Setup", "\"thinking_level\"" in g4Setup)
         assertFalse("gemini-4-live setup must not send thinking_budget: $g4Setup", "\"thinking_budget\"" in g4Setup)
+        assertTrue("gemini-4-live setup must opt into output_audio_transcription: $g4Setup", "\"output_audio_transcription\":{}" in g4Setup)
         assertTrue("gemini-4-live audio must use realtimeInput.audio", g4Conn.socket.sentTexts.any { "\"realtimeInput\":{\"audio\":" in it })
         assertTrue("gemini-4-live text must use realtimeInput.text", g4Conn.socket.sentTexts.any { "\"realtimeInput\":{\"text\":\"hello\"}" in it })
 
-        // Gemini 3.1 Live keeps thinking_level="minimal" and uses realtimeInput.audio/text
+        // Gemini 3.1 Live keeps thinking_level="minimal" and opts into output_audio_transcription
         val g3 = Harness(model = "gemini-3.1-flash-live-preview")
         val g3Conn = g3.connectAndReady(sendOnOpen = true)
         val g3Setup = g3Conn.socket.sentTexts.first()
         assertTrue("gemini-3.1 setup must use thinking_level=minimal: $g3Setup", "\"thinking_level\":\"minimal\"" in g3Setup)
         assertFalse("gemini-3.1 setup must not send thinking_budget: $g3Setup", "\"thinking_budget\"" in g3Setup)
+        assertTrue("gemini-3.1 setup must opt into output_audio_transcription: $g3Setup", "\"output_audio_transcription\":{}" in g3Setup)
 
         // Gemini 2.5 legacy model keeps thinking_budget, mediaChunks, and client_content
         val g2 = Harness(model = "gemini-2.5-flash-native-audio-latest")
@@ -239,6 +243,7 @@ class GeminiLiveClientSendTest {
         val g2Setup = g2Conn.socket.sentTexts.first()
         assertTrue("gemini-2.5 setup must use thinking_budget: $g2Setup", "\"thinking_budget\":0" in g2Setup)
         assertFalse("gemini-2.5 setup must not send thinking_level: $g2Setup", "\"thinking_level\"" in g2Setup)
+        assertFalse("gemini-2.5 setup must not send output_audio_transcription: $g2Setup", "\"output_audio_transcription\"" in g2Setup)
         assertTrue("gemini-2.5 audio must use mediaChunks", g2Conn.socket.sentTexts.any { "\"mediaChunks\":" in it })
         assertTrue("gemini-2.5 text must use client_content", g2Conn.socket.sentTexts.any { "\"client_content\":" in it })
     }
@@ -788,10 +793,27 @@ class GeminiLiveClientSendTest {
         assertEquals("Setting speed to 7.5 mph for an 8 minute mile.", harness.callbacks.textFallbacks[0].first)
         assertEquals(emptyList<String>(), harness.callbacks.textFallbacks[0].second)
 
-        // 2. Pure conversational Q&A outputTranscription does NOT trigger wasteful onTextFallback
+        // 2. Pure conversational Q&A & coaching advice with units must NOT trigger onTextFallback
+        for (qa in listOf(
+            "Aim for a comfortable cadence and stay relaxed!",
+            "An 8 minute mile is 7.5 mph.",
+            "Try setting the incline to 3 percent next time.",
+            "A 5 percent grade adds roughly 264 feet per mile.",
+        )) {
+            assertFalse("Coaching Q&A/advice must not match action narration: $qa", GeminiLiveClient.looksLikeActionNarration(qa))
+        }
+        for (action in listOf(
+            "Setting speed to 7.5 mph.",
+            "Speed is now 7.5 mph.",
+            "I've set the incline to 4 percent.",
+            "Stopping the treadmill now.",
+            "Closing the mic.",
+        )) {
+            assertTrue("Declarative action confirmation must match: $action", GeminiLiveClient.looksLikeActionNarration(action))
+        }
         connection.listener.onMessage(
             connection.socket,
-            """{"serverContent":{"outputTranscription":{"text":"Aim for a comfortable cadence and stay relaxed!"}}}""",
+            """{"serverContent":{"outputTranscription":{"text":"An 8 minute mile is 7.5 mph. Try setting the incline to 3 percent."}}}""",
         )
         connection.listener.onMessage(
             connection.socket,
@@ -799,7 +821,132 @@ class GeminiLiveClientSendTest {
         )
         assertTrue(harness.await { harness.callbacks.serverResponses >= 2 })
         Thread.sleep(60)
-        assertEquals("Pure Q&A transcription must not trigger onTextFallback", 1, harness.callbacks.textFallbacks.size)
+        assertEquals("Coaching Q&A/advice transcription must not trigger onTextFallback", 1, harness.callbacks.textFallbacks.size)
+    }
+
+    @Test
+    fun followUpTurn_midTurnStopSuppressesOutputTranscriptionFallback() {
+        val stopFence = StopFence()
+        val harness = Harness(stopFence = stopFence)
+        val connection = harness.connectAndReady()
+
+        // Complete Turn 1 so firstTurnOriginStopEpoch is cleared
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.serverResponses >= 1 })
+
+        // Turn 2 starts narrating a speed change, then user hits Stop mid-turn before turnComplete
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"outputTranscription":{"text":"Setting speed to 8.0 mph."}}}""",
+        )
+        stopFence.trip()
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.serverResponses >= 2 })
+        Thread.sleep(60)
+        assertEquals(
+            "Follow-up turn interrupted by Stop must NOT fire onTextFallback",
+            0,
+            harness.callbacks.textFallbacks.size,
+        )
+    }
+
+    @Test
+    fun sameFrameStopAndCloseMic_runsStopToCompletionBeforeClosingMic_andRefusesMotionSiblings() {
+        val events = CopyOnWriteArrayList<String>()
+        val stopStarted = CountDownLatch(1)
+        val releaseStop = CountDownLatch(1)
+        val stopFence = StopFence()
+        val api = fakeProgramApi(
+            onLoad = {},
+            onStart = { testProgramMessage(running = true) },
+            onStop = {
+                events += "stop_start"
+                stopStarted.countDown()
+                releaseStop.await(2, TimeUnit.SECONDS)
+                events += "stop_done"
+            },
+        )
+        val executor = TreadmillToolExecutor(
+            api = api,
+            onStopTripped = { stopFence.trip() },
+        )
+        val harness = Harness(
+            stopFence = stopFence,
+            functionBridge = FunctionBridge(api = api, directExecutor = executor, preferDirect = true),
+        )
+        val connection = harness.connectAndReady()
+
+        // Same-frame [stop_treadmill, set_speed, close_mic]:
+        // set_speed must be refused, stop_treadmill must complete first, THEN close_mic runs.
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"fc-stop","name":"stop_treadmill","args":{}},{"id":"fc-spd","name":"set_speed","args":{"mph":8.0}},{"id":"fc-close","name":"close_mic","args":{}}]}}""",
+        )
+
+        assertTrue("stop_treadmill must begin immediately", stopStarted.await(2, TimeUnit.SECONDS))
+        assertEquals("close_mic must wait until stop_treadmill finishes", 0, harness.callbacks.closeMicRequests)
+        assertTrue(
+            "motion sibling set_speed must be refused immediately",
+            connection.socket.sentTexts.any { "\"id\":\"fc-spd\"" in it && TreadmillToolExecutor.STALE_STOP_REFUSAL in it },
+        )
+
+        releaseStop.countDown()
+        assertTrue("close_mic must fire after stop_treadmill completes", harness.await { harness.callbacks.closeMicRequests == 1 })
+        assertEquals(listOf("stop_start", "stop_done"), events.toList())
+        assertTrue(
+            "close_mic must send toolResponse",
+            connection.socket.sentTexts.any { "\"id\":\"fc-close\"" in it && "Microphone closed" in it },
+        )
+    }
+
+    @Test
+    fun inFlightStopTreadmill_survivesConcurrentCloseMicDisconnectScopeCancellation() {
+        val stopStarted = CountDownLatch(1)
+        val disconnectDone = CountDownLatch(1)
+        val stopCompleted = CountDownLatch(1)
+        val stopFence = StopFence()
+        val stopApi = fakeProgramApi(
+            onLoad = {},
+            onStart = { testProgramMessage(running = true) },
+            onStop = {
+                stopStarted.countDown()
+                // Wait until caller has disconnected & cancelled client scope, then verify
+                // this coroutine is still active and finishes cleanly.
+                disconnectDone.await(2, TimeUnit.SECONDS)
+                stopCompleted.countDown()
+            },
+        )
+        val executor = TreadmillToolExecutor(
+            api = stopApi,
+            onStopTripped = { stopFence.trip() },
+        )
+        val harness = Harness(
+            stopFence = stopFence,
+            functionBridge = FunctionBridge(api = stopApi, directExecutor = executor, preferDirect = true),
+        )
+        val connection = harness.connectAndReady()
+
+        // Frame 1: emergency stop starts executing
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"fc-stop","name":"stop_treadmill","args":{}}]}}""",
+        )
+        assertTrue("stop_treadmill must enter execution", stopStarted.await(2, TimeUnit.SECONDS))
+
+        // Concurrent disconnect (as triggered by close_mic / onPause) cancels client scope mid-stop
+        harness.client.disconnect()
+        disconnectDone.countDown()
+
+        assertTrue(
+            "In-flight emergency stop_treadmill must complete despite scope cancellation",
+            stopCompleted.await(2, TimeUnit.SECONDS),
+        )
     }
 
     companion object {

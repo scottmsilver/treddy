@@ -61,6 +61,7 @@ fun BottomBar(
     val context = LocalContext.current
 
     val isRunning = status.emulate && (status.emuSpeed > 0 || (pgm.running && !pgm.paused))
+    val physicalBeltMoving = !status.emulate && (status.speed ?: 0.0) > 0.0
     val defaultHeight = touchFingerPad()
     // Stop is normally the largest emergency target (thumb pad). In the landscape HUD the action
     // bar has a fixed footprint, so keep one height across paused/running to avoid the row resizing.
@@ -124,16 +125,21 @@ fun BottomBar(
                     modifier = Modifier.weight(1f).height(stopHeight),
                 )
             } else {
-                // Stopped / idle: never leave a dead disabled Stop bar — offer live Start / Quick Start.
+                // Stopped / idle: never leave a dead disabled Stop bar — offer live Start / Quick Start,
+                // EXCEPT when the physical console is currently driving a moving belt (!status.emulate && speed > 0)
+                // so tapping Start can never hijack the console and jump belt speed.
                 val hasLoadedProgram = pgm.program?.intervals?.isNotEmpty() == true
+                val canStart = !physicalBeltMoving
                 ActionButton(
                     text = if (hasLoadedProgram) "Start" else "Quick Start",
                     brand = Color(0xFF6BC89B),
                     onClick = {
-                        if (hasLoadedProgram) viewModel.startProgram() else viewModel.quickStart()
-                        haptic(context, 25)
+                        if (canStart) {
+                            if (hasLoadedProgram) viewModel.startProgram() else viewModel.quickStart()
+                            haptic(context, 25)
+                        }
                     },
-                    enabled = true,
+                    enabled = canStart,
                     fontSize = 17.sp,
                     modifier = Modifier.weight(1f).height(stopHeight),
                 )

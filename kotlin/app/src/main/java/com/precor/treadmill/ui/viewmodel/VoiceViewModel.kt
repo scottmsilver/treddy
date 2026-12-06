@@ -1088,14 +1088,29 @@ class VoiceViewModel(
                             narration = text,
                             alreadyExecuted = executedCalls,
                         )
+                        var generateWorkoutFailed = false
                         for (call in extracted) {
                             if (!gate.isActive(generation)) return@launch
                             if (call.name != "stop_treadmill" && call.name != "close_mic" && stopFence.isStale(fallbackStopGen)) {
                                 Log.w(TAG, "Refusing stale fallback tool ${call.name} after Stop")
                                 continue
                             }
+                            if (call.name == "start_workout" && generateWorkoutFailed) {
+                                Log.w(TAG, "Refusing fallback start_workout after generate_workout failure")
+                                continue
+                            }
                             val res = directExecutor.execute(call.name, call.args) {
                                 stopFence.isStale(fallbackStopGen)
+                            }
+                            if (call.name == "generate_workout") {
+                                val trimmed = res.trim()
+                                generateWorkoutFailed = trimmed.isEmpty() ||
+                                    trimmed.startsWith("Error", ignoreCase = true) ||
+                                    trimmed.startsWith("Failed", ignoreCase = true) ||
+                                    trimmed.startsWith("Refused", ignoreCase = true) ||
+                                    trimmed.startsWith("Missing", ignoreCase = true) ||
+                                    trimmed.startsWith("Workout generator", ignoreCase = true) ||
+                                    trimmed.startsWith("Unsupported", ignoreCase = true)
                             }
                             Log.d(TAG, "Direct fallback executed: ${call.name} -> $res")
                         }
@@ -1110,6 +1125,9 @@ class VoiceViewModel(
                     Log.d(TAG, "Fallback result: actions=${result.actions}, text=${result.text}")
                     if (result.actions.isNotEmpty()) {
                         Log.d(TAG, "Fallback executed: ${result.actions.map { "${it.name} -> ${it.result}" }}")
+                        if (result.actions.any { it.name == "close_mic" }) {
+                            dismissVoiceSession()
+                        }
                     }
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e

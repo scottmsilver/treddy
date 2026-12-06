@@ -99,22 +99,27 @@ class GeminiLiveClient(
         private const val TURN_COMPLETE_DELAY_MS = 200L
 
         /**
-         * Lightweight filter for AUDIO-only `outputTranscription` fallback rescue: avoids
-         * sending pure coaching Q&A replies through `extractIntent` while catching narrated
-         * speed/pace/incline/program/stop/mic actions when `gemini-4-live` drops a `toolCall`.
+         * Strict filter for AUDIO-only `outputTranscription` fallback rescue: avoids sending
+         * coaching Q&A / advice replies (e.g. "An 8 minute mile is 7.5 mph", "Try setting the
+         * incline to 3 percent") through `extractIntent`, matching only declarative action
+         * confirmations when `gemini-4-live` drops a `toolCall`.
          */
         private val ACTION_NARRATION_REGEX = Regex(
-            "\\b(" +
-                "set(?:ting)?|chang(?:e|ing)|adjust(?:ing)?|switch(?:ing)?|bump(?:ing)?|" +
-                "rais(?:e|ing)|lower(?:ing)?|increas(?:e|ing)|decreas(?:e|ing)|drop(?:ping)?|" +
-                "dial(?:ing)?|put(?:ting)?|crank(?:ing)?|slow(?:ing)?|speed(?:ing)?|" +
-                "mph|miles?\\s+per\\s+hour|minute\\s+miles?|incline|grade|percent|" +
-                "stop(?:ping)?\\s+(?:the\\s+)?(?:treadmill|belt|workout|program)|" +
-                "paus(?:e|ing)|resum(?:e|ing)|skip(?:ping)?|extend(?:ing)?|" +
-                "start(?:ing)?\\s+(?:the\\s+)?(?:workout|program)|load(?:ing)?\\s+(?:the\\s+)?workout|" +
-                "clos(?:e|ing)\\s+(?:the\\s+)?mic(?:rophone)?|mut(?:e|ing)\\s+(?:the\\s+)?mic|" +
-                "stop(?:ping)?\\s+listening|going\\s+to\\s+sleep" +
-                ")\\b",
+            "(?:" +
+                "(?<!\\btry\\s)(?<!\\bconsider\\s)(?<!\\brecommend\\s)(?<!\\bsuggest\\s)(?<!\\bavoid\\s)" +
+                "\\b(?:setting|changing|adjusting|switching|bumping|raising|lowering|increasing|" +
+                "decreasing|dropping|dialing|putting|cranking|slowing|speeding|stopping|pausing|" +
+                "resuming|skipping|extending|starting|loading|closing|muting)\\b" +
+                "|\\bi(?:'ve|\\s+have|'ll|\\s+will)\\s+(?:set|chang(?:ed|e)|adjust(?:ed|)|switch(?:ed|)|" +
+                "bump(?:ed|)|rais(?:ed|e)|lower(?:ed|)|increas(?:ed|e)|decreas(?:ed|e)|drop(?:ped|)|" +
+                "dial(?:ed|)|put|crank(?:ed|)|slow(?:ed|)|speed(?:ed|)|stop(?:ped|)|paus(?:ed|e)|" +
+                "resum(?:ed|e)|skip(?:ped|)|extend(?:ed|)|start(?:ed|)|load(?:ed|)|clos(?:ed|e)|mut(?:ed|e))\\b" +
+                "|\\b(?:speed|pace|incline|grade|treadmill|belt|program|workout|mic|microphone)\\s+" +
+                "(?:is\\s+now|has\\s+been\\s+(?:set|changed|adjusted|raised|lowered|stopped|paused|" +
+                "resumed|started|loaded|closed|muted)|set\\s+to|changed\\s+to|adjusted\\s+to|" +
+                "paused|stopped|resumed|closed|muted)\\b" +
+                "|\\bgoing\\s+to\\s+sleep\\b" +
+                ")",
             RegexOption.IGNORE_CASE,
         )
 
@@ -145,6 +150,8 @@ class GeminiLiveClient(
     private var turnCloseMicRequested = false
     @Volatile
     private var firstTurnOriginStopEpoch: Long? = initialStopEpoch
+    @Volatile
+    private var turnStartStopEpoch: Long? = null
 
     // Timing instrumentation
     private var lastAudioSentMs = 0L
@@ -441,6 +448,7 @@ class GeminiLiveClient(
             turnToolCalls.clear()
             turnGenerateWorkoutFailed = false
             turnCloseMicRequested = false
+            turnStartStopEpoch = null
             lastTurnSentMs = 0L
             turnTimestampLockedToText = false
             turnCompleteJob?.cancel()
@@ -533,6 +541,9 @@ class GeminiLiveClient(
                         }
                     }
                 }
+                if (isV31) {
+                    putJsonObject("output_audio_transcription") {}
+                }
                 putJsonObject("realtime_input_config") {
                     putJsonObject("automatic_activity_detection") {
                         put("end_of_speech_sensitivity", "END_SENSITIVITY_HIGH")
@@ -591,7 +602,10 @@ class GeminiLiveClient(
 
             val speechState = (serverContent["speechState"] ?: serverContent["speech_state"])
                 ?.jsonPrimitive?.contentOrNull
-            if (speechState == "SPEECH") markTurnInProgress()
+            if (speechState == "SPEECH") {
+                if (turnStartStopEpoch == null) turnStartStopEpoch = receivedStopEpoch
+                markTurnInProgress()
+            }
 
             // Interrupted
             if (serverContent["interrupted"]?.jsonPrimitive?.booleanOrNull == true) {
@@ -607,16 +621,18 @@ class GeminiLiveClient(
                 turnToolCalls.clear()
                 turnGenerateWorkoutFailed = false
                 turnCloseMicRequested = false
+                turnStartStopEpoch = null
                 turnCompleteJob?.cancel()
                 turnCompleteJob = null
                 callbacks.onInterrupted()
                 return
             }
 
-            // Output audio transcription (streamed alongside AUDIO-only responses in gemini-4-live)
+            // Output audio transcription (streamed alongside AUDIO-only responses on modern Live)
             val outputTranscription = (serverContent["outputTranscription"] ?: serverContent["output_transcription"])?.jsonObject
             val outTransText = outputTranscription?.get("text")?.jsonPrimitive?.contentOrNull
             if (!outTransText.isNullOrEmpty()) {
+                if (turnStartStopEpoch == null) turnStartStopEpoch = receivedStopEpoch
                 turnOutputTranscriptionParts.add(outTransText)
             }
 
@@ -640,7 +656,9 @@ class GeminiLiveClient(
                 audioChunkCount = 0
                 turnTimestampLockedToText = false
                 val originEpoch = firstTurnOriginStopEpoch
-                val originStale = originEpoch != null && stopFence.isStale(originEpoch)
+                val turnEpoch = turnStartStopEpoch
+                val originStale = (originEpoch != null && stopFence.isStale(originEpoch)) ||
+                    (turnEpoch != null && stopFence.isStale(turnEpoch))
                 val fallbackNarration = when {
                     textJoined.isNotEmpty() -> textJoined
                     transcriptionJoined.isNotEmpty() &&
@@ -657,6 +675,7 @@ class GeminiLiveClient(
                 turnGenerateWorkoutFailed = false
                 turnCloseMicRequested = false
                 firstTurnOriginStopEpoch = null
+                turnStartStopEpoch = null
 
                 completeTurnAndTakePendingState()?.let { pending ->
                     debugLog("Sending deferred state update after turn complete")
@@ -679,6 +698,7 @@ class GeminiLiveClient(
             val modelTurn = (serverContent["modelTurn"] ?: serverContent["model_turn"])?.jsonObject
             val parts = modelTurn?.get("parts")?.jsonArray
             if (parts != null) {
+                if (turnStartStopEpoch == null) turnStartStopEpoch = receivedStopEpoch
                 markTurnInProgress()
                 callbacks.onServerResponse()
                 for (part in parts) {
@@ -749,17 +769,20 @@ class GeminiLiveClient(
                     null
                 }
                 val emergencyStops = parsedCalls.filter { it.name == "stop_treadmill" }
+                val closeMicSiblings = parsedCalls.filter { it.name == "close_mic" }
+                val nonStopQueuedCalls = parsedCalls.filter { it.name != "stop_treadmill" && it.name != "close_mic" }
                 val queuedCalls = parsedCalls.filter { it.name != "stop_treadmill" }
 
                 if (emergencyStops.isNotEmpty()) {
                     // Safety priority: trip shared stopFence immediately, clear pending narration
-                    // fallback text, refuse all non-stop sibling calls in this same frame right
-                    // away (preserving exact call id), and execute stop_treadmill immediately.
+                    // fallback text, refuse all motion/non-stop sibling calls in this same frame
+                    // right away (preserving exact call id), and execute stop_treadmill immediately
+                    // (followed by any same-frame close_mic once emergency stop finishes).
                     val newEpoch = stopFence.trip()
                     onEmergencyStop()
                     turnTextParts.clear()
                     turnOutputTranscriptionParts.clear()
-                    for (sibling in queuedCalls) {
+                    for (sibling in nonStopQueuedCalls) {
                         turnToolCalls.add(sibling.name)
                         debugLog("toolCall refused (same-frame stop_treadmill): ${sibling.name} id=${sibling.id}")
                         sendToolResponse(
@@ -769,13 +792,16 @@ class GeminiLiveClient(
                         )
                     }
                     val stopBatch = PendingToolBatch(
-                        calls = emergencyStops,
+                        calls = emergencyStops + closeMicSiblings,
                         context = context,
                         fallbackText = null,
                         stopEpoch = newEpoch,
                         isEmergencyStop = true,
                     )
-                    scope?.launch {
+                    // Launch with NonCancellable so concurrent close_mic / disconnect / onPause
+                    // scope cancellation can never drop or abort an emergency stop_treadmill,
+                    // while staying dispatched off the OkHttp reader thread.
+                    scope?.launch(NonCancellable) {
                         try {
                             executeToolBatch(stopBatch)
                         } catch (e: CancellationException) {
@@ -845,7 +871,15 @@ class GeminiLiveClient(
                     stopFence.trip()
                 }
                 debugLog("toolCall: ${call.name}(${call.args}) id=${call.id}")
-                val result = functionBridge.execute(call.name, call.args, batch.context)
+                val result = if (call.name == "stop_treadmill") {
+                    // Never allow close_mic / disconnect / onPause scope cancellation to abort an
+                    // in-flight emergency stop_treadmill request.
+                    withContext(NonCancellable) {
+                        functionBridge.execute(call.name, call.args, batch.context)
+                    }
+                } else {
+                    functionBridge.execute(call.name, call.args, batch.context)
+                }
                 if (call.name == "generate_workout") {
                     turnGenerateWorkoutFailed = isGenerateWorkoutFailure(result.response)
                 }
@@ -936,6 +970,7 @@ class GeminiLiveClient(
             }
         }
         val sentAt = elapsedRealtime()
+        if (turnStartStopEpoch == null) turnStartStopEpoch = stopFence.current()
         lastAudioSentMs = sentAt
         lastTurnSentMs = sentAt
         turnTimestampLockedToText = true

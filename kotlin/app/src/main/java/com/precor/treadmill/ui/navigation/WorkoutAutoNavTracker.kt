@@ -28,11 +28,16 @@ internal enum class WorkoutAutoNavAction {
  */
 internal class WorkoutAutoNavTracker {
     private var previous: WorkoutAutoNavSnapshot? = null
+    private var suppressedSessionEndAfterProgramStop: Boolean = false
 
     fun onSnapshotAction(snapshot: WorkoutAutoNavSnapshot, currentRoute: String): WorkoutAutoNavAction {
         val prev = previous
         previous = snapshot
         if (prev == null) return WorkoutAutoNavAction.NONE
+
+        if (snapshot.programRunning || (!prev.sessionActive && snapshot.sessionActive)) {
+            suppressedSessionEndAfterProgramStop = false
+        }
 
         val wasActive = prev.programRunning || prev.sessionActive
         val isActive = snapshot.programRunning || snapshot.sessionActive
@@ -54,11 +59,28 @@ internal class WorkoutAutoNavTracker {
 
         val programStopped = prev.programRunning && !snapshot.programRunning &&
             !snapshot.programPaused && !snapshot.programCompleted
+        if (programStopped) {
+            // If session.active is still true on this frame, suppress the trailing
+            // session.active: true->false edge so reopening Running in between cannot
+            // cause a second TO_LOBBY ejection.
+            if (snapshot.sessionActive) {
+                suppressedSessionEndAfterProgramStop = true
+            }
+            if (currentRoute == Routes.RUNNING) {
+                return WorkoutAutoNavAction.TO_LOBBY
+            }
+        }
+
         val manualSessionStopped = prev.sessionActive && !snapshot.sessionActive &&
             !snapshot.programRunning && !snapshot.programPaused && !snapshot.programCompleted
-
-        if (currentRoute == Routes.RUNNING && (programStopped || manualSessionStopped)) {
-            return WorkoutAutoNavAction.TO_LOBBY
+        if (manualSessionStopped) {
+            val suppressed = suppressedSessionEndAfterProgramStop
+            suppressedSessionEndAfterProgramStop = false
+            if (!suppressed && currentRoute == Routes.RUNNING) {
+                return WorkoutAutoNavAction.TO_LOBBY
+            }
+        } else if (!snapshot.sessionActive) {
+            suppressedSessionEndAfterProgramStop = false
         }
 
         return WorkoutAutoNavAction.NONE
@@ -69,5 +91,6 @@ internal class WorkoutAutoNavTracker {
 
     fun reset() {
         previous = null
+        suppressedSessionEndAfterProgramStop = false
     }
 }

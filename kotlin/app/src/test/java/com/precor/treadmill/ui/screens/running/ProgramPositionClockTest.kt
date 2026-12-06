@@ -433,8 +433,8 @@ class ProgramPositionClockTest {
             "src/main/java/com/precor/treadmill/ui/screens/running/MetricsRow.kt",
         ).readText()
         assertTrue(
-            "MetricsRow HeartRateMetric must only run hrPulse infinite transition when bpm > 0",
-            metricsRowSource.contains("val pulseScale = if (bpm > 0) {\n        val pulseDurationMs = max(400, (60_000 / bpm))\n        val infiniteTransition = rememberInfiniteTransition(label = \"hrPulse\")"),
+            "MetricsRow HeartRateMetric must only run hrPulse infinite transition when bpm > 0 && advancing",
+            metricsRowSource.contains("val pulseScale = if (bpm > 0 && advancing) {\n        val pulseDurationMs = max(400, (60_000 / bpm))\n        val infiniteTransition = rememberInfiniteTransition(label = \"hrPulse\")"),
         )
     }
 }

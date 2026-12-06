@@ -866,7 +866,7 @@ INTENT_TOOL_SCHEMA = json.dumps(
         {"name": "set_incline", "args": {"incline": "number 0-15 (0.5 steps)"}},
         {"name": "generate_workout", "args": {"description": "string"}},
         {"name": "start_workout", "args": {}},
-        {"name": "stop_treadmill", "args": {}},
+        {"name": "stop_treadmill", "args": {"reset": "optional boolean"}},
         {"name": "pause", "args": {}},
         {"name": "resume", "args": {}},
         {"name": "skip_interval", "args": {}},

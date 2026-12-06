@@ -4,6 +4,7 @@ import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFact
 import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.di.AppJson
 import com.precor.treadmill.voice.FunctionBridge
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -798,22 +799,21 @@ class DirectGeminiCoachTest {
     }
 
     @Test
-    fun `resumable stop pauses running program by default and fail-safes to stopProgram on reset or pause failure`() = runBlocking {
-        // 1. Running program + reset omitted -> pauses so user can resume, trips StopFence, never calls stopProgram
+    fun `resumable stop pauses running program via local state without REST getProgram and fail-safes non-cancellably to stopProgram`() = runBlocking {
+        // 1. Running unpaused program + reset omitted -> pauses on STOP_LANE without EVER calling REST getProgram()
         var pauseCalls = 0
         var stopCalls = 0
         var stopTrips = 0
         var pauseShouldSucceed = true
         var pauseShouldThrow = false
-        var currentProgram: com.precor.treadmill.data.remote.models.ProgramMessage? =
-            com.precor.treadmill.data.remote.models.ProgramMessage(running = true, paused = false)
+        var localRunningUnpaused = true
 
         val fakeApi = java.lang.reflect.Proxy.newProxyInstance(
             TreadmillApi::class.java.classLoader,
             arrayOf(TreadmillApi::class.java),
         ) { _, method, _ ->
             when (method.name) {
-                "getProgram" -> currentProgram ?: error("network error")
+                "getProgram" -> throw AssertionError("handleStop must NEVER await REST_BASE_URL getProgram()")
                 "pauseProgram" -> {
                     pauseCalls++
                     if (pauseShouldThrow) throw java.io.IOException("pause failed")
@@ -830,7 +830,11 @@ class DirectGeminiCoachTest {
             }
         } as TreadmillApi
 
-        val executor = TreadmillToolExecutor(api = fakeApi, onStopTripped = { stopTrips++ })
+        val executor = TreadmillToolExecutor(
+            api = fakeApi,
+            onStopTripped = { stopTrips++ },
+            isProgramRunningUnpaused = { localRunningUnpaused },
+        )
         val pausedStop = executor.executeTyped("stop_treadmill", emptyMap())
         assertTrue(pausedStop.succeeded)
         assertTrue("Should confirm resumable pause: ${pausedStop.message}", "resume" in pausedStop.message.lowercase())
@@ -845,7 +849,7 @@ class DirectGeminiCoachTest {
         assertEquals(1, pauseCalls)
         assertEquals(1, stopCalls)
 
-        // 3. Fail-safe: pauseProgram returns paused=false -> immediately falls through to stopProgram
+        // 3. Fail-safe: pauseProgram returns paused=false (e.g. concurrent toggle race) -> immediately falls through to stopProgram
         pauseShouldSucceed = false
         val failedPauseStop = executor.executeTyped("stop_treadmill", emptyMap())
         assertTrue(failedPauseStop.succeeded)
@@ -861,14 +865,51 @@ class DirectGeminiCoachTest {
         assertEquals(3, pauseCalls)
         assertEquals(3, stopCalls)
 
-        // 5. Fail-safe: getProgram fails (current == null) -> immediately calls stopProgram
+        // 5. Fail-safe: local state says not running-unpaused -> skips pauseProgram and calls stopProgram directly
         pauseShouldThrow = false
         pauseShouldSucceed = true
-        currentProgram = null
-        val nullProgStop = executor.executeTyped("stop_treadmill", emptyMap())
-        assertTrue(nullProgStop.succeeded)
+        localRunningUnpaused = false
+        val idleStop = executor.executeTyped("stop_treadmill", emptyMap())
+        assertTrue(idleStop.succeeded)
         assertEquals(5, stopTrips)
+        assertEquals(3, pauseCalls)
         assertEquals(4, stopCalls)
+
+        // 6. NonCancellable guarantee: caller job cancellation mid-stop still completes stopProgram fallback
+        val stopCompletedAfterCancel = java.util.concurrent.CountDownLatch(1)
+        val pauseEntered = java.util.concurrent.CountDownLatch(1)
+        val releasePause = java.util.concurrent.CountDownLatch(1)
+        val cancelApi = java.lang.reflect.Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "pauseProgram" -> {
+                    pauseEntered.countDown()
+                    releasePause.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    throw java.io.IOException("pause failed mid-cancel")
+                }
+                "stopProgram" -> {
+                    stopCompletedAfterCancel.countDown()
+                    com.precor.treadmill.data.remote.models.ProgramMessage(running = false, paused = false)
+                }
+                else -> null
+            }
+        } as TreadmillApi
+        val cancelExecutor = TreadmillToolExecutor(
+            api = cancelApi,
+            isProgramRunningUnpaused = { true },
+        )
+        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            cancelExecutor.executeTyped("stop_treadmill", emptyMap())
+        }
+        assertTrue(pauseEntered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        job.cancel()
+        releasePause.countDown()
+        assertTrue(
+            "handleStop fallback stopProgram must execute even if caller coroutine was cancelled",
+            stopCompletedAfterCancel.await(2, java.util.concurrent.TimeUnit.SECONDS),
+        )
 
         // Verify strict duration budget in PROGRAM_GENERATION_SYSTEM_PROMPT & reset parameter in VoiceTools
         assertTrue(

@@ -909,6 +909,16 @@ async def _apply_stop():
 
 async def _apply_pause_toggle():
     """Shared pause/resume toggle logic. Returns 'paused' or 'resumed'."""
+    if sess.prog.running and not sess.prog.paused:
+        # Belt safety: zero belt hardware speed BEFORE any WS broadcast inside toggle_pause()
+        # so slow WS clients can never delay stopping the belt.
+        state["_paused_speed"] = state["emu_speed"]
+        state["emu_speed"] = 0
+        await _hw_set_speed(0)
+        sess.pause()
+        await sess.prog.toggle_pause()
+        await broadcast_status()
+        return "paused"
     await sess.prog.toggle_pause()
     if sess.prog.paused:
         sess.pause()
@@ -1898,11 +1908,13 @@ async def _exec_fn(name, args):
     elif name == "stop_treadmill":
         reset = args.get("reset") is True
         if not reset and sess.prog.running and not sess.prog.paused:
+            pause_ok = False
             try:
                 await _apply_pause_toggle()
+                pause_ok = True
             except Exception:
-                pass
-            if sess.prog.paused:
+                pause_ok = False
+            if pause_ok and sess.prog.paused:
                 return "Treadmill stopped — paused so you can resume"
         await _apply_stop()
         return "Treadmill stopped"

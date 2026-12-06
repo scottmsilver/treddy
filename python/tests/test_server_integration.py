@@ -401,6 +401,33 @@ class TestExecFn:
         assert server.sess.prog.paused is False
 
     @pytest.mark.asyncio
+    async def test_exec_stop_falls_back_to_hard_stop_when_pause_toggle_raises_after_pausing(self, test_app):
+        _, server, mock = test_app
+        server.sess.prog.load(
+            {"name": "Climb", "intervals": [{"name": "A", "duration": 600, "speed": 5.0, "incline": 2}]}
+        )
+        server.sess.prog.running = True
+        server.sess.prog.paused = False
+        server.state["emu_speed"] = 60
+
+        async def broken_pause_toggle():
+            # Simulates toggle_pause() setting paused=True before failing to stop hardware
+            server.sess.prog.paused = True
+            raise RuntimeError("hardware bus glitch")
+
+        orig_pause = server._apply_pause_toggle
+        server._apply_pause_toggle = broken_pause_toggle
+        try:
+            result = await server._exec_fn("stop_treadmill", {})
+        finally:
+            server._apply_pause_toggle = orig_pause
+
+        assert result == "Treadmill stopped"
+        assert server.state["emu_speed"] == 0
+        assert server.sess.prog.running is False
+        mock.set_speed.assert_called_with(0)
+
+    @pytest.mark.asyncio
     async def test_exec_pause_no_program(self, test_app):
         _, server, _ = test_app
         result = await server._exec_fn("pause_program", {})

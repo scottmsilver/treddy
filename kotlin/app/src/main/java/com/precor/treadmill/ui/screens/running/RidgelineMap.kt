@@ -768,7 +768,8 @@ private fun DrawScope.drawRidgeline(
     val stripX = W - MINIMAP_RIGHT_MARGIN_DP * dp - stripW / 2f
     val mapW = ridgelineMapWidth(W, dp)   // drawable width for the switchback path
 
-    val (topY, botY) = ridgelineDrawableVerticalBounds(H, dp)
+    val topY = ridgelineDrawableTopY(H)
+    val botY = ridgelineDrawableBotY(H, dp)
 
     val totalVert = route.vertAt(route.total)
     val hasMini = route.total > POS_WINDOW * 1.12

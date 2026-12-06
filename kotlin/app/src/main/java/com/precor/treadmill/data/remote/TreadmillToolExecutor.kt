@@ -5,6 +5,8 @@ import com.precor.treadmill.data.remote.models.InclineRequest
 import com.precor.treadmill.data.remote.models.Program
 import com.precor.treadmill.data.remote.models.SpeedRequest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -35,6 +37,8 @@ class TreadmillToolExecutor(
     private val onStopTripped: () -> Unit = {},
     private val onCloseMic: () -> Unit = {},
     private val onWorkoutGenerated: (source: String, elapsedMs: Long) -> Unit = { _, _ -> },
+    /** Live `/ws` state supplier so emergency stop never awaits REST_BASE_URL `getProgram()`. */
+    private val isProgramRunningUnpaused: (() -> Boolean)? = null,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     companion object {
@@ -122,22 +126,25 @@ class TreadmillToolExecutor(
         val reset = args["reset"]?.let { el ->
             el is JsonPrimitive && !el.isString && el.booleanOrNull == true
         } == true
-        if (!reset) {
-            val current = runCatching { api.getProgram() }.getOrNull()
-            if (current?.running == true && !current.paused) {
+        // Execute exclusively on STOP_LANE inside NonCancellable (never touching REST_BASE_URL
+        // getProgram()), so slow REST calls can never head-of-line block emergency stop and
+        // caller/scope cancellation can never prevent the belt from stopping.
+        return withContext(NonCancellable) {
+            if (!reset && isProgramRunningUnpaused?.invoke() == true) {
                 val pausedRes = runCatching { api.pauseProgram() }.getOrNull()
                 if (pausedRes != null && pausedRes.error.isNullOrBlank() && pausedRes.paused) {
-                    return ToolExecutionResult(
+                    return@withContext ToolExecutionResult(
                         "Treadmill stopped — paused so you can resume",
                         succeeded = true,
                     )
                 }
             }
+            // Fail-safe guarantee: if reset=true, state unknown/not running-unpaused, or pauseProgram()
+            // threw / did not confirm paused=true (including concurrent pause toggle races),
+            // IMMEDIATELY call api.stopProgram() on STOP_LANE so belt stops to 0.0 mph.
+            api.stopProgram()
+            ToolExecutionResult("Treadmill stopped", succeeded = true)
         }
-        // Fail-safe guarantee: if reset=true, current==null, !current.running, or pauseProgram()
-        // threw / did not confirm paused=true, IMMEDIATELY call api.stopProgram() so belt stops to 0.0 mph.
-        api.stopProgram()
-        return ToolExecutionResult("Treadmill stopped", succeeded = true)
     }
 
     private suspend fun handlePause(): ToolExecutionResult {

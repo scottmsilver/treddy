@@ -40,7 +40,8 @@ class RidgelineScrollTest {
         assertFalse("60 min route must window", ridgelineFitsWhole(route))
         assertEquals(3000.0, ridgelineMaxCamLo(route), 1e-6)
 
-        val (topY, botY) = ridgelineDrawableVerticalBounds(canvasHeight = 800f, density = 2f)
+        val topY = ridgelineDrawableTopY(canvasHeight = 800f)
+        val botY = ridgelineDrawableBotY(canvasHeight = 800f, density = 2f)
         val drawableH = botY - topY
 
         // Drag DOWN by half the drawable height -> pulls +300s (half of 600s window) higher up the trail into view
@@ -88,7 +89,8 @@ class RidgelineScrollTest {
         val canvasH = 800f
         val density = 2f
         val mapW = ridgelineMapWidth(canvasW, density)
-        val (topY, botY) = ridgelineDrawableVerticalBounds(canvasH, density)
+        val topY = ridgelineDrawableTopY(canvasH)
+        val botY = ridgelineDrawableBotY(canvasH, density)
 
         assertFalse("Center trail tap must NOT be classified as minimap", isMinimapTouch(mapW * 0.5f, canvasW, density))
         assertTrue("Tap within 16dp left slop of minimap must hit minimap", isMinimapTouch(mapW - 8f * density, canvasW, density))
@@ -176,6 +178,17 @@ class RidgelineScrollTest {
             "RidgelineMap must keep only the advancing-gated marker-pulse infinite transition (zero scroll loops)",
             1,
             Regex("rememberInfiniteTransition\\(").findAll(mapSource).count(),
+        )
+        assertFalse(
+            "RidgelineMap draw path must use primitive topY/botY helpers without Pair allocation",
+            mapSource.contains("ridgelineDrawableVerticalBounds("),
+        )
+        val hudSource = File("src/main/java/com/precor/treadmill/ui/screens/running/RidgelineHud.kt").readText()
+        assertTrue(
+            "RidgelineHud must track dragCamLo and dragInspectPosSec synchronously across rapid touch events",
+            hudSource.contains("var dragCamLo = 0.0") &&
+                hudSource.contains("var dragInspectPosSec: Double? = null") &&
+                hudSource.contains("currentCamLo = dragCamLo"),
         )
     }
 }

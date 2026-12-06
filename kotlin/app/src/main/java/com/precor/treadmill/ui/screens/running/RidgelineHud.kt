@@ -372,6 +372,8 @@ fun RidgelineHud(
                     .fillMaxSize()
                     .pointerInput(route, hasRealIntervals, density) {
                         var dragOnMinimap = false
+                        var dragCamLo = 0.0
+                        var dragInspectPosSec: Double? = null
                         detectVerticalDragGestures(
                             onDragStart = { startOffset ->
                                 if (latestOverlayVisible || !hasRealIntervals) return@detectVerticalDragGestures
@@ -382,12 +384,16 @@ fun RidgelineHud(
                                     size.width.toFloat(),
                                     density.density,
                                 )
+                                dragCamLo = latestScrollState.manualCamLo
+                                    ?: computeTargetLo(route, latestMarkerDist)
+                                dragInspectPosSec = latestScrollState.inspectPosSec
                                 if (dragOnMinimap) {
-                                    val (topY, botY) = ridgelineDrawableVerticalBounds(
-                                        size.height.toFloat(),
-                                        density.density,
-                                    )
-                                    scrollState = scrubMinimapToY(startOffset.y, topY, botY, route)
+                                    val topY = ridgelineDrawableTopY(size.height.toFloat())
+                                    val botY = ridgelineDrawableBotY(size.height.toFloat(), density.density)
+                                    val next = scrubMinimapToY(startOffset.y, topY, botY, route)
+                                    dragCamLo = next.manualCamLo ?: dragCamLo
+                                    dragInspectPosSec = next.inspectPosSec
+                                    scrollState = next
                                     scrollInteractionToken++
                                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                 }
@@ -407,24 +413,23 @@ fun RidgelineHud(
                             onVerticalDrag = { change, dragAmount ->
                                 if (latestOverlayVisible || !hasRealIntervals) return@detectVerticalDragGestures
                                 change.consume()
-                                val (topY, botY) = ridgelineDrawableVerticalBounds(
-                                    size.height.toFloat(),
-                                    density.density,
-                                )
-                                scrollState = if (dragOnMinimap) {
+                                val topY = ridgelineDrawableTopY(size.height.toFloat())
+                                val botY = ridgelineDrawableBotY(size.height.toFloat(), density.density)
+                                val next = if (dragOnMinimap) {
                                     scrubMinimapToY(change.position.y, topY, botY, route)
                                 } else {
-                                    val curLo = latestScrollState.manualCamLo
-                                        ?: computeTargetLo(route, latestMarkerDist)
                                     panTrailByDeltaY(
-                                        currentCamLo = curLo,
-                                        currentInspectPosSec = latestScrollState.inspectPosSec,
+                                        currentCamLo = dragCamLo,
+                                        currentInspectPosSec = dragInspectPosSec,
                                         deltaY = dragAmount,
                                         topY = topY,
                                         botY = botY,
                                         route = route,
                                     )
                                 }
+                                dragCamLo = next.manualCamLo ?: dragCamLo
+                                dragInspectPosSec = next.inspectPosSec
+                                scrollState = next
                                 scrollInteractionToken++
                             },
                         )
@@ -434,10 +439,8 @@ fun RidgelineHud(
                             if (!overlayVisible && hasRealIntervals &&
                                 isMinimapTouch(offset.x, size.width.toFloat(), density.density)
                             ) {
-                                val (topY, botY) = ridgelineDrawableVerticalBounds(
-                                    size.height.toFloat(),
-                                    density.density,
-                                )
+                                val topY = ridgelineDrawableTopY(size.height.toFloat())
+                                val botY = ridgelineDrawableBotY(size.height.toFloat(), density.density)
                                 scrollState = scrubMinimapToY(offset.y, topY, botY, route)
                                 scrollInteractionToken++
                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)

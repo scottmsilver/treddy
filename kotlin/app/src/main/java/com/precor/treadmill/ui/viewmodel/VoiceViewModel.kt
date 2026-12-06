@@ -97,6 +97,7 @@ class VoiceViewModel(
             api = api,
             onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
             onStopTripped = { stopFence.trip() },
+            isProgramRunningUnpaused = { val c = _liveWorkoutContext.value; c.programRunning && !c.programPaused },
         )
     }
 
@@ -634,6 +635,7 @@ class VoiceViewModel(
                     logVoiceLatency(trace, event = "workout_ready")
                 }
             },
+            isProgramRunningUnpaused = { val c = _liveWorkoutContext.value; c.programRunning && !c.programPaused },
             clockMs = clockMs,
         )
     }

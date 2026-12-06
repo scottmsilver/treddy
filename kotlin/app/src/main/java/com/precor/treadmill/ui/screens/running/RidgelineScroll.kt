@@ -61,12 +61,12 @@ internal fun ridgelineWindowSpan(route: RidgelineRoute): Double =
 internal fun ridgelineMaxCamLo(route: RidgelineRoute): Double =
     if (ridgelineFitsWhole(route)) 0.0 else max(0.0, route.total - POS_WINDOW)
 
-/** Shared vertical drawable bounds `(topY, botY)` for Canvas rendering and touch hit-testing. */
-internal fun ridgelineDrawableVerticalBounds(canvasHeight: Float, density: Float): Pair<Float, Float> {
-    val topY = 74f / 800f * canvasHeight
-    val botY = canvasHeight - 50f * density
-    return topY to botY
-}
+/** Primitive vertical drawable top bound (zero-alloc for 60 fps draw path). */
+internal fun ridgelineDrawableTopY(canvasHeight: Float): Float = 74f / 800f * canvasHeight
+
+/** Primitive vertical drawable bottom bound (zero-alloc for 60 fps draw path). */
+internal fun ridgelineDrawableBotY(canvasHeight: Float, density: Float): Float =
+    canvasHeight - 50f * density
 
 /** Left X threshold (px) for the right-side minimap touch hit zone (includes generous thumb slop). */
 internal fun minimapTouchLeftX(canvasWidth: Float, density: Float): Float =

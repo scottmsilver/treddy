@@ -159,6 +159,22 @@ internal class WakeWordActivationPolicy(
         resetStreak()
     }
 
+    /**
+     * Re-arms wake detection after a borderline Stage 1 spike is rejected by Stage 2 STT
+     * verification, applying a brief cooldown so the same acoustic burst cannot re-trigger
+     * without imposing the full 3 s failed-activation backoff.
+     */
+    @Synchronized
+    fun onStage2Rejected(
+        nowMs: Long,
+        cooldownMs: Long = com.precor.treadmill.voice.WakeWordSecondStageVerifier.REJECT_COOLDOWN_MS,
+    ) {
+        waitingForListeningRestart = false
+        suppressUntilMs = maxOf(suppressUntilMs, nowMs + cooldownMs)
+        seenQuietBaseline = false
+        resetStreak()
+    }
+
     @Synchronized
     fun onListeningStarted(nowMs: Long) {
         listening = true

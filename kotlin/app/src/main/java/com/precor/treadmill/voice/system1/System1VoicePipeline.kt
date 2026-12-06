@@ -47,7 +47,12 @@ internal class System1UtteranceEngine(
     private val onPrewarmSystem2: () -> Unit = {},
 ) {
     companion object {
-        const val POST_WAKE_NO_SPEECH_TIMEOUT_MS = 1_200L
+        /**
+         * Comfortable 3.5 s post-wake breathing/thinking window while the local LISTENING orb
+         * is lit waiting for Silero VAD speech onset. On timeout with zero speech, dismisses back
+         * to IDLE instead of escalating silence to Gemini Live.
+         */
+        const val POST_WAKE_NO_SPEECH_TIMEOUT_MS = 3_500L
         /**
          * Blanks Silero VAD for 260 ms right after wake ack earcon (covers 128 ms AudioCapture
          * chunk-end timestamp + 70 ms tone at volume 85 + speaker reverb tail) while still
@@ -214,14 +219,15 @@ internal class System1UtteranceEngine(
     fun checkPostWakeTimeout(nowMs: Long): System1PipelineResult? {
         if (!postWakeActive || capturingSpeech) return null
         if (nowMs - postWakeStartedMs < postWakeNoSpeechTimeoutMs) return null
-        val buffered = utterancePcm.drainAll()
         val stopGen = utteranceStopGeneration
         reset()
+        // Zero speech onset during the 3.5 s post-wake window -> dismiss cleanly back to IDLE
+        // without opening Gemini Live (eliminates unsolicited 40 s sessions after silent false wakes).
         return System1PipelineResult(
-            decision = System1Decision.EscalateToSystem2("post_wake_silence_timeout"),
+            decision = System1Decision.DismissSession("post_wake_silence_timeout"),
             transcript = "",
             postWakeWord = true,
-            utterancePcmChunks = buffered,
+            utterancePcmChunks = emptyList(),
             stopGeneration = stopGen,
             endedAtMs = nowMs,
         )
@@ -484,6 +490,15 @@ class System1VoicePipeline private constructor(
     }
 
     val isRouterAvailable: Boolean get() = router?.isAvailable == true
+
+    /**
+     * Thread-safe one-shot STT decode on a fresh temporary `OnlineStream` (used by Stage 2
+     * wake-word verification without disturbing the live streaming utterance engine).
+     */
+    fun transcribeOneShot(chunks: List<ByteArray>): String {
+        if (closed.get()) return ""
+        return stt.transcribeOneShot(chunks)
+    }
 
     private val queue = ArrayBlockingQueue<WorkerItem>(MAX_QUEUED_CHUNKS)
     private val queueLock = Any()

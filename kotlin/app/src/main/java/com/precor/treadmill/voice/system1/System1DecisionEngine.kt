@@ -19,8 +19,8 @@ sealed interface System1Decision {
     /** Ignore room/TV chatter or non-command speech (fail-closed in hands-free workout mode). */
     data class Ignore(val reason: String) : System1Decision
 
-    /** Immediately dismiss/close the active voice session ("stop listening", "never mind"). */
-    data object DismissSession : System1Decision
+    /** Immediately dismiss/close the active voice session ("stop listening", "never mind", or silent timeout). */
+    data class DismissSession(val reason: String = "user_dismiss") : System1Decision
 
     /** Execute a direct treadmill action locally in < 250 ms without opening Gemini. */
     data class ExecuteLocal(
@@ -121,7 +121,7 @@ object System1DecisionEngine {
 
         // 1. Explicit dismiss phrases always close a post-wake session cleanly (zero Gemini cost / 0s wait).
         if (context.postWakeWord && System1Tokenizer.isDismissPhrase(trimmed)) {
-            return System1Decision.DismissSession
+            return System1Decision.DismissSession("user_dismiss")
         }
 
         // 1b. Defense-in-depth: never directly actuate the belt on explicitly negated phrasing.

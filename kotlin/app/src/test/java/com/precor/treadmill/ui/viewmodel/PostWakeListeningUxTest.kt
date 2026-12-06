@@ -149,12 +149,27 @@ class PostWakeListeningUxTest {
             System1UtteranceEngine.POST_WAKE_EARCON_BLANK_MS >= 260L &&
                 LocalVoiceFeedback.EARCON_DURATION_MS + 128L < System1UtteranceEngine.POST_WAKE_EARCON_BLANK_MS,
         )
-        assertEquals(1_200L, System1UtteranceEngine.POST_WAKE_NO_SPEECH_TIMEOUT_MS)
+        assertEquals(3_500L, System1UtteranceEngine.POST_WAKE_NO_SPEECH_TIMEOUT_MS)
 
         val activity = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
         assertTrue(
             "MainActivity must enter post-wake LISTENING before starting System 1 post-wake capture",
             activity.indexOf("voiceViewModel.enterPostWakeListening()") in 0 until activity.indexOf("activeSys1.beginPostWakeCapture("),
+        )
+        assertTrue(
+            "MainActivity must handle DismissSession silently on post_wake_silence_timeout without chiming",
+            activity.contains("if (decision.reason != \"post_wake_silence_timeout\")"),
+        )
+        assertTrue(
+            "MainActivity must bypass Stage 2 at >= 0.96 and verify borderline spikes with WakeWordSecondStageVerifier",
+            activity.contains("WakeWordSecondStageVerifier.BYPASS_SCORE_THRESHOLD") &&
+                activity.contains("WakeWordSecondStageVerifier.verify(") &&
+                activity.contains("WAKE_WORD_STAGE2_REJECTED"),
+        )
+        assertTrue(
+            "MainActivity must guard against overlapping Stage 2 verifications and check StopFence before lighting orb",
+            activity.contains("if (wakeWordStage2InFlight) return@collect") &&
+                activity.contains("stopFence.isStale(wakeStopGen)"),
         )
         assertTrue(
             "MainActivity must preserve audio tap during local post-wake LISTENING state",

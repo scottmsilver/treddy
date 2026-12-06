@@ -77,6 +77,13 @@ internal class PreRollAudioBuffer(
         return (if (queue.size <= count) queue.toList() else queue.toList().takeLast(count)).map { it.bytes }
     }
 
+    /**
+     * Non-destructively returns the most recent [maxChunks] chunks in chronological order without
+     * modifying the buffer (used by Stage 2 wake verification so pre-roll audio stays intact if accepted).
+     */
+    @Synchronized
+    fun peekRecent(maxChunks: Int): List<ByteArray> = snapshotRecent(maxChunks)
+
     @Synchronized
     fun clear() {
         queue.clear()

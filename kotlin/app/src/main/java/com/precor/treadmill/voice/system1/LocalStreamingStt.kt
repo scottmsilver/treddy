@@ -18,15 +18,22 @@ interface StreamingSttEngine : AutoCloseable {
     fun acceptPcm16(pcmBytes: ByteArray, length: Int = pcmBytes.size): String
     fun finishUtterance(): String
     fun reset()
+    /**
+     * Thread-safe one-shot transcription on a fresh temporary stream without touching the live
+     * streaming utterance state (used by Stage 2 wake-word verification).
+     */
+    fun transcribeOneShot(chunks: List<ByteArray>): String = ""
 }
 
 /**
  * Internal recognizer backend seam so the stream lifecycle (warm reuse after clean flush vs.
- * fresh stream recreation on mid-utterance abort/StopFence) is 100% JVM unit-testable.
+ * fresh stream recreation on mid-utterance abort/StopFence, plus thread-safe one-shot decode)
+ * is 100% JVM unit-testable.
  */
 internal interface SherpaStreamBackend<S> {
     fun createStream(): S
     fun acceptWaveform(stream: S, samples: FloatArray, sampleRate: Int)
+    fun inputFinished(stream: S) {}
     fun isReady(stream: S): Boolean
     fun decode(stream: S)
     fun getResultText(stream: S): String
@@ -45,27 +52,39 @@ internal class ManagedSherpaStreamingStt<S>(
         // recognizer.reset(stream) leaves ZERO undecoded tail audio while preserving warm encoder
         // context for the next completed utterance.
         internal const val TAIL_SILENCE_SAMPLES = SAMPLE_RATE / 2
+        // Stage 2 one-shot decode constants (empirically calibrated on zipformer-en-20M):
+        // trailing 0.77 s warmup + 0.20 s gap -> reset -> full buffer + 0.40 s tail + inputFinished.
+        internal const val ONE_SHOT_WARMUP_SAMPLES = 12_320 // ~0.77 s
+        internal const val ONE_SHOT_GAP_SAMPLES = 3_200     // 0.20 s
+        internal const val ONE_SHOT_TAIL_SAMPLES = 6_400    // 0.40 s
     }
 
     override val isAvailable: Boolean = true
+    private val recognizerLock = Any()
+    @Volatile
+    private var closed = false
     private var stream: S? = backend.createStream()
     private var hasUndecodedAudio = false
     private val tailSilence = FloatArray(TAIL_SILENCE_SAMPLES)
+    private val oneShotGap = FloatArray(ONE_SHOT_GAP_SAMPLES)
+    private val oneShotTail = FloatArray(ONE_SHOT_TAIL_SAMPLES)
 
     init {
         // Warm encoder left-context buffers once on init thread so even utterance #1 decodes cleanly.
-        runCatching {
-            val activeStream = stream ?: return@runCatching
-            val warmup = FloatArray(SAMPLE_RATE) // 1.0 s quiet baseline
-            backend.acceptWaveform(activeStream, warmup, SAMPLE_RATE)
-            while (backend.isReady(activeStream)) {
-                backend.decode(activeStream)
+        synchronized(recognizerLock) {
+            runCatching {
+                val activeStream = stream ?: return@runCatching
+                val warmup = FloatArray(SAMPLE_RATE) // 1.0 s quiet baseline
+                backend.acceptWaveform(activeStream, warmup, SAMPLE_RATE)
+                while (backend.isReady(activeStream)) {
+                    backend.decode(activeStream)
+                }
+                backend.reset(activeStream)
             }
-            backend.reset(activeStream)
         }
     }
 
-    private fun recreateStream(): S {
+    private fun recreateStreamLocked(): S {
         stream?.let { old -> runCatching { backend.releaseStream(old) } }
         val fresh = backend.createStream()
         stream = fresh
@@ -74,19 +93,125 @@ internal class ManagedSherpaStreamingStt<S>(
     }
 
     override fun beginUtterance() {
-        val activeStream = if (hasUndecodedAudio || stream == null) {
-            recreateStream()
-        } else {
-            stream!!
+        synchronized(recognizerLock) {
+            if (closed) return
+            val activeStream = if (hasUndecodedAudio || stream == null) {
+                recreateStreamLocked()
+            } else {
+                stream!!
+            }
+            backend.reset(activeStream)
         }
-        backend.reset(activeStream)
     }
 
     override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String {
-        val activeStream = stream ?: recreateStream()
         val sampleCount = minOf(length, pcmBytes.size) / 2
-        if (sampleCount <= 0) return backend.getResultText(activeStream).trim()
+        val samples = if (sampleCount > 0) pcm16ToFloatArray(pcmBytes, sampleCount) else null
+        synchronized(recognizerLock) {
+            if (closed) return ""
+            val activeStream = stream ?: recreateStreamLocked()
+            if (samples == null) return backend.getResultText(activeStream).trim()
+            hasUndecodedAudio = true
+            backend.acceptWaveform(activeStream, samples, SAMPLE_RATE)
+            while (backend.isReady(activeStream)) {
+                backend.decode(activeStream)
+            }
+            return backend.getResultText(activeStream).trim()
+        }
+    }
 
+    override fun finishUtterance(): String {
+        synchronized(recognizerLock) {
+            if (closed) return ""
+            val activeStream = stream ?: return ""
+            var drainedCleanly = false
+            return try {
+                backend.acceptWaveform(activeStream, tailSilence, SAMPLE_RATE)
+                while (backend.isReady(activeStream)) {
+                    backend.decode(activeStream)
+                }
+                val text = backend.getResultText(activeStream).trim()
+                drainedCleanly = true
+                text
+            } finally {
+                if (drainedCleanly) {
+                    val resetOk = runCatching { backend.reset(activeStream) }.isSuccess
+                    if (resetOk) {
+                        hasUndecodedAudio = false
+                    } else {
+                        runCatching { recreateStreamLocked() }
+                    }
+                } else {
+                    // Failed mid-drain: drop stream and create a clean one so zero stale audio leaks.
+                    runCatching { recreateStreamLocked() }
+                }
+            }
+        }
+    }
+
+    override fun reset() {
+        synchronized(recognizerLock) {
+            if (closed) return
+            if (hasUndecodedAudio) {
+                // Mid-utterance cancel / StopFence: sherpa-onnx recognizer.reset(stream) does not purge
+                // queued undecoded feature frames in OnlineStream, so release and allocate a fresh stream
+                // to guarantee 0% cross-utterance audio leakage.
+                runCatching { recreateStreamLocked() }
+            } else {
+                stream?.let { activeStream ->
+                    runCatching { backend.reset(activeStream) }
+                }
+            }
+        }
+    }
+
+    override fun transcribeOneShot(chunks: List<ByteArray>): String {
+        if (closed || chunks.isEmpty()) return ""
+        val totalSamples = chunks.sumOf { it.size / 2 }
+        if (totalSamples <= 0) return ""
+        val samples = FloatArray(totalSamples)
+        var outPos = 0
+        for (chunk in chunks) {
+            val count = chunk.size / 2
+            var bytePos = 0
+            for (i in 0 until count) {
+                val lo = chunk[bytePos].toInt() and 0xFF
+                val hi = chunk[bytePos + 1].toInt()
+                val s = ((hi shl 8) or lo).toShort()
+                samples[outPos++] = s.toFloat() / 32768.0f
+                bytePos += 2
+            }
+        }
+        val warmStart = (samples.size - ONE_SHOT_WARMUP_SAMPLES).coerceAtLeast(0)
+        val warmSlice = if (warmStart == 0) samples else samples.copyOfRange(warmStart, samples.size)
+
+        synchronized(recognizerLock) {
+            if (closed) return ""
+            val tempStream = backend.createStream()
+            return try {
+                // Fast warm pass on trailing ~0.77 s so Zipformer-20M's causal left-context is warm
+                // and does not clip the opening "Hey..." syllable on the full decode pass.
+                backend.acceptWaveform(tempStream, warmSlice, SAMPLE_RATE)
+                backend.acceptWaveform(tempStream, oneShotGap, SAMPLE_RATE)
+                while (backend.isReady(tempStream)) {
+                    backend.decode(tempStream)
+                }
+                backend.reset(tempStream)
+
+                backend.acceptWaveform(tempStream, samples, SAMPLE_RATE)
+                backend.acceptWaveform(tempStream, oneShotTail, SAMPLE_RATE)
+                backend.inputFinished(tempStream)
+                while (backend.isReady(tempStream)) {
+                    backend.decode(tempStream)
+                }
+                backend.getResultText(tempStream).trim()
+            } finally {
+                runCatching { backend.releaseStream(tempStream) }
+            }
+        }
+    }
+
+    private fun pcm16ToFloatArray(pcmBytes: ByteArray, sampleCount: Int): FloatArray {
         val samples = FloatArray(sampleCount)
         var bytePos = 0
         for (i in 0 until sampleCount) {
@@ -96,58 +221,18 @@ internal class ManagedSherpaStreamingStt<S>(
             samples[i] = s.toFloat() / 32768.0f
             bytePos += 2
         }
-        hasUndecodedAudio = true
-        backend.acceptWaveform(activeStream, samples, SAMPLE_RATE)
-        while (backend.isReady(activeStream)) {
-            backend.decode(activeStream)
-        }
-        return backend.getResultText(activeStream).trim()
-    }
-
-    override fun finishUtterance(): String {
-        val activeStream = stream ?: return ""
-        var drainedCleanly = false
-        return try {
-            backend.acceptWaveform(activeStream, tailSilence, SAMPLE_RATE)
-            while (backend.isReady(activeStream)) {
-                backend.decode(activeStream)
-            }
-            val text = backend.getResultText(activeStream).trim()
-            drainedCleanly = true
-            text
-        } finally {
-            if (drainedCleanly) {
-                val resetOk = runCatching { backend.reset(activeStream) }.isSuccess
-                if (resetOk) {
-                    hasUndecodedAudio = false
-                } else {
-                    runCatching { recreateStream() }
-                }
-            } else {
-                // Failed mid-drain: drop stream and create a clean one so zero stale audio leaks.
-                runCatching { recreateStream() }
-            }
-        }
-    }
-
-    override fun reset() {
-        if (hasUndecodedAudio) {
-            // Mid-utterance cancel / StopFence: sherpa-onnx recognizer.reset(stream) does not purge
-            // queued undecoded feature frames in OnlineStream, so release and allocate a fresh stream
-            // to guarantee 0% cross-utterance audio leakage.
-            runCatching { recreateStream() }
-        } else {
-            stream?.let { activeStream ->
-                runCatching { backend.reset(activeStream) }
-            }
-        }
+        return samples
     }
 
     override fun close() {
-        stream?.let { runCatching { backend.releaseStream(it) } }
-        stream = null
-        hasUndecodedAudio = false
-        runCatching { backend.releaseRecognizer() }
+        synchronized(recognizerLock) {
+            if (closed) return
+            closed = true
+            stream?.let { runCatching { backend.releaseStream(it) } }
+            stream = null
+            hasUndecodedAudio = false
+            runCatching { backend.releaseRecognizer() }
+        }
     }
 }
 
@@ -203,6 +288,7 @@ class SherpaOnnxStreamingStt private constructor(
                     override fun createStream(): OnlineStream = recognizer.createStream()
                     override fun acceptWaveform(stream: OnlineStream, samples: FloatArray, sampleRate: Int) =
                         stream.acceptWaveform(samples, sampleRate)
+                    override fun inputFinished(stream: OnlineStream) = stream.inputFinished()
                     override fun isReady(stream: OnlineStream): Boolean = recognizer.isReady(stream)
                     override fun decode(stream: OnlineStream) = recognizer.decode(stream)
                     override fun getResultText(stream: OnlineStream): String = recognizer.getResult(stream).text

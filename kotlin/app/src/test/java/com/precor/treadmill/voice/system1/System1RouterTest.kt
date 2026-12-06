@@ -165,7 +165,7 @@ class System1RouterTest {
         for (phrase in listOf("Can you stop listening to me?", "never mind", "go to sleep", "forget it")) {
             assertEquals(
                 "Dismiss phrase '$phrase' must return DismissSession",
-                System1Decision.DismissSession,
+                System1Decision.DismissSession("user_dismiss"),
                 System1DecisionEngine.decide(phrase, System1Prediction(System1Intent.ESCALATE_SYS2, 0.95f, 0.01f), postWake),
             )
         }
@@ -264,11 +264,16 @@ class System1RouterTest {
         assertEquals("Full utterance must include 2 pre-roll + 3 speech chunks", 5, escalated!!.utterancePcmChunks.size)
         assertTrue("STT ran during active speech", sttAcceptCount > 0)
 
-        // Post-wake silence timeout cleanly escalates to System 2
+        // Post-wake silence timeout (3.5 s with zero speech) cleanly dismisses back to IDLE without opening Gemini Live
         engine.beginPostWakeCapture(nowMs = 5_000L, preRollChunks = preRoll)
         vadQueue.addLast(listOf(VadEvent.SILENCE))
         val timedOut = engine.onPcmChunk(byteArrayOf(30, 31), 2, 5_000L + System1UtteranceEngine.POST_WAKE_NO_SPEECH_TIMEOUT_MS, true, false, false, true)
-        assertTrue("Post-wake silence timeout must escalate cleanly to System 2", timedOut?.decision is System1Decision.EscalateToSystem2)
+        assertEquals(
+            "Post-wake silence timeout must emit DismissSession without escalating to Gemini Live",
+            System1Decision.DismissSession("post_wake_silence_timeout"),
+            timedOut?.decision,
+        )
+        assertTrue("Silence timeout dismiss should carry empty utterance chunks", timedOut!!.utterancePcmChunks.isEmpty())
     }
 
     @Test
@@ -351,8 +356,8 @@ class System1RouterTest {
         assertTrue(System1DecisionEngine.decide("do not stop the treadmill", stopPred, postWake) is System1Decision.EscalateToSystem2)
 
         // Dismiss phrases require full-utterance match (wrappers OK) and never swallow safety commands
-        assertEquals(System1Decision.DismissSession, System1DecisionEngine.decide("hey treddy please never mind", stopPred, postWake))
-        assertEquals(System1Decision.DismissSession, System1DecisionEngine.decide("stop listening please", stopPred, postWake))
+        assertEquals(System1Decision.DismissSession("user_dismiss"), System1DecisionEngine.decide("hey treddy please never mind", stopPred, postWake))
+        assertEquals(System1Decision.DismissSession("user_dismiss"), System1DecisionEngine.decide("stop listening please", stopPred, postWake))
         val safetyStop = System1DecisionEngine.decide("never mind the incline, stop the treadmill", stopPred, postWake)
         assertTrue("Safety STOP must NEVER be swallowed by dismiss substring: $safetyStop", safetyStop is System1Decision.ExecuteLocal && safetyStop.intent == System1Intent.STOP)
 

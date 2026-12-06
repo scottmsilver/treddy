@@ -4,6 +4,7 @@ import android.content.res.AssetManager
 import android.os.SystemClock
 import android.util.Log
 import com.precor.treadmill.voice.PreRollAudioBuffer
+import com.precor.treadmill.data.remote.StopFence
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -20,6 +21,7 @@ data class System1PipelineResult(
     val transcript: String,
     val postWakeWord: Boolean,
     val utterancePcmChunks: List<ByteArray>,
+    val stopGeneration: Long = 0L,
 )
 
 /**
@@ -35,6 +37,8 @@ internal class System1UtteranceEngine(
     private val stt: StreamingSttEngine,
     private val router: System1IntentClassifier?,
     private val postWakeNoSpeechTimeoutMs: Long = POST_WAKE_NO_SPEECH_TIMEOUT_MS,
+    private val stopGenerationProvider: () -> Long = { 0L },
+    private val onImmediateStopDetected: () -> Unit = {},
 ) {
     companion object {
         const val POST_WAKE_NO_SPEECH_TIMEOUT_MS = 1_600L
@@ -47,6 +51,7 @@ internal class System1UtteranceEngine(
     private var capturingSpeech = false
     private var postWakeActive = false
     private var postWakeStartedMs = 0L
+    private var utteranceStopGeneration = 0L
 
     val isPostWakeActive: Boolean get() = postWakeActive
     val isCapturingSpeech: Boolean get() = capturingSpeech
@@ -59,6 +64,7 @@ internal class System1UtteranceEngine(
         capturingSpeech = false
         postWakeActive = false
         postWakeStartedMs = 0L
+        utteranceStopGeneration = 0L
     }
 
     /**
@@ -69,6 +75,7 @@ internal class System1UtteranceEngine(
         reset()
         postWakeActive = true
         postWakeStartedMs = nowMs
+        utteranceStopGeneration = stopGenerationProvider()
         for (chunk in preRollChunks) {
             onsetPad.push(chunk, chunk.size)
             utterancePcm.push(chunk, chunk.size)
@@ -89,7 +96,7 @@ internal class System1UtteranceEngine(
         handsFreeEnabled: Boolean,
     ): System1PipelineResult? {
         val inPostWake = postWakeActive
-        val handsFreeActive = !inPostWake && handsFreeEnabled && workoutActive
+        val handsFreeActive = !inPostWake && handsFreeEnabled && workoutActive && (router?.isAvailable == true)
         if (!inPostWake && !handsFreeActive) {
             if (capturingSpeech) reset()
             return null
@@ -102,31 +109,47 @@ internal class System1UtteranceEngine(
 
         val events = vadProcess(chunkCopy, chunkCopy.size)
         var speechEnded = false
+        var chunkFedToStt = false
+        var chunkFedToUtterance = inPostWake
         for (event in events) {
             when (event) {
                 VadEvent.SILENCE -> Unit
                 VadEvent.SPEECH_START -> {
                     if (!capturingSpeech) {
                         capturingSpeech = true
+                        utteranceStopGeneration = stopGenerationProvider()
                         stt.beginUtterance()
                         val padChunks = onsetPad.snapshotRecent(ONSET_PAD_CHUNKS)
                         for (pad in padChunks) {
                             stt.acceptPcm16(pad, pad.size)
                             if (!inPostWake) utterancePcm.push(pad, pad.size)
                         }
-                        stt.acceptPcm16(chunkCopy, chunkCopy.size)
-                        if (!inPostWake) utterancePcm.push(chunkCopy, chunkCopy.size)
+                        if (!chunkFedToStt) {
+                            stt.acceptPcm16(chunkCopy, chunkCopy.size)
+                            chunkFedToStt = true
+                        }
+                        if (!chunkFedToUtterance) {
+                            utterancePcm.push(chunkCopy, chunkCopy.size)
+                            chunkFedToUtterance = true
+                        }
                     }
                 }
                 VadEvent.SPEECH_CONTINUE -> {
                     if (capturingSpeech) {
-                        stt.acceptPcm16(chunkCopy, chunkCopy.size)
-                        if (!inPostWake) utterancePcm.push(chunkCopy, chunkCopy.size)
+                        if (!chunkFedToStt) {
+                            stt.acceptPcm16(chunkCopy, chunkCopy.size)
+                            chunkFedToStt = true
+                        }
+                        if (!chunkFedToUtterance) {
+                            utterancePcm.push(chunkCopy, chunkCopy.size)
+                            chunkFedToUtterance = true
+                        }
                     }
                 }
                 VadEvent.SPEECH_END -> {
                     if (capturingSpeech) {
                         speechEnded = true
+                        break
                     }
                 }
             }
@@ -138,12 +161,14 @@ internal class System1UtteranceEngine(
             // seamlessly open System 2 (Gemini Live) so conversational interaction feels natural.
             if (inPostWake && nowMs - postWakeStartedMs >= postWakeNoSpeechTimeoutMs) {
                 val buffered = utterancePcm.drainAll()
+                val stopGen = utteranceStopGeneration
                 reset()
                 return System1PipelineResult(
                     decision = System1Decision.EscalateToSystem2("post_wake_silence_timeout"),
                     transcript = "",
                     postWakeWord = true,
                     utterancePcmChunks = buffered,
+                    stopGeneration = stopGen,
                 )
             }
             return null
@@ -153,6 +178,7 @@ internal class System1UtteranceEngine(
 
         val transcript = stt.finishUtterance().trim()
         val buffered = utterancePcm.drainAll()
+        val stopGen = utteranceStopGeneration
         val ctx = System1Context(
             isWorkoutActive = workoutActive,
             isPaused = programPaused,
@@ -172,12 +198,18 @@ internal class System1UtteranceEngine(
             handsFreeThresholds = config?.handsFreeThresholds ?: System1VocabConfig.DEFAULT_HANDS_FREE_THRESHOLDS,
             postWakeThresholds = config?.postWakeThresholds ?: System1VocabConfig.DEFAULT_POST_WAKE_THRESHOLDS,
         )
+        if (decision is System1Decision.ExecuteLocal && decision.intent == System1Intent.STOP) {
+            // Trip shared StopFence immediately on the worker thread so any in-flight
+            // non-stop speed/incline/program request aborts without head-of-line delay.
+            onImmediateStopDetected()
+        }
         reset()
         return System1PipelineResult(
             decision = decision,
             transcript = transcript,
             postWakeWord = inPostWake,
             utterancePcmChunks = buffered,
+            stopGeneration = stopGen,
         )
     }
 }
@@ -193,6 +225,7 @@ class System1VoicePipeline private constructor(
     private val vad: SileroVadDetector,
     private val stt: StreamingSttEngine,
     private val router: System1IntentClassifier?,
+    private val stopFence: StopFence,
 ) : AutoCloseable {
 
     companion object {
@@ -204,7 +237,10 @@ class System1VoicePipeline private constructor(
          * Returns `null` cleanly if Silero VAD or local STT cannot load (app keeps working
          * seamlessly via direct wake -> Gemini Live).
          */
-        fun tryCreate(assetManager: AssetManager): System1VoicePipeline? {
+        fun tryCreate(
+            assetManager: AssetManager,
+            stopFence: StopFence = StopFence(),
+        ): System1VoicePipeline? {
             val vad = SileroVadDetector.tryCreate(assetManager) ?: return null
             val stt = SherpaOnnxStreamingStt.tryCreate(assetManager) ?: run {
                 vad.close()
@@ -212,7 +248,7 @@ class System1VoicePipeline private constructor(
             }
             val router = System1Router.tryCreate(assetManager)
             Log.i(TAG, "System 1 pipeline initialized (routerAvailable=${router != null})")
-            return System1VoicePipeline(vad = vad, stt = stt, router = router)
+            return System1VoicePipeline(vad = vad, stt = stt, router = router, stopFence = stopFence)
         }
     }
 
@@ -244,6 +280,8 @@ class System1VoicePipeline private constructor(
         vadReset = { vad.reset() },
         stt = stt,
         router = router,
+        stopGenerationProvider = { stopFence.current() },
+        onImmediateStopDetected = { stopFence.trip() },
     )
 
     private val _results = MutableSharedFlow<System1PipelineResult>(
@@ -262,7 +300,14 @@ class System1VoicePipeline private constructor(
     }
 
     fun updateRuntimeContext(ctx: RuntimeContext) {
-        runtimeContext.set(ctx)
+        val prev = runtimeContext.getAndSet(ctx)
+        val wasHandsFree = prev.handsFreeEnabled && prev.workoutActive
+        val isHandsFree = ctx.handsFreeEnabled && ctx.workoutActive
+        if (wasHandsFree && !isHandsFree && !postWakeRequested.get()) {
+            // Immediately clear any in-progress partial utterance so stale speech cannot
+            // survive a workout stop / hands-free disable and fire later when re-enabled.
+            reset()
+        }
     }
 
     fun setActive(enabled: Boolean) {
@@ -295,8 +340,9 @@ class System1VoicePipeline private constructor(
     fun submitPcm16(bytes: ByteArray, length: Int = bytes.size) {
         if (!active.get() || closed.get()) return
         val ctx = runtimeContext.get()
-        // Fast-path skip when neither hands-free workout mode nor post-wake capture needs VAD
-        if (!postWakeRequested.get() && !(ctx.handsFreeEnabled && ctx.workoutActive)) return
+        // Fast-path skip when neither hands-free workout mode (with router loaded) nor post-wake needs VAD
+        val handsFreeNeedsVad = isRouterAvailable && ctx.handsFreeEnabled && ctx.workoutActive
+        if (!postWakeRequested.get() && !handsFreeNeedsVad) return
         val len = minOf(length, bytes.size)
         if (len <= 0) return
         val item = WorkerItem.Pcm(epoch.get(), bytes.copyOf(len), SystemClock.elapsedRealtime())
@@ -335,6 +381,7 @@ class System1VoicePipeline private constructor(
                         }
                         if (!active.get()) continue
                         val ctx = runtimeContext.get()
+                        val wasPostWake = engine.isPostWakeActive
                         val result = try {
                             engine.onPcmChunk(
                                 pcmBytes = item.bytes,
@@ -348,7 +395,17 @@ class System1VoicePipeline private constructor(
                         } catch (e: Exception) {
                             Log.e(TAG, "System 1 utterance processing error", e)
                             engine.reset()
-                            null
+                            if (wasPostWake) {
+                                System1PipelineResult(
+                                    decision = System1Decision.EscalateToSystem2("sys1_error"),
+                                    transcript = "",
+                                    postWakeWord = true,
+                                    utterancePcmChunks = emptyList(),
+                                    stopGeneration = stopFence.current(),
+                                )
+                            } else {
+                                null
+                            }
                         }
                         if (!engine.isPostWakeActive && epoch.get() == lastEpoch) {
                             postWakeRequested.set(false)

@@ -91,7 +91,7 @@ class GeminiDirectClient(
                 normalized.startsWith("gemini-2.5-") -> buildJsonObject {
                     put("thinkingBudget", 0)
                 }
-                normalized.startsWith("gemini-3") || normalized.startsWith("gemini-4") -> buildJsonObject {
+                normalized.startsWith("gemini-3") && normalized.contains("flash") -> buildJsonObject {
                     put("thinkingLevel", "minimal")
                 }
                 else -> null

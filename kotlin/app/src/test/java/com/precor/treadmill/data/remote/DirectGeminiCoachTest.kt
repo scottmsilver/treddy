@@ -639,7 +639,7 @@ class DirectGeminiCoachTest {
     }
 
     @Test
-    fun `generateWorkout and extractIntent send zero or minimal thinkingConfig by model family`() = runBlocking {
+    fun `generateWorkout and extractIntent send zero or minimal thinkingConfig only for supported models`() = runBlocking {
         // 1. gemini-2.5-flash -> thinkingBudget = 0 on generateWorkout
         geminiServer.enqueue(
             MockResponse().setResponseCode(200).setBody(
@@ -649,51 +649,52 @@ class DirectGeminiCoachTest {
         geminiClient.generateWorkout("AIzaValidKey123", "gemini-2.5-flash", "quick 1 min walk")
         val req25 = geminiServer.takeRequest()
         val body25 = AppJson.parseToJsonElement(req25.body.readUtf8()).jsonObject
-        val genCfg25 = body25["generationConfig"]!!.jsonObject
-        val think25 = genCfg25["thinkingConfig"]!!.jsonObject
+        val think25 = body25["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject
         assertEquals("0", think25["thinkingBudget"]!!.jsonPrimitive.content)
 
-        // 2. gemini-3-flash-preview / gemini-4-* -> thinkingLevel = "minimal" on extractIntent
+        // 1b. gemini-2.5-pro -> thinkingBudget = 128
+        geminiServer.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}"""
+            )
+        )
+        geminiClient.extractIntent("AIzaValidKey123", "gemini-2.5-pro", "Setting speed")
+        val req25Pro = geminiServer.takeRequest()
+        val body25Pro = AppJson.parseToJsonElement(req25Pro.body.readUtf8()).jsonObject
+        assertEquals("128", body25Pro["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingBudget"]!!.jsonPrimitive.content)
+
+        // 2. gemini-3-flash-preview -> thinkingLevel = "minimal"
         geminiServer.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}"""
             )
         )
         geminiClient.extractIntent("AIzaValidKey123", "gemini-3-flash-preview", "Setting speed to 4")
-        val req3 = geminiServer.takeRequest()
-        val body3 = AppJson.parseToJsonElement(req3.body.readUtf8()).jsonObject
-        val think3 = body3["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject
-        assertEquals("minimal", think3["thinkingLevel"]!!.jsonPrimitive.content)
+        val req3Flash = geminiServer.takeRequest()
+        val body3Flash = AppJson.parseToJsonElement(req3Flash.body.readUtf8()).jsonObject
+        assertEquals("minimal", body3Flash["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content)
 
-        geminiServer.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                """{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}"""
+        // 3. gemini-3-pro-preview, gemini-4-*, and gemini-2.0-flash -> thinkingConfig omitted cleanly (no HTTP 400)
+        for (model in listOf("gemini-3-pro-preview", "gemini-4-flash", "gemini-2.0-flash")) {
+            geminiServer.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}"""
+                )
             )
-        )
-        geminiClient.extractIntent("AIzaValidKey123", "gemini-4-flash", "Pausing now")
-        val req4 = geminiServer.takeRequest()
-        val body4 = AppJson.parseToJsonElement(req4.body.readUtf8()).jsonObject
-        val think4 = body4["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject
-        assertEquals("minimal", think4["thinkingLevel"]!!.jsonPrimitive.content)
-
-        // 3. gemini-2.0-flash -> thinkingConfig omitted cleanly
-        geminiServer.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                """{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}"""
-            )
-        )
-        geminiClient.extractIntent("AIzaValidKey123", "gemini-2.0-flash", "Stopping")
-        val req20 = geminiServer.takeRequest()
-        val body20 = AppJson.parseToJsonElement(req20.body.readUtf8()).jsonObject
-        assertEquals(null, body20["generationConfig"]!!.jsonObject["thinkingConfig"])
+            geminiClient.extractIntent("AIzaValidKey123", model, "Stopping")
+            val req = geminiServer.takeRequest()
+            val body = AppJson.parseToJsonElement(req.body.readUtf8()).jsonObject
+            assertEquals("thinkingConfig must be omitted for $model", null, body["generationConfig"]!!.jsonObject["thinkingConfig"])
+        }
     }
 
     @Test
-    fun `generate_workout response does not force redundant second confirmation`() = runBlocking {
+    fun `generate_workout response is user-safe and pause_program returns typed failure when state unverifiable`() = runBlocking {
         treadmillServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 return when (request.path) {
                     "/api/program/load" -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                    "/api/program" -> MockResponse().setResponseCode(500).setBody("internal error")
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -711,8 +712,15 @@ class DirectGeminiCoachTest {
                 )
             },
         )
-        val result = executor.execute("generate_workout", mapOf("description" to JsonPrimitive("30 minute interval workout")))
-        assertTrue("Must mention call start_workout immediately when user already asked/confirmed: $result", "call start_workout immediately" in result)
-        assertFalse("Must not force a second confirmation prompt: $result", "Ask the user if they want to start." in result)
+        val genRes = executor.executeTyped("generate_workout", mapOf("description" to JsonPrimitive("30 minute interval workout")))
+        assertTrue(genRes.succeeded)
+        assertTrue("Must indicate loaded and ready: ${genRes.message}", "Loaded and ready to start." in genRes.message)
+        assertFalse("Must not force a second confirmation prompt: ${genRes.message}", "Ask the user if they want to start." in genRes.message)
+        assertFalse("Must not leak internal tool-call directives into user-visible text: ${genRes.message}", "start_workout" in genRes.message)
+
+        // Pause refusal when /api/program fails must return succeeded=false (never speak false "Paused"!)
+        val pauseRes = executor.executeTyped("pause_program", emptyMap())
+        assertFalse("Unverifiable program state must return succeeded=false: $pauseRes", pauseRes.succeeded)
+        assertTrue("Must explain refusal: ${pauseRes.message}", "Unable to verify" in pauseRes.message)
     }
 }

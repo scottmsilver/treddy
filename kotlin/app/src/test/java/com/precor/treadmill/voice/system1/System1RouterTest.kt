@@ -297,11 +297,14 @@ class System1RouterTest {
             assertFalse("SettingsSheet must not leak internal term '$forbidden'", lowerSettings.contains(forbidden))
         }
 
-        // 3. Permissive VAD & STT licenses exist and zero files overlap @sys1-trainer's assets/system1/
+        // 3. Permissive VAD, STT, & ONNX Runtime licenses exist (do NOT assert assets/system1/ absent so model merge stays green)
         assertTrue("Silero VAD ONNX must be bundled", File("src/main/assets/vad/silero_vad.onnx").isFile)
         assertTrue("Silero VAD MIT license must be bundled", File("src/main/assets/vad/SILERO-VAD-LICENSE").isFile)
-        assertTrue("Sherpa-ONNX Apache-2.0 license must be bundled", File("src/main/assets/stt/SHERPA-ONNX-LICENSE").isFile)
-        assertFalse("feat/system1-android-router must NOT own assets/system1/", File("src/main/assets/system1").exists())
+        val sttLicense = File("src/main/assets/stt/SHERPA-ONNX-LICENSE").readText()
+        assertTrue("Sherpa-ONNX license must include full Apache 2.0 text", "Apache License" in sttLicense && "Version 2.0" in sttLicense)
+        assertTrue("Sherpa-ONNX license must include Microsoft ONNX Runtime MIT notice", "Microsoft Corporation" in sttLicense && "MIT License" in sttLicense)
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        assertTrue("AndroidManifest must declare TTS_SERVICE query for Android 11+", "android.intent.action.TTS_SERVICE" in manifest)
 
         // 4. PreRollAudioBuffer supports ~5 s capacity (40 chunks) and drainRecent()
         val preRoll = PreRollAudioBuffer()
@@ -313,30 +316,147 @@ class System1RouterTest {
         assertEquals(44.toByte(), recent3[2][0])
         assertEquals(0, preRoll.size())
 
-        // 5. Worker-owned close in System1VoicePipeline and clean Activity teardown
+        // 5. Worker-owned close in System1VoicePipeline and activeUtteranceId + onStop in LocalVoiceFeedback
         val pipeSrc = File("src/main/java/com/precor/treadmill/voice/system1/System1VoicePipeline.kt").readText()
         val closeMethod = pipeSrc.substringAfter("override fun close()")
         assertFalse("System1VoicePipeline.close() must not close native engines on caller thread", closeMethod.contains("vad.close()") || closeMethod.contains("stt.close()"))
         assertTrue("System1VoicePipeline must close VAD/STT/router in processLoop finally", pipeSrc.contains("} finally {") && pipeSrc.contains("vad.close()") && pipeSrc.contains("stt.close()"))
+        val feedbackSrc = File("src/main/java/com/precor/treadmill/voice/system1/LocalVoiceFeedback.kt").readText()
+        assertTrue("LocalVoiceFeedback must track activeUtteranceId and implement onStop", "activeUtteranceId" in feedbackSrc && "override fun onStop(" in feedbackSrc)
     }
 
     @Test
-    fun decisionEngineGuardsNegatedCommandsAndNonFiniteConfidence() {
+    fun decisionEngineGuardsNegatedCommandsDismissCollisionsAndNonFiniteConfidence() {
         val hfActive = System1Context(isWorkoutActive = true, isPaused = false, postWakeWord = false, hadRecentTreddyTurn = false)
         val postWake = System1Context(isWorkoutActive = true, isPaused = false, postWakeWord = true, hadRecentTreddyTurn = false)
         val stopPred = System1Prediction(System1Intent.STOP, confidence = 0.99f, secondBestConfidence = 0.005f)
         val speedDownPred = System1Prediction(System1Intent.SPEED_DOWN, confidence = 0.99f, secondBestConfidence = 0.005f)
+        val setSpeedPred = System1Prediction(System1Intent.SET_SPEED, confidence = 0.99f, secondBestConfidence = 0.005f)
 
-        // Negated belt commands must NEVER actuate locally even with 0.99 model confidence
+        // Negated belt commands (including curly apostrophe and "adjust") must NEVER actuate locally
         assertTrue(System1DecisionEngine.decide("do not stop the treadmill", stopPred, hfActive) is System1Decision.Ignore)
         assertTrue(System1DecisionEngine.decide("don't stop", stopPred, hfActive) is System1Decision.Ignore)
+        assertTrue(System1DecisionEngine.decide("don\u2019t stop", stopPred, hfActive) is System1Decision.Ignore)
         assertTrue(System1DecisionEngine.decide("do not speed up", speedDownPred, hfActive) is System1Decision.Ignore)
+        assertTrue(System1DecisionEngine.decide("please do not adjust the speed to four", setSpeedPred, hfActive) is System1Decision.Ignore)
         assertTrue(System1DecisionEngine.decide("never pause", stopPred, hfActive) is System1Decision.Ignore)
         assertTrue(System1DecisionEngine.decide("do not stop the treadmill", stopPred, postWake) is System1Decision.EscalateToSystem2)
+
+        // Dismiss phrases require full-utterance match (wrappers OK) and never swallow safety commands
+        assertEquals(System1Decision.DismissSession, System1DecisionEngine.decide("hey treddy please never mind", stopPred, postWake))
+        assertEquals(System1Decision.DismissSession, System1DecisionEngine.decide("stop listening please", stopPred, postWake))
+        val safetyStop = System1DecisionEngine.decide("never mind the incline, stop the treadmill", stopPred, postWake)
+        assertTrue("Safety STOP must NEVER be swallowed by dismiss substring: $safetyStop", safetyStop is System1Decision.ExecuteLocal && safetyStop.intent == System1Intent.STOP)
 
         // Non-finite confidence/margin fails closed in hands-free and escalates in post-wake
         val nanPred = System1Prediction(System1Intent.STOP, confidence = Float.NaN, secondBestConfidence = 0f)
         assertTrue(System1DecisionEngine.decide("stop", nanPred, hfActive) is System1Decision.Ignore)
         assertTrue(System1DecisionEngine.decide("stop", nanPred, postWake) is System1Decision.EscalateToSystem2)
+    }
+
+    @Test
+    fun slotParserHandlesLeadingDecimalsSignedNumbersAndToPointFiveSafely() {
+        assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.Speed(0.5)),
+            System1SlotParser.parse(System1Intent.SET_SPEED, "set speed to .5"),
+        )
+        assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.Speed(0.5)),
+            System1SlotParser.parse(System1Intent.SET_SPEED, "set speed to point five"),
+        )
+        assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.SpeedDelta(0.5)),
+            System1SlotParser.parse(System1Intent.SPEED_UP, "speed up point five"),
+        )
+        assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.Incline(0.5)),
+            System1SlotParser.parse(System1Intent.SET_INCLINE, "incline .5"),
+        )
+        assertTrue(
+            "Negative speed -2 must be refused as OutOfSafeRange, not parsed as +2",
+            System1SlotParser.parse(System1Intent.SET_SPEED, "set speed to -2") is System1SlotResult.OutOfSafeRange,
+        )
+        assertTrue(
+            "Negative incline -3 must be refused as OutOfSafeRange",
+            System1SlotParser.parse(System1Intent.SET_INCLINE, "incline -3") is System1SlotResult.OutOfSafeRange,
+        )
+    }
+
+    @Test
+    fun utteranceEngineFeeds2048SampleChunkOncePerChunkAndTripsStopFenceImmediately() {
+        var totalSttBytes = 0
+        var immediateStopTrips = 0
+        var currentStopGen = 7L
+
+        val fakeStt = object : StreamingSttEngine {
+            override val isAvailable: Boolean = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String {
+                totalSttBytes += length
+                return "stop"
+            }
+            override fun finishUtterance(): String = "stop"
+            override fun reset() {}
+            override fun close() {}
+        }
+
+        val fakeStopRouter = object : System1IntentClassifier {
+            override val isAvailable: Boolean = true
+            override val config: System1VocabConfig = System1VocabConfig(
+                vocab = emptyMap(),
+                maxLen = 32,
+                padId = 0,
+                unkId = 1,
+                temperature = 1.0f,
+                labels = System1Intent.entries,
+                handsFreeThresholds = System1VocabConfig.DEFAULT_HANDS_FREE_THRESHOLDS,
+                postWakeThresholds = System1VocabConfig.DEFAULT_POST_WAKE_THRESHOLDS,
+            )
+            override fun classify(transcript: String, context: System1Context): System1Prediction =
+                System1Prediction(System1Intent.STOP, confidence = 0.99f, secondBestConfidence = 0.005f)
+            override fun close() {}
+        }
+
+        val vadQueue = ArrayDeque<List<VadEvent>>()
+        val engine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadQueue.removeFirstOrNull() ?: listOf(VadEvent.SILENCE) },
+            vadReset = {},
+            stt = fakeStt,
+            router = fakeStopRouter,
+            stopGenerationProvider = { currentStopGen },
+            onImmediateStopDetected = { immediateStopTrips++ },
+        )
+
+        // Simulate realistic AudioCapture 2048-sample (4096-byte) chunks producing 4 Silero VAD events each!
+        val chunkBytes = ByteArray(4096) { 1 }
+        val preRoll = listOf(ByteArray(4096) { 2 }, ByteArray(4096) { 3 })
+        engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = preRoll)
+
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START, VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_CONTINUE))
+        assertEquals(null, engine.onPcmChunk(chunkBytes, chunkBytes.size, 1_128L, true, false, false, true))
+
+        vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_CONTINUE))
+        assertEquals(null, engine.onPcmChunk(chunkBytes, chunkBytes.size, 1_256L, true, false, false, true))
+
+        vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_END, VadEvent.SILENCE, VadEvent.SILENCE))
+        val res = engine.onPcmChunk(chunkBytes, chunkBytes.size, 1_384L, true, false, false, true)
+
+        assertTrue("Expected STOP decision, got $res", res?.decision is System1Decision.ExecuteLocal && (res.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
+        // Exact bytes fed to STT: 2 pre-roll onset pad chunks (8192) + 3 speech chunks (12288) = 20480 (NEVER 4x!)
+        assertEquals("Each 2048-sample chunk must be fed to STT at most once", 5 * 4096, totalSttBytes)
+        assertEquals("Utterance buffer must hold 2 pre-roll + 3 speech chunks without 4x duplication", 5, res!!.utterancePcmChunks.size)
+        assertEquals("StopFence generation must be captured into result", 7L, res.stopGeneration)
+        assertEquals("STOP must trip StopFence immediately on worker thread", 1, immediateStopTrips)
+
+        // Hands-free mode must skip VAD/STT completely when router is unavailable
+        var vadCallsWithoutRouter = 0
+        val noRouterEngine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadCallsWithoutRouter++; listOf(VadEvent.SPEECH_START) },
+            vadReset = {},
+            stt = fakeStt,
+            router = null,
+        )
+        assertEquals(null, noRouterEngine.onPcmChunk(chunkBytes, chunkBytes.size, 2_000L, true, false, false, true))
+        assertEquals("Hands-free mode must not run VAD/STT when System 1 router is unavailable", 0, vadCallsWithoutRouter)
     }
 }

@@ -228,21 +228,22 @@ class VoiceViewModel(
     suspend fun executeLocalSystem1Command(
         intent: System1Intent,
         slot: System1ParsedSlot,
+        expectedStopGeneration: Long = stopFence.current(),
     ): String {
         if (!voiceInputEnabled) return ""
         val ctx = _liveWorkoutContext.value
-        val startStopGen = stopFence.current()
         if (intent == System1Intent.STOP) {
             stopFence.trip()
-            val res = localSystem1Executor.execute("stop_treadmill", emptyMap())
-            if (!res.startsWith("Error")) {
+            val res = localSystem1Executor.executeTyped("stop_treadmill", emptyMap())
+            if (res.succeeded) {
                 lastTreddyTurnMs = SystemClock.elapsedRealtime()
                 return "Stopped"
             }
             return "Stop failed"
         }
 
-        val isStale: () -> Boolean = { stopFence.isStale(startStopGen) }
+        if (stopFence.isStale(expectedStopGeneration)) return ""
+        val isStale: () -> Boolean = { stopFence.isStale(expectedStopGeneration) }
         val (toolName, args, confirmation) = when (intent) {
             System1Intent.SET_SPEED -> {
                 val target = (slot as? System1ParsedSlot.Speed)?.mph ?: return ""
@@ -250,10 +251,11 @@ class VoiceViewModel(
             }
             System1Intent.SPEED_UP, System1Intent.SPEED_DOWN -> {
                 val delta = (slot as? System1ParsedSlot.SpeedDelta)?.deltaMph ?: return ""
-                val target = ((ctx.speedMph + delta).coerceIn(
-                    System1SlotParser.MIN_SPEED_MPH,
-                    System1SlotParser.MAX_SPEED_MPH,
-                ) * 10.0).roundToInt() / 10.0
+                val rawTarget = ctx.speedMph + delta
+                if (rawTarget < System1SlotParser.MIN_SPEED_MPH - 1e-6 || rawTarget > System1SlotParser.MAX_SPEED_MPH + 1e-6) {
+                    return "Out of safe range"
+                }
+                val target = (rawTarget * 10.0).roundToInt() / 10.0
                 Triple("set_speed", mapOf("mph" to JsonPrimitive(target)), formatSpokenNumber(target))
             }
             System1Intent.SET_INCLINE -> {
@@ -262,10 +264,11 @@ class VoiceViewModel(
             }
             System1Intent.INCLINE_UP, System1Intent.INCLINE_DOWN -> {
                 val delta = (slot as? System1ParsedSlot.InclineDelta)?.deltaPercent ?: return ""
-                val target = ((ctx.inclinePct + delta).coerceIn(
-                    System1SlotParser.MIN_INCLINE_PCT,
-                    System1SlotParser.MAX_INCLINE_PCT,
-                ) * 2.0).roundToInt() / 2.0
+                val rawTarget = ctx.inclinePct + delta
+                if (rawTarget < System1SlotParser.MIN_INCLINE_PCT - 1e-6 || rawTarget > System1SlotParser.MAX_INCLINE_PCT + 1e-6) {
+                    return "Out of safe range"
+                }
+                val target = (rawTarget * 2.0).roundToInt() / 2.0
                 Triple("set_incline", mapOf("incline" to JsonPrimitive(target)), "Incline ${formatSpokenNumber(target)}")
             }
             System1Intent.PAUSE -> Triple("pause_program", emptyMap(), "Paused")
@@ -286,14 +289,9 @@ class VoiceViewModel(
             else -> return ""
         }
 
-        val outcome = localSystem1Executor.execute(toolName, args, isStale)
-        return if (
-            outcome.startsWith("Error") ||
-            outcome.startsWith("Failed") ||
-            outcome.startsWith("Refused") ||
-            outcome.startsWith("No ")
-        ) {
-            Log.w(TAG, "Local System 1 command $toolName refused/failed: $outcome")
+        val outcome = localSystem1Executor.executeTyped(toolName, args, isStale)
+        return if (!outcome.succeeded) {
+            Log.w(TAG, "Local System 1 command $toolName refused/failed: ${outcome.message}")
             ""
         } else {
             lastTreddyTurnMs = SystemClock.elapsedRealtime()

@@ -38,8 +38,20 @@ object System1SlotParser {
     const val DEFAULT_EXTEND_SECONDS = 60
     const val MAX_EXTEND_SECONDS = 3600
 
+    private val LEADING_DECIMAL_REGEX = Regex("(?<!\\d)\\.(\\d)")
+    private val UNARY_MINUS_NUMBER_REGEX = Regex("(?<!\\w)-(\\d)")
+
+    /**
+     * Pre-normalizes raw transcript syntax before token splitting so leading decimals (`.5` -> `0.5`)
+     * and signed numerals (`-2` -> `minus 2`) are never silently stripped into `5.0` or `+2.0`.
+     */
+    internal fun preprocessForSlots(transcript: String): String {
+        val withZeroLeading = LEADING_DECIMAL_REGEX.replace(transcript, "0.$1")
+        return UNARY_MINUS_NUMBER_REGEX.replace(withZeroLeading, " minus $1")
+    }
+
     fun parse(intent: System1Intent, transcript: String): System1SlotResult {
-        val tokens = normalizeSttHomophones(System1Tokenizer.tokenize(transcript))
+        val tokens = normalizeSttHomophones(System1Tokenizer.tokenize(preprocessForSlots(transcript)))
         return when (intent) {
             System1Intent.SET_SPEED -> {
                 val value = extractNumber(tokens) ?: return System1SlotResult.MissingRequiredSlot
@@ -140,7 +152,11 @@ object System1SlotParser {
                 "fore" -> "four"
                 "for" -> if (numericNeighbor) "four" else tok
                 "too" -> if (numericNeighbor) "two" else tok
-                "to" -> if (next in DECIMAL_OR_UNIT_FOLLOWERS) "two" else tok
+                "to" -> {
+                    // Never rewrite the preposition "to" in "set speed to point five" into "two"
+                    val isPreposition = prev in TO_PREPOSITION_PRECEDERS
+                    if (!isPreposition && next in DECIMAL_OR_UNIT_FOLLOWERS) "two" else tok
+                }
                 "won" -> if (numericNeighbor) "one" else tok
                 "ate" -> if (numericNeighbor) "eight" else tok
                 "dot" -> if (prev != null && next != null && (parseBaseNumber(prev) != null || prev.toDoubleOrNull() != null)) "point" else tok
@@ -258,6 +274,13 @@ object System1SlotParser {
         if (tok == "quarter") return 0.25 to (idx + 1)
         if (tok == "a" && tokens.getOrNull(idx + 1) == "quarter") return 0.25 to (idx + 2)
 
+        // 1b. Bare leading decimal ("point five" -> 0.5, "point two five" -> 0.25)
+        if (tok == "point") {
+            val frac = parseFractionAfterPoint(tokens, idx)
+            if (frac != null) return frac
+            return null
+        }
+
         // 2. Direct numeric literal ("4", "4.5", "0.5")
         val literal = tok.toDoubleOrNull()
         var base: Double? = literal
@@ -279,32 +302,9 @@ object System1SlotParser {
 
         // 4. Optional decimal part ("point five", "point 5", "point two five")
         if (tokens.getOrNull(nextIdx) == "point") {
-            val fracTok = tokens.getOrNull(nextIdx + 1)
-            if (fracTok != null) {
-                val fracDigits = StringBuilder()
-                var scan = nextIdx + 1
-                while (scan < tokens.size && fracDigits.length < 2) {
-                    val cur = tokens[scan]
-                    val dInt = cur.toIntOrNull()
-                    if (dInt != null && dInt in 0..99 && fracDigits.isEmpty()) {
-                        fracDigits.append(cur)
-                        scan++
-                        break
-                    }
-                    val spokenDigit = parseSingleDigit(cur)
-                    if (spokenDigit != null) {
-                        fracDigits.append(spokenDigit)
-                        scan++
-                    } else {
-                        break
-                    }
-                }
-                if (fracDigits.isNotEmpty()) {
-                    val fracVal = "0.$fracDigits".toDoubleOrNull()
-                    if (fracVal != null) {
-                        return (base + fracVal) to scan
-                    }
-                }
+            val frac = parseFractionAfterPoint(tokens, nextIdx)
+            if (frac != null) {
+                return (base + frac.first) to frac.second
             }
         }
 
@@ -320,6 +320,31 @@ object System1SlotParser {
         }
 
         return base to nextIdx
+    }
+
+    private fun parseFractionAfterPoint(tokens: List<String>, pointIdx: Int): Pair<Double, Int>? {
+        val fracTok = tokens.getOrNull(pointIdx + 1) ?: return null
+        val fracDigits = StringBuilder()
+        var scan = pointIdx + 1
+        while (scan < tokens.size && fracDigits.length < 2) {
+            val cur = tokens[scan]
+            val dInt = cur.toIntOrNull()
+            if (dInt != null && dInt in 0..99 && fracDigits.isEmpty()) {
+                fracDigits.append(cur)
+                scan++
+                break
+            }
+            val spokenDigit = parseSingleDigit(cur)
+            if (spokenDigit != null) {
+                fracDigits.append(spokenDigit)
+                scan++
+            } else {
+                break
+            }
+        }
+        if (fracDigits.isEmpty()) return null
+        val fracVal = "0.$fracDigits".toDoubleOrNull() ?: return null
+        return fracVal to scan
     }
 
     private fun parseSingleDigit(tok: String): Int? = when (tok) {
@@ -364,6 +389,12 @@ object System1SlotParser {
         "sixty" -> 60
         else -> null
     }
+
+    private val TO_PREPOSITION_PRECEDERS = setOf(
+        "speed", "incline", "grade", "set", "go", "put", "up", "down", "drop",
+        "raise", "lower", "bump", "change", "move", "adjust", "turn", "make",
+        "back", "it", "increase", "decrease", "bring", "pace", "belt",
+    )
 
     private val DECIMAL_OR_UNIT_FOLLOWERS = setOf(
         "point", "dot", "mph", "miles", "percent", "minute", "minutes", "second", "seconds", "and",

@@ -47,22 +47,24 @@ val downloadSttAssets by tasks.registering {
         for ((name, expectedSha) in pinnedFiles) {
             val cached = File(cacheDir, name)
             if (!cached.isFile || sha256Hex(cached) != expectedSha) {
-                val tmp = File(cacheDir, "$name.tmp")
-                URI("$sttModelBaseUrl/$name").toURL().openStream().use { input ->
-                    tmp.outputStream().use { output -> input.copyTo(output) }
-                }
-                val actualSha = sha256Hex(tmp)
-                if (actualSha != expectedSha) {
-                    tmp.delete()
-                    error("SHA-256 mismatch for STT asset $name: expected $expectedSha, got $actualSha")
-                }
-                if (!tmp.renameTo(cached)) {
-                    tmp.copyTo(cached, overwrite = true)
-                    tmp.delete()
+                val tmp = File.createTempFile("stt-dl-", ".tmp", cacheDir)
+                try {
+                    URI("$sttModelBaseUrl/$name").toURL().openStream().use { input ->
+                        tmp.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    val actualSha = sha256Hex(tmp)
+                    if (actualSha != expectedSha) {
+                        error("SHA-256 mismatch for STT asset $name: expected $expectedSha, got $actualSha")
+                    }
+                    if (!tmp.renameTo(cached)) {
+                        tmp.copyTo(cached, overwrite = true)
+                    }
+                } finally {
+                    if (tmp.exists()) tmp.delete()
                 }
             }
             val dest = File(targetDir, name)
-            if (!dest.isFile || dest.length() != cached.length()) {
+            if (!dest.isFile || sha256Hex(dest) != expectedSha) {
                 cached.copyTo(dest, overwrite = true)
             }
         }
@@ -81,6 +83,12 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            // Restrict to ABIs where sherpa-onnx-static-link-onnxruntime statically links
+            // ONNX Runtime (avoids x86 dynamic libonnxruntime.so ABI mismatch with ORT 1.18.0).
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
     }
 
     testBuildType = "uiTest"

@@ -259,15 +259,34 @@ object System1Tokenizer {
     /**
      * Detects explicit session-dismiss phrases ("stop listening", "never mind", "go to sleep")
      * so post-wake sessions close immediately without waking Gemini or waiting 10s for AUTO_SLEEP.
+     *
+     * Requires full-utterance match (after stripping optional wake/polite wrappers like "hey treddy",
+     * "please", "okay") so safety commands like "never mind the incline, stop the treadmill" are
+     * NEVER swallowed as a session dismissal.
      */
     fun isDismissPhrase(text: String): Boolean {
-        val normalized = tokenize(text).joinToString(" ")
-        if (normalized.isEmpty()) return false
-        return normalized in DISMISS_EXACT ||
-            DISMISS_SUBSTRINGS.any { it in normalized }
+        val tokens = tokenize(text)
+        if (tokens.isEmpty()) return false
+        var start = 0
+        var end = tokens.size
+        while (start < end && tokens[start] in DISMISS_WRAPPERS) start++
+        while (end > start && tokens[end - 1] in DISMISS_WRAPPERS) end--
+        if (start >= end) return false
+        val core = tokens.subList(start, end).joinToString(" ")
+        return core in DISMISS_EXACT
     }
 
+    private val DISMISS_WRAPPERS = setOf(
+        "hey", "treddy", "tready", "ok", "okay", "please", "can", "could", "would", "just",
+        "thanks", "thank", "you", "um", "uh", "actually",
+    )
+
     private val DISMISS_EXACT = setOf(
+        "stop listening",
+        "stop listening to me",
+        "quit listening",
+        "quit listening to me",
+        "stop hearing me",
         "never mind",
         "nevermind",
         "cancel",
@@ -283,14 +302,5 @@ object System1Tokenizer {
         "i'm good",
         "im good",
         "no thanks",
-    )
-
-    private val DISMISS_SUBSTRINGS = listOf(
-        "stop listening",
-        "quit listening",
-        "never mind",
-        "nevermind",
-        "go to sleep",
-        "forget it",
     )
 }

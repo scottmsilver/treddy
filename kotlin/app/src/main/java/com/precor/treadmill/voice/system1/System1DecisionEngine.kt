@@ -62,12 +62,16 @@ object System1DecisionEngine {
      * a model output has high confidence.
      */
     private val NEGATED_COMMAND_REGEX = Regex(
-        """\b(?:don'?t|do\s+not|never)\s+(?:please\s+)?(?:stop|halt|kill|pause|hold|freeze|resume|restart|continue|start|speed|go|run|walk|slow|raise|lower|increase|decrease|bump|drop|change|set|skip|extend|shorten|cut|add)\b""",
+        """\b(?:don'?t|do\s+not|never)\s+(?:please\s+)?(?:stop|halt|kill|pause|hold|freeze|resume|restart|continue|start|speed|go|run|walk|slow|raise|lower|increase|decrease|bump|drop|change|set|adjust|turn|make|put|bring|take|push|pull|keep|hit|press|touch|skip|extend|shorten|cut|add)\b""",
         RegexOption.IGNORE_CASE,
     )
 
-    internal fun isNegatedCommand(transcript: String): Boolean =
-        NEGATED_COMMAND_REGEX.containsMatchIn(transcript)
+    internal fun isNegatedCommand(transcript: String): Boolean {
+        val normalized = transcript
+            .replace('\u2018', '\'')
+            .replace('\u2019', '\'')
+        return NEGATED_COMMAND_REGEX.containsMatchIn(normalized)
+    }
 
     fun decide(
         transcript: String,

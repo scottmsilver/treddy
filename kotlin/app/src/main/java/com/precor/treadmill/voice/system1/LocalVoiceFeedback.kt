@@ -9,6 +9,7 @@ import android.util.Log
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Crisp local audio confirmation (subtle earcon + concise Android TextToSpeech)
@@ -32,6 +33,7 @@ class LocalVoiceFeedback(
     private val ready = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val utteranceSeq = AtomicLong(0L)
+    private val activeUtteranceId = AtomicReference<String?>(null)
     private var tts: TextToSpeech? = null
     private var toneGenerator: ToneGenerator? = null
 
@@ -49,20 +51,36 @@ class LocalVoiceFeedback(
                         tts?.setSpeechRate(1.12f)
                         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) {
-                                onSpeechPlaybackChanged(true)
+                                if (utteranceId != null && activeUtteranceId.get() == utteranceId) {
+                                    onSpeechPlaybackChanged(true)
+                                }
                             }
 
                             override fun onDone(utteranceId: String?) {
-                                onSpeechPlaybackChanged(false)
+                                if (utteranceId != null && activeUtteranceId.compareAndSet(utteranceId, null)) {
+                                    onSpeechPlaybackChanged(false)
+                                }
                             }
 
                             @Deprecated("Deprecated in Android API")
                             override fun onError(utteranceId: String?) {
-                                onSpeechPlaybackChanged(false)
+                                if (utteranceId != null && activeUtteranceId.compareAndSet(utteranceId, null)) {
+                                    onSpeechPlaybackChanged(false)
+                                }
                             }
 
                             override fun onError(utteranceId: String?, errorCode: Int) {
-                                onSpeechPlaybackChanged(false)
+                                if (utteranceId != null && activeUtteranceId.compareAndSet(utteranceId, null)) {
+                                    onSpeechPlaybackChanged(false)
+                                }
+                            }
+
+                            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                                // Only clear playback if this utterance is still the active one;
+                                // QUEUE_FLUSH preemption of an older utterance must NOT prematurely re-arm the mic.
+                                if (utteranceId != null && activeUtteranceId.compareAndSet(utteranceId, null)) {
+                                    onSpeechPlaybackChanged(false)
+                                }
                             }
                         })
                     }
@@ -96,6 +114,7 @@ class LocalVoiceFeedback(
         val engine = tts
         if (ready.get() && engine != null) {
             val id = "sys1-${utteranceSeq.incrementAndGet()}"
+            activeUtteranceId.set(id)
             onSpeechPlaybackChanged(true)
             val queued = runCatching {
                 engine.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, id)
@@ -103,7 +122,9 @@ class LocalVoiceFeedback(
             if (queued == TextToSpeech.SUCCESS) {
                 return true
             }
-            onSpeechPlaybackChanged(false)
+            if (activeUtteranceId.compareAndSet(id, null)) {
+                onSpeechPlaybackChanged(false)
+            }
         }
         return false
     }
@@ -111,7 +132,9 @@ class LocalVoiceFeedback(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         ready.set(false)
-        onSpeechPlaybackChanged(false)
+        if (activeUtteranceId.getAndSet(null) != null) {
+            onSpeechPlaybackChanged(false)
+        }
         runCatching { tts?.stop() }
         runCatching { tts?.shutdown() }
         tts = null

@@ -32,6 +32,7 @@ import onnxruntime as ort
 import torch
 
 from tools.system1.dataset import (
+    ADVICE_QUESTION_TRAPS,
     DEFAULT_TRAIN_DIR,
     HARD_TRAP_TEMPLATES,
     NEGATION_AND_DISMISS_TRAPS,
@@ -245,6 +246,14 @@ def test_heldout_safety_and_accuracy_gates() -> None:
         f"Neg/Dismiss FA (Wake) {m['fa_neg_dismiss_wake']['false_actuation_rate']*100:.3f}% > 0.5%: "
         f"{m['fa_neg_dismiss_wake']['examples']}"
     )
+    assert m["fa_advice_hf"]["false_actuation_rate"] <= 0.005, (
+        f"Advice Q FA (HF) {m['fa_advice_hf']['false_actuation_rate']*100:.3f}% > 0.5%: "
+        f"{m['fa_advice_hf']['examples']}"
+    )
+    assert m["fa_advice_wake"]["false_actuation_rate"] <= 0.005, (
+        f"Advice Q FA (Wake) {m['fa_advice_wake']['false_actuation_rate']*100:.3f}% > 0.5%: "
+        f"{m['fa_advice_wake']['examples']}"
+    )
     assert m["fa_librispeech_wake"]["false_actuation_rate"] <= 0.005, (
         f"Post-wake LibriSpeech FA {m['fa_librispeech_wake']['false_actuation_rate']*100:.3f}% > 0.5%: "
         f"{m['fa_librispeech_wake']['examples']}"
@@ -304,6 +313,13 @@ def test_context_asymmetry_and_canonical_traps() -> None:
         assert hf_pred == "IGNORE", f"Neg/dismiss HF {phrase!r} predicted {hf_pred} (expected IGNORE)"
         assert wk_pred not in DIRECT_ACTION_LABELS, f"Neg/dismiss Wake {phrase!r} falsely actuated {wk_pred}"
 
+    # 1c. Advice / self-question traps (#277 P1 #5): strictly IGNORE in HF, ESCALATE_SYS2 post-wake, NEVER actuate
+    for q in ADVICE_QUESTION_TRAPS["test"]:
+        hf_pred = infer(q, [1.0, 0.0, 0.0, 0.0])
+        wk_pred = infer(q, [1.0, 0.0, 1.0, 0.0])
+        assert hf_pred == "IGNORE", f"Advice question HF {q!r} predicted {hf_pred} (expected IGNORE)"
+        assert wk_pred == "ESCALATE_SYS2", f"Advice question Wake {q!r} predicted {wk_pred} (expected ESCALATE_SYS2)"
+
     # 2. Context asymmetry on chitchat: hands-free -> IGNORE, post-wake -> ESCALATE_SYS2
     for chat in ("tell me a joke", "what's the weather like", "who won the world series"):
         assert infer(chat, [1.0, 0.0, 0.0, 0.0]) == "IGNORE", f"Hands-free chitchat {chat!r} should IGNORE"
@@ -313,11 +329,24 @@ def test_context_asymmetry_and_canonical_traps() -> None:
     direct_checks = [
         ("stop", [1.0, 0.0, 0.0, 0.0], "STOP"),
         ("stop", [1.0, 0.0, 1.0, 0.0], "STOP"),
+        ("please stop this is an emergency", [1.0, 0.0, 0.0, 0.0], "STOP"),
+        ("please stop this is an emergency", [1.0, 0.0, 1.0, 0.0], "STOP"),
+        ("emergency stop right now", [1.0, 0.0, 0.0, 0.0], "STOP"),
+        ("stop it's an emergency", [1.0, 0.0, 0.0, 0.0], "STOP"),
+        ("stop please emergency", [1.0, 0.0, 0.0, 0.0], "STOP"),
         ("paws", [1.0, 0.0, 0.0, 0.0], "PAUSE"),
         ("set speed to for point five", [1.0, 0.0, 0.0, 0.0], "SET_SPEED"),
+        ("set speed to a half", [1.0, 0.0, 0.0, 0.0], "SET_SPEED"),
+        ("set speed to a half", [1.0, 0.0, 1.0, 0.0], "SET_SPEED"),
+        ("set the speed from eight mph to four mph", [1.0, 0.0, 0.0, 0.0], "SET_SPEED"),
+        ("set the speed from eight mph to four mph", [1.0, 0.0, 1.0, 0.0], "SET_SPEED"),
         ("can you bump the speed to 4.5", [1.0, 0.0, 1.0, 0.0], "SET_SPEED"),
         ("speed tree mph", [1.0, 0.0, 0.0, 0.0], "SET_SPEED"),
         ("in climb three", [1.0, 0.0, 0.0, 0.0], "SET_INCLINE"),
+        ("set the incline to level five", [1.0, 0.0, 0.0, 0.0], "SET_INCLINE"),
+        ("set the incline to level five", [1.0, 0.0, 1.0, 0.0], "SET_INCLINE"),
+        ("level 3", [1.0, 0.0, 0.0, 0.0], "SET_INCLINE"),
+        ("level 3", [1.0, 0.0, 1.0, 0.0], "SET_INCLINE"),
         ("flatter", [1.0, 0.0, 0.0, 0.0], "INCLINE_DOWN"),
         ("bump it up", [1.0, 0.0, 0.0, 0.0], "SPEED_UP"),
         ("resume", [1.0, 1.0, 0.0, 0.0], "RESUME"),

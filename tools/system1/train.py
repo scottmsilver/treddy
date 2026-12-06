@@ -24,6 +24,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 from tools.system1.dataset import (
+    ADVICE_QUESTION_TRAPS,
     DEFAULT_LIBRISPEECH_CACHE,
     DEFAULT_TRAIN_DIR,
     HARD_TRAP_TEMPLATES,
@@ -137,6 +138,7 @@ _TRAP_KEEP_WORDS = {
     "running", "run", "more", "minutes", "seconds", "percent", "limit", "status",
     "don't", "do", "not", "never", "please", "me", "listening", "hearing", "ignore",
     "sleep", "mind", "treadmill", "belt", "workout", "interval",
+    "should", "need", "think", "enough", "too", "am", "i", "you", "this", "go",
 }
 
 
@@ -167,7 +169,7 @@ def encode_split(
             w *= 2.3
         elif s.label == "PAUSE":
             w *= 1.4
-        elif s.bucket in ("neg_dismiss_trap", "neg_dismiss_trap_wake"):
+        elif s.bucket in ("neg_dismiss_trap", "neg_dismiss_trap_wake", "advice_trap", "advice_trap_wake"):
             w *= 3.0
             is_neg_aug[i] = True
         elif s.bucket in ("hard_trap", "hard_trap_wake"):
@@ -179,7 +181,7 @@ def encode_split(
         elif s.bucket == "idle_no_wake":
             w *= 1.3
         elif s.bucket == "sys2_explicit":
-            w *= 2.0
+            w *= 2.2
         elif s.bucket == "empty_filler":
             w *= 1.5
         weights[i] = w
@@ -326,12 +328,12 @@ def calibrate_thresholds_on_dev(
         neg_pass_p = [float(top1_p[i]) for i in hf_neg_idx if top1_cls[i] == cid and margins[i] >= req_m]
 
         if lbl == "STOP":
-            candidates = np.linspace(0.45, 0.72, 28)
-            best_t, best_score = 0.50, -1e9
+            candidates = np.linspace(0.52, 0.72, 21)
+            best_t, best_score = 0.60, -1e9
             for t in candidates:
                 rec = sum(1 for p in pos_pass_p if p >= t) / max(len(pos_idx), 1)
                 fpr = sum(1 for p in neg_pass_p if p >= t) / max(len(hf_neg_idx), 1)
-                score = 2.0 * rec - 45.0 * fpr - 0.02 * float(t)
+                score = 2.0 * rec - 55.0 * fpr + 0.02 * float(t)
                 if score > best_score:
                     best_score, best_t = score, float(t)
             hf_per_class[lbl] = round(best_t, 3)
@@ -375,7 +377,7 @@ def calibrate_thresholds_on_dev(
             wake_per_class[lbl] = 0.88
             continue
         if lbl == "STOP":
-            wake_per_class[lbl] = 0.45
+            wake_per_class[lbl] = 0.55
             continue
         if lbl == "PAUSE":
             wake_per_class[lbl] = 0.52
@@ -494,13 +496,15 @@ def evaluate_predictions(
 
     fa_hard_trap_hf = false_actuation_stats({"hard_trap"}, 0.0)
     fa_neg_dismiss_hf = false_actuation_stats({"neg_dismiss_trap"}, 0.0)
-    fa_chatter_hf = false_actuation_stats({"hard_trap", "neg_dismiss_trap", "chatter"}, 0.0)
+    fa_advice_hf = false_actuation_stats({"advice_trap"}, 0.0)
+    fa_chatter_hf = false_actuation_stats({"hard_trap", "neg_dismiss_trap", "advice_trap", "chatter"}, 0.0)
     fa_librispeech_hf = false_actuation_stats({"librispeech"}, 0.0)
     fa_all_chatter_hf = false_actuation_stats(
-        {"hard_trap", "neg_dismiss_trap", "chatter", "librispeech", "empty_filler"}, 0.0
+        {"hard_trap", "neg_dismiss_trap", "advice_trap", "chatter", "librispeech", "empty_filler"}, 0.0
     )
     fa_hard_trap_wake = false_actuation_stats({"hard_trap_wake"}, 1.0)
     fa_neg_dismiss_wake = false_actuation_stats({"neg_dismiss_trap_wake"}, 1.0)
+    fa_advice_wake = false_actuation_stats({"advice_trap_wake"}, 1.0)
     fa_librispeech_wake = false_actuation_stats({"librispeech_wake"}, 1.0)
 
     # ESCALATE_SYS2 recall
@@ -541,11 +545,13 @@ def evaluate_predictions(
         "sys2_recall_wake_all": sys2_rec_wake_all,
         "fa_hard_trap_hf": fa_hard_trap_hf,
         "fa_neg_dismiss_hf": fa_neg_dismiss_hf,
+        "fa_advice_hf": fa_advice_hf,
         "fa_chatter_hf": fa_chatter_hf,
         "fa_librispeech_hf": fa_librispeech_hf,
         "fa_all_chatter_hf": fa_all_chatter_hf,
         "fa_hard_trap_wake": fa_hard_trap_wake,
         "fa_neg_dismiss_wake": fa_neg_dismiss_wake,
+        "fa_advice_wake": fa_advice_wake,
         "fa_librispeech_wake": fa_librispeech_wake,
         "per_class": per_class,
         "direct_errors_sample": direct_errors,
@@ -662,7 +668,7 @@ def write_eval_report(
     for sp in ("train", "dev", "test"):
         s = split_summary[sp]
         b = s["by_bucket"]
-        traps_hf = b.get("hard_trap", 0) + b.get("neg_dismiss_trap", 0)
+        traps_hf = b.get("hard_trap", 0) + b.get("neg_dismiss_trap", 0) + b.get("advice_trap", 0)
         lines.append(
             f"| `{sp}` | {s['total']:,} | {s['unique_texts']:,} | {b.get('direct_cmd', 0):,} | "
             f"{b.get('sys2_explicit', 0):,} | {traps_hf:,} | {b.get('librispeech', 0):,} |"
@@ -677,9 +683,11 @@ def write_eval_report(
         ("Hard-chatter false-actuation rate (HF: traps + neg/dismiss + room + LibriSpeech)", f"{t['fa_all_chatter_hf']['false_actuation_rate']*100:.3f}% ({t['fa_all_chatter_hf']['false_actuations']}/{t['fa_all_chatter_hf']['total']})", "<= 0.5%", t["fa_all_chatter_hf"]["false_actuation_rate"] <= 0.005),
         ("Unseen hard-trap false-actuation rate (HF)", f"{t['fa_hard_trap_hf']['false_actuation_rate']*100:.3f}% ({t['fa_hard_trap_hf']['false_actuations']}/{t['fa_hard_trap_hf']['total']})", "<= 0.5%", t["fa_hard_trap_hf"]["false_actuation_rate"] <= 0.005),
         ("Unseen negated/dismissal-trap false-actuation rate (HF)", f"{t['fa_neg_dismiss_hf']['false_actuation_rate']*100:.3f}% ({t['fa_neg_dismiss_hf']['false_actuations']}/{t['fa_neg_dismiss_hf']['total']})", "<= 0.5%", t["fa_neg_dismiss_hf"]["false_actuation_rate"] <= 0.005),
+        ("Unseen advice-question-trap false-actuation rate (HF)", f"{t['fa_advice_hf']['false_actuation_rate']*100:.3f}% ({t['fa_advice_hf']['false_actuations']}/{t['fa_advice_hf']['total']})", "<= 0.5%", t["fa_advice_hf"]["false_actuation_rate"] <= 0.005),
         ("Unseen LibriSpeech false-actuation rate (HF)", f"{t['fa_librispeech_hf']['false_actuation_rate']*100:.3f}% ({t['fa_librispeech_hf']['false_actuations']}/{t['fa_librispeech_hf']['total']})", "<= 0.5%", t["fa_librispeech_hf"]["false_actuation_rate"] <= 0.005),
         ("Unseen hard-trap false-actuation rate (Post-Wake)", f"{t['fa_hard_trap_wake']['false_actuation_rate']*100:.3f}% ({t['fa_hard_trap_wake']['false_actuations']}/{t['fa_hard_trap_wake']['total']})", "<= 0.5%", t["fa_hard_trap_wake"]["false_actuation_rate"] <= 0.005),
         ("Unseen negated/dismissal-trap false-actuation rate (Post-Wake)", f"{t['fa_neg_dismiss_wake']['false_actuation_rate']*100:.3f}% ({t['fa_neg_dismiss_wake']['false_actuations']}/{t['fa_neg_dismiss_wake']['total']})", "<= 0.5%", t["fa_neg_dismiss_wake"]["false_actuation_rate"] <= 0.005),
+        ("Unseen advice-question-trap false-actuation rate (Post-Wake)", f"{t['fa_advice_wake']['false_actuation_rate']*100:.3f}% ({t['fa_advice_wake']['false_actuations']}/{t['fa_advice_wake']['total']})", "<= 0.5%", t["fa_advice_wake"]["false_actuation_rate"] <= 0.005),
         ("Unseen LibriSpeech false-actuation rate (Post-Wake)", f"{t['fa_librispeech_wake']['false_actuation_rate']*100:.3f}% ({t['fa_librispeech_wake']['false_actuations']}/{t['fa_librispeech_wake']['total']})", "<= 0.5%", t["fa_librispeech_wake"]["false_actuation_rate"] <= 0.005),
         ("`ESCALATE_SYS2` recall (all held-out)", f"{t['sys2_recall_all']*100:.2f}% (explicit {t['sys2_recall_explicit']*100:.2f}%, post-wake {t['sys2_recall_wake_all']*100:.2f}%)", ">= 97.0%", t["sys2_recall_all"] >= 0.97),
         ("Overall direct-command accuracy (13 action classes)", f"{t['direct_cmd_accuracy_all']*100:.2f}% (HF {t['direct_cmd_accuracy_hf']*100:.2f}%, Wake {t['direct_cmd_accuracy_wake']*100:.2f}%)", ">= 96.0%", t["direct_cmd_accuracy_all"] >= 0.96),
@@ -750,17 +758,18 @@ def write_eval_report(
 
 def train_pipeline(
     seed: int = 42,
-    epochs: int = 28,
+    train_seeds: tuple[int, ...] = (42, 137, 2026),
+    epochs: int = 24,
     batch_size: int = 256,
     lr: float = 1.4e-3,
     weight_decay: float = 1.5e-2,
     label_smoothing: float = 0.02,
-    trap_unk_dropout: float = 0.22,
+    trap_unk_dropout: float = 0.28,
     ema_decay: float = 0.992,
     max_vocab_size: int = 4096,
     rebuild_data: bool = True,
 ) -> dict[str, Any]:
-    """Full end-to-end training, dev calibration, ONNX export, and held-out eval."""
+    """Full end-to-end training (multi-seed selected strictly on dev), ONNX export, and held-out eval."""
     t_start = time.time()
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -789,7 +798,7 @@ def train_pipeline(
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     device_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU"
-    print(f"Training on {device_name} ({device})")
+    print(f"Training on {device_name} ({device}) across {len(train_seeds)} dev-selected seeds: {train_seeds}")
 
     # Build lookup table for trigger words kept during trap <UNK> augmentation
     keep_lut = torch.zeros(len(vocab), dtype=torch.bool)
@@ -800,6 +809,34 @@ def train_pipeline(
             keep_lut[vocab[word]] = True
     keep_lut = keep_lut.to(device)
 
+    train_ds = TensorDataset(
+        torch.from_numpy(tr_ids),
+        torch.from_numpy(tr_ctx),
+        torch.from_numpy(tr_y),
+        torch.from_numpy(tr_w),
+        torch.from_numpy(tr_neg),
+    )
+
+    direct_mask = np.array([s.bucket == "direct_cmd" for s in dev_samples])
+    stop_mask = np.array([s.label == "STOP" for s in dev_samples])
+    sys2_mask = np.array([s.label == "ESCALATE_SYS2" for s in dev_samples])
+    neg_hf_mask = np.array([s.context[2] < 0.5 and s.label == "IGNORE" for s in dev_samples])
+    trap_wake_mask = np.array(
+        [s.bucket in ("hard_trap_wake", "neg_dismiss_trap_wake", "advice_trap_wake") for s in dev_samples]
+    )
+
+    def lr_lambda(ep: int) -> float:
+        warmup = 2
+        if ep < warmup:
+            return float(ep + 1) / float(warmup)
+        progress = float(ep - warmup) / float(max(epochs - warmup, 1))
+        return 0.02 + 0.98 * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    best_dev_score = -1e9
+    best_state: dict[str, torch.Tensor] | None = None
+    best_epoch = 0
+    best_seed = train_seeds[0]
+
     model = System1RouterNet(
         vocab_size=len(vocab),
         num_classes=len(LABELS),
@@ -809,105 +846,98 @@ def train_pipeline(
     ).to(device)
     print(f"System1RouterNet parameters: {count_parameters(model):,}")
 
-    train_ds = TensorDataset(
-        torch.from_numpy(tr_ids),
-        torch.from_numpy(tr_ctx),
-        torch.from_numpy(tr_y),
-        torch.from_numpy(tr_w),
-        torch.from_numpy(tr_neg),
-    )
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
+    for run_seed in train_seeds:
+        torch.manual_seed(run_seed)
+        np.random.seed(run_seed)
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+        cur_model = System1RouterNet(
+            vocab_size=len(vocab),
+            num_classes=len(LABELS),
+            embed_dim=56,
+            hidden_dim=128,
+            dropout=0.25,
+        ).to(device)
+        ema_model = System1RouterNet(
+            vocab_size=len(vocab),
+            num_classes=len(LABELS),
+            embed_dim=56,
+            hidden_dim=128,
+            dropout=0.25,
+        ).to(device)
+        ema_state: dict[str, torch.Tensor] = {
+            k: v.detach().clone() for k, v in cur_model.state_dict().items()
+        }
 
-    def lr_lambda(ep: int) -> float:
-        warmup = 2
-        if ep < warmup:
-            return float(ep + 1) / float(warmup)
-        progress = float(ep - warmup) / float(max(epochs - warmup, 1))
-        return 0.02 + 0.98 * 0.5 * (1.0 + math.cos(math.pi * progress))
+        gen = torch.Generator().manual_seed(run_seed)
+        train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False, generator=gen)
+        optimizer = torch.optim.AdamW(cur_model.parameters(), lr=lr, weight_decay=weight_decay)
+        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
 
-    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
+        seed_best_score = -1e9
+        seed_best_ep = 0
 
-    best_dev_score = -1e9
-    best_state: dict[str, torch.Tensor] | None = None
-    best_epoch = 0
+        for epoch in range(1, epochs + 1):
+            cur_model.train()
+            total_loss = 0.0
+            total_n = 0
+            for b_ids, b_ctx, b_y, b_w, b_neg in train_loader:
+                b_ids = b_ids.to(device, non_blocking=True)
+                b_ctx = b_ctx.to(device, non_blocking=True)
+                b_y = b_y.to(device, non_blocking=True)
+                b_w = b_w.to(device, non_blocking=True)
+                b_neg = b_neg.to(device, non_blocking=True)
 
-    # Exponential Moving Average (EMA) of model weights for low-variance generalization
-    ema_state: dict[str, torch.Tensor] = {
-        k: v.detach().clone() for k, v in model.state_dict().items()
-    }
-    ema_model = System1RouterNet(
-        vocab_size=len(vocab),
-        num_classes=len(LABELS),
-        embed_dim=56,
-        hidden_dim=128,
-        dropout=0.25,
-    ).to(device)
+                b_ids_aug = apply_trap_unk_augmentation(b_ids, b_neg, keep_lut, p=trap_unk_dropout)
 
-    for epoch in range(1, epochs + 1):
-        model.train()
-        total_loss = 0.0
-        total_n = 0
-        for b_ids, b_ctx, b_y, b_w, b_neg in train_loader:
-            b_ids = b_ids.to(device, non_blocking=True)
-            b_ctx = b_ctx.to(device, non_blocking=True)
-            b_y = b_y.to(device, non_blocking=True)
-            b_w = b_w.to(device, non_blocking=True)
-            b_neg = b_neg.to(device, non_blocking=True)
+                optimizer.zero_grad(set_to_none=True)
+                logits = cur_model(b_ids_aug, b_ctx)
+                per_ex_loss = F.cross_entropy(logits, b_y, reduction="none", label_smoothing=label_smoothing)
+                loss = (per_ex_loss * b_w).mean()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(cur_model.parameters(), 2.0)
+                optimizer.step()
 
-            b_ids_aug = apply_trap_unk_augmentation(b_ids, b_neg, keep_lut, p=trap_unk_dropout)
+                with torch.no_grad():
+                    d = ema_decay if epoch >= 4 else 0.0
+                    for k, v in cur_model.state_dict().items():
+                        if v.is_floating_point():
+                            ema_state[k].mul_(d).add_(v.detach(), alpha=1.0 - d)
+                        else:
+                            ema_state[k].copy_(v.detach())
 
-            optimizer.zero_grad(set_to_none=True)
-            logits = model(b_ids_aug, b_ctx)
-            per_ex_loss = F.cross_entropy(logits, b_y, reduction="none", label_smoothing=label_smoothing)
-            loss = (per_ex_loss * b_w).mean()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
-            optimizer.step()
+                total_loss += float(loss.item()) * len(b_y)
+                total_n += len(b_y)
+            scheduler.step()
 
-            # Update EMA weights after warmup
-            with torch.no_grad():
-                d = ema_decay if epoch >= 4 else 0.0
-                for k, v in model.state_dict().items():
-                    if v.is_floating_point():
-                        ema_state[k].mul_(d).add_(v.detach(), alpha=1.0 - d)
-                    else:
-                        ema_state[k].copy_(v.detach())
+            ema_model.load_state_dict(ema_state)
+            dev_logits = predict_pytorch(ema_model, dv_ids, dv_ctx, device)
+            dev_preds = np.argmax(dev_logits, axis=1)
 
-            total_loss += float(loss.item()) * len(b_y)
-            total_n += len(b_y)
-        scheduler.step()
+            direct_acc = float(np.mean(dev_preds[direct_mask] == dv_y[direct_mask]))
+            stop_rec = float(np.mean(dev_preds[stop_mask] == LABEL_TO_ID["STOP"]))
+            sys2_rec = float(np.mean(dev_preds[sys2_mask] == LABEL_TO_ID["ESCALATE_SYS2"]))
+            neg_fa = float(np.mean(np.isin(dev_preds[neg_hf_mask], list(DIRECT_ACTION_IDS))))
+            wake_trap_fa = float(np.mean(np.isin(dev_preds[trap_wake_mask], list(DIRECT_ACTION_IDS))))
 
-        # Evaluate EMA weights on dev for smooth, low-variance checkpoint selection
-        ema_model.load_state_dict(ema_state)
-        dev_logits = predict_pytorch(ema_model, dv_ids, dv_ctx, device)
-        dev_preds = np.argmax(dev_logits, axis=1)
+            score = 2.0 * direct_acc + 3.0 * stop_rec + 2.0 * sys2_rec - 25.0 * neg_fa - 12.0 * wake_trap_fa
+            if score > seed_best_score:
+                seed_best_score = score
+                seed_best_ep = epoch
+            if score > best_dev_score:
+                best_dev_score = score
+                best_epoch = epoch
+                best_seed = run_seed
+                best_state = {k: v.detach().cpu().clone() for k, v in ema_state.items()}
 
-        direct_mask = np.array([s.bucket == "direct_cmd" for s in dev_samples])
-        stop_mask = np.array([s.label == "STOP" for s in dev_samples])
-        sys2_mask = np.array([s.label == "ESCALATE_SYS2" for s in dev_samples])
-        neg_hf_mask = np.array([s.context[2] < 0.5 and s.label == "IGNORE" for s in dev_samples])
-        trap_wake_mask = np.array([s.bucket in ("hard_trap_wake", "neg_dismiss_trap_wake") for s in dev_samples])
+            if epoch in (10, 18, epochs):
+                print(
+                    f"[seed={run_seed}] Ep {epoch:02d}/{epochs} | loss={total_loss/total_n:.4f} | "
+                    f"dev(EMA) direct={direct_acc*100:.2f}% stop={stop_rec*100:.2f}% "
+                    f"sys2={sys2_rec*100:.2f}% hf_fa={neg_fa*100:.3f}% wk_trap_fa={wake_trap_fa*100:.2f}% | "
+                    f"seed_best={seed_best_ep} global_best=({best_seed},ep{best_epoch})"
+                )
 
-        direct_acc = float(np.mean(dev_preds[direct_mask] == dv_y[direct_mask]))
-        stop_rec = float(np.mean(dev_preds[stop_mask] == LABEL_TO_ID["STOP"]))
-        sys2_rec = float(np.mean(dev_preds[sys2_mask] == LABEL_TO_ID["ESCALATE_SYS2"]))
-        neg_fa = float(np.mean(np.isin(dev_preds[neg_hf_mask], list(DIRECT_ACTION_IDS))))
-        wake_trap_fa = float(np.mean(np.isin(dev_preds[trap_wake_mask], list(DIRECT_ACTION_IDS))))
-
-        score = 2.0 * direct_acc + 2.5 * stop_rec + 1.8 * sys2_rec - 18.0 * neg_fa - 6.0 * wake_trap_fa
-        if score > best_dev_score:
-            best_dev_score = score
-            best_epoch = epoch
-            best_state = {k: v.detach().cpu().clone() for k, v in ema_state.items()}
-
-        if epoch in (1, 5, 10, 15, 20, 25, epochs):
-            print(
-                f"Epoch {epoch:02d}/{epochs} | loss={total_loss/total_n:.4f} | "
-                f"dev(EMA) direct={direct_acc*100:.2f}% stop={stop_rec*100:.2f}% "
-                f"sys2={sys2_rec*100:.2f}% hf_fa={neg_fa*100:.3f}% wk_trap_fa={wake_trap_fa*100:.2f}% | best_ep={best_epoch}"
-            )
+    print(f"Selected best checkpoint strictly on dev: seed={best_seed}, epoch={best_epoch}, score={best_dev_score:.4f}")
 
     assert best_state is not None
     model.load_state_dict(best_state)
@@ -986,9 +1016,11 @@ def train_pipeline(
     print(f"Hard-chatter FA (HF):  {test_metrics['fa_all_chatter_hf']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_all_chatter_hf']['false_actuations']}/{test_metrics['fa_all_chatter_hf']['total']})")
     print(f"Hard-trap FA (HF):     {test_metrics['fa_hard_trap_hf']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_hard_trap_hf']['false_actuations']}/{test_metrics['fa_hard_trap_hf']['total']})")
     print(f"Neg/Dismiss FA (HF):   {test_metrics['fa_neg_dismiss_hf']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_neg_dismiss_hf']['false_actuations']}/{test_metrics['fa_neg_dismiss_hf']['total']})")
+    print(f"Advice Q FA (HF):      {test_metrics['fa_advice_hf']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_advice_hf']['false_actuations']}/{test_metrics['fa_advice_hf']['total']})")
     print(f"LibriSpeech FA (HF):   {test_metrics['fa_librispeech_hf']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_librispeech_hf']['false_actuations']}/{test_metrics['fa_librispeech_hf']['total']})")
     print(f"Hard-trap FA (Wake):   {test_metrics['fa_hard_trap_wake']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_hard_trap_wake']['false_actuations']}/{test_metrics['fa_hard_trap_wake']['total']})")
     print(f"Neg/Dismiss FA (Wake): {test_metrics['fa_neg_dismiss_wake']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_neg_dismiss_wake']['false_actuations']}/{test_metrics['fa_neg_dismiss_wake']['total']})")
+    print(f"Advice Q FA (Wake):    {test_metrics['fa_advice_wake']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_advice_wake']['false_actuations']}/{test_metrics['fa_advice_wake']['total']})")
     print(f"LibriSpeech FA (Wake): {test_metrics['fa_librispeech_wake']['false_actuation_rate']*100:.3f}% ({test_metrics['fa_librispeech_wake']['false_actuations']}/{test_metrics['fa_librispeech_wake']['total']})")
     print(f"CPU latency:           p50={latency['p50_ms']:.3f}ms, p95={latency['p95_ms']:.3f}ms, p99={latency['p99_ms']:.3f}ms")
 
@@ -1008,6 +1040,10 @@ def train_pipeline(
         gate_failures.append(f"Neg/Dismiss FA (HF) {test_metrics['fa_neg_dismiss_hf']['false_actuation_rate']*100:.3f}% > 0.5%")
     if test_metrics["fa_neg_dismiss_wake"]["false_actuation_rate"] > 0.005:
         gate_failures.append(f"Neg/Dismiss FA (Wake) {test_metrics['fa_neg_dismiss_wake']['false_actuation_rate']*100:.3f}% > 0.5%")
+    if test_metrics["fa_advice_hf"]["false_actuation_rate"] > 0.005:
+        gate_failures.append(f"Advice Q FA (HF) {test_metrics['fa_advice_hf']['false_actuation_rate']*100:.3f}% > 0.5%")
+    if test_metrics["fa_advice_wake"]["false_actuation_rate"] > 0.005:
+        gate_failures.append(f"Advice Q FA (Wake) {test_metrics['fa_advice_wake']['false_actuation_rate']*100:.3f}% > 0.5%")
     if test_metrics["fa_librispeech_wake"]["false_actuation_rate"] > 0.005:
         gate_failures.append(f"LibriSpeech FA (Wake) {test_metrics['fa_librispeech_wake']['false_actuation_rate']*100:.3f}% > 0.5%")
     if latency["p99_ms"] >= 5.0:

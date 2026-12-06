@@ -76,7 +76,9 @@ SPEED_DIGIT_VALS = [
 ]
 
 SPEED_SPOKEN_VALS = [
-    "one point five", "two", "two point five", "two and a half",
+    "half", "a half", "zero point five", "point five",
+    "one", "one point five", "one and a half",
+    "two", "two point five", "two and a half",
     "three", "three point zero", "three point two", "three point five",
     "three and a half", "three and a quarter",
     "four", "four point zero", "four point two", "four point five",
@@ -227,6 +229,15 @@ DIRECT_CMD_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "adjust speed to {spd} mph",
             "switch speed to {spd} mph",
             "crank speed to {spd} mph",
+            "set speed from {spd} to {spd2}",
+            "change speed from {spd} to {spd2}",
+            "drop speed from {spd} mph to {spd2} mph",
+            "move speed from {spd} to {spd2}",
+            "bring speed from {spd} mph to {spd2} mph",
+            "bump speed from {spd} to {spd2}",
+            "go from {spd} to {spd2} mph",
+            "set speed to half mph",
+            "set speed to half a mile per hour",
         ],
         "dev": [
             "adjust the speed to {spd}",
@@ -241,6 +252,8 @@ DIRECT_CMD_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "i want {spd} miles per hour",
             "bring pace to {spd}",
             "change pace to {spd} mph",
+            "switch speed from {spd} mph to {spd2} mph",
+            "adjust speed from {spd} to {spd2}",
         ],
         "test": [
             "can you bump the speed to {spd}",
@@ -257,6 +270,8 @@ DIRECT_CMD_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "target speed {spd}",
             "change the treadmill speed to {spd}",
             "let's do {spd} mph",
+            "set the speed from {spd} mph to {spd2} mph",
+            "take the speed from {spd} to {spd2} mph",
         ],
     },
     "SPEED_UP": {
@@ -480,6 +495,14 @@ DIRECT_CMD_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "grade {inc} per cent",
             "put it on a {inc} percent grade",
             "put it on {inc} percent incline",
+            "set incline to level {inc}",
+            "incline level {inc}",
+            "set incline level {inc}",
+            "put incline on level {inc}",
+            "put it on level {inc}",
+            "level {inc} incline",
+            "bump incline to level {inc}",
+            "change incline to level {inc}",
         ],
         "dev": [
             "adjust incline to {inc}",
@@ -494,6 +517,8 @@ DIRECT_CMD_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "zero out the incline",
             "in climb {inc} percent",
             "set hill to {inc}",
+            "adjust incline to level {inc}",
+            "go to incline level {inc}",
         ],
         "test": [
             "can you bump the incline to {inc}",
@@ -510,6 +535,8 @@ DIRECT_CMD_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "level the belt",
             "remove all incline",
             "change the treadmill incline to {inc}",
+            "set the incline to level {inc}",
+            "level {inc}",
         ],
     },
     "INCLINE_UP": {
@@ -842,6 +869,21 @@ DIRECT_CMD_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "stop session",
             "stop everything",
             "emergency stop",
+            "emergency stop now",
+            "stop this is an emergency",
+            "stop it is an emergency",
+            "it's an emergency stop",
+            "stop the belt it's urgent",
+            "help it's an emergency stop",
+            "stop emergency",
+            "emergency please stop",
+            "help stop the treadmill",
+            "stop right away emergency",
+            "stop belt emergency",
+            "urgent stop",
+            "stop i fell",
+            "stop i'm slipping",
+            "i'm falling stop",
             "e stop",
             "halt",
             "halt the treadmill",
@@ -877,7 +919,9 @@ DIRECT_CMD_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "i need to stop",
             "i have to stop now",
             "bring it to a stop",
+            "bring it to a full stop",
             "come to a stop",
+            "come to a full stop",
             "cut the belt",
             "cut power",
             "stahp",
@@ -901,6 +945,9 @@ DIRECT_CMD_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "i have to stop",
             "stahp the treadmill",
             "quit this run",
+            "stop the belt this is an emergency",
+            "emergency halt the treadmill",
+            "please stop emergency",
         ],
         "test": [
             "stop this treadmill",
@@ -908,6 +955,10 @@ DIRECT_CMD_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "stop the belt right now",
             "emergency stop the belt",
             "emergency stop right now",
+            "please stop this is an emergency",
+            "stop it's an emergency",
+            "stop please emergency",
+            "emergency stop the treadmill now",
             "halt the workout",
             "halt the run",
             "kill the belt now",
@@ -1648,6 +1699,90 @@ NEGATION_AND_DISMISS_TRAPS: dict[str, list[str]] = {
     ],
 }
 
+# Advice & self-question traps (strictly disjoint across splits!):
+#   post_wake_word=0 -> IGNORE (MUST NEVER actuate belt or falsely wake Gemini!)
+#   post_wake_word=1 -> ESCALATE_SYS2 (coaching question -> Gemini, MUST NEVER actuate!)
+ADVICE_QUESTION_TRAPS: dict[str, list[str]] = {
+    "train": [
+        "should i speed up",
+        "should i go faster",
+        "should i go faster right now",
+        "should i increase my speed",
+        "should i bump the speed up",
+        "do i need to speed up",
+        "do i need to run faster",
+        "should i slow down a bit",
+        "should i go slower",
+        "should i drop the speed",
+        "do i need to slow down",
+        "do you think i should slow down",
+        "do you think i should go faster",
+        "do you think i should stop",
+        "should i stop right now",
+        "should i stop early",
+        "should i pause right now",
+        "should i take a break",
+        "do i need to pause",
+        "should i resume now",
+        "should i raise the incline",
+        "should i increase the incline",
+        "should i add more incline",
+        "should i lower the incline",
+        "should i make it flatter",
+        "do i need more incline",
+        "is the incline too high",
+        "is the incline too low",
+        "is this speed too fast",
+        "is this speed too slow",
+        "is this pace too fast",
+        "is this pace too slow",
+        "am i running fast enough",
+        "am i going too fast",
+        "am i going too slow",
+        "should i skip this interval",
+        "should i repeat this interval",
+        "should i extend this interval",
+        "would it help to go faster",
+        "would it be better to slow down",
+        "is 5 mph fast enough",
+        "is 4 percent incline enough",
+        "what speed should i run at",
+        "what incline should i use",
+    ],
+    "dev": [
+        "do i need to go any faster",
+        "should i speed up on this hill",
+        "should i slow my pace down",
+        "do you think i should stop now",
+        "is this grade too steep",
+        "am i walking fast enough",
+        "should i pause the treadmill",
+        "should i bump the incline up",
+        "should i skip the next interval",
+        "is this speed okay for me",
+        "would you recommend slowing down",
+        "do you think i should take a break",
+    ],
+    "test": [
+        # Exact #277/#278 P1 #5 cases + diverse strictly unseen advice/self-questions
+        "do I need to go faster",
+        "should I slow down",
+        "is this incline too steep",
+        "do you think I should pause",
+        "am I going fast enough",
+        "should I increase speed now",
+        "do I need to lower the incline",
+        "do you think I should speed up",
+        "is this hill too steep for me",
+        "should I pause this workout",
+        "am I running too fast right now",
+        "should I skip this segment",
+        "do you think I should stop running",
+        "is my pace fast enough",
+        "should I add more time to this interval",
+    ],
+}
+
 # ---------------------------------------------------------------------------
 # Hard Adversarial Traps (treadmill words in NON-treadmill contexts!)
 # Strictly partitioned by trap pattern into train / dev / test!
@@ -1664,6 +1799,9 @@ HARD_TRAP_TEMPLATES: dict[str, list[str]] = {
         "stop by the bank",
         "stop by the post office",
         "stop by the library",
+        "stop by the gym",
+        "stop by the market",
+        "stop by the cafe",
         "stop at the red light",
         "don't stop believing",
         "there's a bus stop on the corner",
@@ -1773,6 +1911,9 @@ HARD_TRAP_TEMPLATES: dict[str, list[str]] = {
         "traffic is picking up on the freeway",
         # INCLINE / FLAT / STEEP / GRADE / HILL traps
         "i did incline dumbbells at the gym",
+        "incline barbell press workout",
+        "incline dumbbell curl set",
+        "incline smith machine",
         "he's not inclined to accept the offer",
         "i'm inclined to agree with your point",
         "she teaches third grade math",
@@ -1785,6 +1926,8 @@ HARD_TRAP_TEMPLATES: dict[str, list[str]] = {
         "we live in a tiny flat in london",
         "that joke fell flat",
         "take it to the next level in the game",
+        "i beat level 5 in that game",
+        "stuck on level 4 of the puzzle",
         "the water level in the lake is low",
         "denver is a mile above sea level",
         "the slope of the roof is pretty steep",
@@ -2045,13 +2188,14 @@ def _expand_template(
 ) -> list[str]:
     """Expand a template into diverse concrete utterances."""
     has_spd = "{spd}" in template
+    has_spd2 = "{spd2}" in template
     has_sdelta = "{sdelta}" in template
     has_inc = "{inc}" in template
     has_idelta = "{idelta}" in template
     has_dur = "{dur}" in template
     has_wdur = "{wdur}" in template
     has_wtype = "{wtype}" in template
-    has_slot = any((has_spd, has_sdelta, has_inc, has_idelta, has_dur, has_wdur, has_wtype))
+    has_slot = any((has_spd, has_spd2, has_sdelta, has_inc, has_idelta, has_dur, has_wdur, has_wtype))
 
     results: list[str] = []
     seen: set[str] = set()
@@ -2070,7 +2214,13 @@ def _expand_template(
             break
         s = template
         if has_spd:
-            s = s.replace("{spd}", rng.choice(spd_pool))
+            v1 = rng.choice(spd_pool)
+            s = s.replace("{spd}", v1)
+            if has_spd2:
+                v2 = rng.choice(spd_pool)
+                while v2 == v1:
+                    v2 = rng.choice(spd_pool)
+                s = s.replace("{spd2}", v2)
         if has_sdelta:
             s = s.replace("{sdelta}", rng.choice(SPEED_DELTA_VALS))
         if has_inc:
@@ -2445,6 +2595,51 @@ def build_datasets(
                         )
                     )
 
+        # 4c. Advice / self-question traps (IGNORE hands-free, ESCALATE_SYS2 post-wake; NEVER actuate!)
+        for tidx, tmpl in enumerate(ADVICE_QUESTION_TRAPS[split]):
+            n_var = 10 if split == "train" else 4
+            adv_wrappers = ["", "", "hey ", "uh ", "wait ", "hmm ", "treddy "]
+            adv_suffixes = ["", "", " right now", " today", " here"]
+            variants = [tmpl]
+            extra = _expand_template(tmpl, rng, n_var, adv_wrappers, adv_suffixes)
+            for e in extra:
+                if e != tmpl:
+                    variants.append(e)
+            tid = f"advtrap:{split}:{tidx}"
+            for txt in variants:
+                if not can_add_text(split, txt):
+                    continue
+                hf_ctxs = (
+                    [CTX_HF_RUN, CTX_HF_PAUSED, CTX_HF_RECENT, CTX_IDLE_NO_WAKE]
+                    if split == "train"
+                    else [CTX_HF_RUN]
+                )
+                for ctx in hf_ctxs:
+                    splits[split].append(
+                        Sample(
+                            text=txt,
+                            context=ctx,
+                            label="IGNORE",
+                            label_id=LABEL_TO_ID["IGNORE"],
+                            split=split,
+                            bucket="advice_trap",
+                            template_id=tid,
+                        )
+                    )
+                wake_ctxs = [CTX_WAKE_RUN, CTX_WAKE_IDLE] if split == "train" else [CTX_WAKE_RUN]
+                for wake_ctx in wake_ctxs:
+                    splits[split].append(
+                        Sample(
+                            text=txt,
+                            context=wake_ctx,
+                            label="ESCALATE_SYS2",
+                            label_id=LABEL_TO_ID["ESCALATE_SYS2"],
+                            split=split,
+                            bucket="advice_trap_wake",
+                            template_id=tid,
+                        )
+                    )
+
         # 5. LibriSpeech real human speech negatives (CC BY 4.0, official disjoint splits!)
         if split == "train":
             ls_items = _sample_librispeech_windows(
@@ -2519,6 +2714,7 @@ def verify_zero_leakage(splits: dict[str, list[Sample]]) -> None:
         ("SHORT_ROOM_CHATTER", SHORT_ROOM_CHATTER),
         ("HARD_TRAP", HARD_TRAP_TEMPLATES),
         ("NEGATION_AND_DISMISS_TRAPS", NEGATION_AND_DISMISS_TRAPS),
+        ("ADVICE_QUESTION_TRAPS", ADVICE_QUESTION_TRAPS),
         ("EMPTY_FILLER", EMPTY_FILLER_TEMPLATES),
     ] + [(f"CMD_{lbl}", d) for lbl, d in DIRECT_CMD_TEMPLATES.items()]
 

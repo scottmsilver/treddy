@@ -150,6 +150,7 @@ class DirectGeminiCoach(
                     systemInstruction = systemInstruction,
                     contents = JsonArray(workingContents),
                     tools = TOOL_DECLARATIONS,
+                    disableThinking = true,
                 )
                 if (candidate.textParts.isNotEmpty()) {
                     finalText = candidate.textParts.joinToString(" ").trim()

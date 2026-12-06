@@ -237,7 +237,7 @@ class TreadmillToolExecutor(
         isStale: () -> Boolean,
     ): ToolExecutionResult {
         val description = args["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (description.isNotEmpty() && (workoutGenerator != null || SteadyStateWorkoutParser.tryBuild(description) != null)) {
+        if (description.isNotEmpty()) {
             val program = resolveWorkoutProgram(description, isStale)
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
             if (program == null) return ToolExecutionResult("Workout generator is not configured", succeeded = false)

@@ -115,6 +115,7 @@ class GeminiLiveClient(
                 "|\\bi(?:'ll|\\s+will)\\s+(?:set|change|adjust|switch|bump|raise|lower|increase|" +
                 "decrease|drop|dial|put|crank|slow|speed|stop|pause|resume|skip|extend|start|load|" +
                 "close|mute)\\b" +
+                "|\\bi(?:'ve|\\s+have)\\s+(?:stopped|paused)\\s+(?:the\\s+)?(?:treadmill|belt|workout|program)\\b" +
                 "|\\bgoing\\s+to\\s+sleep\\b" +
                 ")",
             RegexOption.IGNORE_CASE,
@@ -803,7 +804,9 @@ class GeminiLiveClient(
             if (parsedCalls.isNotEmpty()) {
                 val context = turnTextParts.takeIf { it.isNotEmpty() }?.joinToString(" ")
                 val fallbackText = if (turnTextParts.isNotEmpty()) {
-                    turnTextParts.joinToString(" ").also { turnTextParts.clear() }
+                    val joined = turnTextParts.joinToString(" ")
+                    turnTextParts.clear()
+                    if (isPostToolResponseTurn) null else joined
                 } else {
                     null
                 }

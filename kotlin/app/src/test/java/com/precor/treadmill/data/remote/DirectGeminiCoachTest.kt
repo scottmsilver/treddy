@@ -771,4 +771,29 @@ class DirectGeminiCoachTest {
         assertEquals("Microphone closed", res.message)
         assertEquals(1, closeCount)
     }
+
+    @Test
+    fun `start_workout with non-empty description refuses cleanly instead of starting stale program when generator is unconfigured`() = runBlocking {
+        var startCalls = 0
+        val fakeApi = java.lang.reflect.Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            if (method.name == "startProgram") {
+                startCalls++
+                com.precor.treadmill.data.remote.models.ProgramMessage(running = true)
+            } else {
+                null
+            }
+        } as TreadmillApi
+
+        val executor = TreadmillToolExecutor(api = fakeApi, workoutGenerator = null)
+        val res = executor.executeTyped(
+            name = "start_workout",
+            args = mapOf("description" to JsonPrimitive("20 min hill interval pyramid")),
+        )
+        assertFalse("Must fail when workoutGenerator is unconfigured for non-steady-state description", res.succeeded)
+        assertTrue("Must return generator unconfigured message: ${res.message}", res.message.contains("not configured"))
+        assertEquals("Must never fall through and start an old loaded program", 0, startCalls)
+    }
 }

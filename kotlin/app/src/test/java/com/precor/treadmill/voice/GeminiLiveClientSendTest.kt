@@ -815,6 +815,8 @@ class GeminiLiveClientSendTest {
             "Raising the incline to 4 percent.",
             "I'll set the incline to 4 percent.",
             "Stopping the treadmill now.",
+            "I've stopped the treadmill.",
+            "I have paused the workout.",
             "Closing the mic.",
         )) {
             assertTrue("Active declarative action narration must match: $action", GeminiLiveClient.looksLikeActionNarration(action))

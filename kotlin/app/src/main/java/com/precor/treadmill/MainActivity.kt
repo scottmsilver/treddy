@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -140,13 +141,14 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            serverPreferences.wakeWordSensitivity.collect { key ->
+            serverPreferences.wakeWordSensitivity.distinctUntilChanged().collect { key ->
+                val wasEnabled = wakeWordSensitivity.isEnabled
                 val sensitivity = WakeWordSensitivity.fromKey(key)
                 wakeWordSensitivity = sensitivity
                 wakeWordSensitivityLoaded = true
                 wakeWordActivationPolicy.setSensitivity(sensitivity)
                 if (!sensitivity.isEnabled) {
-                    voiceViewModel.exitPostWakeListening()
+                    val exitedPostWake = voiceViewModel.exitPostWakeListening()
                     wakeWordHandoffJob?.cancel()
                     wakeWordHandoffJob = null
                     wakeWordRearmJob?.cancel()
@@ -156,7 +158,9 @@ class MainActivity : ComponentActivity() {
                     wakeWordActivationPolicy.onListeningStopped()
                     wakeWordDetector?.setActive(false)
                     wakeWordDetector?.reset()
-                    system1Pipeline?.reset()
+                    if (exitedPostWake || wasEnabled) {
+                        system1Pipeline?.reset()
+                    }
                     if (!handsFreeWorkoutCommands) {
                         localTtsRearmJob?.cancel()
                         localTtsRearmJob = null
@@ -419,6 +423,9 @@ class MainActivity : ComponentActivity() {
                     val activeSys1 = system1Pipeline
                     if (activeSys1 != null && activeSys1.isRouterAvailable) {
                         if (!voiceViewModel.enterPostWakeListening()) {
+                            if (voiceViewModel.voiceState.value == VoiceState.IDLE) {
+                                startWakeWordListening(detector)
+                            }
                             return@collect
                         }
                         localVoiceFeedback?.playAckEarcon()
@@ -577,6 +584,9 @@ class MainActivity : ComponentActivity() {
                 sys1.results.collect { result ->
                     if (!voiceInputEnabled || !wakeWordForeground) return@collect
                     val inPostWakeUi = voiceViewModel.isPostWakeListening
+                    val isSafetyStopOrPause =
+                        result.decision is System1Decision.ExecuteLocal &&
+                            (result.decision.intent == System1Intent.STOP || result.decision.intent == System1Intent.PAUSE)
                     if (result.postWakeWord) {
                         // Drop stale buffered post-wake results if the user already cancelled via orb tap / pause.
                         if (!inPostWakeUi) return@collect
@@ -585,7 +595,12 @@ class MainActivity : ComponentActivity() {
                             return@collect
                         }
                     } else {
-                        if (voiceViewModel.voiceState.value != VoiceState.IDLE || inPostWakeUi) return@collect
+                        // Never drop a hands-free safety STOP/PAUSE that raced enterPostWakeListening().
+                        val allowHandsFreeDuringPostWake = inPostWakeUi && isSafetyStopOrPause
+                        if (voiceViewModel.voiceState.value != VoiceState.IDLE && !allowHandsFreeDuringPostWake) {
+                            return@collect
+                        }
+                        if (inPostWakeUi && !isSafetyStopOrPause) return@collect
                         if (!handsFreeWorkoutCommands || !voiceViewModel.liveWorkoutContext.value.workoutActive) {
                             return@collect
                         }
@@ -593,7 +608,7 @@ class MainActivity : ComponentActivity() {
                     when (val decision = result.decision) {
                         is System1Decision.ExecuteLocal -> {
                             Log.i(TAG, "SYS1_LOCAL intent=${decision.intent} conf=${"%.2f".format(decision.confidence)}")
-                            if (result.postWakeWord) {
+                            if (result.postWakeWord || (inPostWakeUi && isSafetyStopOrPause)) {
                                 voiceViewModel.exitPostWakeListening()
                             }
                             if (decision.intent == System1Intent.STOP || decision.intent == System1Intent.PAUSE) {
@@ -750,6 +765,7 @@ class MainActivity : ComponentActivity() {
             val attached = voiceViewModel.attachWakeWordTap(
                 onDeadAudioCapture = {
                     lifecycleScope.launch {
+                        voiceViewModel.exitPostWakeListening()
                         wakeWordListening = false
                         wakeWordActivationPolicy.onListeningStopped()
                     }

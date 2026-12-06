@@ -255,11 +255,11 @@ class System1RouterTest {
         val preRoll = listOf(byteArrayOf(10, 11), byteArrayOf(12, 13))
         engine.beginPostWakeCapture(nowMs = 2_000L, preRollChunks = preRoll)
         vadQueue.addLast(listOf(VadEvent.SPEECH_START))
-        assertEquals(null, engine.onPcmChunk(byteArrayOf(20, 21), 2, 2_128L, true, false, false, true))
+        assertEquals(null, engine.onPcmChunk(byteArrayOf(20, 21), 2, 2_300L, true, false, false, true))
         vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
-        assertEquals(null, engine.onPcmChunk(byteArrayOf(22, 23), 2, 2_256L, true, false, false, true))
+        assertEquals(null, engine.onPcmChunk(byteArrayOf(22, 23), 2, 2_428L, true, false, false, true))
         vadQueue.addLast(listOf(VadEvent.SPEECH_END))
-        val escalated = engine.onPcmChunk(byteArrayOf(24, 25), 2, 2_384L, true, false, false, true)
+        val escalated = engine.onPcmChunk(byteArrayOf(24, 25), 2, 2_556L, true, false, false, true)
         assertTrue("Expected EscalateToSystem2, got $escalated", escalated?.decision is System1Decision.EscalateToSystem2)
         assertEquals("Full utterance must include 2 pre-roll + 3 speech chunks", 5, escalated!!.utterancePcmChunks.size)
         assertTrue("STT ran during active speech", sttAcceptCount > 0)
@@ -441,13 +441,13 @@ class System1RouterTest {
         engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = preRoll)
 
         vadQueue.addLast(listOf(VadEvent.SPEECH_START, VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_CONTINUE))
-        assertEquals(null, engine.onPcmChunk(chunkBytes, chunkBytes.size, 1_128L, true, false, false, true))
+        assertEquals(null, engine.onPcmChunk(chunkBytes, chunkBytes.size, 1_300L, true, false, false, true))
 
         vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_CONTINUE))
-        assertEquals(null, engine.onPcmChunk(chunkBytes, chunkBytes.size, 1_256L, true, false, false, true))
+        assertEquals(null, engine.onPcmChunk(chunkBytes, chunkBytes.size, 1_428L, true, false, false, true))
 
         vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE, VadEvent.SPEECH_END, VadEvent.SILENCE, VadEvent.SILENCE))
-        val res = engine.onPcmChunk(chunkBytes, chunkBytes.size, 1_384L, true, false, false, true)
+        val res = engine.onPcmChunk(chunkBytes, chunkBytes.size, 1_556L, true, false, false, true)
 
         assertTrue("Expected STOP decision, got $res", res?.decision is System1Decision.ExecuteLocal && (res.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
         // Exact bytes fed to STT: 2 pre-roll onset pad chunks (8192) + 3 speech chunks (12288) = 20480 (NEVER 4x!)
@@ -614,23 +614,24 @@ class System1RouterTest {
         assertTrue("Hands-free partial 'stop the treadmill' must fire STOP immediately: $fastStop", fastStop?.decision is System1Decision.ExecuteLocal && (fastStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
         assertEquals(1, stopTrips)
 
-        // 3. Post-wake earcon blanking (120 ms) ignores VAD during 65 ms wake ack earcon
+        // 3. Post-wake earcon blanking (260 ms) ignores VAD across both 128 ms chunk-end boundary and 70 ms chime tail
         vadCalls = 0
         partialReturn = "stop"
         nextVadEvent = VadEvent.SPEECH_START
         engine.beginPostWakeCapture(nowMs = 5_000L, preRollChunks = emptyList())
-        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_064L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
-        assertEquals("VAD must be blanked during 120 ms wake ack earcon window", 0, vadCalls)
+        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_128L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
+        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_256L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
+        assertEquals("VAD must be blanked during 260 ms wake ack earcon + chunk-end window", 0, vadCalls)
 
         // 4. Post-wake bare "stop" does NOT early-fire so "stop listening" isn't hijacked as belt stop
-        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_128L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
+        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_260L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
         assertEquals("VAD runs after earcon blanking expires", 1, vadCalls)
         assertEquals("Bare 'stop' partial post-wake must not prematurely trip StopFence", 1, stopTrips)
 
         // 5. Post-wake unambiguous "emergency stop" DOES early-fire immediately!
         partialReturn = "emergency stop"
         nextVadEvent = VadEvent.SPEECH_CONTINUE
-        val pwFastStop = engine.onPcmChunk(pcm, pcm.size, nowMs = 5_256L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true)
+        val pwFastStop = engine.onPcmChunk(pcm, pcm.size, nowMs = 5_388L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true)
         assertTrue("Post-wake 'emergency stop' partial must fire STOP immediately: $pwFastStop", pwFastStop?.decision is System1Decision.ExecuteLocal && (pwFastStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
         assertEquals(2, stopTrips)
     }

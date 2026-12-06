@@ -44,8 +44,12 @@ internal class System1UtteranceEngine(
 ) {
     companion object {
         const val POST_WAKE_NO_SPEECH_TIMEOUT_MS = 1_200L
-        /** Blanks Silero VAD for 120 ms right after wake ack earcon (70 ms tone + speaker tail). */
-        const val POST_WAKE_EARCON_BLANK_MS = 120L
+        /**
+         * Blanks Silero VAD for 260 ms right after wake ack earcon (covers 128 ms AudioCapture
+         * chunk-end timestamp + 70 ms tone at volume 85 + speaker reverb tail) while still
+         * buffering PCM into utterancePcm for System 2 escalation.
+         */
+        const val POST_WAKE_EARCON_BLANK_MS = 260L
         private const val ONSET_PAD_CHUNKS = 2
         private const val MAX_UTTERANCE_CHUNKS = PreRollAudioBuffer.DEFAULT_MAX_CHUNKS
 

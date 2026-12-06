@@ -366,8 +366,8 @@ class WakeWordActivationPolicyTest {
             activity.contains("detector.scores.collect") && !activity.contains("engine.detections.collect"),
         )
         assertTrue(
-            "MainActivity must observe persisted wakeWordSensitivity",
-            activity.contains("serverPreferences.wakeWordSensitivity.collect"),
+            "MainActivity must observe persisted wakeWordSensitivity with distinctUntilChanged",
+            activity.contains("serverPreferences.wakeWordSensitivity.distinctUntilChanged().collect"),
         )
         assertTrue(
             "MainActivity must notify policy when a voice session ends (TTS echo cooldown)",

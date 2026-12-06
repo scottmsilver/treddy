@@ -145,8 +145,9 @@ class PostWakeListeningUxTest {
             LocalVoiceFeedback.EARCON_VOLUME >= 75,
         )
         assertTrue(
-            "Wake ack earcon duration must stay strictly inside POST_WAKE_EARCON_BLANK_MS",
-            LocalVoiceFeedback.EARCON_DURATION_MS < System1UtteranceEngine.POST_WAKE_EARCON_BLANK_MS,
+            "Wake ack earcon blanking must cover 128 ms AudioCapture chunk-end timestamp + tone + tail (>= 260 ms)",
+            System1UtteranceEngine.POST_WAKE_EARCON_BLANK_MS >= 260L &&
+                LocalVoiceFeedback.EARCON_DURATION_MS + 128L < System1UtteranceEngine.POST_WAKE_EARCON_BLANK_MS,
         )
         assertEquals(1_200L, System1UtteranceEngine.POST_WAKE_NO_SPEECH_TIMEOUT_MS)
 
@@ -162,6 +163,19 @@ class PostWakeListeningUxTest {
         assertTrue(
             "MainActivity must drop stale post-wake results if user cancelled post-wake listening",
             activity.contains("if (!inPostWakeUi) return@collect"),
+        )
+        assertTrue(
+            "MainActivity must never drop hands-free safety STOP/PAUSE racing enterPostWakeListening()",
+            activity.contains("val allowHandsFreeDuringPostWake = inPostWakeUi && isSafetyStopOrPause"),
+        )
+        assertTrue(
+            "MainActivity must deduplicate wakeWordSensitivity emissions to avoid resetting hands-free System 1",
+            activity.contains("serverPreferences.wakeWordSensitivity.distinctUntilChanged().collect"),
+        )
+        assertTrue(
+            "MainActivity must exit post-wake LISTENING on dead AudioRecord",
+            activity.substringAfter("onDeadAudioCapture = {").substringBefore(") { pcmBytes")
+                .contains("voiceViewModel.exitPostWakeListening()"),
         )
         val voiceVm = File("src/main/java/com/precor/treadmill/ui/viewmodel/VoiceViewModel.kt").readText()
         val enterBody = voiceVm

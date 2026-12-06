@@ -796,4 +796,89 @@ class DirectGeminiCoachTest {
         assertTrue("Must return generator unconfigured message: ${res.message}", res.message.contains("not configured"))
         assertEquals("Must never fall through and start an old loaded program", 0, startCalls)
     }
+
+    @Test
+    fun `resumable stop pauses running program by default and fail-safes to stopProgram on reset or pause failure`() = runBlocking {
+        // 1. Running program + reset omitted -> pauses so user can resume, trips StopFence, never calls stopProgram
+        var pauseCalls = 0
+        var stopCalls = 0
+        var stopTrips = 0
+        var pauseShouldSucceed = true
+        var pauseShouldThrow = false
+        var currentProgram: com.precor.treadmill.data.remote.models.ProgramMessage? =
+            com.precor.treadmill.data.remote.models.ProgramMessage(running = true, paused = false)
+
+        val fakeApi = java.lang.reflect.Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getProgram" -> currentProgram ?: error("network error")
+                "pauseProgram" -> {
+                    pauseCalls++
+                    if (pauseShouldThrow) throw java.io.IOException("pause failed")
+                    com.precor.treadmill.data.remote.models.ProgramMessage(
+                        running = true,
+                        paused = pauseShouldSucceed,
+                    )
+                }
+                "stopProgram" -> {
+                    stopCalls++
+                    com.precor.treadmill.data.remote.models.ProgramMessage(running = false, paused = false)
+                }
+                else -> null
+            }
+        } as TreadmillApi
+
+        val executor = TreadmillToolExecutor(api = fakeApi, onStopTripped = { stopTrips++ })
+        val pausedStop = executor.executeTyped("stop_treadmill", emptyMap())
+        assertTrue(pausedStop.succeeded)
+        assertTrue("Should confirm resumable pause: ${pausedStop.message}", "resume" in pausedStop.message.lowercase())
+        assertEquals(1, stopTrips)
+        assertEquals(1, pauseCalls)
+        assertEquals(0, stopCalls)
+
+        // 2. Explicit reset=true -> skips pauseProgram and calls stopProgram directly
+        val resetStop = executor.executeTyped("stop_treadmill", mapOf("reset" to JsonPrimitive(true)))
+        assertTrue(resetStop.succeeded)
+        assertEquals(2, stopTrips)
+        assertEquals(1, pauseCalls)
+        assertEquals(1, stopCalls)
+
+        // 3. Fail-safe: pauseProgram returns paused=false -> immediately falls through to stopProgram
+        pauseShouldSucceed = false
+        val failedPauseStop = executor.executeTyped("stop_treadmill", emptyMap())
+        assertTrue(failedPauseStop.succeeded)
+        assertEquals(3, stopTrips)
+        assertEquals(2, pauseCalls)
+        assertEquals(2, stopCalls)
+
+        // 4. Fail-safe: pauseProgram throws -> immediately falls through to stopProgram
+        pauseShouldThrow = true
+        val thrownPauseStop = executor.executeTyped("stop_treadmill", emptyMap())
+        assertTrue(thrownPauseStop.succeeded)
+        assertEquals(4, stopTrips)
+        assertEquals(3, pauseCalls)
+        assertEquals(3, stopCalls)
+
+        // 5. Fail-safe: getProgram fails (current == null) -> immediately calls stopProgram
+        pauseShouldThrow = false
+        pauseShouldSucceed = true
+        currentProgram = null
+        val nullProgStop = executor.executeTyped("stop_treadmill", emptyMap())
+        assertTrue(nullProgStop.succeeded)
+        assertEquals(5, stopTrips)
+        assertEquals(4, stopCalls)
+
+        // Verify strict duration budget in PROGRAM_GENERATION_SYSTEM_PROMPT & reset parameter in VoiceTools
+        assertTrue(
+            "PROGRAM_GENERATION_SYSTEM_PROMPT must include strict warm-up/cool-down total duration budget",
+            GeminiDirectClient.PROGRAM_GENERATION_SYSTEM_PROMPT.contains("INCLUDING warm-up and cool-down"),
+        )
+        val stopDecl = com.precor.treadmill.voice.TOOL_DECLARATIONS.firstOrNull { it.name == "stop_treadmill" }
+        assertTrue(
+            "VoiceTools stop_treadmill must declare optional boolean reset parameter",
+            stopDecl != null && stopDecl.parameters.properties["reset"]?.type == "BOOLEAN" && stopDecl.parameters.required == null,
+        )
+    }
 }

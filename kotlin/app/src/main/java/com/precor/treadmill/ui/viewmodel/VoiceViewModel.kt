@@ -23,11 +23,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.util.concurrent.atomic.AtomicLong
 
@@ -683,7 +685,9 @@ class VoiceViewModel(
         if (intent == System1Intent.STOP) {
             exitPostWakeListening()
             stopFence.trip()
-            val res = localSystem1Executor.executeTyped("stop_treadmill", emptyMap())
+            val res = withContext(NonCancellable) {
+                localSystem1Executor.executeTyped("stop_treadmill", emptyMap())
+            }
             if (res.succeeded) {
                 lastTreddyTurnMs = clockMs()
                 return "Stopped"

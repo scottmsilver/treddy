@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -543,6 +544,9 @@ fun RidgelineMap(
     markerPos: Double,
     modifier: Modifier = Modifier,
     advancing: Boolean = true,
+    manualCamLo: Double? = null,
+    inspectPosSec: Double? = null,
+    isActivelyDragging: Boolean = false,
     metricsPillRect: Rect? = null,
 ) {
     // All layouts are retained by route-scoped models below, rather than an LRU that a
@@ -573,13 +577,15 @@ fun RidgelineMap(
         pulseA = null
     }
 
-    // Eased CAMERA PAN: the view window's lower bound eases to its target (the same
-    // page/lead step the design computes) with an easeInOutCubic over ~1s, so the colored
-    // map glides instead of snapping when progress nears the top edge.
-    val targetLo = remember(route, markerPos) { computeTargetLo(route, markerPos) }
+    // Eased CAMERA PAN: follows marker automatically or tracks user scroll/scrub.
+    // Uses snap() during active finger drag (1:1 tracking, zero lag) and easeInOutCubic
+    // on tap-to-scrub / recenter / auto-pan; settles cleanly to 0 fps when idle.
+    val targetLo = remember(route, markerPos, manualCamLo) {
+        manualCamLo?.coerceIn(0.0, ridgelineMaxCamLo(route)) ?: computeTargetLo(route, markerPos)
+    }
     val elevLo = animateFloatAsState(
         targetValue = targetLo.toFloat(),
-        animationSpec = tween(1000, easing = CubicBezierEasing(0.65f, 0f, 0.35f, 1f)),
+        animationSpec = if (isActivelyDragging) snap() else tween(1000, easing = CubicBezierEasing(0.65f, 0f, 0.35f, 1f)),
         label = "camera-pan",
     )
 
@@ -676,7 +682,7 @@ fun RidgelineMap(
             clipRect(0f, 0f, size.width, size.height) {
                 drawRidgeline(
                     route, markerPos, pulseR?.value ?: 8f, pulseA?.value ?: 0f, elevLo.value.toDouble(),
-                    metricsPillRect, preparedLabels, staticLabels, labelFrameCache,
+                    inspectPosSec, metricsPillRect, preparedLabels, staticLabels, labelFrameCache,
                     steepnessPaint, minimapRibbon, viewportLensBrush,
                 )
             }
@@ -743,6 +749,7 @@ private fun DrawScope.drawRidgeline(
     pulseR: Float,
     pulseA: Float,
     elevLo: Double,
+    inspectPosSec: Double?,
     metricsPillRect: Rect?,
     preparedLabels: TransitionLabelModel<androidx.compose.ui.text.TextLayoutResult>,
     staticLabels: PreparedRidgelineStaticLabels<androidx.compose.ui.text.TextLayoutResult>,
@@ -761,8 +768,7 @@ private fun DrawScope.drawRidgeline(
     val stripX = W - MINIMAP_RIGHT_MARGIN_DP * dp - stripW / 2f
     val mapW = ridgelineMapWidth(W, dp)   // drawable width for the switchback path
 
-    val topY = 74f / 800f * H
-    val botY = H - 50f * dp
+    val (topY, botY) = ridgelineDrawableVerticalBounds(H, dp)
 
     val totalVert = route.vertAt(route.total)
     val hasMini = route.total > POS_WINDOW * 1.12
@@ -1224,6 +1230,17 @@ private fun DrawScope.drawRidgeline(
     drawCircle(RidgelineTheme.bg, radius = 9.5f, center = mPos)
     drawCircle(RidgelineTheme.accent, radius = 7f, center = mPos)
 
+    // Subtle amber inspection marker on the center trail when user scrolls/scrubs the route.
+    if (inspectPosSec != null && route.total > 0.0) {
+        val ip = inspectPosSec.coerceIn(0.0, route.total)
+        if (ip in camLo..camHi) {
+            val iPos = Offset(worldX(ip), screenY(ip))
+            drawCircle(RidgelineTheme.elev.copy(alpha = 0.25f), radius = 13f, center = iPos)
+            drawCircle(RidgelineTheme.bg, radius = 6.5f, center = iPos)
+            drawCircle(RidgelineTheme.elev, radius = 4.5f, center = iPos)
+        }
+    }
+
     // --- vertical elevation strip (ALWAYS shown) at the right edge of the map ---
     // Full-route grade samples; travelled cells dimmer, finish flag at top, current
     // position marker, "0 ft" label at bottom. Anchored just left of the stepper rail.
@@ -1309,6 +1326,17 @@ private fun DrawScope.drawRidgeline(
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(trackRadius, trackRadius),
             style = Stroke(width = 1f),
         )
+        // Inspection crosshair tick on the minimap when user scrolls/scrubs the route
+        if (inspectPosSec != null && route.total > 0.0) {
+            val yInspect = yOf(inspectPosSec.coerceIn(mStart, mEnd))
+            drawLine(
+                color = RidgelineTheme.elev,
+                start = Offset(mx - mW / 2f - 4f * dp, yInspect),
+                end = Offset(mx + mW / 2f + 4f * dp, yInspect),
+                strokeWidth = 2f * dp,
+                cap = StrokeCap.Round,
+            )
+        }
         // viewport box highlighting the detailed slice (only meaningful when windowed)
         if (hasMini) {
             val vTop = yOf(min(mEnd, camHi))

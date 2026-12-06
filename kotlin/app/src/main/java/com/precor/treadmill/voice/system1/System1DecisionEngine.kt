@@ -142,6 +142,16 @@ object System1DecisionEngine {
             )
         }
 
+        // 1d. Empty STT transcript: distinguish cleanly from router unavailability (post-wake
+        //     still fails open via PCM replay; hands-free fails closed).
+        if (trimmed.isEmpty()) {
+            return if (context.postWakeWord) {
+                System1Decision.EscalateToSystem2("empty_transcript")
+            } else {
+                System1Decision.Ignore("empty_transcript")
+            }
+        }
+
         // 2. If System 1 ONNX router isn't available yet:
         //    - Post-wake: fail-open straight to System 2.
         //    - Hands-free workout: fail-closed (never actuate without calibrated router).

@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -279,6 +280,32 @@ fun RidgelineHud(
     var lastTapSide by remember { mutableStateOf<String?>(null) }
     var singleTapJob by remember { mutableStateOf<Job?>(null) }
     val multiInterval = pgm.intervalCount > 1
+    // Synchronized scroll/scrub state for browsing the center trail + right-side minimap.
+    var scrollState by remember { mutableStateOf(RidgelineScrollState()) }
+    var isActivelyDragging by remember { mutableStateOf(false) }
+    var scrollInteractionToken by remember { mutableIntStateOf(0) }
+    val latestScrollState by rememberUpdatedState(scrollState)
+    val latestMarkerDist by rememberUpdatedState(markerDist)
+    val latestOverlayVisible by rememberUpdatedState(overlayVisible)
+    val intervalNames = remember(intervals) { intervals.map { it.name } }
+    val hasRealIntervals = intervals.isNotEmpty()
+    val inspectionInfo = if (hasRealIntervals) {
+        scrollState.inspectPosSec?.let { pos ->
+            inspectTrailAt(route, pgm.program?.name, intervalNames, pos)
+        }
+    } else {
+        null
+    }
+    LaunchedEffect(route) {
+        scrollState = RidgelineScrollState()
+        isActivelyDragging = false
+    }
+    LaunchedEffect(scrollState.isInspecting, advancing, isActivelyDragging, scrollInteractionToken) {
+        if (shouldAutoRecenter(scrollState.isInspecting, advancing, isActivelyDragging)) {
+            delay(AUTO_RECENTER_TIMEOUT_MS)
+            scrollState = RidgelineScrollState()
+        }
+    }
     // Exit-to-home chip (Peloton-style, top-left): persistent while the workout is
     // stopped; while running it's hidden and a tap near the TOP of the map reveals
     // it for a few seconds.
@@ -343,9 +370,80 @@ fun RidgelineHud(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(pgm.running, pgm.intervalCount) {
-                        if (!pgm.running) return@pointerInput
+                    .pointerInput(route, hasRealIntervals, density) {
+                        var dragOnMinimap = false
+                        detectVerticalDragGestures(
+                            onDragStart = { startOffset ->
+                                if (latestOverlayVisible || !hasRealIntervals) return@detectVerticalDragGestures
+                                singleTapJob?.cancel(); singleTapJob = null
+                                isActivelyDragging = true
+                                dragOnMinimap = isMinimapTouch(
+                                    startOffset.x,
+                                    size.width.toFloat(),
+                                    density.density,
+                                )
+                                if (dragOnMinimap) {
+                                    val (topY, botY) = ridgelineDrawableVerticalBounds(
+                                        size.height.toFloat(),
+                                        density.density,
+                                    )
+                                    scrollState = scrubMinimapToY(startOffset.y, topY, botY, route)
+                                    scrollInteractionToken++
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                            },
+                            onDragEnd = {
+                                if (isActivelyDragging) {
+                                    isActivelyDragging = false
+                                    scrollInteractionToken++
+                                }
+                            },
+                            onDragCancel = {
+                                if (isActivelyDragging) {
+                                    isActivelyDragging = false
+                                    scrollInteractionToken++
+                                }
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                if (latestOverlayVisible || !hasRealIntervals) return@detectVerticalDragGestures
+                                change.consume()
+                                val (topY, botY) = ridgelineDrawableVerticalBounds(
+                                    size.height.toFloat(),
+                                    density.density,
+                                )
+                                scrollState = if (dragOnMinimap) {
+                                    scrubMinimapToY(change.position.y, topY, botY, route)
+                                } else {
+                                    val curLo = latestScrollState.manualCamLo
+                                        ?: computeTargetLo(route, latestMarkerDist)
+                                    panTrailByDeltaY(
+                                        currentCamLo = curLo,
+                                        currentInspectPosSec = latestScrollState.inspectPosSec,
+                                        deltaY = dragAmount,
+                                        topY = topY,
+                                        botY = botY,
+                                        route = route,
+                                    )
+                                }
+                                scrollInteractionToken++
+                            },
+                        )
+                    }
+                    .pointerInput(pgm.running, pgm.intervalCount, route, hasRealIntervals, density) {
                         detectTapGestures { offset ->
+                            if (!overlayVisible && hasRealIntervals &&
+                                isMinimapTouch(offset.x, size.width.toFloat(), density.density)
+                            ) {
+                                val (topY, botY) = ridgelineDrawableVerticalBounds(
+                                    size.height.toFloat(),
+                                    density.density,
+                                )
+                                scrollState = scrubMinimapToY(offset.y, topY, botY, route)
+                                scrollInteractionToken++
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                return@detectTapGestures
+                            }
+                            if (!pgm.running) return@detectTapGestures
                             if (overlayVisible) {
                                 // Tap on the dark backdrop (the buttons consume their own taps) hides it.
                                 overlayVisible = false
@@ -392,6 +490,9 @@ fun RidgelineHud(
                     route = route,
                     markerPos = markerDist,
                     advancing = advancing,
+                    manualCamLo = scrollState.manualCamLo,
+                    inspectPosSec = scrollState.inspectPosSec,
+                    isActivelyDragging = isActivelyDragging,
                     metricsPillRect = metricsRect,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -445,6 +546,29 @@ fun RidgelineHud(
 
                 // (The NEXT pill is gone — the minimap strip now carries the last/next
                 // transition ticks with their program times.)
+
+                // Tappable recenter chip when scrolled away from live marker (clears the minimap).
+                AnimatedRecenterChip(
+                    visible = scrollState.isInspecting && !overlayVisible,
+                    label = if (advancing) "↓ Live" else "Recenter",
+                    onClick = {
+                        scrollState = RidgelineScrollState()
+                        isActivelyDragging = false
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 16.dp, end = 64.dp),
+                )
+
+                // Translucent Trail Inspector pill while scrolling/scrubbing the trail or minimap.
+                AnimatedTrailInspectorPill(
+                    visible = scrollState.isInspecting && inspectionInfo != null && !overlayVisible,
+                    info = inspectionInfo,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 16.dp, end = 64.dp, bottom = 12.dp),
+                )
 
                 // Double-tap skip feedback flashes (left / right halves).
                 SkipFeedbackFlash(
@@ -905,6 +1029,99 @@ private fun ExitHomeChip(onClick: () -> Unit, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun AnimatedRecenterChip(
+    visible: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + scaleIn(initialScale = 0.92f),
+        exit = fadeOut() + scaleOut(targetScale = 0.92f),
+        modifier = modifier,
+    ) {
+        RecenterChip(label = label, onClick = onClick)
+    }
+}
+
+@Composable
+private fun RecenterChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xCC0A0F12))
+            .border(1.dp, RidgelineTheme.elev.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .semantics { contentDescription = "Recenter trail map" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text( // legible-exempt: high-contrast ivory/amber on dedicated dark chip scrim
+            text = label,
+            color = RidgelineTheme.elev,
+            fontFamily = RidgelineLabelFamily,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun AnimatedTrailInspectorPill(
+    visible: Boolean,
+    info: TrailInspectionInfo?,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible && info != null,
+        enter = fadeIn() + scaleIn(initialScale = 0.95f),
+        exit = fadeOut() + scaleOut(targetScale = 0.95f),
+        modifier = modifier,
+    ) {
+        info?.let { TrailInspectorPill(info = it) }
+    }
+}
+
+@Composable
+private fun TrailInspectorPill(
+    info: TrailInspectionInfo,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xD60A0F12))
+            .border(1.dp, RidgelineTheme.elev.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .semantics { contentDescription = "Trail inspector: ${info.primaryLine()}" },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text( // legible-exempt: crisp ivory on dedicated dark pill scrim
+            text = info.primaryLine(),
+            color = RidgelineTheme.fg,
+            fontFamily = RidgelineLabelFamily,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+        Text( // legible-exempt: muted ivory on dedicated dark pill scrim
+            text = info.summaryLine(),
+            color = RidgelineTheme.fg.copy(alpha = 0.72f),
+            fontFamily = RidgelineLabelFamily,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun TimerPanel(
     timer: RunningTimer,
     onToggle: () -> Unit,
@@ -966,8 +1183,13 @@ private fun ActionBar(
             if (!isRunning && !paused) {
                 val hasLoadedProgram = pgm.program?.intervals?.isNotEmpty() == true
                 val canStart = !physicalBeltMoving
+                val label = when {
+                    hasLoadedProgram && pgm.totalElapsed > 0.0 -> "START OVER"
+                    hasLoadedProgram -> "START"
+                    else -> "QUICK START"
+                }
                 HudActionButton(
-                    text = if (hasLoadedProgram) "START" else "QUICK START",
+                    text = label,
                     brand = RidgelineTheme.accent,
                     onClick = {
                         if (canStart) {

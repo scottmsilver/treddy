@@ -56,6 +56,9 @@ internal class ManagedSherpaStreamingStt<S>(
         // recognizer.reset(stream) leaves ZERO undecoded tail audio while preserving warm encoder
         // context for the next completed utterance.
         internal const val TAIL_SILENCE_SAMPLES = SAMPLE_RATE / 2
+        // 500 ms quiet baseline warmup primes encoder left-context on init AND after recreation so
+        // the very first utterance after idle / abort transcribes cleanly.
+        internal const val WARMUP_SAMPLES = SAMPLE_RATE / 2
         // Stage 2 one-shot decode constants (empirically calibrated on zipformer-en-20M):
         // trailing 0.77 s warmup + 0.20 s gap -> reset -> full buffer + 0.40 s tail + inputFinished.
         internal const val ONE_SHOT_WARMUP_SAMPLES = 12_320 // ~0.77 s
@@ -69,6 +72,7 @@ internal class ManagedSherpaStreamingStt<S>(
     private var closed = false
     private var stream: S? = backend.createStream()
     private var hasUndecodedAudio = false
+    private val warmupSilence = FloatArray(WARMUP_SAMPLES)
     private val tailSilence = FloatArray(TAIL_SILENCE_SAMPLES)
     private val oneShotGap = FloatArray(ONE_SHOT_GAP_SAMPLES)
     private val oneShotTail = FloatArray(ONE_SHOT_TAIL_SAMPLES)
@@ -76,15 +80,17 @@ internal class ManagedSherpaStreamingStt<S>(
     init {
         // Warm encoder left-context buffers once on init thread so even utterance #1 decodes cleanly.
         synchronized(recognizerLock) {
-            runCatching {
-                val activeStream = stream ?: return@runCatching
-                val warmup = FloatArray(SAMPLE_RATE) // 1.0 s quiet baseline
-                backend.acceptWaveform(activeStream, warmup, SAMPLE_RATE)
-                while (backend.isReady(activeStream)) {
-                    backend.decode(activeStream)
-                }
-                backend.reset(activeStream)
+            stream?.let { warmStreamLocked(it) }
+        }
+    }
+
+    private fun warmStreamLocked(activeStream: S) {
+        runCatching {
+            backend.acceptWaveform(activeStream, warmupSilence, SAMPLE_RATE)
+            while (backend.isReady(activeStream)) {
+                backend.decode(activeStream)
             }
+            backend.reset(activeStream)
         }
     }
 
@@ -93,6 +99,7 @@ internal class ManagedSherpaStreamingStt<S>(
         val fresh = backend.createStream()
         stream = fresh
         hasUndecodedAudio = false
+        warmStreamLocked(fresh)
         return fresh
     }
 

@@ -1896,6 +1896,14 @@ async def _exec_fn(name, args):
         return f"Started '{program.get('name')}': {n} intervals, {mins} min"
 
     elif name == "stop_treadmill":
+        reset = args.get("reset") is True
+        if not reset and sess.prog.running and not sess.prog.paused:
+            try:
+                await _apply_pause_toggle()
+            except Exception:
+                pass
+            if sess.prog.paused:
+                return "Treadmill stopped — paused so you can resume"
         await _apply_stop()
         return "Treadmill stopped"
 

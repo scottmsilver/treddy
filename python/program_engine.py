@@ -731,8 +731,16 @@ TOOL_DECLARATIONS = [
             },
             {
                 "name": "stop_treadmill",
-                "description": "Stop the treadmill and end any running program",
-                "parameters": {"type": "OBJECT", "properties": {}},
+                "description": "Stop the belt immediately. Pauses a running workout so the user can resume, unless reset=true is passed when the user explicitly says cancel/reset/end workout.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "reset": {
+                            "type": "BOOLEAN",
+                            "description": "Set true only when user explicitly asks to cancel, reset, or end the workout instead of pausing to resume",
+                        },
+                    },
+                },
             },
             {
                 "name": "pause_program",

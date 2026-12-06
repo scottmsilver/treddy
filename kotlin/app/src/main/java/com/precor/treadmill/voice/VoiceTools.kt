@@ -88,9 +88,14 @@ val TOOL_DECLARATIONS: List<FunctionDeclaration> = listOf(
     ),
     FunctionDeclaration(
         name = "stop_treadmill",
-        description = "Stop the treadmill and end any running program",
+        description = "Stop the belt immediately. Pauses a running workout so the user can resume, unless reset=true is passed when the user explicitly says cancel, reset, or end workout.",
         parameters = FunctionParameters(
-            properties = emptyMap(),
+            properties = mapOf(
+                "reset" to FunctionParameter(
+                    type = "BOOLEAN",
+                    description = "Set true only when the user explicitly asks to cancel, reset, or end the workout instead of pausing to resume later (default false).",
+                ),
+            ),
         ),
     ),
     FunctionDeclaration(
@@ -152,7 +157,7 @@ Tools:
 - start_workout: create & immediately start an interval program from a description (or start the already-loaded program if description is omitted)
 - generate_workout: preview/load a workout WITHOUT starting (only if the user explicitly asks to preview or not start yet)
 - load_workout: load a saved or recent workout by id or name
-- stop_treadmill: emergency stop (speed 0, incline 0, end program)
+- stop_treadmill: stop the belt immediately (pauses a running workout so the user can resume; pass reset=true only if the user explicitly asks to cancel/reset/end the workout)
 - pause_program / resume_program: pause/resume interval programs
 - skip_interval / prev_interval: skip to next or previous interval
 - extend_interval: add or subtract seconds from current interval (positive = longer, negative = shorter)

@@ -373,12 +373,16 @@ class Sys2LatencyOptimizationTest {
         assertEquals("Cleanly finished utterance must reuse warm stream #1", listOf(1), created)
         assertTrue("No stream should be released on clean reset", released.isEmpty())
 
-        // Mid-utterance cancel / StopFence (no finishUtterance): reset() MUST release dirty stream #1 and create fresh stream #2.
+        // Mid-utterance cancel / StopFence (no finishUtterance): reset() MUST release dirty stream #1 and create fresh stream #2 (warmed!).
         stt.beginUtterance()
         stt.acceptPcm16(ByteArray(320), 320)
         stt.reset()
         assertEquals("Mid-utterance abort must allocate fresh stream #2", listOf(1, 2), created)
         assertEquals("Dirty stream #1 must be released", listOf(1), released)
+        assertTrue(
+            "Recreated stream #2 must be warmed with WARMUP_SAMPLES before first speech",
+            acceptedLens.any { it.first == 2 && it.second == ManagedSherpaStreamingStt.WARMUP_SAMPLES },
+        )
 
         // Dirty beginUtterance() without reset() also recreates fresh stream #3.
         stt.acceptPcm16(ByteArray(320), 320)

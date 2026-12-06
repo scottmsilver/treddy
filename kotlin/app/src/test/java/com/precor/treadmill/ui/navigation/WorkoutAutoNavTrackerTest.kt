@@ -289,14 +289,17 @@ class WorkoutAutoNavTrackerTest {
     }
 
     @Test
-    fun bottomBarShowsLiveStartOrQuickStartWhenStoppedInsteadOfDisabledStop() {
+    fun bottomBarShowsResumeWhenPausedAndStartOverOrStartWhenStoppedInsteadOfDisabledStop() {
         val bottomBarSource = File(
             "src/main/java/com/precor/treadmill/ui/screens/running/BottomBar.kt",
         ).readText()
         assertTrue(
-            "BottomBar must render Start / Quick Start when neither paused nor running and guard against moving physical console",
-            bottomBarSource.contains("else if (isRunning)") &&
-                bottomBarSource.contains("""if (hasLoadedProgram) "Start" else "Quick Start"""") &&
+            "BottomBar must render Resume/Reset when paused and Start Over / Start / Quick Start when stopped (guarded on !physicalBeltMoving)",
+            bottomBarSource.contains("""text = "Resume"""") &&
+                bottomBarSource.contains("else if (isRunning)") &&
+                bottomBarSource.contains("""hasLoadedProgram && pgm.totalElapsed > 0.0 -> "Start Over"""") &&
+                bottomBarSource.contains("""hasLoadedProgram -> "Start"""") &&
+                bottomBarSource.contains("""else -> "Quick Start"""") &&
                 bottomBarSource.contains("val physicalBeltMoving = !status.emulate && (status.speed ?: 0.0) > 0.0") &&
                 bottomBarSource.contains("enabled = canStart"),
         )

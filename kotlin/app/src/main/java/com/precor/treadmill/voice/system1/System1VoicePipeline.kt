@@ -132,7 +132,7 @@ internal class System1UtteranceEngine(
             truncated: Boolean = false,
         ): Boolean {
             if (truncated) return false
-            if (reason == "post_wake_silence_timeout" || reason == "sys1_error") return false
+            if (reason == "post_wake_silence_timeout" || reason == "sys1_error" || reason == "empty_transcript") return false
             val trimmed = transcript.trim()
             if (trimmed.length < 6) return false
             val tokens = System1Tokenizer.tokenize(trimmed)

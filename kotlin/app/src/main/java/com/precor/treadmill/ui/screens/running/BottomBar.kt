@@ -125,13 +125,18 @@ fun BottomBar(
                     modifier = Modifier.weight(1f).height(stopHeight),
                 )
             } else {
-                // Stopped / idle: never leave a dead disabled Stop bar — offer live Start / Quick Start,
+                // Stopped / idle: never leave a dead disabled Stop bar — offer live Start Over / Start / Quick Start,
                 // EXCEPT when the physical console is currently driving a moving belt (!status.emulate && speed > 0)
                 // so tapping Start can never hijack the console and jump belt speed.
                 val hasLoadedProgram = pgm.program?.intervals?.isNotEmpty() == true
                 val canStart = !physicalBeltMoving
+                val label = when {
+                    hasLoadedProgram && pgm.totalElapsed > 0.0 -> "Start Over"
+                    hasLoadedProgram -> "Start"
+                    else -> "Quick Start"
+                }
                 ActionButton(
-                    text = if (hasLoadedProgram) "Start" else "Quick Start",
+                    text = label,
                     brand = Color(0xFF6BC89B),
                     onClick = {
                         if (canStart) {

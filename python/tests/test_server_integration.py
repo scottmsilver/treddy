@@ -381,6 +381,26 @@ class TestExecFn:
         mock.set_speed.assert_called_with(0)
 
     @pytest.mark.asyncio
+    async def test_exec_stop_pauses_running_program_unless_reset_true(self, test_app):
+        _, server, _ = test_app
+        server.sess.prog.load(
+            {"name": "Climb", "intervals": [{"name": "A", "duration": 600, "speed": 5.0, "incline": 2}]}
+        )
+        server.sess.prog.running = True
+        server.sess.prog.paused = False
+        result = await server._exec_fn("stop_treadmill", {})
+        assert "resume" in result.lower()
+        assert server.sess.prog.running is True
+        assert server.sess.prog.paused is True
+
+        # reset=True ends the program instead of keeping it paused
+        server.sess.prog.paused = False
+        reset_res = await server._exec_fn("stop_treadmill", {"reset": True})
+        assert "stopped" in reset_res.lower()
+        assert server.sess.prog.running is False
+        assert server.sess.prog.paused is False
+
+    @pytest.mark.asyncio
     async def test_exec_pause_no_program(self, test_app):
         _, server, _ = test_app
         result = await server._exec_fn("pause_program", {})

@@ -41,7 +41,7 @@ class DirectGeminiCoach(
             - set_incline(incline): change incline (0-15% in 0.5 steps)
             - generate_workout(description): design and load an interval workout without starting it
             - start_workout(description?): start the loaded workout (or generate & start if description is given)
-            - stop_treadmill(): stop belt and end program
+            - stop_treadmill(reset?): stop belt immediately (pauses a running workout so user can resume unless reset=true to cancel/reset/end it)
             - pause_program() / resume_program(): pause or resume active program
             - skip_interval() / extend_interval(seconds): skip or adjust current interval
             - load_workout(id, start): load a saved or recent workout by id or name
@@ -56,7 +56,14 @@ class DirectGeminiCoach(
                     add(toolDecl("set_incline", "Set treadmill incline grade in percent (0-15)", mapOf("incline" to ("NUMBER" to "Incline percent (0-15)")), listOf("incline")))
                     add(toolDecl("generate_workout", "Create and load an interval program without starting it", mapOf("description" to ("STRING" to "Workout description")), listOf("description")))
                     add(toolDecl("start_workout", "Start the loaded workout, or generate and start if description is provided", mapOf("description" to ("STRING" to "Optional workout description")), emptyList()))
-                    add(toolDecl("stop_treadmill", "Stop the treadmill and end any running program", emptyMap(), emptyList()))
+                    add(
+                        toolDecl(
+                            "stop_treadmill",
+                            "Stop the belt immediately. Pauses a running workout so the user can resume, unless reset=true is passed when the user explicitly says cancel/reset/end workout.",
+                            mapOf("reset" to ("BOOLEAN" to "Set true only to cancel/reset/end the workout instead of pausing to resume")),
+                            emptyList(),
+                        ),
+                    )
                     add(toolDecl("pause_program", "Pause the running interval program", emptyMap(), emptyList()))
                     add(toolDecl("resume_program", "Resume a paused program", emptyMap(), emptyList()))
                     add(toolDecl("skip_interval", "Skip to the next interval in the program", emptyMap(), emptyList()))

@@ -59,7 +59,7 @@ class TreadmillToolExecutor(
             when (name) {
                 "set_speed" -> handleSetSpeed(args)
                 "set_incline" -> handleSetIncline(args)
-                "stop_treadmill" -> handleStop()
+                "stop_treadmill" -> handleStop(args)
                 "close_mic" -> {
                     onCloseMic()
                     ToolExecutionResult("Microphone closed", succeeded = true)
@@ -117,8 +117,25 @@ class TreadmillToolExecutor(
         return ToolExecutionResult("Incline set to $snapped%", succeeded = true)
     }
 
-    private suspend fun handleStop(): ToolExecutionResult {
+    private suspend fun handleStop(args: Map<String, JsonElement>): ToolExecutionResult {
         onStopTripped()
+        val reset = args["reset"]?.let { el ->
+            el is JsonPrimitive && !el.isString && el.booleanOrNull == true
+        } == true
+        if (!reset) {
+            val current = runCatching { api.getProgram() }.getOrNull()
+            if (current?.running == true && !current.paused) {
+                val pausedRes = runCatching { api.pauseProgram() }.getOrNull()
+                if (pausedRes != null && pausedRes.error.isNullOrBlank() && pausedRes.paused) {
+                    return ToolExecutionResult(
+                        "Treadmill stopped — paused so you can resume",
+                        succeeded = true,
+                    )
+                }
+            }
+        }
+        // Fail-safe guarantee: if reset=true, current==null, !current.running, or pauseProgram()
+        // threw / did not confirm paused=true, IMMEDIATELY call api.stopProgram() so belt stops to 0.0 mph.
         api.stopProgram()
         return ToolExecutionResult("Treadmill stopped", succeeded = true)
     }

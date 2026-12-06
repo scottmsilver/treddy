@@ -672,4 +672,32 @@ class System1RouterTest {
         // Must not false-match safety commands containing extra words
         assertFalse(System1Tokenizer.isDismissPhrase("close the mic and stop the treadmill"))
     }
+
+    @Test
+    fun emptyTranscriptDistinguishedFromSystem1Unavailable() {
+        val postWake = System1Context(isWorkoutActive = true, isPaused = false, postWakeWord = true, hadRecentTreddyTurn = false)
+        val handsFree = System1Context(isWorkoutActive = true, isPaused = false, postWakeWord = false, hadRecentTreddyTurn = false)
+
+        assertEquals(
+            System1Decision.EscalateToSystem2("empty_transcript"),
+            System1DecisionEngine.decide("   ", prediction = null, context = postWake),
+        )
+        assertEquals(
+            System1Decision.Ignore("empty_transcript"),
+            System1DecisionEngine.decide("", prediction = null, context = handsFree),
+        )
+        // Non-empty transcript when router truly unavailable still reports system1_unavailable
+        assertEquals(
+            System1Decision.EscalateToSystem2("system1_unavailable"),
+            System1DecisionEngine.decide("speed up", prediction = null, context = postWake),
+        )
+        assertEquals(
+            System1Decision.Ignore("system1_unavailable_hands_free"),
+            System1DecisionEngine.decide("speed up", prediction = null, context = handsFree),
+        )
+        assertFalse(
+            "empty_transcript must fall back to PCM replay, not fast text",
+            System1UtteranceEngine.shouldUseFastTextEscalation("", "empty_transcript"),
+        )
+    }
 }

@@ -68,7 +68,8 @@ class GeminiDirectClient(
 
         val PROGRAM_GENERATION_SYSTEM_PROMPT = """
             Design a concise treadmill interval workout JSON matching the schema.
-            CRITICAL: every interval duration MUST be in whole SECONDS (e.g. 180 for 3 min, 300 for 5 min) and the sum of interval durations MUST equal the requested workout duration in seconds.
+            CRITICAL: every interval duration MUST be in whole SECONDS (e.g. 180 for 3 min, 300 for 5 min).
+            The SUM of all interval durations (INCLUDING warm-up and cool-down) MUST equal the user's requested total duration in seconds — never add warm-up or cool-down on top of the requested duration.
             Use 5-9 intervals (at most $MAX_INTERVALS, start with Warm-up, end with Cool-down).
             Speed 0.5-12.0 mph (walk 2.0-4.0, jog 4.0-6.0, run 6.0-12.0). Incline 0.0-15.0 in 0.5 steps. Interval name <= $MAX_INTERVAL_NAME chars.
             Emit valid JSON only — no prose or code fences.
@@ -242,7 +243,7 @@ class GeminiDirectClient(
             - set_incline(incline: number 0-15 in 0.5 steps)
             - generate_workout(description: string)
             - start_workout(description?: string)
-            - stop_treadmill()
+            - stop_treadmill(reset?: boolean)
             - pause_program()
             - resume_program()
             - skip_interval()

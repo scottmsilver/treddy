@@ -57,6 +57,7 @@ class VoiceViewModel(
     private val prefs: ServerPreferences? = null,
     private val geminiDirectClient: GeminiDirectClient? = null,
     private val stopFence: StopFence = StopFence(),
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) : ViewModel() {
 
     companion object {
@@ -128,6 +129,10 @@ class VoiceViewModel(
     /** True only when the user explicitly activated voice (wake, tap, or VOICE_TEST). */
     @Volatile
     private var userActivated = false
+    /** True while System 1 is evaluating a post-wake utterance locally with instant LISTENING orb UI. */
+    @Volatile
+    private var postWakeListening = false
+    val isPostWakeListening: Boolean get() = postWakeListening
     private val gate = VoiceActivationGate()
     private var activeSessionGeneration = 0L
     private val voiceInputEnabled: Boolean get() = gate.isEnabled()
@@ -209,11 +214,66 @@ class VoiceViewModel(
     }
 
     /** True if Treddy spoke or handled a voice turn within the last 20 seconds. */
-    fun hadRecentTreddyTurn(nowMs: Long = SystemClock.elapsedRealtime()): Boolean =
+    fun hadRecentTreddyTurn(nowMs: Long = clockMs()): Boolean =
         lastTreddyTurnMs > 0L && (nowMs - lastTreddyTurnMs) in 0L..20_000L
 
-    /** Immediately dismisses an active Gemini voice session (e.g. "stop listening" / "never mind"). */
+    /**
+     * Immediately transitions the UI orb to [VoiceState.LISTENING] when "Hey Treddy" starts
+     * System 1's local post-wake capture window (without opening a Gemini Live WebSocket yet).
+     *
+     * Emits [_voiceState] strictly outside [gate]'s monitor so Main.immediate collectors cannot deadlock.
+     */
+    fun enterPostWakeListening(): Boolean {
+        if (!voiceInputEnabled) return false
+        if (!gate.isActive(activeSessionGeneration)) {
+            activeSessionGeneration = gate.beginSession()
+        }
+        val generation = activeSessionGeneration
+        var entered = false
+        gate.runIfActive(generation) {
+            if (!userActivated && _voiceState.value == VoiceState.IDLE) {
+                postWakeListening = true
+                entered = true
+            }
+        }
+        if (entered && gate.isActive(generation) && postWakeListening && !userActivated) {
+            _voiceState.value = VoiceState.LISTENING
+            return true
+        }
+        if (entered) {
+            postWakeListening = false
+        }
+        return false
+    }
+
+    /**
+     * Leaves System 1's local post-wake [VoiceState.LISTENING] visual state (e.g. after a local
+     * command completes, noise is ignored, or the session is dismissed) and returns to [VoiceState.IDLE].
+     *
+     * Emits [_voiceState] strictly outside [gate]'s monitor and is a safe no-op once a Gemini Live
+     * session has taken over (`userActivated == true`).
+     */
+    fun exitPostWakeListening(): Boolean {
+        var exited = false
+        gate.runIfActive(activeSessionGeneration) {
+            if (postWakeListening && !userActivated) {
+                postWakeListening = false
+                exited = true
+            }
+        }
+        if (!exited && postWakeListening && !userActivated) {
+            postWakeListening = false
+            exited = true
+        }
+        if (exited && !userActivated && !postWakeListening && _voiceState.value == VoiceState.LISTENING) {
+            _voiceState.value = VoiceState.IDLE
+        }
+        return exited
+    }
+
+    /** Immediately dismisses an active Gemini voice session or local post-wake listening window. */
     fun dismissVoiceSession() {
+        if (exitPostWakeListening()) return
         var endedGen: Long? = null
         gate.runIfActive(activeSessionGeneration) {
             if (_voiceState.value != VoiceState.IDLE) {
@@ -235,10 +295,11 @@ class VoiceViewModel(
         if (!voiceInputEnabled) return ""
         val ctx = _liveWorkoutContext.value
         if (intent == System1Intent.STOP) {
+            exitPostWakeListening()
             stopFence.trip()
             val res = localSystem1Executor.executeTyped("stop_treadmill", emptyMap())
             if (res.succeeded) {
-                lastTreddyTurnMs = SystemClock.elapsedRealtime()
+                lastTreddyTurnMs = clockMs()
                 return "Stopped"
             }
             return "Stop failed"
@@ -296,7 +357,7 @@ class VoiceViewModel(
             Log.w(TAG, "Local System 1 command $toolName refused/failed: ${outcome.message}")
             ""
         } else {
-            lastTreddyTurnMs = SystemClock.elapsedRealtime()
+            lastTreddyTurnMs = clockMs()
             confirmation
         }
     }
@@ -304,7 +365,7 @@ class VoiceViewModel(
     /** Builds a concise local spoken status summary without opening Gemini. */
     fun buildLocalStatusReply(): String {
         val ctx = _liveWorkoutContext.value
-        lastTreddyTurnMs = SystemClock.elapsedRealtime()
+        lastTreddyTurnMs = clockMs()
         val speedStr = formatSpokenNumber(ctx.speedMph)
         val incStr = formatSpokenNumber(ctx.inclinePct)
         return if (ctx.programRunning && ctx.remainingSeconds > 0.0) {
@@ -786,6 +847,7 @@ class VoiceViewModel(
             connectJob?.cancel()
             fallbackJob?.cancel()
             watchdogJob?.cancel()
+            postWakeListening = false
             userActivated = false
             pendingPrompt = null
             teardownConnection()
@@ -801,12 +863,13 @@ class VoiceViewModel(
         val generation = activeSessionGeneration
         var needConnect = false
         gate.runIfActive(generation) {
+            postWakeListening = false
             userActivated = true
             if (geminiClient?.isConnected == true) {
                 Log.d(TAG, "Sending test command: $text")
                 _voiceState.value = VoiceState.LISTENING
                 geminiClient?.sendTextPrompt(text)
-                watchdog.onPromptSent(SystemClock.elapsedRealtime())
+                watchdog.onPromptSent(clockMs())
                 startWatchdog(generation)
             } else {
                 Log.d(TAG, "Not connected, connecting on demand then sending: $text")
@@ -819,7 +882,7 @@ class VoiceViewModel(
         if (needConnect) connectBackground()
     }
 
-    private enum class ToggleFollowUp { NONE, STOP_MIC, CONNECT_AND_START_MIC, CONNECT_PROMPT_ONLY, START_HOT_MIC }
+    private enum class ToggleFollowUp { NONE, EXIT_POST_WAKE, STOP_MIC, CONNECT_AND_START_MIC, CONNECT_PROMPT_ONLY, START_HOT_MIC }
 
     /**
      * Toggle voice session. Connects a fresh Gemini Live WebSocket on demand
@@ -841,11 +904,12 @@ class VoiceViewModel(
     private fun toggleActive(prompt: String?, generation: Long): ToggleFollowUp {
         return when (_voiceState.value) {
             VoiceState.IDLE -> {
+                postWakeListening = false
                 userActivated = true
                 pendingPrompt = prompt
                 pendingAudioBuffer.clear()
                 if (geminiClient?.isConnected == true) {
-                    val now = SystemClock.elapsedRealtime()
+                    val now = clockMs()
                     if (prompt != null) {
                         geminiClient?.sendTextPrompt(prompt)
                         pendingPrompt = null
@@ -864,10 +928,19 @@ class VoiceViewModel(
                     else ToggleFollowUp.CONNECT_PROMPT_ONLY
                 }
             }
+            VoiceState.LISTENING -> {
+                if (postWakeListening && !userActivated) {
+                    // Tapping the orb during System 1's local post-wake window cancels immediately.
+                    postWakeListening = false
+                    ToggleFollowUp.EXIT_POST_WAKE
+                } else {
+                    endSessionLocked()
+                    ToggleFollowUp.STOP_MIC
+                }
+            }
             VoiceState.CONNECTING,
-            VoiceState.LISTENING,
             VoiceState.SPEAKING -> {
-                // Tap during CONNECTING / LISTENING / SPEAKING deactivates cleanly
+                // Tap during CONNECTING / SPEAKING deactivates cleanly
                 // and closes the WebSocket so no zombie session idles in the background.
                 endSessionLocked()
                 ToggleFollowUp.STOP_MIC
@@ -878,6 +951,11 @@ class VoiceViewModel(
     private fun executeToggleFollowUp(followUp: ToggleFollowUp, generation: Long) {
         when (followUp) {
             ToggleFollowUp.NONE -> {}
+            ToggleFollowUp.EXIT_POST_WAKE -> {
+                if (!userActivated && !postWakeListening && _voiceState.value == VoiceState.LISTENING) {
+                    _voiceState.value = VoiceState.IDLE
+                }
+            }
             ToggleFollowUp.STOP_MIC -> finishSessionEndedOutsideGate(activeSessionGeneration)
             ToggleFollowUp.START_HOT_MIC -> startMicCapture(generation)
             ToggleFollowUp.CONNECT_PROMPT_ONLY -> connectBackground()
@@ -953,6 +1031,24 @@ class VoiceViewModel(
      * tracking, opens the fresh on-demand Gemini Live WebSocket using cached static config,
      * and attaches the Gemini audio sink on the live stream.
      */
+    /**
+     * Atomically hands off from IDLE or local post-wake LISTENING into an active Gemini Live
+     * wake session inside [gate]. Extracted so JVM tests can verify the exact handoff invariant.
+     */
+    internal fun claimWakeActivationLocked(initialStopGeneration: Long?): Boolean {
+        if (userActivated) return false
+        if (_voiceState.value != VoiceState.IDLE && !postWakeListening) return false
+        postWakeListening = false
+        userActivated = true
+        lastSessionPlayedTts = false
+        wakeTriggeredConnecting = true
+        pendingInitialStopEpoch = initialStopGeneration
+        pendingPrompt = null
+        pendingAudioBuffer.clear()
+        keepRunningMicForNextConnect = true
+        return true
+    }
+
     fun activateAfterWakeWord(drainPreRollBase64: () -> List<String> = { emptyList() }, initialStopGeneration: Long? = null) {
         if (!voiceInputEnabled) return
         if (!gate.isActive(activeSessionGeneration)) {
@@ -961,15 +1057,7 @@ class VoiceViewModel(
         val generation = activeSessionGeneration
         var shouldActivate = false
         gate.runIfActive(generation) {
-            if (_voiceState.value != VoiceState.IDLE) return@runIfActive
-            userActivated = true
-            lastSessionPlayedTts = false
-            wakeTriggeredConnecting = true
-            pendingInitialStopEpoch = initialStopGeneration
-            pendingPrompt = null
-            pendingAudioBuffer.clear()
-            keepRunningMicForNextConnect = true
-            shouldActivate = true
+            shouldActivate = claimWakeActivationLocked(initialStopGeneration)
         }
         if (!shouldActivate) return
 
@@ -1025,15 +1113,27 @@ class VoiceViewModel(
     }
 
     /**
-     * Tears down any active Live voice session (`CONNECTING`, `LISTENING`, or `SPEAKING`)
-     * when the Activity leaves the foreground so zero live mic stream stays open in background.
+     * Tears down any active Live voice session (`CONNECTING`, `LISTENING`, or `SPEAKING`) or
+     * local post-wake listening window when the Activity leaves the foreground so zero live mic
+     * stream or lit orb state survives backgrounding.
      */
     fun onActivityPaused() {
+        var exitedPostWake = false
         var endedGen: Long? = null
         gate.runIfActive(activeSessionGeneration) {
-            if (_voiceState.value != VoiceState.IDLE || userActivated) {
+            if (postWakeListening && !userActivated) {
+                postWakeListening = false
+                exitedPostWake = true
+            } else if (_voiceState.value != VoiceState.IDLE || userActivated) {
                 endedGen = endSessionLocked()
             }
+        }
+        if (!exitedPostWake && endedGen == null && postWakeListening && !userActivated) {
+            postWakeListening = false
+            exitedPostWake = true
+        }
+        if (exitedPostWake && !userActivated && !postWakeListening && _voiceState.value == VoiceState.LISTENING) {
+            _voiceState.value = VoiceState.IDLE
         }
         endedGen?.let(::finishSessionEndedOutsideGate)
     }
@@ -1143,6 +1243,7 @@ class VoiceViewModel(
     }
 
     private fun teardownStateLocked() {
+        postWakeListening = false
         keepRunningMicForNextConnect = false
         wakeTriggeredConnecting = false
         pendingInitialStopEpoch = null

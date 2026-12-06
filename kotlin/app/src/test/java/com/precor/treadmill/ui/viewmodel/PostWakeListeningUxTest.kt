@@ -1,0 +1,175 @@
+package com.precor.treadmill.ui.viewmodel
+
+import com.precor.treadmill.data.remote.StopFence
+import com.precor.treadmill.data.remote.TreadmillApi
+import com.precor.treadmill.data.remote.models.ProgramMessage
+import com.precor.treadmill.voice.system1.LocalVoiceFeedback
+import com.precor.treadmill.voice.system1.System1Intent
+import com.precor.treadmill.voice.system1.System1ParsedSlot
+import com.precor.treadmill.voice.system1.System1UtteranceEngine
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.lang.reflect.Proxy
+import java.util.concurrent.atomic.AtomicInteger
+
+class PostWakeListeningUxTest {
+
+    private fun fakeApi(stopCalls: AtomicInteger = AtomicInteger(0)): TreadmillApi =
+        Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "stopProgram" -> {
+                    stopCalls.incrementAndGet()
+                    ProgramMessage()
+                }
+                else -> error("Unexpected API call in test: ${method.name}")
+            }
+        } as TreadmillApi
+
+    private fun newViewModel(
+        stopCalls: AtomicInteger = AtomicInteger(0),
+        stopFence: StopFence = StopFence(),
+    ): VoiceViewModel {
+        val vm = VoiceViewModel(
+            api = fakeApi(stopCalls),
+            okHttpClient = OkHttpClient(),
+            prefs = null,
+            geminiDirectClient = null,
+            stopFence = stopFence,
+            clockMs = { 10_000L },
+        )
+        vm.setVoiceInputEnabled(true)
+        return vm
+    }
+
+    @Test
+    fun `enterPostWakeListening lights up LISTENING immediately and exit returns to IDLE`() {
+        val vm = newViewModel()
+        assertEquals(VoiceState.IDLE, vm.voiceState.value)
+        assertFalse(vm.isPostWakeListening)
+
+        assertTrue(vm.enterPostWakeListening())
+        assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+        assertTrue(vm.isPostWakeListening)
+
+        // Second enter while already listening is cleanly rejected
+        assertFalse(vm.enterPostWakeListening())
+        assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+
+        assertTrue(vm.exitPostWakeListening())
+        assertEquals(VoiceState.IDLE, vm.voiceState.value)
+        assertFalse(vm.isPostWakeListening)
+
+        // Idempotent no-op when already idle
+        assertFalse(vm.exitPostWakeListening())
+        assertEquals(VoiceState.IDLE, vm.voiceState.value)
+    }
+
+    @Test
+    fun `tapping orb during post-wake listening immediately cancels back to IDLE`() {
+        val vm = newViewModel()
+        assertTrue(vm.enterPostWakeListening())
+        assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+
+        vm.toggle()
+
+        assertEquals(VoiceState.IDLE, vm.voiceState.value)
+        assertFalse(vm.isPostWakeListening)
+    }
+
+    @Test
+    fun `dismiss and onActivityPaused reset post-wake LISTENING cleanly to IDLE`() {
+        val vm = newViewModel()
+
+        assertTrue(vm.enterPostWakeListening())
+        vm.dismissVoiceSession()
+        assertEquals(VoiceState.IDLE, vm.voiceState.value)
+        assertFalse(vm.isPostWakeListening)
+
+        assertTrue(vm.enterPostWakeListening())
+        vm.onActivityPaused()
+        assertEquals(VoiceState.IDLE, vm.voiceState.value)
+        assertFalse(vm.isPostWakeListening)
+    }
+
+    @Test
+    fun `local STOP during post-wake listening clears orb, trips StopFence, and stops treadmill`() = runBlocking {
+        val stopCalls = AtomicInteger(0)
+        val stopFence = StopFence()
+        val vm = newViewModel(stopCalls = stopCalls, stopFence = stopFence)
+        val beforeGen = stopFence.current()
+
+        assertTrue(vm.enterPostWakeListening())
+        assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+
+        val spoken = vm.executeLocalSystem1Command(System1Intent.STOP, System1ParsedSlot.None)
+
+        assertEquals("Stopped", spoken)
+        assertEquals(1, stopCalls.get())
+        assertTrue(stopFence.isStale(beforeGen))
+        assertEquals(VoiceState.IDLE, vm.voiceState.value)
+        assertFalse(vm.isPostWakeListening)
+    }
+
+    @Test
+    fun `escalate handoff atomically transfers ownership from post-wake to Gemini Live`() {
+        val vm = newViewModel()
+        assertTrue(vm.enterPostWakeListening())
+        assertTrue(vm.isPostWakeListening)
+        assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+
+        // Atomic handoff accepts postWakeListening even though voiceState == LISTENING
+        assertTrue(vm.claimWakeActivationLocked(initialStopGeneration = 7L))
+        assertFalse(vm.isPostWakeListening)
+
+        // Once Gemini Live owns the session (userActivated == true), a late exitPostWakeListening
+        // must NOT clobber the active session or drop voiceState back to IDLE.
+        assertFalse(vm.exitPostWakeListening())
+        assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+
+        // Duplicate wake claim while already active is rejected
+        assertFalse(vm.claimWakeActivationLocked(initialStopGeneration = 8L))
+    }
+
+    @Test
+    fun `earcon volume, post-wake timeout, and MainActivity post-wake wiring match spec`() {
+        assertTrue(
+            "Wake ack earcon must be clearly audible on ToneGenerator's logarithmic scale (>= 75)",
+            LocalVoiceFeedback.EARCON_VOLUME >= 75,
+        )
+        assertTrue(
+            "Wake ack earcon duration must stay strictly inside POST_WAKE_EARCON_BLANK_MS",
+            LocalVoiceFeedback.EARCON_DURATION_MS < System1UtteranceEngine.POST_WAKE_EARCON_BLANK_MS,
+        )
+        assertEquals(1_200L, System1UtteranceEngine.POST_WAKE_NO_SPEECH_TIMEOUT_MS)
+
+        val activity = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
+        assertTrue(
+            "MainActivity must enter post-wake LISTENING before starting System 1 post-wake capture",
+            activity.indexOf("voiceViewModel.enterPostWakeListening()") in 0 until activity.indexOf("activeSys1.beginPostWakeCapture("),
+        )
+        assertTrue(
+            "MainActivity must preserve audio tap during local post-wake LISTENING state",
+            activity.contains("else if (isPostWakeNow)"),
+        )
+        assertTrue(
+            "MainActivity must drop stale post-wake results if user cancelled post-wake listening",
+            activity.contains("if (!inPostWakeUi) return@collect"),
+        )
+        val voiceVm = File("src/main/java/com/precor/treadmill/ui/viewmodel/VoiceViewModel.kt").readText()
+        val enterBody = voiceVm
+            .substringAfter("fun enterPostWakeListening()")
+            .substringBefore("fun exitPostWakeListening()")
+        assertTrue(
+            "enterPostWakeListening must emit _voiceState.value strictly outside gate.runIfActive",
+            enterBody.lastIndexOf("_voiceState.value = VoiceState.LISTENING") > enterBody.lastIndexOf("gate.runIfActive"),
+        )
+    }
+}

@@ -58,8 +58,10 @@ class LocalVoiceFeedback(
 
     companion object {
         private const val TAG = "LocalVoiceFeedback"
-        private const val EARCON_DURATION_MS = 65
-        private const val EARCON_VOLUME = 45
+        internal const val EARCON_DURATION_MS = 70
+        // ToneGenerator maps volume 0..100 logarithmically at 0.5 dB/step below 100
+        // (45 = -27.5 dB -> 0.042 linear, effectively inaudible; 85 = -7.5 dB -> 0.42 linear).
+        internal const val EARCON_VOLUME = 85
     }
 
     private val ready = AtomicBoolean(false)

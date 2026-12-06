@@ -43,8 +43,8 @@ internal class System1UtteranceEngine(
     private val onImmediateStopDetected: () -> Unit = {},
 ) {
     companion object {
-        const val POST_WAKE_NO_SPEECH_TIMEOUT_MS = 1_600L
-        /** Blanks Silero VAD for 120 ms right after wake ack earcon (65 ms tone + speaker tail). */
+        const val POST_WAKE_NO_SPEECH_TIMEOUT_MS = 1_200L
+        /** Blanks Silero VAD for 120 ms right after wake ack earcon (70 ms tone + speaker tail). */
         const val POST_WAKE_EARCON_BLANK_MS = 120L
         private const val ONSET_PAD_CHUNKS = 2
         private const val MAX_UTTERANCE_CHUNKS = PreRollAudioBuffer.DEFAULT_MAX_CHUNKS

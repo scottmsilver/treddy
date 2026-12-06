@@ -78,12 +78,15 @@ class WakeWordActivationPolicyTest {
 
     @Test
     fun balancedFiresOnCalibratedV2WakeTracesAndRejectsAmbientSpikes() {
-        // Calibrated v2 positive traces (clean, +10 dB, +5 dB, 0 dB) vs ambient spikes
+        // Real live v2 tablet positive traces (7/7 genuine wakes peaking 0.921-0.9999)
         val wakeTries = listOf(
-            "Clean" to listOf(0.45f, 0.96f, 0.995f, 0.88f, 0.25f),
-            "+10 dB" to listOf(0.84f, 0.95f, 0.91f, 0.42f),
-            "+5 dB" to listOf(0.71f, 0.89f, 0.82f, 0.30f),
-            "0 dB" to listOf(0.79f, 0.88f, 0.81f, 0.20f),
+            "Live 1" to listOf(0.900f, 0.921f, 0.25f),
+            "Live 2" to listOf(0.814f, 0.932f, 0.974f, 0.20f),
+            "Live 3" to listOf(0.984f, 0.996f, 0.20f),
+            "Live 4" to listOf(0.996f, 0.9999f, 0.20f),
+            "Live 5" to listOf(0.985f, 0.993f, 0.20f),
+            "Live 6" to listOf(0.820f, 0.994f, 0.20f),
+            "Live 7" to listOf(0.996f, 0.9997f, 0.20f),
         )
         for ((label, scores) in wakeTries) {
             val policy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.BALANCED)
@@ -95,6 +98,19 @@ class WakeWordActivationPolicyTest {
                 if (policy.shouldActivate(s, t)) firedCount++
             }
             assertEquals("Balanced must fire exactly once on $label ($scores)", 1, firedCount)
+        }
+
+        // Live 17:34:32 video-speech misfire (0.401 -> 0.800 -> 0.804 -> 0.906) must be rejected on BALANCED
+        run {
+            val policy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.BALANCED)
+            policy.onListeningStarted(nowMs = 1_000L)
+            var t = warmAndFlush(policy, startMs = 1_000L, frameCount = 5)
+            var firedCount = 0
+            for (s in listOf(0.401f, 0.800f, 0.804f, 0.906f, 0.20f)) {
+                t += 80L
+                if (policy.shouldActivate(s, t)) firedCount++
+            }
+            assertEquals("Balanced must reject the 17:34:32 background speech misfire", 0, firedCount)
         }
 
         // Single-frame 0.758 ambient spike must not fire on any preset
@@ -116,18 +132,18 @@ class WakeWordActivationPolicyTest {
         var t = 1_300L
         assertFalse("Frame 1 before flush completes must be suppressed", policy.shouldActivate(0.99f, t))
 
-        // Frame 2+ staying continuously stuck at 0.90 (never drops to quiet baseline) -> STILL rejected!
+        // Frame 2+ staying continuously stuck at 0.94 (never drops to quiet baseline) -> STILL rejected!
         repeat(6) {
             t += 80L
-            assertFalse("Stuck elevated noise floor without quiet baseline must never trigger", policy.shouldActivate(0.90f, t))
+            assertFalse("Stuck elevated noise floor without quiet baseline must never trigger", policy.shouldActivate(0.94f, t))
         }
 
         // Once score drops below resetThreshold (0.38), a real rising utterance fires cleanly!
         t += 80L
         assertFalse(policy.shouldActivate(0.25f, t))
-        assertFalse(policy.shouldActivate(0.72f, t + 80L))  // natural rising edge (< 0.78)
-        assertFalse(policy.shouldActivate(0.81f, t + 160L)) // frame 1
-        assertTrue(policy.shouldActivate(0.90f, t + 240L))  // frame 2 (peak 0.90 >= 0.88) -> fires!
+        assertFalse(policy.shouldActivate(0.72f, t + 80L))  // natural rising edge (< 0.82)
+        assertFalse(policy.shouldActivate(0.84f, t + 160L)) // frame 1
+        assertTrue(policy.shouldActivate(0.93f, t + 240L))  // frame 2 (peak 0.93 >= 0.92) -> fires!
         // Immediate 3rd frame must NOT double-fire
         assertFalse(policy.shouldActivate(0.95f, t + 320L))
     }
@@ -163,9 +179,9 @@ class WakeWordActivationPolicyTest {
         policy.onListeningStarted(nowMs = 1_000L)
         val t = warmAndFlush(policy, startMs = 1_000L, frameCount = 5)
 
-        // Genuine wake-word activation (2 consecutive frames >= 0.78, peak >= 0.88)
-        assertFalse(policy.shouldActivate(0.82f, t + 80L))
-        assertTrue(policy.shouldActivate(0.91f, t + 160L))
+        // Genuine wake-word activation (2 consecutive frames >= 0.82, peak >= 0.92)
+        assertFalse(policy.shouldActivate(0.84f, t + 80L))
+        assertTrue(policy.shouldActivate(0.93f, t + 160L))
 
         // Late in-flight frames after stop() are ignored and cannot advance flush count
         policy.onListeningStopped()
@@ -180,18 +196,18 @@ class WakeWordActivationPolicyTest {
 
         // Still inside 3s failed-activation backoff (62_700..62_860 < 63_000) -> suppressed
         assertFalse(policy.shouldActivate(0.86f, 62_700L))
-        assertFalse(policy.shouldActivate(0.92f, 62_780L))
-        assertFalse(policy.shouldActivate(0.90f, 62_860L))
+        assertFalse(policy.shouldActivate(0.94f, 62_780L))
+        assertFalse(policy.shouldActivate(0.93f, 62_860L))
 
         // Elevated tail during cooldown cleared quiet baseline; right at 63_000ms must drop quiet first
         assertFalse(policy.shouldActivate(0.87f, 63_000L))
-        assertFalse(policy.shouldActivate(0.92f, 63_080L))
-        assertFalse(policy.shouldActivate(0.93f, 63_160L))
+        assertFalse(policy.shouldActivate(0.94f, 63_080L))
+        assertFalse(policy.shouldActivate(0.95f, 63_160L))
 
         // Drop to quiet baseline (< 0.38), then genuine utterance activates cleanly
         assertFalse(policy.shouldActivate(0.20f, 63_240L))
-        assertFalse(policy.shouldActivate(0.82f, 63_320L))
-        assertTrue(policy.shouldActivate(0.90f, 63_400L))
+        assertFalse(policy.shouldActivate(0.84f, 63_320L))
+        assertTrue(policy.shouldActivate(0.93f, 63_400L))
 
         // Voice session WITH TTS playback -> enforces POST_TTS_COOLDOWN_MS (1.8s)
         val ttsPolicy = WakeWordActivationPolicy()
@@ -205,12 +221,12 @@ class WakeWordActivationPolicyTest {
         // Inside POST_TTS_COOLDOWN_MS (21_500 < 21_800) -> TTS echo rejected
         assertFalse(ttsPolicy.shouldActivate(0.90f, 21_500L))
         assertFalse(ttsPolicy.shouldActivate(0.94f, 21_580L))
-        assertFalse(ttsPolicy.shouldActivate(0.92f, 21_660L))
+        assertFalse(ttsPolicy.shouldActivate(0.93f, 21_660L))
 
         // After POST_TTS_COOLDOWN_MS (21_800) + quiet baseline -> genuine utterance activates
         assertFalse(ttsPolicy.shouldActivate(0.20f, 21_840L))
-        assertFalse(ttsPolicy.shouldActivate(0.83f, 21_920L))
-        assertTrue(ttsPolicy.shouldActivate(0.90f, 22_000L))
+        assertFalse(ttsPolicy.shouldActivate(0.84f, 21_920L))
+        assertTrue(ttsPolicy.shouldActivate(0.93f, 22_000L))
     }
 
     @Test
@@ -221,9 +237,9 @@ class WakeWordActivationPolicyTest {
         assertEquals(0.92f, WakeWordSensitivity.LOW.peakScore, 1e-6f)
         assertEquals(0.45f, WakeWordSensitivity.LOW.resetThreshold, 1e-6f)
 
-        assertEquals(0.78f, WakeWordSensitivity.BALANCED.threshold, 1e-6f)
+        assertEquals(0.82f, WakeWordSensitivity.BALANCED.threshold, 1e-6f)
         assertEquals(2, WakeWordSensitivity.BALANCED.consecutiveFrames)
-        assertEquals(0.88f, WakeWordSensitivity.BALANCED.peakScore, 1e-6f)
+        assertEquals(0.92f, WakeWordSensitivity.BALANCED.peakScore, 1e-6f)
         assertEquals(0.38f, WakeWordSensitivity.BALANCED.resetThreshold, 1e-6f)
 
         assertEquals(0.65f, WakeWordSensitivity.HIGH.threshold, 1e-6f)
@@ -239,14 +255,14 @@ class WakeWordActivationPolicyTest {
             assertFalse(offPolicy.shouldActivate(0.99f, tOff + (i + 1) * 80L))
         }
 
-        // BALANCED (0.78 x 2, peak 0.88, reset 0.38) rejects 2 frames that stay below peakScore (0.88)
+        // BALANCED (0.82 x 2, peak 0.92, reset 0.38) rejects 2 frames that stay below peakScore (0.92)
         val balPolicy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.BALANCED)
         balPolicy.onListeningStarted(nowMs = 1_000L)
         val tBal = warmAndFlush(balPolicy, startMs = 1_000L, frameCount = 5)
-        assertFalse(balPolicy.shouldActivate(0.80f, tBal + 80L))
-        assertFalse(balPolicy.shouldActivate(0.86f, tBal + 160L)) // 2 frames, peak 0.86 < 0.88
-        // 3rd frame reaches peak >= 0.88 -> activates
-        assertTrue(balPolicy.shouldActivate(0.89f, tBal + 240L))
+        assertFalse(balPolicy.shouldActivate(0.84f, tBal + 80L))
+        assertFalse(balPolicy.shouldActivate(0.90f, tBal + 160L)) // 2 frames, peak 0.90 < 0.92
+        // 3rd frame reaches peak >= 0.92 -> activates
+        assertTrue(balPolicy.shouldActivate(0.93f, tBal + 240L))
 
         // LOW (0.85 x 3, peak 0.92, reset 0.45) rejects 2 frames and fires on 3rd frame with peak >= 0.92
         val lowPolicy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.LOW)
@@ -291,8 +307,8 @@ class WakeWordActivationPolicyTest {
         policy.onListeningStarted(nowMs = 1_000L)
         val t = warmAndFlush(policy, startMs = 1_000L, frameCount = 5)
 
-        assertFalse(policy.shouldActivate(score = 0.82f, nowMs = t + 80L))
-        assertTrue(policy.shouldActivate(score = 0.91f, nowMs = t + 160L))
+        assertFalse(policy.shouldActivate(score = 0.84f, nowMs = t + 80L))
+        assertTrue(policy.shouldActivate(score = 0.93f, nowMs = t + 160L))
         val staleHandoff = policy.currentHandoffGeneration()
 
         policy.invalidatePendingHandoffs()
@@ -304,13 +320,13 @@ class WakeWordActivationPolicyTest {
 
         // Still inside 3s failed-activation backoff (< 8_000)
         assertFalse(policy.shouldActivate(score = 0.86f, nowMs = 7_800L))
-        assertFalse(policy.shouldActivate(score = 0.92f, nowMs = 7_880L))
-        assertFalse(policy.shouldActivate(score = 0.90f, nowMs = 7_960L))
+        assertFalse(policy.shouldActivate(score = 0.94f, nowMs = 7_880L))
+        assertFalse(policy.shouldActivate(score = 0.93f, nowMs = 7_960L))
 
         // After 8_000 + quiet baseline (80ms after 7_960) -> allowed again
         assertFalse(policy.shouldActivate(score = 0.20f, nowMs = 8_040L))
-        assertFalse(policy.shouldActivate(score = 0.83f, nowMs = 8_120L))
-        assertTrue(policy.shouldActivate(score = 0.90f, nowMs = 8_200L))
+        assertFalse(policy.shouldActivate(score = 0.84f, nowMs = 8_120L))
+        assertTrue(policy.shouldActivate(score = 0.93f, nowMs = 8_200L))
     }
 
     @Test

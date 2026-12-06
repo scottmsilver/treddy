@@ -32,9 +32,9 @@ enum class WakeWordSensitivity(
     BALANCED(
         key = "balanced",
         label = "Balanced",
-        threshold = 0.78f,
+        threshold = 0.82f,
         consecutiveFrames = 2,
-        peakScore = 0.88f,
+        peakScore = 0.92f,
         resetThreshold = 0.38f,
     ),
     HIGH(

@@ -303,8 +303,8 @@ class NativeOnnxWakeRunnerTest {
         val reads = listOf(
             1_128L to floatArrayOf(0.15f),
             1_256L to floatArrayOf(0.15f, 0.15f),
-            1_384L to floatArrayOf(0.82f),
-            1_512L to floatArrayOf(0.91f, 0.25f),
+            1_384L to floatArrayOf(0.84f),
+            1_512L to floatArrayOf(0.93f, 0.25f),
         )
 
         var lastTs = Long.MIN_VALUE
@@ -375,7 +375,7 @@ class NativeOnnxWakeRunnerTest {
         // Quiet baseline + Try #3 at +2.0s (12_000ms) -> fires immediately!
         assertFalse(manualPolicy.shouldActivate(0.15f, 11_800L))
         assertFalse(manualPolicy.shouldActivate(0.851f, 11_920L))
-        assertTrue(manualPolicy.shouldActivate(0.90f, 12_000L))
+        assertTrue(manualPolicy.shouldActivate(0.93f, 12_000L))
 
         // Scenario B: Session WITH TTS played -> echo at +1.0s is blocked, genuine try at +2.2s fires!
         val ttsPolicy = WakeWordActivationPolicy(WakeWordSensitivity.BALANCED)
@@ -392,7 +392,7 @@ class NativeOnnxWakeRunnerTest {
         val afterTts = 20_000L + WakeWordActivationPolicy.POST_TTS_COOLDOWN_MS + 100L
         assertFalse(ttsPolicy.shouldActivate(0.20f, afterTts))
         assertFalse(ttsPolicy.shouldActivate(0.84f, afterTts + 80L))
-        assertTrue(ttsPolicy.shouldActivate(0.88f, afterTts + 160L))
+        assertTrue(ttsPolicy.shouldActivate(0.93f, afterTts + 160L))
     }
 
     @Test

@@ -495,9 +495,12 @@ class System1VoicePipeline private constructor(
      * Thread-safe one-shot STT decode on a fresh temporary `OnlineStream` (used by Stage 2
      * wake-word verification without disturbing the live streaming utterance engine).
      */
-    fun transcribeOneShot(chunks: List<ByteArray>): String {
-        if (closed.get()) return ""
-        return stt.transcribeOneShot(chunks)
+    fun transcribeOneShot(
+        chunks: List<ByteArray>,
+        isCancelled: () -> Boolean = { false },
+    ): String {
+        if (closed.get() || isCancelled()) return ""
+        return stt.transcribeOneShot(chunks, isCancelled)
     }
 
     private val queue = ArrayBlockingQueue<WorkerItem>(MAX_QUEUED_CHUNKS)

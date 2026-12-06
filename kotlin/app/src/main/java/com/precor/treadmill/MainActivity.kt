@@ -31,6 +31,7 @@ import com.precor.treadmill.voice.system1.System1Decision
 import com.precor.treadmill.voice.system1.System1Intent
 import com.precor.treadmill.voice.system1.System1UtteranceEngine
 import com.precor.treadmill.voice.system1.System1VoicePipeline
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -264,6 +265,10 @@ class MainActivity : ComponentActivity() {
             if (speaking) {
                 localTtsRearmJob?.cancel()
                 localTtsRearmJob = null
+                wakeWordStage2Job?.cancel()
+                wakeWordStage2Job = null
+                wakeWordStage2InFlight = false
+                voiceViewModel.exitPostWakeListening()
                 wakeWordDetector?.setActive(false)
                 wakeWordDetector?.reset()
                 system1Pipeline?.setActive(false)
@@ -428,6 +433,8 @@ class MainActivity : ComponentActivity() {
                         TAG,
                         "WAKE_WORD_DETECTED name=${sample.name} score=${sample.score} sensitivity=${wakeWordSensitivity.key}",
                     )
+                    val detectedAtMs = SystemClock.elapsedRealtime()
+                    val activationPeak = maxOf(sample.score, wakeWordActivationPolicy.lastActivationPeakScore())
                     val handoffGeneration = wakeWordActivationPolicy.currentHandoffGeneration()
                     val wakeStopGen = stopFence.current()
                     wakeWordListening = false
@@ -436,24 +443,26 @@ class MainActivity : ComponentActivity() {
                     detector.reset()
 
                     val activeSys1 = system1Pipeline
-                    if (sample.score >= WakeWordSecondStageVerifier.BYPASS_SCORE_THRESHOLD || activeSys1 == null) {
-                        activateVerifiedWakeWord(detector, handoffGeneration, extraPreRollChunks = 0)
+                    if (activationPeak >= WakeWordSecondStageVerifier.BYPASS_SCORE_THRESHOLD || activeSys1 == null) {
+                        activateVerifiedWakeWord(detector, handoffGeneration, stage2DetectedAtMs = null)
                         return@collect
                     }
 
-                    // Borderline Stage 1 spike (< 0.96): verify pre-roll buffer with one-shot
+                    // Borderline Stage 1 spike (peak < 0.96): verify pre-roll buffer with one-shot
                     // zipformer-en-20M off Main before chiming, lighting the orb, or opening voice.
                     wakeWordStage2InFlight = true
                     wakeWordStage2Job?.cancel()
                     var launchedStage2Job: Job? = null
-                    launchedStage2Job = lifecycleScope.launch {
+                    launchedStage2Job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
                         val result = try {
                             WakeWordSecondStageVerifier.verify(
-                                score = sample.score,
+                                score = activationPeak,
                                 peekPreRoll = {
                                     preRollBuffer.peekRecent(WakeWordSecondStageVerifier.STAGE2_PRE_ROLL_CHUNKS)
                                 },
-                                transcribe = { chunks -> activeSys1.transcribeOneShot(chunks) },
+                                transcribe = { chunks, isCancelled ->
+                                    activeSys1.transcribeOneShot(chunks, isCancelled)
+                                },
                             )
                         } finally {
                             if (wakeWordStage2Job === launchedStage2Job) {
@@ -464,38 +473,41 @@ class MainActivity : ComponentActivity() {
                         if (
                             !isActive || !wakeWordForeground || !voiceInputEnabled ||
                             !wakeWordSensitivity.isEnabled ||
+                            localTtsSpeaking ||
                             !wakeWordActivationPolicy.isHandoffCurrent(handoffGeneration) ||
                             voiceViewModel.voiceState.value != VoiceState.IDLE ||
                             stopFence.isStale(wakeStopGen)
                         ) {
                             if (
                                 isActive && wakeWordForeground && voiceInputEnabled &&
+                                !localTtsSpeaking &&
                                 needsAudioTap && voiceViewModel.voiceState.value == VoiceState.IDLE
                             ) {
                                 wakeWordActivationPolicy.onStage2Rejected(SystemClock.elapsedRealtime())
-                                startWakeWordListening(detector)
+                                rearmWakeDetectorOnlyAfterStage2(detector)
                             }
                             return@launch
                         }
                         if (!result.accepted) {
                             Log.i(
                                 TAG,
-                                "WAKE_WORD_STAGE2_REJECTED score=${"%.4f".format(sample.score)} " +
+                                "WAKE_WORD_STAGE2_REJECTED score=${"%.4f".format(activationPeak)} " +
                                     "reason=${result.matchReason} len=${result.transcriptLength} elapsedMs=${result.elapsedMs}",
                             )
                             wakeWordActivationPolicy.onStage2Rejected(SystemClock.elapsedRealtime())
-                            startWakeWordListening(detector)
+                            rearmWakeDetectorOnlyAfterStage2(detector)
                             return@launch
                         }
                         Log.i(
                             TAG,
-                            "WAKE_WORD_STAGE2_ACCEPTED score=${"%.4f".format(sample.score)} " +
+                            "WAKE_WORD_STAGE2_ACCEPTED score=${"%.4f".format(activationPeak)} " +
                                 "decision=${result.decision} reason=${result.matchReason} " +
                                 "len=${result.transcriptLength} elapsedMs=${result.elapsedMs}",
                         )
-                        activateVerifiedWakeWord(detector, handoffGeneration, extraPreRollChunks = 2)
+                        activateVerifiedWakeWord(detector, handoffGeneration, stage2DetectedAtMs = detectedAtMs)
                     }
                     wakeWordStage2Job = launchedStage2Job
+                    launchedStage2Job.start()
                 }
             }
 
@@ -575,13 +587,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Re-arms ONLY the wake-word detector after a Stage 2 rejection without resetting
+     * [system1Pipeline] or clearing [preRollBuffer], so any concurrent hands-free STOP
+     * or workout command in flight is never wiped.
+     */
+    private fun rearmWakeDetectorOnlyAfterStage2(detector: OnnxWakeWordDetector) {
+        if (wakeWordListening || wakeWordHandoffInProgress || wakeWordStage2InFlight || localTtsSpeaking) return
+        if (!voiceInputEnabled || !wakeWordForeground || !needsAudioTap) return
+        if (voiceViewModel.voiceState.value != VoiceState.IDLE) return
+        detector.reset()
+        detector.setActive(wakeWordSensitivity.isEnabled)
+        wakeWordActivationPolicy.onListeningStarted(SystemClock.elapsedRealtime())
+        wakeWordListening = true
+    }
+
     private fun activateVerifiedWakeWord(
         detector: OnnxWakeWordDetector,
         handoffGeneration: Long,
-        extraPreRollChunks: Int = 0,
+        stage2DetectedAtMs: Long? = null,
     ) {
         val activeSys1 = system1Pipeline
-        val preRollChunksCount = PreRollAudioBuffer.DIRECT_WAKE_CHUNKS + extraPreRollChunks.coerceAtLeast(0)
+        // When Stage 2 ran (~160 ms), drain ONLY chunks captured strictly after Stage 1 detection
+        // so same-breath speech ("Hey Treddy, stop") spoken during Stage 2 is preserved cleanly
+        // without replaying "Hey Treddy" itself; on 0 ms bypass keep DIRECT_WAKE_CHUNKS.
+        val drainTrailingForWake: () -> List<ByteArray> = {
+            if (stage2DetectedAtMs != null) {
+                preRollBuffer.drainSince(stage2DetectedAtMs)
+            } else {
+                preRollBuffer.drainRecent(PreRollAudioBuffer.DIRECT_WAKE_CHUNKS)
+            }
+        }
         // When System 1 ONNX router + VAD + local STT are available, evaluate post-wake
         // speech locally first (< 250 ms direct commands without opening Gemini; seamless
         // full-utterance escalation to Gemini Live on ESCALATE_SYS2 / low confidence).
@@ -593,7 +629,7 @@ class MainActivity : ComponentActivity() {
                 return
             }
             localVoiceFeedback?.playAckEarcon()
-            val trailingPreRoll = preRollBuffer.drainRecent(preRollChunksCount)
+            val trailingPreRoll = drainTrailingForWake()
             syncSystem1RuntimeContext()
             activeSys1.beginPostWakeCapture(trailingPreRoll)
             return
@@ -614,7 +650,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     voiceViewModel.activateAfterWakeWord(
                         drainPreRollBase64 = {
-                            preRollBuffer.drainRecent(preRollChunksCount).map { pcm ->
+                            drainTrailingForWake().map { pcm ->
                                 Base64.encodeToString(pcm, Base64.NO_WRAP)
                             }
                         },

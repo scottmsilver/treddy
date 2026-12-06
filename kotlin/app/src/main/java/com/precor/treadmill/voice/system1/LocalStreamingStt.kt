@@ -21,8 +21,12 @@ interface StreamingSttEngine : AutoCloseable {
     /**
      * Thread-safe one-shot transcription on a fresh temporary stream without touching the live
      * streaming utterance state (used by Stage 2 wake-word verification).
+     * Checks [isCancelled] cooperatively between decode steps so timeout or `onPause` aborts quickly.
      */
-    fun transcribeOneShot(chunks: List<ByteArray>): String = ""
+    fun transcribeOneShot(
+        chunks: List<ByteArray>,
+        isCancelled: () -> Boolean = { false },
+    ): String = ""
 }
 
 /**
@@ -165,8 +169,11 @@ internal class ManagedSherpaStreamingStt<S>(
         }
     }
 
-    override fun transcribeOneShot(chunks: List<ByteArray>): String {
-        if (closed || chunks.isEmpty()) return ""
+    override fun transcribeOneShot(
+        chunks: List<ByteArray>,
+        isCancelled: () -> Boolean,
+    ): String {
+        if (closed || chunks.isEmpty() || isCancelled()) return ""
         val totalSamples = chunks.sumOf { it.size / 2 }
         if (totalSamples <= 0) return ""
         val samples = FloatArray(totalSamples)
@@ -186,7 +193,7 @@ internal class ManagedSherpaStreamingStt<S>(
         val warmSlice = if (warmStart == 0) samples else samples.copyOfRange(warmStart, samples.size)
 
         synchronized(recognizerLock) {
-            if (closed) return ""
+            if (closed || isCancelled()) return ""
             val tempStream = backend.createStream()
             return try {
                 // Fast warm pass on trailing ~0.77 s so Zipformer-20M's causal left-context is warm
@@ -194,16 +201,20 @@ internal class ManagedSherpaStreamingStt<S>(
                 backend.acceptWaveform(tempStream, warmSlice, SAMPLE_RATE)
                 backend.acceptWaveform(tempStream, oneShotGap, SAMPLE_RATE)
                 while (backend.isReady(tempStream)) {
+                    if (isCancelled()) return ""
                     backend.decode(tempStream)
                 }
+                if (isCancelled()) return ""
                 backend.reset(tempStream)
 
                 backend.acceptWaveform(tempStream, samples, SAMPLE_RATE)
                 backend.acceptWaveform(tempStream, oneShotTail, SAMPLE_RATE)
                 backend.inputFinished(tempStream)
                 while (backend.isReady(tempStream)) {
+                    if (isCancelled()) return ""
                     backend.decode(tempStream)
                 }
+                if (isCancelled()) return ""
                 backend.getResultText(tempStream).trim()
             } finally {
                 runCatching { backend.releaseStream(tempStream) }

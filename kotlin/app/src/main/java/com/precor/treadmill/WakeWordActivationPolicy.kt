@@ -111,6 +111,7 @@ internal class WakeWordActivationPolicy(
     private var seenQuietBaseline = false
     private var consecutiveHits = 0
     private var streakPeak = 0f
+    private var lastActivationPeak = 0f
     private var lastScoreMs = Long.MIN_VALUE
     private var handoffGeneration = 0L
 
@@ -129,6 +130,10 @@ internal class WakeWordActivationPolicy(
 
     @Synchronized
     fun currentSensitivity(): WakeWordSensitivity = sensitivity
+
+    /** Peak score observed across the streak that triggered the most recent activation. */
+    @Synchronized
+    fun lastActivationPeakScore(): Float = lastActivationPeak
 
     @Synchronized
     fun currentHandoffGeneration(): Long = handoffGeneration
@@ -245,6 +250,7 @@ internal class WakeWordActivationPolicy(
         streakPeak = maxOf(streakPeak, score)
 
         if (consecutiveHits >= sensitivity.consecutiveFrames && streakPeak >= sensitivity.peakScore) {
+            lastActivationPeak = streakPeak
             waitingForListeningRestart = true
             seenQuietBaseline = false
             resetStreak()

@@ -4,8 +4,10 @@ import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class Stage2Decision {
     BYPASS_HIGH_CONFIDENCE,
@@ -58,14 +60,18 @@ object WakeWordSecondStageVerifier {
      * (e.g. `HEY TREADY`, `HAY TREADY`, `HE TREADY`, `HATREDDY`, `Y TREDDY`, `Y TRADDY`,
      * `Y TREATY`, `Y TEDDY`, `DY HATE READY`, `Y TREBBY`, `Y TRENN`, `Y TRELI`, `HE CHUDDY`,
      * `KATE REDDY`, `HERE TREADY`).
+     *
+     * Tightened to exclude ordinary English false matches (`treadmill`, `a idea`, `a red`,
+     * `a tree`, `a trade`, `he read`, `he tried`, `he added`, `he edited`).
      */
     private val WAKE_PHRASE_REGEX = Regex(
         "\\b(" +
-            "h[aei]t?r[eai]d\\w*|" +
-            "tr[eai]d+[iy]?e?s?|tread\\w*|tradd\\w*|trady|treaty|tretty|" +
-            "trebby|trenn\\w*|tranny|trary|trel\\w*|chiddy|chuddy|" +
-            "(?:hey|hay|he|he'?d|here|hat|hate|kate|a|y)\\s+" +
-            "(?:t?r?[eai]d\\w*|teddy|ready|reddy|freddy|eddy|tree|tray|tried|dread\\w*)" +
+            "h[aei]t?r[eai]d(?:d?y|d|ie|i)?|" +
+            "tr[eai]d(?:d?y|ie|i|ed)|tread(?:dy|y|ie|i)|tradd(?:y|ed)|" +
+            "trady|treaty|tretty|trebby|trenn\\w*|tranny|trary|trel(?:i|ie|y)|chiddy|chuddy|" +
+            "(?:hey|hay|he'?d|here|hat|hate|kate|y)\\s+" +
+            "(?:t?r[eai]d(?:d?y|ie|i|ed)?|tread(?:dy|y|ie|i)?|tradd(?:y|ed)?|teddy|ready|reddy|freddy|eddy|tree|tray|dread\\w*)|" +
+            "(?:he|a)\\s+(?:tred\\w*|tread(?:dy|y|ie|i)|tradd\\w*|treaty|tretty|teddy|ready|reddy|freddy|chuddy|chiddy)" +
             ")\\b",
         RegexOption.IGNORE_CASE,
     )
@@ -106,7 +112,7 @@ object WakeWordSecondStageVerifier {
     suspend fun verify(
         score: Float,
         peekPreRoll: () -> List<ByteArray>,
-        transcribe: ((List<ByteArray>) -> String)?,
+        transcribe: ((List<ByteArray>, () -> Boolean) -> String)?,
         timeoutMs: Long = STAGE2_TIMEOUT_MS,
         dispatcher: CoroutineDispatcher = Dispatchers.Default,
         clockMs: () -> Long = { SystemClock.elapsedRealtime() },
@@ -149,13 +155,27 @@ object WakeWordSecondStageVerifier {
         }
 
         val startedAt = clockMs()
+        val deadlineMs = startedAt + timeoutMs
+        val timedOutFlag = AtomicBoolean(false)
+        val abortedByCaller = AtomicBoolean(false)
         val transcript: String? = try {
             withTimeoutOrNull(timeoutMs) {
                 withContext(dispatcher) {
-                    transcribe(chunks)
+                    val job = coroutineContext[Job]
+                    transcribe(chunks) {
+                        if (abortedByCaller.get() || job?.isActive == false) {
+                            true
+                        } else if (clockMs() >= deadlineMs) {
+                            timedOutFlag.set(true)
+                            true
+                        } else {
+                            false
+                        }
+                    }
                 }
             }
         } catch (e: CancellationException) {
+            abortedByCaller.set(true)
             throw e
         } catch (_: Throwable) {
             return Stage2Result(
@@ -166,7 +186,8 @@ object WakeWordSecondStageVerifier {
             )
         }
         val elapsedMs = (clockMs() - startedAt).coerceAtLeast(0L)
-        if (transcript == null) {
+        if (transcript == null || timedOutFlag.get()) {
+            timedOutFlag.set(true)
             return Stage2Result(
                 accepted = true,
                 decision = Stage2Decision.FAIL_OPEN_TIMEOUT,

@@ -9,10 +9,9 @@ import com.precor.treadmill.voice.system1.System1Decision
 import com.precor.treadmill.voice.system1.System1UtteranceEngine
 import com.precor.treadmill.voice.system1.VadEvent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,6 +20,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class WakeWordSecondStageVerifierTest {
 
@@ -36,7 +36,7 @@ class WakeWordSecondStageVerifierTest {
                     peekCalls.incrementAndGet()
                     listOf(ByteArray(4096))
                 },
-                transcribe = {
+                transcribe = { _, _ ->
                     sttCalls.incrementAndGet()
                     "THE WEATHER TODAY"
                 },
@@ -78,7 +78,7 @@ class WakeWordSecondStageVerifierTest {
             val res = WakeWordSecondStageVerifier.verify(
                 score = 0.933f,
                 peekPreRoll = { listOf(ByteArray(4096)) },
-                transcribe = { txt },
+                transcribe = { _, _ -> txt },
                 clockMs = { 5_000L },
             )
             assertTrue("Expected Stage 2 ACCEPT for '$txt' (got $res)", res.accepted)
@@ -86,6 +86,16 @@ class WakeWordSecondStageVerifierTest {
         }
 
         val rejectedTvChatter = listOf(
+            "I bought a treadmill",
+            "a good idea",
+            "a idea",
+            "a red book",
+            "a tree in the yard",
+            "a trade deal",
+            "he read the news",
+            "he tried to read a red book",
+            "he added two cups",
+            "he edited the file",
             "HE'S ONLY BEEN THERE FOR TWO MONTHS",
             "THE QUEEN",
             "S PRINCESS",
@@ -103,7 +113,7 @@ class WakeWordSecondStageVerifierTest {
             val res = WakeWordSecondStageVerifier.verify(
                 score = 0.933f,
                 peekPreRoll = { listOf(ByteArray(4096)) },
-                transcribe = { txt },
+                transcribe = { _, _ -> txt },
                 clockMs = { 5_000L },
             )
             assertFalse("Expected Stage 2 REJECT for TV chatter '$txt' (got $res)", res.accepted)
@@ -114,7 +124,7 @@ class WakeWordSecondStageVerifierTest {
     }
 
     @Test
-    fun `Stage 2 fails open cleanly when STT unavailable, preRoll empty, timed out, or throws, and propagates cancellation`() = runBlocking {
+    fun `Stage 2 fails open cleanly when STT unavailable, preRoll empty, timed out cooperatively, or throws, and propagates cancellation`() = runBlocking {
         // STT unavailable
         val unavail = WakeWordSecondStageVerifier.verify(
             score = 0.93f,
@@ -129,7 +139,7 @@ class WakeWordSecondStageVerifierTest {
         val empty = WakeWordSecondStageVerifier.verify(
             score = 0.93f,
             peekPreRoll = { emptyList() },
-            transcribe = { "THE QUEEN" },
+            transcribe = { _, _ -> "THE QUEEN" },
             clockMs = { 1_000L },
         )
         assertTrue(empty.accepted)
@@ -139,44 +149,80 @@ class WakeWordSecondStageVerifierTest {
         val errored = WakeWordSecondStageVerifier.verify(
             score = 0.93f,
             peekPreRoll = { listOf(ByteArray(4096)) },
-            transcribe = { throw RuntimeException("JNI error") },
+            transcribe = { _, _ -> throw RuntimeException("JNI error") },
             clockMs = { 1_000L },
         )
         assertTrue(errored.accepted)
         assertEquals(Stage2Decision.FAIL_OPEN_ERROR, errored.decision)
 
-        // Timeout -> fail-open
+        // Cooperative timeout inside blocking decode loop aborts promptly without waiting out full 1000 ms!
+        val decodeSteps = AtomicInteger(0)
+        val fakeClock = AtomicLong(1_000L)
         val timedOut = WakeWordSecondStageVerifier.verify(
             score = 0.93f,
             peekPreRoll = { listOf(ByteArray(4096)) },
-            transcribe = {
-                Thread.sleep(250)
-                "THE QUEEN"
+            transcribe = { _, isCancelled ->
+                var steps = 0
+                while (steps < 100 && !isCancelled()) {
+                    steps++
+                    decodeSteps.incrementAndGet()
+                    fakeClock.addAndGet(20L) // simulate 20 ms per decode frame
+                }
+                ""
             },
-            timeoutMs = 50L,
+            timeoutMs = 100L,
             dispatcher = Dispatchers.IO,
-            clockMs = { 1_000L },
+            clockMs = { fakeClock.get() },
         )
         assertTrue(timedOut.accepted)
         assertEquals(Stage2Decision.FAIL_OPEN_TIMEOUT, timedOut.decision)
+        assertTrue("Cooperative isCancelled must stop decode loop around deadline (steps=${decodeSteps.get()})", decodeSteps.get() <= 6)
 
-        // Coroutine cancellation (e.g. onPause) MUST propagate CancellationException, not fail-open
+        // Coroutine cancellation (e.g. onPause) MUST propagate CancellationException deterministically
         var sawCancellation = false
-        val job = async(Dispatchers.Default) {
+        try {
+            WakeWordSecondStageVerifier.verify(
+                score = 0.93f,
+                peekPreRoll = { throw CancellationException("onPause") },
+                transcribe = { _, _ -> "HEY TREADY" },
+                clockMs = { 1_000L },
+            )
+        } catch (_: CancellationException) {
+            sawCancellation = true
+        }
+        assertTrue("CancellationException from peekPreRoll must propagate cleanly", sawCancellation)
+
+        // External job cancellation mid-decode also signals isCancelled() and propagates CancellationException
+        val enteredDecode = CompletableDeferred<Unit>()
+        val sawCancelledInsideDecode = CompletableDeferred<Boolean>()
+        var propagatedCancel = false
+        val job = launch(Dispatchers.Default) {
             try {
                 WakeWordSecondStageVerifier.verify(
                     score = 0.93f,
-                    peekPreRoll = { throw CancellationException("onPause") },
-                    transcribe = { "HEY TREADY" },
+                    peekPreRoll = { listOf(ByteArray(4096)) },
+                    transcribe = { _, isCancelled ->
+                        enteredDecode.complete(Unit)
+                        val deadline = System.nanoTime() + 1_000_000_000L
+                        while (!isCancelled() && System.nanoTime() < deadline) {
+                            Thread.sleep(5)
+                        }
+                        sawCancelledInsideDecode.complete(isCancelled())
+                        ""
+                    },
+                    timeoutMs = 5_000L,
+                    dispatcher = Dispatchers.IO,
                     clockMs = { 1_000L },
                 )
             } catch (_: CancellationException) {
-                sawCancellation = true
-                throw CancellationException("onPause")
+                propagatedCancel = true
             }
         }
-        job.cancelAndJoin()
-        assertTrue("CancellationException must propagate cleanly", sawCancellation)
+        enteredDecode.await()
+        job.cancel()
+        job.join()
+        assertTrue("isCancelled() must flip true on coroutine cancel", sawCancelledInsideDecode.await())
+        assertTrue("CancellationException must propagate out of verify()", propagatedCancel)
     }
 
     @Test
@@ -302,7 +348,37 @@ class WakeWordSecondStageVerifierTest {
 
         // After cooldown (t >= 2_250) + quiet baseline, genuine Hey Treddy activates immediately (no 3s backoff!)
         assertFalse(policy.shouldActivate(0.05f, 2_300L))
-        assertFalse(policy.shouldActivate(0.95f, 2_400L))
-        assertTrue(policy.shouldActivate(0.99f, 2_480L))
+        assertFalse(policy.shouldActivate(0.98f, 2_400L))
+        assertTrue(policy.shouldActivate(0.85f, 2_480L))
+        // Streak peak (0.98) is preserved across a 0.98 -> 0.85 activation so Stage 2 bypasses at 0 ms!
+        assertEquals(0.98f, policy.lastActivationPeakScore(), 1e-5f)
+    }
+
+    @Test
+    fun `ManagedSherpaStreamingStt transcribeOneShot checks isCancelled cooperatively between decode steps and still releases temp stream`() {
+        var nextId = 0
+        val released = mutableListOf<Int>()
+        var decodeCalls = 0
+        val backend = object : SherpaStreamBackend<Int> {
+            override fun createStream(): Int = ++nextId
+            override fun acceptWaveform(stream: Int, samples: FloatArray, sampleRate: Int) {}
+            override fun inputFinished(stream: Int) {}
+            override fun isReady(stream: Int): Boolean = stream == 2 && decodeCalls < 50
+            override fun decode(stream: Int) { decodeCalls++ }
+            override fun getResultText(stream: Int): String = "NEVER REACHED"
+            override fun reset(stream: Int) {}
+            override fun releaseStream(stream: Int) { released.add(stream) }
+            override fun releaseRecognizer() {}
+        }
+
+        val stt = ManagedSherpaStreamingStt(backend)
+        val text = stt.transcribeOneShot(
+            chunks = listOf(ByteArray(4096)),
+            isCancelled = { decodeCalls >= 3 },
+        )
+        assertEquals("", text)
+        assertEquals("Decode loop must abort cooperatively on isCancelled", 3, decodeCalls)
+        assertEquals("Temp stream #2 must still be released on cooperative abort", listOf(2), released)
+        stt.close()
     }
 }

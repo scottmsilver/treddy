@@ -197,10 +197,11 @@ class OnnxWakeWordDetector(
         try {
             while (!closed.get() && !Thread.currentThread().isInterrupted) {
                 val item = try {
-                    queue.poll(100, TimeUnit.MILLISECONDS)
+                    // Block cleanly until PCM arrives or reset()/close() enqueues a sentinel (zero idle polling).
+                    queue.take()
                 } catch (_: InterruptedException) {
                     break
-                } ?: continue
+                }
 
                 if (closed.get()) break
 

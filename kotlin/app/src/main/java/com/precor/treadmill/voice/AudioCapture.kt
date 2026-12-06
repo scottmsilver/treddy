@@ -61,6 +61,10 @@ class AudioCapture(
     var recordingPath: String? = null
     private var recordingStream: BufferedOutputStream? = null
 
+    /** Optional callback invoked if AudioRecord.read() returns a fatal negative error (e.g. ERROR_DEAD_OBJECT). */
+    @Volatile
+    var onCaptureError: ((errorCode: Int) -> Unit)? = null
+
     fun updateCallback(cb: ((String) -> Unit)?) {
         synchronized(dispatchLock) {
             onAudioChunk = cb
@@ -219,6 +223,21 @@ class AudioCapture(
                             }
                         }
                         if (callbackFailed) break
+                    } else if (bytesRead < 0) {
+                        Log.w(TAG, "AudioRecord.read() failed with error=$bytesRead; stopping dead capture")
+                        isSpeaking = false
+                        synchronized(dispatchLock) {
+                            runCatching { record.stop() }
+                            runCatching { record.release() }
+                            if (audioRecord === record) {
+                                audioRecord = null
+                            }
+                            runCatching { echoCanceler?.release() }
+                            echoCanceler = null
+                            isRecording = false
+                        }
+                        onCaptureError?.invoke(bytesRead)
+                        break
                     }
                 }
             }, "AudioCapture").also { it.start() }

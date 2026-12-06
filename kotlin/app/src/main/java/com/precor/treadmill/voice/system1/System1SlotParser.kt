@@ -80,10 +80,26 @@ object System1SlotParser {
                 System1SlotResult.Valid(System1ParsedSlot.SpeedDelta(-rounded))
             }
             System1Intent.SET_INCLINE -> {
-                if ("flat" in tokens || "level" in tokens) {
-                    return System1SlotResult.Valid(System1ParsedSlot.Incline(0.0))
+                // If phrasing is "from X to Y" (e.g. "from ten percent to flat" vs "from 10 to level 5"),
+                // evaluate the destination slice after "to" first so origin X never overrides "to flat".
+                val destSlice = extractDestinationSlice(tokens)
+                val value = if (destSlice != null) {
+                    val destNum = extractFirstNumber(destSlice, 0)
+                    when {
+                        destNum != null -> destNum
+                        "flat" in destSlice || "level" in destSlice -> 0.0
+                        else -> extractNumber(tokens) ?: return System1SlotResult.MissingRequiredSlot
+                    }
+                } else {
+                    val explicit = extractNumber(tokens)
+                    if (explicit == null) {
+                        if ("flat" in tokens || "level" in tokens) {
+                            return System1SlotResult.Valid(System1ParsedSlot.Incline(0.0))
+                        }
+                        return System1SlotResult.MissingRequiredSlot
+                    }
+                    explicit
                 }
-                val value = extractNumber(tokens) ?: return System1SlotResult.MissingRequiredSlot
                 if (value < MIN_INCLINE_PCT || value > MAX_INCLINE_PCT) {
                     return System1SlotResult.OutOfSafeRange("Incline $value is outside safe range (0 to 15 percent)")
                 }
@@ -170,11 +186,31 @@ object System1SlotParser {
     }
 
     /**
-     * Extracts the first spoken or numeric decimal/fraction value (e.g. `4.5`, `"four point five"`,
-     * `"three and a half"`, `"half"`, `"twenty five"`, `"minus two"`).
+     * Extracts the target spoken or numeric decimal/fraction value (e.g. `4.5`, `"four point five"`,
+     * `"three and a half"`, `"half"`, `"a half"`, `"twenty five"`, `"minus two"`).
+     *
+     * When a range phrasing `"from X to Y"` appears (e.g. `"set the speed from eight mph to four mph"`),
+     * prefers the destination target `Y` after `"to"` rather than the starting value `X`.
      */
+    internal fun extractDestinationSlice(tokens: List<String>): List<String>? {
+        val fromIdx = tokens.indexOf("from")
+        if (fromIdx < 0) return null
+        val relTo = tokens.drop(fromIdx + 1).indexOf("to")
+        if (relTo < 0) return null
+        val toIdx = fromIdx + 1 + relTo
+        return if (toIdx + 1 < tokens.size) tokens.subList(toIdx + 1, tokens.size) else null
+    }
+
     internal fun extractNumber(tokens: List<String>): Double? {
-        var i = 0
+        val destSlice = extractDestinationSlice(tokens)
+        if (destSlice != null) {
+            extractFirstNumber(destSlice, startIndex = 0)?.let { return it }
+        }
+        return extractFirstNumber(tokens, startIndex = 0)
+    }
+
+    private fun extractFirstNumber(tokens: List<String>, startIndex: Int): Double? {
+        var i = startIndex
         while (i < tokens.size) {
             val negative = tokens[i] == "minus" || tokens[i] == "negative"
             val startIdx = if (negative) i + 1 else i

@@ -217,6 +217,7 @@ class TreadmillViewModel(
                 client.generateWorkout(key, resolveChatModel(), desc)
             },
             onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
+            onStopTripped = { tripStopAndCancelDebounces() },
         )
         DirectGeminiCoach(
             geminiClient = client,
@@ -289,21 +290,31 @@ class TreadmillViewModel(
     private var dirtySpeed = 0L
     private var dirtyIncline = 0L
 
-    // --- Debounced API calls ---
-    private val debouncedSetSpeed = TrailingDebounce<Double>(150, viewModelScope) { mph ->
+    // --- Debounced API calls (guarded by shared StopFence so a queued slider POST can never
+    //     restart the belt after a spoken or UI Stop/Pause) ---
+    private val debouncedSetSpeed = TrailingDebounce<Pair<Double, Long>>(150, viewModelScope) { (mph, gen) ->
+        if (stopFence.isStale(gen)) return@TrailingDebounce
         runCatching { api.setSpeed(SpeedRequest(mph)) }
             .onFailure { Log.e(TAG, "Failed to set speed", it) }
     }
 
-    private val debouncedSetIncline = TrailingDebounce<Double>(150, viewModelScope) { inc ->
+    private val debouncedSetIncline = TrailingDebounce<Pair<Double, Long>>(150, viewModelScope) { (inc, gen) ->
+        if (stopFence.isStale(gen)) return@TrailingDebounce
         runCatching { api.setIncline(InclineRequest(inc)) }
             .onFailure { Log.e(TAG, "Failed to set incline", it) }
+    }
+
+    private fun tripStopAndCancelDebounces() {
+        stopGeneration.incrementAndGet()
+        debouncedSetSpeed.cancel()
+        debouncedSetIncline.cancel()
     }
 
     // --- Leading guards ---
     private val startGuard = LeadingGuard(1000)
     private val stopGuard = LeadingGuard(1000)
-    private val pauseGuard = LeadingGuard(500)
+    private val stopPauseGuard = LeadingGuard(500)
+    private val resumeGuard = LeadingGuard(500)
     private val skipGuard = LeadingGuard(400)
     private val prevGuard = LeadingGuard(400)
     private val extendGuard = LeadingGuard(400)
@@ -580,7 +591,7 @@ class TreadmillViewModel(
         val clamped = (mph * 10).roundToInt().coerceIn(0, 120)
         dirtySpeed = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuSpeed = clamped) }
-        debouncedSetSpeed.invoke(mph)
+        debouncedSetSpeed.invoke(mph to stopFence.current())
     }
 
     fun setIncline(value: Double) {
@@ -588,7 +599,7 @@ class TreadmillViewModel(
         val clamped = (Math.round(value * 2) / 2.0).coerceIn(0.0, 15.0)
         dirtyIncline = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuIncline = clamped) }
-        debouncedSetIncline.invoke(clamped)
+        debouncedSetIncline.invoke(clamped to stopFence.current())
     }
 
     fun adjustSpeed(deltaTenths: Int) {
@@ -596,7 +607,7 @@ class TreadmillViewModel(
         val newSpeed = (cur + deltaTenths).coerceIn(0, 120)
         dirtySpeed = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuSpeed = newSpeed) }
-        debouncedSetSpeed.invoke(newSpeed / 10.0)
+        debouncedSetSpeed.invoke((newSpeed / 10.0) to stopFence.current())
     }
 
     fun adjustIncline(delta: Double) {
@@ -605,12 +616,12 @@ class TreadmillViewModel(
         val newInc = (Math.round((cur + delta) * 2) / 2.0).coerceIn(0.0, 15.0)
         dirtyIncline = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuIncline = newInc) }
-        debouncedSetIncline.invoke(newInc)
+        debouncedSetIncline.invoke(newInc to stopFence.current())
     }
 
     /** Emergency stop — never debounced, fires all three API calls simultaneously. */
     fun emergencyStop() {
-        stopGeneration.incrementAndGet()
+        tripStopAndCancelDebounces()
         _status.update { it.copy(emuSpeed = 0, emuIncline = 0.0) }
         dirtySpeed = SystemClock.elapsedRealtime()
         dirtyIncline = SystemClock.elapsedRealtime()
@@ -627,7 +638,7 @@ class TreadmillViewModel(
     }
 
     fun resetAll() {
-        stopGeneration.incrementAndGet()
+        tripStopAndCancelDebounces()
         viewModelScope.launch {
             resetGuard.tryExecuteSuspend {
                 _status.update { it.copy(emuSpeed = 0, emuIncline = 0.0) }
@@ -652,7 +663,7 @@ class TreadmillViewModel(
     }
 
     fun stopProgram() {
-        stopGeneration.incrementAndGet()
+        tripStopAndCancelDebounces()
         viewModelScope.launch {
             stopGuard.tryExecuteSuspend {
                 runCatching { api.stopProgram() }
@@ -665,13 +676,32 @@ class TreadmillViewModel(
     }
 
     fun pauseProgram() {
-        viewModelScope.launch {
-            pauseGuard.tryExecuteSuspend {
-                runCatching { api.pauseProgram() }
-                    .onFailure {
-                        Log.e(TAG, "Failed to pause program", it)
-                        _toast.tryEmit("Failed to pause program")
-                    }
+        val currentlyPaused = _program.value.paused
+        if (!currentlyPaused) {
+            // RunningScreen's red Stop button pauses/stops a moving belt:
+            // - Uses dedicated stopPauseGuard (separate from resumeGuard) so pressing Stop right
+            //   after Resume is NEVER throttled, while double-tapping Stop within 500 ms before
+            //   WS delivers paused=true can NEVER send a second toggle POST that resumes the belt.
+            tripStopAndCancelDebounces()
+            viewModelScope.launch {
+                stopPauseGuard.tryExecuteSuspend {
+                    runCatching { api.pauseProgram() }
+                        .onFailure {
+                            Log.e(TAG, "Failed to pause program", it)
+                            _toast.tryEmit("Failed to pause program")
+                        }
+                }
+            }
+        } else {
+            // Resuming from paused stays debounced against accidental double-taps on its own guard.
+            viewModelScope.launch {
+                resumeGuard.tryExecuteSuspend {
+                    runCatching { api.pauseProgram() }
+                        .onFailure {
+                            Log.e(TAG, "Failed to resume program", it)
+                            _toast.tryEmit("Failed to resume program")
+                        }
+                }
             }
         }
     }

@@ -178,10 +178,10 @@ class NativeOnnxWakeRunnerTest {
         assertEquals(1f, hopInput[ctx + 3], 1e-5f)
         assertEquals(32767f, hopInput[ctx + 4], 1e-5f)
 
-        // Embedding call #0 was baseline init (76 frames of 1.0f); call #1 is hop #0
-        // where frames 0..67 are baseline (1.0f) and frames 68..75 are transformed mel (40/10 + 2 = 6.0f).
+        // Embedding call #0 was baseline init (76 frames of -8.0f); call #1 is hop #0
+        // where frames 0..67 are baseline (-8.0f) and frames 68..75 are transformed mel (40/10 + 2 = 6.0f).
         assertEquals(2, capturedEmbWindows.size)
-        assertEquals(1.0f, capturedEmbWindows[1][67][0], 1e-6f)
+        assertEquals(-8.0f, capturedEmbWindows[1][67][0], 1e-6f)
         assertEquals(6.0f, capturedEmbWindows[1][68][0], 1e-6f)
         assertEquals(6.0f, capturedEmbWindows[1][75][31], 1e-6f)
 
@@ -247,14 +247,14 @@ class NativeOnnxWakeRunnerTest {
         assertEquals("Remainder must be cleared on reset()", 1, postResetScores.size)
         assertEquals("Score must drop to quiet baseline on the VERY FIRST frame after reset()", 0.05f, postResetScores[0], 1e-6f)
 
-        // Verify left context (480 samples) is zeroed, mel frames 0..67 are baseline (1.0f), and emb frames 0..14 are baseline (1.0f)
+        // Verify left context (480 samples) is zeroed, mel frames 0..67 are baseline (-8.0f), and emb frames 0..14 are baseline (-8.0f)
         for (i in 0 until WakeWordFeaturePipeline.CONTEXT_SAMPLES) {
             assertEquals(0f, lastMelInput!![i], 1e-6f)
         }
-        assertEquals(1.0f, lastEmbWindow!![0][0], 1e-6f)
-        assertEquals(1.0f, lastEmbWindow!![67][0], 1e-6f)
-        assertEquals(1.0f, lastClsWindow!![0][0], 1e-6f)
-        assertEquals(1.0f, lastClsWindow!![14][0], 1e-6f)
+        assertEquals(-8.0f, lastEmbWindow!![0][0], 1e-6f)
+        assertEquals(-8.0f, lastEmbWindow!![67][0], 1e-6f)
+        assertEquals(-8.0f, lastClsWindow!![0][0], 1e-6f)
+        assertEquals(-8.0f, lastClsWindow!![14][0], 1e-6f)
     }
 
     @Test

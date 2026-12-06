@@ -391,7 +391,7 @@ class ProgramState:
             # total_duration just shrank, so the same clock is now a larger fraction
             # of the workout — don't announce thresholds it has already swept past.
             self._mark_passed_milestones()
-            if self._on_change:
+            if not self.paused and self._on_change:
                 await self._on_change(iv["speed"], iv["incline"])
         else:
             await self._finish()
@@ -409,7 +409,7 @@ class ProgramState:
         self.total_elapsed = target
         self.interval_elapsed = 0
         iv = self.current_iv
-        if iv and self._on_change:
+        if iv and not self.paused and self._on_change:
             await self._on_change(iv["speed"], iv["incline"])
         await self._broadcast()
 

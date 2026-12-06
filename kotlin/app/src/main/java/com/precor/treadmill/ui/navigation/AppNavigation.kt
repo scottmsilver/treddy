@@ -304,6 +304,7 @@ fun AppNavigation(
             programDuration = programState.totalDuration,
             programElapsed = programState.totalElapsed,
             sessionActive = sessionState.active,
+            currentInterval = programState.currentInterval,
         )
         if (workoutAutoNavTracker.onSnapshot(snapshot, latestRoute)) {
             navigateToRunningIfInLobby()

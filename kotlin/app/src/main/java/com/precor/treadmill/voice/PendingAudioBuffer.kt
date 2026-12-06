@@ -11,8 +11,8 @@ internal class PendingAudioBuffer(
     private val maxChunks: Int = DEFAULT_MAX_CHUNKS,
 ) {
     companion object {
-        // 40 x 128 ms = ~5.1 s of 16 kHz mono PCM16 (~220 KB base64 max)
-        const val DEFAULT_MAX_CHUNKS = 40
+        // 96 x 128 ms = ~12.3 s of 16 kHz mono PCM16 (preserves full 6 s escalated utterance + WS handshake)
+        const val DEFAULT_MAX_CHUNKS = 96
     }
 
     init {

@@ -62,7 +62,36 @@ object System1DecisionEngine {
      * a model output has high confidence.
      */
     private val NEGATED_COMMAND_REGEX = Regex(
-        """\b(?:don'?t|do\s+not|never)\s+(?:please\s+)?(?:stop|halt|kill|pause|hold|freeze|resume|restart|continue|start|speed|go|run|walk|slow|raise|lower|increase|decrease|bump|drop|change|set|adjust|turn|make|put|bring|take|push|pull|keep|hit|press|touch|skip|extend|shorten|cut|add)\b""",
+        """\b(?:don'?t|do\s+not|never)\s+(?:please\s+)?(?:emergency\s+)?(?:stop|halt|kill|pause|hold|freeze|resume|restart|continue|start|speed|go|run|walk|slow|raise|lower|increase|decrease|bump|drop|change|set|adjust|turn|make|put|bring|take|push|pull|keep|hit|press|touch|skip|extend|shorten|cut|add)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Defense-in-depth guard against advice/self-questions and WH-interrogatives
+     * ("do I need to go faster", "should I slow down", "is this incline too steep",
+     * "where is the emergency stop?") so conversational/informational questions NEVER actuate
+     * the belt locally (applied only on motion/actuation intents after STATUS_QUERY, so
+     * read-only status queries like "what's my speed" or "is my current speed four" still succeed).
+     */
+    private val ADVICE_QUESTION_REGEX = Regex(
+        """^\s*(?:(?:hey\s+treddy|treddy|ok|okay|um|uh|so)\s+)*(?:do\s+i\s+(?:need|have|want)|should\s+i|could\s+i|would\s+i|am\s+i|is\s+(?:this|the|my)|do\s+you\s+think|where|what|when|why|how|which|who)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Safety override: explicit emergency stop phrasings ("please stop this is an emergency",
+     * "please stop this is an emergency the button is broken", "emergency stop right now",
+     * "stop it's an emergency") always trigger immediate STOP when not negated and not an
+     * informational/interrogative question ("Where is the emergency stop button?",
+     * "Should I use the emergency stop?").
+     */
+    private val EMERGENCY_STOP_REGEX = Regex(
+        """\bemergency\s+stop\b|\bstop\b.*\bemergency\b|\bemergency\b.*\bstop\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val EMERGENCY_QUESTION_OR_NOUN_REGEX = Regex(
+        """(?:^\s*(?:where|what|when|why|how|which|who|should\s+i|do\s+i|could\s+i|would\s+i|is\s+(?:there|this|that|the)|are\s+there|does)\b|\bemergency\s+stop\s+(?:button|switch|cord|key|clip|magnet|feature)\b)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -72,6 +101,14 @@ object System1DecisionEngine {
             .replace('\u2019', '\'')
         return NEGATED_COMMAND_REGEX.containsMatchIn(normalized)
     }
+
+    internal fun isAdviceQuestion(transcript: String): Boolean =
+        ADVICE_QUESTION_REGEX.containsMatchIn(transcript)
+
+    internal fun isEmergencyStopPhrase(transcript: String): Boolean =
+        !isNegatedCommand(transcript) &&
+            !EMERGENCY_QUESTION_OR_NOUN_REGEX.containsMatchIn(transcript) &&
+            EMERGENCY_STOP_REGEX.containsMatchIn(transcript)
 
     fun decide(
         transcript: String,
@@ -94,6 +131,15 @@ object System1DecisionEngine {
             } else {
                 System1Decision.Ignore("negated_command")
             }
+        }
+
+        // 1c. Safety override: explicit emergency-stop phrasing executes STOP immediately when active.
+        if ((context.postWakeWord || context.isWorkoutActive) && isEmergencyStopPhrase(trimmed)) {
+            return System1Decision.ExecuteLocal(
+                intent = System1Intent.STOP,
+                slot = System1ParsedSlot.None,
+                confidence = prediction?.confidence?.takeIf { it.isFinite() } ?: 1.0f,
+            )
         }
 
         // 2. If System 1 ONNX router isn't available yet:
@@ -157,6 +203,15 @@ object System1DecisionEngine {
             }
 
             else -> {
+                // Defense-in-depth: advice/self-questions must never actuate the belt locally,
+                // while read-only STATUS_QUERY above (e.g. "is my current speed four") still succeeds.
+                if (isAdviceQuestion(trimmed)) {
+                    return if (context.postWakeWord) {
+                        System1Decision.EscalateToSystem2("advice_question")
+                    } else {
+                        System1Decision.Ignore("advice_question")
+                    }
+                }
                 when (val slotRes = System1SlotParser.parse(acceptedIntent, trimmed)) {
                     is System1SlotResult.Valid -> {
                         System1Decision.ExecuteLocal(intent = acceptedIntent, slot = slotRes.slot, confidence = conf)

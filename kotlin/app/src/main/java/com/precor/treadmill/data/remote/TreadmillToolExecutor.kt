@@ -31,6 +31,7 @@ class TreadmillToolExecutor(
     private val api: TreadmillApi,
     private val workoutGenerator: (suspend (String) -> Program)? = null,
     private val onWorkoutStarted: () -> Unit = {},
+    private val onStopTripped: () -> Unit = {},
 ) {
     companion object {
         const val STALE_STOP_REFUSAL = "Refused: treadmill was stopped while the request was in flight."
@@ -109,6 +110,7 @@ class TreadmillToolExecutor(
     }
 
     private suspend fun handleStop(): ToolExecutionResult {
+        onStopTripped()
         api.stopProgram()
         return ToolExecutionResult("Treadmill stopped", succeeded = true)
     }
@@ -117,8 +119,17 @@ class TreadmillToolExecutor(
         val current = runCatching { api.getProgram() }.getOrNull()
             ?: return ToolExecutionResult("Unable to verify program state; pause refused for safety", succeeded = false)
         if (!current.running) return ToolExecutionResult("No program running", succeeded = false)
-        if (current.paused) return ToolExecutionResult("Program already paused", succeeded = true)
-        api.pauseProgram()
+        if (current.paused) {
+            onStopTripped()
+            return ToolExecutionResult("Program already paused", succeeded = true)
+        }
+        // Trip StopFence on pause so queued 150 ms speed debounces / stale voice actions cannot restart a paused belt.
+        onStopTripped()
+        val res = api.pauseProgram()
+        if (!res.error.isNullOrBlank() || !res.paused) {
+            val reason = res.error?.takeIf { it.isNotBlank() } ?: "treadmill did not confirm pause"
+            return ToolExecutionResult("Failed to pause program: $reason", succeeded = false)
+        }
         return ToolExecutionResult("Program paused", succeeded = true)
     }
 

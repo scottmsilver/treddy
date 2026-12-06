@@ -15,7 +15,6 @@ class WorkoutAutoNavTrackerTest {
         programDuration: Double = 0.0,
         programElapsed: Double = 0.0,
         sessionActive: Boolean = false,
-        programCompleted: Boolean = false,
     ) = WorkoutAutoNavSnapshot(
         programRunning = programRunning,
         programPaused = programPaused,
@@ -23,7 +22,6 @@ class WorkoutAutoNavTrackerTest {
         programDuration = programDuration,
         programElapsed = programElapsed,
         sessionActive = sessionActive,
-        programCompleted = programCompleted,
     )
 
     @Test
@@ -240,136 +238,54 @@ class WorkoutAutoNavTrackerTest {
                 autoNavBlock.contains("showSettings = false") &&
                 autoNavBlock.contains("launchSingleTop = true"),
         )
-        assertTrue(
-            "AppNavigation must handle TO_LOBBY auto-navigation with popUpTo(Routes.LOBBY)",
-            autoNavBlock.contains("WorkoutAutoNavAction.TO_LOBBY") &&
-                autoNavBlock.contains("popUpTo(Routes.LOBBY)") &&
-                autoNavBlock.contains("programCompleted = programState.completed"),
+        assertFalse(
+            "AppNavigation must stay on Running when stopped (no TO_LOBBY auto-ejection)",
+            autoNavBlock.contains("TO_LOBBY") || autoNavBlock.contains("navigateToLobbyIfRunning"),
         )
     }
 
     @Test
-    fun stoppingRunningProgramOrManualBeltOnRunningRouteReturnsToLobby() {
-        // Case 1: Active structured program stopped (even if sessionActive clears one frame later)
+    fun stoppingOrPausingWorkoutOnRunningRouteStaysOnRunningWithoutEjectingToLobby() {
+        // Active structured program stopped (e.g. voice stop or loadProgram before start) stays on Running
         val progTracker = WorkoutAutoNavTracker()
-        assertEquals(
-            WorkoutAutoNavAction.NONE,
-            progTracker.onSnapshotAction(
+        assertFalse(
+            progTracker.onSnapshot(
                 snap(programRunning = true, programName = "Hill Run", programDuration = 1200.0, sessionActive = true),
                 Routes.RUNNING,
             ),
         )
-        assertEquals(
-            "Stopping a running program on Running route must return to Lobby",
-            WorkoutAutoNavAction.TO_LOBBY,
-            progTracker.onSnapshotAction(
-                snap(programRunning = false, programPaused = false, programName = "Hill Run", programDuration = 1200.0, sessionActive = true),
-                Routes.RUNNING,
-            ),
-        )
-        // Follow-up frame on Lobby clearing sessionActive must stay on Lobby (never bounce back)
-        assertEquals(
-            WorkoutAutoNavAction.NONE,
-            progTracker.onSnapshotAction(
+        assertFalse(
+            "Stopping a running program on Running route must stay on Running",
+            progTracker.onSnapshot(
                 snap(programRunning = false, programPaused = false, programName = "Hill Run", programDuration = 1200.0, sessionActive = false),
-                Routes.LOBBY,
-            ),
-        )
-
-        // Case 1b: Reopening Running before delayed sessionActive=false arrives must NOT double-eject!
-        val reopenTracker = WorkoutAutoNavTracker()
-        reopenTracker.onSnapshotAction(
-            snap(programRunning = true, programName = "Hill Run", sessionActive = true),
-            Routes.RUNNING,
-        )
-        assertEquals(
-            WorkoutAutoNavAction.TO_LOBBY,
-            reopenTracker.onSnapshotAction(
-                snap(programRunning = false, programPaused = false, programName = "Hill Run", sessionActive = true),
-                Routes.RUNNING,
-            ),
-        )
-        // User immediately reopens Running before trailing session.active: true->false frame arrives
-        assertEquals(
-            "Delayed session.active=false after structured program stop must NOT double-eject Running",
-            WorkoutAutoNavAction.NONE,
-            reopenTracker.onSnapshotAction(
-                snap(programRunning = false, programPaused = false, programName = "Hill Run", sessionActive = false),
                 Routes.RUNNING,
             ),
         )
 
-        // Case 2: Paused program reset/stopped on Running route -> returns to Lobby
+        // Paused program reset/stopped on Running stays on Running
         val resetTracker = WorkoutAutoNavTracker()
-        assertEquals(
-            WorkoutAutoNavAction.NONE,
-            resetTracker.onSnapshotAction(
+        assertFalse(
+            resetTracker.onSnapshot(
                 snap(programRunning = true, programPaused = true, programName = "Tempo", sessionActive = true),
                 Routes.RUNNING,
             ),
         )
-        assertEquals(
-            "Resetting/stopping a paused program on Running route must return to Lobby",
-            WorkoutAutoNavAction.TO_LOBBY,
-            resetTracker.onSnapshotAction(
+        assertFalse(
+            resetTracker.onSnapshot(
                 snap(programRunning = false, programPaused = false, programName = "Tempo", sessionActive = false),
                 Routes.RUNNING,
             ),
         )
 
-        // Case 3: Manual belt run (sessionActive only) stopped on Running route -> returns to Lobby
+        // Manual belt run stopped on Running stays on Running
         val manualTracker = WorkoutAutoNavTracker()
-        assertEquals(
-            WorkoutAutoNavAction.NONE,
-            manualTracker.onSnapshotAction(snap(sessionActive = true), Routes.RUNNING),
-        )
-        assertEquals(
-            "Stopping a manual belt session on Running route must return to Lobby",
-            WorkoutAutoNavAction.TO_LOBBY,
-            manualTracker.onSnapshotAction(snap(sessionActive = false), Routes.RUNNING),
-        )
-    }
-
-    @Test
-    fun pausingCompletingOrVisitingRunningWhileIdleNeverEjectsToLobby() {
-        // Pausing stays on Running
-        val pauseTracker = WorkoutAutoNavTracker()
-        pauseTracker.onSnapshotAction(
-            snap(programRunning = true, programPaused = false, programName = "Intervals", sessionActive = true),
-            Routes.RUNNING,
-        )
-        assertEquals(
-            "Pausing a workout must keep user on Running",
-            WorkoutAutoNavAction.NONE,
-            pauseTracker.onSnapshotAction(
-                snap(programRunning = true, programPaused = true, programName = "Intervals", sessionActive = false),
-                Routes.RUNNING,
-            ),
-        )
-
-        // Normal program completion stays on Running so user sees summary
-        val completeTracker = WorkoutAutoNavTracker()
-        completeTracker.onSnapshotAction(
-            snap(programRunning = true, programName = "5K", programDuration = 1500.0, programElapsed = 1499.0, sessionActive = true),
-            Routes.RUNNING,
-        )
-        assertEquals(
-            "Completing a program must keep user on Running for completion summary",
-            WorkoutAutoNavAction.NONE,
-            completeTracker.onSnapshotAction(
-                snap(programRunning = false, programCompleted = true, programName = "5K", programDuration = 1500.0, programElapsed = 1500.0, sessionActive = false),
-                Routes.RUNNING,
-            ),
-        )
+        assertFalse(manualTracker.onSnapshot(snap(sessionActive = true), Routes.RUNNING))
+        assertFalse(manualTracker.onSnapshot(snap(sessionActive = false), Routes.RUNNING))
 
         // Explicitly opening Running while already idle stays on Running
         val idleVisitTracker = WorkoutAutoNavTracker()
-        idleVisitTracker.onSnapshotAction(snap(), Routes.LOBBY)
-        assertEquals(
-            "User explicitly opening Running while idle must NOT be ejected back to Lobby",
-            WorkoutAutoNavAction.NONE,
-            idleVisitTracker.onSnapshotAction(snap(), Routes.RUNNING),
-        )
+        assertFalse(idleVisitTracker.onSnapshot(snap(), Routes.LOBBY))
+        assertFalse(idleVisitTracker.onSnapshot(snap(), Routes.RUNNING))
     }
 
     @Test

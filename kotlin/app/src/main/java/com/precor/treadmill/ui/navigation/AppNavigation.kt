@@ -175,11 +175,11 @@ fun AppNavigation(
     val activeProfile by viewModel.activeProfile.collectAsState()
     val guestMode by viewModel.guestMode.collectAsState()
 
-    // Keep voice context updated with treadmill state
+    // Keep voice context updated with treadmill state, live session telemetry, and user weight
     val treadmillStatus by viewModel.status.collectAsState()
     val programState by viewModel.program.collectAsState()
     val sessionState by viewModel.session.collectAsState()
-    LaunchedEffect(treadmillStatus, programState, sessionState.active) {
+    LaunchedEffect(treadmillStatus, programState, sessionState, activeProfile) {
         // Build a StatusMessage from current state for voice context
         val statusMsg = com.precor.treadmill.data.remote.models.StatusMessage(
             proxy = treadmillStatus.proxy,
@@ -201,7 +201,18 @@ fun AppNavigation(
             totalElapsed = programState.totalElapsed,
             totalDuration = programState.totalDuration,
         )
-        voiceViewModel.updateTreadmillState(statusMsg, programMsg, sessionState.active)
+        voiceViewModel.updateTreadmillState(
+            status = statusMsg,
+            program = programMsg,
+            sessionActive = sessionState.active,
+            sessionElapsed = sessionState.elapsed,
+            sessionDistance = sessionState.distance,
+            sessionVertFeet = sessionState.vertFeet,
+            sessionCalories = sessionState.calories,
+            heartRate = if (treadmillStatus.hrmConnected) treadmillStatus.heartRate else 0,
+            userWeightLbs = activeProfile?.weightLbs,
+            vestWeightLbs = activeProfile?.vestLbs ?: 0.0,
+        )
     }
 
     // Wire profileChanged to VoiceViewModel so config is invalidated on profile switch
@@ -296,14 +307,6 @@ fun AppNavigation(
             }
         }
     }
-    val navigateToLobbyIfRunning: () -> Unit = {
-        if (latestRoute == Routes.RUNNING) {
-            navController.navigate(Routes.LOBBY) {
-                popUpTo(Routes.LOBBY)
-                launchSingleTop = true
-            }
-        }
-    }
     LaunchedEffect(programState, sessionState) {
         val snapshot = WorkoutAutoNavSnapshot(
             programRunning = programState.running,
@@ -313,12 +316,9 @@ fun AppNavigation(
             programElapsed = programState.totalElapsed,
             sessionActive = sessionState.active,
             currentInterval = programState.currentInterval,
-            programCompleted = programState.completed,
         )
-        when (workoutAutoNavTracker.onSnapshotAction(snapshot, latestRoute)) {
-            WorkoutAutoNavAction.TO_RUNNING -> navigateToRunningIfInLobby()
-            WorkoutAutoNavAction.TO_LOBBY -> navigateToLobbyIfRunning()
-            WorkoutAutoNavAction.NONE -> Unit
+        if (workoutAutoNavTracker.onSnapshot(snapshot, latestRoute)) {
+            navigateToRunningIfInLobby()
         }
     }
     LaunchedEffect(Unit) {

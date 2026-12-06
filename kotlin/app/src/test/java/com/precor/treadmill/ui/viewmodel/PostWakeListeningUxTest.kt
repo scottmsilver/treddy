@@ -201,4 +201,76 @@ class PostWakeListeningUxTest {
             enterBody.lastIndexOf("_voiceState.value = VoiceState.LISTENING") > enterBody.lastIndexOf("gate.runIfActive"),
         )
     }
+
+    @Test
+    fun `updateTreadmillState enriches stateContext with calories, distance, elapsed, remaining, HR, and user weight`() {
+        val vm = newViewModel()
+        val status = com.precor.treadmill.data.remote.models.StatusMessage(
+            proxy = false,
+            emulate = true,
+            emuSpeed = 60,
+            emuSpeedMph = 6.0,
+            emuIncline = 4.0,
+            treadmillConnected = true,
+        )
+        val prog = com.precor.treadmill.data.remote.models.Program(
+            name = "Hill Builder",
+            intervals = listOf(
+                com.precor.treadmill.data.remote.models.Interval("Climb", 600.0, 6.0, 4.0),
+                com.precor.treadmill.data.remote.models.Interval("Cool Down", 300.0, 3.0, 0.0),
+            ),
+        )
+        val programMsg = ProgramMessage(
+            program = prog,
+            running = true,
+            paused = false,
+            currentInterval = 0,
+            intervalElapsed = 180.0,
+            totalElapsed = 180.0,
+            totalDuration = 900.0,
+        )
+
+        vm.updateTreadmillState(
+            status = status,
+            program = programMsg,
+            sessionActive = true,
+            sessionElapsed = 180.0,
+            sessionDistance = 0.30,
+            sessionVertFeet = 64.0,
+            sessionCalories = 48.0,
+            heartRate = 148,
+            userWeightLbs = 175.0,
+            vestWeightLbs = 0.0,
+        )
+
+        val ctx = vm.currentStateContext
+        assertTrue("Context must include speed: $ctx", "Speed: 6.0 mph" in ctx)
+        assertTrue("Context must include incline: $ctx", "Incline: 4.0%" in ctx)
+        assertTrue("Context must include program remaining/elapsed: $ctx", "Program remaining: 12:00 (elapsed 3:00 of 15:00)" in ctx)
+        assertTrue("Context must include session elapsed: $ctx", "Session elapsed: 3:00" in ctx)
+        assertTrue("Context must include session distance: $ctx", "Session distance: 0.30 mi" in ctx)
+        assertTrue("Context must include session elevation: $ctx", "Session elevation: 64 ft" in ctx)
+        assertTrue("Context must include session calories: $ctx", "Session calories: 48 kcal" in ctx)
+        assertTrue("Context must include heart rate when > 0: $ctx", "Heart rate: 148 bpm" in ctx)
+        assertTrue("Context must include user weight: $ctx", "User weight: 175 lbs" in ctx)
+
+        // When weight is unset and HR is 0, fallback guidance is included and HR is omitted
+        vm.updateTreadmillState(
+            status = status,
+            program = ProgramMessage(),
+            sessionActive = false,
+            heartRate = 0,
+            userWeightLbs = null,
+        )
+        val unsetCtx = vm.currentStateContext
+        assertTrue("Unset weight must instruct ~170 lbs estimate: $unsetCtx", "User weight: unset (use ~170 lbs estimate)" in unsetCtx)
+        assertFalse("Heart rate 0 must be omitted: $unsetCtx", "Heart rate:" in unsetCtx)
+
+        val navSource = File("src/main/java/com/precor/treadmill/ui/navigation/AppNavigation.kt").readText()
+        assertTrue(
+            "AppNavigation must forward session calories/distance/elapsed/HR and activeProfile weight to VoiceViewModel",
+            navSource.contains("sessionCalories = sessionState.calories") &&
+                navSource.contains("userWeightLbs = activeProfile?.weightLbs"),
+        )
+    }
 }

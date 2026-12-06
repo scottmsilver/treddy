@@ -19,7 +19,7 @@ data class SpeculativeWorkoutHit(
  * Single-slot cancellable cache for parallel speculative workout generation.
  *
  * Launched at System 1 -> System 2 escalation time for creative/interval workout requests so
- * `gemini-3.5-flash-lite` runs concurrently with `gemini-4-live` tool-call planning (~500-700 ms
+ * `gemini-3-flash-preview` runs concurrently with `gemini-4-live` tool-call planning (~500-700 ms
  * overlap). Strictly bounded by [ttlMs] (15 s) and immediately cancelled on StopFence trips,
  * `onPause`, disconnect, or session teardown.
  */

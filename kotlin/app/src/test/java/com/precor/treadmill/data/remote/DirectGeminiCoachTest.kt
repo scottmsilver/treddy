@@ -663,8 +663,8 @@ class DirectGeminiCoachTest {
         val body25Pro = AppJson.parseToJsonElement(req25Pro.body.readUtf8()).jsonObject
         assertEquals("128", body25Pro["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingBudget"]!!.jsonPrimitive.content)
 
-        // 2. gemini-3-flash-preview & gemini-3.5-flash-lite (default CHAT_MODEL) -> thinkingLevel = "minimal"
-        assertEquals("gemini-3.5-flash-lite", com.precor.treadmill.voice.GeminiDefaults.CHAT_MODEL)
+        // 2. gemini-3-flash-preview (default CHAT_MODEL, Arch C) & gemini-3.5-flash-lite -> thinkingLevel = "minimal"
+        assertEquals("gemini-3-flash-preview", com.precor.treadmill.voice.GeminiDefaults.CHAT_MODEL)
         for (flashModel in listOf("gemini-3-flash-preview", "gemini-3.5-flash-lite")) {
             geminiServer.enqueue(
                 MockResponse().setResponseCode(200).setBody(
@@ -770,5 +770,30 @@ class DirectGeminiCoachTest {
         assertTrue("close_mic must succeed even after StopFence tripped", res.succeeded)
         assertEquals("Microphone closed", res.message)
         assertEquals(1, closeCount)
+    }
+
+    @Test
+    fun `start_workout with non-empty description refuses cleanly instead of starting stale program when generator is unconfigured`() = runBlocking {
+        var startCalls = 0
+        val fakeApi = java.lang.reflect.Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            if (method.name == "startProgram") {
+                startCalls++
+                com.precor.treadmill.data.remote.models.ProgramMessage(running = true)
+            } else {
+                null
+            }
+        } as TreadmillApi
+
+        val executor = TreadmillToolExecutor(api = fakeApi, workoutGenerator = null)
+        val res = executor.executeTyped(
+            name = "start_workout",
+            args = mapOf("description" to JsonPrimitive("20 min hill interval pyramid")),
+        )
+        assertFalse("Must fail when workoutGenerator is unconfigured for non-steady-state description", res.succeeded)
+        assertTrue("Must return generator unconfigured message: ${res.message}", res.message.contains("not configured"))
+        assertEquals("Must never fall through and start an old loaded program", 0, startCalls)
     }
 }

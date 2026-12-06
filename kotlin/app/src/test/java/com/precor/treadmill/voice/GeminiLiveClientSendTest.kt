@@ -630,6 +630,8 @@ class GeminiLiveClientSendTest {
         functionBridge: FunctionBridge = FunctionBridge(fakeApi()),
         stopFence: StopFence = StopFence(),
         onEmergencyStop: () -> Unit = {},
+        serverTools: kotlinx.serialization.json.JsonArray? = null,
+        serverPrompt: String? = null,
     ) {
         val callbacks = RecordingCallbacks()
         val debugLogs = CopyOnWriteArrayList<String>()
@@ -643,6 +645,8 @@ class GeminiLiveClientSendTest {
             callbacks = callbacks,
             functionBridge = functionBridge,
             okHttpClient = OkHttpClient(),
+            serverTools = serverTools,
+            serverPrompt = serverPrompt,
             webSocketFactory = { _, request, listener ->
                 FakeWebSocket(request).also { socket ->
                     connections += FakeConnection(socket, listener)
@@ -793,23 +797,29 @@ class GeminiLiveClientSendTest {
         assertEquals("Setting speed to 7.5 mph for an 8 minute mile.", harness.callbacks.textFallbacks[0].first)
         assertEquals(emptyList<String>(), harness.callbacks.textFallbacks[0].second)
 
-        // 2. Pure conversational Q&A & coaching advice with units must NOT trigger onTextFallback
+        // 2. Pure conversational Q&A, coaching advice, & past-tense explanations must NOT trigger onTextFallback
         for (qa in listOf(
             "Aim for a comfortable cadence and stay relaxed!",
             "An 8 minute mile is 7.5 mph.",
             "Try setting the incline to 3 percent next time.",
             "A 5 percent grade adds roughly 264 feet per mile.",
+            "The belt stopped when I loaded your new interval program.",
+            "Your HIIT Calorie Burn workout is now underway.",
+            "Your speed is now adjusted to six miles per hour.",
+            "The incline is now set to eight percent.",
         )) {
-            assertFalse("Coaching Q&A/advice must not match action narration: $qa", GeminiLiveClient.looksLikeActionNarration(qa))
+            assertFalse("Coaching Q&A/advice/past-tense explanation must not match action narration: $qa", GeminiLiveClient.looksLikeActionNarration(qa))
         }
         for (action in listOf(
             "Setting speed to 7.5 mph.",
-            "Speed is now 7.5 mph.",
-            "I've set the incline to 4 percent.",
+            "Raising the incline to 4 percent.",
+            "I'll set the incline to 4 percent.",
             "Stopping the treadmill now.",
+            "I've stopped the treadmill.",
+            "I have paused the workout.",
             "Closing the mic.",
         )) {
-            assertTrue("Declarative action confirmation must match: $action", GeminiLiveClient.looksLikeActionNarration(action))
+            assertTrue("Active declarative action narration must match: $action", GeminiLiveClient.looksLikeActionNarration(action))
         }
         connection.listener.onMessage(
             connection.socket,
@@ -947,6 +957,84 @@ class GeminiLiveClientSendTest {
             "In-flight emergency stop_treadmill must complete despite scope cancellation",
             stopCompleted.await(2, TimeUnit.SECONDS),
         )
+    }
+
+    @Test
+    fun sendSetup_alwaysMergesCloseMicWhenServerToolsOmitsIt_andAndroidPromptHasCalorieMathAndDirectStart() {
+        val serverToolsWithoutCloseMic = kotlinx.serialization.json.Json.parseToJsonElement(
+            """[{"functionDeclarations":[{"name":"set_speed","description":"Set speed","parameters":{"type":"OBJECT","properties":{}}}]}]""",
+        ) as kotlinx.serialization.json.JsonArray
+        val harness = Harness(
+            model = "gemini-4-live",
+            serverTools = serverToolsWithoutCloseMic,
+            serverPrompt = "Pi server prompt without mic tool",
+        )
+        val conn = harness.connectAndReady(sendOnOpen = true)
+        val setup = conn.socket.sentTexts.first()
+
+        assertTrue("Setup must preserve server tool set_speed: $setup", "\"name\":\"set_speed\"" in setup)
+        assertTrue("Setup must merge client-side close_mic even when serverTools omits it: $setup", "\"name\":\"close_mic\"" in setup)
+        assertTrue("Setup prompt must include close_mic guidance when serverPrompt omits it", "close_mic" in setup)
+
+        // Verify Android's built-in TOOL_DECLARATIONS & VOICE_SYSTEM_PROMPT
+        val startWorkoutDecl = TOOL_DECLARATIONS.firstOrNull { it.name == "start_workout" }
+        assertTrue("start_workout must be declared with optional description", startWorkoutDecl != null && startWorkoutDecl.parameters.required == null)
+        assertTrue("generate_workout must be declared", TOOL_DECLARATIONS.any { it.name == "generate_workout" })
+        assertTrue("VOICE_SYSTEM_PROMPT must instruct direct start_workout without confirmation", "WITHOUT asking for confirmation" in VOICE_SYSTEM_PROMPT)
+        assertTrue("VOICE_SYSTEM_PROMPT must include ACSM calorie math guidance", "ACSM" in VOICE_SYSTEM_PROMPT && "170 lb" in VOICE_SYSTEM_PROMPT)
+    }
+
+    @Test
+    fun postToolResponseConfirmationTurn_strictlySuppressesOnTextFallback_whileSubsequentUserTurnStillRescues() {
+        val api = fakeProgramApi(
+            onLoad = {},
+            onStart = { testProgramMessage(running = true) },
+            onStop = {},
+        )
+        val executor = TreadmillToolExecutor(api = api)
+        val harness = Harness(
+            model = "gemini-4-live",
+            functionBridge = FunctionBridge(api = api, directExecutor = executor, preferDirect = true),
+        )
+        val connection = harness.connectAndReady()
+
+        // 1. Gemini executes start_workout -> Android sends toolResponse -> Gemini replies with
+        //    spoken confirmation containing action words ("Starting your HIIT workout now!").
+        //    Because this is a post-toolResponse confirmation turn, onTextFallback MUST NOT fire!
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"fc-start","name":"start_workout","args":{}}]}}""",
+        )
+        assertTrue(harness.await { connection.socket.sentTexts.any { "\"id\":\"fc-start\"" in it && "\"toolResponse\"" in it } })
+
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"outputTranscription":{"text":"Starting your HIIT Calorie Burn workout now! Your speed is now adjusted."}}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.serverResponses >= 2 })
+        Thread.sleep(60)
+        assertEquals(
+            "Post-toolResponse confirmation turn must NEVER trigger onTextFallback",
+            0,
+            harness.callbacks.textFallbacks.size,
+        )
+
+        // 2. Subsequent user-initiated turn where Gemini drops toolCall and narrates an action ->
+        //    onTextFallback MUST fire to rescue it!
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"outputTranscription":{"text":"Setting speed to 7.5 mph."}}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.textFallbacks.size == 1 })
+        assertEquals("Setting speed to 7.5 mph.", harness.callbacks.textFallbacks[0].first)
     }
 
     companion object {

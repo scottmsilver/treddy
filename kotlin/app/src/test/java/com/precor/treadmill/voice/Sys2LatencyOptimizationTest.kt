@@ -855,5 +855,71 @@ class Sys2LatencyOptimizationTest {
         assertEquals("Listening", com.precor.treadmill.ui.components.voiceStateMicroCaption(VoiceState.LISTENING))
         assertEquals("Speaking", com.precor.treadmill.ui.components.voiceStateMicroCaption(VoiceState.SPEAKING))
         assertNull(com.precor.treadmill.ui.components.voiceStateMicroCaption(VoiceState.IDLE))
+
+        // 9. Silent turn after deferred-mic text prompt MUST start deferred mic capture!
+        var deferredMicStarts = 0
+        val deferredCallbacks = vm.activateLiveCallbacksForTest(
+            initialState = VoiceState.PROCESSING,
+            micAlreadyActive = false,
+            onDeferredMicStart = { deferredMicStarts++ },
+        )
+        deferredCallbacks.onTurnCompleteWithoutSpeech()
+        assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+        assertEquals("Silent turn must start deferred mic capture", 1, deferredMicStarts)
+
+        // 10. P0 belt-safety gating on isLiveProgramPausedAtRest: requires live WS connected, emulate=true,
+        //     emuSpeed==0, AND exact physical speed <= 0.05 (never truncating 0.09 mph to 0.0!).
+        fun statusMsg(emulate: Boolean, emuSpeed: Int, speed: Double?) =
+            com.precor.treadmill.data.remote.models.StatusMessage(
+                proxy = !emulate,
+                emulate = emulate,
+                emuSpeed = emuSpeed,
+                emuSpeedMph = emuSpeed / 10.0,
+                emuIncline = 0.0,
+                speed = speed,
+                treadmillConnected = true,
+            )
+        val pausedProgram = ProgramMessage(running = true, paused = true, totalDuration = 600.0)
+        // Disconnected -> false even when paused at 0
+        vm.updateTreadmillState(
+            status = statusMsg(emulate = true, emuSpeed = 0, speed = 0.0),
+            program = pausedProgram,
+        )
+        assertFalse("Disconnected WS must NEVER shortcut STOP", vm.isLiveProgramPausedAtRest())
+
+        // Connected + emulate + emuSpeed==0 + physicalSpeed==0.0 -> true
+        vm.setServerConnectedForTest(true)
+        vm.updateTreadmillState(
+            status = statusMsg(emulate = true, emuSpeed = 0, speed = 0.0),
+            program = pausedProgram,
+        )
+        assertTrue(vm.isLiveProgramPausedAtRest())
+
+        // Physical speed 0.09 mph (would truncate to 0.0 in tenths!) -> MUST return false so STOP fires!
+        vm.updateTreadmillState(
+            status = statusMsg(emulate = true, emuSpeed = 0, speed = 0.09),
+            program = pausedProgram,
+        )
+        assertFalse("Non-zero physical speed 0.09 mph must NEVER be truncated to rest", vm.isLiveProgramPausedAtRest())
+
+        // Proxy mode (emulate=false) -> MUST return false so physical treadmill always gets STOP!
+        vm.updateTreadmillState(
+            status = statusMsg(emulate = false, emuSpeed = 0, speed = 0.0),
+            program = pausedProgram,
+        )
+        assertFalse("Proxy mode must NEVER shortcut STOP", vm.isLiveProgramPausedAtRest())
+
+        // 11. Verifier #386 source guards: STOP preemption, AudioPlayer echo guard, bare-wake PROCESSING guard, caches
+        val activitySrc = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
+        assertTrue("MainActivity must never drop Live safety STOP/PAUSE", activitySrc.contains("val allowLiveSafetyStop = isSafetyStopOrPause && hasActiveLiveSession"))
+        assertTrue("MainActivity must wait for !isGeminiAudioPlaying before echo tail", activitySrc.contains("while (voiceViewModel.isGeminiAudioPlaying)"))
+        assertTrue("MainActivity wakeWordRearmJob must guard !localTtsSpeaking", activitySrc.contains("!localTtsSpeaking &&\n                                    voiceViewModel.voiceState.value == VoiceState.IDLE"))
+        val voiceVmSrc = File("src/main/java/com/precor/treadmill/ui/viewmodel/VoiceViewModel.kt").readText()
+        assertTrue("Bare wake handoff must not falsely enter PROCESSING", voiceVmSrc.contains("val isCompletedUtteranceEscalation = cleanText != null || vadEndMs > 0L"))
+        val mapSrc = File("src/main/java/com/precor/treadmill/ui/screens/running/RidgelineMap.kt").readText()
+        assertTrue("RidgelineMap must cache SPEED_WAVE ribbon in SpeedWaveRibbonSlot", mapSrc.contains("private class SpeedWaveRibbonSlot"))
+        assertTrue("SPEED_WAVE split must preserve rSp=0 when md==0", mapSrc.contains("val rSp = if (split < 0) rLast else split.coerceIn(0, rLast)"))
+        assertTrue("HeadCalloutCache must key on floor seconds and interval index", mapSrc.contains("val sec = clamped.toInt()") && mapSrc.contains("ivIdxKey == idx"))
+        assertTrue("VoiceGlyph must reuse remembered sparklePath", glyphSrc.contains("val sparklePath = remember { Path() }") && glyphSrc.contains("path.reset()"))
     }
 }

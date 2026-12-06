@@ -770,6 +770,48 @@ class System1RouterTest {
         assertTrue(rescuedClipped.recoveredByOneShot)
         assertEquals("build me a 20 minute hill climb", rescuedClipped.transcript)
         assertTrue(rescuedClipped.decision is System1Decision.EscalateToSystem2)
+        assertEquals(2, oneShotCalls)
+
+        // Valid short post-wake command ("stop") with >= 4 chunks MUST bypass one-shot STT (0 ms delay!)
+        streamingResult = "stop"
+        engine.beginPostWakeCapture(nowMs = 8_000L, preRollChunks = fourPreRoll)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        engine.onPcmChunk(pcm, pcm.size, 8_300L, true, false, false, true)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+        val directShortStop = engine.onPcmChunk(pcm, pcm.size, 8_428L, true, false, false, true)!!
+        assertFalse("Confident short 'stop' must NOT incur one-shot STT latency", directShortStop.recoveredByOneShot)
+        assertTrue(directShortStop.decision is System1Decision.ExecuteLocal && (directShortStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
+        assertEquals("One-shot STT must not be called for confident short 'stop'", 2, oneShotCalls)
+
+        // Cooperative cancellation skips one-shot recovery promptly on reset/close
+        var cancelled = true
+        var cancelCheckPassed = false
+        val cancelStt = object : StreamingSttEngine {
+            override val isAvailable = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = ""
+            override fun finishUtterance(): String = ""
+            override fun transcribeOneShot(chunks: List<ByteArray>, isCancelled: () -> Boolean): String {
+                cancelCheckPassed = isCancelled()
+                return "should not adopt"
+            }
+            override fun reset() {}
+            override fun close() {}
+        }
+        val cancelEngine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadQueue.removeFirst() },
+            vadReset = {},
+            stt = cancelStt,
+            router = fakeRouter,
+            isOneShotCancelled = { cancelled },
+        )
+        cancelEngine.beginPostWakeCapture(nowMs = 10_000L, preRollChunks = fourPreRoll)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        cancelEngine.onPcmChunk(pcm, pcm.size, 10_300L, true, false, false, true)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+        val cancelledRes = cancelEngine.onPcmChunk(pcm, pcm.size, 10_428L, true, false, false, true)!!
+        assertFalse("Cancelled one-shot must not run or adopt text", cancelledRes.recoveredByOneShot || cancelCheckPassed)
+        assertEquals("", cancelledRes.transcript)
     }
 
     @Test

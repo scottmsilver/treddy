@@ -8,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -70,9 +71,10 @@ fun VoiceWaveformGlyph(
     idleColor: Color = Color.White,
 ) {
     val tint = voiceStateTint(voiceState, idleColor)
+    val sparklePath = remember { Path() }
     if (voiceState == VoiceState.IDLE) {
         Canvas(modifier = modifier) {
-            drawStaticWaveform(tint)
+            drawStaticWaveform(tint, sparklePath)
         }
         return
     }
@@ -99,26 +101,27 @@ fun VoiceWaveformGlyph(
     Canvas(modifier = modifier) {
         val p = phase.value
         when (voiceState) {
-            VoiceState.LISTENING -> drawListeningEqualizer(tint, p)
+            VoiceState.LISTENING -> drawListeningEqualizer(tint, p, sparklePath)
             VoiceState.CONNECTING,
-            VoiceState.PROCESSING -> drawThinkingOrbit(tint, p)
-            VoiceState.SPEAKING -> drawSpeakingHarmonic(tint, p)
-            VoiceState.IDLE -> drawStaticWaveform(tint)
+            VoiceState.PROCESSING -> drawThinkingOrbit(tint, p, sparklePath)
+            VoiceState.SPEAKING -> drawSpeakingHarmonic(tint, p, sparklePath)
+            VoiceState.IDLE -> drawStaticWaveform(tint, sparklePath)
         }
     }
 }
 
-private fun DrawScope.drawStaticWaveform(color: Color) {
+private fun DrawScope.drawStaticWaveform(color: Color, sparklePath: Path) {
     val heights = floatArrayOf(0.36f, 0.72f, 0.56f, 0.34f)
     drawWaveformBars(color = color, fractions = heights, centerYOffset = size.height * 0.04f)
     drawFourPointSparkle(
         color = color.copy(alpha = 0.88f),
         center = Offset(size.width * 0.82f, size.height * 0.18f),
         radius = size.minDimension * 0.15f,
+        path = sparklePath,
     )
 }
 
-private fun DrawScope.drawListeningEqualizer(color: Color, phaseRad: Float) {
+private fun DrawScope.drawListeningEqualizer(color: Color, phaseRad: Float, sparklePath: Path) {
     val breathe = 0.5f + 0.5f * sin(phaseRad)
     drawCircle(
         color = color.copy(alpha = 0.14f + 0.12f * breathe),
@@ -137,10 +140,11 @@ private fun DrawScope.drawListeningEqualizer(color: Color, phaseRad: Float) {
         color = color.copy(alpha = 0.72f + 0.28f * breathe),
         center = Offset(size.width * 0.83f, size.height * 0.17f),
         radius = size.minDimension * (0.14f + 0.025f * breathe),
+        path = sparklePath,
     )
 }
 
-private fun DrawScope.drawThinkingOrbit(color: Color, phaseRad: Float) {
+private fun DrawScope.drawThinkingOrbit(color: Color, phaseRad: Float, sparklePath: Path) {
     val deg = (phaseRad * 180f / PI.toFloat()) % 360f
     val strokeW = (size.minDimension * 0.095f).coerceAtLeast(1.8f)
     val inset = strokeW * 1.1f
@@ -199,11 +203,12 @@ private fun DrawScope.drawThinkingOrbit(color: Color, phaseRad: Float) {
             color = color.copy(alpha = 0.78f + 0.22f * pulse),
             center = sparkleCenter,
             radius = size.minDimension * (0.145f + 0.03f * pulse),
+            path = sparklePath,
         )
     }
 }
 
-private fun DrawScope.drawSpeakingHarmonic(color: Color, phaseRad: Float) {
+private fun DrawScope.drawSpeakingHarmonic(color: Color, phaseRad: Float, sparklePath: Path) {
     val heights = FloatArray(4) { i ->
         val primary = 0.5f + 0.5f * sin(phaseRad + i * 0.85f)
         val harmonic = 0.5f + 0.5f * sin(phaseRad * 2f - i * 0.65f)
@@ -215,6 +220,7 @@ private fun DrawScope.drawSpeakingHarmonic(color: Color, phaseRad: Float) {
         color = color.copy(alpha = 0.70f + 0.30f * glow),
         center = Offset(size.width * 0.83f, size.height * 0.17f),
         radius = size.minDimension * (0.14f + 0.02f * glow),
+        path = sparklePath,
     )
 }
 
@@ -249,15 +255,15 @@ private fun DrawScope.drawFourPointSparkle(
     color: Color,
     center: Offset,
     radius: Float,
+    path: Path,
 ) {
     val inner = radius * 0.28f
-    val path = Path().apply {
-        moveTo(center.x, center.y - radius)
-        quadraticTo(center.x + inner * 0.25f, center.y - inner * 0.25f, center.x + radius, center.y)
-        quadraticTo(center.x + inner * 0.25f, center.y + inner * 0.25f, center.x, center.y + radius)
-        quadraticTo(center.x - inner * 0.25f, center.y + inner * 0.25f, center.x - radius, center.y)
-        quadraticTo(center.x - inner * 0.25f, center.y - inner * 0.25f, center.x, center.y - radius)
-        close()
-    }
+    path.reset()
+    path.moveTo(center.x, center.y - radius)
+    path.quadraticTo(center.x + inner * 0.25f, center.y - inner * 0.25f, center.x + radius, center.y)
+    path.quadraticTo(center.x + inner * 0.25f, center.y + inner * 0.25f, center.x, center.y + radius)
+    path.quadraticTo(center.x - inner * 0.25f, center.y + inner * 0.25f, center.x - radius, center.y)
+    path.quadraticTo(center.x - inner * 0.25f, center.y - inner * 0.25f, center.x, center.y - radius)
+    path.close()
     drawPath(path = path, color = color)
 }

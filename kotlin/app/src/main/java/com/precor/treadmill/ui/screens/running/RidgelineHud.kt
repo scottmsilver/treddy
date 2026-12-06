@@ -491,6 +491,15 @@ fun RidgelineHud(
                 var metricsRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
                 val pad = with(density) { 16.dp.toPx() }
 
+                val inspectSemanticsDesc = scrollState.inspectPosSec?.takeIf { hasRealIntervals && route.total > 0.0 }?.let { pos ->
+                    val clamped = pos.coerceIn(0.0, route.total)
+                    val idx = route.idxAt(clamped).coerceIn(0, route.count - 1)
+                    val ivName = intervalNames.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: "Interval ${idx + 1}"
+                    "Inspecting $ivName at ${ridgelineFmtTime(clamped)}, " +
+                        "${"%.1f".format(route.gradeIdx(idx))} percent incline, " +
+                        "${"%.1f".format(route.speedIdx(idx))} miles per hour"
+                }
+
                 RidgelineMap(
                     route = route,
                     markerPos = markerDist,
@@ -501,7 +510,15 @@ fun RidgelineHud(
                     intervalNames = intervalNames,
                     trailThickness = trailThickness,
                     metricsPillRect = metricsRect,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (inspectSemanticsDesc != null) {
+                                Modifier.semantics { contentDescription = inspectSemanticsDesc }
+                            } else {
+                                Modifier
+                            },
+                        ),
                 )
 
                 // Top-left overlay stack: timer pill just above the metrics pill —

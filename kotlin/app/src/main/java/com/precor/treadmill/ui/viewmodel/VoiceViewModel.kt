@@ -55,6 +55,9 @@ data class LiveWorkoutContext(
     val speedMph: Double = 0.0,
     val inclinePct: Double = 0.0,
     val remainingSeconds: Double = 0.0,
+    val emulate: Boolean = false,
+    val emuSpeed: Int = 0,
+    val physicalSpeedMph: Double = 0.0,
 )
 
 class VoiceViewModel(
@@ -98,8 +101,16 @@ class VoiceViewModel(
             onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
             onStopTripped = { stopFence.trip() },
             isProgramRunningUnpaused = { val c = _liveWorkoutContext.value; c.programRunning && !c.programPaused },
-            isProgramPausedAtRest = { val c = _liveWorkoutContext.value; c.programRunning && c.programPaused && c.speedMph <= 0.05 },
+            isProgramPausedAtRest = ::isLiveProgramPausedAtRest,
         )
+    }
+
+    internal fun isLiveProgramPausedAtRest(): Boolean {
+        val c = _liveWorkoutContext.value
+        return serverConnected &&
+            c.programRunning && c.programPaused &&
+            c.emulate && c.emuSpeed == 0 &&
+            c.physicalSpeedMph <= 0.05
     }
 
     // Connection state
@@ -120,6 +131,7 @@ class VoiceViewModel(
     private var configPrefetchJob: Job? = null
     private var fallbackJob: Job? = null
     private var watchdogJob: Job? = null
+    @Volatile
     private var serverConnected = false
     @Volatile
     private var keepRunningMicForNextConnect = false
@@ -230,6 +242,10 @@ class VoiceViewModel(
     val isLiveListeningForFastCommands: Boolean
         get() = (_voiceState.value == VoiceState.LISTENING || _voiceState.value == VoiceState.PROCESSING) &&
             userActivated && !postWakeListening && !isToolCallActive
+
+    /** True while Gemini's [AudioPlayer] is actively playing or still has queued speech bytes. */
+    val isGeminiAudioPlaying: Boolean
+        get() = audioPlayer?.isAudioPlaying == true
     private val gate = VoiceActivationGate()
     private var activeSessionGeneration = 0L
     private val voiceInputEnabled: Boolean get() = gate.isEnabled()
@@ -276,8 +292,9 @@ class VoiceViewModel(
         vestWeightLbs: Double = 0.0,
     ) {
         if (status == null) return
-        val speedTenths = if (status.emulate) status.emuSpeed else ((status.speed ?: 0.0) * 10).toInt()
-        val speedMph = speedTenths / 10.0
+        val physicalSpeedMph = status.speed ?: 0.0
+        val speedTenths = if (status.emulate) status.emuSpeed else (physicalSpeedMph * 10.0).roundToInt()
+        val speedMph = if (status.emulate) status.emuSpeed / 10.0 else physicalSpeedMph
         val incline = if (status.emulate) status.emuIncline.toDouble() else (status.incline ?: 0.0)
         val programRunning = program?.running == true
         val programPaused = program?.paused == true
@@ -294,6 +311,9 @@ class VoiceViewModel(
             speedMph = speedMph,
             inclinePct = incline,
             remainingSeconds = remainingSec,
+            emulate = status.emulate,
+            emuSpeed = status.emuSpeed,
+            physicalSpeedMph = physicalSpeedMph,
         )
 
         val parts = mutableListOf<String>()
@@ -657,7 +677,7 @@ class VoiceViewModel(
                 }
             },
             isProgramRunningUnpaused = { val c = _liveWorkoutContext.value; c.programRunning && !c.programPaused },
-            isProgramPausedAtRest = { val c = _liveWorkoutContext.value; c.programRunning && c.programPaused && c.speedMph <= 0.05 },
+            isProgramPausedAtRest = ::isLiveProgramPausedAtRest,
             clockMs = clockMs,
         )
     }
@@ -1124,11 +1144,20 @@ class VoiceViewModel(
         }
 
         override fun onTurnCompleteWithoutSpeech() {
+            var shouldStartMic = false
             gate.runIfActive(generation) {
                 if (userActivated && _voiceState.value == VoiceState.PROCESSING && !isToolCallActive) {
                     _voiceState.value = VoiceState.LISTENING
                     watchdog.onListeningReady(clockMs())
+                    if (!isMicActive()) {
+                        runCatching { Log.d(TAG, "Starting deferred mic capture after silent turn") }
+                        shouldStartMic = true
+                    }
+                    startWatchdog(generation)
                 }
+            }
+            if (shouldStartMic) {
+                deferredMicStarterForTest?.invoke() ?: startMicCapture(generation)
             }
         }
 
@@ -1284,6 +1313,7 @@ class VoiceViewModel(
     }
 
     private fun startWatchdog(generation: Long) {
+        if (disableWatchdogForTest) return
         watchdogJob?.cancel()
         watchdogJob = viewModelScope.launch {
             while (gate.isActive(generation) && userActivated) {
@@ -1722,6 +1752,7 @@ class VoiceViewModel(
             sessionGeneration = activeSessionGeneration
         }
 
+        val isCompletedUtteranceEscalation = cleanText != null || vadEndMs > 0L
         var needStartMic = false
         var drainedUtteranceAudio = false
         synchronized(audioLock) {
@@ -1764,13 +1795,16 @@ class VoiceViewModel(
                 needStartMic = true
             }
         }
-        if (cleanText != null || drainedUtteranceAudio) {
+        // Only treat PCM escalation as a completed utterance (PROCESSING + watchdog.onPromptSent)
+        // when System 1 actually endpointed a post-wake utterance (cleanText != null || vadEndMs > 0),
+        // NEVER on bare wake pre-roll handoff where the user has not finished speaking yet.
+        if (cleanText != null || (isCompletedUtteranceEscalation && drainedUtteranceAudio)) {
             wakeEscalatedWithUtterance = true
         }
         if (promotedReady) {
             gate.runIfActive(sessionGeneration) {
                 val flushed = geminiClient?.takeIf { it.isConnected }?.let(::drainPendingAudioLocked) ?: 0
-                if (cleanText == null && flushed > 0 && _voiceState.value == VoiceState.LISTENING) {
+                if (cleanText == null && isCompletedUtteranceEscalation && flushed > 0 && _voiceState.value == VoiceState.LISTENING) {
                     _voiceState.value = VoiceState.PROCESSING
                     watchdog.onPromptSent(clockMs())
                 }
@@ -1953,16 +1987,30 @@ class VoiceViewModel(
         pendingPrompt = null
     }
 
+    @Volatile
+    private var deferredMicStarterForTest: (() -> Unit)? = null
+    @Volatile
+    private var disableWatchdogForTest: Boolean = false
+
+    internal fun setServerConnectedForTest(connected: Boolean) {
+        serverConnected = connected
+    }
+
     /** Internal JVM test seam: activates a Live session directly and returns its callbacks for deterministic state-machine tests. */
     internal fun activateLiveCallbacksForTest(
         initialState: VoiceState = VoiceState.LISTENING,
         player: AudioPlayer = AudioPlayer(),
+        micAlreadyActive: Boolean = true,
+        onDeferredMicStart: (() -> Unit)? = null,
     ): GeminiLiveCallbacks {
         val gen = gate.beginSession()
         activeSessionGeneration = gen
+        disableWatchdogForTest = true
+        deferredMicStarterForTest = onDeferredMicStart
         gate.runIfActive(gen) {
             postWakeListening = false
             userActivated = true
+            micActive = micAlreadyActive
             isToolCallActive = false
             _toolCallActive.value = false
             _voiceState.value = initialState

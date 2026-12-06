@@ -673,6 +673,7 @@ fun RidgelineMap(
         // changes update the slot key; marker-pulse redraws reuse its shader and blur.
         val steepnessPaint = remember(route) { SteepnessPaintSlot() }
         val minimapRibbon = remember(route) { MinimapRibbonSlot() }
+        val speedWaveRibbon = remember(route) { SpeedWaveRibbonSlot() }
         val headCalloutCache = remember(route, overlayBg, measurer) { HeadCalloutCache() }
         // The viewport height is stable for a windowed route, so this brush and its
         // size-keyed shader are reused across marker-pulse and camera-position frames.
@@ -691,7 +692,7 @@ fun RidgelineMap(
                     route, markerPos, pulseR?.value ?: 8f, pulseA?.value ?: 0f, elevLo.value.toDouble(),
                     inspectPosSec, intervalNames, trailThickness, overlayBg, measurer, headCalloutCache,
                     metricsPillRect, preparedLabels, staticLabels, labelFrameCache,
-                    steepnessPaint, minimapRibbon, viewportLensBrush,
+                    steepnessPaint, minimapRibbon, speedWaveRibbon, viewportLensBrush,
                 )
             }
         }
@@ -769,6 +770,7 @@ private fun DrawScope.drawRidgeline(
     labelFrameCache: TransitionLabelFrameCache<androidx.compose.ui.text.TextLayoutResult>,
     steepnessPaint: SteepnessPaintSlot,
     minimapRibbon: MinimapRibbonSlot,
+    speedWaveRibbon: SpeedWaveRibbonSlot,
     viewportLensBrush: Brush,
 ) {
     val W = size.width
@@ -971,7 +973,19 @@ private fun DrawScope.drawRidgeline(
             val threadBrush = steepnessPaint.brush
             val glowPaint = steepnessPaint.glowPaint
             if (isSpeedWave) {
-                val ribbon = buildSpeedWaveTrailRibbon(samplePos, route, ::worldX, ::screenY, dp)
+                val ribbon = speedWaveRibbon.get(
+                    route = route,
+                    camLo = camLo,
+                    ew = EW,
+                    canvasWidth = W,
+                    canvasHeight = H,
+                    topY = topY,
+                    botY = botY,
+                    density = dp,
+                    samplePos = samplePos,
+                    xAt = ::worldX,
+                    yAt = ::screenY,
+                )
                 if (ribbon.size >= 2) {
                     fun ribbonPoly(fromIdx: Int, toIdx: Int, inflatePx: Float = 0f): Path {
                         val p = Path()
@@ -1001,11 +1015,11 @@ private fun DrawScope.drawRidgeline(
                         return p
                     }
                     val rLast = ribbon.lastIndex
-                    val rSp = sp.coerceIn(0, rLast)
+                    val rSp = if (split < 0) rLast else split.coerceIn(0, rLast)
                     // Soft shadow under the full variable-width speed ribbon
                     drawPath(ribbonPoly(0, rLast, inflatePx = 1.4f * dp), fadeBrush(Color.Black), alpha = 0.36f)
-                    if (sp < last && glowPaint != null) drawIntoCanvas { canvas ->
-                        canvas.nativeCanvas.drawPath(thread(sp, last).asAndroidPath(), glowPaint)
+                    if (rSp < rLast && glowPaint != null) drawIntoCanvas { canvas ->
+                        canvas.nativeCanvas.drawPath(thread(rSp, last).asAndroidPath(), glowPaint)
                     }
                     // Travelled portion dim, ahead full strength
                     if (rSp >= 1) {
@@ -2471,9 +2485,64 @@ private data class MeasuredHeadCallout(
     val trailLine2: TextLayoutResult,
 )
 
+/**
+ * Cached geometry for the variable-width `SPEED_WAVE` center trail ribbon.
+ * Keyed on `(route, camLo, ew, canvasWidth, canvasHeight, topY, botY, density)` so 60 fps
+ * marker pulse redraws allocate zero ribbon arrays/lists.
+ */
+private class SpeedWaveRibbonSlot {
+    private var routeKey: RidgelineRoute? = null
+    private var camLoBits = 0L
+    private var ewBits = 0L
+    private var canvasWidthBits = 0
+    private var canvasHeightBits = 0
+    private var topYBits = 0
+    private var botYBits = 0
+    private var densityBits = 0
+    private var sampleCount = -1
+    private var cached: List<SpeedWaveRibbonPoint> = emptyList()
+
+    fun get(
+        route: RidgelineRoute,
+        camLo: Double,
+        ew: Double,
+        canvasWidth: Float,
+        canvasHeight: Float,
+        topY: Float,
+        botY: Float,
+        density: Float,
+        samplePos: List<Double>,
+        xAt: (Double) -> Float,
+        yAt: (Double) -> Float,
+    ): List<SpeedWaveRibbonPoint> {
+        val sameKey = routeKey === route &&
+            camLoBits == camLo.toRawBits() &&
+            ewBits == ew.toRawBits() &&
+            canvasWidthBits == canvasWidth.toRawBits() &&
+            canvasHeightBits == canvasHeight.toRawBits() &&
+            topYBits == topY.toRawBits() &&
+            botYBits == botY.toRawBits() &&
+            densityBits == density.toRawBits() &&
+            sampleCount == samplePos.size
+        if (sameKey) return cached
+        routeKey = route
+        camLoBits = camLo.toRawBits()
+        ewBits = ew.toRawBits()
+        canvasWidthBits = canvasWidth.toRawBits()
+        canvasHeightBits = canvasHeight.toRawBits()
+        topYBits = topY.toRawBits()
+        botYBits = botY.toRawBits()
+        densityBits = density.toRawBits()
+        sampleCount = samplePos.size
+        cached = buildSpeedWaveTrailRibbon(samplePos, route, xAt, yAt, density)
+        return cached
+    }
+}
+
 private class HeadCalloutCache {
     private var routeKey: RidgelineRoute? = null
     private var secKey: Int = Int.MIN_VALUE
+    private var ivIdxKey: Int = Int.MIN_VALUE
     private var ivNameKey: String = ""
     private var overlayBgKey: Color = Color.Unspecified
     private var maxWidthKey: Int = -1
@@ -2487,12 +2556,15 @@ private class HeadCalloutCache {
         measurer: TextMeasurer,
         maxTrailPillWidthPx: Float,
     ): MeasuredHeadCallout {
-        val sec = posSec.roundToInt()
+        val clamped = posSec.coerceIn(0.0, route.total)
+        val sec = clamped.toInt()
+        val idx = route.idxAt(clamped).coerceIn(0, route.count - 1)
         val maxWInt = maxTrailPillWidthPx.roundToInt().coerceAtLeast(120)
         val existing = cached
         if (existing != null &&
             routeKey === route &&
             secKey == sec &&
+            ivIdxKey == idx &&
             ivNameKey == ivName &&
             overlayBgKey == overlayBg &&
             maxWidthKey == maxWInt
@@ -2500,8 +2572,6 @@ private class HeadCalloutCache {
             return existing
         }
 
-        val clamped = posSec.coerceIn(0.0, route.total)
-        val idx = route.idxAt(clamped).coerceIn(0, route.count - 1)
         val grade = route.gradeIdx(idx)
         val speed = route.speedIdx(idx)
         val distMi = route.distAt(clamped)
@@ -2591,6 +2661,7 @@ private class HeadCalloutCache {
         )
         routeKey = route
         secKey = sec
+        ivIdxKey = idx
         ivNameKey = ivName
         overlayBgKey = overlayBg
         maxWidthKey = maxWInt

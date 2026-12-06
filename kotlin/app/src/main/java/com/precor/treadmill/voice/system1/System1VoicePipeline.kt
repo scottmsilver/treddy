@@ -46,6 +46,7 @@ internal class System1UtteranceEngine(
     private val onImmediateStopDetected: () -> Unit = {},
     private val vadProcessWithMode: ((ByteArray, Int, Boolean) -> List<VadEvent>)? = null,
     private val onPrewarmSystem2: () -> Unit = {},
+    private val isOneShotCancelled: () -> Boolean = { false },
 ) {
     companion object {
         /**
@@ -385,18 +386,6 @@ internal class System1UtteranceEngine(
 
         var transcript = stt.finishUtterance().trim()
         val buffered = utterancePcm.drainAll()
-        var recoveredByOneShot = false
-        val shouldAttemptOneShotRecovery = buffered.isNotEmpty() && (
-            transcript.isEmpty() ||
-                (inPostWake && buffered.size >= 4 && !shouldUseFastTextEscalation(transcript, "check", truncatedByMaxLength))
-            )
-        if (shouldAttemptOneShotRecovery) {
-            val recovered = runCatching { stt.transcribeOneShot(buffered).trim() }.getOrDefault("")
-            if (recovered.isNotEmpty() && (transcript.isEmpty() || recovered.length > transcript.length)) {
-                transcript = recovered
-                recoveredByOneShot = true
-            }
-        }
         val stopGen = utteranceStopGeneration
         val vadTrailingMs = if (truncatedByMaxLength) {
             0L
@@ -409,43 +398,77 @@ internal class System1UtteranceEngine(
         val config = router?.config
         val handsFreeThresholds = config?.handsFreeThresholds ?: System1VocabConfig.DEFAULT_HANDS_FREE_THRESHOLDS
         val postWakeThresholds = config?.postWakeThresholds ?: System1VocabConfig.DEFAULT_POST_WAKE_THRESHOLDS
-        val rawDecision = if (liveFastActive) {
-            val liveCtx = System1Context(
-                isWorkoutActive = workoutActive,
-                isPaused = programPaused,
-                postWakeWord = true,
-                hadRecentTreddyTurn = true,
-            )
-            val livePrediction = if (transcript.isNotEmpty()) {
-                router?.classify(transcript, liveCtx)
+
+        fun evaluateDecision(text: String): System1Decision {
+            return if (liveFastActive) {
+                val liveCtx = System1Context(
+                    isWorkoutActive = workoutActive,
+                    isPaused = programPaused,
+                    postWakeWord = true,
+                    hadRecentTreddyTurn = true,
+                )
+                val livePrediction = if (text.isNotEmpty()) {
+                    router?.classify(text, liveCtx)
+                } else {
+                    null
+                }
+                decideDuringActiveLive(
+                    transcript = text,
+                    prediction = livePrediction,
+                    handsFreeThresholds = handsFreeThresholds,
+                    postWakeThresholds = postWakeThresholds,
+                )
             } else {
-                null
+                val ctx = System1Context(
+                    isWorkoutActive = workoutActive,
+                    isPaused = programPaused,
+                    postWakeWord = inPostWake,
+                    hadRecentTreddyTurn = hadRecentTreddyTurn,
+                )
+                val prediction = if (text.isNotEmpty() && router != null && router.isAvailable) {
+                    router.classify(text, ctx)
+                } else {
+                    null
+                }
+                System1DecisionEngine.decide(
+                    transcript = text,
+                    prediction = prediction,
+                    context = ctx,
+                    handsFreeThresholds = handsFreeThresholds,
+                    postWakeThresholds = postWakeThresholds,
+                )
             }
-            decideDuringActiveLive(
-                transcript = transcript,
-                prediction = livePrediction,
-                handsFreeThresholds = handsFreeThresholds,
-                postWakeThresholds = postWakeThresholds,
-            )
-        } else {
-            val ctx = System1Context(
-                isWorkoutActive = workoutActive,
-                isPaused = programPaused,
-                postWakeWord = inPostWake,
-                hadRecentTreddyTurn = hadRecentTreddyTurn,
-            )
-            val prediction = if (transcript.isNotEmpty() && router != null && router.isAvailable) {
-                router.classify(transcript, ctx)
-            } else {
-                null
+        }
+
+        var rawDecision = evaluateDecision(transcript)
+        var recoveredByOneShot = false
+        val alreadyResolvedLocally = rawDecision is System1Decision.ExecuteLocal ||
+            rawDecision is System1Decision.DismissSession ||
+            rawDecision is System1Decision.SpeakStatus ||
+            rawDecision is System1Decision.RefuseUnsafe ||
+            (transcript.isNotEmpty() && (
+                System1DecisionEngine.isEmergencyStopPhrase(transcript) ||
+                    System1Tokenizer.isDismissPhrase(transcript)
+                ))
+        // Never delay valid short commands ("stop", "pause", "skip", "mute") with one-shot STT.
+        // Only run cooperative one-shot recovery when streaming STT returned empty OR an unresolved
+        // clipped post-wake fragment that would otherwise fail fast-text escalation.
+        val shouldAttemptOneShotRecovery = buffered.isNotEmpty() &&
+            !alreadyResolvedLocally &&
+            !isOneShotCancelled() &&
+            (
+                transcript.isEmpty() ||
+                    (inPostWake && buffered.size >= 4 && !shouldUseFastTextEscalation(transcript, "check", truncatedByMaxLength))
+                )
+        if (shouldAttemptOneShotRecovery) {
+            val recovered = runCatching {
+                stt.transcribeOneShot(buffered, isCancelled = isOneShotCancelled).trim()
+            }.getOrDefault("")
+            if (!isOneShotCancelled() && recovered.isNotEmpty() && (transcript.isEmpty() || recovered.length > transcript.length)) {
+                transcript = recovered
+                recoveredByOneShot = true
+                rawDecision = evaluateDecision(transcript)
             }
-            System1DecisionEngine.decide(
-                transcript = transcript,
-                prediction = prediction,
-                context = ctx,
-                handsFreeThresholds = handsFreeThresholds,
-                postWakeThresholds = postWakeThresholds,
-            )
         }
         val isSafetyStopOrPause = rawDecision is System1Decision.ExecuteLocal &&
             (rawDecision.intent == System1Intent.STOP || rawDecision.intent == System1Intent.PAUSE)
@@ -616,6 +639,8 @@ class System1VoicePipeline private constructor(
     private val queue = ArrayBlockingQueue<WorkerItem>(MAX_QUEUED_CHUNKS)
     private val queueLock = Any()
     private val epoch = AtomicLong(0L)
+    @Volatile
+    private var activeWorkEpoch = 0L
     private val active = AtomicBoolean(false)
     private val postWakeRequested = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -644,6 +669,7 @@ class System1VoicePipeline private constructor(
         stopGenerationProvider = { stopFence.current() },
         onImmediateStopDetected = { stopFence.trip() },
         onPrewarmSystem2 = { _prewarmEvents.tryEmit(Unit) },
+        isOneShotCancelled = { closed.get() || !active.get() || epoch.get() != activeWorkEpoch },
     )
 
     private val worker = Executors.newSingleThreadExecutor { r ->
@@ -764,6 +790,7 @@ class System1VoicePipeline private constructor(
                             engine.reset()
                             lastEpoch = item.epoch
                         }
+                        activeWorkEpoch = item.epoch
                         if (!active.get()) continue
                         val ctx = runtimeContext.get()
                         val wasPostWake = engine.isPostWakeActive

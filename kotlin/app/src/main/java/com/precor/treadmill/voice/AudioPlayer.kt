@@ -53,6 +53,10 @@ class AudioPlayer(
 
     private val sessionActive = AtomicBoolean(false)
 
+    /** True while Gemini TTS audio is actively playing or still queued in the playback buffer. */
+    val isAudioPlaying: Boolean
+        get() = sessionActive.get() || queuedBytes.get() > 0
+
     private fun ensureTrack(): AudioTrack {
         audioTrack?.let { return it }
 

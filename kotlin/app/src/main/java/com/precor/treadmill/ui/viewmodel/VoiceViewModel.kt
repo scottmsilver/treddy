@@ -388,6 +388,7 @@ class VoiceViewModel(
         val keepRunningMic = keepRunningMicForNextConnect
         keepRunningMicForNextConnect = false
         var resetActiveCapture = false
+        var shouldEmitConnecting = false
         gate.runIfActive(generation) {
             if (userActivated) {
                 lastSessionPlayedTts = false
@@ -396,10 +397,15 @@ class VoiceViewModel(
                     micActive = false
                 }
                 audioPlayer?.flush()
-                _voiceState.value = VoiceState.CONNECTING
+                shouldEmitConnecting = true
                 watchdog.onConnecting(SystemClock.elapsedRealtime())
                 startWatchdog(generation)
             }
+        }
+        // Emit CONNECTING strictly outside gate's monitor so Main.immediate collectors
+        // (MainActivity -> stopWakeWordCapture -> audioLock -> dispatchLock) cannot AB/BA deadlock.
+        if (shouldEmitConnecting && gate.isActive(generation) && userActivated) {
+            _voiceState.value = VoiceState.CONNECTING
         }
         // Stop any previous capture thread OUTSIDE gate's monitor to prevent lock inversion
         // (skipped when handing off the already-running shared AudioCapture from wake-word tap).

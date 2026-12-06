@@ -545,7 +545,9 @@ class GeminiLiveClient(
                 firstResponseMs = 0L
                 firstAudioChunkMs = 0L
                 audioChunkCount = 0
-                if (turnTextParts.isNotEmpty()) {
+                val originEpoch = firstTurnOriginStopEpoch
+                val originStale = originEpoch != null && stopFence.isStale(originEpoch)
+                if (turnTextParts.isNotEmpty() && !turnGenerateWorkoutFailed && !originStale) {
                     callbacks.onTextFallback(textJoined, turnToolCalls.toList())
                 }
                 turnTextParts.clear()

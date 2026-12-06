@@ -533,7 +533,12 @@ class System1RouterTest {
         val speedUpPred = System1Prediction(System1Intent.SPEED_UP, confidence = 0.96f, secondBestConfidence = 0.02f)
         val statusPred = System1Prediction(System1Intent.STATUS_QUERY, confidence = 0.95f, secondBestConfidence = 0.01f)
 
-        for (emg in listOf("please stop this is an emergency", "emergency stop right now", "stop it's an emergency")) {
+        for (emg in listOf(
+            "please stop this is an emergency",
+            "please stop this is an emergency the button is broken",
+            "emergency stop right now",
+            "stop it's an emergency",
+        )) {
             val hfDec = System1DecisionEngine.decide(emg, ignorePred, hfActive)
             assertTrue("HF emergency '$emg' must STOP: $hfDec", hfDec is System1Decision.ExecuteLocal && hfDec.intent == System1Intent.STOP)
             val pwDec = System1DecisionEngine.decide(emg, ignorePred, postWake)
@@ -542,14 +547,17 @@ class System1RouterTest {
 
         // Interrogative & negated emergency-stop phrases must NEVER actuate STOP (even if model misclassifies as STOP!)
         val stopPred = System1Prediction(System1Intent.STOP, confidence = 0.96f, secondBestConfidence = 0.02f)
-        assertTrue(System1DecisionEngine.decide("Where is the emergency stop button?", ignorePred, hfActive) is System1Decision.Ignore)
+        assertTrue(System1DecisionEngine.decide("Where is the emergency stop button?", stopPred, hfActive) is System1Decision.Ignore)
+        assertTrue(System1DecisionEngine.decide("Where is the emergency stop?", stopPred, hfActive) is System1Decision.Ignore)
+        assertTrue(System1DecisionEngine.decide("Where is the emergency stop?", stopPred, postWake) is System1Decision.EscalateToSystem2)
         assertTrue(System1DecisionEngine.decide("Should I use the emergency stop?", stopPred, postWake) is System1Decision.EscalateToSystem2)
         assertTrue(System1DecisionEngine.decide("Should I use the emergency stop?", stopPred, hfActive) is System1Decision.Ignore)
         assertTrue(System1DecisionEngine.decide("Don't emergency stop", stopPred, hfActive) is System1Decision.Ignore)
         assertTrue(System1DecisionEngine.decide("Don't emergency stop", stopPred, postWake) is System1Decision.EscalateToSystem2)
 
-        // Read-only STATUS_QUERY ("is my current speed four") must NOT be blocked by advice-question guard
+        // Read-only STATUS_QUERY ("is my current speed four", "what's my speed") must NOT be blocked by question guard
         assertTrue(System1DecisionEngine.decide("is my current speed four", statusPred, postWake) is System1Decision.SpeakStatus)
+        assertTrue(System1DecisionEngine.decide("what's my speed", statusPred, postWake) is System1Decision.SpeakStatus)
 
         for (q in listOf("do I need to go faster", "should I slow down", "is this incline too steep", "do you think I should pause")) {
             assertTrue("HF question '$q' must Ignore", System1DecisionEngine.decide(q, speedUpPred, hfActive) is System1Decision.Ignore)

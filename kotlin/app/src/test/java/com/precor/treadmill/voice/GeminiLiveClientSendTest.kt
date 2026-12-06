@@ -467,11 +467,19 @@ class GeminiLiveClientSendTest {
             connection.socket.sentTexts.any { "\"id\":\"g2\"" in it && "preceding generate_workout failed" in it },
         )
         assertEquals("Failed generate_workout batch must suppress onTextFallback", 0, harness.callbacks.textFallbacks.size)
+
+        // P0 #2: Subsequent turnComplete narration after failed generate_workout must ALSO suppress onTextFallback
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"text":"Starting your hill run now."}]},"turnComplete":true}}""",
+        )
+        assertEquals("turnComplete after failed generate_workout must NOT trigger onTextFallback", 0, harness.callbacks.textFallbacks.size)
     }
 
     @Test
     fun escalatedSessionOriginStopEpoch_refusesPreStopFirstTurnMotionToolCall() {
         val events = CopyOnWriteArrayList<String>()
+        val callbacks = RecordingCallbacks()
         val stopFence = StopFence()
         val originEpoch = stopFence.current()
         val api = fakeProgramApi(
@@ -487,7 +495,7 @@ class GeminiLiveClientSendTest {
             apiKey = "test-key",
             model = "gemini-3.1-flash-live-preview",
             voice = "Kore",
-            callbacks = RecordingCallbacks(),
+            callbacks = callbacks,
             functionBridge = FunctionBridge(
                 api = api,
                 directExecutor = executor,
@@ -533,6 +541,13 @@ class GeminiLiveClientSendTest {
             "esc1 must receive STALE_STOP_REFUSAL",
             lastWs!!.sentTexts.any { "\"id\":\"esc1\"" in it && TreadmillToolExecutor.STALE_STOP_REFUSAL in it },
         )
+
+        // P0 #2: turnComplete narration on that stale first turn must ALSO suppress onTextFallback
+        lastListener!!.onMessage(
+            lastWs!!,
+            """{"serverContent":{"modelTurn":{"parts":[{"text":"Setting speed to 6 mph now."}]},"turnComplete":true}}""",
+        )
+        assertEquals("turnComplete with stale initialStopEpoch must NOT trigger onTextFallback", 0, callbacks.textFallbacks.size)
     }
 
     private var lastWs: FakeWebSocket? = null

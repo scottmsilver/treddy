@@ -67,21 +67,23 @@ object System1DecisionEngine {
     )
 
     /**
-     * Defense-in-depth guard against advice/self-question phrasing ("do I need to go faster",
-     * "should I slow down", "is this incline too steep", "do you think I should pause") so
-     * conversational questions NEVER actuate the belt locally (while still allowing read-only
-     * STATUS_QUERY intents like "is my current speed four").
+     * Defense-in-depth guard against advice/self-questions and WH-interrogatives
+     * ("do I need to go faster", "should I slow down", "is this incline too steep",
+     * "where is the emergency stop?") so conversational/informational questions NEVER actuate
+     * the belt locally (applied only on motion/actuation intents after STATUS_QUERY, so
+     * read-only status queries like "what's my speed" or "is my current speed four" still succeed).
      */
     private val ADVICE_QUESTION_REGEX = Regex(
-        """^\s*(?:(?:hey\s+treddy|treddy|ok|okay|um|uh|so)\s+)*(?:do\s+i\s+(?:need|have|want)|should\s+i|could\s+i|would\s+i|am\s+i|is\s+(?:this|the|my)|do\s+you\s+think)\b""",
+        """^\s*(?:(?:hey\s+treddy|treddy|ok|okay|um|uh|so)\s+)*(?:do\s+i\s+(?:need|have|want)|should\s+i|could\s+i|would\s+i|am\s+i|is\s+(?:this|the|my)|do\s+you\s+think|where|what|when|why|how|which|who)\b""",
         RegexOption.IGNORE_CASE,
     )
 
     /**
      * Safety override: explicit emergency stop phrasings ("please stop this is an emergency",
-     * "emergency stop right now", "stop it's an emergency") always trigger immediate STOP
-     * when not negated and not an informational/interrogative question ("Where is the emergency
-     * stop button?", "Should I use the emergency stop?").
+     * "please stop this is an emergency the button is broken", "emergency stop right now",
+     * "stop it's an emergency") always trigger immediate STOP when not negated and not an
+     * informational/interrogative question ("Where is the emergency stop button?",
+     * "Should I use the emergency stop?").
      */
     private val EMERGENCY_STOP_REGEX = Regex(
         """\bemergency\s+stop\b|\bstop\b.*\bemergency\b|\bemergency\b.*\bstop\b""",
@@ -89,7 +91,7 @@ object System1DecisionEngine {
     )
 
     private val EMERGENCY_QUESTION_OR_NOUN_REGEX = Regex(
-        """(?:^\s*(?:where|what|when|why|how|which|who|should\s+i|do\s+i|could\s+i|would\s+i|is\s+(?:there|this|that|the)|are\s+there|does)\b|\b(?:button|switch|cord|key|clip|magnet|feature)\b)""",
+        """(?:^\s*(?:where|what|when|why|how|which|who|should\s+i|do\s+i|could\s+i|would\s+i|is\s+(?:there|this|that|the)|are\s+there|does)\b|\bemergency\s+stop\s+(?:button|switch|cord|key|clip|magnet|feature)\b)""",
         RegexOption.IGNORE_CASE,
     )
 

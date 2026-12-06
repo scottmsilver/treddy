@@ -313,7 +313,8 @@ class TreadmillViewModel(
     // --- Leading guards ---
     private val startGuard = LeadingGuard(1000)
     private val stopGuard = LeadingGuard(1000)
-    private val pauseGuard = LeadingGuard(500)
+    private val stopPauseGuard = LeadingGuard(500)
+    private val resumeGuard = LeadingGuard(500)
     private val skipGuard = LeadingGuard(400)
     private val prevGuard = LeadingGuard(400)
     private val extendGuard = LeadingGuard(400)
@@ -677,20 +678,24 @@ class TreadmillViewModel(
     fun pauseProgram() {
         val currentlyPaused = _program.value.paused
         if (!currentlyPaused) {
-            // RunningScreen's red Stop button pauses/stops a moving belt: NEVER throttle
-            // behind a recent Resume guard, and immediately trip StopFence + cancel debounces.
+            // RunningScreen's red Stop button pauses/stops a moving belt:
+            // - Uses dedicated stopPauseGuard (separate from resumeGuard) so pressing Stop right
+            //   after Resume is NEVER throttled, while double-tapping Stop within 500 ms before
+            //   WS delivers paused=true can NEVER send a second toggle POST that resumes the belt.
             tripStopAndCancelDebounces()
             viewModelScope.launch {
-                runCatching { api.pauseProgram() }
-                    .onFailure {
-                        Log.e(TAG, "Failed to pause program", it)
-                        _toast.tryEmit("Failed to pause program")
-                    }
+                stopPauseGuard.tryExecuteSuspend {
+                    runCatching { api.pauseProgram() }
+                        .onFailure {
+                            Log.e(TAG, "Failed to pause program", it)
+                            _toast.tryEmit("Failed to pause program")
+                        }
+                }
             }
         } else {
-            // Resuming from paused stays debounced against accidental double-taps.
+            // Resuming from paused stays debounced against accidental double-taps on its own guard.
             viewModelScope.launch {
-                pauseGuard.tryExecuteSuspend {
+                resumeGuard.tryExecuteSuspend {
                     runCatching { api.pauseProgram() }
                         .onFailure {
                             Log.e(TAG, "Failed to resume program", it)

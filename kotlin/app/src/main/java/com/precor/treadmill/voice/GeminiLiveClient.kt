@@ -99,6 +99,8 @@ class GeminiLiveClient(
     private var turnCompleteJob: Job? = null
     private val turnTextParts = mutableListOf<String>()
     private val turnToolCalls = mutableListOf<String>()
+    @Volatile
+    private var turnGenerateWorkoutFailed = false
 
     // Timing instrumentation
     private var lastAudioSentMs = 0L
@@ -368,6 +370,7 @@ class GeminiLiveClient(
             pendingStateContext = null
             turnTextParts.clear()
             turnToolCalls.clear()
+            turnGenerateWorkoutFailed = false
             turnCompleteJob?.cancel()
             turnCompleteJob = null
             toolCallChannel?.close()
@@ -513,6 +516,7 @@ class GeminiLiveClient(
                 audioChunkCount = 0
                 turnTextParts.clear()
                 turnToolCalls.clear()
+                turnGenerateWorkoutFailed = false
                 turnCompleteJob?.cancel()
                 turnCompleteJob = null
                 callbacks.onInterrupted()
@@ -538,6 +542,7 @@ class GeminiLiveClient(
                 }
                 turnTextParts.clear()
                 turnToolCalls.clear()
+                turnGenerateWorkoutFailed = false
 
                 completeTurnAndTakePendingState()?.let { pending ->
                     debugLog("Sending deferred state update after turn complete")
@@ -690,8 +695,22 @@ class GeminiLiveClient(
                     )
                     continue
                 }
+                val isBareStartWorkout = call.name == "start_workout" &&
+                    call.args["description"]?.jsonPrimitive?.contentOrNull?.trim().isNullOrEmpty()
+                if (isBareStartWorkout && turnGenerateWorkoutFailed) {
+                    debugLog("toolCall refused (preceding generate_workout failed): ${call.name} id=${call.id}")
+                    sendToolResponse(
+                        call.name,
+                        "Refused: preceding generate_workout failed; will not start previously loaded workout.",
+                        call.id,
+                    )
+                    continue
+                }
                 debugLog("toolCall: ${call.name}(${call.args}) id=${call.id}")
                 val result = functionBridge.execute(call.name, call.args, batch.context)
+                if (call.name == "generate_workout") {
+                    turnGenerateWorkoutFailed = isGenerateWorkoutFailure(result.response)
+                }
                 if (result.response == TreadmillToolExecutor.STALE_STOP_REFUSAL) {
                     anyRefusedAsStale = true
                 }
@@ -707,6 +726,17 @@ class GeminiLiveClient(
             debugLog("Fallback (post-toolCall): already_executed=$turnToolCalls")
             callbacks.onTextFallback(fallback, turnToolCalls.toList())
         }
+    }
+
+    private fun isGenerateWorkoutFailure(response: String): Boolean {
+        val trimmed = response.trim()
+        return trimmed.isEmpty() ||
+            trimmed.startsWith("Error", ignoreCase = true) ||
+            trimmed.startsWith("Failed", ignoreCase = true) ||
+            trimmed.startsWith("Refused", ignoreCase = true) ||
+            trimmed.startsWith("Missing", ignoreCase = true) ||
+            trimmed.startsWith("Workout generator", ignoreCase = true) ||
+            trimmed.startsWith("Unsupported", ignoreCase = true)
     }
 
     private fun sendToolResponse(name: String, response: String, id: String? = null) {

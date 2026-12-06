@@ -3,18 +3,19 @@ package com.precor.treadmill.voice
 /**
  * Bounded FIFO ring buffer of recent raw PCM16 chunks captured on the shared [AudioCapture].
  *
- * Holds up to ~5.1 s (`40 x 128 ms` @ 16 kHz mono = ~160 KB RAM max) so that:
+ * Holds up to ~8.2 s (`64 x 128 ms` @ 16 kHz mono = ~256 KB RAM max, exceeding Silero VAD's
+ * 6.0 s utterance cap so opening words/negations are never truncated) so that:
  * - Direct wake handoff can drain the most recent trailing ~384 ms (`drainRecent(3)`) for
  *   same-breath commands ("Hey Treddy, set speed to three"), AND
- * - System 1 -> System 2 escalation can drain the FULL captured utterance (up to ~5 s)
- *   straight into [PendingAudioBuffer] so the user never has to repeat themselves.
+ * - System 1 -> System 2 escalation can drain the FULL captured utterance plus any chunks that
+ *   arrived between VAD endpoint and handoff (`drainSince`) straight into [PendingAudioBuffer].
  */
 internal class PreRollAudioBuffer(
     private val maxChunks: Int = DEFAULT_MAX_CHUNKS,
 ) {
     companion object {
-        // 40 x 128 ms = ~5.1 s of 16 kHz mono PCM16 (~160 KB RAM max)
-        const val DEFAULT_MAX_CHUNKS = 40
+        // 64 x 128 ms = ~8.2 s of 16 kHz mono PCM16 (~256 KB RAM max)
+        const val DEFAULT_MAX_CHUNKS = 64
         // Trailing ~384 ms for direct same-breath wake handoff
         const val DIRECT_WAKE_CHUNKS = 3
     }
@@ -23,22 +24,36 @@ internal class PreRollAudioBuffer(
         require(maxChunks > 0) { "maxChunks must be positive" }
     }
 
-    private val queue = ArrayDeque<ByteArray>(minOf(maxChunks, 64))
+    private data class TimestampedChunk(
+        val timestampMs: Long,
+        val bytes: ByteArray,
+    )
+
+    private val queue = ArrayDeque<TimestampedChunk>(minOf(maxChunks, 64))
 
     @Synchronized
-    fun push(bytes: ByteArray, length: Int = bytes.size) {
+    fun push(bytes: ByteArray, length: Int = bytes.size, timestampMs: Long = 0L) {
         val len = minOf(length, bytes.size)
         if (len <= 0) return
         if (queue.size >= maxChunks) {
             queue.removeFirst()
         }
-        queue.addLast(bytes.copyOf(len))
+        queue.addLast(TimestampedChunk(timestampMs, bytes.copyOf(len)))
     }
 
     @Synchronized
     fun drainAll(): List<ByteArray> {
         if (queue.isEmpty()) return emptyList()
-        val items = queue.toList()
+        val items = queue.map { it.bytes }
+        queue.clear()
+        return items
+    }
+
+    /** Drains chunks strictly newer than [afterTimestampMs] in chronological order and clears the buffer. */
+    @Synchronized
+    fun drainSince(afterTimestampMs: Long): List<ByteArray> {
+        if (queue.isEmpty()) return emptyList()
+        val items = queue.filter { it.timestampMs > afterTimestampMs }.map { it.bytes }
         queue.clear()
         return items
     }
@@ -50,7 +65,7 @@ internal class PreRollAudioBuffer(
             queue.clear()
             return emptyList()
         }
-        val items = if (queue.size <= count) queue.toList() else queue.toList().takeLast(count)
+        val items = (if (queue.size <= count) queue.toList() else queue.toList().takeLast(count)).map { it.bytes }
         queue.clear()
         return items
     }
@@ -59,7 +74,7 @@ internal class PreRollAudioBuffer(
     @Synchronized
     fun snapshotRecent(count: Int): List<ByteArray> {
         if (queue.isEmpty() || count <= 0) return emptyList()
-        return if (queue.size <= count) queue.toList() else queue.toList().takeLast(count)
+        return (if (queue.size <= count) queue.toList() else queue.toList().takeLast(count)).map { it.bytes }
     }
 
     @Synchronized

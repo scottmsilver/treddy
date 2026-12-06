@@ -24,6 +24,11 @@ class TrailingDebounce<T>(
             action(value)
         }
     }
+
+    fun cancel() {
+        job?.cancel()
+        job = null
+    }
 }
 
 /**

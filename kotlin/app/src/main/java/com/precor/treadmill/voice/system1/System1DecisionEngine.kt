@@ -66,12 +66,38 @@ object System1DecisionEngine {
         RegexOption.IGNORE_CASE,
     )
 
+    /**
+     * Defense-in-depth guard against advice/self-question phrasing ("do I need to go faster",
+     * "should I slow down", "is this incline too steep", "do you think I should pause") so
+     * conversational questions NEVER actuate the belt locally.
+     */
+    private val ADVICE_QUESTION_REGEX = Regex(
+        """^\s*(?:(?:hey\s+treddy|treddy|ok|okay|um|uh|so)\s+)*(?:do\s+i\s+(?:need|have|want)|should\s+i|could\s+i|would\s+i|am\s+i|is\s+(?:this|the|my)|do\s+you\s+think)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Safety override: explicit emergency stop phrasings ("please stop this is an emergency",
+     * "emergency stop right now", "stop it's an emergency") always trigger immediate STOP
+     * when not negated (and workout is active in hands-free mode or post-wake).
+     */
+    private val EMERGENCY_STOP_REGEX = Regex(
+        """\bemergency\s+stop\b|\bstop\b.*\bemergency\b|\bemergency\b.*\bstop\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
     internal fun isNegatedCommand(transcript: String): Boolean {
         val normalized = transcript
             .replace('\u2018', '\'')
             .replace('\u2019', '\'')
         return NEGATED_COMMAND_REGEX.containsMatchIn(normalized)
     }
+
+    internal fun isAdviceQuestion(transcript: String): Boolean =
+        ADVICE_QUESTION_REGEX.containsMatchIn(transcript)
+
+    internal fun isEmergencyStopPhrase(transcript: String): Boolean =
+        !isNegatedCommand(transcript) && EMERGENCY_STOP_REGEX.containsMatchIn(transcript)
 
     fun decide(
         transcript: String,
@@ -93,6 +119,24 @@ object System1DecisionEngine {
                 System1Decision.EscalateToSystem2("negated_command")
             } else {
                 System1Decision.Ignore("negated_command")
+            }
+        }
+
+        // 1c. Safety override: explicit emergency-stop phrasing executes STOP immediately when active.
+        if ((context.postWakeWord || context.isWorkoutActive) && isEmergencyStopPhrase(trimmed)) {
+            return System1Decision.ExecuteLocal(
+                intent = System1Intent.STOP,
+                slot = System1ParsedSlot.None,
+                confidence = prediction?.confidence?.takeIf { it.isFinite() } ?: 1.0f,
+            )
+        }
+
+        // 1d. Defense-in-depth: advice/self-questions must never actuate the belt locally.
+        if (isAdviceQuestion(trimmed)) {
+            return if (context.postWakeWord) {
+                System1Decision.EscalateToSystem2("advice_question")
+            } else {
+                System1Decision.Ignore("advice_question")
             }
         }
 

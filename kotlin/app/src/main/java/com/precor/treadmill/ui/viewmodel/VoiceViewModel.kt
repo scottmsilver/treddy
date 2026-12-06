@@ -84,6 +84,7 @@ class VoiceViewModel(
         TreadmillToolExecutor(
             api = api,
             onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
+            onStopTripped = { stopFence.trip() },
         )
     }
 
@@ -360,9 +361,13 @@ class VoiceViewModel(
         }
     }
 
-    /** Called when server WebSocket disconnects. Tears down any active Gemini connection. */
+    /** Called when server WebSocket disconnects. Tears down any active Gemini connection and clears stale telemetry. */
     fun onServerDisconnected() {
         serverConnected = false
+        _liveWorkoutContext.value = LiveWorkoutContext()
+        lastSpeed = -1
+        lastIncline = -1.0
+        currentStateContext = ""
         invalidateConfigCache()
         keepRunningMicForNextConnect = false
         wakeTriggeredConnecting = false
@@ -476,6 +481,7 @@ class VoiceViewModel(
                     null
                 },
                 onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
+                onStopTripped = { stopFence.trip() },
             )
             activeDirectExecutor = directExecutor
 
@@ -891,7 +897,12 @@ class VoiceViewModel(
                 return@synchronized false
             }
             if (audioCapture == null) {
-                audioCapture = AudioCapture()
+                audioCapture = AudioCapture().also { cap ->
+                    cap.onCaptureError = {
+                        wakeWordTapActive = false
+                        micActive = false
+                    }
+                }
             }
             val capture = audioCapture ?: return@synchronized false
             capture.updateCallback(null)
@@ -1003,6 +1014,23 @@ class VoiceViewModel(
             }
         }
         if (shouldStopMic) stopMicCapture()
+    }
+
+    /**
+     * Tears down any active Live voice session (`CONNECTING`, `LISTENING`, or `SPEAKING`)
+     * when the Activity leaves the foreground so zero live mic stream stays open in background.
+     */
+    fun onActivityPaused() {
+        var shouldStopMic = false
+        gate.runIfActive(activeSessionGeneration) {
+            if (_voiceState.value != VoiceState.IDLE || userActivated) {
+                endSessionLocked()
+                shouldStopMic = true
+            }
+        }
+        if (shouldStopMic) {
+            stopMicCapture()
+        }
     }
 
     fun interrupt() {

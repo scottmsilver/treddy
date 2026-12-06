@@ -1478,3 +1478,36 @@ class TestWallClockTiming:
 
         assert prog.completed is True
         assert prog.total_elapsed == 10
+
+    @pytest.mark.asyncio
+    async def test_skip_and_prev_while_paused_do_not_move_belt(self):
+        """P0 #4: skip() and prev() while paused must NOT invoke on_change (must keep belt stopped)."""
+        prog = ProgramState()
+        clock = FakeClock()
+        prog._clock = clock
+        prog.load(make_program([
+            {"name": "Warmup", "duration": 120, "speed": 3.0, "incline": 0.0},
+            {"name": "Sprint", "duration": 120, "speed": 6.0, "incline": 2.0},
+            {"name": "Cooldown", "duration": 120, "speed": 2.5, "incline": 0.0},
+        ]))
+        on_change = AsyncMock()
+        on_update = AsyncMock()
+
+        await prog.start(on_change, on_update)
+        try:
+            assert on_change.await_count == 1
+            await prog.toggle_pause()
+            assert prog.paused is True
+            on_change.reset_mock()
+
+            await prog.skip()
+            assert prog.current_interval == 1
+            assert prog.paused is True
+            assert on_change.await_count == 0, "skip() while paused must not command belt speed/incline"
+
+            await prog.prev()
+            assert prog.current_interval == 0
+            assert prog.paused is True
+            assert on_change.await_count == 0, "prev() while paused must not command belt speed/incline"
+        finally:
+            await prog.stop()

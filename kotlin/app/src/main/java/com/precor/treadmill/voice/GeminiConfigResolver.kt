@@ -18,7 +18,7 @@ enum class GeminiLiveAuthMode {
 
 object GeminiDefaults {
     const val LIVE_MODEL = "gemini-3.1-flash-live-preview"
-    const val CHAT_MODEL = "gemini-2.5-flash"
+    const val CHAT_MODEL = "gemini-3.5-flash-lite"
     const val VOICE = "Kore"
 }
 

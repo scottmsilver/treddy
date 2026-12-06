@@ -126,6 +126,49 @@ class WorkoutAutoNavTrackerTest {
     }
 
     @Test
+    fun skipExtendAndPrevDoNotBounceUserBrowsingLobbyBackToRunning() {
+        val tracker = WorkoutAutoNavTracker()
+        assertFalse(tracker.onSnapshot(snap(), Routes.RUNNING))
+        // Workout already running on Running screen, then user intentionally taps Home to browse Lobby
+        assertFalse(
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Hill Climb", programDuration = 1200.0, programElapsed = 299.0, sessionActive = true),
+                Routes.RUNNING,
+            ),
+        )
+        assertFalse(
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Hill Climb", programDuration = 1200.0, programElapsed = 300.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+        // extend_interval increases totalDuration while user browses Lobby -> must NOT bounce
+        assertFalse(
+            "extend_interval duration change must not bounce Lobby -> Running",
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Hill Climb", programDuration = 1260.0, programElapsed = 301.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+        // skip_interval shrinks totalDuration -> must NOT bounce
+        assertFalse(
+            "skip_interval duration change must not bounce Lobby -> Running",
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Hill Climb", programDuration = 1140.0, programElapsed = 302.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+        // prev_interval jumps elapsed backward to previous interval (302 -> 180) -> must NOT bounce
+        assertFalse(
+            "prev_interval elapsed rewind must not bounce Lobby -> Running",
+            tracker.onSnapshot(
+                snap(programRunning = true, programName = "Hill Climb", programDuration = 1140.0, programElapsed = 180.0, sessionActive = true),
+                Routes.LOBBY,
+            ),
+        )
+    }
+
+    @Test
     fun startingProgramWhileManualBeltWasAlreadyMovingFromLobbyNavigatesToRunning() {
         val tracker = WorkoutAutoNavTracker()
         assertFalse(tracker.onSnapshot(snap(), Routes.LOBBY))

@@ -80,10 +80,14 @@ object System1SlotParser {
                 System1SlotResult.Valid(System1ParsedSlot.SpeedDelta(-rounded))
             }
             System1Intent.SET_INCLINE -> {
-                if ("flat" in tokens || "level" in tokens) {
-                    return System1SlotResult.Valid(System1ParsedSlot.Incline(0.0))
+                val explicit = extractNumber(tokens)
+                if (explicit == null) {
+                    if ("flat" in tokens || "level" in tokens) {
+                        return System1SlotResult.Valid(System1ParsedSlot.Incline(0.0))
+                    }
+                    return System1SlotResult.MissingRequiredSlot
                 }
-                val value = extractNumber(tokens) ?: return System1SlotResult.MissingRequiredSlot
+                val value = explicit
                 if (value < MIN_INCLINE_PCT || value > MAX_INCLINE_PCT) {
                     return System1SlotResult.OutOfSafeRange("Incline $value is outside safe range (0 to 15 percent)")
                 }
@@ -170,11 +174,25 @@ object System1SlotParser {
     }
 
     /**
-     * Extracts the first spoken or numeric decimal/fraction value (e.g. `4.5`, `"four point five"`,
-     * `"three and a half"`, `"half"`, `"twenty five"`, `"minus two"`).
+     * Extracts the target spoken or numeric decimal/fraction value (e.g. `4.5`, `"four point five"`,
+     * `"three and a half"`, `"half"`, `"a half"`, `"twenty five"`, `"minus two"`).
+     *
+     * When a range phrasing `"from X to Y"` appears (e.g. `"set the speed from eight mph to four mph"`),
+     * prefers the destination target `Y` after `"to"` rather than the starting value `X`.
      */
     internal fun extractNumber(tokens: List<String>): Double? {
-        var i = 0
+        val fromIdx = tokens.indexOf("from")
+        if (fromIdx >= 0) {
+            val toIdx = tokens.drop(fromIdx + 1).indexOf("to").let { if (it >= 0) fromIdx + 1 + it else -1 }
+            if (toIdx >= 0 && toIdx + 1 < tokens.size) {
+                extractFirstNumber(tokens, startIndex = toIdx + 1)?.let { return it }
+            }
+        }
+        return extractFirstNumber(tokens, startIndex = 0)
+    }
+
+    private fun extractFirstNumber(tokens: List<String>, startIndex: Int): Double? {
+        var i = startIndex
         while (i < tokens.size) {
             val negative = tokens[i] == "minus" || tokens[i] == "negative"
             val startIdx = if (negative) i + 1 else i

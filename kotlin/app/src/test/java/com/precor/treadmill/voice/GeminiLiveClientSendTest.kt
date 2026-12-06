@@ -413,6 +413,58 @@ class GeminiLiveClientSendTest {
     }
 
     @Test
+    fun failedGenerateWorkout_abortsQueuedBareStartWorkoutInSameTurn() {
+        val events = CopyOnWriteArrayList<String>()
+        val stopFence = StopFence()
+        val api = fakeProgramApi(
+            onLoad = { events += "loadProgram" },
+            onStart = {
+                events += "startProgram"
+                testProgramMessage(running = true)
+            },
+            onStop = { events += "stopProgram" },
+        )
+        val executor = TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = {
+                events += "generate_fail"
+                throw java.io.IOException("AI coach request failed (HTTP 503)")
+            },
+        )
+        val harness = Harness(
+            functionBridge = FunctionBridge(
+                api = api,
+                directExecutor = executor,
+                preferDirect = true,
+                stopGenerationProvider = { stopFence.current() },
+            ),
+            stopFence = stopFence,
+        )
+        val connection = harness.connectAndReady()
+
+        // Queue generate_workout (fails) followed by bare start_workout({}) in the same turn
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"g1","name":"generate_workout","args":{"description":"hill run"}}]}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"g2","name":"start_workout","args":{}}]}}""",
+        )
+
+        assertTrue(harness.await { connection.socket.sentTexts.count { "\"toolResponse\"" in it } == 2 })
+        assertEquals(
+            "Bare start_workout must NOT start old loaded workout when preceding generate_workout failed",
+            listOf("generate_fail"),
+            events.toList(),
+        )
+        assertTrue(
+            "g2 start_workout must receive refusal referencing failed generate_workout",
+            connection.socket.sentTexts.any { "\"id\":\"g2\"" in it && "preceding generate_workout failed" in it },
+        )
+    }
+
+    @Test
     fun sharedStopFenceFromUiStop_invalidatesInFlightAndQueuedVoiceTools() {
         val events = CopyOnWriteArrayList<String>()
         val genGate = CompletableDeferred<Unit>()

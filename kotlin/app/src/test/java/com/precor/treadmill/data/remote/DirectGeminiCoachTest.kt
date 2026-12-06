@@ -663,16 +663,22 @@ class DirectGeminiCoachTest {
         val body25Pro = AppJson.parseToJsonElement(req25Pro.body.readUtf8()).jsonObject
         assertEquals("128", body25Pro["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingBudget"]!!.jsonPrimitive.content)
 
-        // 2. gemini-3-flash-preview -> thinkingLevel = "minimal"
-        geminiServer.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                """{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}"""
+        // 2. gemini-3-flash-preview & gemini-3.5-flash-lite (default CHAT_MODEL) -> thinkingLevel = "minimal"
+        assertEquals("gemini-3.5-flash-lite", com.precor.treadmill.voice.GeminiDefaults.CHAT_MODEL)
+        for (flashModel in listOf("gemini-3-flash-preview", "gemini-3.5-flash-lite")) {
+            geminiServer.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}"""
+                )
             )
-        )
-        geminiClient.extractIntent("AIzaValidKey123", "gemini-3-flash-preview", "Setting speed to 4")
-        val req3Flash = geminiServer.takeRequest()
-        val body3Flash = AppJson.parseToJsonElement(req3Flash.body.readUtf8()).jsonObject
-        assertEquals("minimal", body3Flash["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content)
+            geminiClient.extractIntent("AIzaValidKey123", flashModel, "Setting speed to 4")
+            val req3Flash = geminiServer.takeRequest()
+            val body3Flash = AppJson.parseToJsonElement(req3Flash.body.readUtf8()).jsonObject
+            assertEquals(
+                "minimal",
+                body3Flash["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content,
+            )
+        }
 
         // 3. gemini-3-pro-preview, gemini-4-*, and gemini-2.0-flash -> thinkingConfig omitted cleanly (no HTTP 400)
         for (model in listOf("gemini-3-pro-preview", "gemini-4-flash", "gemini-2.0-flash")) {
@@ -722,5 +728,33 @@ class DirectGeminiCoachTest {
         val pauseRes = executor.executeTyped("pause_program", emptyMap())
         assertFalse("Unverifiable program state must return succeeded=false: $pauseRes", pauseRes.succeeded)
         assertTrue("Must explain refusal: ${pauseRes.message}", "Unable to verify" in pauseRes.message)
+    }
+
+    @Test
+    fun `handlePause rejects TOCTOU toggle that returned paused=false and handleStop trips StopFence`() = runBlocking {
+        var stopTrips = 0
+        treadmillServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/api/program" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"type":"program","running":true,"paused":false,"completed":false,"current_interval":0,"interval_elapsed":10,"total_elapsed":10,"total_duration":300}""")
+                    // Simulate TOCTOU race: another surface paused first, so toggle POST resumed (paused=false)!
+                    "/api/program/pause" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"type":"program","running":true,"paused":false,"completed":false,"current_interval":0,"interval_elapsed":10,"total_elapsed":10,"total_duration":300}""")
+                    "/api/program/stop" -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val executor = TreadmillToolExecutor(
+            api = api,
+            onStopTripped = { stopTrips++ },
+        )
+        val pauseRes = executor.executeTyped("pause_program", emptyMap())
+        assertFalse("Toggle returning paused=false must report failure: $pauseRes", pauseRes.succeeded)
+
+        val stopRes = executor.executeTyped("stop_treadmill", emptyMap())
+        assertTrue(stopRes.succeeded)
+        assertEquals("handleStop must trip StopFence callback", 1, stopTrips)
     }
 }

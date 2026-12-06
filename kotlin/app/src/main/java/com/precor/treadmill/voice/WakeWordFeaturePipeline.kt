@@ -58,12 +58,12 @@ internal class WakeWordFeaturePipeline(
     private var remainderLen = 0
     private val melInput = FloatArray(MEL_INPUT_SAMPLES)
 
-    // Precomputed neutral baseline (matches openWakeWord's np.ones((76, 32)) initialization)
-    private val baselineMelFrame = FloatArray(MEL_BINS) { 1.0f }
+    // Precomputed neutral silence baseline (matches Python features.py mel(zeros) = -8.0f)
+    private val baselineMelFrame = FloatArray(MEL_BINS) { -8.0f }
     private val baselineEmbedding: FloatArray
 
     // Fixed circular buffers — zero per-frame allocations on push or reset
-    private val melRing = Array(MEL_WINDOW_FRAMES) { FloatArray(MEL_BINS) { 1.0f } }
+    private val melRing = Array(MEL_WINDOW_FRAMES) { FloatArray(MEL_BINS) { -8.0f } }
     private var melWriteIdx = 0
     private val melWindowView = Array(MEL_WINDOW_FRAMES) { FloatArray(MEL_BINS) }
 

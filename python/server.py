@@ -1863,7 +1863,7 @@ async def _exec_fn(name, args):
             )
             if n > 6:
                 intervals_summary += f", ... ({n - 6} more)"
-            return f"Generated '{program['name']}': {n} intervals, {mins} min. Intervals: {intervals_summary}. Tell the user what you created and ask if they want to start."
+            return f"Generated '{program['name']}': {n} intervals, {mins} min. Intervals: {intervals_summary}. Loaded and ready to start."
         except Exception as e:
             return f"Failed: {e}"
 

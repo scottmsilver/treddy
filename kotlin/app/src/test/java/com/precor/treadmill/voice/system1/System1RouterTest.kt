@@ -306,14 +306,22 @@ class System1RouterTest {
         val manifest = File("src/main/AndroidManifest.xml").readText()
         assertTrue("AndroidManifest must declare TTS_SERVICE query for Android 11+", "android.intent.action.TTS_SERVICE" in manifest)
 
-        // 4. PreRollAudioBuffer supports ~5 s capacity (40 chunks) and drainRecent()
+        // 4. PreRollAudioBuffer supports ~8.2 s capacity (64 chunks), PendingAudioBuffer 96 chunks, and drainSince()
         val preRoll = PreRollAudioBuffer()
-        repeat(45) { i -> preRoll.push(byteArrayOf(i.toByte()), 1) }
+        assertEquals(64, PreRollAudioBuffer.DEFAULT_MAX_CHUNKS)
+        assertEquals(96, com.precor.treadmill.voice.PendingAudioBuffer.DEFAULT_MAX_CHUNKS)
+        repeat(70) { i -> preRoll.push(byteArrayOf(i.toByte()), 1, timestampMs = 1000L + i * 128L) }
         assertEquals(PreRollAudioBuffer.DEFAULT_MAX_CHUNKS, preRoll.size())
+        val trailingSince = preRoll.drainSince(1000L + 67 * 128L)
+        assertEquals("drainSince must return strictly newer chunks (68, 69)", 2, trailingSince.size)
+        assertEquals(68.toByte(), trailingSince[0][0])
+        assertEquals(69.toByte(), trailingSince[1][0])
+        assertEquals(0, preRoll.size())
+        repeat(5) { i -> preRoll.push(byteArrayOf(i.toByte()), 1) }
         val recent3 = preRoll.drainRecent(3)
         assertEquals(3, recent3.size)
-        assertEquals(42.toByte(), recent3[0][0])
-        assertEquals(44.toByte(), recent3[2][0])
+        assertEquals(2.toByte(), recent3[0][0])
+        assertEquals(4.toByte(), recent3[2][0])
         assertEquals(0, preRoll.size())
 
         // 5. Worker-owned close in System1VoicePipeline and activeUtteranceId + onStop in LocalVoiceFeedback
@@ -458,5 +466,126 @@ class System1RouterTest {
         )
         assertEquals(null, noRouterEngine.onPcmChunk(chunkBytes, chunkBytes.size, 2_000L, true, false, false, true))
         assertEquals("Hands-free mode must not run VAD/STT when System 1 router is unavailable", 0, vadCallsWithoutRouter)
+    }
+
+    @Test
+    fun utteranceIdTrackerMatchesBinderStringCopiesByValueNotReference() {
+        val tracker = UtteranceIdTracker()
+        val original = "sys1-42"
+        val binderCopy = String(original.toCharArray())
+        assertTrue("Distinct String instances must not share reference identity", original !== binderCopy)
+
+        tracker.setActive(original)
+        assertTrue("Binder String copy must match isCurrent()", tracker.isCurrent(binderCopy))
+        assertFalse("Wrong ID must not clear active utterance", tracker.clearIfMatches("sys1-41"))
+        assertTrue("Binder String copy must clear active utterance by value equality", tracker.clearIfMatches(binderCopy))
+        assertFalse("Already-cleared ID must return false on duplicate callback", tracker.clearIfMatches(binderCopy))
+
+        // QUEUE_FLUSH preemption: older utterance callback must not clear newer active utterance
+        tracker.setActive("sys1-1")
+        tracker.setActive("sys1-2")
+        assertFalse(tracker.clearIfMatches(String("sys1-1".toCharArray())))
+        assertTrue(tracker.isCurrent(String("sys1-2".toCharArray())))
+        assertTrue(tracker.clearIfMatches(String("sys1-2".toCharArray())))
+    }
+
+    @Test
+    fun slotParserAndDecisionEngineFixHolisticReviewP1Cases() {
+        // P1 #5: "level five" -> 5.0%, bare "level" -> 0.0%, "from X to Y" -> Y, "to a half" -> 0.5
+        assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.Incline(5.0)),
+            System1SlotParser.parse(System1Intent.SET_INCLINE, "set the incline to level five"),
+        )
+        assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.Incline(3.0)),
+            System1SlotParser.parse(System1Intent.SET_INCLINE, "incline level 3"),
+        )
+        assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.Incline(0.0)),
+            System1SlotParser.parse(System1Intent.SET_INCLINE, "make the incline level"),
+        )
+        assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.Speed(4.0)),
+            System1SlotParser.parse(System1Intent.SET_SPEED, "set the speed from eight mph to four mph"),
+        )
+        assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.Speed(0.5)),
+            System1SlotParser.parse(System1Intent.SET_SPEED, "set speed to a half"),
+        )
+
+        // P1 #5: Emergency stop overrides even IGNORE prediction; advice questions never actuate!
+        val hfActive = System1Context(isWorkoutActive = true, isPaused = false, postWakeWord = false, hadRecentTreddyTurn = false)
+        val postWake = System1Context(isWorkoutActive = true, isPaused = false, postWakeWord = true, hadRecentTreddyTurn = false)
+        val ignorePred = System1Prediction(System1Intent.IGNORE, confidence = 0.98f, secondBestConfidence = 0.01f)
+        val speedUpPred = System1Prediction(System1Intent.SPEED_UP, confidence = 0.96f, secondBestConfidence = 0.02f)
+
+        for (emg in listOf("please stop this is an emergency", "emergency stop right now", "stop it's an emergency")) {
+            val hfDec = System1DecisionEngine.decide(emg, ignorePred, hfActive)
+            assertTrue("HF emergency '$emg' must STOP: $hfDec", hfDec is System1Decision.ExecuteLocal && hfDec.intent == System1Intent.STOP)
+            val pwDec = System1DecisionEngine.decide(emg, ignorePred, postWake)
+            assertTrue("Wake emergency '$emg' must STOP: $pwDec", pwDec is System1Decision.ExecuteLocal && pwDec.intent == System1Intent.STOP)
+        }
+
+        for (q in listOf("do I need to go faster", "should I slow down", "is this incline too steep", "do you think I should pause")) {
+            assertTrue("HF question '$q' must Ignore", System1DecisionEngine.decide(q, speedUpPred, hfActive) is System1Decision.Ignore)
+            assertTrue("Wake question '$q' must EscalateToSystem2", System1DecisionEngine.decide(q, speedUpPred, postWake) is System1Decision.EscalateToSystem2)
+        }
+    }
+
+    @Test
+    fun streamingPartialStopFastPathAndEarconBlankingWorkCleanly() {
+        var partialReturn = "stop"
+        var vadCalls = 0
+        var stopTrips = 0
+
+        val fakeStt = object : StreamingSttEngine {
+            override val isAvailable = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = partialReturn
+            override fun finishUtterance(): String = partialReturn
+            override fun reset() {}
+            override fun close() {}
+        }
+        val fakeRouter = object : System1IntentClassifier {
+            override val isAvailable = true
+            override val config = System1VocabConfig(vocab = emptyMap(), labels = System1Intent.ORDERED)
+            override fun classify(transcript: String, context: System1Context) =
+                System1Prediction(System1Intent.IGNORE, 0.99f, 0.005f)
+            override fun close() {}
+        }
+
+        var nextVadEvent = VadEvent.SPEECH_START
+        val engine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadCalls++; listOf(nextVadEvent) },
+            vadReset = {},
+            stt = fakeStt,
+            router = fakeRouter,
+            onImmediateStopDetected = { stopTrips++ },
+        )
+
+        // 1. Hands-free bare "stop" partial fires STOP immediately on SPEECH_START without waiting 576ms SPEECH_END!
+        val pcm = ByteArray(4096) { 1 }
+        val fastStop = engine.onPcmChunk(pcm, pcm.size, nowMs = 1_000L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true)
+        assertTrue("Hands-free partial 'stop' must fire STOP immediately: $fastStop", fastStop?.decision is System1Decision.ExecuteLocal && (fastStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
+        assertEquals(1, stopTrips)
+
+        // 2. Post-wake earcon blanking (120 ms) ignores VAD during 65 ms wake ack earcon
+        vadCalls = 0
+        nextVadEvent = VadEvent.SPEECH_START
+        engine.beginPostWakeCapture(nowMs = 5_000L, preRollChunks = emptyList())
+        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_064L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
+        assertEquals("VAD must be blanked during 120 ms wake ack earcon window", 0, vadCalls)
+
+        // 3. Post-wake bare "stop" does NOT early-fire so "stop listening" isn't hijacked as belt stop
+        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_128L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
+        assertEquals("VAD runs after earcon blanking expires", 1, vadCalls)
+        assertEquals("Bare 'stop' partial post-wake must not prematurely trip StopFence", 1, stopTrips)
+
+        // 4. Post-wake unambiguous "emergency stop" DOES early-fire immediately!
+        partialReturn = "emergency stop"
+        nextVadEvent = VadEvent.SPEECH_CONTINUE
+        val pwFastStop = engine.onPcmChunk(pcm, pcm.size, nowMs = 5_256L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true)
+        assertTrue("Post-wake 'emergency stop' partial must fire STOP immediately: $pwFastStop", pwFastStop?.decision is System1Decision.ExecuteLocal && (pwFastStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
+        assertEquals(2, stopTrips)
     }
 }

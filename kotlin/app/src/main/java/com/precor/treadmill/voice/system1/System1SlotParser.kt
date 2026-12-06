@@ -80,14 +80,26 @@ object System1SlotParser {
                 System1SlotResult.Valid(System1ParsedSlot.SpeedDelta(-rounded))
             }
             System1Intent.SET_INCLINE -> {
-                val explicit = extractNumber(tokens)
-                if (explicit == null) {
-                    if ("flat" in tokens || "level" in tokens) {
-                        return System1SlotResult.Valid(System1ParsedSlot.Incline(0.0))
+                // If phrasing is "from X to Y" (e.g. "from ten percent to flat" vs "from 10 to level 5"),
+                // evaluate the destination slice after "to" first so origin X never overrides "to flat".
+                val destSlice = extractDestinationSlice(tokens)
+                val value = if (destSlice != null) {
+                    val destNum = extractFirstNumber(destSlice, 0)
+                    when {
+                        destNum != null -> destNum
+                        "flat" in destSlice || "level" in destSlice -> 0.0
+                        else -> extractNumber(tokens) ?: return System1SlotResult.MissingRequiredSlot
                     }
-                    return System1SlotResult.MissingRequiredSlot
+                } else {
+                    val explicit = extractNumber(tokens)
+                    if (explicit == null) {
+                        if ("flat" in tokens || "level" in tokens) {
+                            return System1SlotResult.Valid(System1ParsedSlot.Incline(0.0))
+                        }
+                        return System1SlotResult.MissingRequiredSlot
+                    }
+                    explicit
                 }
-                val value = explicit
                 if (value < MIN_INCLINE_PCT || value > MAX_INCLINE_PCT) {
                     return System1SlotResult.OutOfSafeRange("Incline $value is outside safe range (0 to 15 percent)")
                 }
@@ -180,13 +192,19 @@ object System1SlotParser {
      * When a range phrasing `"from X to Y"` appears (e.g. `"set the speed from eight mph to four mph"`),
      * prefers the destination target `Y` after `"to"` rather than the starting value `X`.
      */
-    internal fun extractNumber(tokens: List<String>): Double? {
+    internal fun extractDestinationSlice(tokens: List<String>): List<String>? {
         val fromIdx = tokens.indexOf("from")
-        if (fromIdx >= 0) {
-            val toIdx = tokens.drop(fromIdx + 1).indexOf("to").let { if (it >= 0) fromIdx + 1 + it else -1 }
-            if (toIdx >= 0 && toIdx + 1 < tokens.size) {
-                extractFirstNumber(tokens, startIndex = toIdx + 1)?.let { return it }
-            }
+        if (fromIdx < 0) return null
+        val relTo = tokens.drop(fromIdx + 1).indexOf("to")
+        if (relTo < 0) return null
+        val toIdx = fromIdx + 1 + relTo
+        return if (toIdx + 1 < tokens.size) tokens.subList(toIdx + 1, tokens.size) else null
+    }
+
+    internal fun extractNumber(tokens: List<String>): Double? {
+        val destSlice = extractDestinationSlice(tokens)
+        if (destSlice != null) {
+            extractFirstNumber(destSlice, startIndex = 0)?.let { return it }
         }
         return extractFirstNumber(tokens, startIndex = 0)
     }

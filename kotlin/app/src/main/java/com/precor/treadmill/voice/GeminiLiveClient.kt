@@ -77,6 +77,12 @@ class GeminiLiveClient(
     private val stopFence: StopFence = StopFence(),
     /** Optional additional callback on voice emergency stop_treadmill. */
     private val onEmergencyStop: () -> Unit = {},
+    /**
+     * Originating StopFence epoch carried from System 1 -> Live escalation.
+     * Applies through the first turn so a Stop pressed during WS connect or first-turn inference
+     * refuses pre-stop motion tool calls; cleared after the first turn completes.
+     */
+    initialStopEpoch: Long? = null,
 ) {
     companion object {
         private const val TAG = "GeminiLive"
@@ -101,6 +107,8 @@ class GeminiLiveClient(
     private val turnToolCalls = mutableListOf<String>()
     @Volatile
     private var turnGenerateWorkoutFailed = false
+    @Volatile
+    private var firstTurnOriginStopEpoch: Long? = initialStopEpoch
 
     // Timing instrumentation
     private var lastAudioSentMs = 0L
@@ -543,6 +551,7 @@ class GeminiLiveClient(
                 turnTextParts.clear()
                 turnToolCalls.clear()
                 turnGenerateWorkoutFailed = false
+                firstTurnOriginStopEpoch = null
 
                 completeTurnAndTakePendingState()?.let { pending ->
                     debugLog("Sending deferred state update after turn complete")
@@ -685,7 +694,12 @@ class GeminiLiveClient(
         try {
             for (call in batch.calls) {
                 turnToolCalls.add(call.name)
-                if (!batch.isEmergencyStop && stopFence.isStale(batch.stopEpoch)) {
+                val originEpoch = firstTurnOriginStopEpoch
+                val supersededByStop = !batch.isEmergencyStop && (
+                    stopFence.isStale(batch.stopEpoch) ||
+                        (originEpoch != null && stopFence.isStale(originEpoch))
+                    )
+                if (supersededByStop) {
                     anyRefusedAsStale = true
                     debugLog("toolCall refused (superseded by stop): ${call.name} id=${call.id}")
                     sendToolResponse(
@@ -695,16 +709,17 @@ class GeminiLiveClient(
                     )
                     continue
                 }
-                val isBareStartWorkout = call.name == "start_workout" &&
-                    call.args["description"]?.jsonPrimitive?.contentOrNull?.trim().isNullOrEmpty()
-                if (isBareStartWorkout && turnGenerateWorkoutFailed) {
+                if (call.name == "start_workout" && turnGenerateWorkoutFailed) {
                     debugLog("toolCall refused (preceding generate_workout failed): ${call.name} id=${call.id}")
                     sendToolResponse(
                         call.name,
-                        "Refused: preceding generate_workout failed; will not start previously loaded workout.",
+                        "Refused: preceding generate_workout failed; will not start workout in the same turn.",
                         call.id,
                     )
                     continue
+                }
+                if (call.name == "pause_program" || call.name == "pause") {
+                    stopFence.trip()
                 }
                 debugLog("toolCall: ${call.name}(${call.args}) id=${call.id}")
                 val result = functionBridge.execute(call.name, call.args, batch.context)
@@ -722,7 +737,11 @@ class GeminiLiveClient(
             }
         }
         val fallback = batch.fallbackText
-        if (fallback != null && !anyRefusedAsStale && (batch.isEmergencyStop || !stopFence.isStale(batch.stopEpoch))) {
+        val originEpoch = firstTurnOriginStopEpoch
+        val originStale = originEpoch != null && stopFence.isStale(originEpoch)
+        if (fallback != null && !anyRefusedAsStale && !turnGenerateWorkoutFailed &&
+            (batch.isEmergencyStop || (!stopFence.isStale(batch.stopEpoch) && !originStale))
+        ) {
             debugLog("Fallback (post-toolCall): already_executed=$turnToolCalls")
             callbacks.onTextFallback(fallback, turnToolCalls.toList())
         }

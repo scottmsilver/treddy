@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
     private val pendingWakeDetector = AtomicReference<OnnxWakeWordDetector?>(null)
     private val pendingSystem1Pipeline = AtomicReference<System1VoicePipeline?>(null)
     private var wakeWordDetector: OnnxWakeWordDetector? = null
+    @Volatile
     private var system1Pipeline: System1VoicePipeline? = null
     private var localVoiceFeedback: LocalVoiceFeedback? = null
     private var wakeWordInitJob: Job? = null
@@ -76,6 +77,7 @@ class MainActivity : ComponentActivity() {
     private var pendingPostWakeLocalTts = false
     private var voiceInputEnabled = false
     private var voiceInputPreferenceLoaded = false
+    @Volatile
     private var wakeWordSensitivity = WakeWordSensitivity.DEFAULT
     private var wakeWordSensitivityLoaded = false
     private var handsFreeWorkoutCommands = true
@@ -165,6 +167,11 @@ class MainActivity : ComponentActivity() {
                 } else if (voiceInputEnabled && wakeWordForeground) {
                     wakeWordDetector?.reset()
                     wakeWordDetector?.setActive(true)
+                    if (wakeWordListening) {
+                        // Mic tap stayed alive for Hands-Free while Wake Word was OFF;
+                        // explicitly notify policy so cooldown/startup state arms cleanly.
+                        wakeWordActivationPolicy.onListeningStarted(SystemClock.elapsedRealtime())
+                    }
                     startWakeWordPrototype()
                 }
             }
@@ -227,6 +234,10 @@ class MainActivity : ComponentActivity() {
 
     private fun onLocalSpeechPlaybackChanged(speaking: Boolean) {
         lifecycleScope.launch {
+            // Guard against stale Binder onStart(true) delivered after stopSpeaking() already cleared active ID.
+            if (speaking && localVoiceFeedback?.isSpeakingNow != true) {
+                return@launch
+            }
             localTtsSpeaking = speaking
             if (speaking) {
                 localTtsRearmJob?.cancel()
@@ -486,6 +497,8 @@ class MainActivity : ComponentActivity() {
                         wakeWordRearmJob = null
                         localTtsRearmJob?.cancel()
                         localTtsRearmJob = null
+                        system1CommandJob?.cancel()
+                        system1CommandJob = null
                         // Cancel any playing local confirmation TTS immediately when user taps Live mic.
                         localVoiceFeedback?.stopSpeaking()
                         localTtsSpeaking = false
@@ -546,16 +559,21 @@ class MainActivity : ComponentActivity() {
                     when (val decision = result.decision) {
                         is System1Decision.ExecuteLocal -> {
                             Log.i(TAG, "SYS1_LOCAL intent=${decision.intent} conf=${"%.2f".format(decision.confidence)}")
-                            if (decision.intent == System1Intent.STOP) {
+                            if (decision.intent == System1Intent.STOP || decision.intent == System1Intent.PAUSE) {
                                 // Safety priority: trip StopFence + cancel any in-flight non-stop command
-                                // and dispatch STOP immediately without head-of-line blocking in collect.
+                                // and dispatch STOP/PAUSE immediately without head-of-line blocking.
+                                // Keep the HTTP call NonCancellable while keeping confirmation TTS cancellable
+                                // on pause/Live transition.
                                 stopFence.trip()
                                 system1CommandJob?.cancel()
-                                lifecycleScope.launch {
-                                    val spoken = voiceViewModel.executeLocalSystem1Command(
-                                        intent = System1Intent.STOP,
-                                        slot = decision.slot,
-                                    )
+                                system1CommandJob = lifecycleScope.launch {
+                                    val spoken = withContext(NonCancellable) {
+                                        voiceViewModel.executeLocalSystem1Command(
+                                            intent = decision.intent,
+                                            slot = decision.slot,
+                                        )
+                                    }
+                                    if (!isActive) return@launch
                                     val speaking = speakLocalConfirmation(spoken, result.postWakeWord)
                                     if (!speaking && result.postWakeWord) {
                                         rearmAfterLocalSystem1(detector)
@@ -567,13 +585,14 @@ class MainActivity : ComponentActivity() {
                                 if (result.postWakeWord) rearmAfterLocalSystem1(detector)
                                 return@collect
                             }
-                            // Launch non-stop HTTP dispatch off the collect loop so STOP can preempt immediately.
+                            // Launch non-stop HTTP dispatch off the collect loop so STOP/PAUSE can preempt immediately.
                             system1CommandJob = lifecycleScope.launch {
                                 val spoken = voiceViewModel.executeLocalSystem1Command(
                                     intent = decision.intent,
                                     slot = decision.slot,
                                     expectedStopGeneration = result.stopGeneration,
                                 )
+                                if (!isActive) return@launch
                                 val speaking = speakLocalConfirmation(spoken, result.postWakeWord)
                                 if (!speaking && result.postWakeWord) {
                                     rearmAfterLocalSystem1(detector)
@@ -623,6 +642,7 @@ class MainActivity : ComponentActivity() {
                             val utteranceChunks = result.utterancePcmChunks
                             val endedAtMs = result.endedAtMs
                             voiceViewModel.activateAfterWakeWord(
+                                initialStopGeneration = result.stopGeneration,
                                 drainPreRollBase64 = {
                                     val trailingSinceEndpoint = preRollBuffer.drainSince(endedAtMs)
                                     (utteranceChunks + trailingSinceEndpoint).map { pcm ->
@@ -642,6 +662,7 @@ class MainActivity : ComponentActivity() {
 
     private fun speakLocalConfirmation(phrase: String, postWakeWord: Boolean): Boolean {
         if (phrase.isEmpty()) return false
+        if (!wakeWordForeground || voiceViewModel.voiceState.value != VoiceState.IDLE) return false
         val speaking = localVoiceFeedback?.speakConfirmation(phrase) == true
         if (speaking && postWakeWord) {
             pendingPostWakeLocalTts = true
@@ -675,7 +696,14 @@ class MainActivity : ComponentActivity() {
             system1Pipeline?.setActive(true)
             syncSystem1RuntimeContext()
             wakeWordActivationPolicy.onListeningStarted(SystemClock.elapsedRealtime())
-            val attached = voiceViewModel.attachWakeWordTap { pcmBytes, len ->
+            val attached = voiceViewModel.attachWakeWordTap(
+                onDeadAudioCapture = {
+                    lifecycleScope.launch {
+                        wakeWordListening = false
+                        wakeWordActivationPolicy.onListeningStopped()
+                    }
+                },
+            ) { pcmBytes, len ->
                 val nowMs = SystemClock.elapsedRealtime()
                 preRollBuffer.push(pcmBytes, len, nowMs)
                 if (wakeWordSensitivity.isEnabled) {

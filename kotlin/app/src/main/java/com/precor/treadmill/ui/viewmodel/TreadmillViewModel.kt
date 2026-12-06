@@ -675,16 +675,28 @@ class TreadmillViewModel(
     }
 
     fun pauseProgram() {
-        // RunningScreen's red Stop button pauses/stops the belt — trip shared StopFence and
-        // cancel any queued debounced slider POST so nothing restarts the belt behind it.
-        tripStopAndCancelDebounces()
-        viewModelScope.launch {
-            pauseGuard.tryExecuteSuspend {
+        val currentlyPaused = _program.value.paused
+        if (!currentlyPaused) {
+            // RunningScreen's red Stop button pauses/stops a moving belt: NEVER throttle
+            // behind a recent Resume guard, and immediately trip StopFence + cancel debounces.
+            tripStopAndCancelDebounces()
+            viewModelScope.launch {
                 runCatching { api.pauseProgram() }
                     .onFailure {
                         Log.e(TAG, "Failed to pause program", it)
                         _toast.tryEmit("Failed to pause program")
                     }
+            }
+        } else {
+            // Resuming from paused stays debounced against accidental double-taps.
+            viewModelScope.launch {
+                pauseGuard.tryExecuteSuspend {
+                    runCatching { api.pauseProgram() }
+                        .onFailure {
+                            Log.e(TAG, "Failed to resume program", it)
+                            _toast.tryEmit("Failed to resume program")
+                        }
+                }
             }
         }
     }

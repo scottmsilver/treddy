@@ -166,6 +166,20 @@ class WorkoutAutoNavTrackerTest {
                 Routes.LOBBY,
             ),
         )
+        // P1 #7: prev_interval rewinding from interval 1 back to interval 0 (elapsed=0.0) must NOT bounce!
+        assertFalse(
+            tracker.onSnapshot(
+                WorkoutAutoNavSnapshot(true, false, "Hill Climb", 1140.0, 185.0, true, currentInterval = 1),
+                Routes.LOBBY,
+            ),
+        )
+        assertFalse(
+            "prev_interval rewind from interval 1 -> 0 (elapsed=0.0) must not bounce Lobby -> Running",
+            tracker.onSnapshot(
+                WorkoutAutoNavSnapshot(true, false, "Hill Climb", 1140.0, 0.0, true, currentInterval = 0),
+                Routes.LOBBY,
+            ),
+        )
     }
 
     @Test

@@ -1436,8 +1436,25 @@ async def api_reset():
 
 
 @app.post("/api/program/pause")
-async def api_pause_program():
-    await _apply_pause_toggle()
+async def api_pause_program(request: Request):
+    action = None
+    try:
+        raw = await request.body()
+        if raw:
+            body = json.loads(raw)
+            if isinstance(body, dict) and isinstance(body.get("action"), str):
+                action = body["action"].strip().lower()
+    except Exception:
+        action = None
+
+    if action == "pause":
+        if sess.prog.running and not sess.prog.paused:
+            await _apply_pause_toggle()
+    elif action == "resume":
+        if sess.prog.running and sess.prog.paused:
+            await _apply_pause_toggle()
+    else:
+        await _apply_pause_toggle()
     return sess.prog.to_dict()
 
 
@@ -1883,10 +1900,12 @@ async def _exec_fn(name, args):
         return "Treadmill stopped"
 
     elif name == "pause_program":
-        if sess.prog.running:
-            result = await _apply_pause_toggle()
-            return f"Program {result}"
-        return "No program running"
+        if not sess.prog.running:
+            return "No program running"
+        if sess.prog.paused:
+            return "Program already paused"
+        result = await _apply_pause_toggle()
+        return f"Program {result}"
 
     elif name == "resume_program":
         if sess.prog.paused:

@@ -2298,3 +2298,38 @@ class TestProgramDurationValidation:
         })
         assert resp.status_code == 200
         assert resp.json()["ok"] is False, "negative-duration program was accepted"
+
+    def test_pause_tool_and_action_pause_never_resume_paused_belt(self, test_app):
+        """P0 #3: repeated pause_program tool or action='pause' must stay paused, never resume."""
+        client, server, _ = test_app
+        server.sess.prog.load({
+            "name": "Pause Guard Test",
+            "intervals": [{"name": "Run", "duration": 120, "speed": 5.0, "incline": 1.0}],
+        })
+        server.sess.prog.running = True
+        server.sess.prog._on_update = AsyncMock()
+        try:
+            r1 = client.post("/api/program/pause", json={"action": "pause"})
+            assert r1.status_code == 200
+            assert r1.json()["paused"] is True
+
+            # Calling action="pause" again must remain paused (idempotent, never resume)
+            r2 = client.post("/api/program/pause", json={"action": "pause"})
+            assert r2.status_code == 200
+            assert r2.json()["paused"] is True
+
+            # Calling voice tool pause_program while already paused must NOT resume
+            r3 = client.post("/api/tool", json={"name": "pause_program", "args": {}})
+            assert r3.status_code == 200
+            assert "already paused" in r3.json()["result"].lower()
+            assert server.sess.prog.paused is True
+
+            # Explicit action="resume" resumes cleanly, and second action="resume" stays running
+            r4 = client.post("/api/program/pause", json={"action": "resume"})
+            assert r4.status_code == 200
+            assert r4.json()["paused"] is False
+            r5 = client.post("/api/program/pause", json={"action": "resume"})
+            assert r5.status_code == 200
+            assert r5.json()["paused"] is False
+        finally:
+            client.post("/api/program/stop")

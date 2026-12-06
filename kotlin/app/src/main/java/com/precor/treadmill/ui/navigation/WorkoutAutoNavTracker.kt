@@ -7,6 +7,7 @@ internal data class WorkoutAutoNavSnapshot(
     val programDuration: Double,
     val programElapsed: Double,
     val sessionActive: Boolean,
+    val currentInterval: Int = 0,
 )
 
 /**
@@ -31,7 +32,7 @@ internal class WorkoutAutoNavTracker {
             snapshot.programRunning && !snapshot.programPaused
         val newOrRestartedProgram = snapshot.programRunning && prev.programRunning && (
             snapshot.programName != prev.programName ||
-                (snapshot.programElapsed <= 2.0 && prev.programElapsed > 5.0)
+                (snapshot.programElapsed <= 2.0 && prev.programElapsed > 5.0 && snapshot.currentInterval >= prev.currentInterval)
             )
 
         return currentRoute == Routes.LOBBY &&

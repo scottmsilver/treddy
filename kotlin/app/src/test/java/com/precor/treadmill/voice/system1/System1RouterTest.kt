@@ -505,6 +505,18 @@ class System1RouterTest {
             System1SlotParser.parse(System1Intent.SET_INCLINE, "make the incline level"),
         )
         assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.Incline(0.0)),
+            System1SlotParser.parse(System1Intent.SET_INCLINE, "set incline from ten percent to flat"),
+        )
+        assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.Incline(0.0)),
+            System1SlotParser.parse(System1Intent.SET_INCLINE, "set incline from ten percent to level"),
+        )
+        assertEquals(
+            System1SlotResult.Valid(System1ParsedSlot.Incline(5.0)),
+            System1SlotParser.parse(System1Intent.SET_INCLINE, "set incline from ten percent to level five"),
+        )
+        assertEquals(
             System1SlotResult.Valid(System1ParsedSlot.Speed(4.0)),
             System1SlotParser.parse(System1Intent.SET_SPEED, "set the speed from eight mph to four mph"),
         )
@@ -513,11 +525,13 @@ class System1RouterTest {
             System1SlotParser.parse(System1Intent.SET_SPEED, "set speed to a half"),
         )
 
-        // P1 #5: Emergency stop overrides even IGNORE prediction; advice questions never actuate!
+        // P1 #4/#5: Emergency stop overrides even IGNORE prediction, EXCEPT questions/negations;
+        // advice questions never actuate while read-only STATUS_QUERY still succeeds!
         val hfActive = System1Context(isWorkoutActive = true, isPaused = false, postWakeWord = false, hadRecentTreddyTurn = false)
         val postWake = System1Context(isWorkoutActive = true, isPaused = false, postWakeWord = true, hadRecentTreddyTurn = false)
         val ignorePred = System1Prediction(System1Intent.IGNORE, confidence = 0.98f, secondBestConfidence = 0.01f)
         val speedUpPred = System1Prediction(System1Intent.SPEED_UP, confidence = 0.96f, secondBestConfidence = 0.02f)
+        val statusPred = System1Prediction(System1Intent.STATUS_QUERY, confidence = 0.95f, secondBestConfidence = 0.01f)
 
         for (emg in listOf("please stop this is an emergency", "emergency stop right now", "stop it's an emergency")) {
             val hfDec = System1DecisionEngine.decide(emg, ignorePred, hfActive)
@@ -525,6 +539,17 @@ class System1RouterTest {
             val pwDec = System1DecisionEngine.decide(emg, ignorePred, postWake)
             assertTrue("Wake emergency '$emg' must STOP: $pwDec", pwDec is System1Decision.ExecuteLocal && pwDec.intent == System1Intent.STOP)
         }
+
+        // Interrogative & negated emergency-stop phrases must NEVER actuate STOP (even if model misclassifies as STOP!)
+        val stopPred = System1Prediction(System1Intent.STOP, confidence = 0.96f, secondBestConfidence = 0.02f)
+        assertTrue(System1DecisionEngine.decide("Where is the emergency stop button?", ignorePred, hfActive) is System1Decision.Ignore)
+        assertTrue(System1DecisionEngine.decide("Should I use the emergency stop?", stopPred, postWake) is System1Decision.EscalateToSystem2)
+        assertTrue(System1DecisionEngine.decide("Should I use the emergency stop?", stopPred, hfActive) is System1Decision.Ignore)
+        assertTrue(System1DecisionEngine.decide("Don't emergency stop", stopPred, hfActive) is System1Decision.Ignore)
+        assertTrue(System1DecisionEngine.decide("Don't emergency stop", stopPred, postWake) is System1Decision.EscalateToSystem2)
+
+        // Read-only STATUS_QUERY ("is my current speed four") must NOT be blocked by advice-question guard
+        assertTrue(System1DecisionEngine.decide("is my current speed four", statusPred, postWake) is System1Decision.SpeakStatus)
 
         for (q in listOf("do I need to go faster", "should I slow down", "is this incline too steep", "do you think I should pause")) {
             assertTrue("HF question '$q' must Ignore", System1DecisionEngine.decide(q, speedUpPred, hfActive) is System1Decision.Ignore)
@@ -563,25 +588,38 @@ class System1RouterTest {
             onImmediateStopDetected = { stopTrips++ },
         )
 
-        // 1. Hands-free bare "stop" partial fires STOP immediately on SPEECH_START without waiting 576ms SPEECH_END!
+        // 1. P0 #1: Hands-free bare "stop" partial ("stop" -> "stop listening" / "stop the music")
+        //    must NOT early-fire STOP mid-sentence; it waits for endpoint and obeys chatter guard!
         val pcm = ByteArray(4096) { 1 }
-        val fastStop = engine.onPcmChunk(pcm, pcm.size, nowMs = 1_000L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true)
-        assertTrue("Hands-free partial 'stop' must fire STOP immediately: $fastStop", fastStop?.decision is System1Decision.ExecuteLocal && (fastStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
+        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 1_000L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
+        assertEquals("Bare partial 'stop' must not trip StopFence mid-sentence", 0, stopTrips)
+        partialReturn = "stop the music"
+        nextVadEvent = VadEvent.SPEECH_END
+        val chatter = engine.onPcmChunk(pcm, pcm.size, nowMs = 1_256L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true)
+        assertTrue("'stop the music' must route to Ignore (not STOP): $chatter", chatter?.decision is System1Decision.Ignore)
+        assertEquals(0, stopTrips)
+
+        // 2. Unmistakable multi-word "stop the treadmill" DOES early-fire immediately (< 150 ms)!
+        partialReturn = "stop the treadmill"
+        nextVadEvent = VadEvent.SPEECH_START
+        val fastStop = engine.onPcmChunk(pcm, pcm.size, nowMs = 2_000L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true)
+        assertTrue("Hands-free partial 'stop the treadmill' must fire STOP immediately: $fastStop", fastStop?.decision is System1Decision.ExecuteLocal && (fastStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
         assertEquals(1, stopTrips)
 
-        // 2. Post-wake earcon blanking (120 ms) ignores VAD during 65 ms wake ack earcon
+        // 3. Post-wake earcon blanking (120 ms) ignores VAD during 65 ms wake ack earcon
         vadCalls = 0
+        partialReturn = "stop"
         nextVadEvent = VadEvent.SPEECH_START
         engine.beginPostWakeCapture(nowMs = 5_000L, preRollChunks = emptyList())
         assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_064L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
         assertEquals("VAD must be blanked during 120 ms wake ack earcon window", 0, vadCalls)
 
-        // 3. Post-wake bare "stop" does NOT early-fire so "stop listening" isn't hijacked as belt stop
+        // 4. Post-wake bare "stop" does NOT early-fire so "stop listening" isn't hijacked as belt stop
         assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_128L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
         assertEquals("VAD runs after earcon blanking expires", 1, vadCalls)
         assertEquals("Bare 'stop' partial post-wake must not prematurely trip StopFence", 1, stopTrips)
 
-        // 4. Post-wake unambiguous "emergency stop" DOES early-fire immediately!
+        // 5. Post-wake unambiguous "emergency stop" DOES early-fire immediately!
         partialReturn = "emergency stop"
         nextVadEvent = VadEvent.SPEECH_CONTINUE
         val pwFastStop = engine.onPcmChunk(pcm, pcm.size, nowMs = 5_256L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true)

@@ -38,6 +38,8 @@ internal class UtteranceIdTracker {
         return cur != null && cur == utteranceId && active.compareAndSet(cur, null)
     }
 
+    fun hasActive(): Boolean = active.get() != null
+
     fun clearAny(): Boolean = active.getAndSet(null) != null
 }
 
@@ -66,6 +68,9 @@ class LocalVoiceFeedback(
     private val activeUtteranceId = UtteranceIdTracker()
     private var tts: TextToSpeech? = null
     private var toneGenerator: ToneGenerator? = null
+
+    /** True while an active utterance is still tracked (guards against stale Binder onStart callbacks). */
+    val isSpeakingNow: Boolean get() = !closed.get() && activeUtteranceId.hasActive()
 
     init {
         toneGenerator = runCatching {

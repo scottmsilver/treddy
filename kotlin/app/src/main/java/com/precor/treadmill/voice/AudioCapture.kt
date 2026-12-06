@@ -225,15 +225,17 @@ class AudioCapture(
                         if (callbackFailed) break
                     } else if (bytesRead < 0) {
                         Log.w(TAG, "AudioRecord.read() failed with error=$bytesRead; stopping dead capture")
-                        isRecording = false
                         isSpeaking = false
-                        runCatching { record.stop() }
-                        runCatching { record.release() }
-                        if (audioRecord === record) {
-                            audioRecord = null
+                        synchronized(dispatchLock) {
+                            runCatching { record.stop() }
+                            runCatching { record.release() }
+                            if (audioRecord === record) {
+                                audioRecord = null
+                            }
+                            runCatching { echoCanceler?.release() }
+                            echoCanceler = null
+                            isRecording = false
                         }
-                        runCatching { echoCanceler?.release() }
-                        echoCanceler = null
                         onCaptureError?.invoke(bytesRead)
                         break
                     }

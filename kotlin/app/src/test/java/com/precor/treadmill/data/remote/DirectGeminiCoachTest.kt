@@ -752,9 +752,10 @@ class DirectGeminiCoachTest {
         )
         val pauseRes = executor.executeTyped("pause_program", emptyMap())
         assertFalse("Toggle returning paused=false must report failure: $pauseRes", pauseRes.succeeded)
+        assertEquals("handlePause must trip StopFence callback", 1, stopTrips)
 
         val stopRes = executor.executeTyped("stop_treadmill", emptyMap())
         assertTrue(stopRes.succeeded)
-        assertEquals("handleStop must trip StopFence callback", 1, stopTrips)
+        assertEquals("handleStop must also trip StopFence callback", 2, stopTrips)
     }
 }

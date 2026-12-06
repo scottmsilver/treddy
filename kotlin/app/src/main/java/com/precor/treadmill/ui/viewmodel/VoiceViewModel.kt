@@ -79,6 +79,8 @@ class VoiceViewModel(
 
     @Volatile
     private var lastTreddyTurnMs: Long = 0L
+    @Volatile
+    private var pendingInitialStopEpoch: Long? = null
 
     private val localSystem1Executor by lazy {
         TreadmillToolExecutor(
@@ -212,14 +214,13 @@ class VoiceViewModel(
 
     /** Immediately dismisses an active Gemini voice session (e.g. "stop listening" / "never mind"). */
     fun dismissVoiceSession() {
-        var shouldStopMic = false
+        var endedGen: Long? = null
         gate.runIfActive(activeSessionGeneration) {
             if (_voiceState.value != VoiceState.IDLE) {
-                endSessionLocked()
-                shouldStopMic = true
+                endedGen = endSessionLocked()
             }
         }
-        if (shouldStopMic) stopMicCapture()
+        endedGen?.let(::finishSessionEndedOutsideGate)
     }
 
     /**
@@ -440,14 +441,13 @@ class VoiceViewModel(
             resolvedConfig = resolved
             if (resolved == null) {
                 Log.w(TAG, "No Gemini credential from server or local settings — ending voice session")
-                var shouldStopMic = false
+                var endedGen: Long? = null
                 var showUnavailableToast = false
                 gate.runIfActive(generation) {
                     showUnavailableToast = userActivated
-                    endSessionLocked()
-                    shouldStopMic = true
+                    endedGen = endSessionLocked()
                 }
-                if (shouldStopMic) stopMicCapture()
+                endedGen?.let(::finishSessionEndedOutsideGate)
                 if (showUnavailableToast) {
                     _toast.tryEmit("Voice unavailable — check AI Coach API key")
                 }
@@ -485,6 +485,8 @@ class VoiceViewModel(
             )
             activeDirectExecutor = directExecutor
 
+            val originStopEpoch = pendingInitialStopEpoch
+            pendingInitialStopEpoch = null
             val client = GeminiLiveClient(
                 apiKey = resolved.credential,
                 model = resolved.liveModel,
@@ -506,6 +508,7 @@ class VoiceViewModel(
                 serverSmartass = resolved.smartassAddendum,
                 authMode = resolved.authMode,
                 stopFence = stopFence,
+                initialStopEpoch = originStopEpoch,
             )
             gate.runIfActive(generation) {
                 if (!userActivated) return@runIfActive
@@ -529,7 +532,7 @@ class VoiceViewModel(
         generation: Long,
     ) = object : GeminiLiveCallbacks {
         override fun onStateChange(state: ClientState) {
-            var shouldStopMic = false
+            var endedGen: Long? = null
             var showLostToast = false
             var shouldStartMic = false
             gate.runIfActive(generation) {
@@ -537,8 +540,7 @@ class VoiceViewModel(
                     ClientState.CONNECTED -> {
                         Log.d(TAG, "Gemini Live connection ready")
                         if (!userActivated) {
-                            endSessionLocked()
-                            shouldStopMic = true
+                            endedGen = endSessionLocked()
                             return@runIfActive
                         }
                         if (_voiceState.value == VoiceState.CONNECTING) {
@@ -564,13 +566,12 @@ class VoiceViewModel(
                     ClientState.DISCONNECTED, ClientState.ERROR -> {
                         Log.d(TAG, "Gemini Live connection closed: $state")
                         showLostToast = userActivated && state == ClientState.ERROR
-                        endSessionLocked()
-                        shouldStopMic = true
+                        endedGen = endSessionLocked()
                     }
                     ClientState.CONNECTING -> {}
                 }
             }
-            if (shouldStopMic) stopMicCapture()
+            endedGen?.let(::finishSessionEndedOutsideGate)
             if (shouldStartMic) startMicCapture(generation)
             if (showLostToast) {
                 _toast.tryEmit("Voice connection lost — try again")
@@ -725,6 +726,7 @@ class VoiceViewModel(
             while (gate.isActive(generation) && userActivated) {
                 delay(WATCHDOG_POLL_MS)
                 var triggeredAction = WatchdogAction.NONE
+                var endedGen: Long? = null
                 gate.runIfActive(generation) {
                     if (!userActivated) return@runIfActive
                     val state = _voiceState.value
@@ -740,13 +742,10 @@ class VoiceViewModel(
                     )
                     if (triggeredAction != WatchdogAction.NONE) {
                         Log.w(TAG, "Voice watchdog triggered: $triggeredAction (state=$state)")
-                        endSessionLocked()
+                        endedGen = endSessionLocked()
                     }
                 }
-                if (triggeredAction != WatchdogAction.NONE) {
-                    // Stop AudioCapture OUTSIDE gate's monitor to avoid lock inversion.
-                    stopMicCapture()
-                }
+                endedGen?.let(::finishSessionEndedOutsideGate)
                 if (triggeredAction == WatchdogAction.TIMEOUT_TOAST) {
                     _toast.tryEmit("Voice timed out — try again")
                     return@launch
@@ -873,7 +872,7 @@ class VoiceViewModel(
     private fun executeToggleFollowUp(followUp: ToggleFollowUp, generation: Long) {
         when (followUp) {
             ToggleFollowUp.NONE -> {}
-            ToggleFollowUp.STOP_MIC -> stopMicCapture()
+            ToggleFollowUp.STOP_MIC -> finishSessionEndedOutsideGate(activeSessionGeneration)
             ToggleFollowUp.START_HOT_MIC -> startMicCapture(generation)
             ToggleFollowUp.CONNECT_PROMPT_ONLY -> connectBackground()
             ToggleFollowUp.CONNECT_AND_START_MIC -> {
@@ -890,21 +889,24 @@ class VoiceViewModel(
      * Attaches the native ONNX wake-word raw PCM tap to the single shared [AudioCapture]
      * (VOICE_COMMUNICATION + AcousticEchoCanceler) while [VoiceState.IDLE].
      */
-    fun attachWakeWordTap(onRawPcm: (ByteArray, Int) -> Unit): Boolean {
+    fun attachWakeWordTap(
+        onDeadAudioCapture: (() -> Unit)? = null,
+        onRawPcm: (ByteArray, Int) -> Unit,
+    ): Boolean {
         if (!voiceInputEnabled || userActivated || _voiceState.value != VoiceState.IDLE) return false
         return synchronized(audioLock) {
             if (!voiceInputEnabled || userActivated || _voiceState.value != VoiceState.IDLE) {
                 return@synchronized false
             }
             if (audioCapture == null) {
-                audioCapture = AudioCapture().also { cap ->
-                    cap.onCaptureError = {
-                        wakeWordTapActive = false
-                        micActive = false
-                    }
-                }
+                audioCapture = AudioCapture()
             }
             val capture = audioCapture ?: return@synchronized false
+            capture.onCaptureError = {
+                wakeWordTapActive = false
+                micActive = false
+                onDeadAudioCapture?.invoke()
+            }
             capture.updateCallback(null)
             capture.setRawPcmCallback(onRawPcm)
             val started = capture.isCapturing || capture.start()
@@ -945,7 +947,7 @@ class VoiceViewModel(
      * tracking, opens the fresh on-demand Gemini Live WebSocket using cached static config,
      * and attaches the Gemini audio sink on the live stream.
      */
-    fun activateAfterWakeWord(drainPreRollBase64: () -> List<String> = { emptyList() }) {
+    fun activateAfterWakeWord(drainPreRollBase64: () -> List<String> = { emptyList() }, initialStopGeneration: Long? = null) {
         if (!voiceInputEnabled) return
         if (!gate.isActive(activeSessionGeneration)) {
             activeSessionGeneration = gate.beginSession()
@@ -957,6 +959,7 @@ class VoiceViewModel(
             userActivated = true
             lastSessionPlayedTts = false
             wakeTriggeredConnecting = true
+            pendingInitialStopEpoch = initialStopGeneration
             pendingPrompt = null
             pendingAudioBuffer.clear()
             keepRunningMicForNextConnect = true
@@ -1006,14 +1009,13 @@ class VoiceViewModel(
 
     /** Cancels an in-flight wake-word session if the activity pauses before Gemini finishes connecting. */
     fun cancelPendingWakeHandoff() {
-        var shouldStopMic = false
+        var endedGen: Long? = null
         gate.runIfActive(activeSessionGeneration) {
             if (wakeTriggeredConnecting && _voiceState.value == VoiceState.CONNECTING) {
-                endSessionLocked()
-                shouldStopMic = true
+                endedGen = endSessionLocked()
             }
         }
-        if (shouldStopMic) stopMicCapture()
+        endedGen?.let(::finishSessionEndedOutsideGate)
     }
 
     /**
@@ -1021,16 +1023,13 @@ class VoiceViewModel(
      * when the Activity leaves the foreground so zero live mic stream stays open in background.
      */
     fun onActivityPaused() {
-        var shouldStopMic = false
+        var endedGen: Long? = null
         gate.runIfActive(activeSessionGeneration) {
             if (_voiceState.value != VoiceState.IDLE || userActivated) {
-                endSessionLocked()
-                shouldStopMic = true
+                endedGen = endSessionLocked()
             }
         }
-        if (shouldStopMic) {
-            stopMicCapture()
-        }
+        endedGen?.let(::finishSessionEndedOutsideGate)
     }
 
     fun interrupt() {
@@ -1090,10 +1089,11 @@ class VoiceViewModel(
         }
         if (!started) {
             Log.e(TAG, "Failed to start mic capture — check RECORD_AUDIO permission")
+            var endedGen: Long? = null
             gate.runIfActive(sessionGeneration) {
-                endSessionLocked()
+                endedGen = endSessionLocked()
             }
-            stopMicCapture()
+            endedGen?.let(::finishSessionEndedOutsideGate) ?: stopMicCapture()
         }
     }
 
@@ -1118,9 +1118,11 @@ class VoiceViewModel(
      * Ends an active session inside [gate]'s monitor: cancels in-flight jobs,
      * advances [activeSessionGeneration] so late callbacks / fallbackJob cannot
      * act on stale state, and clears connection state WITHOUT calling
-     * [stopMicCapture] (callers stop the capture thread outside [gate]'s lock).
+     * [stopMicCapture] or emitting `VoiceState.IDLE` (callers invoke
+     * [finishSessionEndedOutsideGate] after releasing [gate] to prevent AB/BA lock
+     * inversion with `Main.immediate` collectors -> `audioLock` -> `dispatchLock`!).
      */
-    private fun endSessionLocked() {
+    private fun endSessionLocked(): Long {
         connectJob?.cancel()
         connectJob = null
         wakeTriggeredConnecting = false
@@ -1128,13 +1130,16 @@ class VoiceViewModel(
         reconnectJob = null
         fallbackJob?.cancel()
         fallbackJob = null
-        activeSessionGeneration = gate.beginSession()
+        val idleGeneration = gate.beginSession()
+        activeSessionGeneration = idleGeneration
         teardownStateLocked()
+        return idleGeneration
     }
 
     private fun teardownStateLocked() {
         keepRunningMicForNextConnect = false
         wakeTriggeredConnecting = false
+        pendingInitialStopEpoch = null
         watchdogJob?.cancel()
         watchdogJob = null
         watchdog.reset()
@@ -1147,7 +1152,6 @@ class VoiceViewModel(
         audioPlayer?.flush()
         userActivated = false   // precor-9_3x-hmo: teardown also means deactivated
         pendingPrompt = null
-        _voiceState.value = VoiceState.IDLE
     }
 
     /** Full teardown called outside [gate]'s monitor (e.g. voice disable / server disconnect). */
@@ -1155,6 +1159,7 @@ class VoiceViewModel(
         Log.d(TAG, "teardownConnection()")
         teardownStateLocked()
         stopMicCapture()
+        _voiceState.value = VoiceState.IDLE
         if (!voiceInputEnabled) {
             synchronized(audioLock) {
                 audioCapture?.setRawPcmCallback(null)
@@ -1162,6 +1167,14 @@ class VoiceViewModel(
                 audioCapture?.release()
                 audioCapture = null
             }
+        }
+    }
+
+    /** Stops mic capture and emits IDLE strictly outside [gate]'s monitor (prevents AB/BA deadlock). */
+    private fun finishSessionEndedOutsideGate(endedGeneration: Long) {
+        stopMicCapture()
+        if (activeSessionGeneration == endedGeneration && !userActivated) {
+            _voiceState.value = VoiceState.IDLE
         }
     }
 

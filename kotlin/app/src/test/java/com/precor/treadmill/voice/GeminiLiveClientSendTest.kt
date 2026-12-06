@@ -442,19 +442,23 @@ class GeminiLiveClientSendTest {
         )
         val connection = harness.connectAndReady()
 
-        // Queue generate_workout (fails) followed by bare start_workout({}) in the same turn
+        // Queue generate_workout (fails) followed by start_workout (even with description) in same turn
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"text":"Starting your hill run now."}]}}}""",
+        )
         connection.listener.onMessage(
             connection.socket,
             """{"toolCall":{"functionCalls":[{"id":"g1","name":"generate_workout","args":{"description":"hill run"}}]}}""",
         )
         connection.listener.onMessage(
             connection.socket,
-            """{"toolCall":{"functionCalls":[{"id":"g2","name":"start_workout","args":{}}]}}""",
+            """{"toolCall":{"functionCalls":[{"id":"g2","name":"start_workout","args":{"description":"hill run"}}]}}""",
         )
 
         assertTrue(harness.await { connection.socket.sentTexts.count { "\"toolResponse\"" in it } == 2 })
         assertEquals(
-            "Bare start_workout must NOT start old loaded workout when preceding generate_workout failed",
+            "start_workout must NOT execute in the same turn after generate_workout failed",
             listOf("generate_fail"),
             events.toList(),
         )
@@ -462,7 +466,77 @@ class GeminiLiveClientSendTest {
             "g2 start_workout must receive refusal referencing failed generate_workout",
             connection.socket.sentTexts.any { "\"id\":\"g2\"" in it && "preceding generate_workout failed" in it },
         )
+        assertEquals("Failed generate_workout batch must suppress onTextFallback", 0, harness.callbacks.textFallbacks.size)
     }
+
+    @Test
+    fun escalatedSessionOriginStopEpoch_refusesPreStopFirstTurnMotionToolCall() {
+        val events = CopyOnWriteArrayList<String>()
+        val stopFence = StopFence()
+        val originEpoch = stopFence.current()
+        val api = fakeProgramApi(
+            onLoad = { events += "loadProgram" },
+            onStart = {
+                events += "startProgram"
+                testProgramMessage(running = true)
+            },
+            onStop = { events += "stopProgram" },
+        )
+        val executor = TreadmillToolExecutor(api = api)
+        val client = GeminiLiveClient(
+            apiKey = "test-key",
+            model = "gemini-3.1-flash-live-preview",
+            voice = "Kore",
+            callbacks = RecordingCallbacks(),
+            functionBridge = FunctionBridge(
+                api = api,
+                directExecutor = executor,
+                preferDirect = true,
+                stopGenerationProvider = { stopFence.current() },
+            ),
+            webSocketFactory = { _, request, listener ->
+                FakeWebSocket(request).also { ws ->
+                    lastWs = ws
+                    lastListener = listener
+                }
+            },
+            debugLog = {},
+            errorLog = {},
+            elapsedRealtime = { 1000L },
+            terminalCallbackDispatch = { it() },
+            stopFence = stopFence,
+            initialStopEpoch = originEpoch,
+        )
+        client.connect()
+        lastListener!!.onOpen(lastWs!!, okhttp3.Response.Builder()
+            .request(okhttp3.Request.Builder().url("https://example.com").build())
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(101)
+            .message("Switching Protocols")
+            .build())
+        lastListener!!.onMessage(lastWs!!, """{"setupComplete":{}}""")
+
+        // User hits Stop while WS was connecting / Gemini was thinking on turn 1
+        stopFence.trip()
+
+        // First-turn motion toolCall arrives AFTER stopFence tripped -> must be refused!
+        lastListener!!.onMessage(
+            lastWs!!,
+            """{"toolCall":{"functionCalls":[{"id":"esc1","name":"start_workout","args":{}}]}}""",
+        )
+        val deadline = System.currentTimeMillis() + 3000L
+        while (lastWs!!.sentTexts.none { "\"id\":\"esc1\"" in it } && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertEquals("Pre-stop escalated motion toolCall must NOT start belt", emptyList<String>(), events.toList())
+        assertTrue(
+            "esc1 must receive STALE_STOP_REFUSAL",
+            lastWs!!.sentTexts.any { "\"id\":\"esc1\"" in it && TreadmillToolExecutor.STALE_STOP_REFUSAL in it },
+        )
+    }
+
+    private var lastWs: FakeWebSocket? = null
+    private var lastListener: okhttp3.WebSocketListener? = null
 
     @Test
     fun sharedStopFenceFromUiStop_invalidatesInFlightAndQueuedVoiceTools() {

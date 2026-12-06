@@ -77,12 +77,28 @@ class SherpaOnnxStreamingStt private constructor(
     }
 
     override val isAvailable: Boolean = true
-    private var stream: OnlineStream? = null
+    // Keep ONE persistent OnlineStream and call recognizer.reset(stream) between utterances
+    // instead of destroying/recreating the stream, so Zipformer-20M retains warm encoder context
+    // and never clips the opening 0.5-1.2 s of commands.
+    private var stream: OnlineStream? = recognizer.createStream()
     private val tailSilence = FloatArray(SAMPLE_RATE / 4) // 250 ms zero pad for final decoder flush
 
+    init {
+        // Warm encoder left-context buffers once on init thread so even utterance #1 decodes cleanly.
+        runCatching {
+            val activeStream = stream ?: return@runCatching
+            val warmup = FloatArray(SAMPLE_RATE) // 1.0 s quiet baseline
+            activeStream.acceptWaveform(warmup, SAMPLE_RATE)
+            while (recognizer.isReady(activeStream)) {
+                recognizer.decode(activeStream)
+            }
+            recognizer.reset(activeStream)
+        }
+    }
+
     override fun beginUtterance() {
-        reset()
-        stream = recognizer.createStream()
+        val activeStream = stream ?: recognizer.createStream().also { stream = it }
+        recognizer.reset(activeStream)
     }
 
     override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String {
@@ -110,25 +126,26 @@ class SherpaOnnxStreamingStt private constructor(
         val activeStream = stream ?: return ""
         return try {
             activeStream.acceptWaveform(tailSilence, SAMPLE_RATE)
-            activeStream.inputFinished()
             while (recognizer.isReady(activeStream)) {
                 recognizer.decode(activeStream)
             }
             recognizer.getResult(activeStream).text.trim()
         } finally {
-            reset()
+            runCatching { recognizer.reset(activeStream) }
         }
     }
 
     override fun reset() {
+        stream?.let { activeStream ->
+            runCatching { recognizer.reset(activeStream) }
+        }
+    }
+
+    override fun close() {
         stream?.let {
             runCatching { it.release() }
         }
         stream = null
-    }
-
-    override fun close() {
-        reset()
         runCatching { recognizer.release() }
         Log.i(TAG, "Closed local streaming STT")
     }

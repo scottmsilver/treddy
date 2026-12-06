@@ -28,6 +28,7 @@ import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.voice.system1.LocalVoiceFeedback
 import com.precor.treadmill.voice.system1.System1Decision
 import com.precor.treadmill.voice.system1.System1Intent
+import com.precor.treadmill.voice.system1.System1UtteranceEngine
 import com.precor.treadmill.voice.system1.System1VoicePipeline
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,8 +69,10 @@ class MainActivity : ComponentActivity() {
     private var wakeWordHandoffJob: Job? = null
     private var wakeWordRearmJob: Job? = null
     private var system1ResultJob: Job? = null
+    private var system1PrewarmJob: Job? = null
     private var system1ContextJob: Job? = null
     private var system1CommandJob: Job? = null
+    private var lastObservedPostWake = false
     private var localTtsRearmJob: Job? = null
     private var wakeWordForeground = false
     private var wakeWordListening = false
@@ -474,7 +477,7 @@ class MainActivity : ComponentActivity() {
             }
 
             var lastObservedVoiceState = voiceViewModel.voiceState.value
-            var lastObservedPostWake = voiceViewModel.isPostWakeListening
+            lastObservedPostWake = voiceViewModel.isPostWakeListening
             wakeWordStateJob = lifecycleScope.launch {
                 voiceViewModel.voiceState.collect { state ->
                     val isPostWakeNow = state == VoiceState.LISTENING && voiceViewModel.isPostWakeListening
@@ -577,6 +580,15 @@ class MainActivity : ComponentActivity() {
             if (wakeWordListening && !localTtsSpeaking && voiceViewModel.voiceState.value == VoiceState.IDLE) {
                 sys1.reset()
                 sys1.setActive(true)
+            }
+
+            system1PrewarmJob?.cancel()
+            system1PrewarmJob = lifecycleScope.launch {
+                sys1.prewarmEvents.collect {
+                    if (voiceInputEnabled && wakeWordForeground && voiceViewModel.isPostWakeListening) {
+                        voiceViewModel.prewarmSystem2()
+                    }
+                }
             }
 
             system1ResultJob?.cancel()
@@ -692,7 +704,14 @@ class MainActivity : ComponentActivity() {
                                 rearmAfterLocalSystem1(detector)
                                 return@collect
                             }
-                            Log.i(TAG, "SYS1_ESCALATE reason=${decision.reason} chunks=${result.utterancePcmChunks.size}")
+                            val fastText = result.transcript.takeIf {
+                                System1UtteranceEngine.shouldUseFastTextEscalation(it, decision.reason)
+                            }
+                            Log.i(
+                                TAG,
+                                "SYS1_ESCALATE reason=${decision.reason} mode=${if (fastText != null) "text" else "pcm"} chunks=${result.utterancePcmChunks.size}",
+                            )
+                            lastObservedPostWake = false
                             wakeWordListening = false
                             wakeWordActivationPolicy.onListeningStopped()
                             detector.setActive(false)
@@ -703,6 +722,8 @@ class MainActivity : ComponentActivity() {
                             val endedAtMs = result.endedAtMs
                             voiceViewModel.activateAfterWakeWord(
                                 initialStopGeneration = result.stopGeneration,
+                                escalatedText = fastText,
+                                vadEndMs = result.vadEndMs,
                                 drainPreRollBase64 = {
                                     val trailingSinceEndpoint = preRollBuffer.drainSince(endedAtMs)
                                     (utteranceChunks + trailingSinceEndpoint).map { pcm ->
@@ -840,6 +861,7 @@ class MainActivity : ComponentActivity() {
         localTtsRearmJob?.cancel()
         wakeWordDetectionJob?.cancel()
         wakeWordStateJob?.cancel()
+        system1PrewarmJob?.cancel()
         system1ResultJob?.cancel()
         system1ContextJob?.cancel()
         system1CommandJob?.cancel()

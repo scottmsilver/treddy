@@ -146,6 +146,14 @@ class GeminiLiveClient(
     /** Set by VoiceViewModel to read speech-end timestamp from AudioCapture. */
     var speechEndTimestampProvider: (() -> Long)? = null
 
+    /** Optional latency telemetry hook invoked on the first audio or tool response after a sent turn. */
+    @Volatile
+    var onFirstResponseLatency: ((sendToFirstMs: Long) -> Unit)? = null
+
+    fun setFirstTurnOriginStopEpoch(epoch: Long?) {
+        firstTurnOriginStopEpoch = epoch
+    }
+
     val isConnected: Boolean
         get() = state == ClientState.CONNECTED && setupDone
 
@@ -507,7 +515,8 @@ class GeminiLiveClient(
             val now = elapsedRealtime()
             if (firstResponseMs == 0L && lastAudioSentMs > 0L) {
                 firstResponseMs = now
-                Log.i("VoiceTiming", "GEMINI_FIRST_RESPONSE: ${now - lastAudioSentMs}ms after last mic chunk")
+                val delta = (now - lastAudioSentMs).coerceAtLeast(0L)
+                Log.i("VoiceTiming", "GEMINI_FIRST_RESPONSE: ${delta}ms after last mic/text turn")
             }
 
             val speechState = (serverContent["speechState"] ?: serverContent["speech_state"])
@@ -598,9 +607,10 @@ class GeminiLiveClient(
                             firstAudioChunkMs = now
                             val speechEndMs = speechEndTimestampProvider?.invoke() ?: 0L
                             if (lastAudioSentMs > 0L) {
-                                val fromMic = now - lastAudioSentMs
+                                val fromMic = (now - lastAudioSentMs).coerceAtLeast(0L)
                                 val fromSpeechEnd = if (speechEndMs > 0L) now - speechEndMs else -1L
                                 Log.i("VoiceTiming", "GEMINI_FIRST_AUDIO: ${fromMic}ms after last mic, ${fromSpeechEnd}ms after speech ended (PERCEIVED LATENCY)")
+                                onFirstResponseLatency?.invoke(fromMic)
                             }
                             callbacks.onSpeakingStart()
                         }
@@ -620,6 +630,11 @@ class GeminiLiveClient(
         if (functionCalls != null) {
             markTurnInProgress()
             callbacks.onServerResponse()
+            val now = elapsedRealtime()
+            if (firstResponseMs == 0L && lastAudioSentMs > 0L) {
+                firstResponseMs = now
+                onFirstResponseLatency?.invoke((now - lastAudioSentMs).coerceAtLeast(0L))
+            }
 
             val parsedCalls = mutableListOf<PendingToolCall>()
             for (fc in functionCalls) {
@@ -778,14 +793,21 @@ class GeminiLiveClient(
         ws?.send(msg.toString())
     }
 
-    /** Send a text prompt into the live session as a user turn. */
-    fun sendTextPrompt(text: String) {
+    /**
+     * Send a text prompt into the live session as a user turn.
+     *
+     * When [endTurnSignal] is true on Gemini 3.1+/4+ Live (`isV31`), also sends
+     * `realtimeInput.audioStreamEnd: true` right after the text frame so the server starts
+     * responding immediately instead of waiting out its trailing VAD silence window (~80 ms saved)
+     * while keeping follow-up turns open.
+     */
+    fun sendTextPrompt(text: String, endTurnSignal: Boolean = false) {
         if (ws == null || !setupDone) {
             Log.w(TAG, "sendTextPrompt skipped: ws=${ws != null}, setupDone=$setupDone")
             return
         }
         val msg = if (isV31) {
-            // 3.1: text goes through realtimeInput
+            // 3.1/4: text goes through realtimeInput
             buildJsonObject {
                 putJsonObject("realtimeInput") {
                     put("text", text)
@@ -807,8 +829,14 @@ class GeminiLiveClient(
                 }
             }
         }
-        debugLog("Sending text prompt: $text")
+        lastAudioSentMs = elapsedRealtime()
+        firstResponseMs = 0L
+        firstAudioChunkMs = 0L
+        debugLog("Sending text prompt (len=${text.length}, endTurnSignal=$endTurnSignal)")
         ws?.send(msg.toString())
+        if (endTurnSignal && isV31) {
+            ws?.send("""{"realtimeInput":{"audioStreamEnd":true}}""")
+        }
     }
 
     /** Send a PCM16 audio chunk (base64 encoded) to Gemini. */

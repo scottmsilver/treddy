@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.GeminiDirectClient
+import com.precor.treadmill.data.remote.SpeculativeWorkoutCache
 import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
@@ -62,8 +63,11 @@ class VoiceViewModel(
 
     companion object {
         private const val TAG = "VoiceVM"
+        private const val LATENCY_TAG = "VOICE_LATENCY"
         private const val TOKEN_REFRESH_MS = 20 * 60 * 1000L  // 20 minutes
         private const val WATCHDOG_POLL_MS = 250L
+        /** Hard idle ceiling for a speculative prewarmed Gemini Live WS that is never promoted. */
+        internal const val PREWARM_IDLE_TIMEOUT_MS = 8_000L
     }
 
     private val _voiceState = MutableStateFlow(VoiceState.IDLE)
@@ -121,8 +125,61 @@ class VoiceViewModel(
 
     private val pendingAudioBuffer = PendingAudioBuffer()
     private val watchdog = VoiceSessionWatchdog()
+    private val speculativeWorkoutCache = SpeculativeWorkoutCache(clockMs = clockMs)
+
+    // Speculative WS prewarm slot (strictly isolated from active session until promoted;
+    // never streams mic audio before promotion; hard 8 s idle auto-close).
+    private class SwitchableLiveCallbacks(
+        @Volatile var delegate: GeminiLiveCallbacks,
+    ) : GeminiLiveCallbacks {
+        override fun onStateChange(state: ClientState) = delegate.onStateChange(state)
+        override fun onAudioChunk(pcmBase64: String) = delegate.onAudioChunk(pcmBase64)
+        override fun onSpeakingStart() = delegate.onSpeakingStart()
+        override fun onSpeakingEnd() = delegate.onSpeakingEnd()
+        override fun onInterrupted() = delegate.onInterrupted()
+        override fun onError(msg: String) = delegate.onError(msg)
+        override fun onTextFallback(text: String, executedCalls: List<String>) = delegate.onTextFallback(text, executedCalls)
+        override fun onServerResponse() = delegate.onServerResponse()
+        override fun onToolCallStart() = delegate.onToolCallStart()
+        override fun onToolCallEnd() = delegate.onToolCallEnd()
+    }
+
+    private class PrewarmSlot(
+        val client: GeminiLiveClient,
+        val callbacks: SwitchableLiveCallbacks,
+        val resolved: ResolvedGeminiVoiceConfig,
+        val directExecutor: TreadmillToolExecutor,
+        val player: AudioPlayer,
+        val startedAtMs: Long,
+        @Volatile var bridgeGeneration: Long = 0L,
+        @Volatile var readyAtMs: Long = 0L,
+        @Volatile var failed: Boolean = false,
+    )
+
+    private val prewarmLock = Any()
+    @Volatile
+    private var prewarmSlot: PrewarmSlot? = null
+    private var prewarmConnectJob: Job? = null
+    private var prewarmIdleJob: Job? = null
+
+    // Per-turn VOICE_LATENCY structured telemetry state (numeric deltas & enum labels only; zero PII/secrets)
+    private data class TurnLatencyTrace(
+        val vadEndMs: Long,
+        val wsPrewarmHit: Boolean,
+        val escalateMode: String,
+        val escalatedAtMs: Long,
+        @Volatile var wsSetupMs: Long = 0L,
+        @Volatile var sendToFirstMs: Long = -1L,
+        @Volatile var workoutGenMs: Long = 0L,
+        @Volatile var workoutGenSource: String = "none",
+        @Volatile var loggedFirst: Boolean = false,
+    )
+
+    @Volatile
+    private var activeLatencyTrace: TurnLatencyTrace? = null
 
     private var pendingPrompt: String? = null
+    private var pendingEscalatedText: String? = null
     private var lastSpeed: Int = 0
     private var lastIncline: Double = 0.0
     private var currentStateContext = ""
@@ -268,11 +325,221 @@ class VoiceViewModel(
         if (exited && !userActivated && !postWakeListening && _voiceState.value == VoiceState.LISTENING) {
             _voiceState.value = VoiceState.IDLE
         }
+        if (exited) {
+            cancelPrewarm()
+        }
         return exited
+    }
+
+    /**
+     * Speculatively opens a Gemini Live WebSocket in the background while the user is still
+     * speaking a likely System 2 utterance during post-wake capture.
+     *
+     * Strict safety: never streams mic audio until promoted by [activateAfterWakeWord], enforces
+     * a hard [PREWARM_IDLE_TIMEOUT_MS] (8 s) idle auto-close, skips single-use ephemeral tokens,
+     * and is closed immediately by [cancelPrewarm] on local execution, cancel, stop, or pause.
+     */
+    fun prewarmSystem2() {
+        if (!voiceInputEnabled || !postWakeListening || userActivated) return
+        synchronized(prewarmLock) {
+            if (prewarmSlot != null || prewarmConnectJob?.isActive == true) return
+        }
+        val fetchEpoch = configCacheEpoch.get()
+        prewarmConnectJob = viewModelScope.launch {
+            val reusable = cachedReusableConfig?.takeIf(::isReusableVoiceConfig)
+            val cfg = reusable ?: runCatching { api.getConfig() }.getOrNull().also { fetched ->
+                if (serverConnected && configCacheEpoch.get() == fetchEpoch && isReusableVoiceConfig(fetched)) {
+                    cachedReusableConfig = fetched
+                }
+            }
+            if (!voiceInputEnabled || !postWakeListening || userActivated) return@launch
+
+            val localApiKey = runCatching { prefs?.geminiApiKey?.first().orEmpty() }.getOrDefault("")
+            val localLiveModel = runCatching { prefs?.geminiLiveModel?.first().orEmpty() }.getOrDefault("")
+            val localChatModel = runCatching { prefs?.geminiChatModel?.first().orEmpty() }.getOrDefault("")
+            val smartass = runCatching { prefs?.smartassMode?.first() ?: false }.getOrDefault(false)
+
+            val resolved = resolveGeminiVoiceConfig(
+                serverConfig = cfg,
+                localApiKey = localApiKey,
+                localLiveModel = localLiveModel,
+                localChatModel = localChatModel,
+            ) ?: return@launch
+
+            // Never consume a single-use server ephemeral token speculatively.
+            if (resolved.authMode == GeminiLiveAuthMode.EPHEMERAL_TOKEN) return@launch
+            if (!voiceInputEnabled || !postWakeListening || userActivated) return@launch
+
+            if (audioPlayer == null) {
+                audioPlayer = AudioPlayer(sampleRate = 24000)
+            }
+            val player = audioPlayer!!
+            val directExecutor = buildDirectExecutor(localApiKey, resolved)
+
+            lateinit var slotRef: PrewarmSlot
+            val switchable = SwitchableLiveCallbacks(object : GeminiLiveCallbacks {
+                override fun onStateChange(state: ClientState) {
+                    when (state) {
+                        ClientState.CONNECTED -> {
+                            slotRef.readyAtMs = clockMs()
+                            Log.d(TAG, "Speculative System 2 WS prewarm ready in ${slotRef.readyAtMs - slotRef.startedAtMs}ms")
+                        }
+                        ClientState.ERROR, ClientState.DISCONNECTED -> {
+                            slotRef.failed = true
+                            synchronized(prewarmLock) {
+                                if (prewarmSlot === slotRef) prewarmSlot = null
+                            }
+                        }
+                        ClientState.CONNECTING -> Unit
+                    }
+                }
+                override fun onAudioChunk(pcmBase64: String) = Unit
+                override fun onSpeakingStart() = Unit
+                override fun onSpeakingEnd() = Unit
+                override fun onInterrupted() = Unit
+                override fun onError(msg: String) = Unit
+            })
+
+            val client = GeminiLiveClient(
+                apiKey = resolved.credential,
+                model = resolved.liveModel,
+                voice = resolved.voice,
+                callbacks = switchable,
+                functionBridge = FunctionBridge(
+                    api = api,
+                    directExecutor = directExecutor,
+                    preferDirect = resolved.offboarded,
+                    stopGenerationProvider = { stopFence.current() },
+                ) { start ->
+                    val gen = slotRef.bridgeGeneration
+                    if (gen != 0L) gate.runIfActive(gen, start) else false
+                },
+                stateContext = currentStateContext,
+                smartass = smartass,
+                okHttpClient = okHttpClient,
+                serverTools = resolved.tools,
+                serverPrompt = resolved.systemPrompt,
+                serverSmartass = resolved.smartassAddendum,
+                authMode = resolved.authMode,
+                stopFence = stopFence,
+            )
+            slotRef = PrewarmSlot(
+                client = client,
+                callbacks = switchable,
+                resolved = resolved,
+                directExecutor = directExecutor,
+                player = player,
+                startedAtMs = clockMs(),
+            )
+            val installed = synchronized(prewarmLock) {
+                if (!voiceInputEnabled || !postWakeListening || userActivated || prewarmSlot != null) {
+                    false
+                } else {
+                    prewarmSlot = slotRef
+                    true
+                }
+            }
+            if (!installed) {
+                client.disconnect()
+                return@launch
+            }
+            client.connect()
+            prewarmIdleJob?.cancel()
+            prewarmIdleJob = viewModelScope.launch {
+                delay(PREWARM_IDLE_TIMEOUT_MS)
+                val expired = synchronized(prewarmLock) {
+                    if (prewarmSlot === slotRef) {
+                        prewarmSlot = null
+                        slotRef
+                    } else {
+                        null
+                    }
+                }
+                if (expired != null) {
+                    Log.d(TAG, "Closing unused prewarmed System 2 WS after ${PREWARM_IDLE_TIMEOUT_MS}ms idle")
+                    expired.client.disconnect()
+                }
+            }
+        }
+    }
+
+    /** Immediately closes any unpromoted prewarmed WS and cancels in-flight speculative workout gen. */
+    fun cancelPrewarm() {
+        prewarmConnectJob?.cancel()
+        prewarmConnectJob = null
+        prewarmIdleJob?.cancel()
+        prewarmIdleJob = null
+        val stale = synchronized(prewarmLock) {
+            prewarmSlot.also { prewarmSlot = null }
+        }
+        stale?.client?.disconnect()
+        speculativeWorkoutCache.cancelAll()
+    }
+
+    private fun takePrewarmSlot(): PrewarmSlot? {
+        prewarmConnectJob?.cancel()
+        prewarmConnectJob = null
+        prewarmIdleJob?.cancel()
+        prewarmIdleJob = null
+        return synchronized(prewarmLock) {
+            prewarmSlot.also { prewarmSlot = null }
+        }?.takeUnless { it.failed }
+    }
+
+    private fun buildDirectExecutor(
+        localApiKey: String,
+        resolved: ResolvedGeminiVoiceConfig,
+    ): TreadmillToolExecutor {
+        val directClient = geminiDirectClient
+        val canUseDirectRest = directClient != null &&
+            com.precor.treadmill.data.preferences.isValidApiKeyFormat(localApiKey) &&
+            !localApiKey.startsWith("auth_tokens/")
+        return TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = if (canUseDirectRest) {
+                { desc -> directClient!!.generateWorkout(localApiKey, resolved.chatModel, desc) }
+            } else {
+                null
+            },
+            speculativeWorkoutCache = speculativeWorkoutCache,
+            onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
+            onStopTripped = {
+                speculativeWorkoutCache.cancelAll()
+                stopFence.trip()
+            },
+            onWorkoutGenerated = { source, elapsedMs ->
+                activeLatencyTrace?.let { trace ->
+                    trace.workoutGenSource = source
+                    trace.workoutGenMs = elapsedMs
+                    logVoiceLatency(trace, event = "workout_ready")
+                }
+            },
+            clockMs = clockMs,
+        )
+    }
+
+    private fun recordFirstResponseLatency(sendToFirstMs: Long) {
+        val trace = activeLatencyTrace ?: return
+        if (trace.loggedFirst) return
+        trace.loggedFirst = true
+        trace.sendToFirstMs = sendToFirstMs
+        logVoiceLatency(trace, event = "first_response")
+    }
+
+    private fun logVoiceLatency(trace: TurnLatencyTrace, event: String) {
+        val totalEosMs = trace.vadEndMs + (clockMs() - trace.escalatedAtMs).coerceAtLeast(0L)
+        Log.i(
+            LATENCY_TAG,
+            "event=$event vad_end_ms=${trace.vadEndMs} ws_prewarm_hit=${trace.wsPrewarmHit} " +
+                "ws_setup_ms=${trace.wsSetupMs} escalate_mode=${trace.escalateMode} " +
+                "send_to_first_ms=${trace.sendToFirstMs} workout_gen_ms=${trace.workoutGenMs} " +
+                "workout_gen_source=${trace.workoutGenSource} total_eos_to_first_ms=$totalEosMs",
+        )
     }
 
     /** Immediately dismisses an active Gemini voice session or local post-wake listening window. */
     fun dismissVoiceSession() {
+        cancelPrewarm()
         if (exitPostWakeListening()) return
         var endedGen: Long? = null
         gate.runIfActive(activeSessionGeneration) {
@@ -293,6 +560,7 @@ class VoiceViewModel(
         expectedStopGeneration: Long = stopFence.current(),
     ): String {
         if (!voiceInputEnabled) return ""
+        cancelPrewarm()
         val ctx = _liveWorkoutContext.value
         if (intent == System1Intent.STOP) {
             exitPostWakeListening()
@@ -426,6 +694,7 @@ class VoiceViewModel(
     /** Called when server WebSocket disconnects. Tears down any active Gemini connection and clears stale telemetry. */
     fun onServerDisconnected() {
         serverConnected = false
+        cancelPrewarm()
         _liveWorkoutContext.value = LiveWorkoutContext()
         lastSpeed = -1
         lastIncline = -1.0
@@ -536,20 +805,7 @@ class VoiceViewModel(
 
             val player = audioPlayer!!
 
-            val directClient = geminiDirectClient
-            val canUseDirectRest = directClient != null &&
-                com.precor.treadmill.data.preferences.isValidApiKeyFormat(localApiKey) &&
-                !localApiKey.startsWith("auth_tokens/")
-            val directExecutor = TreadmillToolExecutor(
-                api = api,
-                workoutGenerator = if (canUseDirectRest) {
-                    { desc -> directClient!!.generateWorkout(localApiKey, resolved.chatModel, desc) }
-                } else {
-                    null
-                },
-                onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
-                onStopTripped = { stopFence.trip() },
-            )
+            val directExecutor = buildDirectExecutor(localApiKey, resolved)
             activeDirectExecutor = directExecutor
 
             val originStopEpoch = pendingInitialStopEpoch
@@ -577,6 +833,7 @@ class VoiceViewModel(
                 stopFence = stopFence,
                 initialStopEpoch = originStopEpoch,
             )
+            client.onFirstResponseLatency = ::recordFirstResponseLatency
             gate.runIfActive(generation) {
                 if (!userActivated) return@runIfActive
                 geminiClient = client
@@ -613,12 +870,27 @@ class VoiceViewModel(
                         if (_voiceState.value == VoiceState.CONNECTING) {
                             wakeTriggeredConnecting = false
                             _voiceState.value = VoiceState.LISTENING
-                            val now = SystemClock.elapsedRealtime()
+                            val now = clockMs()
+                            activeLatencyTrace?.let { trace ->
+                                if (trace.wsSetupMs == 0L && !trace.wsPrewarmHit) {
+                                    trace.wsSetupMs = (now - trace.escalatedAtMs).coerceAtLeast(0L)
+                                }
+                            }
                             val prompt = pendingPrompt
+                            val escalated = pendingEscalatedText
                             if (prompt != null) {
                                 Log.d(TAG, "Sending pending prompt (mic deferred): $prompt")
-                                geminiClient?.sendTextPrompt(prompt)
+                                geminiClient?.sendTextPrompt(prompt, endTurnSignal = true)
                                 pendingPrompt = null
+                                watchdog.onPromptSent(now)
+                            } else if (escalated != null) {
+                                Log.d(TAG, "Sending escalated text turn on connected WS (len=${escalated.length})")
+                                pendingEscalatedText = null
+                                pendingAudioBuffer.clear()
+                                geminiClient?.sendTextPrompt(escalated, endTurnSignal = true)
+                                if (!isMicActive()) {
+                                    shouldStartMic = true
+                                }
                                 watchdog.onPromptSent(now)
                             } else {
                                 geminiClient?.let(::drainPendingAudioLocked)
@@ -842,6 +1114,7 @@ class VoiceViewModel(
     fun setVoiceInputEnabled(enabled: Boolean) {
         if (!gate.setEnabled(enabled)) return
         if (!enabled) {
+            cancelPrewarm()
             tokenRefreshJob?.cancel()
             reconnectJob?.cancel()
             connectJob?.cancel()
@@ -952,6 +1225,7 @@ class VoiceViewModel(
         when (followUp) {
             ToggleFollowUp.NONE -> {}
             ToggleFollowUp.EXIT_POST_WAKE -> {
+                cancelPrewarm()
                 if (!userActivated && !postWakeListening && _voiceState.value == VoiceState.LISTENING) {
                     _voiceState.value = VoiceState.IDLE
                 }
@@ -1049,8 +1323,9 @@ class VoiceViewModel(
         return true
     }
 
-    fun activateAfterWakeWord(drainPreRollBase64: () -> List<String> = { emptyList() }, initialStopGeneration: Long? = null) {
+    fun activateAfterWakeWord(drainPreRollBase64: () -> List<String> = { emptyList() }, initialStopGeneration: Long? = null, escalatedText: String? = null, vadEndMs: Long = 0L) {
         if (!voiceInputEnabled) return
+        val cleanText = escalatedText?.trim()?.takeIf { it.isNotEmpty() }
         if (!gate.isActive(activeSessionGeneration)) {
             activeSessionGeneration = gate.beginSession()
         }
@@ -1061,8 +1336,87 @@ class VoiceViewModel(
         }
         if (!shouldActivate) return
 
-        connectBackground()
-        val sessionGeneration = activeSessionGeneration
+        // Launch parallel speculative workout generation immediately at escalation time for
+        // creative/interval workout requests (local steady-state requests bypass REST in < 1 ms).
+        if (cleanText != null && SpeculativeWorkoutCache.isSpeculativeWorkoutCandidate(cleanText)) {
+            val directClient = geminiDirectClient
+            val prefStore = prefs
+            if (directClient != null && prefStore != null) {
+                speculativeWorkoutCache.launch(viewModelScope, cleanText) { desc ->
+                    val localKey = prefStore.geminiApiKey.first().trim()
+                    if (!com.precor.treadmill.data.preferences.isValidApiKeyFormat(localKey) ||
+                        localKey.startsWith("auth_tokens/")
+                    ) {
+                        throw IllegalStateException("Local direct Gemini key unavailable for speculative pre-gen")
+                    }
+                    val chatModel = prefStore.geminiChatModel.first().trim().ifEmpty { GeminiDefaults.CHAT_MODEL }
+                    directClient.generateWorkout(localKey, chatModel, desc)
+                }
+            }
+        }
+
+        val escalatedAtMs = clockMs()
+        val promoted = takePrewarmSlot()
+        val promotedReady = promoted != null && promoted.client.isConnected
+        activeLatencyTrace = TurnLatencyTrace(
+            vadEndMs = vadEndMs,
+            wsPrewarmHit = promotedReady,
+            escalateMode = if (cleanText != null) "text" else "pcm",
+            escalatedAtMs = escalatedAtMs,
+            wsSetupMs = 0L,
+        )
+
+        val sessionGeneration: Long
+        if (promoted != null) {
+            // Promote the prewarmed WebSocket into the active session with ZERO reconnect!
+            val promotedGen = gate.beginSession()
+            activeSessionGeneration = promotedGen
+            sessionGeneration = promotedGen
+            var emitState: VoiceState? = null
+            gate.runIfActive(promotedGen) {
+                keepRunningMicForNextConnect = false
+                geminiClient?.disconnect()
+                geminiClient = promoted.client
+                resolvedConfig = promoted.resolved
+                activeDirectExecutor = promoted.directExecutor
+                promoted.bridgeGeneration = promotedGen
+                promoted.client.setFirstTurnOriginStopEpoch(initialStopGeneration)
+                promoted.client.speechEndTimestampProvider = { audioCapture?.silenceStartMs ?: 0L }
+                promoted.client.onFirstResponseLatency = ::recordFirstResponseLatency
+                promoted.callbacks.delegate = backgroundCallbacks(promoted.player, promotedGen)
+                pendingInitialStopEpoch = null
+                val now = clockMs()
+                if (promotedReady) {
+                    wakeTriggeredConnecting = false
+                    pendingEscalatedText = null
+                    emitState = VoiceState.LISTENING
+                    if (cleanText != null) {
+                        promoted.client.sendTextPrompt(cleanText, endTurnSignal = true)
+                        watchdog.onPromptSent(now)
+                    } else {
+                        watchdog.onListeningReady(now)
+                    }
+                } else {
+                    pendingEscalatedText = cleanText
+                    emitState = VoiceState.CONNECTING
+                    watchdog.onConnecting(now)
+                }
+                startWatchdog(promotedGen)
+            }
+            emitState?.let { next ->
+                if (gate.isActive(promotedGen) && userActivated) {
+                    _voiceState.value = next
+                }
+            }
+        } else {
+            gate.runIfActive(activeSessionGeneration) {
+                pendingEscalatedText = cleanText
+            }
+            connectBackground()
+            sessionGeneration = activeSessionGeneration
+        }
+
+        val useFastText = cleanText != null
         var needStartMic = false
         synchronized(audioLock) {
             wakeWordTapActive = false
@@ -1070,12 +1424,18 @@ class VoiceViewModel(
             if (capture != null && capture.isCapturing && userActivated) {
                 capture.handoffRawTapToGemini(
                     onAtomicBoundary = {
-                        for (chunk in drainPreRollBase64()) {
-                            pendingAudioBuffer.enqueue(chunk)
+                        if (!useFastText) {
+                            for (chunk in drainPreRollBase64()) {
+                                pendingAudioBuffer.enqueue(chunk)
+                            }
+                        } else {
+                            // Drain and discard pre-roll so it never leaks into a later turn.
+                            drainPreRollBase64()
                         }
                     },
                     geminiCallback = { pcmBase64 ->
                         gate.runIfActive(sessionGeneration) {
+                            if (pendingEscalatedText != null) return@runIfActive
                             geminiClient?.takeIf { it.isConnected }?.let { client ->
                                 drainPendingAudioLocked(client)
                                 client.sendAudio(pcmBase64)
@@ -1086,10 +1446,19 @@ class VoiceViewModel(
                 micActive = true
             } else {
                 capture?.setRawPcmCallback(null)
-                for (chunk in drainPreRollBase64()) {
-                    pendingAudioBuffer.enqueue(chunk)
+                if (!useFastText) {
+                    for (chunk in drainPreRollBase64()) {
+                        pendingAudioBuffer.enqueue(chunk)
+                    }
+                } else {
+                    drainPreRollBase64()
                 }
                 needStartMic = true
+            }
+        }
+        if (promotedReady && !useFastText) {
+            gate.runIfActive(sessionGeneration) {
+                geminiClient?.takeIf { it.isConnected }?.let(::drainPendingAudioLocked)
             }
         }
         if (!gate.isActive(sessionGeneration)) {
@@ -1118,6 +1487,7 @@ class VoiceViewModel(
      * stream or lit orb state survives backgrounding.
      */
     fun onActivityPaused() {
+        cancelPrewarm()
         var exitedPostWake = false
         var endedGen: Long? = null
         gate.runIfActive(activeSessionGeneration) {
@@ -1247,6 +1617,9 @@ class VoiceViewModel(
         keepRunningMicForNextConnect = false
         wakeTriggeredConnecting = false
         pendingInitialStopEpoch = null
+        pendingEscalatedText = null
+        activeLatencyTrace = null
+        speculativeWorkoutCache.cancelAll()
         watchdogJob?.cancel()
         watchdogJob = null
         watchdog.reset()
@@ -1287,6 +1660,7 @@ class VoiceViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        cancelPrewarm()
         configPrefetchJob?.cancel()
         tokenRefreshJob?.cancel()
         reconnectJob?.cancel()

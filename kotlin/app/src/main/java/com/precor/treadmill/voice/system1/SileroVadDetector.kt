@@ -26,9 +26,17 @@ internal class VadEndpointTracker(
     private val speechStartThreshold: Float = 0.50f,
     private val speechContinueThreshold: Float = 0.35f,
     private val minStartFrames: Int = 2,          // 2 x 32 ms = 64 ms speech onset
-    private val minSilenceEndFrames: Int = 18,    // 18 x 32 ms = 576 ms trailing silence
+    private val minSilenceEndFrames: Int = HANDS_FREE_SILENCE_END_FRAMES,
     private val maxUtteranceFrames: Int = 188,    // 188 x 32 ms = ~6.0 s max utterance
 ) {
+    companion object {
+        const val FRAME_DURATION_MS = 32L
+        /** 18 x 32 ms = 576 ms trailing silence for hands-free chatter safety. */
+        const val HANDS_FREE_SILENCE_END_FRAMES = 18
+        /** 10 x 32 ms = 320 ms crisp trailing silence during explicit post-wake capture. */
+        const val POST_WAKE_SILENCE_END_FRAMES = 10
+    }
+
     private var inSpeech = false
     private var onsetFrames = 0
     private var silentFrames = 0
@@ -43,7 +51,10 @@ internal class VadEndpointTracker(
         speechFrames = 0
     }
 
-    fun onProbability(prob: Float): VadEvent {
+    fun onProbability(
+        prob: Float,
+        minSilenceEndFramesOverride: Int = minSilenceEndFrames,
+    ): VadEvent {
         if (!prob.isFinite()) return if (inSpeech) VadEvent.SPEECH_CONTINUE else VadEvent.SILENCE
 
         if (!inSpeech) {
@@ -70,7 +81,8 @@ internal class VadEndpointTracker(
             silentFrames++
         }
 
-        if (silentFrames >= minSilenceEndFrames || speechFrames >= maxUtteranceFrames) {
+        val endFrames = minSilenceEndFramesOverride.coerceAtLeast(1)
+        if (silentFrames >= endFrames || speechFrames >= maxUtteranceFrames) {
             reset()
             return VadEvent.SPEECH_END
         }
@@ -196,10 +208,19 @@ class SileroVadDetector private constructor(
     }
 
     /** Processes raw 16 kHz mono PCM16 LE bytes and returns VAD events for each 32 ms frame. */
-    fun processPcm16(pcmBytes: ByteArray, length: Int = pcmBytes.size): List<VadEvent> {
+    fun processPcm16(
+        pcmBytes: ByteArray,
+        length: Int = pcmBytes.size,
+        postWakeWord: Boolean = false,
+    ): List<VadEvent> {
         val probs = pipeline.processPcm16(pcmBytes, length)
         if (probs.isEmpty()) return emptyList()
-        return probs.map { tracker.onProbability(it) }
+        val endFrames = if (postWakeWord) {
+            VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES
+        } else {
+            VadEndpointTracker.HANDS_FREE_SILENCE_END_FRAMES
+        }
+        return probs.map { tracker.onProbability(it, minSilenceEndFramesOverride = endFrames) }
     }
 
     @Suppress("UNCHECKED_CAST")

@@ -67,12 +67,44 @@ class GeminiDirectClient(
         )
 
         val PROGRAM_GENERATION_SYSTEM_PROMPT = """
-            You design treadmill interval workouts. Reply with ONE JSON object and nothing else.
-            Schema: {"name": "<short title>", "intervals": [{"name": "<label under 16 chars>", "duration": <whole seconds >= 10>, "speed": <mph 0.5 to 12.0>, "incline": <percent 0.0 to 15.0 in 0.5 steps>}]}
-            Use at most $MAX_INTERVALS intervals. Always begin with a warm-up interval and end with a cool-down interval.
-            Walking: 2.0-4.0 mph. Jogging: 4.0-6.0 mph. Running: 6.0-12.0 mph.
-            Emit valid JSON only — no prose, no code fences, no trailing text.
+            Design a concise treadmill interval workout JSON matching the schema.
+            CRITICAL: every interval duration MUST be in whole SECONDS (e.g. 180 for 3 min, 300 for 5 min) and the sum of interval durations MUST equal the requested workout duration in seconds.
+            Use 5-9 intervals (at most $MAX_INTERVALS, start with Warm-up, end with Cool-down).
+            Speed 0.5-12.0 mph (walk 2.0-4.0, jog 4.0-6.0, run 6.0-12.0). Incline 0.0-15.0 in 0.5 steps. Interval name <= $MAX_INTERVAL_NAME chars.
+            Emit valid JSON only — no prose or code fences.
         """.trimIndent()
+
+        internal val PROGRAM_RESPONSE_SCHEMA: JsonObject = buildJsonObject {
+            put("type", "OBJECT")
+            putJsonObject("properties") {
+                putJsonObject("name") { put("type", "STRING") }
+                putJsonObject("intervals") {
+                    put("type", "ARRAY")
+                    putJsonObject("items") {
+                        put("type", "OBJECT")
+                        putJsonObject("properties") {
+                            putJsonObject("name") { put("type", "STRING") }
+                            putJsonObject("duration") {
+                                put("type", "INTEGER")
+                                put("description", "Duration in whole SECONDS (e.g. 180 for 3 min)")
+                            }
+                            putJsonObject("speed") { put("type", "NUMBER") }
+                            putJsonObject("incline") { put("type", "NUMBER") }
+                        }
+                        putJsonArray("required") {
+                            add("name")
+                            add("duration")
+                            add("speed")
+                            add("incline")
+                        }
+                    }
+                }
+            }
+            putJsonArray("required") {
+                add("name")
+                add("intervals")
+            }
+        }
 
         private val EXTRACT_INTENT_SYSTEM_PROMPT =
             "You extract structured treadmill function calls from text. Return valid JSON only."
@@ -108,6 +140,7 @@ class GeminiDirectClient(
         temperature: Double = 0.7,
         maxOutputTokens: Int = 1024,
         responseMimeType: String? = null,
+        responseSchema: JsonObject? = null,
         disableThinking: Boolean = false,
     ): GeminiCandidateResult = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
@@ -132,6 +165,9 @@ class GeminiDirectClient(
                 put("maxOutputTokens", maxOutputTokens)
                 if (!responseMimeType.isNullOrBlank()) {
                     put("responseMimeType", responseMimeType)
+                }
+                if (responseSchema != null) {
+                    put("responseSchema", responseSchema)
                 }
                 if (disableThinking) {
                     buildThinkingConfig(model)?.let { put("thinkingConfig", it) }
@@ -175,9 +211,10 @@ class GeminiDirectClient(
             model = model,
             systemInstruction = PROGRAM_GENERATION_SYSTEM_PROMPT,
             contents = contents,
-            temperature = 0.7,
-            maxOutputTokens = 4096,
+            temperature = 0.3,
+            maxOutputTokens = 1024,
             responseMimeType = "application/json",
+            responseSchema = PROGRAM_RESPONSE_SCHEMA,
             disableThinking = true,
         )
         val rawText = candidate.textParts.joinToString("").trim()

@@ -263,9 +263,10 @@ class GeminiLiveClientSendTest {
         val connection = harness.connectAndReady()
 
         // Reproduces #250: Gemini emits generate_workout and start_workout 10ms apart in back-to-back WS frames.
+        // Uses an interval workout description so it exercises the async workoutGenerator path.
         connection.listener.onMessage(
             connection.socket,
-            """{"toolCall":{"functionCalls":[{"id":"fc1","name":"generate_workout","args":{"description":"30 min at 4 mph"}}]}}""",
+            """{"toolCall":{"functionCalls":[{"id":"fc1","name":"generate_workout","args":{"description":"30 min hill interval workout"}}]}}""",
         )
         Thread.sleep(10)
         connection.listener.onMessage(

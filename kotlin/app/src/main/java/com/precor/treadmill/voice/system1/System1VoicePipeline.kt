@@ -23,6 +23,7 @@ data class System1PipelineResult(
     val utterancePcmChunks: List<ByteArray>,
     val stopGeneration: Long = 0L,
     val endedAtMs: Long = 0L,
+    val vadEndMs: Long = 0L,
 )
 
 /**
@@ -41,6 +42,8 @@ internal class System1UtteranceEngine(
     private val postWakeEarconBlankMs: Long = POST_WAKE_EARCON_BLANK_MS,
     private val stopGenerationProvider: () -> Long = { 0L },
     private val onImmediateStopDetected: () -> Unit = {},
+    private val vadProcessWithMode: ((ByteArray, Int, Boolean) -> List<VadEvent>)? = null,
+    private val onPrewarmSystem2: () -> Unit = {},
 ) {
     companion object {
         const val POST_WAKE_NO_SPEECH_TIMEOUT_MS = 1_200L
@@ -50,8 +53,84 @@ internal class System1UtteranceEngine(
          * buffering PCM into utterancePcm for System 2 escalation.
          */
         const val POST_WAKE_EARCON_BLANK_MS = 260L
+        /** Speech elapsed threshold (ms) after which non-direct post-wake speech prewarms System 2. */
+        const val PREWARM_SPEECH_DURATION_MS = 1_200L
         private const val ONSET_PAD_CHUNKS = 2
         private const val MAX_UTTERANCE_CHUNKS = PreRollAudioBuffer.DEFAULT_MAX_CHUNKS
+
+        /**
+         * First-word prefixes that can still be direct System 1 treadmill commands (speed/incline/
+         * stop/pause/resume/skip/extend/status/dismiss). Non-matching >= 2-word post-wake partials
+         * immediately trigger speculative Gemini Live WS pre-connect while the user finishes speaking.
+         */
+        private val DIRECT_COMMAND_FIRST_WORDS = setOf(
+            "stop", "halt", "emergency", "kill", "pause", "hold", "freeze", "resume", "continue",
+            "unpause", "skip", "next", "previous", "prev", "back", "faster", "slower", "quicker",
+            "speed", "pace", "mph", "incline", "grade", "elevation", "steeper", "flatter", "flat",
+            "level", "extend", "add", "shorten", "status", "how", "what", "never", "cancel",
+            "dismiss", "nevermind", "go", "set", "bump", "turn", "raise", "lower", "increase",
+            "decrease", "drop", "cut", "up", "down", "more", "less", "walk", "jog", "run",
+            "sprint", "take", "bring", "put", "kick", "dial", "slow", "pick", "step",
+        )
+
+        /** Clipped 1-2 character leading fragments that indicate STT missed the opening syllable. */
+        private val CLIPPED_LEADING_FRAGMENTS = setOf(
+            "ve", "ll", "er", "al", "re", "nt", "st", "ng", "ed", "ly", "es",
+        )
+
+        /**
+         * Returns true if [partial] could still be the opening of a direct System 1 command
+         * (e.g. "speed 5", "make it faster", "incline 4", "how fast am I going").
+         */
+        internal fun isDirectSystem1Prefix(partial: String): Boolean {
+            val tokens = System1Tokenizer.tokenize(partial)
+            if (tokens.isEmpty()) return true
+            val first = tokens[0]
+            if (first in DIRECT_COMMAND_FIRST_WORDS) return true
+            if (first == "make" && tokens.getOrNull(1) == "it") return true
+            return false
+        }
+
+        /**
+         * Decides whether to emit a lightweight speculative `PrewarmSystem2` WS connect signal
+         * while the user is still speaking during a post-wake capture window.
+         */
+        internal fun shouldTriggerPrewarm(
+            partial: String,
+            speechElapsedMs: Long,
+            postWakeWord: Boolean,
+        ): Boolean {
+            if (!postWakeWord) return false
+            val tokens = System1Tokenizer.tokenize(partial)
+            if (tokens.size >= 2 && !isDirectSystem1Prefix(partial)) {
+                return true
+            }
+            if (speechElapsedMs >= PREWARM_SPEECH_DURATION_MS && tokens.size >= 2) {
+                // Even if the first word was "how"/"what"/"go"/"start", >= 1.2 s of ongoing speech
+                // without a short direct command (e.g. "how do I know if I'm in Zone 2...") is almost
+                // certainly headed for System 2 — prewarm now so setupComplete finishes before EOS.
+                return tokens.size >= 4 || !isDirectSystem1Prefix(partial)
+            }
+            return false
+        }
+
+        /**
+         * Returns true when an escalated System 1 transcript is clean and complete enough to send
+         * directly over `realtimeInput.text` (~650-800 ms faster than PCM replay + server VAD).
+         * Falls back to buffered PCM replay on timeout, STT errors, very short utterances, or
+         * clipped leading fragments.
+         */
+        internal fun shouldUseFastTextEscalation(transcript: String, reason: String): Boolean {
+            if (reason == "post_wake_silence_timeout" || reason == "sys1_error") return false
+            val trimmed = transcript.trim()
+            if (trimmed.length < 6) return false
+            val tokens = System1Tokenizer.tokenize(trimmed)
+            if (tokens.size < 2) return false
+            val first = tokens[0]
+            if (first.length == 1 && first != "i" && first != "a") return false
+            if (first in CLIPPED_LEADING_FRAGMENTS) return false
+            return true
+        }
 
         /**
          * Unmistakable multi-word/command phrases that can trigger immediate mid-speech STOP
@@ -84,6 +163,8 @@ internal class System1UtteranceEngine(
     private val onsetPad = PreRollAudioBuffer(maxChunks = ONSET_PAD_CHUNKS)
     private val utterancePcm = PreRollAudioBuffer(maxChunks = MAX_UTTERANCE_CHUNKS)
     private var capturingSpeech = false
+    private var speechStartedMs = 0L
+    private var prewarmEmitted = false
     private var postWakeActive = false
     private var postWakeStartedMs = 0L
     private var postWakeEarconBlankUntilMs = 0L
@@ -99,6 +180,8 @@ internal class System1UtteranceEngine(
         onsetPad.clear()
         utterancePcm.clear()
         capturingSpeech = false
+        speechStartedMs = 0L
+        prewarmEmitted = false
         postWakeActive = false
         postWakeStartedMs = 0L
         postWakeEarconBlankUntilMs = 0L
@@ -170,7 +253,8 @@ internal class System1UtteranceEngine(
             }
         }
 
-        val events = vadProcess(chunkCopy, chunkCopy.size)
+        val events = vadProcessWithMode?.invoke(chunkCopy, chunkCopy.size, inPostWake)
+            ?: vadProcess(chunkCopy, chunkCopy.size)
         var speechEnded = false
         var chunkFedToStt = false
         var chunkFedToUtterance = inPostWake
@@ -181,6 +265,8 @@ internal class System1UtteranceEngine(
                 VadEvent.SPEECH_START -> {
                     if (!capturingSpeech) {
                         capturingSpeech = true
+                        speechStartedMs = nowMs
+                        prewarmEmitted = false
                         utteranceStopGeneration = stopGenerationProvider()
                         stt.beginUtterance()
                         val padChunks = onsetPad.snapshotRecent(ONSET_PAD_CHUNKS)
@@ -224,8 +310,18 @@ internal class System1UtteranceEngine(
             return checkPostWakeTimeout(nowMs)
         }
 
+        // Speculative System 2 prewarm: during post-wake speech, once partial STT shows a non-direct
+        // multi-word utterance (or >= 1.2 s of ongoing speech), pre-open the Gemini Live WS in the
+        // background so setupComplete finishes before end-of-speech!
+        if (!speechEnded && inPostWake && !prewarmEmitted &&
+            shouldTriggerPrewarm(latestPartial, nowMs - speechStartedMs, postWakeWord = true)
+        ) {
+            prewarmEmitted = true
+            onPrewarmSystem2()
+        }
+
         // Early fast-path STOP: execute unmistakable "stop" / "emergency stop" partials immediately
-        // (< 150 ms) without waiting 576 ms for trailing silence.
+        // (< 150 ms) without waiting for trailing silence.
         if (!speechEnded && isFastPathStopPartial(latestPartial, postWakeWord = inPostWake)) {
             val transcript = stt.finishUtterance().trim().ifEmpty { latestPartial.trim() }
             val buffered = utterancePcm.drainAll()
@@ -243,6 +339,7 @@ internal class System1UtteranceEngine(
                 utterancePcmChunks = buffered,
                 stopGeneration = stopGen,
                 endedAtMs = nowMs,
+                vadEndMs = 0L,
             )
         }
 
@@ -251,6 +348,10 @@ internal class System1UtteranceEngine(
         val transcript = stt.finishUtterance().trim()
         val buffered = utterancePcm.drainAll()
         val stopGen = utteranceStopGeneration
+        val vadTrailingMs = (
+            if (inPostWake) VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES
+            else VadEndpointTracker.HANDS_FREE_SILENCE_END_FRAMES
+            ) * VadEndpointTracker.FRAME_DURATION_MS
         val ctx = System1Context(
             isWorkoutActive = workoutActive,
             isPaused = programPaused,
@@ -285,6 +386,7 @@ internal class System1UtteranceEngine(
             utterancePcmChunks = buffered,
             stopGeneration = stopGen,
             endedAtMs = nowMs,
+            vadEndMs = vadTrailingMs,
         )
     }
 }
@@ -360,21 +462,30 @@ class System1VoicePipeline private constructor(
     private val closed = AtomicBoolean(false)
     private val runtimeContext = AtomicReference(RuntimeContext())
 
-    private val engine = System1UtteranceEngine(
-        vadProcess = { bytes, len -> vad.processPcm16(bytes, len) },
-        vadReset = { vad.reset() },
-        stt = stt,
-        router = router,
-        stopGenerationProvider = { stopFence.current() },
-        onImmediateStopDetected = { stopFence.trip() },
-    )
-
     private val _results = MutableSharedFlow<System1PipelineResult>(
         replay = 0,
         extraBufferCapacity = 8,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val results: SharedFlow<System1PipelineResult> = _results.asSharedFlow()
+
+    private val _prewarmEvents = MutableSharedFlow<Unit>(
+        replay = 0,
+        extraBufferCapacity = 4,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val prewarmEvents: SharedFlow<Unit> = _prewarmEvents.asSharedFlow()
+
+    private val engine = System1UtteranceEngine(
+        vadProcess = { bytes, len -> vad.processPcm16(bytes, len, postWakeWord = false) },
+        vadProcessWithMode = { bytes, len, postWake -> vad.processPcm16(bytes, len, postWakeWord = postWake) },
+        vadReset = { vad.reset() },
+        stt = stt,
+        router = router,
+        stopGenerationProvider = { stopFence.current() },
+        onImmediateStopDetected = { stopFence.trip() },
+        onPrewarmSystem2 = { _prewarmEvents.tryEmit(Unit) },
+    )
 
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "System1Voice").apply { isDaemon = true }

@@ -30,8 +30,11 @@ data class ToolExecutionResult(
 class TreadmillToolExecutor(
     private val api: TreadmillApi,
     private val workoutGenerator: (suspend (String) -> Program)? = null,
+    private val speculativeWorkoutCache: SpeculativeWorkoutCache? = null,
     private val onWorkoutStarted: () -> Unit = {},
     private val onStopTripped: () -> Unit = {},
+    private val onWorkoutGenerated: (source: String, elapsedMs: Long) -> Unit = { _, _ -> },
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     companion object {
         const val STALE_STOP_REFUSAL = "Refused: treadmill was stopped while the request was in flight."
@@ -179,15 +182,36 @@ class TreadmillToolExecutor(
         return ToolExecutionResult("Adjusted current interval by ${sign}${secs}s", succeeded = true)
     }
 
+    private suspend fun resolveWorkoutProgram(
+        description: String,
+        isStale: () -> Boolean,
+    ): Program? {
+        val t0 = clockMs()
+        SteadyStateWorkoutParser.tryBuild(description)?.let { localProgram ->
+            val elapsed = (clockMs() - t0).coerceAtLeast(0L)
+            onWorkoutGenerated("local", elapsed)
+            return localProgram
+        }
+        speculativeWorkoutCache?.tryAwait(description, isStale)?.let { hit ->
+            onWorkoutGenerated("speculative_hit", hit.elapsedMs)
+            return hit.program
+        }
+        val generator = workoutGenerator ?: return null
+        val program = generator(description)
+        val elapsed = (clockMs() - t0).coerceAtLeast(0L)
+        onWorkoutGenerated("cold_rest", elapsed)
+        return program
+    }
+
     private suspend fun handleGenerateWorkout(
         args: Map<String, JsonElement>,
         isStale: () -> Boolean,
     ): ToolExecutionResult {
         val description = args["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (description.isEmpty()) return ToolExecutionResult("Missing workout description", succeeded = false)
-        val generator = workoutGenerator ?: return ToolExecutionResult("Workout generator is not configured", succeeded = false)
 
-        val program = generator(description)
+        val program = resolveWorkoutProgram(description, isStale)
+            ?: return ToolExecutionResult("Workout generator is not configured", succeeded = false)
         if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
         api.loadProgram(program)
         val mins = (program.intervals.sumOf { it.duration } / 60.0).roundToInt()
@@ -205,8 +229,9 @@ class TreadmillToolExecutor(
         isStale: () -> Boolean,
     ): ToolExecutionResult {
         val description = args["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (description.isNotEmpty() && workoutGenerator != null) {
-            val program = workoutGenerator.invoke(description)
+        if (description.isNotEmpty() && (workoutGenerator != null || SteadyStateWorkoutParser.tryBuild(description) != null)) {
+            val program = resolveWorkoutProgram(description, isStale)
+                ?: return ToolExecutionResult("Workout generator is not configured", succeeded = false)
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
             api.loadProgram(program)
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)

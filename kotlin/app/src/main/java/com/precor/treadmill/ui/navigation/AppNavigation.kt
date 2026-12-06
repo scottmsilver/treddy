@@ -179,7 +179,7 @@ fun AppNavigation(
     val treadmillStatus by viewModel.status.collectAsState()
     val programState by viewModel.program.collectAsState()
     val sessionState by viewModel.session.collectAsState()
-    LaunchedEffect(treadmillStatus, programState) {
+    LaunchedEffect(treadmillStatus, programState, sessionState.active) {
         // Build a StatusMessage from current state for voice context
         val statusMsg = com.precor.treadmill.data.remote.models.StatusMessage(
             proxy = treadmillStatus.proxy,
@@ -201,7 +201,7 @@ fun AppNavigation(
             totalElapsed = programState.totalElapsed,
             totalDuration = programState.totalDuration,
         )
-        voiceViewModel.updateTreadmillState(statusMsg, programMsg)
+        voiceViewModel.updateTreadmillState(statusMsg, programMsg, sessionState.active)
     }
 
     // Wire profileChanged to VoiceViewModel so config is invalidated on profile switch

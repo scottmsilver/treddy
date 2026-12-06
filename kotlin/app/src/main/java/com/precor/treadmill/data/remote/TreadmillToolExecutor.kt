@@ -159,7 +159,7 @@ class TreadmillToolExecutor(
         val summary = program.intervals.take(6).joinToString(", ") { iv ->
             "${iv.name} (${(iv.duration / 60.0).roundToInt()}m, ${iv.speed}mph, ${iv.incline}%)"
         }
-        return "Generated '${program.name}': ${program.intervals.size} intervals, $mins min ($summary). Ask the user if they want to start."
+        return "Generated '${program.name}': ${program.intervals.size} intervals, $mins min ($summary). Loaded and ready; call start_workout immediately if the user already asked or confirmed to start, otherwise ask."
     }
 
     private suspend fun handleStartWorkout(

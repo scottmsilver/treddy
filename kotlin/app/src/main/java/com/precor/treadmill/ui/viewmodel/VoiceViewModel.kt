@@ -14,6 +14,12 @@ import com.precor.treadmill.data.remote.models.ExtractIntentRequest
 import com.precor.treadmill.data.remote.models.ProgramMessage
 import com.precor.treadmill.data.remote.models.StatusMessage
 import com.precor.treadmill.voice.*
+import com.precor.treadmill.voice.system1.System1Intent
+import com.precor.treadmill.voice.system1.System1ParsedSlot
+import com.precor.treadmill.voice.system1.System1SlotParser
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
@@ -35,6 +41,15 @@ import java.util.concurrent.atomic.AtomicLong
  */
 
 enum class VoiceState { IDLE, CONNECTING, LISTENING, SPEAKING }
+
+data class LiveWorkoutContext(
+    val workoutActive: Boolean = false,
+    val programPaused: Boolean = false,
+    val programRunning: Boolean = false,
+    val speedMph: Double = 0.0,
+    val inclinePct: Double = 0.0,
+    val remainingSeconds: Double = 0.0,
+)
 
 class VoiceViewModel(
     private val api: TreadmillApi,
@@ -58,6 +73,19 @@ class VoiceViewModel(
 
     private val _workoutStarted = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val workoutStarted: SharedFlow<Unit> = _workoutStarted.asSharedFlow()
+
+    private val _liveWorkoutContext = MutableStateFlow(LiveWorkoutContext())
+    val liveWorkoutContext: StateFlow<LiveWorkoutContext> = _liveWorkoutContext.asStateFlow()
+
+    @Volatile
+    private var lastTreddyTurnMs: Long = 0L
+
+    private val localSystem1Executor by lazy {
+        TreadmillToolExecutor(
+            api = api,
+            onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
+        )
+    }
 
     // Connection state
     private var config: AppConfig? = null
@@ -129,23 +157,43 @@ class VoiceViewModel(
     }
 
     /** Call this when treadmill status or program state changes to keep voice context current. */
-    fun updateTreadmillState(status: StatusMessage?, program: ProgramMessage?) {
+    fun updateTreadmillState(
+        status: StatusMessage?,
+        program: ProgramMessage?,
+        sessionActive: Boolean = false,
+    ) {
         if (status == null) return
         val speedTenths = if (status.emulate) status.emuSpeed else ((status.speed ?: 0.0) * 10).toInt()
+        val speedMph = speedTenths / 10.0
         val incline = if (status.emulate) status.emuIncline.toDouble() else (status.incline ?: 0.0)
+        val programRunning = program?.running == true
+        val programPaused = program?.paused == true
+        val remainingSec = if (program != null && program.totalDuration > 0.0) {
+            (program.totalDuration - program.totalElapsed).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+        _liveWorkoutContext.value = LiveWorkoutContext(
+            workoutActive = programRunning || sessionActive || speedMph > 0.0,
+            programPaused = programPaused,
+            programRunning = programRunning,
+            speedMph = speedMph,
+            inclinePct = incline,
+            remainingSeconds = remainingSec,
+        )
 
         val parts = mutableListOf<String>()
-        parts.add("Speed: ${speedTenths / 10.0} mph")
+        parts.add("Speed: $speedMph mph")
         parts.add("Incline: $incline%")
         parts.add("Mode: ${if (status.emulate) "emulate" else "proxy"}")
-        if (program?.running == true) {
-            parts.add("Program: \"${program.program?.name ?: "unnamed"}\" running")
-            program.program?.let { prog ->
+        if (programRunning) {
+            parts.add("Program: \"${program?.program?.name ?: "unnamed"}\" running")
+            program?.program?.let { prog ->
                 prog.intervals.getOrNull(program.currentInterval)?.let { iv ->
                     parts.add("Current interval: \"${iv.name}\"")
                 }
             }
-            if (program.paused) parts.add("PAUSED")
+            if (programPaused) parts.add("PAUSED")
         }
         currentStateContext = parts.joinToString("\n")
 
@@ -155,6 +203,123 @@ class VoiceViewModel(
             lastIncline = incline
             geminiClient?.updateStateContext(currentStateContext)
         }
+    }
+
+    /** True if Treddy spoke or handled a voice turn within the last 20 seconds. */
+    fun hadRecentTreddyTurn(nowMs: Long = SystemClock.elapsedRealtime()): Boolean =
+        lastTreddyTurnMs > 0L && (nowMs - lastTreddyTurnMs) in 0L..20_000L
+
+    /** Immediately dismisses an active Gemini voice session (e.g. "stop listening" / "never mind"). */
+    fun dismissVoiceSession() {
+        var shouldStopMic = false
+        gate.runIfActive(activeSessionGeneration) {
+            if (_voiceState.value != VoiceState.IDLE) {
+                endSessionLocked()
+                shouldStopMic = true
+            }
+        }
+        if (shouldStopMic) stopMicCapture()
+    }
+
+    /**
+     * Executes a high-confidence System 1 direct treadmill command locally via [TreadmillToolExecutor]
+     * + shared [stopFence] and returns a crisp spoken confirmation (e.g. "4.5", "Incline 3", "Paused").
+     */
+    suspend fun executeLocalSystem1Command(
+        intent: System1Intent,
+        slot: System1ParsedSlot,
+    ): String {
+        if (!voiceInputEnabled) return ""
+        val ctx = _liveWorkoutContext.value
+        val startStopGen = stopFence.current()
+        if (intent == System1Intent.STOP) {
+            stopFence.trip()
+            val res = localSystem1Executor.execute("stop_treadmill", emptyMap())
+            if (!res.startsWith("Error")) {
+                lastTreddyTurnMs = SystemClock.elapsedRealtime()
+                return "Stopped"
+            }
+            return "Stop failed"
+        }
+
+        val isStale: () -> Boolean = { stopFence.isStale(startStopGen) }
+        val (toolName, args, confirmation) = when (intent) {
+            System1Intent.SET_SPEED -> {
+                val target = (slot as? System1ParsedSlot.Speed)?.mph ?: return ""
+                Triple("set_speed", mapOf("mph" to JsonPrimitive(target)), formatSpokenNumber(target))
+            }
+            System1Intent.SPEED_UP, System1Intent.SPEED_DOWN -> {
+                val delta = (slot as? System1ParsedSlot.SpeedDelta)?.deltaMph ?: return ""
+                val target = ((ctx.speedMph + delta).coerceIn(
+                    System1SlotParser.MIN_SPEED_MPH,
+                    System1SlotParser.MAX_SPEED_MPH,
+                ) * 10.0).roundToInt() / 10.0
+                Triple("set_speed", mapOf("mph" to JsonPrimitive(target)), formatSpokenNumber(target))
+            }
+            System1Intent.SET_INCLINE -> {
+                val target = (slot as? System1ParsedSlot.Incline)?.percent ?: return ""
+                Triple("set_incline", mapOf("incline" to JsonPrimitive(target)), "Incline ${formatSpokenNumber(target)}")
+            }
+            System1Intent.INCLINE_UP, System1Intent.INCLINE_DOWN -> {
+                val delta = (slot as? System1ParsedSlot.InclineDelta)?.deltaPercent ?: return ""
+                val target = ((ctx.inclinePct + delta).coerceIn(
+                    System1SlotParser.MIN_INCLINE_PCT,
+                    System1SlotParser.MAX_INCLINE_PCT,
+                ) * 2.0).roundToInt() / 2.0
+                Triple("set_incline", mapOf("incline" to JsonPrimitive(target)), "Incline ${formatSpokenNumber(target)}")
+            }
+            System1Intent.PAUSE -> Triple("pause_program", emptyMap(), "Paused")
+            System1Intent.RESUME -> Triple("resume_program", emptyMap(), "Resumed")
+            System1Intent.SKIP_INTERVAL -> Triple("skip_interval", emptyMap(), "Next interval")
+            System1Intent.PREV_INTERVAL -> Triple("prev_interval", emptyMap(), "Previous interval")
+            System1Intent.EXTEND_INTERVAL -> {
+                val secs = (slot as? System1ParsedSlot.ExtendSeconds)?.seconds ?: return ""
+                val label = if (abs(secs) >= 60 && secs % 60 == 0) {
+                    val m = abs(secs) / 60
+                    val unit = if (m == 1) "minute" else "minutes"
+                    if (secs > 0) "Plus $m $unit" else "Minus $m $unit"
+                } else {
+                    if (secs > 0) "Plus $secs seconds" else "Minus ${abs(secs)} seconds"
+                }
+                Triple("extend_interval", mapOf("seconds" to JsonPrimitive(secs)), label)
+            }
+            else -> return ""
+        }
+
+        val outcome = localSystem1Executor.execute(toolName, args, isStale)
+        return if (
+            outcome.startsWith("Error") ||
+            outcome.startsWith("Failed") ||
+            outcome.startsWith("Refused") ||
+            outcome.startsWith("No ")
+        ) {
+            Log.w(TAG, "Local System 1 command $toolName refused/failed: $outcome")
+            ""
+        } else {
+            lastTreddyTurnMs = SystemClock.elapsedRealtime()
+            confirmation
+        }
+    }
+
+    /** Builds a concise local spoken status summary without opening Gemini. */
+    fun buildLocalStatusReply(): String {
+        val ctx = _liveWorkoutContext.value
+        lastTreddyTurnMs = SystemClock.elapsedRealtime()
+        val speedStr = formatSpokenNumber(ctx.speedMph)
+        val incStr = formatSpokenNumber(ctx.inclinePct)
+        return if (ctx.programRunning && ctx.remainingSeconds > 0.0) {
+            val mins = (ctx.remainingSeconds / 60.0).toInt()
+            val secs = (ctx.remainingSeconds % 60.0).toInt()
+            val timePart = if (mins > 0) "$mins minutes left" else "$secs seconds left"
+            "Speed $speedStr, incline $incStr, $timePart"
+        } else {
+            "Speed $speedStr, incline $incStr"
+        }
+    }
+
+    private fun formatSpokenNumber(value: Double): String {
+        val roundedInt = value.roundToInt()
+        return if (abs(value - roundedInt) < 0.05) roundedInt.toString() else "%.1f".format(value)
     }
 
     private fun invalidateConfigCache() {
@@ -456,6 +621,7 @@ class VoiceViewModel(
             var shouldStartMic = false
             gate.runIfActive(generation) {
                 if (!userActivated) return@runIfActive
+                lastTreddyTurnMs = SystemClock.elapsedRealtime()
                 _voiceState.value = VoiceState.LISTENING
                 watchdog.onSpeakingEnded(SystemClock.elapsedRealtime())
                 // Start mic if not already running (deferred from text prompt)

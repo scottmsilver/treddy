@@ -282,6 +282,50 @@ fun SettingsSheet(
                         }
                     }
                 }
+
+                val handsFreeWorkout by serverPreferences.handsFreeWorkoutCommands.collectAsState(
+                    initial = true,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = handsFreeWorkout,
+                            role = Role.Switch,
+                            onValueChange = { enabled ->
+                                scope.launch {
+                                    serverPreferences.setHandsFreeWorkoutCommands(enabled)
+                                }
+                                haptic(context, 25)
+                            },
+                        )
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Hands-Free Workout Commands",
+                            color = colors.text,
+                            fontSize = 15.sp,
+                        )
+                        Text(
+                            text = "Control speed, incline, or stop while moving without saying Hey Treddy",
+                            color = colors.text3,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Switch(
+                        checked = handsFreeWorkout,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = colors.purple,
+                            uncheckedTrackColor = colors.fill,
+                            checkedThumbColor = colors.text,
+                            uncheckedThumbColor = colors.text3,
+                        ),
+                    )
+                }
             }
 
             Row(

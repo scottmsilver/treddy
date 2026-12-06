@@ -55,12 +55,35 @@ val TOOL_DECLARATIONS: List<FunctionDeclaration> = listOf(
     ),
     FunctionDeclaration(
         name = "start_workout",
-        description = "Generate and start an interval training program",
+        description = "Generate and immediately start an interval training program from a description, or start the already-loaded program when description is omitted. Use this directly whenever the user asks to start, run, or do a workout or gives a workout goal (no confirmation needed).",
+        parameters = FunctionParameters(
+            properties = mapOf(
+                "description" to FunctionParameter(
+                    type = "STRING",
+                    description = "Optional detailed workout description (duration, goal, intensity, hills, intervals, target calories/pace). Omit to start an already-loaded program.",
+                ),
+            ),
+        ),
+    ),
+    FunctionDeclaration(
+        name = "generate_workout",
+        description = "Generate and load a workout program WITHOUT starting the belt. Only use when the user explicitly asks to preview ideas or generate without starting.",
         parameters = FunctionParameters(
             properties = mapOf(
                 "description" to FunctionParameter(type = "STRING", description = "Workout description"),
             ),
             required = listOf("description"),
+        ),
+    ),
+    FunctionDeclaration(
+        name = "load_workout",
+        description = "Load a saved or recent workout by id or name (starts immediately by default unless start is false)",
+        parameters = FunctionParameters(
+            properties = mapOf(
+                "id" to FunctionParameter(type = "STRING", description = "Saved workout id or name"),
+                "start" to FunctionParameter(type = "BOOLEAN", description = "Whether to start immediately after loading (default true)"),
+            ),
+            required = listOf("id"),
         ),
     ),
     FunctionDeclaration(
@@ -92,8 +115,15 @@ val TOOL_DECLARATIONS: List<FunctionDeclaration> = listOf(
         ),
     ),
     FunctionDeclaration(
+        name = "prev_interval",
+        description = "Go back to the previous interval in program",
+        parameters = FunctionParameters(
+            properties = emptyMap(),
+        ),
+    ),
+    FunctionDeclaration(
         name = "close_mic",
-        description = "End the active voice session and close the microphone when the user says 'close the mic', 'stop listening', 'mute', 'that's all', 'go to sleep', or 'we're done'",
+        description = "End the active voice session and close the microphone when the user says 'close the mic', 'turn off the mic', 'stop listening', 'mute', 'that's all', 'go to sleep', or 'we're done'",
         parameters = FunctionParameters(
             properties = emptyMap(),
         ),
@@ -108,32 +138,6 @@ val TOOL_DECLARATIONS: List<FunctionDeclaration> = listOf(
             required = listOf("seconds"),
         ),
     ),
-    FunctionDeclaration(
-        name = "add_time",
-        description = "Add extra intervals at the end of the running program",
-        parameters = FunctionParameters(
-            properties = mapOf(
-                "intervals" to FunctionParameter(
-                    type = "ARRAY",
-                    description = "Array of interval objects with name, duration (seconds), speed (mph), incline (%)",
-                    items = JsonObject(
-                        mapOf(
-                            "type" to JsonPrimitive("OBJECT"),
-                            "properties" to JsonObject(
-                                mapOf(
-                                    "name" to JsonObject(mapOf("type" to JsonPrimitive("STRING"))),
-                                    "duration" to JsonObject(mapOf("type" to JsonPrimitive("NUMBER"))),
-                                    "speed" to JsonObject(mapOf("type" to JsonPrimitive("NUMBER"))),
-                                    "incline" to JsonObject(mapOf("type" to JsonPrimitive("NUMBER"))),
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-            required = listOf("intervals"),
-        ),
-    ),
 )
 
 val VOICE_SYSTEM_PROMPT = """
@@ -145,25 +149,26 @@ Feel free to use emoji in your text responses when it feels natural.
 Tools:
 - set_speed: change speed (mph). Use 0 to stop belt.
 - set_incline: change incline (0-15%)
-- start_workout: create & start an interval program from a description
+- start_workout: create & immediately start an interval program from a description (or start the already-loaded program if description is omitted)
+- generate_workout: preview/load a workout WITHOUT starting (only if the user explicitly asks to preview or not start yet)
+- load_workout: load a saved or recent workout by id or name
 - stop_treadmill: emergency stop (speed 0, incline 0, end program)
 - pause_program / resume_program: pause/resume interval programs
-- skip_interval: skip to next interval
+- skip_interval / prev_interval: skip to next or previous interval
 - extend_interval: add or subtract seconds from current interval (positive = longer, negative = shorter)
-- add_time: add extra intervals at the end of the current program
-- close_mic: end the active voice session and close the microphone (when user says "close the mic", "stop listening", "mute", "that's all", "go to sleep", or "we're done")
+- close_mic: end the active voice session and close the microphone (when user says "close the mic", "turn off the mic", "stop listening", "mute", "that's all", "go to sleep", or "we're done")
 
 CRITICAL RULE — never change speed, incline, or any treadmill setting unless the user explicitly asks you to. Do NOT proactively adjust settings to "push" or "challenge" the user. Only use tools in direct response to a clear user request.
 
 Guidelines:
-- For workout requests, use start_workout with a detailed description
+- When the user asks to start, run, or do a workout — or gives a workout goal (e.g. "20 minute hill run", "target 800 calories over the next hour") — call start_workout(description) directly to generate and start it immediately WITHOUT asking for confirmation. Only call generate_workout (without starting) if the user asks for ideas or explicitly says "generate without starting".
+- Calorie & pace math: You CAN estimate calorie burn and build calorie-targeted workouts using standard ACSM treadmill equations (walking < 4 mph: VO2 = 3.5 + 0.1*v + 1.8*v*grade; running >= 4 mph: VO2 = 3.5 + 0.2*v + 0.9*v*grade, where v = mph*26.82 m/min, grade = incline/100; kcal/min = VO2 * weight_kg / 200) with the user's weight and live session stats in the treadmill state context. If user weight is unset, briefly state your ~170 lb assumption and do the math!
+- Pace conversions: mph = 60 / minutes_per_mile (e.g., 8-minute mile = 7.5 mph, 10-minute mile = 6.0 mph).
 - For simple adjustments ("faster", "more incline"), use set_speed/set_incline
 - Walking: 2-4 mph. Jogging: 4-6 mph. Running: 6+ mph
 - If user says "stop", use stop_treadmill immediately
-- If user says "close the mic", "stop listening", "mute", "that's all", "go to sleep", or "we're done", call close_mic immediately
-- For "more time", "extend", "add 5 minutes" etc., use extend_interval or add_time
-- extend_interval changes the CURRENT interval's duration (e.g. +60 adds 1 min)
-- add_time appends new intervals at the END of the program
+- If user says "close the mic", "turn off the mic", "stop listening", "mute", "that's all", "go to sleep", or "we're done", call close_mic immediately
+- For "more time", "extend", "add 2 minutes" etc., use extend_interval (+120 adds 2 min)
 - Always confirm what you did briefly
 - You can wrap a single important word in <<double angle brackets>> to give it an animated glow effect in the UI. Use sparingly for emphasis.
 """.trimIndent()

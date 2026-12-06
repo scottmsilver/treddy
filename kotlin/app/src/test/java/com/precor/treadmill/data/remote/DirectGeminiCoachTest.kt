@@ -663,8 +663,8 @@ class DirectGeminiCoachTest {
         val body25Pro = AppJson.parseToJsonElement(req25Pro.body.readUtf8()).jsonObject
         assertEquals("128", body25Pro["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingBudget"]!!.jsonPrimitive.content)
 
-        // 2. gemini-3-flash-preview & gemini-3.5-flash-lite (default CHAT_MODEL) -> thinkingLevel = "minimal"
-        assertEquals("gemini-3.5-flash-lite", com.precor.treadmill.voice.GeminiDefaults.CHAT_MODEL)
+        // 2. gemini-3-flash-preview (default CHAT_MODEL, Arch C) & gemini-3.5-flash-lite -> thinkingLevel = "minimal"
+        assertEquals("gemini-3-flash-preview", com.precor.treadmill.voice.GeminiDefaults.CHAT_MODEL)
         for (flashModel in listOf("gemini-3-flash-preview", "gemini-3.5-flash-lite")) {
             geminiServer.enqueue(
                 MockResponse().setResponseCode(200).setBody(

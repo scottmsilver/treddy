@@ -18,7 +18,7 @@ enum class GeminiLiveAuthMode {
 
 object GeminiDefaults {
     const val LIVE_MODEL = "gemini-3.1-flash-live-preview"
-    const val CHAT_MODEL = "gemini-3.5-flash-lite"
+    const val CHAT_MODEL = "gemini-3-flash-preview"
     const val VOICE = "Kore"
 }
 
@@ -125,9 +125,17 @@ fun resolveGeminiVoiceConfig(
         .ifEmpty { serverConfig?.liveModel?.trim().orEmpty() }
         .ifEmpty { GeminiDefaults.LIVE_MODEL }
 
-    val chatModel = localChatModel.trim()
-        .ifEmpty { serverConfig?.geminiModel?.trim().orEmpty() }
-        .ifEmpty { GeminiDefaults.CHAT_MODEL }
+    // In offboarded mode (Esp32Tap), Android owns the AI coach model, prompt, and tools so
+    // stale firmware /api/config strings (e.g. old chat model, missing close_mic, old prompt)
+    // never override Android's up-to-date Arch C defaults. In Pi mode (offboarded = false),
+    // server config still takes precedence for backward compatibility.
+    val chatModel = if (offboarded) {
+        localChatModel.trim().ifEmpty { GeminiDefaults.CHAT_MODEL }
+    } else {
+        localChatModel.trim()
+            .ifEmpty { serverConfig?.geminiModel?.trim().orEmpty() }
+            .ifEmpty { GeminiDefaults.CHAT_MODEL }
+    }
 
     val voice = serverConfig?.geminiVoice?.trim().orEmpty()
         .ifEmpty { GeminiDefaults.VOICE }
@@ -139,8 +147,8 @@ fun resolveGeminiVoiceConfig(
         chatModel = chatModel,
         voice = voice,
         offboarded = offboarded,
-        tools = serverConfig?.tools,
-        systemPrompt = serverConfig?.systemPrompt,
-        smartassAddendum = serverConfig?.smartassAddendum,
+        tools = if (offboarded) null else serverConfig?.tools,
+        systemPrompt = if (offboarded) null else serverConfig?.systemPrompt,
+        smartassAddendum = if (offboarded) null else serverConfig?.smartassAddendum,
     )
 }

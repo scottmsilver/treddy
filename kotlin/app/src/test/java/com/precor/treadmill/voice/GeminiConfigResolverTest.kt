@@ -330,4 +330,35 @@ class GeminiConfigResolverTest {
             isReusableVoiceConfig(AppConfig(geminiApiKey = "AIzaSyDirectKey123")),
         )
     }
+
+    @Test
+    fun `offboarded Board 1 config uses Android Arch C chat model, prompt, and tools instead of stale firmware strings`() {
+        val board1Config = AppJson.decodeFromString(
+            AppConfig.serializer(),
+            """{
+                "gemini_api_key":"",
+                "has_token":false,
+                "token_pending":false,
+                "coach_offboarded":true,
+                "gemini_model":"gemini-2.5-flash",
+                "gemini_live_model":"gemini-3.1-flash-live-preview",
+                "gemini_voice":"Kore",
+                "system_prompt":"Stale firmware prompt without close_mic",
+                "tools":[{"functionDeclarations":[{"name":"set_speed","description":"Set speed","parameters":{"type":"OBJECT","properties":{}}}]}]
+            }""",
+        )
+
+        val resolved = resolveGeminiVoiceConfig(
+            serverConfig = board1Config,
+            localApiKey = "AIzaSyLocalAndroidKey",
+        )
+
+        assertNotNull(resolved)
+        resolved!!
+        assertTrue(resolved.offboarded)
+        assertEquals("gemini-3-flash-preview", resolved.chatModel)
+        assertNull("Offboarded mode must use Android up-to-date tools instead of stale firmware tools", resolved.tools)
+        assertNull("Offboarded mode must use Android up-to-date prompt instead of stale firmware prompt", resolved.systemPrompt)
+        assertNull("Offboarded mode must use Android smartass addendum", resolved.smartassAddendum)
+    }
 }

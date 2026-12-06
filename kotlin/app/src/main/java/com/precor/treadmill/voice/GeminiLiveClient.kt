@@ -101,8 +101,10 @@ class GeminiLiveClient(
         /**
          * Strict filter for AUDIO-only `outputTranscription` fallback rescue: avoids sending
          * coaching Q&A / advice replies (e.g. "An 8 minute mile is 7.5 mph", "Try setting the
-         * incline to 3 percent") through `extractIntent`, matching only declarative action
-         * confirmations when `gemini-4-live` drops a `toolCall`.
+         * incline to 3 percent") or past-tense/passive explanations (e.g. "The belt stopped
+         * when I loaded...", "Your HIIT workout is now underway", "Your speed is now adjusted")
+         * through `extractIntent`, matching only active declarative action narrations when
+         * `gemini-4-live` drops a `toolCall` on a user-initiated turn.
          */
         private val ACTION_NARRATION_REGEX = Regex(
             "(?:" +
@@ -110,14 +112,9 @@ class GeminiLiveClient(
                 "\\b(?:setting|changing|adjusting|switching|bumping|raising|lowering|increasing|" +
                 "decreasing|dropping|dialing|putting|cranking|slowing|speeding|stopping|pausing|" +
                 "resuming|skipping|extending|starting|loading|closing|muting)\\b" +
-                "|\\bi(?:'ve|\\s+have|'ll|\\s+will)\\s+(?:set|chang(?:ed|e)|adjust(?:ed|)|switch(?:ed|)|" +
-                "bump(?:ed|)|rais(?:ed|e)|lower(?:ed|)|increas(?:ed|e)|decreas(?:ed|e)|drop(?:ped|)|" +
-                "dial(?:ed|)|put|crank(?:ed|)|slow(?:ed|)|speed(?:ed|)|stop(?:ped|)|paus(?:ed|e)|" +
-                "resum(?:ed|e)|skip(?:ped|)|extend(?:ed|)|start(?:ed|)|load(?:ed|)|clos(?:ed|e)|mut(?:ed|e))\\b" +
-                "|\\b(?:speed|pace|incline|grade|treadmill|belt|program|workout|mic|microphone)\\s+" +
-                "(?:is\\s+now|has\\s+been\\s+(?:set|changed|adjusted|raised|lowered|stopped|paused|" +
-                "resumed|started|loaded|closed|muted)|set\\s+to|changed\\s+to|adjusted\\s+to|" +
-                "paused|stopped|resumed|closed|muted)\\b" +
+                "|\\bi(?:'ll|\\s+will)\\s+(?:set|change|adjust|switch|bump|raise|lower|increase|" +
+                "decrease|drop|dial|put|crank|slow|speed|stop|pause|resume|skip|extend|start|load|" +
+                "close|mute)\\b" +
                 "|\\bgoing\\s+to\\s+sleep\\b" +
                 ")",
             RegexOption.IGNORE_CASE,
@@ -148,6 +145,10 @@ class GeminiLiveClient(
     private var turnGenerateWorkoutFailed = false
     @Volatile
     private var turnCloseMicRequested = false
+    @Volatile
+    private var turnHadToolCall = false
+    @Volatile
+    private var isPostToolResponseTurn = false
     @Volatile
     private var firstTurnOriginStopEpoch: Long? = initialStopEpoch
     @Volatile
@@ -448,6 +449,8 @@ class GeminiLiveClient(
             turnToolCalls.clear()
             turnGenerateWorkoutFailed = false
             turnCloseMicRequested = false
+            turnHadToolCall = false
+            isPostToolResponseTurn = false
             turnStartStopEpoch = null
             lastTurnSentMs = 0L
             turnTimestampLockedToText = false
@@ -465,8 +468,33 @@ class GeminiLiveClient(
         }
     }
 
+    private fun FunctionDeclaration.toJsonObject(): JsonObject = buildJsonObject {
+        put("name", name)
+        put("description", description)
+        putJsonObject("parameters") {
+            put("type", parameters.type)
+            putJsonObject("properties") {
+                for ((key, param) in parameters.properties) {
+                    putJsonObject(key) {
+                        put("type", param.type)
+                        param.description?.let { put("description", it) }
+                        param.items?.let { put("items", it) }
+                    }
+                }
+            }
+            parameters.required?.let { req ->
+                putJsonArray("required") { req.forEach { add(it) } }
+            }
+        }
+    }
+
     private fun sendSetup() {
-        val prompt = serverPrompt ?: VOICE_SYSTEM_PROMPT
+        val rawPrompt = serverPrompt ?: VOICE_SYSTEM_PROMPT
+        val prompt = if ("close_mic" in rawPrompt) {
+            rawPrompt
+        } else {
+            "$rawPrompt\n- close_mic: end the active voice session and close the microphone when the user says \"close the mic\", \"turn off the mic\", \"stop listening\", \"mute\", \"that's all\", \"go to sleep\", or \"we're done\"."
+        }
         val smartassText = serverSmartass ?: VOICE_SMARTASS_ADDENDUM
         val basePrompt = if (smartass) prompt + smartassText else prompt
         val systemText = if (stateContext.isNotEmpty()) {
@@ -475,8 +503,9 @@ class GeminiLiveClient(
             basePrompt
         }
 
-        // Use server-provided tools (includes load_workout etc.) or fall back to hardcoded
-        val toolDecls = if (serverTools != null && serverTools.isNotEmpty()) {
+        // Use server-provided tools (Pi mode) or Android's up-to-date TOOL_DECLARATIONS.
+        // Always ensure Android's `close_mic` tool is merged in even when serverTools omits it.
+        val rawToolDecls = if (serverTools != null && serverTools.isNotEmpty()) {
             // Server sends [{functionDeclarations: [...]}] — extract the inner array
             val first = serverTools[0] as? kotlinx.serialization.json.JsonObject
             first?.get("functionDeclarations") as? kotlinx.serialization.json.JsonArray
@@ -484,26 +513,25 @@ class GeminiLiveClient(
         } else {
             buildJsonArray {
                 for (decl in TOOL_DECLARATIONS) {
-                    addJsonObject {
-                        put("name", decl.name)
-                        put("description", decl.description)
-                        putJsonObject("parameters") {
-                            put("type", decl.parameters.type)
-                            putJsonObject("properties") {
-                                for ((key, param) in decl.parameters.properties) {
-                                    putJsonObject(key) {
-                                        put("type", param.type)
-                                        param.description?.let { put("description", it) }
-                                        param.items?.let { put("items", it) }
-                                    }
-                                }
-                            }
-                            decl.parameters.required?.let { req ->
-                                putJsonArray("required") { req.forEach { add(it) } }
-                            }
-                        }
-                    }
+                    add(decl.toJsonObject())
                 }
+            }
+        }
+        val hasCloseMic = rawToolDecls.any { el ->
+            (el as? kotlinx.serialization.json.JsonObject)
+                ?.get("name")?.jsonPrimitive?.contentOrNull == "close_mic"
+        }
+        val toolDecls = if (hasCloseMic) {
+            rawToolDecls
+        } else {
+            val closeMicDecl = TOOL_DECLARATIONS.firstOrNull { it.name == "close_mic" }
+            if (closeMicDecl != null) {
+                buildJsonArray {
+                    for (el in rawToolDecls) add(el)
+                    add(closeMicDecl.toJsonObject())
+                }
+            } else {
+                rawToolDecls
             }
         }
 
@@ -621,6 +649,8 @@ class GeminiLiveClient(
                 turnToolCalls.clear()
                 turnGenerateWorkoutFailed = false
                 turnCloseMicRequested = false
+                turnHadToolCall = false
+                isPostToolResponseTurn = false
                 turnStartStopEpoch = null
                 turnCompleteJob?.cancel()
                 turnCompleteJob = null
@@ -643,8 +673,10 @@ class GeminiLiveClient(
                 callbacks.onServerResponse()
                 val textJoined = turnTextParts.joinToString(" ").trim()
                 val transcriptionJoined = turnOutputTranscriptionParts.joinToString("").trim()
+                val postToolTurn = isPostToolResponseTurn
+                val hadToolCall = turnHadToolCall || turnToolCalls.isNotEmpty()
                 debugLog(
-                    "Turn complete: toolCalls=$turnToolCalls, text=${textJoined.ifEmpty { "(none)" }}, " +
+                    "Turn complete: toolCalls=$turnToolCalls, postTool=$postToolTurn, text=${textJoined.ifEmpty { "(none)" }}, " +
                         "outputTranscriptionLen=${transcriptionJoined.length}",
                 )
                 if (turnSentMs > 0L) {
@@ -659,10 +691,14 @@ class GeminiLiveClient(
                 val turnEpoch = turnStartStopEpoch
                 val originStale = (originEpoch != null && stopFence.isStale(originEpoch)) ||
                     (turnEpoch != null && stopFence.isStale(turnEpoch))
+                // STRICTLY suppress onTextFallback on post-toolResponse confirmation turns so
+                // Gemini's spoken confirmation ("Your HIIT workout is now underway", "Your speed
+                // is now adjusted", "The belt stopped...") can never double-fire tools.
                 val fallbackNarration = when {
+                    postToolTurn -> ""
                     textJoined.isNotEmpty() -> textJoined
                     transcriptionJoined.isNotEmpty() &&
-                        turnToolCalls.isEmpty() &&
+                        !hadToolCall &&
                         looksLikeActionNarration(transcriptionJoined) -> transcriptionJoined
                     else -> ""
                 }
@@ -674,6 +710,8 @@ class GeminiLiveClient(
                 turnToolCalls.clear()
                 turnGenerateWorkoutFailed = false
                 turnCloseMicRequested = false
+                turnHadToolCall = false
+                isPostToolResponseTurn = false
                 firstTurnOriginStopEpoch = null
                 turnStartStopEpoch = null
 
@@ -742,6 +780,7 @@ class GeminiLiveClient(
         val toolCall = (msg["toolCall"] ?: msg["tool_call"])?.jsonObject
         val functionCalls = toolCall?.get("functionCalls")?.jsonArray
         if (functionCalls != null) {
+            turnHadToolCall = true
             markTurnInProgress()
             callbacks.onServerResponse()
             val now = elapsedRealtime()
@@ -917,6 +956,9 @@ class GeminiLiveClient(
 
     private fun sendToolResponse(name: String, response: String, id: String? = null) {
         if (ws == null) return
+        // Mark the upcoming Gemini confirmation audio as a post-toolResponse turn so
+        // outputTranscription onTextFallback cannot re-extract tools from Gemini's confirmation.
+        isPostToolResponseTurn = true
         val msg = buildJsonObject {
             putJsonObject("toolResponse") {
                 putJsonArray("functionResponses") {
@@ -970,6 +1012,8 @@ class GeminiLiveClient(
             }
         }
         val sentAt = elapsedRealtime()
+        isPostToolResponseTurn = false
+        turnHadToolCall = false
         if (turnStartStopEpoch == null) turnStartStopEpoch = stopFence.current()
         lastAudioSentMs = sentAt
         lastTurnSentMs = sentAt

@@ -191,9 +191,14 @@ class VoiceViewModel(
 
     private var pendingPrompt: String? = null
     private var pendingEscalatedText: String? = null
-    private var lastSpeed: Int = 0
-    private var lastIncline: Double = 0.0
-    private var currentStateContext = ""
+    private var lastSpeed: Int = -1
+    private var lastIncline: Double = -1.0
+    private var lastInterval: Int = -1
+    private var lastProgramRunning: Boolean? = null
+    private var lastProgramPaused: Boolean? = null
+    private var lastWeightKey: String? = null
+    internal var currentStateContext: String = ""
+        private set
     /** True only when the user explicitly activated voice (wake, tap, or VOICE_TEST). */
     @Volatile
     private var userActivated = false
@@ -233,11 +238,18 @@ class VoiceViewModel(
         }
     }
 
-    /** Call this when treadmill status or program state changes to keep voice context current. */
+    /** Call this when treadmill status, program, session telemetry, or profile changes. */
     fun updateTreadmillState(
         status: StatusMessage?,
         program: ProgramMessage?,
         sessionActive: Boolean = false,
+        sessionElapsed: Double = 0.0,
+        sessionDistance: Double = 0.0,
+        sessionVertFeet: Double = 0.0,
+        sessionCalories: Double = 0.0,
+        heartRate: Int = 0,
+        userWeightLbs: Double? = null,
+        vestWeightLbs: Double = 0.0,
     ) {
         if (status == null) return
         val speedTenths = if (status.emulate) status.emuSpeed else ((status.speed ?: 0.0) * 10).toInt()
@@ -245,6 +257,7 @@ class VoiceViewModel(
         val incline = if (status.emulate) status.emuIncline.toDouble() else (status.incline ?: 0.0)
         val programRunning = program?.running == true
         val programPaused = program?.paused == true
+        val currentInterval = program?.currentInterval ?: -1
         val remainingSec = if (program != null && program.totalDuration > 0.0) {
             (program.totalDuration - program.totalElapsed).coerceAtLeast(0.0)
         } else {
@@ -270,15 +283,70 @@ class VoiceViewModel(
                     parts.add("Current interval: \"${iv.name}\"")
                 }
             }
+            if (program?.totalDuration != null && program.totalDuration > 0.0) {
+                parts.add(
+                    "Program remaining: ${formatStateDuration(remainingSec)} " +
+                        "(elapsed ${formatStateDuration(program.totalElapsed)} of ${formatStateDuration(program.totalDuration)})",
+                )
+            }
             if (programPaused) parts.add("PAUSED")
+        } else if (program?.program != null && program.program.intervals.isNotEmpty()) {
+            val loadedDur = program.totalDuration.takeIf { it > 0.0 }
+                ?: program.program.intervals.sumOf { it.duration }
+            parts.add("Loaded program: \"${program.program.name}\" (stopped, ${formatStateDuration(loadedDur)})")
         }
+        if (sessionActive || sessionElapsed > 0.0 || sessionCalories > 0.0 || sessionDistance > 0.0) {
+            parts.add("Session elapsed: ${formatStateDuration(sessionElapsed)}")
+            parts.add("Session distance: ${"%.2f".format(sessionDistance)} mi")
+            parts.add("Session elevation: ${sessionVertFeet.roundToInt()} ft")
+            parts.add("Session calories: ${sessionCalories.roundToInt()} kcal")
+        }
+        if (heartRate > 0) {
+            parts.add("Heart rate: $heartRate bpm")
+        }
+        val weightLine = if (userWeightLbs != null && userWeightLbs > 0.0) {
+            if (vestWeightLbs > 0.0) {
+                val totalLbs = (userWeightLbs + vestWeightLbs).roundToInt()
+                "User weight: ${userWeightLbs.roundToInt()} lbs (+ ${vestWeightLbs.roundToInt()} lb vest = $totalLbs lbs total)"
+            } else {
+                "User weight: ${userWeightLbs.roundToInt()} lbs"
+            }
+        } else {
+            "User weight: unset (use ~170 lbs estimate)"
+        }
+        parts.add(weightLine)
         currentStateContext = parts.joinToString("\n")
 
-        // Only push to Gemini when speed or incline actually changes
-        if (speedTenths != lastSpeed || incline != lastIncline) {
+        // Push mid-session updates ONLY on discrete state changes (speed, incline, interval,
+        // running/paused, or profile weight) — never spam WS every second on ticking counters.
+        // Fresh calories/elapsed/distance/HR are always included in setup and flushed right
+        // before every turn escalation / sendTextPrompt.
+        val discreteChanged = speedTenths != lastSpeed ||
+            incline != lastIncline ||
+            currentInterval != lastInterval ||
+            programRunning != lastProgramRunning ||
+            programPaused != lastProgramPaused ||
+            weightLine != lastWeightKey
+        if (discreteChanged) {
             lastSpeed = speedTenths
             lastIncline = incline
+            lastInterval = currentInterval
+            lastProgramRunning = programRunning
+            lastProgramPaused = programPaused
+            lastWeightKey = weightLine
             geminiClient?.updateStateContext(currentStateContext)
+        }
+    }
+
+    private fun formatStateDuration(seconds: Double): String {
+        val total = seconds.roundToInt().coerceAtLeast(0)
+        val hrs = total / 3600
+        val mins = (total % 3600) / 60
+        val secs = total % 60
+        return if (hrs > 0) {
+            "%d:%02d:%02d".format(hrs, mins, secs)
+        } else {
+            "%d:%02d".format(mins, secs)
         }
     }
 
@@ -749,6 +817,10 @@ class VoiceViewModel(
         _liveWorkoutContext.value = LiveWorkoutContext()
         lastSpeed = -1
         lastIncline = -1.0
+        lastInterval = -1
+        lastProgramRunning = null
+        lastProgramPaused = null
+        lastWeightKey = null
         currentStateContext = ""
         invalidateConfigCache()
         keepRunningMicForNextConnect = false
@@ -1229,6 +1301,9 @@ class VoiceViewModel(
             if (geminiClient?.isConnected == true) {
                 Log.d(TAG, "Sending test command: $text")
                 _voiceState.value = VoiceState.LISTENING
+                if (currentStateContext.isNotEmpty()) {
+                    geminiClient?.updateStateContext(currentStateContext)
+                }
                 geminiClient?.sendTextPrompt(text)
                 watchdog.onPromptSent(clockMs())
                 startWatchdog(generation)
@@ -1271,6 +1346,9 @@ class VoiceViewModel(
                 pendingAudioBuffer.clear()
                 if (geminiClient?.isConnected == true) {
                     val now = clockMs()
+                    if (currentStateContext.isNotEmpty()) {
+                        geminiClient?.updateStateContext(currentStateContext)
+                    }
                     if (prompt != null) {
                         geminiClient?.sendTextPrompt(prompt)
                         pendingPrompt = null

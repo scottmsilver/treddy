@@ -1,5 +1,6 @@
 package com.precor.treadmill.ui.navigation
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,6 +15,7 @@ class WorkoutAutoNavTrackerTest {
         programDuration: Double = 0.0,
         programElapsed: Double = 0.0,
         sessionActive: Boolean = false,
+        programCompleted: Boolean = false,
     ) = WorkoutAutoNavSnapshot(
         programRunning = programRunning,
         programPaused = programPaused,
@@ -21,6 +23,7 @@ class WorkoutAutoNavTrackerTest {
         programDuration = programDuration,
         programElapsed = programElapsed,
         sessionActive = sessionActive,
+        programCompleted = programCompleted,
     )
 
     @Test
@@ -236,6 +239,129 @@ class WorkoutAutoNavTrackerTest {
             autoNavBlock.contains("showChat = false") &&
                 autoNavBlock.contains("showSettings = false") &&
                 autoNavBlock.contains("launchSingleTop = true"),
+        )
+        assertTrue(
+            "AppNavigation must handle TO_LOBBY auto-navigation with popUpTo(Routes.LOBBY)",
+            autoNavBlock.contains("WorkoutAutoNavAction.TO_LOBBY") &&
+                autoNavBlock.contains("popUpTo(Routes.LOBBY)") &&
+                autoNavBlock.contains("programCompleted = programState.completed"),
+        )
+    }
+
+    @Test
+    fun stoppingRunningProgramOrManualBeltOnRunningRouteReturnsToLobby() {
+        // Case 1: Active structured program stopped (even if sessionActive clears one frame later)
+        val progTracker = WorkoutAutoNavTracker()
+        assertEquals(
+            WorkoutAutoNavAction.NONE,
+            progTracker.onSnapshotAction(
+                snap(programRunning = true, programName = "Hill Run", programDuration = 1200.0, sessionActive = true),
+                Routes.RUNNING,
+            ),
+        )
+        assertEquals(
+            "Stopping a running program on Running route must return to Lobby",
+            WorkoutAutoNavAction.TO_LOBBY,
+            progTracker.onSnapshotAction(
+                snap(programRunning = false, programPaused = false, programName = "Hill Run", programDuration = 1200.0, sessionActive = true),
+                Routes.RUNNING,
+            ),
+        )
+        // Follow-up frame on Lobby clearing sessionActive must stay on Lobby (never bounce back)
+        assertEquals(
+            WorkoutAutoNavAction.NONE,
+            progTracker.onSnapshotAction(
+                snap(programRunning = false, programPaused = false, programName = "Hill Run", programDuration = 1200.0, sessionActive = false),
+                Routes.LOBBY,
+            ),
+        )
+
+        // Case 2: Paused program reset/stopped on Running route -> returns to Lobby
+        val resetTracker = WorkoutAutoNavTracker()
+        assertEquals(
+            WorkoutAutoNavAction.NONE,
+            resetTracker.onSnapshotAction(
+                snap(programRunning = true, programPaused = true, programName = "Tempo", sessionActive = true),
+                Routes.RUNNING,
+            ),
+        )
+        assertEquals(
+            "Resetting/stopping a paused program on Running route must return to Lobby",
+            WorkoutAutoNavAction.TO_LOBBY,
+            resetTracker.onSnapshotAction(
+                snap(programRunning = false, programPaused = false, programName = "Tempo", sessionActive = false),
+                Routes.RUNNING,
+            ),
+        )
+
+        // Case 3: Manual belt run (sessionActive only) stopped on Running route -> returns to Lobby
+        val manualTracker = WorkoutAutoNavTracker()
+        assertEquals(
+            WorkoutAutoNavAction.NONE,
+            manualTracker.onSnapshotAction(snap(sessionActive = true), Routes.RUNNING),
+        )
+        assertEquals(
+            "Stopping a manual belt session on Running route must return to Lobby",
+            WorkoutAutoNavAction.TO_LOBBY,
+            manualTracker.onSnapshotAction(snap(sessionActive = false), Routes.RUNNING),
+        )
+    }
+
+    @Test
+    fun pausingCompletingOrVisitingRunningWhileIdleNeverEjectsToLobby() {
+        // Pausing stays on Running
+        val pauseTracker = WorkoutAutoNavTracker()
+        pauseTracker.onSnapshotAction(
+            snap(programRunning = true, programPaused = false, programName = "Intervals", sessionActive = true),
+            Routes.RUNNING,
+        )
+        assertEquals(
+            "Pausing a workout must keep user on Running",
+            WorkoutAutoNavAction.NONE,
+            pauseTracker.onSnapshotAction(
+                snap(programRunning = true, programPaused = true, programName = "Intervals", sessionActive = false),
+                Routes.RUNNING,
+            ),
+        )
+
+        // Normal program completion stays on Running so user sees summary
+        val completeTracker = WorkoutAutoNavTracker()
+        completeTracker.onSnapshotAction(
+            snap(programRunning = true, programName = "5K", programDuration = 1500.0, programElapsed = 1499.0, sessionActive = true),
+            Routes.RUNNING,
+        )
+        assertEquals(
+            "Completing a program must keep user on Running for completion summary",
+            WorkoutAutoNavAction.NONE,
+            completeTracker.onSnapshotAction(
+                snap(programRunning = false, programCompleted = true, programName = "5K", programDuration = 1500.0, programElapsed = 1500.0, sessionActive = false),
+                Routes.RUNNING,
+            ),
+        )
+
+        // Explicitly opening Running while already idle stays on Running
+        val idleVisitTracker = WorkoutAutoNavTracker()
+        idleVisitTracker.onSnapshotAction(snap(), Routes.LOBBY)
+        assertEquals(
+            "User explicitly opening Running while idle must NOT be ejected back to Lobby",
+            WorkoutAutoNavAction.NONE,
+            idleVisitTracker.onSnapshotAction(snap(), Routes.RUNNING),
+        )
+    }
+
+    @Test
+    fun bottomBarShowsLiveStartOrQuickStartWhenStoppedInsteadOfDisabledStop() {
+        val bottomBarSource = File(
+            "src/main/java/com/precor/treadmill/ui/screens/running/BottomBar.kt",
+        ).readText()
+        assertTrue(
+            "BottomBar must render Start / Quick Start when neither paused nor running",
+            bottomBarSource.contains("else if (isRunning)") &&
+                bottomBarSource.contains("""if (hasLoadedProgram) "Start" else "Quick Start""""),
+        )
+        assertFalse(
+            "BottomBar must not leave a disabled Stop button when stopped",
+            bottomBarSource.contains("enabled = isRunning"),
         )
     }
 }

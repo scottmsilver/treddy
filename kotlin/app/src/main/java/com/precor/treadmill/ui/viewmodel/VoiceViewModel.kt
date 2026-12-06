@@ -148,6 +148,7 @@ class VoiceViewModel(
         override fun onServerResponse() = delegate.onServerResponse()
         override fun onToolCallStart() = delegate.onToolCallStart()
         override fun onToolCallEnd() = delegate.onToolCallEnd()
+        override fun onCloseMicRequested() = delegate.onCloseMicRequested()
     }
 
     private class PrewarmSlot(
@@ -555,6 +556,7 @@ class VoiceViewModel(
                 speculativeWorkoutCache.cancelAll()
                 stopFence.trip()
             },
+            onCloseMic = { dismissVoiceSession() },
             onWorkoutGenerated = { source, elapsedMs ->
                 activeLatencyTrace?.let { trace ->
                     trace.workoutGenSource = source
@@ -998,6 +1000,17 @@ class VoiceViewModel(
             }
         }
 
+        override fun onCloseMicRequested() {
+            Log.i(TAG, "close_mic requested — ending active voice session cleanly")
+            var endedGen: Long? = null
+            gate.runIfActive(generation) {
+                if (_voiceState.value != VoiceState.IDLE || userActivated) {
+                    endedGen = endSessionLocked()
+                }
+            }
+            endedGen?.let(::finishSessionEndedOutsideGate)
+        }
+
         override fun onAudioChunk(pcmBase64: String) {
             gate.runIfActive(generation) {
                 if (userActivated) {
@@ -1077,7 +1090,7 @@ class VoiceViewModel(
                         )
                         for (call in extracted) {
                             if (!gate.isActive(generation)) return@launch
-                            if (call.name != "stop_treadmill" && stopFence.isStale(fallbackStopGen)) {
+                            if (call.name != "stop_treadmill" && call.name != "close_mic" && stopFence.isStale(fallbackStopGen)) {
                                 Log.w(TAG, "Refusing stale fallback tool ${call.name} after Stop")
                                 continue
                             }

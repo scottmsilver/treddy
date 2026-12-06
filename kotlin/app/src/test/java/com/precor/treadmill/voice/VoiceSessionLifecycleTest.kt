@@ -342,4 +342,65 @@ class VoiceSessionLifecycleTest {
             onPause.contains("voiceViewModel.cancelPendingWakeHandoff()"),
         )
     }
+
+    @Test
+    fun watchdogAutoSleepsSilentlyAfterCompletedTurnEvenOnTransientRmsNoiseOrLoudRoom() {
+        val watchdog = VoiceSessionWatchdog()
+        watchdog.onConnecting(nowMs = 1_000L)
+        watchdog.onListeningReady(nowMs = 1_500L)
+
+        // First turn completes cleanly (e.g. stop_treadmill + spoken confirmation)
+        watchdog.onToolCallStart(nowMs = 2_000L)
+        watchdog.onToolCallEnd(nowMs = 2_150L)
+        watchdog.onServerResponse(nowMs = 2_400L)
+        watchdog.onSpeakingActivity(nowMs = 2_400L)
+        watchdog.onSpeakingEnded(nowMs = 4_000L)
+
+        // Post-stop belt thump / footsteps trigger a transient RMS spike at t=5_000..5_400
+        // which Gemini's neural VAD ignores (zero server reply).
+        assertEquals(
+            WatchdogAction.NONE,
+            watchdog.evaluate(nowMs = 5_100L, isConnecting = false, isSpeakingOut = false, micSpeaking = true, micLastSpeechMs = 5_100L, micSilenceStartMs = 0L),
+        )
+        assertEquals(
+            WatchdogAction.NONE,
+            watchdog.evaluate(nowMs = 5_500L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 5_300L, micSilenceStartMs = 5_400L),
+        )
+        assertEquals(
+            WatchdogAction.NONE,
+            watchdog.evaluate(nowMs = 15_399L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 5_300L, micSilenceStartMs = 5_400L),
+        )
+        // Must close silently as AUTO_SLEEP (NOT TIMEOUT_TOAST!)
+        assertEquals(
+            "Transient RMS noise after a completed turn must AUTO_SLEEP silently, never flash TIMEOUT_TOAST",
+            WatchdogAction.AUTO_SLEEP,
+            watchdog.evaluate(nowMs = 15_400L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 5_300L, micSilenceStartMs = 5_400L),
+        )
+
+        // Loud room keeping micSpeaking=true for 30s AFTER a completed turn also AUTO_SLEEPs silently
+        val loudAfterTurn = VoiceSessionWatchdog()
+        loudAfterTurn.onConnecting(nowMs = 1_000L)
+        loudAfterTurn.onListeningReady(nowMs = 1_500L)
+        loudAfterTurn.onServerResponse(nowMs = 2_000L)
+        loudAfterTurn.onSpeakingEnded(nowMs = 3_000L)
+        assertEquals(
+            WatchdogAction.NONE,
+            loudAfterTurn.evaluate(nowMs = 32_999L, isConnecting = false, isSpeakingOut = false, micSpeaking = true, micLastSpeechMs = 32_999L, micSilenceStartMs = 0L),
+        )
+        assertEquals(
+            WatchdogAction.AUTO_SLEEP,
+            loudAfterTurn.evaluate(nowMs = 33_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = true, micLastSpeechMs = 33_000L, micSilenceStartMs = 0L),
+        )
+
+        // Explicit prompt sent even AFTER a completed turn STILL triggers TIMEOUT_TOAST if unanswered
+        val promptAfterTurn = VoiceSessionWatchdog()
+        promptAfterTurn.onConnecting(nowMs = 1_000L)
+        promptAfterTurn.onServerResponse(nowMs = 2_000L)
+        promptAfterTurn.onSpeakingEnded(nowMs = 3_000L)
+        promptAfterTurn.onPromptSent(nowMs = 4_000L)
+        assertEquals(
+            WatchdogAction.TIMEOUT_TOAST,
+            promptAfterTurn.evaluate(nowMs = 14_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+    }
 }

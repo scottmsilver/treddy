@@ -296,6 +296,14 @@ fun AppNavigation(
             }
         }
     }
+    val navigateToLobbyIfRunning: () -> Unit = {
+        if (latestRoute == Routes.RUNNING) {
+            navController.navigate(Routes.LOBBY) {
+                popUpTo(Routes.LOBBY)
+                launchSingleTop = true
+            }
+        }
+    }
     LaunchedEffect(programState, sessionState) {
         val snapshot = WorkoutAutoNavSnapshot(
             programRunning = programState.running,
@@ -305,9 +313,12 @@ fun AppNavigation(
             programElapsed = programState.totalElapsed,
             sessionActive = sessionState.active,
             currentInterval = programState.currentInterval,
+            programCompleted = programState.completed,
         )
-        if (workoutAutoNavTracker.onSnapshot(snapshot, latestRoute)) {
-            navigateToRunningIfInLobby()
+        when (workoutAutoNavTracker.onSnapshotAction(snapshot, latestRoute)) {
+            WorkoutAutoNavAction.TO_RUNNING -> navigateToRunningIfInLobby()
+            WorkoutAutoNavAction.TO_LOBBY -> navigateToLobbyIfRunning()
+            WorkoutAutoNavAction.NONE -> Unit
         }
     }
     LaunchedEffect(Unit) {

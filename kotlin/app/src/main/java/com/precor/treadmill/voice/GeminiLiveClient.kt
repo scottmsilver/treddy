@@ -39,6 +39,7 @@ interface GeminiLiveCallbacks {
     fun onServerResponse() {}
     fun onToolCallStart() {}
     fun onToolCallEnd() {}
+    fun onCloseMicRequested() {}
 }
 
 /**
@@ -48,6 +49,14 @@ interface GeminiLiveCallbacks {
  */
 internal fun usesModernLiveProtocol(model: String): Boolean =
     !model.trim().removePrefix("models/").startsWith("gemini-2.", ignoreCase = true)
+
+/**
+ * Returns true for Gemini 4+ Live models whose native adaptive thinking should be preserved
+ * by omitting `thinking_config` (100% tool + math reliability without `minimal` tool drops).
+ * Gemini 3.x Live keeps `thinking_level="minimal"`; legacy Gemini 2.x keeps `thinking_budget=0`.
+ */
+internal fun usesNativeAdaptiveThinking(model: String): Boolean =
+    model.trim().removePrefix("models/").startsWith("gemini-4", ignoreCase = true)
 
 class GeminiLiveClient(
     private val apiKey: String,
@@ -88,6 +97,29 @@ class GeminiLiveClient(
     companion object {
         private const val TAG = "GeminiLive"
         private const val TURN_COMPLETE_DELAY_MS = 200L
+
+        /**
+         * Lightweight filter for AUDIO-only `outputTranscription` fallback rescue: avoids
+         * sending pure coaching Q&A replies through `extractIntent` while catching narrated
+         * speed/pace/incline/program/stop/mic actions when `gemini-4-live` drops a `toolCall`.
+         */
+        private val ACTION_NARRATION_REGEX = Regex(
+            "\\b(" +
+                "set(?:ting)?|chang(?:e|ing)|adjust(?:ing)?|switch(?:ing)?|bump(?:ing)?|" +
+                "rais(?:e|ing)|lower(?:ing)?|increas(?:e|ing)|decreas(?:e|ing)|drop(?:ping)?|" +
+                "dial(?:ing)?|put(?:ting)?|crank(?:ing)?|slow(?:ing)?|speed(?:ing)?|" +
+                "mph|miles?\\s+per\\s+hour|minute\\s+miles?|incline|grade|percent|" +
+                "stop(?:ping)?\\s+(?:the\\s+)?(?:treadmill|belt|workout|program)|" +
+                "paus(?:e|ing)|resum(?:e|ing)|skip(?:ping)?|extend(?:ing)?|" +
+                "start(?:ing)?\\s+(?:the\\s+)?(?:workout|program)|load(?:ing)?\\s+(?:the\\s+)?workout|" +
+                "clos(?:e|ing)\\s+(?:the\\s+)?mic(?:rophone)?|mut(?:e|ing)\\s+(?:the\\s+)?mic|" +
+                "stop(?:ping)?\\s+listening|going\\s+to\\s+sleep" +
+                ")\\b",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun looksLikeActionNarration(transcription: String): Boolean =
+            transcription.isNotBlank() && ACTION_NARRATION_REGEX.containsMatchIn(transcription)
     }
 
     private val isV31: Boolean = usesModernLiveProtocol(model)
@@ -105,9 +137,12 @@ class GeminiLiveClient(
     private var pendingStateContext: String? = null
     private var turnCompleteJob: Job? = null
     private val turnTextParts = mutableListOf<String>()
+    private val turnOutputTranscriptionParts = mutableListOf<String>()
     private val turnToolCalls = mutableListOf<String>()
     @Volatile
     private var turnGenerateWorkoutFailed = false
+    @Volatile
+    private var turnCloseMicRequested = false
     @Volatile
     private var firstTurnOriginStopEpoch: Long? = initialStopEpoch
 
@@ -402,8 +437,10 @@ class GeminiLiveClient(
             turnInProgress = false
             pendingStateContext = null
             turnTextParts.clear()
+            turnOutputTranscriptionParts.clear()
             turnToolCalls.clear()
             turnGenerateWorkoutFailed = false
+            turnCloseMicRequested = false
             lastTurnSentMs = 0L
             turnTimestampLockedToText = false
             turnCompleteJob?.cancel()
@@ -484,12 +521,15 @@ class GeminiLiveClient(
                         }
                     }
                     putJsonArray("response_modalities") { add("AUDIO") }
-                    // Disable thinking/reasoning to reduce latency (~800ms savings)
-                    putJsonObject("thinking_config") {
-                        if (isV31) {
-                            put("thinking_level", "minimal")
-                        } else {
-                            put("thinking_budget", 0)
+                    // Gemini 4+ Live uses native adaptive thinking (omit thinking_config for
+                    // reliable tool calling + math); keep minimal/0 overrides for Gemini 3.x/2.x.
+                    if (!usesNativeAdaptiveThinking(model)) {
+                        putJsonObject("thinking_config") {
+                            if (isV31) {
+                                put("thinking_level", "minimal")
+                            } else {
+                                put("thinking_budget", 0)
+                            }
                         }
                     }
                 }
@@ -563,12 +603,21 @@ class GeminiLiveClient(
                 audioChunkCount = 0
                 turnTimestampLockedToText = false
                 turnTextParts.clear()
+                turnOutputTranscriptionParts.clear()
                 turnToolCalls.clear()
                 turnGenerateWorkoutFailed = false
+                turnCloseMicRequested = false
                 turnCompleteJob?.cancel()
                 turnCompleteJob = null
                 callbacks.onInterrupted()
                 return
+            }
+
+            // Output audio transcription (streamed alongside AUDIO-only responses in gemini-4-live)
+            val outputTranscription = (serverContent["outputTranscription"] ?: serverContent["output_transcription"])?.jsonObject
+            val outTransText = outputTranscription?.get("text")?.jsonPrimitive?.contentOrNull
+            if (!outTransText.isNullOrEmpty()) {
+                turnOutputTranscriptionParts.add(outTransText)
             }
 
             // Turn complete
@@ -576,8 +625,12 @@ class GeminiLiveClient(
                 serverContent["turn_complete"]?.jsonPrimitive?.booleanOrNull == true
             ) {
                 callbacks.onServerResponse()
-                val textJoined = turnTextParts.joinToString(" ")
-                debugLog("Turn complete: toolCalls=$turnToolCalls, text=${textJoined.ifEmpty { "(none)" }}")
+                val textJoined = turnTextParts.joinToString(" ").trim()
+                val transcriptionJoined = turnOutputTranscriptionParts.joinToString("").trim()
+                debugLog(
+                    "Turn complete: toolCalls=$turnToolCalls, text=${textJoined.ifEmpty { "(none)" }}, " +
+                        "outputTranscriptionLen=${transcriptionJoined.length}",
+                )
                 if (turnSentMs > 0L) {
                     infoLog("VoiceTiming", "TURN_COMPLETE: ${now - turnSentMs}ms after last mic/text turn, $audioChunkCount audio chunks received")
                 }
@@ -588,12 +641,21 @@ class GeminiLiveClient(
                 turnTimestampLockedToText = false
                 val originEpoch = firstTurnOriginStopEpoch
                 val originStale = originEpoch != null && stopFence.isStale(originEpoch)
-                if (turnTextParts.isNotEmpty() && !turnGenerateWorkoutFailed && !originStale) {
-                    callbacks.onTextFallback(textJoined, turnToolCalls.toList())
+                val fallbackNarration = when {
+                    textJoined.isNotEmpty() -> textJoined
+                    transcriptionJoined.isNotEmpty() &&
+                        turnToolCalls.isEmpty() &&
+                        looksLikeActionNarration(transcriptionJoined) -> transcriptionJoined
+                    else -> ""
+                }
+                if (fallbackNarration.isNotEmpty() && !turnGenerateWorkoutFailed && !originStale && !turnCloseMicRequested) {
+                    callbacks.onTextFallback(fallbackNarration, turnToolCalls.toList())
                 }
                 turnTextParts.clear()
+                turnOutputTranscriptionParts.clear()
                 turnToolCalls.clear()
                 turnGenerateWorkoutFailed = false
+                turnCloseMicRequested = false
                 firstTurnOriginStopEpoch = null
 
                 completeTurnAndTakePendingState()?.let { pending ->
@@ -696,6 +758,7 @@ class GeminiLiveClient(
                     val newEpoch = stopFence.trip()
                     onEmergencyStop()
                     turnTextParts.clear()
+                    turnOutputTranscriptionParts.clear()
                     for (sibling in queuedCalls) {
                         turnToolCalls.add(sibling.name)
                         debugLog("toolCall refused (same-frame stop_treadmill): ${sibling.name} id=${sibling.id}")
@@ -744,6 +807,16 @@ class GeminiLiveClient(
         try {
             for (call in batch.calls) {
                 turnToolCalls.add(call.name)
+                if (call.name == "close_mic") {
+                    // Always safe and non-moving: acknowledge and end the active voice session immediately.
+                    turnCloseMicRequested = true
+                    turnTextParts.clear()
+                    turnOutputTranscriptionParts.clear()
+                    debugLog("toolCall: close_mic() id=${call.id}")
+                    sendToolResponse(call.name, "Microphone closed", call.id)
+                    callbacks.onCloseMicRequested()
+                    break
+                }
                 val originEpoch = firstTurnOriginStopEpoch
                 val supersededByStop = !batch.isEmergencyStop && (
                     stopFence.isStale(batch.stopEpoch) ||
@@ -789,7 +862,7 @@ class GeminiLiveClient(
         val fallback = batch.fallbackText
         val originEpoch = firstTurnOriginStopEpoch
         val originStale = originEpoch != null && stopFence.isStale(originEpoch)
-        if (fallback != null && !anyRefusedAsStale && !turnGenerateWorkoutFailed &&
+        if (fallback != null && !anyRefusedAsStale && !turnGenerateWorkoutFailed && !turnCloseMicRequested &&
             (batch.isEmergencyStop || (!stopFence.isStale(batch.stopEpoch) && !originStale))
         ) {
             debugLog("Fallback (post-toolCall): already_executed=$turnToolCalls")

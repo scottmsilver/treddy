@@ -92,6 +92,13 @@ val TOOL_DECLARATIONS: List<FunctionDeclaration> = listOf(
         ),
     ),
     FunctionDeclaration(
+        name = "close_mic",
+        description = "End the active voice session and close the microphone when the user says 'close the mic', 'stop listening', 'mute', 'that's all', 'go to sleep', or 'we're done'",
+        parameters = FunctionParameters(
+            properties = emptyMap(),
+        ),
+    ),
+    FunctionDeclaration(
         name = "extend_interval",
         description = "Add or subtract seconds from the current interval duration. Positive = longer, negative = shorter. Min 10s.",
         parameters = FunctionParameters(
@@ -144,6 +151,7 @@ Tools:
 - skip_interval: skip to next interval
 - extend_interval: add or subtract seconds from current interval (positive = longer, negative = shorter)
 - add_time: add extra intervals at the end of the current program
+- close_mic: end the active voice session and close the microphone (when user says "close the mic", "stop listening", "mute", "that's all", "go to sleep", or "we're done")
 
 CRITICAL RULE — never change speed, incline, or any treadmill setting unless the user explicitly asks you to. Do NOT proactively adjust settings to "push" or "challenge" the user. Only use tools in direct response to a clear user request.
 
@@ -152,6 +160,7 @@ Guidelines:
 - For simple adjustments ("faster", "more incline"), use set_speed/set_incline
 - Walking: 2-4 mph. Jogging: 4-6 mph. Running: 6+ mph
 - If user says "stop", use stop_treadmill immediately
+- If user says "close the mic", "stop listening", "mute", "that's all", "go to sleep", or "we're done", call close_mic immediately
 - For "more time", "extend", "add 5 minutes" etc., use extend_interval or add_time
 - extend_interval changes the CURRENT interval's duration (e.g. +60 adds 1 min)
 - add_time appends new intervals at the END of the program

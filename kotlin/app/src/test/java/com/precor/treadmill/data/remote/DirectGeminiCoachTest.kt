@@ -758,4 +758,17 @@ class DirectGeminiCoachTest {
         assertTrue(stopRes.succeeded)
         assertEquals("handleStop must also trip StopFence callback", 2, stopTrips)
     }
+
+    @Test
+    fun `close_mic tool executes cleanly even when StopFence is stale`() = runBlocking {
+        var closeCount = 0
+        val executor = TreadmillToolExecutor(
+            api = api,
+            onCloseMic = { closeCount++ },
+        )
+        val res = executor.executeTyped("close_mic", emptyMap(), isStale = { true })
+        assertTrue("close_mic must succeed even after StopFence tripped", res.succeeded)
+        assertEquals("Microphone closed", res.message)
+        assertEquals(1, closeCount)
+    }
 }

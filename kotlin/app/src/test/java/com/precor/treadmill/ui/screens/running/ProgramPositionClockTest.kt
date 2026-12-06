@@ -386,12 +386,55 @@ class ProgramPositionClockTest {
         assertTrue("RidgelineHud must pass totalDuration to clock", hudSource.contains("totalDuration = snap.totalDuration"))
         assertTrue("RidgelineHud must advance via clock.tick(", hudSource.contains("clock.tick("))
         assertTrue(
-            "Program clock loop must not tear down on route duration edits",
-            hudSource.contains("LaunchedEffect(Unit) {\n        val firstFrameNs = withFrameNanos"),
+            "Program clock loop must key on advancing (not route duration) and skip withFrameNanos when stopped/paused",
+            hudSource.contains("LaunchedEffect(advancing) {\n        if (!advancing) {\n            animatedMd = serverMd\n            return@LaunchedEffect\n        }\n        val firstFrameNs = withFrameNanos"),
         )
         assertFalse(
             "Old static-serverMd spring that stalled at +1.11s must be removed",
             hudSource.contains("val gap = serverMdState.value - animatedMd"),
+        )
+    }
+
+    @Test
+    fun `idle screens gate all infinite animations and frame loops to avoid overnight CPU burn`() {
+        val mapSource = File(
+            "src/main/java/com/precor/treadmill/ui/screens/running/RidgelineMap.kt",
+        ).readText()
+        assertTrue(
+            "RidgelineMap must only run marker-pulse infinite transition when advancing",
+            mapSource.contains("if (advancing) {\n        val pulseT = rememberInfiniteTransition(label = \"marker-pulse\")"),
+        )
+
+        val bottomBarSource = File(
+            "src/main/java/com/precor/treadmill/ui/screens/running/BottomBar.kt",
+        ).readText()
+        assertTrue(
+            "BottomBar VoiceButton must only run micGlow infinite transition when shouldPulse",
+            bottomBarSource.contains("val pulseAlphaState = if (shouldPulse) {\n        val infiniteTransition = rememberInfiniteTransition(label = \"micGlow\")"),
+        )
+
+        val navRailSource = File(
+            "src/main/java/com/precor/treadmill/ui/components/NavRail.kt",
+        ).readText()
+        assertTrue(
+            "NavRail VoiceTabItem must only run tabMicGlow infinite transition when shouldPulse",
+            navRailSource.contains("val pulseAlphaState = if (shouldPulse) {\n        val infiniteTransition = rememberInfiniteTransition(label = \"tabMicGlow\")"),
+        )
+
+        val voiceOverlaySource = File(
+            "src/main/java/com/precor/treadmill/ui/components/VoiceOverlay.kt",
+        ).readText()
+        assertTrue(
+            "VoiceOverlay must only run voicePulse infinite transition inside if (isListening)",
+            voiceOverlaySource.contains("if (isListening) {\n                    val infiniteTransition = rememberInfiniteTransition(label = \"voicePulse\")"),
+        )
+
+        val metricsRowSource = File(
+            "src/main/java/com/precor/treadmill/ui/screens/running/MetricsRow.kt",
+        ).readText()
+        assertTrue(
+            "MetricsRow HeartRateMetric must only run hrPulse infinite transition when bpm > 0",
+            metricsRowSource.contains("val pulseScale = if (bpm > 0) {\n        val pulseDurationMs = max(400, (60_000 / bpm))\n        val infiniteTransition = rememberInfiniteTransition(label = \"hrPulse\")"),
         )
     }
 }

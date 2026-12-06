@@ -113,13 +113,27 @@ fun BottomBar(
                     fontSize = 15.sp,
                     modifier = Modifier.weight(1f).height(defaultHeight),
                 )
-            } else {
+            } else if (isRunning) {
                 // Stop button
                 ActionButton(
                     text = "Stop",
                     brand = Color(0xFFC45C52),
-                    onClick = { if (isRunning) { viewModel.pauseProgram(); haptic(context, longArrayOf(50, 30, 50)) } },
-                    enabled = isRunning,
+                    onClick = { viewModel.pauseProgram(); haptic(context, longArrayOf(50, 30, 50)) },
+                    enabled = true,
+                    fontSize = 17.sp,
+                    modifier = Modifier.weight(1f).height(stopHeight),
+                )
+            } else {
+                // Stopped / idle: never leave a dead disabled Stop bar — offer live Start / Quick Start.
+                val hasLoadedProgram = pgm.program?.intervals?.isNotEmpty() == true
+                ActionButton(
+                    text = if (hasLoadedProgram) "Start" else "Quick Start",
+                    brand = Color(0xFF6BC89B),
+                    onClick = {
+                        if (hasLoadedProgram) viewModel.startProgram() else viewModel.quickStart()
+                        haptic(context, 25)
+                    },
+                    enabled = true,
                     fontSize = 17.sp,
                     modifier = Modifier.weight(1f).height(stopHeight),
                 )
@@ -161,16 +175,22 @@ private fun VoiceButton(
         VoiceState.IDLE -> Color.White
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "micGlow")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.6f,
-        targetValue = if (voiceState == VoiceState.LISTENING) 0.15f else 0.4f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (voiceState == VoiceState.LISTENING) 1000 else 1600, easing = EaseInOut),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "micPulseAlpha",
-    )
+    // Only run the infinite pulse animation while actively connecting/listening so IDLE
+    // never drives 60 fps redraws overnight.
+    val pulseAlphaState = if (shouldPulse) {
+        val infiniteTransition = rememberInfiniteTransition(label = "micGlow")
+        infiniteTransition.animateFloat(
+            initialValue = 0.6f,
+            targetValue = if (voiceState == VoiceState.LISTENING) 0.15f else 0.4f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(if (voiceState == VoiceState.LISTENING) 1000 else 1600, easing = EaseInOut),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "micPulseAlpha",
+        )
+    } else {
+        null
+    }
 
     LegibleGlassPanel(
         accents = listOf(tint),
@@ -197,7 +217,7 @@ private fun VoiceButton(
                     .size(24.dp)
                     .drawBehind {
                         if (active) {
-                            val alpha = if (shouldPulse) pulseAlpha else 0.5f
+                            val alpha = pulseAlphaState?.value ?: 0.5f
                             drawCircle(
                                 color = tint.copy(alpha = alpha),
                                 radius = size.minDimension * 0.9f,

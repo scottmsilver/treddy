@@ -195,16 +195,22 @@ private fun VoiceTabItem(
         else -> Color.Transparent
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "tabMicGlow")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.6f,
-        targetValue = if (voiceState == "listening") 0.15f else 0.4f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (voiceState == "listening") 1000 else 1600, easing = EaseInOut),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "tabPulseAlpha",
-    )
+    // Only run the infinite pulse animation while actively connecting/listening so idle
+    // Lobby/Settings screens burn 0 fps overnight.
+    val pulseAlphaState = if (shouldPulse) {
+        val infiniteTransition = rememberInfiniteTransition(label = "tabMicGlow")
+        infiniteTransition.animateFloat(
+            initialValue = 0.6f,
+            targetValue = if (voiceState == "listening") 0.15f else 0.4f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(if (voiceState == "listening") 1000 else 1600, easing = EaseInOut),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "tabPulseAlpha",
+        )
+    } else {
+        null
+    }
 
     val color = when (voiceState) {
         "connecting" -> Color(0xFFB8A87A)
@@ -236,7 +242,7 @@ private fun VoiceTabItem(
                 .size(24.dp)
                 .drawBehind {
                     if (active) {
-                        val alpha = if (shouldPulse) pulseAlpha else 0.5f
+                        val alpha = pulseAlphaState?.value ?: 0.5f
                         drawCircle(
                             color = glowColor.copy(alpha = alpha),
                             radius = size.minDimension * 0.9f,

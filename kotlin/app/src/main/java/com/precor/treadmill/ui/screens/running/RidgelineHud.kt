@@ -183,7 +183,14 @@ fun RidgelineHud(
             completed = pgm.completed,
         ),
     )
-    LaunchedEffect(Unit) {
+    // Key on advancing (NOT route/totalDuration): when paused/stopped, snap once and exit
+    // so idle HUD screens burn 0 fps instead of spinning withFrameNanos overnight; while
+    // running, live extend/shorten edits update totalDuration in place without restarting.
+    LaunchedEffect(advancing) {
+        if (!advancing) {
+            animatedMd = serverMd
+            return@LaunchedEffect
+        }
         val firstFrameNs = withFrameNanos { it }
         var lastSnapshot = snapshotState.value
         val clock = ProgramPositionClock(
@@ -212,7 +219,7 @@ fun RidgelineHud(
             animatedMd = clock.tick(now)
         }
     }
-    val markerDist = animatedMd
+    val markerDist = if (advancing) animatedMd else serverMd
     val timerProgramPosition = countdownProgramPosition(
         advancing = advancing,
         completed = pgm.completed,
@@ -384,6 +391,7 @@ fun RidgelineHud(
                 RidgelineMap(
                     route = route,
                     markerPos = markerDist,
+                    advancing = advancing,
                     metricsPillRect = metricsRect,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -954,25 +962,38 @@ private fun ActionBar(
                 .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Pause/Resume — primary, brand green as scrim; the white label is solved over the
-            // photo (the green surface dims as much as APCA needs), flex 1.
-            HudActionButton(
-                text = (if (paused) "RESUME" else "PAUSE").uppercase(),
-                brand = RidgelineTheme.accent,
-                onClick = { viewModel.pauseProgram(); haptic(context, 25) },
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-            // Stop — danger, ~32% width, brand red as scrim (DirectionD/README:96-100).
-            HudActionButton(
-                text = "STOP",
-                brand = Color(0xFFC9544A), // rgb(201,84,74) — solved to an opaque red surface
-                onClick = {
-                    if (isRunning) { viewModel.pauseProgram(); haptic(context, longArrayOf(50, 30, 50)) }
-                    else viewModel.resetAll()
-                },
-                enabled = isRunning || paused,
-                modifier = Modifier.weight(0.32f).fillMaxHeight(),
-            )
+            if (!isRunning && !paused) {
+                val hasLoadedProgram = pgm.program?.intervals?.isNotEmpty() == true
+                HudActionButton(
+                    text = if (hasLoadedProgram) "START" else "QUICK START",
+                    brand = RidgelineTheme.accent,
+                    onClick = {
+                        if (hasLoadedProgram) viewModel.startProgram() else viewModel.quickStart()
+                        haptic(context, 25)
+                    },
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            } else {
+                // Pause/Resume — primary, brand green as scrim; the white label is solved over the
+                // photo (the green surface dims as much as APCA needs), flex 1.
+                HudActionButton(
+                    text = (if (paused) "RESUME" else "PAUSE").uppercase(),
+                    brand = RidgelineTheme.accent,
+                    onClick = { viewModel.pauseProgram(); haptic(context, 25) },
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+                // Stop — danger, ~32% width, brand red as scrim (DirectionD/README:96-100).
+                HudActionButton(
+                    text = "STOP",
+                    brand = Color(0xFFC9544A), // rgb(201,84,74) — solved to an opaque red surface
+                    onClick = {
+                        if (isRunning) { viewModel.pauseProgram(); haptic(context, longArrayOf(50, 30, 50)) }
+                        else viewModel.resetAll()
+                    },
+                    enabled = true,
+                    modifier = Modifier.weight(0.32f).fillMaxHeight(),
+                )
+            }
         }
     }
 }

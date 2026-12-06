@@ -207,16 +207,29 @@ class GeminiLiveClientSendTest {
         assertFalse(usesModernLiveProtocol("gemini-2.5-flash-native-audio-latest"))
         assertFalse(usesModernLiveProtocol("models/gemini-2.5-flash-native-audio-preview-09-2025"))
 
-        // Gemini 4 Live uses thinking_level, realtimeInput.audio, and realtimeInput.text
+        assertTrue(usesNativeAdaptiveThinking("gemini-4-live"))
+        assertTrue(usesNativeAdaptiveThinking("models/gemini-4-live"))
+        assertFalse(usesNativeAdaptiveThinking("gemini-3.1-flash-live-preview"))
+        assertFalse(usesNativeAdaptiveThinking("gemini-2.5-flash-native-audio-latest"))
+
+        // Gemini 4 Live omits thinking_config (native adaptive thinking) and uses realtimeInput.audio/text
         val g4 = Harness(model = "gemini-4-live")
         val g4Conn = g4.connectAndReady(sendOnOpen = true)
         g4.client.sendAudio("pcm-chunk")
         g4.client.sendTextPrompt("hello")
         val g4Setup = g4Conn.socket.sentTexts.first()
-        assertTrue("gemini-4-live setup must use thinking_level: $g4Setup", "\"thinking_level\":\"minimal\"" in g4Setup)
+        assertFalse("gemini-4-live setup must omit thinking_config for adaptive thinking: $g4Setup", "\"thinking_config\"" in g4Setup)
+        assertFalse("gemini-4-live setup must not send thinking_level: $g4Setup", "\"thinking_level\"" in g4Setup)
         assertFalse("gemini-4-live setup must not send thinking_budget: $g4Setup", "\"thinking_budget\"" in g4Setup)
         assertTrue("gemini-4-live audio must use realtimeInput.audio", g4Conn.socket.sentTexts.any { "\"realtimeInput\":{\"audio\":" in it })
         assertTrue("gemini-4-live text must use realtimeInput.text", g4Conn.socket.sentTexts.any { "\"realtimeInput\":{\"text\":\"hello\"}" in it })
+
+        // Gemini 3.1 Live keeps thinking_level="minimal" and uses realtimeInput.audio/text
+        val g3 = Harness(model = "gemini-3.1-flash-live-preview")
+        val g3Conn = g3.connectAndReady(sendOnOpen = true)
+        val g3Setup = g3Conn.socket.sentTexts.first()
+        assertTrue("gemini-3.1 setup must use thinking_level=minimal: $g3Setup", "\"thinking_level\":\"minimal\"" in g3Setup)
+        assertFalse("gemini-3.1 setup must not send thinking_budget: $g3Setup", "\"thinking_budget\"" in g3Setup)
 
         // Gemini 2.5 legacy model keeps thinking_budget, mediaChunks, and client_content
         val g2 = Harness(model = "gemini-2.5-flash-native-audio-latest")
@@ -701,6 +714,7 @@ class GeminiLiveClientSendTest {
         @Volatile var serverResponses = 0
         @Volatile var toolCallStarts = 0
         @Volatile var toolCallEnds = 0
+        @Volatile var closeMicRequests = 0
 
         override fun onStateChange(state: ClientState) {
             states += state
@@ -723,9 +737,69 @@ class GeminiLiveClientSendTest {
         override fun onServerResponse() { serverResponses += 1 }
         override fun onToolCallStart() { toolCallStarts += 1 }
         override fun onToolCallEnd() { toolCallEnds += 1 }
+        override fun onCloseMicRequested() { closeMicRequests += 1 }
         override fun onTextFallback(text: String, executedCalls: List<String>) {
             textFallbacks += text to executedCalls
         }
+    }
+
+    @Test
+    fun closeMicToolCall_acknowledgesAndInvokesOnCloseMicRequestedEvenAfterStop() {
+        val stopFence = StopFence()
+        val harness = Harness(stopFence = stopFence)
+        val connection = harness.connectAndReady()
+
+        // Trip StopFence first (e.g. user stopped treadmill, then says "close the mic")
+        stopFence.trip()
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"fc-close","name":"close_mic","args":{}}]}}""",
+        )
+
+        assertTrue(harness.await { harness.callbacks.closeMicRequests == 1 })
+        assertTrue(
+            "close_mic must send clean toolResponse",
+            connection.socket.sentTexts.any { "\"id\":\"fc-close\"" in it && "\"name\":\"close_mic\"" in it && "Microphone closed" in it },
+        )
+        assertEquals(0, harness.callbacks.textFallbacks.size)
+        assertTrue("TOOL_DECLARATIONS must declare close_mic", TOOL_DECLARATIONS.any { it.name == "close_mic" })
+    }
+
+    @Test
+    fun outputTranscription_rescuesDroppedToolCallsOnAudioOnlyTurnAndSkipsPureQa() {
+        val harness = Harness()
+        val connection = harness.connectAndReady()
+
+        // 1. AUDIO-only turn where gemini-4-live narrates a speed change without emitting toolCall
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"outputTranscription":{"text":"Setting speed to "}}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"outputTranscription":{"text":"7.5 mph for an 8 minute mile."}}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+
+        assertTrue(harness.await { harness.callbacks.textFallbacks.size == 1 })
+        assertEquals("Setting speed to 7.5 mph for an 8 minute mile.", harness.callbacks.textFallbacks[0].first)
+        assertEquals(emptyList<String>(), harness.callbacks.textFallbacks[0].second)
+
+        // 2. Pure conversational Q&A outputTranscription does NOT trigger wasteful onTextFallback
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"outputTranscription":{"text":"Aim for a comfortable cadence and stay relaxed!"}}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.serverResponses >= 2 })
+        Thread.sleep(60)
+        assertEquals("Pure Q&A transcription must not trigger onTextFallback", 1, harness.callbacks.textFallbacks.size)
     }
 
     companion object {

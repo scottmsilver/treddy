@@ -640,4 +640,36 @@ class System1RouterTest {
         assertTrue("Post-wake 'emergency stop' partial must fire STOP immediately: $pwFastStop", pwFastStop?.decision is System1Decision.ExecuteLocal && (pwFastStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
         assertEquals(2, stopTrips)
     }
+
+    @Test
+    fun closeMicPhrasesDismissImmediatelyInSystem1() {
+        val phrases = listOf(
+            "close the mic",
+            "close mic",
+            "please close the mic",
+            "hey treddy close the microphone",
+            "turn off the mic",
+            "turn off mic",
+            "mute the mic",
+            "mute mic",
+            "mute",
+            "deactivate the mic",
+            "deactivate mic",
+            "unactivate the mic",
+            "stop listening",
+            "we're done",
+            "that's all",
+        )
+        val postWake = System1Context(isWorkoutActive = true, isPaused = false, postWakeWord = true, hadRecentTreddyTurn = true)
+        val escalatePred = System1Prediction(System1Intent.ESCALATE_SYS2, 0.99f, 0.01f)
+        for (phrase in phrases) {
+            assertTrue("Expected isDismissPhrase('$phrase') == true", System1Tokenizer.isDismissPhrase(phrase))
+            assertEquals(
+                System1Decision.DismissSession("user_dismiss"),
+                System1DecisionEngine.decide(phrase, escalatePred, postWake),
+            )
+        }
+        // Must not false-match safety commands containing extra words
+        assertFalse(System1Tokenizer.isDismissPhrase("close the mic and stop the treadmill"))
+    }
 }

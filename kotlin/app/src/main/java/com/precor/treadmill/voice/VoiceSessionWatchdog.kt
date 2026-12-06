@@ -27,6 +27,8 @@ internal class VoiceSessionWatchdog {
     private var awaitingResponseSinceMs: Long = 0L
     private var observedSpeechEndMs: Long = 0L
     private var sawSpeechInTurn: Boolean = false
+    private var completedAnyTurn: Boolean = false
+    private var awaitingExplicitPromptOrToolReply: Boolean = false
     private var activeToolCalls: Int = 0
     private var toolCallSinceMs: Long = 0L
     private var lastSpeakingActivityMs: Long = 0L
@@ -40,6 +42,8 @@ internal class VoiceSessionWatchdog {
         awaitingResponseSinceMs = 0L
         observedSpeechEndMs = 0L
         sawSpeechInTurn = false
+        completedAnyTurn = false
+        awaitingExplicitPromptOrToolReply = false
         activeToolCalls = 0
         toolCallSinceMs = 0L
         lastSpeakingActivityMs = 0L
@@ -58,6 +62,7 @@ internal class VoiceSessionWatchdog {
         listeningSinceMs = nowMs
         idleSilenceSinceMs = nowMs
         awaitingResponseSinceMs = 0L
+        awaitingExplicitPromptOrToolReply = false
         sawSpeechInTurn = false
         lastSpeakingActivityMs = 0L
     }
@@ -69,6 +74,7 @@ internal class VoiceSessionWatchdog {
         listeningSinceMs = nowMs
         idleSilenceSinceMs = nowMs
         awaitingResponseSinceMs = nowMs
+        awaitingExplicitPromptOrToolReply = true
         sawSpeechInTurn = false
     }
 
@@ -77,6 +83,8 @@ internal class VoiceSessionWatchdog {
         connectingSinceMs = 0L
         turnEpochMs = nowMs
         awaitingResponseSinceMs = 0L
+        awaitingExplicitPromptOrToolReply = false
+        completedAnyTurn = true
         listeningSinceMs = nowMs
         idleSilenceSinceMs = nowMs
         sawSpeechInTurn = false
@@ -91,6 +99,7 @@ internal class VoiceSessionWatchdog {
         connectingSinceMs = 0L
         turnEpochMs = nowMs
         awaitingResponseSinceMs = 0L
+        awaitingExplicitPromptOrToolReply = false
         idleSilenceSinceMs = nowMs
         sawSpeechInTurn = false
     }
@@ -104,6 +113,7 @@ internal class VoiceSessionWatchdog {
             listeningSinceMs = nowMs
             idleSilenceSinceMs = nowMs
             awaitingResponseSinceMs = nowMs
+            awaitingExplicitPromptOrToolReply = true
             sawSpeechInTurn = false
         }
     }
@@ -114,6 +124,8 @@ internal class VoiceSessionWatchdog {
         lastSpeakingActivityMs = nowMs
         turnEpochMs = nowMs
         awaitingResponseSinceMs = 0L
+        awaitingExplicitPromptOrToolReply = false
+        completedAnyTurn = true
         sawSpeechInTurn = false
     }
 
@@ -123,6 +135,8 @@ internal class VoiceSessionWatchdog {
         lastSpeakingActivityMs = 0L
         turnEpochMs = nowMs
         awaitingResponseSinceMs = 0L
+        awaitingExplicitPromptOrToolReply = false
+        completedAnyTurn = true
         listeningSinceMs = nowMs
         idleSilenceSinceMs = nowMs
         sawSpeechInTurn = false
@@ -171,9 +185,14 @@ internal class VoiceSessionWatchdog {
             idleSilenceSinceMs = nowMs
             awaitingResponseSinceMs = 0L
             // Even in a continuously loud room where micSpeaking stays true,
-            // never stay wedged forever with zero server response.
+            // never stay wedged forever with zero server response. If a turn already
+            // completed cleanly, sleep silently rather than flashing an error toast.
             if (nowMs - listeningSinceMs >= MAX_LISTENING_WITHOUT_RESPONSE_MS) {
-                return WatchdogAction.TIMEOUT_TOAST
+                return if (completedAnyTurn && !awaitingExplicitPromptOrToolReply) {
+                    WatchdogAction.AUTO_SLEEP
+                } else {
+                    WatchdogAction.TIMEOUT_TOAST
+                }
             }
             return WatchdogAction.NONE
         }
@@ -199,11 +218,19 @@ internal class VoiceSessionWatchdog {
         }
 
         if (awaitingResponseSinceMs > 0L) {
-            return if (nowMs - awaitingResponseSinceMs >= NO_RESPONSE_TIMEOUT_MS) {
-                WatchdogAction.TIMEOUT_TOAST
-            } else {
-                WatchdogAction.NONE
+            if (nowMs - awaitingResponseSinceMs >= NO_RESPONSE_TIMEOUT_MS) {
+                // Once the session has already completed at least one turn cleanly (e.g. after
+                // stop_treadmill or an answered reply), a transient RMS spike from belt deceleration,
+                // footsteps, or room noise that Gemini's VAD rightly ignored should silently AUTO_SLEEP
+                // instead of flashing a scary "Voice timed out" toast. Keep TIMEOUT_TOAST strictly for
+                // unanswered opening turns or explicit prompt/tool replies.
+                return if (completedAnyTurn && !awaitingExplicitPromptOrToolReply) {
+                    WatchdogAction.AUTO_SLEEP
+                } else {
+                    WatchdogAction.TIMEOUT_TOAST
+                }
             }
+            return WatchdogAction.NONE
         }
 
         if (idleSilenceSinceMs > 0L && nowMs - idleSilenceSinceMs >= IDLE_SILENCE_TIMEOUT_MS) {

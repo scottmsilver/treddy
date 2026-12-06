@@ -1899,6 +1899,9 @@ async def _exec_fn(name, args):
         await _apply_stop()
         return "Treadmill stopped"
 
+    elif name == "close_mic":
+        return "Microphone closed"
+
     elif name == "pause_program":
         if not sess.prog.running:
             return "No program running"

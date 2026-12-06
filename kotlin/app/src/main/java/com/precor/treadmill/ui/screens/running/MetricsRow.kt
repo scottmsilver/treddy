@@ -103,26 +103,29 @@ fun MetricsRow(
 @Composable
 private fun HeartRateMetric(bpm: Int, scale: Float = 1f) {
     val color = hrColor(bpm)
-    val pulseDurationMs = if (bpm > 0) max(400, (60_000 / bpm)) else 1000
-
-    val infiniteTransition = rememberInfiniteTransition(label = "hrPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.18f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = pulseDurationMs
-                1f at 0
-                1.18f at (pulseDurationMs * 0.15f).toInt()
-                1f at (pulseDurationMs * 0.30f).toInt()
-                1.12f at (pulseDurationMs * 0.45f).toInt()
-                1f at (pulseDurationMs * 0.60f).toInt()
-                1f at pulseDurationMs
-            },
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "pulseScale",
-    )
+    val pulseScale = if (bpm > 0) {
+        val pulseDurationMs = max(400, (60_000 / bpm))
+        val infiniteTransition = rememberInfiniteTransition(label = "hrPulse")
+        infiniteTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.18f,
+            animationSpec = infiniteRepeatable(
+                animation = keyframes {
+                    durationMillis = pulseDurationMs
+                    1f at 0
+                    1.18f at (pulseDurationMs * 0.15f).toInt()
+                    1f at (pulseDurationMs * 0.30f).toInt()
+                    1.12f at (pulseDurationMs * 0.45f).toInt()
+                    1f at (pulseDurationMs * 0.60f).toInt()
+                    1f at pulseDurationMs
+                },
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "pulseScale",
+        ).value
+    } else {
+        1f
+    }
 
     Row(
         verticalAlignment = Alignment.Bottom,

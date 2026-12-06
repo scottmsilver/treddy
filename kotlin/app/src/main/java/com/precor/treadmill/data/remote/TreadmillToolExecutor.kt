@@ -33,6 +33,7 @@ class TreadmillToolExecutor(
     private val speculativeWorkoutCache: SpeculativeWorkoutCache? = null,
     private val onWorkoutStarted: () -> Unit = {},
     private val onStopTripped: () -> Unit = {},
+    private val onCloseMic: () -> Unit = {},
     private val onWorkoutGenerated: (source: String, elapsedMs: Long) -> Unit = { _, _ -> },
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
@@ -51,7 +52,7 @@ class TreadmillToolExecutor(
         args: Map<String, JsonElement>,
         isStale: () -> Boolean = { false },
     ): ToolExecutionResult {
-        if (name != "stop_treadmill" && isStale()) {
+        if (name != "stop_treadmill" && name != "close_mic" && isStale()) {
             return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
         }
         return try {
@@ -59,6 +60,10 @@ class TreadmillToolExecutor(
                 "set_speed" -> handleSetSpeed(args)
                 "set_incline" -> handleSetIncline(args)
                 "stop_treadmill" -> handleStop()
+                "close_mic" -> {
+                    onCloseMic()
+                    ToolExecutionResult("Microphone closed", succeeded = true)
+                }
                 "pause_program", "pause" -> handlePause()
                 "resume_program", "resume" -> handleResume()
                 "skip_interval" -> handleSkip()

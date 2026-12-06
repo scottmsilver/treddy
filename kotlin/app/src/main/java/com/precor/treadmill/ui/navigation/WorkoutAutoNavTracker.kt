@@ -8,20 +8,31 @@ internal data class WorkoutAutoNavSnapshot(
     val programElapsed: Double,
     val sessionActive: Boolean,
     val currentInterval: Int = 0,
+    val programCompleted: Boolean = false,
 )
 
+internal enum class WorkoutAutoNavAction {
+    NONE,
+    TO_RUNNING,
+    TO_LOBBY,
+}
+
 /**
- * Edge-triggered tracker that decides when the app should auto-navigate from
- * [Routes.LOBBY] to [Routes.RUNNING] without fighting a user who intentionally
- * tapped Home while a workout was already in progress.
+ * Edge-triggered tracker that decides when the app should auto-navigate between
+ * [Routes.LOBBY] and [Routes.RUNNING]:
+ * - [Routes.LOBBY] -> [Routes.RUNNING] when a workout/belt starts, resumes, or restarts,
+ *   without fighting a user who intentionally tapped Home while a workout was already active.
+ * - [Routes.RUNNING] -> [Routes.LOBBY] when an active workout/belt is stopped (not paused,
+ *   not completed), preventing a frozen post-stop "fugue state" without ejecting a user who
+ *   explicitly opened Running while already idle.
  */
 internal class WorkoutAutoNavTracker {
     private var previous: WorkoutAutoNavSnapshot? = null
 
-    fun onSnapshot(snapshot: WorkoutAutoNavSnapshot, currentRoute: String): Boolean {
+    fun onSnapshotAction(snapshot: WorkoutAutoNavSnapshot, currentRoute: String): WorkoutAutoNavAction {
         val prev = previous
         previous = snapshot
-        if (prev == null) return false
+        if (prev == null) return WorkoutAutoNavAction.NONE
 
         val wasActive = prev.programRunning || prev.sessionActive
         val isActive = snapshot.programRunning || snapshot.sessionActive
@@ -35,9 +46,26 @@ internal class WorkoutAutoNavTracker {
                 (snapshot.programElapsed <= 2.0 && prev.programElapsed > 5.0 && snapshot.currentInterval >= prev.currentInterval)
             )
 
-        return currentRoute == Routes.LOBBY &&
+        if (currentRoute == Routes.LOBBY &&
             (becameActive || programStarted || programResumed || newOrRestartedProgram)
+        ) {
+            return WorkoutAutoNavAction.TO_RUNNING
+        }
+
+        val programStopped = prev.programRunning && !snapshot.programRunning &&
+            !snapshot.programPaused && !snapshot.programCompleted
+        val manualSessionStopped = prev.sessionActive && !snapshot.sessionActive &&
+            !snapshot.programRunning && !snapshot.programPaused && !snapshot.programCompleted
+
+        if (currentRoute == Routes.RUNNING && (programStopped || manualSessionStopped)) {
+            return WorkoutAutoNavAction.TO_LOBBY
+        }
+
+        return WorkoutAutoNavAction.NONE
     }
+
+    fun onSnapshot(snapshot: WorkoutAutoNavSnapshot, currentRoute: String): Boolean =
+        onSnapshotAction(snapshot, currentRoute) == WorkoutAutoNavAction.TO_RUNNING
 
     fun reset() {
         previous = null

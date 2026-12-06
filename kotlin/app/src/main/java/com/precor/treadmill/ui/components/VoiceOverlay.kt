@@ -29,18 +29,6 @@ fun VoiceOverlay(
     val active = voiceState == "listening" || voiceState == "speaking"
     val isListening = voiceState == "listening"
 
-    // Pulse animation for listening dot
-    val infiniteTransition = rememberInfiniteTransition(label = "voicePulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = EaseInOut),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulseAlpha",
-    )
-
     AnimatedVisibility(
         visible = active,
         enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
@@ -67,6 +55,16 @@ fun VoiceOverlay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (isListening) {
+                    val infiniteTransition = rememberInfiniteTransition(label = "voicePulse")
+                    val pulseAlpha by infiniteTransition.animateFloat(
+                        initialValue = 1f,
+                        targetValue = 0.3f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(1200, easing = EaseInOut),
+                            repeatMode = RepeatMode.Reverse,
+                        ),
+                        label = "pulseAlpha",
+                    )
                     Box(
                         modifier = Modifier
                             .size(8.dp)

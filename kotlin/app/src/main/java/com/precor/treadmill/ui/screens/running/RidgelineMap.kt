@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -541,6 +542,7 @@ fun RidgelineMap(
     route: RidgelineRoute,
     markerPos: Double,
     modifier: Modifier = Modifier,
+    advancing: Boolean = true,
     metricsPillRect: Rect? = null,
 ) {
     // All layouts are retained by route-scoped models below, rather than an LRU that a
@@ -548,21 +550,28 @@ fun RidgelineMap(
     val measurer = rememberTextMeasurer(cacheSize = 0)
 
     // Pulsing position-ring: radius 8->19->8 and opacity 0.5->0->0.5 over 2.4s, infinite.
-    // Two independent reversing tweens; both values are READ inside the draw lambda below
-    // so Compose redraws the Canvas every frame.
-    val pulseT = rememberInfiniteTransition(label = "marker-pulse")
-    val pulseR = pulseT.animateFloat(
-        initialValue = 8f,
-        targetValue = 19f,
-        animationSpec = infiniteRepeatable(tween(2400), RepeatMode.Reverse),
-        label = "pulse-r",
-    )
-    val pulseA = pulseT.animateFloat(
-        initialValue = 0.5f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(2400), RepeatMode.Reverse),
-        label = "pulse-a",
-    )
+    // Only run while actively advancing so paused/stopped screens don't redraw the
+    // full-screen Canvas at 60 fps overnight.
+    val pulseR: State<Float>?
+    val pulseA: State<Float>?
+    if (advancing) {
+        val pulseT = rememberInfiniteTransition(label = "marker-pulse")
+        pulseR = pulseT.animateFloat(
+            initialValue = 8f,
+            targetValue = 19f,
+            animationSpec = infiniteRepeatable(tween(2400), RepeatMode.Reverse),
+            label = "pulse-r",
+        )
+        pulseA = pulseT.animateFloat(
+            initialValue = 0.5f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(tween(2400), RepeatMode.Reverse),
+            label = "pulse-a",
+        )
+    } else {
+        pulseR = null
+        pulseA = null
+    }
 
     // Eased CAMERA PAN: the view window's lower bound eases to its target (the same
     // page/lead step the design computes) with an easeInOutCubic over ~1s, so the colored
@@ -666,7 +675,7 @@ fun RidgelineMap(
             // edge (x in [-30, W+30]) and were bleeding onto neighboring UI.
             clipRect(0f, 0f, size.width, size.height) {
                 drawRidgeline(
-                    route, markerPos, pulseR.value, pulseA.value, elevLo.value.toDouble(),
+                    route, markerPos, pulseR?.value ?: 8f, pulseA?.value ?: 0f, elevLo.value.toDouble(),
                     metricsPillRect, preparedLabels, staticLabels, labelFrameCache,
                     steepnessPaint, minimapRibbon, viewportLensBrush,
                 )

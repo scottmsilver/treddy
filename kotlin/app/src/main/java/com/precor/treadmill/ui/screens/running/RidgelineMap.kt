@@ -517,8 +517,11 @@ internal fun quantizedSteepnessPaintCamLo(
 }
 
 /** Width left for route geometry after the right-side strip and its margins. */
-private fun ridgelineMapWidth(canvasWidth: Float, density: Float): Float =
-    max(1f, canvasWidth - 42f * density)
+internal fun ridgelineMapWidth(canvasWidth: Float, density: Float): Float =
+    max(
+        1f,
+        canvasWidth - (MINIMAP_RIGHT_MARGIN_DP + MINIMAP_STRIP_WIDTH_DP + MINIMAP_MAP_GAP_DP) * density,
+    )
 
 // Throttle key for the path-vs-chip alignment validation log (draws run per frame).
 private var lastAlignmentLogKey: Int = 0
@@ -648,6 +651,7 @@ fun RidgelineMap(
         // Paint ownership follows the route just like the label caches. Camera/canvas
         // changes update the slot key; marker-pulse redraws reuse its shader and blur.
         val steepnessPaint = remember(route) { SteepnessPaintSlot() }
+        val minimapRibbon = remember(route) { MinimapRibbonSlot() }
         // The viewport height is stable for a windowed route, so this brush and its
         // size-keyed shader are reused across marker-pulse and camera-position frames.
         val viewportLensBrush = remember {
@@ -664,7 +668,7 @@ fun RidgelineMap(
                 drawRidgeline(
                     route, markerPos, pulseR.value, pulseA.value, elevLo.value.toDouble(),
                     metricsPillRect, preparedLabels, staticLabels, labelFrameCache,
-                    steepnessPaint, viewportLensBrush,
+                    steepnessPaint, minimapRibbon, viewportLensBrush,
                 )
             }
         }
@@ -735,16 +739,17 @@ private fun DrawScope.drawRidgeline(
     staticLabels: PreparedRidgelineStaticLabels<androidx.compose.ui.text.TextLayoutResult>,
     labelFrameCache: TransitionLabelFrameCache<androidx.compose.ui.text.TextLayoutResult>,
     steepnessPaint: SteepnessPaintSlot,
+    minimapRibbon: MinimapRibbonSlot,
     viewportLensBrush: Brush,
 ) {
     val W = size.width
     val H = size.height
     val dp = this.density   // px per dp (DrawScope is a Density)
 
-    // Vertical elevation strip hugs the RIGHT EDGE of the map canvas (target: flush, thin,
-    // small consistent margin) rather than floating mid-gap before the stepper rail.
-    val stripW = 12f * dp
-    val stripX = W - 16f * dp - stripW / 2f   // strip centerline ~16dp in from the map's right edge
+    // Vertical elevation strip hugs the RIGHT EDGE of the map canvas, widened for the
+    // V2 Fluid Spline Wave ribbon (speed -> width, grade -> color, effort -> glow).
+    val stripW = MINIMAP_STRIP_WIDTH_DP * dp
+    val stripX = W - MINIMAP_RIGHT_MARGIN_DP * dp - stripW / 2f
     val mapW = ridgelineMapWidth(W, dp)   // drawable width for the switchback path
 
     val topY = 74f / 800f * H
@@ -1229,41 +1234,72 @@ private fun DrawScope.drawRidgeline(
         val span = max(1.0, mEnd - mStart)
         fun yOf(pos: Double): Float = (mBot - ((pos - mStart) / span) * (mBot - mTop)).toFloat()
 
+        val trackRadius = min(mW / 2f, 11f * dp)
         if (SEE_THROUGH_MAP) {
             // localized scrim behind the whole strip (its own dark island on the photo)
+            val scrimPadX = 8f * dp
+            val scrimPadY = 10f * dp
             drawRoundRectCompat(
-                mx - mW / 2f - 7f, mTop - 10f, mW + 14f, mBot - mTop + 20f, 9f,
+                mx - mW / 2f - scrimPadX, mTop - scrimPadY,
+                mW + scrimPadX * 2f, (mBot - mTop) + scrimPadY * 2f,
+                min(mW / 2f + 4f * dp, 12f * dp),
                 Color(0xC9070B0E),
             )
         }
-        // track background (rounded) + subtle 1px T.line border
+        // track background (rounded pill)
         drawRoundRectCompat(
-            mx - mW / 2f - 1f, mTop - 1f, mW + 2f, mBot - mTop + 2f, mW / 2f,
+            mx - mW / 2f - 1f, mTop - 1f, mW + 2f, mBot - mTop + 2f, trackRadius,
             RidgelineTheme.pillBg,
         )
+        // V2 Fluid Spline Wave: cached continuous speed-width ribbon + earth-grade vertical
+        // gradients + soft effort glow bloom, split into future (above yNow, full glow + bright
+        // ribbon) and traversed (below yNow, dimmed 0.24, no bright bloom) via two clipRect
+        // passes so 60 fps scrolling allocates nothing.
+        minimapRibbon.update(route, mStart, mEnd, mTop, mBot, mx, mW, dp)
+        if (minimapRibbon.ready) {
+            val yNow = yOf(md)
+            val envLeft = mx - mW / 2f - 10f * dp
+            val envRight = mx + mW / 2f + 10f * dp
+            val envTop = mTop - 8f * dp
+            val envBot = mBot + 8f * dp
+            val drawFuture = md < mEnd - 1e-6
+            val drawTraversed = md > mStart + 1e-6
+            val futureBottom = if (drawTraversed) yNow else envBot
+            val traversedTop = if (drawFuture) yNow else envTop
+            drawIntoCanvas { canvas ->
+                val nc = canvas.nativeCanvas
+                if (drawFuture) {
+                    val gp = minimapRibbon.glowPaint
+                    if (gp != null) {
+                        nc.save()
+                        nc.clipPath(minimapRibbon.glowClipPath)
+                        nc.clipRect(envLeft, envTop, envRight, futureBottom)
+                        nc.drawPath(minimapRibbon.glowPath, gp)
+                        nc.restore()
+                    }
+                    nc.save()
+                    nc.clipPath(minimapRibbon.coreClipPath)
+                    nc.clipRect(envLeft, envTop, envRight, futureBottom)
+                    nc.drawPath(minimapRibbon.ribbonPath, minimapRibbon.livePaint)
+                    nc.restore()
+                }
+                if (drawTraversed) {
+                    nc.save()
+                    nc.clipPath(minimapRibbon.coreClipPath)
+                    nc.clipRect(envLeft, traversedTop, envRight, envBot)
+                    nc.drawPath(minimapRibbon.ribbonPath, minimapRibbon.travPaint)
+                    nc.restore()
+                }
+            }
+        }
+        // subtle 1px T.line border drawn crisp over the ribbon
         drawRoundRect(
             color = RidgelineTheme.line,
             topLeft = Offset(mx - mW / 2f - 1f, mTop - 1f),
             size = Size(mW + 2f, mBot - mTop + 2f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(mW / 2f, mW / 2f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(trackRadius, trackRadius),
             style = Stroke(width = 1f),
         )
-        val K = 48
-        for (k in 0 until K) {
-            val e0 = mStart + (k.toDouble() / K) * span
-            val e1 = mStart + ((k + 1).toDouble() / K) * span
-            val em = (e0 + e1) / 2.0
-            val g = route.gradeAt(em)
-            val trav = em <= md
-            val yTop = yOf(e1)
-            val hh = max(1f, yOf(e0) - yOf(e1) + 0.6f)
-            drawRect(
-                RidgelineTheme.mutedGradeColor(g),
-                topLeft = Offset(mx - mW / 2f, yTop),
-                size = Size(mW, hh),
-                alpha = if (trav) 0.24f else 0.80f,
-            )
-        }
         // viewport box highlighting the detailed slice (only meaningful when windowed)
         if (hasMini) {
             val vTop = yOf(min(mEnd, camHi))
@@ -2172,6 +2208,188 @@ private class ScrimPaintSlot {
         this.fadeTopY = fadeTopY
         this.fadeBotY = fadeBotY
         return p
+    }
+}
+
+/**
+ * Cached geometry, clip paths, and vertical shaders for the minimap's V2 Fluid Spline Wave
+ * ribbon. Keyed on `(route identity, mStart, mEnd, mTop, mBot, mx, mW, dp)` so per-frame
+ * progress scrolling (`md`) and marker pulse redraws allocate nothing.
+ */
+private class MinimapRibbonSlot {
+    private var routeKey: RidgelineRoute? = null
+    private var mStartBits = 0L
+    private var mEndBits = 0L
+    private var mTopBits = 0
+    private var mBotBits = 0
+    private var mxBits = 0
+    private var mWBits = 0
+    private var dpBits = 0
+
+    var ready: Boolean = false
+        private set
+
+    val ribbonPath: android.graphics.Path = android.graphics.Path()
+    val glowPath: android.graphics.Path = android.graphics.Path()
+    val coreClipPath: android.graphics.Path = android.graphics.Path()
+    val glowClipPath: android.graphics.Path = android.graphics.Path()
+
+    val livePaint: android.graphics.Paint = android.graphics.Paint().apply {
+        isAntiAlias = true
+        style = android.graphics.Paint.Style.FILL
+    }
+    val travPaint: android.graphics.Paint = android.graphics.Paint().apply {
+        isAntiAlias = true
+        style = android.graphics.Paint.Style.FILL
+    }
+    var glowPaint: android.graphics.Paint? = null
+        private set
+
+    fun update(
+        route: RidgelineRoute,
+        mStart: Double,
+        mEnd: Double,
+        mTop: Float,
+        mBot: Float,
+        mx: Float,
+        mW: Float,
+        dp: Float,
+    ) {
+        val sameKey = routeKey === route &&
+            mStartBits == mStart.toRawBits() &&
+            mEndBits == mEnd.toRawBits() &&
+            mTopBits == mTop.toRawBits() &&
+            mBotBits == mBot.toRawBits() &&
+            mxBits == mx.toRawBits() &&
+            mWBits == mW.toRawBits() &&
+            dpBits == dp.toRawBits()
+        if (sameKey) return
+
+        routeKey = route
+        mStartBits = mStart.toRawBits()
+        mEndBits = mEnd.toRawBits()
+        mTopBits = mTop.toRawBits()
+        mBotBits = mBot.toRawBits()
+        mxBits = mx.toRawBits()
+        mWBits = mW.toRawBits()
+        dpBits = dp.toRawBits()
+
+        if (!mStart.isFinite() || !mEnd.isFinite() ||
+            !mTop.isFinite() || !mBot.isFinite() ||
+            !mx.isFinite() || !mW.isFinite() || !dp.isFinite() ||
+            mBot - mTop < 1f || mW <= 0f || dp <= 0f
+        ) {
+            ready = false
+            glowPaint = null
+            return
+        }
+
+        val span = max(1e-6, mEnd - mStart)
+        val samples = sampleMinimapFluidSpline(
+            route = route,
+            mStart = mStart,
+            mEnd = mEnd,
+            stripWidthPx = mW,
+            dp = dp,
+        )
+        val lastIdx = samples.lastIndex
+        fun yOf(pos: Double): Float =
+            (mBot - ((pos - mStart) / span) * (mBot - mTop)).toFloat()
+
+        ribbonPath.reset()
+        for (k in 0..lastIdx) {
+            val s = samples[k]
+            val x = mx + s.halfWidthPx
+            val y = yOf(s.posSec)
+            if (k == 0) ribbonPath.moveTo(x, y) else ribbonPath.lineTo(x, y)
+        }
+        for (k in lastIdx downTo 0) {
+            val s = samples[k]
+            ribbonPath.lineTo(mx - s.halfWidthPx, yOf(s.posSec))
+        }
+        ribbonPath.close()
+
+        val glowSpread = MINIMAP_GLOW_SPREAD_DP * dp
+        glowPath.reset()
+        for (k in 0..lastIdx) {
+            val s = samples[k]
+            val x = mx + s.halfWidthPx + glowSpread
+            val y = yOf(s.posSec)
+            if (k == 0) glowPath.moveTo(x, y) else glowPath.lineTo(x, y)
+        }
+        for (k in lastIdx downTo 0) {
+            val s = samples[k]
+            glowPath.lineTo(mx - s.halfWidthPx - glowSpread, yOf(s.posSec))
+        }
+        glowPath.close()
+
+        val trackRadius = min(mW / 2f, 11f * dp)
+        coreClipPath.reset()
+        coreClipPath.addRoundRect(
+            mx - mW / 2f,
+            mTop,
+            mx + mW / 2f,
+            mBot,
+            trackRadius,
+            trackRadius,
+            android.graphics.Path.Direction.CW,
+        )
+
+        val glowEnvRadius = min(mW / 2f + 4f * dp, 14f * dp)
+        glowClipPath.reset()
+        glowClipPath.addRoundRect(
+            mx - mW / 2f - 8f * dp,
+            mTop - 6f * dp,
+            mx + mW / 2f + 8f * dp,
+            mBot + 6f * dp,
+            glowEnvRadius,
+            glowEnvRadius,
+            android.graphics.Path.Direction.CW,
+        )
+
+        val stopCount = MINIMAP_GRADIENT_STOPS + 1
+        val positions = FloatArray(stopCount)
+        val liveColors = IntArray(stopCount)
+        val travColors = IntArray(stopCount)
+        val glowColors = IntArray(stopCount)
+        var maxGlowAlpha = 0f
+
+        for (i in 0 until stopCount) {
+            val frac = i.toFloat() / MINIMAP_GRADIENT_STOPS
+            positions[i] = frac
+            // Gradient runs top (mTop, frac = 0 -> pos = mEnd, k = lastIdx) to bottom (mBot, k = 0).
+            val sampleIdx = ((1f - frac) * lastIdx).roundToInt().coerceIn(0, lastIdx)
+            val s = samples[sampleIdx]
+            liveColors[i] = s.color.copy(alpha = s.liveAlpha).toArgb()
+            travColors[i] = s.color.copy(alpha = MINIMAP_TRAVERSED_ALPHA).toArgb()
+            glowColors[i] = s.color.copy(alpha = s.glowAlpha).toArgb()
+            if (s.glowAlpha > maxGlowAlpha) maxGlowAlpha = s.glowAlpha
+        }
+
+        livePaint.shader = android.graphics.LinearGradient(
+            0f, mTop, 0f, mBot, liveColors, positions, android.graphics.Shader.TileMode.CLAMP,
+        )
+        travPaint.shader = android.graphics.LinearGradient(
+            0f, mTop, 0f, mBot, travColors, positions, android.graphics.Shader.TileMode.CLAMP,
+        )
+
+        val blurPx = minimapGlowBlurRadiusPx(dp)
+        glowPaint = if (blurPx > 0f && maxGlowAlpha > 0.005f) {
+            android.graphics.Paint().apply {
+                isAntiAlias = true
+                style = android.graphics.Paint.Style.FILL
+                shader = android.graphics.LinearGradient(
+                    0f, mTop, 0f, mBot, glowColors, positions, android.graphics.Shader.TileMode.CLAMP,
+                )
+                maskFilter = android.graphics.BlurMaskFilter(
+                    blurPx,
+                    android.graphics.BlurMaskFilter.Blur.NORMAL,
+                )
+            }
+        } else {
+            null
+        }
+        ready = true
     }
 }
 

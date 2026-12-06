@@ -35,9 +35,9 @@ class RidgelineLabelStabilityTest {
     private val w = 1280f
     private val h = 800f
     private val dp = 2f
-    private val stripW = 12f * dp
-    private val stripX = w - 16f * dp - stripW / 2f
-    private val mapW = stripX - stripW / 2f - 14f * dp
+    private val stripW = MINIMAP_STRIP_WIDTH_DP * dp
+    private val stripX = w - MINIMAP_RIGHT_MARGIN_DP * dp - stripW / 2f
+    private val mapW = ridgelineMapWidth(w, dp)
     private val topY = 74f / 800f * h
     private val botY = h - 50f * dp
     private val centerX = mapW * 0.50f

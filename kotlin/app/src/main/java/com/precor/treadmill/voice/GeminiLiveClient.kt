@@ -68,6 +68,7 @@ class GeminiLiveClient(
     private val webSocketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket =
         { client, request, listener -> client.newWebSocket(request, listener) },
     private val debugLog: (String) -> Unit = { message -> Log.d(TAG, message) },
+    private val infoLog: (String, String) -> Unit = { tag, message -> Log.i(tag, message) },
     private val errorLog: (String) -> Unit = { message -> Log.e(TAG, message) },
     private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
     private val terminalCallbackDispatch: ((() -> Unit) -> Unit) = { callback ->
@@ -112,6 +113,10 @@ class GeminiLiveClient(
 
     // Timing instrumentation
     private var lastAudioSentMs = 0L
+    @Volatile
+    private var lastTurnSentMs = 0L
+    @Volatile
+    private var turnTimestampLockedToText = false
     private var firstResponseMs = 0L
     private var firstAudioChunkMs = 0L
     private var audioChunkCount = 0
@@ -387,6 +392,8 @@ class GeminiLiveClient(
             turnTextParts.clear()
             turnToolCalls.clear()
             turnGenerateWorkoutFailed = false
+            lastTurnSentMs = 0L
+            turnTimestampLockedToText = false
             turnCompleteJob?.cancel()
             turnCompleteJob = null
             toolCallChannel?.close()
@@ -513,10 +520,11 @@ class GeminiLiveClient(
         val serverContent = (msg["serverContent"] ?: msg["server_content"])?.jsonObject
         if (serverContent != null) {
             val now = elapsedRealtime()
-            if (firstResponseMs == 0L && lastAudioSentMs > 0L) {
+            val turnSentMs = if (lastTurnSentMs > 0L) lastTurnSentMs else lastAudioSentMs
+            if (firstResponseMs == 0L && turnSentMs > 0L) {
                 firstResponseMs = now
-                val delta = (now - lastAudioSentMs).coerceAtLeast(0L)
-                Log.i("VoiceTiming", "GEMINI_FIRST_RESPONSE: ${delta}ms after last mic/text turn")
+                val delta = (now - turnSentMs).coerceAtLeast(0L)
+                infoLog("VoiceTiming", "GEMINI_FIRST_RESPONSE: ${delta}ms after last mic/text turn")
             }
 
             val speechState = (serverContent["speechState"] ?: serverContent["speech_state"])
@@ -531,6 +539,7 @@ class GeminiLiveClient(
                 firstResponseMs = 0L
                 firstAudioChunkMs = 0L
                 audioChunkCount = 0
+                turnTimestampLockedToText = false
                 turnTextParts.clear()
                 turnToolCalls.clear()
                 turnGenerateWorkoutFailed = false
@@ -547,13 +556,14 @@ class GeminiLiveClient(
                 callbacks.onServerResponse()
                 val textJoined = turnTextParts.joinToString(" ")
                 debugLog("Turn complete: toolCalls=$turnToolCalls, text=${textJoined.ifEmpty { "(none)" }}")
-                if (lastAudioSentMs > 0L) {
-                    Log.i("VoiceTiming", "TURN_COMPLETE: ${now - lastAudioSentMs}ms after last mic, $audioChunkCount audio chunks received")
+                if (turnSentMs > 0L) {
+                    infoLog("VoiceTiming", "TURN_COMPLETE: ${now - turnSentMs}ms after last mic/text turn, $audioChunkCount audio chunks received")
                 }
                 // Reset timing for next turn
                 firstResponseMs = 0L
                 firstAudioChunkMs = 0L
                 audioChunkCount = 0
+                turnTimestampLockedToText = false
                 val originEpoch = firstTurnOriginStopEpoch
                 val originStale = originEpoch != null && stopFence.isStale(originEpoch)
                 if (turnTextParts.isNotEmpty() && !turnGenerateWorkoutFailed && !originStale) {
@@ -606,11 +616,11 @@ class GeminiLiveClient(
                             receivingAudio = true
                             firstAudioChunkMs = now
                             val speechEndMs = speechEndTimestampProvider?.invoke() ?: 0L
-                            if (lastAudioSentMs > 0L) {
-                                val fromMic = (now - lastAudioSentMs).coerceAtLeast(0L)
+                            if (turnSentMs > 0L) {
+                                val fromTurn = (now - turnSentMs).coerceAtLeast(0L)
                                 val fromSpeechEnd = if (speechEndMs > 0L) now - speechEndMs else -1L
-                                Log.i("VoiceTiming", "GEMINI_FIRST_AUDIO: ${fromMic}ms after last mic, ${fromSpeechEnd}ms after speech ended (PERCEIVED LATENCY)")
-                                onFirstResponseLatency?.invoke(fromMic)
+                                infoLog("VoiceTiming", "GEMINI_FIRST_AUDIO: ${fromTurn}ms after last mic/text turn, ${fromSpeechEnd}ms after speech ended (PERCEIVED LATENCY)")
+                                onFirstResponseLatency?.invoke(fromTurn)
                             }
                             callbacks.onSpeakingStart()
                         }
@@ -631,9 +641,10 @@ class GeminiLiveClient(
             markTurnInProgress()
             callbacks.onServerResponse()
             val now = elapsedRealtime()
-            if (firstResponseMs == 0L && lastAudioSentMs > 0L) {
+            val turnSentMs = if (lastTurnSentMs > 0L) lastTurnSentMs else lastAudioSentMs
+            if (firstResponseMs == 0L && turnSentMs > 0L) {
                 firstResponseMs = now
-                onFirstResponseLatency?.invoke((now - lastAudioSentMs).coerceAtLeast(0L))
+                onFirstResponseLatency?.invoke((now - turnSentMs).coerceAtLeast(0L))
             }
 
             val parsedCalls = mutableListOf<PendingToolCall>()
@@ -829,7 +840,10 @@ class GeminiLiveClient(
                 }
             }
         }
-        lastAudioSentMs = elapsedRealtime()
+        val sentAt = elapsedRealtime()
+        lastAudioSentMs = sentAt
+        lastTurnSentMs = sentAt
+        turnTimestampLockedToText = true
         firstResponseMs = 0L
         firstAudioChunkMs = 0L
         debugLog("Sending text prompt (len=${text.length}, endTurnSignal=$endTurnSignal)")
@@ -870,7 +884,12 @@ class GeminiLiveClient(
             val token = connectionToken ?: return
             if (!setupDone || token.terminal.get()) return
 
-            lastAudioSentMs = elapsedRealtime()
+            val now = elapsedRealtime()
+            lastAudioSentMs = now
+            // Never overwrite an active text-turn send timestamp with trailing silent mic chunks.
+            if (!turnTimestampLockedToText) {
+                lastTurnSentMs = now
+            }
             token.audioSendInFlight = true
             val accepted = try {
                 socket.send(msg.toString())

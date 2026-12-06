@@ -3,12 +3,16 @@ package com.precor.treadmill.voice
 import com.precor.treadmill.data.remote.GeminiDirectClient
 import com.precor.treadmill.data.remote.SpeculativeWorkoutCache
 import com.precor.treadmill.data.remote.SteadyStateWorkoutParser
+import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
+import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.data.remote.models.Interval
 import com.precor.treadmill.data.remote.models.Program
 import com.precor.treadmill.data.remote.models.ProgramMessage
 import com.precor.treadmill.ui.viewmodel.VoiceViewModel
+import com.precor.treadmill.voice.system1.ManagedSherpaStreamingStt
+import com.precor.treadmill.voice.system1.SherpaStreamBackend
 import com.precor.treadmill.voice.system1.StreamingSttEngine
 import com.precor.treadmill.voice.system1.System1Decision
 import com.precor.treadmill.voice.system1.System1UtteranceEngine
@@ -17,6 +21,12 @@ import com.precor.treadmill.voice.system1.VadEvent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -25,7 +35,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class Sys2LatencyOptimizationTest {
 
@@ -37,6 +50,11 @@ class Sys2LatencyOptimizationTest {
             "THIRTY MINUTE WALK AT THREE POINT FIVE MILES PER HOUR" to Triple(1800.0, 3.5, 0.0),
             "twenty minute jog at four point five mph incline three" to Triple(1200.0, 4.5, 3.0),
             "half an hour easy run at 5.5 mph at 1.5% incline" to Triple(1800.0, 5.5, 1.5),
+            "20 minutes at 3 mph with 10%" to Triple(1200.0, 3.0, 10.0),
+            "10 minute walk at .5 mph" to Triple(600.0, 0.5, 0.0),
+            "10 minute walk at point five mph" to Triple(600.0, 0.5, 0.0),
+            "1 hour 15 minutes walk at 3.5 mph" to Triple(4500.0, 3.5, 0.0),
+            "an hour and 15 minutes easy jog at 4.5 mph" to Triple(4500.0, 4.5, 0.0),
         )
         for ((desc, expected) in cases) {
             val (expSec, expSpeed, expIncline) = expected
@@ -66,6 +84,11 @@ class Sys2LatencyOptimizationTest {
             "Create a 15 minute HIIT sprint interval session at 8 mph",
             "Make a 25 minute speed pyramid workout peaking around 8 mph",
             "Design a 30 minute 5K tempo run at 6 mph",
+            "20 minutes at 8 mph, slow to 2 mph after one minute",
+            "20 min at 4 mph then 10 min at 6 mph",
+            "30 minute walk at 3 mph with 2% and 8%",
+            "20 minute run from 4 to 7 mph",
+            "20 minute jog starting at 4 mph",
             "20 minute walk", // missing speed
             "walk at 3.5 mph", // missing duration
             "30 minute run at 18 mph", // unsafe speed
@@ -297,5 +320,254 @@ class Sys2LatencyOptimizationTest {
         val activity = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
         assertTrue("MainActivity must collect sys1.prewarmEvents", activity.contains("sys1.prewarmEvents.collect"))
         assertTrue("MainActivity must pass escalatedText to activateAfterWakeWord", activity.contains("escalatedText = fastText"))
+        assertTrue("MainActivity must pass truncatedByMaxLength to shouldUseFastTextEscalation", activity.contains("truncated = result.truncatedByMaxLength"))
+        val prewarmCodeOnly = voiceVm.substringAfter("fun prewarmSystem2()")
+            .substringBefore("fun cancelPrewarm()")
+            .lines()
+            .filterNot { it.trimStart().startsWith("//") }
+            .joinToString("\n")
+        assertFalse("prewarmSystem2 must never call api.getConfig() (single-use Pi token safety)", prewarmCodeOnly.contains("api.getConfig()"))
+        assertTrue("CONNECTED fast-text path must drain post-escalation live audio instead of clearing it", voiceVm.contains("client.sendTextPrompt(escalated, endTurnSignal = true)\n                                    drainPendingAudioLocked(client)"))
+    }
+
+    @Test
+    fun `managed sherpa stt reuses warm stream after clean finish and recreates fresh stream on mid-utterance abort`() {
+        var nextId = 0
+        val created = mutableListOf<Int>()
+        val released = mutableListOf<Int>()
+        val resetCalls = mutableListOf<Int>()
+        val acceptedLens = mutableListOf<Pair<Int, Int>>()
+
+        val backend = object : SherpaStreamBackend<Int> {
+            override fun createStream(): Int = (++nextId).also { created.add(it) }
+            override fun acceptWaveform(stream: Int, samples: FloatArray, sampleRate: Int) {
+                acceptedLens.add(stream to samples.size)
+            }
+            override fun isReady(stream: Int): Boolean = false
+            override fun decode(stream: Int) {}
+            override fun getResultText(stream: Int): String = "speed five"
+            override fun reset(stream: Int) { resetCalls.add(stream) }
+            override fun releaseStream(stream: Int) { released.add(stream) }
+            override fun releaseRecognizer() {}
+        }
+
+        val stt = ManagedSherpaStreamingStt(backend)
+        assertEquals(listOf(1), created)
+
+        // Normal completed utterance: drains 500 ms tail silence, resets stream #1, and subsequent reset() keeps stream #1 warm.
+        stt.beginUtterance()
+        stt.acceptPcm16(ByteArray(320), 320)
+        assertEquals("speed five", stt.finishUtterance())
+        assertEquals(ManagedSherpaStreamingStt.TAIL_SILENCE_SAMPLES, acceptedLens.last().second)
+        stt.reset()
+        assertEquals("Cleanly finished utterance must reuse warm stream #1", listOf(1), created)
+        assertTrue("No stream should be released on clean reset", released.isEmpty())
+
+        // Mid-utterance cancel / StopFence (no finishUtterance): reset() MUST release dirty stream #1 and create fresh stream #2.
+        stt.beginUtterance()
+        stt.acceptPcm16(ByteArray(320), 320)
+        stt.reset()
+        assertEquals("Mid-utterance abort must allocate fresh stream #2", listOf(1, 2), created)
+        assertEquals("Dirty stream #1 must be released", listOf(1), released)
+
+        // Dirty beginUtterance() without reset() also recreates fresh stream #3.
+        stt.acceptPcm16(ByteArray(320), 320)
+        stt.beginUtterance()
+        assertEquals(listOf(1, 2, 3), created)
+        assertEquals(listOf(1, 2), released)
+        stt.close()
+        assertEquals(listOf(1, 2, 3), released)
+    }
+
+    @Test
+    fun `speculative workout cache invalidates on StopFence trip, rejects speed or incline mismatch, and never falls back to cold REST when stale`() = runBlocking {
+        assertFalse(
+            "Explicit speed mismatch must reject speculative reuse",
+            SpeculativeWorkoutCache.intentsMatch(
+                "Build a 20 minute interval workout peaking at 8 mph",
+                "20 minute interval workout peaking at 4 mph",
+            ),
+        )
+        assertFalse(
+            "Explicit incline mismatch must reject speculative reuse",
+            SpeculativeWorkoutCache.intentsMatch(
+                "Build a 20 minute hill climb at 10% incline",
+                "20 minute hill climb at 2% incline",
+            ),
+        )
+
+        val fence = StopFence()
+        val cache = SpeculativeWorkoutCache(stopFence = fence, clockMs = { 1_000L })
+        val sampleProg = Program(name = "Hill Climb", intervals = listOf(Interval("Warm-up", 180.0, 3.0, 1.0), Interval("Climb", 600.0, 4.5, 6.0)))
+        cache.launch(this, "Build me a 20 minute hill climb") { sampleProg }
+
+        // Dashboard STOP trips StopFence directly without calling cancelAll()
+        fence.trip()
+        assertNull("StopFence trip must invalidate cached speculative workout", cache.tryAwait("20 minute hill climb workout"))
+
+        // Stop tripping WHILE awaiting tryAwait() must refuse and NOT fall back to cold REST generator!
+        val gate = CompletableDeferred<Program>()
+        val coldCalls = AtomicInteger(0)
+        val fakeApi = Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ -> error("API must not be called when stale: ${method.name}") } as TreadmillApi
+        val staleFence = StopFence()
+        val startEpoch = staleFence.current()
+        val cache2 = SpeculativeWorkoutCache(stopFence = staleFence, clockMs = { 2_000L })
+        cache2.launch(this, "Build me a 20 minute hill climb", stopEpoch = startEpoch) {
+            staleFence.trip() // simulate STOP arriving while speculative REST is in flight
+            gate.complete(sampleProg)
+            sampleProg
+        }
+        val executor = TreadmillToolExecutor(
+            api = fakeApi,
+            workoutGenerator = {
+                coldCalls.incrementAndGet()
+                sampleProg
+            },
+            speculativeWorkoutCache = cache2,
+            clockMs = { 2_000L },
+        )
+        val res = executor.executeTyped(
+            "start_workout",
+            mapOf("description" to JsonPrimitive("20 minute hill climb workout")),
+            isStale = { staleFence.isStale(startEpoch) },
+        )
+        assertFalse(res.succeeded)
+        assertEquals(TreadmillToolExecutor.STALE_STOP_REFUSAL, res.message)
+        assertEquals("Cold REST generator must NOT run after Stop tripped during tryAwait", 0, coldCalls.get())
+    }
+
+    @Test
+    fun `max-utterance 6s cutoff emits SPEECH_END_TRUNCATED and forces PCM fallback instead of fast-text`() {
+        val tracker = VadEndpointTracker(maxUtteranceFrames = 5)
+        assertEquals(VadEvent.SILENCE, tracker.onProbability(0.9f, VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES))
+        assertEquals(VadEvent.SPEECH_START, tracker.onProbability(0.9f, VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES))
+        assertEquals(VadEvent.SPEECH_CONTINUE, tracker.onProbability(0.9f, VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES))
+        assertEquals(VadEvent.SPEECH_CONTINUE, tracker.onProbability(0.9f, VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES))
+        assertEquals(VadEvent.SPEECH_END_TRUNCATED, tracker.onProbability(0.9f, VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES))
+
+        assertFalse(
+            "Truncated 6s utterance must fall back to PCM replay",
+            System1UtteranceEngine.shouldUseFastTextEscalation(
+                transcript = "Build me a twenty minute hill climb workout with",
+                reason = "classified_escalate",
+                truncated = true,
+            ),
+        )
+
+        val vadQueue = ArrayDeque<List<VadEvent>>()
+        val fakeStt = object : StreamingSttEngine {
+            override val isAvailable: Boolean = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = "build me a long"
+            override fun finishUtterance(): String = "build me a long multi part workout"
+            override fun reset() {}
+            override fun close() {}
+        }
+        val engine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadQueue.removeFirst() },
+            vadReset = {},
+            stt = fakeStt,
+            router = null,
+        )
+        engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = emptyList())
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        assertNull(engine.onPcmChunk(ByteArray(32), 32, 1_300L, true, false, false, true))
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END_TRUNCATED))
+        val res = engine.onPcmChunk(ByteArray(32), 32, 7_300L, true, false, false, true)
+        assertNotNull(res)
+        assertTrue(res!!.truncatedByMaxLength)
+        assertEquals(0L, res.vadEndMs)
+        assertFalse(
+            System1UtteranceEngine.shouldUseFastTextEscalation(
+                res.transcript,
+                (res.decision as System1Decision.EscalateToSystem2).reason,
+                res.truncatedByMaxLength,
+            ),
+        )
+    }
+
+    @Test
+    fun `gemini live send_to_first_ms stays anchored to sendTextPrompt even when silent mic chunks stream afterward`() {
+        val fakeNow = AtomicLong(1_000L)
+        val measuredLatency = AtomicLong(-1L)
+        val latch = CountDownLatch(1)
+        lateinit var capturedListener: WebSocketListener
+        lateinit var fakeWs: WebSocket
+
+        fakeWs = object : WebSocket {
+            override fun request(): Request = Request.Builder().url("https://example.com").build()
+            override fun queueSize(): Long = 0L
+            override fun send(text: String): Boolean = true
+            override fun send(bytes: ByteString): Boolean = true
+            override fun close(code: Int, reason: String?): Boolean = true
+            override fun cancel() {}
+        }
+
+        val fakeApi = Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ -> error("Unexpected API call: ${method.name}") } as TreadmillApi
+
+        val connectedLatch = CountDownLatch(1)
+        val client = GeminiLiveClient(
+            apiKey = "AIzaSyTestKey1234567890",
+            model = "gemini-4-live",
+            voice = "Kore",
+            callbacks = object : GeminiLiveCallbacks {
+                override fun onStateChange(state: ClientState) {
+                    if (state == ClientState.CONNECTED) connectedLatch.countDown()
+                }
+                override fun onAudioChunk(pcmBase64: String) {}
+                override fun onSpeakingStart() {}
+                override fun onSpeakingEnd() {}
+                override fun onInterrupted() {}
+                override fun onError(msg: String) {}
+            },
+            functionBridge = FunctionBridge(api = fakeApi),
+            authMode = GeminiLiveAuthMode.DIRECT_API_KEY,
+            webSocketFactory = { _, _, listener ->
+                capturedListener = listener
+                fakeWs
+            },
+            debugLog = {},
+            infoLog = { _, _ -> },
+            errorLog = {},
+            elapsedRealtime = { fakeNow.get() },
+            terminalCallbackDispatch = { it() },
+        )
+        client.onFirstResponseLatency = { ms ->
+            measuredLatency.set(ms)
+            latch.countDown()
+        }
+
+        client.connect()
+        capturedListener.onOpen(fakeWs, Response.Builder().request(fakeWs.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(101).message("Switching").build())
+        capturedListener.onMessage(fakeWs, """{"setupComplete":{}}""")
+        assertTrue(connectedLatch.await(3, TimeUnit.SECONDS))
+
+        // Send fast-text prompt at t=1000
+        fakeNow.set(1_000L)
+        client.sendTextPrompt("What cadence should I aim for?", endTurnSignal = true)
+
+        // Stream 3 silent mic chunks at t=1200, 1400, 1600 BEFORE server responds
+        fakeNow.set(1_200L)
+        client.sendAudio("AAAA")
+        fakeNow.set(1_400L)
+        client.sendAudio("AAAA")
+        fakeNow.set(1_600L)
+        client.sendAudio("AAAA")
+
+        // Server responds with first audio chunk at t=1900 -> delta MUST be 900ms, NOT 300ms!
+        fakeNow.set(1_900L)
+        capturedListener.onMessage(
+            fakeWs,
+            """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BBBB"}}]}}}""",
+        )
+        assertTrue(latch.await(3, TimeUnit.SECONDS))
+        assertEquals("send_to_first_ms must stay anchored to sendTextPrompt()", 900L, measuredLatency.get())
+        client.disconnect()
     }
 }

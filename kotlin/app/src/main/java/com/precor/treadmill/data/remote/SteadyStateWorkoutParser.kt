@@ -32,8 +32,17 @@ object SteadyStateWorkoutParser {
             "interval|intervals|pyramid|hill|hills|hiit|hit|sprint|sprints|tempo|" +
             "progression|progressive|fartlek|ladder|tabata|surge|surges|repeats|repeat|" +
             "5k|10k|five\\s+k|ten\\s+k|race|peaks|peak|rolling|alternating|alternate|" +
-            "ramping|ramp|build\\s+up|speed\\s+play|vo2|threshold|recovery|recoveries" +
+            "ramping|ramp|build\\s+up|speed\\s+play|vo2|threshold|recovery|recoveries|" +
+            "then|after|followed\\s+by|starting\\s+at|start\\s+at|finishing\\s+at|finish\\s+at|" +
+            "ending\\s+at|end\\s+at|slow\\s+to|slow\\s+down|speed\\s+up|increase|decrease|" +
+            "switch|change|drop\\s+to|bump\\s+to|step\\s+up|step\\s+down|build\\s+to|ramp\\s+to|" +
+            "cool\\s+down\\s+to|warm\\s+up\\s+at|for\\s+the\\s+last|for\\s+the\\s+first|halfway" +
             ")\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val RANGE_TRANSITION_REGEX = Regex(
+        "\\bfrom\\s+\\d+(?:\\.\\d+)?\\b.*\\bto\\s+\\d+(?:\\.\\d+)?\\b|\\bevery\\s+\\d+(?:\\.\\d+)?\\b",
         RegexOption.IGNORE_CASE,
     )
 
@@ -47,18 +56,19 @@ object SteadyStateWorkoutParser {
         RegexOption.IGNORE_CASE,
     )
 
-    private val SPEED_REGEX = Regex(
+    internal val SPEED_REGEX = Regex(
         "\\b(\\d+(?:\\.\\d+)?)\\s*(?:mph|miles?\\s+per\\s+hour)\\b",
         RegexOption.IGNORE_CASE,
     )
 
-    private val INCLINE_AFTER_VALUE_REGEX = Regex(
-        "(?:\\b(?:at|with|and|on)\\s+)?(\\d+(?:\\.\\d+)?)\\s*(?:%|percent)\\s*(?:incline|grade)?\\b",
-        RegexOption.IGNORE_CASE,
-    )
-
-    private val INCLINE_BEFORE_VALUE_REGEX = Regex(
-        "\\b(?:incline|grade)\\s+(?:of\\s+|at\\s+|to\\s+)?(\\d+(?:\\.\\d+)?)(?:\\s*(?:%|percent))?\\b",
+    /**
+     * Unified incline matcher supporting both prefix ("incline 6", "incline 6%", "grade of 3 percent")
+     * and suffix ("10%", "with 10%", "6 percent incline", "1.5% grade") without requiring a word
+     * boundary after the non-word `%` character.
+     */
+    internal val INCLINE_REGEX = Regex(
+        "\\b(?:incline|grade)\\s+(?:of\\s+|at\\s+|to\\s+)?(\\d+(?:\\.\\d+)?)(?:\\s*(?:%|percent\\b))?" +
+            "|\\b(\\d+(?:\\.\\d+)?)\\s*(?:%|percent\\b)(?:\\s*(?:incline|grade)\\b)?",
         RegexOption.IGNORE_CASE,
     )
 
@@ -102,15 +112,17 @@ object SteadyStateWorkoutParser {
      * Gemini tool arguments parse identically.
      */
     internal fun normalizeSpokenNumbers(raw: String): String {
-        var text = raw.lowercase(Locale.ROOT)
+        val text = raw.lowercase(Locale.ROOT)
+            // Preserve leading decimals like ".5 mph" -> "0.5 mph" before tokenization/regexes.
+            .replace(Regex("(?<!\\d)\\.(\\d+)"), "0.$1")
             .replace("-", " ")
             .replace(Regex("\\bhalf\\s+an?\\s+hour\\b"), "30 minutes")
-            .replace(Regex("\\ban?\\s+hour\\b"), "60 minutes")
             .replace(Regex("\\b(one|1)\\s+and\\s+a\\s+half\\s+hours?\\b"), "90 minutes")
+            .replace(Regex("\\ban?\\s+hour\\b"), "1 hour")
             .replace(Regex("\\s+"), " ")
             .trim()
 
-        // Spoken decimals: "three point five" -> "3.5", "zero point five" -> "0.5"
+        // Spoken decimals: "three point five" -> "3.5", "zero point five" -> "0.5", "point five" -> "0.5"
         val tokens = text.split(" ").toMutableList()
         val out = ArrayList<String>(tokens.size)
         var i = 0
@@ -155,6 +167,16 @@ object SteadyStateWorkoutParser {
                     continue
                 }
             }
+            // Leading spoken decimal: "point five" -> "0.5"
+            if (tok == "point" && i + 1 < tokens.size) {
+                val frac = ONES_WORDS[tokens[i + 1]]?.takeIf { it in 0..9 }?.toString()
+                    ?: tokens[i + 1].takeIf { it.matches(Regex("\\d")) }
+                if (frac != null) {
+                    out.add("0.$frac")
+                    i += 2
+                    continue
+                }
+            }
             out.add(tok)
             i++
         }
@@ -188,20 +210,32 @@ object SteadyStateWorkoutParser {
 
         val normalized = normalizeSpokenNumbers(description)
         if (COMPLEX_KEYWORDS.containsMatchIn(normalized)) return null
+        if (RANGE_TRANSITION_REGEX.containsMatchIn(normalized)) return null
 
         val totalMinutes = extractDurationMinutes(normalized) ?: return null
         if (!totalMinutes.isFinite() || totalMinutes < MIN_DURATION_MIN || totalMinutes > MAX_DURATION_MIN) {
             return null
         }
 
-        val speedMatch = SPEED_REGEX.find(normalized) ?: return null
-        val rawSpeed = speedMatch.groupValues[1].toDoubleOrNull() ?: return null
+        // Reject multi-stage requests specifying more than one speed (e.g. "8 mph ... 2 mph").
+        val speedMatches = SPEED_REGEX.findAll(normalized).toList()
+        if (speedMatches.size != 1) return null
+        val rawSpeed = speedMatches[0].groupValues[1].toDoubleOrNull() ?: return null
         if (!rawSpeed.isFinite() || rawSpeed < MIN_SPEED_MPH || rawSpeed > MAX_SPEED_MPH) {
             return null
         }
         val speed = ((rawSpeed.coerceIn(MIN_SPEED_MPH, MAX_SPEED_MPH) * 10.0).roundToInt() / 10.0)
 
-        val rawIncline = extractInclinePercent(normalized) ?: 0.0
+        // Reject multi-stage requests specifying more than one incline value.
+        val inclineMatches = INCLINE_REGEX.findAll(normalized).toList()
+        if (inclineMatches.size > 1) return null
+        val rawIncline = if (inclineMatches.size == 1) {
+            val m = inclineMatches[0]
+            val parsed = (m.groupValues[1].ifEmpty { m.groupValues[2] }).toDoubleOrNull() ?: return null
+            parsed
+        } else {
+            0.0
+        }
         if (!rawIncline.isFinite() || rawIncline < MIN_INCLINE_PCT || rawIncline > MAX_INCLINE_PCT) {
             return null
         }
@@ -237,26 +271,39 @@ object SteadyStateWorkoutParser {
         return Program(name = title, intervals = intervals)
     }
 
-    private fun extractDurationMinutes(normalized: String): Double? {
-        DURATION_MIN_REGEX.find(normalized)?.let { m ->
-            return m.groupValues[1].toDoubleOrNull()
-        }
-        DURATION_HOUR_REGEX.find(normalized)?.let { m ->
+    internal fun extractDurationMinutes(normalized: String): Double? {
+        val minMatches = DURATION_MIN_REGEX.findAll(normalized).toList()
+        val hourMatches = DURATION_HOUR_REGEX.findAll(normalized).toList()
+        // Reject multi-stage durations like "20 min at 4 mph and 10 min at 6 mph".
+        if (minMatches.size > 1 || hourMatches.size > 1) return null
+        if (minMatches.isEmpty() && hourMatches.isEmpty()) return null
+        var total = 0.0
+        hourMatches.firstOrNull()?.let { m ->
             val hrs = m.groupValues[1].toDoubleOrNull() ?: return null
-            return hrs * 60.0
+            total += hrs * 60.0
         }
-        return null
+        minMatches.firstOrNull()?.let { m ->
+            val mins = m.groupValues[1].toDoubleOrNull() ?: return null
+            total += mins
+        }
+        return total
     }
 
-    private fun extractInclinePercent(normalized: String): Double? {
-        INCLINE_BEFORE_VALUE_REGEX.find(normalized)?.let { m ->
-            return m.groupValues[1].toDoubleOrNull()
-        }
-        INCLINE_AFTER_VALUE_REGEX.find(normalized)?.let { m ->
-            return m.groupValues[1].toDoubleOrNull()
-        }
-        return null
-    }
+    internal fun extractAllSpeedsMph(normalized: String): List<Double> =
+        SPEED_REGEX.findAll(normalized)
+            .mapNotNull { it.groupValues[1].toDoubleOrNull() }
+            .filter { it.isFinite() }
+            .map { (it * 10.0).roundToInt() / 10.0 }
+            .sorted()
+            .toList()
+
+    internal fun extractAllInclinesPct(normalized: String): List<Double> =
+        INCLINE_REGEX.findAll(normalized)
+            .mapNotNull { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).toDoubleOrNull() }
+            .filter { it.isFinite() }
+            .map { (it * 2.0).roundToInt() / 2.0 }
+            .sorted()
+            .toList()
 
     private fun formatOneDecimal(v: Double): String = String.format(Locale.US, "%.1f", v)
 }

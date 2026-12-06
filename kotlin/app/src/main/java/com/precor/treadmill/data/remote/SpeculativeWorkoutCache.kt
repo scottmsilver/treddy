@@ -25,6 +25,7 @@ data class SpeculativeWorkoutHit(
  */
 class SpeculativeWorkoutCache(
     private val ttlMs: Long = DEFAULT_TTL_MS,
+    private val stopFence: StopFence = StopFence(),
     private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     companion object {
@@ -100,10 +101,34 @@ class SpeculativeWorkoutCache(
             val normTool = SteadyStateWorkoutParser.normalizeSpokenNumbers(toolDescription)
             if (normSpec.isBlank() || normTool.isBlank()) return false
 
-            val specMin = DURATION_MIN_REGEX.find(normSpec)?.groupValues?.get(1)?.toDoubleOrNull()
-            val toolMin = DURATION_MIN_REGEX.find(normTool)?.groupValues?.get(1)?.toDoubleOrNull()
+            val specMin = SteadyStateWorkoutParser.extractDurationMinutes(normSpec)
+                ?: DURATION_MIN_REGEX.find(normSpec)?.groupValues?.get(1)?.toDoubleOrNull()
+            val toolMin = SteadyStateWorkoutParser.extractDurationMinutes(normTool)
+                ?: DURATION_MIN_REGEX.find(normTool)?.groupValues?.get(1)?.toDoubleOrNull()
             if (specMin != null && toolMin != null && abs(specMin - toolMin) > 1.5) {
                 return false
+            }
+
+            // Reject mismatched explicit target speeds (e.g. "8 mph" vs "4 mph").
+            val specSpeeds = SteadyStateWorkoutParser.extractAllSpeedsMph(normSpec)
+            val toolSpeeds = SteadyStateWorkoutParser.extractAllSpeedsMph(normTool)
+            if (specSpeeds.isNotEmpty() && toolSpeeds.isNotEmpty()) {
+                if (specSpeeds.size != toolSpeeds.size ||
+                    specSpeeds.zip(toolSpeeds).any { (a, b) -> abs(a - b) > 0.25 }
+                ) {
+                    return false
+                }
+            }
+
+            // Reject mismatched explicit target inclines (e.g. "10% incline" vs "2% incline").
+            val specInclines = SteadyStateWorkoutParser.extractAllInclinesPct(normSpec)
+            val toolInclines = SteadyStateWorkoutParser.extractAllInclinesPct(normTool)
+            if (specInclines.isNotEmpty() && toolInclines.isNotEmpty()) {
+                if (specInclines.size != toolInclines.size ||
+                    specInclines.zip(toolInclines).any { (a, b) -> abs(a - b) > 0.5 }
+                ) {
+                    return false
+                }
             }
 
             val specTokens = extractContentTokens(normSpec)
@@ -134,6 +159,7 @@ class SpeculativeWorkoutCache(
     private data class Entry(
         val transcript: String,
         val createdAtMs: Long,
+        val stopEpoch: Long,
         val deferred: Deferred<Program>,
     )
 
@@ -146,6 +172,7 @@ class SpeculativeWorkoutCache(
     fun launch(
         scope: CoroutineScope,
         transcript: String,
+        stopEpoch: Long = stopFence.current(),
         generate: suspend (String) -> Program,
     ) {
         val startedAt = clockMs()
@@ -157,6 +184,7 @@ class SpeculativeWorkoutCache(
             current = Entry(
                 transcript = transcript,
                 createdAtMs = startedAt,
+                stopEpoch = stopEpoch,
                 deferred = deferred,
             )
             old
@@ -166,8 +194,8 @@ class SpeculativeWorkoutCache(
 
     /**
      * Atomically consumes and awaits any matching, non-expired speculative workout job.
-     * Returns `null` on miss, mismatch, expiry, staleness, or upstream failure (caller falls
-     * back cleanly to a fresh REST `generateWorkout` call).
+     * Returns `null` on miss, mismatch, expiry, StopFence trip, staleness, or upstream failure
+     * (caller checks `isStale()` before falling back to a fresh REST `generateWorkout` call).
      */
     suspend fun tryAwait(
         description: String,
@@ -182,7 +210,11 @@ class SpeculativeWorkoutCache(
         } ?: return null
 
         val ageMs = clockMs() - entry.createdAtMs
-        if (ageMs < 0L || ageMs > ttlMs || !intentsMatch(entry.transcript, description)) {
+        if (stopFence.isStale(entry.stopEpoch) ||
+            ageMs < 0L ||
+            ageMs > ttlMs ||
+            !intentsMatch(entry.transcript, description)
+        ) {
             entry.deferred.cancel()
             return null
         }
@@ -195,7 +227,7 @@ class SpeculativeWorkoutCache(
             return null
         }
 
-        if (isStale()) return null
+        if (isStale() || stopFence.isStale(entry.stopEpoch)) return null
         val elapsedMs = (clockMs() - entry.createdAtMs).coerceAtLeast(0L)
         return SpeculativeWorkoutHit(program = program, elapsedMs = elapsedMs)
     }

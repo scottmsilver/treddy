@@ -21,14 +21,145 @@ interface StreamingSttEngine : AutoCloseable {
 }
 
 /**
+ * Internal recognizer backend seam so the stream lifecycle (warm reuse after clean flush vs.
+ * fresh stream recreation on mid-utterance abort/StopFence) is 100% JVM unit-testable.
+ */
+internal interface SherpaStreamBackend<S> {
+    fun createStream(): S
+    fun acceptWaveform(stream: S, samples: FloatArray, sampleRate: Int)
+    fun isReady(stream: S): Boolean
+    fun decode(stream: S)
+    fun getResultText(stream: S): String
+    fun reset(stream: S)
+    fun releaseStream(stream: S)
+    fun releaseRecognizer()
+}
+
+internal class ManagedSherpaStreamingStt<S>(
+    private val backend: SherpaStreamBackend<S>,
+) : StreamingSttEngine {
+
+    companion object {
+        internal const val SAMPLE_RATE = 16_000
+        // 500 ms trailing silence pad drains all pending Zipformer-20M lookahead frames so
+        // recognizer.reset(stream) leaves ZERO undecoded tail audio while preserving warm encoder
+        // context for the next completed utterance.
+        internal const val TAIL_SILENCE_SAMPLES = SAMPLE_RATE / 2
+    }
+
+    override val isAvailable: Boolean = true
+    private var stream: S? = backend.createStream()
+    private var hasUndecodedAudio = false
+    private val tailSilence = FloatArray(TAIL_SILENCE_SAMPLES)
+
+    init {
+        // Warm encoder left-context buffers once on init thread so even utterance #1 decodes cleanly.
+        runCatching {
+            val activeStream = stream ?: return@runCatching
+            val warmup = FloatArray(SAMPLE_RATE) // 1.0 s quiet baseline
+            backend.acceptWaveform(activeStream, warmup, SAMPLE_RATE)
+            while (backend.isReady(activeStream)) {
+                backend.decode(activeStream)
+            }
+            backend.reset(activeStream)
+        }
+    }
+
+    private fun recreateStream(): S {
+        stream?.let { old -> runCatching { backend.releaseStream(old) } }
+        val fresh = backend.createStream()
+        stream = fresh
+        hasUndecodedAudio = false
+        return fresh
+    }
+
+    override fun beginUtterance() {
+        val activeStream = if (hasUndecodedAudio || stream == null) {
+            recreateStream()
+        } else {
+            stream!!
+        }
+        backend.reset(activeStream)
+    }
+
+    override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String {
+        val activeStream = stream ?: recreateStream()
+        val sampleCount = minOf(length, pcmBytes.size) / 2
+        if (sampleCount <= 0) return backend.getResultText(activeStream).trim()
+
+        val samples = FloatArray(sampleCount)
+        var bytePos = 0
+        for (i in 0 until sampleCount) {
+            val lo = pcmBytes[bytePos].toInt() and 0xFF
+            val hi = pcmBytes[bytePos + 1].toInt()
+            val s = ((hi shl 8) or lo).toShort()
+            samples[i] = s.toFloat() / 32768.0f
+            bytePos += 2
+        }
+        hasUndecodedAudio = true
+        backend.acceptWaveform(activeStream, samples, SAMPLE_RATE)
+        while (backend.isReady(activeStream)) {
+            backend.decode(activeStream)
+        }
+        return backend.getResultText(activeStream).trim()
+    }
+
+    override fun finishUtterance(): String {
+        val activeStream = stream ?: return ""
+        var drainedCleanly = false
+        return try {
+            backend.acceptWaveform(activeStream, tailSilence, SAMPLE_RATE)
+            while (backend.isReady(activeStream)) {
+                backend.decode(activeStream)
+            }
+            val text = backend.getResultText(activeStream).trim()
+            drainedCleanly = true
+            text
+        } finally {
+            if (drainedCleanly) {
+                val resetOk = runCatching { backend.reset(activeStream) }.isSuccess
+                if (resetOk) {
+                    hasUndecodedAudio = false
+                } else {
+                    runCatching { recreateStream() }
+                }
+            } else {
+                // Failed mid-drain: drop stream and create a clean one so zero stale audio leaks.
+                runCatching { recreateStream() }
+            }
+        }
+    }
+
+    override fun reset() {
+        if (hasUndecodedAudio) {
+            // Mid-utterance cancel / StopFence: sherpa-onnx recognizer.reset(stream) does not purge
+            // queued undecoded feature frames in OnlineStream, so release and allocate a fresh stream
+            // to guarantee 0% cross-utterance audio leakage.
+            runCatching { recreateStream() }
+        } else {
+            stream?.let { activeStream ->
+                runCatching { backend.reset(activeStream) }
+            }
+        }
+    }
+
+    override fun close() {
+        stream?.let { runCatching { backend.releaseStream(it) } }
+        stream = null
+        hasUndecodedAudio = false
+        runCatching { backend.releaseRecognizer() }
+    }
+}
+
+/**
  * On-device Apache-2.0 streaming English Zipformer-20M Int8 recognizer via `sherpa-onnx`.
  *
  * Only fed audio while Silero VAD reports active speech, keeping idle CPU near zero.
  * Must be driven and closed on a single worker thread.
  */
 class SherpaOnnxStreamingStt private constructor(
-    private val recognizer: OnlineRecognizer,
-) : StreamingSttEngine {
+    private val delegate: ManagedSherpaStreamingStt<OnlineStream>,
+) : StreamingSttEngine by delegate {
 
     companion object {
         private const val TAG = "LocalStreamingStt"
@@ -68,7 +199,18 @@ class SherpaOnnxStreamingStt private constructor(
                 )
                 val recognizer = OnlineRecognizer(assetManager = assetManager, config = config)
                 Log.i(TAG, "Loaded local streaming English STT ($assetDir)")
-                SherpaOnnxStreamingStt(recognizer)
+                val backend = object : SherpaStreamBackend<OnlineStream> {
+                    override fun createStream(): OnlineStream = recognizer.createStream()
+                    override fun acceptWaveform(stream: OnlineStream, samples: FloatArray, sampleRate: Int) =
+                        stream.acceptWaveform(samples, sampleRate)
+                    override fun isReady(stream: OnlineStream): Boolean = recognizer.isReady(stream)
+                    override fun decode(stream: OnlineStream) = recognizer.decode(stream)
+                    override fun getResultText(stream: OnlineStream): String = recognizer.getResult(stream).text
+                    override fun reset(stream: OnlineStream) = recognizer.reset(stream)
+                    override fun releaseStream(stream: OnlineStream) = stream.release()
+                    override fun releaseRecognizer() = recognizer.release()
+                }
+                SherpaOnnxStreamingStt(ManagedSherpaStreamingStt(backend))
             } catch (e: Throwable) {
                 Log.w(TAG, "Local streaming STT unavailable ($assetDir): ${e.message}")
                 null
@@ -76,77 +218,8 @@ class SherpaOnnxStreamingStt private constructor(
         }
     }
 
-    override val isAvailable: Boolean = true
-    // Keep ONE persistent OnlineStream and call recognizer.reset(stream) between utterances
-    // instead of destroying/recreating the stream, so Zipformer-20M retains warm encoder context
-    // and never clips the opening 0.5-1.2 s of commands.
-    private var stream: OnlineStream? = recognizer.createStream()
-    private val tailSilence = FloatArray(SAMPLE_RATE / 4) // 250 ms zero pad for final decoder flush
-
-    init {
-        // Warm encoder left-context buffers once on init thread so even utterance #1 decodes cleanly.
-        runCatching {
-            val activeStream = stream ?: return@runCatching
-            val warmup = FloatArray(SAMPLE_RATE) // 1.0 s quiet baseline
-            activeStream.acceptWaveform(warmup, SAMPLE_RATE)
-            while (recognizer.isReady(activeStream)) {
-                recognizer.decode(activeStream)
-            }
-            recognizer.reset(activeStream)
-        }
-    }
-
-    override fun beginUtterance() {
-        val activeStream = stream ?: recognizer.createStream().also { stream = it }
-        recognizer.reset(activeStream)
-    }
-
-    override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String {
-        val activeStream = stream ?: recognizer.createStream().also { stream = it }
-        val sampleCount = minOf(length, pcmBytes.size) / 2
-        if (sampleCount <= 0) return recognizer.getResult(activeStream).text.trim()
-
-        val samples = FloatArray(sampleCount)
-        var bytePos = 0
-        for (i in 0 until sampleCount) {
-            val lo = pcmBytes[bytePos].toInt() and 0xFF
-            val hi = pcmBytes[bytePos + 1].toInt()
-            val s = ((hi shl 8) or lo).toShort()
-            samples[i] = s.toFloat() / 32768.0f
-            bytePos += 2
-        }
-        activeStream.acceptWaveform(samples, SAMPLE_RATE)
-        while (recognizer.isReady(activeStream)) {
-            recognizer.decode(activeStream)
-        }
-        return recognizer.getResult(activeStream).text.trim()
-    }
-
-    override fun finishUtterance(): String {
-        val activeStream = stream ?: return ""
-        return try {
-            activeStream.acceptWaveform(tailSilence, SAMPLE_RATE)
-            while (recognizer.isReady(activeStream)) {
-                recognizer.decode(activeStream)
-            }
-            recognizer.getResult(activeStream).text.trim()
-        } finally {
-            runCatching { recognizer.reset(activeStream) }
-        }
-    }
-
-    override fun reset() {
-        stream?.let { activeStream ->
-            runCatching { recognizer.reset(activeStream) }
-        }
-    }
-
     override fun close() {
-        stream?.let {
-            runCatching { it.release() }
-        }
-        stream = null
-        runCatching { recognizer.release() }
+        delegate.close()
         Log.i(TAG, "Closed local streaming STT")
     }
 }

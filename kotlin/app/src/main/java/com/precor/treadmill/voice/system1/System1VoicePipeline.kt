@@ -24,6 +24,7 @@ data class System1PipelineResult(
     val stopGeneration: Long = 0L,
     val endedAtMs: Long = 0L,
     val vadEndMs: Long = 0L,
+    val truncatedByMaxLength: Boolean = false,
 )
 
 /**
@@ -117,10 +118,15 @@ internal class System1UtteranceEngine(
         /**
          * Returns true when an escalated System 1 transcript is clean and complete enough to send
          * directly over `realtimeInput.text` (~650-800 ms faster than PCM replay + server VAD).
-         * Falls back to buffered PCM replay on timeout, STT errors, very short utterances, or
-         * clipped leading fragments.
+         * Falls back to buffered PCM replay on timeout, STT errors, max-utterance hard cutoffs,
+         * very short utterances, or clipped leading fragments.
          */
-        internal fun shouldUseFastTextEscalation(transcript: String, reason: String): Boolean {
+        internal fun shouldUseFastTextEscalation(
+            transcript: String,
+            reason: String,
+            truncated: Boolean = false,
+        ): Boolean {
+            if (truncated) return false
             if (reason == "post_wake_silence_timeout" || reason == "sys1_error") return false
             val trimmed = transcript.trim()
             if (trimmed.length < 6) return false
@@ -256,6 +262,7 @@ internal class System1UtteranceEngine(
         val events = vadProcessWithMode?.invoke(chunkCopy, chunkCopy.size, inPostWake)
             ?: vadProcess(chunkCopy, chunkCopy.size)
         var speechEnded = false
+        var truncatedByMaxLength = false
         var chunkFedToStt = false
         var chunkFedToUtterance = inPostWake
         var latestPartial = ""
@@ -299,6 +306,13 @@ internal class System1UtteranceEngine(
                 VadEvent.SPEECH_END -> {
                     if (capturingSpeech) {
                         speechEnded = true
+                        break
+                    }
+                }
+                VadEvent.SPEECH_END_TRUNCATED -> {
+                    if (capturingSpeech) {
+                        speechEnded = true
+                        truncatedByMaxLength = true
                         break
                     }
                 }
@@ -348,10 +362,14 @@ internal class System1UtteranceEngine(
         val transcript = stt.finishUtterance().trim()
         val buffered = utterancePcm.drainAll()
         val stopGen = utteranceStopGeneration
-        val vadTrailingMs = (
-            if (inPostWake) VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES
-            else VadEndpointTracker.HANDS_FREE_SILENCE_END_FRAMES
-            ) * VadEndpointTracker.FRAME_DURATION_MS
+        val vadTrailingMs = if (truncatedByMaxLength) {
+            0L
+        } else {
+            (
+                if (inPostWake) VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES
+                else VadEndpointTracker.HANDS_FREE_SILENCE_END_FRAMES
+                ) * VadEndpointTracker.FRAME_DURATION_MS
+        }
         val ctx = System1Context(
             isWorkoutActive = workoutActive,
             isPaused = programPaused,
@@ -387,6 +405,7 @@ internal class System1UtteranceEngine(
             stopGeneration = stopGen,
             endedAtMs = nowMs,
             vadEndMs = vadTrailingMs,
+            truncatedByMaxLength = truncatedByMaxLength,
         )
     }
 }

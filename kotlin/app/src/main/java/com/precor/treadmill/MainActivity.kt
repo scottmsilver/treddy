@@ -705,7 +705,11 @@ class MainActivity : ComponentActivity() {
                                 return@collect
                             }
                             val fastText = result.transcript.takeIf {
-                                System1UtteranceEngine.shouldUseFastTextEscalation(it, decision.reason)
+                                System1UtteranceEngine.shouldUseFastTextEscalation(
+                                    transcript = it,
+                                    reason = decision.reason,
+                                    truncated = result.truncatedByMaxLength,
+                                )
                             }
                             Log.i(
                                 TAG,

@@ -13,6 +13,7 @@ enum class VadEvent {
     SPEECH_START,
     SPEECH_CONTINUE,
     SPEECH_END,
+    SPEECH_END_TRUNCATED,
 }
 
 /**
@@ -82,9 +83,13 @@ internal class VadEndpointTracker(
         }
 
         val endFrames = minSilenceEndFramesOverride.coerceAtLeast(1)
-        if (silentFrames >= endFrames || speechFrames >= maxUtteranceFrames) {
+        if (silentFrames >= endFrames) {
             reset()
             return VadEvent.SPEECH_END
+        }
+        if (speechFrames >= maxUtteranceFrames) {
+            reset()
+            return VadEvent.SPEECH_END_TRUNCATED
         }
         return VadEvent.SPEECH_CONTINUE
     }

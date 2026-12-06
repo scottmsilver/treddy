@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import base64
 import json
+import logging
 import math
 import os
 import re
@@ -32,6 +33,11 @@ from typing import Any
 
 import requests
 import websockets
+
+# Never allow websockets DEBUG logging to emit handshake URLs containing ?key=...
+logging.getLogger("websockets").setLevel(logging.WARNING)
+logging.getLogger("websockets.client").setLevel(logging.WARNING)
+logging.getLogger("websockets.protocol").setLevel(logging.WARNING)
 
 LIVE_MODEL_DEFAULT = "gemini-4-live"
 CHAT_MODEL_DEFAULT = "gemini-3.5-flash-lite"
@@ -258,14 +264,27 @@ EVAL_CASES = [
     },
 ]
 
-# Local steady-state parser mirror (exact algorithm we implement in SteadyStateWorkoutParser.kt)
+# Local steady-state parser mirror (exact algorithm implemented in SteadyStateWorkoutParser.kt)
 _COMPLEX_KEYWORDS = re.compile(
-    r"\b(interval|intervals|pyramid|hill|hills|hiit|sprint|sprints|tempo|progression|"
-    r"progressive|fartlek|ladder|tabata|surge|surges|repeats|5k|10k|race|peaks|rolling)\b",
+    r"\b(interval|intervals|pyramid|hill|hills|hiit|hit|sprint|sprints|tempo|progression|"
+    r"progressive|fartlek|ladder|tabata|surge|surges|repeats|repeat|5k|10k|race|peaks|peak|"
+    r"rolling|alternating|alternate|ramping|ramp|build\s+up|speed\s+play|vo2|threshold|"
+    r"recovery|recoveries|then|after|followed\s+by|starting\s+at|start\s+at|finishing\s+at|"
+    r"finish\s+at|ending\s+at|end\s+at|slow\s+to|slow\s+down|speed\s+up|increase|decrease|"
+    r"switch|change|drop\s+to|bump\s+to|step\s+up|step\s+down|build\s+to|ramp\s+to|"
+    r"cool\s+down\s+to|warm\s+up\s+at|for\s+the\s+last|for\s+the\s+first|halfway)\b",
     re.IGNORECASE,
 )
-_DURATION_RE = re.compile(
+_RANGE_TRANSITION_RE = re.compile(
+    r"\bfrom\s+\d+(?:\.\d+)?\b.*\bto\s+\d+(?:\.\d+)?\b|\bevery\s+\d+(?:\.\d+)?\b",
+    re.IGNORECASE,
+)
+_DURATION_MIN_RE = re.compile(
     r"\b(\d+(?:\.\d+)?)\s*(?:-|\s)?\s*(?:minutes?|mins?|min)\b",
+    re.IGNORECASE,
+)
+_DURATION_HR_RE = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*(?:-|\s)?\s*(?:hours?|hrs?|hr)\b",
     re.IGNORECASE,
 )
 _SPEED_RE = re.compile(
@@ -273,8 +292,8 @@ _SPEED_RE = re.compile(
     re.IGNORECASE,
 )
 _INCLINE_RE = re.compile(
-    r"(?:\b(?:at|with|and|on)\s+)?(\d+(?:\.\d+)?)\s*(?:%|percent)\s*(?:incline|grade)?\b"
-    r"|\bincline\s+(?:of\s+|at\s+)?(\d+(?:\.\d+)?)\b",
+    r"\b(?:incline|grade)\s+(?:of\s+|at\s+|to\s+)?(\d+(?:\.\d+)?)(?:\s*(?:%|percent\b))?"
+    r"|\b(\d+(?:\.\d+)?)\s*(?:%|percent\b)(?:\s*(?:incline|grade)\b)?",
     re.IGNORECASE,
 )
 
@@ -282,16 +301,27 @@ _INCLINE_RE = re.compile(
 def try_build_local_steady_state(description: str) -> dict[str, Any] | None:
     if not description or _COMPLEX_KEYWORDS.search(description):
         return None
-    dur_m = _DURATION_RE.search(description)
-    spd_m = _SPEED_RE.search(description)
-    if not dur_m or not spd_m:
+    norm = re.sub(r"(?<!\d)\.(\d+)", r"0.\1", description.lower())
+    if _RANGE_TRANSITION_RE.search(norm):
         return None
-    total_min = float(dur_m.group(1))
-    speed = round(max(0.5, min(12.0, float(spd_m.group(1)))), 1)
-    if total_min < 2.0 or total_min > 120.0:
+    min_matches = _DURATION_MIN_RE.findall(norm)
+    hr_matches = _DURATION_HR_RE.findall(norm)
+    if len(min_matches) > 1 or len(hr_matches) > 1 or (not min_matches and not hr_matches):
         return None
-    inc_m = _INCLINE_RE.search(description)
-    raw_inc = float(inc_m.group(1) or inc_m.group(2)) if inc_m else 0.0
+    total_min = (float(hr_matches[0]) * 60.0 if hr_matches else 0.0) + (float(min_matches[0]) if min_matches else 0.0)
+    spd_matches = _SPEED_RE.findall(norm)
+    if len(spd_matches) != 1:
+        return None
+    raw_speed = float(spd_matches[0])
+    if raw_speed < 0.5 or raw_speed > 12.0 or total_min < 2.0 or total_min > 120.0:
+        return None
+    speed = round(max(0.5, min(12.0, raw_speed)), 1)
+    inc_matches = _INCLINE_RE.findall(norm)
+    if len(inc_matches) > 1:
+        return None
+    raw_inc = float(inc_matches[0][0] or inc_matches[0][1]) if inc_matches else 0.0
+    if raw_inc < 0.0 or raw_inc > 15.0:
+        return None
     incline = round(max(0.0, min(15.0, raw_inc)) * 2.0) / 2.0
 
     total_sec = int(round(total_min * 60))
@@ -333,7 +363,13 @@ def load_api_key() -> str:
     raise RuntimeError("Missing .gemini_key (checked cwd, repo root, and GEMINI_API_KEY)")
 
 
-def validate_program(prog: dict[str, Any], expected_min: float | None = None) -> tuple[bool, str]:
+def validate_program(
+    prog: dict[str, Any],
+    expected_min: float | None = None,
+    expected_speed: float | None = None,
+    expected_incline: float | None = None,
+    steady_state: bool = False,
+) -> tuple[bool, str]:
     if not isinstance(prog, dict):
         return False, "not a dict"
     name = str(prog.get("name", "")).strip()
@@ -341,6 +377,7 @@ def validate_program(prog: dict[str, Any], expected_min: float | None = None) ->
     if not name or not isinstance(ivs, list) or not (1 <= len(ivs) <= 24):
         return False, f"invalid name/intervals count={len(ivs) if isinstance(ivs, list) else None}"
     total_sec = 0.0
+    main_iv: dict[str, float] | None = None
     for i, iv in enumerate(ivs):
         try:
             d = float(iv["duration"])
@@ -351,9 +388,20 @@ def validate_program(prog: dict[str, Any], expected_min: float | None = None) ->
         if not (10 <= d <= 7200) or not (0.5 <= s <= 12.0) or not (0.0 <= inc <= 15.0):
             return False, f"out-of-bounds at interval {i}: d={d}, s={s}, inc={inc}"
         total_sec += d
+        if main_iv is None or d > main_iv["duration"]:
+            main_iv = {"duration": d, "speed": s, "incline": inc}
     total_min = total_sec / 60.0
-    if expected_min is not None and not (expected_min * 0.65 <= total_min <= expected_min * 1.45):
-        return False, f"duration mismatch: got {total_min:.1f}m vs expected {expected_min:.0f}m"
+    if expected_min is not None:
+        if steady_state:
+            if abs(total_min - expected_min) > 1.0:
+                return False, f"steady duration mismatch: got {total_min:.1f}m vs expected {expected_min:.0f}m"
+        elif not (expected_min * 0.65 <= total_min <= expected_min * 1.45):
+            return False, f"duration mismatch: got {total_min:.1f}m vs expected {expected_min:.0f}m"
+    if steady_state and main_iv is not None:
+        if expected_speed is not None and abs(main_iv["speed"] - expected_speed) > 0.15:
+            return False, f"steady speed mismatch: got {main_iv['speed']:.1f} vs expected {expected_speed:.1f} mph"
+        if expected_incline is not None and abs(main_iv["incline"] - expected_incline) > 0.5:
+            return False, f"steady incline mismatch: got {main_iv['incline']:.1f}% vs expected {expected_incline:.1f}%"
     return True, f"ok ({len(ivs)} ivs, {round(total_min)}m)"
 
 
@@ -662,7 +710,13 @@ async def run_case(
                                 if mode == "iter0":
                                     s.close()
                             spec_source = "cold_rest"
-                        ok, msg_detail = validate_program(prog, expected_min=case.get("expected_min"))
+                        ok, msg_detail = validate_program(
+                            prog,
+                            expected_min=case.get("expected_min"),
+                            expected_speed=case.get("expected_speed"),
+                            expected_incline=case.get("expected_incline"),
+                            steady_state=(cat == "steady_workout"),
+                        )
                         program_valid = ok
                         detail = f"{prog['name']} [{msg_detail}]"
                         # ~15 ms LAN POST /api/program/load

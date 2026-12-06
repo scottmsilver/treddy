@@ -186,6 +186,7 @@ class TreadmillToolExecutor(
         description: String,
         isStale: () -> Boolean,
     ): Program? {
+        if (isStale()) return null
         val t0 = clockMs()
         SteadyStateWorkoutParser.tryBuild(description)?.let { localProgram ->
             val elapsed = (clockMs() - t0).coerceAtLeast(0L)
@@ -196,6 +197,8 @@ class TreadmillToolExecutor(
             onWorkoutGenerated("speculative_hit", hit.elapsedMs)
             return hit.program
         }
+        // Never start a second cold REST call if Stop tripped while awaiting speculative cache.
+        if (isStale()) return null
         val generator = workoutGenerator ?: return null
         val program = generator(description)
         val elapsed = (clockMs() - t0).coerceAtLeast(0L)
@@ -211,8 +214,8 @@ class TreadmillToolExecutor(
         if (description.isEmpty()) return ToolExecutionResult("Missing workout description", succeeded = false)
 
         val program = resolveWorkoutProgram(description, isStale)
-            ?: return ToolExecutionResult("Workout generator is not configured", succeeded = false)
         if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
+        if (program == null) return ToolExecutionResult("Workout generator is not configured", succeeded = false)
         api.loadProgram(program)
         val mins = (program.intervals.sumOf { it.duration } / 60.0).roundToInt()
         val summary = program.intervals.take(6).joinToString(", ") { iv ->
@@ -231,8 +234,8 @@ class TreadmillToolExecutor(
         val description = args["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (description.isNotEmpty() && (workoutGenerator != null || SteadyStateWorkoutParser.tryBuild(description) != null)) {
             val program = resolveWorkoutProgram(description, isStale)
-                ?: return ToolExecutionResult("Workout generator is not configured", succeeded = false)
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
+            if (program == null) return ToolExecutionResult("Workout generator is not configured", succeeded = false)
             api.loadProgram(program)
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
             val state = api.startProgram()

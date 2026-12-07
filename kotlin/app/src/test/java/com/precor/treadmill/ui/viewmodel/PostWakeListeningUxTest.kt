@@ -149,7 +149,7 @@ class PostWakeListeningUxTest {
             System1UtteranceEngine.POST_WAKE_EARCON_BLANK_MS >= 260L &&
                 LocalVoiceFeedback.EARCON_DURATION_MS + 128L < System1UtteranceEngine.POST_WAKE_EARCON_BLANK_MS,
         )
-        assertEquals(3_500L, System1UtteranceEngine.POST_WAKE_NO_SPEECH_TIMEOUT_MS)
+        assertEquals(5_000L, System1UtteranceEngine.POST_WAKE_NO_SPEECH_TIMEOUT_MS)
 
         val activity = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
         assertTrue(

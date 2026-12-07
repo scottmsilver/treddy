@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var wakeWordSensitivity = WakeWordSensitivity.DEFAULT
     private var wakeWordSensitivityLoaded = false
-    private var handsFreeWorkoutCommands = true
+    private var handsFreeWorkoutCommands = false
     private var pendingVoiceToggleIntent = false
     private val wakeWordActivationPolicy = WakeWordActivationPolicy()
     private val preRollBuffer = PreRollAudioBuffer()
@@ -181,13 +181,13 @@ class MainActivity : ComponentActivity() {
                     if (exitedPostWake || wasEnabled) {
                         system1Pipeline?.reset()
                     }
-                    if (!handsFreeWorkoutCommands) {
+                    if (!needsAudioTap) {
                         localTtsRearmJob?.cancel()
                         localTtsRearmJob = null
                         wakeWordListening = false
                         stopWakeWordCapture(releaseMicIfIdle = true)
                     } else if (voiceInputEnabled && wakeWordForeground) {
-                        // Keep shared mic tap alive for Hands-Free Workout Commands even with Wake Word OFF.
+                        // Keep shared mic tap alive for Hands-Free / moving-belt Emergency Stop even with Wake Word OFF.
                         startWakeWordPrototype()
                     }
                 } else if (voiceInputEnabled && wakeWordForeground) {
@@ -206,7 +206,7 @@ class MainActivity : ComponentActivity() {
             serverPreferences.handsFreeWorkoutCommands.collect { enabled ->
                 handsFreeWorkoutCommands = enabled
                 syncSystem1RuntimeContext()
-                if (!enabled && !wakeWordSensitivity.isEnabled) {
+                if (!needsAudioTap) {
                     localTtsRearmJob?.cancel()
                     localTtsRearmJob = null
                     wakeWordListening = false
@@ -216,10 +216,26 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        system1ContextJob?.cancel()
+        system1ContextJob = lifecycleScope.launch {
+            voiceViewModel.liveWorkoutContext.collect {
+                syncSystem1RuntimeContext()
+                if (voiceInputEnabled && wakeWordForeground) {
+                    if (needsAudioTap && !wakeWordListening && voiceViewModel.voiceState.value == VoiceState.IDLE) {
+                        startWakeWordPrototype()
+                    } else if (!needsAudioTap && wakeWordListening && voiceViewModel.voiceState.value == VoiceState.IDLE) {
+                        localTtsRearmJob?.cancel()
+                        localTtsRearmJob = null
+                        wakeWordListening = false
+                        stopWakeWordCapture(releaseMicIfIdle = true)
+                    }
+                }
+            }
+        }
     }
 
     private val needsAudioTap: Boolean
-        get() = wakeWordSensitivity.isEnabled || handsFreeWorkoutCommands
+        get() = wakeWordSensitivity.isEnabled || handsFreeWorkoutCommands || voiceViewModel.liveWorkoutContext.value.beltMoving
 
     private fun syncSystem1RuntimeContext() {
         val ctx = voiceViewModel.liveWorkoutContext.value
@@ -229,6 +245,7 @@ class MainActivity : ComponentActivity() {
         system1Pipeline?.updateRuntimeContext(
             System1VoicePipeline.RuntimeContext(
                 workoutActive = ctx.workoutActive,
+                beltMoving = ctx.beltMoving,
                 programPaused = ctx.programPaused,
                 hadRecentTreddyTurn = voiceViewModel.hadRecentTreddyTurn(),
                 handsFreeEnabled = handsFreeWorkoutCommands && voiceInputEnabled && wakeWordForeground,
@@ -474,12 +491,6 @@ class MainActivity : ComponentActivity() {
                     context = applicationContext,
                     onSpeechPlaybackChanged = ::onLocalSpeechPlaybackChanged,
                 )
-            }
-
-            system1ContextJob = lifecycleScope.launch {
-                voiceViewModel.liveWorkoutContext.collect {
-                    syncSystem1RuntimeContext()
-                }
             }
 
             // Load heavy System 1 (Silero VAD + Sherpa-ONNX STT + System 1 Router) asynchronously
@@ -842,7 +853,13 @@ class MainActivity : ComponentActivity() {
                                 return@collect
                             }
                             if (inPostWakeUi && !isSafetyStopOrPause) return@collect
-                            if (!handsFreeWorkoutCommands || !voiceViewModel.liveWorkoutContext.value.workoutActive) {
+                            val allowBeltMovingEmergencyStop =
+                                result.decision is System1Decision.ExecuteLocal &&
+                                    result.decision.intent == System1Intent.STOP &&
+                                    voiceViewModel.liveWorkoutContext.value.beltMoving
+                            if (!allowBeltMovingEmergencyStop &&
+                                (!handsFreeWorkoutCommands || !voiceViewModel.liveWorkoutContext.value.workoutActive)
+                            ) {
                                 return@collect
                             }
                         } else if (inActiveLiveFast && !isSafetyStopOrPause && voiceViewModel.isGeminiAudioPlaying) {

@@ -25,7 +25,7 @@ class ServerPreferences internal constructor(
         private val KEY_VOICE_INPUT_ENABLED = booleanPreferencesKey("voice_input_enabled")
         private val KEY_WAKE_WORD_SENSITIVITY = stringPreferencesKey("wake_word_sensitivity")
         private val KEY_HANDS_FREE_WORKOUT_COMMANDS =
-            booleanPreferencesKey("hands_free_workout_commands")
+            booleanPreferencesKey("hands_free_workout_commands_v2")
         private val KEY_MICROPHONE_PERMISSION_REQUESTED =
             booleanPreferencesKey("microphone_permission_requested")
         private val KEY_BACKGROUND = stringPreferencesKey("background_image")
@@ -51,9 +51,9 @@ class ServerPreferences internal constructor(
         WakeWordSensitivity.fromKey(prefs[KEY_WAKE_WORD_SENSITIVITY]).key
     }
 
-    /** Wake-word-free direct commands strictly while a workout/belt is moving. */
+    /** Wake-word-free direct commands strictly while a workout/belt is moving (off by default). */
     val handsFreeWorkoutCommands: Flow<Boolean> = dataStore.data.map { prefs ->
-        prefs[KEY_HANDS_FREE_WORKOUT_COMMANDS] ?: true
+        prefs[KEY_HANDS_FREE_WORKOUT_COMMANDS] ?: false
     }
 
     val microphonePermissionRequested: Flow<Boolean> = dataStore.data.map { prefs ->

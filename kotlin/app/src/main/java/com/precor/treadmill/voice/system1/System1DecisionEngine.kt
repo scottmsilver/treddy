@@ -105,9 +105,12 @@ object System1DecisionEngine {
     internal fun isAdviceQuestion(transcript: String): Boolean =
         ADVICE_QUESTION_REGEX.containsMatchIn(transcript)
 
+    internal fun isEmergencyQuestionOrNoun(transcript: String): Boolean =
+        EMERGENCY_QUESTION_OR_NOUN_REGEX.containsMatchIn(transcript)
+
     internal fun isEmergencyStopPhrase(transcript: String): Boolean =
         !isNegatedCommand(transcript) &&
-            !EMERGENCY_QUESTION_OR_NOUN_REGEX.containsMatchIn(transcript) &&
+            !isEmergencyQuestionOrNoun(transcript) &&
             EMERGENCY_STOP_REGEX.containsMatchIn(transcript)
 
     fun decide(
@@ -191,6 +194,10 @@ object System1DecisionEngine {
             topIntent
         } else {
             thresholds.defaultFallback
+        }
+
+        if (!context.postWakeWord && acceptedIntent == System1Intent.RESUME) {
+            return System1Decision.Ignore("resume_requires_wake_word")
         }
 
         return when (acceptedIntent) {

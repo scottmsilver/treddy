@@ -15,6 +15,8 @@ internal class VoiceSessionWatchdog {
         const val CONNECT_TIMEOUT_MS = 10_000L
         const val IDLE_SILENCE_TIMEOUT_MS = 10_000L
         const val NO_RESPONSE_TIMEOUT_MS = 10_000L
+        const val POST_TURN_IDLE_SILENCE_TIMEOUT_MS = 6_500L
+        const val POST_TURN_MAX_UNANSWERED_MS = 15_000L
         const val MAX_LISTENING_WITHOUT_RESPONSE_MS = 30_000L
         const val TOOL_CALL_TIMEOUT_MS = 45_000L
         const val SPEAKING_STALL_TIMEOUT_MS = 20_000L
@@ -180,6 +182,11 @@ internal class VoiceSessionWatchdog {
             idleSilenceSinceMs = nowMs
         }
 
+        val isPostTurnIdle = completedAnyTurn && !awaitingExplicitPromptOrToolReply
+        if (isPostTurnIdle && nowMs - listeningSinceMs >= POST_TURN_MAX_UNANSWERED_MS) {
+            return WatchdogAction.AUTO_SLEEP
+        }
+
         if (micSpeaking) {
             sawSpeechInTurn = true
             idleSilenceSinceMs = nowMs
@@ -188,7 +195,7 @@ internal class VoiceSessionWatchdog {
             // never stay wedged forever with zero server response. If a turn already
             // completed cleanly, sleep silently rather than flashing an error toast.
             if (nowMs - listeningSinceMs >= MAX_LISTENING_WITHOUT_RESPONSE_MS) {
-                return if (completedAnyTurn && !awaitingExplicitPromptOrToolReply) {
+                return if (isPostTurnIdle) {
                     WatchdogAction.AUTO_SLEEP
                 } else {
                     WatchdogAction.TIMEOUT_TOAST
@@ -217,14 +224,19 @@ internal class VoiceSessionWatchdog {
             idleSilenceSinceMs = endMs
         }
 
+        val postTurnOrOpeningResponseTimeoutMs = if (isPostTurnIdle) {
+            POST_TURN_IDLE_SILENCE_TIMEOUT_MS
+        } else {
+            NO_RESPONSE_TIMEOUT_MS
+        }
         if (awaitingResponseSinceMs > 0L) {
-            if (nowMs - awaitingResponseSinceMs >= NO_RESPONSE_TIMEOUT_MS) {
+            if (nowMs - awaitingResponseSinceMs >= postTurnOrOpeningResponseTimeoutMs) {
                 // Once the session has already completed at least one turn cleanly (e.g. after
                 // stop_treadmill or an answered reply), a transient RMS spike from belt deceleration,
                 // footsteps, or room noise that Gemini's VAD rightly ignored should silently AUTO_SLEEP
                 // instead of flashing a scary "Voice timed out" toast. Keep TIMEOUT_TOAST strictly for
                 // unanswered opening turns or explicit prompt/tool replies.
-                return if (completedAnyTurn && !awaitingExplicitPromptOrToolReply) {
+                return if (isPostTurnIdle) {
                     WatchdogAction.AUTO_SLEEP
                 } else {
                     WatchdogAction.TIMEOUT_TOAST
@@ -233,7 +245,12 @@ internal class VoiceSessionWatchdog {
             return WatchdogAction.NONE
         }
 
-        if (idleSilenceSinceMs > 0L && nowMs - idleSilenceSinceMs >= IDLE_SILENCE_TIMEOUT_MS) {
+        val idleSilenceTimeoutMs = if (isPostTurnIdle) {
+            POST_TURN_IDLE_SILENCE_TIMEOUT_MS
+        } else {
+            IDLE_SILENCE_TIMEOUT_MS
+        }
+        if (idleSilenceSinceMs > 0L && nowMs - idleSilenceSinceMs >= idleSilenceTimeoutMs) {
             return WatchdogAction.AUTO_SLEEP
         }
 

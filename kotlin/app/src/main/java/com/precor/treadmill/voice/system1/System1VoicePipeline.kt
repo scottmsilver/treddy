@@ -50,11 +50,11 @@ internal class System1UtteranceEngine(
 ) {
     companion object {
         /**
-         * Comfortable 3.5 s post-wake breathing/thinking window while the local LISTENING orb
+         * Comfortable 5.0 s post-wake breathing/thinking window while the local LISTENING orb
          * is lit waiting for Silero VAD speech onset. On timeout with zero speech, dismisses back
          * to IDLE instead of escalating silence to Gemini Live.
          */
-        const val POST_WAKE_NO_SPEECH_TIMEOUT_MS = 3_500L
+        const val POST_WAKE_NO_SPEECH_TIMEOUT_MS = 5_000L
         /**
          * Blanks Silero VAD for 260 ms right after wake ack earcon (covers 128 ms AudioCapture
          * chunk-end timestamp + 70 ms tone at volume 85 + speaker reverb tail) while still
@@ -167,23 +167,91 @@ internal class System1UtteranceEngine(
          * "stop listening", "stop talking", "stop the music", or "stop by the store" finish
          * naturally and pass through the calibrated System 1 chatter guard.
          */
-        private val UNMISTAKABLE_FAST_STOP_PHRASES = setOf(
-            "emergency stop",
-            "stop the treadmill",
-            "stop treadmill",
-            "kill the belt",
-            "halt",
+        private val FAST_STOP_LEAD_PREFIX_TOKENS = setOf(
+            "hey", "hay", "he",
+            "treddy", "tready", "tread", "traddy", "treaty", "tretty",
+            "teddy", "ready", "reddy", "ddy", "dy",
+            "please", "ok", "okay",
         )
 
+        private val UNMISTAKABLE_FAST_STOP_SUBSEQUENCES = listOf(
+            listOf("emergency", "stop"),
+            listOf("stop", "the", "treadmill"),
+            listOf("stop", "treadmill"),
+            listOf("stop", "the", "belt"),
+            listOf("kill", "the", "belt"),
+        )
+
+        private fun containsContiguousSubsequence(tokens: List<String>, sub: List<String>): Boolean {
+            if (sub.size > tokens.size) return false
+            for (i in 0..(tokens.size - sub.size)) {
+                var match = true
+                for (j in sub.indices) {
+                    if (tokens[i + j] != sub[j]) {
+                        match = false
+                        break
+                    }
+                }
+                if (match) return true
+            }
+            return false
+        }
+
+        internal fun isExplicitEmergencyStopPartial(partial: String): Boolean {
+            if (partial.isBlank() ||
+                System1DecisionEngine.isNegatedCommand(partial) ||
+                System1DecisionEngine.isAdviceQuestion(partial) ||
+                System1DecisionEngine.isEmergencyQuestionOrNoun(partial)
+            ) {
+                return false
+            }
+            val tokens = System1Tokenizer.tokenize(partial)
+            return containsContiguousSubsequence(tokens, listOf("emergency", "stop"))
+        }
+
         /**
-         * Detects an unmistakable streaming-partial STOP command so emergency belt stop executes
-         * in < 150 ms without risking false mid-sentence stops on "stop listening" / "stop talking".
+         * Detects an unmistakable streaming-partial STOP command so emergency belt stop (and
+         * post-wake `"Hey Treddy, stop"` while moving) executes immediately without waiting for
+         * VAD trailing silence, while keeping idle `"Hey Treddy, stop listening"`, questions, and
+         * negated phrases safe.
          */
-        internal fun isFastPathStopPartial(partial: String, postWakeWord: Boolean = false): Boolean {
-            if (partial.isBlank() || System1DecisionEngine.isNegatedCommand(partial)) return false
-            val normalized = System1Tokenizer.tokenize(partial).joinToString(" ")
-            if (normalized.isEmpty()) return false
-            return normalized in UNMISTAKABLE_FAST_STOP_PHRASES
+        internal fun isFastPathStopPartial(
+            partial: String,
+            postWakeWord: Boolean = false,
+            workoutActive: Boolean = false,
+        ): Boolean {
+            if (partial.isBlank() ||
+                System1DecisionEngine.isNegatedCommand(partial) ||
+                System1DecisionEngine.isAdviceQuestion(partial) ||
+                System1DecisionEngine.isEmergencyQuestionOrNoun(partial)
+            ) {
+                return false
+            }
+            val tokens = System1Tokenizer.tokenize(partial)
+            if (tokens.isEmpty()) return false
+            if (UNMISTAKABLE_FAST_STOP_SUBSEQUENCES.any { containsContiguousSubsequence(tokens, it) }) {
+                return true
+            }
+            var start = 0
+            while (start < tokens.size && tokens[start] in FAST_STOP_LEAD_PREFIX_TOKENS) {
+                start++
+            }
+            val trimmed = if (start < tokens.size) tokens.subList(start, tokens.size) else emptyList()
+            if (trimmed == listOf("halt")) {
+                return true
+            }
+            if (postWakeWord && workoutActive && trimmed.isNotEmpty()) {
+                var end = trimmed.size
+                if (end >= 2 && trimmed[end - 2] == "right" && trimmed[end - 1] == "now") {
+                    end -= 2
+                } else if (trimmed[end - 1] == "now") {
+                    end -= 1
+                }
+                if (trimmed.subList(0, end) == listOf("stop")) {
+                    return true
+                }
+            }
+            return false
         }
     }
 
@@ -195,6 +263,7 @@ internal class System1UtteranceEngine(
     private var postWakeActive = false
     private var postWakeStartedMs = 0L
     private var postWakeEarconBlankUntilMs = 0L
+    private var earconWindowSttPrimed = false
     private var utteranceStopGeneration = 0L
 
     val isPostWakeActive: Boolean get() = postWakeActive
@@ -212,12 +281,15 @@ internal class System1UtteranceEngine(
         postWakeActive = false
         postWakeStartedMs = 0L
         postWakeEarconBlankUntilMs = 0L
+        earconWindowSttPrimed = false
         utteranceStopGeneration = 0L
     }
 
     /**
      * Begins a post-wake local evaluation window, seeding the utterance audio buffer with
-     * trailing same-breath pre-roll chunks so System 2 escalation preserves the full command.
+     * trailing same-breath pre-roll chunks so System 2 escalation preserves the full command
+     * and priming streaming STT so same-breath `"Hey Treddy, stop"` / `"emergency stop"`
+     * commands execute immediately during the earcon blank window.
      */
     fun beginPostWakeCapture(nowMs: Long, preRollChunks: List<ByteArray>) {
         reset()
@@ -225,10 +297,13 @@ internal class System1UtteranceEngine(
         postWakeStartedMs = nowMs
         postWakeEarconBlankUntilMs = nowMs + postWakeEarconBlankMs
         utteranceStopGeneration = stopGenerationProvider()
+        stt.beginUtterance()
         for (chunk in preRollChunks) {
             onsetPad.push(chunk, chunk.size, nowMs)
             utterancePcm.push(chunk, chunk.size, nowMs)
+            stt.acceptPcm16(chunk, chunk.size)
         }
+        earconWindowSttPrimed = true
     }
 
     /** Checks post-wake no-speech timeout even if no new PCM chunks have arrived. */
@@ -263,11 +338,13 @@ internal class System1UtteranceEngine(
         hadRecentTreddyTurn: Boolean,
         handsFreeEnabled: Boolean,
         activeLiveListening: Boolean = false,
+        beltMoving: Boolean = false,
     ): System1PipelineResult? {
         val inPostWake = postWakeActive
         val liveFastActive = !inPostWake && activeLiveListening && (router?.isAvailable == true)
         val handsFreeActive = !inPostWake && !liveFastActive && handsFreeEnabled && workoutActive && (router?.isAvailable == true)
-        if (!inPostWake && !liveFastActive && !handsFreeActive) {
+        val emergencyStopOnly = !inPostWake && !liveFastActive && !handsFreeActive && beltMoving
+        if (!inPostWake && !liveFastActive && !handsFreeActive && !emergencyStopOnly) {
             if (capturingSpeech) reset()
             return null
         }
@@ -275,11 +352,38 @@ internal class System1UtteranceEngine(
         val chunkCopy = pcmBytes.copyOf(minOf(length, pcmBytes.size))
         if (inPostWake) {
             utterancePcm.push(chunkCopy, chunkCopy.size, nowMs)
-            // Blank Silero VAD during the 65 ms wake ack earcon + speaker tail so the earcon
-            // cannot falsely trigger VAD speech onset, while still buffering PCM for escalation.
+            // Blank Silero VAD during the 260 ms wake ack earcon + speaker tail so the earcon
+            // cannot falsely trigger VAD speech onset, while still buffering PCM and monitoring
+            // streaming STT for same-breath "Hey Treddy, stop" / "emergency stop" partials.
             if (!capturingSpeech && nowMs < postWakeEarconBlankUntilMs) {
                 onsetPad.push(chunkCopy, chunkCopy.size, nowMs)
+                if (earconWindowSttPrimed) {
+                    val earconPartial = stt.acceptPcm16(chunkCopy, chunkCopy.size)
+                    if (isFastPathStopPartial(earconPartial, postWakeWord = true, workoutActive = workoutActive)) {
+                        val transcript = stt.finishUtterance().trim().ifEmpty { earconPartial.trim() }
+                        val buffered = utterancePcm.drainAll()
+                        val stopGen = utteranceStopGeneration
+                        onImmediateStopDetected()
+                        reset()
+                        return System1PipelineResult(
+                            decision = System1Decision.ExecuteLocal(
+                                intent = System1Intent.STOP,
+                                slot = System1ParsedSlot.None,
+                                confidence = 1.0f,
+                            ),
+                            transcript = transcript,
+                            postWakeWord = true,
+                            utterancePcmChunks = buffered,
+                            stopGeneration = stopGen,
+                            endedAtMs = nowMs,
+                            vadEndMs = 0L,
+                        )
+                    }
+                }
                 return null
+            }
+            if (earconWindowSttPrimed && !capturingSpeech && nowMs >= postWakeEarconBlankUntilMs) {
+                earconWindowSttPrimed = false
             }
         }
 
@@ -360,8 +464,14 @@ internal class System1UtteranceEngine(
         }
 
         // Early fast-path STOP: execute unmistakable "stop" / "emergency stop" partials immediately
-        // (< 150 ms) without waiting for trailing silence.
-        if (!speechEnded && isFastPathStopPartial(latestPartial, postWakeWord = inPostWake)) {
+        // (< 150 ms) without waiting for trailing silence. In emergencyStopOnly mode (moving belt
+        // with wake-word-required), ONLY explicit "emergency stop" fires — never bare "stop".
+        val fastStopMatched = if (emergencyStopOnly) {
+            isExplicitEmergencyStopPartial(latestPartial)
+        } else {
+            isFastPathStopPartial(latestPartial, postWakeWord = inPostWake, workoutActive = workoutActive)
+        }
+        if (!speechEnded && fastStopMatched) {
             val transcript = stt.finishUtterance().trim().ifEmpty { latestPartial.trim() }
             val buffered = utterancePcm.drainAll()
             val stopGen = utteranceStopGeneration
@@ -400,7 +510,17 @@ internal class System1UtteranceEngine(
         val postWakeThresholds = config?.postWakeThresholds ?: System1VocabConfig.DEFAULT_POST_WAKE_THRESHOLDS
 
         fun evaluateDecision(text: String): System1Decision {
-            return if (liveFastActive) {
+            return if (emergencyStopOnly) {
+                if (System1DecisionEngine.isEmergencyStopPhrase(text)) {
+                    System1Decision.ExecuteLocal(
+                        intent = System1Intent.STOP,
+                        slot = System1ParsedSlot.None,
+                        confidence = 1.0f,
+                    )
+                } else {
+                    System1Decision.Ignore("wake_word_required")
+                }
+            } else if (liveFastActive) {
                 val liveCtx = System1Context(
                     isWorkoutActive = workoutActive,
                     isPaused = programPaused,
@@ -614,9 +734,10 @@ class System1VoicePipeline private constructor(
 
     data class RuntimeContext(
         val workoutActive: Boolean = false,
+        val beltMoving: Boolean = false,
         val programPaused: Boolean = false,
         val hadRecentTreddyTurn: Boolean = false,
-        val handsFreeEnabled: Boolean = true,
+        val handsFreeEnabled: Boolean = false,
         val activeLiveListening: Boolean = false,
     )
 
@@ -692,7 +813,11 @@ class System1VoicePipeline private constructor(
         val isHandsFree = ctx.handsFreeEnabled && ctx.workoutActive
         val wasActiveLive = prev.activeLiveListening
         val isActiveLive = ctx.activeLiveListening
-        if (((wasHandsFree && !isHandsFree) || (wasActiveLive && !isActiveLive)) && !postWakeRequested.get()) {
+        val wasEmergencyOnly = prev.beltMoving && !wasHandsFree && !wasActiveLive
+        val isEmergencyOnly = ctx.beltMoving && !isHandsFree && !isActiveLive
+        if (((wasHandsFree && !isHandsFree) || (wasActiveLive && !isActiveLive) || (wasEmergencyOnly && !isEmergencyOnly)) &&
+            !postWakeRequested.get()
+        ) {
             // Immediately clear any in-progress partial utterance so stale speech cannot
             // survive a workout stop / hands-free disable / Live exit and fire later when re-enabled.
             reset()
@@ -733,10 +858,12 @@ class System1VoicePipeline private constructor(
     fun submitPcm16(bytes: ByteArray, length: Int = bytes.size) {
         if (!active.get() || closed.get()) return
         val ctx = runtimeContext.get()
-        // Fast-path skip when neither hands-free workout mode, active Live fast commands, nor post-wake needs VAD
+        // Fast-path skip when neither hands-free workout mode, active Live fast commands,
+        // moving-belt emergency-stop monitoring, nor post-wake needs VAD
         val handsFreeNeedsVad = isRouterAvailable && ctx.handsFreeEnabled && ctx.workoutActive
         val activeLiveNeedsVad = isRouterAvailable && ctx.activeLiveListening
-        if (!postWakeRequested.get() && !handsFreeNeedsVad && !activeLiveNeedsVad) return
+        val emergencyStopNeedsVad = ctx.beltMoving
+        if (!postWakeRequested.get() && !handsFreeNeedsVad && !activeLiveNeedsVad && !emergencyStopNeedsVad) return
         val len = minOf(length, bytes.size)
         if (len <= 0) return
         synchronized(queueLock) {
@@ -811,6 +938,7 @@ class System1VoicePipeline private constructor(
                                 hadRecentTreddyTurn = recentTurn,
                                 handsFreeEnabled = ctx.handsFreeEnabled,
                                 activeLiveListening = ctx.activeLiveListening,
+                                beltMoving = ctx.beltMoving,
                             )
                         } catch (e: Exception) {
                             Log.e(TAG, "System 1 utterance processing error", e)

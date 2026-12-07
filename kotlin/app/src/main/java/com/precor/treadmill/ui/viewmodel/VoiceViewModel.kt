@@ -50,6 +50,7 @@ enum class VoiceState { IDLE, CONNECTING, LISTENING, PROCESSING, SPEAKING }
 
 data class LiveWorkoutContext(
     val workoutActive: Boolean = false,
+    val beltMoving: Boolean = false,
     val programPaused: Boolean = false,
     val programRunning: Boolean = false,
     val speedMph: Double = 0.0,
@@ -309,7 +310,8 @@ class VoiceViewModel(
             0.0
         }
         _liveWorkoutContext.value = LiveWorkoutContext(
-            workoutActive = programRunning || sessionActive || speedMph > 0.0,
+            workoutActive = !programPaused && (speedMph > 0.05 || programRunning),
+            beltMoving = !programPaused && speedMph > 0.05,
             programPaused = programPaused,
             programRunning = programRunning,
             speedMph = speedMph,

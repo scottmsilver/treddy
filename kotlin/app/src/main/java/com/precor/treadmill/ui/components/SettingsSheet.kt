@@ -285,7 +285,7 @@ fun SettingsSheet(
                 }
 
                 val handsFreeWorkout by serverPreferences.handsFreeWorkoutCommands.collectAsState(
-                    initial = true,
+                    initial = false,
                 )
                 Row(
                     modifier = Modifier

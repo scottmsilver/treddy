@@ -1119,6 +1119,36 @@ class Sys2LatencyOptimizationTest {
         val sigB = sigField.get(vm)
         assertTrue("Middle-interval edit must change lastProgramSignature (was $sigA -> $sigB)", sigA != sigB)
         assertTrue("Updated middle interval must appear in currentStateContext", vm.currentStateContext.contains("Top speed: 8.0 mph in \"Mid\""))
+
+        // LiveWorkoutContext.workoutActive must be false when paused at 0.0 mph and true when running & unpaused
+        val stoppedStatus = com.precor.treadmill.data.remote.models.StatusMessage(
+            proxy = false, emulate = true, emuSpeed = 0, emuSpeedMph = 0.0, emuIncline = 0.0, treadmillConnected = true,
+        )
+        vm.updateTreadmillState(
+            status = stoppedStatus,
+            program = ProgramMessage(program = progA, running = true, paused = true, currentInterval = 0),
+            sessionActive = true,
+        )
+        assertFalse("Paused at 0.0 mph must NOT mark workoutActive=true", vm.liveWorkoutContext.value.workoutActive)
+        assertFalse("Paused at 0.0 mph must NOT mark beltMoving=true", vm.liveWorkoutContext.value.beltMoving)
+        assertTrue("programRunning must remain true while paused", vm.liveWorkoutContext.value.programRunning)
+        assertTrue("programPaused must remain true while paused", vm.liveWorkoutContext.value.programPaused)
+
+        vm.updateTreadmillState(
+            status = stoppedStatus,
+            program = ProgramMessage(program = progA, running = false, paused = false, currentInterval = 0),
+            sessionActive = true,
+        )
+        assertFalse("Idle at 0.0 mph with sessionActive=true must NOT mark workoutActive=true", vm.liveWorkoutContext.value.workoutActive)
+        assertFalse("Idle at 0.0 mph must NOT mark beltMoving=true", vm.liveWorkoutContext.value.beltMoving)
+
+        vm.updateTreadmillState(
+            status = st,
+            program = ProgramMessage(program = progA, running = true, paused = false, currentInterval = 0),
+            sessionActive = true,
+        )
+        assertTrue("Running and unpaused workout must mark workoutActive=true", vm.liveWorkoutContext.value.workoutActive)
+        assertTrue("Running unpaused at 5.0 mph must mark beltMoving=true", vm.liveWorkoutContext.value.beltMoving)
     }
 
     @Test

@@ -315,8 +315,8 @@ class WakeWordSecondStageVerifierTest {
     }
 
     @Test
-    fun `post_wake_silence_timeout waits full 3500ms and emits DismissSession without escalating to Gemini Live`() {
-        assertEquals(3_500L, System1UtteranceEngine.POST_WAKE_NO_SPEECH_TIMEOUT_MS)
+    fun `post_wake_silence_timeout waits full 5000ms and emits DismissSession without escalating to Gemini Live`() {
+        assertEquals(5_000L, System1UtteranceEngine.POST_WAKE_NO_SPEECH_TIMEOUT_MS)
         val fakeStt = object : StreamingSttEngine {
             override val isAvailable: Boolean = true
             override fun beginUtterance() {}
@@ -333,13 +333,13 @@ class WakeWordSecondStageVerifierTest {
         )
 
         engine.beginPostWakeCapture(nowMs = 10_000L, preRollChunks = listOf(byteArrayOf(1, 2)))
-        // At 1,200 ms and 3,499 ms with silence: still listening (gives user 3.5 s to speak)
+        // At 1,200 ms and 4,999 ms with silence: still listening (gives user 5.0 s to speak)
         assertNull(engine.checkPostWakeTimeout(11_200L))
-        assertNull(engine.checkPostWakeTimeout(13_499L))
+        assertNull(engine.checkPostWakeTimeout(14_999L))
         assertTrue(engine.isPostWakeActive)
 
-        // At 3,500 ms with zero speech onset -> DismissSession (NEVER EscalateToSystem2!)
-        val result = engine.checkPostWakeTimeout(13_500L)
+        // At 5,000 ms with zero speech onset -> DismissSession (NEVER EscalateToSystem2!)
+        val result = engine.checkPostWakeTimeout(15_000L)
         assertNotNull(result)
         assertEquals(System1Decision.DismissSession("post_wake_silence_timeout"), result!!.decision)
         assertTrue(result.utterancePcmChunks.isEmpty())

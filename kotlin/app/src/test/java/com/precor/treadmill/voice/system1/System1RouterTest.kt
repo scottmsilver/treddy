@@ -278,17 +278,17 @@ class System1RouterTest {
 
     @Test
     fun preferencesUiCopyLicensesAndLifecycleGuardsStayClean() = runBlocking {
-        // 1. ServerPreferences persists hands_free_workout_commands (default true)
+        // 1. ServerPreferences persists hands_free_workout_commands_v2 (default false)
         val dir = createTempDirectory("sys1_pref_test").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val ds = PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "prefs.preferences_pb") })
             val prefs = ServerPreferences(ds)
-            assertTrue("handsFreeWorkoutCommands must default to true", prefs.handsFreeWorkoutCommands.first())
-            prefs.setHandsFreeWorkoutCommands(false)
-            assertFalse(prefs.handsFreeWorkoutCommands.first())
+            assertFalse("handsFreeWorkoutCommands must default to false", prefs.handsFreeWorkoutCommands.first())
             prefs.setHandsFreeWorkoutCommands(true)
             assertTrue(prefs.handsFreeWorkoutCommands.first())
+            prefs.setHandsFreeWorkoutCommands(false)
+            assertFalse(prefs.handsFreeWorkoutCommands.first())
         } finally {
             scope.cancel()
             dir.deleteRecursively()
@@ -403,12 +403,12 @@ class System1RouterTest {
 
         val fakeStt = object : StreamingSttEngine {
             override val isAvailable: Boolean = true
-            override fun beginUtterance() {}
+            override fun beginUtterance() { totalSttBytes = 0 }
             override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String {
                 totalSttBytes += length
-                return "stop"
+                return "can we stop"
             }
-            override fun finishUtterance(): String = "stop"
+            override fun finishUtterance(): String = "can we stop"
             override fun reset() {}
             override fun close() {}
         }
@@ -620,23 +620,24 @@ class System1RouterTest {
         assertEquals(1, stopTrips)
 
         // 3. Post-wake earcon blanking (260 ms) ignores VAD across both 128 ms chunk-end boundary and 70 ms chime tail
+        //    for non-stop speech (and for idle/lobby "stop" when workoutActive=false).
         vadCalls = 0
         partialReturn = "stop"
         nextVadEvent = VadEvent.SPEECH_START
         engine.beginPostWakeCapture(nowMs = 5_000L, preRollChunks = emptyList())
-        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_128L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
-        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_256L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
+        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_128L, workoutActive = false, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
+        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_256L, workoutActive = false, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
         assertEquals("VAD must be blanked during 260 ms wake ack earcon + chunk-end window", 0, vadCalls)
 
-        // 4. Post-wake bare "stop" does NOT early-fire so "stop listening" isn't hijacked as belt stop
-        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_260L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
+        // 4. Post-wake bare "stop" while idle (workoutActive=false) does NOT early-fire so "stop listening" isn't hijacked
+        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, nowMs = 5_260L, workoutActive = false, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true))
         assertEquals("VAD runs after earcon blanking expires", 1, vadCalls)
-        assertEquals("Bare 'stop' partial post-wake must not prematurely trip StopFence", 1, stopTrips)
+        assertEquals("Bare 'stop' partial post-wake while idle must not prematurely trip StopFence", 1, stopTrips)
 
-        // 5. Post-wake unambiguous "emergency stop" DOES early-fire immediately!
+        // 5. Post-wake unambiguous "emergency stop" DOES early-fire immediately even while idle!
         partialReturn = "emergency stop"
         nextVadEvent = VadEvent.SPEECH_CONTINUE
-        val pwFastStop = engine.onPcmChunk(pcm, pcm.size, nowMs = 5_388L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true)
+        val pwFastStop = engine.onPcmChunk(pcm, pcm.size, nowMs = 5_388L, workoutActive = false, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = true)
         assertTrue("Post-wake 'emergency stop' partial must fire STOP immediately: $pwFastStop", pwFastStop?.decision is System1Decision.ExecuteLocal && (pwFastStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
         assertEquals(2, stopTrips)
     }
@@ -712,7 +713,7 @@ class System1RouterTest {
 
         val fakeStt = object : StreamingSttEngine {
             override val isAvailable = true
-            override fun beginUtterance() {}
+            override fun beginUtterance() { totalSttBytes = 0 }
             override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String {
                 totalSttBytes += length
                 return streamingResult
@@ -772,15 +773,14 @@ class System1RouterTest {
         assertTrue(rescuedClipped.decision is System1Decision.EscalateToSystem2)
         assertEquals(2, oneShotCalls)
 
-        // Valid short post-wake command ("stop") with >= 4 chunks MUST bypass one-shot STT (0 ms delay!)
+        // Valid short post-wake command ("stop") with >= 4 chunks MUST bypass one-shot STT AND fire immediately (0 ms delay!)
         streamingResult = "stop"
         engine.beginPostWakeCapture(nowMs = 8_000L, preRollChunks = fourPreRoll)
         vadQueue.addLast(listOf(VadEvent.SPEECH_START))
-        engine.onPcmChunk(pcm, pcm.size, 8_300L, true, false, false, true)
-        vadQueue.addLast(listOf(VadEvent.SPEECH_END))
-        val directShortStop = engine.onPcmChunk(pcm, pcm.size, 8_428L, true, false, false, true)!!
+        val directShortStop = engine.onPcmChunk(pcm, pcm.size, 8_300L, true, false, false, true)!!
         assertFalse("Confident short 'stop' must NOT incur one-shot STT latency", directShortStop.recoveredByOneShot)
         assertTrue(directShortStop.decision is System1Decision.ExecuteLocal && (directShortStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
+        assertEquals(0L, directShortStop.vadEndMs)
         assertEquals("One-shot STT must not be called for confident short 'stop'", 2, oneShotCalls)
 
         // Cooperative cancellation skips one-shot recovery promptly on reset/close
@@ -1023,5 +1023,205 @@ class System1RouterTest {
             System1Decision.Ignore("live_session_handles"),
             runLiveUtterance("build me a 30 minute hill climb", System1Prediction(System1Intent.ESCALATE_SYS2, 0.99f, 0.0f), 8_000L).decision,
         )
+    }
+
+    @Test
+    fun resumeRequiresWakeWordAndEarconWindowExecutesInstantStopForMovingBeltAndEmergencyStop() {
+        // (a) RESUME is strictly ignored in wake-word-free mode, allowed in post-wake mode
+        val resumePred = System1Prediction(System1Intent.RESUME, confidence = 0.99f, secondBestConfidence = 0.01f)
+        val hfResume = System1DecisionEngine.decide(
+            transcript = "resume",
+            prediction = resumePred,
+            context = System1Context(isWorkoutActive = true, isPaused = true, postWakeWord = false, hadRecentTreddyTurn = false),
+        )
+        assertEquals(System1Decision.Ignore("resume_requires_wake_word"), hfResume)
+
+        val pwResume = System1DecisionEngine.decide(
+            transcript = "resume",
+            prediction = resumePred,
+            context = System1Context(isWorkoutActive = false, isPaused = true, postWakeWord = true, hadRecentTreddyTurn = false),
+        )
+        assertEquals(System1Decision.ExecuteLocal(System1Intent.RESUME, System1ParsedSlot.None, 0.99f), pwResume)
+
+        // (b) Same-breath "Hey Treddy, stop" inside the 260 ms earcon window fires ExecuteLocal(STOP) immediately when workoutActive=true
+        var stopTrips = 0
+        var partialToEmit = "Hey Treddy, stop"
+        val vadCalls = mutableListOf<Int>()
+        val fakeStt = object : StreamingSttEngine {
+            override val isAvailable = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = partialToEmit
+            override fun finishUtterance(): String = partialToEmit
+            override fun reset() {}
+            override fun close() {}
+        }
+        val engine = System1UtteranceEngine(
+            vadProcess = { _, _ ->
+                vadCalls.add(1)
+                listOf(VadEvent.SILENCE)
+            },
+            vadReset = {},
+            stt = fakeStt,
+            router = null,
+            onImmediateStopDetected = { stopTrips++ },
+        )
+        val pcm = ByteArray(4096) { 1 }
+        engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = listOf(pcm))
+        // Inside 260 ms earcon window (t = 1_128 < 1_260), workoutActive = true -> fires immediately with 0 VAD calls!
+        val instantStop = engine.onPcmChunk(
+            pcmBytes = pcm,
+            length = pcm.size,
+            nowMs = 1_128L,
+            workoutActive = true,
+            programPaused = false,
+            hadRecentTreddyTurn = false,
+            handsFreeEnabled = false,
+        )
+        assertTrue(
+            "Same-breath 'Hey Treddy, stop' inside earcon window must execute STOP immediately: $instantStop",
+            instantStop?.decision is System1Decision.ExecuteLocal &&
+                (instantStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP,
+        )
+        assertEquals(0L, instantStop!!.vadEndMs)
+        assertEquals(1, stopTrips)
+        assertTrue("Earcon-window fast stop must not wait for VAD", vadCalls.isEmpty())
+
+        // Idle (workoutActive = false): "Hey Treddy, stop" and "Hey Treddy, stop listening" must NOT fast-path STOP
+        assertFalse(System1UtteranceEngine.isFastPathStopPartial("Hey Treddy, stop", postWakeWord = true, workoutActive = false))
+        assertFalse(System1UtteranceEngine.isFastPathStopPartial("Hey Treddy, stop listening", postWakeWord = true, workoutActive = false))
+        assertFalse(System1UtteranceEngine.isFastPathStopPartial("Hey Treddy, stop listening", postWakeWord = true, workoutActive = true))
+        assertTrue(System1UtteranceEngine.isFastPathStopPartial("ddy stop now", postWakeWord = true, workoutActive = true))
+        assertTrue(System1UtteranceEngine.isFastPathStopPartial("hey tready please stop right now", postWakeWord = true, workoutActive = true))
+
+        // (c) "ddy emergency stop" / "emergency stop" fire immediately even when workoutActive = false
+        assertTrue(System1UtteranceEngine.isFastPathStopPartial("ddy emergency stop", postWakeWord = true, workoutActive = false))
+        assertTrue(System1UtteranceEngine.isFastPathStopPartial("emergency stop", postWakeWord = false, workoutActive = false))
+        assertTrue(System1UtteranceEngine.isFastPathStopPartial("hey treddy halt", postWakeWord = false, workoutActive = false))
+
+        partialToEmit = "ddy emergency stop"
+        engine.beginPostWakeCapture(nowMs = 2_000L, preRollChunks = listOf(pcm))
+        val earconEmergency = engine.onPcmChunk(
+            pcmBytes = pcm,
+            length = pcm.size,
+            nowMs = 2_128L,
+            workoutActive = false,
+            programPaused = false,
+            hadRecentTreddyTurn = false,
+            handsFreeEnabled = false,
+        )
+        assertTrue(
+            "'ddy emergency stop' inside earcon window must fire even when workoutActive=false: $earconEmergency",
+            earconEmergency?.decision is System1Decision.ExecuteLocal &&
+                (earconEmergency.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP,
+        )
+        assertEquals(2, stopTrips)
+
+        // Questions and negated phrases must NEVER trigger fast-path STOP
+        assertFalse(System1UtteranceEngine.isFastPathStopPartial("where is the emergency stop button", postWakeWord = true, workoutActive = true))
+        assertFalse(System1UtteranceEngine.isFastPathStopPartial("don't stop", postWakeWord = true, workoutActive = true))
+        assertFalse(System1UtteranceEngine.isFastPathStopPartial("do not stop the treadmill", postWakeWord = true, workoutActive = true))
+    }
+
+    @Test
+    fun movingBeltEmergencyStopOnlyFiresOnExplicitEmergencyStopAndIgnoresAllOtherSpeechWhenHandsFreeOff() {
+        var partialText = ""
+        var finalText = ""
+        var stopTrips = 0
+        val vadQueue = ArrayDeque<List<VadEvent>>()
+        val fakeStt = object : StreamingSttEngine {
+            override val isAvailable = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = partialText
+            override fun finishUtterance(): String = finalText
+            override fun reset() {}
+            override fun close() {}
+        }
+        val fakeRouter = object : System1IntentClassifier {
+            override val isAvailable = true
+            override val config = System1VocabConfig(vocab = emptyMap(), labels = System1Intent.ORDERED)
+            override fun classify(transcript: String, context: System1Context) =
+                System1Prediction(System1Intent.SET_SPEED, 0.99f, 0.01f)
+            override fun close() {}
+        }
+        val engine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadQueue.removeFirst() },
+            vadReset = {},
+            stt = fakeStt,
+            router = fakeRouter,
+            onImmediateStopDetected = { stopTrips++ },
+        )
+        val pcm = ByteArray(4096) { 1 }
+
+        // 1. Partial "Emergency stop!" with handsFreeEnabled=false and beltMoving=true fires ExecuteLocal(STOP) immediately
+        partialText = "Emergency stop!"
+        finalText = "Emergency stop!"
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        val partialEmergency = engine.onPcmChunk(
+            pcmBytes = pcm,
+            length = pcm.size,
+            nowMs = 1_000L,
+            workoutActive = true,
+            programPaused = false,
+            hadRecentTreddyTurn = false,
+            handsFreeEnabled = false,
+            beltMoving = true,
+        )
+        assertTrue(
+            "Partial 'Emergency stop!' must fire immediate STOP when beltMoving=true: $partialEmergency",
+            partialEmergency?.decision is System1Decision.ExecuteLocal &&
+                (partialEmergency.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP,
+        )
+        assertEquals(0L, partialEmergency!!.vadEndMs)
+        assertEquals(1, stopTrips)
+
+        // 2. Full utterance "please stop this is an emergency" (not matching contiguous partial) still fires STOP at SPEECH_END
+        partialText = "please stop this is"
+        finalText = "please stop this is an emergency"
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        assertEquals(
+            null,
+            engine.onPcmChunk(pcm, pcm.size, 2_000L, true, false, false, false, beltMoving = true),
+        )
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+        val fullEmergency = engine.onPcmChunk(pcm, pcm.size, 2_128L, true, false, false, false, beltMoving = true)!!
+        assertTrue(
+            "Full utterance emergency stop phrase must execute STOP when beltMoving=true: $fullEmergency",
+            fullEmergency.decision is System1Decision.ExecuteLocal &&
+                (fullEmergency.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP,
+        )
+        assertEquals(2, stopTrips)
+
+        // 3. Non-emergency speech ("Resume", "Keep going", "Set speed to 5", bare TV "Stop right there", "stop the treadmill") -> Ignore!
+        for ((idx, utterance) in listOf(
+            "Resume",
+            "Keep going",
+            "Set speed to 5",
+            "Stop right there",
+            "stop",
+            "where is the emergency stop button",
+            "don't emergency stop",
+        ).withIndex()) {
+            partialText = utterance
+            finalText = utterance
+            val t = 3_000L + idx * 1_000L
+            vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+            val onStart = engine.onPcmChunk(pcm, pcm.size, t, true, false, false, false, beltMoving = true)
+            assertEquals("Non-emergency '$utterance' must NOT fire partial STOP", null, onStart)
+            vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+            val onEnd = engine.onPcmChunk(pcm, pcm.size, t + 128L, true, false, false, false, beltMoving = true)!!
+            assertTrue(
+                "Non-emergency '$utterance' must be ignored when handsFreeEnabled=false (got $onEnd)",
+                onEnd.decision is System1Decision.Ignore,
+            )
+            assertEquals("wake_word_required", (onEnd.decision as System1Decision.Ignore).reason)
+        }
+        assertEquals("StopFence must never trip on non-emergency utterances", 2, stopTrips)
+
+        // 4. When beltMoving=false and handsFreeEnabled=false, engine stays completely inactive (returns null)
+        partialText = "Emergency stop!"
+        finalText = "Emergency stop!"
+        val idleRes = engine.onPcmChunk(pcm, pcm.size, 20_000L, false, true, false, false, beltMoving = false)
+        assertEquals(null, idleRes)
+        assertEquals(2, stopTrips)
     }
 }

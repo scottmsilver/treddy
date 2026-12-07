@@ -90,15 +90,15 @@ class VoiceSessionLifecycleTest {
             watchdog.evaluate(nowMs = 19_000L, isConnecting = false, isSpeakingOut = true, micSpeaking = false, micLastSpeechMs = 2_500L, micSilenceStartMs = 3_000L),
         )
 
-        // Gemini finishes speaking at t=20_000 -> enters LISTENING; 10s of silence triggers silent AUTO_SLEEP
+        // Gemini finishes speaking at t=20_000 -> enters LISTENING; 6.5s of post-turn silence triggers silent AUTO_SLEEP
         watchdog.onSpeakingEnded(nowMs = 20_000L)
         assertEquals(
             WatchdogAction.NONE,
-            watchdog.evaluate(nowMs = 29_999L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 2_500L, micSilenceStartMs = 3_000L),
+            watchdog.evaluate(nowMs = 26_499L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 2_500L, micSilenceStartMs = 3_000L),
         )
         assertEquals(
             WatchdogAction.AUTO_SLEEP,
-            watchdog.evaluate(nowMs = 30_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 2_500L, micSilenceStartMs = 3_000L),
+            watchdog.evaluate(nowMs = 26_500L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 2_500L, micSilenceStartMs = 3_000L),
         )
     }
 
@@ -157,18 +157,18 @@ class VoiceSessionLifecycleTest {
         watchdog.onSpeakingEnded(nowMs = 4_000L)
 
         // Next poll still sees stale micSilenceStartMs=2_000 from the already-answered turn:
-        // must NOT arm awaitingResponseSinceMs; after 10s silence it must AUTO_SLEEP, NOT TIMEOUT_TOAST.
+        // must NOT arm awaitingResponseSinceMs; after 6.5s post-turn silence it must AUTO_SLEEP, NOT TIMEOUT_TOAST.
         assertEquals(
             WatchdogAction.NONE,
             watchdog.evaluate(nowMs = 4_250L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 1_900L, micSilenceStartMs = 2_000L),
         )
         assertEquals(
             WatchdogAction.NONE,
-            watchdog.evaluate(nowMs = 13_999L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 1_900L, micSilenceStartMs = 2_000L),
+            watchdog.evaluate(nowMs = 10_499L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 1_900L, micSilenceStartMs = 2_000L),
         )
         assertEquals(
             WatchdogAction.AUTO_SLEEP,
-            watchdog.evaluate(nowMs = 14_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 1_900L, micSilenceStartMs = 2_000L),
+            watchdog.evaluate(nowMs = 10_500L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 1_900L, micSilenceStartMs = 2_000L),
         )
     }
 
@@ -368,16 +368,16 @@ class VoiceSessionLifecycleTest {
         )
         assertEquals(
             WatchdogAction.NONE,
-            watchdog.evaluate(nowMs = 15_399L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 5_300L, micSilenceStartMs = 5_400L),
+            watchdog.evaluate(nowMs = 11_899L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 5_300L, micSilenceStartMs = 5_400L),
         )
-        // Must close silently as AUTO_SLEEP (NOT TIMEOUT_TOAST!)
+        // Must close silently as AUTO_SLEEP at 6.5s post-turn silence (NOT TIMEOUT_TOAST!)
         assertEquals(
             "Transient RMS noise after a completed turn must AUTO_SLEEP silently, never flash TIMEOUT_TOAST",
             WatchdogAction.AUTO_SLEEP,
-            watchdog.evaluate(nowMs = 15_400L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 5_300L, micSilenceStartMs = 5_400L),
+            watchdog.evaluate(nowMs = 11_900L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 5_300L, micSilenceStartMs = 5_400L),
         )
 
-        // Loud room keeping micSpeaking=true for 30s AFTER a completed turn also AUTO_SLEEPs silently
+        // Loud room keeping micSpeaking=true for 15s AFTER a completed turn AUTO_SLEEPs silently
         val loudAfterTurn = VoiceSessionWatchdog()
         loudAfterTurn.onConnecting(nowMs = 1_000L)
         loudAfterTurn.onListeningReady(nowMs = 1_500L)
@@ -385,11 +385,39 @@ class VoiceSessionLifecycleTest {
         loudAfterTurn.onSpeakingEnded(nowMs = 3_000L)
         assertEquals(
             WatchdogAction.NONE,
-            loudAfterTurn.evaluate(nowMs = 32_999L, isConnecting = false, isSpeakingOut = false, micSpeaking = true, micLastSpeechMs = 32_999L, micSilenceStartMs = 0L),
+            loudAfterTurn.evaluate(nowMs = 17_999L, isConnecting = false, isSpeakingOut = false, micSpeaking = true, micLastSpeechMs = 17_999L, micSilenceStartMs = 0L),
         )
         assertEquals(
             WatchdogAction.AUTO_SLEEP,
-            loudAfterTurn.evaluate(nowMs = 33_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = true, micLastSpeechMs = 33_000L, micSilenceStartMs = 0L),
+            loudAfterTurn.evaluate(nowMs = 18_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = true, micLastSpeechMs = 18_000L, micSilenceStartMs = 0L),
+        )
+
+        // Flickering TV/belt noise alternating micSpeaking true -> false -> true after a completed turn
+        // must STILL AUTO_SLEEP at POST_TURN_MAX_UNANSWERED_MS (15s) instead of staying open forever!
+        val flickerWatchdog = VoiceSessionWatchdog()
+        flickerWatchdog.onConnecting(nowMs = 1_000L)
+        flickerWatchdog.onListeningReady(nowMs = 1_500L)
+        flickerWatchdog.onServerResponse(nowMs = 2_000L)
+        flickerWatchdog.onSpeakingEnded(nowMs = 10_000L)
+        for (cycle in 0 until 4) {
+            val base = 10_000L + cycle * 3_500L
+            assertEquals(
+                WatchdogAction.NONE,
+                flickerWatchdog.evaluate(nowMs = base + 1_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = true, micLastSpeechMs = base + 1_000L, micSilenceStartMs = 0L),
+            )
+            assertEquals(
+                WatchdogAction.NONE,
+                flickerWatchdog.evaluate(nowMs = base + 3_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = base + 1_500L, micSilenceStartMs = base + 2_000L),
+            )
+        }
+        assertEquals(
+            WatchdogAction.NONE,
+            flickerWatchdog.evaluate(nowMs = 24_999L, isConnecting = false, isSpeakingOut = false, micSpeaking = true, micLastSpeechMs = 24_999L, micSilenceStartMs = 0L),
+        )
+        assertEquals(
+            "Flickering TV/belt micSpeaking after a completed turn must AUTO_SLEEP at 15s",
+            WatchdogAction.AUTO_SLEEP,
+            flickerWatchdog.evaluate(nowMs = 25_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = true, micLastSpeechMs = 25_000L, micSilenceStartMs = 0L),
         )
 
         // Explicit prompt sent even AFTER a completed turn STILL triggers TIMEOUT_TOAST if unanswered

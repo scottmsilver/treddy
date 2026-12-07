@@ -363,6 +363,7 @@ fun AppNavigation(
             },
             activeProfile = activeProfile,
             guestMode = guestMode,
+            workoutActive = sessionState.active || programState.running,
         )
     }
 
@@ -393,7 +394,7 @@ fun AppNavigation(
             composable(Routes.LOBBY) {
                 LobbyScreen(
                     onNavigateToRun = {
-                        navController.navigate(Routes.RUNNING)
+                        navigateTo(Routes.RUNNING)
                     },
                     viewModel = viewModel,
                 )

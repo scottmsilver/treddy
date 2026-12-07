@@ -41,6 +41,7 @@ fun NavRail(
     onSettingsToggle: () -> Unit,
     activeProfile: Profile? = null,
     guestMode: Boolean = false,
+    workoutActive: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val isRunSelected = currentRoute.startsWith("running")
@@ -80,6 +81,7 @@ fun NavRail(
                 selected = isRunSelected,
                 onClick = { onNavigate("running") },
                 showLabel = false,
+                showBadge = workoutActive && !isRunSelected,
             )
             VoiceTabItem(
                 voiceState = voiceState,
@@ -123,6 +125,7 @@ fun NavRail(
                 label = "Run",
                 selected = isRunSelected,
                 onClick = { onNavigate("running") },
+                showBadge = workoutActive && !isRunSelected,
             )
             // On the running screen the BottomBar carries its own mic — a second
             // one in the tab bar right below it was redundant.
@@ -148,6 +151,7 @@ private fun TabItem(
     onClick: () -> Unit,
     tint: Color? = null,
     showLabel: Boolean = true,
+    showBadge: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val color = tint ?: if (selected) Color(0xFFE8E4DF) else Color(0x59E8E4DF)
@@ -162,12 +166,24 @@ private fun TabItem(
             .padding(vertical = if (showLabel) 4.dp else 10.dp, horizontal = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = color,
-            modifier = Modifier.size(24.dp),
-        )
+        Box {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = color,
+                modifier = Modifier.size(24.dp),
+            )
+            if (showBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 2.dp, y = (-2).dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF6BC89B)),
+                )
+            }
+        }
         if (showLabel) {
             Spacer(Modifier.height(2.dp))
             Text(

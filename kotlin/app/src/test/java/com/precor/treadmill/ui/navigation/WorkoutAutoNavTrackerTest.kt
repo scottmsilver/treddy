@@ -308,4 +308,89 @@ class WorkoutAutoNavTrackerTest {
             bottomBarSource.contains("enabled = isRunning"),
         )
     }
+
+    @Test
+    fun exitHomeChipVisibilityAndRunningLobbyMiniPlayerWiring() {
+        // 1. Pure isExitHomeVisible(...) truth table
+        assertTrue(
+            "Stopped workout must always show Home chip",
+            com.precor.treadmill.ui.screens.running.isExitHomeVisible(
+                programRunning = false,
+                programPaused = false,
+                overlayVisible = false,
+                exitRevealed = false,
+            ),
+        )
+        assertTrue(
+            "Paused workout must persistently show Home chip",
+            com.precor.treadmill.ui.screens.running.isExitHomeVisible(
+                programRunning = true,
+                programPaused = true,
+                overlayVisible = false,
+                exitRevealed = false,
+            ),
+        )
+        assertTrue(
+            "Running workout with tap-anywhere overlay visible must show Home chip",
+            com.precor.treadmill.ui.screens.running.isExitHomeVisible(
+                programRunning = true,
+                programPaused = false,
+                overlayVisible = true,
+                exitRevealed = false,
+            ),
+        )
+        assertTrue(
+            "Running workout with top-strip exitRevealed must show Home chip",
+            com.precor.treadmill.ui.screens.running.isExitHomeVisible(
+                programRunning = true,
+                programPaused = false,
+                overlayVisible = false,
+                exitRevealed = true,
+            ),
+        )
+        assertFalse(
+            "Running unpaused workout with neither overlay nor exitRevealed stays clean",
+            com.precor.treadmill.ui.screens.running.isExitHomeVisible(
+                programRunning = true,
+                programPaused = false,
+                overlayVisible = false,
+                exitRevealed = false,
+            ),
+        )
+
+        // 2. WorkoutAutoNavTracker stays on LOBBY while ticking, then resumes cleanly back to RUNNING
+        val tracker = WorkoutAutoNavTracker()
+        assertFalse(tracker.onSnapshot(snap(programRunning = true, programName = "Ridge Climb", programDuration = 1200.0, programElapsed = 60.0, sessionActive = true), Routes.RUNNING))
+        // Tapped Home -> stays on LOBBY while ticking across multiple seconds & pausing
+        assertFalse(tracker.onSnapshot(snap(programRunning = true, programName = "Ridge Climb", programDuration = 1200.0, programElapsed = 61.0, sessionActive = true), Routes.LOBBY))
+        assertFalse(tracker.onSnapshot(snap(programRunning = true, programName = "Ridge Climb", programDuration = 1200.0, programElapsed = 62.0, sessionActive = true), Routes.LOBBY))
+        assertFalse(tracker.onSnapshot(snap(programRunning = true, programPaused = true, programName = "Ridge Climb", programDuration = 1200.0, programElapsed = 62.0, sessionActive = true), Routes.LOBBY))
+        // Resuming from LOBBY navigates cleanly back to RUNNING
+        assertTrue(tracker.onSnapshot(snap(programRunning = true, programPaused = false, programName = "Ridge Climb", programDuration = 1200.0, programElapsed = 63.0, sessionActive = true), Routes.LOBBY))
+
+        // 3. AppNavigation, NavRail, LobbyScreen, and MiniStatusCard wiring & 0.00 fps idle guards
+        val navSource = File("src/main/java/com/precor/treadmill/ui/navigation/AppNavigation.kt").readText()
+        assertTrue(
+            "AppNavigation must route LobbyScreen -> Running via launchSingleTop navigateTo(Routes.RUNNING)",
+            navSource.contains("onNavigateToRun = {\n                        navigateTo(Routes.RUNNING)"),
+        )
+        assertTrue(
+            "AppNavigation must pass workoutActive to NavRail",
+            navSource.contains("workoutActive = sessionState.active || programState.running"),
+        )
+        val miniCardSource = File("src/main/java/com/precor/treadmill/ui/components/MiniStatusCard.kt").readText()
+        assertTrue(
+            "MiniStatusCard must cache Canvas Path objects via remember { Path() }",
+            miniCardSource.contains("remember { Path() }"),
+        )
+        assertFalse(
+            "MiniStatusCard must never use infinite animations (preserve 0.00 fps idle)",
+            miniCardSource.contains("rememberInfiniteTransition"),
+        )
+        val lobbySource = File("src/main/java/com/precor/treadmill/ui/screens/lobby/LobbyScreen.kt").readText()
+        assertFalse(
+            "LobbyScreen must replace duplicate Return to Workout button with MiniStatusCard",
+            lobbySource.contains("Return to Workout"),
+        )
+    }
 }

@@ -116,6 +116,18 @@ private const val SYNC_TAG = "RidgelineSync"
 // area and scrims live only under the information (trail band, minimap strip).
 const val SEE_THROUGH_MAP = true
 
+/**
+ * Pure visibility predicate for the top-LHS `← Home` chip in [RidgelineHud]:
+ * persistently visible when stopped or paused, and revealed during a running workout
+ * whenever the user taps anywhere (opening the control overlay) or taps the top strip.
+ */
+internal fun isExitHomeVisible(
+    programRunning: Boolean,
+    programPaused: Boolean,
+    overlayVisible: Boolean,
+    exitRevealed: Boolean,
+): Boolean = !programRunning || programPaused || overlayVisible || exitRevealed
+
 private data class ProgramClockSnapshot(
     val serverMd: Double,
     val totalDuration: Double,
@@ -308,14 +320,14 @@ fun RidgelineHud(
             scrollState = RidgelineScrollState()
         }
     }
-    // Exit-to-home chip (Peloton-style, top-left): persistent while the workout is
-    // stopped; while running it's hidden and a tap near the TOP of the map reveals
-    // it for a few seconds.
+    // Exit-to-home chip (Peloton-style, top-left): persistent while stopped or paused;
+    // while running it appears whenever the user taps anywhere (overlayVisible) or taps
+    // the top strip (exitRevealed).
     var exitRevealed by remember { mutableStateOf(false) }
     LaunchedEffect(exitRevealed) {
         if (exitRevealed) { delay(4000); exitRevealed = false }
     }
-    val exitVisible = !pgm.running || exitRevealed
+    val exitVisible = isExitHomeVisible(pgm.running, pgm.paused, overlayVisible, exitRevealed)
 
     // Auto-hide the overlay after 4s (kept open while paused); autoHideKey restarts it on skip.
     LaunchedEffect(overlayVisible, pgm.paused, autoHideKey) {
@@ -349,10 +361,20 @@ fun RidgelineHud(
     Column(modifier = modifier.fillMaxSize()) {
         // Top bleed strip: a band of pure photo. The unobtrusive Home chip lives
         // here (left), so the timer's top edge stays level with the rail cards.
+        // Tapping the empty strip while running reveals the Home chip immediately.
         Box(
-            // start = gutter (14) + map inner padding (16): the chip's left edge
-            // aligns with the timer pill's; nudged down a touch within the strip.
-            modifier = Modifier.fillMaxWidth().height(40.dp).padding(start = 30.dp, top = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .pointerInput(pgm.running, exitVisible) {
+                    detectTapGestures {
+                        if (pgm.running && !exitVisible) {
+                            exitRevealed = true
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        }
+                    }
+                }
+                .padding(start = 16.dp, top = 6.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             AnimatedExitChip(visible = exitVisible, onClick = onExitToHome)
@@ -1010,32 +1032,36 @@ private fun AnimatedExitChip(visible: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun ExitHomeChip(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(18.dp)
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
-            .background(Color(0x990A0F12))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 5.dp)
+            .height(36.dp)
+            .clip(shape)
+            .background(Color(0xD90A0F12))
+            .border(1.dp, RidgelineTheme.fg.copy(alpha = 0.22f), shape)
+            .clickable {
+                haptic(context, 25)
+                onClick()
+            }
+            .padding(horizontal = 14.dp)
             .semantics { contentDescription = "Exit to home" },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         androidx.compose.material3.Icon(
             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
             contentDescription = null,
-            tint = RidgelineTheme.fg.copy(alpha = 0.9f),
-            modifier = Modifier.size(15.dp),
+            tint = RidgelineTheme.fg.copy(alpha = 0.94f),
+            modifier = Modifier.size(17.dp),
         )
         Text( // legible-exempt: fixed ivory on the chip's own dark scrim
             text = "Home",
-            color = RidgelineTheme.fg.copy(alpha = 0.9f),
+            color = RidgelineTheme.fg.copy(alpha = 0.94f),
             modifier = Modifier.padding(start = 6.dp),
             fontFamily = RidgelineLabelFamily,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            // Tight line box: the default font padding hung the text low, so the
-            // arrow's shaft didn't split "Home" — kill the extra leading and the
-            // Row's vertical centering lines the two up optically.
-            lineHeight = 13.sp,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            lineHeight = 14.sp,
             style = androidx.compose.ui.text.TextStyle(
                 platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
             ),

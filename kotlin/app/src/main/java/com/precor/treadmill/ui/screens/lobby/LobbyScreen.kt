@@ -64,75 +64,75 @@ fun LobbyScreen(
             .background(colors.bg)
             .statusBarsPadding(),
     ) {
-        // Greeting + action buttons
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = if (tablet) 640.dp else Dp.Unspecified)
-                .padding(top = 8.dp, start = 16.dp, end = 16.dp, bottom = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        // Greeting + action buttons (or rich Workout Mini-Player when active), centered on tablets
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = greetingText,
-                fontSize = if (tablet) 28.sp else 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.text,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Ready for a run?",
-                fontSize = 14.sp,
-                color = colors.text3,
-            )
-            Spacer(Modifier.height(16.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = if (tablet) 760.dp else Dp.Unspecified)
+                    .padding(top = 8.dp, start = 16.dp, end = 16.dp, bottom = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                Text(
+                    text = greetingText,
+                    fontSize = if (tablet) 28.sp else 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.text,
+                )
                 if (workoutActive) {
-                    LobbyButton(
-                        text = "Return to Workout",
-                        isPrimary = true,
-                        onClick = {
-                            onNavigateToRun()
-                            haptic(context, 25)
-                        },
+                    Spacer(Modifier.height(12.dp))
+                    MiniStatusCard(
+                        onClick = onNavigateToRun,
+                        viewModel = viewModel,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
-                    LobbyButton(
-                        text = "Quick",
-                        isPrimary = false,
-                        onClick = {
-                            onNavigateToRun()
-                            haptic(context, 25)
-                        },
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Ready for a run?",
+                        fontSize = 14.sp,
+                        color = colors.text3,
                     )
-                    LobbyButton(
-                        text = "Manual",
-                        isPrimary = true,
-                        onClick = {
-                            viewModel.quickStart()
-                            haptic(context, longArrayOf(25, 30, 25))
-                            onNavigateToRun()
-                        },
-                    )
-                }
-                if (program.program != null && !program.running) {
-                    LobbyButton(
-                        text = "Start Program",
-                        isPrimary = true,
-                        onClick = {
-                            viewModel.startProgram()
-                            haptic(context, longArrayOf(25, 30, 25))
-                            onNavigateToRun()
-                        },
-                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LobbyButton(
+                            text = "Quick",
+                            isPrimary = false,
+                            onClick = {
+                                onNavigateToRun()
+                                haptic(context, 25)
+                            },
+                        )
+                        LobbyButton(
+                            text = "Manual",
+                            isPrimary = true,
+                            onClick = {
+                                viewModel.quickStart()
+                                haptic(context, longArrayOf(25, 30, 25))
+                                onNavigateToRun()
+                            },
+                        )
+                        if (program.program != null && !program.running) {
+                            LobbyButton(
+                                text = "Start Program",
+                                isPrimary = true,
+                                onClick = {
+                                    viewModel.startProgram()
+                                    haptic(context, longArrayOf(25, 30, 25))
+                                    onNavigateToRun()
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
-
-        // Mini status card
-        MiniStatusCard(onClick = onNavigateToRun)
 
         // Workouts + History
         Column(

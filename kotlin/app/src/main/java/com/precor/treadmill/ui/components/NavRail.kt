@@ -169,7 +169,7 @@ private fun TabItem(
         Box {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = if (showBadge) "$label, workout active" else label,
                 tint = color,
                 modifier = Modifier.size(24.dp),
             )

@@ -71,8 +71,8 @@ fun LobbyScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(max = if (tablet) 760.dp else Dp.Unspecified)
+                    .fillMaxWidth()
                     .padding(top = 8.dp, start = 16.dp, end = 16.dp, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

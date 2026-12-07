@@ -392,5 +392,37 @@ class WorkoutAutoNavTrackerTest {
             "LobbyScreen must replace duplicate Return to Workout button with MiniStatusCard",
             lobbySource.contains("Return to Workout"),
         )
+        assertTrue(
+            "LobbyScreen must apply widthIn(max = ...) BEFORE fillMaxWidth() so tablet cap takes effect",
+            lobbySource.contains(".widthIn(max = if (tablet) 760.dp else Dp.Unspecified)\n                    .fillMaxWidth()"),
+        )
+        assertTrue(
+            "MiniStatusCard must guard Resume against physicalBeltMoving",
+            miniCardSource.contains("val physicalBeltMoving = !status.emulate && (status.speed ?: 0.0) > 0.0") &&
+                miniCardSource.contains("val canResume = isPaused && !physicalBeltMoving"),
+        )
+        val navRailSource = File("src/main/java/com/precor/treadmill/ui/components/NavRail.kt").readText()
+        assertTrue(
+            "NavRail must announce active workout badge for TalkBack accessibility",
+            navRailSource.contains("if (showBadge) \"\$label, workout active\" else label"),
+        )
+
+        // 4. formatMiniPlayerSubtitle must never crash on '%' characters in AI/custom interval names
+        assertEquals(
+            "8% Hill Push \u00B7 5.5 mph \u00B7 8.0% incline",
+            com.precor.treadmill.ui.components.formatMiniPlayerSubtitle("8% Hill Push", 5.5, 8.0),
+        )
+        assertEquals(
+            "Climb 5% (%s) \u00B7 4.0 mph \u00B7 5.0% incline",
+            com.precor.treadmill.ui.components.formatMiniPlayerSubtitle("Climb 5% (%s)", 4.0, 5.0),
+        )
+        assertEquals(
+            "6.2 mph \u00B7 1.5% incline \u00B7 1.25 mi",
+            com.precor.treadmill.ui.components.formatMiniPlayerSubtitle(null, 6.2, 1.5, distDisplay = "1.25"),
+        )
+        assertEquals(
+            "NaN Safe \u00B7 0.0 mph \u00B7 0.0% incline",
+            com.precor.treadmill.ui.components.formatMiniPlayerSubtitle("NaN Safe", Double.NaN, Double.POSITIVE_INFINITY),
+        )
     }
 }

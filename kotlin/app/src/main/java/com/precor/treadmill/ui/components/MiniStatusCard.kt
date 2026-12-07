@@ -53,6 +53,27 @@ private const val MINI_ELEV_H = 140f
 private const val MINI_ELEV_BASE_Y = 130f
 
 /**
+ * Formats the mini-player subtitle without passing user/AI interval names through
+ * `String.format(...)`, so `%` characters (e.g. `"8% Hill Push"`) can never crash composition.
+ */
+internal fun formatMiniPlayerSubtitle(
+    intervalName: String?,
+    speedMph: Double,
+    inclinePct: Double,
+    distDisplay: String = "0.00",
+): String {
+    val safeSpeed = if (speedMph.isFinite()) speedMph.coerceAtLeast(0.0) else 0.0
+    val safeIncline = if (inclinePct.isFinite()) inclinePct.coerceAtLeast(0.0) else 0.0
+    val spdText = "%.1f".format(safeSpeed)
+    val incText = "%.1f".format(safeIncline)
+    return if (!intervalName.isNullOrBlank()) {
+        "$intervalName \u00B7 $spdText mph \u00B7 $incText% incline"
+    } else {
+        "$spdText mph \u00B7 $incText% incline \u00B7 $distDisplay mi"
+    }
+}
+
+/**
  * Rich Home Workout Mini-Player Viewer displayed on Lobby whenever a workout
  * or manual run is active (`session.active || program.running`).
  *
@@ -75,18 +96,33 @@ fun MiniStatusCard(
     if (!session.active && !program.running) return
 
     val isPaused = program.running && program.paused
+    val physicalBeltMoving = !status.emulate && (status.speed ?: 0.0) > 0.0
+    val canResume = isPaused && !physicalBeltMoving
     val accentColor = if (isPaused) colors.yellow else colors.green
     val cardShape = RoundedCornerShape(18.dp)
     val liveIncline = if (status.emulate) status.emuIncline.toDouble() else (status.incline ?: 0.0)
-    val workoutTitle = program.program?.name?.takeIf { it.isNotBlank() } ?: "Manual Run"
+    val workoutTitle = if (program.running) {
+        program.program?.name?.takeIf { it.isNotBlank() } ?: "Manual Run"
+    } else {
+        "Manual Run"
+    }
 
     val subtitle = if (program.running && program.currentIv != null) {
         val iv = program.currentIv!!
         val showSpeed = if (!isPaused && session.speedMph > 0.05) session.speedMph else iv.speed
         val showIncline = if (!isPaused && session.speedMph > 0.05) liveIncline else iv.incline
-        "${iv.name} \u00B7 %.1f mph \u00B7 %.1f%% incline".format(showSpeed, showIncline)
+        formatMiniPlayerSubtitle(
+            intervalName = iv.name,
+            speedMph = showSpeed,
+            inclinePct = showIncline,
+        )
     } else {
-        "%.1f mph \u00B7 %.1f%% incline \u00B7 ${session.distDisplay} mi".format(session.speedMph, liveIncline)
+        formatMiniPlayerSubtitle(
+            intervalName = null,
+            speedMph = session.speedMph,
+            inclinePct = liveIncline,
+            distDisplay = session.distDisplay,
+        )
     }
 
     val primaryTime = if (program.running && program.totalDuration > 0.0) {
@@ -187,7 +223,7 @@ fun MiniStatusCard(
                 Button(
                     onClick = {
                         haptic(context, 25)
-                        if (isPaused) {
+                        if (canResume) {
                             (onResume ?: {
                                 viewModel.pauseProgram()
                                 onClick()
@@ -205,7 +241,7 @@ fun MiniStatusCard(
                     modifier = Modifier.height(42.dp),
                 ) {
                     Text(
-                        text = if (isPaused) "\u25B6 Resume" else "View Run \u2192",
+                        text = if (canResume) "\u25B6 Resume" else "View Run \u2192",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -274,8 +310,8 @@ private fun MiniWorkoutSparkline(
         val sx = drawW / MINI_ELEV_W
         val sy = drawH / MINI_ELEV_H
 
-        fun mapX(x: Float): Float = padPx + (x.coerceIn(0f, MINI_ELEV_W) * sx)
-        fun mapY(y: Float): Float = padPx + (y.coerceIn(0f, MINI_ELEV_H) * sy)
+        fun mapX(x: Float): Float = padPx + ((if (x.isFinite()) x.coerceIn(0f, MINI_ELEV_W) else 0f) * sx)
+        fun mapY(y: Float): Float = padPx + ((if (y.isFinite()) y.coerceIn(0f, MINI_ELEV_H) else MINI_ELEV_BASE_Y) * sy)
 
         val baseY = mapY(MINI_ELEV_BASE_Y)
         val startX = mapX(0f)

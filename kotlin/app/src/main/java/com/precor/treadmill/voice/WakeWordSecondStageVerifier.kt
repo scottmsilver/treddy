@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.sqrt
 
 enum class Stage2Decision {
     BYPASS_HIGH_CONFIDENCE,
@@ -56,6 +57,33 @@ object WakeWordSecondStageVerifier {
     const val REJECT_COOLDOWN_MS = 600L
 
     /**
+     * Raw PCM16 pre-roll RMS threshold separating quiet far-field TV (`< 0.025f` / `-32 dBFS`)
+     * from loud/treadmill-belt wakes (`>= 0.025f`, where `+5/+10 dB` belt wakes have `p05 = 0.085f`
+     * and `zipformer-en-20M` cold-start emits blank/`<= 2`-char stubs on ~93% of noisy wakes).
+     */
+    const val QUIET_FAR_FIELD_RMS_THRESHOLD = 0.025f
+
+    /** Computes root-mean-square amplitude over little-endian 16-bit PCM chunks (`0f` if empty). */
+    internal fun computePcm16Rms(chunks: List<ByteArray>): Float {
+        var sumSq = 0.0
+        var sampleCount = 0L
+        for (chunk in chunks) {
+            val evenBytes = chunk.size and -2
+            var i = 0
+            while (i < evenBytes) {
+                val lo = chunk[i].toInt() and 0xFF
+                val hi = chunk[i + 1].toInt()
+                val sample = ((hi shl 8) or lo).toShort().toDouble() / 32768.0
+                sumSq += sample * sample
+                sampleCount++
+                i += 2
+            }
+        }
+        if (sampleCount == 0L) return 0f
+        return sqrt(sumSq / sampleCount.toDouble()).toFloat()
+    }
+
+    /**
      * Empirically calibrated phonetic patterns emitted by `zipformer-en-20M` for OOV `"Hey Treddy"`
      * (e.g. `HEY TREADY`, `HAY TREADY`, `HE TREADY`, `HATREDDY`, `Y TREDDY`, `Y TRADDY`,
      * `Y TREATY`, `Y TEDDY`, `DY HATE READY`, `Y TREBBY`, `Y TRENN`, `Y TRELI`, `HE CHUDDY`,
@@ -90,22 +118,32 @@ object WakeWordSecondStageVerifier {
     /**
      * Evaluates a one-shot `zipformer-en-20M` transcript from the wake pre-roll buffer.
      *
-     * Returns `(accepted, reason)`. Blank (`blank_rejected`) and non-wake short/multi-word
-     * room/TV transcripts are rejected so borderline `< 0.96f` spikes cannot misfire on TV or
-     * distant dialogue (with RMS normalization now lifting genuine quiet wakes before decode).
+     * Returns `(accepted, reason)`. When [allowBlankFailOpen] is `false` (quiet far-field pre-roll
+     * `< QUIET_FAR_FIELD_RMS_THRESHOLD`), blank (`quiet_blank_rejected`) and non-wake `<= 2`-char
+     * (`short_non_wake`) transcripts are rejected to block quiet TV misfires. When `true`
+     * (treadmill-belt/loud pre-roll `>= QUIET_FAR_FIELD_RMS_THRESHOLD`), blank/`<= 2`-char stubs
+     * fail open (`noisy_blank_fail_open`) to preserve noisy wake recall while still rejecting
+     * substantive non-wake speech (`non_wake_speech`).
      */
-    fun matchesWakePhrase(transcript: String): Pair<Boolean, String> {
+    fun matchesWakePhrase(
+        transcript: String,
+        allowBlankFailOpen: Boolean = false,
+    ): Pair<Boolean, String> {
         val trimmed = transcript.trim()
-        if (trimmed.isEmpty()) {
-            return false to "blank_rejected"
-        }
         if (WAKE_PHRASE_REGEX.containsMatchIn(trimmed)) {
             return true to "wake_phonetic_match"
         }
         if (WAKE_SHORT_TAIL_REGEX.containsMatchIn(trimmed)) {
             return true to "wake_tail_match"
         }
-        return false to if (trimmed.length <= 2) "short_non_wake" else "non_wake_speech"
+        if (trimmed.length <= 2) {
+            return if (allowBlankFailOpen) {
+                true to "noisy_blank_fail_open"
+            } else {
+                false to if (trimmed.isEmpty()) "quiet_blank_rejected" else "short_non_wake"
+            }
+        }
+        return false to "non_wake_speech"
     }
 
     suspend fun verify(
@@ -195,7 +233,11 @@ object WakeWordSecondStageVerifier {
             )
         }
 
-        val (accepted, reason) = matchesWakePhrase(transcript)
+        val preRollRms = computePcm16Rms(chunks)
+        val (accepted, reason) = matchesWakePhrase(
+            transcript = transcript,
+            allowBlankFailOpen = preRollRms >= QUIET_FAR_FIELD_RMS_THRESHOLD,
+        )
         return Stage2Result(
             accepted = accepted,
             decision = if (accepted) Stage2Decision.ACCEPTED else Stage2Decision.REJECTED,

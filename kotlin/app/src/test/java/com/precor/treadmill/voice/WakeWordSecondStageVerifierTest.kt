@@ -84,16 +84,16 @@ class WakeWordSecondStageVerifierTest {
             assertEquals(Stage2Decision.ACCEPTED, res.decision)
         }
 
-        // Closed blank_or_short_fail_open: blank and short non-wake transcripts on borderline spikes are REJECTED
+        // Quiet pre-roll (< 0.025f RMS): blank and short non-wake transcripts on borderline spikes are REJECTED
         val blankRes = WakeWordSecondStageVerifier.verify(
             score = 0.933f,
             peekPreRoll = { listOf(ByteArray(4096)) },
             transcribe = { _, _ -> "   " },
             clockMs = { 5_000L },
         )
-        assertFalse("Blank STT on borderline spike must be rejected", blankRes.accepted)
+        assertFalse("Blank STT on quiet borderline spike must be rejected", blankRes.accepted)
         assertEquals(Stage2Decision.REJECTED, blankRes.decision)
-        assertEquals("blank_rejected", blankRes.matchReason)
+        assertEquals("quiet_blank_rejected", blankRes.matchReason)
 
         for (shortNonWake in listOf("A", "I", "NO", "UH", "OK")) {
             val shortRes = WakeWordSecondStageVerifier.verify(
@@ -402,5 +402,95 @@ class WakeWordSecondStageVerifierTest {
         assertEquals("Decode loop must abort cooperatively on isCancelled", 3, decodeCalls)
         assertEquals("Temp stream #2 must still be released on cooperative abort", listOf(2), released)
         stt.close()
+    }
+
+    private fun pcm16Chunk(amplitude: Float, samples: Int = 2048): ByteArray {
+        val value = (amplitude * 32768.0).toInt().coerceIn(-32768, 32767)
+        val bytes = ByteArray(samples * 2)
+        for (i in 0 until samples) {
+            val s = if (i % 2 == 0) value else -value
+            bytes[i * 2] = (s and 0xFF).toByte()
+            bytes[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+        }
+        return bytes
+    }
+
+    @Test
+    fun `RMS-gated Stage 2 blank policy rejects quiet far-field blanks and fails open on loud treadmill belt blanks`() = runBlocking {
+        assertEquals(0f, WakeWordSecondStageVerifier.computePcm16Rms(emptyList()), 1e-6f)
+        assertEquals(0f, WakeWordSecondStageVerifier.computePcm16Rms(listOf(ByteArray(4096))), 1e-6f)
+
+        val quietChunks = listOf(pcm16Chunk(0.010f))
+        val loudChunks = listOf(pcm16Chunk(0.090f))
+        assertTrue(
+            "Quiet pre-roll RMS must stay below threshold",
+            WakeWordSecondStageVerifier.computePcm16Rms(quietChunks) < WakeWordSecondStageVerifier.QUIET_FAR_FIELD_RMS_THRESHOLD,
+        )
+        assertTrue(
+            "Loud treadmill pre-roll RMS must meet or exceed threshold",
+            WakeWordSecondStageVerifier.computePcm16Rms(loudChunks) >= WakeWordSecondStageVerifier.QUIET_FAR_FIELD_RMS_THRESHOLD,
+        )
+
+        // Quiet far-field pre-roll (< 0.025f RMS):
+        val quietBlank = WakeWordSecondStageVerifier.verify(
+            score = 0.91f,
+            peekPreRoll = { quietChunks },
+            transcribe = { _, _ -> "" },
+            clockMs = { 10_000L },
+        )
+        assertFalse(quietBlank.accepted)
+        assertEquals(Stage2Decision.REJECTED, quietBlank.decision)
+        assertEquals("quiet_blank_rejected", quietBlank.matchReason)
+
+        val quietShort = WakeWordSecondStageVerifier.verify(
+            score = 0.91f,
+            peekPreRoll = { quietChunks },
+            transcribe = { _, _ -> "hi" },
+            clockMs = { 10_000L },
+        )
+        assertFalse(quietShort.accepted)
+        assertEquals(Stage2Decision.REJECTED, quietShort.decision)
+        assertEquals("short_non_wake", quietShort.matchReason)
+
+        val quietWake = WakeWordSecondStageVerifier.verify(
+            score = 0.91f,
+            peekPreRoll = { quietChunks },
+            transcribe = { _, _ -> "hey tready" },
+            clockMs = { 10_000L },
+        )
+        assertTrue(quietWake.accepted)
+        assertEquals(Stage2Decision.ACCEPTED, quietWake.decision)
+        assertEquals("wake_phonetic_match", quietWake.matchReason)
+
+        // Loud/treadmill-belt pre-roll (>= 0.025f RMS):
+        val loudBlank = WakeWordSecondStageVerifier.verify(
+            score = 0.91f,
+            peekPreRoll = { loudChunks },
+            transcribe = { _, _ -> "" },
+            clockMs = { 10_000L },
+        )
+        assertTrue(loudBlank.accepted)
+        assertEquals(Stage2Decision.ACCEPTED, loudBlank.decision)
+        assertEquals("noisy_blank_fail_open", loudBlank.matchReason)
+
+        val loudShortStub = WakeWordSecondStageVerifier.verify(
+            score = 0.91f,
+            peekPreRoll = { loudChunks },
+            transcribe = { _, _ -> "hi" },
+            clockMs = { 10_000L },
+        )
+        assertTrue(loudShortStub.accepted)
+        assertEquals(Stage2Decision.ACCEPTED, loudShortStub.decision)
+        assertEquals("noisy_blank_fail_open", loudShortStub.matchReason)
+
+        val loudNonWake = WakeWordSecondStageVerifier.verify(
+            score = 0.91f,
+            peekPreRoll = { loudChunks },
+            transcribe = { _, _ -> "flying private everywhere" },
+            clockMs = { 10_000L },
+        )
+        assertFalse(loudNonWake.accepted)
+        assertEquals(Stage2Decision.REJECTED, loudNonWake.decision)
+        assertEquals("non_wake_speech", loudNonWake.matchReason)
     }
 }

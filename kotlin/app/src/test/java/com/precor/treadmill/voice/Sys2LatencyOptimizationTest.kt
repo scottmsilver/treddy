@@ -871,6 +871,7 @@ class Sys2LatencyOptimizationTest {
         val voiceButtonBody = bottomBarSrc.substringAfter("private fun VoiceButton(").substringBefore("\n/**")
         assertFalse("VoiceButton must not use LegibleGlassPanel box scrim", voiceButtonBody.contains("LegibleGlassPanel"))
         assertFalse("VoiceButton must not use RoundedCornerShape", voiceButtonBody.contains("RoundedCornerShape"))
+        assertFalse("BottomBar VoiceButton must not draw an outline border", voiceButtonBody.contains(".border("))
         assertTrue("VoiceButton must render as standalone CircleShape orb", voiceButtonBody.contains("CircleShape"))
         for (forbidden in listOf("\"Listening\"", "\"Thinking\"", "\"Processing\"", "\"Speaking\"", "\"Connecting")) {
             assertFalse("BottomBar VoiceButton must not render visible state text $forbidden", voiceButtonBody.contains(forbidden))

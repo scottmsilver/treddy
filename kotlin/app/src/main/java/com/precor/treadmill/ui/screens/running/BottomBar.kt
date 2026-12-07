@@ -1,6 +1,5 @@
 package com.precor.treadmill.ui.screens.running
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -161,8 +160,8 @@ fun BottomBar(
 }
 
 /**
- * Standalone circular voice orb: no rectangular glass box behind it — just a crisp circular ring,
- * whisper circular contrast tint, and the monochrome [VoiceWaveformGlyph] (`0.00 fps` static when
+ * Standalone circular voice orb: no rectangular glass box or outline ring — just a soft
+ * circular contrast tint and the monochrome [VoiceWaveformGlyph] (`0.00 fps` static when
  * IDLE; distinct motion per active state with zero visible state text labels).
  */
 @Composable
@@ -176,11 +175,6 @@ private fun VoiceButton(
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .border(
-                width = if (active) 1.5.dp else 1.25.dp,
-                color = Color.White.copy(alpha = if (active) 0.65f else 0.34f),
-                shape = CircleShape,
-            )
             .drawBehind {
                 drawCircle(
                     color = Color.Black.copy(alpha = if (active) 0.22f else 0.14f),

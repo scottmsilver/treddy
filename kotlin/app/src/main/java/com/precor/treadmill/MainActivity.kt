@@ -221,7 +221,9 @@ class MainActivity : ComponentActivity() {
             voiceViewModel.liveWorkoutContext.collect {
                 syncSystem1RuntimeContext()
                 if (voiceInputEnabled && wakeWordForeground) {
-                    if (needsAudioTap && !wakeWordListening && voiceViewModel.voiceState.value == VoiceState.IDLE) {
+                    if (needsAudioTap &&
+                        ((!wakeWordListening && voiceViewModel.voiceState.value == VoiceState.IDLE) || wakeWordDetector == null)
+                    ) {
                         startWakeWordPrototype()
                     } else if (!needsAudioTap && wakeWordListening && voiceViewModel.voiceState.value == VoiceState.IDLE) {
                         localTtsRearmJob?.cancel()

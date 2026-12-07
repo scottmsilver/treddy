@@ -431,4 +431,79 @@ class VoiceSessionLifecycleTest {
             promptAfterTurn.evaluate(nowMs = 14_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
         )
     }
+
+    @Test
+    fun watchdogHoldsPostTurnTimerWhileAudioDrainsAndAutoSleepsSilentlyOnPostTurnUserSpeechEnd() {
+        // (a) Queued AudioPlayer playback (isSpeakingOut=true) after onSpeakingEnded holds off
+        //     the 6.5 s post-turn timer until playback actually drains (never cuts off mid-sentence!).
+        val drainWatchdog = VoiceSessionWatchdog()
+        drainWatchdog.onConnecting(nowMs = 1_000L)
+        drainWatchdog.onListeningReady(nowMs = 1_500L)
+        drainWatchdog.onServerResponse(nowMs = 2_000L)
+        drainWatchdog.onSpeakingActivity(nowMs = 2_500L)
+        drainWatchdog.onSpeakingEnded(nowMs = 3_000L)
+        // AudioPlayer is still draining an 8.5 s workout reply until t=11_500 -> must NEVER auto-sleep!
+        assertEquals(
+            WatchdogAction.NONE,
+            drainWatchdog.evaluate(nowMs = 9_500L, isConnecting = false, isSpeakingOut = true, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+        assertEquals(
+            WatchdogAction.NONE,
+            drainWatchdog.evaluate(nowMs = 11_500L, isConnecting = false, isSpeakingOut = true, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+        // Playback finishes right after t=11_500 -> 6.5 s post-turn timer counts from 11_500 (expires at 18_000)
+        assertEquals(
+            WatchdogAction.NONE,
+            drainWatchdog.evaluate(nowMs = 17_999L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+        assertEquals(
+            WatchdogAction.AUTO_SLEEP,
+            drainWatchdog.evaluate(nowMs = 18_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+
+        // (b) Post-turn server ACTIVITY_END (onUserSpeechEnd) on room/TV noise must silently AUTO_SLEEP
+        //     (NEVER TIMEOUT_TOAST) and must NOT reset the 15 s POST_TURN_MAX_UNANSWERED_MS cap!
+        val postTurnNoise = VoiceSessionWatchdog()
+        postTurnNoise.onConnecting(nowMs = 1_000L)
+        postTurnNoise.onListeningReady(nowMs = 1_500L)
+        postTurnNoise.onServerResponse(nowMs = 2_000L)
+        postTurnNoise.onSpeakingEnded(nowMs = 10_000L)
+        postTurnNoise.onUserSpeechEnd(nowMs = 12_000L)
+        assertEquals(
+            WatchdogAction.NONE,
+            postTurnNoise.evaluate(nowMs = 18_499L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+        assertEquals(
+            "Post-turn ACTIVITY_END without reply must AUTO_SLEEP silently at 6.5 s, not TIMEOUT_TOAST",
+            WatchdogAction.AUTO_SLEEP,
+            postTurnNoise.evaluate(nowMs = 18_500L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+
+        // Repeated post-turn ACTIVITY_END noise bursts still hit the 15 s cap anchored at 10_000
+        val repeatedNoise = VoiceSessionWatchdog()
+        repeatedNoise.onConnecting(nowMs = 1_000L)
+        repeatedNoise.onServerResponse(nowMs = 2_000L)
+        repeatedNoise.onSpeakingEnded(nowMs = 10_000L)
+        repeatedNoise.onUserSpeechEnd(nowMs = 15_000L)
+        repeatedNoise.onUserSpeechEnd(nowMs = 20_000L)
+        repeatedNoise.onUserSpeechEnd(nowMs = 24_000L)
+        assertEquals(
+            WatchdogAction.AUTO_SLEEP,
+            repeatedNoise.evaluate(nowMs = 25_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+
+        // Opening-turn ACTIVITY_END (before any turn completes) STILL fires TIMEOUT_TOAST at 10 s
+        val openingWatchdog = VoiceSessionWatchdog()
+        openingWatchdog.onConnecting(nowMs = 1_000L)
+        openingWatchdog.onListeningReady(nowMs = 1_500L)
+        openingWatchdog.onUserSpeechEnd(nowMs = 3_000L)
+        assertEquals(
+            WatchdogAction.NONE,
+            openingWatchdog.evaluate(nowMs = 12_999L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+        assertEquals(
+            WatchdogAction.TIMEOUT_TOAST,
+            openingWatchdog.evaluate(nowMs = 13_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+    }
 }

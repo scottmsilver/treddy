@@ -776,7 +776,6 @@ class System1RouterTest {
         // Valid short post-wake command ("stop") with >= 4 chunks MUST bypass one-shot STT AND fire immediately (0 ms delay!)
         streamingResult = "stop"
         engine.beginPostWakeCapture(nowMs = 8_000L, preRollChunks = fourPreRoll)
-        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
         val directShortStop = engine.onPcmChunk(pcm, pcm.size, 8_300L, true, false, false, true)!!
         assertFalse("Confident short 'stop' must NOT incur one-shot STT latency", directShortStop.recoveredByOneShot)
         assertTrue(directShortStop.decision is System1Decision.ExecuteLocal && (directShortStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
@@ -1120,6 +1119,50 @@ class System1RouterTest {
         assertFalse(System1UtteranceEngine.isFastPathStopPartial("where is the emergency stop button", postWakeWord = true, workoutActive = true))
         assertFalse(System1UtteranceEngine.isFastPathStopPartial("don't stop", postWakeWord = true, workoutActive = true))
         assertFalse(System1UtteranceEngine.isFastPathStopPartial("do not stop the treadmill", postWakeWord = true, workoutActive = true))
+
+        // (d) Short "stop" spoken inside 0..260 ms that only surfaces on finishUtterance() at 260 ms still fires STOP!
+        var drainFinishCalls = 0
+        val tailOnlyStt = object : StreamingSttEngine {
+            override val isAvailable = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = ""
+            override fun finishUtterance(): String {
+                drainFinishCalls++
+                return "stop"
+            }
+            override fun reset() {}
+            override fun close() {}
+        }
+        val tailEngine = System1UtteranceEngine(
+            vadProcess = { _, _ -> listOf(VadEvent.SILENCE) },
+            vadReset = {},
+            stt = tailOnlyStt,
+            router = null,
+            onImmediateStopDetected = { stopTrips++ },
+        )
+        tailEngine.beginPostWakeCapture(nowMs = 4_000L, preRollChunks = listOf(pcm))
+        // Inside 0..260 ms window, acceptPcm16 returns "" -> returns null
+        assertEquals(
+            null,
+            tailEngine.onPcmChunk(pcm, pcm.size, 4_128L, workoutActive = true, programPaused = false, hadRecentTreddyTurn = false, handsFreeEnabled = false),
+        )
+        // At t = 4_260 (earcon blank expires), engine drains finishUtterance() -> "stop" -> fires immediate STOP!
+        val drainedStop = tailEngine.onPcmChunk(
+            pcmBytes = pcm,
+            length = pcm.size,
+            nowMs = 4_260L,
+            workoutActive = true,
+            programPaused = false,
+            hadRecentTreddyTurn = false,
+            handsFreeEnabled = false,
+        )
+        assertEquals("Earcon expiry must drain streaming STT via finishUtterance()", 1, drainFinishCalls)
+        assertTrue(
+            "Tail-flushed 'stop' at 260 ms earcon boundary must fire immediate STOP: $drainedStop",
+            drainedStop?.decision is System1Decision.ExecuteLocal &&
+                (drainedStop.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP,
+        )
+        assertEquals(3, stopTrips)
     }
 
     @Test
@@ -1127,12 +1170,17 @@ class System1RouterTest {
         var partialText = ""
         var finalText = ""
         var stopTrips = 0
+        var oneShotCalls = 0
         val vadQueue = ArrayDeque<List<VadEvent>>()
         val fakeStt = object : StreamingSttEngine {
             override val isAvailable = true
             override fun beginUtterance() {}
             override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = partialText
             override fun finishUtterance(): String = finalText
+            override fun transcribeOneShot(chunks: List<ByteArray>, isCancelled: () -> Boolean): String {
+                oneShotCalls++
+                return "Emergency stop"
+            }
             override fun reset() {}
             override fun close() {}
         }
@@ -1217,7 +1265,18 @@ class System1RouterTest {
         }
         assertEquals("StopFence must never trip on non-emergency utterances", 2, stopTrips)
 
-        // 4. When beltMoving=false and handsFreeEnabled=false, engine stays completely inactive (returns null)
+        // 4. Empty-transcript VAD noise bursts in emergencyStopOnly MUST NOT call transcribeOneShot
+        partialText = ""
+        finalText = ""
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        assertEquals(null, engine.onPcmChunk(pcm, pcm.size, 15_000L, true, false, false, false, beltMoving = true))
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+        val emptyNoise = engine.onPcmChunk(pcm, pcm.size, 15_128L, true, false, false, false, beltMoving = true)!!
+        assertEquals(System1Decision.Ignore("wake_word_required"), emptyNoise.decision)
+        assertEquals("emergencyStopOnly must NEVER run heavy one-shot STT recovery on noise spikes", 0, oneShotCalls)
+        assertEquals(2, stopTrips)
+
+        // 5. When beltMoving=false and handsFreeEnabled=false, engine stays completely inactive (returns null)
         partialText = "Emergency stop!"
         finalText = "Emergency stop!"
         val idleRes = engine.onPcmChunk(pcm, pcm.size, 20_000L, false, true, false, false, beltMoving = false)

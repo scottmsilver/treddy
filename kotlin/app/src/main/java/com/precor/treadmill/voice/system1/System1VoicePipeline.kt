@@ -384,6 +384,26 @@ internal class System1UtteranceEngine(
             }
             if (earconWindowSttPrimed && !capturingSpeech && nowMs >= postWakeEarconBlankUntilMs) {
                 earconWindowSttPrimed = false
+                val drained = runCatching { stt.finishUtterance().trim() }.getOrDefault("")
+                if (isFastPathStopPartial(drained, postWakeWord = true, workoutActive = workoutActive)) {
+                    val buffered = utterancePcm.drainAll()
+                    val stopGen = utteranceStopGeneration
+                    onImmediateStopDetected()
+                    reset()
+                    return System1PipelineResult(
+                        decision = System1Decision.ExecuteLocal(
+                            intent = System1Intent.STOP,
+                            slot = System1ParsedSlot.None,
+                            confidence = 1.0f,
+                        ),
+                        transcript = drained,
+                        postWakeWord = true,
+                        utterancePcmChunks = buffered,
+                        stopGeneration = stopGen,
+                        endedAtMs = nowMs,
+                        vadEndMs = 0L,
+                    )
+                }
             }
         }
 
@@ -578,7 +598,8 @@ internal class System1UtteranceEngine(
             wordCount in 1..2 &&
             !System1DecisionEngine.isNegatedCommand(transcript) &&
             computeActiveSpeechRmsFromPcm16(buffered) < QUIET_SPEECH_RECOVERY_RMS
-        val shouldAttemptOneShotRecovery = buffered.isNotEmpty() &&
+        val shouldAttemptOneShotRecovery = !emergencyStopOnly &&
+            buffered.isNotEmpty() &&
             !alreadyResolvedLocally &&
             !isOneShotCancelled() &&
             (
@@ -911,11 +932,31 @@ class System1VoicePipeline private constructor(
 
                 when (item) {
                     is WorkerItem.Reset -> {
-                        engine.reset()
+                        try {
+                            engine.reset()
+                        } catch (e: Exception) {
+                            Log.e(TAG, "System 1 reset error", e)
+                        }
                         lastEpoch = item.epoch
                     }
                     is WorkerItem.BeginPostWake -> {
-                        engine.beginPostWakeCapture(item.nowMs, item.preRoll)
+                        try {
+                            engine.beginPostWakeCapture(item.nowMs, item.preRoll)
+                        } catch (e: Exception) {
+                            Log.e(TAG, "System 1 beginPostWakeCapture error", e)
+                            runCatching { engine.reset() }
+                            postWakeRequested.set(false)
+                            _results.tryEmit(
+                                System1PipelineResult(
+                                    decision = System1Decision.EscalateToSystem2("sys1_begin_post_wake_error"),
+                                    transcript = "",
+                                    postWakeWord = true,
+                                    utterancePcmChunks = item.preRoll,
+                                    stopGeneration = stopFence.current(),
+                                    endedAtMs = item.nowMs,
+                                ),
+                            )
+                        }
                         lastEpoch = item.epoch
                     }
                     is WorkerItem.Pcm -> {

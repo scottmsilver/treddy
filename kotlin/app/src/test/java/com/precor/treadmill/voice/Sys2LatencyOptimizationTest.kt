@@ -1149,6 +1149,18 @@ class Sys2LatencyOptimizationTest {
         )
         assertTrue("Running and unpaused workout must mark workoutActive=true", vm.liveWorkoutContext.value.workoutActive)
         assertTrue("Running unpaused at 5.0 mph must mark beltMoving=true", vm.liveWorkoutContext.value.beltMoving)
+
+        // Deceleration / physical belt still moving while paused or emuSpeed==0 must keep beltMoving=true for Emergency Stop
+        val decelStatus = com.precor.treadmill.data.remote.models.StatusMessage(
+            proxy = false, emulate = true, emuSpeed = 0, emuSpeedMph = 0.0, speed = 1.5, emuIncline = 0.0, treadmillConnected = true,
+        )
+        vm.updateTreadmillState(
+            status = decelStatus,
+            program = ProgramMessage(program = progA, running = true, paused = true, currentInterval = 0),
+            sessionActive = true,
+        )
+        assertFalse("Paused workout must keep workoutActive=false", vm.liveWorkoutContext.value.workoutActive)
+        assertTrue("Physically moving belt during pause/deceleration must keep beltMoving=true", vm.liveWorkoutContext.value.beltMoving)
     }
 
     @Test

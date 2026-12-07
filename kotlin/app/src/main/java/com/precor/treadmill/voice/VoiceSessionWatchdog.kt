@@ -80,6 +80,25 @@ internal class VoiceSessionWatchdog {
         sawSpeechInTurn = false
     }
 
+    /**
+     * Records server VAD `ACTIVITY_END`. On an opening turn, arms the explicit 10 s
+     * no-response timeout; after a turn has already completed cleanly, avoids flipping
+     * `awaitingExplicitPromptOrToolReply = true` or resetting `listeningSinceMs` so a
+     * post-turn noise burst still silently auto-sleeps instead of flashing a timeout toast.
+     */
+    @Synchronized
+    fun onUserSpeechEnd(nowMs: Long) {
+        connectingSinceMs = 0L
+        turnEpochMs = nowMs
+        idleSilenceSinceMs = nowMs
+        awaitingResponseSinceMs = nowMs
+        sawSpeechInTurn = false
+        if (!completedAnyTurn) {
+            listeningSinceMs = nowMs
+            awaitingExplicitPromptOrToolReply = true
+        }
+    }
+
     @Synchronized
     fun onServerResponse(nowMs: Long) {
         connectingSinceMs = 0L
@@ -171,6 +190,11 @@ internal class VoiceSessionWatchdog {
             if (lastSpeakingActivityMs == 0L) {
                 lastSpeakingActivityMs = nowMs
             }
+            // Keep post-turn listening/idle timers anchored at playback end so queued AudioPlayer
+            // output is never cut off mid-sentence by the 6.5 s post-turn auto-sleep timer.
+            listeningSinceMs = nowMs
+            idleSilenceSinceMs = nowMs
+            turnEpochMs = maxOf(turnEpochMs, nowMs)
             if (nowMs - lastSpeakingActivityMs >= SPEAKING_STALL_TIMEOUT_MS) {
                 return WatchdogAction.TIMEOUT_TOAST
             }

@@ -311,7 +311,7 @@ class VoiceViewModel(
         }
         _liveWorkoutContext.value = LiveWorkoutContext(
             workoutActive = !programPaused && (speedMph > 0.05 || programRunning),
-            beltMoving = !programPaused && speedMph > 0.05,
+            beltMoving = speedMph > 0.05 || physicalSpeedMph > 0.05,
             programPaused = programPaused,
             programRunning = programRunning,
             speedMph = speedMph,
@@ -1176,7 +1176,7 @@ class VoiceViewModel(
             gate.runIfActive(generation) {
                 if (userActivated && _voiceState.value == VoiceState.LISTENING) {
                     _voiceState.value = VoiceState.PROCESSING
-                    watchdog.onPromptSent(clockMs())
+                    watchdog.onUserSpeechEnd(clockMs())
                 }
             }
         }
@@ -1366,7 +1366,7 @@ class VoiceViewModel(
                     triggeredAction = watchdog.evaluate(
                         nowMs = SystemClock.elapsedRealtime(),
                         isConnecting = state == VoiceState.CONNECTING,
-                        isSpeakingOut = state == VoiceState.SPEAKING,
+                        isSpeakingOut = state == VoiceState.SPEAKING || isGeminiAudioPlaying,
                         micSpeaking = capture?.isSpeaking ?: false,
                         micLastSpeechMs = capture?.lastSpeechMs ?: 0L,
                         micSilenceStartMs = capture?.silenceStartMs ?: 0L,

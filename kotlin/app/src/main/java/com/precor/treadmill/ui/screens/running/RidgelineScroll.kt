@@ -26,7 +26,7 @@ enum class TrailThicknessPreset(
     SPEED_WAVE("speed", "Speed", 3.5f);
 
     companion object {
-        val DEFAULT: TrailThicknessPreset = THIN
+        val DEFAULT: TrailThicknessPreset = SPEED_WAVE
 
         fun fromKey(key: String?): TrailThicknessPreset {
             val normalized = key?.trim() ?: return DEFAULT
@@ -42,6 +42,22 @@ internal data class TrailHeadCalloutPlacement(
     val left: Float,
     val top: Float,
     val placedRight: Boolean,
+)
+
+/**
+ * Stationary bottom-left layout + visual tether geometry connecting the anchored
+ * trail inspection readout card to the live trail head reticle.
+ */
+internal data class AnchoredTrailCalloutLayout(
+    val pillLeft: Float,
+    val pillTop: Float,
+    val drawTether: Boolean,
+    val tetherStartX: Float,
+    val tetherStartY: Float,
+    val tetherElbowX: Float?,
+    val tetherElbowY: Float?,
+    val tetherEndX: Float,
+    val tetherEndY: Float,
 )
 
 /**
@@ -293,19 +309,148 @@ internal fun placeTrailHeadCallout(
     )
 }
 
-internal const val SPEED_WAVE_MIN_WIDTH_DP = 3.5f
-internal const val SPEED_WAVE_MAX_WIDTH_DP = 11.5f
+/**
+ * Anchors the trail inspection readout card in ONE stationary bottom-left position on the map
+ * and computes a clean dashed visual tether from the card border to the outer perimeter
+ * ([headOuterRadiusPx]) of the live trail head reticle at ([anchorX], [anchorY]).
+ */
+internal fun placeAnchoredTrailHeadCallout(
+    anchorX: Float,
+    anchorY: Float,
+    pillW: Float,
+    pillH: Float,
+    mapW: Float,
+    canvasH: Float,
+    topY: Float,
+    density: Float,
+    metricsGuard: Rect? = null,
+    headOuterRadiusPx: Float = 16f * density,
+): AnchoredTrailCalloutLayout {
+    val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+    val safeW = if (pillW.isFinite() && pillW > 0f) pillW else 0f
+    val safeH = if (pillH.isFinite() && pillH > 0f) pillH else 0f
+    val safeMapW = if (mapW.isFinite() && mapW > 0f) mapW else safeW + 16f
+    val safeTopY = if (topY.isFinite()) topY else 0f
+    val safeCanvasH = if (canvasH.isFinite() && canvasH > 0f) canvasH else safeTopY + safeH + 32f
+    val guardFloor = (metricsGuard?.bottom?.takeIf { it.isFinite() } ?: safeTopY) + 8f * safeDensity
 
-/** Maps belt speed (mph) to ribbon stroke width in dp (`3.5 dp` at `<=2 mph` -> `11.5 dp` at `>=10 mph`). */
-internal fun trailSpeedWaveWidthDp(speedMph: Double): Float {
-    val norm = minimapSpeedNorm(speedMph)
+    val pillLeft = (16f * safeDensity).coerceIn(8f, max(8f, safeMapW - 6f - safeW))
+    val pillTop = (safeCanvasH - 16f * safeDensity - safeH).coerceAtLeast(max(safeTopY, guardFloor))
+    val pillRight = pillLeft + safeW
+    val pillBottom = pillTop + safeH
+
+    val safeAnchorX = if (anchorX.isFinite()) anchorX else pillLeft
+    val safeAnchorY = if (anchorY.isFinite()) anchorY else pillTop
+    val outerR = if (headOuterRadiusPx.isFinite() && headOuterRadiusPx >= 0f) headOuterRadiusPx else 16f * safeDensity
+
+    // Suppress tether whenever the trail head is inside or within 18 dp of the card rect.
+    val nearDx = max(0f, max(pillLeft - safeAnchorX, safeAnchorX - pillRight))
+    val nearDy = max(0f, max(pillTop - safeAnchorY, safeAnchorY - pillBottom))
+    if (hypot(nearDx.toDouble(), nearDy.toDouble()).toFloat() <= 18f * safeDensity) {
+        return AnchoredTrailCalloutLayout(
+            pillLeft = pillLeft,
+            pillTop = pillTop,
+            drawTether = false,
+            tetherStartX = pillRight,
+            tetherStartY = pillTop + safeH * 0.38f,
+            tetherElbowX = null,
+            tetherElbowY = null,
+            tetherEndX = safeAnchorX,
+            tetherEndY = safeAnchorY,
+        )
+    }
+
+    val startX: Float
+    val startY: Float
+    val elbowX: Float?
+    val elbowY: Float?
+    val fromX: Float
+    val fromY: Float
+
+    if (safeAnchorX > pillRight + 16f * safeDensity) {
+        startX = pillRight
+        startY = pillTop + safeH * 0.38f
+        val ex = pillRight + min(24f * safeDensity, (safeAnchorX - pillRight) * 0.35f)
+        elbowX = ex
+        elbowY = startY
+        fromX = ex
+        fromY = startY
+    } else {
+        val inset = min(14f * safeDensity, safeW * 0.5f)
+        startX = safeAnchorX.coerceIn(pillLeft + inset, max(pillLeft + inset, pillRight - inset))
+        startY = pillTop
+        elbowX = null
+        elbowY = null
+        fromX = startX
+        fromY = startY
+    }
+
+    val vx = safeAnchorX - fromX
+    val vy = safeAnchorY - fromY
+    val dist = hypot(vx.toDouble(), vy.toDouble()).toFloat()
+    if (!dist.isFinite() || dist <= outerR + 1e-3f) {
+        return AnchoredTrailCalloutLayout(
+            pillLeft = pillLeft,
+            pillTop = pillTop,
+            drawTether = false,
+            tetherStartX = startX,
+            tetherStartY = startY,
+            tetherElbowX = elbowX,
+            tetherElbowY = elbowY,
+            tetherEndX = safeAnchorX,
+            tetherEndY = safeAnchorY,
+        )
+    }
+
+    val endX = safeAnchorX - (vx / dist) * outerR
+    val endY = safeAnchorY - (vy / dist) * outerR
+    return AnchoredTrailCalloutLayout(
+        pillLeft = pillLeft,
+        pillTop = pillTop,
+        drawTether = true,
+        tetherStartX = startX,
+        tetherStartY = startY,
+        tetherElbowX = elbowX,
+        tetherElbowY = elbowY,
+        tetherEndX = endX,
+        tetherEndY = endY,
+    )
+}
+
+internal const val SPEED_WAVE_MIN_WIDTH_DP = 3.0f
+internal const val SPEED_WAVE_MAX_WIDTH_DP = 13.0f
+
+/**
+ * Maps belt speed (mph) to 2D ribbon stroke width in dp (`3.0 dp`..`13.0 dp`).
+ * Blends 45% absolute speed (`2.0..9.5 mph`) with 55% route-relative speed whenever the route
+ * spans `>= 0.6 mph`, so moderate hill workouts (e.g. `3.0 -> 5.0 mph`) still show crisp contrast
+ * while constant-speed routes remain cleanly uniform.
+ */
+internal fun trailSpeedWaveWidthDp(
+    speedMph: Double,
+    routeMinSpeedMph: Double = Double.NaN,
+    routeMaxSpeedMph: Double = Double.NaN,
+): Float {
+    val safeSpeed = if (speedMph.isFinite()) speedMph else 0.0
+    val absNorm = ((safeSpeed - 2.0) / (9.5 - 2.0)).coerceIn(0.0, 1.0).toFloat()
+    val hasRange = routeMinSpeedMph.isFinite() && routeMaxSpeedMph.isFinite() &&
+        (routeMaxSpeedMph - routeMinSpeedMph) >= 0.6
+    val norm = if (hasRange) {
+        val relNorm = ((safeSpeed - routeMinSpeedMph) / (routeMaxSpeedMph - routeMinSpeedMph))
+            .coerceIn(0.0, 1.0).toFloat()
+        0.45f * absNorm + 0.55f * relNorm
+    } else {
+        absNorm
+    }
     return SPEED_WAVE_MIN_WIDTH_DP + (SPEED_WAVE_MAX_WIDTH_DP - SPEED_WAVE_MIN_WIDTH_DP) * norm
 }
 
 /**
- * Builds normal-extruded left/right ribbon edge points for the `SPEED_WAVE` center trail preset.
- * Reuses [minimapSpeedNorm] + Gaussian smoothing over visible samples so speed transitions swell
- * smoothly, and guards degenerate zero-length tangents / non-finite coordinates against NaN.
+ * Builds normal-extruded left/right ribbon edge points for the 2D `SPEED_WAVE` center trail preset.
+ * Computes route-wide speed min/max for blended contrast, smooths half-widths with time-domain
+ * Gaussian weights (`sigmaSec = min(14.0, max(3.0, route.total * 0.025))`), gently clamps sharp
+ * switchback normal turns (`dot < 0.6`) to prevent bow-tie self-intersection, and guards degenerate
+ * zero-length tangents / non-finite coordinates against NaN.
  */
 internal fun buildSpeedWaveTrailRibbon(
     samplePos: List<Double>,
@@ -316,6 +461,20 @@ internal fun buildSpeedWaveTrailRibbon(
 ): List<SpeedWaveRibbonPoint> {
     if (samplePos.size < 2 || !density.isFinite() || density <= 0f) return emptyList()
     val n = samplePos.size
+    var routeMinSpeed = Double.POSITIVE_INFINITY
+    var routeMaxSpeed = Double.NEGATIVE_INFINITY
+    for (idx in 0 until route.count) {
+        val spd = route.speedIdx(idx)
+        if (spd.isFinite()) {
+            if (spd < routeMinSpeed) routeMinSpeed = spd
+            if (spd > routeMaxSpeed) routeMaxSpeed = spd
+        }
+    }
+    if (!routeMinSpeed.isFinite() || !routeMaxSpeed.isFinite()) {
+        routeMinSpeed = Double.NaN
+        routeMaxSpeed = Double.NaN
+    }
+
     val xs = FloatArray(n)
     val ys = FloatArray(n)
     val rawHalfW = FloatArray(n)
@@ -327,30 +486,41 @@ internal fun buildSpeedWaveTrailRibbon(
         xs[i] = x
         ys[i] = y
         val speed = route.speedIdx(route.idxAt(p))
-        rawHalfW[i] = trailSpeedWaveWidthDp(speed) * density * 0.5f
+        rawHalfW[i] = trailSpeedWaveWidthDp(speed, routeMinSpeed, routeMaxSpeed) * density * 0.5f
     }
 
-    // Gaussian smoothing over visible sample indices (radius = 4, sigma = 1.8) for organic swells.
-    val radius = 4
-    val sigma = 1.8
-    val weights = FloatArray(radius * 2 + 1) { k ->
-        val d = (k - radius).toDouble()
-        exp(-(d * d) / (2.0 * sigma * sigma)).toFloat()
-    }
+    // Time-domain Gaussian smoothing over samplePos[j] - samplePos[i] for organic speed swells.
+    val sigmaSec = min(14.0, max(3.0, route.total * 0.025))
+    val invTwoSigmaSq = 1.0 / (2.0 * sigmaSec * sigmaSec)
+    val cutoffSec = sigmaSec * 3.0
     val smoothHalfW = FloatArray(n)
     for (i in 0 until n) {
-        var sum = 0f
-        var wSum = 0f
-        for (o in -radius..radius) {
-            val j = (i + o).coerceIn(0, n - 1)
-            val w = weights[o + radius]
+        val pi = samplePos[i]
+        var sum = rawHalfW[i]
+        var wSum = 1f
+        var j = i - 1
+        while (j >= 0) {
+            val dt = kotlin.math.abs(samplePos[j] - pi)
+            if (dt > cutoffSec) break
+            val w = exp(-(dt * dt) * invTwoSigmaSq).toFloat()
             sum += rawHalfW[j] * w
             wSum += w
+            j--
+        }
+        j = i + 1
+        while (j < n) {
+            val dt = kotlin.math.abs(samplePos[j] - pi)
+            if (dt > cutoffSec) break
+            val w = exp(-(dt * dt) * invTwoSigmaSq).toFloat()
+            sum += rawHalfW[j] * w
+            wSum += w
+            j++
         }
         smoothHalfW[i] = if (wSum > 0f) sum / wSum else rawHalfW[i]
     }
 
-    val out = ArrayList<SpeedWaveRibbonPoint>(n)
+    val nxArr = FloatArray(n)
+    val nyArr = FloatArray(n)
     var lastNx = 1f
     var lastNy = 0f
     for (i in 0 until n) {
@@ -369,18 +539,31 @@ internal fun buildSpeedWaveTrailRibbon(
             dy = ys[i + 1] - ys[i]
             len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
         }
-        val nx: Float
-        val ny: Float
         if (len >= 1e-4f && len.isFinite()) {
-            nx = -dy / len
-            ny = dx / len
-            lastNx = nx
-            lastNy = ny
-        } else {
-            nx = lastNx
-            ny = lastNy
+            lastNx = -dy / len
+            lastNy = dx / len
         }
-        val hw = smoothHalfW[i]
+        nxArr[i] = lastNx
+        nyArr[i] = lastNy
+    }
+
+    val out = ArrayList<SpeedWaveRibbonPoint>(n)
+    for (i in 0 until n) {
+        val nx = nxArr[i]
+        val ny = nyArr[i]
+        var minDot = 1f
+        if (i > 0) {
+            minDot = min(minDot, nx * nxArr[i - 1] + ny * nyArr[i - 1])
+        }
+        if (i + 1 < n) {
+            minDot = min(minDot, nx * nxArr[i + 1] + ny * nyArr[i + 1])
+        }
+        val turnFactor = if (minDot < 0.6f) {
+            ((minDot + 0.4f) / 1.0f).coerceIn(0.35f, 1.0f)
+        } else {
+            1f
+        }
+        val hw = smoothHalfW[i] * turnFactor
         val x = xs[i]
         val y = ys[i]
         out.add(

@@ -29,7 +29,7 @@ class ServerPreferences internal constructor(
         private val KEY_MICROPHONE_PERMISSION_REQUESTED =
             booleanPreferencesKey("microphone_permission_requested")
         private val KEY_BACKGROUND = stringPreferencesKey("background_image")
-        private val KEY_TRAIL_THICKNESS = stringPreferencesKey("trail_thickness")
+        private val KEY_TRAIL_THICKNESS = stringPreferencesKey("trail_thickness_v2")
         private val KEY_GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         private val KEY_GEMINI_LIVE_MODEL = stringPreferencesKey("gemini_live_model")
         private val KEY_GEMINI_CHAT_MODEL = stringPreferencesKey("gemini_chat_model")

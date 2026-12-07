@@ -1,6 +1,7 @@
 package com.precor.treadmill.ui.screens.running
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.precor.treadmill.data.preferences.ServerPreferences
 import kotlinx.coroutines.CoroutineScope
@@ -270,8 +271,10 @@ class RidgelineScrollTest {
 
     @Test
     fun `trail thickness presets parse, persist in ServerPreferences, and speed wave ribbon extrudes safely`() = runBlocking {
-        assertEquals(TrailThicknessPreset.THIN, TrailThicknessPreset.fromKey(null))
-        assertEquals(TrailThicknessPreset.THIN, TrailThicknessPreset.fromKey("unknown"))
+        assertEquals(TrailThicknessPreset.SPEED_WAVE, TrailThicknessPreset.DEFAULT)
+        assertEquals(TrailThicknessPreset.SPEED_WAVE, TrailThicknessPreset.fromKey(null))
+        assertEquals(TrailThicknessPreset.SPEED_WAVE, TrailThicknessPreset.fromKey("unknown"))
+        assertEquals(TrailThicknessPreset.THIN, TrailThicknessPreset.fromKey("thin"))
         assertEquals(TrailThicknessPreset.MEDIUM, TrailThicknessPreset.fromKey("medium"))
         assertEquals(TrailThicknessPreset.BOLD, TrailThicknessPreset.fromKey("BOLD"))
         assertEquals(TrailThicknessPreset.EXTRA_BOLD, TrailThicknessPreset.fromKey("xl"))
@@ -284,22 +287,34 @@ class RidgelineScrollTest {
                 File(tempDir, "prefs.preferences_pb")
             }
             val prefs = ServerPreferences(store)
-            assertEquals(TrailThicknessPreset.THIN.key, prefs.trailThickness.first())
-            prefs.setTrailThickness(TrailThicknessPreset.SPEED_WAVE.key)
             assertEquals(TrailThicknessPreset.SPEED_WAVE.key, prefs.trailThickness.first())
-            prefs.setTrailThickness("invalid-key")
+            prefs.setTrailThickness(TrailThicknessPreset.THIN.key)
             assertEquals(TrailThicknessPreset.THIN.key, prefs.trailThickness.first())
+            prefs.setTrailThickness("invalid-key")
+            assertEquals(TrailThicknessPreset.SPEED_WAVE.key, prefs.trailThickness.first())
         } finally {
             scope.cancel()
             tempDir.deleteRecursively()
         }
 
-        // Speed wave width mapping: 3.5 dp at <= 2 mph -> 11.5 dp at >= 10 mph
-        assertEquals(3.5f, trailSpeedWaveWidthDp(1.0), 1e-3f)
-        assertEquals(3.5f, trailSpeedWaveWidthDp(2.0), 1e-3f)
-        assertEquals(7.5f, trailSpeedWaveWidthDp(6.0), 1e-3f)
-        assertEquals(11.5f, trailSpeedWaveWidthDp(10.0), 1e-3f)
-        assertEquals(11.5f, trailSpeedWaveWidthDp(12.0), 1e-3f)
+        val prefsSrc = File("src/main/java/com/precor/treadmill/data/preferences/ServerPreferences.kt").readText()
+        assertTrue("ServerPreferences must migrate key to trail_thickness_v2", prefsSrc.contains("\"trail_thickness_v2\""))
+
+        // Absolute speed wave width mapping: 3.0 dp at <= 2 mph -> 13.0 dp at >= 9.5 mph
+        assertEquals(3.0f, trailSpeedWaveWidthDp(1.0), 1e-3f)
+        assertEquals(3.0f, trailSpeedWaveWidthDp(2.0), 1e-3f)
+        assertEquals(13.0f, trailSpeedWaveWidthDp(9.5), 1e-3f)
+        assertEquals(13.0f, trailSpeedWaveWidthDp(12.0), 1e-3f)
+
+        // Blended 45% abs + 55% rel contrast on a moderate 3.0 -> 5.0 mph hill workout (> 2.5x!)
+        val hillSlow = trailSpeedWaveWidthDp(3.0, routeMinSpeedMph = 3.0, routeMaxSpeedMph = 5.0)
+        val hillFast = trailSpeedWaveWidthDp(5.0, routeMinSpeedMph = 3.0, routeMaxSpeedMph = 5.0)
+        assertTrue("3.0 -> 5.0 mph hill workout must have > 2.5x width contrast (got $hillSlow -> $hillFast)", hillFast / hillSlow > 2.5f)
+
+        // Constant 4.0 mph route (range < 0.6 mph) stays cleanly uniform
+        val constA = trailSpeedWaveWidthDp(4.0, routeMinSpeedMph = 4.0, routeMaxSpeedMph = 4.0)
+        val constB = trailSpeedWaveWidthDp(4.0)
+        assertEquals(constB, constA, 1e-4f)
 
         // Ribbon extrusion with coincident points (zero-length tangent guard) produces finite widths & wider fast section
         val route = RidgelineRoute(
@@ -324,5 +339,67 @@ class RidgelineScrollTest {
             "Fast 10 mph section must be wider than slow 2 mph section",
             ribbon.last().halfWidthPx > ribbon.first().halfWidthPx * 1.5f,
         )
+    }
+
+    @Test
+    fun `placeAnchoredTrailHeadCallout stays stationary bottom-left with clean perimeter tether and exit chip aligns with timer`() {
+        assertEquals(30.dp, EXIT_CHIP_START_PAD)
+        assertEquals(HUD_OUTER_START_PAD + MAP_OVERLAY_INSET, EXIT_CHIP_START_PAD)
+
+        val density = 2f
+        val mapW = 760f
+        val canvasH = 680f
+        val topY = 60f
+        val pillW = 280f
+        val pillH = 56f
+        val metricsGuard = Rect(left = 32f, top = 32f, right = 260f, bottom = 220f)
+
+        // Rock-steady bottom-left pillLeft & pillTop across wildly varying switchback anchorX positions
+        val layoutRight = placeAnchoredTrailHeadCallout(
+            anchorX = 520f, anchorY = 260f, pillW = pillW, pillH = pillH,
+            mapW = mapW, canvasH = canvasH, topY = topY, density = density, metricsGuard = metricsGuard,
+        )
+        val layoutAbove = placeAnchoredTrailHeadCallout(
+            anchorX = 180f, anchorY = 300f, pillW = pillW, pillH = pillH,
+            mapW = mapW, canvasH = canvasH, topY = topY, density = density, metricsGuard = metricsGuard,
+        )
+        assertEquals(32f, layoutRight.pillLeft, 1e-3f)
+        assertEquals(layoutRight.pillLeft, layoutAbove.pillLeft, 1e-3f)
+        assertEquals(layoutRight.pillTop, layoutAbove.pillTop, 1e-3f)
+        assertTrue("Stationary card must sit below metricsGuard", layoutRight.pillTop >= metricsGuard.bottom + 8f * density)
+
+        // Right-side head uses horizontal elbow from card's right edge and stops at 16 dp perimeter
+        assertTrue(layoutRight.drawTether)
+        assertEquals(layoutRight.pillLeft + pillW, layoutRight.tetherStartX, 1e-3f)
+        assertNotNull("Right-side head must include horizontal elbow", layoutRight.tetherElbowX)
+        val distToRightHead = kotlin.math.hypot(
+            (layoutRight.tetherEndX - 520f).toDouble(),
+            (layoutRight.tetherEndY - 260f).toDouble(),
+        ).toFloat()
+        assertEquals(16f * density, distToRightHead, 0.5f)
+
+        // Above-card head starts from card's top edge with no elbow and stops at 16 dp perimeter
+        assertTrue(layoutAbove.drawTether)
+        assertEquals(layoutAbove.pillTop, layoutAbove.tetherStartY, 1e-3f)
+        assertNull("Head above card must connect directly without elbow", layoutAbove.tetherElbowX)
+        val distToAboveHead = kotlin.math.hypot(
+            (layoutAbove.tetherEndX - 180f).toDouble(),
+            (layoutAbove.tetherEndY - 300f).toDouble(),
+        ).toFloat()
+        assertEquals(16f * density, distToAboveHead, 0.5f)
+
+        // Overlap suppression when trail head sits inside or within 18 dp of the card
+        val overlapped = placeAnchoredTrailHeadCallout(
+            anchorX = layoutRight.pillLeft + 80f, anchorY = layoutRight.pillTop + 20f,
+            pillW = pillW, pillH = pillH, mapW = mapW, canvasH = canvasH, topY = topY, density = density,
+        )
+        assertFalse("Tether must be suppressed when head overlaps card", overlapped.drawTether)
+
+        // Small canvas clamps pillTop below metricsGuard instead of colliding with it
+        val tightGuard = placeAnchoredTrailHeadCallout(
+            anchorX = 520f, anchorY = 180f, pillW = pillW, pillH = pillH,
+            mapW = mapW, canvasH = 260f, topY = topY, density = density, metricsGuard = metricsGuard,
+        )
+        assertTrue("Tight canvas must still clear metricsGuard bottom + 8dp", tightGuard.pillTop >= metricsGuard.bottom + 8f * density)
     }
 }

@@ -552,7 +552,7 @@ fun RidgelineMap(
     inspectPosSec: Double? = null,
     isActivelyDragging: Boolean = false,
     intervalNames: List<String> = emptyList(),
-    trailThickness: TrailThicknessPreset = TrailThicknessPreset.THIN,
+    trailThickness: TrailThicknessPreset = TrailThicknessPreset.DEFAULT,
     metricsPillRect: Rect? = null,
 ) {
     // All layouts are retained by route-scoped models below, rather than an LRU that a
@@ -675,6 +675,10 @@ fun RidgelineMap(
         val minimapRibbon = remember(route) { MinimapRibbonSlot() }
         val speedWaveRibbon = remember(route) { SpeedWaveRibbonSlot() }
         val headCalloutCache = remember(route, overlayBg, measurer) { HeadCalloutCache() }
+        val tetherDashEffect = remember(density.density) {
+            PathEffect.dashPathEffect(floatArrayOf(5f * density.density, 4f * density.density))
+        }
+        val tetherPath = remember { Path() }
         // The viewport height is stable for a windowed route, so this brush and its
         // size-keyed shader are reused across marker-pulse and camera-position frames.
         val viewportLensBrush = remember {
@@ -693,6 +697,7 @@ fun RidgelineMap(
                     inspectPosSec, intervalNames, trailThickness, overlayBg, measurer, headCalloutCache,
                     metricsPillRect, preparedLabels, staticLabels, labelFrameCache,
                     steepnessPaint, minimapRibbon, speedWaveRibbon, viewportLensBrush,
+                    tetherDashEffect, tetherPath,
                 )
             }
         }
@@ -772,6 +777,8 @@ private fun DrawScope.drawRidgeline(
     minimapRibbon: MinimapRibbonSlot,
     speedWaveRibbon: SpeedWaveRibbonSlot,
     viewportLensBrush: Brush,
+    tetherDashEffect: PathEffect,
+    tetherPath: Path,
 ) {
     val W = size.width
     val H = size.height
@@ -987,46 +994,31 @@ private fun DrawScope.drawRidgeline(
                     yAt = ::screenY,
                 )
                 if (ribbon.size >= 2) {
-                    fun ribbonPoly(fromIdx: Int, toIdx: Int, inflatePx: Float = 0f): Path {
-                        val p = Path()
-                        for (i in fromIdx..toIdx) {
-                            val pt = ribbon[i]
-                            val cx = (pt.leftX + pt.rightX) * 0.5f
-                            val cy = (pt.leftY + pt.rightY) * 0.5f
-                            val scale = if (inflatePx > 0f && pt.halfWidthPx > 1e-4f) {
-                                (pt.halfWidthPx + inflatePx) / pt.halfWidthPx
-                            } else 1f
-                            val lx = cx + (pt.leftX - cx) * scale
-                            val ly = cy + (pt.leftY - cy) * scale
-                            if (i == fromIdx) p.moveTo(lx, ly) else p.lineTo(lx, ly)
-                        }
-                        for (i in toIdx downTo fromIdx) {
-                            val pt = ribbon[i]
-                            val cx = (pt.leftX + pt.rightX) * 0.5f
-                            val cy = (pt.leftY + pt.rightY) * 0.5f
-                            val scale = if (inflatePx > 0f && pt.halfWidthPx > 1e-4f) {
-                                (pt.halfWidthPx + inflatePx) / pt.halfWidthPx
-                            } else 1f
-                            val rx = cx + (pt.rightX - cx) * scale
-                            val ry = cy + (pt.rightY - cy) * scale
-                            p.lineTo(rx, ry)
-                        }
-                        p.close()
-                        return p
-                    }
                     val rLast = ribbon.lastIndex
                     val rSp = if (split < 0) rLast else split.coerceIn(0, rLast)
-                    // Soft shadow under the full variable-width speed ribbon
-                    drawPath(ribbonPoly(0, rLast, inflatePx = 1.4f * dp), fadeBrush(Color.Black), alpha = 0.36f)
+                    // Soft shadow under the full variable-width speed ribbon (zero per-frame Path alloc)
+                    drawPath(
+                        speedWaveRibbon.fillPolygon(speedWaveRibbon.shadowPath, ribbon, 0, rLast, inflatePx = 1.4f * dp),
+                        fadeBrush(Color.Black),
+                        alpha = 0.36f,
+                    )
                     if (rSp < rLast && glowPaint != null) drawIntoCanvas { canvas ->
                         canvas.nativeCanvas.drawPath(thread(rSp, last).asAndroidPath(), glowPaint)
                     }
                     // Travelled portion dim, ahead full strength
                     if (rSp >= 1) {
-                        drawPath(ribbonPoly(0, rSp), threadBrush, alpha = 0.38f)
+                        drawPath(
+                            speedWaveRibbon.fillPolygon(speedWaveRibbon.traversedPath, ribbon, 0, rSp),
+                            threadBrush,
+                            alpha = 0.38f,
+                        )
                     }
                     if (rSp < rLast) {
-                        drawPath(ribbonPoly(rSp, rLast), threadBrush, alpha = 0.95f)
+                        drawPath(
+                            speedWaveRibbon.fillPolygon(speedWaveRibbon.aheadPath, ribbon, rSp, rLast),
+                            threadBrush,
+                            alpha = 0.95f,
+                        )
                     }
                     // Smooth round caps at route start and finish
                     val startPt = ribbon.first()
@@ -1337,7 +1329,7 @@ private fun DrawScope.drawRidgeline(
             ivName = ivName,
             overlayBg = overlayBg,
             measurer = measurer,
-            maxTrailPillWidthPx = max(120f, mapW - 28f * dp),
+            maxTrailPillWidthPx = max(120f, mapW - 56f * dp),
         )
     } else {
         null
@@ -1346,61 +1338,90 @@ private fun DrawScope.drawRidgeline(
         val ip = inspectPosSec.coerceIn(0.0, route.total)
         if (ip in camLo..camHi) {
             val iPos = Offset(worldX(ip), screenY(ip))
-            drawCircle(RidgelineTheme.elev.copy(alpha = 0.24f), radius = 14f, center = iPos)
-            drawCircle(RidgelineTheme.bg, radius = 9f, center = iPos)
-            drawCircle(RidgelineTheme.elev, radius = 6.5f, center = iPos)
+            // Subtle horizontal elevation datum tick behind the live trail head reticle
+            drawLine(
+                color = RidgelineTheme.elev.copy(alpha = 0.38f),
+                start = Offset(iPos.x - 16f * dp, iPos.y),
+                end = Offset(iPos.x + 16f * dp, iPos.y),
+                strokeWidth = 1.2f * dp,
+                cap = StrokeCap.Round,
+            )
+            // Concentric amber trail head reticle
+            drawCircle(RidgelineTheme.elev.copy(alpha = 0.24f), radius = 14f * dp, center = iPos)
+            drawCircle(RidgelineTheme.bg, radius = 8.5f * dp, center = iPos)
+            drawCircle(RidgelineTheme.elev, radius = 6f * dp, center = iPos)
 
             val padX = 11f * dp
             val padY = 7f * dp
             val lineGap = 2f * dp
+            val badgeReserve = 16f * dp
             val l1 = headCallout.trailLine1
             val l2 = headCallout.trailLine2
-            val pillW = max(l1.size.width, l2.size.width).toFloat() + padX * 2f
+            val pillW = max(l1.size.width, l2.size.width).toFloat() + padX * 2f + badgeReserve
             val pillH = l1.size.height.toFloat() + l2.size.height.toFloat() + lineGap + padY * 2f
-            val placed = placeTrailHeadCallout(
+            val placed = placeAnchoredTrailHeadCallout(
                 anchorX = iPos.x,
                 anchorY = iPos.y,
                 pillW = pillW,
                 pillH = pillH,
-                centerX = centerX,
                 mapW = mapW,
+                canvasH = H,
                 topY = topY,
-                botY = botY,
+                density = dp,
                 metricsGuard = metricsPillRect,
-                gapPx = 18f * dp,
+                headOuterRadiusPx = 16f * dp,
             )
-            val edgeX = if (placed.placedRight) placed.left else placed.left + pillW
-            val edgeY = placed.top + pillH * 0.5f
-            drawLine(
-                color = RidgelineTheme.elev.copy(alpha = 0.72f),
-                start = iPos,
-                end = Offset(edgeX, edgeY),
-                strokeWidth = 1.5f * dp,
-                cap = StrokeCap.Round,
-            )
+            if (placed.drawTether) {
+                tetherPath.rewind()
+                tetherPath.moveTo(placed.tetherStartX, placed.tetherStartY)
+                if (placed.tetherElbowX != null && placed.tetherElbowY != null) {
+                    tetherPath.lineTo(placed.tetherElbowX, placed.tetherElbowY)
+                }
+                tetherPath.lineTo(placed.tetherEndX, placed.tetherEndY)
+                drawPath(
+                    path = tetherPath,
+                    color = RidgelineTheme.elev.copy(alpha = 0.58f),
+                    style = Stroke(
+                        width = 1.4f * dp,
+                        cap = StrokeCap.Round,
+                        pathEffect = tetherDashEffect,
+                    ),
+                )
+                drawCircle(
+                    color = RidgelineTheme.elev,
+                    radius = 2.5f * dp,
+                    center = Offset(placed.tetherStartX, placed.tetherStartY),
+                )
+            }
             val cornerR = 10f * dp
             drawRoundRectCompat(
-                x = placed.left,
-                y = placed.top,
+                x = placed.pillLeft,
+                y = placed.pillTop,
                 w = pillW,
                 h = pillH,
                 radius = cornerR,
                 color = Color(0xD90A0F12),
             )
             drawRoundRect(
-                color = RidgelineTheme.elev.copy(alpha = 0.65f),
-                topLeft = Offset(placed.left, placed.top),
+                color = RidgelineTheme.elev.copy(alpha = 0.72f),
+                topLeft = Offset(placed.pillLeft, placed.pillTop),
                 size = Size(pillW, pillH),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerR, cornerR),
                 style = Stroke(width = 1.2f * dp),
             )
+            // Matching concentric amber reticle badge inside the left of the stationary readout card
+            val badgeCenter = Offset(placed.pillLeft + padX + 5.5f * dp, placed.pillTop + pillH * 0.5f)
+            drawCircle(RidgelineTheme.elev.copy(alpha = 0.28f), radius = 6.5f * dp, center = badgeCenter)
+            drawCircle(RidgelineTheme.bg, radius = 4.2f * dp, center = badgeCenter)
+            drawCircle(RidgelineTheme.elev, radius = 3f * dp, center = badgeCenter)
+            val textLeft = placed.pillLeft + padX + badgeReserve
             drawText( // legible-exempt: crisp ivory/amber on dedicated dark head-callout island
                 l1,
-                topLeft = Offset(placed.left + padX, placed.top + padY),
+                topLeft = Offset(textLeft, placed.pillTop + padY),
             )
             drawText( // legible-exempt: crisp muted ivory on dedicated dark head-callout island
                 l2,
-                topLeft = Offset(placed.left + padX, placed.top + padY + l1.size.height + lineGap),
+                topLeft = Offset(textLeft, placed.pillTop + padY + l1.size.height + lineGap),
             )
         }
     }
@@ -2491,6 +2512,10 @@ private data class MeasuredHeadCallout(
  * marker pulse redraws allocate zero ribbon arrays/lists.
  */
 private class SpeedWaveRibbonSlot {
+    val shadowPath = Path()
+    val traversedPath = Path()
+    val aheadPath = Path()
+
     private var routeKey: RidgelineRoute? = null
     private var camLoBits = 0L
     private var ewBits = 0L
@@ -2501,6 +2526,44 @@ private class SpeedWaveRibbonSlot {
     private var densityBits = 0
     private var sampleCount = -1
     private var cached: List<SpeedWaveRibbonPoint> = emptyList()
+
+    fun fillPolygon(
+        target: Path,
+        ribbon: List<SpeedWaveRibbonPoint>,
+        fromIdx: Int,
+        toIdx: Int,
+        inflatePx: Float = 0f,
+    ): Path {
+        target.rewind()
+        for (i in fromIdx..toIdx) {
+            val pt = ribbon[i]
+            val cx = (pt.leftX + pt.rightX) * 0.5f
+            val cy = (pt.leftY + pt.rightY) * 0.5f
+            val scale = if (inflatePx > 0f && pt.halfWidthPx > 1e-4f) {
+                (pt.halfWidthPx + inflatePx) / pt.halfWidthPx
+            } else {
+                1f
+            }
+            val lx = cx + (pt.leftX - cx) * scale
+            val ly = cy + (pt.leftY - cy) * scale
+            if (i == fromIdx) target.moveTo(lx, ly) else target.lineTo(lx, ly)
+        }
+        for (i in toIdx downTo fromIdx) {
+            val pt = ribbon[i]
+            val cx = (pt.leftX + pt.rightX) * 0.5f
+            val cy = (pt.leftY + pt.rightY) * 0.5f
+            val scale = if (inflatePx > 0f && pt.halfWidthPx > 1e-4f) {
+                (pt.halfWidthPx + inflatePx) / pt.halfWidthPx
+            } else {
+                1f
+            }
+            val rx = cx + (pt.rightX - cx) * scale
+            val ry = cy + (pt.rightY - cy) * scale
+            target.lineTo(rx, ry)
+        }
+        target.close()
+        return target
+    }
 
     fun get(
         route: RidgelineRoute,

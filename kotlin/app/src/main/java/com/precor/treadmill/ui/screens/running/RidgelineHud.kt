@@ -116,6 +116,10 @@ private const val SYNC_TAG = "RidgelineSync"
 // area and scrims live only under the information (trail band, minimap strip).
 const val SEE_THROUGH_MAP = true
 
+internal val HUD_OUTER_START_PAD = 14.dp
+internal val MAP_OVERLAY_INSET = 16.dp
+internal val EXIT_CHIP_START_PAD = HUD_OUTER_START_PAD + MAP_OVERLAY_INSET // 30.dp
+
 /**
  * Pure visibility predicate for the top-LHS `← Home` chip in [RidgelineHud]:
  * persistently visible when stopped or paused, and revealed during a running workout
@@ -305,7 +309,7 @@ fun RidgelineHud(
     val hasRealIntervals = intervals.isNotEmpty()
     val serverPreferences: ServerPreferences = koinInject()
     val trailThicknessKey by serverPreferences.trailThickness.collectAsState(
-        initial = TrailThicknessPreset.THIN.key,
+        initial = TrailThicknessPreset.DEFAULT.key,
     )
     val trailThickness = remember(trailThicknessKey) {
         TrailThicknessPreset.fromKey(trailThicknessKey)
@@ -374,7 +378,7 @@ fun RidgelineHud(
                         }
                     }
                 }
-                .padding(start = 16.dp, top = 6.dp),
+                .padding(start = EXIT_CHIP_START_PAD, top = 6.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             AnimatedExitChip(visible = exitVisible, onClick = onExitToHome)
@@ -385,7 +389,7 @@ fun RidgelineHud(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 14.dp, top = 0.dp, bottom = 8.dp),
+                .padding(start = HUD_OUTER_START_PAD, end = 14.dp, top = 0.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // --- MAP (glass panel normally; bare photo behind it in the
@@ -511,7 +515,7 @@ fun RidgelineHud(
                 // Measured on-screen bounds (px, in map-canvas coords) of the metrics
                 // pill, fed to the map so grade chips never collide with it.
                 var metricsRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-                val pad = with(density) { 16.dp.toPx() }
+                val pad = with(density) { MAP_OVERLAY_INSET.toPx() }
 
                 val inspectSemanticsDesc = scrollState.inspectPosSec?.takeIf { hasRealIntervals && route.total > 0.0 }?.let { pos ->
                     val clamped = pos.coerceIn(0.0, route.total)
@@ -550,7 +554,7 @@ fun RidgelineHud(
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(16.dp)
+                        .padding(MAP_OVERLAY_INSET)
                         .width(IntrinsicSize.Max)
                         .onSizeChanged { sz ->
                             metricsRect = androidx.compose.ui.geometry.Rect(

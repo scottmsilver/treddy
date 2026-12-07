@@ -248,6 +248,7 @@ class GeminiDirectClient(
             - resume_program()
             - skip_interval()
             - extend_interval(seconds: number)
+            - get_workout()
             - close_mic()
             Return a JSON array of objects with "name" and "args" fields. Return [] if no functions are intended.$excludeClause
 

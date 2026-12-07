@@ -1059,5 +1059,86 @@ class DirectGeminiCoachTest {
         assertTrue(emptyRes.succeeded)
         assertEquals("No workout program is currently running or loaded.", emptyRes.message)
         assertEquals("Should fall back to api.getProgram() when live provider is null", 1, apiGetProgramCalls)
+
+        // Dense GPX running in middle slice surfaces BOTH currentInterval and currentInterval + 1
+        val midRunOverview = formatProgramOverview(
+            program = com.precor.treadmill.data.remote.models.Program(name = "Big GPX", intervals = gpxIntervals),
+            running = true,
+            paused = false,
+            currentInterval = 17, // Seg 18 (index 17) inside omitted slice [13..28)
+            intervalElapsed = 20.0,
+            totalElapsed = 1040.0,
+            maxInlineIntervals = 20,
+        )
+        assertTrue("Dense running GPX must include current interval in middle slice: $midRunOverview", "18/35 Seg 18" in midRunOverview && "[CURRENT]" in midRunOverview)
+        assertTrue("Dense running GPX must include next interval in middle slice: $midRunOverview", "19/35 Seg 19" in midRunOverview)
+
+        // Non-finite (NaN / Inf) duration, speed, incline must never throw in formatProgramOverview
+        val nanProg = com.precor.treadmill.data.remote.models.Program(
+            name = "NonFinite Safe",
+            intervals = listOf(
+                com.precor.treadmill.data.remote.models.Interval("Bad", Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY),
+                com.precor.treadmill.data.remote.models.Interval("Good", 120.0, 4.0, 2.0),
+            ),
+        )
+        val nanOverview = formatProgramOverview(nanProg, running = true, intervalElapsed = Double.NaN, totalElapsed = Double.POSITIVE_INFINITY)
+        assertTrue("NaN-safe overview must still format valid peak speed: $nanOverview", "Top speed: 4.0 mph in \"Good\"" in nanOverview)
+        assertFalse("Overview must not contain NaN/Infinity", "NaN" in nanOverview || "Infinity" in nanOverview)
+
+        // REST failure when live == null must return succeeded = false (never fake 'No workout program')
+        val failingApi = java.lang.reflect.Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getProgram" -> throw java.io.IOException("connection refused")
+                else -> error("Unexpected API call: ${method.name}")
+            }
+        } as TreadmillApi
+        val failingExecutor = TreadmillToolExecutor(api = failingApi, liveProgramProvider = { null })
+        val errRes = failingExecutor.executeTyped("get_workout", emptyMap())
+        assertFalse("REST error with null live state must return succeeded = false", errRes.succeeded)
+        assertTrue("Error message expected: ${errRes.message}", errRes.message.startsWith("Error executing get_workout"))
+
+        // CancellationException in api.getProgram() must propagate (never swallowed)
+        val cancellingApi = java.lang.reflect.Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getProgram" -> throw kotlinx.coroutines.CancellationException("cancelled")
+                else -> error("Unexpected API call: ${method.name}")
+            }
+        } as TreadmillApi
+        val cancellingExecutor = TreadmillToolExecutor(api = cancellingApi, liveProgramProvider = { null })
+        var cancelledPropagated = false
+        try {
+            cancellingExecutor.executeTyped("get_workout", emptyMap())
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            cancelledPropagated = true
+        }
+        assertTrue("CancellationException must propagate from handleGetWorkout", cancelledPropagated)
+
+        // DirectGeminiCoach.TOOL_DECLARATIONS and GeminiDirectClient.extractIntent include get_workout
+        assertTrue(
+            "DirectGeminiCoach.TOOL_DECLARATIONS must declare get_workout",
+            DirectGeminiCoach.TOOL_DECLARATIONS.toString().contains("\"get_workout\""),
+        )
+        var capturedExtractPrompt = ""
+        geminiServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                capturedExtractPrompt = request.body.readUtf8()
+                return MockResponse().setResponseCode(200).setBody(
+                    """{"candidates":[{"content":{"parts":[{"text":"[{\"name\":\"get_workout\",\"args\":{}}]"}]}}]}""",
+                )
+            }
+        }
+        val extracted = geminiClient.extractIntent(
+            apiKey = "AIzaSyTestKey1234567890",
+            model = "gemini-2.5-flash",
+            narration = "Let me check your full workout schedule.",
+        )
+        assertTrue("extractIntent prompt must list get_workout()", "get_workout()" in capturedExtractPrompt)
+        assertEquals(listOf("get_workout"), extracted.map { it.name })
     }
 }

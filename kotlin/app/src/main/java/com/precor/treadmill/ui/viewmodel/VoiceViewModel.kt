@@ -381,10 +381,15 @@ class VoiceViewModel(
         currentStateContext = parts.joinToString("\n")
 
         val programSignature = activeProg?.let { p ->
-            val first = p.intervals.first()
-            val last = p.intervals.last()
-            val totalSec = p.intervals.sumOf { it.duration }.roundToInt()
-            "${p.name}|${p.intervals.size}|$totalSec|${first.speed}/${first.incline}|${last.speed}/${last.incline}"
+            val sb = StringBuilder()
+            sb.append(p.name).append('|').append(p.intervals.size)
+            for (iv in p.intervals) {
+                val dur = iv.duration.takeIf { it.isFinite() }?.roundToInt() ?: 0
+                val spd = ((iv.speed.takeIf { it.isFinite() } ?: 0.0) * 10.0).roundToInt()
+                val inc = ((iv.incline.takeIf { it.isFinite() } ?: 0.0) * 10.0).roundToInt()
+                sb.append('|').append(iv.name).append(':').append(dur).append(':').append(spd).append(':').append(inc)
+            }
+            sb.toString()
         }
 
         // Push mid-session updates ONLY on discrete state changes (speed, incline, interval,

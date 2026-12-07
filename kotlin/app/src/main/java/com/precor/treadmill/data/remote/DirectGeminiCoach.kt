@@ -45,6 +45,7 @@ class DirectGeminiCoach(
             - pause_program() / resume_program(): pause or resume active program
             - skip_interval() / extend_interval(seconds): skip or adjust current interval
             - load_workout(id, start): load a saved or recent workout by id or name
+            - get_workout(): read-only inspection of the full loaded/running workout (total duration, distance, climb, top speed, max incline, and interval schedule)
             - close_mic(): end an active voice session and close the microphone
             Always confirm briefly what you did.
         """.trimIndent()
@@ -69,6 +70,7 @@ class DirectGeminiCoach(
                     add(toolDecl("skip_interval", "Skip to the next interval in the program", emptyMap(), emptyList()))
                     add(toolDecl("extend_interval", "Add or subtract seconds from the current interval", mapOf("seconds" to ("NUMBER" to "Seconds to add or subtract")), listOf("seconds")))
                     add(toolDecl("close_mic", "End the active voice session and close the microphone when the user says 'close the mic', 'stop listening', 'mute', 'that's all', 'go to sleep', or 'we're done'", emptyMap(), emptyList()))
+                    add(toolDecl("get_workout", "Inspect the full loaded or running workout program (duration, planned distance/climb, top speed, max incline, and interval schedule). Read-only.", emptyMap(), emptyList()))
                     add(
                         toolDecl(
                             "load_workout",

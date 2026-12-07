@@ -30,7 +30,7 @@ lessac/Blizzard ancestry):
   - Piper voices (rhasspy/piper-voices, full MODEL_CARD & Training lineage audited):
       * en_GB-vctk-medium (CSTR VCTK 0.92, https://datashare.ed.ac.uk/handle/10283/3443;
         base hifi_tts_92 / Cori Samuel): CC BY 4.0
-      * en_GB-aru-medium (Univ. of Liverpool ARU Speech Corpus; base hifi_tts_92): CC BY 4.0
+      * en_GB-aru-medium (Univ. of Liverpool ARU Speech Corpus; base hifi_tts_92): CC BY 3.0
       * en_GB-alba-medium (https://datashare.ed.ac.uk/handle/10283/3270;
         base hifi_tts_92 / Cori Samuel): CC BY 4.0
       * en_GB-cori-medium (NVIDIA Hi-Fi Multi-Speaker English TTS Dataset,

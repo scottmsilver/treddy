@@ -454,7 +454,9 @@ internal class System1UtteranceEngine(
         // Only run cooperative one-shot recovery when streaming STT returned empty, OR a quiet
         // 1-2 word opener (active RMS < 0.03), OR an unresolved clipped post-wake fragment.
         val wordCount = if (transcript.isEmpty()) 0 else transcript.split(Regex("\\s+")).size
-        val isQuietShortTranscript = wordCount in 1..2 &&
+        val isQuietShortTranscript = inPostWake &&
+            wordCount in 1..2 &&
+            !System1DecisionEngine.isNegatedCommand(transcript) &&
             computeActiveSpeechRmsFromPcm16(buffered) < QUIET_SPEECH_RECOVERY_RMS
         val shouldAttemptOneShotRecovery = buffered.isNotEmpty() &&
             !alreadyResolvedLocally &&

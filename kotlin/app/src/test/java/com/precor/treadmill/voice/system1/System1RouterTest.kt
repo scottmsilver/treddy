@@ -874,6 +874,71 @@ class System1RouterTest {
         assertEquals(1, oneShotCalls)
         assertTrue(res.recoveredByOneShot)
         assertEquals("you there", res.transcript)
+
+        // 5. Negated 2-word command ("don't stop") at low RMS MUST NOT trigger quiet one-shot recovery
+        var negatedOneShotCalls = 0
+        val negVadQueue = ArrayDeque<List<VadEvent>>()
+        val negStt = object : StreamingSttEngine {
+            override val isAvailable = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = "don't stop"
+            override fun finishUtterance(): String = "don't stop"
+            override fun transcribeOneShot(chunks: List<ByteArray>, isCancelled: () -> Boolean): String {
+                negatedOneShotCalls++
+                return "stop the treadmill"
+            }
+            override fun reset() {}
+            override fun close() {}
+        }
+        val negRouter = object : System1IntentClassifier {
+            override val isAvailable = true
+            override val config = System1VocabConfig(vocab = emptyMap(), labels = System1Intent.ORDERED)
+            override fun classify(transcript: String, context: System1Context) =
+                System1Prediction(System1Intent.STOP, 0.95f, 0.02f)
+            override fun close() {}
+        }
+        val negEngine = System1UtteranceEngine(
+            vadProcess = { _, _ -> negVadQueue.removeFirst() },
+            vadReset = {},
+            stt = negStt,
+            router = negRouter,
+        )
+        negEngine.beginPostWakeCapture(nowMs = 2_000L, preRollChunks = listOf(quietPcm))
+        negVadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        negEngine.onPcmChunk(quietPcm, quietPcm.size, 2_300L, true, false, false, true)
+        negVadQueue.addLast(listOf(VadEvent.SPEECH_END))
+        val negRes = negEngine.onPcmChunk(quietPcm, quietPcm.size, 2_428L, true, false, false, true)!!
+        assertEquals("Negated command must never invoke quiet one-shot recovery", 0, negatedOneShotCalls)
+        assertFalse(negRes.recoveredByOneShot)
+        assertEquals(System1Decision.EscalateToSystem2("negated_command"), negRes.decision)
+
+        // 6. Hands-free (inPostWake == false) quiet 1-2 word transcript MUST NOT invoke quiet one-shot recovery
+        var hfOneShotCalls = 0
+        val hfVadQueue = ArrayDeque<List<VadEvent>>()
+        val hfStt = object : StreamingSttEngine {
+            override val isAvailable = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = "you"
+            override fun finishUtterance(): String = "you"
+            override fun transcribeOneShot(chunks: List<ByteArray>, isCancelled: () -> Boolean): String {
+                hfOneShotCalls++
+                return "you there"
+            }
+            override fun reset() {}
+            override fun close() {}
+        }
+        val hfEngine = System1UtteranceEngine(
+            vadProcess = { _, _ -> hfVadQueue.removeFirst() },
+            vadReset = {},
+            stt = hfStt,
+            router = fakeRouter,
+        )
+        hfVadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        hfEngine.onPcmChunk(quietPcm, quietPcm.size, 3_000L, true, false, false, true)
+        hfVadQueue.addLast(listOf(VadEvent.SPEECH_END))
+        val hfRes = hfEngine.onPcmChunk(quietPcm, quietPcm.size, 3_128L, true, false, false, true)!!
+        assertEquals("Hands-free mode must not invoke quiet one-shot recovery", 0, hfOneShotCalls)
+        assertFalse(hfRes.recoveredByOneShot)
     }
 
     @Test

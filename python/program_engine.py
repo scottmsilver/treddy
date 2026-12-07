@@ -9,6 +9,7 @@ program execution with timed speed/incline changes.
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -656,8 +657,20 @@ async def generate_program(prompt, api_key=None):
     return program
 
 
+def _safe_nonneg_float(value) -> float:
+    if value is None:
+        return 0.0
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(num) or num <= 0.0:
+        return 0.0
+    return num
+
+
 def _fmt_overview_time(seconds: float) -> str:
-    total = max(0, int(round(seconds)))
+    total = max(0, int(round(_safe_nonneg_float(seconds))))
     hrs, rem = divmod(total, 3600)
     mins, secs = divmod(rem, 60)
     return f"{hrs}:{mins:02d}:{secs:02d}" if hrs > 0 else f"{mins}:{secs:02d}"
@@ -683,51 +696,64 @@ def format_program_overview(
     planned_miles = 0.0
     planned_climb_ft = 0.0
     top_speed_iv = intervals[0]
+    top_speed_val = _safe_nonneg_float(top_speed_iv.get("speed"))
     max_incline_iv = intervals[0]
+    max_incline_val = _safe_nonneg_float(max_incline_iv.get("incline"))
     starts: list[float] = []
 
     for iv in intervals:
         starts.append(total_duration)
-        dur = max(0.0, float(iv.get("duration", 0.0)))
-        spd = max(0.0, float(iv.get("speed", 0.0)))
-        inc = max(0.0, float(iv.get("incline", 0.0)))
+        dur = _safe_nonneg_float(iv.get("duration"))
+        spd = _safe_nonneg_float(iv.get("speed"))
+        inc = _safe_nonneg_float(iv.get("incline"))
         total_duration += dur
         seg_miles = (dur / 3600.0) * spd
         planned_miles += seg_miles
         planned_climb_ft += seg_miles * (inc / 100.0) * 5280.0
-        if float(iv.get("speed", 0.0)) > float(top_speed_iv.get("speed", 0.0)):
+        if spd > top_speed_val:
             top_speed_iv = iv
-        if float(iv.get("incline", 0.0)) > float(max_incline_iv.get("incline", 0.0)):
+            top_speed_val = spd
+        if inc > max_incline_val:
             max_incline_iv = iv
+            max_incline_val = inc
 
     n = len(intervals)
     unit = "interval" if n == 1 else "intervals"
+    top_speed_name = top_speed_iv.get("name") or "Interval"
+    max_incline_name = max_incline_iv.get("name") or "Interval"
     lines = [
         f"'{prog_name}': {n} {unit}, {_fmt_overview_time(total_duration)}, "
-        f"{planned_miles:.2f} mi, {round(planned_climb_ft):,} ft climb | "
-        f"Top speed: {float(top_speed_iv.get('speed', 0.0)):.1f} mph in \"{top_speed_iv.get('name', 'Interval')}\" | "
-        f"Max incline: {float(max_incline_iv.get('incline', 0.0)):.1f}% in \"{max_incline_iv.get('name', 'Interval')}\""
+        f"{planned_miles:.2f} mi, {round(_safe_nonneg_float(planned_climb_ft)):,} ft climb | "
+        f"Top speed: {top_speed_val:.1f} mph in \"{top_speed_name}\" | "
+        f"Max incline: {max_incline_val:.1f}% in \"{max_incline_name}\""
     ]
 
-    clamped_idx = max(0, min(int(current_interval), n - 1))
-    if running:
+    try:
+        raw_cur = int(current_interval)
+    except (TypeError, ValueError):
+        raw_cur = 0
+    clamped_idx = max(0, min(raw_cur, n - 1))
+    is_active = bool(running or paused)
+    if is_active:
         cur = intervals[clamped_idx]
+        cur_name = cur.get("name") or f"Interval {clamped_idx + 1}"
         state_label = "PAUSED" if paused else "RUNNING"
         lines.append(
-            f"Status: {state_label} — interval {clamped_idx + 1}/{n} \"{cur.get('name', f'Interval {clamped_idx + 1}')}\" "
-            f"({_fmt_overview_time(interval_elapsed)} / {_fmt_overview_time(float(cur.get('duration', 0.0)))}), "
+            f"Status: {state_label} — interval {clamped_idx + 1}/{n} \"{cur_name}\" "
+            f"({_fmt_overview_time(interval_elapsed)} / {_fmt_overview_time(_safe_nonneg_float(cur.get('duration')))}), "
             f"total {_fmt_overview_time(total_elapsed)} / {_fmt_overview_time(total_duration)}"
         )
 
     def _row(idx: int) -> str:
         iv = intervals[idx]
         start = starts[idx]
-        end = start + max(0.0, float(iv.get("duration", 0.0)))
-        marker = " [CURRENT]" if (running and idx == clamped_idx) else ""
+        end = start + _safe_nonneg_float(iv.get("duration"))
+        iv_name = iv.get("name") or f"Interval {idx + 1}"
+        marker = " [CURRENT]" if (is_active and idx == clamped_idx) else ""
         return (
-            f"{idx + 1}/{n} {iv.get('name', f'Interval {idx + 1}')} "
+            f"{idx + 1}/{n} {iv_name} "
             f"{_fmt_overview_time(start)}-{_fmt_overview_time(end)}: "
-            f"{float(iv.get('speed', 0.0)):.1f} mph @ {float(iv.get('incline', 0.0)):.1f}%{marker}"
+            f"{_safe_nonneg_float(iv.get('speed')):.1f} mph @ {_safe_nonneg_float(iv.get('incline')):.1f}%{marker}"
         )
 
     cap = max(4, int(max_inline_intervals))
@@ -737,15 +763,38 @@ def format_program_overview(
     else:
         head = (cap * 2) // 3
         tail = max(2, cap - head)
+        tail_start = n - tail
+        peak_note = (
+            f"peak speed {top_speed_val:.1f} mph in \"{top_speed_name}\", "
+            f"peak incline {max_incline_val:.1f}% in \"{max_incline_name}\""
+        )
         for i in range(head):
             lines.append(_row(i))
-        omitted = n - head - tail
-        lines.append(
-            f"... ({omitted} more intervals omitted; peak speed {float(top_speed_iv.get('speed', 0.0)):.1f} mph "
-            f"in \"{top_speed_iv.get('name', 'Interval')}\", peak incline {float(max_incline_iv.get('incline', 0.0)):.1f}% "
-            f"in \"{max_incline_iv.get('name', 'Interval')}\") ..."
-        )
-        for i in range(n - tail, n):
+
+        middle_focus: list[int] = []
+        if is_active:
+            if head <= clamped_idx < tail_start:
+                middle_focus.append(clamped_idx)
+            if head <= clamped_idx + 1 < tail_start:
+                middle_focus.append(clamped_idx + 1)
+
+        if not middle_focus:
+            omitted = tail_start - head
+            lines.append(f"... ({omitted} more intervals omitted; {peak_note}) ...")
+        else:
+            before = middle_focus[0] - head
+            after = tail_start - (middle_focus[-1] + 1)
+            if before > 0:
+                if after == 0:
+                    lines.append(f"... ({before} more intervals omitted; {peak_note}) ...")
+                else:
+                    lines.append(f"... ({before} intervals omitted) ...")
+            for idx in middle_focus:
+                lines.append(_row(idx))
+            if after > 0:
+                lines.append(f"... ({after} more intervals omitted; {peak_note}) ...")
+
+        for i in range(tail_start, n):
             lines.append(_row(i))
 
     return "\n".join(lines)

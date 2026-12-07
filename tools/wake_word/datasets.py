@@ -391,6 +391,8 @@ def _ensure_cache_manifest(work_dir: Path) -> None:
         for fname in (
             "train_pos_windows.npy",
             "dev_pos_windows.npy",
+            "train_pos_v3_windows.npy",
+            "dev_pos_v3_windows.npy",
             "train_prefix_neg_windows.npy",
             "train_adv_windows.npy",
             "dev_adv_windows.npy",

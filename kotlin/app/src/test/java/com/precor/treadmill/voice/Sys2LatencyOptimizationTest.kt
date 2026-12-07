@@ -1094,5 +1094,168 @@ class Sys2LatencyOptimizationTest {
         assertTrue("currentStateContext must include Top speed", vm.currentStateContext.contains("Top speed: 7.5 mph in \"Hill\""))
         assertTrue("currentStateContext must include Max incline", vm.currentStateContext.contains("Max incline: 8.0% in \"Hill\""))
         assertTrue("currentStateContext must include interval schedule", vm.currentStateContext.contains("1/2 Warm-up 0:00-5:00"))
+
+        // Mid-workout edit (same first & last intervals, middle interval changed) must update currentStateContext
+        val progMidA = Program(
+            name = "Mid Edit",
+            intervals = listOf(
+                Interval("Warm-up", 300.0, 3.0, 0.0),
+                Interval("Mid", 300.0, 5.0, 2.0),
+                Interval("Cool-down", 300.0, 2.5, 0.0),
+            ),
+        )
+        val progMidB = Program(
+            name = "Mid Edit",
+            intervals = listOf(
+                Interval("Warm-up", 300.0, 3.0, 0.0),
+                Interval("Mid", 300.0, 8.0, 7.0),
+                Interval("Cool-down", 300.0, 2.5, 0.0),
+            ),
+        )
+        vm.updateTreadmillState(st, ProgramMessage(program = progMidA, running = true, currentInterval = 0))
+        val sigField = VoiceViewModel::class.java.getDeclaredField("lastProgramSignature").apply { isAccessible = true }
+        val sigA = sigField.get(vm)
+        vm.updateTreadmillState(st, ProgramMessage(program = progMidB, running = true, currentInterval = 0))
+        val sigB = sigField.get(vm)
+        assertTrue("Middle-interval edit must change lastProgramSignature (was $sigA -> $sigB)", sigA != sigB)
+        assertTrue("Updated middle interval must appear in currentStateContext", vm.currentStateContext.contains("Top speed: 8.0 mph in \"Mid\""))
+    }
+
+    @Test
+    fun `single turnComplete post-tool reply, toolCallCancellation, and interrupted clear awaitingPostToolTurn and stale pending state`() = runBlocking {
+        val sentFrames = mutableListOf<String>()
+        val fakeWs = object : WebSocket {
+            override fun request(): Request = Request.Builder().url("https://example.test/ws").build()
+            override fun queueSize(): Long = 0L
+            override fun send(text: String): Boolean {
+                synchronized(sentFrames) { sentFrames.add(text) }
+                return true
+            }
+            override fun send(bytes: ByteString): Boolean = true
+            override fun close(code: Int, reason: String?): Boolean = true
+            override fun cancel() {}
+        }
+
+        lateinit var capturedListener: WebSocketListener
+        val toolResponseDone = CountDownLatch(1)
+        val fakeApi = java.lang.reflect.Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "setSpeed" -> com.precor.treadmill.data.remote.models.StatusMessage(
+                    proxy = false, emulate = true, emuSpeed = 50, emuSpeedMph = 5.0, emuIncline = 0.0, treadmillConnected = true,
+                )
+                else -> error("Unexpected API call: ${method.name}")
+            }
+        } as TreadmillApi
+
+        val connectedLatch = CountDownLatch(1)
+        val interruptedLatch = CountDownLatch(1)
+        var partCAudioLatch: CountDownLatch? = null
+        val client = GeminiLiveClient(
+            apiKey = "AIzaSyTestKey1234567890",
+            model = "gemini-4-live",
+            voice = "Kore",
+            callbacks = object : GeminiLiveCallbacks {
+                override fun onStateChange(state: ClientState) {
+                    if (state == ClientState.CONNECTED) connectedLatch.countDown()
+                }
+                override fun onAudioChunk(pcmBase64: String) { partCAudioLatch?.countDown() }
+                override fun onSpeakingStart() {}
+                override fun onSpeakingEnd() {}
+                override fun onInterrupted() { interruptedLatch.countDown() }
+                override fun onError(msg: String) {}
+                override fun onToolCallEnd() { toolResponseDone.countDown() }
+            },
+            functionBridge = FunctionBridge(
+                api = fakeApi,
+                directExecutor = TreadmillToolExecutor(api = fakeApi),
+                preferDirect = true,
+            ),
+            stateContext = "Speed: 0.0 mph",
+            authMode = GeminiLiveAuthMode.DIRECT_API_KEY,
+            webSocketFactory = { _, _, listener ->
+                capturedListener = listener
+                fakeWs
+            },
+            debugLog = {},
+            infoLog = { _, _ -> },
+            errorLog = {},
+            elapsedRealtime = { 1_000L },
+            terminalCallbackDispatch = { it() },
+        )
+
+        client.connect()
+        capturedListener.onOpen(fakeWs, Response.Builder().request(fakeWs.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(101).message("Switching").build())
+        capturedListener.onMessage(fakeWs, """{"setupComplete":{}}""")
+        assertTrue(connectedLatch.await(3, TimeUnit.SECONDS))
+
+        // (a) Single-turnComplete Gemini Live sequence: toolCall -> toolResponse -> audio -> ONE turnComplete
+        capturedListener.onMessage(fakeWs, """{"toolCall":{"functionCalls":[{"id":"c1","name":"set_speed","args":{"mph":5.0}}]}}""")
+        assertTrue(toolResponseDone.await(3, TimeUnit.SECONDS))
+        // State update while awaiting post-tool confirmation is deferred
+        client.updateStateContext("Speed: 5.0 mph")
+        assertEquals(0, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
+
+        // Single turnComplete arrives after confirmation audio -> flushes deferred state AND unblocks future updates!
+        capturedListener.onMessage(fakeWs, """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"AAAA"}}]}}}""")
+        capturedListener.onMessage(fakeWs, """{"serverContent":{"turnComplete":true}}""")
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadline &&
+            synchronized(sentFrames) { sentFrames.count { it.contains("State update") } } < 1
+        ) {
+            Thread.sleep(20L)
+        }
+        assertEquals(1, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
+        // Subsequent state update must send IMMEDIATELY (proving awaitingPostToolTurn is NOT wedged!)
+        client.updateStateContext("Speed: 5.5 mph")
+        assertEquals(2, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
+
+        // (b) toolCallCancellation clears awaitingPostToolTurn so state updates are never wedged
+        capturedListener.onMessage(fakeWs, """{"toolCall":{"functionCalls":[{"id":"c2","name":"set_speed","args":{"mph":6.0}}]}}""")
+        // Wait for c2 tool batch to finish
+        val c2Deadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < c2Deadline &&
+            synchronized(sentFrames) { sentFrames.none { it.contains("\"c2\"") } }
+        ) {
+            Thread.sleep(20L)
+        }
+        client.updateStateContext("Speed: 6.0 mph")
+        assertEquals("Still deferred before cancel", 2, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
+        capturedListener.onMessage(fakeWs, """{"toolCallCancellation":{"ids":["c2"]}}""")
+        val cancelDeadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < cancelDeadline &&
+            synchronized(sentFrames) { sentFrames.count { it.contains("State update") } } < 3
+        ) {
+            Thread.sleep(20L)
+        }
+        assertEquals("toolCallCancellation must clear awaitingPostToolTurn and flush deferred state", 3, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
+        client.updateStateContext("Speed: 6.5 mph")
+        assertEquals("Immediate send must work after toolCallCancellation", 4, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
+
+        // (c) interrupted == true clears stale pendingStateContext so old moving speed cannot flush after stop!
+        val audioStarted = CountDownLatch(1)
+        partCAudioLatch = audioStarted
+        capturedListener.onMessage(fakeWs, """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"AAAA"}}]}}}""")
+        assertTrue("modelTurn must mark turnInProgress before updateStateContext", audioStarted.await(3, TimeUnit.SECONDS))
+        client.updateStateContext("Speed: 7.0 mph")
+        assertEquals("Speed: 7.0 mph must be deferred during active speech turn", 4, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
+
+        // Server interrupts turn -> clears turnInProgress, awaitingPostToolTurn, AND stale pendingStateContext
+        capturedListener.onMessage(fakeWs, """{"serverContent":{"interrupted":true}}""")
+        assertTrue("onInterrupted must fire deterministically", interruptedLatch.await(3, TimeUnit.SECONDS))
+        client.updateStateContext("Speed: 0.0 mph")
+        val stopStateCount = synchronized(sentFrames) { sentFrames.count { it.contains("State update") } }
+        assertEquals("Newer Speed: 0.0 mph must send immediately after interrupt", 5, stopStateCount)
+        assertTrue(synchronized(sentFrames) { sentFrames.last { it.contains("State update") }.contains("Speed: 0.0 mph") })
+
+        // Next turnComplete must NOT flush the stale Speed: 7.0 mph!
+        capturedListener.onMessage(fakeWs, """{"serverContent":{"turnComplete":true}}""")
+        Thread.sleep(100L)
+        val allStateUpdates = synchronized(sentFrames) { sentFrames.filter { it.contains("State update") } }
+        assertEquals("Stale pre-interrupt pendingStateContext must never flush after newer state", 5, allStateUpdates.size)
+        assertFalse("Stale Speed: 7.0 mph must never have been sent", allStateUpdates.any { it.contains("Speed: 7.0 mph") })
+        client.disconnect()
     }
 }

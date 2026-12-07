@@ -1558,3 +1558,33 @@ class TestWorkoutOverviewAndGetWorkoutDecl:
         assert "15 more intervals omitted" in capped
         assert '9.2 mph in "Seg 18"' in capped
         assert '11.5% in "Seg 22"' in capped
+
+        # Running inside the omitted middle slice must still expose current_interval and current_interval + 1
+        mid_running = format_program_overview(
+            dense,
+            running=True,
+            paused=False,
+            current_interval=17,  # Seg 18
+            interval_elapsed=15,
+            total_elapsed=1035,
+            max_inline_intervals=20,
+        )
+        assert "18/35 Seg 18" in mid_running and "[CURRENT]" in mid_running
+        assert "19/35 Seg 19" in mid_running
+
+        # JSON null / NaN / inf fields must not crash with TypeError or OverflowError
+        malformed = {
+            "name": "Weird",
+            "intervals": [
+                {"name": None, "duration": None, "speed": float("nan"), "incline": float("inf")},
+                {"name": "Valid", "duration": 180, "speed": 6.5, "incline": 3.0},
+            ],
+        }
+        safe_text = format_program_overview(
+            malformed,
+            running=True,
+            interval_elapsed=float("nan"),
+            total_elapsed=float("inf"),
+        )
+        assert 'Top speed: 6.5 mph in "Valid"' in safe_text
+        assert "nan" not in safe_text.lower() and "inf" not in safe_text.lower()

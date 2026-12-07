@@ -236,6 +236,7 @@ class GeminiLiveClient(
                 pendingStateContext = ctx
                 false
             } else {
+                pendingStateContext = null
                 true
             }
         }
@@ -631,6 +632,19 @@ class GeminiLiveClient(
 
         // Tool call cancellation
         if ("toolCallCancellation" in msg || "tool_call_cancellation" in msg) {
+            val pendingAfterCancel = synchronized(this) {
+                if (activeToolBatchCount.get() == 0) {
+                    turnInProgress = false
+                    awaitingPostToolTurn = false
+                    pendingStateContext?.also { pendingStateContext = null }
+                } else {
+                    null
+                }
+            }
+            pendingAfterCancel?.let { pending ->
+                debugLog("Sending deferred state update after toolCallCancellation")
+                sendStateUpdate(pending)
+            }
             return
         }
 
@@ -757,7 +771,7 @@ class GeminiLiveClient(
                 turnStartStopEpoch = null
 
                 completeTurnAndTakePendingState(
-                    clearAwaitingPostTool = !hadToolCall && activeToolBatchCount.get() == 0,
+                    clearAwaitingPostTool = (postToolTurn || !hadToolCall) && activeToolBatchCount.get() == 0,
                 )?.let { pending ->
                     debugLog("Sending deferred state update after turn complete")
                     sendStateUpdate(pending)
@@ -1016,6 +1030,7 @@ class GeminiLiveClient(
         // outputTranscription onTextFallback cannot re-extract tools from Gemini's confirmation,
         // and keep state updates deferred until Gemini finishes speaking its confirmation.
         isPostToolResponseTurn = true
+        turnHadToolCall = false
         if (name != "close_mic") {
             synchronized(this) {
                 awaitingPostToolTurn = true

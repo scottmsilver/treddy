@@ -23,8 +23,11 @@ data class ToolExecutionResult(
     val succeeded: Boolean,
 )
 
+private fun safeNonNeg(value: Double): Double =
+    if (value.isFinite() && value > 0.0) value else 0.0
+
 private fun fmtOverviewTime(seconds: Double): String {
-    val total = seconds.roundToInt().coerceAtLeast(0)
+    val total = safeNonNeg(seconds).roundToInt().coerceAtLeast(0)
     val hrs = total / 3600
     val mins = (total % 3600) / 60
     val secs = total % 60
@@ -55,34 +58,42 @@ fun formatProgramOverview(
     var plannedMiles = 0.0
     var plannedClimbFt = 0.0
     var topSpeedIv = intervals[0]
+    var topSpeedVal = safeNonNeg(topSpeedIv.speed)
     var maxInclineIv = intervals[0]
+    var maxInclineVal = safeNonNeg(maxInclineIv.incline)
     val starts = DoubleArray(intervals.size)
     for (i in intervals.indices) {
         val iv = intervals[i]
         starts[i] = totalDuration
-        val dur = iv.duration.coerceAtLeast(0.0)
-        val spd = iv.speed.coerceAtLeast(0.0)
-        val inc = iv.incline.coerceAtLeast(0.0)
+        val dur = safeNonNeg(iv.duration)
+        val spd = safeNonNeg(iv.speed)
+        val inc = safeNonNeg(iv.incline)
         totalDuration += dur
         val segMiles = (dur / 3600.0) * spd
         plannedMiles += segMiles
         plannedClimbFt += segMiles * (inc / 100.0) * 5280.0
-        if (iv.speed > topSpeedIv.speed) topSpeedIv = iv
-        if (iv.incline > maxInclineIv.incline) maxInclineIv = iv
+        if (spd > topSpeedVal) {
+            topSpeedIv = iv
+            topSpeedVal = spd
+        }
+        if (inc > maxInclineVal) {
+            maxInclineIv = iv
+            maxInclineVal = inc
+        }
     }
 
     val lines = mutableListOf<String>()
     lines += "'$progName': ${intervals.size} ${if (intervals.size == 1) "interval" else "intervals"}, " +
         "${fmtOverviewTime(totalDuration)}, ${"%.2f".format(plannedMiles)} mi, " +
-        "${"%,d".format(plannedClimbFt.roundToInt())} ft climb | " +
-        "Top speed: ${"%.1f".format(topSpeedIv.speed)} mph in \"${topSpeedIv.name}\" | " +
-        "Max incline: ${"%.1f".format(maxInclineIv.incline)}% in \"${maxInclineIv.name}\""
+        "${"%,d".format(safeNonNeg(plannedClimbFt).roundToInt())} ft climb | " +
+        "Top speed: ${"%.1f".format(topSpeedVal)} mph in \"${topSpeedIv.name}\" | " +
+        "Max incline: ${"%.1f".format(maxInclineVal)}% in \"${maxInclineIv.name}\""
 
-    if (running) {
-        val idx = currentInterval.coerceIn(0, intervals.lastIndex)
-        val cur = intervals[idx]
+    val clampedIdx = currentInterval.coerceIn(0, intervals.lastIndex)
+    if (running || paused) {
+        val cur = intervals[clampedIdx]
         val stateLabel = if (paused) "PAUSED" else "RUNNING"
-        lines += "Status: $stateLabel — interval ${idx + 1}/${intervals.size} \"${cur.name}\" " +
+        lines += "Status: $stateLabel — interval ${clampedIdx + 1}/${intervals.size} \"${cur.name}\" " +
             "(${fmtOverviewTime(intervalElapsed)} / ${fmtOverviewTime(cur.duration)}), " +
             "total ${fmtOverviewTime(totalElapsed)} / ${fmtOverviewTime(totalDuration)}"
     }
@@ -90,10 +101,10 @@ fun formatProgramOverview(
     fun formatRow(i: Int): String {
         val iv = intervals[i]
         val start = starts[i]
-        val end = start + iv.duration.coerceAtLeast(0.0)
-        val marker = if (running && i == currentInterval.coerceIn(0, intervals.lastIndex)) " [CURRENT]" else ""
+        val end = start + safeNonNeg(iv.duration)
+        val marker = if ((running || paused) && i == clampedIdx) " [CURRENT]" else ""
         return "${i + 1}/${intervals.size} ${iv.name} ${fmtOverviewTime(start)}-${fmtOverviewTime(end)}: " +
-            "${"%.1f".format(iv.speed)} mph @ ${"%.1f".format(iv.incline)}%$marker"
+            "${"%.1f".format(safeNonNeg(iv.speed))} mph @ ${"%.1f".format(safeNonNeg(iv.incline))}%$marker"
     }
 
     val cap = maxInlineIntervals.coerceAtLeast(4)
@@ -102,11 +113,40 @@ fun formatProgramOverview(
     } else {
         val headCount = (cap * 2) / 3
         val tailCount = (cap - headCount).coerceAtLeast(2)
+        val tailStart = intervals.size - tailCount
+        val peakNote = "peak speed ${"%.1f".format(topSpeedVal)} mph in \"${topSpeedIv.name}\", " +
+            "peak incline ${"%.1f".format(maxInclineVal)}% in \"${maxInclineIv.name}\""
         for (i in 0 until headCount) lines += formatRow(i)
-        val omitted = intervals.size - headCount - tailCount
-        lines += "... ($omitted more intervals omitted; peak speed ${"%.1f".format(topSpeedIv.speed)} mph in " +
-            "\"${topSpeedIv.name}\", peak incline ${"%.1f".format(maxInclineIv.incline)}% in \"${maxInclineIv.name}\") ..."
-        for (i in (intervals.size - tailCount) until intervals.size) lines += formatRow(i)
+
+        val middleFocus = if (running || paused) {
+            buildList {
+                if (clampedIdx in headCount until tailStart) add(clampedIdx)
+                if (clampedIdx + 1 in headCount until tailStart) add(clampedIdx + 1)
+            }
+        } else {
+            emptyList()
+        }
+
+        if (middleFocus.isEmpty()) {
+            val omitted = tailStart - headCount
+            lines += "... ($omitted more intervals omitted; $peakNote) ..."
+        } else {
+            val before = middleFocus.first() - headCount
+            val after = tailStart - (middleFocus.last() + 1)
+            if (before > 0) {
+                lines += if (after == 0) {
+                    "... ($before more intervals omitted; $peakNote) ..."
+                } else {
+                    "... ($before intervals omitted) ..."
+                }
+            }
+            for (idx in middleFocus) lines += formatRow(idx)
+            if (after > 0) {
+                lines += "... ($after more intervals omitted; $peakNote) ..."
+            }
+        }
+
+        for (i in tailStart until intervals.size) lines += formatRow(i)
     }
 
     return lines.joinToString("\n")
@@ -341,9 +381,21 @@ class TreadmillToolExecutor(
         val state = if (live?.program != null && live.program.intervals.isNotEmpty()) {
             live
         } else {
-            runCatching { api.getProgram() }.getOrNull() ?: live
+            try {
+                api.getProgram()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (live == null) {
+                    return ToolExecutionResult(
+                        "Error executing get_workout: unable to read workout state",
+                        succeeded = false,
+                    )
+                }
+                live
+            }
         }
-        val program = state?.program
+        val program = state.program
         if (program == null || program.intervals.isEmpty()) {
             return ToolExecutionResult("No workout program is currently running or loaded.", succeeded = true)
         }

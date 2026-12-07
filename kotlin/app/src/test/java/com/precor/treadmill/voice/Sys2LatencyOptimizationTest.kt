@@ -868,7 +868,10 @@ class Sys2LatencyOptimizationTest {
         assertFalse("NavRail must replace Icons.Default.Mic with VoiceWaveformGlyph", navRailSrc.contains("Icons.Default.Mic"))
         assertTrue(bottomBarSrc.contains("VoiceWaveformGlyph("))
         assertTrue(navRailSrc.contains("VoiceWaveformGlyph("))
-        val voiceButtonBody = bottomBarSrc.substringAfter("private fun VoiceButton(").substringBefore("private fun ActionButton(")
+        val voiceButtonBody = bottomBarSrc.substringAfter("private fun VoiceButton(").substringBefore("\n/**")
+        assertFalse("VoiceButton must not use LegibleGlassPanel box scrim", voiceButtonBody.contains("LegibleGlassPanel"))
+        assertFalse("VoiceButton must not use RoundedCornerShape", voiceButtonBody.contains("RoundedCornerShape"))
+        assertTrue("VoiceButton must render as standalone CircleShape orb", voiceButtonBody.contains("CircleShape"))
         for (forbidden in listOf("\"Listening\"", "\"Thinking\"", "\"Processing\"", "\"Speaking\"", "\"Connecting")) {
             assertFalse("BottomBar VoiceButton must not render visible state text $forbidden", voiceButtonBody.contains(forbidden))
             assertFalse("NavRail VoiceTabItem must not switch tab label to $forbidden", navRailSrc.contains(forbidden))

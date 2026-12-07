@@ -4,6 +4,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.max
 import androidx.compose.material3.Button
@@ -15,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -159,9 +161,9 @@ fun BottomBar(
 }
 
 /**
- * Square voice glass button: same [LegibleGlassPanel] adaptive-scrim language as [ActionButton].
- * Renders only the monochrome [VoiceWaveformGlyph] (`0.00 fps` static when IDLE; distinct motion
- * per active state with a subtle neutral white border/halo and zero visible state text labels).
+ * Standalone circular voice orb: no rectangular glass box behind it — just a crisp circular ring,
+ * whisper circular contrast tint, and the monochrome [VoiceWaveformGlyph] (`0.00 fps` static when
+ * IDLE; distinct motion per active state with zero visible state text labels).
  */
 @Composable
 private fun VoiceButton(
@@ -170,43 +172,41 @@ private fun VoiceButton(
     modifier: Modifier = Modifier,
 ) {
     val active = voiceState != VoiceState.IDLE
-    val buttonShape = RoundedCornerShape(14.dp)
 
-    LegibleGlassPanel(
-        accents = listOf(Color.White),
-        modifier = modifier.then(
-            if (active) Modifier.border(1.25.dp, Color.White.copy(alpha = 0.45f), buttonShape)
-            else Modifier,
-        ),
-        shape = buttonShape,
-        targetLc = 60.0,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawBehind {
-                    if (active) {
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.10f),
-                            radius = size.minDimension * 0.44f,
-                        )
-                    }
-                }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onClick,
-                )
-                .semantics { contentDescription = "Voice control" },
-            contentAlignment = Alignment.Center,
-        ) {
-            VoiceWaveformGlyph(
-                voiceState = voiceState,
-                idleColor = Color.White,
-                activeColor = Color.White,
-                modifier = Modifier.size(28.dp),
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .border(
+                width = if (active) 1.5.dp else 1.25.dp,
+                color = Color.White.copy(alpha = if (active) 0.65f else 0.34f),
+                shape = CircleShape,
             )
-        }
+            .drawBehind {
+                drawCircle(
+                    color = Color.Black.copy(alpha = if (active) 0.22f else 0.14f),
+                    radius = size.minDimension * 0.49f,
+                )
+                if (active) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.10f),
+                        radius = size.minDimension * 0.44f,
+                    )
+                }
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = "Voice control" },
+        contentAlignment = Alignment.Center,
+    ) {
+        VoiceWaveformGlyph(
+            voiceState = voiceState,
+            idleColor = Color.White,
+            activeColor = Color.White,
+            modifier = Modifier.size(28.dp),
+        )
     }
 }
 

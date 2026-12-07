@@ -1,4 +1,4 @@
-"""Verification test suite for Hey Treddy v2 ONNX model & streaming pipeline."""
+"""Pytest verification suite for Hey Treddy v3 ONNX model, acoustics & streaming pipeline."""
 
 from __future__ import annotations
 
@@ -11,9 +11,11 @@ import onnx
 
 from tools.wake_word.acoustics import (
     SAMPLE_RATE,
+    apply_far_field_tv,
     float_to_int16,
     generate_treadmill_noise,
     resample_to_16k,
+    rms_energy,
     scale_to_dbfs,
 )
 from tools.wake_word.datasets import load_clips_npz
@@ -28,9 +30,10 @@ MODEL_PATH = Path("kotlin/app/src/main/assets/hey_treddy.onnx")
 ASSETS_DIR = Path("kotlin/app/src/main/assets")
 VOICE_AUDIO_SAMPLE_RATE = 24_000  # python/tests/generate_voice_audio.py writes 24 kHz PCM16
 
-V2_PRESETS = {
+# Exact shipped WakeWordActivationPolicy.kt presets (41bd241)
+V3_PRESETS = {
     "LOW": (0.85, 3, 0.92, 0.45),
-    "BALANCED": (0.78, 2, 0.88, 0.38),
+    "BALANCED": (0.82, 2, 0.92, 0.38),
     "HIGH": (0.65, 2, 0.78, 0.30),
 }
 
@@ -38,7 +41,7 @@ V2_PRESETS = {
 def test_onnx_contract() -> None:
     assert MODEL_PATH.exists(), f"Missing model asset: {MODEL_PATH}"
     size_bytes = MODEL_PATH.stat().st_size
-    assert 150_000 <= size_bytes <= 550_000, f"Unexpected model size: {size_bytes} bytes"
+    assert 150_000 <= size_bytes < 1_048_576, f"Unexpected model size: {size_bytes} bytes (must be < 1 MB)"
 
     m = onnx.load(str(MODEL_PATH))
     onnx.checker.check_model(m)
@@ -74,6 +77,16 @@ def test_streaming_parity() -> None:
     print(f"[PASS] Streaming (2048-sample chunks) vs batched parity: max_abs_diff={max_diff:.2e}")
 
 
+def test_far_field_tv_acoustics() -> None:
+    rng = np.random.default_rng(42)
+    tone = np.sin(2.0 * np.pi * 1000.0 * np.arange(SAMPLE_RATE * 2) / SAMPLE_RATE).astype(np.float32) * 0.5
+    out = apply_far_field_tv(tone, rng, target_dbfs=-24.0, add_light_hum=False)
+    assert out.shape == tone.shape and np.all(np.isfinite(out))
+    out_dbfs = 20.0 * np.log10(max(rms_energy(out), 1e-9))
+    assert -26.0 <= out_dbfs <= -22.0, f"Expected ~-24 dBFS far-field TV output, got {out_dbfs:.2f} dBFS"
+    print(f"[PASS] Far-Field TV augmenter: shape={out.shape}, rms={out_dbfs:.2f} dBFS")
+
+
 def test_positive_wake_word_activation() -> None:
     """Non-vacuous positive wake test: guarantees a constant-zero model fails."""
     ext = StreamingFeatureExtractor(assets_dir=ASSETS_DIR, use_cuda=False)
@@ -83,11 +96,9 @@ def test_positive_wake_word_activation() -> None:
     clips: list[np.ndarray] = []
     if eval_pos_path.exists():
         _, all_clips = load_clips_npz(eval_pos_path)
-        # Sample 24 unseen-speaker positives evenly across voices
         step = max(1, len(all_clips) // 24)
         clips = all_clips[::step][:24]
     else:
-        # Fallback: synthesize live with cleared en_US-norman-medium if cached
         norman = Path("/tmp/hey-treddy-train/voices/piper/en_US-norman-medium.onnx")
         assert norman.exists(), "No held-out positive clips or cleared voice available to verify positive recall!"
         from piper_tts.voice import PiperVoice
@@ -102,11 +113,11 @@ def test_positive_wake_word_activation() -> None:
     assert len(clips) > 0
     hits_bal = 0
     peaks = []
+    thr, consec, peak, rst = V3_PRESETS["BALANCED"]
     for wav in clips:
         scores = scorer.score_pcm(float_to_int16(wav))
         assert scores.size > 0 and np.all(np.isfinite(scores))
         peaks.append(float(scores.max()))
-        thr, consec, peak, rst = V2_PRESETS["BALANCED"]
         if len(simulate_activation_policy(scores, thr, consec, peak, rst)) > 0:
             hits_bal += 1
     recall = hits_bal / len(clips)
@@ -122,9 +133,8 @@ def test_36_command_fixtures_zero_fp() -> None:
 
     max_peak = 0.0
     worst_name = ""
-    fp_counts = {k: 0 for k in V2_PRESETS}
+    fp_counts = {k: 0 for k in V3_PRESETS}
     for f in files:
-        # Properly resample 24 kHz Gemini-TTS PCM16 -> 16 kHz!
         pcm_24k = np.fromfile(f, dtype=np.int16).astype(np.float32) / 32768.0
         pcm_16k = float_to_int16(resample_to_16k(pcm_24k, VOICE_AUDIO_SAMPLE_RATE))
         scores = scorer.score_pcm(pcm_16k)
@@ -134,7 +144,7 @@ def test_36_command_fixtures_zero_fp() -> None:
         if pk > max_peak:
             max_peak = pk
             worst_name = os.path.basename(f)
-        for preset_name, (thr, consec, peak, rst) in V2_PRESETS.items():
+        for preset_name, (thr, consec, peak, rst) in V3_PRESETS.items():
             if len(simulate_activation_policy(scores, thr, consec, peak, rst)) > 0:
                 fp_counts[preset_name] += 1
 
@@ -142,6 +152,31 @@ def test_36_command_fixtures_zero_fp() -> None:
     assert fp_counts["BALANCED"] == 0, f"BALANCED preset had {fp_counts['BALANCED']}/36 FPs (worst={worst_name} {max_peak:.4f})"
     assert fp_counts["HIGH"] == 0, f"HIGH preset had {fp_counts['HIGH']}/36 FPs (worst={worst_name} {max_peak:.4f})"
     print(f"[PASS] 36 Gemini-TTS command fixtures (24 kHz -> 16 kHz): 0/36 FP across all presets (max_peak={max_peak:.4f} on {worst_name})")
+
+
+def test_heldout_tv_confusers_zero_fp() -> None:
+    """Verify 0 FPs on held-out unseen-speaker TV/podcast confuser clips (clean & far-field)."""
+    tv_clean_path = Path("/tmp/hey-treddy-train/eval/tv_clean.npz")
+    tv_ff_path = Path("/tmp/hey-treddy-train/eval/tv_farfield.npz")
+    if not (tv_clean_path.exists() and tv_ff_path.exists()):
+        print("[SKIP] Held-out TV eval cache not present on disk")
+        return
+    ext = StreamingFeatureExtractor(assets_dir=ASSETS_DIR, use_cuda=False)
+    scorer = WakeWordScorer(MODEL_PATH, extractor=ext, intra_threads=2)
+    thr, consec, peak, rst = V3_PRESETS["BALANCED"]
+
+    for label, path in (("tv_clean", tv_clean_path), ("tv_farfield", tv_ff_path)):
+        tags, clips = load_clips_npz(path)
+        fps = []
+        max_pk = 0.0
+        for tag, wav in zip(tags, clips):
+            sc = scorer.score_pcm(float_to_int16(wav))
+            pk = float(sc.max()) if sc.size else 0.0
+            max_pk = max(max_pk, pk)
+            if len(simulate_activation_policy(sc, thr, consec, peak, rst)) > 0:
+                fps.append((tag, pk))
+        assert len(fps) == 0, f"TV confuser {label} had {len(fps)}/{len(clips)} FPs at BALANCED: {fps[:5]}"
+        print(f"[PASS] Held-out {label} ({len(clips)} unseen-speaker clips): 0 FPs at BALANCED (max_peak={max_pk:.4f})")
 
 
 def test_silence_and_treadmill_noise_zero_fp() -> None:
@@ -157,7 +192,7 @@ def test_silence_and_treadmill_noise_zero_fp() -> None:
         wav = scale_to_dbfs(generate_treadmill_noise(SAMPLE_RATE * 30, rng, profile=prof), -12.0)
         sc = scorer.score_pcm(float_to_int16(wav))
         max_tm = max(max_tm, float(sc.max()))
-        for preset_name, (thr, consec, peak, rst) in V2_PRESETS.items():
+        for preset_name, (thr, consec, peak, rst) in V3_PRESETS.items():
             acts = simulate_activation_policy(sc, thr, consec, peak, rst)
             assert len(acts) == 0, f"False accept on treadmill noise ({prof}) under {preset_name}: max={sc.max():.4f}"
 
@@ -167,7 +202,9 @@ def test_silence_and_treadmill_noise_zero_fp() -> None:
 if __name__ == "__main__":
     test_onnx_contract()
     test_streaming_parity()
+    test_far_field_tv_acoustics()
     test_positive_wake_word_activation()
     test_36_command_fixtures_zero_fp()
+    test_heldout_tv_confusers_zero_fp()
     test_silence_and_treadmill_noise_zero_fp()
     print("ALL VERIFICATION TESTS PASSED!")

@@ -1,13 +1,13 @@
-# Hey Treddy v2 Wake-Word Model — Training-Data Licensing & Provenance
+# Hey Treddy v3 Wake-Word Model — Training-Data Licensing & Provenance
 
 This document establishes complete, end-to-end verifiable license provenance and
-attribution for `kotlin/app/src/main/assets/hey_treddy.onnx` (v2) and its reproducible
+attribution for `kotlin/app/src/main/assets/hey_treddy.onnx` (v3) and its reproducible
 training/evaluation pipeline in `tools/wake_word/`, resolving issue **`precor-9_3x-z1h`**.
 
 ## Summary Clearance
 
 Every **audio dataset, TTS voice checkpoint, and upstream base-model checkpoint** used to
-generate, train, or evaluate `hey_treddy.onnx` (v2) has been individually audited
+generate, train, or evaluate `hey_treddy.onnx` (v3) has been individually audited
 (including each Piper voice's full `MODEL_CARD` `## Training` lineage) and cleared under
 permissive, commercially redistributable open terms (**Apache 2.0**, **MIT**, **CC0 / Public
 Domain**, or **CC BY 4.0**).
@@ -38,7 +38,7 @@ independent PyTorch/ONNX classifier weights trained from them.
 |---|---|---|---|
 | `melspectrogram.onnx` | `dscripka/openWakeWord` | Copyright (c) 2022–2024 David Scripka | **Apache License 2.0** |
 | `embedding_model.onnx` | Google `speech_embedding` / `dscripka/openWakeWord` ONNX conversion | Original model: Copyright Google LLC; ONNX conversion: Copyright (c) 2022–2024 David Scripka | **Apache License 2.0** |
-| `hey_treddy.onnx` (v2) | Trained from scratch by this repository (`tools/wake_word/`) | Project authors (trained exclusively on the end-to-end cleared inputs below) | **Apache License 2.0** (with CC BY 4.0 / Apache 2.0 attributions retained below) |
+| `hey_treddy.onnx` (v3) | Trained from scratch by this repository (`tools/wake_word/`) | Project authors (trained exclusively on the end-to-end cleared inputs below) | **Apache License 2.0** (with CC BY 4.0 / Apache 2.0 attributions retained below) |
 
 ### 2. Synthetic Positive & Adversarial Hard-Negative TTS Voices (Full Lineage Cleared)
 
@@ -60,7 +60,7 @@ independent PyTorch/ONNX classifier weights trained from them.
 
 | Corpus | Exact Splits Used | Audited License & Attribution |
 |---|---|---|
-| **LibriSpeech ASR Corpus** (`openslr/librispeech_asr`, OpenSLR SLR12) | **Train clean:** `clean/validation`, `other/validation`, `clean/train.100` shards `0000–0003`. **Train +treadmill noise:** `clean/validation`, `other/validation`, `clean/train.100` shard `0004`. **Strictly held-out FA/hr Eval:** `clean/test` + `other/test` (~11.2 h clean + ~11.2 h noisy). | **CC BY 4.0** (<https://creativecommons.org/licenses/by/4.0/>) — V. Panayotov, G. Chen, D. Povey, and S. Khudanpur, "Librispeech: An ASR corpus based on public domain audio books," ICASSP 2015. |
+| **LibriSpeech ASR Corpus** (`openslr/librispeech_asr`, OpenSLR SLR12) | **Train (~255+ h across Clean, Treadmill-Noisy, and Far-Field TV):** `clean/validation`, `other/validation`, `clean/train.100` (all 14 shards `0000–0013`), `clean/train.360` (shards `0000–0007`), `other/train.500` (shards `0000–0007`). **Strictly held-out FA/hr Eval (~33.6 h):** `clean/test` + `other/test` (~11.2 h clean + ~11.2 h treadmill-noisy + ~11.2 h far-field TV). | **CC BY 4.0** (<https://creativecommons.org/licenses/by/4.0/>) — V. Panayotov, G. Chen, D. Povey, and S. Khudanpur, "Librispeech: An ASR corpus based on public domain audio books," ICASSP 2015. |
 | **Google Speech Commands v0.02** (`pollen-robotics/speech-commands-v0.02`) | **Train:** `validation` split (crowdsourced consumer microphone recordings). | **CC BY 4.0** (<https://creativecommons.org/licenses/by/4.0/>) — P. Warden, "Speech Commands: A Dataset for Limited-Vocabulary Speech Recognition," arXiv:1804.03209, 2018. |
 | **Repository Gemini-TTS Command Fixtures** (`python/tests/voice_audio/*.pcm`) | **Strictly held-out Eval ONLY** (36 Gemini-TTS 24 kHz -> 16 kHz non-wake command fixtures; NEVER used in training). | Repository-owned test fixtures (`python/tests/generate_voice_audio.py`). |
 
@@ -70,6 +70,7 @@ independent PyTorch/ONNX classifier weights trained from them.
 |---|---|---|
 | **Precor Treadmill Acoustic Simulator** (`tools/wake_word/acoustics.py`) | Original procedural DSP synthesis (motor whine harmonics, PWM tones, belt seam slap, runner footfalls, fan/HVAC noise, console rumble) | Repository license (original code; zero third-party audio samples) |
 | **Shoebox Room Impulse Response (RIR) Simulator** (`tools/wake_word/acoustics.py`) | Original procedural DSP synthesis (early reflections + damped RT60 diffuse tail) | Repository license (original code; zero third-party audio samples) |
+| **Far-Field TV / Podcast Acoustic Simulator** (`tools/wake_word/acoustics.py`) | Original procedural DSP synthesis (250–4200 Hz small-speaker bandpass, broadcast soft compression, RT60 0.35–0.75 s shoebox RIR, -20 to -36 dBFS attenuation, optional light hum) | Repository license (original code; zero third-party audio samples) |
 
 ---
 

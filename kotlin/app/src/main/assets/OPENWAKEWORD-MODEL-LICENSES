@@ -14,7 +14,7 @@ Original TensorFlow model: Copyright Google LLC
 ONNX conversion: Copyright (c) 2022-2024 David Scripka (OpenWakeWord Project)
 Licensed under the Apache License, Version 2.0
 
-3. hey_treddy.onnx (v2)
+3. hey_treddy.onnx (v3)
 -----------------------
 Trained from scratch by this repository (see tools/wake_word/MODEL_LICENSES.md for
 the complete end-to-end audited provenance & attribution record resolving
@@ -42,12 +42,15 @@ lessac/Blizzard ancestry):
         en_US-kristin-medium (LibriVox, trained from scratch),
         en_US-john-medium (LibriVox, base kristin),
         en_US-norman-medium (LibriVox, trained from scratch): Public Domain
-  - LibriSpeech ASR Corpus (OpenSLR SLR12; Panayotov et al., ICASSP 2015):
+  - LibriSpeech ASR Corpus (OpenSLR SLR12; Panayotov et al., ICASSP 2015;
+    train-clean-100, train-clean-360, train-other-500, dev-clean/other,
+    held-out test-clean/other):
     CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
   - Google Speech Commands v0.02 (Warden, 2018):
     CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
-  - Treadmill noise & shoebox RIR augmentation: original procedural code in
-    tools/wake_word/acoustics.py (zero third-party audio samples).
+  - Treadmill noise, far-field TV/podcast bandpass, & shoebox RIR augmentation:
+    original procedural code in tools/wake_word/acoustics.py (zero third-party
+    audio samples).
 
 License texts:
   - Apache License 2.0: reproduced in full below.

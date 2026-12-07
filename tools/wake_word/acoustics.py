@@ -53,13 +53,18 @@ def rms_energy(audio: np.ndarray) -> float:
     return float(np.sqrt(np.mean(audio.astype(np.float64) ** 2) + 1e-12))
 
 
-def generate_shoebox_rir(rng: np.random.Generator, sr: int = SAMPLE_RATE) -> np.ndarray:
+def generate_shoebox_rir(
+    rng: np.random.Generator,
+    sr: int = SAMPLE_RATE,
+    rt60_range: tuple[float, float] = (0.15, 0.85),
+    drr_range: tuple[float, float] = (-2.0, 10.0),
+) -> np.ndarray:
     """Synthesize a physically-inspired room impulse response (early reflections + RT60 tail).
 
-    Models typical home gym / living room / garage acoustics: RT60 in [0.15, 0.85] s,
-    direct-to-reverberant ratio varied for 0.4 m to 3.0 m tablet-to-runner distance.
+    Models typical home gym / living room / garage acoustics: configurable RT60 and
+    direct-to-reverberant ratio (DRR) for close mic (+8 dB) to far-field TV (-4 dB).
     """
-    rt60 = float(rng.uniform(0.15, 0.85))
+    rt60 = float(rng.uniform(rt60_range[0], rt60_range[1]))
     length = int(min(sr * 1.0, max(sr * 0.12, rt60 * sr * 1.1)))
     t = np.arange(length, dtype=np.float32) / sr
 
@@ -82,8 +87,8 @@ def generate_shoebox_rir(rng: np.random.Generator, sr: int = SAMPLE_RATE) -> np.
     tail = signal.sosfilt(sos, noise).astype(np.float32) * envelope
     tail[: int(0.015 * sr)] *= np.linspace(0.0, 1.0, int(0.015 * sr), dtype=np.float32)
 
-    # Direct-to-reverberant ratio (dB): close mic (+8 dB) to far room (-2 dB)
-    drr_db = float(rng.uniform(-2.0, 10.0))
+    # Direct-to-reverberant ratio (dB)
+    drr_db = float(rng.uniform(drr_range[0], drr_range[1]))
     tail_rms = rms_energy(tail)
     if tail_rms > 1e-8:
         tail_scale = 10.0 ** (-drr_db / 20.0) / (tail_rms * np.sqrt(length))
@@ -257,3 +262,48 @@ def scale_to_dbfs(audio: np.ndarray, target_dbfs: float) -> np.ndarray:
     if peak > 0.95:
         scaled = np.tanh(scaled / 0.95) * 0.95
     return scaled.astype(np.float32)
+
+
+def apply_far_field_tv(
+    audio: np.ndarray,
+    rng: np.random.Generator,
+    sr: int = SAMPLE_RATE,
+    target_dbfs: float | None = None,
+    add_light_hum: bool | None = None,
+) -> np.ndarray:
+    """Simulate far-field TV / podcast speaker playback picked up across a room by a tablet mic.
+
+    Applies:
+      1. Small TV/soundbar speaker bandpass (250-4200 Hz, with slight per-clip jitter)
+      2. Shoebox room reverberation (RT60 = 0.35-0.75 s, far-field DRR = -4 to +2 dB)
+      3. Optional subtle broadcast dynamic compression + optional light treadmill/room hum
+      4. Quiet far-field attenuation (-20 to -36 dBFS RMS, or fixed target_dbfs)
+    """
+    out = audio.astype(np.float64)
+    # 1. Small-speaker bandpass (250-4200 Hz nominal; slight variation unless deterministic target_dbfs)
+    lo_hz = 250.0 if target_dbfs is not None else float(rng.uniform(220.0, 340.0))
+    hi_hz = 4200.0 if target_dbfs is not None else float(rng.uniform(3600.0, 4600.0))
+    sos_bp = signal.butter(2, [lo_hz, hi_hz], btype="bandpass", fs=sr, output="sos")
+    out = signal.sosfilt(sos_bp, out)
+
+    # Mild broadcast/TV speaker compression (reduces crest factor like TV dialogue)
+    rms = rms_energy(out)
+    if rms > 1e-7:
+        normed = out / (rms * 3.0)
+        out = np.tanh(normed * 1.4) * rms * 2.4
+
+    # 2. Far-field shoebox room impulse response (RT60 = 0.35-0.75 s)
+    rir = generate_shoebox_rir(rng, sr=sr, rt60_range=(0.35, 0.75), drr_range=(-4.0, 2.0))
+    out = apply_rir(out.astype(np.float32), rir)
+
+    # 3. Optional light treadmill / HVAC hum in background
+    use_hum = (rng.random() < 0.45) if add_light_hum is None else add_light_hum
+    if use_hum:
+        hum_profile = str(rng.choice(["idle_fan", "walk"]))
+        hum = generate_treadmill_noise(out.size, rng, sr=sr, profile=hum_profile)
+        snr_db = float(rng.uniform(6.0, 18.0))
+        out = mix_at_snr(out, hum, snr_db)
+
+    # 4. Quiet far-field attenuation (-20 to -36 dBFS RMS)
+    dbfs = float(rng.uniform(-36.0, -20.0)) if target_dbfs is None else float(target_dbfs)
+    return scale_to_dbfs(out, dbfs)

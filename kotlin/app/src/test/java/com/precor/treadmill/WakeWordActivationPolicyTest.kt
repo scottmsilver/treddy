@@ -356,6 +356,84 @@ class WakeWordActivationPolicyTest {
     }
 
     @Test
+    fun instantFirstBeatWakeFiresOnHighConfidenceAndRespectsLowFlushCooldownAndQuietBaseline() {
+        // Verify exact instantFirstBeatScore constants per preset
+        assertEquals(Float.POSITIVE_INFINITY, WakeWordSensitivity.OFF.instantFirstBeatScore, 0f)
+        assertEquals(Float.POSITIVE_INFINITY, WakeWordSensitivity.LOW.instantFirstBeatScore, 0f)
+        assertEquals(0.982f, WakeWordSensitivity.BALANCED.instantFirstBeatScore, 1e-6f)
+        assertEquals(0.965f, WakeWordSensitivity.HIGH.instantFirstBeatScore, 1e-6f)
+
+        // BALANCED: Beat-1 instant activation at >= 0.982f, rejects 0.981f on beat 1
+        run {
+            val policy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.BALANCED)
+            policy.onListeningStarted(nowMs = 1_000L)
+            var t = warmAndFlush(policy, startMs = 1_000L, frameCount = 5)
+
+            assertFalse("0.981f on beat 1 must NOT instant-fire on BALANCED", policy.shouldActivate(0.981f, t + 80L))
+            assertFalse(policy.shouldActivate(0.15f, t + 160L))
+            t += 240L
+            assertTrue("0.982f on beat 1 MUST instant-fire on BALANCED", policy.shouldActivate(0.982f, t))
+            assertEquals(0.982f, policy.lastActivationPeakScore(), 1e-6f)
+            // Follow-up frame right after activation must not double-fire
+            assertFalse(policy.shouldActivate(0.999f, t + 80L))
+        }
+
+        // HIGH: Beat-1 instant activation at >= 0.965f, rejects 0.964f on beat 1
+        run {
+            val policy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.HIGH)
+            policy.onListeningStarted(nowMs = 1_000L)
+            var t = warmAndFlush(policy, startMs = 1_000L, frameCount = 5)
+
+            assertFalse("0.964f on beat 1 must NOT instant-fire on HIGH", policy.shouldActivate(0.964f, t + 80L))
+            assertFalse(policy.shouldActivate(0.15f, t + 160L))
+            t += 240L
+            assertTrue("0.965f on beat 1 MUST instant-fire on HIGH", policy.shouldActivate(0.965f, t))
+            assertEquals(0.965f, policy.lastActivationPeakScore(), 1e-6f)
+        }
+
+        // LOW: still requires 3 consecutive frames even at 0.99f / 0.9999f
+        run {
+            val policy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.LOW)
+            policy.onListeningStarted(nowMs = 1_000L)
+            val t = warmAndFlush(policy, startMs = 1_000L, frameCount = 5)
+
+            assertFalse("LOW frame 1 at 0.999f must NOT instant-fire", policy.shouldActivate(0.999f, t + 80L))
+            assertFalse("LOW frame 2 at 0.999f must NOT fire", policy.shouldActivate(0.999f, t + 160L))
+            assertTrue("LOW frame 3 at 0.99f must fire", policy.shouldActivate(0.99f, t + 240L))
+        }
+
+        // Flush, quiet-baseline, MIN_FRAME_INTERVAL_MS, and cooldown guards still block 0.999f Beat-1 scores!
+        run {
+            val policy = WakeWordActivationPolicy(initialSensitivity = WakeWordSensitivity.BALANCED)
+            policy.onListeningStarted(nowMs = 1_000L)
+
+            // Frame 1 (< FLUSH_FRAMES_REQUIRED = 2) rejected even at 0.999f past startup warmup
+            assertFalse("Flush frame 1 must block 0.999f Beat-1", policy.shouldActivate(0.999f, 1_300L))
+            // Frame 2 without quiet baseline -> still rejected at 0.999f
+            assertFalse("Missing quiet baseline must block 0.999f Beat-1", policy.shouldActivate(0.999f, 1_380L))
+            // Quiet baseline arrives at 1_460; too-soon frame (+20 ms < MIN_FRAME_INTERVAL_MS) is ignored
+            assertFalse(policy.shouldActivate(0.10f, 1_460L))
+            assertFalse("Rapid <50ms frame must be ignored even at 0.999f", policy.shouldActivate(0.999f, 1_480L))
+            // Properly spaced 80 ms Beat-1 at 0.999f activates cleanly
+            assertTrue(policy.shouldActivate(0.999f, 1_540L))
+
+            // Post-TTS cooldown still blocks 0.999f Beat-1 and clears quiet baseline on elevated tail
+            policy.onListeningStopped()
+            policy.onVoiceSessionEnded(nowMs = 10_000L, playedTts = true)
+            policy.onListeningStarted(nowMs = 10_000L)
+            warmAndFlush(policy, startMs = 10_000L, frameCount = WakeWordActivationPolicy.FLUSH_FRAMES_REQUIRED)
+
+            // Inside POST_TTS_COOLDOWN_MS (11_500 < 11_800) -> rejected even at 0.999f
+            assertFalse("Cooldown must block 0.999f Beat-1", policy.shouldActivate(0.999f, 11_500L))
+            // Elevated score during cooldown cleared quiet baseline; right after cooldown still requires quiet frame
+            assertFalse("Cleared quiet baseline must block 0.999f right after cooldown", policy.shouldActivate(0.999f, 11_880L))
+            // Fresh quiet baseline -> Beat-1 instant activation works cleanly
+            assertFalse(policy.shouldActivate(0.15f, 11_960L))
+            assertTrue(policy.shouldActivate(0.995f, 12_040L))
+        }
+    }
+
+    @Test
     fun mainActivityAndSettingsWireScoreStreamFlushCooldownAndCleanUiCopy() {
         val activity = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
         val settings = File("src/main/java/com/precor/treadmill/ui/components/SettingsSheet.kt").readText()

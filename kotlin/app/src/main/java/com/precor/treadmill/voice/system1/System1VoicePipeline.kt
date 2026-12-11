@@ -10,6 +10,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -50,6 +51,8 @@ internal class System1UtteranceEngine(
     private val onPrewarmSystem2: () -> Unit = {},
     private val isOneShotCancelled: () -> Boolean = { false },
     private val vadSilentFramesProvider: () -> Int = { 0 },
+    private val quickControlSpotter: QuickControlSpotter? = null,
+    private val eotClassifier: System1CompletenessClassifier? = null,
 ) {
     companion object {
         /**
@@ -84,9 +87,50 @@ internal class System1UtteranceEngine(
         const val DUAL_TRACK_DIRECT_PROMOTE_TOKENS = 7
         /** Trailing-silence guard (3 x 32 ms = 96 ms): let SPEECH_END finish System 1 in <= 224 ms. */
         const val DUAL_TRACK_TRAILING_SILENCE_GUARD_FRAMES = 3
+        /** Minimum speech duration (ms) before a direct-audio quick-control spotter prediction can fire. */
+        const val QUICK_CONTROL_MIN_SPEECH_MS = 160L
+        /** Max staleness (ms) of the latest quick-control spotter prediction before it expires. */
+        const val QUICK_SPOTTER_MAX_AGE_MS = 240L
         /** 4 x 128 ms = 512 ms pre-roll so Zipformer-20M never clips opening syllables. */
         internal const val ONSET_PAD_CHUNKS = 4
         private const val MAX_UTTERANCE_CHUNKS = PreRollAudioBuffer.DEFAULT_MAX_CHUNKS
+
+        private val QUICK_CONTROL_VETO_TOKENS = setOf(
+            "dont", "don't", "not", "never", "listening", "talking", "music", "song", "movie", "video",
+        )
+
+        private val QUICK_CONTROL_VETO_FIRST_TOKENS = setOf(
+            "do", "should", "could", "would", "what", "where", "why", "how",
+        )
+
+        internal val DANGLING_TAIL_TOKENS = setOf(
+            "to", "at", "by", "for", "with", "and", "or", "then", "point", "dot",
+            "a", "an", "the", "of", "from", "minus", "plus", "please", "can", "could", "would",
+        )
+
+        /**
+         * Partial-STT safety veto for direct-audio quick controls: rejects negated commands,
+         * advice/interrogative questions, dismiss/media chatter, or explicit numeric targets
+         * (e.g. `"speed up by two"` must wait for slot extraction instead of applying `+0.5`).
+         */
+        internal fun isQuickControlVetoedByPartial(partial: String): Boolean {
+            if (partial.isBlank()) return false
+            if (System1DecisionEngine.isNegatedCommand(partial) ||
+                System1DecisionEngine.isAdviceQuestion(partial) ||
+                System1DecisionEngine.isEmergencyQuestionOrNoun(partial) ||
+                System1Tokenizer.isDismissPhrase(partial)
+            ) {
+                return true
+            }
+            val tokens = System1Tokenizer.tokenize(partial)
+            if (tokens.any { it in QUICK_CONTROL_VETO_TOKENS }) return true
+            if (tokens.firstOrNull() in QUICK_CONTROL_VETO_FIRST_TOKENS) return true
+            val slotTokens = System1SlotParser.normalizeSttHomophones(
+                System1Tokenizer.tokenize(System1SlotParser.preprocessForSlots(partial)),
+            )
+            if (System1SlotParser.extractNumber(slotTokens) != null) return true
+            return false
+        }
 
         /** Direct treadmill controls eligible for fast local execution while Gemini Live is LISTENING. */
         private val LIVE_FAST_CONTROL_INTENTS = setOf(
@@ -340,6 +384,7 @@ internal class System1UtteranceEngine(
     }
 
     private val onsetPad = PreRollAudioBuffer(maxChunks = ONSET_PAD_CHUNKS)
+    private val rawOnsetPad = PreRollAudioBuffer(maxChunks = ONSET_PAD_CHUNKS)
     private val utterancePcm = PreRollAudioBuffer(maxChunks = MAX_UTTERANCE_CHUNKS)
     private var capturingSpeech = false
     private var speechStartedMs = 0L
@@ -349,6 +394,9 @@ internal class System1UtteranceEngine(
     private var postWakeEarconBlankUntilMs = 0L
     private var earconWindowSttPrimed = false
     private var utteranceStopGeneration = 0L
+    private var latestQuickSpotterPred: QuickControlPrediction? = null
+    private var latestQuickSpotterMs = 0L
+    private var utteranceLatestPartial = ""
 
     val isPostWakeActive: Boolean get() = postWakeActive
     val isCapturingSpeech: Boolean get() = capturingSpeech
@@ -357,7 +405,9 @@ internal class System1UtteranceEngine(
     fun reset() {
         vadReset()
         stt.reset()
+        quickControlSpotter?.reset()
         onsetPad.clear()
+        rawOnsetPad.clear()
         utterancePcm.clear()
         capturingSpeech = false
         speechStartedMs = 0L
@@ -367,6 +417,22 @@ internal class System1UtteranceEngine(
         postWakeEarconBlankUntilMs = 0L
         earconWindowSttPrimed = false
         utteranceStopGeneration = 0L
+        latestQuickSpotterPred = null
+        latestQuickSpotterMs = 0L
+        utteranceLatestPartial = ""
+    }
+
+    private fun recordQuickSpotterPredictions(preds: List<QuickControlPrediction>, nowMs: Long) {
+        for (pred in preds) {
+            if (pred.label == QuickControlLabel.NONE) continue
+            if (!pred.confidence.isFinite() || !pred.secondBestConfidence.isFinite()) continue
+            val existing = latestQuickSpotterPred
+            val isStale = existing == null || (nowMs - latestQuickSpotterMs > QUICK_SPOTTER_MAX_AGE_MS)
+            if (isStale || pred.confidence >= existing.confidence) {
+                latestQuickSpotterPred = pred
+                latestQuickSpotterMs = nowMs
+            }
+        }
     }
 
     /**
@@ -375,7 +441,11 @@ internal class System1UtteranceEngine(
      * and priming streaming STT so same-breath `"Hey Treddy, stop"` / `"emergency stop"`
      * commands execute immediately during the earcon blank window.
      */
-    fun beginPostWakeCapture(nowMs: Long, preRollChunks: List<ByteArray>) {
+    fun beginPostWakeCapture(
+        nowMs: Long,
+        preRollChunks: List<ByteArray>,
+        rawPreRollChunks: List<ByteArray> = preRollChunks,
+    ) {
         reset()
         postWakeActive = true
         postWakeStartedMs = nowMs
@@ -386,6 +456,9 @@ internal class System1UtteranceEngine(
             onsetPad.push(chunk, chunk.size, nowMs)
             utterancePcm.push(chunk, chunk.size, nowMs)
             stt.acceptPcm16(chunk, chunk.size)
+        }
+        for (rawChunk in rawPreRollChunks) {
+            rawOnsetPad.push(rawChunk, rawChunk.size, nowMs)
         }
         earconWindowSttPrimed = true
     }
@@ -423,10 +496,13 @@ internal class System1UtteranceEngine(
         handsFreeEnabled: Boolean,
         activeLiveListening: Boolean = false,
         beltMoving: Boolean = false,
+        rawPcmBytes: ByteArray = pcmBytes,
+        rawLength: Int = length,
     ): System1PipelineResult? {
         val inPostWake = postWakeActive
-        val liveFastActive = !inPostWake && activeLiveListening && (router?.isAvailable == true)
-        val handsFreeActive = !inPostWake && !liveFastActive && handsFreeEnabled && workoutActive && (router?.isAvailable == true)
+        val hasFastControlDetector = (router?.isAvailable == true) || (quickControlSpotter?.isAvailable == true)
+        val liveFastActive = !inPostWake && activeLiveListening && hasFastControlDetector
+        val handsFreeActive = !inPostWake && !liveFastActive && handsFreeEnabled && workoutActive && hasFastControlDetector
         val emergencyStopOnly = !inPostWake && !liveFastActive && !handsFreeActive && beltMoving
         if (!inPostWake && !liveFastActive && !handsFreeActive && !emergencyStopOnly) {
             if (capturingSpeech) reset()
@@ -434,6 +510,11 @@ internal class System1UtteranceEngine(
         }
 
         val chunkCopy = pcmBytes.copyOf(minOf(length, pcmBytes.size))
+        val rawChunkCopy = if (rawPcmBytes === pcmBytes && rawLength == length) {
+            chunkCopy
+        } else {
+            rawPcmBytes.copyOf(minOf(rawLength, rawPcmBytes.size))
+        }
         if (inPostWake) {
             utterancePcm.push(chunkCopy, chunkCopy.size, nowMs)
             // Blank Silero VAD during the 260 ms wake ack earcon + speaker tail so the earcon
@@ -441,6 +522,7 @@ internal class System1UtteranceEngine(
             // streaming STT for same-breath "Hey Treddy, stop" / "emergency stop" partials.
             if (!capturingSpeech && nowMs < postWakeEarconBlankUntilMs) {
                 onsetPad.push(chunkCopy, chunkCopy.size, nowMs)
+                rawOnsetPad.push(rawChunkCopy, rawChunkCopy.size, nowMs)
                 if (earconWindowSttPrimed) {
                     val earconPartial = stt.acceptPcm16(chunkCopy, chunkCopy.size)
                     if (isFastPathStopPartial(earconPartial, postWakeWord = true, workoutActive = workoutActive)) {
@@ -496,7 +578,9 @@ internal class System1UtteranceEngine(
             ?: vadProcess(chunkCopy, chunkCopy.size)
         var speechEnded = false
         var truncatedByMaxLength = false
+        var earlyCompleteSilenceFrames = 0
         var chunkFedToStt = false
+        var chunkFedToSpotter = false
         var chunkFedToUtterance = inPostWake
         var latestPartial = ""
         for (event in events) {
@@ -507,6 +591,9 @@ internal class System1UtteranceEngine(
                         capturingSpeech = true
                         speechStartedMs = nowMs
                         prewarmEmitted = false
+                        latestQuickSpotterPred = null
+                        latestQuickSpotterMs = 0L
+                        utteranceLatestPartial = ""
                         utteranceStopGeneration = stopGenerationProvider()
                         stt.beginUtterance()
                         val padChunks = onsetPad.snapshotRecent(ONSET_PAD_CHUNKS)
@@ -516,7 +603,25 @@ internal class System1UtteranceEngine(
                         }
                         if (!chunkFedToStt) {
                             latestPartial = stt.acceptPcm16(chunkCopy, chunkCopy.size)
+                            if (latestPartial.isNotBlank()) utteranceLatestPartial = latestPartial
                             chunkFedToStt = true
+                        }
+                        if (quickControlSpotter?.isAvailable == true && !emergencyStopOnly) {
+                            quickControlSpotter.reset()
+                            val rawPadChunks = rawOnsetPad.snapshotRecent(ONSET_PAD_CHUNKS)
+                            for (rawPad in rawPadChunks) {
+                                recordQuickSpotterPredictions(
+                                    quickControlSpotter.processPcm16(rawPad, rawPad.size),
+                                    nowMs,
+                                )
+                            }
+                            if (!chunkFedToSpotter) {
+                                recordQuickSpotterPredictions(
+                                    quickControlSpotter.processPcm16(rawChunkCopy, rawChunkCopy.size),
+                                    nowMs,
+                                )
+                                chunkFedToSpotter = true
+                            }
                         }
                         if (!chunkFedToUtterance) {
                             utterancePcm.push(chunkCopy, chunkCopy.size, nowMs)
@@ -528,7 +633,15 @@ internal class System1UtteranceEngine(
                     if (capturingSpeech) {
                         if (!chunkFedToStt) {
                             latestPartial = stt.acceptPcm16(chunkCopy, chunkCopy.size)
+                            if (latestPartial.isNotBlank()) utteranceLatestPartial = latestPartial
                             chunkFedToStt = true
+                        }
+                        if (!chunkFedToSpotter && quickControlSpotter?.isAvailable == true && !emergencyStopOnly) {
+                            recordQuickSpotterPredictions(
+                                quickControlSpotter.processPcm16(rawChunkCopy, rawChunkCopy.size),
+                                nowMs,
+                            )
+                            chunkFedToSpotter = true
                         }
                         if (!chunkFedToUtterance) {
                             utterancePcm.push(chunkCopy, chunkCopy.size, nowMs)
@@ -554,8 +667,11 @@ internal class System1UtteranceEngine(
 
         if (!capturingSpeech) {
             onsetPad.push(chunkCopy, chunkCopy.size, nowMs)
+            rawOnsetPad.push(rawChunkCopy, rawChunkCopy.size, nowMs)
             return checkPostWakeTimeout(nowMs)
         }
+
+        val effectivePartial = latestPartial.ifBlank { utteranceLatestPartial }
 
         // Speculative System 2 prewarm: during post-wake speech, once partial STT shows a non-direct
         // multi-word utterance (or >= 1.2 s of ongoing speech), pre-open the Gemini Live WS in the
@@ -601,6 +717,64 @@ internal class System1UtteranceEngine(
             )
         }
 
+        // Direct-audio quick-controls spotter: fires atomic slot-free commands at 64 ms post-wake /
+        // 96 ms hands-free trailing silence with partial-STT safety vetoes.
+        if (!speechEnded && capturingSpeech && !emergencyStopOnly && quickControlSpotter?.isAvailable == true) {
+            val quickMatch = tryMatchQuickControl(
+                spotter = quickControlSpotter,
+                nowMs = nowMs,
+                inPostWake = inPostWake,
+                liveFastActive = liveFastActive,
+                partial = effectivePartial,
+            )
+            if (quickMatch != null) {
+                return quickMatch
+            }
+        }
+
+        // Command-completeness early EOT: closes post-wake atomic System 1 commands at 192 ms
+        // (6 x 32 ms) instead of 320 ms when the EOT classifier + router confirm a complete command.
+        if (!speechEnded && capturingSpeech && inPostWake && eotClassifier?.isAvailable == true) {
+            val silentFrames = vadSilentFramesProvider()
+            val partialForEot = effectivePartial.trim()
+            if (silentFrames >= eotClassifier.fastPostWakeSilenceFrames && partialForEot.isNotBlank()) {
+                val tokens = System1Tokenizer.tokenize(partialForEot)
+                if (tokens.isNotEmpty() &&
+                    tokens.last() !in DANGLING_TAIL_TOKENS &&
+                    !hasAmbiguousOddTeenDuration(partialForEot)
+                ) {
+                    val eotCtx = System1Context(
+                        isWorkoutActive = workoutActive,
+                        isPaused = programPaused,
+                        postWakeWord = true,
+                        hadRecentTreddyTurn = hadRecentTreddyTurn,
+                    )
+                    if (eotClassifier.isCompleteAtomic(partialForEot, eotCtx)) {
+                        val cfg = router?.config
+                        val eotPrediction = if (router != null && router.isAvailable) {
+                            router.classify(partialForEot, eotCtx)
+                        } else {
+                            null
+                        }
+                        val previewDecision = System1DecisionEngine.decide(
+                            transcript = partialForEot,
+                            prediction = eotPrediction,
+                            context = eotCtx,
+                            handsFreeThresholds = cfg?.handsFreeThresholds ?: System1VocabConfig.DEFAULT_HANDS_FREE_THRESHOLDS,
+                            postWakeThresholds = cfg?.postWakeThresholds ?: System1VocabConfig.DEFAULT_POST_WAKE_THRESHOLDS,
+                        )
+                        if (previewDecision is System1Decision.ExecuteLocal ||
+                            previewDecision is System1Decision.SpeakStatus ||
+                            previewDecision is System1Decision.DismissSession
+                        ) {
+                            speechEnded = true
+                            earlyCompleteSilenceFrames = silentFrames
+                        }
+                    }
+                }
+            }
+        }
+
         if (!speechEnded && inPostWake &&
             shouldPromoteDualTrackMidUtterance(
                 partial = latestPartial,
@@ -631,13 +805,15 @@ internal class System1UtteranceEngine(
 
         if (!speechEnded) return null
 
-        var transcript = stt.finishUtterance().trim()
+        var transcript = stt.finishUtterance().trim().ifEmpty {
+            if (earlyCompleteSilenceFrames > 0) effectivePartial.trim() else ""
+        }
         val buffered = utterancePcm.drainAll()
         val stopGen = utteranceStopGeneration
-        val vadTrailingMs = if (truncatedByMaxLength) {
-            0L
-        } else {
-            (
+        val vadTrailingMs = when {
+            truncatedByMaxLength -> 0L
+            earlyCompleteSilenceFrames > 0 -> earlyCompleteSilenceFrames * VadEndpointTracker.FRAME_DURATION_MS
+            else -> (
                 if (useFastEndpoint) VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES
                 else VadEndpointTracker.HANDS_FREE_SILENCE_END_FRAMES
                 ) * VadEndpointTracker.FRAME_DURATION_MS
@@ -767,6 +943,63 @@ internal class System1UtteranceEngine(
         )
     }
 
+    private fun tryMatchQuickControl(
+        spotter: QuickControlSpotter,
+        nowMs: Long,
+        inPostWake: Boolean,
+        liveFastActive: Boolean,
+        partial: String,
+    ): System1PipelineResult? {
+        val pred = latestQuickSpotterPred ?: return null
+        if (pred.label == QuickControlLabel.NONE) return null
+        val (intent, slot) = pred.label.toSystem1Action() ?: return null
+        if (pred.label == QuickControlLabel.RESUME && !inPostWake && !liveFastActive) return null
+
+        val cfg = spotter.config
+        val mode = if (
+            inPostWake ||
+            (liveFastActive && (pred.label == QuickControlLabel.STOP || pred.label == QuickControlLabel.PAUSE))
+        ) {
+            cfg.postWake
+        } else {
+            cfg.handsFree
+        }
+
+        val speechElapsedMs = nowMs - speechStartedMs
+        if (speechElapsedMs < QUICK_CONTROL_MIN_SPEECH_MS || speechElapsedMs > mode.maxSpeechMs) return null
+        val silentFrames = vadSilentFramesProvider()
+        if (silentFrames < mode.minSilenceFrames) return null
+        val predAgeMs = nowMs - latestQuickSpotterMs
+        if (predAgeMs < 0L || predAgeMs > QUICK_SPOTTER_MAX_AGE_MS) return null
+        if (!pred.confidence.isFinite() || !pred.margin.isFinite()) return null
+        if (pred.confidence < mode.thresholdFor(pred.label)) return null
+        if (pred.margin < mode.marginFor(pred.label)) return null
+        if (partial.isNotBlank() && isQuickControlVetoedByPartial(partial)) return null
+
+        val transcript = runCatching { stt.finishUtterance().trim() }.getOrDefault("")
+            .ifEmpty { partial.trim() }
+            .ifEmpty { pred.label.name.lowercase(Locale.ROOT) }
+        val buffered = utterancePcm.drainAll()
+        val stopGen = utteranceStopGeneration
+        if (pred.label == QuickControlLabel.STOP || pred.label == QuickControlLabel.PAUSE) {
+            onImmediateStopDetected()
+        }
+        reset()
+        return System1PipelineResult(
+            decision = System1Decision.ExecuteLocal(
+                intent = intent,
+                slot = slot,
+                confidence = pred.confidence,
+            ),
+            transcript = transcript,
+            postWakeWord = inPostWake,
+            utterancePcmChunks = buffered,
+            stopGeneration = stopGen,
+            endedAtMs = nowMs,
+            vadEndMs = silentFrames * VadEndpointTracker.FRAME_DURATION_MS,
+        )
+    }
+
     private fun decideDuringActiveLive(
         transcript: String,
         prediction: System1Prediction?,
@@ -835,6 +1068,8 @@ class System1VoicePipeline private constructor(
     private val vad: SileroVadDetector,
     private val stt: StreamingSttEngine,
     private val router: System1IntentClassifier?,
+    private val quickControlSpotter: QuickControlSpotter?,
+    private val eotClassifier: System1CompletenessClassifier?,
     private val stopFence: StopFence,
     private val hadRecentTreddyTurnProvider: () -> Boolean,
 ) : AutoCloseable {
@@ -844,7 +1079,8 @@ class System1VoicePipeline private constructor(
         private const val MAX_QUEUED_CHUNKS = 32
 
         /**
-         * Initializes Silero VAD + local streaming STT + optional System 1 ONNX router.
+         * Initializes Silero VAD + local streaming STT + optional System 1 ONNX router,
+         * direct-audio quick-control spotter, and command-completeness EOT classifier.
          * Returns `null` cleanly if Silero VAD or local STT cannot load (app keeps working
          * seamlessly via direct wake -> Gemini Live).
          */
@@ -858,15 +1094,35 @@ class System1VoicePipeline private constructor(
                 vad.close()
                 return null
             }
-            val router = System1Router.tryCreate(assetManager)
-            Log.i(TAG, "System 1 pipeline initialized (routerAvailable=${router != null})")
-            return System1VoicePipeline(
-                vad = vad,
-                stt = stt,
-                router = router,
-                stopFence = stopFence,
-                hadRecentTreddyTurnProvider = hadRecentTreddyTurnProvider,
-            )
+            var router: System1IntentClassifier? = null
+            var quickControlSpotter: QuickControlSpotter? = null
+            var eotClassifier: System1CompletenessClassifier? = null
+            return try {
+                router = System1Router.tryCreate(assetManager)
+                quickControlSpotter = OnnxQuickControlSpotter.tryCreate(assetManager)
+                eotClassifier = System1EotClassifier.tryCreate(assetManager, router?.config)
+                Log.i(
+                    TAG,
+                    "System 1 pipeline initialized (routerAvailable=${router != null}, quickSpotterAvailable=${quickControlSpotter != null}, eotAvailable=${eotClassifier != null})",
+                )
+                System1VoicePipeline(
+                    vad = vad,
+                    stt = stt,
+                    router = router,
+                    quickControlSpotter = quickControlSpotter,
+                    eotClassifier = eotClassifier,
+                    stopFence = stopFence,
+                    hadRecentTreddyTurnProvider = hadRecentTreddyTurnProvider,
+                )
+            } catch (t: Throwable) {
+                runCatching { eotClassifier?.close() }
+                runCatching { quickControlSpotter?.close() }
+                runCatching { router?.close() }
+                runCatching { stt.close() }
+                runCatching { vad.close() }
+                Log.e(TAG, "Failed to initialize System 1 pipeline", t)
+                null
+            }
         }
     }
 
@@ -938,6 +1194,8 @@ class System1VoicePipeline private constructor(
         onPrewarmSystem2 = { _prewarmEvents.tryEmit(Unit) },
         isOneShotCancelled = { closed.get() || !active.get() || epoch.get() != activeWorkEpoch },
         vadSilentFramesProvider = { vad.currentSilentFrames },
+        quickControlSpotter = quickControlSpotter,
+        eotClassifier = eotClassifier,
     )
 
     private val worker = Executors.newSingleThreadExecutor { r ->
@@ -1001,8 +1259,9 @@ class System1VoicePipeline private constructor(
         val ctx = runtimeContext.get()
         // Fast-path skip when neither hands-free workout mode, active Live fast commands,
         // moving-belt emergency-stop monitoring, nor post-wake needs VAD
-        val handsFreeNeedsVad = isRouterAvailable && ctx.handsFreeEnabled && ctx.workoutActive
-        val activeLiveNeedsVad = isRouterAvailable && ctx.activeLiveListening
+        val hasFastControlDetector = isRouterAvailable || quickControlSpotter?.isAvailable == true
+        val handsFreeNeedsVad = hasFastControlDetector && ctx.handsFreeEnabled && ctx.workoutActive
+        val activeLiveNeedsVad = hasFastControlDetector && ctx.activeLiveListening
         val emergencyStopNeedsVad = ctx.beltMoving
         if (!postWakeRequested.get() && !handsFreeNeedsVad && !activeLiveNeedsVad && !emergencyStopNeedsVad) return
         val len = minOf(length, bytes.size)
@@ -1066,7 +1325,7 @@ class System1VoicePipeline private constructor(
                             val filteredPreRoll = item.preRoll.map { chunk ->
                                 workerVoiceFilter.filterCopy(chunk)
                             }
-                            engine.beginPostWakeCapture(item.nowMs, filteredPreRoll)
+                            engine.beginPostWakeCapture(item.nowMs, filteredPreRoll, rawPreRollChunks = item.preRoll)
                         } catch (e: Exception) {
                             Log.e(TAG, "System 1 beginPostWakeCapture error", e)
                             runCatching { engine.reset() }
@@ -1107,6 +1366,8 @@ class System1VoicePipeline private constructor(
                                 handsFreeEnabled = ctx.handsFreeEnabled,
                                 activeLiveListening = ctx.activeLiveListening,
                                 beltMoving = ctx.beltMoving,
+                                rawPcmBytes = item.bytes,
+                                rawLength = item.bytes.size,
                             )
                         } catch (e: Exception) {
                             Log.e(TAG, "System 1 utterance processing error", e)
@@ -1136,6 +1397,8 @@ class System1VoicePipeline private constructor(
             }
         } finally {
             // Close all native VAD/STT/ONNX resources exclusively on the worker thread.
+            runCatching { eotClassifier?.close() }
+            runCatching { quickControlSpotter?.close() }
             runCatching { router?.close() }
             runCatching { stt.close() }
             runCatching { vad.close() }

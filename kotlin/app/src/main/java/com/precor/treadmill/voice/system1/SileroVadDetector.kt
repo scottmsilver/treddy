@@ -36,6 +36,8 @@ internal class VadEndpointTracker(
         const val HANDS_FREE_SILENCE_END_FRAMES = 18
         /** 10 x 32 ms = 320 ms crisp trailing silence during explicit post-wake capture. */
         const val POST_WAKE_SILENCE_END_FRAMES = 10
+        /** 6 x 32 ms = 192 ms early trailing silence when EOT classifier confirms a complete atomic command. */
+        const val FAST_COMPLETE_POST_WAKE_SILENCE_FRAMES = 6
     }
 
     private var inSpeech = false

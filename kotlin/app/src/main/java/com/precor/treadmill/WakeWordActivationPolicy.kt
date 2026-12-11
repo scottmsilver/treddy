@@ -12,6 +12,7 @@ enum class WakeWordSensitivity(
     val consecutiveFrames: Int,
     val peakScore: Float,
     val resetThreshold: Float,
+    val instantFirstBeatScore: Float = Float.POSITIVE_INFINITY,
 ) {
     OFF(
         key = "off",
@@ -20,6 +21,7 @@ enum class WakeWordSensitivity(
         consecutiveFrames = Int.MAX_VALUE,
         peakScore = Float.POSITIVE_INFINITY,
         resetThreshold = Float.NEGATIVE_INFINITY,
+        instantFirstBeatScore = Float.POSITIVE_INFINITY,
     ),
     LOW(
         key = "low",
@@ -28,6 +30,7 @@ enum class WakeWordSensitivity(
         consecutiveFrames = 3,
         peakScore = 0.92f,
         resetThreshold = 0.45f,
+        instantFirstBeatScore = Float.POSITIVE_INFINITY,
     ),
     BALANCED(
         key = "balanced",
@@ -36,6 +39,7 @@ enum class WakeWordSensitivity(
         consecutiveFrames = 2,
         peakScore = 0.92f,
         resetThreshold = 0.38f,
+        instantFirstBeatScore = 0.982f,
     ),
     HIGH(
         key = "high",
@@ -44,6 +48,7 @@ enum class WakeWordSensitivity(
         consecutiveFrames = 2,
         peakScore = 0.78f,
         resetThreshold = 0.30f,
+        instantFirstBeatScore = 0.965f,
     );
 
     val isEnabled: Boolean get() = this != OFF
@@ -249,7 +254,9 @@ internal class WakeWordActivationPolicy(
         consecutiveHits++
         streakPeak = maxOf(streakPeak, score)
 
-        if (consecutiveHits >= sensitivity.consecutiveFrames && streakPeak >= sensitivity.peakScore) {
+        val sustainedMatch = consecutiveHits >= sensitivity.consecutiveFrames && streakPeak >= sensitivity.peakScore
+        val instantFirstBeatMatch = consecutiveHits == 1 && score >= sensitivity.instantFirstBeatScore
+        if (sustainedMatch || instantFirstBeatMatch) {
             lastActivationPeak = streakPeak
             waitingForListeningRestart = true
             seenQuietBaseline = false

@@ -155,6 +155,18 @@ tasks.named("preBuild").configure {
     dependsOn(downloadSttAssets)
 }
 
+val trainVoiceModelsWithTheta by tasks.registering(Exec::class) {
+    group = "voice"
+    description = "Rebuilds on-device ONNX voice models via Theta-3B (pass -PvoiceFromScratch=true for full cold rebuild)"
+    workingDir = rootProject.projectDir.parentFile
+    val target = if (project.findProperty("voiceFromScratch") == "true") {
+        "voice-rebuild-all"
+    } else {
+        "voice-train-theta"
+    }
+    commandLine("make", target)
+}
+
 dependencies {
     // Compose
     val composeBom = platform(libs.compose.bom)

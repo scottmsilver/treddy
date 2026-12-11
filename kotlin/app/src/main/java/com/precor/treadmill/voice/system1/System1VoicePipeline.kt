@@ -91,16 +91,26 @@ internal class System1UtteranceEngine(
         const val QUICK_CONTROL_MIN_SPEECH_MS = 160L
         /** Max staleness (ms) of the latest quick-control spotter prediction before it expires. */
         const val QUICK_SPOTTER_MAX_AGE_MS = 240L
+        /** Confidence floor above which two disagreeing quick-control labels mark an utterance ambiguous. */
+        const val QUICK_SPOTTER_CONFLICT_MIN_CONFIDENCE = 0.50f
         /** 4 x 128 ms = 512 ms pre-roll so Zipformer-20M never clips opening syllables. */
         internal const val ONSET_PAD_CHUNKS = 4
         private const val MAX_UTTERANCE_CHUNKS = PreRollAudioBuffer.DEFAULT_MAX_CHUNKS
 
         private val QUICK_CONTROL_VETO_TOKENS = setOf(
-            "dont", "don't", "not", "never", "listening", "talking", "music", "song", "movie", "video",
+            "dont", "don't", "not", "never",
+            "listening", "talking", "music", "song", "movie", "video",
+            "podcast", "podcasts", "tv", "television", "netflix", "youtube",
+            "spotify", "radio", "audiobook", "show", "episode", "game", "chapter",
         )
 
         private val QUICK_CONTROL_VETO_FIRST_TOKENS = setOf(
             "do", "should", "could", "would", "what", "where", "why", "how",
+            "is", "are",
+        )
+
+        private val QUICK_CONTROL_VETO_LEAD_PREFIXES = setOf(
+            "hey", "treddy", "tready", "ok", "okay", "um", "uh", "so",
         )
 
         internal val DANGLING_TAIL_TOKENS = setOf(
@@ -124,7 +134,14 @@ internal class System1UtteranceEngine(
             }
             val tokens = System1Tokenizer.tokenize(partial)
             if (tokens.any { it in QUICK_CONTROL_VETO_TOKENS }) return true
-            if (tokens.firstOrNull() in QUICK_CONTROL_VETO_FIRST_TOKENS) return true
+            var start = 0
+            while (start < tokens.size && tokens[start] in QUICK_CONTROL_VETO_LEAD_PREFIXES) {
+                start++
+            }
+            val first = tokens.getOrNull(start)
+            val second = tokens.getOrNull(start + 1)
+            if (first in QUICK_CONTROL_VETO_FIRST_TOKENS) return true
+            if ((first == "can" || first == "may") && second == "i") return true
             val slotTokens = System1SlotParser.normalizeSttHomophones(
                 System1Tokenizer.tokenize(System1SlotParser.preprocessForSlots(partial)),
             )
@@ -396,7 +413,7 @@ internal class System1UtteranceEngine(
     private var utteranceStopGeneration = 0L
     private var latestQuickSpotterPred: QuickControlPrediction? = null
     private var latestQuickSpotterMs = 0L
-    private var utteranceLatestPartial = ""
+    private var quickSpotterAmbiguous = false
 
     val isPostWakeActive: Boolean get() = postWakeActive
     val isCapturingSpeech: Boolean get() = capturingSpeech
@@ -419,14 +436,32 @@ internal class System1UtteranceEngine(
         utteranceStopGeneration = 0L
         latestQuickSpotterPred = null
         latestQuickSpotterMs = 0L
-        utteranceLatestPartial = ""
+        quickSpotterAmbiguous = false
     }
 
     private fun recordQuickSpotterPredictions(preds: List<QuickControlPrediction>, nowMs: Long) {
+        if (quickSpotterAmbiguous) return
         for (pred in preds) {
             if (pred.label == QuickControlLabel.NONE) continue
             if (!pred.confidence.isFinite() || !pred.secondBestConfidence.isFinite()) continue
             val existing = latestQuickSpotterPred
+            if (existing != null && existing.label != pred.label) {
+                val existingSignificant = existing.confidence >= QUICK_SPOTTER_CONFLICT_MIN_CONFIDENCE
+                val incomingSignificant = pred.confidence >= QUICK_SPOTTER_CONFLICT_MIN_CONFIDENCE
+                if (existingSignificant && incomingSignificant) {
+                    // Two meaningfully confident disagreeing labels in the same utterance -> abstain
+                    // and let normal STT + System 1 router resolve the utterance cleanly.
+                    quickSpotterAmbiguous = true
+                    latestQuickSpotterPred = null
+                    latestQuickSpotterMs = 0L
+                    return
+                }
+                if (!existingSignificant && incomingSignificant) {
+                    latestQuickSpotterPred = pred
+                    latestQuickSpotterMs = nowMs
+                }
+                continue
+            }
             val isStale = existing == null || (nowMs - latestQuickSpotterMs > QUICK_SPOTTER_MAX_AGE_MS)
             if (isStale || pred.confidence >= existing.confidence) {
                 latestQuickSpotterPred = pred
@@ -579,6 +614,7 @@ internal class System1UtteranceEngine(
         var speechEnded = false
         var truncatedByMaxLength = false
         var earlyCompleteSilenceFrames = 0
+        var preFinalizedTranscript: String? = null
         var chunkFedToStt = false
         var chunkFedToSpotter = false
         var chunkFedToUtterance = inPostWake
@@ -593,7 +629,7 @@ internal class System1UtteranceEngine(
                         prewarmEmitted = false
                         latestQuickSpotterPred = null
                         latestQuickSpotterMs = 0L
-                        utteranceLatestPartial = ""
+                        quickSpotterAmbiguous = false
                         utteranceStopGeneration = stopGenerationProvider()
                         stt.beginUtterance()
                         val padChunks = onsetPad.snapshotRecent(ONSET_PAD_CHUNKS)
@@ -603,7 +639,6 @@ internal class System1UtteranceEngine(
                         }
                         if (!chunkFedToStt) {
                             latestPartial = stt.acceptPcm16(chunkCopy, chunkCopy.size)
-                            if (latestPartial.isNotBlank()) utteranceLatestPartial = latestPartial
                             chunkFedToStt = true
                         }
                         if (quickControlSpotter?.isAvailable == true && !emergencyStopOnly) {
@@ -633,7 +668,6 @@ internal class System1UtteranceEngine(
                     if (capturingSpeech) {
                         if (!chunkFedToStt) {
                             latestPartial = stt.acceptPcm16(chunkCopy, chunkCopy.size)
-                            if (latestPartial.isNotBlank()) utteranceLatestPartial = latestPartial
                             chunkFedToStt = true
                         }
                         if (!chunkFedToSpotter && quickControlSpotter?.isAvailable == true && !emergencyStopOnly) {
@@ -670,8 +704,6 @@ internal class System1UtteranceEngine(
             rawOnsetPad.push(rawChunkCopy, rawChunkCopy.size, nowMs)
             return checkPostWakeTimeout(nowMs)
         }
-
-        val effectivePartial = latestPartial.ifBlank { utteranceLatestPartial }
 
         // Speculative System 2 prewarm: during post-wake speech, once partial STT shows a non-direct
         // multi-word utterance (or >= 1.2 s of ongoing speech), pre-open the Gemini Live WS in the
@@ -718,25 +750,35 @@ internal class System1UtteranceEngine(
         }
 
         // Direct-audio quick-controls spotter: fires atomic slot-free commands at 64 ms post-wake /
-        // 96 ms hands-free trailing silence with partial-STT safety vetoes.
+        // 96 ms hands-free trailing silence with partial-STT AND final-STT safety vetoes.
         if (!speechEnded && capturingSpeech && !emergencyStopOnly && quickControlSpotter?.isAvailable == true) {
-            val quickMatch = tryMatchQuickControl(
-                spotter = quickControlSpotter,
-                nowMs = nowMs,
-                inPostWake = inPostWake,
-                liveFastActive = liveFastActive,
-                partial = effectivePartial,
-            )
-            if (quickMatch != null) {
-                return quickMatch
+            when (
+                val quickCheck = tryMatchQuickControl(
+                    spotter = quickControlSpotter,
+                    nowMs = nowMs,
+                    inPostWake = inPostWake,
+                    liveFastActive = liveFastActive,
+                    partial = latestPartial,
+                )
+            ) {
+                is QuickControlCheckResult.Matched -> return quickCheck.result
+                is QuickControlCheckResult.VetoedAfterFinalize -> {
+                    // Final STT contradicted or added an explicit numeric slot -> fall through to
+                    // normal System 1 decision routing using the finalized transcript!
+                    speechEnded = true
+                    preFinalizedTranscript = quickCheck.finalTranscript
+                    earlyCompleteSilenceFrames = quickCheck.silentFrames
+                }
+                null -> Unit
             }
         }
 
         // Command-completeness early EOT: closes post-wake atomic System 1 commands at 192 ms
         // (6 x 32 ms) instead of 320 ms when the EOT classifier + router confirm a complete command.
+        // Strictly gated on current non-blank latestPartial (never resurrects withdrawn STT).
         if (!speechEnded && capturingSpeech && inPostWake && eotClassifier?.isAvailable == true) {
             val silentFrames = vadSilentFramesProvider()
-            val partialForEot = effectivePartial.trim()
+            val partialForEot = latestPartial.trim()
             if (silentFrames >= eotClassifier.fastPostWakeSilenceFrames && partialForEot.isNotBlank()) {
                 val tokens = System1Tokenizer.tokenize(partialForEot)
                 if (tokens.isNotEmpty() &&
@@ -805,9 +847,7 @@ internal class System1UtteranceEngine(
 
         if (!speechEnded) return null
 
-        var transcript = stt.finishUtterance().trim().ifEmpty {
-            if (earlyCompleteSilenceFrames > 0) effectivePartial.trim() else ""
-        }
+        var transcript = preFinalizedTranscript ?: stt.finishUtterance().trim()
         val buffered = utterancePcm.drainAll()
         val stopGen = utteranceStopGeneration
         val vadTrailingMs = when {
@@ -943,13 +983,19 @@ internal class System1UtteranceEngine(
         )
     }
 
+    private sealed interface QuickControlCheckResult {
+        data class Matched(val result: System1PipelineResult) : QuickControlCheckResult
+        data class VetoedAfterFinalize(val finalTranscript: String, val silentFrames: Int) : QuickControlCheckResult
+    }
+
     private fun tryMatchQuickControl(
         spotter: QuickControlSpotter,
         nowMs: Long,
         inPostWake: Boolean,
         liveFastActive: Boolean,
         partial: String,
-    ): System1PipelineResult? {
+    ): QuickControlCheckResult? {
+        if (quickSpotterAmbiguous) return null
         val pred = latestQuickSpotterPred ?: return null
         if (pred.label == QuickControlLabel.NONE) return null
         val (intent, slot) = pred.label.toSystem1Action() ?: return null
@@ -976,7 +1022,14 @@ internal class System1UtteranceEngine(
         if (pred.margin < mode.marginFor(pred.label)) return null
         if (partial.isNotBlank() && isQuickControlVetoedByPartial(partial)) return null
 
-        val transcript = runCatching { stt.finishUtterance().trim() }.getOrDefault("")
+        val finalTranscript = runCatching { stt.finishUtterance().trim() }.getOrDefault("")
+        if (finalTranscript.isNotBlank() && isQuickControlVetoedByPartial(finalTranscript)) {
+            return QuickControlCheckResult.VetoedAfterFinalize(
+                finalTranscript = finalTranscript,
+                silentFrames = silentFrames,
+            )
+        }
+        val transcript = finalTranscript
             .ifEmpty { partial.trim() }
             .ifEmpty { pred.label.name.lowercase(Locale.ROOT) }
         val buffered = utterancePcm.drainAll()
@@ -985,18 +1038,20 @@ internal class System1UtteranceEngine(
             onImmediateStopDetected()
         }
         reset()
-        return System1PipelineResult(
-            decision = System1Decision.ExecuteLocal(
-                intent = intent,
-                slot = slot,
-                confidence = pred.confidence,
+        return QuickControlCheckResult.Matched(
+            System1PipelineResult(
+                decision = System1Decision.ExecuteLocal(
+                    intent = intent,
+                    slot = slot,
+                    confidence = pred.confidence,
+                ),
+                transcript = transcript,
+                postWakeWord = inPostWake,
+                utterancePcmChunks = buffered,
+                stopGeneration = stopGen,
+                endedAtMs = nowMs,
+                vadEndMs = silentFrames * VadEndpointTracker.FRAME_DURATION_MS,
             ),
-            transcript = transcript,
-            postWakeWord = inPostWake,
-            utterancePcmChunks = buffered,
-            stopGeneration = stopGen,
-            endedAtMs = nowMs,
-            vadEndMs = silentFrames * VadEndpointTracker.FRAME_DURATION_MS,
         )
     }
 

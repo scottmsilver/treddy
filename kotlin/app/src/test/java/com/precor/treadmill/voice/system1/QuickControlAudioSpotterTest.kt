@@ -120,8 +120,49 @@ class QuickControlAudioSpotterTest {
         assertTrue("Expected wide margin, got ${pred.margin}", pred.margin > 0.90f)
 
         // Non-finite logits must fail safe to null
-        assertNull(OnnxQuickControlSpotter.predictionFromLogits(floatArrayOf(0f, Float.NaN, 0f), cfg))
-        assertNull(OnnxQuickControlSpotter.predictionFromLogits(floatArrayOf(Float.POSITIVE_INFINITY, 0f), cfg))
+        assertNull(OnnxQuickControlSpotter.predictionFromLogits(floatArrayOf(0f, Float.NaN, 0f, 0f, 0f, 0f, 0f, 0f, 0f), cfg))
+        assertNull(OnnxQuickControlSpotter.predictionFromLogits(floatArrayOf(Float.POSITIVE_INFINITY, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f), cfg))
+        // Wrong logit width (!= 9) must fail safe to null
+        assertNull(OnnxQuickControlSpotter.predictionFromLogits(floatArrayOf(0f, 5f, 0f), cfg))
+        assertNull(OnnxQuickControlSpotter.predictionFromLogits(FloatArray(10) { 0f }, cfg))
+
+        // Duplicate labels in config must be rejected (never silently map index 0 NONE -> SPEED_UP)
+        val duplicateLabelsJson = """
+            {
+              "labels": ["SPEED_UP", "SPEED_UP", "PAUSE", "RESUME", "SPEED_DOWN", "INCLINE_UP", "INCLINE_DOWN", "SKIP_INTERVAL", "STOP"]
+            }
+        """.trimIndent()
+        var duplicateRejected = false
+        try {
+            QuickControlConfig.parseJson(duplicateLabelsJson)
+        } catch (_: IllegalArgumentException) {
+            duplicateRejected = true
+        }
+        assertTrue("Duplicate labels in quick_controls_config.json must be rejected", duplicateRejected)
+
+        // Extreme temperature clamps to MIN_TEMPERATURE (0.05f) and per_class validates [0f..1.01f]
+        val clampedCfg = QuickControlConfig.parseJson(
+            """
+            {
+              "temperature": 0.000001,
+              "hands_free": {
+                "per_class": { "RESUME": 1.01, "STOP": -0.5, "PAUSE": 2.5 }
+              }
+            }
+            """.trimIndent(),
+        )
+        assertEquals(QuickControlConfig.MIN_TEMPERATURE, clampedCfg.temperature, 1e-6f)
+        assertEquals(1.01f, clampedCfg.handsFree.thresholdFor(QuickControlLabel.RESUME), 1e-6f)
+        assertEquals(
+            QuickControlConfig.DEFAULT_HANDS_FREE_THRESHOLDS.thresholdFor(QuickControlLabel.STOP),
+            clampedCfg.handsFree.thresholdFor(QuickControlLabel.STOP),
+            1e-6f,
+        )
+        assertEquals(
+            QuickControlConfig.DEFAULT_HANDS_FREE_THRESHOLDS.thresholdFor(QuickControlLabel.PAUSE),
+            clampedCfg.handsFree.thresholdFor(QuickControlLabel.PAUSE),
+            1e-6f,
+        )
     }
 
     @Test
@@ -286,6 +327,11 @@ class QuickControlAudioSpotterTest {
             "never pause the treadmill",
             "do I need to go faster",
             "should I slow down",
+            "can I go faster",
+            "hey treddy can I speed up",
+            "may I pause",
+            "is this too fast",
+            "are we going faster",
             "what is my speed",
             "how fast am I going",
             "where is the emergency stop button",
@@ -293,6 +339,11 @@ class QuickControlAudioSpotterTest {
             "never mind",
             "stop the music",
             "pause the video",
+            "pause the podcast",
+            "stop the tv",
+            "pause netflix",
+            "pause spotify",
+            "skip the episode",
             "stop talking",
             "speed up by two",
             "faster to 6.5",
@@ -306,6 +357,8 @@ class QuickControlAudioSpotterTest {
             "",
             "stop",
             "pause",
+            "can you stop",
+            "can you pause",
             "faster",
             "speed up",
             "slow down",
@@ -374,13 +427,134 @@ class QuickControlAudioSpotterTest {
         vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
         assertNull(engine.onPcmChunk(pcm, pcm.size, 1_541L, true, false, false, true))
 
-        // Fresh prediction (lower conf 0.93f replaces stale 0.98f > 240 ms) -> fires cleanly!
-        spotterPred = listOf(QuickControlPrediction(QuickControlLabel.INCLINE_UP, confidence = 0.93f, secondBestConfidence = 0.02f))
+        // Fresh same-label prediction (lower conf 0.93f replaces stale 0.98f > 240 ms) -> fires cleanly!
+        spotterPred = listOf(QuickControlPrediction(QuickControlLabel.SPEED_UP, confidence = 0.93f, secondBestConfidence = 0.02f))
         vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
         val res = engine.onPcmChunk(pcm, pcm.size, 1_600L, true, false, false, true)
         assertNotNull(res)
         assertEquals(
-            System1Decision.ExecuteLocal(System1Intent.INCLINE_UP, System1ParsedSlot.InclineDelta(1.0), 0.93f),
+            System1Decision.ExecuteLocal(System1Intent.SPEED_UP, System1ParsedSlot.SpeedDelta(0.5), 0.93f),
+            res!!.decision,
+        )
+    }
+
+    @Test
+    fun `final STT re-veto blocks contradicted or numeric utterances and routes through normal System 1 path`() {
+        val pcm = ByteArray(64)
+
+        // 1. Blank partial at 64ms, final STT decodes "don't speed up" -> MUST NOT execute SPEED_UP!
+        run {
+            val vadQueue = ArrayDeque<List<VadEvent>>()
+            var silentFrames = 0
+            val spotter = FakeSpotter(
+                onChunk = { listOf(QuickControlPrediction(QuickControlLabel.SPEED_UP, confidence = 0.98f, secondBestConfidence = 0.01f)) },
+            )
+            val engine = System1UtteranceEngine(
+                vadProcess = { _, _ -> vadQueue.removeFirst() },
+                vadReset = {},
+                stt = FakeStt(partialProvider = { "" }, finalProvider = { "don't speed up" }),
+                router = null,
+                vadSilentFramesProvider = { silentFrames },
+                quickControlSpotter = spotter,
+            )
+            engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = emptyList())
+            vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+            assertNull(engine.onPcmChunk(pcm, pcm.size, 1_300L, true, false, false, true))
+            silentFrames = 2
+            vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+            val res = engine.onPcmChunk(pcm, pcm.size, 1_500L, true, false, false, true)
+            assertNotNull(res)
+            assertEquals(System1Decision.EscalateToSystem2("negated_command"), res!!.decision)
+            assertEquals("don't speed up", res.transcript)
+        }
+
+        // 2. Blank partial at 64ms, final STT decodes "speed up 2" -> MUST NOT fire +0.5; routes through normal router with +2.0!
+        run {
+            val vadQueue = ArrayDeque<List<VadEvent>>()
+            var silentFrames = 0
+            val spotter = FakeSpotter(
+                onChunk = { listOf(QuickControlPrediction(QuickControlLabel.SPEED_UP, confidence = 0.98f, secondBestConfidence = 0.01f)) },
+            )
+            val fakeRouter = object : System1IntentClassifier {
+                override val isAvailable: Boolean = true
+                override val config: System1VocabConfig = System1VocabConfig(
+                    vocab = mapOf("<PAD>" to 0, "<UNK>" to 1),
+                    labels = System1Intent.ORDERED,
+                )
+                override fun classify(transcript: String, context: System1Context): System1Prediction =
+                    System1Prediction(System1Intent.SPEED_UP, confidence = 0.96f, secondBestConfidence = 0.01f)
+                override fun close() {}
+            }
+            val engine = System1UtteranceEngine(
+                vadProcess = { _, _ -> vadQueue.removeFirst() },
+                vadReset = {},
+                stt = FakeStt(partialProvider = { "" }, finalProvider = { "speed up 2" }),
+                router = fakeRouter,
+                vadSilentFramesProvider = { silentFrames },
+                quickControlSpotter = spotter,
+            )
+            engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = emptyList())
+            vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+            assertNull(engine.onPcmChunk(pcm, pcm.size, 1_300L, true, false, false, true))
+            silentFrames = 2
+            vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+            val res = engine.onPcmChunk(pcm, pcm.size, 1_500L, true, false, false, true)
+            assertNotNull(res)
+            assertEquals(
+                "Final-STT re-veto must preserve explicit +2.0 slot via normal System 1 path",
+                System1Decision.ExecuteLocal(System1Intent.SPEED_UP, System1ParsedSlot.SpeedDelta(2.0), 0.96f),
+                res!!.decision,
+            )
+        }
+    }
+
+    @Test
+    fun `conflicting newer quick-control label marks utterance ambiguous and abstains to normal STT router`() {
+        val vadQueue = ArrayDeque<List<VadEvent>>()
+        var silentFrames = 0
+        var spotterPred: List<QuickControlPrediction> = emptyList()
+        val spotter = FakeSpotter(onChunk = { spotterPred })
+        val fakeRouter = object : System1IntentClassifier {
+            override val isAvailable: Boolean = true
+            override val config: System1VocabConfig = System1VocabConfig(
+                vocab = mapOf("<PAD>" to 0, "<UNK>" to 1),
+                labels = System1Intent.ORDERED,
+            )
+            override fun classify(transcript: String, context: System1Context): System1Prediction =
+                System1Prediction(System1Intent.SPEED_DOWN, confidence = 0.95f, secondBestConfidence = 0.01f)
+            override fun close() {}
+        }
+        val engine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadQueue.removeFirst() },
+            vadReset = {},
+            stt = FakeStt(partialProvider = { "" }, finalProvider = { "slow down" }),
+            router = fakeRouter,
+            vadSilentFramesProvider = { silentFrames },
+            quickControlSpotter = spotter,
+        )
+        engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = emptyList())
+        val pcm = ByteArray(64)
+
+        // Hop 1 predicts SPEED_UP (0.99); Hop 2 (128 ms later) contradicts with SPEED_DOWN (0.98)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        spotterPred = listOf(QuickControlPrediction(QuickControlLabel.SPEED_UP, confidence = 0.99f, secondBestConfidence = 0.0f))
+        assertNull(engine.onPcmChunk(pcm, pcm.size, 1_300L, true, false, false, true))
+
+        silentFrames = 2
+        vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+        spotterPred = listOf(QuickControlPrediction(QuickControlLabel.SPEED_DOWN, confidence = 0.98f, secondBestConfidence = 0.01f))
+        assertNull(
+            "Contradicted quick-control utterance MUST abstain instead of executing older SPEED_UP",
+            engine.onPcmChunk(pcm, pcm.size, 1_480L, true, false, false, true),
+        )
+
+        // Normal SPEECH_END resolves cleanly via STT + router to SPEED_DOWN
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+        spotterPred = emptyList()
+        val res = engine.onPcmChunk(pcm, pcm.size, 1_650L, true, false, false, true)
+        assertNotNull(res)
+        assertEquals(
+            System1Decision.ExecuteLocal(System1Intent.SPEED_DOWN, System1ParsedSlot.SpeedDelta(-0.5), 0.95f),
             res!!.decision,
         )
     }

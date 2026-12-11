@@ -63,9 +63,17 @@ class System1EotEndpointTest {
         // Index 1 = COMPLETE_ATOMIC
         assertTrue(System1EotClassifier.isCompleteFromLogits(floatArrayOf(-1.5f, 2.5f), cfg))
         assertFalse(System1EotClassifier.isCompleteFromLogits(floatArrayOf(2.5f, -1.5f), cfg))
-        // Non-finite logits fail safe to false
+        // Non-finite logits and wrong logit width (!= 2) fail safe to false
         assertFalse(System1EotClassifier.isCompleteFromLogits(floatArrayOf(0f, Float.NaN), cfg))
         assertFalse(System1EotClassifier.isCompleteFromLogits(floatArrayOf(0f), cfg))
+        assertFalse(System1EotClassifier.isCompleteFromLogits(floatArrayOf(-2f, 5f, -2f), cfg))
+
+        // Out-of-bounds temperature / fail-open complete_threshold (0.0) are bounded safely
+        val clampedCfg = System1EotConfig.parseJson(
+            """{"temperature": 0.000001, "complete_threshold": 0.0, "fast_post_wake_silence_frames": 6}""",
+        )
+        assertEquals(System1EotConfig.MIN_TEMPERATURE, clampedCfg.temperature, 1e-6f)
+        assertEquals(System1EotConfig.DEFAULT_COMPLETE_THRESHOLD, clampedCfg.completeThreshold, 1e-6f)
     }
 
     @Test
@@ -294,6 +302,47 @@ class System1EotEndpointTest {
                 "Hands-free mode must NOT use 192 ms post-wake EOT early endpoint",
                 engine.onPcmChunk(pcm, pcm.size, 1_532L, true, false, false, handsFreeEnabled = true),
             )
+        }
+
+        // 6. Withdrawn / blanked STT hypothesis must NEVER trigger early EOT or resurrect stale partial
+        run {
+            val vadQueue = ArrayDeque<List<VadEvent>>()
+            var silentFrames = 0
+            var currentPartial = "set speed to four"
+            val engine = System1UtteranceEngine(
+                vadProcess = { _, _ -> vadQueue.removeFirst() },
+                vadReset = {},
+                stt = FakeStt(partialProvider = { currentPartial }, finalProvider = { "" }),
+                router = FakeRouter { _, _ ->
+                    System1Prediction(System1Intent.SET_SPEED, confidence = 0.96f, secondBestConfidence = 0.01f)
+                },
+                vadSilentFramesProvider = { silentFrames },
+                eotClassifier = FakeEotClassifier { _, _ -> true },
+            )
+            engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = emptyList())
+            vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+            assertNull(engine.onPcmChunk(pcm, pcm.size, 1_300L, true, false, false, true))
+
+            // STT withdraws partial back to blank by silent frame 6 -> early EOT MUST NOT fire!
+            currentPartial = ""
+            silentFrames = 6
+            vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+            assertNull(
+                "Withdrawn blank STT partial must NOT trigger early EOT",
+                engine.onPcmChunk(pcm, pcm.size, 1_532L, true, false, false, true),
+            )
+
+            // Even if partial stayed non-blank until EOT triggered, empty finishUtterance() must NOT resurrect partial!
+            currentPartial = "set speed to four"
+            vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+            val res = engine.onPcmChunk(pcm, pcm.size, 1_564L, true, false, false, true)
+            assertNotNull(res)
+            assertEquals(
+                "Empty finishUtterance() must escalate empty_transcript instead of executing withdrawn partial",
+                System1Decision.EscalateToSystem2("empty_transcript"),
+                res!!.decision,
+            )
+            assertEquals("", res.transcript)
         }
     }
 

@@ -33,7 +33,9 @@ data class System1EotConfig(
 ) {
     companion object {
         const val DEFAULT_TEMPERATURE = 1.0f
+        const val MIN_TEMPERATURE = 0.05f
         const val DEFAULT_COMPLETE_THRESHOLD = 0.85f
+        const val MIN_COMPLETE_THRESHOLD = 0.5f
 
         private val json = Json { ignoreUnknownKeys = true }
 
@@ -41,9 +43,10 @@ data class System1EotConfig(
             val root = json.parseToJsonElement(raw).jsonObject
             val temperature = root["temperature"]?.jsonPrimitive?.floatOrNull
                 ?.takeIf { it.isFinite() && it > 0f }
+                ?.coerceAtLeast(MIN_TEMPERATURE)
                 ?: DEFAULT_TEMPERATURE
             val completeThreshold = root["complete_threshold"]?.jsonPrimitive?.floatOrNull
-                ?.takeIf { it.isFinite() && it in 0f..1f }
+                ?.takeIf { it.isFinite() && it in MIN_COMPLETE_THRESHOLD..1.0f }
                 ?: DEFAULT_COMPLETE_THRESHOLD
             val fastFrames = root["fast_post_wake_silence_frames"]?.jsonPrimitive?.intOrNull
                 ?.coerceIn(1, VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES)
@@ -80,15 +83,26 @@ class System1EotClassifier private constructor(
         private const val TAG = "System1EotClassifier"
         const val DEFAULT_MODEL_ASSET = "system1/system1_eot.onnx"
         const val DEFAULT_CONFIG_ASSET = "system1/system1_eot_config.json"
+        private const val EXPECTED_LOGIT_WIDTH = 2
 
         /** Pure-Kotlin logit -> completeness boolean conversion (index 1 = COMPLETE_ATOMIC). */
         internal fun isCompleteFromLogits(
             logits: FloatArray,
             config: System1EotConfig,
         ): Boolean {
-            if (logits.size < 2 || !logits.all { it.isFinite() }) return false
-            val probs = System1Router.softmax(logits, config.temperature)
-            if (probs.size < 2) return false
+            if (logits.size != EXPECTED_LOGIT_WIDTH || !logits.all { it.isFinite() }) return false
+            if (!config.completeThreshold.isFinite() ||
+                config.completeThreshold !in System1EotConfig.MIN_COMPLETE_THRESHOLD..1.0f
+            ) {
+                return false
+            }
+            val safeTemp = if (config.temperature.isFinite() && config.temperature > 0f) {
+                config.temperature.coerceAtLeast(System1EotConfig.MIN_TEMPERATURE)
+            } else {
+                System1EotConfig.DEFAULT_TEMPERATURE
+            }
+            val probs = System1Router.softmax(logits, safeTemp)
+            if (probs.size != EXPECTED_LOGIT_WIDTH) return false
             val completeProb = probs[1]
             return completeProb.isFinite() && completeProb >= config.completeThreshold
         }
@@ -120,21 +134,25 @@ class System1EotClassifier private constructor(
             }
 
             var options: OrtSession.SessionOptions? = null
+            var session: OrtSession? = null
             return try {
                 val env = OrtEnvironment.getEnvironment()
-                options = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(1)
-                    setInterOpNumThreads(1)
-                }
-                val session = env.createSession(modelBytes, options)
+                val opts = OrtSession.SessionOptions()
+                options = opts
+                opts.setIntraOpNumThreads(1)
+                opts.setInterOpNumThreads(1)
+                val createdSession = env.createSession(modelBytes, opts)
+                session = createdSession
+                val classifier = System1EotClassifier(env, opts, createdSession, vocabConfig, parsedConfig)
                 runCatching {
                     Log.i(
                         TAG,
                         "Loaded persistent System 1 EOT classifier ($modelAssetPath, threshold=${parsedConfig.completeThreshold}, fastFrames=${parsedConfig.fastPostWakeSilenceFrames})",
                     )
                 }
-                System1EotClassifier(env, options, session, vocabConfig, parsedConfig)
+                classifier
             } catch (t: Throwable) {
+                runCatching { session?.close() }
                 runCatching { options?.close() }
                 runCatching { Log.w(TAG, "System 1 EOT model unavailable ($modelAssetPath): ${t.message}") }
                 null

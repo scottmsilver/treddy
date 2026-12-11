@@ -94,6 +94,8 @@ data class QuickControlConfig(
 ) {
     companion object {
         const val DEFAULT_TEMPERATURE = 1.0f
+        const val MIN_TEMPERATURE = 0.05f
+        const val MAX_THRESHOLD = 1.01f
 
         val DEFAULT_POST_WAKE_THRESHOLDS = QuickControlModeThresholds(
             minSilenceFrames = 2,
@@ -122,7 +124,7 @@ data class QuickControlConfig(
                 QuickControlLabel.NONE to 0.0f,
                 QuickControlLabel.STOP to 0.93f,
                 QuickControlLabel.PAUSE to 0.93f,
-                QuickControlLabel.RESUME to 1.0f,
+                QuickControlLabel.RESUME to 1.01f,
                 QuickControlLabel.SPEED_UP to 0.95f,
                 QuickControlLabel.SPEED_DOWN to 0.95f,
                 QuickControlLabel.INCLINE_UP to 0.95f,
@@ -135,12 +137,25 @@ data class QuickControlConfig(
 
         fun parseJson(raw: String): QuickControlConfig {
             val root = json.parseToJsonElement(raw).jsonObject
-            val labels = root["labels"]?.jsonArray?.mapNotNull { el ->
-                QuickControlLabel.fromLabel(el.jsonPrimitive.content)
-            }?.takeIf { it.size == QuickControlLabel.ORDERED.size } ?: QuickControlLabel.ORDERED
+            val rawLabels = root["labels"]?.jsonArray
+            val labels = if (rawLabels != null) {
+                val parsed = rawLabels.mapNotNull { el ->
+                    QuickControlLabel.fromLabel(el.jsonPrimitive.content)
+                }
+                require(
+                    parsed.size == QuickControlLabel.ORDERED.size &&
+                        parsed.distinct().size == QuickControlLabel.ORDERED.size,
+                ) {
+                    "Invalid quick_controls_config.json labels: expected ${QuickControlLabel.ORDERED.size} unique labels"
+                }
+                parsed
+            } else {
+                QuickControlLabel.ORDERED
+            }
 
             val temperature = root["temperature"]?.jsonPrimitive?.floatOrNull
                 ?.takeIf { it.isFinite() && it > 0f }
+                ?.coerceAtLeast(MIN_TEMPERATURE)
                 ?: DEFAULT_TEMPERATURE
 
             val postWake = parseModeThresholds(
@@ -172,17 +187,19 @@ data class QuickControlConfig(
                 ?.coerceAtLeast(160L)
                 ?: defaults.maxSpeechMs
             val minMargin = obj["min_margin"]?.jsonPrimitive?.floatOrNull
-                ?.takeIf { it.isFinite() && it >= 0f }
+                ?.takeIf { it.isFinite() && it in 0f..1f }
                 ?: defaults.minMargin
             val safetyMinMargin = obj["safety_min_margin"]?.jsonPrimitive?.floatOrNull
-                ?.takeIf { it.isFinite() && it >= 0f }
+                ?.takeIf { it.isFinite() && it in 0f..1f }
                 ?: defaults.safetyMinMargin
             val perClassObj = obj["per_class"]?.jsonObject
             val perClass = buildMap {
                 putAll(defaults.perClass)
                 if (perClassObj != null) {
                     for ((k, v) in perClassObj) {
-                        val f = v.jsonPrimitive.floatOrNull?.takeIf { it.isFinite() } ?: continue
+                        val f = v.jsonPrimitive.floatOrNull
+                            ?.takeIf { it.isFinite() && it in 0f..MAX_THRESHOLD }
+                            ?: continue
                         QuickControlLabel.fromLabel(k)?.let { put(it, f) }
                     }
                 }
@@ -241,14 +258,25 @@ class OnnxQuickControlSpotter private constructor(
             logits: FloatArray,
             config: QuickControlConfig,
         ): QuickControlPrediction? {
-            if (logits.isEmpty() || !logits.all { it.isFinite() }) return null
-            val probs = System1Router.softmax(logits, config.temperature)
-            if (probs.isEmpty()) return null
+            if (config.labels.size != QuickControlLabel.ORDERED.size ||
+                config.labels.distinct().size != QuickControlLabel.ORDERED.size
+            ) {
+                return null
+            }
+            if (logits.size != config.labels.size || !logits.all { it.isFinite() }) return null
+            val safeTemp = if (config.temperature.isFinite() && config.temperature > 0f) {
+                config.temperature.coerceAtLeast(QuickControlConfig.MIN_TEMPERATURE)
+            } else {
+                QuickControlConfig.DEFAULT_TEMPERATURE
+            }
+            val probs = System1Router.softmax(logits, safeTemp)
+            if (probs.size != config.labels.size) return null
             var bestIdx = 0
             var bestProb = -1f
             var secondProb = 0f
             for (i in probs.indices) {
                 val p = probs[i]
+                if (!p.isFinite()) return null
                 if (p > bestProb) {
                     secondProb = if (bestProb >= 0f) bestProb else 0f
                     bestProb = p
@@ -257,7 +285,7 @@ class OnnxQuickControlSpotter private constructor(
                     secondProb = p
                 }
             }
-            val label = config.labels.getOrNull(bestIdx) ?: QuickControlLabel.NONE
+            val label = config.labels[bestIdx]
             return QuickControlPrediction(
                 label = label,
                 confidence = bestProb.coerceIn(0f, 1f),
@@ -296,18 +324,18 @@ class OnnxQuickControlSpotter private constructor(
             var cls: OrtSession? = null
             return try {
                 val env = OrtEnvironment.getEnvironment()
-                options = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(1)
-                    setInterOpNumThreads(1)
-                }
+                val opts = OrtSession.SessionOptions()
+                options = opts
+                opts.setIntraOpNumThreads(1)
+                opts.setInterOpNumThreads(1)
                 val melBytes = assetManager.open(melAssetPath).use { it.readBytes() }
                 val embBytes = assetManager.open(embeddingAssetPath).use { it.readBytes() }
-                mel = env.createSession(melBytes, options)
-                emb = env.createSession(embBytes, options)
-                cls = env.createSession(clsBytes, options)
+                mel = env.createSession(melBytes, opts)
+                emb = env.createSession(embBytes, opts)
+                cls = env.createSession(clsBytes, opts)
                 val spotter = OnnxQuickControlSpotter(
                     env = env,
-                    sessionOptions = options,
+                    sessionOptions = opts,
                     melSession = mel,
                     embeddingSession = emb,
                     classifierSession = cls,

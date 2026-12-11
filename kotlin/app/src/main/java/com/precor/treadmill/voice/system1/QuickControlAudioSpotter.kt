@@ -143,10 +143,11 @@ data class QuickControlConfig(
                     QuickControlLabel.fromLabel(el.jsonPrimitive.content)
                 }
                 require(
-                    parsed.size == QuickControlLabel.ORDERED.size &&
+                    rawLabels.size == QuickControlLabel.ORDERED.size &&
+                        parsed.size == QuickControlLabel.ORDERED.size &&
                         parsed.distinct().size == QuickControlLabel.ORDERED.size,
                 ) {
-                    "Invalid quick_controls_config.json labels: expected ${QuickControlLabel.ORDERED.size} unique labels"
+                    "Invalid quick_controls_config.json labels: expected ${QuickControlLabel.ORDERED.size} unique known labels"
                 }
                 parsed
             } else {

@@ -140,6 +140,20 @@ class QuickControlAudioSpotterTest {
         }
         assertTrue("Duplicate labels in quick_controls_config.json must be rejected", duplicateRejected)
 
+        // Unknown extra label in a 10-element labels array must be rejected (no silent index shift)
+        val unknownShiftedLabelsJson = """
+            {
+              "labels": ["BOGUS_EXTRA", "NONE", "STOP", "PAUSE", "RESUME", "SPEED_UP", "SPEED_DOWN", "INCLINE_UP", "INCLINE_DOWN", "SKIP_INTERVAL"]
+            }
+        """.trimIndent()
+        var unknownRejected = false
+        try {
+            QuickControlConfig.parseJson(unknownShiftedLabelsJson)
+        } catch (_: IllegalArgumentException) {
+            unknownRejected = true
+        }
+        assertTrue("Unknown label shifting class indices must be rejected", unknownRejected)
+
         // Extreme temperature clamps to MIN_TEMPERATURE (0.05f) and per_class validates [0f..1.01f]
         val clampedCfg = QuickControlConfig.parseJson(
             """
@@ -506,10 +520,44 @@ class QuickControlAudioSpotterTest {
                 res!!.decision,
             )
         }
+
+        // 3. Blank partial at 64ms + SPEED_UP spotter prediction, final STT decodes "emergency stop" -> MUST execute STOP, never SPEED_UP!
+        run {
+            val vadQueue = ArrayDeque<List<VadEvent>>()
+            var silentFrames = 0
+            var stopTripped = 0
+            var finalText = ""
+            val spotter = FakeSpotter(
+                onChunk = { listOf(QuickControlPrediction(QuickControlLabel.SPEED_UP, confidence = 0.98f, secondBestConfidence = 0.01f)) },
+            )
+            val engine = System1UtteranceEngine(
+                vadProcess = { _, _ -> vadQueue.removeFirst() },
+                vadReset = {},
+                stt = FakeStt(partialProvider = { "" }, finalProvider = { finalText }),
+                router = null,
+                onImmediateStopDetected = { stopTripped++ },
+                vadSilentFramesProvider = { silentFrames },
+                quickControlSpotter = spotter,
+            )
+            engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = emptyList())
+            vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+            assertNull(engine.onPcmChunk(pcm, pcm.size, 1_300L, true, false, false, true))
+            finalText = "emergency stop"
+            silentFrames = 2
+            vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+            val res = engine.onPcmChunk(pcm, pcm.size, 1_500L, true, false, false, true)
+            assertNotNull(res)
+            assertEquals(
+                "Emergency stop in final STT must override non-STOP quick-control prediction",
+                System1Decision.ExecuteLocal(System1Intent.STOP, System1ParsedSlot.None, 1.0f),
+                res!!.decision,
+            )
+            assertEquals("Emergency stop override must trip StopFence", 1, stopTripped)
+        }
     }
 
     @Test
-    fun `conflicting newer quick-control label marks utterance ambiguous and abstains to normal STT router`() {
+    fun `conflicting newer quick-control label marks utterance ambiguous even after stale low-conf overwrite`() {
         val vadQueue = ArrayDeque<List<VadEvent>>()
         var silentFrames = 0
         var spotterPred: List<QuickControlPrediction> = emptyList()
@@ -535,7 +583,7 @@ class QuickControlAudioSpotterTest {
         engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = emptyList())
         val pcm = ByteArray(64)
 
-        // Hop 1 predicts SPEED_UP (0.99); Hop 2 (128 ms later) contradicts with SPEED_DOWN (0.98)
+        // 1. Hop 1 predicts SPEED_UP (0.99); Hop 2 (128 ms later) contradicts with SPEED_DOWN (0.98)
         vadQueue.addLast(listOf(VadEvent.SPEECH_START))
         spotterPred = listOf(QuickControlPrediction(QuickControlLabel.SPEED_UP, confidence = 0.99f, secondBestConfidence = 0.0f))
         assertNull(engine.onPcmChunk(pcm, pcm.size, 1_300L, true, false, false, true))
@@ -556,6 +604,28 @@ class QuickControlAudioSpotterTest {
         assertEquals(
             System1Decision.ExecuteLocal(System1Intent.SPEED_DOWN, System1ParsedSlot.SpeedDelta(-0.5), 0.95f),
             res!!.decision,
+        )
+
+        // 2. Stale low-conf overwrite cannot bypass same-utterance conflict:
+        //    STOP @ 0.98 -> >240ms later STOP @ 0.40 -> next hop SPEED_UP @ 0.98 MUST still abstain!
+        engine.beginPostWakeCapture(nowMs = 3_000L, preRollChunks = emptyList())
+        silentFrames = 0
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        spotterPred = listOf(QuickControlPrediction(QuickControlLabel.STOP, confidence = 0.98f, secondBestConfidence = 0.01f))
+        assertNull(engine.onPcmChunk(pcm, pcm.size, 3_300L, true, false, false, true))
+
+        // >240ms later: low-conf STOP @ 0.40 overwrites latestQuickSpotterPred (isStale=true)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+        spotterPred = listOf(QuickControlPrediction(QuickControlLabel.STOP, confidence = 0.40f, secondBestConfidence = 0.20f))
+        assertNull(engine.onPcmChunk(pcm, pcm.size, 3_600L, true, false, false, true))
+
+        // Next hop: high-conf SPEED_UP @ 0.98 with 2 silent frames MUST STILL abstain!
+        silentFrames = 2
+        vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+        spotterPred = listOf(QuickControlPrediction(QuickControlLabel.SPEED_UP, confidence = 0.98f, secondBestConfidence = 0.01f))
+        assertNull(
+            "SPEED_UP after earlier significant STOP (even after stale low-conf overwrite) MUST abstain",
+            engine.onPcmChunk(pcm, pcm.size, 3_680L, true, false, false, true),
         )
     }
 

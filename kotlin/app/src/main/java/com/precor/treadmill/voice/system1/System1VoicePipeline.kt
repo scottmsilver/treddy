@@ -413,6 +413,7 @@ internal class System1UtteranceEngine(
     private var utteranceStopGeneration = 0L
     private var latestQuickSpotterPred: QuickControlPrediction? = null
     private var latestQuickSpotterMs = 0L
+    private var seenSignificantSpotterLabel: QuickControlLabel? = null
     private var quickSpotterAmbiguous = false
 
     val isPostWakeActive: Boolean get() = postWakeActive
@@ -436,6 +437,7 @@ internal class System1UtteranceEngine(
         utteranceStopGeneration = 0L
         latestQuickSpotterPred = null
         latestQuickSpotterMs = 0L
+        seenSignificantSpotterLabel = null
         quickSpotterAmbiguous = false
     }
 
@@ -444,19 +446,23 @@ internal class System1UtteranceEngine(
         for (pred in preds) {
             if (pred.label == QuickControlLabel.NONE) continue
             if (!pred.confidence.isFinite() || !pred.secondBestConfidence.isFinite()) continue
-            val existing = latestQuickSpotterPred
-            if (existing != null && existing.label != pred.label) {
-                val existingSignificant = existing.confidence >= QUICK_SPOTTER_CONFLICT_MIN_CONFIDENCE
-                val incomingSignificant = pred.confidence >= QUICK_SPOTTER_CONFLICT_MIN_CONFIDENCE
-                if (existingSignificant && incomingSignificant) {
+            val incomingSignificant = pred.confidence >= QUICK_SPOTTER_CONFLICT_MIN_CONFIDENCE
+            if (incomingSignificant) {
+                val seen = seenSignificantSpotterLabel
+                if (seen == null) {
+                    seenSignificantSpotterLabel = pred.label
+                } else if (seen != pred.label) {
                     // Two meaningfully confident disagreeing labels in the same utterance -> abstain
-                    // and let normal STT + System 1 router resolve the utterance cleanly.
+                    // even if an earlier prediction expired or was overwritten by a lower-conf frame.
                     quickSpotterAmbiguous = true
                     latestQuickSpotterPred = null
                     latestQuickSpotterMs = 0L
                     return
                 }
-                if (!existingSignificant && incomingSignificant) {
+            }
+            val existing = latestQuickSpotterPred
+            if (existing != null && existing.label != pred.label) {
+                if (incomingSignificant) {
                     latestQuickSpotterPred = pred
                     latestQuickSpotterMs = nowMs
                 }
@@ -629,6 +635,7 @@ internal class System1UtteranceEngine(
                         prewarmEmitted = false
                         latestQuickSpotterPred = null
                         latestQuickSpotterMs = 0L
+                        seenSignificantSpotterLabel = null
                         quickSpotterAmbiguous = false
                         utteranceStopGeneration = stopGenerationProvider()
                         stt.beginUtterance()
@@ -1020,10 +1027,18 @@ internal class System1UtteranceEngine(
         if (!pred.confidence.isFinite() || !pred.margin.isFinite()) return null
         if (pred.confidence < mode.thresholdFor(pred.label)) return null
         if (pred.margin < mode.marginFor(pred.label)) return null
-        if (partial.isNotBlank() && isQuickControlVetoedByPartial(partial)) return null
+        if (partial.isNotBlank() && (
+            isQuickControlVetoedByPartial(partial) ||
+                (pred.label != QuickControlLabel.STOP && System1DecisionEngine.isEmergencyStopPhrase(partial))
+            )
+        ) return null
 
         val finalTranscript = runCatching { stt.finishUtterance().trim() }.getOrDefault("")
-        if (finalTranscript.isNotBlank() && isQuickControlVetoedByPartial(finalTranscript)) {
+        if (finalTranscript.isNotBlank() && (
+            isQuickControlVetoedByPartial(finalTranscript) ||
+                (pred.label != QuickControlLabel.STOP && System1DecisionEngine.isEmergencyStopPhrase(finalTranscript))
+            )
+        ) {
             return QuickControlCheckResult.VetoedAfterFinalize(
                 finalTranscript = finalTranscript,
                 silentFrames = silentFrames,

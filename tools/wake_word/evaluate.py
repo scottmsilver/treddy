@@ -47,11 +47,12 @@ SUITE_NAMES = (
     "cmd36",
 )
 
-# Current shipped presets on origin/main (41bd241) WakeWordActivationPolicy.kt
+# Shipped presets in WakeWordActivationPolicy.kt:
+# (name, threshold, consecutive_frames, peak_score, reset_threshold, instant_first_beat_score)
 SHIPPED_PRESETS = [
-    ("LOW", 0.85, 3, 0.92, 0.45),
-    ("BALANCED", 0.82, 2, 0.92, 0.38),
-    ("HIGH", 0.65, 2, 0.78, 0.30),
+    ("LOW", 0.85, 3, 0.92, 0.45, float("inf")),
+    ("BALANCED", 0.82, 2, 0.92, 0.38, 0.982),
+    ("HIGH", 0.65, 2, 0.78, 0.30, 0.965),
 ]
 
 
@@ -144,9 +145,19 @@ def _count_stream_activations(
     consecutive_frames: int,
     peak_score: float,
     reset_threshold: float,
+    instant_first_beat_score: float = float("inf"),
 ) -> int:
     return sum(
-        len(simulate_activation_policy(sc, threshold, consecutive_frames, peak_score, reset_threshold))
+        len(
+            simulate_activation_policy(
+                sc,
+                threshold,
+                consecutive_frames,
+                peak_score,
+                reset_threshold,
+                instant_first_beat_score=instant_first_beat_score,
+            )
+        )
         for sc in stream_scores
     )
 
@@ -275,15 +286,49 @@ def evaluate_preset(
     consecutive_frames: int,
     peak_score: float,
     reset_threshold: float,
+    instant_first_beat_score: float = float("inf"),
 ) -> dict[str, Any]:
     cs = scored["_clip_scores"]
 
     def count_hits(key: str) -> tuple[int, float]:
         hits = sum(
-            1 for s in cs[key]
-            if len(simulate_activation_policy(s, threshold, consecutive_frames, peak_score, reset_threshold)) > 0
+            1
+            for s in cs[key]
+            if len(
+                simulate_activation_policy(
+                    s,
+                    threshold,
+                    consecutive_frames,
+                    peak_score,
+                    reset_threshold,
+                    instant_first_beat_score=instant_first_beat_score,
+                )
+            )
+            > 0
         )
         return hits, hits / max(1, len(cs[key]))
+
+    def beat1_rate(key: str) -> float:
+        if not np.isfinite(instant_first_beat_score):
+            return 0.0
+        detected = 0
+        beat1 = 0
+        for s in cs[key]:
+            acts_inst = simulate_activation_policy(
+                s,
+                threshold,
+                consecutive_frames,
+                peak_score,
+                reset_threshold,
+                instant_first_beat_score=instant_first_beat_score,
+            )
+            if not acts_inst:
+                continue
+            detected += 1
+            idx = acts_inst[0]
+            if float(s[idx]) >= instant_first_beat_score and (idx == 0 or float(s[idx - 1]) < threshold):
+                beat1 += 1
+        return beat1 / max(1, detected)
 
     _, pos_clean = count_hits("pos_clean")
     _, pos_snr10 = count_hits("pos_snr10")
@@ -295,15 +340,25 @@ def evaluate_preset(
     tv_ff_cnt, tv_ff_fp = count_hits("tv_farfield")
     cmd36_cnt, cmd36_fp = count_hits("cmd36")
 
-    fa_clean = _count_stream_activations(scored["_stream_clean"], threshold, consecutive_frames, peak_score, reset_threshold)
-    fa_noisy = _count_stream_activations(scored["_stream_noisy"], threshold, consecutive_frames, peak_score, reset_threshold)
-    fa_tv = _count_stream_activations(scored["_stream_tv"], threshold, consecutive_frames, peak_score, reset_threshold)
+    fa_clean = _count_stream_activations(
+        scored["_stream_clean"], threshold, consecutive_frames, peak_score, reset_threshold, instant_first_beat_score
+    )
+    fa_noisy = _count_stream_activations(
+        scored["_stream_noisy"], threshold, consecutive_frames, peak_score, reset_threshold, instant_first_beat_score
+    )
+    fa_tv = _count_stream_activations(
+        scored["_stream_tv"], threshold, consecutive_frames, peak_score, reset_threshold, instant_first_beat_score
+    )
     return {
         "preset": name,
         "threshold": threshold,
         "consecutiveFrames": consecutive_frames,
         "peakScore": peak_score,
         "resetThreshold": reset_threshold,
+        "instantFirstBeatScore": instant_first_beat_score if np.isfinite(instant_first_beat_score) else None,
+        "beat1_instant_rate_clean": beat1_rate("pos_clean"),
+        "beat1_instant_rate_snr10": beat1_rate("pos_snr10"),
+        "beat1_instant_rate_snr5": beat1_rate("pos_snr5"),
         "pos_clean": pos_clean,
         "pos_snr10": pos_snr10,
         "pos_snr5": pos_snr5,

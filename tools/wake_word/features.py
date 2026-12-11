@@ -228,6 +228,7 @@ def simulate_activation_policy(
     peak_score: float,
     reset_threshold: float,
     rearm_frames: int = 125,  # 10 s / 0.08 s = 125 frames
+    instant_first_beat_score: float = float("inf"),
 ) -> list[int]:
     """Exact mirror of WakeWordActivationPolicy.kt streak/hysteresis logic on 80 ms score streams.
 
@@ -267,7 +268,9 @@ def simulate_activation_policy(
         consecutive += 1
         if sf > streak_peak:
             streak_peak = sf
-        if consecutive >= consecutive_frames and streak_peak >= peak_score:
+        regular_streak = consecutive >= consecutive_frames and streak_peak >= peak_score
+        instant_beat1 = consecutive == 1 and sf >= instant_first_beat_score
+        if regular_streak or instant_beat1:
             activations.append(idx)
             seen_quiet = False
             consecutive = 0

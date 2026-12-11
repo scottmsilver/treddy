@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "model_file": "system1/system1_eot.onnx",
+  "opset": 13,
+  "labels": [
+    "INCOMPLETE_OR_OPEN",
+    "COMPLETE_ATOMIC"
+  ],
+  "temperature": 1.1725,
+  "complete_threshold": 0.965,
+  "fast_post_wake_silence_frames": 6,
+  "metadata": {
+    "onnx_sha256": "b24dec97334c43572f7c72959cc989282abbbd34eaaa2a17bd94bfa92909a11b",
+    "onnx_size_bytes": 1492665,
+    "params": 367379,
+    "theta_backbone": "weightspacelabs/theta-3B",
+    "best_step": 300,
+    "test_precision": 0.9932,
+    "test_recall": 0.8314,
+    "test_sys2_fp_rate": 0.0034,
+    "test_prefix_fp_rate": 0.0
+  }
+}

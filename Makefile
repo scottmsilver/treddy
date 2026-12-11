@@ -1,5 +1,7 @@
 PI_HOST ?= rpi-zero
 VENV_DIR ?= .venv
+VOICE_VENV ?= $(if $(wildcard /tmp/hey-treddy-venv/bin/python),/tmp/hey-treddy-venv,$(VENV_DIR))
+VOICE_PY ?= $(VOICE_VENV)/bin/python
 FTMS_TARGET = aarch64-unknown-linux-gnu
 FTMS_BIN = rust/ftms/target/$(FTMS_TARGET)/release/ftms-daemon
 HRM_TARGET = aarch64-unknown-linux-gnu
@@ -8,7 +10,9 @@ CPP_CROSS_IMG = treadmill-cross-cpp
 
 .PHONY: all clean test stage deploy image cross cross-cpp ftms deploy-ftms \
         test-ftms test-ftms-ble hrm deploy-hrm test-hrm test-pi test-all \
-        ship-check ship-check-nobelt deploy-key
+        ship-check ship-check-nobelt deploy-key \
+        voice-venv voice-datasets voice-lape voice-train-theta \
+        voice-rebuild-all voice-eval voice-test
 
 all:
 	$(MAKE) -C cpp
@@ -105,3 +109,41 @@ esp32tap-qemu-behavior:
 	bash hardware/Esp32Tap/firmware/esp32/tools/qemu_harness/run.sh
 
 .PHONY: esp32tap-qemu-behavior
+
+# ---------------------------------------------------------------------------
+# On-device voice models (Theta-3B reproducible training & verification)
+# ---------------------------------------------------------------------------
+
+# Create/update the Python voice-training venv with Theta-3B (`wsl-theta`) + ONNX stack.
+voice-venv:
+	@if command -v uv >/dev/null 2>&1; then \
+		test -x "$(VOICE_PY)" || uv venv "$(VOICE_VENV)"; \
+		uv pip install --python "$(VOICE_PY)" -e ".[voice-train]"; \
+	else \
+		test -x "$(VOICE_PY)" || python3 -m venv "$(VOICE_VENV)"; \
+		"$(VOICE_PY)" -m pip install -e ".[voice-train]"; \
+	fi
+
+# Build all 4 permissively-licensed datasets (wake word, quick controls, System 1 router, EOT).
+voice-datasets:
+	PYTHONPATH=. "$(VOICE_PY)" -m tools.theta_opt.build_all --stage datasets
+
+# Compute/update Qwen3-Embedding-8B LAPE and task description vectors for Theta-3B.
+voice-lape:
+	PYTHONPATH=. "$(VOICE_PY)" -m tools.theta_opt.build_all --stage lape --cleanup-qwen-cache
+
+# Incremental Theta-3B train, calibrate, gate-check, and promote all 4 on-device ONNX models.
+voice-train-theta:
+	PYTHONPATH=. "$(VOICE_PY)" -m tools.theta_opt.build_all --promote --cleanup-qwen-cache
+
+# Full cold-start from-scratch rebuild (venv -> datasets -> LAPE -> Theta-3B train -> gate -> promote).
+voice-rebuild-all: voice-venv
+	PYTHONPATH=. "$(VOICE_PY)" -m tools.theta_opt.build_all --from-scratch --promote --cleanup-qwen-cache
+
+# Fast contract + latency verification of all 4 promoted ONNX voice assets in Android assets/.
+voice-eval:
+	PYTHONPATH=. "$(VOICE_PY)" -m tools.theta_opt.build_all --verify-only
+
+# Run all Python voice training / Theta-3B unit tests.
+voice-test:
+	PYTHONPATH=. "$(VOICE_PY)" -m pytest -q tools/theta_opt tools/wake_word tools/system1

@@ -375,4 +375,23 @@ class System1EotEndpointTest {
             preBuildBlock.contains("trainVoiceModelsWithTheta"),
         )
     }
+
+    @Test
+    fun `bundled ONNX voice assets and Theta JSON configs parse cleanly with strict schema`() {
+        val assetsDir = File("src/main/assets")
+        assertTrue("hey_treddy.onnx must exist", File(assetsDir, "hey_treddy.onnx").length() > 10_000)
+        assertTrue("quick_controls.onnx must exist", File(assetsDir, "quick_controls.onnx").length() > 10_000)
+        assertTrue("system1_router.onnx must exist", File(assetsDir, "system1/system1_router.onnx").length() > 10_000)
+        assertTrue("system1_eot.onnx must exist", File(assetsDir, "system1/system1_eot.onnx").length() > 10_000)
+
+        val qcJson = File(assetsDir, "quick_controls_config.json").readText()
+        val qcCfg = QuickControlConfig.parseJson(qcJson)
+        assertEquals(QuickControlLabel.ORDERED, qcCfg.labels)
+        assertTrue("Hands-free RESUME must stay disabled (> 1.0)", qcCfg.handsFree.thresholdFor(QuickControlLabel.RESUME) > 1.0f)
+
+        val eotJson = File(assetsDir, "system1/system1_eot_config.json").readText()
+        val eotCfg = System1EotConfig.parseJson(eotJson)
+        assertEquals(VadEndpointTracker.FAST_COMPLETE_POST_WAKE_SILENCE_FRAMES, eotCfg.fastPostWakeSilenceFrames)
+        assertTrue("EOT completeThreshold must be in [0.5, 1.0]", eotCfg.completeThreshold in 0.5f..1.0f)
+    }
 }

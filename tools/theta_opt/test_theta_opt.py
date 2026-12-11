@@ -91,5 +91,33 @@ def test_learnable_param_shapes_exclude_batchnorm_running_stats() -> None:
         "system1_router_trunk",
         "hey_treddy_conv_pyramid",
         "hey_treddy_gated_res",
+        "quick_controls_net",
+        "system1_eot_trunk",
     }
     assert len(unique_prompts) > 20
+
+
+def test_quick_controls_and_eot_onnx_exports(tmp_path) -> None:
+    from tools.theta_opt.eot_model import System1EotNet, export_eot_onnx
+    from tools.theta_opt.quick_controls_model import QuickControlsNet, export_quick_controls_onnx
+
+    qc = QuickControlsNet(in_dim=96, branch_ch=48, mid_ch=64)
+    qc_info = export_quick_controls_onnx(qc, tmp_path / "quick_controls.onnx", opset_version=13)
+    assert qc_info["opset"] == 13
+    assert qc_info["max_parity_diff"] < 1e-4
+
+    eot = System1EotNet(vocab_size=128)
+    eot_info = export_eot_onnx(eot, tmp_path / "system1_eot.onnx", opset_version=13)
+    assert 13 in eot_info["opsets"]
+    assert eot_info.get("max_abs_diff", eot_info.get("max_parity_diff", 0.0)) < 1e-4
+
+
+def test_simulate_activation_policy_instant_first_beat() -> None:
+    from tools.wake_word.features import simulate_activation_policy
+
+    # 0.96 single-frame spike must STILL be rejected on BALANCED (instant_first_beat_score=0.982)
+    assert simulate_activation_policy([0.1, 0.96, 0.1], 0.82, 2, 0.92, 0.38, instant_first_beat_score=0.982) == []
+    # >= 0.982 after quiet baseline fires immediately on Beat 1
+    assert simulate_activation_policy([0.1, 0.985, 0.995], 0.82, 2, 0.92, 0.38, instant_first_beat_score=0.982) == [1]
+    # LOW (instant_first_beat_score=inf) still requires 3 consecutive frames even at 0.995
+    assert simulate_activation_policy([0.1, 0.995, 0.995, 0.1], 0.85, 3, 0.92, 0.45, instant_first_beat_score=float("inf")) == []

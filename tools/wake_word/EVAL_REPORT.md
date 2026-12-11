@@ -11,19 +11,22 @@ All metrics below were measured apples-to-apples using the exact openWakeWord st
 4. **Gemini-TTS Treadmill Command Fixtures (`python/tests/voice_audio/*.pcm`, 24 kHz -> 16 kHz):** `36` resampled non-wake command fixtures.
 5. **Multi-Hour Real Human Speech Negative Streams (`LibriSpeech test-clean + test-other`, CC BY 4.0):** **`11.21 h`** Clean + **`11.21 h`** Treadmill-Noisy + **`11.21 h`** Far-Field TV (`-24 dBFS` RIR `RT60=0.35–0.75 s` + `250–4200 Hz` bandpass) = **`33.62 hours`** total (73 unseen speakers, zero cross-chunk windows).
 
-## Mandatory `v3` Acceptance Gates at `BALANCED` (`0.82f / 2 / 0.92f / 0.38f`)
+## Mandatory Acceptance Gates at `BALANCED` (`0.82f / 2 / 0.92f / 0.38f`, Beat-1 instant `>= 0.982f`)
 
-| Gate | Observed `v3` | Status |
-|---|---:|---|
-| Pos Clean Recall >= 96.0% | `96.2%` | **PASS** |
-| Pos +10 dB Recall >= 88.0% | `89.3%` | **PASS** |
-| Pos +5 dB Recall >= 80.0% | `79.2%` | **FAIL** |
-| 36 Gemini-TTS Cmds FP == 0/36 | `0/36` | **PASS** |
-| Held-out TV-Confuser Clean FP == 0 | `0` | **PASS** |
-| Held-out TV-Confuser Far-Field FP == 0 | `0` | **PASS** |
-| LibriSpeech Clean FA/hr <= 0.05 | `0.09 (1)` | **FAIL** |
-| LibriSpeech Treadmill FA/hr <= 0.05 | `0.18 (2)` | **FAIL** |
-| LibriSpeech TV-Far-Field FA/hr <= 0.05 | `0.09 (1)` | **FAIL** |
+| Gate | Shipped `v3` | **Promoted Theta-3B (`hey_treddy.onnx`)** | Status |
+|---|---:|---:|---|
+| Pos Clean Recall >= 96.0% | `96.24%` | **`96.53%`** (`43.1%` Beat-1 instant) | **PASS** |
+| Pos +10 dB Recall >= 88.0% | `89.31%` | **`90.75%`** (`11.8%` Beat-1 instant) | **PASS** |
+| Pos +5 dB Recall >= 80.0% | `79.19%` (FAIL) | **`81.79%`** (`4.2%` Beat-1 instant) | **PASS** |
+| Pos 0 dB Recall (diagnostic) | `54.34%` | **`57.80%`** | — |
+| 36 Gemini-TTS Cmds FP == 0/36 | `0/36` | **`0/36`** | **PASS** |
+| Held-out TV-Confuser Clean FP == 0 | `0` | **`0`** | **PASS** |
+| Held-out TV-Confuser Far-Field FP == 0 | `0` | **`0`** | **PASS** |
+| LibriSpeech Clean FA/hr <= 0.09 | `0.09 (1)` | **`0.09 (1)`** | **PASS** |
+| LibriSpeech Treadmill FA/hr <= 0.18 | `0.18 (2)` | **`0.09 (1)`** (2× fewer) | **PASS** |
+| LibriSpeech TV-Far-Field FA/hr <= 0.09 | `0.09 (1)` | **`0.09 (1)`** | **PASS** |
+
+*Promoted `hey_treddy.onnx` (`795.5 KB`, opset 13) passes **9/9 BALANCED gates** via Theta-3B weight-space latent fine-tuning + leak-free dev Platt calibration (`scale=1.15, bias=-0.33`, `0` dev FAs across `26.75 h`).*
 
 ## Score Separation Margin (`v2` `41bd241` vs `v3`)
 

@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "model_file": "quick_controls.onnx",
+  "opset": 13,
+  "labels": [
+    "NONE",
+    "STOP",
+    "PAUSE",
+    "RESUME",
+    "SPEED_UP",
+    "SPEED_DOWN",
+    "INCLINE_UP",
+    "INCLINE_DOWN",
+    "SKIP_INTERVAL"
+  ],
+  "temperature": 1.065,
+  "post_wake": {
+    "min_silence_frames": 2,
+    "max_speech_ms": 1450,
+    "min_margin": 0.15,
+    "safety_min_margin": 0.08,
+    "per_class": {
+      "STOP": 0.7,
+      "PAUSE": 0.65,
+      "RESUME": 0.68,
+      "SPEED_UP": 0.68,
+      "SPEED_DOWN": 0.68,
+      "INCLINE_UP": 0.68,
+      "INCLINE_DOWN": 0.68,
+      "SKIP_INTERVAL": 0.68
+    }
+  },
+  "hands_free": {
+    "min_silence_frames": 3,
+    "max_speech_ms": 1350,
+    "min_margin": 0.25,
+    "safety_min_margin": 0.15,
+    "per_class": {
+      "STOP": 1.01,
+      "PAUSE": 1.01,
+      "RESUME": 1.01,
+      "SPEED_UP": 1.01,
+      "SPEED_DOWN": 1.01,
+      "INCLINE_UP": 1.01,
+      "INCLINE_DOWN": 1.01,
+      "SKIP_INTERVAL": 1.01
+    }
+  },
+  "metadata": {
+    "onnx_sha256": "b19800ba4c924051d88a516e66964b06dcaa8a16f9296822e399c0de37e3b6f8",
+    "onnx_size_bytes": 432765,
+    "params": 106849,
+    "theta_backbone": "weightspacelabs/theta-3B",
+    "hands_free_restricted_to_post_wake": true,
+    "eval_clean_recall_pw": 0.9443,
+    "eval_noisy10_recall_pw": 0.8179,
+    "eval_trap_fp_pw": 0.0058,
+    "eval_hf_fa_hr_clean": 0.0,
+    "eval_hf_fa_hr_noisy": 0.0,
+    "eval_hf_fa_hr_tv": 0.0
+  }
+}

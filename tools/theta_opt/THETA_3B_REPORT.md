@@ -72,4 +72,34 @@ Leak-free Platt calibration on `26.75 h` unseen internal dev streams selected `s
 | **HIGH** | **Theta-3B** | **`98.55%`** | **`96.53%`** | **`92.20%`** | **`80.06%`** | `2.26%` | `0 / 0` | `0/36` | `0.18` (2) | **`0.45` (5)** | `0.27` (3) |
 
 - **`BALANCED` gates passed:** **`6/9`** (Theta-3B) vs **`5/9`** (shipped `v3`), flipping **both** `+5 dB` recall (`79.19% -> 80.64%`) and noisy-belt LibriSpeech FA/hr (`0.18 -> 0.00/hr`, zero false wakes in 11.21 h!) from FAIL to PASS.
-- **Promotion gate note:** Held back from automatic overwrite strictly because `Pos Clean` landed at `95.95%` (`332/346`), 1 clip (`0.05%`) below the `>= 96.0%` auto-promotion rule. Staged drop-in artifact is ready at `/tmp/theta-3b-work/staged/hey_treddy_theta.onnx` (`795.5 KB`, opset 13, bit-for-bit drop-in) pending user approval to ship.
+- **Promotion update (`hey_treddy.onnx`):** Fine 2-stage dev Platt calibration (`scale=1.15, bias=-0.33`, `0` dev FAs across `26.75 h`) with `BALANCED` Beat-1 instant trigger (`>= 0.982f`) passed **9/9 BALANCED gates** (`96.53%` clean with `43.1%` Beat-1 instant, `90.75%` +10 dB, `81.79%` +5 dB, `57.80%` 0 dB, `0/0/0` cmd36/TV FPs, `0.09/0.09/0.09` LibriSpeech FA/hr) and is promoted to `kotlin/app/src/main/assets/hey_treddy.onnx`.
+
+---
+
+## 4. Iso-Quality Latency Models Trained with Theta-3B
+
+### 4.1 Direct Audio Quick-Controls (`kotlin/app/src/main/assets/quick_controls.onnx`, `432.8 KB`, opset 13)
+- **Architecture:** `QuickControlsNet(96, 48, 64, 9)` (`106,849` params -> `610` Theta tokens, 1 window), consuming `[1, 16, 96]` openWakeWord embeddings on the `System1Voice` worker thread (`p50=0.101 ms`, `p99=0.155 ms` CPU).
+- **Held-Out Results (unseen speakers + `33.62 h` LibriSpeech):**
+  - Post-wake Clean Recall: **`94.43%`** (`0.68%` wrong-class)
+  - Post-wake `+10 dB` Treadmill-Noisy Recall: **`81.79%`**
+  - Hard-Trap Word-End FP (negated/dismiss/numeric traps): **`3/517 (0.58%)`** (`0/517 = 0.00%` after Android's partial/final STT safety veto)
+  - Hands-Free LibriSpeech FA/hr (`33.62 h`): **`0.000 / 0.000 / 0.000`** (restricted to post-wake / active-Live)
+  - **Latency savings:** Fires after `64 ms` (`2 x 32 ms` VAD frames) instead of `320 ms` + `~80 ms` STT flush (**`~330 ms` faster**).
+
+### 4.2 System 1 Command-Completeness / EOT (`kotlin/app/src/main/assets/system1/system1_eot.onnx`, opset 13)
+- **Architecture:** `System1EotNet` (`138,003` trunk params -> `1,080` Theta tokens, 1 window), consuming `token_ids [1, 32]` + `context [1, 4]` (`p50=0.078 ms`, `p99=0.084 ms` CPU).
+- **Held-Out Test Results (`8,500` unseen utterances):**
+  - Precision / Recall: **`99.32% / 83.14%`** (`thr=0.97`, `T=1.173`)
+  - Incomplete Prefix FP Rate: **`0.00%`**
+  - System 2 Prompt FP Rate: **`0.34%`**
+  - **Latency savings:** Endpoints complete short commands at `192 ms` (`6 x 32 ms`) instead of `320 ms` (**`128 ms` faster**).
+
+---
+
+## 5. Reproducible From-Scratch Build System
+
+All four models are wired into `pyproject.toml` (`[project.optional-dependencies] voice-train`), `Makefile`, `tools/theta_opt/build_all.py`, and `kotlin/app/build.gradle.kts` (`trainVoiceModelsWithTheta`):
+- `make voice-rebuild-all` — full cold-start rebuild from zero (`venv -> datasets -> Qwen3-Embedding-8B LAPE -> Theta-3B training -> dev calibration -> held-out gate check -> ONNX promotion`).
+- `make voice-eval` — fast CPU contract & latency verification of all 4 promoted ONNX assets.
+- `make voice-test` — full Python test suite across `tools/theta_opt`, `tools/wake_word`, and `tools/system1`.

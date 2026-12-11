@@ -52,10 +52,18 @@ class AudioPlayer(
     private val flushRequested = AtomicBoolean(false)
 
     private val sessionActive = AtomicBoolean(false)
+    private val activelyOutputting = AtomicBoolean(false)
 
     /** True while Gemini TTS audio is actively playing or still queued in the playback buffer. */
     val isAudioPlaying: Boolean
         get() = sessionActive.get() || queuedBytes.get() > 0
+
+    /**
+     * True while speech audio is actively writing or within 250 ms of the final written sample
+     * (excludes the 1.5 s AudioTrack keep-warm tail so post-reply follow-up speech isn't gated).
+     */
+    val isActivelyOutputtingAudio: Boolean
+        get() = activelyOutputting.get() || queuedBytes.get() > 0
 
     private fun ensureTrack(): AudioTrack {
         audioTrack?.let { return it }
@@ -147,6 +155,7 @@ class AudioPlayer(
                 val underrunsBefore = if (Build.VERSION.SDK_INT >= 24) track.underrunCount else -1
                 track.play()
                 sessionActive.set(true)
+                activelyOutputting.set(true)
                 onPlaybackStart?.invoke()
 
                 val accumulator = ByteArrayOutputStream(BATCH_MIN_BYTES * 2)
@@ -158,6 +167,7 @@ class AudioPlayer(
                 while (!flushRequested.get()) {
                     val chunk = queue.poll()
                     if (chunk != null) {
+                        activelyOutputting.set(true)
                         queuedBytes.addAndGet(-chunk.size)
                         accumulator.write(chunk)
                         emptyMs = 0
@@ -179,11 +189,13 @@ class AudioPlayer(
                         }
                         Thread.sleep(10)
                         emptyMs += 10
+                        if (emptyMs >= 250) activelyOutputting.set(false)
                         if (emptyMs >= 1500) break  // session done
                     }
                 }
 
                 // End of session — all AudioTrack ops on THIS thread only
+                activelyOutputting.set(false)
                 if (flushRequested.get()) {
                     track.pause()
                     track.flush()

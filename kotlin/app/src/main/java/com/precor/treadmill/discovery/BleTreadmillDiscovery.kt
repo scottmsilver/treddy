@@ -168,19 +168,20 @@ class BleTreadmillDiscovery(context: Context) {
         }
 
         val startNs = System.nanoTime()
-        val started = withContext(Dispatchers.IO) {
-            try {
-                scanner.startScan(buildFilters(), buildSettings(), callback)
-                true
-            } catch (_: SecurityException) {
-                false
-            } catch (_: Exception) {
-                false
-            }
-        }
-        if (!started) return emptyList()
-
+        var started = false
         try {
+            started = withContext(NonCancellable + Dispatchers.IO) {
+                try {
+                    scanner.startScan(buildFilters(), buildSettings(), callback)
+                    true
+                } catch (_: SecurityException) {
+                    false
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            if (!started) return emptyList()
+
             val gotHit = withTimeoutOrNull(durationMs) { firstHit.await() } != null
             if (gotHit) {
                 val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
@@ -191,8 +192,10 @@ class BleTreadmillDiscovery(context: Context) {
                 if (graceMs > 0L) delay(graceMs)
             }
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) {
-                runCatching { scanner.stopScan(callback) }
+            if (started) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { scanner.stopScan(callback) }
+                }
             }
         }
 

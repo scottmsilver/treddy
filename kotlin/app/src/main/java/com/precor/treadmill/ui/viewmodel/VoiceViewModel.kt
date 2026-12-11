@@ -1,5 +1,6 @@
 package com.precor.treadmill.ui.viewmodel
 
+import android.content.res.AssetManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -126,6 +127,12 @@ class VoiceViewModel(
     private val audioLock = Any()
     @Volatile
     private var audioCapture: AudioCapture? = null   // persistent, shared single AudioRecord
+    @Volatile
+    private var speechVadAssets: AssetManager? = null
+    private val liveSpeechVad = java.util.concurrent.atomic.AtomicReference<com.precor.treadmill.voice.system1.SileroVadDetector?>(null)
+    private var liveSpeechVadLoadJob: Job? = null
+    @Volatile
+    private var cleared = false
     private var audioPlayer: AudioPlayer? = null      // persistent
     private var tokenRefreshJob: Job? = null
     private var reconnectJob: Job? = null
@@ -177,6 +184,7 @@ class VoiceViewModel(
         override fun onToolCallStart() = delegate.onToolCallStart()
         override fun onToolCallEnd() = delegate.onToolCallEnd()
         override fun onCloseMicRequested() = delegate.onCloseMicRequested()
+        override fun onUserSpeechStart() = delegate.onUserSpeechStart()
         override fun onUserSpeechEnd() = delegate.onUserSpeechEnd()
         override fun onTurnCompleteWithoutSpeech() = delegate.onTurnCompleteWithoutSpeech()
     }
@@ -280,6 +288,55 @@ class VoiceViewModel(
                         }
                     }
             }
+        }
+    }
+
+    /** Provides application assets so active Gemini Live sessions can use neural Silero VAD gating (loaded off Main). */
+    fun attachSpeechVadAssets(assets: AssetManager) {
+        speechVadAssets = assets
+        ensureLiveSpeechVadLoaded()
+    }
+
+    private fun ensureLiveSpeechVadLoaded() {
+        val assets = speechVadAssets ?: return
+        if (cleared || liveSpeechVad.get() != null || liveSpeechVadLoadJob?.isActive == true) return
+        liveSpeechVadLoadJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            val loaded = runCatching {
+                com.precor.treadmill.voice.system1.SileroVadDetector.tryCreate(assets)
+            }.getOrNull() ?: return@launch
+            val installed = synchronized(audioLock) {
+                if (cleared || !liveSpeechVad.compareAndSet(null, loaded)) {
+                    false
+                } else {
+                    audioCapture?.let(::attachLoadedVadLocked)
+                    true
+                }
+            }
+            if (!installed) {
+                loaded.close()
+            }
+        }
+    }
+
+    private fun createAudioCaptureLocked(): AudioCapture {
+        val capture = AudioCapture()
+        capture.assistantSpeakingProvider = {
+            _voiceState.value == VoiceState.SPEAKING || audioPlayer?.isActivelyOutputtingAudio == true
+        }
+        attachLoadedVadLocked(capture)
+        if (liveSpeechVad.get() == null && speechVadAssets != null) {
+            ensureLiveSpeechVadLoaded()
+        }
+        return capture
+    }
+
+    private fun attachLoadedVadLocked(capture: AudioCapture) {
+        val vad = liveSpeechVad.get() ?: return
+        capture.speechProbabilityProvider = { bytes, len -> vad.maxSpeechProbability(bytes, len) }
+        capture.speechProbabilityReset = { vad.reset() }
+        capture.onReleaseHook = {
+            liveSpeechVad.compareAndSet(vad, null)
+            vad.close()
         }
     }
 
@@ -1007,7 +1064,7 @@ class VoiceViewModel(
             // Warm up shared mic (pre-create AudioRecord + AEC) if not already created
             synchronized(audioLock) {
                 if (audioCapture == null) {
-                    audioCapture = AudioCapture()
+                    audioCapture = createAudioCaptureLocked()
                 }
                 audioCapture?.warmUp()
             }
@@ -1152,13 +1209,17 @@ class VoiceViewModel(
         }
 
         override fun onToolCallStart() {
+            var emitProcessing = false
             gate.runIfActive(generation) {
                 if (userActivated) {
                     isToolCallActive = true
                     _toolCallActive.value = true
-                    _voiceState.value = VoiceState.PROCESSING
+                    emitProcessing = true
                     watchdog.onToolCallStart(clockMs())
                 }
+            }
+            if (emitProcessing && gate.isActive(generation) && userActivated) {
+                _voiceState.value = VoiceState.PROCESSING
             }
         }
 
@@ -1172,27 +1233,43 @@ class VoiceViewModel(
             }
         }
 
-        override fun onUserSpeechEnd() {
+        override fun onUserSpeechStart() {
             gate.runIfActive(generation) {
                 if (userActivated && _voiceState.value == VoiceState.LISTENING) {
-                    _voiceState.value = VoiceState.PROCESSING
+                    watchdog.onUserSpeechStart(clockMs())
+                }
+            }
+        }
+
+        override fun onUserSpeechEnd() {
+            var emitProcessing = false
+            gate.runIfActive(generation) {
+                if (userActivated && _voiceState.value == VoiceState.LISTENING) {
+                    emitProcessing = true
                     watchdog.onUserSpeechEnd(clockMs())
                 }
+            }
+            if (emitProcessing && gate.isActive(generation) && userActivated) {
+                _voiceState.value = VoiceState.PROCESSING
             }
         }
 
         override fun onTurnCompleteWithoutSpeech() {
             var shouldStartMic = false
+            var emitListening = false
             gate.runIfActive(generation) {
                 if (userActivated && _voiceState.value == VoiceState.PROCESSING && !isToolCallActive) {
-                    _voiceState.value = VoiceState.LISTENING
-                    watchdog.onListeningReady(clockMs())
+                    emitListening = true
+                    watchdog.onSilentTurnIgnored(clockMs())
                     if (!isMicActive()) {
                         runCatching { Log.d(TAG, "Starting deferred mic capture after silent turn") }
                         shouldStartMic = true
                     }
                     startWatchdog(generation)
                 }
+            }
+            if (emitListening && gate.isActive(generation) && userActivated) {
+                _voiceState.value = VoiceState.LISTENING
             }
             if (shouldStartMic) {
                 deferredMicStarterForTest?.invoke() ?: startMicCapture(generation)
@@ -1556,7 +1633,7 @@ class VoiceViewModel(
                 return@synchronized false
             }
             if (audioCapture == null) {
-                audioCapture = AudioCapture()
+                audioCapture = createAudioCaptureLocked()
             }
             val capture = audioCapture ?: return@synchronized false
             capture.onCaptureError = {
@@ -1923,7 +2000,7 @@ class VoiceViewModel(
         val started = synchronized(audioLock) {
             if (!userActivated) return@synchronized true
             if (audioCapture == null) {
-                audioCapture = AudioCapture()
+                audioCapture = createAudioCaptureLocked()
             }
             val keepLiveTap = liveFastCommandTapActive && isLiveListeningForFastCommands
             audioCapture?.setRawPcmCallback(if (keepLiveTap) liveFastCommandTapCallback else null)
@@ -2086,6 +2163,9 @@ class VoiceViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        cleared = true
+        liveSpeechVadLoadJob?.cancel()
+        liveSpeechVadLoadJob = null
         cancelPrewarm()
         configPrefetchJob?.cancel()
         tokenRefreshJob?.cancel()
@@ -2094,6 +2174,7 @@ class VoiceViewModel(
         fallbackJob?.cancel()
         watchdogJob?.cancel()
         pendingAudioBuffer.clear()
+        val leftoverVad: com.precor.treadmill.voice.system1.SileroVadDetector?
         synchronized(audioLock) {
             audioCapture?.updateCallback(null)
             audioCapture?.setRawPcmCallback(null)
@@ -2103,7 +2184,9 @@ class VoiceViewModel(
             micActive = false
             audioCapture?.release()
             audioCapture = null
+            leftoverVad = liveSpeechVad.getAndSet(null)
         }
+        leftoverVad?.close()
         geminiClient?.disconnect()
         audioPlayer?.release()
     }

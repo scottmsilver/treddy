@@ -506,4 +506,32 @@ class VoiceSessionLifecycleTest {
             openingWatchdog.evaluate(nowMs = 13_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
         )
     }
+
+    @Test
+    fun watchdogSilentTurnIgnored_preservesPostTurnAutoSleepAndAvoidsOpeningTimeoutToast() {
+        // 1. Post-turn proactive_audio ignored TV turns must NOT reset 6.5 s / 15 s post-turn auto-sleep
+        val postTurn = VoiceSessionWatchdog()
+        postTurn.onConnecting(nowMs = 1_000L)
+        postTurn.onListeningReady(nowMs = 1_500L)
+        postTurn.onServerResponse(nowMs = 2_000L)
+        postTurn.onSpeakingEnded(nowMs = 10_000L)
+
+        // Ignored TV turn at t=14_000 must NOT reset idleSilenceSinceMs (10_000) or listeningSinceMs (10_000)
+        postTurn.onSilentTurnIgnored(nowMs = 14_000L)
+        assertEquals(
+            WatchdogAction.AUTO_SLEEP,
+            postTurn.evaluate(nowMs = 16_500L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+
+        // 2. Opening-turn proactive_audio ignored noise must silently AUTO_SLEEP instead of TIMEOUT_TOAST
+        val openingIgnored = VoiceSessionWatchdog()
+        openingIgnored.onConnecting(nowMs = 1_000L)
+        openingIgnored.onListeningReady(nowMs = 1_500L)
+        openingIgnored.onUserSpeechEnd(nowMs = 3_000L)
+        openingIgnored.onSilentTurnIgnored(nowMs = 3_500L)
+        assertEquals(
+            WatchdogAction.AUTO_SLEEP,
+            openingIgnored.evaluate(nowMs = 33_000L, isConnecting = false, isSpeakingOut = false, micSpeaking = true, micLastSpeechMs = 33_000L, micSilenceStartMs = 0L),
+        )
+    }
 }

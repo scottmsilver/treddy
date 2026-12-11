@@ -112,6 +112,17 @@ class Sys2LatencyOptimizationTest {
     }
 
     @Test
+    fun `shouldTriggerPrewarm fires early on moving-belt blank STT and how-am-i coaching queries`() {
+        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 300L, postWakeWord = true, beltMoving = true))
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 380L, postWakeWord = true, beltMoving = true))
+        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 500L, postWakeWord = true, beltMoving = false))
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 900L, postWakeWord = true, beltMoving = false))
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("how am", speechElapsedMs = 150L, postWakeWord = true, beltMoving = true))
+        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("how fast", speechElapsedMs = 150L, postWakeWord = true, beltMoving = true))
+        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 2_000L, postWakeWord = false, beltMoving = true))
+    }
+
+    @Test
     fun `speculative workout cache classifies candidates, matches intents, enforces TTL and cancels on stop`() = runBlocking {
         assertTrue(SpeculativeWorkoutCache.isSpeculativeWorkoutCandidate("Build me a 20 minute hill climb workout"))
         assertTrue(SpeculativeWorkoutCache.isSpeculativeWorkoutCandidate("CREATE A FIFTEEN MINUTE HIT SPRINT INTERVAL SESSION"))

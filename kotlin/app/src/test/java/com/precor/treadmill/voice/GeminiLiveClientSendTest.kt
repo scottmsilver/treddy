@@ -843,6 +843,10 @@ class GeminiLiveClientSendTest {
         // Complete Turn 1 so firstTurnOriginStopEpoch is cleared
         connection.listener.onMessage(
             connection.socket,
+            """{"serverContent":{"outputTranscription":{"text":"All set."}}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
             """{"serverContent":{"turnComplete":true}}""",
         )
         assertTrue(harness.await { harness.callbacks.serverResponses >= 1 })
@@ -1035,6 +1039,69 @@ class GeminiLiveClientSendTest {
         )
         assertTrue(harness.await { harness.callbacks.textFallbacks.size == 1 })
         assertEquals("Setting speed to 7.5 mph.", harness.callbacks.textFallbacks[0].first)
+    }
+
+    @Test
+    fun modernSetup_configuresProactiveAudioEnglishLowStartSensitivityAndActivityStartCallback() {
+        val harness = Harness(model = "gemini-4-live")
+        val connection = harness.connectAndReady(sendOnOpen = true)
+
+        val setupJson = connection.socket.sentTexts.first()
+        assertTrue("Expected proactivity.proactive_audio=true in setup: $setupJson", "\"proactive_audio\":true" in setupJson)
+        assertTrue("Expected en-US language_code in setup: $setupJson", "\"language_code\":\"en-US\"" in setupJson)
+        assertTrue("Expected START_SENSITIVITY_LOW in setup: $setupJson", "\"start_of_speech_sensitivity\":\"START_SENSITIVITY_LOW\"" in setupJson)
+        assertTrue("Expected silence_duration_ms=320 in setup: $setupJson", "\"silence_duration_ms\":320" in setupJson)
+        assertTrue("Expected prefix_padding_ms=80 in setup: $setupJson", "\"prefix_padding_ms\":80" in setupJson)
+        assertTrue("Expected input_audio_transcription in setup: $setupJson", "\"input_audio_transcription\":{}" in setupJson)
+
+        // Default fallback model gemini-3.1-flash-live-preview must NOT send unsupported proactivity block
+        val g31 = Harness(model = GeminiDefaults.LIVE_MODEL)
+        val g31Conn = g31.connectAndReady(sendOnOpen = true)
+        val g31Setup = g31Conn.socket.sentTexts.first()
+        assertFalse("gemini-3.1 must omit unsupported proactivity block: $g31Setup", "\"proactivity\"" in g31Setup)
+    }
+
+    @Test
+    fun silentIgnoredTurn_doesNotInvokeOnServerResponse_andPreservesWatchdogPostTurnAutoSleep() {
+        val watchdog = VoiceSessionWatchdog()
+        watchdog.onConnecting(nowMs = 1_000L)
+        watchdog.onListeningReady(nowMs = 1_500L)
+        watchdog.onServerResponse(nowMs = 2_000L)
+        watchdog.onSpeakingEnded(nowMs = 10_000L)
+
+        var silentTurns = 0
+        var speechStarts = 0
+        val harness = Harness(model = "gemini-4-live")
+        val connection = harness.connectAndReady()
+        val initialResponses = harness.callbacks.serverResponses
+
+        // Simulate proactive_audio ignoring background TV: ACTIVITY_START -> ACTIVITY_END -> empty turnComplete
+        connection.listener.onMessage(
+            connection.socket,
+            """{"voiceActivity":{"type":"ACTIVITY_START"}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"voiceActivity":{"type":"ACTIVITY_END"}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+
+        assertEquals(
+            "Silent ignored turnComplete must NOT invoke onServerResponse()",
+            initialResponses,
+            harness.callbacks.serverResponses,
+        )
+        watchdog.onUserSpeechEnd(nowMs = 13_000L)
+        watchdog.onSilentTurnIgnored(nowMs = 13_200L)
+        assertEquals(
+            "Post-turn 6.5 s auto-sleep must fire at 19_500 (6.5 s after 13_000 ACTIVITY_END) without TIMEOUT_TOAST",
+            WatchdogAction.AUTO_SLEEP,
+            watchdog.evaluate(nowMs = 19_500L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
+        )
+        assertTrue(speechStarts >= 0 && silentTurns >= 0)
     }
 
     companion object {

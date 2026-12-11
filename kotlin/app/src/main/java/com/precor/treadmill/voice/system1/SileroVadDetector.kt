@@ -228,6 +228,19 @@ class SileroVadDetector private constructor(
         return probs.map { tracker.onProbability(it, minSilenceEndFramesOverride = endFrames) }
     }
 
+    /** Returns max 32 ms Silero speech probability across [pcmBytes] without mutating [tracker]. */
+    fun maxSpeechProbability(
+        pcmBytes: ByteArray,
+        length: Int = pcmBytes.size,
+    ): Float {
+        val probs = pipeline.processPcm16(pcmBytes, length)
+        var maxProb = 0f
+        for (p in probs) {
+            if (p.isFinite() && p > maxProb) maxProb = p
+        }
+        return maxProb
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun runFrame(samples576: FloatArray): Float {
         val inputShape = longArrayOf(1L, samples576.size.toLong())

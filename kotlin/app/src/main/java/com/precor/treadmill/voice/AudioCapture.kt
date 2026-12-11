@@ -59,15 +59,40 @@ class AudioCapture(
 
     /** Set before start() to save raw PCM to a file for offline replay testing. */
     var recordingPath: String? = null
+    private var activeRecordingPath: String? = null
     private var recordingStream: BufferedOutputStream? = null
+    private var recordedBytesWritten: Int = 0
+    private val voiceAudioFilter = VoiceAudioFilter()
+    private val liveSpeechGate = LiveSpeechGate()
 
     /** Optional callback invoked if AudioRecord.read() returns a fatal negative error (e.g. ERROR_DEAD_OBJECT). */
     @Volatile
     var onCaptureError: ((errorCode: Int) -> Unit)? = null
 
+    /** Optional neural speech-probability scorer (e.g. dedicated SileroVadDetector) confined to capture thread. */
+    @Volatile
+    var speechProbabilityProvider: ((pcmBytes: ByteArray, length: Int) -> Float?)? = null
+
+    /** Optional reset hook for [speechProbabilityProvider] called on session start/reset. */
+    @Volatile
+    var speechProbabilityReset: (() -> Unit)? = null
+
+    /** Returns true while Treddy's assistant TTS is actively speaking (tightens barge-in gate). */
+    @Volatile
+    var assistantSpeakingProvider: (() -> Boolean)? = null
+
+    /** Optional cleanup hook invoked during [release] (e.g. closing dedicated SileroVadDetector). */
+    @Volatile
+    var onReleaseHook: (() -> Unit)? = null
+
     fun updateCallback(cb: ((String) -> Unit)?) {
         synchronized(dispatchLock) {
             onAudioChunk = cb
+            if (cb != null) {
+                maybeOpenDebugRecordingLocked(consumeArmedOneShot = true)
+            } else if (recordingPath == null) {
+                closeDebugRecordingLocked(reason = "live session ended")
+            }
         }
     }
 
@@ -90,16 +115,63 @@ class AudioCapture(
         synchronized(dispatchLock) {
             onRawPcmChunk = null
             onAtomicBoundary()
-            resetSpeechTracking()
+            resetSpeechTrackingLocked()
+            maybeOpenDebugRecordingLocked(consumeArmedOneShot = true)
             onAudioChunk = geminiCallback
         }
     }
 
     /** Resets speech/silence tracking without stopping the live microphone stream. */
     fun resetSpeechTracking() {
+        synchronized(dispatchLock) {
+            resetSpeechTrackingLocked()
+        }
+    }
+
+    private fun resetSpeechTrackingLocked() {
         lastSpeechMs = 0L
         silenceStartMs = 0L
         isSpeaking = false
+        voiceAudioFilter.reset()
+        liveSpeechGate.reset()
+        runCatching { speechProbabilityReset?.invoke() }
+    }
+
+    private fun maybeOpenDebugRecordingLocked(consumeArmedOneShot: Boolean) {
+        if (recordingStream != null) return
+        val path = recordingPath ?: if (consumeArmedOneShot) {
+            VoiceAudioFilterConfig.consumeNextSessionRawCapture()
+        } else {
+            null
+        } ?: return
+        try {
+            val file = File(path)
+            file.parentFile?.mkdirs()
+            recordingStream = BufferedOutputStream(FileOutputStream(file))
+            activeRecordingPath = path
+            recordedBytesWritten = 0
+            Log.i(TAG, "Recording raw PCM (max 30s) to: $path")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to open recording file: $path", e)
+        }
+    }
+
+    private fun closeDebugRecordingLocked(reason: String? = null) {
+        recordingStream?.let { stream ->
+            try {
+                stream.flush()
+                stream.close()
+            } catch (_: Exception) {}
+            val path = activeRecordingPath ?: recordingPath
+            if (reason != null) {
+                Log.i(TAG, "Recording $reason ($recordedBytesWritten B): $path")
+            } else {
+                Log.i(TAG, "Recording saved ($recordedBytesWritten B) to: $path")
+            }
+        }
+        recordingStream = null
+        activeRecordingPath = null
+        recordedBytesWritten = 0
     }
 
     /** Pre-create AudioRecord + AEC without starting recording. Makes start() near-instant. */
@@ -149,36 +221,40 @@ class AudioCapture(
         val record = audioRecord ?: return false
 
         return try {
-            lastSpeechMs = 0L
-            silenceStartMs = 0L
-            isSpeaking = false
+            synchronized(dispatchLock) {
+                resetSpeechTrackingLocked()
+                maybeOpenDebugRecordingLocked(consumeArmedOneShot = onAudioChunk != null)
+            }
             isRecording = true
             record.startRecording()
 
-            // Open recording file if path is set
-            recordingPath?.let { path ->
-                try {
-                    val file = File(path)
-                    file.parentFile?.mkdirs()
-                    recordingStream = BufferedOutputStream(FileOutputStream(file))
-                    Log.i(TAG, "Recording PCM to: $path")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to open recording file: $path", e)
-                }
-            }
-
             captureThread = Thread({
                 val buffer = ByteArray(BUFFER_SIZE_SAMPLES * 2) // 2 bytes per sample
+                val filteredBuffer = ByteArray(BUFFER_SIZE_SAMPLES * 2)
+                val comfortBuffer = ByteArray(BUFFER_SIZE_SAMPLES * 2)
                 var silentChunks = 0
                 while (isRecording && !Thread.currentThread().isInterrupted) {
                     val bytesRead = record.read(buffer, 0, buffer.size)
                     if (bytesRead > 0) {
-                        // Save raw PCM for replay testing
-                        recordingStream?.write(buffer, 0, bytesRead)
-
                         var callbackFailed = false
+                        var outboundCallback: ((String) -> Unit)? = null
+                        var outboundEncoded: String? = null
                         synchronized(dispatchLock) {
-                            // Zero-copy raw PCM tap (used by native ONNX wake-word runner while IDLE)
+                            // Bounded debug raw PCM capture (strict 30s cap; raw unfiltered waveform)
+                            recordingStream?.let { stream ->
+                                val remaining = VoiceAudioFilterConfig.MAX_DEBUG_CAPTURE_BYTES - recordedBytesWritten
+                                if (remaining > 0) {
+                                    val toWrite = minOf(bytesRead, remaining)
+                                    runCatching { stream.write(buffer, 0, toWrite) }
+                                    recordedBytesWritten += toWrite
+                                    if (recordedBytesWritten >= VoiceAudioFilterConfig.MAX_DEBUG_CAPTURE_BYTES) {
+                                        closeDebugRecordingLocked(reason = "cap reached (30s)")
+                                    }
+                                }
+                            }
+
+                            // Zero-copy raw PCM tap (used by native ONNX wake-word runner while IDLE;
+                            // MUST remain raw unfiltered so hey_treddy.onnx v3 calibration is untouched)
                             onRawPcmChunk?.let { rawCb ->
                                 try {
                                     rawCb(buffer, bytesRead)
@@ -187,13 +263,27 @@ class AudioCapture(
                                 }
                             }
 
-                            // Only compute RMS speech-end tracking and Base64-encode when an active
+                            // Filter + neural speech-gate + Base64-encode ONLY when an active
                             // Gemini Live voice session is consuming audio.
                             val chunkCb = onAudioChunk
                             if (chunkCb != null) {
-                                val rms = computeRms(buffer, bytesRead)
+                                val filteredLen = voiceAudioFilter.processPcm16(
+                                    src = buffer,
+                                    length = bytesRead,
+                                    dst = filteredBuffer,
+                                )
+                                val rms = computeRms(filteredBuffer, filteredLen)
+                                val speechProb = runCatching {
+                                    speechProbabilityProvider?.invoke(filteredBuffer, filteredLen)
+                                }.getOrNull()
+                                val assistantSpeaking = assistantSpeakingProvider?.invoke() == true
+                                val gateEval = liveSpeechGate.evaluate(
+                                    speechProb = speechProb,
+                                    postFilterRms = rms,
+                                    isAssistantSpeaking = assistantSpeaking,
+                                )
                                 val now = SystemClock.elapsedRealtime()
-                                if (rms >= SILENCE_RMS_THRESHOLD) {
+                                if (gateEval.isRealUserSpeech) {
                                     if (!isSpeaking) {
                                         isSpeaking = true
                                         Log.i("VoiceTiming", "SPEECH_START: rms=$rms")
@@ -209,17 +299,34 @@ class AudioCapture(
                                     }
                                 }
 
-                                val encoded = Base64.encodeToString(
-                                    buffer, 0, bytesRead, Base64.NO_WRAP
-                                )
-                                try {
-                                    chunkCb(encoded)
-                                } catch (e: Exception) {
-                                    Log.e(TAG, "Error in onAudioChunk callback", e)
-                                    callbackFailed = true
+                                val outboundBytes = if (gateEval.forwardFullVolume) {
+                                    filteredBuffer
+                                } else {
+                                    LiveSpeechGate.attenuateComfortNoisePcm16(
+                                        src = filteredBuffer,
+                                        length = filteredLen,
+                                        dst = comfortBuffer,
+                                    )
+                                    comfortBuffer
                                 }
+                                outboundEncoded = Base64.encodeToString(
+                                    outboundBytes, 0, filteredLen, Base64.NO_WRAP
+                                )
+                                outboundCallback = chunkCb
                             } else {
                                 silentChunks = 0
+                            }
+                        }
+                        // Dispatch Gemini audio callback strictly OUTSIDE dispatchLock so
+                        // dispatchLock remains a leaf lock and can never invert with VoiceViewModel.gate.
+                        val cb = outboundCallback
+                        val encoded = outboundEncoded
+                        if (cb != null && encoded != null) {
+                            try {
+                                cb(encoded)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Error in onAudioChunk callback", e)
+                                callbackFailed = true
                             }
                         }
                         if (callbackFailed) break
@@ -266,11 +373,9 @@ class AudioCapture(
             }
         }
         captureThread = null
-        recordingStream?.let {
-            try { it.flush(); it.close() } catch (_: Exception) {}
-            Log.i(TAG, "Recording saved to: $recordingPath")
+        synchronized(dispatchLock) {
+            closeDebugRecordingLocked()
         }
-        recordingStream = null
         Log.d(TAG, "Recording stopped (AudioRecord kept for reuse)")
     }
 
@@ -290,6 +395,13 @@ class AudioCapture(
     /** Fully release all resources. Call when done with this capture instance. */
     fun release() {
         stop()
+        synchronized(dispatchLock) {
+            runCatching { onReleaseHook?.invoke() }
+            onReleaseHook = null
+            speechProbabilityProvider = null
+            speechProbabilityReset = null
+            assistantSpeakingProvider = null
+        }
         echoCanceler?.let {
             try { it.release() } catch (_: Exception) {}
         }

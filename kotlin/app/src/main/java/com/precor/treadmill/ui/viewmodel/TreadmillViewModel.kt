@@ -174,6 +174,33 @@ class TreadmillViewModel(
     val kvLog: StateFlow<List<KVEntry>> = _kvLog.asStateFlow()
 
     val wsConnected: StateFlow<Boolean> = webSocket.connected
+    private val _foregroundActive = MutableStateFlow(true)
+    private val foregroundOwnersLock = Any()
+    private val activeForegroundOwners = mutableSetOf<Int>()
+
+    /** Pauses background WS reconnects & BLE recovery scans while Activity is STOPPED (screen off). */
+    fun setForegroundActive(active: Boolean) {
+        synchronized(foregroundOwnersLock) {
+            if (!active) activeForegroundOwners.clear()
+        }
+        _foregroundActive.value = active
+    }
+
+    /** Owner-safe foreground tracking so overlapping Activity recreation `old.onStop()` never drops `new.onStart()`. */
+    fun onActivityStarted(ownerId: Int) {
+        synchronized(foregroundOwnersLock) {
+            activeForegroundOwners.add(ownerId)
+        }
+        _foregroundActive.value = true
+    }
+
+    fun onActivityStopped(ownerId: Int) {
+        val stillForeground = synchronized(foregroundOwnersLock) {
+            activeForegroundOwners.remove(ownerId)
+            activeForegroundOwners.isNotEmpty()
+        }
+        _foregroundActive.value = stillForeground
+    }
 
     private val _hrmDevices = MutableStateFlow<List<HrmDevice>>(emptyList())
     val hrmDevices: StateFlow<List<HrmDevice>> = _hrmDevices.asStateFlow()
@@ -392,18 +419,28 @@ class TreadmillViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), computeDerivedProgram(ProgramState()))
 
     init {
-        // Connect WebSocket and collect messages
+        // Connect WebSocket when foregrounded; pause reconnects cleanly when Activity is STOPPED.
         viewModelScope.launch {
-            prefs.serverUrl
+            var lastAppliedUrl: String? = null
+            combine(
+                prefs.serverUrl.distinctUntilChanged(),
+                _foregroundActive,
+            ) { url, foreground -> url to foreground }
                 .distinctUntilChanged()
-                .collect { url ->
-                    stopGeneration.incrementAndGet()
-                    coachChat.resetServerMode()
-                    directGeminiCoach?.clearHistory()
-                    sessionTransitions.reset()
-                    _session.value = SessionState()
-                    _encouragement.value = null
-                    if (url.isNotBlank()) {
+                .collect { (url, foreground) ->
+                    if (url != lastAppliedUrl) {
+                        lastAppliedUrl = url
+                        stopGeneration.incrementAndGet()
+                        coachChat.resetServerMode()
+                        directGeminiCoach?.clearHistory()
+                        sessionTransitions.reset()
+                        _session.value = SessionState()
+                        _encouragement.value = null
+                    }
+                    if (!foreground || url.isBlank()) {
+                        webSocket.disconnect()
+                        bleDiscovery?.stop(clearResults = false)
+                    } else {
                         webSocket.connect(url)
                     }
                 }
@@ -431,16 +468,20 @@ class TreadmillViewModel(
         }
 
         // Silent DHCP-change auto-recovery: if /ws stays disconnected >= 6s with a saved
-        // serverUrl and BLE scan permission is already granted, run a bounded 5s passive
-        // BLE scan (rate-limited to >= 30s) and switch automatically on an unambiguous match.
+        // serverUrl while foregrounded and BLE scan permission is already granted, run a bounded
+        // 5s passive BLE scan (rate-limited to >= 30s) and switch automatically on an unambiguous match.
         bleDiscovery?.let { ble ->
             viewModelScope.launch {
-                combine(webSocket.connected, prefs.serverUrl) { connected, url -> connected to url }
+                combine(
+                    webSocket.connected,
+                    prefs.serverUrl,
+                    _foregroundActive,
+                ) { connected, url, foreground -> Triple(connected, url, foreground) }
                     .distinctUntilChanged()
-                    .collectLatest { (connected, savedUrl) ->
-                        if (connected || savedUrl.isBlank()) return@collectLatest
+                    .collectLatest { (connected, savedUrl, foreground) ->
+                        if (!foreground || connected || savedUrl.isBlank()) return@collectLatest
                         delay(6_000L)
-                        while (!webSocket.connected.value) {
+                        while (_foregroundActive.value && !webSocket.connected.value) {
                             if (dhcpRecoveryGate.shouldScanNow(SystemClock.elapsedRealtime(), connected = false, savedUrl = savedUrl)) {
                                 val found = try {
                                     ble.scanOnce(durationMs = 5_000L)
@@ -450,10 +491,12 @@ class TreadmillViewModel(
                                     emptyList()
                                 }
                                 val recovered = selectRecoveredServerUrl(savedUrl, found)
-                                if (!webSocket.connected.value && recovered != null) {
-                                    Log.i(TAG, "Recovered treadmill URL via passive BLE beacon: $recovered")
-                                    prefs.setServerUrl(recovered)
-                                    return@collectLatest
+                                if (_foregroundActive.value) {
+                                    if (!webSocket.connected.value && recovered != null) {
+                                        Log.i(TAG, "Recovered treadmill URL via passive BLE beacon: $recovered")
+                                        prefs.setServerUrl(recovered)
+                                        return@collectLatest
+                                    }
                                 }
                             }
                             delay(30_000L)

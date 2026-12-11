@@ -30,6 +30,7 @@ internal class VoiceSessionWatchdog {
     private var observedSpeechEndMs: Long = 0L
     private var sawSpeechInTurn: Boolean = false
     private var completedAnyTurn: Boolean = false
+    private var sawSilentIgnoredTurn: Boolean = false
     private var awaitingExplicitPromptOrToolReply: Boolean = false
     private var activeToolCalls: Int = 0
     private var toolCallSinceMs: Long = 0L
@@ -45,6 +46,7 @@ internal class VoiceSessionWatchdog {
         observedSpeechEndMs = 0L
         sawSpeechInTurn = false
         completedAnyTurn = false
+        sawSilentIgnoredTurn = false
         awaitingExplicitPromptOrToolReply = false
         activeToolCalls = 0
         toolCallSinceMs = 0L
@@ -78,6 +80,40 @@ internal class VoiceSessionWatchdog {
         awaitingResponseSinceMs = nowMs
         awaitingExplicitPromptOrToolReply = true
         sawSpeechInTurn = false
+    }
+
+    /** Records server VAD `ACTIVITY_START` so genuine user speech extends the active listening window. */
+    @Synchronized
+    fun onUserSpeechStart(nowMs: Long) {
+        connectingSinceMs = 0L
+        sawSpeechInTurn = true
+        idleSilenceSinceMs = nowMs
+        awaitingResponseSinceMs = 0L
+    }
+
+    /**
+     * Records a `turnComplete` with zero audio chunks (e.g. `proactive_audio` deciding background
+     * TV/noise was not addressed to Treddy).
+     *
+     * Never resets `listeningSinceMs` (or post-turn `idleSilenceSinceMs`) so repeated ignored
+     * background chatter cannot prevent the 6.5 s / 15 s auto-sleep, and marks the session so
+     * opening-turn noise sleeps silently instead of flashing an error toast.
+     */
+    @Synchronized
+    fun onSilentTurnIgnored(nowMs: Long) {
+        connectingSinceMs = 0L
+        turnEpochMs = nowMs
+        awaitingResponseSinceMs = 0L
+        awaitingExplicitPromptOrToolReply = false
+        sawSpeechInTurn = false
+        lastSpeakingActivityMs = 0L
+        sawSilentIgnoredTurn = true
+        if (!completedAnyTurn) {
+            if (listeningSinceMs == 0L) {
+                listeningSinceMs = nowMs
+            }
+            idleSilenceSinceMs = nowMs
+        }
     }
 
     /**
@@ -219,7 +255,7 @@ internal class VoiceSessionWatchdog {
             // never stay wedged forever with zero server response. If a turn already
             // completed cleanly, sleep silently rather than flashing an error toast.
             if (nowMs - listeningSinceMs >= MAX_LISTENING_WITHOUT_RESPONSE_MS) {
-                return if (isPostTurnIdle) {
+                return if (isPostTurnIdle || (sawSilentIgnoredTurn && !awaitingExplicitPromptOrToolReply)) {
                     WatchdogAction.AUTO_SLEEP
                 } else {
                     WatchdogAction.TIMEOUT_TOAST

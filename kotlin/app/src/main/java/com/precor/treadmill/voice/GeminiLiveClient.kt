@@ -40,6 +40,7 @@ interface GeminiLiveCallbacks {
     fun onToolCallStart() {}
     fun onToolCallEnd() {}
     fun onCloseMicRequested() {}
+    fun onUserSpeechStart() {}
     fun onUserSpeechEnd() {}
     fun onTurnCompleteWithoutSpeech() {}
 }
@@ -59,6 +60,17 @@ internal fun usesModernLiveProtocol(model: String): Boolean =
  */
 internal fun usesNativeAdaptiveThinking(model: String): Boolean =
     model.trim().removePrefix("models/").startsWith("gemini-4", ignoreCase = true)
+
+/**
+ * Returns true for Live models that support `proactivity.proactive_audio` in setup.
+ * Explicitly excludes `gemini-3.1-*` (where the Live API rejects `proactivity`).
+ */
+internal fun supportsProactiveAudio(model: String): Boolean {
+    val clean = model.trim().removePrefix("models/").lowercase()
+    return clean.startsWith("gemini-4") ||
+        clean.startsWith("gemini-3.8") ||
+        clean.startsWith("gemini-2.5")
+}
 
 class GeminiLiveClient(
     private val apiKey: String,
@@ -509,10 +521,15 @@ class GeminiLiveClient(
         } else {
             "$rawPrompt\n- close_mic: end the active voice session and close the microphone when the user says \"close the mic\", \"turn off the mic\", \"stop listening\", \"mute\", \"that's all\", \"go to sleep\", or \"we're done\"."
         }
-        val prompt = if ("get_workout" in promptWithCloseMic) {
+        val promptWithGetWorkout = if ("get_workout" in promptWithCloseMic) {
             promptWithCloseMic
         } else {
             "$promptWithCloseMic\n- get_workout: inspect the currently running or loaded workout program (intervals, speeds, inclines, top speed, max incline, distance, climb, progress). Always use state context or get_workout — never guess."
+        }
+        val prompt = if ("stay completely silent" in promptWithGetWorkout) {
+            promptWithGetWorkout
+        } else {
+            "$promptWithGetWorkout\n- If incoming audio is just treadmill belt/footstep noise, unintelligible mumbling, distant TV/podcast dialogue, or side conversation between other people not addressed to you as a treadmill coach, stay completely silent and do not reply."
         }
         val smartassText = serverSmartass ?: VOICE_SMARTASS_ADDENDUM
         val basePrompt = if (smartass) prompt + smartassText else prompt
@@ -573,6 +590,9 @@ class GeminiLiveClient(
                                 put("voice_name", voice)
                             }
                         }
+                        if (isV31) {
+                            put("language_code", "en-US")
+                        }
                     }
                     putJsonArray("response_modalities") { add("AUDIO") }
                     // Gemini 4+ Live uses native adaptive thinking (omit thinking_config for
@@ -587,13 +607,21 @@ class GeminiLiveClient(
                         }
                     }
                 }
+                if (supportsProactiveAudio(model)) {
+                    putJsonObject("proactivity") {
+                        put("proactive_audio", true)
+                    }
+                }
                 if (isV31) {
+                    putJsonObject("input_audio_transcription") {}
                     putJsonObject("output_audio_transcription") {}
                 }
                 putJsonObject("realtime_input_config") {
                     putJsonObject("automatic_activity_detection") {
+                        put("start_of_speech_sensitivity", "START_SENSITIVITY_LOW")
                         put("end_of_speech_sensitivity", "END_SENSITIVITY_HIGH")
-                        put("silence_duration_ms", 100)
+                        put("prefix_padding_ms", 80)
+                        put("silence_duration_ms", 320)
                     }
                 }
             }
@@ -663,6 +691,7 @@ class GeminiLiveClient(
                 synchronized(this) {
                     awaitingPostToolTurn = false
                 }
+                callbacks.onUserSpeechStart()
             }
         }
 
@@ -723,11 +752,21 @@ class GeminiLiveClient(
             if (serverContent["turnComplete"]?.jsonPrimitive?.booleanOrNull == true ||
                 serverContent["turn_complete"]?.jsonPrimitive?.booleanOrNull == true
             ) {
-                callbacks.onServerResponse()
                 val textJoined = turnTextParts.joinToString(" ").trim()
                 val transcriptionJoined = turnOutputTranscriptionParts.joinToString("").trim()
                 val postToolTurn = isPostToolResponseTurn
                 val hadToolCall = turnHadToolCall || turnToolCalls.isNotEmpty()
+                val turnAudioChunks = audioChunkCount
+                val closeMicRequestedInTurn = turnCloseMicRequested
+                val isSilentIgnoredTurn = turnAudioChunks == 0 &&
+                    activeToolBatchCount.get() == 0 &&
+                    !closeMicRequestedInTurn &&
+                    !hadToolCall &&
+                    textJoined.isEmpty() &&
+                    transcriptionJoined.isEmpty()
+                if (!isSilentIgnoredTurn) {
+                    callbacks.onServerResponse()
+                }
                 debugLog(
                     "Turn complete: toolCalls=$turnToolCalls, postTool=$postToolTurn, text=${textJoined.ifEmpty { "(none)" }}, " +
                         "outputTranscriptionLen=${transcriptionJoined.length}",
@@ -736,8 +775,6 @@ class GeminiLiveClient(
                     infoLog("VoiceTiming", "TURN_COMPLETE: ${now - turnSentMs}ms after last mic/text turn, $audioChunkCount audio chunks received")
                 }
                 // Reset timing for next turn
-                val turnAudioChunks = audioChunkCount
-                val closeMicRequestedInTurn = turnCloseMicRequested
                 firstResponseMs = 0L
                 firstAudioChunkMs = 0L
                 audioChunkCount = 0

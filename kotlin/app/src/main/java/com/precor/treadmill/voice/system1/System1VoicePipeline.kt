@@ -4,6 +4,7 @@ import android.content.res.AssetManager
 import android.os.SystemClock
 import android.util.Log
 import com.precor.treadmill.voice.PreRollAudioBuffer
+import com.precor.treadmill.voice.VoiceAudioFilter
 import com.precor.treadmill.data.remote.StopFence
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -63,6 +64,10 @@ internal class System1UtteranceEngine(
         const val POST_WAKE_EARCON_BLANK_MS = 260L
         /** Speech elapsed threshold (ms) after which non-direct post-wake speech prewarms System 2. */
         const val PREWARM_SPEECH_DURATION_MS = 1_200L
+        /** Moving-belt blank-STT post-wake speech threshold (ms) to prewarm System 2 early. */
+        const val MOVING_BELT_BLANK_PREWARM_MS = 380L
+        /** Quiet-room blank-STT post-wake speech threshold (ms) to prewarm System 2 early. */
+        const val QUIET_BLANK_PREWARM_MS = 900L
         /** 4 x 128 ms = 512 ms pre-roll so Zipformer-20M never clips opening syllables. */
         internal const val ONSET_PAD_CHUNKS = 4
         private const val MAX_UTTERANCE_CHUNKS = PreRollAudioBuffer.DEFAULT_MAX_CHUNKS
@@ -121,9 +126,17 @@ internal class System1UtteranceEngine(
             partial: String,
             speechElapsedMs: Long,
             postWakeWord: Boolean,
+            beltMoving: Boolean = false,
         ): Boolean {
             if (!postWakeWord) return false
             val tokens = System1Tokenizer.tokenize(partial)
+            if (tokens.isEmpty()) {
+                return (beltMoving && speechElapsedMs >= MOVING_BELT_BLANK_PREWARM_MS) ||
+                    (!beltMoving && speechElapsedMs >= QUIET_BLANK_PREWARM_MS)
+            }
+            if (tokens.size >= 2 && tokens[0] == "how" && tokens[1] == "am") {
+                return true
+            }
             if (tokens.size >= 2 && !isDirectSystem1Prefix(partial)) {
                 return true
             }
@@ -477,7 +490,12 @@ internal class System1UtteranceEngine(
         // multi-word utterance (or >= 1.2 s of ongoing speech), pre-open the Gemini Live WS in the
         // background so setupComplete finishes before end-of-speech!
         if (!speechEnded && inPostWake && !prewarmEmitted &&
-            shouldTriggerPrewarm(latestPartial, nowMs - speechStartedMs, postWakeWord = true)
+            shouldTriggerPrewarm(
+                partial = latestPartial,
+                speechElapsedMs = nowMs - speechStartedMs,
+                postWakeWord = true,
+                beltMoving = beltMoving || workoutActive,
+            )
         ) {
             prewarmEmitted = true
             onPrewarmSystem2()
@@ -808,6 +826,8 @@ class System1VoicePipeline private constructor(
     )
     val prewarmEvents: SharedFlow<Unit> = _prewarmEvents.asSharedFlow()
 
+    private val workerVoiceFilter = VoiceAudioFilter()
+
     private val engine = System1UtteranceEngine(
         vadProcess = { bytes, len -> vad.processPcm16(bytes, len, postWakeWord = false) },
         vadProcessWithMode = { bytes, len, postWake -> vad.processPcm16(bytes, len, postWakeWord = postWake) },
@@ -933,6 +953,7 @@ class System1VoicePipeline private constructor(
                 when (item) {
                     is WorkerItem.Reset -> {
                         try {
+                            workerVoiceFilter.reset()
                             engine.reset()
                         } catch (e: Exception) {
                             Log.e(TAG, "System 1 reset error", e)
@@ -941,7 +962,11 @@ class System1VoicePipeline private constructor(
                     }
                     is WorkerItem.BeginPostWake -> {
                         try {
-                            engine.beginPostWakeCapture(item.nowMs, item.preRoll)
+                            workerVoiceFilter.reset()
+                            val filteredPreRoll = item.preRoll.map { chunk ->
+                                workerVoiceFilter.filterCopy(chunk)
+                            }
+                            engine.beginPostWakeCapture(item.nowMs, filteredPreRoll)
                         } catch (e: Exception) {
                             Log.e(TAG, "System 1 beginPostWakeCapture error", e)
                             runCatching { engine.reset() }
@@ -961,6 +986,7 @@ class System1VoicePipeline private constructor(
                     }
                     is WorkerItem.Pcm -> {
                         if (item.epoch != lastEpoch) {
+                            workerVoiceFilter.reset()
                             engine.reset()
                             lastEpoch = item.epoch
                         }
@@ -969,10 +995,11 @@ class System1VoicePipeline private constructor(
                         val ctx = runtimeContext.get()
                         val wasPostWake = engine.isPostWakeActive
                         val recentTurn = hadRecentTreddyTurnProvider()
+                        val filteredChunk = workerVoiceFilter.filterCopy(item.bytes)
                         val result = try {
                             engine.onPcmChunk(
-                                pcmBytes = item.bytes,
-                                length = item.bytes.size,
+                                pcmBytes = filteredChunk,
+                                length = filteredChunk.size,
                                 nowMs = item.nowMs,
                                 workoutActive = ctx.workoutActive,
                                 programPaused = ctx.programPaused,

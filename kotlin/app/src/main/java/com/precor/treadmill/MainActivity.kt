@@ -20,10 +20,14 @@ import androidx.lifecycle.lifecycleScope
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.ui.navigation.AppNavigation
 import com.precor.treadmill.ui.theme.PrecorTreadmillTheme
+import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import com.precor.treadmill.ui.viewmodel.VoiceState
 import com.precor.treadmill.ui.viewmodel.VoiceViewModel
 import com.precor.treadmill.voice.OnnxWakeWordDetector
 import com.precor.treadmill.voice.PreRollAudioBuffer
+import com.precor.treadmill.voice.VoiceAudioFilter
+import com.precor.treadmill.voice.VoiceAudioFilterConfig
+import com.precor.treadmill.voice.VoiceAudioFilterMode
 import com.precor.treadmill.voice.WakeWordSecondStageVerifier
 import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.voice.system1.LocalVoiceFeedback
@@ -51,11 +55,13 @@ class MainActivity : ComponentActivity() {
         const val ACTION_VOICE_TEST = "com.precor.treadmill.VOICE_TEST"
         const val ACTION_VOICE_TOGGLE = "com.precor.treadmill.VOICE_TOGGLE"
         const val ACTION_SET_GEMINI_KEY = "com.precor.treadmill.SET_GEMINI_KEY"
+        const val ACTION_VOICE_AUDIO_FILTER = "com.precor.treadmill.VOICE_AUDIO_FILTER"
         private const val LOCAL_TTS_ECHO_TAIL_MS = 650L
         /** Speaker echo-tail delay on Gemini SPEAKING -> LISTENING before re-arming fast local commands. */
         private const val LIVE_SPEAKING_ECHO_TAIL_MS = 400L
     }
 
+    private val treadmillViewModel: TreadmillViewModel by viewModel()
     private val voiceViewModel: VoiceViewModel by viewModel()
     private val serverPreferences: ServerPreferences by inject()
     private val stopFence: StopFence by inject()
@@ -118,6 +124,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        voiceViewModel.attachSpeechVadAssets(applicationContext.assets)
         observeVoiceInputPreference()
 
         handleVoiceTestIntent(intent)
@@ -432,6 +439,34 @@ class MainActivity : ComponentActivity() {
                     }
                     Log.i(TAG, "Updated local AI coach config via debug intent (keySet=${!key.isNullOrBlank()})")
                 }
+            }
+            ACTION_VOICE_AUDIO_FILTER -> {
+                val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                if (!isDebuggable) {
+                    Log.w(TAG, "Ignoring VOICE_AUDIO_FILTER on non-debuggable build")
+                    return
+                }
+                if (intent.hasExtra("mode")) {
+                    val requested = VoiceAudioFilterMode.fromKey(intent.getStringExtra("mode"))
+                    if (requested != null) {
+                        VoiceAudioFilterConfig.mode = requested
+                    } else {
+                        Log.w(TAG, "Unknown VOICE_AUDIO_FILTER mode: ${intent.getStringExtra("mode")}")
+                    }
+                }
+                if (intent.hasExtra("capture_next")) {
+                    val captureNext = intent.getBooleanExtra("capture_next", false)
+                    if (captureNext) {
+                        val outFile = java.io.File(applicationContext.cacheDir, "voice_debug/last_session_raw.pcm")
+                        VoiceAudioFilterConfig.armNextSessionRawCapture(outFile.absolutePath)
+                    } else {
+                        VoiceAudioFilterConfig.armNextSessionRawCapture(null)
+                    }
+                }
+                Log.i(
+                    TAG,
+                    "VOICE_AUDIO_FILTER mode=${VoiceAudioFilterConfig.mode.key} captureNext=${VoiceAudioFilterConfig.isRawCaptureArmed}",
+                )
             }
             else -> return
         }
@@ -762,8 +797,9 @@ class MainActivity : ComponentActivity() {
                 ) {
                     voiceViewModel.activateAfterWakeWord(
                         drainPreRollBase64 = {
+                            val fallbackFilter = VoiceAudioFilter()
                             drainTrailingForWake().map { pcm ->
-                                Base64.encodeToString(pcm, Base64.NO_WRAP)
+                                Base64.encodeToString(fallbackFilter.filterCopy(pcm), Base64.NO_WRAP)
                             }
                         },
                     )
@@ -995,7 +1031,10 @@ class MainActivity : ComponentActivity() {
                                 escalatedText = fastText,
                                 vadEndMs = result.vadEndMs,
                                 drainPreRollBase64 = {
-                                    val trailingSinceEndpoint = preRollBuffer.drainSince(endedAtMs)
+                                    val trailingFilter = VoiceAudioFilter()
+                                    val trailingSinceEndpoint = preRollBuffer.drainSince(endedAtMs).map { pcm ->
+                                        trailingFilter.filterCopy(pcm)
+                                    }
                                     // Fast-text mode already sends the utterance transcript as text,
                                     // so preserve ONLY trailing audio spoken after VAD endpoint
                                     // (e.g. immediate "no, stop!" barge-in) instead of replaying utteranceChunks.
@@ -1095,11 +1134,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        treadmillViewModel.onActivityStarted(System.identityHashCode(this))
+    }
+
     override fun onResume() {
         super.onResume()
         wakeWordForeground = true
         syncSystem1RuntimeContext()
         if (voiceInputEnabled) startWakeWordPrototype()
+    }
+
+    override fun onStop() {
+        treadmillViewModel.onActivityStopped(System.identityHashCode(this))
+        super.onStop()
     }
 
     override fun onPause() {

@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -539,6 +540,7 @@ class MainActivity : ComponentActivity() {
                 localVoiceFeedback = LocalVoiceFeedback(
                     context = applicationContext,
                     onSpeechPlaybackChanged = ::onLocalSpeechPlaybackChanged,
+                    enableTts = false,
                 )
             }
 
@@ -930,6 +932,13 @@ class MainActivity : ComponentActivity() {
                         } else if (inActiveLiveFast && !isSafetyStopOrPause && voiceViewModel.isGeminiAudioPlaying) {
                             // Never let Gemini's own speaker output trigger non-safety belt controls or dismiss.
                             return@collect
+                        } else if ((inActiveLiveFast || hasActiveLiveSession) &&
+                            result.decision is System1Decision.ExecuteLocal &&
+                            !isSafetyStopOrPause
+                        ) {
+                            // Never let a buffered hands-free non-safety control (e.g. SPEED_UP) preempt
+                            // an active Gemini Live session.
+                            return@collect
                         }
                     }
                     when (val decision = result.decision) {
@@ -959,15 +968,19 @@ class MainActivity : ComponentActivity() {
                                 stopFence.trip()
                                 system1CommandJob?.cancel()
                                 system1CommandJob = lifecycleScope.launch {
-                                    val spoken = withContext(NonCancellable) {
-                                        voiceViewModel.executeLocalSystem1Command(
+                                    val outcome = withContext(NonCancellable) {
+                                        voiceViewModel.executeLocalSystem1CommandWithOutcome(
                                             intent = decision.intent,
                                             slot = decision.slot,
                                         )
                                     }
                                     if (!isActive) return@launch
-                                    val speaking = speakLocalConfirmation(spoken, rearmPostSession)
-                                    if (!speaking && rearmPostSession) {
+                                    if (outcome.succeeded) {
+                                        localVoiceFeedback?.playAckEarcon()
+                                    } else if (outcome.message.isNotEmpty()) {
+                                        Toast.makeText(this@MainActivity, outcome.message, Toast.LENGTH_SHORT).show()
+                                    }
+                                    if (rearmPostSession) {
                                         rearmAfterLocalSystem1(detector)
                                     }
                                 }
@@ -979,27 +992,32 @@ class MainActivity : ComponentActivity() {
                             }
                             // Launch non-stop HTTP dispatch off the collect loop so STOP/PAUSE can preempt immediately.
                             system1CommandJob = lifecycleScope.launch {
-                                val spoken = voiceViewModel.executeLocalSystem1Command(
+                                val outcome = voiceViewModel.executeLocalSystem1CommandWithOutcome(
                                     intent = decision.intent,
                                     slot = decision.slot,
                                     expectedStopGeneration = result.stopGeneration,
                                 )
                                 if (!isActive) return@launch
-                                val speaking = speakLocalConfirmation(spoken, rearmPostSession)
-                                if (!speaking && rearmPostSession) {
+                                if (outcome.succeeded) {
+                                    localVoiceFeedback?.playAckEarcon()
+                                } else if (outcome.message.isNotEmpty()) {
+                                    Toast.makeText(this@MainActivity, outcome.message, Toast.LENGTH_SHORT).show()
+                                }
+                                if (rearmPostSession) {
                                     rearmAfterLocalSystem1(detector)
                                 }
                             }
                         }
                         is System1Decision.SpeakStatus -> {
+                            // Only escalate status queries when explicitly post-wake ("Hey Treddy, ...");
+                            // never open an unprompted Gemini Live session from hands-free chatter.
                             if (result.postWakeWord) {
-                                stopPostWakePrewarmFeed()
-                                voiceViewModel.exitPostWakeListening()
-                            }
-                            val reply = voiceViewModel.buildLocalStatusReply()
-                            val speaking = speakLocalConfirmation(reply, result.postWakeWord)
-                            if (!speaking && result.postWakeWord) {
-                                rearmAfterLocalSystem1(detector)
+                                escalateSystem1ResultToLive(
+                                    result = result,
+                                    reason = "status_query_live_voice",
+                                    detector = detector,
+                                    sys1 = sys1,
+                                )
                             }
                         }
                         is System1Decision.RefuseUnsafe -> {
@@ -1008,8 +1026,8 @@ class MainActivity : ComponentActivity() {
                                 stopPostWakePrewarmFeed()
                                 voiceViewModel.exitPostWakeListening()
                             }
-                            val speaking = speakLocalConfirmation("Out of safe range", result.postWakeWord)
-                            if (!speaking && result.postWakeWord) {
+                            Toast.makeText(this@MainActivity, "Out of safe range", Toast.LENGTH_SHORT).show()
+                            if (result.postWakeWord) {
                                 rearmAfterLocalSystem1(detector)
                             }
                         }
@@ -1031,68 +1049,12 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         is System1Decision.EscalateToSystem2 -> {
-                            // P0 #3: drop pre-stop speech escalation if a Stop/Pause tripped StopFence
-                            // so Gemini cannot stamp a pre-stop command with a fresh post-stop epoch.
-                            if (stopFence.isStale(result.stopGeneration)) {
-                                Log.i(TAG, "SYS1_ESCALATE dropped (stale after stop)")
-                                stopPostWakePrewarmFeed()
-                                voiceViewModel.exitPostWakeListening()
-                                rearmAfterLocalSystem1(detector)
-                                return@collect
-                            }
-                            val fastText = result.transcript.takeIf {
-                                System1UtteranceEngine.shouldUseFastTextEscalation(
-                                    transcript = it,
-                                    reason = decision.reason,
-                                    truncated = result.truncatedByMaxLength,
-                                    midUtterance = result.midUtteranceEscalation,
-                                )
-                            }
-                            Log.i(
-                                TAG,
-                                "SYS1_ESCALATE reason=${decision.reason} mode=${if (fastText != null) "text" else "pcm"} " +
-                                    "midUtterance=${result.midUtteranceEscalation} chunks=${result.utterancePcmChunks.size}",
+                            escalateSystem1ResultToLive(
+                                result = result,
+                                reason = decision.reason,
+                                detector = detector,
+                                sys1 = sys1,
                             )
-                            lastObservedPostWake = false
-                            wakeWordListening = false
-                            wakeWordActivationPolicy.onListeningStopped()
-                            detector.setActive(false)
-                            detector.reset()
-                            sys1.setActive(false)
-                            sys1.reset()
-                            val utteranceChunks = result.utterancePcmChunks
-                            val endedAtMs = result.endedAtMs
-                            voiceViewModel.activateAfterWakeWord(
-                                initialStopGeneration = result.stopGeneration,
-                                escalatedText = fastText,
-                                vadEndMs = result.vadEndMs,
-                                midUtterance = result.midUtteranceEscalation,
-                                drainPreRollBase64 = {
-                                    val trailingFilter = VoiceAudioFilter()
-                                    val trailingSinceEndpoint = preRollBuffer.drainSince(endedAtMs).map { pcm ->
-                                        trailingFilter.filterCopy(pcm)
-                                    }
-                                    // Fast-text mode already sends the utterance transcript as text,
-                                    // so preserve ONLY trailing audio spoken after VAD endpoint
-                                    // (e.g. immediate "no, stop!" barge-in) instead of replaying utteranceChunks.
-                                    val chunksToSend = if (fastText != null) {
-                                        trailingSinceEndpoint
-                                    } else {
-                                        utteranceChunks + trailingSinceEndpoint
-                                    }
-                                    chunksToSend.map { pcm ->
-                                        Base64.encodeToString(pcm, Base64.NO_WRAP)
-                                    }
-                                },
-                            )
-                            stopPostWakePrewarmFeed()
-                            preRollBuffer.clear()
-                            if (voiceViewModel.isPostWakeListening) {
-                                voiceViewModel.exitPostWakeListening()
-                            }
-                            if (voiceViewModel.voiceState.value == VoiceState.IDLE) {
-                                rearmAfterLocalSystem1(detector)
-                            }
                         }
                     }
                 }
@@ -1100,17 +1062,74 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun speakLocalConfirmation(phrase: String, postWakeWord: Boolean): Boolean {
-        if (phrase.isEmpty()) return false
-        if (!wakeWordForeground || voiceViewModel.voiceState.value != VoiceState.IDLE) return false
-        val speaking = localVoiceFeedback?.speakConfirmation(phrase) == true
-        if (speaking) {
-            localTtsSpeaking = true
-            if (postWakeWord) {
-                pendingPostWakeLocalTts = true
-            }
+    private fun escalateSystem1ResultToLive(
+        result: com.precor.treadmill.voice.system1.System1PipelineResult,
+        reason: String,
+        detector: OnnxWakeWordDetector,
+        sys1: System1VoicePipeline,
+    ) {
+        // P0 #3: drop pre-stop speech escalation if a Stop/Pause tripped StopFence
+        // so Gemini cannot stamp a pre-stop command with a fresh post-stop epoch.
+        if (stopFence.isStale(result.stopGeneration)) {
+            Log.i(TAG, "SYS1_ESCALATE dropped (stale after stop)")
+            stopPostWakePrewarmFeed()
+            voiceViewModel.exitPostWakeListening()
+            rearmAfterLocalSystem1(detector)
+            return
         }
-        return speaking
+        val fastText = result.transcript.takeIf {
+            System1UtteranceEngine.shouldUseFastTextEscalation(
+                transcript = it,
+                reason = reason,
+                truncated = result.truncatedByMaxLength,
+                midUtterance = result.midUtteranceEscalation,
+            )
+        }
+        Log.i(
+            TAG,
+            "SYS1_ESCALATE reason=$reason mode=${if (fastText != null) "text" else "pcm"} " +
+                "midUtterance=${result.midUtteranceEscalation} chunks=${result.utterancePcmChunks.size}",
+        )
+        lastObservedPostWake = false
+        wakeWordListening = false
+        wakeWordActivationPolicy.onListeningStopped()
+        detector.setActive(false)
+        detector.reset()
+        sys1.setActive(false)
+        sys1.reset()
+        val utteranceChunks = result.utterancePcmChunks
+        val endedAtMs = result.endedAtMs
+        voiceViewModel.activateAfterWakeWord(
+            initialStopGeneration = result.stopGeneration,
+            escalatedText = fastText,
+            vadEndMs = result.vadEndMs,
+            midUtterance = result.midUtteranceEscalation,
+            drainPreRollBase64 = {
+                val trailingFilter = VoiceAudioFilter()
+                val trailingSinceEndpoint = preRollBuffer.drainSince(endedAtMs).map { pcm ->
+                    trailingFilter.filterCopy(pcm)
+                }
+                // Fast-text mode already sends the utterance transcript as text,
+                // so preserve ONLY trailing audio spoken after VAD endpoint
+                // (e.g. immediate "no, stop!" barge-in) instead of replaying utteranceChunks.
+                val chunksToSend = if (fastText != null) {
+                    trailingSinceEndpoint
+                } else {
+                    utteranceChunks + trailingSinceEndpoint
+                }
+                chunksToSend.map { pcm ->
+                    Base64.encodeToString(pcm, Base64.NO_WRAP)
+                }
+            },
+        )
+        stopPostWakePrewarmFeed()
+        preRollBuffer.clear()
+        if (voiceViewModel.isPostWakeListening) {
+            voiceViewModel.exitPostWakeListening()
+        }
+        if (voiceViewModel.voiceState.value == VoiceState.IDLE) {
+            rearmAfterLocalSystem1(detector)
+        }
     }
 
     private fun rearmAfterLocalSystem1(detector: OnnxWakeWordDetector) {

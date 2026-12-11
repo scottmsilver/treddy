@@ -81,6 +81,14 @@ class AudioCapture(
     @Volatile
     var assistantSpeakingProvider: (() -> Boolean)? = null
 
+    /** Monotonic speaking-turn token so cross-thread local barge-in callbacks cannot flush a newer turn. */
+    @Volatile
+    var speakingTurnEpochProvider: (() -> Long)? = null
+
+    /** Optional callback invoked outside [dispatchLock] when local neural barge-in confirms during playback. */
+    @Volatile
+    var onLocalBargeIn: ((turnEpoch: Long) -> Unit)? = null
+
     /** Optional cleanup hook invoked during [release] (e.g. closing dedicated SileroVadDetector). */
     @Volatile
     var onReleaseHook: (() -> Unit)? = null
@@ -239,6 +247,8 @@ class AudioCapture(
                         var callbackFailed = false
                         var outboundCallback: ((String) -> Unit)? = null
                         var outboundEncoded: String? = null
+                        var bargeInCallback: ((Long) -> Unit)? = null
+                        var bargeInTurnEpoch = 0L
                         synchronized(dispatchLock) {
                             // Bounded debug raw PCM capture (strict 30s cap; raw unfiltered waveform)
                             recordingStream?.let { stream ->
@@ -277,11 +287,17 @@ class AudioCapture(
                                     speechProbabilityProvider?.invoke(filteredBuffer, filteredLen)
                                 }.getOrNull()
                                 val assistantSpeaking = assistantSpeakingProvider?.invoke() == true
+                                val turnEpoch = speakingTurnEpochProvider?.invoke() ?: 0L
                                 val gateEval = liveSpeechGate.evaluate(
                                     speechProb = speechProb,
                                     postFilterRms = rms,
                                     isAssistantSpeaking = assistantSpeaking,
+                                    speakingTurnEpoch = turnEpoch,
                                 )
+                                if (gateEval.triggerLocalBargeIn) {
+                                    bargeInCallback = onLocalBargeIn
+                                    bargeInTurnEpoch = turnEpoch
+                                }
                                 val now = SystemClock.elapsedRealtime()
                                 if (gateEval.isRealUserSpeech) {
                                     if (!isSpeaking) {
@@ -317,8 +333,15 @@ class AudioCapture(
                                 silentChunks = 0
                             }
                         }
-                        // Dispatch Gemini audio callback strictly OUTSIDE dispatchLock so
+                        // Dispatch local barge-in and Gemini audio callback strictly OUTSIDE dispatchLock so
                         // dispatchLock remains a leaf lock and can never invert with VoiceViewModel.gate.
+                        bargeInCallback?.let { onBargeIn ->
+                            try {
+                                onBargeIn(bargeInTurnEpoch)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Error in onLocalBargeIn callback", e)
+                            }
+                        }
                         val cb = outboundCallback
                         val encoded = outboundEncoded
                         if (cb != null && encoded != null) {
@@ -401,6 +424,8 @@ class AudioCapture(
             speechProbabilityProvider = null
             speechProbabilityReset = null
             assistantSpeakingProvider = null
+            speakingTurnEpochProvider = null
+            onLocalBargeIn = null
         }
         echoCanceler?.let {
             try { it.release() } catch (_: Exception) {}

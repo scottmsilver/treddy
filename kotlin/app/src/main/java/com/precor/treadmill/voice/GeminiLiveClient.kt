@@ -655,9 +655,9 @@ class GeminiLiveClient(
                 }
                 putJsonObject("realtime_input_config") {
                     putJsonObject("automatic_activity_detection") {
-                        put("start_of_speech_sensitivity", "START_SENSITIVITY_LOW")
+                        put("start_of_speech_sensitivity", "START_SENSITIVITY_HIGH")
                         put("end_of_speech_sensitivity", "END_SENSITIVITY_HIGH")
-                        put("prefix_padding_ms", 80)
+                        put("prefix_padding_ms", 120)
                         put("silence_duration_ms", 320)
                     }
                 }
@@ -863,13 +863,20 @@ class GeminiLiveClient(
                     callbacks.onTurnCompleteWithoutSpeech()
                 }
 
-                // Small delay to let last audio chunks finish before signaling speaking end
-                turnCompleteJob?.cancel()
-                turnCompleteJob = scope?.launch {
-                    delay(TURN_COMPLETE_DELAY_MS)
-                    if (receivingAudio) {
-                        receivingAudio = false
-                        callbacks.onSpeakingEnd()
+                // Small delay to let last audio chunks finish before signaling speaking end.
+                // Clear receivingAudio immediately so a fast next-turn modelTurn (< 200 ms)
+                // always triggers onSpeakingStart() cleanly. Only replace turnCompleteJob when
+                // this turn actually emitted audio so a silent/duplicate turnComplete within
+                // 200 ms never cancels the prior audible turn's pending onSpeakingEnd().
+                val wasReceivingAudio = receivingAudio
+                receivingAudio = false
+                if (wasReceivingAudio) {
+                    turnCompleteJob?.cancel()
+                    turnCompleteJob = scope?.launch {
+                        delay(TURN_COMPLETE_DELAY_MS)
+                        if (!receivingAudio) {
+                            callbacks.onSpeakingEnd()
+                        }
                     }
                 }
                 return
@@ -923,6 +930,11 @@ class GeminiLiveClient(
         val toolCall = (msg["toolCall"] ?: msg["tool_call"])?.jsonObject
         val functionCalls = toolCall?.get("functionCalls")?.jsonArray
         if (functionCalls != null) {
+            // Cancel any pending prior-turn onSpeakingEnd() and reset receivingAudio so
+            // post-tool confirmation audio always fires a fresh onSpeakingStart().
+            turnCompleteJob?.cancel()
+            turnCompleteJob = null
+            receivingAudio = false
             val parsedCalls = mutableListOf<PendingToolCall>()
             for (fc in functionCalls) {
                 val fcObj = fc.jsonObject

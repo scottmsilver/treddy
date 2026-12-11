@@ -122,6 +122,7 @@ class LocalVoiceFeedback private constructor(
     private val cancelUtteranceTimeout: () -> Unit,
     private val clockMs: () -> Long,
     registerPackageObserver: (((String) -> Unit) -> AutoCloseable?)?,
+    private val ttsEnabled: Boolean = true,
 ) : AutoCloseable {
 
     companion object {
@@ -148,7 +149,7 @@ class LocalVoiceFeedback private constructor(
             return pkg.contains(".tts", ignoreCase = true) || pkg.endsWith("tts", ignoreCase = true)
         }
 
-        private fun createAndroidPlatform(context: Context): PlatformHooks {
+        private fun createAndroidPlatform(context: Context, enableTts: Boolean): PlatformHooks {
             val appCtx = context.applicationContext
             val toneGen = runCatching {
                 ToneGenerator(AudioManager.STREAM_MUSIC, EARCON_VOLUME)
@@ -158,9 +159,13 @@ class LocalVoiceFeedback private constructor(
             val pendingTimeoutRunnable = AtomicReference<Runnable?>(null)
             return PlatformHooks(
                 ttsFactory = { onInit ->
-                    runCatching {
-                        AndroidTtsEngineHandle(TextToSpeech(appCtx) { status -> onInit(status) })
-                    }.getOrNull()
+                    if (!enableTts) {
+                        null
+                    } else {
+                        runCatching {
+                            AndroidTtsEngineHandle(TextToSpeech(appCtx) { status -> onInit(status) })
+                        }.getOrNull()
+                    }
                 },
                 playEarcon = {
                     runCatching {
@@ -191,23 +196,27 @@ class LocalVoiceFeedback private constructor(
                     pendingTimeoutRunnable.getAndSet(null)?.let { prev -> mainHandler?.removeCallbacks(prev) }
                 },
                 registerPackageObserver = { onPackageChanged ->
-                    runCatching {
-                        val receiver = object : BroadcastReceiver() {
-                            override fun onReceive(ctx: Context?, intent: Intent?) {
-                                val pkg = intent?.data?.schemeSpecificPart ?: return
-                                onPackageChanged(pkg)
+                    if (!enableTts) {
+                        null
+                    } else {
+                        runCatching {
+                            val receiver = object : BroadcastReceiver() {
+                                override fun onReceive(ctx: Context?, intent: Intent?) {
+                                    val pkg = intent?.data?.schemeSpecificPart ?: return
+                                    onPackageChanged(pkg)
+                                }
                             }
-                        }
-                        val filter = IntentFilter().apply {
-                            addAction(Intent.ACTION_PACKAGE_REPLACED)
-                            addAction(Intent.ACTION_PACKAGE_ADDED)
-                            addAction(Intent.ACTION_PACKAGE_RESTARTED)
-                            addAction(Intent.ACTION_PACKAGE_CHANGED)
-                            addDataScheme("package")
-                        }
-                        appCtx.registerReceiver(receiver, filter)
-                        AutoCloseable { runCatching { appCtx.unregisterReceiver(receiver) } }
-                    }.getOrNull()
+                            val filter = IntentFilter().apply {
+                                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                                addAction(Intent.ACTION_PACKAGE_ADDED)
+                                addAction(Intent.ACTION_PACKAGE_RESTARTED)
+                                addAction(Intent.ACTION_PACKAGE_CHANGED)
+                                addDataScheme("package")
+                            }
+                            appCtx.registerReceiver(receiver, filter)
+                            AutoCloseable { runCatching { appCtx.unregisterReceiver(receiver) } }
+                        }.getOrNull()
+                    }
                 },
             )
         }
@@ -233,14 +242,17 @@ class LocalVoiceFeedback private constructor(
     constructor(
         context: Context,
         onSpeechPlaybackChanged: (speaking: Boolean) -> Unit = {},
+        enableTts: Boolean = true,
     ) : this(
-        hooks = createAndroidPlatform(context),
+        hooks = createAndroidPlatform(context, enableTts),
         onSpeechPlaybackChanged = onSpeechPlaybackChanged,
+        ttsEnabled = enableTts,
     )
 
     private constructor(
         hooks: PlatformHooks,
         onSpeechPlaybackChanged: (speaking: Boolean) -> Unit,
+        ttsEnabled: Boolean,
     ) : this(
         onSpeechPlaybackChanged = onSpeechPlaybackChanged,
         ttsFactory = hooks.ttsFactory,
@@ -252,6 +264,7 @@ class LocalVoiceFeedback private constructor(
         cancelUtteranceTimeout = hooks.cancelUtteranceTimeout,
         clockMs = { SystemClock.elapsedRealtime() },
         registerPackageObserver = hooks.registerPackageObserver,
+        ttsEnabled = ttsEnabled,
     )
 
     internal constructor(
@@ -296,8 +309,10 @@ class LocalVoiceFeedback private constructor(
     val isTtsReady: Boolean get() = !closed.get() && ready.get()
 
     init {
-        bindTts("init")
-        packageObserverHandle = registerPackageObserver?.invoke(::onPackageUpdated)
+        if (ttsEnabled) {
+            bindTts("init")
+            packageObserverHandle = registerPackageObserver?.invoke(::onPackageUpdated)
+        }
     }
 
     private fun onPackageUpdated(packageName: String) {
@@ -447,6 +462,7 @@ class LocalVoiceFeedback private constructor(
     fun speakConfirmation(phrase: String): Boolean {
         if (closed.get() || phrase.isBlank()) return false
         playAckEarcon()
+        if (!ttsEnabled) return false
         val engine = synchronized(ttsLock) { if (ready.get()) tts else null }
         if (engine != null) {
             val id = "sys1-${utteranceSeq.incrementAndGet()}"

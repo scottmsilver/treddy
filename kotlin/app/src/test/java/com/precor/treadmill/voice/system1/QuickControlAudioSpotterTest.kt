@@ -630,7 +630,7 @@ class QuickControlAudioSpotterTest {
     }
 
     @Test
-    fun `activeLiveListening uses post_wake mode for STOP or PAUSE and allows RESUME`() {
+    fun `activeLiveListening uses post_wake mode for STOP or PAUSE and defers non-safety controls to Live`() {
         val vadQueue = ArrayDeque<List<VadEvent>>()
         var silentFrames = 0
         var spotterPred: List<QuickControlPrediction> = emptyList()
@@ -656,7 +656,8 @@ class QuickControlAudioSpotterTest {
         assertNotNull("liveFastActive STOP must use post_wake thresholds & 2-frame silence", stopRes)
         assertEquals(System1Intent.STOP, (stopRes!!.decision as System1Decision.ExecuteLocal).intent)
 
-        // RESUME in liveFastActive is allowed (with hands_free threshold / 3 frames)
+        // Non-safety quick controls (SPEED_UP / RESUME) must defer to the open Gemini Live session
+        // so Treddy stays in her real voice and does not close the active conversation.
         val customConfig = QuickControlConfig(
             handsFree = QuickControlConfig.DEFAULT_HANDS_FREE_THRESHOLDS.copy(
                 perClass = QuickControlConfig.DEFAULT_HANDS_FREE_THRESHOLDS.perClass + (QuickControlLabel.RESUME to 0.92f),
@@ -673,13 +674,23 @@ class QuickControlAudioSpotterTest {
         )
         silentFrames = 0
         vadQueue.addLast(listOf(VadEvent.SPEECH_START))
-        spotterPred = listOf(QuickControlPrediction(QuickControlLabel.RESUME, confidence = 0.95f, secondBestConfidence = 0.01f))
-        assertNull(resumeEngine.onPcmChunk(pcm, pcm.size, 2_000L, true, true, true, false, activeLiveListening = true))
+        spotterPred = listOf(QuickControlPrediction(QuickControlLabel.SPEED_UP, confidence = 0.99f, secondBestConfidence = 0.005f))
+        assertNull(resumeEngine.onPcmChunk(pcm, pcm.size, 2_000L, true, false, true, false, activeLiveListening = true))
         silentFrames = 3
         spotterPred = emptyList()
         vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
-        val resumeRes = resumeEngine.onPcmChunk(pcm, pcm.size, 2_200L, true, true, true, false, activeLiveListening = true)
-        assertNotNull("liveFastActive must allow RESUME", resumeRes)
-        assertEquals(System1Intent.RESUME, (resumeRes!!.decision as System1Decision.ExecuteLocal).intent)
+        val speedRes = resumeEngine.onPcmChunk(pcm, pcm.size, 2_200L, true, false, true, false, activeLiveListening = true)
+        assertNull("liveFastActive must NOT preempt active Gemini Live on SPEED_UP", speedRes)
+
+        silentFrames = 0
+        resumeEngine.reset()
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        spotterPred = listOf(QuickControlPrediction(QuickControlLabel.RESUME, confidence = 0.95f, secondBestConfidence = 0.01f))
+        assertNull(resumeEngine.onPcmChunk(pcm, pcm.size, 3_000L, true, true, true, false, activeLiveListening = true))
+        silentFrames = 3
+        spotterPred = emptyList()
+        vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+        val resumeRes = resumeEngine.onPcmChunk(pcm, pcm.size, 3_200L, true, true, true, false, activeLiveListening = true)
+        assertNull("liveFastActive must NOT preempt active Gemini Live on RESUME", resumeRes)
     }
 }

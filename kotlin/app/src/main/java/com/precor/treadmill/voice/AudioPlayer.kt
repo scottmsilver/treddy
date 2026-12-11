@@ -9,7 +9,6 @@ import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -38,7 +37,13 @@ class AudioPlayer(
             queuedBytes.toLong() + incomingBytes.toLong() <= limitBytes.toLong()
     }
 
-    private val queue = ConcurrentLinkedQueue<ByteArray>()
+    private data class QueuedChunk(
+        val epoch: Long,
+        val bytes: ByteArray,
+    )
+
+    private val queueLock = Any()
+    private val queue = ArrayDeque<QueuedChunk>()
     private var audioTrack: AudioTrack? = null
     private var playbackThread: Thread? = null
     private val queuedBytes = AtomicInteger(0)
@@ -48,8 +53,11 @@ class AudioPlayer(
     private val threadRunning = AtomicBoolean(false)
     @Volatile private var released = false
 
-    // Flush signal — only the playback thread touches AudioTrack
+    // Flush signal & monotonic epoch (all queue mutations + epoch checks guarded by leaf queueLock;
+    // never held across AudioTrack.write or Thread.sleep) so Turn 2 chunks enqueued right after
+    // flush() are never dropped, reordered, or miscounted.
     private val flushRequested = AtomicBoolean(false)
+    private val flushEpoch = AtomicLong(0L)
 
     private val sessionActive = AtomicBoolean(false)
     private val activelyOutputting = AtomicBoolean(false)
@@ -129,22 +137,38 @@ class AudioPlayer(
 
             while (!released) {
                 // Wait for audio to arrive
-                if (queue.isEmpty()) {
+                val hasWork = synchronized(queueLock) { queue.isNotEmpty() }
+                if (!hasWork) {
                     Thread.sleep(5)
                     continue
                 }
 
-                // New playback session — pre-buffer then play
-                flushRequested.set(false)
+                // New playback session — discard any pre-flush chunks, then pre-buffer & play
+                val sessionEpoch: Long = synchronized(queueLock) {
+                    val ep = flushEpoch.get()
+                    drainStaleChunksLocked(ep)
+                    if (queue.isEmpty()) {
+                        flushRequested.set(false)
+                        -1L
+                    } else {
+                        flushRequested.set(false)
+                        ep
+                    }
+                }
+                if (sessionEpoch < 0L) continue
+
                 val prebufferBytes = sampleRate * 2 * PREBUFFER_MS / 1000
                 var waited = 0
-                while (queuedBytes.get() < prebufferBytes && waited < 1000 && !flushRequested.get()) {
+                while (queuedBytes.get() < prebufferBytes && waited < 1000 && !flushRequested.get() && flushEpoch.get() == sessionEpoch) {
                     Thread.sleep(10)
                     waited += 10
                 }
 
-                if (flushRequested.get()) {
-                    flushRequested.set(false)
+                if (flushRequested.get() || flushEpoch.get() != sessionEpoch) {
+                    synchronized(queueLock) {
+                        drainStaleChunksLocked(flushEpoch.get())
+                        flushRequested.set(false)
+                    }
                     continue
                 }
 
@@ -163,16 +187,32 @@ class AudioPlayer(
                 var bytesWritten = 0L
                 var writesCount = 0
 
-                // Drain loop — plays until queue empties or flush requested
-                while (!flushRequested.get()) {
-                    val chunk = queue.poll()
-                    if (chunk != null) {
+                // Drain loop — plays until queue empties or flush requested; never pops chunks from a newer epoch
+                while (!flushRequested.get() && flushEpoch.get() == sessionEpoch) {
+                    var queueEmptyAfterPop = false
+                    val item: QueuedChunk? = synchronized(queueLock) {
+                        if (flushRequested.get() || flushEpoch.get() != sessionEpoch) {
+                            null
+                        } else {
+                            drainStaleChunksLocked(sessionEpoch)
+                            val head = queue.firstOrNull()
+                            if (head != null && head.epoch == sessionEpoch) {
+                                queue.removeFirst()
+                                queuedBytes.addAndGet(-head.bytes.size)
+                                queueEmptyAfterPop = queue.isEmpty()
+                                head
+                            } else {
+                                queueEmptyAfterPop = true
+                                null
+                            }
+                        }
+                    }
+                    if (item != null) {
                         activelyOutputting.set(true)
-                        queuedBytes.addAndGet(-chunk.size)
-                        accumulator.write(chunk)
+                        accumulator.write(item.bytes)
                         emptyMs = 0
 
-                        if (accumulator.size() >= BATCH_MIN_BYTES || queue.isEmpty()) {
+                        if (accumulator.size() >= BATCH_MIN_BYTES || queueEmptyAfterPop) {
                             val batch = accumulator.toByteArray()
                             if (!writeAll(track, batch)) break  // flushed during write
                             bytesWritten += batch.size
@@ -187,6 +227,7 @@ class AudioPlayer(
                             writesCount++
                             accumulator.reset()
                         }
+                        if (flushRequested.get() || flushEpoch.get() != sessionEpoch) break
                         Thread.sleep(10)
                         emptyMs += 10
                         if (emptyMs >= 250) activelyOutputting.set(false)
@@ -196,14 +237,15 @@ class AudioPlayer(
 
                 // End of session — all AudioTrack ops on THIS thread only
                 activelyOutputting.set(false)
-                if (flushRequested.get()) {
+                if (flushRequested.get() || flushEpoch.get() != sessionEpoch) {
                     track.pause()
                     track.flush()
                     track.stop()
-                    queue.clear()
-                    queuedBytes.set(0)
+                    synchronized(queueLock) {
+                        drainStaleChunksLocked(flushEpoch.get())
+                        flushRequested.set(false)
+                    }
                     sessionActive.set(false)
-                    flushRequested.set(false)
                     Log.d(TAG, "Playback flushed (barge-in)")
                 } else {
                     track.stop()
@@ -221,6 +263,53 @@ class AudioPlayer(
         }, "AudioPlayer").also { it.start() }
     }
 
+    /** Removes only queued chunks stamped strictly before [minEpoch], preserving post-flush chunks in FIFO order. */
+    private fun drainStaleChunksLocked(minEpoch: Long) {
+        while (true) {
+            val head = queue.firstOrNull() ?: break
+            if (head.epoch >= minEpoch) break
+            queue.removeFirst()
+            queuedBytes.addAndGet(-head.bytes.size)
+        }
+    }
+
+    internal fun drainStaleChunksBefore(minEpoch: Long) {
+        synchronized(queueLock) {
+            drainStaleChunksLocked(minEpoch)
+        }
+    }
+
+    internal fun enqueueRawForTest(bytes: ByteArray) {
+        synchronized(queueLock) {
+            val epoch = flushEpoch.get()
+            queue.addLast(QueuedChunk(epoch = epoch, bytes = bytes))
+            queuedBytes.addAndGet(bytes.size)
+        }
+    }
+
+    internal fun queuedByteCountForTest(): Int = queuedBytes.get()
+
+    internal fun popChunkForEpochForTest(sessionEpoch: Long): ByteArray? = synchronized(queueLock) {
+        if (flushRequested.get() || flushEpoch.get() != sessionEpoch) return@synchronized null
+        drainStaleChunksLocked(sessionEpoch)
+        val head = queue.firstOrNull()
+        if (head != null && head.epoch == sessionEpoch) {
+            queue.removeFirst()
+            queuedBytes.addAndGet(-head.bytes.size)
+            head.bytes
+        } else {
+            null
+        }
+    }
+
+    internal fun flushWithoutTrackForTest() {
+        synchronized(queueLock) {
+            val newEpoch = flushEpoch.incrementAndGet()
+            flushRequested.set(true)
+            drainStaleChunksLocked(newEpoch)
+        }
+    }
+
     fun enqueue(pcmBase64: String) {
         val bytes = try {
             Base64.decode(pcmBase64, Base64.DEFAULT)
@@ -229,28 +318,36 @@ class AudioPlayer(
             return
         }
 
-        if (!canAdmit(queuedBytes.get(), bytes.size, maxQueueBytes)) {
+        val admitted = synchronized(queueLock) {
+            if (!canAdmit(queuedBytes.get(), bytes.size, maxQueueBytes)) {
+                false
+            } else {
+                val epoch = flushEpoch.get()
+                if (!sessionActive.get() && queue.isEmpty()) {
+                    firstEnqueueMs.set(SystemClock.elapsedRealtime())
+                    Log.i("VoiceTiming", "PLAYER_FIRST_ENQUEUE: ${bytes.size}B (${bytes.size * 1000 / (sampleRate * 2)}ms audio)")
+                }
+                queue.addLast(QueuedChunk(epoch = epoch, bytes = bytes))
+                queuedBytes.addAndGet(bytes.size)
+                true
+            }
+        }
+        if (!admitted) {
             Log.w(TAG, "Queue overflow (${queuedBytes.get()}B), dropping chunk")
             return
         }
-
-        if (!sessionActive.get() && queue.isEmpty()) {
-            firstEnqueueMs.set(SystemClock.elapsedRealtime())
-            Log.i("VoiceTiming", "PLAYER_FIRST_ENQUEUE: ${bytes.size}B (${bytes.size * 1000 / (sampleRate * 2)}ms audio)")
-        }
-
-        queue.add(bytes)
-        queuedBytes.addAndGet(bytes.size)
         ensureThread()
     }
 
-    /** Flush all queued and playing audio (barge-in). Returns immediately. */
+    /** Flush all queued and playing audio (barge-in). Returns immediately without wiping newer post-flush chunks. */
     fun flush() {
-        // Signal the playback thread — it handles all AudioTrack ops
-        flushRequested.set(true)
-        // Pre-clear queue so new data doesn't accumulate while thread catches up
-        queue.clear()
-        queuedBytes.set(0)
+        synchronized(queueLock) {
+            val newEpoch = flushEpoch.incrementAndGet()
+            // Signal the playback thread — it handles all AudioTrack ops
+            flushRequested.set(true)
+            // Drain only chunks from before newEpoch so fast post-flush enqueues survive intact in FIFO order
+            drainStaleChunksLocked(newEpoch)
+        }
     }
 
     fun release() {

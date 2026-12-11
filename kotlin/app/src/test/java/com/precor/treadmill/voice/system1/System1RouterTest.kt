@@ -991,11 +991,14 @@ class System1RouterTest {
         assertTrue(stopRes.decision is System1Decision.ExecuteLocal && (stopRes.decision as System1Decision.ExecuteLocal).intent == System1Intent.STOP)
         assertEquals(1, stopTrips)
 
-        // 2. Direct control (SET_SPEED) fires at strict handsFreeThresholds
+        // 2. Non-safety direct controls (SET_SPEED / SPEED_UP) defer cleanly to the open Gemini Live
+        //    session so Treddy responds in her real voice and keeps the conversation open.
         val speedRes = runLiveUtterance("speed five", System1Prediction(System1Intent.SET_SPEED, 0.96f, 0.01f), 2_000L)
-        assertTrue(speedRes.decision is System1Decision.ExecuteLocal && (speedRes.decision as System1Decision.ExecuteLocal).intent == System1Intent.SET_SPEED)
+        assertEquals(System1Decision.Ignore("live_session_handles"), speedRes.decision)
+        val fasterRes = runLiveUtterance("faster", System1Prediction(System1Intent.SPEED_UP, 0.98f, 0.01f), 2_500L)
+        assertEquals(System1Decision.Ignore("live_session_handles"), fasterRes.decision)
 
-        // 3. Low-confidence direct control (below strict handsFreeThresholds 0.67 / margin 0.12) defers cleanly to Gemini Live
+        // 3. Low-confidence direct control also defers cleanly to Gemini Live
         val lowConfSpeed = runLiveUtterance("speed five", System1Prediction(System1Intent.SET_SPEED, 0.60f, 0.25f), 3_000L)
         assertEquals(System1Decision.Ignore("live_session_handles"), lowConfSpeed.decision)
         val narrowMarginSpeed = runLiveUtterance("speed five", System1Prediction(System1Intent.SET_SPEED, 0.72f, 0.65f), 3_500L)

@@ -103,18 +103,49 @@ class VoiceAudioFilterTest {
         val afterHangover = gate.evaluate(speechProb = 0.05f, postFilterRms = 500, isAssistantSpeaking = false)
         assertFalse("Gate must close after hangover expires", afterHangover.forwardFullVolume)
 
-        // 3. While assistant is SPEAKING: single-chunk or distant TV spike must NOT barge-in
-        val distantTv = gate.evaluate(speechProb = 0.70f, postFilterRms = 1_000, isAssistantSpeaking = true)
-        assertFalse(distantTv.forwardFullVolume)
-        assertFalse(distantTv.isRealUserSpeech)
+        // 3. While assistant is SPEAKING: loud belt noise and quiet distant murmur stay gated
+        val beltSpeaking = gate.evaluate(speechProb = 0.12f, postFilterRms = 4_500, isAssistantSpeaking = true)
+        assertFalse(beltSpeaking.forwardFullVolume)
+        assertFalse(beltSpeaking.isRealUserSpeech)
+        assertFalse(beltSpeaking.triggerLocalBargeIn)
 
-        val singleBurst = gate.evaluate(speechProb = 0.75f, postFilterRms = 2_200, isAssistantSpeaking = true)
-        assertFalse("Single 128ms burst during SPEAKING must not barge-in yet", singleBurst.forwardFullVolume)
+        val distantMurmur = gate.evaluate(speechProb = 0.72f, postFilterRms = 320, isAssistantSpeaking = true)
+        assertFalse(distantMurmur.forwardFullVolume)
+        assertFalse(distantMurmur.isRealUserSpeech)
+        assertFalse(distantMurmur.triggerLocalBargeIn)
 
-        // Second consecutive strong near-field chunk -> genuine barge-in opens gate!
-        val confirmedBargeIn = gate.evaluate(speechProb = 0.78f, postFilterRms = 2_400, isAssistantSpeaking = true)
-        assertTrue("2 consecutive strong chunks during SPEAKING must allow barge-in", confirmedBargeIn.forwardFullVolume)
-        assertTrue(confirmedBargeIn.isRealUserSpeech)
+        // Single 128ms cough/onset forwards full volume (0 ms onset clipping) without cutting off local playback
+        val singleBurst = gate.evaluate(speechProb = 0.72f, postFilterRms = 900, isAssistantSpeaking = true)
+        assertTrue("Chunk 1 speech onset must forward full volume so 0 ms of the word is clipped", singleBurst.forwardFullVolume)
+        assertFalse("Single 128ms burst must not mark confirmed user speech yet", singleBurst.isRealUserSpeech)
+        assertFalse("Single 128ms cough must not flush local speaker playback", singleBurst.triggerLocalBargeIn)
+
+        // Silence after single cough resets streak without firing local barge-in
+        val afterCough = gate.evaluate(speechProb = 0.10f, postFilterRms = 1_200, isAssistantSpeaking = true)
+        assertFalse(afterCough.isRealUserSpeech)
+        assertFalse(afterCough.triggerLocalBargeIn)
+
+        // Two consecutive AEC-attenuated near-field speech chunks (RMS ~950..1096, prob >= 0.55) confirm local barge-in once
+        val chunk1 = gate.evaluate(speechProb = 0.72f, postFilterRms = 950, isAssistantSpeaking = true)
+        assertTrue(chunk1.forwardFullVolume)
+        assertFalse(chunk1.triggerLocalBargeIn)
+
+        val chunk2 = gate.evaluate(speechProb = 0.74f, postFilterRms = 1_096, isAssistantSpeaking = true)
+        assertTrue("2 consecutive AEC-attenuated speech chunks must forward full volume", chunk2.forwardFullVolume)
+        assertTrue("2 consecutive AEC-attenuated speech chunks must confirm user speech", chunk2.isRealUserSpeech)
+        assertTrue("2 consecutive AEC-attenuated speech chunks must fire local barge-in flush once", chunk2.triggerLocalBargeIn)
+
+        // Third consecutive chunk stays open but does NOT re-fire triggerLocalBargeIn in the same speaking turn
+        val chunk3 = gate.evaluate(speechProb = 0.76f, postFilterRms = 1_150, isAssistantSpeaking = true)
+        assertTrue(chunk3.forwardFullVolume)
+        assertTrue(chunk3.isRealUserSpeech)
+        assertFalse("triggerLocalBargeIn must fire once per assistant speaking turn", chunk3.triggerLocalBargeIn)
+
+        // Missing/null VAD frame resets bargeInStreak so non-consecutive speech chunks cannot confirm barge-in
+        val freshGate = LiveSpeechGate()
+        assertFalse(freshGate.evaluate(speechProb = 0.60f, postFilterRms = 900, isAssistantSpeaking = true, speakingTurnEpoch = 1L).triggerLocalBargeIn)
+        assertFalse(freshGate.evaluate(speechProb = null, postFilterRms = 900, isAssistantSpeaking = true, speakingTurnEpoch = 1L).triggerLocalBargeIn)
+        assertFalse(freshGate.evaluate(speechProb = 0.60f, postFilterRms = 900, isAssistantSpeaking = true, speakingTurnEpoch = 1L).triggerLocalBargeIn)
     }
 
     @Test

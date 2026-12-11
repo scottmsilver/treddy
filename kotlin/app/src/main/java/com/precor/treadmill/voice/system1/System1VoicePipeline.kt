@@ -149,19 +149,6 @@ internal class System1UtteranceEngine(
             return false
         }
 
-        /** Direct treadmill controls eligible for fast local execution while Gemini Live is LISTENING. */
-        private val LIVE_FAST_CONTROL_INTENTS = setOf(
-            System1Intent.SPEED_UP,
-            System1Intent.SPEED_DOWN,
-            System1Intent.SET_SPEED,
-            System1Intent.INCLINE_UP,
-            System1Intent.INCLINE_DOWN,
-            System1Intent.SET_INCLINE,
-            System1Intent.RESUME,
-            System1Intent.SKIP_INTERVAL,
-            System1Intent.PREV_INTERVAL,
-        )
-
         /**
          * First-word prefixes that can still be direct System 1 treadmill commands (speed/incline/
          * stop/pause/resume/skip/extend/status/dismiss). Non-matching >= 2-word post-wake partials
@@ -1006,7 +993,10 @@ internal class System1UtteranceEngine(
         val pred = latestQuickSpotterPred ?: return null
         if (pred.label == QuickControlLabel.NONE) return null
         val (intent, slot) = pred.label.toSystem1Action() ?: return null
-        if (pred.label == QuickControlLabel.RESUME && !inPostWake && !liveFastActive) return null
+        if (liveFastActive && pred.label != QuickControlLabel.STOP && pred.label != QuickControlLabel.PAUSE) {
+            return null
+        }
+        if (pred.label == QuickControlLabel.RESUME && !inPostWake) return null
 
         val cfg = spotter.config
         val mode = if (
@@ -1099,6 +1089,8 @@ internal class System1UtteranceEngine(
         }
         val intent = prediction.intent
         // Safety STOP/PAUSE uses postWakeThresholds so "stop", "can we stop", "please stop", "pause" fire in ~250 ms.
+        // Non-safety controls (speed/incline/interval tweaks) stay in the open Gemini Live session so
+        // Treddy handles them in her real voice without hanging up on the active conversation.
         if (intent == System1Intent.STOP || intent == System1Intent.PAUSE) {
             if (conf >= postWakeThresholds.thresholdFor(intent) && margin >= postWakeThresholds.marginFor(intent)) {
                 return System1Decision.ExecuteLocal(
@@ -1108,20 +1100,6 @@ internal class System1UtteranceEngine(
                 )
             }
             return System1Decision.Ignore("live_session_handles")
-        }
-        // Fast direct treadmill controls require strict handsFreeThresholds + valid slot.
-        if (intent in LIVE_FAST_CONTROL_INTENTS &&
-            conf >= handsFreeThresholds.thresholdFor(intent) &&
-            margin >= handsFreeThresholds.marginFor(intent)
-        ) {
-            val slotRes = System1SlotParser.parse(intent, trimmed)
-            if (slotRes is System1SlotResult.Valid) {
-                return System1Decision.ExecuteLocal(
-                    intent = intent,
-                    slot = slotRes.slot,
-                    confidence = conf,
-                )
-            }
         }
         return System1Decision.Ignore("live_session_handles")
     }

@@ -738,9 +738,11 @@ class GeminiLiveClientSendTest {
             return false
         }
 
+        @Volatile var speakingStarts = 0
+        @Volatile var speakingEnds = 0
         override fun onAudioChunk(pcmBase64: String) = Unit
-        override fun onSpeakingStart() = Unit
-        override fun onSpeakingEnd() = Unit
+        override fun onSpeakingStart() { speakingStarts += 1 }
+        override fun onSpeakingEnd() { speakingEnds += 1 }
         override fun onInterrupted() { interruptions += 1 }
         override fun onError(msg: String) { errors += msg }
         override fun onServerResponse() { serverResponses += 1 }
@@ -1042,16 +1044,16 @@ class GeminiLiveClientSendTest {
     }
 
     @Test
-    fun modernSetup_configuresProactiveAudioEnglishLowStartSensitivityAndActivityStartCallback() {
+    fun modernSetup_configuresProactiveAudioEnglishHighStartSensitivityAndActivityStartCallback() {
         val harness = Harness(model = "gemini-4-live")
         val connection = harness.connectAndReady(sendOnOpen = true)
 
         val setupJson = connection.socket.sentTexts.first()
         assertTrue("Expected proactivity.proactive_audio=true in setup: $setupJson", "\"proactive_audio\":true" in setupJson)
         assertTrue("Expected en-US language_code in setup: $setupJson", "\"language_code\":\"en-US\"" in setupJson)
-        assertTrue("Expected START_SENSITIVITY_LOW in setup: $setupJson", "\"start_of_speech_sensitivity\":\"START_SENSITIVITY_LOW\"" in setupJson)
+        assertTrue("Expected START_SENSITIVITY_HIGH in setup: $setupJson", "\"start_of_speech_sensitivity\":\"START_SENSITIVITY_HIGH\"" in setupJson)
         assertTrue("Expected silence_duration_ms=320 in setup: $setupJson", "\"silence_duration_ms\":320" in setupJson)
-        assertTrue("Expected prefix_padding_ms=80 in setup: $setupJson", "\"prefix_padding_ms\":80" in setupJson)
+        assertTrue("Expected prefix_padding_ms=120 in setup: $setupJson", "\"prefix_padding_ms\":120" in setupJson)
         assertTrue("Expected input_audio_transcription in setup: $setupJson", "\"input_audio_transcription\":{}" in setupJson)
 
         // Default fallback model gemini-3.1-flash-live-preview must NOT send unsupported proactivity block
@@ -1102,6 +1104,125 @@ class GeminiLiveClientSendTest {
             watchdog.evaluate(nowMs = 19_500L, isConnecting = false, isSpeakingOut = false, micSpeaking = false, micLastSpeechMs = 0L, micSilenceStartMs = 0L),
         )
         assertTrue(speechStarts >= 0 && silentTurns >= 0)
+    }
+
+    @Test
+    fun turnComplete_clearsReceivingAudioImmediatelySoFastNextTurnFiresOnSpeakingStart() {
+        val harness = Harness(model = "gemini-4-live")
+        val connection = harness.connectAndReady(sendOnOpen = true)
+
+        // Turn 1 emits audio then turnComplete
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAA"}}]}}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.speakingStarts == 1 })
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        // Turn 2 starts emitting audio immediately (< 200 ms after turnComplete)
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AQAB"}}]}}}""",
+        )
+        assertTrue(
+            "Fast back-to-back next turn (< 200 ms) must fire onSpeakingStart again",
+            harness.await { harness.callbacks.speakingStarts == 2 },
+        )
+        Thread.sleep(260)
+        assertEquals("New audible turn must cancel prior turn's pending onSpeakingEnd", 0, harness.callbacks.speakingEnds)
+    }
+
+    @Test
+    fun silentDuplicateTurnCompleteWithin200ms_preservesPendingOnSpeakingEnd() {
+        val harness = Harness(model = "gemini-4-live")
+        val connection = harness.connectAndReady(sendOnOpen = true)
+
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAA"}}]}}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.speakingStarts == 1 })
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        // Duplicate silent turnComplete within < 200 ms must NOT cancel the pending onSpeakingEnd()
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        assertTrue(
+            "Audible turn must still fire onSpeakingEnd after silent duplicate turnComplete",
+            harness.await { harness.callbacks.speakingEnds == 1 },
+        )
+    }
+
+    @Test
+    fun toolCallWithin200msOfTurnComplete_cancelsPriorOnSpeakingEnd() {
+        val harness = Harness(model = "gemini-4-live")
+        val connection = harness.connectAndReady(sendOnOpen = true)
+
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAA"}}]}}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.speakingStarts == 1 })
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"name":"set_speed","args":{"mph":5.0},"id":"fc-1"}]}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.toolCallStarts == 1 })
+        Thread.sleep(260)
+        assertEquals(
+            "toolCall arriving within 200 ms of prior turnComplete must cancel stale onSpeakingEnd",
+            0,
+            harness.callbacks.speakingEnds,
+        )
+    }
+
+    @Test
+    fun audiblePreambleBeforeToolCall_resetsReceivingAudioSoPostToolAudioFiresOnSpeakingStartAndEnd() {
+        val harness = Harness(model = "gemini-4-live")
+        val connection = harness.connectAndReady(sendOnOpen = true)
+
+        // 1. Preamble audio before toolCall
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAA"}}]}}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.speakingStarts == 1 })
+
+        // 2. toolCall arrives before turnComplete
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"name":"set_speed","args":{"mph":5.0},"id":"fc-preamble-1"}]}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.toolCallStarts == 1 })
+        assertTrue(harness.await { harness.callbacks.toolCallEnds == 1 })
+
+        // 3. Post-tool confirmation audio must fire a fresh onSpeakingStart() and then onSpeakingEnd()
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AQAB"}}]}}}""",
+        )
+        assertTrue(
+            "Post-tool confirmation audio must fire a fresh onSpeakingStart() after preamble toolCall",
+            harness.await { harness.callbacks.speakingStarts == 2 },
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        assertTrue(
+            "Post-tool confirmation turnComplete must fire onSpeakingEnd()",
+            harness.await { harness.callbacks.speakingEnds == 1 },
+        )
     }
 
     companion object {

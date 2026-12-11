@@ -256,9 +256,11 @@ class VoiceAudioFilter(
  *  2. Attenuates non-speech outbound chunks to `-24 dB` comfort floor (`sample shr 4`) rather
  *     than dropping packets, keeping Gemini's `audioOffset` clock continuous while preventing
  *     belt thumps / distant TV from triggering server VAD or mid-sentence barge-in cutoffs,
- *  3. Opens immediately (1 chunk, `1,024 ms` hangover) on gentle user speech during `LISTENING`,
- *     and requires 2 consecutive high-confidence near-field chunks (`256 ms`, `prob >= 0.62`,
- *     `rms >= 1,400`) to barge-in while Treddy is `SPEAKING`.
+ *  3. Opens immediately (1 chunk, `1,024 ms` hangover) on gentle user speech during `LISTENING`;
+ *     while Treddy is `SPEAKING`, forwards Chunk 1 at full volume immediately on neural speech
+ *     (`prob >= 0.48`, `rms >= 450`, accommodating hardware-AEC double-talk attenuation so `0 ms`
+ *     of the opening syllable is clipped) and confirms local barge-in on 2 consecutive chunks
+ *     (`256 ms`, `prob >= 0.55`, `rms >= 450`) so a single cough never cuts off Treddy locally.
  */
 class LiveSpeechGate {
     companion object {
@@ -268,9 +270,11 @@ class LiveSpeechGate {
         const val LISTENING_MIN_RMS = 350
         const val LISTENING_HANGOVER_CHUNKS = 8 // 8 x 128 ms = 1,024 ms
 
-        const val BARGE_IN_ONSET_PROB = 0.62f
+        const val BARGE_IN_PASS_PROB = 0.48f
+        const val BARGE_IN_ONSET_PROB = 0.55f
         const val BARGE_IN_CONSECUTIVE_CHUNKS = 2 // 2 x 128 ms = 256 ms
-        const val BARGE_IN_MIN_RMS = 1_400
+        const val BARGE_IN_MIN_RMS = 450
+        const val BARGE_IN_PASS_HANGOVER_CHUNKS = 2 // 2 x 128 ms = 256 ms
         const val BARGE_IN_HANGOVER_CHUNKS = 6 // 6 x 128 ms = 768 ms
 
         const val WATCHDOG_SPEECH_PROB = 0.42f
@@ -295,55 +299,78 @@ class LiveSpeechGate {
     data class Evaluation(
         val forwardFullVolume: Boolean,
         val isRealUserSpeech: Boolean,
+        val triggerLocalBargeIn: Boolean = false,
     )
 
     private var hangoverRemaining = 0
     private var bargeInStreak = 0
     private var wasAssistantSpeaking = false
+    private var localBargeInTriggeredInTurn = false
+    private var lastSpeakingTurnEpoch = Long.MIN_VALUE
 
     fun reset() {
         hangoverRemaining = 0
         bargeInStreak = 0
         wasAssistantSpeaking = false
+        localBargeInTriggeredInTurn = false
+        lastSpeakingTurnEpoch = Long.MIN_VALUE
     }
 
     fun evaluate(
         speechProb: Float?,
         postFilterRms: Int,
         isAssistantSpeaking: Boolean,
+        speakingTurnEpoch: Long = 0L,
     ): Evaluation {
+        if (isAssistantSpeaking && (!wasAssistantSpeaking || speakingTurnEpoch != lastSpeakingTurnEpoch)) {
+            // Entering SPEAKING (or starting a new assistant speaking turn): clear stale state cleanly.
+            hangoverRemaining = 0
+            bargeInStreak = 0
+            localBargeInTriggeredInTurn = false
+            lastSpeakingTurnEpoch = speakingTurnEpoch
+        } else if (!isAssistantSpeaking && wasAssistantSpeaking) {
+            bargeInStreak = 0
+            localBargeInTriggeredInTurn = false
+        }
+        wasAssistantSpeaking = isAssistantSpeaking
+
         if (speechProb == null || !speechProb.isFinite()) {
+            bargeInStreak = 0
             return Evaluation(
                 forwardFullVolume = true,
                 isRealUserSpeech = postFilterRms >= FALLBACK_RMS_THRESHOLD,
             )
         }
 
-        if (isAssistantSpeaking && !wasAssistantSpeaking) {
-            // Entering SPEAKING: clear any stale LISTENING hangover so assistant playback starts clean.
-            hangoverRemaining = 0
-            bargeInStreak = 0
-        } else if (!isAssistantSpeaking && wasAssistantSpeaking) {
-            bargeInStreak = 0
-        }
-        wasAssistantSpeaking = isAssistantSpeaking
-
         if (isAssistantSpeaking) {
-            val strongNearField = speechProb >= BARGE_IN_ONSET_PROB && postFilterRms >= BARGE_IN_MIN_RMS
-            if (strongNearField) {
+            val passCandidate = speechProb >= BARGE_IN_PASS_PROB && postFilterRms >= BARGE_IN_MIN_RMS
+            val confirmCandidate = speechProb >= BARGE_IN_ONSET_PROB && postFilterRms >= BARGE_IN_MIN_RMS
+            if (confirmCandidate) {
                 bargeInStreak++
                 if (bargeInStreak >= BARGE_IN_CONSECUTIVE_CHUNKS) {
                     hangoverRemaining = BARGE_IN_HANGOVER_CHUNKS
-                    return Evaluation(forwardFullVolume = true, isRealUserSpeech = true)
+                    val fireLocalFlush = !localBargeInTriggeredInTurn
+                    localBargeInTriggeredInTurn = true
+                    return Evaluation(
+                        forwardFullVolume = true,
+                        isRealUserSpeech = true,
+                        triggerLocalBargeIn = fireLocalFlush,
+                    )
                 }
+                hangoverRemaining = maxOf(hangoverRemaining, BARGE_IN_PASS_HANGOVER_CHUNKS)
+                return Evaluation(forwardFullVolume = true, isRealUserSpeech = false, triggerLocalBargeIn = false)
             } else {
                 bargeInStreak = 0
+                if (passCandidate) {
+                    hangoverRemaining = maxOf(hangoverRemaining, BARGE_IN_PASS_HANGOVER_CHUNKS)
+                    return Evaluation(forwardFullVolume = true, isRealUserSpeech = false, triggerLocalBargeIn = false)
+                }
             }
             if (hangoverRemaining > 0) {
                 hangoverRemaining--
-                return Evaluation(forwardFullVolume = true, isRealUserSpeech = false)
+                return Evaluation(forwardFullVolume = true, isRealUserSpeech = false, triggerLocalBargeIn = false)
             }
-            return Evaluation(forwardFullVolume = false, isRealUserSpeech = false)
+            return Evaluation(forwardFullVolume = false, isRealUserSpeech = false, triggerLocalBargeIn = false)
         }
 
         val isRealSpeech = speechProb >= WATCHDOG_SPEECH_PROB && postFilterRms >= WATCHDOG_MIN_RMS

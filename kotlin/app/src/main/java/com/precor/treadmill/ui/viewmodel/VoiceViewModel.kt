@@ -178,6 +178,11 @@ class VoiceViewModel(
     val toolCallActive: StateFlow<Boolean> = _toolCallActive.asStateFlow()
     @Volatile
     private var lastSessionPlayedTts = false
+    @Volatile
+    private var localBargeInMutedTurn = false
+    private val speakingTurnEpoch = AtomicLong(0L)
+
+    internal fun currentSpeakingTurnEpochForTest(): Long = speakingTurnEpoch.get()
 
     private val pendingAudioBuffer = PendingAudioBuffer()
     private val watchdog = VoiceSessionWatchdog()
@@ -379,6 +384,8 @@ class VoiceViewModel(
         capture.assistantSpeakingProvider = {
             _voiceState.value == VoiceState.SPEAKING || audioPlayer?.isActivelyOutputtingAudio == true
         }
+        capture.speakingTurnEpochProvider = { speakingTurnEpoch.get() }
+        capture.onLocalBargeIn = ::onLocalUserBargeIn
         attachLoadedVadLocked(capture)
         if (liveSpeechVad.get() == null && speechVadAssets != null) {
             ensureLiveSpeechVadLoaded()
@@ -1167,16 +1174,31 @@ class VoiceViewModel(
         endedGen?.let(::finishSessionEndedOutsideGate)
     }
 
+    data class LocalCommandOutcome(
+        val message: String,
+        val succeeded: Boolean,
+    )
+
     /**
      * Executes a high-confidence System 1 direct treadmill command locally via [TreadmillToolExecutor]
-     * + shared [stopFence] and returns a crisp spoken confirmation (e.g. "4.5", "Incline 3", "Paused").
+     * + shared [stopFence] and returns a crisp confirmation string (e.g. "4.5", "Incline 3", "Paused").
      */
     suspend fun executeLocalSystem1Command(
         intent: System1Intent,
         slot: System1ParsedSlot,
         expectedStopGeneration: Long = stopFence.current(),
-    ): String {
-        if (!voiceInputEnabled) return ""
+    ): String = executeLocalSystem1CommandWithOutcome(intent, slot, expectedStopGeneration).message
+
+    /**
+     * Executes a high-confidence System 1 direct treadmill command locally and reports whether the
+     * command actually succeeded so callers never play a success chime on a failed STOP or refused range.
+     */
+    suspend fun executeLocalSystem1CommandWithOutcome(
+        intent: System1Intent,
+        slot: System1ParsedSlot,
+        expectedStopGeneration: Long = stopFence.current(),
+    ): LocalCommandOutcome {
+        if (!voiceInputEnabled) return LocalCommandOutcome("", succeeded = false)
         cancelPrewarm()
         val ctx = _liveWorkoutContext.value
         if (intent == System1Intent.STOP) {
@@ -1187,36 +1209,36 @@ class VoiceViewModel(
             }
             if (res.succeeded) {
                 lastTreddyTurnMs = clockMs()
-                return "Stopped"
+                return LocalCommandOutcome("Stopped", succeeded = true)
             }
-            return "Stop failed"
+            return LocalCommandOutcome("Stop failed", succeeded = false)
         }
 
-        if (stopFence.isStale(expectedStopGeneration)) return ""
+        if (stopFence.isStale(expectedStopGeneration)) return LocalCommandOutcome("", succeeded = false)
         val isStale: () -> Boolean = { stopFence.isStale(expectedStopGeneration) }
         val (toolName, args, confirmation) = when (intent) {
             System1Intent.SET_SPEED -> {
-                val target = (slot as? System1ParsedSlot.Speed)?.mph ?: return ""
+                val target = (slot as? System1ParsedSlot.Speed)?.mph ?: return LocalCommandOutcome("", succeeded = false)
                 Triple("set_speed", mapOf("mph" to JsonPrimitive(target)), formatSpokenNumber(target))
             }
             System1Intent.SPEED_UP, System1Intent.SPEED_DOWN -> {
-                val delta = (slot as? System1ParsedSlot.SpeedDelta)?.deltaMph ?: return ""
+                val delta = (slot as? System1ParsedSlot.SpeedDelta)?.deltaMph ?: return LocalCommandOutcome("", succeeded = false)
                 val rawTarget = ctx.speedMph + delta
                 if (rawTarget < System1SlotParser.MIN_SPEED_MPH - 1e-6 || rawTarget > System1SlotParser.MAX_SPEED_MPH + 1e-6) {
-                    return "Out of safe range"
+                    return LocalCommandOutcome("Out of safe range", succeeded = false)
                 }
                 val target = (rawTarget * 10.0).roundToInt() / 10.0
                 Triple("set_speed", mapOf("mph" to JsonPrimitive(target)), formatSpokenNumber(target))
             }
             System1Intent.SET_INCLINE -> {
-                val target = (slot as? System1ParsedSlot.Incline)?.percent ?: return ""
+                val target = (slot as? System1ParsedSlot.Incline)?.percent ?: return LocalCommandOutcome("", succeeded = false)
                 Triple("set_incline", mapOf("incline" to JsonPrimitive(target)), "Incline ${formatSpokenNumber(target)}")
             }
             System1Intent.INCLINE_UP, System1Intent.INCLINE_DOWN -> {
-                val delta = (slot as? System1ParsedSlot.InclineDelta)?.deltaPercent ?: return ""
+                val delta = (slot as? System1ParsedSlot.InclineDelta)?.deltaPercent ?: return LocalCommandOutcome("", succeeded = false)
                 val rawTarget = ctx.inclinePct + delta
                 if (rawTarget < System1SlotParser.MIN_INCLINE_PCT - 1e-6 || rawTarget > System1SlotParser.MAX_INCLINE_PCT + 1e-6) {
-                    return "Out of safe range"
+                    return LocalCommandOutcome("Out of safe range", succeeded = false)
                 }
                 val target = (rawTarget * 2.0).roundToInt() / 2.0
                 Triple("set_incline", mapOf("incline" to JsonPrimitive(target)), "Incline ${formatSpokenNumber(target)}")
@@ -1226,7 +1248,7 @@ class VoiceViewModel(
             System1Intent.SKIP_INTERVAL -> Triple("skip_interval", emptyMap(), "Next interval")
             System1Intent.PREV_INTERVAL -> Triple("prev_interval", emptyMap(), "Previous interval")
             System1Intent.EXTEND_INTERVAL -> {
-                val secs = (slot as? System1ParsedSlot.ExtendSeconds)?.seconds ?: return ""
+                val secs = (slot as? System1ParsedSlot.ExtendSeconds)?.seconds ?: return LocalCommandOutcome("", succeeded = false)
                 val label = if (abs(secs) >= 60 && secs % 60 == 0) {
                     val m = abs(secs) / 60
                     val unit = if (m == 1) "minute" else "minutes"
@@ -1236,16 +1258,17 @@ class VoiceViewModel(
                 }
                 Triple("extend_interval", mapOf("seconds" to JsonPrimitive(secs)), label)
             }
-            else -> return ""
+            else -> return LocalCommandOutcome("", succeeded = false)
         }
 
         val outcome = localSystem1Executor.executeTyped(toolName, args, isStale)
         return if (!outcome.succeeded) {
             Log.w(TAG, "Local System 1 command $toolName refused/failed: ${outcome.message}")
-            ""
+            val failureMsg = if (intent == System1Intent.PAUSE) "Pause failed" else ""
+            LocalCommandOutcome(failureMsg, succeeded = false)
         } else {
             lastTreddyTurnMs = clockMs()
-            confirmation
+            LocalCommandOutcome(confirmation, succeeded = true)
         }
     }
 
@@ -1348,6 +1371,8 @@ class VoiceViewModel(
         gate.runIfActive(generation) {
             if (userActivated) {
                 lastSessionPlayedTts = false
+                localBargeInMutedTurn = false
+                speakingTurnEpoch.incrementAndGet()
                 if (!keepRunningMic) {
                     resetActiveCapture = true
                     micActive = false
@@ -1593,6 +1618,7 @@ class VoiceViewModel(
             var emitProcessing = false
             gate.runIfActive(generation) {
                 if (userActivated) {
+                    speakingTurnEpoch.incrementAndGet()
                     midUtteranceTurnInFlight = false
                     isToolCallActive = true
                     emitProcessing = true
@@ -1710,7 +1736,7 @@ class VoiceViewModel(
 
         override fun onAudioChunk(pcmBase64: String) {
             gate.runIfActive(generation) {
-                if (userActivated) {
+                if (userActivated && !localBargeInMutedTurn) {
                     lastSessionPlayedTts = true
                     watchdog.onSpeakingActivity(clockMs())
                     onEnqueuedAudioChunkForTest?.invoke(pcmBase64) ?: player.enqueue(pcmBase64)
@@ -1722,6 +1748,8 @@ class VoiceViewModel(
             var emitSpeaking = false
             gate.runIfActive(generation) {
                 if (userActivated) {
+                    speakingTurnEpoch.incrementAndGet()
+                    localBargeInMutedTurn = false
                     midUtteranceTurnInFlight = false
                     lastSessionPlayedTts = true
                     watchdog.onSpeakingActivity(clockMs())
@@ -1739,17 +1767,23 @@ class VoiceViewModel(
             var emitListening = false
             gate.runIfActive(generation) {
                 if (!userActivated) return@runIfActive
+                val wasMutedByLocalBargeIn = localBargeInMutedTurn
+                localBargeInMutedTurn = false
+                speakingTurnEpoch.incrementAndGet()
                 midUtteranceTurnInFlight = false
                 val now = clockMs()
                 lastTreddyTurnMs = now
-                emitListening = true
-                watchdog.onSpeakingEnded(now)
+                val inActiveProcessingOrTool = isToolCallActive || _voiceState.value == VoiceState.PROCESSING
+                if (!inActiveProcessingOrTool && (!wasMutedByLocalBargeIn || _voiceState.value == VoiceState.SPEAKING)) {
+                    emitListening = true
+                    watchdog.onSpeakingEnded(now)
+                    startWatchdog(generation)
+                }
                 // Start mic if not already running (deferred from text prompt)
                 if (audioCapture?.let { !isMicActive() } == true) {
                     runCatching { Log.d(TAG, "Starting deferred mic capture after speaking") }
                     shouldStartMic = true
                 }
-                startWatchdog(generation)
             }
             if (emitListening && gate.isActive(generation) && userActivated) {
                 _midUtteranceTurnActive.value = false
@@ -1762,9 +1796,13 @@ class VoiceViewModel(
             var emitListening = false
             gate.runIfActive(generation) {
                 runCatching { Log.d(TAG, "onInterrupted — flushing player (barge-in)") }
+                val wasMutedByLocalBargeIn = localBargeInMutedTurn
+                localBargeInMutedTurn = false
+                speakingTurnEpoch.incrementAndGet()
                 midUtteranceTurnInFlight = false
                 player.flush()
-                if (userActivated) {
+                val preserveProcessing = isToolCallActive || (wasMutedByLocalBargeIn && _voiceState.value == VoiceState.PROCESSING)
+                if (userActivated && !preserveProcessing) {
                     emitListening = true
                     watchdog.onListeningReady(clockMs())
                     startWatchdog(generation)
@@ -2207,6 +2245,8 @@ class VoiceViewModel(
         midUtteranceTurnInFlight = midUtterance
         userActivated = true
         lastSessionPlayedTts = false
+        localBargeInMutedTurn = false
+        speakingTurnEpoch.incrementAndGet()
         wakeTriggeredConnecting = true
         pendingInitialStopEpoch = initialStopGeneration
         pendingPrompt = null
@@ -2617,6 +2657,39 @@ class VoiceViewModel(
         }
     }
 
+    /**
+     * Immediately silences Treddy's local speaker output when on-device neural VAD confirms
+     * user barge-in speech while playback is active, muting any remaining in-flight audio
+     * packets of the interrupted model turn until the server sends `interrupted`, `turnComplete`,
+     * `toolCall`, or the next turn's `onSpeakingStart`.
+     */
+    internal fun onLocalUserBargeIn(turnEpoch: Long = speakingTurnEpoch.get()) {
+        val generation = activeSessionGeneration
+        var emitListening = false
+        gate.runIfActive(generation) {
+            if (!userActivated) return@runIfActive
+            if (turnEpoch != speakingTurnEpoch.get()) return@runIfActive
+            val speakingNow = _voiceState.value == VoiceState.SPEAKING || audioPlayer?.isActivelyOutputtingAudio == true
+            if (!speakingNow) return@runIfActive
+            localBargeInMutedTurn = true
+            midUtteranceTurnInFlight = false
+            runCatching { Log.i(TAG, "Local neural barge-in confirmed — flushing AudioPlayer immediately") }
+            audioPlayer?.flush()
+            if (_voiceState.value == VoiceState.SPEAKING) {
+                emitListening = true
+            }
+            val now = clockMs()
+            watchdog.onListeningReady(now)
+            watchdog.onUserSpeechStart(now)
+            startWatchdog(generation)
+        }
+        if (emitListening && gate.isActive(generation) && userActivated && speakingTurnEpoch.get() == turnEpoch) {
+            if (_voiceState.compareAndSet(VoiceState.SPEAKING, VoiceState.LISTENING)) {
+                _midUtteranceTurnActive.value = false
+            }
+        }
+    }
+
     // ── Mic capture ────────────────────────────────────────────────────
 
     @Volatile
@@ -2729,6 +2802,8 @@ class VoiceViewModel(
     private fun teardownStateLocked() {
         postWakeListening = false
         midUtteranceTurnInFlight = false
+        localBargeInMutedTurn = false
+        speakingTurnEpoch.incrementAndGet()
         promotingLivePcmPrewarm = false
         keepRunningMicForNextConnect = false
         wakeTriggeredConnecting = false

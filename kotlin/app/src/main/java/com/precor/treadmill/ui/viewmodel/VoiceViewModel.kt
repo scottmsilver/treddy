@@ -750,7 +750,11 @@ class VoiceViewModel(
         target?.let(directInvoke)
     }
 
-    private fun replayBufferedPrewarmCallbacks(slot: PrewarmSlot, liveCallbacks: GeminiLiveCallbacks) {
+    private fun replayBufferedPrewarmCallbacks(
+        slot: PrewarmSlot,
+        liveCallbacks: GeminiLiveCallbacks,
+        generation: Long,
+    ) {
         while (true) {
             val batch: List<BufferedPrewarmEvent> = synchronized(prewarmLock) {
                 if (slot.cancelled) {
@@ -781,7 +785,12 @@ class VoiceViewModel(
                     BufferedPrewarmEvent.TurnCompleteWithoutSpeech -> liveCallbacks.onTurnCompleteWithoutSpeech()
                     is BufferedPrewarmEvent.TextFallback -> {
                         if (!stopFence.isStale(event.receivedStopEpoch)) {
-                            liveCallbacks.onTextFallback(event.text, event.executedCalls)
+                            triggerTextFallback(
+                                generation = generation,
+                                text = event.text,
+                                executedCalls = event.executedCalls,
+                                originStopEpoch = event.receivedStopEpoch,
+                            )
                         }
                     }
                 }
@@ -984,7 +993,7 @@ class VoiceViewModel(
                         okHttpClient.dispatcher.executorService.execute(cb)
                     }),
                     stopFence = stopFence,
-                    canTripStopFence = { slotRef.promoted },
+                    startsSandboxed = true,
                 )
                 slotRef = PrewarmSlot(
                     client = client,
@@ -1772,78 +1781,95 @@ class VoiceViewModel(
         }
 
         override fun onTextFallback(text: String, executedCalls: List<String>) {
-            if (!gate.isActive(generation) || !userActivated) return
-            onTextFallbackForTest?.let { hook ->
-                hook(text, executedCalls)
-                return
-            }
-            val fallbackStopGen = stopFence.current()
+            triggerTextFallback(
+                generation = generation,
+                text = text,
+                executedCalls = executedCalls,
+                originStopEpoch = stopFence.current(),
+            )
+        }
+    }
+
+    private fun triggerTextFallback(
+        generation: Long,
+        text: String,
+        executedCalls: List<String>,
+        originStopEpoch: Long,
+    ) {
+        if (!gate.isActive(generation) || !userActivated) return
+        if (stopFence.isStale(originStopEpoch)) return
+        onTextFallbackForTest?.let { hook ->
+            hook(text, executedCalls)
+            return
+        }
+        val fallbackStopGen = originStopEpoch
+        runCatching {
             Log.d(TAG, "Text fallback triggered: $text")
             Log.d(TAG, "Already executed by Live: $executedCalls")
-            fallbackJob?.cancel()
-            fallbackJob = vmScope.launch {
-                if (!gate.isActive(generation) || stopFence.isStale(fallbackStopGen)) return@launch
-                try {
-                    val resolved = resolvedConfig
-                    val directClient = geminiDirectClient
-                    val directExecutor = activeDirectExecutor
-                    if (resolved?.offboarded == true && directClient != null && directExecutor != null) {
-                        val localKey = runCatching { prefs?.geminiApiKey?.first().orEmpty() }.getOrDefault("")
-                        if (!com.precor.treadmill.data.preferences.isValidApiKeyFormat(localKey) || localKey.startsWith("auth_tokens/")) {
-                            return@launch
-                        }
-                        Log.d(TAG, "Extracting intent directly on Android...")
-                        val extracted = directClient.extractIntent(
-                            apiKey = localKey,
-                            model = resolved.chatModel,
-                            narration = text,
-                            alreadyExecuted = executedCalls,
-                        )
-                        var generateWorkoutFailed = false
-                        for (call in extracted) {
-                            if (!gate.isActive(generation)) return@launch
-                            if (call.name != "stop_treadmill" && call.name != "close_mic" && stopFence.isStale(fallbackStopGen)) {
-                                Log.w(TAG, "Refusing stale fallback tool ${call.name} after Stop")
-                                continue
-                            }
-                            if (call.name == "start_workout" && generateWorkoutFailed) {
-                                Log.w(TAG, "Refusing fallback start_workout after generate_workout failure")
-                                continue
-                            }
-                            val res = directExecutor.execute(call.name, call.args) {
-                                stopFence.isStale(fallbackStopGen)
-                            }
-                            if (call.name == "generate_workout") {
-                                val trimmed = res.trim()
-                                generateWorkoutFailed = trimmed.isEmpty() ||
-                                    trimmed.startsWith("Error", ignoreCase = true) ||
-                                    trimmed.startsWith("Failed", ignoreCase = true) ||
-                                    trimmed.startsWith("Refused", ignoreCase = true) ||
-                                    trimmed.startsWith("Missing", ignoreCase = true) ||
-                                    trimmed.startsWith("Workout generator", ignoreCase = true) ||
-                                    trimmed.startsWith("Unsupported", ignoreCase = true)
-                            }
-                            Log.d(TAG, "Direct fallback executed: ${call.name} -> $res")
-                        }
+        }
+        fallbackJob?.cancel()
+        fallbackJob = vmScope.launch {
+            if (!gate.isActive(generation) || stopFence.isStale(fallbackStopGen)) return@launch
+            try {
+                val resolved = resolvedConfig
+                val directClient = geminiDirectClient
+                val directExecutor = activeDirectExecutor
+                if (resolved?.offboarded == true && directClient != null && directExecutor != null) {
+                    val localKey = runCatching { prefs?.geminiApiKey?.first().orEmpty() }.getOrDefault("")
+                    if (!com.precor.treadmill.data.preferences.isValidApiKeyFormat(localKey) || localKey.startsWith("auth_tokens/")) {
                         return@launch
                     }
-                    if (stopFence.isStale(fallbackStopGen)) return@launch
-                    Log.d(TAG, "Extracting intent via server...")
-                    val result = api.extractIntent(
-                        ExtractIntentRequest(text, executedCalls)
+                    Log.d(TAG, "Extracting intent directly on Android...")
+                    val extracted = directClient.extractIntent(
+                        apiKey = localKey,
+                        model = resolved.chatModel,
+                        narration = text,
+                        alreadyExecuted = executedCalls,
                     )
-                    if (!gate.isActive(generation)) return@launch
-                    Log.d(TAG, "Fallback result: actions=${result.actions}, text=${result.text}")
-                    if (result.actions.isNotEmpty()) {
-                        Log.d(TAG, "Fallback executed: ${result.actions.map { "${it.name} -> ${it.result}" }}")
-                        if (result.actions.any { it.name == "close_mic" }) {
-                            dismissVoiceSession()
+                    var generateWorkoutFailed = false
+                    for (call in extracted) {
+                        if (!gate.isActive(generation)) return@launch
+                        if (call.name != "stop_treadmill" && call.name != "close_mic" && stopFence.isStale(fallbackStopGen)) {
+                            Log.w(TAG, "Refusing stale fallback tool ${call.name} after Stop")
+                            continue
                         }
+                        if (call.name == "start_workout" && generateWorkoutFailed) {
+                            Log.w(TAG, "Refusing fallback start_workout after generate_workout failure")
+                            continue
+                        }
+                        val res = directExecutor.execute(call.name, call.args) {
+                            stopFence.isStale(fallbackStopGen)
+                        }
+                        if (call.name == "generate_workout") {
+                            val trimmed = res.trim()
+                            generateWorkoutFailed = trimmed.isEmpty() ||
+                                trimmed.startsWith("Error", ignoreCase = true) ||
+                                trimmed.startsWith("Failed", ignoreCase = true) ||
+                                trimmed.startsWith("Refused", ignoreCase = true) ||
+                                trimmed.startsWith("Missing", ignoreCase = true) ||
+                                trimmed.startsWith("Workout generator", ignoreCase = true) ||
+                                trimmed.startsWith("Unsupported", ignoreCase = true)
+                        }
+                        Log.d(TAG, "Direct fallback executed: ${call.name} -> $res")
                     }
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    Log.e(TAG, "Intent extraction failed", e)
+                    return@launch
                 }
+                if (stopFence.isStale(fallbackStopGen)) return@launch
+                Log.d(TAG, "Extracting intent via server...")
+                val result = api.extractIntent(
+                    ExtractIntentRequest(text, executedCalls)
+                )
+                if (!gate.isActive(generation)) return@launch
+                Log.d(TAG, "Fallback result: actions=${result.actions}, text=${result.text}")
+                if (result.actions.isNotEmpty()) {
+                    Log.d(TAG, "Fallback executed: ${result.actions.map { "${it.name} -> ${it.result}" }}")
+                    if (result.actions.any { it.name == "close_mic" }) {
+                        dismissVoiceSession()
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.e(TAG, "Intent extraction failed", e)
             }
         }
     }
@@ -2251,6 +2277,7 @@ class VoiceViewModel(
         var fallbackToColdConnect = false
         var effectiveCleanText = cleanText
         var promotedLiveCallbacks: GeminiLiveCallbacks? = null
+        var deferredPromotedState: VoiceState? = null
         var sessionGeneration: Long = activeSessionGeneration
         activeLatencyTrace = TurnLatencyTrace(
             vadEndMs = vadEndMs,
@@ -2378,13 +2405,10 @@ class VoiceViewModel(
                 connectBackground()
                 sessionGeneration = activeSessionGeneration
             } else {
-                emitState?.let { next ->
-                    if (gate.isActive(promotedGen) && userActivated &&
-                        (next != VoiceState.CONNECTING || wakeTriggeredConnecting)
-                    ) {
-                        _voiceState.value = next
-                    }
-                }
+                // Defer emitting _voiceState until AFTER handoffRawTapToGemini completes so
+                // MainActivity's Main.immediate collector cannot tear down the raw tap or
+                // schedule liveFastCommandTap before handoffRawTapToGemini installs geminiCallback.
+                deferredPromotedState = emitState
                 if (usedLivePcmPrewarm) {
                     val modeLabel = if (midUtterance) "dual_track_live_pcm" else "live_pcm"
                     runCatching { Log.i(TAG, "Promoted prewarmed System 2 WS (escalate_mode=$modeLabel, ws_prewarm_hit=true)") }
@@ -2477,6 +2501,15 @@ class VoiceViewModel(
         if (effectiveCleanText != null || (isCompletedUtteranceEscalation && drainedUtteranceAudio)) {
             wakeEscalatedWithUtterance = true
         }
+        // Emit promoted _voiceState strictly AFTER handoffRawTapToGemini completed so MainActivity
+        // never tears down the raw tap or attaches liveFastCommandTap prematurely.
+        deferredPromotedState?.let { next ->
+            if (gate.isActive(sessionGeneration) && userActivated &&
+                (next != VoiceState.CONNECTING || wakeTriggeredConnecting)
+            ) {
+                _voiceState.value = next
+            }
+        }
         if (promotedReady) {
             var emitPromotedProcessing = false
             gate.runIfActive(sessionGeneration) {
@@ -2508,16 +2541,22 @@ class VoiceViewModel(
             startMicCapture(sessionGeneration)
         }
         if (promoted != null && !fallbackToColdConnect && promotedLiveCallbacks != null) {
-            // If a pre-promotion stop_treadmill / pause_program arrived while sandboxed, trip
-            // StopFence BEFORE replaying buffered TextFallback or unblocking earlier motion calls
-            // so earlier set_speed/set_incline cannot race ahead of stop.
-            if (promoted.client.consumeDeferredPrePromotionStop()) {
+            // 1. If a pre-promotion stop_treadmill / pause_program already arrived while sandboxed,
+            //    trip StopFence BEFORE replay so stale buffered TextFallback is dropped cleanly
+            //    while close_mic/tools remain gated during replay.
+            if (promoted.client.consumeDeferredPrePromotionStopBeforeReplay()) {
                 speculativeWorkoutCache.cancelAll()
                 stopFence.trip()
             }
-            // Replay queued pre-promotion callbacks FIFO strictly outside gate/prewarmLock,
-            // then unblock any suspended early toolCall under sessionGeneration.
-            replayBufferedPrewarmCallbacks(promoted, promotedLiveCallbacks)
+            // 2. Replay queued pre-promotion callbacks FIFO strictly outside gate/prewarmLock.
+            replayBufferedPrewarmCallbacks(promoted, promotedLiveCallbacks, sessionGeneration)
+            // 3. Atomically mark promoted for tool/StopFence execution and consume any stop that
+            //    arrived during replay BEFORE completing promotionGeneration so earlier motion calls
+            //    cannot race ahead of stop.
+            if (promoted.client.markPromotedAndConsumeDeferredStop()) {
+                speculativeWorkoutCache.cancelAll()
+                stopFence.trip()
+            }
             promoted.promotionGeneration.complete(sessionGeneration)
             if (usedLivePcmPrewarm && promoted.firstResponseSendToFirstMs >= 0L) {
                 recordFirstResponseLatency(promoted.firstResponseSendToFirstMs)
@@ -2744,6 +2783,10 @@ class VoiceViewModel(
 
     internal fun prewarmUtteranceBufferSizeForTest(): Int = synchronized(prewarmLock) {
         prewarmUtteranceBuffer.size()
+    }
+
+    internal fun prewarmBufferedCallbackCountForTest(): Int = synchronized(prewarmLock) {
+        prewarmSlot?.bufferedCallbacks?.size ?: 0
     }
 
     internal fun evaluateWatchdogForTest(

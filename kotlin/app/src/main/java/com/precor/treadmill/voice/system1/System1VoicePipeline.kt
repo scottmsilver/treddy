@@ -212,7 +212,7 @@ internal class System1UtteranceEngine(
                 (speechElapsedMs >= DUAL_TRACK_TOKEN_PROMOTE_MIN_MS && stripped.size >= DUAL_TRACK_DIRECT_PROMOTE_TOKENS) ||
                     speechElapsedMs >= DUAL_TRACK_DIRECT_PREFIX_PROMOTE_MS
             } else {
-                (speechElapsedMs >= DUAL_TRACK_TOKEN_PROMOTE_MIN_MS && tokens.size >= DUAL_TRACK_PROMOTE_TOKENS) ||
+                (speechElapsedMs >= DUAL_TRACK_TOKEN_PROMOTE_MIN_MS && stripped.size >= DUAL_TRACK_PROMOTE_TOKENS) ||
                     speechElapsedMs >= DUAL_TRACK_SPEECH_PROMOTE_MS
             }
         }

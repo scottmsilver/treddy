@@ -64,8 +64,9 @@ class FunctionBridge(
         args: Map<String, JsonElement>,
         context: String? = null,
         isCallCancelled: () -> Boolean = { false },
+        originStopEpoch: Long? = null,
     ): FunctionResult {
-        val startStopGen = stopGenerationProvider()
+        val startStopGen = originStopEpoch ?: stopGenerationProvider()
         if (isCallCancelled()) {
             return FunctionResult(name = name, response = "Tool call cancelled", cancelled = true)
         }
@@ -81,7 +82,7 @@ class FunctionBridge(
             if (isCallCancelled()) {
                 return FunctionResult(name = name, response = "Tool call cancelled", cancelled = true)
             }
-            if (name !in STOP_TOOLS && name != "close_mic" && stopGenerationProvider() != startStopGen) {
+            if (name !in STOP_TOOLS && name != "pause" && name != "close_mic" && stopGenerationProvider() != startStopGen) {
                 return FunctionResult(name = name, response = TreadmillToolExecutor.STALE_STOP_REFUSAL)
             }
         }
@@ -111,7 +112,9 @@ class FunctionBridge(
         }
         return FunctionResult(
             name = name,
-            response = executor.execute(name, args) { stopGenerationProvider() != startStopGen },
+            response = executor.execute(name, args) {
+                name !in STOP_TOOLS && name != "pause" && stopGenerationProvider() != startStopGen
+            },
         )
     }
 
@@ -123,7 +126,7 @@ class FunctionBridge(
     ): RemoteOutcome = suspendCancellableCoroutine { continuation ->
         var staleRefused = false
         val started = authorizeAndStart {
-            if (name !in STOP_TOOLS && name != "close_mic" && stopGenerationProvider() != startStopGen) {
+            if (name !in STOP_TOOLS && name != "pause" && name != "close_mic" && stopGenerationProvider() != startStopGen) {
                 staleRefused = true
                 return@authorizeAndStart
             }

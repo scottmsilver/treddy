@@ -99,8 +99,8 @@ class GeminiLiveClient(
     },
     /** Shared stop fence bumped on UI Stop or voice stop_treadmill to invalidate queued/in-flight tools. */
     private val stopFence: StopFence = StopFence(),
-    /** Gate for tripping [stopFence] (returns false for unpromoted speculative prewarm sessions). */
-    private val canTripStopFence: () -> Boolean = { true },
+    /** When true, starts sandboxed (prewarm slot) until [markPromotedAndConsumeDeferredStop] runs atomically. */
+    startsSandboxed: Boolean = false,
     /** Optional additional callback on voice emergency stop_treadmill. */
     private val onEmergencyStop: () -> Unit = {},
     /**
@@ -161,7 +161,10 @@ class GeminiLiveClient(
     private val turnOutputTranscriptionParts = mutableListOf<String>()
     private val turnToolCalls = mutableListOf<String>()
     private val cancelledToolCallIds = java.util.Collections.synchronizedSet(HashSet<String>())
-    private val deferredPrePromotionStopIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val promotionStateLock = Any()
+    @Volatile
+    private var promotedForTools: Boolean = !startsSandboxed
+    private val deferredPrePromotionStopIds = HashSet<String>()
     @Volatile
     private var turnGenerateWorkoutFailed = false
     @Volatile
@@ -225,15 +228,25 @@ class GeminiLiveClient(
     }
 
     /**
-     * Returns true if a pre-promotion `stop_treadmill` or `pause_program` arrived while
-     * [canTripStopFence] was false (and was not cancelled), clearing the recorded pending set.
+     * Consumes any pending deferred pre-promotion stop/pause IDs without flipping [promotedForTools]
+     * yet (used right before replaying buffered callbacks so stale TextFallback is dropped while
+     * close_mic/tools remain gated during replay).
      */
-    internal fun consumeDeferredPrePromotionStop(): Boolean {
-        synchronized(deferredPrePromotionStopIds) {
-            val hadStop = deferredPrePromotionStopIds.isNotEmpty()
-            deferredPrePromotionStopIds.clear()
-            return hadStop
-        }
+    internal fun consumeDeferredPrePromotionStopBeforeReplay(): Boolean = synchronized(promotionStateLock) {
+        val hadStop = deferredPrePromotionStopIds.isNotEmpty()
+        deferredPrePromotionStopIds.clear()
+        hadStop
+    }
+
+    /**
+     * Atomically marks this client as promoted for tool execution / StopFence tripping and
+     * consumes any deferred pre-promotion `stop_treadmill` or `pause_program` recorded before flip.
+     */
+    internal fun markPromotedAndConsumeDeferredStop(): Boolean = synchronized(promotionStateLock) {
+        promotedForTools = true
+        val hadStop = deferredPrePromotionStopIds.isNotEmpty()
+        deferredPrePromotionStopIds.clear()
+        hadStop
     }
 
     val isConnected: Boolean
@@ -494,7 +507,9 @@ class GeminiLiveClient(
             turnOutputTranscriptionParts.clear()
             turnToolCalls.clear()
             cancelledToolCallIds.clear()
-            deferredPrePromotionStopIds.clear()
+            synchronized(promotionStateLock) {
+                deferredPrePromotionStopIds.clear()
+            }
             turnGenerateWorkoutFailed = false
             turnCloseMicRequested = false
             turnHadToolCall = false
@@ -686,7 +701,9 @@ class GeminiLiveClient(
             val cancelIds = cancelObj?.get("ids")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
             if (cancelIds.isNotEmpty()) {
                 cancelledToolCallIds.addAll(cancelIds)
-                deferredPrePromotionStopIds.removeAll(cancelIds.toSet())
+                synchronized(promotionStateLock) {
+                    deferredPrePromotionStopIds.removeAll(cancelIds.toSet())
+                }
             }
             val pendingAfterCancel = synchronized(this) {
                 if (activeToolBatchCount.get() == 0) {
@@ -952,14 +969,19 @@ class GeminiLiveClient(
                     // narration fallback text, refuse all motion/non-stop sibling calls in this same
                     // frame right away (or defer refusals until promotion when sandboxed), and execute
                     // stop_treadmill immediately (followed by any same-frame close_mic).
-                    val allowTrip = canTripStopFence()
+                    val allowTrip = synchronized(promotionStateLock) {
+                        if (promotedForTools) {
+                            true
+                        } else {
+                            for (stopCall in emergencyStops) {
+                                deferredPrePromotionStopIds.add(stopCall.id ?: "__anon_stop__")
+                            }
+                            false
+                        }
+                    }
                     val newEpoch = if (allowTrip) stopFence.trip() else stopFence.current()
                     if (allowTrip) {
                         onEmergencyStop()
-                    } else {
-                        for (stopCall in emergencyStops) {
-                            deferredPrePromotionStopIds.add(stopCall.id ?: "__anon_stop__")
-                        }
                     }
                     turnTextParts.clear()
                     turnOutputTranscriptionParts.clear()
@@ -996,10 +1018,12 @@ class GeminiLiveClient(
                         }
                     }
                 } else if (queuedCalls.isNotEmpty()) {
-                    if (!canTripStopFence()) {
-                        for (c in queuedCalls) {
-                            if (c.name == "pause_program" || c.name == "pause") {
-                                deferredPrePromotionStopIds.add(c.id ?: "__anon_pause__")
+                    synchronized(promotionStateLock) {
+                        if (!promotedForTools) {
+                            for (c in queuedCalls) {
+                                if (c.name == "pause_program" || c.name == "pause") {
+                                    deferredPrePromotionStopIds.add(c.id ?: "__anon_pause__")
+                                }
                             }
                         }
                     }
@@ -1021,16 +1045,24 @@ class GeminiLiveClient(
             callbacks.onToolCallStart()
         }
         var anyRefusedAsStale = false
+        var anyCancelledOrAborted = false
         try {
             if (batch.deferredRefusedSiblings.isNotEmpty()) {
                 val promoted = functionBridge.awaitPromotionGate()
                 if (!promoted) {
+                    anyCancelledOrAborted = true
+                    synchronized(promotionStateLock) {
+                        for (c in batch.calls) {
+                            deferredPrePromotionStopIds.remove(c.id ?: "__anon_stop__")
+                        }
+                    }
                     return
                 }
                 for (sibling in batch.deferredRefusedSiblings) {
                     val siblingCancelled = sibling.id != null && sibling.id in cancelledToolCallIds
                     if (siblingCancelled) {
                         cancelledToolCallIds.remove(sibling.id)
+                        anyCancelledOrAborted = true
                         continue
                     }
                     turnToolCalls.add(sibling.name)
@@ -1046,17 +1078,31 @@ class GeminiLiveClient(
                 val isCancelled: () -> Boolean = { call.id != null && call.id in cancelledToolCallIds }
                 if (isCancelled()) {
                     call.id?.let(cancelledToolCallIds::remove)
+                    anyCancelledOrAborted = true
+                    if (call.name == "generate_workout") turnGenerateWorkoutFailed = true
                     debugLog("toolCall skipped (cancelled): ${call.name} id=${call.id}")
                     continue
                 }
                 if (call.name == "close_mic") {
-                    if (!canTripStopFence()) {
+                    if (!promotedForTools) {
                         val promoted = functionBridge.awaitPromotionGate()
                         if (!promoted) {
+                            anyCancelledOrAborted = true
+                            if (batch.calls.any { it.name == "generate_workout" }) {
+                                turnGenerateWorkoutFailed = true
+                            }
+                            synchronized(promotionStateLock) {
+                                for (c in batch.calls) {
+                                    deferredPrePromotionStopIds.remove(
+                                        c.id ?: if (c.name == "stop_treadmill") "__anon_stop__" else "__anon_pause__",
+                                    )
+                                }
+                            }
                             break
                         }
                         if (isCancelled()) {
                             call.id?.let(cancelledToolCallIds::remove)
+                            anyCancelledOrAborted = true
                             debugLog("toolCall close_mic skipped (cancelled while awaiting promotion): id=${call.id}")
                             continue
                         }
@@ -1071,24 +1117,39 @@ class GeminiLiveClient(
                     callbacks.onCloseMicRequested()
                     break
                 }
-                if (!canTripStopFence()) {
+                if (!promotedForTools) {
                     val promoted = functionBridge.awaitPromotionGate()
                     if (!promoted) {
-                        if (call.name == "generate_workout") {
+                        anyCancelledOrAborted = true
+                        if (batch.calls.any { it.name == "generate_workout" }) {
                             turnGenerateWorkoutFailed = true
                         }
-                        sendToolResponse(call.name, FunctionBridge.SESSION_INACTIVE_RESPONSE, call.id)
+                        synchronized(promotionStateLock) {
+                            for (c in batch.calls) {
+                                deferredPrePromotionStopIds.remove(
+                                    c.id ?: if (c.name == "stop_treadmill") "__anon_stop__" else "__anon_pause__",
+                                )
+                            }
+                        }
+                        if (isCancelled()) {
+                            call.id?.let(cancelledToolCallIds::remove)
+                        } else {
+                            sendToolResponse(call.name, FunctionBridge.SESSION_INACTIVE_RESPONSE, call.id)
+                        }
                         break
                     }
                     if (isCancelled()) {
                         call.id?.let(cancelledToolCallIds::remove)
+                        anyCancelledOrAborted = true
+                        if (call.name == "generate_workout") turnGenerateWorkoutFailed = true
                         debugLog("toolCall skipped (cancelled while awaiting promotion): ${call.name} id=${call.id}")
                         continue
                     }
                 }
                 turnToolCalls.add(call.name)
                 val originEpoch = firstTurnOriginStopEpoch
-                val supersededByStop = !batch.isEmergencyStop && (
+                val isStopOrPauseTool = call.name in FunctionBridge.STOP_TOOLS || call.name == "pause"
+                val supersededByStop = !batch.isEmergencyStop && !isStopOrPauseTool && (
                     stopFence.isStale(batch.stopEpoch) ||
                         (originEpoch != null && stopFence.isStale(originEpoch))
                     )
@@ -1111,7 +1172,7 @@ class GeminiLiveClient(
                     )
                     continue
                 }
-                if ((call.name == "pause_program" || call.name == "pause") && canTripStopFence()) {
+                if ((call.name == "pause_program" || call.name == "pause") && promotedForTools) {
                     stopFence.trip()
                 }
                 debugLog("toolCall: ${call.name}(${call.args}) id=${call.id}")
@@ -1119,13 +1180,27 @@ class GeminiLiveClient(
                     // Never allow close_mic / disconnect / onPause scope cancellation to abort an
                     // in-flight emergency stop_treadmill request.
                     withContext(NonCancellable) {
-                        functionBridge.execute(call.name, call.args, batch.context, isCallCancelled = isCancelled)
+                        functionBridge.execute(
+                            call.name,
+                            call.args,
+                            batch.context,
+                            isCallCancelled = isCancelled,
+                            originStopEpoch = batch.stopEpoch,
+                        )
                     }
                 } else {
-                    functionBridge.execute(call.name, call.args, batch.context, isCallCancelled = isCancelled)
+                    functionBridge.execute(
+                        call.name,
+                        call.args,
+                        batch.context,
+                        isCallCancelled = isCancelled,
+                        originStopEpoch = batch.stopEpoch,
+                    )
                 }
                 if (result.cancelled || isCancelled()) {
                     call.id?.let(cancelledToolCallIds::remove)
+                    anyCancelledOrAborted = true
+                    if (call.name == "generate_workout") turnGenerateWorkoutFailed = true
                     debugLog("toolCall cancelled during execution: ${call.name} id=${call.id}")
                     continue
                 }
@@ -1134,6 +1209,9 @@ class GeminiLiveClient(
                 }
                 if (result.response == TreadmillToolExecutor.STALE_STOP_REFUSAL) {
                     anyRefusedAsStale = true
+                }
+                if (result.promotionAborted) {
+                    anyCancelledOrAborted = true
                 }
                 sendToolResponse(result.name, result.response, call.id)
                 if (result.promotionAborted) {
@@ -1148,7 +1226,7 @@ class GeminiLiveClient(
         val fallback = batch.fallbackText
         val originEpoch = firstTurnOriginStopEpoch
         val originStale = originEpoch != null && stopFence.isStale(originEpoch)
-        if (fallback != null && !anyRefusedAsStale && !turnGenerateWorkoutFailed && !turnCloseMicRequested &&
+        if (fallback != null && !anyRefusedAsStale && !anyCancelledOrAborted && !turnGenerateWorkoutFailed && !turnCloseMicRequested &&
             (batch.isEmergencyStop || (!stopFence.isStale(batch.stopEpoch) && !originStale))
         ) {
             debugLog("Fallback (post-toolCall): already_executed=$turnToolCalls")

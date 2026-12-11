@@ -190,7 +190,7 @@ class TreadmillToolExecutor(
         args: Map<String, JsonElement>,
         isStale: () -> Boolean = { false },
     ): ToolExecutionResult {
-        if (name != "stop_treadmill" && name != "close_mic" && name != "get_workout" && isStale()) {
+        if (name != "stop_treadmill" && name != "pause_program" && name != "pause" && name != "close_mic" && name != "get_workout" && isStale()) {
             return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
         }
         return try {

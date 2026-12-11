@@ -4,6 +4,7 @@ import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.models.AppConfig
+import com.precor.treadmill.data.remote.models.ProgramMessage
 import com.precor.treadmill.data.remote.models.StatusMessage
 import com.precor.treadmill.data.remote.models.ToolCallResponse
 import com.precor.treadmill.ui.viewmodel.VoiceState
@@ -686,7 +687,15 @@ class PrewarmLiveAudioStreamTest {
         )
         assertTrue(
             System1UtteranceEngine.shouldPromoteDualTrackMidUtterance(
-                partial = "can you build me a workout",
+                partial = "can you build me a hill workout",
+                speechElapsedMs = 900L,
+                postWakeWord = true,
+            ),
+        )
+        assertFalse(
+            "Polite filler words must not inflate non-direct token count past 5",
+            System1UtteranceEngine.shouldPromoteDualTrackMidUtterance(
+                partial = "could you please build me",
                 speechElapsedMs = 900L,
                 postWakeWord = true,
             ),
@@ -1138,7 +1147,12 @@ class PrewarmLiveAudioStreamTest {
                 arrayOf(TreadmillApi::class.java),
             ) { _, method, _ ->
                 executedApi.add(method.name)
-                StatusMessage(proxy = false, emulate = true, emuSpeed = 0, emuSpeedMph = 0.0, emuIncline = 0.0, treadmillConnected = true)
+                when (method.name) {
+                    "stopProgram" -> ProgramMessage(running = false, paused = false)
+                    "getProgram" -> ProgramMessage(running = true, paused = false)
+                    "pauseProgram" -> ProgramMessage(running = true, paused = true)
+                    else -> StatusMessage(proxy = false, emulate = true, emuSpeed = 0, emuSpeedMph = 0.0, emuIncline = 0.0, treadmillConnected = true)
+                }
             } as TreadmillApi
 
             val vmFence = StopFence()
@@ -1186,15 +1200,76 @@ class PrewarmLiveAudioStreamTest {
 
             // Promote! Deferred stop trips StopFence BEFORE replay & promotionGeneration completion!
             vm.activateAfterWakeWord(vadEndMs = 320L)
-            awaitCondition { executedApi.contains("emergencyStop") || executedApi.contains("stopProgram") || harness.toolResponseFrames().size >= 2 }
-            Thread.sleep(150L)
+            awaitCondition {
+                executedApi.contains("stopProgram") &&
+                    harness.toolResponseFrames().any { it.contains("stop-2") } &&
+                    harness.toolResponseFrames().any { it.contains("motion-1") }
+            }
+            Thread.sleep(100L)
 
+            assertTrue("stop_treadmill must actually execute api.stopProgram()", executedApi.contains("stopProgram"))
+            assertTrue(
+                "stop_treadmill response must confirm execution without refusal",
+                harness.toolResponseFrames().any {
+                    it.contains("stop-2") && it.contains("Treadmill stopped") && !it.contains(TreadmillToolExecutor.STALE_STOP_REFUSAL)
+                },
+            )
             assertFalse("Earlier motion call set_speed must NEVER execute after cross-frame stop", executedApi.contains("setSpeed"))
             assertTrue("Stale pre-stop TextFallback must be dropped on replay", replayedFallbacks.isEmpty())
             assertTrue(
                 "set_speed must receive stale-stop refusal",
                 harness.toolResponseFrames().any { it.contains("motion-1") && it.contains(TreadmillToolExecutor.STALE_STOP_REFUSAL) },
             )
+            vm.dismissVoiceSession()
+
+            // 3. Deferred pre-promotion pause_program MUST execute cleanly on promotion (NOT self-refuse as stale)
+            //    while still refusing an earlier frame-1 set_speed and dropping stale pre-stop TextFallback!
+            executedApi.clear()
+            replayedFallbacks.clear()
+            val pauseEpochBefore = vmFence.current()
+            val pauseHarness = FakeWebSocketHarness()
+            vm.webSocketFactoryForTest = pauseHarness.factory
+            assertTrue(vm.enterPostWakeListening())
+            vm.seedPostWakePrewarmAudio(listOf(pcmChunk(76)))
+            vm.prewarmSystem2()
+            pauseHarness.completeHandshake()
+            awaitCondition { pauseHarness.audioFrames().size == 1 }
+
+            pauseHarness.sendServerMessage(
+                """{"serverContent":{"outputTranscription":{"text":"Setting speed to 7 miles per hour"},"turnComplete":true}}""",
+            )
+            pauseHarness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"motion-p1","name":"set_speed","args":{"mph":7.0}}]}}""",
+            )
+            Thread.sleep(60L)
+            pauseHarness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"pause-p2","name":"pause_program","args":{}}]}}""",
+            )
+            Thread.sleep(80L)
+            assertEquals("Pre-promotion pause_program must NOT trip StopFence before promotion", pauseEpochBefore, vmFence.current())
+            assertTrue(executedApi.isEmpty())
+
+            vm.activateAfterWakeWord(vadEndMs = 320L)
+            awaitCondition {
+                executedApi.contains("pauseProgram") &&
+                    pauseHarness.toolResponseFrames().any { it.contains("pause-p2") } &&
+                    pauseHarness.toolResponseFrames().any { it.contains("motion-p1") }
+            }
+            Thread.sleep(100L)
+
+            assertTrue("Deferred pre-promotion pause_program must execute api.pauseProgram()", executedApi.contains("pauseProgram"))
+            assertTrue(
+                "Deferred pre-promotion pause_program must succeed without stale-stop refusal",
+                pauseHarness.toolResponseFrames().any {
+                    it.contains("pause-p2") && it.contains("Program paused") && !it.contains(TreadmillToolExecutor.STALE_STOP_REFUSAL)
+                },
+            )
+            assertFalse("Earlier motion call set_speed must NEVER execute before deferred pause_program", executedApi.contains("setSpeed"))
+            assertTrue(
+                "Earlier motion call set_speed must receive stale-stop refusal",
+                pauseHarness.toolResponseFrames().any { it.contains("motion-p1") && it.contains(TreadmillToolExecutor.STALE_STOP_REFUSAL) },
+            )
+            assertTrue("Stale pre-pause TextFallback must be dropped on replay", replayedFallbacks.isEmpty())
             vm.dismissVoiceSession()
         } finally {
             scope.cancel()
@@ -1254,6 +1329,76 @@ class PrewarmLiveAudioStreamTest {
             }
             assertFalse("startProgram must NEVER run after timed-out generate_workout", apiCalls.contains("startProgram"))
             assertFalse("Same-batch start-1 must have been aborted without running", harness.toolResponseFrames().any { it.contains("start-1") })
+            vm.dismissVoiceSession()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `cancelled generate_workout blocks subsequent start_workout and suppresses post-toolCall TextFallback`() {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val apiCalls = CopyOnWriteArrayList<String>()
+            val fakeApi = Proxy.newProxyInstance(
+                TreadmillApi::class.java.classLoader,
+                arrayOf(TreadmillApi::class.java),
+            ) { _, method, _ ->
+                apiCalls.add(method.name)
+                when (method.name) {
+                    "startProgram", "getProgram" -> ProgramMessage(running = false, paused = false)
+                    else -> StatusMessage(proxy = false, emulate = true, emuSpeed = 0, emuSpeedMph = 0.0, emuIncline = 0.0, treadmillConnected = true)
+                }
+            } as TreadmillApi
+
+            val harness = FakeWebSocketHarness()
+            val fallbacks = CopyOnWriteArrayList<String>()
+            val vm = VoiceViewModel(
+                api = fakeApi,
+                okHttpClient = OkHttpClient(),
+                clockMs = { 1_000L },
+                scopeOverride = scope,
+            ).apply {
+                disableWatchdogForTest = true
+                webSocketFactoryForTest = harness.factory
+                localApiKeyOverrideForTest = "AIzaSyTestCancelGenWorkout123"
+                micStarterForTest = { true }
+                onEnqueuedAudioChunkForTest = {}
+                onTextFallbackForTest = { text, _ -> fallbacks.add(text) }
+                setCachedReusableConfigForTest(reusableOffboardConfig())
+                setVoiceInputEnabled(true)
+            }
+
+            assertTrue(vm.enterPostWakeListening())
+            vm.seedPostWakePrewarmAudio(listOf(pcmChunk(82)))
+            vm.prewarmSystem2()
+            harness.completeHandshake()
+            awaitCondition { harness.audioFrames().size == 1 }
+
+            // Model emits action narration text + generate_workout while sandboxed, then cancels generate_workout before promotion!
+            harness.sendServerMessage(
+                """{"serverContent":{"modelTurn":{"parts":[{"text":"Setting speed to 6 miles per hour and starting your workout"}]}}}""",
+            )
+            harness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"gen-cancel-1","name":"generate_workout","args":{"description":"20 min hill"}}]}}""",
+            )
+            Thread.sleep(60L)
+            harness.sendServerMessage("""{"toolCallCancellation":{"ids":["gen-cancel-1"]}}""")
+            Thread.sleep(60L)
+
+            // Promote and send a follow-up start_workout in the same turn -> MUST be refused, and fallback MUST be suppressed!
+            vm.activateAfterWakeWord(vadEndMs = 320L)
+            harness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"start-after-cancel","name":"start_workout","args":{}}]}}""",
+            )
+            awaitCondition(timeoutMs = 2_000L) {
+                harness.toolResponseFrames().any { it.contains("start-after-cancel") && it.contains("Refused: preceding generate_workout failed") }
+            }
+            Thread.sleep(100L)
+
+            assertFalse("Cancelled generate_workout must NEVER emit toolResponse", harness.toolResponseFrames().any { it.contains("gen-cancel-1") })
+            assertFalse("startProgram must NEVER execute after cancelled generate_workout", apiCalls.contains("startProgram"))
+            assertTrue("Cancelled tool batch must suppress post-toolCall onTextFallback", fallbacks.isEmpty())
             vm.dismissVoiceSession()
         } finally {
             scope.cancel()
@@ -1322,10 +1467,13 @@ class PrewarmLiveAudioStreamTest {
             fakeClock.set(2_500L)
             harness.sendServerMessage("""{"serverContent":{"turnComplete":true}}""")
             awaitCondition { !vm.midUtteranceTurnActive.value }
-            // At t=12_600 (10.1s after silent turn), watchdog must NOT fire TIMEOUT_TOAST!
-            val actionAt10s = vm.evaluateWatchdogForTest(nowMs = 12_600L)
+            // Poll 1 at +2.0s (4_500L): must be NONE (no premature warning or timeout toast)
+            val actionAt2s = vm.evaluateWatchdogForTest(nowMs = 4_500L)
+            assertEquals("Silent mid-utterance turn must stay NONE at +2.0s", WatchdogAction.NONE, actionAt2s)
+            // Poll 2 at +10.5s (13_000L): must NEVER trigger TIMEOUT_TOAST!
+            val actionAt10s = vm.evaluateWatchdogForTest(nowMs = 13_000L)
             assertTrue(
-                "Silent mid-utterance turn must NEVER trigger TIMEOUT_TOAST (was $actionAt10s)",
+                "Silent mid-utterance turn must NEVER trigger TIMEOUT_TOAST at +10.5s (was $actionAt10s)",
                 actionAt10s != WatchdogAction.TIMEOUT_TOAST,
             )
             vm.dismissVoiceSession()
@@ -1357,8 +1505,15 @@ class PrewarmLiveAudioStreamTest {
                     """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"OVF_$i"}}]}}}""",
                 )
             }
-            // Wait for IO dispatcher to ingest all 520 messages
-            Thread.sleep(250L)
+            // Wait deterministically until the 512-event ring buffer has filled & overflowed BEFORE promotion
+            awaitCondition(timeoutMs = 3_000L) {
+                vm.prewarmBufferedCallbackCountForTest() == VoiceViewModel.PREWARM_CALLBACK_MAX_EVENTS
+            }
+            assertEquals(
+                "Pre-promotion buffer must be capped at PREWARM_CALLBACK_MAX_EVENTS",
+                VoiceViewModel.PREWARM_CALLBACK_MAX_EVENTS,
+                vm.prewarmBufferedCallbackCountForTest(),
+            )
             assertTrue("Must remain strictly sandboxed before promotion", playedAudio.isEmpty())
             vm.activateAfterWakeWord(vadEndMs = 320L)
             assertEquals(

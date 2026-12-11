@@ -221,7 +221,11 @@ class VoiceViewModel(
         object UserSpeechStart : BufferedPrewarmEvent
         object UserSpeechEnd : BufferedPrewarmEvent
         object TurnCompleteWithoutSpeech : BufferedPrewarmEvent
-        data class TextFallback(val text: String, val executedCalls: List<String>) : BufferedPrewarmEvent
+        data class TextFallback(
+            val text: String,
+            val executedCalls: List<String>,
+            val receivedStopEpoch: Long,
+        ) : BufferedPrewarmEvent
     }
 
     private class PrewarmSlot(
@@ -563,10 +567,12 @@ class VoiceViewModel(
                     prewarmAudioFilter.reset()
                 }
                 midUtteranceTurnInFlight = false
-                _midUtteranceTurnActive.value = false
                 postWakeListening = true
                 entered = true
             }
+        }
+        if (entered) {
+            _midUtteranceTurnActive.value = false
         }
         if (entered && gate.isActive(generation) && postWakeListening && !userActivated) {
             _voiceState.value = VoiceState.LISTENING
@@ -591,15 +597,16 @@ class VoiceViewModel(
             if (postWakeListening && !userActivated) {
                 postWakeListening = false
                 midUtteranceTurnInFlight = false
-                _midUtteranceTurnActive.value = false
                 exited = true
             }
         }
         if (!exited && postWakeListening && !userActivated) {
             postWakeListening = false
             midUtteranceTurnInFlight = false
-            _midUtteranceTurnActive.value = false
             exited = true
+        }
+        if (exited) {
+            _midUtteranceTurnActive.value = false
         }
         if (exited && !userActivated && !postWakeListening && _voiceState.value == VoiceState.LISTENING) {
             _voiceState.value = VoiceState.IDLE
@@ -705,8 +712,22 @@ class VoiceViewModel(
 
     private fun enqueuePrewarmEventLocked(slot: PrewarmSlot, event: BufferedPrewarmEvent) {
         if (slot.cancelled || slot.failed) return
+        // Coalesce repeated ServerResponse heartbeats (one per modelTurn chunk) so they
+        // never fill the bounded FIFO queue or crowd out SpeakingStart / AudioChunk events.
+        if (event === BufferedPrewarmEvent.ServerResponse &&
+            slot.bufferedCallbacks.any { it === BufferedPrewarmEvent.ServerResponse }
+        ) {
+            return
+        }
         if (slot.bufferedCallbacks.size >= PREWARM_CALLBACK_MAX_EVENTS) {
-            slot.bufferedCallbacks.removeFirst()
+            // Preserve state/lifecycle markers (e.g. SpeakingStart, ToolCallStart, StateChange)
+            // by evicting the oldest AudioChunk first before falling back to queue head.
+            val audioIdx = slot.bufferedCallbacks.indexOfFirst { it is BufferedPrewarmEvent.AudioChunk }
+            if (audioIdx >= 0) {
+                slot.bufferedCallbacks.removeAt(audioIdx)
+            } else {
+                slot.bufferedCallbacks.removeFirst()
+            }
         }
         slot.bufferedCallbacks.addLast(event)
     }
@@ -758,7 +779,11 @@ class VoiceViewModel(
                     BufferedPrewarmEvent.UserSpeechStart -> liveCallbacks.onUserSpeechStart()
                     BufferedPrewarmEvent.UserSpeechEnd -> liveCallbacks.onUserSpeechEnd()
                     BufferedPrewarmEvent.TurnCompleteWithoutSpeech -> liveCallbacks.onTurnCompleteWithoutSpeech()
-                    is BufferedPrewarmEvent.TextFallback -> liveCallbacks.onTextFallback(event.text, event.executedCalls)
+                    is BufferedPrewarmEvent.TextFallback -> {
+                        if (!stopFence.isStale(event.receivedStopEpoch)) {
+                            liveCallbacks.onTextFallback(event.text, event.executedCalls)
+                        }
+                    }
                 }
             }
         }
@@ -904,10 +929,15 @@ class VoiceViewModel(
                     override fun onTurnCompleteWithoutSpeech() =
                         routePrewarmCallback(slotRef, BufferedPrewarmEvent.TurnCompleteWithoutSpeech) { it.onTurnCompleteWithoutSpeech() }
 
-                    override fun onTextFallback(text: String, executedCalls: List<String>) =
-                        routePrewarmCallback(slotRef, BufferedPrewarmEvent.TextFallback(text, executedCalls)) {
+                    override fun onTextFallback(text: String, executedCalls: List<String>) {
+                        val receivedStopEpoch = stopFence.current()
+                        routePrewarmCallback(
+                            slotRef,
+                            BufferedPrewarmEvent.TextFallback(text, executedCalls, receivedStopEpoch),
+                        ) {
                             it.onTextFallback(text, executedCalls)
                         }
+                    }
 
                     override fun onError(msg: String) {
                         val target = synchronized(prewarmLock) {
@@ -991,6 +1021,10 @@ class VoiceViewModel(
                     return@launch
                 }
                 client.connect()
+                if (slotRef.cancelled) {
+                    client.disconnect()
+                    return@launch
+                }
                 val idleJob = vmScope.launch {
                     delay(PREWARM_IDLE_TIMEOUT_MS)
                     val expired = synchronized(prewarmLock) {
@@ -1454,6 +1488,7 @@ class VoiceViewModel(
             var endedGen: Long? = null
             var showLostToast = false
             var shouldStartMic = false
+            var nextState: VoiceState? = null
             gate.runIfActive(generation) {
                 when (state) {
                     ClientState.CONNECTED -> {
@@ -1478,15 +1513,15 @@ class VoiceViewModel(
                             val prompt = pendingPrompt
                             val escalated = pendingEscalatedText
                             if (prompt != null) {
-                                Log.d(TAG, "Sending pending prompt (mic deferred): $prompt")
-                                _voiceState.value = VoiceState.PROCESSING
+                                runCatching { Log.d(TAG, "Sending pending prompt (mic deferred): $prompt") }
+                                nextState = VoiceState.PROCESSING
                                 geminiClient?.sendTextPrompt(prompt, endTurnSignal = true)
                                 pendingPrompt = null
                                 watchdog.onPromptSent(now)
                             } else if (escalated != null) {
                                 runCatching { Log.d(TAG, "Sending escalated text turn on connected WS (len=${escalated.length})") }
                                 pendingEscalatedText = null
-                                _voiceState.value = VoiceState.PROCESSING
+                                nextState = VoiceState.PROCESSING
                                 // Send the escalated text turn FIRST, then immediately flush any
                                 // post-escalation live mic audio (e.g. "no, stop!" barge-in spoken
                                 // during WS handshake) so live speech is never dropped.
@@ -1504,10 +1539,10 @@ class VoiceViewModel(
                                     shouldStartMic = true
                                 }
                                 if (hadWakeUtterance && flushedChunks > 0) {
-                                    _voiceState.value = VoiceState.PROCESSING
+                                    nextState = VoiceState.PROCESSING
                                     watchdog.onPromptSent(now)
                                 } else {
-                                    _voiceState.value = VoiceState.LISTENING
+                                    nextState = VoiceState.LISTENING
                                     watchdog.onListeningReady(now)
                                     if (midUtteranceTurnInFlight) {
                                         watchdog.onUserSpeechStart(now)
@@ -1523,6 +1558,11 @@ class VoiceViewModel(
                         endedGen = endSessionLocked()
                     }
                     ClientState.CONNECTING -> {}
+                }
+            }
+            nextState?.let { next ->
+                if (gate.isActive(generation) && userActivated) {
+                    _voiceState.value = next
                 }
             }
             endedGen?.let(::finishSessionEndedOutsideGate)
@@ -1545,25 +1585,29 @@ class VoiceViewModel(
             gate.runIfActive(generation) {
                 if (userActivated) {
                     midUtteranceTurnInFlight = false
-                    _midUtteranceTurnActive.value = false
                     isToolCallActive = true
-                    _toolCallActive.value = true
                     emitProcessing = true
                     watchdog.onToolCallStart(clockMs())
                 }
             }
             if (emitProcessing && gate.isActive(generation) && userActivated) {
+                _midUtteranceTurnActive.value = false
+                _toolCallActive.value = true
                 _voiceState.value = VoiceState.PROCESSING
             }
         }
 
         override fun onToolCallEnd() {
+            var emitToolEnd = false
             gate.runIfActive(generation) {
                 if (userActivated) {
                     isToolCallActive = false
-                    _toolCallActive.value = false
+                    emitToolEnd = true
                     watchdog.onToolCallEnd(clockMs())
                 }
+            }
+            if (emitToolEnd) {
+                _toolCallActive.value = false
             }
         }
 
@@ -1577,12 +1621,13 @@ class VoiceViewModel(
 
         override fun onUserSpeechEnd() {
             var emitProcessing = false
+            var clearMidTurn = false
             gate.runIfActive(generation) {
                 if (userActivated) {
                     val now = clockMs()
                     if (midUtteranceTurnInFlight) {
                         midUtteranceTurnInFlight = false
-                        _midUtteranceTurnActive.value = false
+                        clearMidTurn = true
                     }
                     activeLatencyTrace?.let { trace ->
                         if (trace.escalateMode == "dual_track_live_pcm" && !trace.loggedFirst) {
@@ -1595,6 +1640,9 @@ class VoiceViewModel(
                     }
                 }
             }
+            if (clearMidTurn) {
+                _midUtteranceTurnActive.value = false
+            }
             if (emitProcessing && gate.isActive(generation) && userActivated) {
                 _voiceState.value = VoiceState.PROCESSING
             }
@@ -1603,22 +1651,34 @@ class VoiceViewModel(
         override fun onTurnCompleteWithoutSpeech() {
             var shouldStartMic = false
             var emitListening = false
+            var clearMidTurn = false
             gate.runIfActive(generation) {
                 if (userActivated) {
-                    if (midUtteranceTurnInFlight) {
+                    val wasMidUtterance = midUtteranceTurnInFlight
+                    if (wasMidUtterance) {
                         midUtteranceTurnInFlight = false
-                        _midUtteranceTurnActive.value = false
+                        clearMidTurn = true
                     }
-                    if (_voiceState.value == VoiceState.PROCESSING && !isToolCallActive) {
-                        emitListening = true
-                        watchdog.onSilentTurnIgnored(clockMs())
-                        if (!isMicActive()) {
-                            runCatching { Log.d(TAG, "Starting deferred mic capture after silent turn") }
-                            shouldStartMic = true
+                    if (!isToolCallActive) {
+                        if (_voiceState.value == VoiceState.PROCESSING) {
+                            emitListening = true
+                            watchdog.onSilentTurnIgnored(clockMs())
+                            if (!isMicActive()) {
+                                runCatching { Log.d(TAG, "Starting deferred mic capture after silent turn") }
+                                shouldStartMic = true
+                            }
+                            startWatchdog(generation)
+                        } else if (wasMidUtterance && _voiceState.value == VoiceState.LISTENING) {
+                            // Mid-utterance Option C promotion stayed LISTENING with sawSpeechInTurn=true:
+                            // reset watchdog turn speech flag so a silent ignored turn never fires a 10s TIMEOUT_TOAST.
+                            watchdog.onSilentTurnIgnored(clockMs())
+                            startWatchdog(generation)
                         }
-                        startWatchdog(generation)
                     }
                 }
+            }
+            if (clearMidTurn) {
+                _midUtteranceTurnActive.value = false
             }
             if (emitListening && gate.isActive(generation) && userActivated) {
                 _voiceState.value = VoiceState.LISTENING
@@ -1650,26 +1710,30 @@ class VoiceViewModel(
         }
 
         override fun onSpeakingStart() {
+            var emitSpeaking = false
             gate.runIfActive(generation) {
                 if (userActivated) {
                     midUtteranceTurnInFlight = false
-                    _midUtteranceTurnActive.value = false
                     lastSessionPlayedTts = true
                     watchdog.onSpeakingActivity(clockMs())
-                    _voiceState.value = VoiceState.SPEAKING
+                    emitSpeaking = true
                 }
+            }
+            if (emitSpeaking && gate.isActive(generation) && userActivated) {
+                _midUtteranceTurnActive.value = false
+                _voiceState.value = VoiceState.SPEAKING
             }
         }
 
         override fun onSpeakingEnd() {
             var shouldStartMic = false
+            var emitListening = false
             gate.runIfActive(generation) {
                 if (!userActivated) return@runIfActive
                 midUtteranceTurnInFlight = false
-                _midUtteranceTurnActive.value = false
                 val now = clockMs()
                 lastTreddyTurnMs = now
-                _voiceState.value = VoiceState.LISTENING
+                emitListening = true
                 watchdog.onSpeakingEnded(now)
                 // Start mic if not already running (deferred from text prompt)
                 if (audioCapture?.let { !isMicActive() } == true) {
@@ -1678,29 +1742,41 @@ class VoiceViewModel(
                 }
                 startWatchdog(generation)
             }
+            if (emitListening && gate.isActive(generation) && userActivated) {
+                _midUtteranceTurnActive.value = false
+                _voiceState.value = VoiceState.LISTENING
+            }
             if (shouldStartMic) startMicCapture(generation)
         }
 
         override fun onInterrupted() {
+            var emitListening = false
             gate.runIfActive(generation) {
                 runCatching { Log.d(TAG, "onInterrupted — flushing player (barge-in)") }
                 midUtteranceTurnInFlight = false
-                _midUtteranceTurnActive.value = false
                 player.flush()
                 if (userActivated) {
-                    _voiceState.value = VoiceState.LISTENING
+                    emitListening = true
                     watchdog.onListeningReady(clockMs())
                     startWatchdog(generation)
                 }
             }
+            if (emitListening && gate.isActive(generation) && userActivated) {
+                _midUtteranceTurnActive.value = false
+                _voiceState.value = VoiceState.LISTENING
+            }
         }
 
         override fun onError(msg: String) {
-            if (gate.isActive(generation)) Log.e(TAG, "Gemini error: $msg")
+            if (gate.isActive(generation)) runCatching { Log.e(TAG, "Gemini error: $msg") }
         }
 
         override fun onTextFallback(text: String, executedCalls: List<String>) {
             if (!gate.isActive(generation) || !userActivated) return
+            onTextFallbackForTest?.let { hook ->
+                hook(text, executedCalls)
+                return
+            }
             val fallbackStopGen = stopFence.current()
             Log.d(TAG, "Text fallback triggered: $text")
             Log.d(TAG, "Already executed by Live: $executedCalls")
@@ -1862,12 +1938,13 @@ class VoiceViewModel(
         }
         val generation = activeSessionGeneration
         var needConnect = false
+        var nextState: VoiceState? = null
         gate.runIfActive(generation) {
             postWakeListening = false
             userActivated = true
             if (geminiClient?.isConnected == true) {
-                Log.d(TAG, "Sending test command: $text")
-                _voiceState.value = VoiceState.PROCESSING
+                runCatching { Log.d(TAG, "Sending test command: $text") }
+                nextState = VoiceState.PROCESSING
                 if (currentStateContext.isNotEmpty()) {
                     geminiClient?.updateStateContext(currentStateContext)
                 }
@@ -1875,17 +1952,22 @@ class VoiceViewModel(
                 watchdog.onPromptSent(clockMs())
                 startWatchdog(generation)
             } else {
-                Log.d(TAG, "Not connected, connecting on demand then sending: $text")
+                runCatching { Log.d(TAG, "Not connected, connecting on demand then sending: $text") }
                 pendingPrompt = text
                 pendingAudioBuffer.clear()
-                _voiceState.value = VoiceState.CONNECTING
+                nextState = VoiceState.CONNECTING
                 needConnect = true
+            }
+        }
+        nextState?.let { next ->
+            if (gate.isActive(generation) && userActivated) {
+                _voiceState.value = next
             }
         }
         if (needConnect) connectBackground()
     }
 
-    private enum class ToggleFollowUp { NONE, EXIT_POST_WAKE, STOP_MIC, CONNECT_AND_START_MIC, CONNECT_PROMPT_ONLY, START_HOT_MIC }
+    private enum class ToggleFollowUp { NONE, EXIT_POST_WAKE, STOP_MIC, CONNECT_AND_START_MIC, CONNECT_PROMPT_ONLY, START_HOT_MIC, EMIT_PROCESSING }
 
     /**
      * Toggle voice session. Connects a fresh Gemini Live WebSocket on demand
@@ -1919,12 +2001,10 @@ class VoiceViewModel(
                     if (prompt != null) {
                         geminiClient?.sendTextPrompt(prompt)
                         pendingPrompt = null
-                        _voiceState.value = VoiceState.PROCESSING
                         watchdog.onPromptSent(now)
                         startWatchdog(generation)
-                        ToggleFollowUp.NONE
+                        ToggleFollowUp.EMIT_PROCESSING
                     } else {
-                        _voiceState.value = VoiceState.LISTENING
                         watchdog.onListeningReady(now)
                         startWatchdog(generation)
                         ToggleFollowUp.START_HOT_MIC
@@ -1958,6 +2038,11 @@ class VoiceViewModel(
     private fun executeToggleFollowUp(followUp: ToggleFollowUp, generation: Long) {
         when (followUp) {
             ToggleFollowUp.NONE -> {}
+            ToggleFollowUp.EMIT_PROCESSING -> {
+                if (gate.isActive(generation) && userActivated) {
+                    _voiceState.value = VoiceState.PROCESSING
+                }
+            }
             ToggleFollowUp.EXIT_POST_WAKE -> {
                 cancelPrewarm()
                 if (!userActivated && !postWakeListening && _voiceState.value == VoiceState.LISTENING) {
@@ -1965,7 +2050,12 @@ class VoiceViewModel(
                 }
             }
             ToggleFollowUp.STOP_MIC -> finishSessionEndedOutsideGate(activeSessionGeneration)
-            ToggleFollowUp.START_HOT_MIC -> startMicCapture(generation)
+            ToggleFollowUp.START_HOT_MIC -> {
+                if (gate.isActive(generation) && userActivated) {
+                    _voiceState.value = VoiceState.LISTENING
+                }
+                startMicCapture(generation)
+            }
             ToggleFollowUp.CONNECT_PROMPT_ONLY -> connectBackground()
             ToggleFollowUp.CONNECT_AND_START_MIC -> {
                 connectBackground()
@@ -2079,9 +2169,16 @@ class VoiceViewModel(
     internal fun claimWakeActivationLocked(initialStopGeneration: Long?, midUtterance: Boolean = false): Boolean {
         if (userActivated) return false
         if (_voiceState.value != VoiceState.IDLE && !postWakeListening) return false
+        // Keep submitPostWakePcm16 accepting chunks across the microsecond window between
+        // clearing postWakeListening and detaching onRawPcmChunk in handoffRawTapToGemini,
+        // so zero 128 ms frames can drop during live-PCM prewarm promotion.
+        if (postWakeListening) {
+            synchronized(prewarmLock) {
+                promotingLivePcmPrewarm = true
+            }
+        }
         postWakeListening = false
         midUtteranceTurnInFlight = midUtterance
-        _midUtteranceTurnActive.value = midUtterance
         userActivated = true
         lastSessionPlayedTts = false
         wakeTriggeredConnecting = true
@@ -2104,6 +2201,8 @@ class VoiceViewModel(
             shouldActivate = claimWakeActivationLocked(initialStopGeneration, midUtterance = midUtterance)
         }
         if (!shouldActivate) return
+        // Emit midUtteranceTurnActive strictly outside gate's monitor to prevent Main.immediate AB/BA deadlock.
+        _midUtteranceTurnActive.value = midUtterance
 
         val escalatedAtMs = clockMs()
         val promoted = takePrewarmSlot()
@@ -2379,14 +2478,18 @@ class VoiceViewModel(
             wakeEscalatedWithUtterance = true
         }
         if (promotedReady) {
+            var emitPromotedProcessing = false
             gate.runIfActive(sessionGeneration) {
                 val flushed = geminiClient?.takeIf { it.isConnected }?.let(::drainPendingAudioLocked) ?: 0
                 if (!usedLivePcmPrewarm && effectiveCleanText == null && isCompletedUtteranceEscalation &&
                     flushed > 0 && _voiceState.value == VoiceState.LISTENING
                 ) {
-                    _voiceState.value = VoiceState.PROCESSING
+                    emitPromotedProcessing = true
                     watchdog.onPromptSent(clockMs())
                 }
+            }
+            if (emitPromotedProcessing && gate.isActive(sessionGeneration) && userActivated) {
+                _voiceState.value = VoiceState.PROCESSING
             }
         }
         if (!gate.isActive(sessionGeneration)) {
@@ -2405,6 +2508,13 @@ class VoiceViewModel(
             startMicCapture(sessionGeneration)
         }
         if (promoted != null && !fallbackToColdConnect && promotedLiveCallbacks != null) {
+            // If a pre-promotion stop_treadmill / pause_program arrived while sandboxed, trip
+            // StopFence BEFORE replaying buffered TextFallback or unblocking earlier motion calls
+            // so earlier set_speed/set_incline cannot race ahead of stop.
+            if (promoted.client.consumeDeferredPrePromotionStop()) {
+                speculativeWorkoutCache.cancelAll()
+                stopFence.trip()
+            }
             // Replay queued pre-promotion callbacks FIFO strictly outside gate/prewarmLock,
             // then unblock any suspended early toolCall under sessionGeneration.
             replayBufferedPrewarmCallbacks(promoted, promotedLiveCallbacks)
@@ -2454,12 +2564,17 @@ class VoiceViewModel(
     }
 
     fun interrupt() {
-        gate.runIfActive(activeSessionGeneration) {
-            Log.d(TAG, "interrupt() called — flushing player")
+        val generation = activeSessionGeneration
+        var interrupted = false
+        gate.runIfActive(generation) {
+            runCatching { Log.d(TAG, "interrupt() called — flushing player") }
             audioPlayer?.flush()
-            _voiceState.value = VoiceState.LISTENING
             watchdog.onListeningReady(clockMs())
-            startWatchdog(activeSessionGeneration)
+            startWatchdog(generation)
+            interrupted = true
+        }
+        if (interrupted && gate.isActive(generation) && userActivated) {
+            _voiceState.value = VoiceState.LISTENING
         }
     }
 
@@ -2575,13 +2690,11 @@ class VoiceViewModel(
     private fun teardownStateLocked() {
         postWakeListening = false
         midUtteranceTurnInFlight = false
-        _midUtteranceTurnActive.value = false
         promotingLivePcmPrewarm = false
         keepRunningMicForNextConnect = false
         wakeTriggeredConnecting = false
         wakeEscalatedWithUtterance = false
         isToolCallActive = false
-        _toolCallActive.value = false
         pendingInitialStopEpoch = null
         pendingEscalatedText = null
         activeLatencyTrace = null
@@ -2617,6 +2730,8 @@ class VoiceViewModel(
     @Volatile
     internal var onVoiceLatencyLoggedForTest: ((String) -> Unit)? = null
     @Volatile
+    internal var onTextFallbackForTest: ((String, List<String>) -> Unit)? = null
+    @Volatile
     internal var prewarmToolPromotionTimeoutMsForTest: Long = PREWARM_TOOL_PROMOTION_TIMEOUT_MS
 
     internal fun setServerConnectedForTest(connected: Boolean) {
@@ -2631,6 +2746,20 @@ class VoiceViewModel(
         prewarmUtteranceBuffer.size()
     }
 
+    internal fun evaluateWatchdogForTest(
+        nowMs: Long,
+        micSpeaking: Boolean = false,
+        micLastSpeechMs: Long = 0L,
+        micSilenceStartMs: Long = 0L,
+    ): WatchdogAction = watchdog.evaluate(
+        nowMs = nowMs,
+        isConnecting = _voiceState.value == VoiceState.CONNECTING,
+        isSpeakingOut = _voiceState.value == VoiceState.SPEAKING || isGeminiAudioPlaying,
+        micSpeaking = micSpeaking,
+        micLastSpeechMs = micLastSpeechMs,
+        micSilenceStartMs = micSilenceStartMs,
+    )
+
     /** Internal JVM test seam: activates a Live session directly and returns its callbacks for deterministic state-machine tests. */
     internal fun activateLiveCallbacksForTest(
         initialState: VoiceState = VoiceState.LISTENING,
@@ -2644,21 +2773,25 @@ class VoiceViewModel(
         deferredMicStarterForTest = onDeferredMicStart
         gate.runIfActive(gen) {
             postWakeListening = false
+            midUtteranceTurnInFlight = false
             userActivated = true
             micActive = micAlreadyActive
             isToolCallActive = false
-            _toolCallActive.value = false
-            _voiceState.value = initialState
         }
+        _midUtteranceTurnActive.value = false
+        _toolCallActive.value = false
+        _voiceState.value = initialState
         return backgroundCallbacks(player, gen)
     }
 
     /** Full teardown called outside [gate]'s monitor (e.g. voice disable / server disconnect). */
     private fun teardownConnection() {
-        Log.d(TAG, "teardownConnection()")
+        runCatching { Log.d(TAG, "teardownConnection()") }
         teardownStateLocked()
         detachLiveFastCommandTap()
         stopMicCapture()
+        _midUtteranceTurnActive.value = false
+        _toolCallActive.value = false
         _voiceState.value = VoiceState.IDLE
         if (!voiceInputEnabled) {
             synchronized(audioLock) {
@@ -2677,6 +2810,8 @@ class VoiceViewModel(
         detachLiveFastCommandTap()
         stopMicCapture()
         if (activeSessionGeneration == endedGeneration && !userActivated) {
+            _midUtteranceTurnActive.value = false
+            _toolCallActive.value = false
             _voiceState.value = VoiceState.IDLE
         }
     }

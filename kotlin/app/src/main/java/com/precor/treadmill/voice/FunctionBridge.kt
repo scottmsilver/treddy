@@ -41,11 +41,15 @@ class FunctionBridge(
 
         /** Voice tools that change speed or incline: the motion lane (TreadmillApi.MOTION_LANE). */
         internal val MOTION_TOOLS = setOf("set_speed", "set_incline")
+
+        internal const val SESSION_INACTIVE_RESPONSE = "Voice session is no longer active"
     }
 
     data class FunctionResult(
         val name: String,
         val response: String,
+        val cancelled: Boolean = false,
+        val promotionAborted: Boolean = false,
     )
 
     private sealed interface RemoteOutcome {
@@ -53,22 +57,38 @@ class FunctionBridge(
         object FallbackToDirect : RemoteOutcome
     }
 
+    suspend fun awaitPromotionGate(): Boolean = awaitPromotion?.invoke() ?: true
+
     suspend fun execute(
         name: String,
         args: Map<String, JsonElement>,
         context: String? = null,
+        isCallCancelled: () -> Boolean = { false },
     ): FunctionResult {
         val startStopGen = stopGenerationProvider()
+        if (isCallCancelled()) {
+            return FunctionResult(name = name, response = "Tool call cancelled", cancelled = true)
+        }
         if (awaitPromotion != null) {
             val promoted = awaitPromotion.invoke()
             if (!promoted) {
-                return FunctionResult(name = name, response = "Voice session is no longer active")
+                return FunctionResult(
+                    name = name,
+                    response = SESSION_INACTIVE_RESPONSE,
+                    promotionAborted = true,
+                )
+            }
+            if (isCallCancelled()) {
+                return FunctionResult(name = name, response = "Tool call cancelled", cancelled = true)
+            }
+            if (name !in STOP_TOOLS && name != "close_mic" && stopGenerationProvider() != startStopGen) {
+                return FunctionResult(name = name, response = TreadmillToolExecutor.STALE_STOP_REFUSAL)
             }
         }
         if (preferDirect && directExecutor != null) {
             return executeDirect(name, args, directExecutor, startStopGen)
         }
-        return when (val remote = executeRemote(name, args, context)) {
+        return when (val remote = executeRemote(name, args, context, startStopGen)) {
             is RemoteOutcome.Done -> remote.result
             RemoteOutcome.FallbackToDirect -> {
                 val executor = directExecutor
@@ -87,7 +107,7 @@ class FunctionBridge(
         var authorized = false
         authorizeAndStart { authorized = true }
         if (!authorized) {
-            return FunctionResult(name = name, response = "Voice session is no longer active")
+            return FunctionResult(name = name, response = SESSION_INACTIVE_RESPONSE)
         }
         return FunctionResult(
             name = name,
@@ -99,8 +119,14 @@ class FunctionBridge(
         name: String,
         args: Map<String, JsonElement>,
         context: String?,
+        startStopGen: Long,
     ): RemoteOutcome = suspendCancellableCoroutine { continuation ->
+        var staleRefused = false
         val started = authorizeAndStart {
+            if (name !in STOP_TOOLS && name != "close_mic" && stopGenerationProvider() != startStopGen) {
+                staleRefused = true
+                return@authorizeAndStart
+            }
             val request = ToolCallRequest(name, args, context)
             val call = when (name) {
                 in STOP_TOOLS -> api.execStopToolCall(request)
@@ -146,10 +172,16 @@ class FunctionBridge(
                 }
             })
         }
-        if (!started && continuation.isActive) {
+        if (staleRefused && continuation.isActive) {
             continuation.resume(
                 RemoteOutcome.Done(
-                    FunctionResult(name = name, response = "Voice session is no longer active"),
+                    FunctionResult(name = name, response = TreadmillToolExecutor.STALE_STOP_REFUSAL),
+                ),
+            )
+        } else if (!started && continuation.isActive) {
+            continuation.resume(
+                RemoteOutcome.Done(
+                    FunctionResult(name = name, response = SESSION_INACTIVE_RESPONSE),
                 ),
             )
         }

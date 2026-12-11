@@ -2,8 +2,10 @@ package com.precor.treadmill.voice
 
 import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
+import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.data.remote.models.StatusMessage
+import com.precor.treadmill.data.remote.models.ToolCallResponse
 import com.precor.treadmill.ui.viewmodel.VoiceState
 import com.precor.treadmill.ui.viewmodel.VoiceViewModel
 import com.precor.treadmill.voice.system1.StreamingSttEngine
@@ -16,10 +18,14 @@ import com.precor.treadmill.voice.system1.System1UtteranceEngine
 import com.precor.treadmill.voice.system1.System1VocabConfig
 import com.precor.treadmill.voice.system1.VadEndpointTracker
 import com.precor.treadmill.voice.system1.VadEvent
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -369,19 +375,27 @@ class PrewarmLiveAudioStreamTest {
             harness.completeHandshake()
             awaitCondition { harness.audioFrames().size == 2 }
 
-            // Early toolCalls + early audio arrive before promotion
+            // Standalone pause_program FIRST to directly exercise canTripStopFence=false before promotion,
+            // plus close_mic and same-frame stop+motion sibling (all must produce ZERO pre-promotion wire frames).
             harness.sendServerMessage(
-                """{"toolCall":{"functionCalls":[{"id":"cancel-1","name":"set_speed","args":{"mph":8.0}},{"id":"cancel-2","name":"pause_program","args":{}}]}}""",
+                """{"toolCall":{"functionCalls":[{"id":"cancel-pause","name":"pause_program","args":{}}]}}""",
+            )
+            harness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"cancel-close","name":"close_mic","args":{}}]}}""",
+            )
+            harness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"cancel-stop","name":"stop_treadmill","args":{}},{"id":"cancel-sib","name":"set_speed","args":{"mph":8.0}}]}}""",
             )
             harness.sendServerMessage(
                 """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"DROPPED_AUD_1"}}]}}}""",
             )
             Thread.sleep(150L)
 
-            // Verify shared StopFence was NOT tripped by unpromoted pause_program
+            // Verify shared StopFence was NOT tripped and ZERO wire toolResponses leaked before promotion
             assertEquals("Unpromoted prewarm slot must NEVER trip shared StopFence", initialStopGen, fence.current())
             assertTrue("No API calls before cancel", apiCalls.isEmpty())
             assertTrue("No audio playback before cancel", playedAudio.isEmpty())
+            assertTrue("No wire toolResponse frames may leak before promotion", harness.toolResponseFrames().isEmpty())
 
             // Cancel prewarm (simulating System 1 local command / dismiss / timeout)
             vm.exitPostWakeListening()
@@ -993,6 +1007,366 @@ class PrewarmLiveAudioStreamTest {
             awaitCondition { !vm.midUtteranceTurnActive.value }
             assertEquals(VoiceState.LISTENING, vm.voiceState.value)
             assertTrue("onTurnCompleteWithoutSpeech must re-enable isLiveListeningForFastCommands", vm.isLiveListeningForFastCommands)
+            vm.dismissVoiceSession()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `toolCallCancellation suppresses suspended pre-promotion motion call with zero execution and zero toolResponse`() {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val apiCalls = CopyOnWriteArrayList<String>()
+            val fakeApi = Proxy.newProxyInstance(
+                TreadmillApi::class.java.classLoader,
+                arrayOf(TreadmillApi::class.java),
+            ) { _, method, _ ->
+                apiCalls.add(method.name)
+                StatusMessage(proxy = false, emulate = true, emuSpeed = 60, emuSpeedMph = 6.0, emuIncline = 0.0, treadmillConnected = true)
+            } as TreadmillApi
+
+            val harness = FakeWebSocketHarness()
+            val vm = VoiceViewModel(
+                api = fakeApi,
+                okHttpClient = OkHttpClient(),
+                clockMs = { 1_000L },
+                scopeOverride = scope,
+            ).apply {
+                disableWatchdogForTest = true
+                webSocketFactoryForTest = harness.factory
+                localApiKeyOverrideForTest = "AIzaSyTestCancelToolId1234567"
+                micStarterForTest = { true }
+                onEnqueuedAudioChunkForTest = {}
+                setCachedReusableConfigForTest(reusableOffboardConfig())
+                setVoiceInputEnabled(true)
+            }
+
+            assertTrue(vm.enterPostWakeListening())
+            vm.seedPostWakePrewarmAudio(listOf(pcmChunk(71)))
+            vm.prewarmSystem2()
+            harness.completeHandshake()
+            awaitCondition { harness.audioFrames().size == 1 }
+
+            // Early motion call suspends in awaitPromotion; Gemini then cancels it BEFORE promotion
+            harness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"cancel-me-1","name":"set_speed","args":{"mph":6.0}}]}}""",
+            )
+            Thread.sleep(80L)
+            harness.sendServerMessage("""{"toolCallCancellation":{"ids":["cancel-me-1"]}}""")
+            Thread.sleep(60L)
+
+            // Promote! Cancelled call MUST NOT execute and MUST NOT emit a toolResponse frame!
+            vm.activateAfterWakeWord(vadEndMs = 320L)
+            Thread.sleep(200L)
+            assertTrue("Cancelled pre-promotion motion call must NEVER execute", apiCalls.isEmpty())
+            assertTrue("Cancelled pre-promotion motion call must NEVER emit toolResponse", harness.toolResponseFrames().isEmpty())
+
+            vm.dismissVoiceSession()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `StopFence during awaitPromotion blocks both direct and remote motion calls, cross-frame stop wins, and stale TextFallback drops`() = runBlocking {
+        // 1. FunctionBridge remote (preferDirect=false) & direct (preferDirect=true) re-check StopFence after awaitPromotion
+        val fence = StopFence()
+        val remoteInvoked = AtomicInteger(0)
+        val directInvoked = AtomicInteger(0)
+        val fakeApi = Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "execMotionToolCall", "execToolCall", "execStopToolCall" -> {
+                    remoteInvoked.incrementAndGet()
+                    error("Remote API must not be invoked when StopFence tripped during awaitPromotion")
+                }
+                "setSpeed" -> {
+                    directInvoked.incrementAndGet()
+                    error("Direct API must not be invoked when StopFence tripped during awaitPromotion")
+                }
+                else -> error("Unexpected API call: ${method.name}")
+            }
+        } as TreadmillApi
+
+        val remoteGate = CompletableDeferred<Boolean>()
+        val remoteBridge = FunctionBridge(
+            api = fakeApi,
+            directExecutor = null,
+            preferDirect = false,
+            stopGenerationProvider = { fence.current() },
+            awaitPromotion = { remoteGate.await() },
+        )
+        val remoteDeferred = async(Dispatchers.Default) {
+            remoteBridge.execute("set_speed", mapOf("mph" to JsonPrimitive(6.0)))
+        }
+        Thread.sleep(50L)
+        fence.trip()
+        remoteGate.complete(true)
+        val remoteRes = remoteDeferred.await()
+        assertEquals(TreadmillToolExecutor.STALE_STOP_REFUSAL, remoteRes.response)
+        assertEquals("Remote /api/tool motion call must be refused after StopFence trip during awaitPromotion", 0, remoteInvoked.get())
+
+        val directGate = CompletableDeferred<Boolean>()
+        val directBridge = FunctionBridge(
+            api = fakeApi,
+            directExecutor = TreadmillToolExecutor(api = fakeApi),
+            preferDirect = true,
+            stopGenerationProvider = { fence.current() },
+            awaitPromotion = { directGate.await() },
+        )
+        val directDeferred = async(Dispatchers.Default) {
+            directBridge.execute("set_speed", mapOf("mph" to JsonPrimitive(6.0)))
+        }
+        Thread.sleep(50L)
+        fence.trip()
+        directGate.complete(true)
+        val directRes = directDeferred.await()
+        assertEquals(TreadmillToolExecutor.STALE_STOP_REFUSAL, directRes.response)
+        assertEquals("Direct motion call must be refused after StopFence trip during awaitPromotion", 0, directInvoked.get())
+
+        // 2. Cross-frame pre-promotion set_speed (frame 1) + stop_treadmill (frame 2) + stale buffered TextFallback:
+        //    On promotion, deferred pre-promotion stop trips StopFence FIRST so set_speed is refused as stale,
+        //    stop_treadmill executes cleanly, and stale buffered TextFallback is dropped!
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val executedApi = CopyOnWriteArrayList<String>()
+            val vmApi = Proxy.newProxyInstance(
+                TreadmillApi::class.java.classLoader,
+                arrayOf(TreadmillApi::class.java),
+            ) { _, method, _ ->
+                executedApi.add(method.name)
+                StatusMessage(proxy = false, emulate = true, emuSpeed = 0, emuSpeedMph = 0.0, emuIncline = 0.0, treadmillConnected = true)
+            } as TreadmillApi
+
+            val vmFence = StopFence()
+            val initialEpoch = vmFence.current()
+            val harness = FakeWebSocketHarness()
+            val replayedFallbacks = CopyOnWriteArrayList<String>()
+            val vm = VoiceViewModel(
+                api = vmApi,
+                okHttpClient = OkHttpClient(),
+                stopFence = vmFence,
+                clockMs = { 1_000L },
+                scopeOverride = scope,
+            ).apply {
+                disableWatchdogForTest = true
+                webSocketFactoryForTest = harness.factory
+                localApiKeyOverrideForTest = "AIzaSyTestCrossFrameStop12345"
+                micStarterForTest = { true }
+                onEnqueuedAudioChunkForTest = {}
+                onTextFallbackForTest = { text, _ -> replayedFallbacks.add(text) }
+                setCachedReusableConfigForTest(reusableOffboardConfig())
+                setVoiceInputEnabled(true)
+            }
+
+            assertTrue(vm.enterPostWakeListening())
+            vm.seedPostWakePrewarmAudio(listOf(pcmChunk(75)))
+            vm.prewarmSystem2()
+            harness.completeHandshake()
+            awaitCondition { harness.audioFrames().size == 1 }
+
+            // Frame 1: pre-promotion set_speed(8.0) suspends; also emit a pre-stop action narration TextFallback
+            harness.sendServerMessage(
+                """{"serverContent":{"outputTranscription":{"text":"Setting speed to 8 miles per hour"},"turnComplete":true}}""",
+            )
+            harness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"motion-1","name":"set_speed","args":{"mph":8.0}}]}}""",
+            )
+            Thread.sleep(60L)
+            // Frame 2: pre-promotion stop_treadmill arrives while sandboxed (must NOT trip StopFence yet)
+            harness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"stop-2","name":"stop_treadmill","args":{}}]}}""",
+            )
+            Thread.sleep(80L)
+            assertEquals("Pre-promotion stop must NOT trip shared StopFence before promotion", initialEpoch, vmFence.current())
+            assertTrue(executedApi.isEmpty())
+
+            // Promote! Deferred stop trips StopFence BEFORE replay & promotionGeneration completion!
+            vm.activateAfterWakeWord(vadEndMs = 320L)
+            awaitCondition { executedApi.contains("emergencyStop") || executedApi.contains("stopProgram") || harness.toolResponseFrames().size >= 2 }
+            Thread.sleep(150L)
+
+            assertFalse("Earlier motion call set_speed must NEVER execute after cross-frame stop", executedApi.contains("setSpeed"))
+            assertTrue("Stale pre-stop TextFallback must be dropped on replay", replayedFallbacks.isEmpty())
+            assertTrue(
+                "set_speed must receive stale-stop refusal",
+                harness.toolResponseFrames().any { it.contains("motion-1") && it.contains(TreadmillToolExecutor.STALE_STOP_REFUSAL) },
+            )
+            vm.dismissVoiceSession()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `timed-out early generate_workout blocks subsequent start_workout in both same-frame and next-frame batches`() {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val apiCalls = CopyOnWriteArrayList<String>()
+            val fakeApi = Proxy.newProxyInstance(
+                TreadmillApi::class.java.classLoader,
+                arrayOf(TreadmillApi::class.java),
+            ) { _, method, _ ->
+                apiCalls.add(method.name)
+                StatusMessage(proxy = false, emulate = true, emuSpeed = 0, emuSpeedMph = 0.0, emuIncline = 0.0, treadmillConnected = true)
+            } as TreadmillApi
+
+            val harness = FakeWebSocketHarness()
+            val vm = VoiceViewModel(
+                api = fakeApi,
+                okHttpClient = OkHttpClient(),
+                clockMs = { 1_000L },
+                scopeOverride = scope,
+            ).apply {
+                disableWatchdogForTest = true
+                webSocketFactoryForTest = harness.factory
+                localApiKeyOverrideForTest = "AIzaSyTestGenWorkoutTimeout12"
+                micStarterForTest = { true }
+                onEnqueuedAudioChunkForTest = {}
+                prewarmToolPromotionTimeoutMsForTest = 100L
+                setCachedReusableConfigForTest(reusableOffboardConfig())
+                setVoiceInputEnabled(true)
+            }
+
+            assertTrue(vm.enterPostWakeListening())
+            vm.seedPostWakePrewarmAudio(listOf(pcmChunk(81)))
+            vm.prewarmSystem2()
+            harness.completeHandshake()
+            awaitCondition { harness.audioFrames().size == 1 }
+
+            // Frame 1: generate_workout + start_workout in same batch; let generate_workout time out (100 ms)
+            harness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"gen-1","name":"generate_workout","args":{"description":"20 min hill"}},{"id":"start-1","name":"start_workout","args":{}}]}}""",
+            )
+            awaitCondition(timeoutMs = 2_000L) {
+                harness.toolResponseFrames().any { it.contains("gen-1") && it.contains("Voice session is no longer active") }
+            }
+            // Now promote AND send a second-frame start_workout -> MUST be refused because preceding generate_workout failed!
+            vm.activateAfterWakeWord(vadEndMs = 320L)
+            harness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"start-2","name":"start_workout","args":{}}]}}""",
+            )
+            awaitCondition(timeoutMs = 2_000L) {
+                harness.toolResponseFrames().any { it.contains("start-2") && it.contains("Refused: preceding generate_workout failed") }
+            }
+            assertFalse("startProgram must NEVER run after timed-out generate_workout", apiCalls.contains("startProgram"))
+            assertFalse("Same-batch start-1 must have been aborted without running", harness.toolResponseFrames().any { it.contains("start-1") })
+            vm.dismissVoiceSession()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `option C silent turn resets watchdog, polite wrapper counts stripped tokens, overflow preserves SpeakingStart, and promotion boundary drops zero chunks`() {
+        // 1. Polite wrapper token count uses stripped.size so "could you set speed to four point five" (8 total, 6 stripped) stays local at 900 ms
+        assertFalse(
+            "Polite-wrapped 6-token direct command must NOT promote prematurely at 900 ms",
+            System1UtteranceEngine.shouldPromoteDualTrackMidUtterance(
+                partial = "could you set speed to four point five",
+                speechElapsedMs = 900L,
+                postWakeWord = true,
+            ),
+        )
+        assertTrue(
+            "7+ stripped direct tokens at >= 900 ms promotes",
+            System1UtteranceEngine.shouldPromoteDualTrackMidUtterance(
+                partial = "could you set speed to four point five please now",
+                speechElapsedMs = 900L,
+                postWakeWord = true,
+            ),
+        )
+
+        // 2. Option C silent turn while LISTENING resets watchdog sawSpeechInTurn (zero false 10s TIMEOUT_TOAST!)
+        //    AND live chunk submitted after claimWakeActivationLocked (before handoff) is NEVER dropped!
+        //    AND 512-event pre-promotion overflow evicts oldest AudioChunk while preserving SpeakingStart!
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val fakeClock = AtomicLong(1_000L)
+            val fakeApi = Proxy.newProxyInstance(
+                TreadmillApi::class.java.classLoader,
+                arrayOf(TreadmillApi::class.java),
+            ) { _, method, _ -> error("Unexpected API call: ${method.name}") } as TreadmillApi
+
+            val harness = FakeWebSocketHarness()
+            val playedAudio = CopyOnWriteArrayList<String>()
+            val vm = VoiceViewModel(
+                api = fakeApi,
+                okHttpClient = OkHttpClient(),
+                clockMs = { fakeClock.get() },
+                scopeOverride = scope,
+            ).apply {
+                disableWatchdogForTest = true // poll coroutine off, evaluateWatchdogForTest checks real VoiceSessionWatchdog directly!
+                webSocketFactoryForTest = harness.factory
+                localApiKeyOverrideForTest = "AIzaSyTestWatchdogAndOverflow1"
+                micStarterForTest = { true }
+                onEnqueuedAudioChunkForTest = { playedAudio.add(it) }
+                setCachedReusableConfigForTest(reusableOffboardConfig())
+                setVoiceInputEnabled(true)
+            }
+
+            // (a) Option C silent turn with real watchdog evaluation
+            assertTrue(vm.enterPostWakeListening())
+            vm.seedPostWakePrewarmAudio(listOf(pcmChunk(91)))
+            vm.prewarmSystem2()
+            harness.completeHandshake()
+            awaitCondition { harness.audioFrames().size == 1 }
+            fakeClock.set(2_000L)
+            vm.activateAfterWakeWord(midUtterance = true)
+            assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+
+            // Silent turnComplete arrives while still LISTENING -> clears sawSpeechInTurn via onSilentTurnIgnored!
+            fakeClock.set(2_500L)
+            harness.sendServerMessage("""{"serverContent":{"turnComplete":true}}""")
+            awaitCondition { !vm.midUtteranceTurnActive.value }
+            // At t=12_600 (10.1s after silent turn), watchdog must NOT fire TIMEOUT_TOAST!
+            val actionAt10s = vm.evaluateWatchdogForTest(nowMs = 12_600L)
+            assertTrue(
+                "Silent mid-utterance turn must NEVER trigger TIMEOUT_TOAST (was $actionAt10s)",
+                actionAt10s != WatchdogAction.TIMEOUT_TOAST,
+            )
+            vm.dismissVoiceSession()
+
+            // (b) Live chunk submitted between claimWakeActivationLocked and handoff is preserved (zero drop!)
+            assertTrue(vm.enterPostWakeListening())
+            assertTrue(vm.claimWakeActivationLocked(initialStopGeneration = null, midUtterance = true))
+            vm.submitPostWakePcm16(pcmChunk(92))
+            assertEquals(
+                "Chunk arriving between claimWakeActivationLocked and handoff must NOT be dropped",
+                1,
+                vm.prewarmUtteranceBufferSizeForTest(),
+            )
+            vm.dismissVoiceSession()
+
+            // (c) 512-event pre-promotion overflow preserves SpeakingStart (evicts oldest AudioChunk first)
+            val overflowHarness = FakeWebSocketHarness()
+            vm.webSocketFactoryForTest = overflowHarness.factory
+            playedAudio.clear()
+            assertTrue(vm.enterPostWakeListening())
+            vm.seedPostWakePrewarmAudio(listOf(pcmChunk(93)))
+            vm.prewarmSystem2()
+            overflowHarness.completeHandshake()
+            awaitCondition { overflowHarness.audioFrames().size == 1 }
+
+            // Send 520 audio chunks before promotion (first triggers onSpeakingStart + AudioChunk("OVF_0"))
+            for (i in 0 until 520) {
+                overflowHarness.sendServerMessage(
+                    """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"OVF_$i"}}]}}}""",
+                )
+            }
+            // Wait for IO dispatcher to ingest all 520 messages
+            Thread.sleep(250L)
+            assertTrue("Must remain strictly sandboxed before promotion", playedAudio.isEmpty())
+            vm.activateAfterWakeWord(vadEndMs = 320L)
+            assertEquals(
+                "SpeakingStart must survive 512-event overflow so promoted UI enters SPEAKING",
+                VoiceState.SPEAKING,
+                vm.voiceState.value,
+            )
+            assertTrue("Most recent audio chunk OVF_519 must be replayed", playedAudio.contains("OVF_519"))
             vm.dismissVoiceSession()
         } finally {
             scope.cancel()

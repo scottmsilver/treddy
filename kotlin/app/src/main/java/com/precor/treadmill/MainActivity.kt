@@ -796,16 +796,16 @@ class MainActivity : ComponentActivity() {
                 return
             }
             localVoiceFeedback?.playAckEarcon()
-            // Atomically drain trailing pre-roll, seed prewarmUtteranceBuffer, and enable
-            // live post-wake PCM forwarding with zero dropped or duplicated 128 ms chunks.
-            val trailingPreRoll = synchronized(postWakeFeedLock) {
+            // Atomically drain trailing pre-roll, seed prewarmUtteranceBuffer, start System 1
+            // post-wake capture, and enable live post-wake PCM forwarding with zero dropped or
+            // duplicated 128 ms chunks across either ready-socket or cold-fallback paths.
+            synchronized(postWakeFeedLock) {
                 val drained = drainTrailingForWake()
                 voiceViewModel.seedPostWakePrewarmAudio(drained)
+                activeSys1.beginPostWakeCapture(drained)
                 postWakePrewarmFeedActive = true
-                drained
             }
             syncSystem1RuntimeContext()
-            activeSys1.beginPostWakeCapture(trailingPreRoll)
             return
         }
 

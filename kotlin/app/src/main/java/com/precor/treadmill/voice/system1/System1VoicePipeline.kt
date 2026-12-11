@@ -209,7 +209,7 @@ internal class System1UtteranceEngine(
             val isHowAm = stripped.size >= 2 && stripped[0] == "how" && stripped[1] == "am"
             val directLike = stripped.isNotEmpty() && !isHowAm && isDirectSystem1Prefix(stripped.joinToString(" "))
             return if (directLike) {
-                (speechElapsedMs >= DUAL_TRACK_TOKEN_PROMOTE_MIN_MS && tokens.size >= DUAL_TRACK_DIRECT_PROMOTE_TOKENS) ||
+                (speechElapsedMs >= DUAL_TRACK_TOKEN_PROMOTE_MIN_MS && stripped.size >= DUAL_TRACK_DIRECT_PROMOTE_TOKENS) ||
                     speechElapsedMs >= DUAL_TRACK_DIRECT_PREFIX_PROMOTE_MS
             } else {
                 (speechElapsedMs >= DUAL_TRACK_TOKEN_PROMOTE_MIN_MS && tokens.size >= DUAL_TRACK_PROMOTE_TOKENS) ||

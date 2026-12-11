@@ -2,6 +2,7 @@ package com.precor.treadmill.ui.viewmodel
 
 /** Serializes voice enablement changes with the final microphone boundary. */
 internal class VoiceActivationGate {
+    @Volatile
     private var enabled = false
     private var generation = 0L
 
@@ -13,7 +14,6 @@ internal class VoiceActivationGate {
         return true
     }
 
-    @Synchronized
     fun isEnabled(): Boolean = enabled
 
     @Synchronized

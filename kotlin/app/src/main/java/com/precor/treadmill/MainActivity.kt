@@ -40,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -642,15 +643,20 @@ class MainActivity : ComponentActivity() {
             lastObservedPostWake = voiceViewModel.isPostWakeListening
             toolCallObserverJob?.cancel()
             toolCallObserverJob = lifecycleScope.launch {
-                voiceViewModel.toolCallActive.collect { activeTool ->
-                    if (activeTool) {
-                        disableLiveFastCommandTap()
-                        system1Pipeline?.setActive(false)
-                        system1Pipeline?.reset()
-                    } else if (voiceViewModel.isLiveListeningForFastCommands) {
-                        scheduleLiveFastCommandTap(fromSpeaking = false)
+                combine(
+                    voiceViewModel.toolCallActive,
+                    voiceViewModel.midUtteranceTurnActive,
+                ) { tool, mid -> tool || mid }
+                    .distinctUntilChanged()
+                    .collect { suppressFast ->
+                        if (suppressFast) {
+                            disableLiveFastCommandTap()
+                            system1Pipeline?.setActive(false)
+                            system1Pipeline?.reset()
+                        } else if (voiceViewModel.isLiveListeningForFastCommands) {
+                            scheduleLiveFastCommandTap(fromSpeaking = false)
+                        }
                     }
-                }
             }
             wakeWordStateJob = lifecycleScope.launch {
                 voiceViewModel.voiceState.collect { state ->
@@ -1039,11 +1045,13 @@ class MainActivity : ComponentActivity() {
                                     transcript = it,
                                     reason = decision.reason,
                                     truncated = result.truncatedByMaxLength,
+                                    midUtterance = result.midUtteranceEscalation,
                                 )
                             }
                             Log.i(
                                 TAG,
-                                "SYS1_ESCALATE reason=${decision.reason} mode=${if (fastText != null) "text" else "pcm"} chunks=${result.utterancePcmChunks.size}",
+                                "SYS1_ESCALATE reason=${decision.reason} mode=${if (fastText != null) "text" else "pcm"} " +
+                                    "midUtterance=${result.midUtteranceEscalation} chunks=${result.utterancePcmChunks.size}",
                             )
                             lastObservedPostWake = false
                             wakeWordListening = false
@@ -1058,6 +1066,7 @@ class MainActivity : ComponentActivity() {
                                 initialStopGeneration = result.stopGeneration,
                                 escalatedText = fastText,
                                 vadEndMs = result.vadEndMs,
+                                midUtterance = result.midUtteranceEscalation,
                                 drainPreRollBase64 = {
                                     val trailingFilter = VoiceAudioFilter()
                                     val trailingSinceEndpoint = preRollBuffer.drainSince(endedAtMs).map { pcm ->

@@ -27,6 +27,7 @@ data class System1PipelineResult(
     val vadEndMs: Long = 0L,
     val truncatedByMaxLength: Boolean = false,
     val recoveredByOneShot: Boolean = false,
+    val midUtteranceEscalation: Boolean = false,
 )
 
 /**
@@ -48,6 +49,7 @@ internal class System1UtteranceEngine(
     private val vadProcessWithMode: ((ByteArray, Int, Boolean) -> List<VadEvent>)? = null,
     private val onPrewarmSystem2: () -> Unit = {},
     private val isOneShotCancelled: () -> Boolean = { false },
+    private val vadSilentFramesProvider: () -> Int = { 0 },
 ) {
     companion object {
         /**
@@ -68,6 +70,20 @@ internal class System1UtteranceEngine(
         const val MOVING_BELT_BLANK_PREWARM_MS = 380L
         /** Quiet-room blank-STT post-wake speech threshold (ms) to prewarm System 2 early. */
         const val QUIET_BLANK_PREWARM_MS = 900L
+        /** Universal dual-track prewarm onset (ms of active post-wake speech). */
+        const val DUAL_TRACK_PREWARM_SPEECH_MS = 256L
+        /** Minimum active post-wake speech elapsed (ms) before token-count mid-utterance promotion. */
+        const val DUAL_TRACK_TOKEN_PROMOTE_MIN_MS = 900L
+        /** Elapsed speech (ms) to promote non-direct or blank-STT post-wake speech mid-utterance. */
+        const val DUAL_TRACK_SPEECH_PROMOTE_MS = 1_250L
+        /** Elapsed speech (ms) to promote direct-prefix post-wake speech mid-utterance. */
+        const val DUAL_TRACK_DIRECT_PREFIX_PROMOTE_MS = 1_550L
+        /** Partial token threshold (at >= 900 ms) to promote non-direct post-wake speech mid-utterance. */
+        const val DUAL_TRACK_PROMOTE_TOKENS = 5
+        /** Partial token threshold (at >= 900 ms) to promote direct-prefix post-wake speech mid-utterance. */
+        const val DUAL_TRACK_DIRECT_PROMOTE_TOKENS = 7
+        /** Trailing-silence guard (3 x 32 ms = 96 ms): let SPEECH_END finish System 1 in <= 224 ms. */
+        const val DUAL_TRACK_TRAILING_SILENCE_GUARD_FRAMES = 3
         /** 4 x 128 ms = 512 ms pre-roll so Zipformer-20M never clips opening syllables. */
         internal const val ONSET_PAD_CHUNKS = 4
         private const val MAX_UTTERANCE_CHUNKS = PreRollAudioBuffer.DEFAULT_MAX_CHUNKS
@@ -135,6 +151,10 @@ internal class System1UtteranceEngine(
         /**
          * Decides whether to emit a lightweight speculative `PrewarmSystem2` WS connect signal
          * while the user is still speaking during a post-wake capture window.
+         *
+         * Option C (Dual-Track Race): prewarms immediately on clear non-direct >= 2-word partials
+         * (`"how am"`, `"build me"`, etc.) and universally once active post-wake speech reaches
+         * [DUAL_TRACK_PREWARM_SPEECH_MS] (256 ms), never prewarming in hands-free mode.
          */
         internal fun shouldTriggerPrewarm(
             partial: String,
@@ -144,37 +164,73 @@ internal class System1UtteranceEngine(
         ): Boolean {
             if (!postWakeWord) return false
             val tokens = System1Tokenizer.tokenize(partial)
+            if (tokens.size >= 2 && ((tokens[0] == "how" && tokens[1] == "am") || !isDirectSystem1Prefix(partial))) {
+                return true
+            }
+            return speechElapsedMs >= DUAL_TRACK_PREWARM_SPEECH_MS
+        }
+
+        /**
+         * Decides whether an ongoing post-wake utterance has crossed the atomic System 1 local-command
+         * envelope and should promote the sandboxed live-streaming System 2 socket mid-utterance.
+         */
+        internal fun shouldPromoteDualTrackMidUtterance(
+            partial: String,
+            speechElapsedMs: Long,
+            postWakeWord: Boolean,
+            vadSilentFrames: Int = 0,
+        ): Boolean {
+            if (!postWakeWord) return false
+            if (vadSilentFrames >= DUAL_TRACK_TRAILING_SILENCE_GUARD_FRAMES) return false
+            if (partial.isNotBlank() && (
+                System1Tokenizer.isDismissPhrase(partial) ||
+                    System1DecisionEngine.isEmergencyStopPhrase(partial) ||
+                    isFastPathStopPartial(partial, postWakeWord = true, workoutActive = true)
+                )
+            ) {
+                return false
+            }
+            val tokens = System1Tokenizer.tokenize(partial)
             if (tokens.isEmpty()) {
-                return (beltMoving && speechElapsedMs >= MOVING_BELT_BLANK_PREWARM_MS) ||
-                    (!beltMoving && speechElapsedMs >= QUIET_BLANK_PREWARM_MS)
+                return speechElapsedMs >= DUAL_TRACK_SPEECH_PROMOTE_MS
             }
-            if (tokens.size >= 2 && tokens[0] == "how" && tokens[1] == "am") {
-                return true
+            // Strip optional polite modal lead-in ("please", "can you", "could you", "would you")
+            // before checking isDirectSystem1Prefix (treating "how am" as non-direct).
+            var start = 0
+            while (start < tokens.size) {
+                when {
+                    tokens[start] == "please" -> start += 1
+                    start + 1 < tokens.size && tokens[start + 1] == "you" &&
+                        (tokens[start] == "can" || tokens[start] == "could" || tokens[start] == "would") -> start += 2
+                    else -> break
+                }
             }
-            if (tokens.size >= 2 && !isDirectSystem1Prefix(partial)) {
-                return true
+            val stripped = if (start < tokens.size) tokens.subList(start, tokens.size) else emptyList()
+            val isHowAm = stripped.size >= 2 && stripped[0] == "how" && stripped[1] == "am"
+            val directLike = stripped.isNotEmpty() && !isHowAm && isDirectSystem1Prefix(stripped.joinToString(" "))
+            return if (directLike) {
+                (speechElapsedMs >= DUAL_TRACK_TOKEN_PROMOTE_MIN_MS && tokens.size >= DUAL_TRACK_DIRECT_PROMOTE_TOKENS) ||
+                    speechElapsedMs >= DUAL_TRACK_DIRECT_PREFIX_PROMOTE_MS
+            } else {
+                (speechElapsedMs >= DUAL_TRACK_TOKEN_PROMOTE_MIN_MS && tokens.size >= DUAL_TRACK_PROMOTE_TOKENS) ||
+                    speechElapsedMs >= DUAL_TRACK_SPEECH_PROMOTE_MS
             }
-            if (speechElapsedMs >= PREWARM_SPEECH_DURATION_MS && tokens.size >= 2) {
-                // Even if the first word was "how"/"what"/"go"/"start", >= 1.2 s of ongoing speech
-                // without a short direct command (e.g. "how do I know if I'm in Zone 2...") is almost
-                // certainly headed for System 2 — prewarm now so setupComplete finishes before EOS.
-                return tokens.size >= 4 || !isDirectSystem1Prefix(partial)
-            }
-            return false
         }
 
         /**
          * Returns true when an escalated System 1 transcript is clean and complete enough to send
          * directly over `realtimeInput.text` (~650-800 ms faster than PCM replay + server VAD).
          * Falls back to buffered PCM replay on timeout, STT errors, max-utterance hard cutoffs,
-         * very short utterances, or clipped leading fragments.
+         * mid-utterance dual-track promotions, very short utterances, clipped leading fragments,
+         * or ambiguous odd `-teen` durations.
          */
         internal fun shouldUseFastTextEscalation(
             transcript: String,
             reason: String,
             truncated: Boolean = false,
+            midUtterance: Boolean = false,
         ): Boolean {
-            if (truncated) return false
+            if (truncated || midUtterance || reason == "dual_track_race") return false
             if (reason == "post_wake_silence_timeout" || reason == "sys1_error" || reason == "empty_transcript") return false
             val trimmed = transcript.trim()
             if (trimmed.length < 6) return false
@@ -545,6 +601,34 @@ internal class System1UtteranceEngine(
             )
         }
 
+        if (!speechEnded && inPostWake &&
+            shouldPromoteDualTrackMidUtterance(
+                partial = latestPartial,
+                speechElapsedMs = nowMs - speechStartedMs,
+                postWakeWord = true,
+                vadSilentFrames = vadSilentFramesProvider(),
+            )
+        ) {
+            if (!prewarmEmitted) {
+                prewarmEmitted = true
+                onPrewarmSystem2()
+            }
+            val buffered = utterancePcm.drainAll()
+            val stopGen = utteranceStopGeneration
+            val partialTranscript = latestPartial.trim()
+            reset()
+            return System1PipelineResult(
+                decision = System1Decision.EscalateToSystem2("dual_track_race"),
+                transcript = partialTranscript,
+                postWakeWord = true,
+                utterancePcmChunks = buffered,
+                stopGeneration = stopGen,
+                endedAtMs = nowMs,
+                vadEndMs = 0L,
+                midUtteranceEscalation = true,
+            )
+        }
+
         if (!speechEnded) return null
 
         var transcript = stt.finishUtterance().trim()
@@ -853,6 +937,7 @@ class System1VoicePipeline private constructor(
         onImmediateStopDetected = { stopFence.trip() },
         onPrewarmSystem2 = { _prewarmEvents.tryEmit(Unit) },
         isOneShotCancelled = { closed.get() || !active.get() || epoch.get() != activeWorkEpoch },
+        vadSilentFramesProvider = { vad.currentSilentFrames },
     )
 
     private val worker = Executors.newSingleThreadExecutor { r ->

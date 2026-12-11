@@ -44,6 +44,7 @@ internal class VadEndpointTracker(
     private var speechFrames = 0
 
     val isSpeaking: Boolean get() = inSpeech
+    val currentSilentFrames: Int get() = silentFrames
 
     fun reset() {
         inSpeech = false
@@ -205,6 +206,7 @@ class SileroVadDetector private constructor(
     private val tracker = VadEndpointTracker()
 
     val isSpeaking: Boolean get() = tracker.isSpeaking
+    val currentSilentFrames: Int get() = tracker.currentSilentFrames
 
     fun reset() {
         stateFlat.fill(0f)

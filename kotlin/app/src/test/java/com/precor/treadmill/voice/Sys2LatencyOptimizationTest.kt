@@ -112,14 +112,22 @@ class Sys2LatencyOptimizationTest {
     }
 
     @Test
-    fun `shouldTriggerPrewarm fires early on moving-belt blank STT and how-am-i coaching queries`() {
-        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 300L, postWakeWord = true, beltMoving = true))
-        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 380L, postWakeWord = true, beltMoving = true))
-        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 500L, postWakeWord = true, beltMoving = false))
-        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 900L, postWakeWord = true, beltMoving = false))
-        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("how am", speechElapsedMs = 150L, postWakeWord = true, beltMoving = true))
+    fun `shouldTriggerPrewarm fires universally at 256ms post-wake and immediately on non-direct or how-am partials`() {
+        assertEquals(256L, System1UtteranceEngine.DUAL_TRACK_PREWARM_SPEECH_MS)
+        // < 256 ms blank / direct prefixes do NOT prewarm yet
+        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 200L, postWakeWord = true, beltMoving = true))
+        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 255L, postWakeWord = true, beltMoving = false))
         assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("how fast", speechElapsedMs = 150L, postWakeWord = true, beltMoving = true))
+        // >= 256 ms fires universally regardless of beltMoving, blank STT, or direct prefix
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 256L, postWakeWord = true, beltMoving = true))
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 256L, postWakeWord = true, beltMoving = false))
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("how fast", speechElapsedMs = 256L, postWakeWord = true, beltMoving = true))
+        // < 256 ms non-direct >= 2-word partials and "how am" prewarm immediately
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("how am", speechElapsedMs = 150L, postWakeWord = true, beltMoving = true))
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("build me", speechElapsedMs = 150L, postWakeWord = true, beltMoving = false))
+        // Hands-free mode NEVER prewarms
         assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("", speechElapsedMs = 2_000L, postWakeWord = false, beltMoving = true))
+        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("build me", speechElapsedMs = 2_000L, postWakeWord = false, beltMoving = false))
     }
 
     @Test
@@ -267,17 +275,20 @@ class Sys2LatencyOptimizationTest {
 
     @Test
     fun `prewarm trigger and fast text escalation gate handle clean, direct, and clipped partials safely`() {
-        // Direct System 1 prefixes do NOT trigger immediate prewarm
-        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("speed five", speechElapsedMs = 400L, postWakeWord = true))
-        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("stop now", speechElapsedMs = 400L, postWakeWord = true))
-        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("make it faster", speechElapsedMs = 400L, postWakeWord = true))
-        // Non-direct >= 2-word post-wake partials trigger prewarm immediately
-        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("build me", speechElapsedMs = 300L, postWakeWord = true))
-        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("create a", speechElapsedMs = 300L, postWakeWord = true))
-        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("should i", speechElapsedMs = 300L, postWakeWord = true))
+        // Direct System 1 prefixes do NOT trigger prewarm before DUAL_TRACK_PREWARM_SPEECH_MS (256 ms)
+        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("speed five", speechElapsedMs = 200L, postWakeWord = true))
+        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("stop now", speechElapsedMs = 200L, postWakeWord = true))
+        assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("make it faster", speechElapsedMs = 200L, postWakeWord = true))
+        // Universal dual-track prewarm fires at >= 256 ms even for direct prefixes
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("speed five", speechElapsedMs = 256L, postWakeWord = true))
+        // Non-direct >= 2-word post-wake partials trigger prewarm immediately (< 256 ms)
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("build me", speechElapsedMs = 150L, postWakeWord = true))
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("create a", speechElapsedMs = 150L, postWakeWord = true))
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("should i", speechElapsedMs = 150L, postWakeWord = true))
+        assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("how am", speechElapsedMs = 150L, postWakeWord = true))
         // Hands-free mode NEVER prewarms
         assertFalse(System1UtteranceEngine.shouldTriggerPrewarm("build me a workout", speechElapsedMs = 2_000L, postWakeWord = false))
-        // Longer >= 1.2s Q&A starting with "how"/"what" DOES prewarm
+        // Longer >= 256 ms Q&A starting with "how"/"what" DOES prewarm
         assertTrue(System1UtteranceEngine.shouldTriggerPrewarm("how do i know if", speechElapsedMs = 1_300L, postWakeWord = true))
 
         // Fast text escalation gate
@@ -287,6 +298,8 @@ class Sys2LatencyOptimizationTest {
         assertFalse(System1UtteranceEngine.shouldUseFastTextEscalation("", "post_wake_silence_timeout"))
         assertFalse(System1UtteranceEngine.shouldUseFastTextEscalation("hello there", "post_wake_silence_timeout"))
         assertFalse(System1UtteranceEngine.shouldUseFastTextEscalation("hello there", "sys1_error"))
+        assertFalse("Dual-track mid-utterance escalation must never use fast-text", System1UtteranceEngine.shouldUseFastTextEscalation("give me a sixty minute walk", "dual_track_race"))
+        assertFalse("midUtterance=true must never use fast-text", System1UtteranceEngine.shouldUseFastTextEscalation("give me a sixty minute walk", "classified_escalate", midUtterance = true))
         assertFalse("Single word falls back to PCM", System1UtteranceEngine.shouldUseFastTextEscalation("faster", "low_confidence"))
         assertFalse("Clipped leading fragment falls back to PCM", System1UtteranceEngine.shouldUseFastTextEscalation("t a twenty minute hill workout", "classified_escalate"))
         assertFalse("Clipped 've k' fragment falls back to PCM", System1UtteranceEngine.shouldUseFastTextEscalation("ve k training run", "classified_escalate"))
@@ -341,7 +354,8 @@ class Sys2LatencyOptimizationTest {
         assertTrue("VoiceViewModel must expose cancelPrewarm()", voiceVm.contains("fun cancelPrewarm()"))
         assertTrue("VoiceViewModel must expose seedPostWakePrewarmAudio()", voiceVm.contains("fun seedPostWakePrewarmAudio("))
         assertTrue("VoiceViewModel must expose submitPostWakePcm16()", voiceVm.contains("fun submitPostWakePcm16("))
-        assertTrue("VoiceViewModel must log live_pcm prewarm escalation", voiceVm.contains("escalate_mode=live_pcm"))
+        assertTrue("VoiceViewModel must log live_pcm and dual_track_live_pcm escalation modes", voiceVm.contains("escalateMode = \"live_pcm\"") && voiceVm.contains("escalateMode = \"dual_track_live_pcm\""))
+        assertTrue("VoiceViewModel must expose midUtteranceTurnActive", voiceVm.contains("val midUtteranceTurnActive: StateFlow<Boolean>"))
         assertTrue("VoiceViewModel must gate prewarm FunctionBridge on promotionGeneration", voiceVm.contains("promotionGeneration.await()"))
         assertTrue("VoiceViewModel must log structured VOICE_LATENCY metrics", voiceVm.contains("LATENCY_TAG = \"VOICE_LATENCY\""))
         assertTrue("VoiceViewModel must guard single-use ephemeral tokens from speculative prewarm", voiceVm.contains("resolved.authMode == GeminiLiveAuthMode.EPHEMERAL_TOKEN"))
@@ -350,7 +364,9 @@ class Sys2LatencyOptimizationTest {
         assertTrue("MainActivity must collect sys1.prewarmEvents", activity.contains("sys1.prewarmEvents.collect"))
         assertTrue("MainActivity must seed prewarm utterance buffer from post-wake pre-roll", activity.contains("voiceViewModel.seedPostWakePrewarmAudio("))
         assertTrue("MainActivity must forward live post-wake PCM into VoiceViewModel", activity.contains("voiceViewModel.submitPostWakePcm16("))
+        assertTrue("MainActivity must combine toolCallActive and midUtteranceTurnActive", activity.contains("voiceViewModel.midUtteranceTurnActive"))
         assertTrue("MainActivity must pass escalatedText to activateAfterWakeWord", activity.contains("escalatedText = fastText"))
+        assertTrue("MainActivity must pass midUtterance to activateAfterWakeWord", activity.contains("midUtterance = result.midUtteranceEscalation"))
         assertTrue("MainActivity must pass truncatedByMaxLength to shouldUseFastTextEscalation", activity.contains("truncated = result.truncatedByMaxLength"))
         val prewarmCodeOnly = voiceVm.substringAfter("fun prewarmSystem2()")
             .substringBefore("fun cancelPrewarm()")
@@ -959,7 +975,10 @@ class Sys2LatencyOptimizationTest {
         assertTrue("MainActivity must wait for !isGeminiAudioPlaying before echo tail", activitySrc.contains("while (voiceViewModel.isGeminiAudioPlaying)"))
         assertTrue("MainActivity wakeWordRearmJob must guard !localTtsSpeaking", activitySrc.contains("!localTtsSpeaking &&\n                                    voiceViewModel.voiceState.value == VoiceState.IDLE"))
         val voiceVmSrc = File("src/main/java/com/precor/treadmill/ui/viewmodel/VoiceViewModel.kt").readText()
-        assertTrue("Bare wake handoff must not falsely enter PROCESSING", voiceVmSrc.contains("val isCompletedUtteranceEscalation = cleanText != null || vadEndMs > 0L"))
+        assertTrue(
+            "Bare wake and mid-utterance handoffs must not falsely enter PROCESSING",
+            voiceVmSrc.contains("val isCompletedUtteranceEscalation = !midUtterance && (effectiveCleanText != null || vadEndMs > 0L)"),
+        )
         val mapSrc = File("src/main/java/com/precor/treadmill/ui/screens/running/RidgelineMap.kt").readText()
         assertTrue("RidgelineMap must cache SPEED_WAVE ribbon in SpeedWaveRibbonSlot", mapSrc.contains("private class SpeedWaveRibbonSlot"))
         assertTrue("SPEED_WAVE split must preserve rSp=0 when md==0", mapSrc.contains("val rSp = if (split < 0) rLast else split.coerceIn(0, rLast)"))

@@ -6,7 +6,16 @@ import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.data.remote.models.StatusMessage
 import com.precor.treadmill.ui.viewmodel.VoiceState
 import com.precor.treadmill.ui.viewmodel.VoiceViewModel
+import com.precor.treadmill.voice.system1.StreamingSttEngine
+import com.precor.treadmill.voice.system1.System1Context
+import com.precor.treadmill.voice.system1.System1Decision
+import com.precor.treadmill.voice.system1.System1Intent
+import com.precor.treadmill.voice.system1.System1IntentClassifier
+import com.precor.treadmill.voice.system1.System1Prediction
 import com.precor.treadmill.voice.system1.System1UtteranceEngine
+import com.precor.treadmill.voice.system1.System1VocabConfig
+import com.precor.treadmill.voice.system1.VadEndpointTracker
+import com.precor.treadmill.voice.system1.VadEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +29,8 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
@@ -513,6 +524,475 @@ class PrewarmLiveAudioStreamTest {
             assertTrue(harness.audioFrames()[0].contains("COLD_PCM_1"))
             assertTrue(harness.audioFrames()[1].contains("COLD_PCM_2"))
 
+            vm.dismissVoiceSession()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `option C short atomic System 1 commands resolve locally without mid-utterance promotion and cancel prewarm cleanly`() {
+        // Direct guard checks on atomic local phrases (including polite modal lead-ins, status, dismiss, negation)
+        assertFalse(System1UtteranceEngine.shouldPromoteDualTrackMidUtterance("pause", speechElapsedMs = 950L, postWakeWord = true))
+        assertFalse(System1UtteranceEngine.shouldPromoteDualTrackMidUtterance("speed 5", speechElapsedMs = 1_100L, postWakeWord = true))
+        assertFalse(System1UtteranceEngine.shouldPromoteDualTrackMidUtterance("set speed to four point five", speechElapsedMs = 1_300L, postWakeWord = true))
+        assertFalse(System1UtteranceEngine.shouldPromoteDualTrackMidUtterance("please set speed to 5", speechElapsedMs = 1_300L, postWakeWord = true))
+        assertFalse(System1UtteranceEngine.shouldPromoteDualTrackMidUtterance("how fast am I going", speechElapsedMs = 1_300L, postWakeWord = true))
+        assertFalse(System1UtteranceEngine.shouldPromoteDualTrackMidUtterance("can you stop listening to me", speechElapsedMs = 1_350L, postWakeWord = true))
+        assertFalse(System1UtteranceEngine.shouldPromoteDualTrackMidUtterance("don't stop", speechElapsedMs = 950L, postWakeWord = true))
+        assertFalse(System1UtteranceEngine.shouldPromoteDualTrackMidUtterance("emergency stop", speechElapsedMs = 2_000L, postWakeWord = true))
+        assertFalse(System1UtteranceEngine.shouldPromoteDualTrackMidUtterance("stop listening", speechElapsedMs = 2_000L, postWakeWord = true))
+        assertFalse("Hands-free mode must never promote mid-utterance", System1UtteranceEngine.shouldPromoteDualTrackMidUtterance("give me a sixty minute steady walk", speechElapsedMs = 2_000L, postWakeWord = false))
+
+        // End-to-end dual-track race: "set speed to four point five" prewarms at 256 ms, does NOT promote
+        // mid-utterance at 1,100 ms, finishes locally on SPEECH_END, and cancels the sandboxed WS with zero side effects.
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val apiCalls = CopyOnWriteArrayList<String>()
+            val fakeApi = Proxy.newProxyInstance(
+                TreadmillApi::class.java.classLoader,
+                arrayOf(TreadmillApi::class.java),
+            ) { _, method, _ ->
+                apiCalls.add(method.name)
+                StatusMessage(proxy = false, emulate = true, emuSpeed = 45, emuSpeedMph = 4.5, emuIncline = 0.0, treadmillConnected = true)
+            } as TreadmillApi
+
+            val harness = FakeWebSocketHarness()
+            val playedAudio = CopyOnWriteArrayList<String>()
+            val vm = VoiceViewModel(
+                api = fakeApi,
+                okHttpClient = OkHttpClient(),
+                clockMs = { 1_000L },
+                scopeOverride = scope,
+            ).apply {
+                disableWatchdogForTest = true
+                webSocketFactoryForTest = harness.factory
+                localApiKeyOverrideForTest = "AIzaSyTestOptionCLocalWin12345"
+                micStarterForTest = { true }
+                onEnqueuedAudioChunkForTest = { playedAudio.add(it) }
+                setCachedReusableConfigForTest(reusableOffboardConfig())
+                setVoiceInputEnabled(true)
+            }
+
+            val fakeRouter = object : System1IntentClassifier {
+                override val isAvailable: Boolean = true
+                override val config: System1VocabConfig = System1VocabConfig(
+                    vocab = emptyMap(),
+                    labels = System1Intent.entries,
+                    maxLen = 32,
+                    handsFreeThresholds = System1VocabConfig.DEFAULT_HANDS_FREE_THRESHOLDS,
+                    postWakeThresholds = System1VocabConfig.DEFAULT_POST_WAKE_THRESHOLDS,
+                )
+                override fun classify(transcript: String, context: System1Context): System1Prediction =
+                    System1Prediction(System1Intent.SET_SPEED, 0.99f, 0.01f)
+                override fun close() {}
+            }
+
+            var partial = "set speed"
+            val vadQueue = ArrayDeque<List<VadEvent>>()
+            val fakeStt = object : StreamingSttEngine {
+                override val isAvailable: Boolean = true
+                override fun beginUtterance() {}
+                override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = partial
+                override fun finishUtterance(): String = "set speed to four point five"
+                override fun reset() {}
+                override fun close() {}
+            }
+            val prewarmCount = AtomicInteger(0)
+            val engine = System1UtteranceEngine(
+                vadProcess = { _, _ -> vadQueue.removeFirst() },
+                vadReset = {},
+                stt = fakeStt,
+                router = fakeRouter,
+                onPrewarmSystem2 = {
+                    prewarmCount.incrementAndGet()
+                    vm.prewarmSystem2()
+                },
+            )
+
+            assertTrue(vm.enterPostWakeListening())
+            val c1 = pcmChunk(41)
+            val c2 = pcmChunk(42)
+            vm.seedPostWakePrewarmAudio(listOf(c1))
+            engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = listOf(c1))
+
+            vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+            assertNull(engine.onPcmChunk(c1, c1.size, 1_300L, true, false, false, true))
+            assertEquals("Prewarm must not fire at 0ms elapsed on direct prefix", 0, prewarmCount.get())
+
+            // At +260ms active speech: universal dual-track prewarm triggers!
+            vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+            partial = "set speed to four"
+            assertNull(engine.onPcmChunk(c2, c2.size, 1_560L, true, false, false, true))
+            assertEquals("Universal dual-track prewarm must fire at >= 256ms", 1, prewarmCount.get())
+            harness.completeHandshake()
+            awaitCondition { harness.audioFrames().isNotEmpty() }
+
+            // Even if Gemini speculatively emits an early toolCall + audio before SPEECH_END, it stays sandboxed
+            harness.sendServerMessage(
+                """{"toolCall":{"functionCalls":[{"id":"spec-1","name":"set_incline","args":{"incline":9.0}}]}}""",
+            )
+            harness.sendServerMessage(
+                """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"SPEC_DROPPED"}}]}}}""",
+            )
+
+            // At +1,100ms elapsed with 6 tokens ("set speed to four point five"): still < 7 direct tokens and < 1,550ms -> NO mid-utterance bailout!
+            vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+            partial = "set speed to four point five"
+            assertNull(engine.onPcmChunk(c2, c2.size, 2_400L, true, false, false, true))
+
+            // SPEECH_END resolves SET_SPEED locally and cancels sandboxed prewarm with zero side effects
+            vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+            val res = engine.onPcmChunk(c2, c2.size, 2_720L, true, false, false, true)
+            assertNotNull(res)
+            assertFalse(res!!.midUtteranceEscalation)
+            assertTrue(res.decision is System1Decision.ExecuteLocal)
+            assertEquals(System1Intent.SET_SPEED, (res.decision as System1Decision.ExecuteLocal).intent)
+
+            vm.exitPostWakeListening()
+            Thread.sleep(150L)
+            assertTrue("Speculative prewarm WS must disconnect cleanly", harness.closed.get())
+            assertTrue("Speculative prewarm toolCall must NEVER execute", apiCalls.isEmpty())
+            assertTrue("Speculative prewarm audio must NEVER play", playedAudio.isEmpty())
+            assertEquals(VoiceState.IDLE, vm.voiceState.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `option C long and blank-STT utterances promote mid-utterance as dual_track_live_pcm and stay LISTENING until onUserSpeechEnd`() {
+        // Policy checks for long non-direct, "how am I", and 0-token noisy-belt speech
+        assertTrue(
+            System1UtteranceEngine.shouldPromoteDualTrackMidUtterance(
+                partial = "give me a sixty minute steady walk at 3.5 mph and 10 percent incline",
+                speechElapsedMs = 900L,
+                postWakeWord = true,
+            ),
+        )
+        assertTrue(
+            System1UtteranceEngine.shouldPromoteDualTrackMidUtterance(
+                partial = "can you build me a workout",
+                speechElapsedMs = 900L,
+                postWakeWord = true,
+            ),
+        )
+        assertTrue(
+            System1UtteranceEngine.shouldPromoteDualTrackMidUtterance(
+                partial = "how am I doing on calories",
+                speechElapsedMs = 900L,
+                postWakeWord = true,
+            ),
+        )
+        assertFalse(
+            System1UtteranceEngine.shouldPromoteDualTrackMidUtterance(
+                partial = "",
+                speechElapsedMs = 1_249L,
+                postWakeWord = true,
+            ),
+        )
+        assertTrue(
+            System1UtteranceEngine.shouldPromoteDualTrackMidUtterance(
+                partial = "",
+                speechElapsedMs = 1_250L,
+                postWakeWord = true,
+            ),
+        )
+
+        // End-to-end engine + VoiceViewModel test:
+        // 1. Prewarm at 256 ms on blank STT
+        // 2. Promote mid-utterance at 1,250 ms (midUtteranceEscalation=true, finishUtterance NOT called!)
+        // 3. VoiceViewModel promotes as dual_track_live_pcm, stays LISTENING (NOT PROCESSING),
+        //    transitions LISTENING -> PROCESSING on onUserSpeechEnd, and anchors total_eos_to_first_ms to EOS!
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val fakeClock = AtomicLong(1_000L)
+            val fakeApi = Proxy.newProxyInstance(
+                TreadmillApi::class.java.classLoader,
+                arrayOf(TreadmillApi::class.java),
+            ) { _, method, _ -> error("Unexpected API call: ${method.name}") } as TreadmillApi
+
+            val harness = FakeWebSocketHarness()
+            val playedAudio = CopyOnWriteArrayList<String>()
+            val latencyLogs = CopyOnWriteArrayList<String>()
+            val vm = VoiceViewModel(
+                api = fakeApi,
+                okHttpClient = OkHttpClient(),
+                clockMs = { fakeClock.get() },
+                scopeOverride = scope,
+            ).apply {
+                disableWatchdogForTest = true
+                webSocketFactoryForTest = harness.factory
+                localApiKeyOverrideForTest = "AIzaSyTestOptionCMidPromo12345"
+                micStarterForTest = { true }
+                onEnqueuedAudioChunkForTest = { playedAudio.add(it) }
+                onVoiceLatencyLoggedForTest = { latencyLogs.add(it) }
+                setCachedReusableConfigForTest(reusableOffboardConfig())
+                setVoiceInputEnabled(true)
+            }
+
+            val finishCalls = AtomicInteger(0)
+            val resetCalls = AtomicInteger(0)
+            val vadQueue = ArrayDeque<List<VadEvent>>()
+            val fakeStt = object : StreamingSttEngine {
+                override val isAvailable: Boolean = true
+                override fun beginUtterance() {}
+                override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = ""
+                override fun finishUtterance(): String {
+                    finishCalls.incrementAndGet()
+                    return ""
+                }
+                override fun reset() { resetCalls.incrementAndGet() }
+                override fun close() {}
+            }
+            val prewarmCount = AtomicInteger(0)
+            val engine = System1UtteranceEngine(
+                vadProcess = { _, _ -> vadQueue.removeFirst() },
+                vadReset = {},
+                stt = fakeStt,
+                router = null,
+                onPrewarmSystem2 = {
+                    prewarmCount.incrementAndGet()
+                    vm.prewarmSystem2()
+                },
+                vadSilentFramesProvider = { 0 },
+            )
+
+            assertTrue(vm.enterPostWakeListening())
+            val c1 = pcmChunk(51)
+            val c2 = pcmChunk(52)
+            vm.seedPostWakePrewarmAudio(listOf(c1))
+            engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = listOf(c1))
+
+            vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+            assertNull(engine.onPcmChunk(c1, c1.size, 1_300L, true, false, false, true, beltMoving = true))
+            assertEquals(0, prewarmCount.get())
+
+            // +256 ms -> universal prewarm fires and streams live PCM
+            vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+            vm.submitPostWakePcm16(c2)
+            assertNull(engine.onPcmChunk(c2, c2.size, 1_556L, true, false, false, true, beltMoving = true))
+            assertEquals(1, prewarmCount.get())
+            harness.completeHandshake()
+            awaitCondition { harness.audioFrames().size == 2 }
+
+            // +1,250 ms active blank-STT speech -> mid-utterance promotion!
+            val finishCallsBeforePromo = finishCalls.get()
+            val resetCallsBeforePromo = resetCalls.get()
+            vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+            val promoRes = engine.onPcmChunk(c2, c2.size, 2_550L, true, false, false, true, beltMoving = true)
+            assertNotNull(promoRes)
+            assertTrue("Must set midUtteranceEscalation=true", promoRes!!.midUtteranceEscalation)
+            assertTrue(promoRes.decision is System1Decision.EscalateToSystem2)
+            assertEquals("dual_track_race", (promoRes.decision as System1Decision.EscalateToSystem2).reason)
+            assertEquals(0L, promoRes.vadEndMs)
+            assertEquals("Mid-utterance bailout must skip finishUtterance() 500ms tail decode", finishCallsBeforePromo, finishCalls.get())
+            assertEquals("Mid-utterance bailout must call reset() to recreate clean STT stream", resetCallsBeforePromo + 1, resetCalls.get())
+
+            // Promote in VoiceViewModel at t=2_550: must stay LISTENING (user is still speaking!), zero text prompt
+            fakeClock.set(2_550L)
+            vm.activateAfterWakeWord(
+                drainPreRollBase64 = { error("Must not replay pre-roll on live PCM prewarm hit") },
+                escalatedText = "partial mid sentence should be ignored",
+                vadEndMs = promoRes.vadEndMs,
+                midUtterance = promoRes.midUtteranceEscalation,
+            )
+            assertEquals("Mid-utterance promotion must stay LISTENING while user keeps talking", VoiceState.LISTENING, vm.voiceState.value)
+            assertEquals("Must not send sendTextPrompt on mid-utterance promotion", 0, harness.textPromptFrames().size)
+            assertTrue("midUtteranceTurnActive must be true during Turn 1 speech", vm.midUtteranceTurnActive.value)
+            assertFalse("Fast local commands must be suppressed during Turn 1 speech", vm.isLiveListeningForFastCommands)
+
+            // User finishes speaking 1.5s later at t=4_050 -> Server VAD ACTIVITY_END triggers onUserSpeechEnd
+            fakeClock.set(4_050L)
+            harness.sendServerMessage("""{"voiceActivity":{"voiceActivityType":"ACTIVITY_END"}}""")
+            awaitCondition { vm.voiceState.value == VoiceState.PROCESSING }
+            assertFalse("onUserSpeechEnd must clear midUtteranceTurnActive", vm.midUtteranceTurnActive.value)
+            assertTrue("Fast local commands must re-enable after onUserSpeechEnd", vm.isLiveListeningForFastCommands)
+
+            // Gemini replies 220ms after EOS at t=4_270 -> total_eos_to_first_ms MUST be 220ms (NOT 1,720ms!)
+            fakeClock.set(4_270L)
+            harness.sendServerMessage(
+                """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"DUAL_TRACK_REPLY"}}]}}}""",
+            )
+            awaitCondition { latencyLogs.isNotEmpty() }
+            val logLine = latencyLogs.first()
+            assertTrue("Must log escalate_mode=dual_track_live_pcm ($logLine)", logLine.contains("escalate_mode=dual_track_live_pcm"))
+            assertTrue("Must log ws_prewarm_hit=true ($logLine)", logLine.contains("ws_prewarm_hit=true"))
+            assertTrue("total_eos_to_first_ms must anchor to onUserSpeechEnd EOS=220ms ($logLine)", logLine.contains("total_eos_to_first_ms=220"))
+
+            vm.dismissVoiceSession()
+
+            // Cold-connect fallback with midUtterance=true: stays LISTENING (NOT PROCESSING) on CONNECTED
+            val coldHarness = FakeWebSocketHarness()
+            vm.webSocketFactoryForTest = coldHarness.factory
+            assertTrue(vm.enterPostWakeListening())
+            vm.activateAfterWakeWord(
+                drainPreRollBase64 = { listOf("COLD_MID_1", "COLD_MID_2") },
+                escalatedText = "partial mid utterance",
+                vadEndMs = 0L,
+                midUtterance = true,
+            )
+            coldHarness.completeHandshake()
+            awaitCondition { coldHarness.audioFrames().size == 2 }
+            assertEquals("Cold-connect midUtterance=true must stay LISTENING after flushing PCM", VoiceState.LISTENING, vm.voiceState.value)
+            assertEquals("Cold-connect midUtterance=true must NOT send fast-text prompt", 0, coldHarness.textPromptFrames().size)
+            assertTrue(vm.midUtteranceTurnActive.value)
+            assertFalse(vm.isLiveListeningForFastCommands)
+            vm.dismissVoiceSession()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `option C trailing-silence guard prevents mid-utterance bailout when user is within 224ms of SPEECH_END`() {
+        // Verify VadEndpointTracker.currentSilentFrames increments cleanly on trailing silence
+        val tracker = VadEndpointTracker()
+        assertEquals(0, tracker.currentSilentFrames)
+        assertEquals(VadEvent.SILENCE, tracker.onProbability(0.9f, VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES))
+        assertEquals(VadEvent.SPEECH_START, tracker.onProbability(0.9f, VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES))
+        assertEquals(0, tracker.currentSilentFrames)
+        repeat(3) { idx ->
+            assertEquals(VadEvent.SPEECH_CONTINUE, tracker.onProbability(0.1f, VadEndpointTracker.POST_WAKE_SILENCE_END_FRAMES))
+            assertEquals(idx + 1, tracker.currentSilentFrames)
+        }
+
+        // Guard returns false once vadSilentFrames >= 3 (96 ms) even for long non-direct partials
+        assertTrue(
+            System1UtteranceEngine.shouldPromoteDualTrackMidUtterance(
+                partial = "give me a sixty minute steady walk",
+                speechElapsedMs = 1_400L,
+                postWakeWord = true,
+                vadSilentFrames = 2,
+            ),
+        )
+        assertFalse(
+            "vadSilentFrames >= 3 must defer to SPEECH_END instead of bailing mid-utterance",
+            System1UtteranceEngine.shouldPromoteDualTrackMidUtterance(
+                partial = "give me a sixty minute steady walk",
+                speechElapsedMs = 1_400L,
+                postWakeWord = true,
+                vadSilentFrames = 3,
+            ),
+        )
+
+        // Engine-level verification: with vadSilentFramesProvider returning 3, onPcmChunk does NOT promote mid-utterance
+        var silentFrames = 0
+        val vadQueue = ArrayDeque<List<VadEvent>>()
+        val fakeStt = object : StreamingSttEngine {
+            override val isAvailable: Boolean = true
+            override fun beginUtterance() {}
+            override fun acceptPcm16(pcmBytes: ByteArray, length: Int): String = "give me a sixty minute steady walk"
+            override fun finishUtterance(): String = "give me a sixty minute steady walk"
+            override fun reset() {}
+            override fun close() {}
+        }
+        val engine = System1UtteranceEngine(
+            vadProcess = { _, _ -> vadQueue.removeFirst() },
+            vadReset = {},
+            stt = fakeStt,
+            router = null,
+            vadSilentFramesProvider = { silentFrames },
+        )
+        engine.beginPostWakeCapture(nowMs = 1_000L, preRollChunks = emptyList())
+        vadQueue.addLast(listOf(VadEvent.SPEECH_START))
+        assertNull(engine.onPcmChunk(ByteArray(32), 32, 1_300L, true, false, false, true))
+
+        // At +1,400ms with silentFrames == 3, user has already stopped talking -> must NOT fire dual_track_race!
+        silentFrames = 3
+        vadQueue.addLast(listOf(VadEvent.SPEECH_CONTINUE))
+        assertNull(engine.onPcmChunk(ByteArray(32), 32, 2_700L, true, false, false, true))
+
+        // SPEECH_END completes normally (midUtteranceEscalation == false, vadEndMs == 320)
+        vadQueue.addLast(listOf(VadEvent.SPEECH_END))
+        val res = engine.onPcmChunk(ByteArray(32), 32, 2_924L, true, false, false, true)
+        assertNotNull(res)
+        assertFalse(res!!.midUtteranceEscalation)
+        assertEquals(320L, res.vadEndMs)
+    }
+
+    @Test
+    fun `option C midUtteranceTurnInFlight suppresses live fast commands during Turn 1 and re-enables on EOS, speaking end, or silent turn`() {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val fakeApi = Proxy.newProxyInstance(
+                TreadmillApi::class.java.classLoader,
+                arrayOf(TreadmillApi::class.java),
+            ) { _, method, _ -> error("Unexpected API call: ${method.name}") } as TreadmillApi
+
+            val harness = FakeWebSocketHarness()
+            val vm = VoiceViewModel(
+                api = fakeApi,
+                okHttpClient = OkHttpClient(),
+                clockMs = { 1_000L },
+                scopeOverride = scope,
+            ).apply {
+                disableWatchdogForTest = true
+                webSocketFactoryForTest = harness.factory
+                localApiKeyOverrideForTest = "AIzaSyTestMidTurnGuard1234567"
+                micStarterForTest = { true }
+                onEnqueuedAudioChunkForTest = {}
+                setCachedReusableConfigForTest(reusableOffboardConfig())
+                setVoiceInputEnabled(true)
+            }
+
+            // 1. Re-enable on onUserSpeechEnd
+            assertTrue(vm.enterPostWakeListening())
+            vm.seedPostWakePrewarmAudio(listOf(pcmChunk(61)))
+            vm.prewarmSystem2()
+            harness.completeHandshake()
+            awaitCondition { harness.audioFrames().size == 1 }
+            vm.activateAfterWakeWord(midUtterance = true)
+            assertTrue(vm.midUtteranceTurnActive.value)
+            assertFalse(vm.isLiveListeningForFastCommands)
+
+            harness.sendServerMessage("""{"voiceActivity":{"voiceActivityType":"ACTIVITY_END"}}""")
+            awaitCondition { !vm.midUtteranceTurnActive.value }
+            assertEquals(VoiceState.PROCESSING, vm.voiceState.value)
+            assertTrue(vm.isLiveListeningForFastCommands)
+            vm.dismissVoiceSession()
+
+            // 2. Re-enable on onSpeakingEnd (and clear on onSpeakingStart)
+            val harness2 = FakeWebSocketHarness()
+            vm.webSocketFactoryForTest = harness2.factory
+            assertTrue(vm.enterPostWakeListening())
+            vm.seedPostWakePrewarmAudio(listOf(pcmChunk(62)))
+            vm.prewarmSystem2()
+            harness2.completeHandshake()
+            awaitCondition { harness2.audioFrames().size == 1 }
+            vm.activateAfterWakeWord(midUtterance = true)
+            assertTrue(vm.midUtteranceTurnActive.value)
+            assertFalse(vm.isLiveListeningForFastCommands)
+
+            harness2.sendServerMessage(
+                """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"SPEAK_1"}}]}}}""",
+            )
+            awaitCondition { vm.voiceState.value == VoiceState.SPEAKING }
+            assertFalse("onSpeakingStart must clear midUtteranceTurnActive", vm.midUtteranceTurnActive.value)
+            assertFalse("SPEAKING must still keep isLiveListeningForFastCommands=false", vm.isLiveListeningForFastCommands)
+
+            harness2.sendServerMessage("""{"serverContent":{"turnComplete":true}}""")
+            awaitCondition { vm.voiceState.value == VoiceState.LISTENING }
+            assertFalse(vm.midUtteranceTurnActive.value)
+            assertTrue("onSpeakingEnd must re-enable isLiveListeningForFastCommands", vm.isLiveListeningForFastCommands)
+            vm.dismissVoiceSession()
+
+            // 3. Re-enable on onTurnCompleteWithoutSpeech (silent ignored turn while still LISTENING)
+            val harness3 = FakeWebSocketHarness()
+            vm.webSocketFactoryForTest = harness3.factory
+            assertTrue(vm.enterPostWakeListening())
+            vm.seedPostWakePrewarmAudio(listOf(pcmChunk(63)))
+            vm.prewarmSystem2()
+            harness3.completeHandshake()
+            awaitCondition { harness3.audioFrames().size == 1 }
+            vm.activateAfterWakeWord(midUtterance = true)
+            assertTrue(vm.midUtteranceTurnActive.value)
+            assertFalse(vm.isLiveListeningForFastCommands)
+
+            harness3.sendServerMessage("""{"serverContent":{"turnComplete":true}}""")
+            awaitCondition { !vm.midUtteranceTurnActive.value }
+            assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+            assertTrue("onTurnCompleteWithoutSpeech must re-enable isLiveListeningForFastCommands", vm.isLiveListeningForFastCommands)
             vm.dismissVoiceSession()
         } finally {
             scope.cancel()

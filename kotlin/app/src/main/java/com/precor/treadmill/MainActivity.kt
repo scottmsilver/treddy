@@ -105,6 +105,15 @@ class MainActivity : ComponentActivity() {
     private var pendingVoiceToggleIntent = false
     private val wakeWordActivationPolicy = WakeWordActivationPolicy()
     private val preRollBuffer = PreRollAudioBuffer()
+    private val postWakeFeedLock = Any()
+    @Volatile
+    private var postWakePrewarmFeedActive = false
+
+    private fun stopPostWakePrewarmFeed() {
+        synchronized(postWakeFeedLock) {
+            postWakePrewarmFeedActive = false
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -341,6 +350,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopWakeWordCapture(releaseMicIfIdle: Boolean) {
+        stopPostWakePrewarmFeed()
         wakeWordDetector?.setActive(false)
         wakeWordDetector?.reset()
         system1Pipeline?.setActive(false)
@@ -357,6 +367,7 @@ class MainActivity : ComponentActivity() {
             }
             localTtsSpeaking = speaking
             if (speaking) {
+                stopPostWakePrewarmFeed()
                 localTtsRearmJob?.cancel()
                 localTtsRearmJob = null
                 wakeWordStage2Job?.cancel()
@@ -670,6 +681,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (state == VoiceState.IDLE && wakeWordForeground && voiceInputEnabled && needsAudioTap) {
+                        stopPostWakePrewarmFeed()
                         disableLiveFastCommandTap()
                         wakeWordRearmJob?.cancel()
                         if (endedVoiceSession && playedTts) {
@@ -692,6 +704,7 @@ class MainActivity : ComponentActivity() {
                         // Keep shared AudioCapture tap + System 1 post-wake capture alive while
                         // the orb shows instant LISTENING feedback.
                     } else {
+                        stopPostWakePrewarmFeed()
                         wakeWordHandoffJob?.cancel()
                         wakeWordHandoffJob = null
                         wakeWordStage2Job?.cancel()
@@ -769,6 +782,7 @@ class MainActivity : ComponentActivity() {
         // speech locally first (< 250 ms direct commands without opening Gemini; seamless
         // full-utterance escalation to Gemini Live on ESCALATE_SYS2 / low confidence).
         if (activeSys1 != null && activeSys1.isRouterAvailable) {
+            stopPostWakePrewarmFeed()
             if (!voiceViewModel.enterPostWakeListening()) {
                 if (voiceViewModel.voiceState.value == VoiceState.IDLE) {
                     startWakeWordListening(detector)
@@ -776,7 +790,14 @@ class MainActivity : ComponentActivity() {
                 return
             }
             localVoiceFeedback?.playAckEarcon()
-            val trailingPreRoll = drainTrailingForWake()
+            // Atomically drain trailing pre-roll, seed prewarmUtteranceBuffer, and enable
+            // live post-wake PCM forwarding with zero dropped or duplicated 128 ms chunks.
+            val trailingPreRoll = synchronized(postWakeFeedLock) {
+                val drained = drainTrailingForWake()
+                voiceViewModel.seedPostWakePrewarmAudio(drained)
+                postWakePrewarmFeedActive = true
+                drained
+            }
             syncSystem1RuntimeContext()
             activeSys1.beginPostWakeCapture(trailingPreRoll)
             return
@@ -917,9 +938,11 @@ class MainActivity : ComponentActivity() {
                             if (preemptActiveLive) {
                                 // Preempt Gemini Live FIRST so WS closes immediately (zero double-execution,
                                 // zero audio collision), then execute the local command & confirm locally.
+                                stopPostWakePrewarmFeed()
                                 disableLiveFastCommandTap()
                                 voiceViewModel.dismissVoiceSession()
                             } else if (result.postWakeWord || (inPostWakeUi && isSafetyStopOrPause)) {
+                                stopPostWakePrewarmFeed()
                                 voiceViewModel.exitPostWakeListening()
                             }
                             if (decision.intent == System1Intent.STOP || decision.intent == System1Intent.PAUSE) {
@@ -964,6 +987,7 @@ class MainActivity : ComponentActivity() {
                         }
                         is System1Decision.SpeakStatus -> {
                             if (result.postWakeWord) {
+                                stopPostWakePrewarmFeed()
                                 voiceViewModel.exitPostWakeListening()
                             }
                             val reply = voiceViewModel.buildLocalStatusReply()
@@ -975,6 +999,7 @@ class MainActivity : ComponentActivity() {
                         is System1Decision.RefuseUnsafe -> {
                             Log.w(TAG, "SYS1_REFUSED_UNSAFE: ${decision.reason}")
                             if (result.postWakeWord) {
+                                stopPostWakePrewarmFeed()
                                 voiceViewModel.exitPostWakeListening()
                             }
                             val speaking = speakLocalConfirmation("Out of safe range", result.postWakeWord)
@@ -984,6 +1009,7 @@ class MainActivity : ComponentActivity() {
                         }
                         is System1Decision.DismissSession -> {
                             Log.i(TAG, "SYS1_DISMISS reason=${decision.reason}")
+                            stopPostWakePrewarmFeed()
                             if (inActiveLiveFast) disableLiveFastCommandTap()
                             voiceViewModel.dismissVoiceSession()
                             if (decision.reason != "post_wake_silence_timeout") {
@@ -993,6 +1019,7 @@ class MainActivity : ComponentActivity() {
                         }
                         is System1Decision.Ignore -> {
                             if (result.postWakeWord) {
+                                stopPostWakePrewarmFeed()
                                 voiceViewModel.exitPostWakeListening()
                                 rearmAfterLocalSystem1(detector)
                             }
@@ -1002,6 +1029,7 @@ class MainActivity : ComponentActivity() {
                             // so Gemini cannot stamp a pre-stop command with a fresh post-stop epoch.
                             if (stopFence.isStale(result.stopGeneration)) {
                                 Log.i(TAG, "SYS1_ESCALATE dropped (stale after stop)")
+                                stopPostWakePrewarmFeed()
                                 voiceViewModel.exitPostWakeListening()
                                 rearmAfterLocalSystem1(detector)
                                 return@collect
@@ -1048,6 +1076,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                             )
+                            stopPostWakePrewarmFeed()
+                            preRollBuffer.clear()
                             if (voiceViewModel.isPostWakeListening) {
                                 voiceViewModel.exitPostWakeListening()
                             }
@@ -1110,7 +1140,14 @@ class MainActivity : ComponentActivity() {
                 },
             ) { pcmBytes, len ->
                 val nowMs = SystemClock.elapsedRealtime()
-                preRollBuffer.push(pcmBytes, len, nowMs)
+                val feedPostWake: Boolean
+                synchronized(postWakeFeedLock) {
+                    preRollBuffer.push(pcmBytes, len, nowMs)
+                    feedPostWake = postWakePrewarmFeedActive
+                }
+                if (feedPostWake) {
+                    voiceViewModel.submitPostWakePcm16(pcmBytes, len)
+                }
                 if (wakeWordSensitivity.isEnabled) {
                     detector.submitPcm16(pcmBytes, len)
                 }

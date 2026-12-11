@@ -26,6 +26,7 @@ class FunctionBridge(
     private val directExecutor: TreadmillToolExecutor? = null,
     private val preferDirect: Boolean = false,
     private val stopGenerationProvider: () -> Long = { 0L },
+    private val awaitPromotion: (suspend () -> Boolean)? = null,
     private val authorizeAndStart: ((() -> Unit) -> Boolean) = { start ->
         start()
         true
@@ -58,6 +59,12 @@ class FunctionBridge(
         context: String? = null,
     ): FunctionResult {
         val startStopGen = stopGenerationProvider()
+        if (awaitPromotion != null) {
+            val promoted = awaitPromotion.invoke()
+            if (!promoted) {
+                return FunctionResult(name = name, response = "Voice session is no longer active")
+            }
+        }
         if (preferDirect && directExecutor != null) {
             return executeDirect(name, args, directExecutor, startStopGen)
         }

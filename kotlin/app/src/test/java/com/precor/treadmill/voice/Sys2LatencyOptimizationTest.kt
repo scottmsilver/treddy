@@ -283,12 +283,15 @@ class Sys2LatencyOptimizationTest {
         // Fast text escalation gate
         assertTrue(System1UtteranceEngine.shouldUseFastTextEscalation("Build me a 20 minute hill climb", "classified_escalate"))
         assertTrue(System1UtteranceEngine.shouldUseFastTextEscalation("I want a beginner 30 minute walk", "classified_escalate"))
+        assertTrue(System1UtteranceEngine.shouldUseFastTextEscalation("Create a 15 minute HIIT workout", "classified_escalate"))
         assertFalse(System1UtteranceEngine.shouldUseFastTextEscalation("", "post_wake_silence_timeout"))
         assertFalse(System1UtteranceEngine.shouldUseFastTextEscalation("hello there", "post_wake_silence_timeout"))
         assertFalse(System1UtteranceEngine.shouldUseFastTextEscalation("hello there", "sys1_error"))
         assertFalse("Single word falls back to PCM", System1UtteranceEngine.shouldUseFastTextEscalation("faster", "low_confidence"))
         assertFalse("Clipped leading fragment falls back to PCM", System1UtteranceEngine.shouldUseFastTextEscalation("t a twenty minute hill workout", "classified_escalate"))
         assertFalse("Clipped 've k' fragment falls back to PCM", System1UtteranceEngine.shouldUseFastTextEscalation("ve k training run", "classified_escalate"))
+        assertFalse("Odd -teen digit duration falls back to PCM", System1UtteranceEngine.shouldUseFastTextEscalation("Build me a 13 minute hill climb", "classified_escalate"))
+        assertFalse("Odd -teen word duration falls back to PCM", System1UtteranceEngine.shouldUseFastTextEscalation("Build me a seventeen min tempo run", "classified_escalate"))
 
         // End-to-end engine emits onPrewarmSystem2 ONCE per post-wake utterance and records vadEndMs=320
         var prewarmCount = 0
@@ -336,11 +339,17 @@ class Sys2LatencyOptimizationTest {
         val voiceVm = File("src/main/java/com/precor/treadmill/ui/viewmodel/VoiceViewModel.kt").readText()
         assertTrue("VoiceViewModel must expose prewarmSystem2()", voiceVm.contains("fun prewarmSystem2()"))
         assertTrue("VoiceViewModel must expose cancelPrewarm()", voiceVm.contains("fun cancelPrewarm()"))
+        assertTrue("VoiceViewModel must expose seedPostWakePrewarmAudio()", voiceVm.contains("fun seedPostWakePrewarmAudio("))
+        assertTrue("VoiceViewModel must expose submitPostWakePcm16()", voiceVm.contains("fun submitPostWakePcm16("))
+        assertTrue("VoiceViewModel must log live_pcm prewarm escalation", voiceVm.contains("escalate_mode=live_pcm"))
+        assertTrue("VoiceViewModel must gate prewarm FunctionBridge on promotionGeneration", voiceVm.contains("promotionGeneration.await()"))
         assertTrue("VoiceViewModel must log structured VOICE_LATENCY metrics", voiceVm.contains("LATENCY_TAG = \"VOICE_LATENCY\""))
         assertTrue("VoiceViewModel must guard single-use ephemeral tokens from speculative prewarm", voiceVm.contains("resolved.authMode == GeminiLiveAuthMode.EPHEMERAL_TOKEN"))
 
         val activity = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
         assertTrue("MainActivity must collect sys1.prewarmEvents", activity.contains("sys1.prewarmEvents.collect"))
+        assertTrue("MainActivity must seed prewarm utterance buffer from post-wake pre-roll", activity.contains("voiceViewModel.seedPostWakePrewarmAudio("))
+        assertTrue("MainActivity must forward live post-wake PCM into VoiceViewModel", activity.contains("voiceViewModel.submitPostWakePcm16("))
         assertTrue("MainActivity must pass escalatedText to activateAfterWakeWord", activity.contains("escalatedText = fastText"))
         assertTrue("MainActivity must pass truncatedByMaxLength to shouldUseFastTextEscalation", activity.contains("truncated = result.truncatedByMaxLength"))
         val prewarmCodeOnly = voiceVm.substringAfter("fun prewarmSystem2()")

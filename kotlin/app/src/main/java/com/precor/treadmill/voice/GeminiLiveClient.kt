@@ -99,6 +99,8 @@ class GeminiLiveClient(
     },
     /** Shared stop fence bumped on UI Stop or voice stop_treadmill to invalidate queued/in-flight tools. */
     private val stopFence: StopFence = StopFence(),
+    /** Gate for tripping [stopFence] (returns false for unpromoted speculative prewarm sessions). */
+    private val canTripStopFence: () -> Boolean = { true },
     /** Optional additional callback on voice emergency stop_treadmill. */
     private val onEmergencyStop: () -> Unit = {},
     /**
@@ -353,7 +355,7 @@ class GeminiLiveClient(
         debugLog("Connecting to Gemini Live (model=$model, authMode=$authMode)")
         val request = Request.Builder().url(url).build()
 
-        ws = webSocketFactory(activeClient, request, object : WebSocketListener() {
+        val wsListener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (!isCurrentConnection(webSocket, token)) return
                 debugLog("WebSocket connected, sending setup...")
@@ -397,7 +399,10 @@ class GeminiLiveClient(
                     logMessage = "WebSocket closed: $code $reason",
                 )
             }
-        })
+        }
+        synchronized(this) {
+            ws = webSocketFactory(activeClient, request, wsListener)
+        }
     }
 
     fun disconnect() {
@@ -924,8 +929,9 @@ class GeminiLiveClient(
                     // fallback text, refuse all motion/non-stop sibling calls in this same frame
                     // right away (preserving exact call id), and execute stop_treadmill immediately
                     // (followed by any same-frame close_mic once emergency stop finishes).
-                    val newEpoch = stopFence.trip()
-                    onEmergencyStop()
+                    val allowTrip = canTripStopFence()
+                    val newEpoch = if (allowTrip) stopFence.trip() else stopFence.current()
+                    if (allowTrip) onEmergencyStop()
                     turnTextParts.clear()
                     turnOutputTranscriptionParts.clear()
                     for (sibling in nonStopQueuedCalls) {
@@ -1013,7 +1019,7 @@ class GeminiLiveClient(
                     )
                     continue
                 }
-                if (call.name == "pause_program" || call.name == "pause") {
+                if ((call.name == "pause_program" || call.name == "pause") && canTripStopFence()) {
                     stopFence.trip()
                 }
                 debugLog("toolCall: ${call.name}(${call.args}) id=${call.id}")

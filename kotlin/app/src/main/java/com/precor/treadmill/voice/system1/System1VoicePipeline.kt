@@ -106,6 +106,20 @@ internal class System1UtteranceEngine(
         )
 
         /**
+         * Ambiguous odd `-teen` durations (`13`, `14`, `16`, `17`, `18`, `19` or
+         * `thirteen`/`fourteen`/`sixteen`/`seventeen`/`eighteen`/`nineteen` before
+         * `minute`/`minutes`/`min`/`mins`) that local STT frequently mishears from
+         * `30`/`40`/`60`/`70`/`80`/`90`. Excludes `15`/`fifteen` (common real workout length).
+         */
+        private val AMBIGUOUS_ODD_TEEN_DURATION_REGEX = Regex(
+            "\\b(?:1[346789]|thirteen|fourteen|sixteen|seventeen|eighteen|nineteen)\\s*-?\\s*(?:minutes?|mins?)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun hasAmbiguousOddTeenDuration(transcript: String): Boolean =
+            AMBIGUOUS_ODD_TEEN_DURATION_REGEX.containsMatchIn(transcript)
+
+        /**
          * Returns true if [partial] could still be the opening of a direct System 1 command
          * (e.g. "speed 5", "make it faster", "incline 4", "how fast am I going").
          */
@@ -169,6 +183,7 @@ internal class System1UtteranceEngine(
             val first = tokens[0]
             if (first.length == 1 && first != "i" && first != "a") return false
             if (first in CLIPPED_LEADING_FRAGMENTS) return false
+            if (hasAmbiguousOddTeenDuration(trimmed)) return false
             return true
         }
 

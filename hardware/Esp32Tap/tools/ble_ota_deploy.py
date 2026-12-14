@@ -1,0 +1,559 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["websockets>=14.0", "bleak>=0.22"]
+# ///
+"""Deploy firmware to Esp32Tap over BLE (`TRDY-GATT v1`) or the Pi bridge (`TRDY-BRIDGE v1`).
+
+Reuses `parse_image` and `load_token` conventions from `ota_deploy.py`
+(default token file `~/.config/esp32tap/ota_token`, NEVER prints the token).
+
+Commands:
+  status        Read OTA_CTRL (24 B) and STATE_NOTIFY (44 B)
+  deploy IMAGE  Safety-check belt, authenticate with K_ota HMAC-SHA256, stream
+                4 KB windows (240 B OTA_DATA packets + SYNC_WINDOW CRC32 + 0x82 ack),
+                COMMIT, and wait for reconnect + confirmed == 1.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import itertools
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable, Protocol
+
+# Allow importing sibling modules whether run as script or imported in tests.
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+import ota_deploy as od  # noqa: E402
+import treddy_ble_proto as proto  # noqa: E402
+
+DeployError = od.DeployError
+Image = od.Image
+parse_image = od.parse_image
+load_token = od.load_token
+DEFAULT_TOKEN_FILE = od.DEFAULT_TOKEN_FILE
+RELAY_HINT = od.RELAY_HINT
+
+DEFAULT_DEVICE_NAME = "Treddy"
+DEFAULT_BRIDGE_URL = "ws://192.168.1.155:8765/treddy-ble-bridge"
+SYNC_ACK_TIMEOUT_S = 15.0
+REQUEST_TIMEOUT_S = 15.0
+REBOOT_TIMEOUT_S = 120.0
+MAX_WINDOW_RETRIES = 3
+
+
+class BleAttStatusError(DeployError):
+    """Raised when a GATT operation returns a non-zero ATT status code."""
+
+    def __init__(self, char_id: int, status: int, context: str = "") -> None:
+        self.char_id = char_id
+        self.status = status
+        prefix = f"{context}: " if context else ""
+        super().__init__(f"{prefix}ATT error 0x{status:02X} ({proto.att_status_name(status)}) on char_id={char_id}")
+
+
+# ---------------------------------------------------------------------------
+# Transport abstraction: Direct BLE (`bleak`) OR Bridge (`TRDY-BRIDGE v1`)
+# ---------------------------------------------------------------------------
+
+
+class BleOtaTransport(Protocol):
+    async def connect(self) -> None: ...
+
+    async def close(self) -> None: ...
+
+    async def read_char(self, char_id: int, timeout: float = REQUEST_TIMEOUT_S) -> bytes: ...
+
+    async def write_char(
+        self,
+        char_id: int,
+        data: bytes,
+        response: bool = True,
+        timeout: float = REQUEST_TIMEOUT_S,
+    ) -> None: ...
+
+    async def wait_ota_notify(self, timeout: float = SYNC_ACK_TIMEOUT_S) -> bytes: ...
+
+    async def wait_for_reconnect(self, timeout: float = REBOOT_TIMEOUT_S) -> None: ...
+
+
+class BridgeOtaTransport:
+    """Speaks TRDY-BRIDGE v1 over WebSocket to `ble_wifi_bridge.py`."""
+
+    def __init__(self, bridge_url: str) -> None:
+        self.bridge_url = bridge_url
+        self._ws: Any = None
+        self._req_id_gen = itertools.count(1)
+        self._pending: dict[int, asyncio.Future[proto.BridgeFrame]] = {}
+        self._ota_notify_q: asyncio.Queue[bytes] = asyncio.Queue()
+        self._link_events: asyncio.Queue[bool] = asyncio.Queue()
+        self._ble_connected = False
+        self._rx_task: asyncio.Task[None] | None = None
+
+    async def connect(self) -> None:
+        import websockets
+
+        self._ws = await websockets.connect(self.bridge_url, max_size=1024 * 1024)
+        self._rx_task = asyncio.create_task(self._rx_loop(), name="bridge-ota-rx")
+        # Ping bridge to synchronize initial link state.
+        frame = await self._request(proto.encode_bridge_ping, timeout=REQUEST_TIMEOUT_S)
+        self._ble_connected = bool(frame.arg)
+        if not self._ble_connected:
+            raise DeployError("bridge is reachable, but BLE peripheral is not connected")
+
+    async def close(self) -> None:
+        if self._rx_task is not None:
+            self._rx_task.cancel()
+            try:
+                await self._rx_task
+            except asyncio.CancelledError:
+                pass
+            self._rx_task = None
+        if self._ws is not None:
+            try:
+                await self._ws.close()
+            except Exception:
+                pass
+            self._ws = None
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_exception(DeployError("bridge connection closed"))
+        self._pending.clear()
+
+    async def _rx_loop(self) -> None:
+        assert self._ws is not None
+        try:
+            async for raw in self._ws:
+                if not isinstance(raw, (bytes, bytearray)):
+                    continue
+                try:
+                    frame = proto.decode_bridge_frame(bytes(raw))
+                except ValueError:
+                    continue
+                if frame.msg_type == proto.BRIDGE_ASYNC_NOTIFY:
+                    if frame.arg == proto.CHAR_OTA_CTRL:
+                        await self._ota_notify_q.put(frame.payload)
+                elif frame.msg_type == proto.BRIDGE_ASYNC_LINK:
+                    self._ble_connected = bool(frame.arg)
+                    await self._link_events.put(self._ble_connected)
+                elif frame.msg_type in (
+                    proto.BRIDGE_RSP_WRITE_RSP,
+                    proto.BRIDGE_RSP_WRITE_NO_RSP,
+                    proto.BRIDGE_RSP_READ,
+                    proto.BRIDGE_RSP_PONG,
+                ):
+                    fut = self._pending.pop(frame.req_id, None)
+                    if fut is not None and not fut.done():
+                        fut.set_result(frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            for fut in self._pending.values():
+                if not fut.done():
+                    fut.set_exception(DeployError(f"bridge disconnected: {exc}"))
+            self._pending.clear()
+
+    def _next_req_id(self) -> int:
+        rid = next(self._req_id_gen) & 0xFFFF
+        return rid if rid != 0 else 1
+
+    async def _request(self, builder: Callable[[int], bytes], timeout: float) -> proto.BridgeFrame:
+        if self._ws is None:
+            raise DeployError("bridge transport not connected")
+        req_id = self._next_req_id()
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[proto.BridgeFrame] = loop.create_future()
+        self._pending[req_id] = fut
+        try:
+            await self._ws.send(builder(req_id))
+            return await asyncio.wait_for(fut, timeout=timeout)
+        except asyncio.TimeoutError:
+            self._pending.pop(req_id, None)
+            raise DeployError(f"bridge request {req_id} timed out after {timeout:.1f}s") from None
+
+    async def read_char(self, char_id: int, timeout: float = REQUEST_TIMEOUT_S) -> bytes:
+        rsp = await self._request(lambda rid: proto.encode_bridge_read(rid, char_id), timeout=timeout)
+        if rsp.arg != proto.ATT_OK:
+            raise BleAttStatusError(char_id, rsp.arg, "read")
+        return rsp.payload
+
+    async def write_char(
+        self,
+        char_id: int,
+        data: bytes,
+        response: bool = True,
+        timeout: float = REQUEST_TIMEOUT_S,
+    ) -> None:
+        if response:
+            rsp = await self._request(
+                lambda rid: proto.encode_bridge_write_rsp(rid, char_id, data),
+                timeout=timeout,
+            )
+        else:
+            rsp = await self._request(
+                lambda rid: proto.encode_bridge_write_no_rsp(rid, char_id, data),
+                timeout=timeout,
+            )
+        if rsp.arg != proto.ATT_OK:
+            raise BleAttStatusError(char_id, rsp.arg, "write")
+
+    async def wait_ota_notify(self, timeout: float = SYNC_ACK_TIMEOUT_S) -> bytes:
+        try:
+            return await asyncio.wait_for(self._ota_notify_q.get(), timeout=timeout)
+        except asyncio.TimeoutError:
+            raise DeployError(f"timed out waiting for OTA_CTRL notify ack ({timeout:.1f}s)") from None
+
+    async def wait_for_reconnect(self, timeout: float = REBOOT_TIMEOUT_S) -> None:
+        deadline = time.monotonic() + timeout
+        saw_disconnect = not self._ble_connected
+        while time.monotonic() < deadline:
+            remaining = max(0.05, min(0.5, deadline - time.monotonic()))
+            try:
+                connected = await asyncio.wait_for(self._link_events.get(), timeout=remaining)
+            except asyncio.TimeoutError:
+                if saw_disconnect and self._ble_connected:
+                    return
+                continue
+            if not connected:
+                saw_disconnect = True
+            elif saw_disconnect and connected:
+                return
+        raise DeployError(f"BLE peripheral did not reconnect via bridge within {timeout:.0f}s")
+
+
+class DirectBleOtaTransport:
+    """Speaks TRDY-GATT v1 directly to Esp32Tap using `bleak`."""
+
+    def __init__(self, address: str | None = None, device_name: str = DEFAULT_DEVICE_NAME) -> None:
+        self.address = address
+        self.device_name = device_name
+        self._client: Any = None
+        self._ota_notify_q: asyncio.Queue[bytes] = asyncio.Queue()
+        self._disconnected_evt = asyncio.Event()
+
+    async def _find_target(self) -> Any:
+        from bleak import BleakScanner
+
+        if self.address:
+            dev = await BleakScanner.find_device_by_address(self.address, timeout=10.0)
+            return dev or self.address
+
+        def _match(device: Any, adv: Any) -> bool:
+            if device.name == self.device_name:
+                return True
+            uuids = getattr(adv, "service_uuids", None) or []
+            return any(u.lower() == proto.SERVICE_UUID for u in uuids)
+
+        dev = await BleakScanner.find_device_by_filter(_match, timeout=10.0)
+        if dev is None:
+            raise DeployError(f"BLE device {self.device_name!r} not found")
+        return dev
+
+    async def connect(self) -> None:
+        from bleak import BleakClient
+
+        target = await self._find_target()
+        self._disconnected_evt.clear()
+
+        def _on_disconnect(_client: Any) -> None:
+            self._disconnected_evt.set()
+
+        client = BleakClient(target, disconnected_callback=_on_disconnect)
+        await client.connect()
+        self._client = client
+
+        loop = asyncio.get_running_loop()
+
+        def _on_ota_notify(_sender: Any, data: bytearray) -> None:
+            loop.call_soon_threadsafe(self._ota_notify_q.put_nowait, bytes(data))
+
+        await client.start_notify(proto.UUID_OTA_CTRL, _on_ota_notify)
+
+    async def close(self) -> None:
+        client = self._client
+        self._client = None
+        if client is not None:
+            try:
+                if client.is_connected:
+                    await client.disconnect()
+            except Exception:
+                pass
+
+    async def read_char(self, char_id: int, timeout: float = REQUEST_TIMEOUT_S) -> bytes:
+        if self._client is None or not self._client.is_connected:
+            raise DeployError("BLE client not connected")
+        uuid = proto.CHAR_ID_TO_UUID[char_id]
+        return bytes(await asyncio.wait_for(self._client.read_gatt_char(uuid), timeout=timeout))
+
+    async def write_char(
+        self,
+        char_id: int,
+        data: bytes,
+        response: bool = True,
+        timeout: float = REQUEST_TIMEOUT_S,
+    ) -> None:
+        if self._client is None or not self._client.is_connected:
+            raise DeployError("BLE client not connected")
+        uuid = proto.CHAR_ID_TO_UUID[char_id]
+        try:
+            await asyncio.wait_for(self._client.write_gatt_char(uuid, data, response=response), timeout=timeout)
+        except Exception as exc:
+            from ble_wifi_bridge import extract_att_status
+
+            code = extract_att_status(exc)
+            if 0x80 <= code <= 0x8F:
+                raise BleAttStatusError(char_id, code, "write") from None
+            raise DeployError(f"BLE write char_id={char_id} failed: {exc}") from None
+
+    async def wait_ota_notify(self, timeout: float = SYNC_ACK_TIMEOUT_S) -> bytes:
+        try:
+            return await asyncio.wait_for(self._ota_notify_q.get(), timeout=timeout)
+        except asyncio.TimeoutError:
+            raise DeployError(f"timed out waiting for OTA_CTRL notify ack ({timeout:.1f}s)") from None
+
+    async def wait_for_reconnect(self, timeout: float = REBOOT_TIMEOUT_S) -> None:
+        deadline = time.monotonic() + timeout
+        # Wait briefly for disconnect after COMMIT
+        if self._client is not None and self._client.is_connected:
+            try:
+                await asyncio.wait_for(self._disconnected_evt.wait(), timeout=min(10.0, timeout))
+            except asyncio.TimeoutError:
+                pass
+        await self.close()
+        while time.monotonic() < deadline:
+            await asyncio.sleep(1.0)
+            try:
+                await self.connect()
+                return
+            except Exception:
+                await self.close()
+        raise DeployError(f"BLE peripheral did not reconnect within {timeout:.0f}s")
+
+
+# ---------------------------------------------------------------------------
+# Safety checks & OTA operations
+# ---------------------------------------------------------------------------
+
+
+def check_safe_to_deploy(state: proto.StateFrame) -> str | None:
+    """Return refusal reason if belt/program/relay is active, or None if safe."""
+    if state.emu_spd > 0:
+        return f"the belt is moving (emu_spd={state.emu_spd / 10.0:.1f} mph)"
+    if state.bus_spd > 0:
+        return f"the belt is moving (bus_spd={state.bus_spd / 10.0:.1f} mph)"
+    if state.running:
+        return "a program is running"
+    if state.relay:
+        return f"the relay is engaged{RELAY_HINT}"
+    return None
+
+
+async def read_status(transport: BleOtaTransport) -> tuple[proto.OtaCtrlStatus, proto.StateFrame]:
+    ota_raw = await transport.read_char(proto.CHAR_OTA_CTRL)
+    state_raw = await transport.read_char(proto.CHAR_STATE_NOTIFY)
+    return proto.OtaCtrlStatus.decode(ota_raw), proto.StateFrame.decode(state_raw)
+
+
+def format_status_dict(ota: proto.OtaCtrlStatus, state: proto.StateFrame) -> dict[str, Any]:
+    return {
+        "ota": ota.to_dict(),
+        "state": {
+            "mode": state.mode,
+            "flags": state.flags,
+            "relay": state.relay,
+            "fault": state.fault,
+            "inhibited": state.inhibited,
+            "tread_ok": state.tread_ok,
+            "running": state.running,
+            "paused": state.paused,
+            "emu_spd_mph": state.emu_spd / 10.0,
+            "bus_spd_mph": None if state.bus_spd < 0 else state.bus_spd / 10.0,
+            "state_seq": state.state_seq,
+        },
+    }
+
+
+async def ble_deploy(
+    transport: BleOtaTransport,
+    image: Image,
+    token_hex: str,
+    *,
+    allow_test_image: bool = False,
+    reboot_timeout: float = REBOOT_TIMEOUT_S,
+    sync_timeout: float = SYNC_ACK_TIMEOUT_S,
+    progress: Callable[[str], None] | None = None,
+) -> proto.OtaCtrlStatus:
+    """Run authenticated 4 KB-window BLE OTA deploy and wait for confirmed reboot."""
+    if progress is None:
+        progress = lambda m: print(m, flush=True)
+
+    if image.test_image and not allow_test_image:
+        raise DeployError("this is a QEMU test image; it must never be sent to a treadmill")
+    if image.devkit_image:
+        raise DeployError("this is a DevKit bring-up image, not the treadmill firmware")
+
+    raw_token = bytes.fromhex(token_hex)
+    k_ota = proto.derive_ota_key(raw_token)
+
+    ota_before, state_before = await read_status(transport)
+    why = check_safe_to_deploy(state_before)
+    if why is not None:
+        raise DeployError(f"refusing to update: {why}")
+
+    total_size = len(image.data)
+    image_sha256 = hashlib.sha256(image.data).digest()
+    mac = proto.ota_begin_hmac(k_ota, ota_before.nonce, total_size, image_sha256)
+
+    progress(f"BLE OTA BEGIN: {total_size} bytes (build {image.build[:16]}...)")
+    await transport.write_char(
+        proto.CHAR_OTA_CTRL,
+        proto.encode_ota_begin(total_size, image_sha256, mac),
+        response=True,
+    )
+
+    offset = 0
+    last_report = 0
+    while offset < total_size:
+        window = image.data[offset : offset + proto.OTA_WINDOW_SIZE]
+        win_crc = proto.crc32_ieee(window)
+        expected_received = offset + len(window)
+
+        for attempt in range(1, MAX_WINDOW_RETRIES + 1):
+            for rel in range(0, len(window), proto.OTA_DATA_CHUNK_MAX):
+                piece = window[rel : rel + proto.OTA_DATA_CHUNK_MAX]
+                await transport.write_char(
+                    proto.CHAR_OTA_DATA,
+                    proto.encode_ota_data_chunk(rel, piece),
+                    response=False,
+                )
+
+            await transport.write_char(
+                proto.CHAR_OTA_CTRL,
+                proto.encode_ota_sync_window(offset, win_crc),
+                response=True,
+            )
+
+            ack_raw = await transport.wait_ota_notify(timeout=sync_timeout)
+            ack = proto.decode_ota_sync_ack(ack_raw)
+            if ack.op_ack != proto.OTA_NOTIFY_SYNC_ACK:
+                raise DeployError(f"unexpected OTA_CTRL notify op 0x{ack.op_ack:02X}")
+            if ack.status == proto.ATT_OK and ack.received == expected_received:
+                offset = ack.received
+                break
+            if attempt >= MAX_WINDOW_RETRIES:
+                try:
+                    await transport.write_char(proto.CHAR_OTA_CTRL, proto.encode_ota_abort(), response=True)
+                except Exception:
+                    pass
+                raise DeployError(
+                    f"OTA window at offset {offset} rejected after {MAX_WINDOW_RETRIES} attempts "
+                    f"(status=0x{ack.status:02X} {proto.att_status_name(ack.status)}, received={ack.received})"
+                )
+
+        if offset - last_report >= max(1, total_size // 10):
+            progress(f"  {offset * 100 // total_size}% ({offset}/{total_size} B)")
+            last_report = offset
+
+    if last_report < total_size:
+        progress(f"  100% ({total_size}/{total_size} B)")
+
+    progress("BLE OTA COMMIT; waiting for reboot & confirmation...")
+    try:
+        await transport.write_char(proto.CHAR_OTA_CTRL, proto.encode_ota_commit(), response=True)
+    except BleAttStatusError as exc:
+        if exc.status != proto.ATT_BLE_DISCONNECTED:
+            raise
+    except DeployError as exc:
+        if "disconnect" not in str(exc).lower():
+            raise
+
+    await transport.wait_for_reconnect(timeout=reboot_timeout)
+
+    deadline = time.monotonic() + reboot_timeout
+    last_ota: proto.OtaCtrlStatus | None = None
+    while time.monotonic() < deadline:
+        try:
+            ota_after, _ = await read_status(transport)
+            last_ota = ota_after
+        except DeployError:
+            await asyncio.sleep(0.25)
+            continue
+        if ota_after.refusal != 0:
+            raise DeployError(f"device refused OTA after commit (refusal={ota_after.refusal})")
+        if ota_after.confirmed == 1 and ota_after.state == proto.OTA_STATE_IDLE:
+            progress(f"confirmed on slot ota_{ota_after.slot}")
+            return ota_after
+        await asyncio.sleep(0.25)
+
+    raise DeployError(f"device did not confirm OTA within {reboot_timeout:.0f}s (last={last_ota})")
+
+
+# ---------------------------------------------------------------------------
+# CLI entrypoint
+# ---------------------------------------------------------------------------
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Deploy Esp32Tap firmware over BLE or Pi Wi-Fi-to-BLE bridge")
+    p.add_argument("--bridge", default=None, help=f"WebSocket bridge URL (e.g. {DEFAULT_BRIDGE_URL})")
+    p.add_argument("--address", default=None, help="Direct BLE MAC/address (e.g. D8:BF:C0:69:17:32)")
+    p.add_argument("--name", default=DEFAULT_DEVICE_NAME, help=f"Direct BLE scan name (default: {DEFAULT_DEVICE_NAME})")
+    p.add_argument("--token-file", type=Path, default=DEFAULT_TOKEN_FILE, help="Path to 64-hex OTA token file")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status", help="Read OTA_CTRL (24 B) + STATE_NOTIFY (44 B)")
+    d = sub.add_parser("deploy", help="Upload and confirm a firmware .bin image")
+    d.add_argument("image", type=Path, help="Path to app .bin image")
+    d.add_argument("--allow-test-image", action="store_true", help=argparse.SUPPRESS)
+    d.add_argument("--reboot-timeout", type=float, default=REBOOT_TIMEOUT_S)
+    return p
+
+
+async def _run_cli(args: argparse.Namespace) -> int:
+    transport: BleOtaTransport
+    if args.bridge:
+        transport = BridgeOtaTransport(args.bridge)
+    else:
+        transport = DirectBleOtaTransport(address=args.address, device_name=args.name)
+
+    await transport.connect()
+    try:
+        if args.cmd == "status":
+            ota, state = await read_status(transport)
+            print(json.dumps(format_status_dict(ota, state), indent=2))
+            return 0
+        if args.cmd == "deploy":
+            token_hex = load_token(args.token_file)
+            image = parse_image(args.image.read_bytes())
+            await ble_deploy(
+                transport,
+                image,
+                token_hex,
+                allow_test_image=args.allow_test_image,
+                reboot_timeout=args.reboot_timeout,
+            )
+            return 0
+    finally:
+        await transport.close()
+    return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    try:
+        return asyncio.run(_run_cli(args))
+    except (DeployError, OSError, ValueError) as exc:
+        print(f"ble_ota_deploy: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

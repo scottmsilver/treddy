@@ -2,6 +2,7 @@ package com.precor.treadmill.di
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.precor.treadmill.ble.AndroidBleGattPort
+import com.precor.treadmill.ble.BleSafetyDiagnosticRunner
 import com.precor.treadmill.ble.BleTreadmillApi
 import com.precor.treadmill.ble.BleTreadmillEngine
 import com.precor.treadmill.ble.BridgeGattPort
@@ -166,6 +167,8 @@ val appModule = module {
     single<GattPort> { SmartGattPort(get(), get(), get(), flightRecorder = get()) }
 
     single { BleTreadmillEngine(port = get(), localStore = get(), flightRecorder = get(), json = get()) }
+
+    single { BleSafetyDiagnosticRunner(engine = get(), port = get(), flightRecorder = get()) }
 
     single { BleTreadmillApi(engine = get(), store = get(), timelineState = get()) }
 

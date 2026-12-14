@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,6 +17,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.precor.treadmill.ble.BleSafetyDiagnosticRunner
+import com.precor.treadmill.ble.LatencySummary
+import com.precor.treadmill.ble.SafetyCheckResult
+import com.precor.treadmill.ble.SafetySuiteStatus
+import com.precor.treadmill.ble.SafetySuiteUiState
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.viewmodel.KVEntry
@@ -24,12 +30,13 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.androidx.compose.koinViewModel
 
-private enum class DebugTab { STREAM, LOG }
+private enum class DebugTab { STREAM, LOG, SAFETY }
 
 @Composable
 fun DebugScreen(
     viewModel: TreadmillViewModel = koinViewModel(),
     api: TreadmillApi = koinInject(),
+    safetyRunner: BleSafetyDiagnosticRunner = koinInject(),
 ) {
     val colors = LocalPrecorColors.current
     val status by viewModel.status.collectAsState()
@@ -90,6 +97,7 @@ fun DebugScreen(
         when (tab) {
             DebugTab.STREAM -> KVStream(kvLog = kvLog)
             DebugTab.LOG -> LogViewer(api = api)
+            DebugTab.SAFETY -> SafetyCheckPanel(safetyRunner = safetyRunner)
         }
     }
 }
@@ -289,6 +297,349 @@ private fun LogViewer(api: TreadmillApi) {
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     lineHeight = 16.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SafetyCheckPanel(safetyRunner: BleSafetyDiagnosticRunner) {
+    val colors = LocalPrecorColors.current
+    val scope = rememberCoroutineScope()
+    val uiState by safetyRunner.uiState.collectAsState()
+    var showBeltConfirmDialog by remember { mutableStateOf(false) }
+
+    val isRunning = uiState.status == SafetySuiteStatus.RUNNING
+
+    if (showBeltConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showBeltConfirmDialog = false },
+            containerColor = colors.card,
+            titleContentColor = colors.text,
+            textContentColor = colors.text2,
+            title = {
+                Text(
+                    text = "Confirm Belt Is Clear",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                )
+            },
+            text = {
+                Text(
+                    text = "This safety test will briefly move the treadmill belt at low speed (up to 1.5 mph) to verify interval changes, pause response, and emergency stop.\n\nPlease confirm that no one and nothing is on the belt before starting.",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBeltConfirmDialog = false
+                        scope.launch { safetyRunner.runBeltSafetySuite(confirmedBeltClear = true) }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.green,
+                        contentColor = colors.bg,
+                    ),
+                ) {
+                    Text("Belt Is Clear — Start Test", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBeltConfirmDialog = false }) {
+                    Text("Cancel", color = colors.text2)
+                }
+            },
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Section header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "BLE Safety & Latency Check",
+                color = colors.text,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            SafetyStatusPill(status = uiState.status)
+        }
+
+        // Action buttons
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = { scope.launch { safetyRunner.runNoBeltSuite() } },
+                enabled = !isRunning,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.teal,
+                    contentColor = colors.bg,
+                ),
+            ) {
+                Text(
+                    text = "Run Radio Check (No Belt)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Button(
+                onClick = { showBeltConfirmDialog = true },
+                enabled = !isRunning,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.elevated,
+                    contentColor = colors.text,
+                ),
+            ) {
+                Text(
+                    text = "Run Belt Safety Test (<= 1.5 mph)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        // Live progress / current step
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.card, RoundedCornerShape(8.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = uiState.currentStep,
+                color = when (uiState.status) {
+                    SafetySuiteStatus.COMPLETED -> colors.green
+                    SafetySuiteStatus.FAILED -> colors.red
+                    else -> colors.text
+                },
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Medium,
+            )
+            if (isRunning) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.teal,
+                    trackColor = colors.fill2,
+                )
+            }
+        }
+
+        // Latency summary
+        uiState.latencySummary?.let { summary ->
+            LatencySummaryCard(summary = summary)
+        }
+
+        // Per-step PASS/FAIL results
+        if (uiState.checks.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.card, RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "CHECK RESULTS",
+                    color = colors.text3,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                uiState.checks.forEach { check ->
+                    SafetyCheckRow(check = check)
+                }
+            }
+        }
+
+        // Server safety + FlightRing tail
+        if (uiState.serverSafety.isNotEmpty() || uiState.flightRingTail.isNotEmpty()) {
+            ServerDiagnosticsCard(uiState = uiState)
+        }
+    }
+}
+
+@Composable
+private fun SafetyStatusPill(status: SafetySuiteStatus) {
+    val colors = LocalPrecorColors.current
+    val (label, bg, fg) = when (status) {
+        SafetySuiteStatus.IDLE -> Triple("IDLE", colors.fill, colors.text2)
+        SafetySuiteStatus.RUNNING -> Triple("RUNNING", colors.blue, colors.bg)
+        SafetySuiteStatus.COMPLETED -> Triple("PASS", colors.green, colors.bg)
+        SafetySuiteStatus.FAILED -> Triple("FAIL", colors.red, colors.text)
+    }
+    Box(
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(4.dp))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun LatencySummaryCard(summary: LatencySummary) {
+    val colors = LocalPrecorColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.card, RoundedCornerShape(8.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = "REACTION LATENCY (${summary.sampleCount} samples)",
+            color = colors.text3,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "p50: ${summary.p50Ms} ms   p95: ${summary.p95Ms} ms   max: ${summary.maxMs} ms",
+            color = colors.teal,
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.SemiBold,
+        )
+        val extras = buildList {
+            summary.preemptMs?.let { add("preempt=${it}ms") }
+            summary.startToEmulateMs?.let { add("start->emu=${it}ms") }
+            summary.pauseAttMs?.let { add("pause_att=${it}ms") }
+            summary.pauseNotifyMs?.let { add("pause_notify=${it}ms") }
+            summary.estopUnderBulkMs?.let { add("estop_bulk=${it}ms") }
+        }
+        if (extras.isNotEmpty()) {
+            Text(
+                text = extras.joinToString("  •  "),
+                color = colors.text2,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SafetyCheckRow(check: SafetyCheckResult) {
+    val colors = LocalPrecorColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .background(
+                    if (check.passed) colors.green else colors.red,
+                    RoundedCornerShape(4.dp),
+                )
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+            Text(
+                text = if (check.passed) "PASS" else "FAIL",
+                color = if (check.passed) colors.bg else colors.text,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = check.name,
+                    color = colors.text,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "${check.durationMs} ms",
+                    color = colors.text4,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            Text(
+                text = check.detail,
+                color = colors.text2,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServerDiagnosticsCard(uiState: SafetySuiteUiState) {
+    val colors = LocalPrecorColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.card, RoundedCornerShape(8.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (uiState.serverSafety.isNotEmpty()) {
+            Text(
+                text = "SERVER SAFETY STATE",
+                color = colors.text3,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+            )
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                uiState.serverSafety.entries.sortedBy { it.key }.forEach { (k, v) ->
+                    Text(
+                        text = "$k=$v",
+                        color = if (k == "fault" && v == "true") colors.red else colors.text2,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+        }
+        if (uiState.flightRingTail.isNotEmpty()) {
+            Text(
+                text = "SERVER FLIGHT RING TAIL",
+                color = colors.text3,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+            )
+            uiState.flightRingTail.forEach { entry ->
+                Text(
+                    text = entry,
+                    color = colors.text2,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 14.sp,
                 )
             }
         }

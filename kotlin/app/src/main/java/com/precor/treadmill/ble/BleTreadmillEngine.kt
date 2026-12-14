@@ -393,10 +393,14 @@ class BleTreadmillEngine(
     }
 
     suspend fun startLoadedProgram(): ProgramMessage = mapAttErrors {
-        val commit = TreddyBleProtocol.encodeProgCommit(nextSeq(), TreddyBleProtocol.ProgCommitAction.START)
+        val payload = TreddyBleProtocol.encodeIntervalOp(
+            seq = nextSeq(),
+            sub = TreddyBleProtocol.IntervalSubOp.START_LOADED,
+            delta = 0,
+        )
         port.write(
             charId = TreddyBleProtocol.CHAR_ID_CMD_CONTROL,
-            payload = commit,
+            payload = payload,
             writeType = GattWriteType.WITH_RESPONSE,
             priority = GattPriority.P1_MOTION_CONTROL,
         )

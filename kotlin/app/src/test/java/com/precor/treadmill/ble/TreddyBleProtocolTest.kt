@@ -73,11 +73,35 @@ class TreddyBleProtocolTest {
             TreddyBleProtocol.encodeIntervalOp(17, TreddyBleProtocol.IntervalSubOp.EXTEND, 60),
         )
 
+        // IntervalOp(StartLoaded=5, delta=0)
+        assertArrayEquals(
+            byteArrayOf(0x13, 0x0A, 0x05, 0x00, 0x00, 0x00, 0x00),
+            TreddyBleProtocol.encodeIntervalOp(19, TreddyBleProtocol.IntervalSubOp.START_LOADED, 0),
+        )
+
+        // HrmOp(Scan=1), HrmOp(Forget=2), HrmOp(Select=3, raw addr bytes without length prefix)
+        assertArrayEquals(byteArrayOf(0x14, 0x0B, 0x01), TreddyBleProtocol.encodeHrmOp(20, TreddyBleProtocol.HrmSubOp.SCAN))
+        assertArrayEquals(byteArrayOf(0x15, 0x0B, 0x02), TreddyBleProtocol.encodeHrmOp(21, TreddyBleProtocol.HrmSubOp.FORGET))
+        assertArrayEquals(
+            byteArrayOf(0x16, 0x0B, 0x03) + "AA:BB:CC".toByteArray(),
+            TreddyBleProtocol.encodeHrmOp(22, TreddyBleProtocol.HrmSubOp.SELECT, "AA:BB:CC"),
+        )
+
         // AckRun(runSeq=0x01020304 LE)
         assertArrayEquals(
             byteArrayOf(0x12, 0x0C, 0x04, 0x03, 0x02, 0x01),
             TreddyBleProtocol.encodeAckRun(18, 0x01020304L),
         )
+    }
+
+    @Test
+    fun progBegin_preservesUpTo64ByteNamesMatchingCanonicalCrc() {
+        val longName = "A".repeat(52)
+        val intervals = listOf(TreddyBleProtocol.PackedInterval(120, 35, 4, "Climb"))
+        val crc = TreddyBleProtocol.computeProgramCrc32(longName, manual = false, intervals = intervals)
+        val begin = TreddyBleProtocol.encodeProgBegin(1, 1, false, crc, 160, 0, longName)
+        assertEquals(52, begin[12].toInt() and 0xFF)
+        assertEquals(13 + 52, begin.size)
     }
 
     @Test

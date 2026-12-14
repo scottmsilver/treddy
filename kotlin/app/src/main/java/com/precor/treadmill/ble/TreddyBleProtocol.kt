@@ -224,7 +224,7 @@ object TreddyBleProtocol {
         name: String,
     ): ByteArray {
         val nameBytes = name.toByteArray(Charsets.UTF_8).let {
-            if (it.size > 40) it.copyOf(40) else it
+            if (it.size > 64) it.copyOf(64) else it
         }
         val buf = leBuffer(2 + 1 + 1 + 4 + 2 + 2 + 1 + nameBytes.size)
         buf.put((seq and 0xFF).toByte())
@@ -308,15 +308,16 @@ object TreddyBleProtocol {
     }
 
     fun encodeHrmOp(seq: Int, sub: HrmSubOp, address: String = ""): ByteArray {
-        val addrBytes = address.toByteArray(Charsets.UTF_8).let {
-            if (it.size > 32) it.copyOf(32) else it
+        val addrBytes = if (sub == HrmSubOp.SELECT) {
+            address.toByteArray(Charsets.UTF_8).let { if (it.size > 32) it.copyOf(32) else it }
+        } else {
+            ByteArray(0)
         }
-        val buf = leBuffer(3 + if (sub == HrmSubOp.SELECT) 1 + addrBytes.size else 0)
+        val buf = leBuffer(3 + addrBytes.size)
         buf.put((seq and 0xFF).toByte())
         buf.put(ControlOp.HRM_OP.code.toByte())
         buf.put(sub.code.toByte())
-        if (sub == HrmSubOp.SELECT) {
-            buf.put(addrBytes.size.toByte())
+        if (addrBytes.isNotEmpty()) {
             buf.put(addrBytes)
         }
         return buf.array()

@@ -71,3 +71,4 @@ pub mod ftms;
 pub mod hrm;
 pub mod peer;
 pub mod scan;
+pub mod treddy;

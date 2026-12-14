@@ -1134,7 +1134,7 @@ pub(crate) fn build_state_frame(conn_handle: u16) -> StateFrame {
         session_elapsed_s: sess.elapsed_s,
         distance_mm: sess.distance_mm,
         vert_tenths_ft: sess.vert_tenths_ft.min(u16::MAX as u32) as u16,
-        calories: sess.calories.min(u16::MAX as u32) as u16,
+        calories: (sess.calories / 10).min(u16::MAX as u32) as u16,
         program_crc16,
     }
 }
@@ -1359,11 +1359,11 @@ fn render_hrm_json() -> Vec<u8> {
 fn render_last_run_json() -> Vec<u8> {
     let mut s = String::with_capacity(192);
     match session_runtime::last_completed_run() {
-        None => s.push_str(r#"{"run":null}"#),
+        None => s.push_str(r#"{"run_seq":0}"#),
         Some(r) => {
             let _ = write!(
                 s,
-                r#"{{"run":{{"run_seq":{},"end_reason":"{}","program_crc16":{},"cur_iv":{},"iv_elapsed_s":{},"elapsed_s":{},"distance_mm":{},"vert_tenths_ft":{},"calories":{}}}}}"#,
+                r#"{{"run_seq":{},"end_reason":"{}","program_crc16":{},"cur_iv":{},"iv_elapsed_s":{},"elapsed_s":{},"distance_mm":{},"vert_tenths_ft":{},"calories_tenths":{}}}"#,
                 r.run_seq,
                 r.end_reason.as_str(),
                 r.program_crc16,

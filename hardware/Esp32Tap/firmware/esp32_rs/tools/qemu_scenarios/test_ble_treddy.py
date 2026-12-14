@@ -281,6 +281,20 @@ def test_treddy_gatt_lifecycle_heartbeat_pause_resume_estop_and_bulk_log(qemu):
     ):
         assert key in doc, f"missing key {key!r} in BULK_STREAM LogJson"
 
+    # 6. BULK_STREAM LastRunJson (kind=4) returns flat JSON (no "run" wrapper)
+    assert gatt_write(s, conn, CHAR_BULK_STREAM, struct.pack("<BBH", 8, 4, 0)) == 0
+    lr_bytes = bytearray()
+    for _ in range(16):
+        st_code, chunk = gatt_read(s, conn, CHAR_BULK_STREAM)
+        assert st_code == 0 and len(chunk) >= 4
+        lr_bytes.extend(chunk[4:])
+        if chunk[3] & 0x01:
+            break
+    lr_doc = json.loads(lr_bytes.decode("utf-8"))
+    assert "run" not in lr_doc and "run_seq" in lr_doc
+    if lr_doc["run_seq"] > 0:
+        assert "calories_tenths" in lr_doc
+
 
 def test_treddy_disconnect_deadman_and_ftms_readonly_arbitration(qemu):
     s = armed(qemu)

@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import signal
+import struct
 import sys
 import time
 from dataclasses import dataclass, field
@@ -327,9 +328,12 @@ class MockBleBackend:
         default_factory=lambda: proto.StateFrame(mode=0, flags=proto.FLAG_TREAD_OK, bus_spd=-1)
     )
     deadman_timeout_s: float = 4.0
+    disconnect_deadman_s: float | None = None
     reboot_delay_s: float = 0.05
     char_delays: dict[int, float] = field(default_factory=dict)
     forced_errors: dict[int, int] = field(default_factory=dict)
+    enable_periodic_notify: bool = False
+    periodic_notify_interval_s: float = 1.0
 
     # Observable test state
     connected: bool = True
@@ -337,6 +341,8 @@ class MockBleBackend:
     heartbeat_count: int = 0
     last_heartbeat_at: float | None = None
     deadman_tripped: bool = False
+    deadman_expiries: int = 0
+    ftms_override_allowed: bool = False
     ota_slot: int = 0
     ota_confirmed: int = 1
     ota_state: int = proto.OTA_STATE_IDLE
@@ -349,9 +355,34 @@ class MockBleBackend:
     ota_full_image: bytearray = field(default_factory=bytearray)
     committed_image: bytes | None = None
 
+    # Server diagnostics / FlightRing / program state
+    log_lines: list[str] = field(default_factory=lambda: ["boot: treddy-ble ready"])
+    critical_events: list[str] = field(default_factory=list)
+    recent_events: list[str] = field(default_factory=list)
+    flight_events: list[str] = field(default_factory=list)
+    _stage_name: str = field(default="", init=False, repr=False)
+    _stage_manual: bool = field(default=False, init=False, repr=False)
+    _stage_total: int = field(default=0, init=False, repr=False)
+    _stage_crc32: int = field(default=0, init=False, repr=False)
+    _stage_intervals: list[proto.PackedInterval | None] = field(default_factory=list, init=False, repr=False)
+    _loaded_intervals: list[proto.PackedInterval] = field(default_factory=list, init=False, repr=False)
+    _loaded_crc16: int = field(default=0, init=False, repr=False)
+    _stage_started_at: float = field(default=0.0, init=False, repr=False)
+    _prog_started_at: float = field(default=0.0, init=False, repr=False)
+    _saved_spd: int = field(default=0, init=False, repr=False)
+    _saved_inc: int = field(default=0, init=False, repr=False)
+    _disconnected_at: float | None = field(default=None, init=False, repr=False)
+    _last_periodic_at: float = field(default=0.0, init=False, repr=False)
+
     _notify_cb: Callable[[int, bytes], None] | None = field(default=None, init=False, repr=False)
+    _ftms_notify_cb: Callable[[bytes], None] | None = field(default=None, init=False, repr=False)
     _link_cb: Callable[[bool], None] | None = field(default=None, init=False, repr=False)
     _deadman_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
+
+    MIN_SPEED_TENTHS = 5
+    MAX_SPEED_TENTHS = 120
+    MIN_INCLINE_HALF = 0
+    MAX_INCLINE_HALF = 30
 
     @property
     def is_connected(self) -> bool:
@@ -360,20 +391,127 @@ class MockBleBackend:
     def set_notify_callback(self, cb: Callable[[int, bytes], None]) -> None:
         self._notify_cb = cb
 
+    def set_ftms_notify_callback(self, cb: Callable[[bytes], None]) -> None:
+        self._ftms_notify_cb = cb
+
     def set_link_callback(self, cb: Callable[[bool], None]) -> None:
         self._link_cb = cb
 
     def _emit_notify(self, char_id: int, payload: bytes) -> None:
-        if self._notify_cb is not None:
+        if self._notify_cb is not None and self.connected:
             self._notify_cb(char_id, payload)
 
     def _emit_link(self, connected: bool) -> None:
         self.connected = connected
+        if not connected:
+            self._disconnected_at = time.monotonic()
+        else:
+            self._disconnected_at = None
         if self._link_cb is not None:
             self._link_cb(connected)
 
+    def _record_event(self, text: str, *, critical: bool = False, flight: str | None = None) -> None:
+        self.recent_events.append(f"{len(self.recent_events)}:{text}")
+        if critical:
+            self.critical_events.append(f"{len(self.critical_events)}:{text}")
+        if flight is not None:
+            self.flight_events.append(flight)
+            if len(self.flight_events) > 256:
+                self.flight_events = self.flight_events[-256:]
+
+    def _update_state(self, **changes: Any) -> None:
+        cur = self.state
+        kwargs = {
+            "mode": cur.mode,
+            "flags": cur.flags,
+            "state_seq": (cur.state_seq + 1) & 0xFFFF,
+            "last_cmd_seq_ack": cur.last_cmd_seq_ack,
+            "motor_err": cur.motor_err,
+            "emu_spd": cur.emu_spd,
+            "emu_inc": cur.emu_inc,
+            "bus_spd": cur.bus_spd,
+            "bus_inc": cur.bus_inc,
+            "hr_bpm": cur.hr_bpm,
+            "cur_iv": cur.cur_iv,
+            "iv_elap": cur.iv_elap,
+            "tot_elap": cur.tot_elap,
+            "tot_dur": cur.tot_dur,
+            "sess_elap": cur.sess_elap,
+            "dist_mm": cur.dist_mm,
+            "vert_tenths": cur.vert_tenths,
+            "cals": cur.cals,
+            "prog_crc16": cur.prog_crc16,
+        }
+        kwargs.update(changes)
+        self.state = proto.StateFrame(**kwargs)
+        self._emit_notify(proto.CHAR_STATE_NOTIFY, self.state.encode())
+
+    def encode_ftms_treadmill_data(self) -> bytes:
+        """Encode a valid 13-byte FTMS 0x2ACD Treadmill Data frame."""
+        # Flags: 0x0000 (Instantaneous Speed present in 0.01 km/h) + pad to 13 B
+        spd_mph = max(0, self.state.emu_spd) / 10.0
+        spd_001kmh = int(round(spd_mph * 1.60934 * 100.0)) & 0xFFFF
+        return struct.pack("<HH", 0x0000, spd_001kmh) + b"\x00" * 9
+
+    def handle_ftms_control_point(self, data: bytes) -> bytes:
+        """Handle an FTMS 0x2AD9 Control Point write and return the 3-byte indication."""
+        if not data:
+            return bytes([0x80, 0x00, 0x02])
+        op = data[0]
+        if op == 0x00:  # Request Control
+            return bytes([0x80, 0x00, 0x01])
+        if op == 0x02:  # Set Target Speed (u16 LE in 0.01 km/h)
+            if len(data) < 3:
+                return bytes([0x80, 0x02, 0x03])
+            (spd_001kmh,) = struct.unpack_from("<H", data, 1)
+            if spd_001kmh == 0:
+                self._stop_all(clear_inc=False, flight="ftms:stop")
+                return bytes([0x80, 0x02, 0x01])
+            if (self.state.running or self.state.relay) and not self.ftms_override_allowed:
+                self._record_event("ftms:refused_not_owner", flight="ftms:refused")
+                return bytes([0x80, 0x02, 0x04])  # RESULT_FAILED
+            spd_tenths = int(round((spd_001kmh / 100.0) / 1.60934 * 10.0))
+            if not (self.MIN_SPEED_TENTHS <= spd_tenths <= self.MAX_SPEED_TENTHS):
+                return bytes([0x80, 0x02, 0x03])
+            self._update_state(
+                mode=1,
+                flags=self.state.flags | proto.FLAG_RELAY,
+                emu_spd=spd_tenths,
+                bus_spd=spd_tenths,
+            )
+            return bytes([0x80, 0x02, 0x01])
+        if op == 0x08:  # Stop or Pause (param 1=stop, 2=pause)
+            if len(data) < 2:
+                return bytes([0x80, 0x08, 0x03])
+            self._stop_all(clear_inc=False, flight="ftms:stop")
+            return bytes([0x80, 0x08, 0x01])
+        return bytes([0x80, op, 0x02])
+
+    def _stop_all(self, *, clear_inc: bool, flight: str, seq: int | None = None) -> None:
+        new_flags = self.state.flags & ~(proto.FLAG_RUNNING | proto.FLAG_PAUSED | proto.FLAG_INHIBITED)
+        changes: dict[str, Any] = {
+            "flags": new_flags,
+            "emu_spd": 0,
+            "bus_spd": 0,
+        }
+        if clear_inc:
+            changes["emu_inc"] = 0
+            changes["bus_inc"] = 0
+        if seq is not None:
+            changes["last_cmd_seq_ack"] = seq
+        self._saved_spd = 0
+        self._record_event(flight, flight=flight)
+        self._update_state(**changes)
+
+    def simulate_disconnect(self) -> None:
+        self._emit_link(False)
+
+    def simulate_reconnect(self) -> None:
+        self._emit_link(True)
+
     async def start(self) -> None:
         self._emit_link(self.connected)
+        self._last_periodic_at = time.monotonic()
         self._deadman_task = asyncio.create_task(self._deadman_loop(), name="mock-ble-deadman")
 
     async def stop(self) -> None:
@@ -388,22 +526,101 @@ class MockBleBackend:
     async def _deadman_loop(self) -> None:
         while True:
             await asyncio.sleep(0.02)
-            active = self.state.emu_spd > 0 or self.state.running
-            if active and self.last_heartbeat_at is not None:
-                if (time.monotonic() - self.last_heartbeat_at) >= self.deadman_timeout_s:
-                    self.deadman_tripped = True
-                    new_flags = (self.state.flags & ~proto.FLAG_RUNNING) | proto.FLAG_PAUSED
-                    self.state = proto.StateFrame(
-                        mode=self.state.mode,
-                        flags=new_flags,
-                        state_seq=(self.state.state_seq + 1) & 0xFFFF,
-                        last_cmd_seq_ack=self.state.last_cmd_seq_ack,
-                        emu_spd=0,
-                        emu_inc=self.state.emu_inc,
-                        bus_spd=0,
-                        bus_inc=self.state.bus_inc,
+            now = time.monotonic()
+            active = self.state.emu_spd > 0 or (self.state.running and not self.state.paused)
+
+            # Program stage advancement when running and unpaused
+            if self.state.running and not self.state.paused and self._loaded_intervals:
+                cur_idx = self.state.cur_iv
+                if cur_idx < len(self._loaded_intervals):
+                    iv = self._loaded_intervals[cur_idx]
+                    iv_elap = max(0, int(now - self._stage_started_at))
+                    tot_elap = max(0, int(now - self._prog_started_at))
+                    if iv_elap >= iv.duration_s:
+                        if cur_idx + 1 < len(self._loaded_intervals):
+                            nxt = self._loaded_intervals[cur_idx + 1]
+                            self._stage_started_at = now
+                            self._record_event(f"iv_advance:{cur_idx + 1}", flight=f"iv:{cur_idx + 1}")
+                            self._update_state(
+                                cur_iv=cur_idx + 1,
+                                iv_elap=0,
+                                tot_elap=tot_elap,
+                                emu_spd=nxt.speed_tenths,
+                                bus_spd=nxt.speed_tenths,
+                                emu_inc=nxt.incline_half,
+                                bus_inc=nxt.incline_half,
+                            )
+                        else:
+                            new_flags = (self.state.flags & ~proto.FLAG_RUNNING) | proto.FLAG_COMPLETED
+                            self._update_state(
+                                flags=new_flags,
+                                emu_spd=0,
+                                bus_spd=0,
+                                tot_elap=tot_elap,
+                            )
+
+            # Deadman check (heartbeat expiry OR disconnect expiry)
+            if active:
+                trip = False
+                if self._disconnected_at is not None:
+                    disc_limit = (
+                        self.disconnect_deadman_s
+                        if self.disconnect_deadman_s is not None
+                        else self.deadman_timeout_s
                     )
+                    if (now - self._disconnected_at) >= disc_limit:
+                        trip = True
+                if not trip and self.last_heartbeat_at is not None:
+                    if (now - self.last_heartbeat_at) >= self.deadman_timeout_s:
+                        trip = True
+                if trip:
+                    self.deadman_tripped = True
+                    self.deadman_expiries += 1
+                    self._saved_spd = max(self.state.emu_spd, self._saved_spd)
+                    self._saved_inc = self.state.emu_inc
+                    # Preserve FLAG_RUNNING if a program is active so explicit Resume works;
+                    # clear FLAG_RUNNING for non-program manual SetSpeed.
+                    new_flags = self.state.flags | proto.FLAG_PAUSED | proto.FLAG_INHIBITED
+                    if not self._loaded_intervals:
+                        new_flags &= ~proto.FLAG_RUNNING
+                    self._record_event("deadman:app_expiry", critical=True, flight="deadman:expiry")
+                    self._update_state(
+                        flags=new_flags,
+                        emu_spd=0,
+                        bus_spd=0,
+                    )
+
+            # Optional 1 Hz periodic notifications (STATE_NOTIFY + FTMS 0x2ACD)
+            if self.enable_periodic_notify and self.connected:
+                if (now - self._last_periodic_at) >= self.periodic_notify_interval_s:
+                    self._last_periodic_at = now
                     self._emit_notify(proto.CHAR_STATE_NOTIFY, self.state.encode())
+                    if self._ftms_notify_cb is not None:
+                        self._ftms_notify_cb(self.encode_ftms_treadmill_data())
+
+    def _build_log_json(self, max_lines: int) -> bytes:
+        mode_name = "FAULT" if self.state.fault else ("EMULATING" if self.state.mode == 1 else "PROXY")
+        doc = {
+            "lines": self.log_lines[-max(1, max_lines) :],
+            "dropped": 0,
+            "safety": {
+                "mode": mode_name,
+                "spd_tenths": self.state.emu_spd,
+                "inc_half": self.state.emu_inc,
+                "fault": self.state.fault,
+                "inhibited": self.state.inhibited,
+                "running": self.state.running,
+                "paused": self.state.paused,
+                "deadman_expiries": self.deadman_expiries,
+                "critical_total": len(self.critical_events),
+                "event_total": len(self.recent_events),
+            },
+            "critical_events": self.critical_events[-16:],
+            "recent_events": self.recent_events[-16:],
+            "flight_dropped": 0,
+            "flight": self.flight_events[-128:],
+        }
+        return json.dumps(doc, separators=(",", ":")).encode("utf-8")
 
     async def read_gatt_char(self, char_id: int) -> tuple[int, bytes]:
         if not self.connected:
@@ -442,45 +659,303 @@ class MockBleBackend:
                 cmd = proto.decode_stop_pause(data)
             except ValueError:
                 return proto.ATT_BAD_FORMAT
-            if cmd.op in (proto.STOP_OP_STOP, proto.STOP_OP_EMERGENCY_STOP, proto.STOP_OP_PAUSE):
-                new_flags = self.state.flags & ~proto.FLAG_RUNNING
-                if cmd.op == proto.STOP_OP_PAUSE:
-                    new_flags |= proto.FLAG_PAUSED
-                self.state = proto.StateFrame(
-                    mode=self.state.mode,
+            if cmd.op == proto.STOP_OP_STOP:
+                self._stop_all(clear_inc=False, flight="cmd:stop", seq=cmd.seq)
+                return proto.ATT_OK
+            if cmd.op == proto.STOP_OP_EMERGENCY_STOP:
+                self._stop_all(clear_inc=True, flight="cmd:estop", seq=cmd.seq)
+                return proto.ATT_OK
+            if cmd.op == proto.STOP_OP_PAUSE:
+                # Idempotent: stays paused=True even on repeated Pause writes.
+                if not self.state.paused and self.state.emu_spd > 0:
+                    self._saved_spd = self.state.emu_spd
+                    self._saved_inc = self.state.emu_inc
+                new_flags = self.state.flags | proto.FLAG_PAUSED
+                self._record_event("cmd:pause", flight="cmd:pause")
+                self._update_state(
                     flags=new_flags,
-                    state_seq=(self.state.state_seq + 1) & 0xFFFF,
                     last_cmd_seq_ack=cmd.seq,
                     emu_spd=0,
-                    emu_inc=0 if cmd.op == proto.STOP_OP_EMERGENCY_STOP else self.state.emu_inc,
-                    bus_spd=self.state.bus_spd,
-                    bus_inc=self.state.bus_inc,
+                    bus_spd=0,
                 )
-                self._emit_notify(proto.CHAR_STATE_NOTIFY, self.state.encode())
-            return proto.ATT_OK
+                return proto.ATT_OK
+            if cmd.op == proto.STOP_OP_RESUME:
+                if not self.state.paused:
+                    return proto.ATT_NO_PAUSED_PROG
+                restore_spd = self._saved_spd
+                restore_inc = self._saved_inc
+                if restore_spd <= 0 and self._loaded_intervals and self.state.cur_iv < len(self._loaded_intervals):
+                    iv = self._loaded_intervals[self.state.cur_iv]
+                    restore_spd = iv.speed_tenths
+                    restore_inc = iv.incline_half
+                new_flags = (
+                    (self.state.flags & ~(proto.FLAG_PAUSED | proto.FLAG_INHIBITED))
+                    | proto.FLAG_RUNNING
+                    | proto.FLAG_RELAY
+                )
+                self.last_heartbeat_at = time.monotonic()
+                self._stage_started_at = time.monotonic()
+                self._record_event("cmd:resume", flight="cmd:resume")
+                self._update_state(
+                    mode=1,
+                    flags=new_flags,
+                    last_cmd_seq_ack=cmd.seq,
+                    emu_spd=restore_spd,
+                    bus_spd=restore_spd,
+                    emu_inc=restore_inc,
+                    bus_inc=restore_inc,
+                )
+                return proto.ATT_OK
+            if cmd.op == proto.STOP_OP_PROXY_HANDBACK:
+                self._loaded_intervals = []
+                new_flags = self.state.flags & ~(
+                    proto.FLAG_RELAY | proto.FLAG_RUNNING | proto.FLAG_PAUSED | proto.FLAG_INHIBITED
+                )
+                self._record_event("cmd:handback", flight="cmd:handback")
+                self._update_state(
+                    mode=0,
+                    flags=new_flags,
+                    last_cmd_seq_ack=cmd.seq,
+                    emu_spd=0,
+                    emu_inc=0,
+                    bus_spd=0,
+                    bus_inc=0,
+                )
+                return proto.ATT_OK
+            if cmd.op == proto.STOP_OP_RESET_FAULT:
+                new_flags = self.state.flags & ~proto.FLAG_FAULT
+                self._update_state(flags=new_flags, last_cmd_seq_ack=cmd.seq)
+                return proto.ATT_OK
+            return proto.ATT_BAD_FORMAT
 
         if char_id == proto.CHAR_CMD_CONTROL:
             try:
                 cmd = proto.decode_control_cmd(data)
-            except ValueError:
+            except (ValueError, struct.error):
                 return proto.ATT_BAD_FORMAT
             op = cmd["op"]
+            seq = cmd["seq"]
             if op == proto.CTRL_OP_HEARTBEAT:
                 self.heartbeat_count += 1
                 self.last_heartbeat_at = time.monotonic()
-            elif op == proto.CTRL_OP_SET_SPEED:
-                self.last_heartbeat_at = time.monotonic()
                 self.state = proto.StateFrame(
+                    mode=self.state.mode,
+                    flags=self.state.flags,
+                    state_seq=self.state.state_seq,
+                    last_cmd_seq_ack=seq,
+                    motor_err=self.state.motor_err,
+                    emu_spd=self.state.emu_spd,
+                    emu_inc=self.state.emu_inc,
+                    bus_spd=self.state.bus_spd,
+                    bus_inc=self.state.bus_inc,
+                    hr_bpm=self.state.hr_bpm,
+                    cur_iv=self.state.cur_iv,
+                    iv_elap=self.state.iv_elap,
+                    tot_elap=self.state.tot_elap,
+                    tot_dur=self.state.tot_dur,
+                    sess_elap=self.state.sess_elap,
+                    dist_mm=self.state.dist_mm,
+                    vert_tenths=self.state.vert_tenths,
+                    cals=self.state.cals,
+                    prog_crc16=self.state.prog_crc16,
+                )
+                return proto.ATT_OK
+            if op == proto.CTRL_OP_SET_SPEED:
+                if self.state.inhibited:
+                    return proto.ATT_INHIBITED
+                spd = cmd["speed_tenths"]
+                if spd != 0 and not (self.MIN_SPEED_TENTHS <= spd <= self.MAX_SPEED_TENTHS):
+                    return proto.ATT_REFUSED
+                self.last_heartbeat_at = time.monotonic()
+                self._saved_spd = spd
+                self._update_state(
                     mode=1,
                     flags=self.state.flags | proto.FLAG_RELAY,
-                    state_seq=(self.state.state_seq + 1) & 0xFFFF,
-                    last_cmd_seq_ack=cmd["seq"],
-                    emu_spd=cmd["speed_tenths"],
-                    emu_inc=self.state.emu_inc,
-                    bus_spd=cmd["speed_tenths"],
-                    bus_inc=self.state.bus_inc,
+                    last_cmd_seq_ack=seq,
+                    emu_spd=spd,
+                    bus_spd=spd,
                 )
-                self._emit_notify(proto.CHAR_STATE_NOTIFY, self.state.encode())
+                return proto.ATT_OK
+            if op == proto.CTRL_OP_SET_INCLINE:
+                if self.state.inhibited:
+                    return proto.ATT_INHIBITED
+                inc = cmd["incline_half"]
+                if not (self.MIN_INCLINE_HALF <= inc <= self.MAX_INCLINE_HALF):
+                    return proto.ATT_REFUSED
+                self._saved_inc = inc
+                self._update_state(
+                    last_cmd_seq_ack=seq,
+                    emu_inc=inc,
+                    bus_inc=inc,
+                )
+                return proto.ATT_OK
+            if op == proto.CTRL_OP_SET_USER_METRICS:
+                self.ftms_override_allowed = bool(cmd["ftms_override_allowed"])
+                self._update_state(last_cmd_seq_ack=seq)
+                return proto.ATT_OK
+            if op == proto.CTRL_OP_QUICK_START:
+                spd = cmd["speed_tenths"]
+                inc = cmd["incline_half"]
+                dur_s = max(1, cmd["duration_min"] * 60)
+                if not (self.MIN_SPEED_TENTHS <= spd <= self.MAX_SPEED_TENTHS) or not (
+                    self.MIN_INCLINE_HALF <= inc <= self.MAX_INCLINE_HALF
+                ):
+                    return proto.ATT_REFUSED
+                iv = proto.PackedInterval(duration_s=dur_s, speed_tenths=spd, incline_half=inc, name="QuickStart")
+                self._loaded_intervals = [iv]
+                self._loaded_crc16 = proto.program_crc16("QuickStart", True, [iv])
+                now = time.monotonic()
+                self.last_heartbeat_at = now
+                self._stage_started_at = now
+                self._prog_started_at = now
+                self._saved_spd = spd
+                self._saved_inc = inc
+                new_flags = (
+                    (self.state.flags & ~(proto.FLAG_PAUSED | proto.FLAG_INHIBITED | proto.FLAG_COMPLETED))
+                    | proto.FLAG_RELAY
+                    | proto.FLAG_RUNNING
+                )
+                self._record_event("cmd:quick_start", flight="prog:qstart")
+                self._update_state(
+                    mode=1,
+                    flags=new_flags,
+                    last_cmd_seq_ack=seq,
+                    emu_spd=spd,
+                    bus_spd=spd,
+                    emu_inc=inc,
+                    bus_inc=inc,
+                    cur_iv=0,
+                    iv_elap=0,
+                    tot_elap=0,
+                    tot_dur=dur_s,
+                    prog_crc16=self._loaded_crc16,
+                )
+                return proto.ATT_OK
+            if op == proto.CTRL_OP_PROG_BEGIN:
+                n_iv = cmd["total_intervals"]
+                if n_iv < 1 or n_iv > proto.MAX_INTERVALS:
+                    return proto.ATT_BAD_FORMAT
+                self._stage_name = cmd["prog_name"]
+                self._stage_manual = cmd["manual"]
+                self._stage_total = n_iv
+                self._stage_crc32 = cmd["crc32"]
+                self._stage_intervals = [None] * n_iv
+                return proto.ATT_OK
+            if op == proto.CTRL_OP_PROG_CHUNK:
+                start_idx = cmd["start_idx"]
+                ivs = cmd["intervals"]
+                if start_idx + len(ivs) > self._stage_total:
+                    return proto.ATT_BAD_FORMAT
+                for offset, iv in enumerate(ivs):
+                    self._stage_intervals[start_idx + offset] = iv
+                return proto.ATT_OK
+            if op == proto.CTRL_OP_PROG_COMMIT:
+                if self._stage_total == 0 or any(iv is None for iv in self._stage_intervals):
+                    return proto.ATT_BAD_FORMAT
+                ivs = [iv for iv in self._stage_intervals if iv is not None]
+                actual_crc = proto.program_crc32(self._stage_name, self._stage_manual, ivs)
+                if actual_crc != self._stage_crc32:
+                    return proto.ATT_BAD_FORMAT
+                for iv in ivs:
+                    if not (self.MIN_SPEED_TENTHS <= iv.speed_tenths <= self.MAX_SPEED_TENTHS) or not (
+                        self.MIN_INCLINE_HALF <= iv.incline_half <= self.MAX_INCLINE_HALF
+                    ):
+                        return proto.ATT_REFUSED
+                self._loaded_intervals = list(ivs)
+                self._loaded_crc16 = proto.program_crc16(self._stage_name, self._stage_manual, ivs)
+                action = cmd["action"]
+                if action in (proto.PROG_COMMIT_LOAD_AND_START, proto.PROG_COMMIT_REPLACE_ACTIVE):
+                    iv0 = ivs[0]
+                    now = time.monotonic()
+                    self.last_heartbeat_at = now
+                    self._stage_started_at = now
+                    self._prog_started_at = now
+                    self._saved_spd = iv0.speed_tenths
+                    self._saved_inc = iv0.incline_half
+                    new_flags = (
+                        (self.state.flags & ~(proto.FLAG_PAUSED | proto.FLAG_INHIBITED | proto.FLAG_COMPLETED))
+                        | proto.FLAG_RELAY
+                        | proto.FLAG_RUNNING
+                    )
+                    self._record_event("cmd:prog_start", flight="prog:start")
+                    self._update_state(
+                        mode=1,
+                        flags=new_flags,
+                        last_cmd_seq_ack=seq,
+                        emu_spd=iv0.speed_tenths,
+                        bus_spd=iv0.speed_tenths,
+                        emu_inc=iv0.incline_half,
+                        bus_inc=iv0.incline_half,
+                        cur_iv=0,
+                        iv_elap=0,
+                        tot_elap=0,
+                        tot_dur=sum(i.duration_s for i in ivs),
+                        prog_crc16=self._loaded_crc16,
+                    )
+                return proto.ATT_OK
+            if op == proto.CTRL_OP_INTERVAL_OP:
+                sub = cmd["sub_op"]
+                delta_s = cmd["delta_s"]
+                if sub == proto.IV_OP_SKIP:
+                    if not self.state.running or not self._loaded_intervals:
+                        return proto.ATT_REFUSED
+                    nxt_idx = self.state.cur_iv + 1
+                    if nxt_idx >= len(self._loaded_intervals):
+                        self._stop_all(clear_inc=False, flight="iv:done", seq=seq)
+                        return proto.ATT_OK
+                    iv = self._loaded_intervals[nxt_idx]
+                    self._stage_started_at = time.monotonic()
+                    self._saved_spd = iv.speed_tenths
+                    self._saved_inc = iv.incline_half
+                    self._record_event("iv:skip", flight="iv:skip")
+                    self._update_state(
+                        last_cmd_seq_ack=seq,
+                        cur_iv=nxt_idx,
+                        iv_elap=0,
+                        emu_spd=iv.speed_tenths,
+                        bus_spd=iv.speed_tenths,
+                        emu_inc=iv.incline_half,
+                        bus_inc=iv.incline_half,
+                    )
+                    return proto.ATT_OK
+                if sub == proto.IV_OP_PREV:
+                    if not self.state.running or not self._loaded_intervals:
+                        return proto.ATT_REFUSED
+                    prv_idx = max(0, self.state.cur_iv - 1)
+                    iv = self._loaded_intervals[prv_idx]
+                    self._stage_started_at = time.monotonic()
+                    self._saved_spd = iv.speed_tenths
+                    self._saved_inc = iv.incline_half
+                    self._record_event("iv:prev", flight="iv:prev")
+                    self._update_state(
+                        last_cmd_seq_ack=seq,
+                        cur_iv=prv_idx,
+                        iv_elap=0,
+                        emu_spd=iv.speed_tenths,
+                        bus_spd=iv.speed_tenths,
+                        emu_inc=iv.incline_half,
+                        bus_inc=iv.incline_half,
+                    )
+                    return proto.ATT_OK
+                if sub == proto.IV_OP_EXTEND:
+                    if not self.state.running or not self._loaded_intervals:
+                        return proto.ATT_REFUSED
+                    idx = self.state.cur_iv
+                    iv = self._loaded_intervals[idx]
+                    new_dur = max(1, iv.duration_s + delta_s)
+                    self._loaded_intervals[idx] = proto.PackedInterval(
+                        duration_s=new_dur,
+                        speed_tenths=iv.speed_tenths,
+                        incline_half=iv.incline_half,
+                        name=iv.name,
+                    )
+                    self._record_event("iv:extend", flight="iv:extend")
+                    self._update_state(
+                        last_cmd_seq_ack=seq,
+                        tot_dur=sum(i.duration_s for i in self._loaded_intervals),
+                    )
+                    return proto.ATT_OK
+                return proto.ATT_OK
             return proto.ATT_OK
 
         if char_id == proto.CHAR_BULK_STREAM:
@@ -488,11 +963,23 @@ class MockBleBackend:
                 req = proto.decode_bulk_request(data)
             except ValueError:
                 return proto.ATT_BAD_FORMAT
-            payload = json.dumps({"kind": req.kind, "arg": req.arg, "ok": True}).encode("utf-8")
-            self._emit_notify(
-                proto.CHAR_BULK_STREAM,
-                proto.encode_bulk_chunk(req.req_id, 0, True, payload),
-            )
+            if req.kind == proto.BULK_KIND_LOG_JSON:
+                payload = self._build_log_json(req.arg or 40)
+                chunk_size = 200
+                total_chunks = max(1, (len(payload) + chunk_size - 1) // chunk_size)
+                for idx in range(total_chunks):
+                    piece = payload[idx * chunk_size : (idx + 1) * chunk_size]
+                    eof = idx == total_chunks - 1
+                    self._emit_notify(
+                        proto.CHAR_BULK_STREAM,
+                        proto.encode_bulk_chunk(req.req_id, idx, eof, piece),
+                    )
+            else:
+                payload = json.dumps({"kind": req.kind, "arg": req.arg, "ok": True}).encode("utf-8")
+                self._emit_notify(
+                    proto.CHAR_BULK_STREAM,
+                    proto.encode_bulk_chunk(req.req_id, 0, True, payload),
+                )
             return proto.ATT_OK
 
         if char_id == proto.CHAR_OTA_CTRL:

@@ -294,6 +294,12 @@ async def test_suite_b_full_mock_end_to_end():
     assert b5["resume_status"] == "0x00"
 
     b6 = summary["metrics"]["B6_hard_disconnect_deadman"]
+    assert b6["server_disc_halt_ms"] is None
+    assert b6["reconnect_ms"] >= 0.0
+    assert b6["post_reconnect_read_ms"] <= 500.0
+    assert b6["already_zero_on_reconnect"] is True
+    assert b6["dt_disc_roundtrip_s"] <= cfg.disconnect_deadman_max_s
+    assert b6["deadman_expiries_after"] == b6["deadman_expiries_before"] + 1
     assert b6["final_emu_spd"] == 0
     assert b6["final_bus_spd"] <= 0
     assert b6["final_fault"] is False
@@ -303,6 +309,90 @@ async def test_suite_b_full_mock_end_to_end():
     assert shutdown["confirmed_server_zero"] is True
     assert backend.state.emu_spd == 0
     assert backend.state.running is False
+
+
+def test_passive_serial_tap_first_match_since():
+    import re
+    import time
+
+    r_fd, w_fd = os.pipe()
+    os.set_blocking(r_fd, False)
+    tap = torture.PassiveSerialTap(fd=r_fd)
+    tap.start()
+    try:
+        os.write(w_fd, b"W (100) treddy: Treddy BLE peer 1 gone; expiring app deadman\n")
+        time.sleep(0.08)
+        t_after_old = time.perf_counter()
+        assert tap.first_match_since(t_after_old, r"Treddy BLE peer .* gone; expiring app deadman") is None
+
+        os.write(w_fd, b"I (200) treddy: ordinary heartbeat\n")
+        os.write(w_fd, b"W (210) treddy: Treddy BLE peer 2 gone; expiring app deadman\n")
+        time.sleep(0.08)
+        ts_str = tap.first_match_since(
+            t_after_old, r"Treddy BLE peer .* gone; expiring app deadman|stopping the belt it commanded"
+        )
+        ts_rx = tap.first_match_since(t_after_old, re.compile(r"peer 2 gone"))
+        assert ts_str is not None and ts_str >= t_after_old
+        assert ts_rx is not None and ts_rx == ts_str
+        assert tap.first_match_since(t_after_old, r"nonexistent_pattern") is None
+        os.close(w_fd)
+        w_fd = -1
+    finally:
+        if w_fd >= 0:
+            os.close(w_fd)
+        tap.stop()
+        os.close(r_fd)
+
+
+@pytest.mark.asyncio
+async def test_suite_b_b6_measures_server_disc_halt_ms_with_serial_tap():
+    r_fd, w_fd = os.pipe()
+    os.set_blocking(r_fd, False)
+    tap = torture.PassiveSerialTap(fd=r_fd)
+
+    backend = bridge_mod.MockBleBackend(
+        deadman_timeout_s=0.35,
+        disconnect_deadman_s=0.10,
+        enable_periodic_notify=True,
+        periodic_notify_interval_s=0.05,
+    )
+    orig_disc = backend.simulate_disconnect
+
+    def _disc_and_log():
+        orig_disc()
+        os.write(w_fd, b"W (500) ble: Treddy BLE peer 1 gone; expiring app deadman\n")
+
+    backend.simulate_disconnect = _disc_and_log  # type: ignore[method-assign]
+    transport = torture.MockTransport(backend)
+    cfg = torture.TortureConfig(
+        max_mph=1.5,
+        stage_duration_s=1,
+        heartbeat_interval_s=0.1,
+        hold_zero_s=0.2,
+        deadman_min_s=0.25,
+        deadman_max_s=0.80,
+        disconnect_wait_s=0.20,
+        disconnect_deadman_max_s=0.80,
+        state_timeout_s=5.0,
+    )
+    try:
+        report, summary = await torture.run_torture_suite(
+            transport,
+            run_a=False,
+            run_b=True,
+            cfg=cfg,
+            serial_tap=tap,
+            quiet=True,
+        )
+        assert summary["verdict"] == "PASS", f"fails={report.fails} results={report.results}"
+        b6 = summary["metrics"]["B6_hard_disconnect_deadman"]
+        assert b6["server_disc_halt_ms"] is not None
+        assert 0.0 <= b6["server_disc_halt_ms"] <= 2000.0
+        assert b6["deadman_expiries_after"] == b6["deadman_expiries_before"] + 1
+        assert summary["metrics"]["serial_tap"]["clean"] is True
+    finally:
+        os.close(w_fd)
+        os.close(r_fd)
 
 
 @pytest.mark.asyncio

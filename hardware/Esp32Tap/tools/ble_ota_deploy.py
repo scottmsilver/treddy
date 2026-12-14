@@ -419,6 +419,12 @@ async def ble_deploy(
         proto.encode_ota_begin(total_size, image_sha256, mac),
         response=True,
     )
+    begin_ack_raw = await transport.wait_ota_notify(timeout=sync_timeout)
+    begin_ack = proto.decode_ota_ack(begin_ack_raw)
+    if begin_ack.op_ack != proto.OTA_NOTIFY_BEGIN_ACK:
+        raise DeployError(f"unexpected OTA_CTRL notify op 0x{begin_ack.op_ack:02X} after BEGIN")
+    if begin_ack.status != proto.ATT_OK:
+        raise BleAttStatusError(proto.CHAR_OTA_CTRL, begin_ack.status, "OTA BEGIN")
 
     offset = 0
     last_report = 0
@@ -467,14 +473,28 @@ async def ble_deploy(
         progress(f"  100% ({total_size}/{total_size} B)")
 
     progress("BLE OTA COMMIT; waiting for reboot & confirmation...")
+    disconnected_on_commit = False
     try:
         await transport.write_char(proto.CHAR_OTA_CTRL, proto.encode_ota_commit(), response=True)
     except BleAttStatusError as exc:
         if exc.status != proto.ATT_BLE_DISCONNECTED:
             raise
+        disconnected_on_commit = True
     except DeployError as exc:
         if "disconnect" not in str(exc).lower():
             raise
+        disconnected_on_commit = True
+
+    if not disconnected_on_commit:
+        try:
+            commit_ack_raw = await transport.wait_ota_notify(timeout=min(2.0, sync_timeout))
+            commit_ack = proto.decode_ota_ack(commit_ack_raw)
+            if commit_ack.op_ack == proto.OTA_NOTIFY_COMMIT_ACK and commit_ack.status != proto.ATT_OK:
+                raise BleAttStatusError(proto.CHAR_OTA_CTRL, commit_ack.status, "OTA COMMIT")
+        except DeployError as exc:
+            # Tolerate timeout/disconnect if the device rebooted before sending 0x83.
+            if isinstance(exc, BleAttStatusError):
+                raise
 
     await transport.wait_for_reconnect(timeout=reboot_timeout)
 

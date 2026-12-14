@@ -695,7 +695,10 @@ OTA_OP_SYNC_WINDOW = 0x02
 OTA_OP_COMMIT = 0x03
 OTA_OP_ABORT = 0x04
 
+OTA_NOTIFY_BEGIN_ACK = 0x81
 OTA_NOTIFY_SYNC_ACK = 0x82
+OTA_NOTIFY_COMMIT_ACK = 0x83
+OTA_NOTIFY_ABORT_ACK = 0x84
 OTA_WINDOW_SIZE = 4096
 OTA_DATA_CHUNK_MAX = 240
 
@@ -811,15 +814,26 @@ class OtaSyncAck:
     received: int
 
 
+OtaCtrlAck = OtaSyncAck
+
+
+def encode_ota_ack(op_ack: int, status: int, received: int) -> bytes:
+    return struct.pack("<BBI", op_ack & 0xFF, status & 0xFF, received & 0xFFFFFFFF)
+
+
+def decode_ota_ack(raw: bytes) -> OtaSyncAck:
+    if len(raw) != 6:
+        raise ValueError(f"OTA notify ack must be 6 bytes, got {len(raw)}")
+    op_ack, status, received = struct.unpack("<BBI", raw)
+    return OtaSyncAck(op_ack=op_ack, status=status, received=received)
+
+
 def encode_ota_sync_ack(status: int, received: int) -> bytes:
-    return struct.pack("<BBI", OTA_NOTIFY_SYNC_ACK, status & 0xFF, received & 0xFFFFFFFF)
+    return encode_ota_ack(OTA_NOTIFY_SYNC_ACK, status, received)
 
 
 def decode_ota_sync_ack(raw: bytes) -> OtaSyncAck:
-    if len(raw) != 6:
-        raise ValueError(f"OTA sync ack must be 6 bytes, got {len(raw)}")
-    op_ack, status, received = struct.unpack("<BBI", raw)
-    return OtaSyncAck(op_ack=op_ack, status=status, received=received)
+    return decode_ota_ack(raw)
 
 
 @dataclass(frozen=True)

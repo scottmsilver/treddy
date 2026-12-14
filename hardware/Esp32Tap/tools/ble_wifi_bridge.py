@@ -512,13 +512,21 @@ class MockBleBackend:
 
         if op == proto.OTA_OP_BEGIN:
             if self.state.emu_spd > 0 or self.state.bus_spd > 0 or self.state.running or self.state.relay:
-                return proto.ATT_REFUSED
+                self._emit_notify(
+                    proto.CHAR_OTA_CTRL,
+                    proto.encode_ota_ack(proto.OTA_NOTIFY_BEGIN_ACK, proto.ATT_REFUSED, self.ota_received),
+                )
+                return proto.ATT_OK
             k_ota = proto.derive_ota_key(self.raw_ota_token)
             expected = proto.ota_begin_hmac(k_ota, self.ota_nonce, cmd["total_size"], cmd["image_sha256"])
             # Rotate nonce on every BEGIN attempt so replays fail.
             self.ota_nonce = os.urandom(16)
             if not hmac.compare_digest(expected, cmd["hmac"]):
-                return proto.ATT_AUTH_REQUIRED
+                self._emit_notify(
+                    proto.CHAR_OTA_CTRL,
+                    proto.encode_ota_ack(proto.OTA_NOTIFY_BEGIN_ACK, proto.ATT_AUTH_REQUIRED, 0),
+                )
+                return proto.ATT_OK
             self.ota_state = proto.OTA_STATE_RECEIVING
             self.ota_refusal = 0
             self.ota_received = 0
@@ -526,6 +534,10 @@ class MockBleBackend:
             self.ota_expected_sha256 = cmd["image_sha256"]
             self.ota_window_buf = bytearray()
             self.ota_full_image = bytearray()
+            self._emit_notify(
+                proto.CHAR_OTA_CTRL,
+                proto.encode_ota_ack(proto.OTA_NOTIFY_BEGIN_ACK, proto.ATT_OK, 0),
+            )
             return proto.ATT_OK
 
         if op == proto.OTA_OP_SYNC_WINDOW:
@@ -564,14 +576,24 @@ class MockBleBackend:
             return proto.ATT_OK
 
         if op == proto.OTA_OP_COMMIT:
-            if self.ota_state != proto.OTA_STATE_RECEIVING:
-                return proto.ATT_REFUSED
-            if self.ota_received != self.ota_expected_size:
-                return proto.ATT_REFUSED
+            if self.ota_state != proto.OTA_STATE_RECEIVING or self.ota_received != self.ota_expected_size:
+                self._emit_notify(
+                    proto.CHAR_OTA_CTRL,
+                    proto.encode_ota_ack(proto.OTA_NOTIFY_COMMIT_ACK, proto.ATT_REFUSED, self.ota_received),
+                )
+                return proto.ATT_OK
             if hashlib.sha256(bytes(self.ota_full_image)).digest() != self.ota_expected_sha256:
-                return proto.ATT_BAD_FORMAT
+                self._emit_notify(
+                    proto.CHAR_OTA_CTRL,
+                    proto.encode_ota_ack(proto.OTA_NOTIFY_COMMIT_ACK, proto.ATT_BAD_FORMAT, self.ota_received),
+                )
+                return proto.ATT_OK
             self.committed_image = bytes(self.ota_full_image)
             self.ota_state = proto.OTA_STATE_RESTARTING
+            self._emit_notify(
+                proto.CHAR_OTA_CTRL,
+                proto.encode_ota_ack(proto.OTA_NOTIFY_COMMIT_ACK, proto.ATT_OK, self.ota_received),
+            )
             asyncio.create_task(self._simulate_reboot())
             return proto.ATT_OK
 

@@ -222,8 +222,12 @@ def test_cmd_stop_pause_control_bulk_ota_and_bridge_codecs():
     assert proto.decode_ota_ctrl_cmd(s_cmd)["window_crc32"] == 0xDEADBEEF
     assert proto.decode_ota_ctrl_cmd(proto.encode_ota_commit())["name"] == "COMMIT"
     assert proto.decode_ota_ctrl_cmd(proto.encode_ota_abort())["name"] == "ABORT"
+    begin_ack = proto.decode_ota_ack(proto.encode_ota_ack(proto.OTA_NOTIFY_BEGIN_ACK, 0x00, 0))
+    assert begin_ack == proto.OtaCtrlAck(op_ack=0x81, status=0x00, received=0)
     ack = proto.decode_ota_sync_ack(proto.encode_ota_sync_ack(0x00, 4096))
     assert ack == proto.OtaSyncAck(op_ack=0x82, status=0x00, received=4096)
+    commit_ack = proto.decode_ota_ack(proto.encode_ota_ack(proto.OTA_NOTIFY_COMMIT_ACK, proto.ATT_REFUSED, 8192))
+    assert commit_ack == proto.OtaCtrlAck(op_ack=0x83, status=proto.ATT_REFUSED, received=8192)
     dc = proto.decode_ota_data_chunk(proto.encode_ota_data_chunk(240, b"\x55" * 240))
     assert dc.win_rel_offset == 240 and len(dc.data) == 240
 

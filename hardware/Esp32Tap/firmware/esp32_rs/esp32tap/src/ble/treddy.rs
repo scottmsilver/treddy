@@ -656,7 +656,7 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
             if !(MIN_SPEED_TENTHS..=MAX_SPEED_TENTHS).contains(&spd)
                 || !(0..=MAX_INCLINE_HALF).contains(&inc)
             {
-                return ATT_ERR_BAD_FORMAT;
+                return ATT_ERR_REFUSED;
             }
             if weight_lbs > 0 {
                 session_runtime::set_user_metrics(weight_lbs, vest_lbs);
@@ -823,12 +823,12 @@ fn handle_set_motion(
     if p.running() {
         if let Some(s) = speed {
             if !(MIN_SPEED_TENTHS..=MAX_SPEED_TENTHS).contains(&s.get()) {
-                return ATT_ERR_BAD_FORMAT;
+                return ATT_ERR_REFUSED;
             }
         }
         if let Some(i) = incline {
             if !(0..=MAX_INCLINE_HALF).contains(&i.get()) {
-                return ATT_ERR_BAD_FORMAT;
+                return ATT_ERR_REFUSED;
             }
         }
         let (cur_s, cur_i) = p
@@ -841,6 +841,9 @@ fn handle_set_motion(
             if speed.is_some() {
                 if console_has_belt(&g) {
                     return ATT_ERR_CONSOLE_HAS_BELT;
+                }
+                if g.executor_inhibited {
+                    return ATT_ERR_INHIBITED;
                 }
                 let prepared = p.prepare_resume(now);
                 if prepared.plan().is_empty() {
@@ -882,7 +885,7 @@ fn handle_set_motion(
     // AppDeadman; incline-only uses the manual lease.
     if let Some(s) = speed {
         if !(MIN_SPEED_TENTHS..=MAX_SPEED_TENTHS).contains(&s.get()) {
-            return ATT_ERR_BAD_FORMAT;
+            return ATT_ERR_REFUSED;
         }
         let inc = incline.unwrap_or(g.controller.incline_half_percent());
         let mut prog = Box::new(Program::new("60-Min Manual", true));

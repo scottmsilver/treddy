@@ -707,8 +707,16 @@ pub fn expire_app_deadman(g: &mut Guarded, now: Micros) -> bool {
         return false;
     };
     if g.controller.owner() != Some(id) {
+        let expired_in_ctrl = now >= due
+            && g.controller
+                .critical_events()
+                .last()
+                .is_some_and(|(_, t)| t.ends_with(":lease_expired"));
+        if expired_in_ctrl {
+            g.app_deadman_expiries = g.app_deadman_expiries.wrapping_add(1);
+        }
         owner_mut(g, Surface::Executor).deadman_until = None;
-        return false;
+        return expired_in_ctrl;
     }
     if now < due {
         return false;

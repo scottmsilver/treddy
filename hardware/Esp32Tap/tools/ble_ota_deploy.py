@@ -140,7 +140,7 @@ class BridgeOtaTransport:
                 except ValueError:
                     continue
                 if frame.msg_type == proto.BRIDGE_ASYNC_NOTIFY:
-                    if frame.arg == proto.CHAR_OTA_CTRL:
+                    if frame.arg == proto.CHAR_OTA_CTRL and len(frame.payload) != 24:
                         await self._ota_notify_q.put(frame.payload)
                 elif frame.msg_type == proto.BRIDGE_ASYNC_LINK:
                     self._ble_connected = bool(frame.arg)
@@ -274,6 +274,10 @@ class DirectBleOtaTransport:
         loop = asyncio.get_running_loop()
 
         def _on_ota_notify(_sender: Any, data: bytearray) -> None:
+            # BlueZ emits PropertiesChanged on Value when read_gatt_char(UUID_OTA_CTRL)
+            # returns the 24-byte OtaCtrlStatus; only 6-byte OTA acks are notifications.
+            if len(data) == 24:
+                return
             loop.call_soon_threadsafe(self._ota_notify_q.put_nowait, bytes(data))
 
         await client.start_notify(proto.UUID_OTA_CTRL, _on_ota_notify)

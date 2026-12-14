@@ -2,6 +2,8 @@ package com.precor.treadmill.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.precor.treadmill.ble.BleTreadmillEngine
+import com.precor.treadmill.ble.SmartGattPort
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.CoachChat
@@ -175,6 +177,7 @@ class TreadmillViewModel(
     private val connectionActivityTracker: DeviceConnectionActivityTracker = DeviceConnectionActivityTracker(),
     private val pauseCommandGate: PauseCommandGate = PauseCommandGate(),
     private val flightRecorder: FlightRecorder? = null,
+    private val bleEngine: BleTreadmillEngine? = null,
 ) : ViewModel() {
 
     // --- Core state ---
@@ -190,7 +193,21 @@ class TreadmillViewModel(
     private val _kvLog = MutableStateFlow<List<KVEntry>>(emptyList())
     val kvLog: StateFlow<List<KVEntry>> = _kvLog.asStateFlow()
 
-    val wsConnected: StateFlow<Boolean> = webSocket.connected
+    private val _transportMode = MutableStateFlow(ServerPreferences.DEFAULT_TRANSPORT_MODE)
+    val transportMode: StateFlow<String> = _transportMode.asStateFlow()
+
+    /** True while a workout or belt motion is active — keeps WorkoutBleService FGS & BLE alive across screen-dim. */
+    val activeWorkoutKeepAlive: StateFlow<Boolean> = combine(_program, _status) { pgm, stat ->
+        pgm.running || pgm.paused || stat.emuSpeed > 0
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val wsConnected: StateFlow<Boolean> = if (bleEngine != null) {
+        combine(_transportMode, bleEngine.connected, webSocket.connected) { mode, bleConn, wsConn ->
+            if (mode == SmartGattPort.MODE_WIFI_LEGACY) wsConn else bleConn
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    } else {
+        webSocket.connected
+    }
     private val _foregroundActive = MutableStateFlow(true)
     private val foregroundOwnersLock = Any()
     private val activeForegroundOwners = mutableSetOf<Int>()
@@ -272,7 +289,7 @@ class TreadmillViewModel(
             isProgramPausedAtRest = {
                 val p = _program.value
                 val s = _status.value
-                webSocket.connected.value &&
+                wsConnected.value &&
                     p.running && p.paused &&
                     s.emulate && s.emuSpeed == 0 &&
                     (s.speed ?: 0.0) <= 0.05
@@ -603,15 +620,54 @@ class TreadmillViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), computeDerivedProgram(ProgramState()))
 
     init {
-        // Connect WebSocket when foregrounded; pause reconnects cleanly when Activity is STOPPED.
+        viewModelScope.launch {
+            prefs.transportMode.distinctUntilChanged().collect { mode ->
+                _transportMode.value = mode
+            }
+        }
+
+        // BLE transport lifecycle: kept alive whenever foregrounded OR activeWorkoutKeepAlive is true
+        // (screen-dim / split-screen during active workout via WorkoutBleService FGS).
+        bleEngine?.let { ble ->
+            viewModelScope.launch {
+                combine(
+                    prefs.transportMode.distinctUntilChanged(),
+                    prefs.bleBridgeUrl.distinctUntilChanged(),
+                    _foregroundActive,
+                    activeWorkoutKeepAlive,
+                ) { mode, bridgeUrl, fg, keepAlive ->
+                    Triple(mode, bridgeUrl, fg || keepAlive)
+                }
+                    .distinctUntilChanged()
+                    .collect { (mode, _, shouldBeUp) ->
+                        if (mode == SmartGattPort.MODE_WIFI_LEGACY || !shouldBeUp) {
+                            ble.disconnect()
+                        } else {
+                            ble.disconnect()
+                            ble.connect()
+                        }
+                    }
+            }
+            viewModelScope.launch {
+                ble.messages.collect { msg ->
+                    if (_transportMode.value != SmartGattPort.MODE_WIFI_LEGACY) {
+                        handleMessage(msg)
+                    }
+                }
+            }
+        }
+
+        // Connect legacy Wi-Fi WebSocket when in wifi_legacy mode (or when bleEngine is null in legacy tests).
         viewModelScope.launch {
             var lastAppliedUrl: String? = null
             combine(
                 prefs.serverUrl.distinctUntilChanged(),
+                prefs.transportMode.distinctUntilChanged(),
                 _foregroundActive,
-            ) { url, foreground -> url to foreground }
+            ) { url, mode, foreground -> Triple(url, mode, foreground) }
                 .distinctUntilChanged()
-                .collect { (url, foreground) ->
+                .collect { (url, mode, foreground) ->
+                    val useWifi = bleEngine == null || mode == SmartGattPort.MODE_WIFI_LEGACY
                     if (url != lastAppliedUrl) {
                         lastAppliedUrl = url
                         stopGeneration.incrementAndGet()
@@ -626,9 +682,9 @@ class TreadmillViewModel(
                         _session.value = SessionState()
                         _encouragement.value = null
                     }
-                    if (!foreground || url.isBlank()) {
+                    if (!useWifi || !foreground || url.isBlank()) {
                         webSocket.disconnect()
-                        bleDiscovery?.stop(clearResults = false)
+                        if (!foreground) bleDiscovery?.stop(clearResults = false)
                     } else {
                         webSocket.connect(url)
                     }
@@ -637,7 +693,9 @@ class TreadmillViewModel(
 
         viewModelScope.launch {
             webSocket.messages.collect { msg ->
-                handleMessage(msg)
+                if (bleEngine == null || _transportMode.value == SmartGattPort.MODE_WIFI_LEGACY) {
+                    handleMessage(msg)
+                }
             }
         }
 
@@ -1102,14 +1160,23 @@ class TreadmillViewModel(
         dirtySpeed = SystemClock.elapsedRealtime()
         dirtyIncline = SystemClock.elapsedRealtime()
         viewModelScope.launch {
-            // Stop first, on its own lane (STOP_LANE); on the ESP32
-            // stopProgram alone stops the belt (one stop path).
-            launch { runCatching { api.stopProgram() }
-                .onFailure { Log.e(TAG, "Failed to stop program (emergency)", it) } }
-            launch { runCatching { api.setSpeed(SpeedRequest(0.0)) }
-                .onFailure { Log.e(TAG, "Failed to set speed (emergency)", it) } }
-            launch { runCatching { api.setIncline(InclineRequest(0.0)) }
-                .onFailure { Log.e(TAG, "Failed to set incline (emergency)", it) } }
+            val ble = bleEngine
+            if (ble != null && _transportMode.value != SmartGattPort.MODE_WIFI_LEGACY) {
+                runCatching { ble.emergencyStop() }
+                    .onFailure {
+                        Log.e(TAG, "Failed BLE atomic emergencyStop; falling back", it)
+                        runCatching { api.stopProgram() }
+                    }
+            } else {
+                // Stop first, on its own lane (STOP_LANE); on the ESP32
+                // stopProgram alone stops the belt (one stop path).
+                launch { runCatching { api.stopProgram() }
+                    .onFailure { Log.e(TAG, "Failed to stop program (emergency)", it) } }
+                launch { runCatching { api.setSpeed(SpeedRequest(0.0)) }
+                    .onFailure { Log.e(TAG, "Failed to set speed (emergency)", it) } }
+                launch { runCatching { api.setIncline(InclineRequest(0.0)) }
+                    .onFailure { Log.e(TAG, "Failed to set incline (emergency)", it) } }
+            }
         }
     }
 
@@ -1496,6 +1563,7 @@ class TreadmillViewModel(
     override fun onCleared() {
         super.onCleared()
         webSocket.disconnect()
+        bleEngine?.disconnect()
     }
 
     // --- Elevation profile computation (port from useProgram.ts) ---

@@ -1,7 +1,15 @@
 package com.precor.treadmill.di
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
+import com.precor.treadmill.ble.AndroidBleGattPort
+import com.precor.treadmill.ble.BleTreadmillApi
+import com.precor.treadmill.ble.BleTreadmillEngine
+import com.precor.treadmill.ble.BridgeGattPort
+import com.precor.treadmill.ble.GattPort
+import com.precor.treadmill.ble.SmartGattPort
+import com.precor.treadmill.data.local.LocalTreadmillStore
 import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.remote.models.*
 import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.DeviceConnectionActivityTracker
 import com.precor.treadmill.data.remote.FlightRecorder
@@ -127,7 +135,47 @@ val appModule = module {
             .build()
     }
 
-    single { get<Retrofit>().create(TreadmillApi::class.java) }
+    single(named("wifiLegacy")) { get<Retrofit>().create(TreadmillApi::class.java) }
+
+    single { LocalTreadmillStore(androidContext().filesDir, get()) }
+
+    single(named("bleBridgeHttp")) {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .pingInterval(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    single { AndroidBleGattPort(androidContext(), bleDiscovery = get(), flightRecorder = get()) }
+
+    single {
+        val prefs: ServerPreferences = get()
+        val cachedHost = java.util.concurrent.atomic.AtomicReference(ServerPreferences.DEFAULT_BLE_BRIDGE_URL)
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            prefs.bleBridgeUrl.collect { cachedHost.set(it) }
+        }
+        BridgeGattPort(
+            client = get(named("bleBridgeHttp")),
+            bridgeHostProvider = { cachedHost.get() },
+            flightRecorder = get(),
+        )
+    }
+
+    single<GattPort> { SmartGattPort(get(), get(), get(), flightRecorder = get()) }
+
+    single { BleTreadmillEngine(port = get(), localStore = get(), flightRecorder = get(), json = get()) }
+
+    single { BleTreadmillApi(engine = get(), store = get(), timelineState = get()) }
+
+    single<TreadmillApi> {
+        RoutingTreadmillApi(
+            bleApi = get(),
+            wifiApi = get(named("wifiLegacy")),
+            prefs = get(),
+        )
+    }
 
     single { TreadmillWebSocket(get(), get(), flightRecorder = get()) }
 
@@ -139,7 +187,12 @@ val appModule = module {
 
     single { WorkoutSessionNotes() }
 
-    viewModel { TreadmillViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel {
+        TreadmillViewModel(
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+            bleEngine = get(),
+        )
+    }
     viewModel {
         VoiceViewModel(
             get(),
@@ -384,3 +437,81 @@ internal const val REST_LANES = 1
 internal fun OkHttpClient.Builder.withinDeviceSocketBudget(): OkHttpClient.Builder =
     dispatcher(Dispatcher().apply { maxRequestsPerHost = 1 })
         .connectionPool(ConnectionPool(REST_LANES, 30, TimeUnit.SECONDS))
+
+/**
+ * Delegates [TreadmillApi] calls to [BleTreadmillApi] when a BLE mode (`ble_auto`, `ble_direct`,
+ * `ble_bridge`) is selected in [ServerPreferences.transportMode], or to legacy Retrofit
+ * [wifiApi] when `wifi_legacy` is selected during transition.
+ */
+private class RoutingTreadmillApi(
+    private val bleApi: BleTreadmillApi,
+    private val wifiApi: TreadmillApi,
+    prefs: ServerPreferences,
+) : TreadmillApi {
+    @Volatile
+    private var mode: String = runBlocking { prefs.transportMode.first() }
+
+    init {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            prefs.transportMode.collect { mode = it }
+        }
+    }
+
+    private fun active(): TreadmillApi =
+        if (mode == SmartGattPort.MODE_WIFI_LEGACY) wifiApi else bleApi
+
+    override suspend fun pingBanner() = active().pingBanner()
+    override suspend fun getStatus() = active().getStatus()
+    override suspend fun setSpeed(request: SpeedRequest) = active().setSpeed(request)
+    override suspend fun setIncline(request: InclineRequest) = active().setIncline(request)
+    override suspend fun setEmulate(request: EmulateRequest) = active().setEmulate(request)
+    override suspend fun setProxy(request: ProxyRequest) = active().setProxy(request)
+    override suspend fun reset() = active().reset()
+    override suspend fun getProgram() = active().getProgram()
+    override suspend fun generateProgram(request: GenerateRequest) = active().generateProgram(request)
+    override suspend fun loadProgram(program: Program) = active().loadProgram(program)
+    override suspend fun startProgram() = active().startProgram()
+    override suspend fun startProgramWithBody(program: Program) = active().startProgramWithBody(program)
+    override suspend fun quickStart(request: QuickStartRequest) = active().quickStart(request)
+    override suspend fun adjustDuration(request: AdjustDurationRequest) = active().adjustDuration(request)
+    override suspend fun stopProgram() = active().stopProgram()
+    override suspend fun pauseProgram(action: String?) = active().pauseProgram(action)
+    override suspend fun skipInterval() = active().skipInterval()
+    override suspend fun prevInterval() = active().prevInterval()
+    override suspend fun extendInterval(request: ExtendRequest) = active().extendInterval(request)
+    override suspend fun getHistory() = active().getHistory()
+    override suspend fun loadFromHistory(id: String) = active().loadFromHistory(id)
+    override suspend fun resumeFromHistory(id: String) = active().resumeFromHistory(id)
+    override suspend fun getWorkouts() = active().getWorkouts()
+    override suspend fun saveWorkout(request: SaveWorkoutRequest) = active().saveWorkout(request)
+    override suspend fun renameWorkout(id: String, request: RenameWorkoutRequest) = active().renameWorkout(id, request)
+    override suspend fun deleteWorkout(id: String) = active().deleteWorkout(id)
+    override suspend fun loadWorkout(id: String) = active().loadWorkout(id)
+    override suspend fun uploadGpx(file: okhttp3.MultipartBody.Part) = active().uploadGpx(file)
+    override suspend fun sendChat(request: ChatRequest) = active().sendChat(request)
+    override suspend fun sendVoiceChat(request: VoiceChatRequest) = active().sendVoiceChat(request)
+    override suspend fun extractIntent(request: ExtractIntentRequest) = active().extractIntent(request)
+    override suspend fun requestTts(request: TtsRequest) = active().requestTts(request)
+    override fun execToolCall(request: ToolCallRequest) = active().execToolCall(request)
+    override fun execMotionToolCall(request: ToolCallRequest) = active().execMotionToolCall(request)
+    override fun execStopToolCall(request: ToolCallRequest) = active().execStopToolCall(request)
+    override suspend fun getHrmStatus() = active().getHrmStatus()
+    override suspend fun selectHrmDevice(request: HrmSelectRequest) = active().selectHrmDevice(request)
+    override suspend fun forgetHrmDevice() = active().forgetHrmDevice()
+    override suspend fun scanHrmDevices() = active().scanHrmDevices()
+    override suspend fun getUser() = active().getUser()
+    override suspend fun updateUser(request: UpdateUserRequest) = active().updateUser(request)
+    override suspend fun getProfiles() = active().getProfiles()
+    override suspend fun createProfile(request: CreateProfileRequest) = active().createProfile(request)
+    override suspend fun selectProfile(request: SelectProfileRequest) = active().selectProfile(request)
+    override suspend fun getActiveProfile() = active().getActiveProfile()
+    override suspend fun startGuest() = active().startGuest()
+    override suspend fun updateProfile(id: String, request: UpdateProfileRequest) = active().updateProfile(id, request)
+    override suspend fun deleteProfile(id: String) = active().deleteProfile(id)
+    override suspend fun convertGuest(request: ConvertGuestRequest) = active().convertGuest(request)
+    override suspend fun uploadAvatar(id: String, file: okhttp3.MultipartBody.Part) = active().uploadAvatar(id, file)
+    override suspend fun deleteAvatar(id: String) = active().deleteAvatar(id)
+    override suspend fun getLog(lines: Int) = active().getLog(lines)
+    override suspend fun getConfig() = active().getConfig()
+    override suspend fun getVoicePrompt(id: String) = active().getVoicePrompt(id)
+}

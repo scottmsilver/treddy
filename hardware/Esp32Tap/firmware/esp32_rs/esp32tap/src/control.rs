@@ -114,13 +114,21 @@ pub struct Owner {
     deadman_until: Option<Micros>,
 }
 
-/// The transport behind the shared manual lease's latest accepted command.
+/// Sentinel connection handle used by single-peer FTMS callers (`command_ble`,
+/// `keep_ble_lease`, `ble_link_lost`) before multi-slot FTMS passes real
+/// NimBLE `conn_handle`s.
+pub const LEGACY_FTMS_HANDLE: u16 = u16::MAX;
+
+/// The transport (and BLE connection handle, when over BLE) behind a lease's
+/// latest accepted command.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Via {
+pub enum Via {
     /// The app, over HTTP or the coach. Renewed by a connected `/ws` client.
     App,
-    /// An FTMS Control Point write. Renewed by the BLE link while it is up.
-    Ble,
+    /// The companion app over the Treddy GATT service, keyed by `conn_handle`.
+    Treddy(u16),
+    /// An FTMS Control Point peer (e.g. Zwift / Apple Watch), keyed by `conn_handle`.
+    Ftms(u16),
 }
 
 impl Owner {
@@ -414,25 +422,49 @@ pub fn command(
     command_via(g, surface, Via::App, speed, incline, now)
 }
 
-/// [`command`] for an FTMS Control Point write.
+/// [`command`] for a Treddy GATT peer identified by `conn_handle`.
+///
+/// Shares the manual lease (`Surface::Http`) but records
+/// [`Via::Treddy(conn_handle)`] so only that peer's heartbeats renew it
+/// ([`keep_treddy_leases`]) and disconnecting that handle stops the belt
+/// ([`treddy_link_lost`]), while an unrelated FTMS disconnect leaves it alone.
+#[allow(dead_code)]
+pub fn command_treddy(
+    g: &mut Guarded,
+    conn_handle: u16,
+    speed: SpeedTenths,
+    incline: InclineHalfPct,
+    now: Micros,
+) -> Result<(), Reject> {
+    command_via(g, Surface::Http, Via::Treddy(conn_handle), speed, incline, now)
+}
+
+/// [`command`] for an FTMS Control Point write from a specific BLE `conn_handle`.
+pub fn command_ftms(
+    g: &mut Guarded,
+    conn_handle: u16,
+    speed: SpeedTenths,
+    incline: InclineHalfPct,
+    now: Micros,
+) -> Result<(), Reject> {
+    let incline = ftms_incline(incline);
+    command_via(g, Surface::Http, Via::Ftms(conn_handle), speed, incline, now)
+}
+
+/// [`command`] for an FTMS Control Point write (legacy single-peer wrapper).
 ///
 /// The SAME lease as the app (`Surface::Http`; `ble::ftms::apply` says why),
-/// but an accepted write marks BLE as the transport the belt now answers to:
+/// but an accepted write marks FTMS as the transport the belt now answers to:
 /// from then on the BLE link, not `/ws`, keeps the lease alive
 /// ([`keep_ble_lease`]), and losing the link stops the belt
-/// ([`ble_link_lost`]). PLAN's lease table: "BLE manual | BLE drop | zero +
-/// Proxy"; "WSS drop | no effect". Before this, an idle tablet on `/ws`
-/// renewed a phone's BLE-commanded belt forever after the phone left, and an
-/// FTMS-only run with no app was stopped 4 s after every write (safety sweep
-/// M4).
+/// ([`ble_link_lost`]).
 pub fn command_ble(
     g: &mut Guarded,
     speed: SpeedTenths,
     incline: InclineHalfPct,
     now: Micros,
 ) -> Result<(), Reject> {
-    let incline = ftms_incline(incline);
-    command_via(g, Surface::Http, Via::Ble, speed, incline, now)
+    command_ftms(g, LEGACY_FTMS_HANDLE, speed, incline, now)
 }
 
 /// FTMS INCLINE ABOVE THE APPLICATION RANGE CLAMPS TO IT (owner decision, Pi
@@ -534,6 +566,33 @@ pub fn command_program_entry(
     now: Micros,
     kind: LeaseKind,
 ) -> Result<(), Reject> {
+    command_program_entry_via(g, Via::App, speed, incline, now, kind)
+}
+
+/// Start/Resume-only executor command initiated over the Treddy GATT service
+/// by `conn_handle`. Binds the executor's `AppDeadman` to
+/// [`Via::Treddy(conn_handle)`] so [`keep_treddy_leases`] and
+/// [`treddy_link_lost`] govern that peer's program lease.
+#[allow(dead_code)]
+pub fn command_program_entry_treddy(
+    g: &mut Guarded,
+    conn_handle: u16,
+    speed: SpeedTenths,
+    incline: InclineHalfPct,
+    now: Micros,
+    kind: LeaseKind,
+) -> Result<(), Reject> {
+    command_program_entry_via(g, Via::Treddy(conn_handle), speed, incline, now, kind)
+}
+
+fn command_program_entry_via(
+    g: &mut Guarded,
+    via: Via,
+    speed: SpeedTenths,
+    incline: InclineHalfPct,
+    now: Micros,
+    kind: LeaseKind,
+) -> Result<(), Reject> {
     if PROXY_ONLY {
         return Err(Reject::ProxyOnly);
     }
@@ -566,10 +625,19 @@ pub fn command_program_entry(
     command_as(g, Surface::Executor, &id, speed, incline, now)?;
     // An entry is the app (or the coach, for it) acting: it arms the deadman
     // afresh, at the same instant the controller's lease was renewed.
+    let o = owner_mut(g, Surface::Executor);
+    o.via = via;
     if kind == LeaseKind::AppDeadman {
-        owner_mut(g, Surface::Executor).deadman_until = Some(now + MANUAL_LEASE_US);
+        o.deadman_until = Some(now + MANUAL_LEASE_US);
     }
     Ok(())
+}
+
+/// Whether the currently active executor lease is owned by a Treddy GATT peer.
+#[allow(dead_code)]
+pub fn executor_is_treddy(g: &Guarded) -> bool {
+    let o = owner(g, Surface::Executor);
+    matches!(o.via, Via::Treddy(_)) && o.identity().is_some_and(|id| g.controller.owner() == Some(id))
 }
 
 /// An APP or COACH motion command for the program that owns the belt (the
@@ -589,7 +657,26 @@ pub fn command_program_motion(
     now: Micros,
     renew: bool,
 ) -> Result<(), Reject> {
-    command(g, Surface::Executor, speed, incline, now)?;
+    command_via(g, Surface::Executor, owner(g, Surface::Executor).via, speed, incline, now)?;
+    let o = owner_mut(g, Surface::Executor);
+    if renew && o.deadman_until.is_some() {
+        o.deadman_until = Some(now + MANUAL_LEASE_US);
+    }
+    Ok(())
+}
+
+/// Treddy GATT variant of [`command_program_motion`], binding renewal to
+/// `Via::Treddy(conn_handle)`.
+#[allow(dead_code)]
+pub fn command_program_motion_treddy(
+    g: &mut Guarded,
+    conn_handle: u16,
+    speed: SpeedTenths,
+    incline: InclineHalfPct,
+    now: Micros,
+    renew: bool,
+) -> Result<(), Reject> {
+    command_via(g, Surface::Executor, Via::Treddy(conn_handle), speed, incline, now)?;
     let o = owner_mut(g, Surface::Executor);
     if renew && o.deadman_until.is_some() {
         o.deadman_until = Some(now + MANUAL_LEASE_US);
@@ -817,7 +904,7 @@ pub fn keep_app_leases(g: &mut Guarded, now: Micros) -> bool {
     let (Some(id), Some(_)) = (o.identity(), o.deadman_until) else {
         return http;
     };
-    if g.controller.owner() != Some(id) || g.controller.mode() == SafeMode::Proxy {
+    if o.via != Via::App || g.controller.owner() != Some(id) || g.controller.mode() == SafeMode::Proxy {
         return http;
     }
     let renewed = g.controller.heartbeat(&id, now);
@@ -828,27 +915,45 @@ pub fn keep_app_leases(g: &mut Guarded, now: Micros) -> bool {
     http || renewed
 }
 
-/// Keep a BLE-commanded lease alive while the BLE peer is connected.
+/// Every lease a Treddy GATT peer (`conn_handle`) keeps alive, renewed by
+/// explicit `HEARTBEAT` writes from that peer.
 ///
-/// The BLE task calls it once a second while it holds a connection
-/// (`ble::ftms::tick`). The link is BLE's liveness: the controller's link
-/// supervision drops a peer that goes silent, and the drop then stops the belt
-/// ([`ble_link_lost`]). A stalled BLE task stops renewing, and the 4 s lease
-/// stops the belt. Renews only a lease that is held now, was last commanded
-/// over BLE, and is driving the belt: a lease left at zero in Proxy by a
-/// refused entry only blocks everyone else, so it is allowed to expire.
-///
-/// HONEST LIMIT: the connection handle is the BLE task's cached view, updated
-/// by events the NimBLE host task dispatches. A host task that stalls without
-/// a reset stops delivering the disconnect, and this keeps renewing (codex
-/// review). Closing that needs the renewal to run ON the host task (a NimBLE
-/// callout), which needs a radio to test; until then the console, a Stop, the
-/// app and the emulate cycle's 3-hour cap still apply.
-pub fn keep_ble_lease(g: &mut Guarded, now: Micros) -> bool {
+/// Renews only leases owned by [`Via::Treddy(conn_handle)`]: never renews an
+/// HTTP/WS lease, another Treddy handle's lease, or an FTMS peer's lease.
+#[allow(dead_code)]
+pub fn keep_treddy_leases(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
+    let via = Via::Treddy(conn_handle);
+    let manual = keep_manual_lease(g, via, now);
+    if expire_app_deadman(g, now) {
+        return manual;
+    }
+    let o = owner(g, Surface::Executor);
+    let (Some(id), Some(_)) = (o.identity(), o.deadman_until) else {
+        return manual;
+    };
+    if o.via != via || g.controller.owner() != Some(id) || g.controller.mode() == SafeMode::Proxy {
+        return manual;
+    }
+    let renewed = g.controller.heartbeat(&id, now);
+    if renewed {
+        owner_mut(g, Surface::Executor).deadman_until = Some(now + MANUAL_LEASE_US);
+    }
+    g.apply_outputs();
+    manual || renewed
+}
+
+/// Keep an FTMS-commanded lease alive while that specific FTMS peer
+/// (`conn_handle`) is connected.
+pub fn keep_ftms_lease(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
     if g.controller.mode() == SafeMode::Proxy {
         return false;
     }
-    keep_manual_lease(g, Via::Ble, now)
+    keep_manual_lease(g, Via::Ftms(conn_handle), now)
+}
+
+/// Keep a BLE-commanded lease alive while the legacy single FTMS peer is connected.
+pub fn keep_ble_lease(g: &mut Guarded, now: Micros) -> bool {
+    keep_ftms_lease(g, LEGACY_FTMS_HANDLE, now)
 }
 
 fn keep_manual_lease(g: &mut Guarded, via: Via, now: Micros) -> bool {
@@ -1027,21 +1132,76 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
     g.controller.mode() == SafeMode::Proxy || g.controller.speed_tenths() == SpeedTenths::ZERO
 }
 
-/// The FTMS peer's link is gone (GAP disconnect, or the host reset).
+/// A Treddy GATT peer's link is gone (`BLE_GAP_EVENT_DISCONNECT` or host reset).
 ///
-/// If BLE commanded the belt last, this is that owner leaving: Stop, exactly
-/// as [`stop_belt`] does it, so the hand-back is the same one a Stop gets. A
-/// belt the app commanded last is left alone, and so is a running program
-/// (RF loss does not end the executor's lease, PLAN). Returns whether the belt
-/// was stopped.
-pub fn ble_link_lost(g: &mut Guarded, now: Micros) -> bool {
+/// If `conn_handle` owned the manual lease, stops the belt immediately.
+/// If `conn_handle` owned the active executor lease (`AppDeadman`), immediately
+/// expires the deadman and disconnects the executor identity (holding the belt
+/// at zero in emulate until a console press, and causing `interval_executor` to
+/// safety-pause on its next tick). Leaves leases owned by HTTP or another handle
+/// untouched. Returns whether a lease was ended.
+#[allow(dead_code)]
+pub fn treddy_link_lost(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
+    let via = Via::Treddy(conn_handle);
+    let mut ended = false;
+
+    if matches!(manual_lease(g), Some((_, v)) if v == via) {
+        logi!(
+            "control: Treddy BLE peer (handle {}) gone, stopping the belt it commanded",
+            conn_handle
+        );
+        stop_belt(g, now);
+        ended = true;
+    }
+
+    let exec_owned = {
+        let o = owner(g, Surface::Executor);
+        o.via == via
+            && o.identity()
+                .is_some_and(|id| g.controller.owner() == Some(id))
+    };
+    if exec_owned {
+        if let Some(id) = owner(g, Surface::Executor).identity() {
+            crate::logw!(
+                "control: Treddy BLE peer (handle {}) gone; expiring app deadman and holding belt at zero",
+                conn_handle
+            );
+            g.stop_events = g.stop_events.wrapping_add(1);
+            if owner(g, Surface::Executor).deadman_until.is_some() {
+                g.app_deadman_expiries = g.app_deadman_expiries.wrapping_add(1);
+            }
+            owner_mut(g, Surface::Executor).deadman_until = None;
+            let _ = g.controller.disconnect(&id, now);
+            g.apply_outputs();
+            ended = true;
+        }
+    }
+
+    ended
+}
+
+/// An FTMS peer's link is gone (`BLE_GAP_EVENT_DISCONNECT` or host reset).
+///
+/// Stops the belt ONLY if `Via::Ftms(conn_handle)` owned the manual lease.
+/// Never drops a Treddy-owned manual or program lease, an HTTP-owned lease, or
+/// another FTMS handle's lease (so Zwift disconnecting never interrupts an
+/// active Treddy workout). Returns whether the belt was stopped.
+pub fn ftms_link_lost(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
     match manual_lease(g) {
-        Some((_, Via::Ble)) => {
-            logi!("control: BLE peer gone, stopping the belt it commanded");
+        Some((_, Via::Ftms(h))) if h == conn_handle => {
+            logi!(
+                "control: FTMS peer (handle {}) gone, stopping the belt it commanded",
+                conn_handle
+            );
             stop_belt(g, now)
         }
         _ => false,
     }
+}
+
+/// Legacy single-peer FTMS link-loss wrapper (`LEGACY_FTMS_HANDLE`).
+pub fn ble_link_lost(g: &mut Guarded, now: Micros) -> bool {
+    ftms_link_lost(g, LEGACY_FTMS_HANDLE, now)
 }
 
 const fn surface_name(s: Surface) -> &'static str {

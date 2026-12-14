@@ -65,6 +65,7 @@ FORBID_MODULES = (
     # untrusted bytes. (`net/time.rs` was here too; it left deliberately when
     # WP-E gave it the one SNTP start-up block, see its row below.)
     "bus.rs",
+    "session_runtime.rs",  # RAM-only session metrics + LastCompletedRun latch; no FFI
 )
 
 # Production (flashed) unsafe-bearing files, each with its OWN line budget.
@@ -123,7 +124,11 @@ QEMU_UNSAFE = {
     # WP-E: starting lwIP's SNTP client (one block, three IDF calls). Reading
     # the clock is `std::time`, so there is no other FFI in the file.
     "net/time.rs": 5,
-    "net/tls.rs": 141,  # +1: nvs_erase for one-shot legacy coach_key/coach_url purge on boot
+    # Extracted out of net/tls.rs (-29 -> +29, net 0) so BLE-only builds can
+    # initialise NVS and persist HR straps without `feature = "net"`. Gated
+    # behind `any(feature = "net", feature = "ble")` in hal/mod.rs (not in prod).
+    "hal/nvs.rs": 29,
+    "net/tls.rs": 112,  # -29 moved to hal/nvs.rs (net 0)
     "net/program.rs": 34,
     # The debug surface (WP-D): five thin `unsafe extern "C"` handlers plus the
     # chunked-send, uri-read and content-type calls. The ring, the parsers and

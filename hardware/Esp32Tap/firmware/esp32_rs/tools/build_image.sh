@@ -278,9 +278,9 @@ if kind in ("production", "devkit-bringup"):
 elif kind == "qemu-test":
     features = ["ble", "net", "qemu-test"]
 elif kind == "hardware":
-    features = ["ble", "net"]
+    features = ["ble"]
 elif kind == "hardware-proxy":
-    features = ["ble", "net", "proxy-only"]
+    features = ["ble", "proxy-only"]
 else:
     raise SystemExit("build_image.sh: unsupported artifact kind")
 result = {

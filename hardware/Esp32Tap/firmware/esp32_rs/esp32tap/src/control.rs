@@ -1132,6 +1132,80 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
     g.controller.mode() == SafeMode::Proxy || g.controller.speed_tenths() == SpeedTenths::ZERO
 }
 
+/// Atomic emergency stop: zero BOTH speed and incline for whichever surface
+/// holds the belt, then release the lease.
+#[allow(dead_code)]
+pub fn emergency_stop_belt(g: &mut Guarded, now: Micros) -> bool {
+    g.stop_events = g.stop_events.wrapping_add(1);
+    for surface in [Surface::Executor, Surface::Http] {
+        let Some(id) = owner(g, surface).identity() else {
+            continue;
+        };
+        if g.controller.owner() != Some(id) {
+            continue;
+        }
+        let mode = g.controller.mode();
+        let exiting = matches!(mode, SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback);
+        if mode != SafeMode::Proxy {
+            let _ = command_as(
+                g,
+                surface,
+                &id,
+                SpeedTenths::ZERO,
+                InclineHalfPct::ZERO,
+                now,
+            );
+        }
+        if !exiting {
+            release(g, surface, now);
+        }
+    }
+    g.controller.mode() == SafeMode::Proxy
+        || (g.controller.speed_tenths() == SpeedTenths::ZERO
+            && g.controller.incline_half_percent() == InclineHalfPct::ZERO)
+}
+
+/// Request a gap-safe normal exit back to Proxy (handing the belt back to the
+/// physical console) for whichever surface holds the belt, or no-op if already
+/// in Proxy.
+#[allow(dead_code)]
+pub fn proxy_handback(g: &mut Guarded, now: Micros) -> bool {
+    g.stop_events = g.stop_events.wrapping_add(1);
+    if g.controller.mode() == SafeMode::Proxy {
+        return true;
+    }
+    for surface in [Surface::Executor, Surface::Http] {
+        let Some(id) = owner(g, surface).identity() else {
+            continue;
+        };
+        if g.controller.owner() != Some(id) {
+            continue;
+        }
+        let ok = g.controller.request_normal_exit(&id, now);
+        g.apply_outputs();
+        if ok {
+            return true;
+        }
+    }
+    // If held at zero in Emulating with no owner (hand-back hold), releasing
+    // via emergency_stop("proxy_handback") drops K1 safely to Proxy at zero.
+    if g.controller.owner().is_none() && g.controller.speed_tenths().is_zero() {
+        g.controller.emergency_stop("proxy_handback", now);
+        g.apply_outputs();
+        return g.controller.mode() == SafeMode::Proxy;
+    }
+    g.controller.mode() == SafeMode::Proxy
+}
+
+/// Clear a latched safety fault if preconditions allow (`SafetyController::clear_fault`).
+#[allow(dead_code)]
+pub fn clear_fault(g: &mut Guarded, now: Micros) -> bool {
+    let idle_low = g.console_uart.tx_idle_low();
+    let ok = g.controller.clear_fault(now, idle_low);
+    g.apply_outputs();
+    ok
+}
+
 /// A Treddy GATT peer's link is gone (`BLE_GAP_EVENT_DISCONNECT` or host reset).
 ///
 /// If `conn_handle` owned the manual lease, stops the belt immediately.

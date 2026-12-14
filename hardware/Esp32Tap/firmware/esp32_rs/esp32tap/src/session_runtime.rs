@@ -210,24 +210,39 @@ pub struct LastCompletedRun {
 static LAST_RUN: Mutex<Option<LastCompletedRun>> = Mutex::new(None);
 static RUN_SEQ: AtomicU32 = AtomicU32::new(0);
 
-/// Fold a program's deterministic fingerprint into a 16-bit CRC-CCITT tag.
+/// Compute the canonical non-zero 16-bit CRC-CCITT tag of a program,
+/// matching `ble_core::treddy::StagedProgram::canonical_crc16` and
+/// `ble_core::treddy::compute_program_crc16` bit-for-bit (`0` unambiguously
+/// means "no program").
 pub fn program_crc16(prog: Option<&Program>) -> u16 {
     let Some(p) = prog else {
         return 0;
     };
-    let fp = program_core::record::fingerprint(p);
-    let mut crc: u16 = 0xFFFF;
-    for byte in fp.to_le_bytes() {
-        crc ^= (byte as u16) << 8;
-        for _ in 0..8 {
-            if (crc & 0x8000) != 0 {
-                crc = (crc << 1) ^ 0x1021;
-            } else {
-                crc <<= 1;
-            }
-        }
+    let ivs = p.intervals();
+    if ivs.is_empty() {
+        return 0;
     }
-    crc
+    let mut crc = ble_core::treddy::Crc16::new();
+    let total = ivs.len().min(ble_core::treddy::MAX_STAGED_INTERVALS) as u8;
+    let flags = if p.manual {
+        ble_core::treddy::PROG_FLAG_MANUAL
+    } else {
+        0
+    };
+    let name = p.name.as_str().as_bytes();
+    let n_len = name.len().min(ble_core::treddy::MAX_PROG_NAME_LEN);
+    crc.update(&[total, flags, n_len as u8]);
+    crc.update(&name[..n_len]);
+    for iv in &ivs[..total as usize] {
+        let iv_name = iv.name.as_str().as_bytes();
+        let iv_len = iv_name.len().min(ble_core::treddy::MAX_INTERVAL_NAME_LEN);
+        let dur = (iv.duration_s().min(u16::MAX as u32) as u16).to_le_bytes();
+        let spd = iv.speed.get().clamp(0, u8::MAX as i32) as u8;
+        let inc = iv.incline.get().clamp(i8::MIN as i32, i8::MAX as i32) as i8;
+        crc.update(&[dur[0], dur[1], spd, inc as u8, iv_len as u8]);
+        crc.update(&iv_name[..iv_len]);
+    }
+    crc.finalize_nonzero()
 }
 
 /// Latch a finished run in RAM, assigning a monotonic non-zero `run_seq`.

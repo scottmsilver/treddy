@@ -68,10 +68,12 @@
 
 pub mod central;
 pub mod ftms;
+pub mod ota_ble;
 pub mod strap;
+pub mod treddy;
 
 use crate::{logi, logw};
-use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use esp_idf_sys as sys;
 
 /// Advertised BLE GAP device name ("Treddy").
@@ -328,6 +330,7 @@ fn bring_up() -> Result<(), sys::esp_err_t> {
     }
 
     ftms::register()?;
+    treddy::register()?;
 
     // NimBLE spawns and owns the host task from here. `nimble_port_run` never
     // returns until `nimble_port_stop`, which this firmware never calls.
@@ -362,6 +365,42 @@ pub(crate) fn is_synced() -> bool {
     SYNCED.load(Ordering::Acquire)
 }
 
+static HOST_CALLOUT: AtomicUsize = AtomicUsize::new(0);
+
+/// 1 s `ble_npl_callout` callback running on `ble_hs` (prio 21): stamps the
+/// lock-free `supervisor::note_ble_host_alive()` atomic and re-arms itself.
+///
+/// SAFETY: invoked by NimBLE on `ble_hs`; `ev` is unused and `HOST_CALLOUT`
+/// points to a leaked `'static` `ble_npl_callout`.
+unsafe extern "C" fn host_heartbeat_cb(_ev: *mut sys::ble_npl_event) {
+    crate::tasks::supervisor::note_ble_host_alive();
+    let ptr = HOST_CALLOUT.load(Ordering::Acquire) as *mut sys::ble_npl_callout;
+    if !ptr.is_null() {
+        let _ = sys::npl_freertos_callout_reset(ptr, 1000);
+    }
+}
+
+/// Install and arm the 1 s `ble_hs` liveness callout (idempotent across resync).
+///
+/// SAFETY: called on `ble_hs` inside `on_sync()`; the leaked callout lives for
+/// the process lifetime and `nimble_port_get_dflt_eventq()` is live.
+unsafe fn arm_host_heartbeat() {
+    let mut ptr = HOST_CALLOUT.load(Ordering::Acquire) as *mut sys::ble_npl_callout;
+    if ptr.is_null() {
+        let co: &'static mut sys::ble_npl_callout = Box::leak(Box::new(core::mem::zeroed()));
+        ptr = co as *mut sys::ble_npl_callout;
+        sys::npl_freertos_callout_init(
+            ptr,
+            sys::nimble_port_get_dflt_eventq(),
+            Some(host_heartbeat_cb),
+            core::ptr::null_mut(),
+        );
+        HOST_CALLOUT.store(ptr as usize, Ordering::Release);
+    }
+    crate::tasks::supervisor::note_ble_host_alive();
+    let _ = sys::npl_freertos_callout_reset(ptr, 1000);
+}
+
 /// The controller and host have synchronised — the radio is usable.
 ///
 /// SAFETY: invoked by NimBLE on its host task with no arguments.
@@ -374,7 +413,11 @@ unsafe extern "C" fn on_sync() {
         return;
     }
     SYNCED.store(true, Ordering::Release);
-    ftms::start_advertising();
+    arm_host_heartbeat();
+    if ftms::start_advertising() {
+        // Async-safe boot confirmation: dispatched off `ble_hs` to `ota_worker`.
+        ota_ble::request_confirm_boot();
+    }
     central::on_sync();
 }
 
@@ -446,15 +489,31 @@ pub fn run(_ctx: &'static crate::context::FirmwareContext) -> ! {
         }
     }
 
+    const WAKE_SLICE_MS: u32 = 50;
+    const SLICES_PER_TICK: u32 = TICK_MS / WAKE_SLICE_MS;
+    let mut slice: u32 = 0;
+
     loop {
-        crate::tasks::delay_ms(TICK_MS);
+        crate::tasks::delay_ms(WAKE_SLICE_MS);
+        slice = slice.wrapping_add(1);
+        let synced = SYNCED.load(Ordering::Acquire);
+        if synced {
+            if treddy::take_push_requested() {
+                treddy::push_state_all();
+            }
+            if treddy::has_pending_bulk() {
+                treddy::drain_bulk();
+            }
+        }
+        if slice % SLICES_PER_TICK != 0 {
+            continue;
+        }
         crate::tasks::supervisor::stamp(crate::tasks::supervisor::Tier::Ble);
-        // Until the host has synced there is nothing to notify and nothing to
-        // scan with; `on_sync` starts both itself.
-        if !SYNCED.load(Ordering::Acquire) {
+        if !synced {
             continue;
         }
         ftms::tick();
+        treddy::push_state_all();
         central::tick();
     }
 }

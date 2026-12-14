@@ -159,8 +159,10 @@ QEMU_UNSAFE = {
     # `hr.rs` — the shared state a peer's bytes actually land in — contains no
     # FFI at all and is `#![forbid(unsafe_code)]`, which is why it is in
     # FORBID_MODULES instead.
-    "ble/mod.rs": 44,
-    "ble/ftms.rs": 184,  # +8: set_scan_response_raw (ble_gap_adv_rsp_set_fields for passive BLE beacon)
+    "ble/mod.rs": 56,  # +12: 1s ble_npl_callout heartbeat on ble_hs (host_heartbeat_cb + arm_host_heartbeat)
+    "ble/ftms.rs": 211,  # +27: 128-bit Treddy UUID scan response, configure_link (DLE/2M PHY/conn params), CONN_UPDATE
+    "ble/treddy.rs": 61,  # Treddy 6-char GATT service registration + thin access_cb mbuf copy
+    "ble/ota_ble.rs": 44,  # 4 KB-window BLE OTA: otatok NVS read, esp_fill_random, esp_ota_* FFI, esp_restart
     "ble/central.rs": 233,  # WP-G: on_advert merges names across packets (+1)
     "net/hrm.rs": 65,
     # AI coach & voice surface (offboarded to companion app): zero outbound HTTP

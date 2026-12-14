@@ -9,6 +9,7 @@
 //! | session_runtime| 0    | 4    | 4096  | subscribe, ABORT on fail  | 1 s     | session_runtime (feature `ble` without `net`) |
 //! | shim_task      | 0    | 4    | 14336 | subscribe, ABORT on fail  | 100 ms  | qemu_test/shim_task (feature `qemu-test`, NEVER flashed) |
 //! | ble            | 0    | 3    | 4096  | EXEMPT, argued below      | 1 s     | ble (feature `ble`) |
+//! | ota_worker     | 0    | 2    | 6144  | EXEMPT, argued below      | event   | ble/ota_ble (feature `ble`) |
 //! | supervisor     | 0    | 4    | 4096  | EXEMPT, argued below      | 1 s     | tasks/supervisor (feature `net` or `ble`) |
 //!
 //! THE TABLE IS THE ONLY SOURCE OF THESE NUMBERS, and it is CHECKED.

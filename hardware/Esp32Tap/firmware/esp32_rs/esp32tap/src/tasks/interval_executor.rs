@@ -144,6 +144,31 @@ pub fn apply_program_entry(
     Ok(accepted)
 }
 
+/// Treddy GATT variant of [`apply_program_entry`], binding the executor's
+/// `AppDeadman` to `Via::Treddy(conn_handle)`.
+#[cfg(feature = "ble")]
+pub fn apply_program_entry_treddy(
+    g: &mut Guarded,
+    conn_handle: u16,
+    plan: Plan,
+    now: Micros,
+    kind: control::LeaseKind,
+) -> Result<usize, control::Reject> {
+    let mut accepted = 0usize;
+    for (speed, incline) in plan.commands() {
+        if let Err(reject) =
+            control::command_program_entry_treddy(g, conn_handle, *speed, *incline, now, kind)
+        {
+            if reject != control::Reject::ExitInProgress {
+                control::rollback_program_entry(g, now);
+            }
+            return Err(reject);
+        }
+        accepted += 1;
+    }
+    Ok(accepted)
+}
+
 /// Sub-tick sleep slice for the 1 s executor cadence (precor-9_3x-1syw).
 ///
 /// `CONFIG_ESP_TASK_WDT_TIMEOUT_S = 2` (2,000 ms) with `PANIC=y`, and a panic
@@ -353,6 +378,10 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         if newly_paused {
             #[cfg(feature = "net")]
             crate::net::ws::request_push();
+        }
+        #[cfg(feature = "ble")]
+        if newly_paused || interval_log.is_some() || ended_log {
+            crate::ble::treddy::request_push();
         }
 
         if seconds % 5 == 0 {

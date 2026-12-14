@@ -533,6 +533,12 @@ start_ok={} running={} paused={} current={} active={} owns={}",
             crate::ble::ftms::tick();
             qt!("QTOK ble_tick done");
         }
+        #[cfg(feature = "ble")]
+        "ble_gatt_w" => ble_gatt_w(args),
+        #[cfg(feature = "ble")]
+        "ble_gatt_r" => ble_gatt_r(args),
+        #[cfg(feature = "ble")]
+        "ble_gatt_disc" => ble_gatt_disc(args),
 
         #[cfg(feature = "net")]
         "stop_race" => stop_race(ctx, args),
@@ -738,6 +744,110 @@ fn ble_cp(args: &str) {
             refusal.result
         ),
     }
+}
+
+/// `QT ble_gatt_w <conn> <char_id> [hex]` — drive `ble::treddy::dispatch_write`
+/// directly without a radio.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_gatt_w(args: &str) {
+    let mut it = args.split_whitespace();
+    let Some(conn) = it.next().and_then(|s| s.parse::<u16>().ok()) else {
+        qt!("QTERR ble_gatt_w_args");
+        return;
+    };
+    let Some(char_id) = it.next().and_then(|s| s.parse::<u8>().ok()) else {
+        qt!("QTERR ble_gatt_w_args");
+        return;
+    };
+    let mut bytes = [0u8; 244];
+    let mut n = 0usize;
+    for tok in it {
+        let b = tok.as_bytes();
+        if b.len() % 2 != 0 {
+            qt!("QTERR ble_gatt_w_hex");
+            return;
+        }
+        let mut i = 0;
+        while i < b.len() {
+            if n >= bytes.len() {
+                qt!("QTERR ble_gatt_w_len");
+                return;
+            }
+            let Ok(v) = u8::from_str_radix(&tok[i..i + 2], 16) else {
+                qt!("QTERR ble_gatt_w_hex");
+                return;
+            };
+            bytes[n] = v;
+            n += 1;
+            i += 2;
+        }
+    }
+    let status = crate::ble::treddy::dispatch_write(conn, char_id, &bytes[..n]);
+    qt!(
+        "QTOK ble_gatt_w conn={} char_id={} status={}",
+        conn,
+        char_id,
+        status
+    );
+}
+
+/// `QT ble_gatt_r <conn> <char_id>` — drive `ble::treddy::dispatch_read`
+/// directly without a radio.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_gatt_r(args: &str) {
+    let mut it = args.split_whitespace();
+    let Some(conn) = it.next().and_then(|s| s.parse::<u16>().ok()) else {
+        qt!("QTERR ble_gatt_r_args");
+        return;
+    };
+    let Some(char_id) = it.next().and_then(|s| s.parse::<u8>().ok()) else {
+        qt!("QTERR ble_gatt_r_args");
+        return;
+    };
+    // `qt!` formats into a 256-byte line buffer; 96 raw bytes = 192 hex chars
+    // + ~45-byte QTOK header fits safely on one line while exercising multi-chunk
+    // BULK_STREAM assembly (`read_bulk_chunk` honors `out.len()`).
+    let mut buf = [0u8; 96];
+    match crate::ble::treddy::dispatch_read(conn, char_id, &mut buf) {
+        Ok(n) => {
+            let mut hex = String::with_capacity(n * 2);
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            for &b in &buf[..n] {
+                hex.push(HEX[(b >> 4) as usize] as char);
+                hex.push(HEX[(b & 0x0F) as usize] as char);
+            }
+            qt!(
+                "QTOK ble_gatt_r conn={} char_id={} status=0 len={} hex={}",
+                conn,
+                char_id,
+                n,
+                hex
+            );
+        }
+        Err(status) => {
+            qt!(
+                "QTOK ble_gatt_r conn={} char_id={} status={} len=0 hex=",
+                conn,
+                char_id,
+                status
+            );
+        }
+    }
+}
+
+/// `QT ble_gatt_disc <conn>` — drive per-handle peripheral disconnect
+/// (`ble::ftms::peer_disconnected_handle` -> `ftms_link_lost` + `treddy::on_disconnect`).
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_gatt_disc(args: &str) {
+    let Some(conn) = args.trim().parse::<u16>().ok() else {
+        qt!("QTERR ble_gatt_disc_args");
+        return;
+    };
+    crate::ble::ftms::peer_disconnected_handle(conn);
+    qt!("QTOK ble_gatt_disc conn={}", conn);
 }
 
 /// `QT stop_race <entry_http|entry_program|exit_http>` — a Stop landing in a

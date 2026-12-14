@@ -5,10 +5,9 @@
 # ONLY selects what is built (each is published as its own link):
 #   prod     build/            safety controller only (no net, no ble)
 #   qemu     build_qemu_test/  qemu-test,net,ble — never flash to hardware
-#   hw       build_hw/         net,ble — the standalone hardware image
-#                              (bd precor-9_3x-p0q); Wi-Fi via components/wifi_sta,
-#                              credentials written to NVS by tools/provision_wifi.py
-#   hwproxy  build_hw_proxy/   net,ble,proxy-only — first treadmill contact: relay
+#   hw       build_hw/         ble — the standalone pure BLE-only hardware image
+#                              (Treddy GATT + FTMS + HRM central, Wi-Fi/TLS off)
+#   hwproxy  build_hw_proxy/   ble,proxy-only — first treadmill contact: relay
 #                              energisation compiled out, it can never take the belt
 #   devkit   build_devkit_bringup/  the isolated DevKit bring-up crate
 #   both     prod + qemu (the safety image and the image the gates run against)
@@ -195,12 +194,12 @@ def acquire_worktree_lock() -> None:
 _TREADMILL_KINDS = {
     "prod": ("production", "prod", "build", ()),
     "qemu": ("qemu-test", "qemu", "build_qemu_test", ("qemu-test", "net", "ble")),
-    "hw": ("hardware", "hw", "build_hw", ("net", "ble")),
+    "hw": ("hardware", "hw", "build_hw", ("ble",)),
     "hwproxy": (
         "hardware-proxy",
         "hwproxy",
         "build_hw_proxy",
-        ("net", "ble", "proxy-only"),
+        ("ble", "proxy-only"),
     ),
 }
 _SELECTIONS = {

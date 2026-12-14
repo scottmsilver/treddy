@@ -219,6 +219,17 @@ fn main() {
         session_runtime::run,
     );
 
+    // Dedicated BLE OTA worker (prio 2, strictly below `ble::run` prio 3,
+    // WDT-exempt). Handles K_ota HMAC, 4 KB-window paced flash writes, and
+    // async-safe `confirm_boot()` off `ble_hs`.
+    #[cfg(feature = "ble")]
+    spawn_pinned(
+        c"ota_worker",
+        ble::ota_ble::STACK_BYTES,
+        ble::ota_ble::PRIORITY,
+        ble::ota_ble::run,
+    );
+
     #[cfg(feature = "net")]
     {
         #[allow(unused_mut, unused_variables)]

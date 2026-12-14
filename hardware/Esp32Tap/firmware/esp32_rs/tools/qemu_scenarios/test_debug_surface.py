@@ -44,7 +44,7 @@ PACER_INTERVAL = 0.10
 
 # net/debug.rs. Keep in step.
 DEVICE_LOG_BODY_MAX = 512
-LOG_RING_BYTES = 2560  # logring::RING_BYTES
+LOG_RING_BYTES = 3584  # logring::RING_BYTES
 
 
 def http(s, method, path, body=None, timeout=20):
@@ -391,4 +391,10 @@ def test_log_exposes_safety_and_critical_events_and_filters_heartbeat_chatter(qe
         "emergency:console_takeover" in ev for ev in log_body["critical_events"]
     ), log_body["critical_events"]
     assert "recent_events" in log_body and len(log_body["recent_events"]) > 0, log_body
+    flight = log_body.get("flight", [])
+    assert isinstance(flight, list) and len(flight) >= 3, log_body
+    assert any(":boot:" in ev for ev in flight), flight
+    assert any(":m:" in ev for ev in flight), flight
+    assert any(":spd:" in ev for ev in flight), flight
+    assert any(":tk:" in ev for ev in flight), flight
     s.stop_pacer()

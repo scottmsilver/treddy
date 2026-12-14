@@ -22,6 +22,7 @@ use std::sync::Mutex;
 #[path = "logring.rs"]
 mod ring;
 pub use ring::Cursor as LogCursor;
+pub use ring::FlightEvent;
 
 /// The build id the ring is seeded with. `ESP32TAP_BUILD_ID` is read at COMPILE
 /// time if the build exports it (the image build is reproducible, so it must be
@@ -33,11 +34,13 @@ pub const BUILD_ID: &str = match option_env!("ESP32TAP_BUILD_ID") {
 };
 
 static RING: Mutex<ring::LogRing> = Mutex::new(ring::LogRing::new());
+static FLIGHT: Mutex<ring::FlightRing> = Mutex::new(ring::FlightRing::new());
 static SEEDED: AtomicBool = AtomicBool::new(false);
 /// Lines not recorded because the ring's lock was busy. A logger must never
 /// wait on a reader, least of all inside the safety loop, so it drops and
 /// counts instead.
 static DROPPED: AtomicU32 = AtomicU32::new(0);
+static FLIGHT_DROPPED: AtomicU32 = AtomicU32::new(0);
 
 /// Name for an `esp_reset_reason_t`, so a boot that was a panic or a watchdog
 /// reads as one rather than as a number.
@@ -89,6 +92,57 @@ fn seed_once() {
         let _ = write!(buf, "build id: esp32tap {BUILD_ID}");
     }
     r.push_line(buf.as_str());
+    drop(r);
+    let mut f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    f.push(0, FlightEvent::Boot { reason: reason as u8 });
+}
+
+/// Current monotonic time in deciseconds (0.1 s resolution).
+pub fn now_ds() -> u32 {
+    (crate::CTX.clock.now().get().max(0) / 100_000) as u32
+}
+
+/// Compact 1-byte code for `SafeMode` in binary flight-recorder events.
+pub fn safe_mode_code(m: safety_core::safety::controller::SafeMode) -> u8 {
+    use safety_core::safety::controller::SafeMode;
+    match m {
+        SafeMode::Proxy => 0,
+        SafeMode::EntryWaitGap => 1,
+        SafeMode::EntryWaitFeedback => 2,
+        SafeMode::Emulating => 3,
+        SafeMode::ExitWaitGap => 4,
+        SafeMode::ExitWaitFeedback => 5,
+    }
+}
+
+/// Record one compact binary flight event without ever blocking a caller.
+pub fn record_flight(ev: FlightEvent) {
+    seed_once();
+    let t_ds = now_ds();
+    match FLIGHT.try_lock() {
+        Ok(mut f) => f.push(t_ds, ev),
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().push(t_ds, ev),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            FLIGHT_DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Snapshot `[start, end)` sequence range for the newest `max_items` flight
+/// events and the cumulative non-blocking drop counter.
+#[cfg_attr(not(feature = "net"), allow(dead_code))]
+pub fn flight_range(max_items: usize) -> (u64, u64, u32) {
+    seed_once();
+    let f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    let (lo, hi) = f.tail_range(max_items);
+    (lo, hi, FLIGHT_DROPPED.load(Ordering::Relaxed))
+}
+
+/// Render one binary flight-ring entry at absolute sequence `seq` into `out`.
+#[cfg_attr(not(feature = "net"), allow(dead_code))]
+pub fn flight_item(seq: u64, out: &mut [u8; 48]) -> Option<usize> {
+    let f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    f.render_at(seq, out)
 }
 
 fn record(line: &str) {

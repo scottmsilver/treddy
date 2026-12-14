@@ -241,6 +241,8 @@ data class LogResponse(
     val safety: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
     @SerialName("critical_events") val criticalEvents: List<String> = emptyList(),
     @SerialName("recent_events") val recentEvents: List<String> = emptyList(),
+    @SerialName("flight_dropped") @Serializable(with = LenientIntSerializer::class) val flightDropped: Int = 0,
+    val flight: List<String> = emptyList(),
 )
 
 @Serializable

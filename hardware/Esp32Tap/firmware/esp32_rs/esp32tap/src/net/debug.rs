@@ -410,6 +410,34 @@ fn log_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
         }
     }
 
+    // Stream the newest 128 compact binary flight-recorder events.
+    let (fl_lo, fl_hi, fl_dropped) = crate::log::flight_range(128);
+    let mut fl_head = FixedStr::<64>::new();
+    {
+        use core::fmt::Write as _;
+        let _ = write!(fl_head, r#"],"flight_dropped":{},"flight":["#, fl_dropped);
+    }
+    if !push_chunked(req, &mut out, &mut used, fl_head.as_bytes()) {
+        return sys::ESP_FAIL;
+    }
+    first = true;
+    let mut fl_buf = [0u8; 48];
+    for seq in fl_lo..fl_hi {
+        let Some(n) = crate::log::flight_item(seq, &mut fl_buf) else {
+            continue;
+        };
+        if !first && !push_chunked(req, &mut out, &mut used, b",") {
+            return sys::ESP_FAIL;
+        }
+        first = false;
+        if !push_chunked(req, &mut out, &mut used, b"\"")
+            || !push_chunked(req, &mut out, &mut used, &fl_buf[..n])
+            || !push_chunked(req, &mut out, &mut used, b"\"")
+        {
+            return sys::ESP_FAIL;
+        }
+    }
+
     if !push_chunked(req, &mut out, &mut used, b"]}") {
         return sys::ESP_FAIL;
     }

@@ -24,17 +24,15 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 
-/// Bytes of log history kept. A 192-byte line is the longest the logger emits,
-/// so this holds the last 13 worst-case lines and several times that of typical
-/// ones.
-///
-/// 2.5 KB, not 4: every byte of a `static` comes out of the boot heap NimBLE,
-/// Wi-Fi and TLS share (`tools/check_ram_budget.py`), and on this board the
-/// heap, not the socket table, is what runs out first (`reqbudget::conn::
-/// reap_capacity`). The integration gave back 512 B here for WP-E's profiles,
-/// 512 B for WP-I1's OTA tier and 512 B for WP-I2's supervisor and socket
-/// table; a Debug-screen log tail is the cheapest place to find them.
-pub const RING_BYTES: usize = 2560;
+/// Bytes of text log history kept (`3.5 KB`). Heartbeat/BLE-scan chatter is
+/// filtered out of this ring so this holds ~70-120 real text lines alongside
+/// the separate 2 KB binary [`FlightRing`] below.
+pub const RING_BYTES: usize = 3584;
+
+/// Number of fixed-size binary flight-recorder slots (`256 * 8 B = 2,048 B`).
+/// Holds 256 exact machine transitions (~8x denser than ASCII log lines, 0 heap,
+/// 0 unsafe, and immune to text-log eviction).
+pub const FLIGHT_SLOTS: usize = 256;
 
 /// Bytes one rendered input byte can need: `\"`, `\\`, and the `","` that
 /// separates two lines are the widest (3).
@@ -208,6 +206,293 @@ fn put_all(out: &mut [u8], at: usize, s: &[u8]) -> usize {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Compact binary FlightRing (256 slots x 8 bytes = 2,048 B static DRAM)
+// ---------------------------------------------------------------------------
+
+const KIND_NONE: u8 = 0;
+const KIND_BOOT: u8 = 1;
+const KIND_MODE: u8 = 2;
+const KIND_TAKEOVER: u8 = 3;
+const KIND_SAFETY_PAUSE: u8 = 4;
+const KIND_DEADMAN: u8 = 5;
+const KIND_PROG: u8 = 6;
+const KIND_PAUSE_SYNC: u8 = 7;
+const KIND_HTTP409: u8 = 8;
+const KIND_MOTION: u8 = 9;
+const KIND_WS_OPEN: u8 = 10;
+const KIND_WS_CLOSE: u8 = 11;
+
+/// Coalesce back-to-back `Motion` events within 0.3 s (3 deciseconds) so rapid
+/// speed/incline drags don't burn ring slots.
+const MOTION_COALESCE_DS: u32 = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FlightEvent {
+    Boot { reason: u8 },
+    Mode { from: u8, to: u8, spd_tenths: u8 },
+    Takeover { key: u8, val: u16 },
+    SafetyPause { iv: u8, elapsed_s: u16 },
+    Deadman { expiries: u16 },
+    Prog { verb: u8, running: bool, paused: bool, iv: u8 },
+    PauseSync { mode: u8, iv: u8 },
+    Http409 { surface: u8, reject: u8 },
+    Motion { spd_tenths: u16, inc_half: i8 },
+    WsOpen { fd: u16 },
+    WsClose { reason: u8, fd: u16 },
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct FlightSlot {
+    t_ds: u32,
+    kind: u8,
+    a: u8,
+    b: u16,
+}
+
+const _: () = assert!(core::mem::size_of::<FlightSlot>() == 8);
+
+impl FlightSlot {
+    const EMPTY: FlightSlot = FlightSlot {
+        t_ds: 0,
+        kind: KIND_NONE,
+        a: 0,
+        b: 0,
+    };
+
+    fn from_event(t_ds: u32, ev: FlightEvent) -> Self {
+        match ev {
+            FlightEvent::Boot { reason } => FlightSlot { t_ds, kind: KIND_BOOT, a: reason, b: 0 },
+            FlightEvent::Mode { from, to, spd_tenths } => FlightSlot {
+                t_ds,
+                kind: KIND_MODE,
+                a: ((from & 0x0f) << 4) | (to & 0x0f),
+                b: spd_tenths as u16,
+            },
+            FlightEvent::Takeover { key, val } => FlightSlot { t_ds, kind: KIND_TAKEOVER, a: key, b: val },
+            FlightEvent::SafetyPause { iv, elapsed_s } => {
+                FlightSlot { t_ds, kind: KIND_SAFETY_PAUSE, a: iv, b: elapsed_s }
+            }
+            FlightEvent::Deadman { expiries } => FlightSlot { t_ds, kind: KIND_DEADMAN, a: 0, b: expiries },
+            FlightEvent::Prog { verb, running, paused, iv } => {
+                let flags = (running as u16) | ((paused as u16) << 1) | ((iv as u16) << 4);
+                FlightSlot { t_ds, kind: KIND_PROG, a: verb, b: flags }
+            }
+            FlightEvent::PauseSync { mode, iv } => {
+                FlightSlot { t_ds, kind: KIND_PAUSE_SYNC, a: mode, b: iv as u16 }
+            }
+            FlightEvent::Http409 { surface, reject } => {
+                FlightSlot { t_ds, kind: KIND_HTTP409, a: surface, b: reject as u16 }
+            }
+            FlightEvent::Motion { spd_tenths, inc_half } => {
+                FlightSlot { t_ds, kind: KIND_MOTION, a: inc_half as u8, b: spd_tenths }
+            }
+            FlightEvent::WsOpen { fd } => FlightSlot { t_ds, kind: KIND_WS_OPEN, a: 0, b: fd },
+            FlightEvent::WsClose { reason, fd } => {
+                FlightSlot { t_ds, kind: KIND_WS_CLOSE, a: reason, b: fd }
+            }
+        }
+    }
+}
+
+pub struct FlightRing {
+    slots: [FlightSlot; FLIGHT_SLOTS],
+    end: u64,
+}
+
+impl FlightRing {
+    pub const fn new() -> Self {
+        FlightRing {
+            slots: [FlightSlot::EMPTY; FLIGHT_SLOTS],
+            end: 0,
+        }
+    }
+
+    pub fn push(&mut self, t_ds: u32, ev: FlightEvent) {
+        let slot = FlightSlot::from_event(t_ds, ev);
+        if slot.kind == KIND_MOTION && self.end > 0 {
+            let prev_idx = ((self.end - 1) % FLIGHT_SLOTS as u64) as usize;
+            let prev = self.slots[prev_idx];
+            if prev.kind == KIND_MOTION && t_ds.saturating_sub(prev.t_ds) <= MOTION_COALESCE_DS {
+                self.slots[prev_idx] = slot;
+                return;
+            }
+        }
+        let idx = (self.end % FLIGHT_SLOTS as u64) as usize;
+        self.slots[idx] = slot;
+        self.end += 1;
+    }
+
+    pub fn end(&self) -> u64 {
+        self.end
+    }
+
+    pub fn oldest(&self) -> u64 {
+        self.end.saturating_sub(FLIGHT_SLOTS as u64)
+    }
+
+    /// Inclusive-exclusive `[start, end)` sequence range for the newest `max_items`.
+    pub fn tail_range(&self, max_items: usize) -> (u64, u64) {
+        let lo = self.oldest();
+        let want = self.end.saturating_sub(max_items as u64);
+        (lo.max(want), self.end)
+    }
+
+    /// Render the event at absolute sequence `seq` into `out` as JSON-safe
+    /// printable ASCII (never containing `"` or `\`), returning bytes written.
+    pub fn render_at(&self, seq: u64, out: &mut [u8; 48]) -> Option<usize> {
+        if seq < self.oldest() || seq >= self.end {
+            return None;
+        }
+        let slot = self.slots[(seq % FLIGHT_SLOTS as u64) as usize];
+        if slot.kind == KIND_NONE {
+            return None;
+        }
+        Some(render_slot(seq, slot, out))
+    }
+}
+
+struct BufWriter<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+}
+
+impl<'a> BufWriter<'a> {
+    fn new(buf: &'a mut [u8]) -> Self {
+        BufWriter { buf, pos: 0 }
+    }
+}
+
+impl core::fmt::Write for BufWriter<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let bytes = s.as_bytes();
+        let space = self.buf.len().saturating_sub(self.pos);
+        let take = core::cmp::min(space, bytes.len());
+        self.buf[self.pos..self.pos + take].copy_from_slice(&bytes[..take]);
+        self.pos += take;
+        Ok(())
+    }
+}
+
+fn mode_tag(m: u8) -> &'static str {
+    match m {
+        0 => "px",
+        1 => "eg",
+        2 => "ef",
+        3 => "em",
+        4 => "xg",
+        5 => "xf",
+        _ => "?",
+    }
+}
+
+fn takeover_key_tag(k: u8) -> &'static str {
+    match k {
+        1 => "spd",
+        2 => "inc",
+        _ => "key",
+    }
+}
+
+fn prog_verb_tag(v: u8) -> &'static str {
+    match v {
+        1 => "start",
+        2 => "stop",
+        3 => "pause",
+        4 => "resume",
+        5 => "quick",
+        6 => "reset",
+        7 => "skip",
+        8 => "prev",
+        9 => "ext",
+        _ => "op",
+    }
+}
+
+fn surface_tag(s: u8) -> &'static str {
+    match s {
+        1 => "pgm",
+        2 => "mot",
+        _ => "api",
+    }
+}
+
+fn reject_tag(r: u8) -> &'static str {
+    match r {
+        1 => "own",
+        2 => "inh",
+        3 => "ref",
+        4 => "exit",
+        5 => "gen",
+        6 => "prx",
+        7 => "con",
+        8 => "stl",
+        _ => "err",
+    }
+}
+
+fn ws_close_tag(r: u8) -> &'static str {
+    match r {
+        0 => "cls",
+        1 => "psh",
+        2 => "eof",
+        3 => "reap",
+        _ => "end",
+    }
+}
+
+fn render_slot(seq: u64, slot: FlightSlot, out: &mut [u8; 48]) -> usize {
+    use core::fmt::Write as _;
+    let mut w = BufWriter::new(out);
+    let _ = write!(w, "{}#{}:", seq, slot.t_ds);
+    match slot.kind {
+        KIND_BOOT => {
+            let _ = write!(w, "boot:{}", slot.a);
+        }
+        KIND_MODE => {
+            let from = mode_tag((slot.a >> 4) & 0x0f);
+            let to = mode_tag(slot.a & 0x0f);
+            let _ = write!(w, "m:{}>{}:{}", from, to, slot.b);
+        }
+        KIND_TAKEOVER => {
+            let _ = write!(w, "tk:{}:{}", takeover_key_tag(slot.a), slot.b);
+        }
+        KIND_SAFETY_PAUSE => {
+            let _ = write!(w, "sp:{}:{}", slot.a, slot.b);
+        }
+        KIND_DEADMAN => {
+            let _ = write!(w, "dm:{}", slot.b);
+        }
+        KIND_PROG => {
+            let r = (slot.b & 1) as u8;
+            let p = ((slot.b >> 1) & 1) as u8;
+            let iv = (slot.b >> 4) as u8;
+            let _ = write!(w, "p:{}:r{}p{}@{}", prog_verb_tag(slot.a), r, p, iv);
+        }
+        KIND_PAUSE_SYNC => {
+            let _ = write!(w, "psync:{}@{}", mode_tag(slot.a), slot.b);
+        }
+        KIND_HTTP409 => {
+            let _ = write!(w, "409:{}:{}", surface_tag(slot.a), reject_tag(slot.b as u8));
+        }
+        KIND_MOTION => {
+            let inc = slot.a as i8;
+            let _ = write!(w, "spd:{}:{}", slot.b, inc);
+        }
+        KIND_WS_OPEN => {
+            let _ = write!(w, "ws+:{}", slot.b);
+        }
+        KIND_WS_CLOSE => {
+            let _ = write!(w, "ws-:{}:{}", ws_close_tag(slot.a), slot.b);
+        }
+        _ => {
+            let _ = write!(w, "unk:{}", slot.kind);
+        }
+    }
+    w.pos
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,9 +573,12 @@ mod tests {
         let mut got = String::from("[\"");
         let n0 = r.render_json(&mut c, &mut out);
         got.push_str(std::str::from_utf8(&out[..n0]).unwrap());
-        // 35 more lines overwrite the front of what the reader has not yet read.
-        for i in 10..45 {
+        // Overwrite the front of what the reader has not yet read, leaving later
+        // lines of the captured snapshot still intact.
+        let mut i = 10usize;
+        while r.oldest() < 500 {
             r.push_line(&format!("{i:03}{}", "z".repeat(100)));
+            i += 1;
         }
         while !c.is_done() {
             let before = c.pos;
@@ -340,5 +628,40 @@ mod tests {
         let mut r = LogRing::new();
         r.push_line(&"q".repeat(RING_BYTES * 2));
         assert_eq!(r.end() as usize, RING_BYTES);
+    }
+
+    #[test]
+    fn flight_ring_records_coalesces_motion_and_wraps_cleanly() {
+        let mut f = FlightRing::new();
+        f.push(0, FlightEvent::Boot { reason: 1 });
+        f.push(10, FlightEvent::Mode { from: 0, to: 3, spd_tenths: 20 });
+        f.push(12, FlightEvent::Motion { spd_tenths: 25, inc_half: 2 });
+        // Within 3 ds -> coalesces into slot 2 in place
+        f.push(14, FlightEvent::Motion { spd_tenths: 30, inc_half: 4 });
+        // Past 3 ds -> new slot
+        f.push(20, FlightEvent::Motion { spd_tenths: 35, inc_half: 4 });
+        assert_eq!(f.end(), 4);
+
+        let mut buf = [0u8; 48];
+        let s0 = f.render_at(0, &mut buf).unwrap();
+        assert_eq!(core::str::from_utf8(&buf[..s0]).unwrap(), "0#0:boot:1");
+        let s1 = f.render_at(1, &mut buf).unwrap();
+        assert_eq!(core::str::from_utf8(&buf[..s1]).unwrap(), "1#10:m:px>em:20");
+        let s2 = f.render_at(2, &mut buf).unwrap();
+        assert_eq!(core::str::from_utf8(&buf[..s2]).unwrap(), "2#14:spd:30:4");
+        let s3 = f.render_at(3, &mut buf).unwrap();
+        assert_eq!(core::str::from_utf8(&buf[..s3]).unwrap(), "3#20:spd:35:4");
+
+        // Overflow past FLIGHT_SLOTS (256) and verify oldest eviction
+        for i in 0..(FLIGHT_SLOTS as u32 + 20) {
+            f.push(100 + i * 10, FlightEvent::Deadman { expiries: i as u16 });
+        }
+        assert!(f.render_at(0, &mut buf).is_none());
+        let (lo, hi) = f.tail_range(128);
+        assert_eq!(hi - lo, 128);
+        let last = f.render_at(hi - 1, &mut buf).unwrap();
+        let text = core::str::from_utf8(&buf[..last]).unwrap();
+        assert!(text.contains(":dm:"), "{text}");
+        assert!(!text.contains('"') && !text.contains('\\'), "{text}");
     }
 }

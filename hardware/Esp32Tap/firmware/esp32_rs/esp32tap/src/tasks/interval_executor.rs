@@ -340,7 +340,11 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             logi!("program: ended, belt released");
         }
         if let Some((iv, elapsed)) = safety_pause_log {
-            crate::logw!("program: safety-paused at iv={} elapsed={}s", iv, elapsed);
+            crate::log::record_flight(crate::log::FlightEvent::SafetyPause {
+                iv: iv.min(u8::MAX as usize) as u8,
+                elapsed_s: elapsed.clamp(0, u16::MAX as i64) as u16,
+            });
+            crate::logw!("pgm:spause iv={} t={}s", iv, elapsed);
         }
         if newly_paused {
             #[cfg(feature = "net")]

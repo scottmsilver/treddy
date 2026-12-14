@@ -503,7 +503,8 @@ class TreadmillViewModel(
                 safety = logResp.safety,
                 criticalEvents = logResp.criticalEvents,
                 recentEvents = logResp.recentEvents,
-                tailLines = logResp.lines.takeLast(20),
+                tailLines = logResp.lines.takeLast(16),
+                flight = logResp.flight,
             )
         }
     }
@@ -765,18 +766,18 @@ class TreadmillViewModel(
         val prevSpeedVal = prev.speed ?: 0.0
         val newSpeedVal = newSpeed ?: 0.0
         val speedZeroCross = (prevSpeedVal <= 0.05) != (newSpeedVal <= 0.05)
-        val prevErr = prev.motor["err"]
-        val newErr = msg.motor["err"]
+        val prevErr = prev.motor["err"].orEmpty()
+        val newErr = msg.motor["err"].orEmpty()
 
         if (flightRecorder != null) {
             val edge = LinkedHashMap<String, Any?>()
-            if (prev.emulate != msg.emulate) edge["emulate"] = msg.emulate
-            if (prev.proxy != msg.proxy) edge["proxy"] = msg.proxy
-            if (prev.treadmillConnected != msg.treadmillConnected) edge["connected"] = msg.treadmillConnected
-            if (prev.emuSpeed != newEmuSpeed) edge["emu_speed"] = newEmuSpeed
-            if (prev.emuIncline != newEmuIncline) edge["emu_incline"] = newEmuIncline
-            if (speedZeroCross || abs(prevSpeedVal - newSpeedVal) >= 0.3) edge["speed"] = newSpeed
-            if (prevErr != newErr) edge["motor_err"] = newErr
+            if (prev.emulate != msg.emulate) edge["em"] = if (msg.emulate) 1 else 0
+            if (prev.proxy != msg.proxy) edge["px"] = if (msg.proxy) 1 else 0
+            if (prev.treadmillConnected != msg.treadmillConnected) edge["cn"] = if (msg.treadmillConnected) 1 else 0
+            if (prev.emuSpeed != newEmuSpeed) edge["es"] = newEmuSpeed
+            if (prev.emuIncline != newEmuIncline) edge["ei"] = newEmuIncline
+            if (speedZeroCross || abs(prevSpeedVal - newSpeedVal) >= 0.3) edge["sp"] = newSpeed
+            if (prevErr != newErr) edge["me"] = newErr
             if (edge.isNotEmpty()) {
                 flightRecorder.recordWsStatusEdge(edge)
             }
@@ -848,12 +849,12 @@ class TreadmillViewModel(
         val msg = timelineState.project(rawMsg, SystemClock.elapsedRealtime())
         if (flightRecorder != null) {
             val edge = LinkedHashMap<String, Any?>()
-            if (prev.running != msg.running) edge["running"] = msg.running
-            if (prev.paused != msg.paused) edge["paused"] = msg.paused
-            if (prev.completed != msg.completed) edge["completed"] = msg.completed
+            if (prev.running != msg.running) edge["rn"] = if (msg.running) 1 else 0
+            if (prev.paused != msg.paused) edge["ps"] = if (msg.paused) 1 else 0
+            if (prev.completed != msg.completed) edge["cp"] = if (msg.completed) 1 else 0
             if (prev.currentInterval != msg.currentInterval) edge["iv"] = msg.currentInterval
             val nextName = msg.program?.name ?: prev.program?.name
-            if (prev.program?.name != nextName) edge["name"] = nextName
+            if (prev.program?.name != nextName) edge["nm"] = nextName
             if (edge.isNotEmpty()) {
                 flightRecorder.recordWsProgramEdge(edge)
             }

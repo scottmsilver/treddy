@@ -200,6 +200,8 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
     // 64-slot audit ring in ~0.3 s, EVICTING emergency and fault events.
     // `None` forces one call on the first sample to establish the real level.
     let mut last_vbus_level_n: Option<bool> = None;
+    let mut last_mode: SafeMode = SafeMode::Proxy;
+    let mut last_deadman_expiries: u32 = 0;
 
     loop {
         wdt::feed();
@@ -291,12 +293,46 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
 
             // Keep the cycle parameter engine consistent with the
             // authoritative safety controller.
-            if g.controller.mode() != SafeMode::Emulating && g.mode.is_emulating() {
+            let final_mode = g.controller.mode();
+            if final_mode != SafeMode::Emulating && g.mode.is_emulating() {
                 g.mode.watchdog_reset_to_proxy();
             }
+            let mode_edge = if final_mode != last_mode {
+                let edge = (last_mode, final_mode, g.controller.speed_tenths().get().clamp(0, 255) as u8);
+                last_mode = final_mode;
+                Some(edge)
+            } else {
+                None
+            };
+            let dm_edge = if g.app_deadman_expiries != last_deadman_expiries {
+                last_deadman_expiries = g.app_deadman_expiries;
+                Some(last_deadman_expiries.min(u16::MAX as u32) as u16)
+            } else {
+                None
+            };
             drop(g);
+            if let Some((from, to, spd_tenths)) = mode_edge {
+                crate::log::record_flight(crate::log::FlightEvent::Mode {
+                    from: crate::log::safe_mode_code(from),
+                    to: crate::log::safe_mode_code(to),
+                    spd_tenths,
+                });
+            }
+            if let Some(expiries) = dm_edge {
+                crate::log::record_flight(crate::log::FlightEvent::Deadman { expiries });
+            }
             if let Some((key, val)) = takeover_log {
-                logw!("safety: console takeover ({}={})", key.as_str(), val.as_str());
+                let kcode = match key.as_str() {
+                    "hmph" | "speed" => 1,
+                    "inc" | "incline" => 2,
+                    _ => 0,
+                };
+                let vnum = u16::from_str_radix(val.as_str(), 16).unwrap_or(0);
+                crate::log::record_flight(crate::log::FlightEvent::Takeover {
+                    key: kcode,
+                    val: vnum,
+                });
+                logw!("takeover:{}={}", key.as_str(), val.as_str());
             }
         }
         delay_ms(SERIAL_LOOP_MS);

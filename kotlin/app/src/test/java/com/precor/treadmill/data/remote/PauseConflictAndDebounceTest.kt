@@ -575,14 +575,15 @@ class PauseConflictAndDebounceTest {
     }
 
     @Test
-    fun flightRecorder_persistsValidJsonlAndRotatesAtMaxBytes() = runBlocking {
+    fun flightRecorder_persistsCompactV2JsonlAndGzipRotatesArchives() = runBlocking {
         val tempDir = Files.createTempDirectory("flight-recorder-test").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val clock = AtomicLong(1_000L)
             val recorder = FlightRecorder(
                 logDir = tempDir,
-                maxFileBytes = 1024L,
+                maxFileBytes = 768L,
+                maxArchives = 4,
                 clockMs = { clock.addAndGet(10L) },
                 wallTimeIso = { "2026-12-13T17:51:24Z" },
                 logSink = {},
@@ -601,33 +602,114 @@ class PauseConflictAndDebounceTest {
                 tlsMs = 3980L,
                 errorSnippet = """{"ok":false,"error":"program executor is safety-paused"}""",
             )
+            recorder.recordHttp(
+                lane = "REST",
+                method = "POST",
+                path = "/api/speed",
+                query = null,
+                code = 200,
+                totalMs = 18L,
+                connReused = true,
+                connectMs = 0L,
+                tlsMs = 0L,
+            )
             recorder.recordBoardSnapshot(
                 trigger = "pause_409",
                 safety = mapOf("mode" to JsonPrimitive("proxy")),
                 criticalEvents = listOf("#12:emergency:console_takeover"),
                 recentEvents = listOf("#11:cmd:spd=55,inc=3"),
-                tailLines = listOf("safety: console takeover (speed=55)"),
+                tailLines = listOf("takeover:speed=55"),
+                flight = listOf("1#120:m:em>px:0", "2#121:tk:spd:55"),
             )
-            // Write enough entries to force rotation past 512 bytes
-            repeat(10) { idx ->
-                recorder.recordWsStatusEdge(mapOf("emu_speed" to idx, "emulate" to true))
+            // Write enough compact edges to force >= 2 gzip rotations
+            repeat(60) { idx ->
+                recorder.recordWsStatusEdge(mapOf("es" to idx, "em" to 1))
             }
             recorder.flushForTest()
 
             val active = File(tempDir, FlightRecorder.ACTIVE_FILENAME)
-            val prev = File(tempDir, FlightRecorder.PREV_FILENAME)
+            val gz1 = FlightRecorder.archiveFile(tempDir, 1)
+            val gz2 = FlightRecorder.archiveFile(tempDir, 2)
             assertTrue("Active flight_recorder.jsonl must exist", active.exists() && active.length() > 0L)
-            assertTrue("Rotated flight_recorder.prev.jsonl must exist after crossing maxFileBytes", prev.exists() && prev.length() > 0L)
+            assertTrue("First gzipped archive .1.jsonl.gz must exist", gz1.exists() && gz1.length() > 0L)
+            assertTrue("Second gzipped archive .2.jsonl.gz must exist", gz2.exists() && gz2.length() > 0L)
 
-            val allLines = (prev.readLines() + active.readLines()).filter { it.isNotBlank() }
-            assertTrue("Must have written all lines", allLines.size >= 10)
-            // Every line must parse as valid JSON with expected fields
+            val allLines = FlightRecorder.readAllLines(tempDir, maxArchives = 4)
+            assertTrue("Must recover all archived + active lines", allLines.size >= 64)
+
+            val totalRawBytes = allLines.sumOf { it.length + 1 }.toLong()
+            val totalCompressedOnDisk = active.length() + (1..4).sumOf { idx ->
+                FlightRecorder.archiveFile(tempDir, idx).takeIf { it.exists() }?.length() ?: 0L
+            }
+            assertTrue(
+                "Gzipped archives must compress meaningfully (raw=$totalRawBytes, disk=$totalCompressedOnDisk)",
+                totalCompressedOnDisk < totalRawBytes,
+            )
+
+            // Every line must parse as valid JSON with compact v2 schema
             val parsed = allLines.map { Json.parseToJsonElement(it).jsonObject }
-            assertTrue(parsed.any { it["cat"]?.jsonPrimitive?.content == "ui" && it["event"]?.jsonPrimitive?.content == "pause_button" })
-            assertTrue(parsed.any { it["cat"]?.jsonPrimitive?.content == "http" && it["code"]?.jsonPrimitive?.content == "409" })
-            assertTrue(parsed.any { it["cat"]?.jsonPrimitive?.content == "board_snapshot" })
+            val headers = parsed.filter { it["v"]?.jsonPrimitive?.content == "2" }
+            assertTrue("Each rotated file must start with a v2 anchor header", headers.size >= 3)
+            assertTrue(parsed.any { it["c"]?.jsonPrimitive?.content == "u" && it["e"]?.jsonPrimitive?.content == "pause_button" })
+            assertTrue(
+                parsed.any {
+                    it["c"]?.jsonPrimitive?.content == "h" &&
+                        it["e"]?.jsonPrimitive?.content == "POST program/pause?action=pause" &&
+                        it["st"]?.jsonPrimitive?.content == "409"
+                },
+            )
+            // Reused HTTP line should be ultra-compact (< 80 bytes) and omit connect/tls ms
+            val reusedHttpLine = allLines.first { it.contains("POST speed") }
+            assertTrue("Reused HTTP line should be < 80 bytes, got ${reusedHttpLine.length}: $reusedHttpLine", reusedHttpLine.length < 80)
+            assertTrue(
+                parsed.any {
+                    it["c"]?.jsonPrimitive?.content == "b" &&
+                        it["fl"] != null
+                },
+            )
         } finally {
             scope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun flightRecorder_reanchorsWhenAppendingAfterRestart() = runBlocking {
+        val tempDir = Files.createTempDirectory("flight-recorder-restart-test").toFile()
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val clock1 = AtomicLong(50_000L)
+            val r1 = FlightRecorder(
+                logDir = tempDir,
+                clockMs = { clock1.addAndGet(100L) },
+                wallTimeIso = { "2026-12-13T17:51:24Z" },
+                logSink = {},
+                scope = scope1,
+            )
+            r1.recordUi("first_boot_tap")
+            r1.flushForTest()
+
+            // Simulate app restart with a fresh monotonic clock
+            val clock2 = AtomicLong(1_000L)
+            val r2 = FlightRecorder(
+                logDir = tempDir,
+                clockMs = { clock2.addAndGet(50L) },
+                wallTimeIso = { "2026-12-13T18:00:00Z" },
+                logSink = {},
+                scope = scope2,
+            )
+            r2.recordUi("second_boot_tap")
+            r2.flushForTest()
+
+            val parsed = FlightRecorder.readAllLines(tempDir).map { Json.parseToJsonElement(it).jsonObject }
+            val headers = parsed.filter { it["v"]?.jsonPrimitive?.content == "2" }
+            assertEquals("Restart append must write a second anchor header", 2, headers.size)
+            assertTrue(parsed.any { it["e"]?.jsonPrimitive?.content == "first_boot_tap" })
+            assertTrue(parsed.any { it["e"]?.jsonPrimitive?.content == "second_boot_tap" })
+        } finally {
+            scope1.cancel()
+            scope2.cancel()
             tempDir.deleteRecursively()
         }
     }

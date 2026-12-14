@@ -730,6 +730,17 @@ fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
         // as well: it costs 12 bytes, it is what the QEMU scenarios assert on,
         // and an unknown key is ignored by every client here.
         Ok(()) => {
+            let (spd_t, inc_h) = {
+                let g = lock(&crate::CTX.guarded);
+                (
+                    g.controller.speed_tenths().get().max(0) as u16,
+                    g.controller.incline_half_percent().get().clamp(i8::MIN as i32, i8::MAX as i32) as i8,
+                )
+            };
+            crate::log::record_flight(crate::log::FlightEvent::Motion {
+                spd_tenths: spd_t,
+                inc_half: inc_h,
+            });
             // Tell every open `/ws` now, not at the next one-second tick: the
             // app's Running screen is fed only by that socket, and a speed
             // change that shows up a second late reads as a button that did
@@ -743,7 +754,8 @@ fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
         // Unreachable from here: no fence is passed, so the router cannot
         // find the request stale. Answered as the refusal it would be.
         Err(MotionReject::Stale) => {
-            crate::logw!("http: motion 409 (stale)");
+            crate::log::record_flight(crate::log::FlightEvent::Http409 { surface: 2, reject: 8 });
+            crate::logw!("m409:stale");
             respond(
                 req,
                 c"409 Conflict",
@@ -753,7 +765,8 @@ fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
         // Unreachable from here since WP-A (a running program takes the
         // motion as a split or override); kept as the honest refusal.
         Err(MotionReject::Control(control::Reject::NotOwner)) => {
-            crate::logw!("http: motion 409 (not_owner)");
+            crate::log::record_flight(crate::log::FlightEvent::Http409 { surface: 2, reject: 1 });
+            crate::logw!("m409:owner");
             respond(
                 req,
                 c"409 Conflict",
@@ -763,7 +776,8 @@ fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
         // A console press paused the program: the person on the treadmill has
         // the belt, and a speed is not a Resume (owner decision).
         Err(MotionReject::ConsoleHasBelt) => {
-            crate::logw!("http: motion 409 (console_has_belt)");
+            crate::log::record_flight(crate::log::FlightEvent::Http409 { surface: 2, reject: 7 });
+            crate::logw!("m409:console");
             respond(
                 req,
                 c"409 Conflict",
@@ -771,7 +785,8 @@ fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
             )
         }
         Err(MotionReject::Control(control::Reject::ExecutorInhibited)) => {
-            crate::logw!("http: motion 409 (executor_inhibited)");
+            crate::log::record_flight(crate::log::FlightEvent::Http409 { surface: 2, reject: 2 });
+            crate::logw!("m409:inhibited");
             respond(
                 req,
                 c"409 Conflict",
@@ -782,7 +797,8 @@ fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
         // fault. It has already recorded WHY in the audit ring; the handler
         // does not second-guess or paraphrase it.
         Err(MotionReject::Control(control::Reject::Refused)) => {
-            crate::logw!("http: motion 409 (refused)");
+            crate::log::record_flight(crate::log::FlightEvent::Http409 { surface: 2, reject: 3 });
+            crate::logw!("m409:refused");
             respond(
                 req,
                 c"409 Conflict",
@@ -793,7 +809,8 @@ fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
             crate::net::program::respond_reject(req, r)
         }
         Err(MotionReject::Control(control::Reject::GenerationExhausted)) => {
-            crate::logw!("http: motion 503 (generation_exhausted)");
+            crate::log::record_flight(crate::log::FlightEvent::Http409 { surface: 2, reject: 5 });
+            crate::logw!("m503:gen");
             respond(
                 req,
                 c"503 Service Unavailable",
@@ -801,7 +818,8 @@ fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
             )
         }
         Err(MotionReject::Control(control::Reject::ProxyOnly)) => {
-            crate::logw!("http: motion 409 (proxy_only)");
+            crate::log::record_flight(crate::log::FlightEvent::Http409 { surface: 2, reject: 6 });
+            crate::logw!("m409:proxy");
             respond(req, c"409 Conflict", PROXY_ONLY_BODY)
         }
     }

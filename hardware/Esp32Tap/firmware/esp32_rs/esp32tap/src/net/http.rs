@@ -192,6 +192,9 @@ fn ws_handshake(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
             // Owed only events newer than it connected to (bd wxcs).
             l.start_events(crate::net::ws::event_marks());
         });
+        crate::log::record_flight(crate::log::FlightEvent::WsOpen {
+            fd: fd.max(0) as u16,
+        });
         // The Pi's handshake sends status, session and program at once. Queue
         // a push (it runs on this task right after this handler returns, so
         // the greeting stays first) and have it carry the `connection` truth.
@@ -260,7 +263,17 @@ fn ws_reply(frame: &mut sys::httpd_ws_frame_t, hd: sys::httpd_handle_t, fd: core
         // The payload already read stays where it is, echoed.
         sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING => frame.type_ = sys::httpd_ws_type_t_HTTPD_WS_TYPE_PONG,
         sys::httpd_ws_type_t_HTTPD_WS_TYPE_CLOSE => {
-            with_ws(hd, fd, |l| l.closed());
+            let mut was_open = false;
+            with_ws(hd, fd, |l| {
+                was_open = l.is_open();
+                l.closed();
+            });
+            if was_open {
+                crate::log::record_flight(crate::log::FlightEvent::WsClose {
+                    reason: 0,
+                    fd: fd.max(0) as u16,
+                });
+            }
             frame.len = 0;
         }
         _ => return false,
@@ -433,7 +446,17 @@ fn with_ws(hd: sys::httpd_handle_t, fd: core::ffi::c_int, f: impl FnOnce(&mut Ws
 /// The WebSocket on `fd` is being shut down for a failed push
 /// (`net::ws::send_all`): it stops counting as the app now. Httpd task only.
 pub(crate) fn ws_closed(hd: sys::httpd_handle_t, fd: core::ffi::c_int) {
-    with_ws(hd, fd, |l| l.closed());
+    let mut was_open = false;
+    with_ws(hd, fd, |l| {
+        was_open = l.is_open();
+        l.closed();
+    });
+    if was_open {
+        crate::log::record_flight(crate::log::FlightEvent::WsClose {
+            reason: 1,
+            fd: fd.max(0) as u16,
+        });
+    }
 }
 
 /// Whether any open WebSocket has been heard from within
@@ -1094,24 +1117,36 @@ fn io(hd: sys::httpd_handle_t, fd: core::ffi::c_int, dir: Dir, len: usize) -> co
             largest_block()
         );
     }
-    let mut conns = lock(&CONNS);
-    if let Some(c) = conns[i].as_mut() {
-        if matches!(dir, Dir::Recv(_)) && rc > 0 {
-            c.got_request = true;
+    let mut ws_closed_fd: Option<u16> = None;
+    {
+        let mut conns = lock(&CONNS);
+        if let Some(c) = conns[i].as_mut() {
+            if matches!(dir, Dir::Recv(_)) && rc > 0 {
+                c.got_request = true;
+            }
+            let now = now_us();
+            if outcome != OUT_NONE || rc == sys::HTTPD_SOCK_ERR_FAIL {
+                c.clock.doom();
+            }
+            c.clock.exit(now);
+            // On a /ws: bytes from the peer (a PONG or anything else it sent) are
+            // the app being there; EOF or a doomed session is the app gone
+            // (`conn::WS_HEARD_US`).
+            if c.clock.doomed() || (matches!(dir, Dir::Recv(_)) && rc == 0) {
+                if c.ws.is_open() {
+                    ws_closed_fd = Some(c.fd.max(0) as u16);
+                }
+                c.ws.closed();
+            } else if matches!(dir, Dir::Recv(_)) && rc > 0 {
+                c.ws.heard(now);
+            }
         }
-        let now = now_us();
-        if outcome != OUT_NONE || rc == sys::HTTPD_SOCK_ERR_FAIL {
-            c.clock.doom();
-        }
-        c.clock.exit(now);
-        // On a /ws: bytes from the peer (a PONG or anything else it sent) are
-        // the app being there; EOF or a doomed session is the app gone
-        // (`conn::WS_HEARD_US`).
-        if c.clock.doomed() || (matches!(dir, Dir::Recv(_)) && rc == 0) {
-            c.ws.closed();
-        } else if matches!(dir, Dir::Recv(_)) && rc > 0 {
-            c.ws.heard(now);
-        }
+    }
+    if let Some(closed_fd) = ws_closed_fd {
+        crate::log::record_flight(crate::log::FlightEvent::WsClose {
+            reason: 2,
+            fd: closed_fd,
+        });
     }
     rc
 }
@@ -1293,15 +1328,22 @@ fn release_tls(hd: sys::httpd_handle_t, fd: core::ffi::c_int) -> bool {
     let Some(i) = slot_of(hd, fd) else {
         return false;
     };
-    let tls = {
+    let (tls, ws_reaped_fd) = {
         let mut conns = lock(&CONNS);
         let Some(c) = conns[i].as_mut() else {
             return false;
         };
         c.clock.doom();
+        let reaped_fd = c.ws.is_open().then(|| c.fd.max(0) as u16);
         c.ws.closed();
-        core::mem::replace(&mut c.tls, 0)
+        (core::mem::replace(&mut c.tls, 0), reaped_fd)
     };
+    if let Some(closed_fd) = ws_reaped_fd {
+        crate::log::record_flight(crate::log::FlightEvent::WsClose {
+            reason: 3,
+            fd: closed_fd,
+        });
+    }
     if tls != 0 {
         // SAFETY: the slot held the only copy of this context and it has just
         // been zeroed, so nothing can reach it after this call; the session is

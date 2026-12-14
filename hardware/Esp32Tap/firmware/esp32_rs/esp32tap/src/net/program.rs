@@ -613,8 +613,14 @@ pub(crate) fn pause_transaction(
             }
             let _ = p.pause_due_to_safety(pause_at);
             control::note_user_pause(&mut g);
+            let mode_code = crate::log::safe_mode_code(g.controller.mode());
+            let iv = p.current_interval().min(u8::MAX as usize) as u8;
             drop(g);
-            crate::logw!("program: pause synchronized with prior safety cut");
+            crate::log::record_flight(crate::log::FlightEvent::PauseSync {
+                mode: mode_code,
+                iv,
+            });
+            crate::logw!("pgm:psync");
             return Ok(PauseOutcome::Paused);
         }
         return Err(reject);
@@ -1134,25 +1140,59 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
     }
     if verb == V_RESET {
         drop(p);
+        crate::log::record_flight(crate::log::FlightEvent::Prog {
+            verb: 6,
+            running: false,
+            paused: false,
+            iv: 0,
+        });
         return respond_reset(req);
     }
     let mut buf = [0u8; STATE_BUF];
     let n = render_state(&mut buf, &p, OK_LEAD);
-    let (out_running, out_paused) = (p.running(), p.paused());
+    let (out_running, out_paused, out_iv) = (
+        p.running(),
+        p.paused(),
+        p.current_interval().min(u8::MAX as usize) as u8,
+    );
     drop(p);
+    let fverb = match verb {
+        V_START => 1,
+        V_STOP => 2,
+        V_PAUSE => {
+            if out_paused {
+                3
+            } else {
+                4
+            }
+        }
+        V_QUICK => 5,
+        V_SKIP => 7,
+        V_PREV => 8,
+        V_EXTEND => 9,
+        _ => 0,
+    };
+    if fverb != 0 {
+        crate::log::record_flight(crate::log::FlightEvent::Prog {
+            verb: fverb,
+            running: out_running,
+            paused: out_paused,
+            iv: out_iv,
+        });
+    }
     if matches!(verb, V_START | V_STOP | V_PAUSE | V_QUICK) {
         let vname = match verb {
             V_START => "start",
             V_STOP => "stop",
-            V_PAUSE => "pause",
+            V_PAUSE => if out_paused { "pause" } else { "resume" },
             V_QUICK => "quick",
             _ => "other",
         };
         crate::logi!(
-            "http: program {} ok (running={}, paused={})",
+            "pgm:{} r={} p={}",
             vname,
-            out_running,
-            out_paused
+            out_running as u8,
+            out_paused as u8
         );
     }
     respond_rendered(req, &buf, n)
@@ -1199,30 +1239,39 @@ pub(crate) fn respond_reject(
     req: *mut sys::httpd_req_t,
     reject: control::Reject,
 ) -> sys::esp_err_t {
-    let (tag, body): (&str, &[u8]) = match reject {
+    let (rcode, tag, body): (u8, &str, &[u8]) = match reject {
         control::Reject::NotOwner => (
+            1,
             "not_owner",
             br#"{"ok":false,"error":"belt is owned by another control surface"}"#,
         ),
         control::Reject::ExecutorInhibited => (
-            "executor_inhibited",
+            2,
+            "inhibited",
             br#"{"ok":false,"error":"program executor is safety-paused"}"#,
         ),
         control::Reject::Refused => (
+            3,
             "refused",
             br#"{"ok":false,"error":"rejected by safety controller"}"#,
         ),
         control::Reject::ExitInProgress => (
-            "exit_in_progress",
+            4,
+            "exiting",
             br#"{"ok":false,"error":"normal safety exit is still in progress"}"#,
         ),
         control::Reject::GenerationExhausted => (
-            "generation_exhausted",
+            5,
+            "gen_exhaust",
             br#"{"ok":false,"error":"control generation exhausted"}"#,
         ),
-        control::Reject::ProxyOnly => ("proxy_only", crate::net::api::PROXY_ONLY_BODY),
+        control::Reject::ProxyOnly => (6, "proxy_only", crate::net::api::PROXY_ONLY_BODY),
     };
-    crate::logw!("http: 409 reject ({})", tag);
+    crate::log::record_flight(crate::log::FlightEvent::Http409 {
+        surface: 1,
+        reject: rcode,
+    });
+    crate::logw!("409:{}", tag);
     respond(req, c"409 Conflict", body)
 }
 

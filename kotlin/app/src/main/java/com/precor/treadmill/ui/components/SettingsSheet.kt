@@ -33,6 +33,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.precor.treadmill.WakeWordSensitivity
+import com.precor.treadmill.ble.SmartGattPort
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.preferences.isValidApiKeyFormat
 import com.precor.treadmill.data.preferences.maskApiKey
@@ -689,6 +690,104 @@ fun SettingsSheet(
 
             // Heart Rate Monitor section
             HrmSection(viewModel = viewModel, onToast = onToast)
+
+            HorizontalDivider(color = colors.separator, thickness = 0.5.dp, modifier = Modifier.padding(top = 16.dp))
+
+            // Transport Mode (BLE Auto / Direct BLE / Pi Bridge / Wi-Fi Legacy)
+            val savedTransportMode by serverPreferences.transportMode.collectAsState(
+                initial = ServerPreferences.DEFAULT_TRANSPORT_MODE,
+            )
+            val savedBridgeUrl by serverPreferences.bleBridgeUrl.collectAsState(
+                initial = ServerPreferences.DEFAULT_BLE_BRIDGE_URL,
+            )
+            var bridgeDraft by remember(savedBridgeUrl) { mutableStateOf(savedBridgeUrl) }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "CONNECTION",
+                    color = colors.text3,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.3.sp,
+                )
+                val modes = listOf(
+                    SmartGattPort.MODE_BLE_AUTO to "BLE Auto",
+                    SmartGattPort.MODE_BLE_DIRECT to "Direct BLE",
+                    SmartGattPort.MODE_BLE_BRIDGE to "Pi Bridge",
+                    SmartGattPort.MODE_WIFI_LEGACY to "Wi-Fi",
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    modes.forEach { (modeKey, label) ->
+                        val selected = savedTransportMode == modeKey
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) colors.purple else colors.fill)
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        scope.launch { serverPreferences.setTransportMode(modeKey) }
+                                        haptic(context, 25)
+                                        onToast("Connection mode: $label")
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) colors.text else colors.text2,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+                if (savedTransportMode == SmartGattPort.MODE_BLE_AUTO ||
+                    savedTransportMode == SmartGattPort.MODE_BLE_BRIDGE
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = bridgeDraft,
+                            onValueChange = { bridgeDraft = it },
+                            singleLine = true,
+                            label = { Text("Pi BLE Bridge (host:port)", fontSize = 12.sp) },
+                            modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = colors.purple,
+                                unfocusedBorderColor = colors.separator,
+                                focusedTextColor = colors.text,
+                                unfocusedTextColor = colors.text,
+                                cursorColor = colors.purple,
+                            ),
+                        )
+                        TextButton(
+                            onClick = {
+                                val next = bridgeDraft.trim().ifEmpty { ServerPreferences.DEFAULT_BLE_BRIDGE_URL }
+                                scope.launch { serverPreferences.setBleBridgeUrl(next) }
+                                haptic(context, 25)
+                                onToast("Bridge set to $next")
+                            },
+                        ) {
+                            Text("Save", color = colors.purple, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
 
             // Debug mode toggle (unlocked by triple-tap)
             if (debugUnlocked) {

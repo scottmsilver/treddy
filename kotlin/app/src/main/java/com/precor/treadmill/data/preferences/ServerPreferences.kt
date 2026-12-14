@@ -33,6 +33,11 @@ class ServerPreferences internal constructor(
         private val KEY_GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         private val KEY_GEMINI_LIVE_MODEL = stringPreferencesKey("gemini_live_model")
         private val KEY_GEMINI_CHAT_MODEL = stringPreferencesKey("gemini_chat_model")
+        private val KEY_TRANSPORT_MODE = stringPreferencesKey("transport_mode")
+        private val KEY_BLE_BRIDGE_URL = stringPreferencesKey("ble_bridge_url")
+
+        const val DEFAULT_TRANSPORT_MODE = "ble_auto"
+        const val DEFAULT_BLE_BRIDGE_URL = "192.168.1.155:8765"
     }
 
     val serverUrl: Flow<String> = dataStore.data.map { prefs ->
@@ -83,6 +88,16 @@ class ServerPreferences internal constructor(
     /** Optional local override for the Gemini chat/coach model ID (blank = server config / default). */
     val geminiChatModel: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_GEMINI_CHAT_MODEL] ?: ""
+    }
+
+    /** Active transport mode: `ble_auto` (default), `ble_direct`, `ble_bridge`, or `wifi_legacy`. */
+    val transportMode: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_TRANSPORT_MODE] ?: DEFAULT_TRANSPORT_MODE
+    }
+
+    /** Raspberry Pi Wi-Fi-to-BLE bridge host:port (default `192.168.1.155:8765`). */
+    val bleBridgeUrl: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_BLE_BRIDGE_URL] ?: DEFAULT_BLE_BRIDGE_URL
     }
 
     suspend fun setBackgroundImage(key: String) {
@@ -159,6 +174,24 @@ class ServerPreferences internal constructor(
         dataStore.edit { prefs ->
             if (trimmed.isEmpty()) prefs.remove(KEY_GEMINI_CHAT_MODEL)
             else prefs[KEY_GEMINI_CHAT_MODEL] = trimmed
+        }
+    }
+
+    suspend fun setTransportMode(mode: String) {
+        val normalized = when (mode.trim().lowercase()) {
+            "ble_auto", "ble_direct", "ble_bridge", "wifi_legacy" -> mode.trim().lowercase()
+            else -> DEFAULT_TRANSPORT_MODE
+        }
+        dataStore.edit { prefs ->
+            prefs[KEY_TRANSPORT_MODE] = normalized
+        }
+    }
+
+    suspend fun setBleBridgeUrl(url: String) {
+        val trimmed = url.trim()
+        dataStore.edit { prefs ->
+            if (trimmed.isEmpty()) prefs.remove(KEY_BLE_BRIDGE_URL)
+            else prefs[KEY_BLE_BRIDGE_URL] = trimmed
         }
     }
 }

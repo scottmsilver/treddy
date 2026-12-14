@@ -208,7 +208,8 @@ class BleTreadmillBeaconTest {
 
         assertTrue("Manifest must declare BLUETOOTH_SCAN", manifest.contains("android.permission.BLUETOOTH_SCAN"))
         assertTrue("BLUETOOTH_SCAN must specify neverForLocation", manifest.contains("neverForLocation"))
-        assertFalse("Must NOT request BLUETOOTH_CONNECT (passive scan only)", manifest.contains("BLUETOOTH_CONNECT"))
+        assertTrue("Manifest must declare BLUETOOTH_CONNECT for BLE GATT control", manifest.contains("android.permission.BLUETOOTH_CONNECT"))
+        assertTrue("Manifest must declare FOREGROUND_SERVICE_CONNECTED_DEVICE", manifest.contains("android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"))
         assertTrue("Manifest must mark bluetooth_le feature optional", manifest.contains("android.hardware.bluetooth_le") && manifest.contains("android:required=\"false\""))
         assertTrue("Manifest must mark bluetooth feature optional", manifest.contains("android.hardware.bluetooth\""))
 

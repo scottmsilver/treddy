@@ -185,6 +185,10 @@ class FlightRecorder(
         emit("p", event, details)
     }
 
+    fun recordBle(event: String, details: Map<String, Any?> = emptyMap()) {
+        emit("bt", event, details)
+    }
+
     fun recordBoardSnapshot(
         trigger: String,
         safety: Map<String, JsonElement>,

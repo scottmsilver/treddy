@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
@@ -13,12 +14,15 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.precor.treadmill.ble.SmartGattPort
 import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.service.WorkoutBleService
 import com.precor.treadmill.ui.navigation.AppNavigation
 import com.precor.treadmill.ui.theme.PrecorTreadmillTheme
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
@@ -69,6 +73,11 @@ class MainActivity : ComponentActivity() {
     private val voiceViewModel: VoiceViewModel by viewModel()
     private val serverPreferences: ServerPreferences by inject()
     private val stopFence: StopFence by inject()
+    private val blePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        Log.i(TAG, "BLE/notification permission results: $results")
+    }
     private val activityDestroyed = AtomicBoolean(false)
     private val pendingWakeDetector = AtomicReference<OnnxWakeWordDetector?>(null)
     private val pendingSystem1Pipeline = AtomicReference<System1VoicePipeline?>(null)
@@ -139,8 +148,53 @@ class MainActivity : ComponentActivity() {
 
         voiceViewModel.attachSpeechVadAssets(applicationContext.assets)
         observeVoiceInputPreference()
+        observeActiveWorkoutBleService()
+        requestBlePermissionsIfNeeded()
 
         handleVoiceTestIntent(intent)
+    }
+
+    private fun requestBlePermissionsIfNeeded() {
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                needed += Manifest.permission.BLUETOOTH_CONNECT
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                needed += Manifest.permission.BLUETOOTH_SCAN
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                needed += Manifest.permission.POST_NOTIFICATIONS
+            }
+        }
+        if (needed.isNotEmpty()) {
+            blePermissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    private fun observeActiveWorkoutBleService() {
+        lifecycleScope.launch {
+            combine(
+                treadmillViewModel.activeWorkoutKeepAlive,
+                treadmillViewModel.transportMode,
+            ) { keepAlive, mode -> keepAlive && mode != SmartGattPort.MODE_WIFI_LEGACY }
+                .distinctUntilChanged()
+                .collect { shouldRunFgs ->
+                    if (shouldRunFgs) {
+                        WorkoutBleService.start(applicationContext)
+                    } else {
+                        WorkoutBleService.stop(applicationContext)
+                    }
+                }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

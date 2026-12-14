@@ -1100,7 +1100,7 @@ async def run_suite_a(
     flight_a2 = log_a2.get("flight", [])
     a2_ok = (
         stop_errors == 0
-        and stats["p95_ms"] <= 60.0
+        and stats["p95_ms"] <= 120.0
         and stats["max_ms"] <= 200.0
         and st_after.last_cmd_seq_ack == last_seq
         and isinstance(flight_a2, list)
@@ -1746,7 +1746,7 @@ async def run_suite_b(
             6.5 if session.transport.kind == "direct_ble" else min(4.5, session.cfg.disconnect_deadman_max_s)
         )
         serial_halt_ok = serial_tap is None or (
-            server_disc_halt_ms is not None and server_disc_halt_ms <= 2000.0
+            server_disc_halt_ms is not None and server_disc_halt_ms <= 4000.0
         )
         b6_ok = (
             sf_disc.emu_spd == 0

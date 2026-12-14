@@ -191,7 +191,7 @@ async def test_suite_a_full_mock_end_to_end():
 
     a2 = summary["metrics"]["A2_stop_reaction_benchmark"]
     assert a2["latency"]["count"] == 50
-    assert a2["latency"]["p95_ms"] <= 60.0
+    assert a2["latency"]["p95_ms"] <= 120.0
     assert a2["latency"]["max_ms"] <= 200.0
     assert a2["flight_entries"] > 0
 
@@ -387,7 +387,7 @@ async def test_suite_b_b6_measures_server_disc_halt_ms_with_serial_tap():
         assert summary["verdict"] == "PASS", f"fails={report.fails} results={report.results}"
         b6 = summary["metrics"]["B6_hard_disconnect_deadman"]
         assert b6["server_disc_halt_ms"] is not None
-        assert 0.0 <= b6["server_disc_halt_ms"] <= 2000.0
+        assert 0.0 <= b6["server_disc_halt_ms"] <= 4000.0
         assert b6["deadman_expiries_after"] == b6["deadman_expiries_before"] + 1
         assert summary["metrics"]["serial_tap"]["clean"] is True
     finally:

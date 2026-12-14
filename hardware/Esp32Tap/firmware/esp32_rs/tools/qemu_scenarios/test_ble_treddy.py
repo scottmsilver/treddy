@@ -45,9 +45,14 @@ OP_RESUME = 0x04
 
 # CMD_CONTROL ops
 OP_HEARTBEAT = 0x01
+OP_SET_SPEED = 0x02
 OP_PROG_BEGIN = 0x07
 OP_PROG_CHUNK = 0x08
 OP_PROG_COMMIT = 0x09
+
+# ATT application error codes (`ble_core::treddy`)
+ATT_ERR_INHIBITED = 0x82  # 130
+ATT_ERR_REFUSED = 0x83    # 131
 
 PROG_COMMIT_LOAD_AND_START = 1
 
@@ -186,6 +191,28 @@ def stage_and_start_program(s, conn: int, name: bytes, intervals: list[tuple[int
     assert gatt_write(s, conn, CHAR_CMD_CONTROL, commit_payload) == 0
 
 
+def read_log_json(s, conn: int, req_id: int, max_lines: int = 20) -> dict:
+    bulk_req = struct.pack("<BBH", req_id, 1, max_lines)
+    assert gatt_write(s, conn, CHAR_BULK_STREAM, bulk_req) == 0
+
+    assembled = bytearray()
+    expected_idx = 0
+    for _ in range(64):
+        st_code, chunk = gatt_read(s, conn, CHAR_BULK_STREAM)
+        assert st_code == 0
+        assert len(chunk) >= 4
+        c_req, c_idx, c_flags = struct.unpack("<BHB", chunk[:4])
+        assert c_req == req_id
+        assert c_idx == expected_idx
+        expected_idx += 1
+        assembled.extend(chunk[4:])
+        if c_flags & 0x01:
+            break
+    else:
+        raise AssertionError("BULK_STREAM LogJson did not terminate with EOF")
+    return json.loads(assembled.decode("utf-8"))
+
+
 def test_treddy_gatt_lifecycle_heartbeat_pause_resume_estop_and_bulk_log(qemu):
     s = armed(qemu)
     conn = 1
@@ -198,6 +225,12 @@ def test_treddy_gatt_lifecycle_heartbeat_pause_resume_estop_and_bulk_log(qemu):
     assert not (st["flags"] & FLAG_RUNNING)
     assert st["program_crc16"] == 0
 
+    # 1b. Out-of-clamp SetSpeed(250) when idle must return 0x83 (ATT_ERR_REFUSED)
+    assert (
+        gatt_write(s, conn, CHAR_CMD_CONTROL, struct.pack("<BBH", 4, OP_SET_SPEED, 250))
+        == ATT_ERR_REFUSED
+    )
+
     # 2. ProgBegin / ProgChunk / ProgCommit(Start)
     stage_and_start_program(
         s,
@@ -206,6 +239,12 @@ def test_treddy_gatt_lifecycle_heartbeat_pause_resume_estop_and_bulk_log(qemu):
         [(60, 30, 4, b"Warmup"), (120, 50, 6, b"Tempo")],
     )
     wait_state(s, lambda q: q["mode"] == "EMULATING" and q["speed"] == 30, timeout=15)
+
+    # Out-of-clamp SetSpeed(250) while running must also return 0x83 (ATT_ERR_REFUSED)
+    assert (
+        gatt_write(s, conn, CHAR_CMD_CONTROL, struct.pack("<BBH", 5, OP_SET_SPEED, 250))
+        == ATT_ERR_REFUSED
+    )
 
     status, raw = gatt_read(s, conn, CHAR_STATE_NOTIFY)
     assert status == 0
@@ -334,3 +373,63 @@ def test_treddy_disconnect_deadman_and_ftms_readonly_arbitration(qemu):
     assert st["flags"] & FLAG_PAUSED
     assert st["flags"] & FLAG_INHIBITED
     assert st["emu_speed_tenths"] == 0
+
+    # After safety-pause (FLAG_PAUSED | FLAG_INHIBITED), CMD_CONTROL(SetSpeed) must fail
+    # closed with 0x82 (ATT_ERR_INHIBITED) and keep emu_speed_tenths == 0 until explicit
+    # CMD_STOP_PAUSE(OP_RESUME) restores motion.
+    assert (
+        gatt_write(s, conn, CHAR_CMD_CONTROL, struct.pack("<BBH", 30, OP_SET_SPEED, 30))
+        == ATT_ERR_INHIBITED
+    )
+    _, raw = gatt_read(s, conn, CHAR_STATE_NOTIFY)
+    st = decode_state(raw)
+    assert st["flags"] & FLAG_PAUSED
+    assert st["flags"] & FLAG_INHIBITED
+    assert st["emu_speed_tenths"] == 0
+
+    assert gatt_write(s, conn, CHAR_CMD_STOP_PAUSE, bytes([31, OP_RESUME])) == 0
+    wait_state(s, lambda q: q["mode"] == "EMULATING" and q["speed"] == 30, timeout=15)
+    _, raw = gatt_read(s, conn, CHAR_STATE_NOTIFY)
+    st = decode_state(raw)
+    assert st["flags"] & FLAG_RUNNING
+    assert not (st["flags"] & FLAG_PAUSED)
+    assert not (st["flags"] & FLAG_INHIBITED)
+    assert st["emu_speed_tenths"] == 30
+
+    # Frozen-app 4 s deadman (no heartbeats) must zero the belt, safety-pause, increment
+    # LogJson["safety"]["deadman_expiries"], and emit a deadman entry in LogJson["flight"].
+    log_before = read_log_json(s, conn, req_id=20)
+    expiries_before = log_before["safety"]["deadman_expiries"]
+
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        _, raw = gatt_read(s, conn, CHAR_STATE_NOTIFY)
+        st = decode_state(raw)
+        if (
+            (st["flags"] & FLAG_PAUSED)
+            and (st["flags"] & FLAG_INHIBITED)
+            and st["emu_speed_tenths"] == 0
+        ):
+            break
+        time.sleep(0.25)
+    assert st["flags"] & FLAG_PAUSED
+    assert st["flags"] & FLAG_INHIBITED
+    assert st["emu_speed_tenths"] == 0
+
+    # Give the 200 Hz serial engine a moment to push FlightEvent::Deadman into FlightRing.
+    log_after = None
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        log_after = read_log_json(s, conn, req_id=21)
+        if log_after["safety"]["deadman_expiries"] >= expiries_before + 1 and any(
+            ":dm:" in entry for entry in log_after["flight"]
+        ):
+            break
+        time.sleep(0.2)
+    assert log_after is not None
+    assert (
+        log_after["safety"]["deadman_expiries"] >= expiries_before + 1
+    ), f"deadman_expiries did not increment: before={expiries_before}, after={log_after['safety']}"
+    assert any(
+        ":dm:" in entry for entry in log_after["flight"]
+    ), f"missing deadman entry in flight ring: {log_after['flight']!r}"

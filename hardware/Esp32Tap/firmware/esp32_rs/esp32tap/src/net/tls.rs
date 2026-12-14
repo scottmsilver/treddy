@@ -70,7 +70,6 @@ const KEY_PEM_MAX: usize = 512;
 /// `esp32tap`, key `ota_token`, from its OWN partition (`otatok`), so that
 /// provisioning it over USB rewrites that partition and leaves this one (the
 /// TLS identity, the profile, the coach key) untouched.
-const NVS_NAMESPACE: &core::ffi::CStr = c"esp32tap";
 const NVS_KEY_CERT: &core::ffi::CStr = c"tls_cert";
 const NVS_KEY_KEY: &core::ffi::CStr = c"tls_key";
 
@@ -135,84 +134,12 @@ pub enum Origin {
 
 // --- NVS boundary -----------------------------------------------------------
 //
-// One `unsafe` per C call, each with the invariant it depends on. All of it
-// runs once, on the main task, before the server exists.
-
-pub(crate) fn nvs_init() -> sys::esp_err_t {
-    // SAFETY: no arguments; idempotent IDF init returning esp_err_t.
-    let rc = unsafe { sys::nvs_flash_init() };
-    if rc == sys::ESP_ERR_NVS_NO_FREE_PAGES || rc == sys::ESP_ERR_NVS_NEW_VERSION_FOUND {
-        // A partition written by another firmware generation, or one that ran
-        // out of pages. Erasing costs us the stored identity (clients re-pin)
-        // and is strictly better than running with no NVS at all.
-        // SAFETY: no arguments; erases the default `nvs` partition.
-        unsafe { sys::nvs_flash_erase() };
-        // SAFETY: as above.
-        return unsafe { sys::nvs_flash_init() };
-    }
-    rc
-}
-
-pub(crate) fn nvs_open_rw(out: &mut sys::nvs_handle_t) -> sys::esp_err_t {
-    // SAFETY: the namespace is a `'static` NUL-terminated literal read for the
-    // call; `out` is a live exclusive borrow written once on success.
-    unsafe {
-        sys::nvs_open(
-            NVS_NAMESPACE.as_ptr(),
-            sys::nvs_open_mode_t_NVS_READWRITE,
-            out,
-        )
-    }
-}
-
-/// Read one blob into `buf`, returning the byte count actually read.
-pub(crate) fn nvs_read(h: sys::nvs_handle_t, key: &core::ffi::CStr, buf: &mut [u8]) -> Option<usize> {
-    let mut len = buf.len();
-    // SAFETY: `h` is a live handle; `key` is a `'static` literal; `buf` is a
-    // live exclusive borrow and `len` tells the callee its exact capacity, so
-    // the write is bounded by the slice. `len` is updated to the real size.
-    let rc = unsafe {
-        sys::nvs_get_blob(
-            h,
-            key.as_ptr(),
-            buf.as_mut_ptr() as *mut core::ffi::c_void,
-            &mut len,
-        )
-    };
-    if rc == sys::ESP_OK {
-        Some(len)
-    } else {
-        None
-    }
-}
-
-pub(crate) fn nvs_write(h: sys::nvs_handle_t, key: &core::ffi::CStr, data: &[u8]) -> sys::esp_err_t {
-    // SAFETY: `h` is live; `key` is a `'static` literal; `data` is a live
-    // shared borrow read for exactly `data.len()` bytes.
-    unsafe {
-        sys::nvs_set_blob(
-            h,
-            key.as_ptr(),
-            data.as_ptr() as *const core::ffi::c_void,
-            data.len(),
-        )
-    }
-}
-
-pub(crate) fn nvs_erase(h: sys::nvs_handle_t, key: &core::ffi::CStr) -> sys::esp_err_t {
-    // SAFETY: `h` is a live handle and `key` is a NUL-terminated CStr read for the call.
-    unsafe { sys::nvs_erase_key(h, key.as_ptr()) }
-}
-
-pub(crate) fn nvs_commit(h: sys::nvs_handle_t) -> sys::esp_err_t {
-    // SAFETY: `h` is a live handle.
-    unsafe { sys::nvs_commit(h) }
-}
-
-pub(crate) fn nvs_close(h: sys::nvs_handle_t) {
-    // SAFETY: `h` is a live handle and is never used again after this.
-    unsafe { sys::nvs_close(h) }
-}
+// Re-exported from `hal::nvs` so existing `net::*` callers stay unchanged while
+// BLE-only builds can use NVS without `feature = "net"`.
+pub(crate) use crate::hal::nvs::{
+    close as nvs_close, commit as nvs_commit, erase as nvs_erase, init as nvs_init,
+    open_rw as nvs_open_rw, read as nvs_read, write as nvs_write,
+};
 
 /// Fill `id` from NVS. Returns false (leaving `id` unusable) on any problem —
 /// a missing key, a short read, or a blob that does not look like PEM.

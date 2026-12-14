@@ -37,6 +37,7 @@ mod pins;
 #[cfg(feature = "qemu-test")]
 #[allow(unsafe_code)] // UART0 RX drain + esp_rom_printf FFI only.
 mod qemu_test;
+mod session_runtime;
 mod tasks;
 
 use context::{lock, FirmwareContext};
@@ -189,17 +190,52 @@ fn main() {
     #[cfg(feature = "ble")]
     #[allow(unused_mut)]
     let mut ble_started = false;
+
+    // NVS is required by both the network tier (TLS identity, profile) and
+    // the BLE tier (remembered HR strap, NimBLE store). Initialised before
+    // either tier spawns so BLE-only builds work without `feature = "net"`.
+    #[cfg(feature = "net")]
+    net::heap::mark("safety tasks");
+    #[cfg(any(feature = "net", feature = "ble"))]
+    let _ = hal::nvs::init();
+
+    // The field supervisor: restarts the device when the radio (`ble::run` or
+    // `ble_hs`) or httpd has wedged, and only with the belt idle and the
+    // controller in Proxy. NOT WDT-supervised; see tasks/supervisor.rs.
+    #[cfg(any(feature = "net", feature = "ble"))]
+    spawn_pinned(
+        c"supervisor",
+        tasks::supervisor::STACK_BYTES,
+        tasks::supervisor::PRIORITY,
+        tasks::supervisor::run,
+    );
+
+    // BLE-only lightweight RAM-only session metrics & LastCompletedRun latch.
+    #[cfg(all(feature = "ble", not(feature = "net")))]
+    spawn_pinned(
+        c"session_runtime",
+        session_runtime::STACK_BYTES,
+        session_runtime::PRIORITY,
+        session_runtime::run,
+    );
+
+    // Dedicated BLE OTA worker (prio 2, strictly below `ble::run` prio 3,
+    // WDT-exempt). Handles K_ota HMAC, 4 KB-window paced flash writes, and
+    // async-safe `confirm_boot()` off `ble_hs`.
+    #[cfg(feature = "ble")]
+    spawn_pinned(
+        c"ota_worker",
+        ble::ota_ble::STACK_BYTES,
+        ble::ota_ble::PRIORITY,
+        ble::ota_ble::run,
+    );
+
     #[cfg(feature = "net")]
     {
         #[allow(unused_mut, unused_variables)]
         let mut waited = false;
         // The persistence tier comes up BEFORE the link, and independently of
         // it: a run must be recorded whether or not a network ever appears.
-        // NVS is initialised here rather than inside `tls::identity` alone,
-        // because the profile is read from it and that read happens first.
-        // `heap: after ...` lines itemise the boot's RAM (net/heap.rs).
-        net::heap::mark("safety tasks");
-        net::tls::nvs_init();
         net::profile::load();
         net::coach::purge_legacy_nvs();
         if net::store::mount_once() {
@@ -225,15 +261,6 @@ fn main() {
         // also run on the interrupted task's stack, so the headroom above that
         // is reserved, not spare.
         spawn_pinned(c"session", net::session::STACK_BYTES, 4, net::session::run);
-        // The field supervisor: restarts the device when the radio or httpd has
-        // wedged, and only with the belt idle and the controller in Proxy. NOT
-        // WDT-supervised; see tasks/supervisor.rs.
-        spawn_pinned(
-            c"supervisor",
-            tasks::supervisor::STACK_BYTES,
-            tasks::supervisor::PRIORITY,
-            tasks::supervisor::run,
-        );
         net::heap::mark("network tasks");
 
         match net::bring_up() {

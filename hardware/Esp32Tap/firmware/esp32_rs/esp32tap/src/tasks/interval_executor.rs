@@ -1,5 +1,9 @@
-//! The interval executor: what makes a workout survive the tablet walking
-//! away.
+//! The interval executor: drives structured and manual workout intervals on a
+//! 1 Hz clock under the controller's `AppDeadman` (4.0 s) lease.
+//!
+//! All workouts (structured and manual) run under [`crate::control::LeaseKind::AppDeadman`]:
+//! if the companion app stops renewing its deadman (freeze, crash, or link
+//! loss), the belt stops and the executor safety-pauses the workout within 4 s.
 //!
 //! It is a 1 s WDT-supervised task and nothing else. The DECISIONS — advance,
 //! finish, what motion each interval wants — belong to `program_core`, which
@@ -130,6 +134,31 @@ pub fn apply_program_entry(
             // its still-owning executor identity here would turn the required
             // gap-safe normal exit into an emergency stop. Every other error
             // may follow partial acquisition and must still be rolled back.
+            if reject != control::Reject::ExitInProgress {
+                control::rollback_program_entry(g, now);
+            }
+            return Err(reject);
+        }
+        accepted += 1;
+    }
+    Ok(accepted)
+}
+
+/// Treddy GATT variant of [`apply_program_entry`], binding the executor's
+/// `AppDeadman` to `Via::Treddy(conn_handle)`.
+#[cfg(feature = "ble")]
+pub fn apply_program_entry_treddy(
+    g: &mut Guarded,
+    conn_handle: u16,
+    plan: Plan,
+    now: Micros,
+    kind: control::LeaseKind,
+) -> Result<usize, control::Reject> {
+    let mut accepted = 0usize;
+    for (speed, incline) in plan.commands() {
+        if let Err(reject) =
+            control::command_program_entry_treddy(g, conn_handle, *speed, *incline, now, kind)
+        {
             if reject != control::Reject::ExitInProgress {
                 control::rollback_program_entry(g, now);
             }
@@ -349,6 +378,10 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         if newly_paused {
             #[cfg(feature = "net")]
             crate::net::ws::request_push();
+        }
+        #[cfg(feature = "ble")]
+        if newly_paused || interval_log.is_some() || ended_log {
+            crate::ble::treddy::request_push();
         }
 
         if seconds % 5 == 0 {

@@ -325,6 +325,17 @@ pub(crate) fn route_motion_in(
     if origin == MotionOrigin::Ble && p.running() && console_has_belt(g) {
         return Err(MotionReject::ConsoleHasBelt);
     }
+    // Owner decision #3: FTMS is read-only during active Treddy-owned programs
+    // unless `ftms_override_allowed` is enabled. FTMS `STOP` (speed == 0) is
+    // always honored below.
+    if origin == MotionOrigin::Ble
+        && speed != Some(SpeedTenths::ZERO)
+        && p.running()
+        && control::executor_is_treddy(g)
+        && !crate::session_runtime::ftms_override_allowed()
+    {
+        return Err(MotionReject::Control(control::Reject::NotOwner));
+    }
     // A zero is a Stop, and a Stop is never stale and never denied: applying
     // one late can only stop a belt, so the fence does not apply to it.
     if speed == Some(SpeedTenths::ZERO) {

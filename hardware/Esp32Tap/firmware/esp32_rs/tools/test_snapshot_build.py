@@ -318,8 +318,8 @@ def publish_generation_atomic(*args, **kwargs):
             "'path':__file__}) + '\\n')\n"
             f"value = {toolchain_common!r}\n"
             "value['features'] = {'production': [], 'devkit-bringup': [], "
-            "'hardware': ['ble','net'], "
-            "'hardware-proxy': ['ble','net','proxy-only']}.get("
+            "'hardware': ['ble'], "
+            "'hardware-proxy': ['ble','proxy-only']}.get("
             "kind, ['ble','net','qemu-test'])\n"
             "print(json.dumps(value, sort_keys=True, separators=(',',':')))\n"
         ),
@@ -978,8 +978,8 @@ def test_all_publishes_every_treadmill_image_with_its_features(
     expected = {
         "build": ("production", []),
         "build_qemu_test": ("qemu-test", ["ble", "net", "qemu-test"]),
-        "build_hw": ("hardware", ["ble", "net"]),
-        "build_hw_proxy": ("hardware-proxy", ["ble", "net", "proxy-only"]),
+        "build_hw": ("hardware", ["ble"]),
+        "build_hw_proxy": ("hardware-proxy", ["ble", "proxy-only"]),
     }
     for public, (kind, features) in expected.items():
         assert (rs / public).is_symlink(), public
@@ -998,8 +998,8 @@ def test_all_publishes_every_treadmill_image_with_its_features(
     assert built == [
         ("production", ""),
         ("qemu-test", "qemu-test,net,ble"),
-        ("hardware", "net,ble"),
-        ("hardware-proxy", "net,ble,proxy-only"),
+        ("hardware", "ble"),
+        ("hardware-proxy", "ble,proxy-only"),
     ]
 
 

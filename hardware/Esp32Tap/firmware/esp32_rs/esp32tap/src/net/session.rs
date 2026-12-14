@@ -148,42 +148,10 @@ impl core::fmt::Write for FrameBuf {
     }
 }
 
-/// What a `session` frame needs, published for the httpd task to render.
-///
-/// A FIXED-SIZE VALUE BEHIND A LOCK, not a rendered buffer handed across: the
-/// push runs on the httpd task (see `net::ws`) and this task keeps advancing
-/// while it does, so a shared BUFFER would be a second writer to the bytes IDF
-/// is reading. Six integers copied under a lock cannot be half-written.
-#[derive(Clone, Copy, Default)]
-struct Snapshot {
-    active: bool,
-    elapsed_s: u32,
-    distance_milli: u32,
-    vert_feet_tenths: u32,
-    calories_tenths: u32,
-    end_reason: Option<EndReason>,
-}
+use crate::session_runtime::{self, SessionSnapshot};
 
-static SNAPSHOT: Mutex<Snapshot> = Mutex::new(Snapshot {
-    active: false,
-    elapsed_s: 0,
-    distance_milli: 0,
-    vert_feet_tenths: 0,
-    calories_tenths: 0,
-    end_reason: None,
-});
-
-fn publish(s: &Session, active: bool, reason: Option<EndReason>) {
-    let mut r = Run::new("", "", false);
-    s.metrics.write_into(&mut r);
-    *lock(&SNAPSHOT) = Snapshot {
-        active,
-        elapsed_s: r.elapsed_s,
-        distance_milli: r.distance_milli,
-        vert_feet_tenths: r.vert_feet_tenths,
-        calories_tenths: r.calories_tenths,
-        end_reason: reason,
-    };
+fn publish(s: &Session, active: bool, reason: Option<EndReason>) -> SessionSnapshot {
+    session_runtime::publish(active, &s.metrics, reason)
 }
 
 /// Render the `session` frame — `WorkoutSession.to_dict()`, field for field.
@@ -197,7 +165,7 @@ fn publish(s: &Session, active: bool, reason: Option<EndReason>) {
 ///
 /// `end_reason` is `String?`; `null` while a session is live is what the Pi
 /// sends too.
-fn render_session(s: &Snapshot) -> FrameBuf {
+fn render_session(s: &SessionSnapshot) -> FrameBuf {
     use core::fmt::Write;
     let mut b = FrameBuf {
         b: [0u8; SESSION_BUF],
@@ -210,10 +178,10 @@ fn render_session(s: &Snapshot) -> FrameBuf {
         s.elapsed_s,
         s.distance_milli / 1000,
         s.distance_milli % 1000,
-        s.vert_feet_tenths / 10,
-        s.vert_feet_tenths % 10,
-        s.calories_tenths / 10,
-        s.calories_tenths % 10,
+        s.vert_tenths_ft / 10,
+        s.vert_tenths_ft % 10,
+        s.calories / 10,
+        s.calories % 10,
     );
     let _ = match s.end_reason {
         Some(x) => write!(b, r#"","end_reason":"{}"}}"#, x.as_str()),
@@ -229,7 +197,7 @@ pub(crate) const SESSION_JSON_BUF: usize = SESSION_BUF;
 /// `WorkoutSession.to_dict()`, which is exactly the `session` frame. One
 /// renderer, so the two cannot drift. Returns the body length.
 pub(crate) fn render_session_json(out: &mut [u8; SESSION_JSON_BUF]) -> usize {
-    let f = render_session(&lock(&SNAPSHOT));
+    let f = render_session(&session_runtime::snapshot());
     out[..f.n].copy_from_slice(&f.b[..f.n]);
     f.n
 }
@@ -307,7 +275,7 @@ pub fn push_frames() {
     }
     .unwrap_or(0);
 
-    let sess = render_session(&lock(&SNAPSHOT));
+    let sess = render_session(&session_runtime::snapshot());
 
     // The `hr` frame. SENT UNCONDITIONALLY, including when nothing is
     // connected: `TreadmillViewModel.handleMessage` writes `heartRate` from
@@ -402,11 +370,7 @@ pub fn push_frames() {
 /// that long is not going to happen, and a wrap would send a client an elapsed
 /// time that went backwards.
 pub fn ftms_metrics() -> (u32, u16) {
-    let s = *lock(&SNAPSHOT);
-    (
-        ble_core::ftms::miles_milli_to_meters(s.distance_milli),
-        s.elapsed_s.min(u16::MAX as u32) as u16,
-    )
+    session_runtime::ftms_metrics()
 }
 
 /// The history entry the loaded program came from, so its progress can be
@@ -613,18 +577,33 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         // and the program it describes are one snapshot. Both locks are
         // released before any flash is touched, so a sector erase never
         // happens under either.
-        let (running, paused, completed, interval, prog_elapsed, name, fp, manual, hist_id, prog) = {
+        let (
+            running,
+            paused,
+            completed,
+            interval,
+            iv_elapsed_s,
+            prog_elapsed,
+            name,
+            fp,
+            crc16,
+            manual,
+            hist_id,
+            prog,
+        ) = {
             let p = lock(&ctx.program);
             (
                 p.running(),
                 p.paused(),
                 p.completed(),
                 p.current_interval() as u32,
+                p.interval_elapsed().clamp(0, u32::MAX as i64) as u32,
                 p.total_elapsed() as u32,
                 p.program().map(|x| x.name),
                 // Folded HERE, under the lock, rather than by copying the
                 // ~900-byte `Program` out to fold it later.
                 p.program().map(program_core::record::fingerprint).unwrap_or(0),
+                session_runtime::program_crc16(p.program()),
                 p.is_manual(),
                 current_locked(),
                 // The program's current shape, copied (~1 KB, `Copy`) so it
@@ -721,6 +700,14 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             active = false;
             let reason = metrics::end_reason(completed, s.cut_by_safety);
             final_reason = Some(reason);
+            let snap = publish(&s, false, final_reason);
+            session_runtime::latch_completed_run(
+                reason,
+                crc16,
+                interval.min(u16::MAX as u32) as u16,
+                iv_elapsed_s,
+                &snap,
+            );
             crate::logi!("session: ended {} (safety cut: {})", reason.as_str(), s.cut_by_safety);
             // A session that never reached the floor never existed, exactly as
             // on the Pi: `_save_run_record` is a no-op without a row.

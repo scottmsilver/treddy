@@ -14,6 +14,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ESP32_RS="$(cd "$HERE/.." && pwd)"
 PROD="$ESP32_RS/build/esp32tap.bin"
 TEST="$ESP32_RS/build_qemu_test/esp32tap.bin"
+HW="$ESP32_RS/build_hw/esp32tap.bin"
 
 fail() { echo "check_log_contract: FAIL — $*" >&2; exit 1; }
 
@@ -42,20 +43,30 @@ TEST_ONLY_STRINGS=(
 # 141: grep exits on first match and `strings` dies of SIGPIPE.
 PROD_STRINGS="$(strings "$PROD")"
 TEST_STRINGS="$(strings "$TEST")"
+HW_STRINGS=""
+if [ -f "$HW" ]; then
+    HW_STRINGS="$(strings "$HW")"
+fi
 
 for s in "${PRODUCTION_STRINGS[@]}"; do
     grep -qF -- "$s" <<<"$PROD_STRINGS" || fail "production image missing: $s"
     grep -qF -- "$s" <<<"$TEST_STRINGS" || fail "test image missing: $s"
-    echo "check_log_contract: OK — both images contain: $s"
+    if [ -n "$HW_STRINGS" ]; then
+        grep -qF -- "$s" <<<"$HW_STRINGS" || fail "hardware image missing: $s"
+    fi
+    echo "check_log_contract: OK — images contain: $s"
 done
 
 for s in "${TEST_ONLY_STRINGS[@]}"; do
     if grep -qF -- "$s" <<<"$PROD_STRINGS"; then
         fail "PRODUCTION image contains test-only string: $s"
     fi
+    if [ -n "$HW_STRINGS" ] && grep -qF -- "$s" <<<"$HW_STRINGS"; then
+        fail "HARDWARE image contains test-only string: $s"
+    fi
     grep -qF -- "$s" <<<"$TEST_STRINGS" \
         || fail "test image missing its own test-only string: $s (positive control)"
-    echo "check_log_contract: OK — test-only, absent from production: $s"
+    echo "check_log_contract: OK — test-only, absent from production/hw: $s"
 done
 
 echo "check_log_contract: PASS"

@@ -59,12 +59,20 @@ use safety_core::safety::controller::SafeMode;
 /// legacy ATT payload and leaves room for a peer that pads.
 const CP_MAX: usize = 20;
 
-/// No connection.
-const NO_CONN: u16 = 0xFFFF;
+/// Maximum concurrent peripheral connections (e.g. Treddy Tablet + Zwift/Watch).
+const MAX_PERIPHERALS: usize = 2;
 
-/// The peripheral connection, if any. ONE — this is a treadmill, not a hub,
-/// and a second app connecting would fight the first over the Control Point.
-static CONN: AtomicU16 = AtomicU16::new(NO_CONN);
+#[derive(Clone, Copy)]
+struct PeerSlot {
+    handle: u16,
+    subscribed: u32,
+    conn_secs: u32,
+}
+
+/// Fixed 2-slot peripheral connection table. Advertising remains active while
+/// at least one slot is free (`slots_full() == false`).
+static PEERS: std::sync::Mutex<[Option<PeerSlot>; MAX_PERIPHERALS]> =
+    std::sync::Mutex::new([None; MAX_PERIPHERALS]);
 
 /// Characteristic value handles, filled by NimBLE during registration.
 static H_TREADMILL_DATA: AtomicU16 = AtomicU16::new(0);
@@ -75,39 +83,40 @@ static H_TREADMILL_DATA: AtomicU16 = AtomicU16::new(0);
 static H_MACHINE_STATUS: AtomicU16 = AtomicU16::new(0);
 static H_TRAINING_STATUS: AtomicU16 = AtomicU16::new(0);
 
-/// Seconds since the current peer connected. Feeds the idle alive-signal's
-/// elapsed field when there is no workout — the daemon's `session_secs`.
-static CONN_SECS: AtomicU32 = AtomicU32::new(0);
-
-/// Which characteristics the CURRENT peer has enabled notifications on, as a
-/// bitmask. One byte, and there is only ever one peripheral connection, so
-/// this does not move with connection count.
-///
-/// WHY THIS EXISTS. `ble_gatts_notify_custom` and `ble_gatts_indicate_custom`
-/// are the UNCONDITIONAL variants — they send the PDU as given, without
-/// consulting anybody's CCCD (`ble_gatts_chr_updated` is the one that does).
-/// With no `BLE_GAP_EVENT_SUBSCRIBE` arm the device never learned a client's
-/// CCCD state at all, so a peer that connected and browsed services without
-/// subscribing was sent an unsolicited 13-byte Handle Value Notification every
-/// second for as long as it stayed connected. GATT forbids notifying a
-/// characteristic the client has not configured: a strict client stack
-/// discards them, a defensive one may disconnect, and it burns radio time on
-/// every connected-but-idle app.
-///
-/// `AtomicU32` for a value that needs three bits, where `AtomicU8` is the
-/// obvious type: the ESP32-S3's only atomic read-modify-write instruction is
-/// the 32-bit `S32C1I`, so a sub-word RMW is a masked compare-exchange loop
-/// the compiler synthesises. A word-sized atomic is the native one here.
-static SUBSCRIBED: AtomicU32 = AtomicU32::new(0);
 const SUB_TREADMILL_DATA: u32 = 1 << 0;
 const SUB_MACHINE_STATUS: u32 = 1 << 1;
 const SUB_TRAINING_STATUS: u32 = 1 << 2;
+const SUB_TREDDY_STATE: u32 = 1 << 3;
+const SUB_TREDDY_BULK: u32 = 1 << 4;
+const SUB_TREDDY_OTA: u32 = 1 << 5;
 
-fn conn() -> Option<u16> {
-    match CONN.load(Ordering::Relaxed) {
-        NO_CONN => None,
-        h => Some(h),
+fn is_tracked(handle: u16) -> bool {
+    let p = crate::context::lock(&PEERS);
+    p.iter().any(|s| s.is_some_and(|slot| slot.handle == handle))
+}
+
+fn slots_full() -> bool {
+    let p = crate::context::lock(&PEERS);
+    p.iter().all(|s| s.is_some())
+}
+
+fn peer_subscribed(handle: u16, bit: u32) -> bool {
+    let p = crate::context::lock(&PEERS);
+    p.iter()
+        .any(|s| s.is_some_and(|slot| slot.handle == handle && (slot.subscribed & bit) != 0))
+}
+
+pub(crate) fn treddy_state_subscribers() -> [Option<u16>; MAX_PERIPHERALS] {
+    let p = crate::context::lock(&PEERS);
+    let mut out = [None; MAX_PERIPHERALS];
+    for (i, slot) in p.iter().enumerate() {
+        if let Some(s) = slot {
+            if (s.subscribed & SUB_TREDDY_STATE) != 0 {
+                out[i] = Some(s.handle);
+            }
+        }
     }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -462,7 +471,7 @@ pub fn host_stack_low_water() -> Option<u32> {
 /// minima — a handful in practice, and it cannot be pumped by repeating a
 /// write. See the note on log volume in [`apply`].
 #[inline(never)]
-fn sample_host_stack() {
+pub(crate) fn sample_host_stack() {
     // SAFETY: `uxTaskGetStackHighWaterMark(NULL)` reads the calling task's own
     // TCB and returns a byte count. No pointer is dereferenced by us and
     // nothing is retained.
@@ -489,13 +498,12 @@ fn sample_host_stack() {
 /// SAFETY: runs on NimBLE's host task; the only raw operations are the
 /// notify/indicate sends, each of which is its own block below.
 unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
-    // ONLY THE TRACKED PERIPHERAL LINK MAY COMMAND. Its connection is what
+    // ONLY A TRACKED PERIPHERAL LINK MAY COMMAND. Its connection is what
     // renews a BLE-commanded lease and its disconnect is what stops that belt
-    // (`tick`, `peer_disconnected`). A write arriving on any other connection
-    // (the HRM central's link to a dual-role strap, say) would be motion with
-    // no liveness: its drop is handled in `central.rs` and never stops the
-    // belt, while this link went on renewing it (codex review).
-    if conn() != Some(conn_handle) {
+    // (`tick`, `peer_disconnected_handle`). A write arriving on any other
+    // connection (the HRM central's link to a dual-role strap, say) would be
+    // motion with no liveness.
+    if !is_tracked(conn_handle) {
         logw!("ble: control point write on an untracked connection {} refused", conn_handle);
         indicate(
             conn_handle,
@@ -525,7 +533,7 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
     };
 
     let effect = proto::effect_of(cmd);
-    let result = apply(effect);
+    let result = apply_for(conn_handle, effect);
     sample_host_stack();
     let completion = proto::complete_control_point(cmd, result);
 
@@ -580,67 +588,35 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// the app commands (safety sweep M4).
 #[inline(never)]
 pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
-    // STOP IS NOT A MOTION REQUEST, AND IT CANNOT BE DENIED.
-    //
-    // Every effect used to go straight to `control::command(Surface::Http,..)`,
-    // Stop included. While the interval executor owned the lease that returned
-    // `Reject::NotOwner`, so a user running a 30-minute program at 6 mph who
-    // pressed stop in Zwift got RESULT_FAILED and a belt that kept running —
-    // and the only working stop, `POST /api/program/stop`, is not something a
-    // BLE-only peer can call. On the Pi there is no per-surface lease at all:
-    // `treadmill::send_stop` wrote straight to `treadmill_io` and the zero
-    // always landed. The port introduced the denial, and commit a055117
-    // already settled the principle for the analogous HTTP defect: the Stop
-    // button cannot be denied.
-    //
-    // The fix is NOT a second path to the belt. Stop takes the same route the
-    // app's stop button takes — `interval_executor::stop_program_and_belt`:
-    // end the program, then `control::stop_belt` for whichever surface still
-    // holds the belt. One Stop, and it cannot be denied.
+    apply_for(control::LEGACY_FTMS_HANDLE, effect)
+}
+
+#[inline(never)]
+pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
     if let proto::CpEffect::Stop { .. } = effect {
         return stop_the_belt();
     }
 
-    // ONE LOCK HOLD FOR READ-AND-COMMAND.
-    //
-    // `motion_for` carries the OTHER axis through unchanged, so a
-    // SetTargetSpeed commands whatever incline was current when it was read.
-    // Reading under one lock hold and commanding under a second left a window:
-    // the httpd task shares `Surface::Http` with this one BY DESIGN (see the
-    // header above), so the lease does not serialise them — only the mutex
-    // does. A user raising the incline from the app in between the two
-    // acquisitions had it silently reverted by the next BLE speed write.
-    // `net::api`'s motion handler already does the read and the command inside
-    // a single hold; this one now matches it.
     let outcome = {
         // PROGRAM FIRST (lock order program -> guarded, `context.rs`), held
         // through the command, so "no program is running" and the BLE lease
         // command below are one decision against a concurrent Start.
-        #[cfg(feature = "net")]
         let mut p = crate::context::lock(&crate::CTX.program);
         let mut g = crate::context::lock(&crate::CTX.guarded);
-        // A PROGRAM IS RUNNING: the write goes through it, like the app's own
-        // (Pi parity: the daemon's write holds until the next interval). The
-        // executor keeps the lease; BLE neither takes nor renews it, so the
-        // link's liveness (`tick`, `peer_disconnected`) never touches the run.
-        #[cfg(feature = "net")]
         if p.running() {
             let now = crate::CTX.clock.now();
+            #[cfg(feature = "net")]
             return program_motion(effect, &mut p, &mut g, now);
+            #[cfg(not(feature = "net"))]
+            return program_motion_ble_only(effect, &mut p, &mut g, now);
         }
         let now_belt = proto::BeltNow {
             speed: g.controller.speed_tenths(),
             incline: g.controller.incline_half_percent(),
-            // In Proxy the console drives and the device's commanded values
-            // say nothing about the belt; `motion_for` refuses to carry them
-            // (safety sweep H5). During an exit it refuses all motion.
             driver: driver_of(g.controller.mode()),
         };
         let (speed, incline) = match proto::motion_for(effect, now_belt) {
             Ok(Some(motion)) => motion,
-            // AckOnly — RequestControl. Nothing is commanded, and that is NOT
-            // the same as re-commanding the current motion, which would take
-            // the lease away from a running program.
             Ok(None) => return proto::RESULT_SUCCESS,
             Err(reject) => {
                 if cp_log_due() {
@@ -651,9 +627,7 @@ pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
         };
         let now = crate::CTX.clock.now();
         (
-            // `command_ble`, not `command`: same surface and arbitration, but
-            // an app's open /ws does not renew the lease this write leaves.
-            control::command_ble(&mut g, speed, incline, now),
+            control::command_ftms(&mut g, conn_handle, speed, incline, now),
             speed,
             incline,
         )
@@ -766,6 +740,76 @@ fn program_motion(
     }
 }
 
+#[cfg(not(feature = "net"))]
+fn program_motion_ble_only(
+    effect: proto::CpEffect,
+    p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
+    now: safety_core::units::Micros,
+) -> u8 {
+    use program_core::model::{MAX_INCLINE_HALF, MAX_SPEED_TENTHS, MIN_SPEED_TENTHS};
+    use safety_core::units::SpeedTenths;
+
+    if g.executor_inhibited && g.executor_inhibited_at.is_some() {
+        return proto::result_for_reject(proto::CpReject::Other);
+    }
+    let (speed, incline) = match effect {
+        proto::CpEffect::SetSpeed(s) => {
+            let s = if s.get() > 0 && s.get() < MIN_SPEED_TENTHS {
+                SpeedTenths::new(MIN_SPEED_TENTHS)
+            } else {
+                s
+            };
+            (Some(s), None)
+        }
+        proto::CpEffect::SetIncline(i) => (None, Some(control::ftms_incline(i))),
+        proto::CpEffect::AckOnly => return proto::RESULT_SUCCESS,
+        proto::CpEffect::Start | proto::CpEffect::Stop { .. } => {
+            return proto::result_for_reject(proto::CpReject::NotOwner);
+        }
+    };
+    if speed == Some(SpeedTenths::ZERO) {
+        let plan = p.stop();
+        return if crate::tasks::interval_executor::stop_program_and_belt(g, plan, now) {
+            proto::RESULT_SUCCESS
+        } else {
+            proto::result_for_reject(proto::CpReject::Other)
+        };
+    }
+    // Owner decision #3: FTMS is read-only during active Treddy-owned programs
+    // unless `ftms_override_allowed()` is enabled.
+    if control::executor_is_treddy(g) && !crate::session_runtime::ftms_override_allowed() {
+        return proto::result_for_reject(proto::CpReject::NotOwner);
+    }
+    if p.paused() {
+        return proto::result_for_reject(proto::CpReject::Other);
+    }
+    let Some((cur_s, cur_i)) = p.motion_of_current() else {
+        return proto::result_for_reject(proto::CpReject::Other);
+    };
+    let target_s = speed.unwrap_or(cur_s);
+    let target_i = incline.unwrap_or(cur_i);
+    if !(MIN_SPEED_TENTHS..=MAX_SPEED_TENTHS).contains(&target_s.get())
+        || !(0..=MAX_INCLINE_HALF).contains(&target_i.get())
+    {
+        return proto::result_for_reject(proto::CpReject::Refused);
+    }
+    match control::command_program_motion(g, target_s, target_i, now, false) {
+        Ok(()) => {
+            if !p.split_for_manual(now, target_s, target_i) {
+                let _ = p.set_override(target_s, target_i);
+            }
+            proto::RESULT_SUCCESS
+        }
+        Err(control::Reject::Refused) => proto::result_for_reject(proto::CpReject::Refused),
+        Err(control::Reject::ExitInProgress) => {
+            proto::result_for_reject(proto::CpReject::ExitInProgress)
+        }
+        Err(control::Reject::NotOwner) => proto::result_for_reject(proto::CpReject::NotOwner),
+        Err(_) => proto::result_for_reject(proto::CpReject::Other),
+    }
+}
+
 /// Should this Control Point write emit its log line?
 ///
 /// AN UNAUTHENTICATED PEER DRIVES THIS PATH. Each write emitted ~100 bytes of
@@ -844,12 +888,10 @@ fn driver_of(mode: SafeMode) -> proto::Driver {
 
 /// The current Treadmill Data value.
 pub(crate) fn treadmill_data() -> [u8; proto::TREADMILL_DATA_LEN] {
-    // WHAT THE BELT IS DOING, not always what this device last commanded
-    // (gap #17). While the device drives (emulating, entry or exit in flight)
-    // the commanded values ARE the belt; while the console drives (Proxy) the
-    // commanded values are zero and the Pi daemon reports the motor's own
-    // decoded `hmph`/`inc`, which is `bus::observed()`. The lock is released
-    // before `bus::observed()` is read.
+    treadmill_data_for(0)
+}
+
+fn treadmill_data_for(conn_secs: u32) -> [u8; proto::TREADMILL_DATA_LEN] {
     let (commanded, driver) = {
         let g = crate::context::lock(&crate::CTX.guarded);
         (
@@ -861,10 +903,7 @@ pub(crate) fn treadmill_data() -> [u8; proto::TREADMILL_DATA_LEN] {
         )
     };
     let (speed, incline) = proto::display_motion(driver, commanded, crate::bus::observed());
-    #[cfg(feature = "net")]
-    let (distance_meters, elapsed_secs) = crate::net::session::ftms_metrics();
-    #[cfg(not(feature = "net"))]
-    let (distance_meters, elapsed_secs) = (0u32, 0u16);
+    let (distance_meters, elapsed_secs) = crate::session_runtime::ftms_metrics();
 
     let snap = proto::TreadmillSnapshot {
         speed,
@@ -872,27 +911,13 @@ pub(crate) fn treadmill_data() -> [u8; proto::TREADMILL_DATA_LEN] {
         distance_meters,
         elapsed_secs,
     };
-    // SATURATE, never truncate. The daemon does
-    // `session_start.elapsed().as_secs().min(u16::MAX as u64) as u16` and this
-    // device's own workout path does `.min(u16::MAX as u32)`; a bare `as u16`
-    // here made the idle alive-signal's elapsed field wrap from 65535 to 0
-    // after 18h12m of connected idle, so a client deriving a duration or a
-    // delta from it saw time run backwards. The rule everywhere else in this
-    // tree is that a huge value must never become a small one.
-    let alive = CONN_SECS.load(Ordering::Relaxed).min(u16::MAX as u32) as u16;
+    let alive = conn_secs.min(u16::MAX as u32) as u16;
     proto::encode_treadmill_data_with_alive(&snap, alive)
 }
 
-/// Send a notification, but ONLY to a peer that asked for this characteristic.
-///
-/// A no-op when the handle has not been published yet (so a mis-ordered
-/// bring-up drops a frame instead of notifying attribute 0), and a no-op when
-/// the client's CCCD for `sub_bit` is clear — see [`SUBSCRIBED`].
-fn notify(conn_handle: u16, attr_handle: u16, sub_bit: u32, data: &[u8]) {
+/// Send an unconditional raw GATT notification (used by `treddy` and `ftms`).
+pub(crate) fn notify_raw(conn_handle: u16, attr_handle: u16, data: &[u8]) {
     if attr_handle == 0 || data.is_empty() {
-        return;
-    }
-    if SUBSCRIBED.load(Ordering::Relaxed) & sub_bit == 0 {
         return;
     }
     // SAFETY: `ble_hs_mbuf_from_flat` COPIES the bytes into a new mbuf, which
@@ -910,6 +935,17 @@ fn notify(conn_handle: u16, attr_handle: u16, sub_bit: u32, data: &[u8]) {
         }
         sys::ble_gatts_notify_custom(conn_handle, attr_handle, om);
     }
+}
+
+/// Send a notification, but ONLY to a peer that asked for this characteristic.
+fn notify(conn_handle: u16, attr_handle: u16, sub_bit: u32, data: &[u8]) {
+    if attr_handle == 0 || data.is_empty() {
+        return;
+    }
+    if !peer_subscribed(conn_handle, sub_bit) {
+        return;
+    }
+    notify_raw(conn_handle, attr_handle, data);
 }
 
 /// Send an indication (the Control Point's acknowledged response).
@@ -950,28 +986,31 @@ fn indicate(conn_handle: u16, attr_handle: u16, data: &[u8]) {
 /// the belt ([`peer_disconnected`]); a stalled BLE task stops renewing and the
 /// lease stops it.
 pub fn tick() {
-    if ENDPOINT_DIRTY.load(Ordering::Acquire) && adv_synced() && conn().is_none() {
+    if ENDPOINT_DIRTY.load(Ordering::Acquire) && adv_synced() && !slots_full() {
         apply_scan_response();
     }
-    let Some(c) = conn() else {
-        if adv_retry_tick() {
-            start_advertising();
-        }
-        return;
-    };
-    {
-        let mut g = crate::context::lock(&crate::CTX.guarded);
-        let now = crate::CTX.clock.now();
-        control::keep_ble_lease(&mut g, now);
+    if !slots_full() && adv_retry_tick() {
+        let _ = start_advertising();
     }
-    CONN_SECS.fetch_add(1, Ordering::Relaxed);
-    let data = treadmill_data();
-    notify(
-        c,
-        H_TREADMILL_DATA.load(Ordering::Relaxed),
-        SUB_TREADMILL_DATA,
-        &data,
-    );
+    let snapshot: [Option<PeerSlot>; MAX_PERIPHERALS] = {
+        let mut p = crate::context::lock(&PEERS);
+        for slot in p.iter_mut().flatten() {
+            slot.conn_secs = slot.conn_secs.saturating_add(1);
+        }
+        *p
+    };
+    let h_td = H_TREADMILL_DATA.load(Ordering::Relaxed);
+    for slot in snapshot.into_iter().flatten() {
+        {
+            let mut g = crate::context::lock(&crate::CTX.guarded);
+            let now = crate::CTX.clock.now();
+            control::keep_ftms_lease(&mut g, slot.handle, now);
+        }
+        if (slot.subscribed & SUB_TREADMILL_DATA) != 0 {
+            let data = treadmill_data_for(slot.conn_secs);
+            notify_raw(slot.handle, h_td, &data);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1037,18 +1076,33 @@ pub(crate) fn is_endpoint_dirty() -> bool {
     ENDPOINT_DIRTY.load(Ordering::Acquire)
 }
 
+#[cfg(not(feature = "net"))]
+static TREDDY_SVC_UUID: sys::ble_uuid128_t = sys::ble_uuid128_t {
+    u: sys::ble_uuid_t {
+        type_: sys::BLE_UUID_TYPE_128 as u8,
+    },
+    value: ble_core::treddy::SERVICE_UUID_LE,
+};
+
 fn set_scan_response_raw(mfg: Option<&[u8; MFG_DATA_LEN]>) -> core::ffi::c_int {
     #[cfg(feature = "qemu-test")]
     if test_adv_sim_active() {
         return 0;
     }
-    // SAFETY: `ble_hs_adv_fields` is a zero-initialised bindgen POD; when
-    // `mfg` is `Some`, its slice pointer and length (14 B) outlive the
-    // synchronous `ble_gap_adv_rsp_set_fields` call (NimBLE copies the bytes
-    // into the controller). When `None`, `mfg_data` is null and `mfg_data_len`
-    // is 0, clearing Manufacturer Specific Data from the scan response.
+    // SAFETY: `ble_hs_adv_fields` is a zero-initialised bindgen POD; in BLE-only
+    // builds it carries the `'static` 128-bit Treddy Service UUID, and in net
+    // builds it carries the optional 14-byte `"TRDY"` Manufacturer Specific Data
+    // payload. NimBLE copies the bytes into the controller before returning.
     unsafe {
         let mut rsp: sys::ble_hs_adv_fields = core::mem::zeroed();
+        #[cfg(not(feature = "net"))]
+        {
+            let _ = mfg;
+            rsp.uuids128 = core::ptr::addr_of!(TREDDY_SVC_UUID);
+            rsp.num_uuids128 = 1;
+            rsp.set_uuids128_is_complete(1);
+        }
+        #[cfg(feature = "net")]
         if let Some(m) = mfg {
             rsp.mfg_data = m.as_ptr();
             rsp.mfg_data_len = m.len() as u8;
@@ -1277,39 +1331,41 @@ fn adv_synced() -> bool {
     super::is_synced()
 }
 
-/// Advertising payload and start. Called on sync, after every disconnect, and
-/// by [`tick`] when a prior attempt failed (bd precor-9_3x-qwzb) — a
-/// peripheral that stops advertising when its peer leaves or when heap is
-/// momentarily short is otherwise invisible until reboot.
-pub fn start_advertising() {
+/// Advertising payload and start. Returns `true` when advertising is now
+/// active (`AdvOutcome::Started` or `AlreadyActive`). Keeps advertising until
+/// both peripheral slots are occupied (`slots_full()`).
+pub fn start_advertising() -> bool {
     let before = ADV_RETRY.load(Ordering::Acquire);
-    if conn().is_some() || !adv_synced() {
+    if slots_full() || !adv_synced() {
         let _ = adv_retry_clear_if(before);
-        return;
+        return false;
     }
     publish_handles();
+    super::treddy::publish_handles();
     let _ = apply_scan_response();
     match start_advertising_once() {
         AdvOutcome::Started => {
             let prior = adv_retry_clear_if(before);
             if prior > 0 {
                 logi!(
-                    "ble: advertising FTMS as {:?} (recovered after {} failed attempts)",
+                    "ble: advertising FTMS+Treddy as {:?} (recovered after {} failed attempts)",
                     super::DEVICE_NAME,
                     prior
                 );
             } else {
-                logi!("ble: advertising FTMS as {:?}", super::DEVICE_NAME);
+                logi!("ble: advertising FTMS+Treddy as {:?}", super::DEVICE_NAME);
             }
             super::report_heap("advertising");
+            true
         }
         AdvOutcome::AlreadyActive => {
             let _ = adv_retry_clear_if(before);
+            true
         }
         AdvOutcome::Failed(what, rc) => {
-            if conn().is_some() || !adv_synced() {
+            if slots_full() || !adv_synced() {
                 let _ = adv_retry_clear_if(before);
-                return;
+                return false;
             }
             let plan = adv_retry_failure();
             if plan.should_log {
@@ -1322,6 +1378,7 @@ pub fn start_advertising() {
                 );
                 super::report_heap("advertising failed");
             }
+            false
         }
     }
 }
@@ -1340,34 +1397,98 @@ static SVC_UUID: sys::ble_uuid16_t = sys::ble_uuid16_t {
 /// No FFI, so the QEMU shim (`QT ble_link up <handle>`) calls exactly this —
 /// the radio-free half of the connect event.
 pub(crate) fn peer_connected(handle: u16) {
-    CONN.store(handle, Ordering::Relaxed);
-    CONN_SECS.store(0, Ordering::Relaxed);
-    // A fresh peer has configured nothing yet. CCCDs are not persisted (no
-    // bonding — see the module header), so every connection starts from
-    // silence.
-    SUBSCRIBED.store(0, Ordering::Relaxed);
+    {
+        let mut peers = crate::context::lock(&PEERS);
+        if let Some(existing) = peers
+            .iter_mut()
+            .find(|s| s.is_some_and(|slot| slot.handle == handle))
+        {
+            *existing = Some(PeerSlot {
+                handle,
+                subscribed: 0,
+                conn_secs: 0,
+            });
+        } else if let Some(free) = peers.iter_mut().find(|s| s.is_none()) {
+            *free = Some(PeerSlot {
+                handle,
+                subscribed: 0,
+                conn_secs: 0,
+            });
+        }
+    }
     adv_retry_clear();
-    logi!("ble: FTMS peer connected (handle {})", handle);
+    logi!("ble: peripheral peer connected (handle {})", handle);
 }
 
-/// The peer is gone (GAP DISCONNECT, or a host reset).
-///
-/// PLAN's lease table, "BLE manual | BLE drop | zero + Proxy": if BLE
-/// commanded the belt last, this is that owner leaving, and the belt is
-/// stopped the way a Stop stops it (`control::ble_link_lost`). A belt the app
-/// commanded last, or a running program, is left alone.
-///
-/// No FFI, so the QEMU shim (`QT ble_link down`) calls exactly this — the
-/// radio-free half of the disconnect event. Re-advertising stays in
-/// `gap_event`, which is the only part that needs the radio.
-pub(crate) fn peer_disconnected() {
-    CONN.store(NO_CONN, Ordering::Relaxed);
-    SUBSCRIBED.store(0, Ordering::Relaxed);
+/// One peripheral peer disconnected (`BLE_GAP_EVENT_DISCONNECT`).
+pub(crate) fn peer_disconnected_handle(handle: u16) {
+    {
+        let mut peers = crate::context::lock(&PEERS);
+        for slot in peers.iter_mut() {
+            if slot.is_some_and(|s| s.handle == handle) {
+                *slot = None;
+            }
+        }
+    }
     CP_WRITES.store(0, Ordering::Relaxed);
     adv_retry_clear();
-    let mut g = crate::context::lock(&crate::CTX.guarded);
-    let now = crate::CTX.clock.now();
-    control::ble_link_lost(&mut g, now);
+    {
+        let mut g = crate::context::lock(&crate::CTX.guarded);
+        let now = crate::CTX.clock.now();
+        control::ftms_link_lost(&mut g, handle, now);
+    }
+    super::treddy::on_disconnect(handle);
+}
+
+/// All peripheral peers disconnected (host reset or legacy `QT ble_link down`).
+pub(crate) fn peer_disconnected() {
+    let handles: [Option<u16>; MAX_PERIPHERALS] = {
+        let mut peers = crate::context::lock(&PEERS);
+        let mut out = [None; MAX_PERIPHERALS];
+        for (i, slot) in peers.iter_mut().enumerate() {
+            out[i] = slot.take().map(|s| s.handle);
+        }
+        out
+    };
+    CP_WRITES.store(0, Ordering::Relaxed);
+    adv_retry_clear();
+    let mut any = false;
+    for h in handles.into_iter().flatten() {
+        any = true;
+        {
+            let mut g = crate::context::lock(&crate::CTX.guarded);
+            let now = crate::CTX.clock.now();
+            control::ftms_link_lost(&mut g, h, now);
+        }
+        super::treddy::on_disconnect(h);
+    }
+    if !any {
+        let mut g = crate::context::lock(&crate::CTX.guarded);
+        let now = crate::CTX.clock.now();
+        control::ble_link_lost(&mut g, now);
+    }
+}
+
+/// Request 251-byte DLE, 2M PHY, and low-latency connection parameters
+/// (`15-30 ms` interval, `latency 0`, `3.0 s` supervision timeout).
+///
+/// SAFETY: invoked on NimBLE's host task with a live `conn_handle`.
+unsafe fn configure_link(conn_handle: u16) {
+    let _ = sys::ble_gap_set_data_len(conn_handle, 251, 2120);
+    let _ = sys::ble_gap_set_prefered_le_phy(
+        conn_handle,
+        sys::BLE_GAP_LE_PHY_2M_MASK as u8,
+        sys::BLE_GAP_LE_PHY_2M_MASK as u8,
+        0,
+    );
+    let mut params: sys::ble_gap_upd_params = core::mem::zeroed();
+    params.itvl_min = 12; // 15 ms (12 * 1.25 ms)
+    params.itvl_max = 24; // 30 ms (24 * 1.25 ms)
+    params.latency = 0;
+    params.supervision_timeout = 300; // 3.0 s (300 * 10 ms)
+    params.min_ce_len = 0;
+    params.max_ce_len = 0;
+    let _ = sys::ble_gap_update_params(conn_handle, &params);
 }
 
 /// GAP events for the PERIPHERAL role.
@@ -1385,40 +1506,45 @@ unsafe extern "C" fn gap_event(
             let c = &(*event).__bindgen_anon_1.connect;
             if c.status == 0 {
                 peer_connected(c.conn_handle);
+                configure_link(c.conn_handle);
+                // Keep advertising until both peripheral slots are occupied.
+                if !slots_full() {
+                    let _ = start_advertising();
+                }
             } else {
                 // The connection failed; go back to being findable.
-                start_advertising();
+                let _ = start_advertising();
             }
         }
         sys::BLE_GAP_EVENT_DISCONNECT => {
             let d = &(*event).__bindgen_anon_1.disconnect;
-            logi!("ble: FTMS peer disconnected (reason {})", d.reason);
-            peer_disconnected();
-            // A treadmill that stops advertising after its first app closes is
-            // a treadmill nobody can find again without a power cycle.
-            start_advertising();
+            let handle = d.conn.conn_handle;
+            logi!(
+                "ble: peripheral peer {} disconnected (reason {})",
+                handle,
+                d.reason
+            );
+            peer_disconnected_handle(handle);
+            let _ = start_advertising();
         }
-        sys::BLE_GAP_EVENT_ADV_COMPLETE => start_advertising(),
+        sys::BLE_GAP_EVENT_CONN_UPDATE => {
+            let u = &(*event).__bindgen_anon_1.conn_update;
+            logi!(
+                "ble: conn {} params updated (status {})",
+                u.conn_handle,
+                u.status
+            );
+        }
+        sys::BLE_GAP_EVENT_ADV_COMPLETE => {
+            let _ = start_advertising();
+        }
         sys::BLE_GAP_EVENT_SUBSCRIBE => on_subscribe(&(*event).__bindgen_anon_1.subscribe),
         _ => {}
     }
     0
 }
 
-/// A client wrote a CCCD. Record it, and send the initial value the daemon
-/// sends.
-///
-/// THE INITIAL VALUE IS THE POINT, not just the bookkeeping. The daemon pushes
-/// Machine Status `[0x02, 0x01]` and Training Status `[0x00, 0x01]` the instant
-/// a client subscribes, each with the comment "so client knows machine state"
-/// (`ftms_service.rs`). This device sent neither, and — before the read
-/// handlers above were fixed — also answered a READ of those characteristics
-/// with zero bytes. A freshly connected app therefore had NO WAY AT ALL to
-/// learn machine or training state until it wrote the Control Point.
-///
-/// `cur_notify` / `cur_indicate` are bitfield ACCESSORS in the generated
-/// bindings (`ble_gap_event__bindgen_ty_1__bindgen_ty_13`), not fields; either
-/// counts as "the client wants this characteristic".
+/// A client wrote a CCCD. Record it per-peer, and send the initial value.
 ///
 /// SAFETY: `sub` is a live borrow of the event union member NimBLE is handing
 /// us for this call, selected by the event type. Nothing is retained.
@@ -1433,16 +1559,29 @@ unsafe fn on_subscribe(sub: &sys::ble_gap_event__bindgen_ty_1__bindgen_ty_13) {
         SUB_MACHINE_STATUS
     } else if h == H_TRAINING_STATUS.load(Ordering::Relaxed) {
         SUB_TRAINING_STATUS
+    } else if h == super::treddy::state_notify_handle() && h != 0 {
+        SUB_TREDDY_STATE
+    } else if h == super::treddy::bulk_stream_handle() && h != 0 {
+        SUB_TREDDY_BULK
+    } else if h == super::treddy::ota_ctrl_handle() && h != 0 {
+        SUB_TREDDY_OTA
     } else {
-        // The Control Point's own CCCD, or a characteristic that does not
-        // notify. Nothing periodic is gated on it — see `on_control_point`.
         return;
     };
 
-    if wants {
-        SUBSCRIBED.fetch_or(bit, Ordering::Relaxed);
-    } else {
-        SUBSCRIBED.fetch_and(!bit, Ordering::Relaxed);
+    {
+        let mut peers = crate::context::lock(&PEERS);
+        for slot in peers.iter_mut().flatten() {
+            if slot.handle == sub.conn_handle {
+                if wants {
+                    slot.subscribed |= bit;
+                } else {
+                    slot.subscribed &= !bit;
+                }
+            }
+        }
+    }
+    if !wants {
         return;
     }
 
@@ -1456,7 +1595,7 @@ unsafe fn on_subscribe(sub: &sys::ble_gap_event__bindgen_ty_1__bindgen_ty_13) {
         SUB_TRAINING_STATUS => {
             notify(sub.conn_handle, h, bit, &proto::encode_training_status_idle())
         }
-        // Treadmill Data needs no priming: `tick()` sends one within a second.
+        SUB_TREDDY_STATE => super::treddy::request_push(),
         _ => {}
     }
 }

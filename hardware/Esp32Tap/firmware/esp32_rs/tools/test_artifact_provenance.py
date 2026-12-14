@@ -1297,8 +1297,8 @@ def test_successful_legacy_migration_retires_backup_without_deleting_contents(
 @pytest.mark.parametrize(
     ("kind", "public_name", "features"),
     [
-        ("hardware", "build_hw", ("ble", "net")),
-        ("hardware-proxy", "build_hw_proxy", ("ble", "net", "proxy-only")),
+        ("hardware", "build_hw", ("ble",)),
+        ("hardware-proxy", "build_hw_proxy", ("ble", "proxy-only")),
     ],
 )
 def test_hardware_kinds_retire_a_legacy_directory_and_publish_their_link(

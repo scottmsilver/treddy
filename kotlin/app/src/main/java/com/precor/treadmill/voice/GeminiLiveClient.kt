@@ -42,6 +42,7 @@ interface GeminiLiveCallbacks {
     fun onCloseMicRequested() {}
     fun onUserSpeechStart() {}
     fun onUserSpeechEnd() {}
+    fun onUserTranscription(transcript: String) {}
     fun onTurnCompleteWithoutSpeech() {}
 }
 
@@ -158,6 +159,7 @@ class GeminiLiveClient(
     private var pendingStateContext: String? = null
     private var turnCompleteJob: Job? = null
     private val turnTextParts = mutableListOf<String>()
+    private val turnInputTranscriptionParts = mutableListOf<String>()
     private val turnOutputTranscriptionParts = mutableListOf<String>()
     private val turnToolCalls = mutableListOf<String>()
     private val cancelledToolCallIds = java.util.Collections.synchronizedSet(HashSet<String>())
@@ -494,7 +496,24 @@ class GeminiLiveClient(
         callbacks.onStateChange(event.state)
     }
 
+    private fun flushUserTranscription() {
+        val joined = synchronized(turnInputTranscriptionParts) {
+            if (turnInputTranscriptionParts.isEmpty()) return
+            turnInputTranscriptionParts.joinToString("").trim().also {
+                turnInputTranscriptionParts.clear()
+            }
+        }
+        if (joined.isNotBlank()) {
+            callbacks.onUserTranscription(joined)
+        }
+    }
+
     private fun cleanup() {
+        // Clear pending input transcription without flushing so disconnect/profile-switch
+        // teardown never repopulates cleared WorkoutSessionNotes.
+        synchronized(turnInputTranscriptionParts) {
+            turnInputTranscriptionParts.clear()
+        }
         synchronized(this) {
             ws = null
             connectionToken = null
@@ -504,6 +523,7 @@ class GeminiLiveClient(
             awaitingPostToolTurn = false
             pendingStateContext = null
             turnTextParts.clear()
+            turnInputTranscriptionParts.clear()
             turnOutputTranscriptionParts.clear()
             turnToolCalls.clear()
             cancelledToolCallIds.clear()
@@ -669,6 +689,10 @@ class GeminiLiveClient(
         ws?.send(setupStr)
     }
 
+    internal suspend fun handleMessageForTest(raw: String, receivedStopEpoch: Long = 0L) {
+        handleMessage(raw, receivedStopEpoch)
+    }
+
     private suspend fun handleMessage(raw: String, receivedStopEpoch: Long) {
         val msg = try {
             json.parseToJsonElement(raw).jsonObject
@@ -731,6 +755,7 @@ class GeminiLiveClient(
                 )?.jsonPrimitive?.contentOrNull
             if (activityType == "ACTIVITY_END") {
                 debugLog("Server VAD: ACTIVITY_END")
+                flushUserTranscription()
                 callbacks.onUserSpeechEnd()
             } else if (activityType == "ACTIVITY_START") {
                 synchronized(this) {
@@ -772,6 +797,7 @@ class GeminiLiveClient(
                 audioChunkCount = 0
                 turnTimestampLockedToText = false
                 turnTextParts.clear()
+                flushUserTranscription()
                 turnOutputTranscriptionParts.clear()
                 turnToolCalls.clear()
                 turnGenerateWorkoutFailed = false
@@ -783,6 +809,19 @@ class GeminiLiveClient(
                 turnCompleteJob = null
                 callbacks.onInterrupted()
                 return
+            }
+
+            // Input audio transcription (user speech transcribed by Gemini Live, bounded)
+            val inputTranscription = (serverContent["inputTranscription"] ?: serverContent["input_transcription"])?.jsonObject
+            val inTransText = inputTranscription?.get("text")?.jsonPrimitive?.contentOrNull
+            if (!inTransText.isNullOrEmpty()) {
+                synchronized(turnInputTranscriptionParts) {
+                    if (turnInputTranscriptionParts.size < 256 &&
+                        turnInputTranscriptionParts.sumOf { it.length } + inTransText.length <= 4096
+                    ) {
+                        turnInputTranscriptionParts.add(inTransText)
+                    }
+                }
             }
 
             // Output audio transcription (streamed alongside AUDIO-only responses on modern Live)
@@ -797,6 +836,7 @@ class GeminiLiveClient(
             if (serverContent["turnComplete"]?.jsonPrimitive?.booleanOrNull == true ||
                 serverContent["turn_complete"]?.jsonPrimitive?.booleanOrNull == true
             ) {
+                flushUserTranscription()
                 val textJoined = turnTextParts.joinToString(" ").trim()
                 val transcriptionJoined = turnOutputTranscriptionParts.joinToString("").trim()
                 val postToolTurn = isPostToolResponseTurn
@@ -843,6 +883,7 @@ class GeminiLiveClient(
                     callbacks.onTextFallback(fallbackNarration, turnToolCalls.toList())
                 }
                 turnTextParts.clear()
+                flushUserTranscription()
                 turnOutputTranscriptionParts.clear()
                 turnToolCalls.clear()
                 turnGenerateWorkoutFailed = false
@@ -946,6 +987,7 @@ class GeminiLiveClient(
                 parsedCalls.add(PendingToolCall(name = name, id = fcId, args = args))
             }
             turnHadToolCall = true
+            flushUserTranscription()
             if (parsedCalls.any { it.name != "close_mic" }) {
                 synchronized(this) {
                     awaitingPostToolTurn = true

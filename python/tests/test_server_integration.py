@@ -2413,3 +2413,211 @@ class TestProgramDurationValidation:
             assert 'Top speed: 7.5 mph in "Climb"' in start_res
         finally:
             client.post("/api/program/stop")
+
+
+class TestAtomicStartProgramWithBody:
+    """POST /api/program/start with a JSON program body replaces atomically and validates strictly."""
+
+    def test_start_with_body_replaces_running_program_without_intermediate_stop_broadcast(self, test_app):
+        client, server, _ = test_app
+        broadcasts = []
+        orig_broadcast = server.manager.broadcast
+
+        async def capture(msg):
+            if isinstance(msg, dict) and msg.get("type") == "program":
+                broadcasts.append(dict(msg))
+            await orig_broadcast(msg)
+
+        server.manager.broadcast = capture
+        try:
+            r1 = client.post(
+                "/api/program/start",
+                json={
+                    "name": "Hamstring Stretch",
+                    "manual": False,
+                    "intervals": [
+                        {"name": "Warm-up", "duration": 600, "speed": 2.5, "incline": 1.0},
+                        {"name": "Hill", "duration": 600, "speed": 3.0, "incline": 2.5},
+                    ],
+                },
+            )
+            assert r1.status_code == 200
+            assert r1.json()["running"] is True
+            broadcasts.clear()
+
+            r2 = client.post(
+                "/api/program/start",
+                json={
+                    "name": "Hamstring Stretch",
+                    "manual": False,
+                    "intervals": [
+                        {"name": "Hold 2.5@14%", "duration": 2400, "speed": 2.5, "incline": 14.0},
+                    ],
+                },
+            )
+            assert r2.status_code == 200
+            data = r2.json()
+            assert data["running"] is True
+            assert len(data["program"]["intervals"]) == 1
+            assert data["program"]["intervals"][0]["incline"] == 14.0
+            assert len(broadcasts) >= 1, "Expected at least one program broadcast"
+            assert all(b.get("running") is True for b in broadcasts), f"Unexpected running=False broadcast: {broadcasts}"
+        finally:
+            server.manager.broadcast = orig_broadcast
+            client.post("/api/program/stop")
+
+    def test_start_with_body_rejects_nan_and_invalid_programs_with_400(self, test_app):
+        client, server, _ = test_app
+        try:
+            r_start = client.post(
+                "/api/program/start",
+                json={
+                    "name": "Running Base",
+                    "intervals": [{"name": "Walk", "duration": 300, "speed": 2.5, "incline": 2.0}],
+                },
+            )
+            assert r_start.status_code == 200
+
+            bad_payloads = [
+                {"name": "NaN Speed", "intervals": [{"name": "Bad", "duration": 60, "speed": "NaN", "incline": 1.0}]},
+                {"name": "Inf Incline", "intervals": [{"name": "Bad", "duration": 60, "speed": 3.0, "incline": "Infinity"}]},
+                {"name": "Overflow Incline", "intervals": [{"name": "Bad", "duration": 60, "speed": 3.0, "incline": 1e308}]},
+                {"name": "Empty", "intervals": []},
+                {"name": "Too Many", "intervals": [{"name": f"I{i}", "duration": 60, "speed": 3.0, "incline": 0.0} for i in range(25)]},
+                {"name": "Missing", "intervals": [{"name": "Bad", "speed": 3.0}]},
+            ]
+            for payload in bad_payloads:
+                resp = client.post("/api/program/start", json=payload)
+                assert resp.status_code == 400, f"Expected 400 for {payload['name']}, got {resp.status_code}"
+
+            # Running program must remain untouched after rejected bodies
+            assert server.sess.prog.running is True
+            assert server.sess.prog.program["name"] == "Running Base"
+        finally:
+            client.post("/api/program/stop")
+
+    @pytest.mark.asyncio
+    async def test_concurrent_stop_wins_during_replace_running(self):
+        import asyncio
+        from program_engine import ProgramState
+
+        ps = ProgramState()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_on_change(speed, incline):
+            if speed > 0:
+                entered.set()
+                await release.wait()
+
+        async def noop_update(state):
+            pass
+
+        ps.load({"name": "Init", "intervals": [{"name": "A", "duration": 300, "speed": 2.5, "incline": 1.0}]})
+        ps.running = True
+        replace_task = asyncio.create_task(
+            ps.replace_running(
+                {"name": "Next", "intervals": [{"name": "B", "duration": 300, "speed": 3.0, "incline": 5.0}]},
+                slow_on_change,
+                noop_update,
+            )
+        )
+        await entered.wait()
+        await ps.stop()
+        release.set()
+        await replace_task
+
+        assert ps.running is False
+        assert ps._task is None or ps._task.done()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_stop_wins_during_start_and_pause_and_overlapping_replace(self):
+        import asyncio
+        from program_engine import ProgramState
+
+        # (a) External STOP during start()'s internal stop await must prevent start() from resurrecting
+        ps = ProgramState()
+        entered_zero = asyncio.Event()
+        release_zero = asyncio.Event()
+        speeds = []
+
+        async def on_change_start_race(speed, incline):
+            speeds.append(speed)
+            if speed == 0 and not entered_zero.is_set():
+                entered_zero.set()
+                await release_zero.wait()
+
+        async def noop_update(state):
+            pass
+
+        ps.load({"name": "A", "intervals": [{"name": "A", "duration": 300, "speed": 3.0, "incline": 1.0}]})
+        ps.running = True
+        ps._on_change = on_change_start_race
+        ps._on_update = noop_update
+        t_start = asyncio.create_task(ps.start(on_change_start_race, noop_update))
+        await entered_zero.wait()
+        await ps.stop()
+        release_zero.set()
+        await t_start
+        assert ps.running is False
+        assert ps._task is None or ps._task.done()
+
+        # (b) toggle_pause() during replace_running() must NOT spawn a tick loop or unpause
+        ps2 = ProgramState()
+        entered2 = asyncio.Event()
+        release2 = asyncio.Event()
+
+        async def on_change_pause_race(speed, incline):
+            if speed > 0:
+                entered2.set()
+                await release2.wait()
+
+        ps2.load({"name": "P1", "intervals": [{"name": "A", "duration": 300, "speed": 2.5, "incline": 1.0}]})
+        ps2.running = True
+        t_rep = asyncio.create_task(
+            ps2.replace_running(
+                {"name": "P2", "intervals": [{"name": "B", "duration": 300, "speed": 3.5, "incline": 2.0}]},
+                on_change_pause_race,
+                noop_update,
+            )
+        )
+        await entered2.wait()
+        await ps2.toggle_pause()
+        release2.set()
+        await t_rep
+        assert ps2.paused is True
+        assert ps2._task is None or ps2._task.done()
+
+        # (c) Overlapping replace_running() must leave at most ONE live tick loop task
+        ps3 = ProgramState()
+        first_entered = asyncio.Event()
+        release_first = asyncio.Event()
+
+        async def on_change_overlap(speed, incline):
+            if speed == 3.0:
+                first_entered.set()
+                await release_first.wait()
+
+        ps3.load({"name": "O0", "intervals": [{"name": "A", "duration": 300, "speed": 2.5, "incline": 1.0}]})
+        ps3.running = True
+        t1 = asyncio.create_task(
+            ps3.replace_running(
+                {"name": "O1", "intervals": [{"name": "B", "duration": 300, "speed": 3.0, "incline": 1.0}]},
+                on_change_overlap,
+                noop_update,
+            )
+        )
+        await first_entered.wait()
+        t2 = asyncio.create_task(
+            ps3.replace_running(
+                {"name": "O2", "intervals": [{"name": "C", "duration": 300, "speed": 4.0, "incline": 2.0}]},
+                on_change_overlap,
+                noop_update,
+            )
+        )
+        await t2
+        second_task = ps3._task
+        release_first.set()
+        await t1
+        assert ps3._task is second_task
+        await ps3.stop()

@@ -86,7 +86,7 @@ class FunctionBridge(
                 return FunctionResult(name = name, response = TreadmillToolExecutor.STALE_STOP_REFUSAL)
             }
         }
-        if (preferDirect && directExecutor != null) {
+        if ((preferDirect || name == "modify_workout") && directExecutor != null) {
             return executeDirect(name, args, directExecutor, startStopGen)
         }
         return when (val remote = executeRemote(name, args, context, startStopGen)) {

@@ -6,11 +6,13 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.GeminiDirectClient
 import com.precor.treadmill.data.remote.SpeculativeWorkoutCache
 import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
+import com.precor.treadmill.data.remote.WorkoutSessionNotes
 import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.data.remote.models.ExtractIntentRequest
 import com.precor.treadmill.data.remote.models.ProgramMessage
@@ -62,6 +64,7 @@ data class LiveWorkoutContext(
     val beltMoving: Boolean = false,
     val programPaused: Boolean = false,
     val programRunning: Boolean = false,
+    val hasUpcomingStructuredStages: Boolean = false,
     val speedMph: Double = 0.0,
     val inclinePct: Double = 0.0,
     val remainingSeconds: Double = 0.0,
@@ -78,6 +81,8 @@ class VoiceViewModel(
     private val stopFence: StopFence = StopFence(),
     private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val scopeOverride: CoroutineScope? = null,
+    private val timelineState: ActiveRunTimelineState = ActiveRunTimelineState(),
+    private val workoutSessionNotes: WorkoutSessionNotes = WorkoutSessionNotes(),
 ) : ViewModel() {
 
     private val vmScope: CoroutineScope
@@ -123,6 +128,10 @@ class VoiceViewModel(
             isProgramRunningUnpaused = { val c = _liveWorkoutContext.value; c.programRunning && !c.programPaused },
             isProgramPausedAtRest = ::isLiveProgramPausedAtRest,
             liveProgramProvider = { latestProgramMessage },
+            timelineState = timelineState,
+            workoutSessionNotes = workoutSessionNotes,
+            liveSpeedInclineProvider = { val c = _liveWorkoutContext.value; c.speedMph to c.inclinePct },
+            onProgramModified = { projected -> latestProgramMessage = projected },
         )
     }
 
@@ -210,6 +219,7 @@ class VoiceViewModel(
         override fun onCloseMicRequested() = delegate.onCloseMicRequested()
         override fun onUserSpeechStart() = delegate.onUserSpeechStart()
         override fun onUserSpeechEnd() = delegate.onUserSpeechEnd()
+        override fun onUserTranscription(transcript: String) = delegate.onUserTranscription(transcript)
         override fun onTurnCompleteWithoutSpeech() = delegate.onTurnCompleteWithoutSpeech()
     }
 
@@ -225,6 +235,7 @@ class VoiceViewModel(
         object CloseMicRequested : BufferedPrewarmEvent
         object UserSpeechStart : BufferedPrewarmEvent
         object UserSpeechEnd : BufferedPrewarmEvent
+        data class UserTranscription(val transcript: String) : BufferedPrewarmEvent
         object TurnCompleteWithoutSpeech : BufferedPrewarmEvent
         data class TextFallback(
             val text: String,
@@ -429,11 +440,17 @@ class VoiceViewModel(
         } else {
             0.0
         }
+        val activeProg = program?.program?.takeIf { it.intervals.isNotEmpty() }
+        val hasUpcomingStructuredStages = programRunning &&
+            activeProg != null &&
+            activeProg.manual != true &&
+            program.currentInterval in 0 until (activeProg.intervals.size - 1)
         _liveWorkoutContext.value = LiveWorkoutContext(
             workoutActive = !programPaused && (speedMph > 0.05 || programRunning),
             beltMoving = speedMph > 0.05 || physicalSpeedMph > 0.05,
             programPaused = programPaused,
             programRunning = programRunning,
+            hasUpcomingStructuredStages = hasUpcomingStructuredStages,
             speedMph = speedMph,
             inclinePct = incline,
             remainingSeconds = remainingSec,
@@ -447,7 +464,6 @@ class VoiceViewModel(
         parts.add("Speed: $speedMph mph")
         parts.add("Incline: $incline%")
         parts.add("Mode: ${if (status.emulate) "emulate" else "proxy"}")
-        val activeProg = program?.program?.takeIf { it.intervals.isNotEmpty() }
         if (programRunning) {
             parts.add("Program: \"${program?.program?.name ?: "unnamed"}\" running")
             program?.program?.let { prog ->
@@ -488,6 +504,10 @@ class VoiceViewModel(
         }
         if (heartRate > 0) {
             parts.add("Heart rate: $heartRate bpm")
+        }
+        val notesBlock = workoutSessionNotes.formattedContextBlock()
+        if (notesBlock.isNotBlank()) {
+            parts.add(notesBlock)
         }
         val weightLine = if (userWeightLbs != null && userWeightLbs > 0.0) {
             if (vestWeightLbs > 0.0) {
@@ -789,6 +809,7 @@ class VoiceViewModel(
                     BufferedPrewarmEvent.CloseMicRequested -> liveCallbacks.onCloseMicRequested()
                     BufferedPrewarmEvent.UserSpeechStart -> liveCallbacks.onUserSpeechStart()
                     BufferedPrewarmEvent.UserSpeechEnd -> liveCallbacks.onUserSpeechEnd()
+                    is BufferedPrewarmEvent.UserTranscription -> liveCallbacks.onUserTranscription(event.transcript)
                     BufferedPrewarmEvent.TurnCompleteWithoutSpeech -> liveCallbacks.onTurnCompleteWithoutSpeech()
                     is BufferedPrewarmEvent.TextFallback -> {
                         if (!stopFence.isStale(event.receivedStopEpoch)) {
@@ -941,6 +962,8 @@ class VoiceViewModel(
 
                     override fun onUserSpeechEnd() =
                         routePrewarmCallback(slotRef, BufferedPrewarmEvent.UserSpeechEnd) { it.onUserSpeechEnd() }
+                    override fun onUserTranscription(transcript: String) =
+                        routePrewarmCallback(slotRef, BufferedPrewarmEvent.UserTranscription(transcript)) { it.onUserTranscription(transcript) }
 
                     override fun onTurnCompleteWithoutSpeech() =
                         routePrewarmCallback(slotRef, BufferedPrewarmEvent.TurnCompleteWithoutSpeech) { it.onTurnCompleteWithoutSpeech() }
@@ -1140,6 +1163,10 @@ class VoiceViewModel(
             isProgramPausedAtRest = ::isLiveProgramPausedAtRest,
             liveProgramProvider = { latestProgramMessage },
             clockMs = clockMs,
+            timelineState = timelineState,
+            workoutSessionNotes = workoutSessionNotes,
+            liveSpeedInclineProvider = { val c = _liveWorkoutContext.value; c.speedMph to c.inclinePct },
+            onProgramModified = { projected -> latestProgramMessage = projected },
         )
     }
 
@@ -1681,6 +1708,10 @@ class VoiceViewModel(
             if (emitProcessing && gate.isActive(generation) && userActivated) {
                 _voiceState.value = VoiceState.PROCESSING
             }
+        }
+
+        override fun onUserTranscription(transcript: String) {
+            workoutSessionNotes.recordUserNote(transcript)
         }
 
         override fun onTurnCompleteWithoutSpeech() {
@@ -2256,6 +2287,9 @@ class VoiceViewModel(
     }
 
     fun activateAfterWakeWord(drainPreRollBase64: () -> List<String> = { emptyList() }, initialStopGeneration: Long? = null, escalatedText: String? = null, vadEndMs: Long = 0L, midUtterance: Boolean = false) {
+        if (!escalatedText.isNullOrBlank()) {
+            workoutSessionNotes.recordUserNote(escalatedText)
+        }
         if (!voiceInputEnabled) return
         val rawCleanText = if (midUtterance) null else escalatedText?.trim()?.takeIf { it.isNotEmpty() }
         if (!gate.isActive(activeSessionGeneration)) {

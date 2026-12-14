@@ -34,6 +34,8 @@ import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.voice.system1.LocalVoiceFeedback
 import com.precor.treadmill.voice.system1.System1Decision
 import com.precor.treadmill.voice.system1.System1Intent
+import com.precor.treadmill.voice.system1.System1ParsedSlot
+import com.precor.treadmill.voice.system1.System1SlotParser
 import com.precor.treadmill.voice.system1.System1UtteranceEngine
 import com.precor.treadmill.voice.system1.System1VoicePipeline
 import kotlinx.coroutines.CoroutineStart
@@ -943,6 +945,36 @@ class MainActivity : ComponentActivity() {
                     }
                     when (val decision = result.decision) {
                         is System1Decision.ExecuteLocal -> {
+                            val liveCtx = voiceViewModel.liveWorkoutContext.value
+                            val shouldEscalateOverrideFor2B = result.postWakeWord &&
+                                liveCtx.hasUpcomingStructuredStages &&
+                                when (decision.intent) {
+                                    System1Intent.SET_SPEED -> {
+                                        val target = (decision.slot as? System1ParsedSlot.Speed)?.mph
+                                        target != null && target > 0.0
+                                    }
+                                    System1Intent.SPEED_UP, System1Intent.SPEED_DOWN -> {
+                                        val delta = (decision.slot as? System1ParsedSlot.SpeedDelta)?.deltaMph
+                                        val target = delta?.let { liveCtx.speedMph + it }
+                                        target != null && target > 0.05 && target <= System1SlotParser.MAX_SPEED_MPH + 1e-6
+                                    }
+                                    System1Intent.SET_INCLINE -> true
+                                    System1Intent.INCLINE_UP, System1Intent.INCLINE_DOWN -> {
+                                        val delta = (decision.slot as? System1ParsedSlot.InclineDelta)?.deltaPercent
+                                        delta != null && (liveCtx.inclinePct + delta) in
+                                            (System1SlotParser.MIN_INCLINE_PCT - 1e-6)..(System1SlotParser.MAX_INCLINE_PCT + 1e-6)
+                                    }
+                                    else -> false
+                                }
+                            if (shouldEscalateOverrideFor2B) {
+                                escalateSystem1ResultToLive(
+                                    result = result,
+                                    reason = "structured_override_clarify_live",
+                                    detector = detector,
+                                    sys1 = sys1,
+                                )
+                                return@collect
+                            }
                             val preemptActiveLive = inActiveLiveFast || (!result.postWakeWord && isSafetyStopOrPause && hasActiveLiveSession)
                             Log.i(
                                 TAG,

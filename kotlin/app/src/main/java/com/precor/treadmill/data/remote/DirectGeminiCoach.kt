@@ -26,6 +26,7 @@ class DirectGeminiCoach(
     private val smartassProvider: suspend () -> Boolean,
     private val stateContextProvider: () -> String,
     private val stopGenerationProvider: () -> Long = { 0L },
+    private val workoutSessionNotes: WorkoutSessionNotes? = null,
 ) {
     companion object {
         private const val MAX_HISTORY_TURNS = 10
@@ -40,13 +41,15 @@ class DirectGeminiCoach(
             - set_speed(mph): change belt speed (0-12 mph; 0 stops belt)
             - set_incline(incline): change incline (0-15% in 0.5 steps)
             - generate_workout(description): design and load an interval workout without starting it
-            - start_workout(description?): start the loaded workout (or generate & start if description is given)
+            - start_workout(description?): start the loaded workout (or generate & start a new workout from 0:00 if description is given)
+            - modify_workout(steady?, remaining_minutes?, mph?, incline?, description?): modify the currently running workout from right now onward without stopping the belt or losing completed progress
             - stop_treadmill(reset?): stop belt immediately (pauses a running workout so user can resume unless reset=true to cancel/reset/end it)
             - pause_program() / resume_program(): pause or resume active program
-            - skip_interval() / extend_interval(seconds): skip or adjust current interval
+            - skip_interval() / extend_interval(seconds): skip or adjust current interval only
             - load_workout(id, start): load a saved or recent workout by id or name
             - get_workout(): read-only inspection of the full loaded/running workout (total duration, distance, climb, top speed, max incline, and interval schedule)
             - close_mic(): end an active voice session and close the microphone
+            If a workout is running and the user asks to change the workout duration ambiguously (e.g. "make it 40 minutes" without saying steady vs intervals), ask before modifying. When set_speed/set_incline notes an upcoming stage change, ask whether to hold for the rest of the workout or just this block.
             Always confirm briefly what you did.
         """.trimIndent()
 
@@ -57,6 +60,20 @@ class DirectGeminiCoach(
                     add(toolDecl("set_incline", "Set treadmill incline grade in percent (0-15)", mapOf("incline" to ("NUMBER" to "Incline percent (0-15)")), listOf("incline")))
                     add(toolDecl("generate_workout", "Create and load an interval program without starting it", mapOf("description" to ("STRING" to "Workout description")), listOf("description")))
                     add(toolDecl("start_workout", "Start the loaded workout, or generate and start if description is provided", mapOf("description" to ("STRING" to "Optional workout description")), emptyList()))
+                    add(
+                        toolDecl(
+                            "modify_workout",
+                            "Modify the currently running workout from right now onward without stopping the belt or losing completed progress",
+                            mapOf(
+                                "steady" to ("BOOLEAN" to "True to hold a constant speed and incline from now onward"),
+                                "remaining_minutes" to ("NUMBER" to "Optional new remaining duration in minutes from now onward"),
+                                "mph" to ("NUMBER" to "Optional steady speed in mph (0.5-12)"),
+                                "incline" to ("NUMBER" to "Optional steady incline percent (0-15)"),
+                                "description" to ("STRING" to "Optional description for reshaping remaining multi-stage intervals"),
+                            ),
+                            emptyList(),
+                        ),
+                    )
                     add(
                         toolDecl(
                             "stop_treadmill",
@@ -119,6 +136,7 @@ class DirectGeminiCoach(
     fun clearHistory() = synchronized(historyLock) { history.clear() }
 
     suspend fun send(message: String): CoachOutcome {
+        workoutSessionNotes?.recordUserNote(message)
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isEmpty() || !isValidApiKeyFormat(apiKey) || apiKey.startsWith("auth_tokens/")) {
             return CoachOutcome.Unconfigured(UNCONFIGURED_TEXT)

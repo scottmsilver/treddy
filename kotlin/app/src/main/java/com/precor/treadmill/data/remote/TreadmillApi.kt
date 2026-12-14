@@ -64,6 +64,9 @@ interface TreadmillApi {
     @POST("/api/program/start")
     suspend fun startProgram(): ProgramMessage
 
+    @POST("$MOTION_LANE/api/program/start")
+    suspend fun startProgramWithBody(@Body program: Program): ProgramMessage
+
     @POST("/api/program/quick-start")
     suspend fun quickStart(@Body request: QuickStartRequest): GenericOkResponse
 

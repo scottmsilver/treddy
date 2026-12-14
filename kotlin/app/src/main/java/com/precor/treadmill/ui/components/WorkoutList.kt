@@ -47,9 +47,11 @@ fun WorkoutList(
         }
     }
 
+    val timelineState: com.precor.treadmill.data.remote.ActiveRunTimelineState = org.koin.compose.koinInject()
     val handleLoad: (String) -> Unit = { id ->
         scope.launch {
             runCatching {
+                timelineState.clear()
                 val res = api.loadWorkout(id)
                 if (res.ok) onAfterLoad()
             }.onFailure {

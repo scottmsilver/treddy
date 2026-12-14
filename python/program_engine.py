@@ -189,16 +189,28 @@ def read_api_key():
 def validate_interval(iv, index=None):
     """Clamp speed/incline/duration to safe ranges and ensure required fields."""
     label = f"Interval {index}" if index is not None else "Interval"
+    if not isinstance(iv, dict):
+        raise ValueError(f"{label} must be an object")
     for field in ("duration", "speed", "incline"):
         if field not in iv:
             raise ValueError(f"{label} missing '{field}'")
+        if isinstance(iv[field], bool):
+            raise ValueError(f"{label} field '{field}' must be numeric")
     try:
-        iv["speed"] = round(max(MIN_SPEED, min(MAX_SPEED, float(iv["speed"]))), 1)
-        iv["incline"] = max(0, min(MAX_INCLINE, round(float(iv["incline"]) * 2) / 2))
-        iv["duration"] = max(MIN_DURATION, int(iv["duration"]))
-    except (TypeError, ValueError) as e:
+        raw_speed = float(iv["speed"])
+        raw_incline = float(iv["incline"])
+        raw_duration = float(iv["duration"])
+    except (TypeError, ValueError, OverflowError) as e:
         raise ValueError(f"{label} has non-numeric value: {e}") from e
-    if "name" not in iv:
+    if not (math.isfinite(raw_speed) and math.isfinite(raw_incline) and math.isfinite(raw_duration)):
+        raise ValueError(f"{label} has non-finite numeric value")
+    try:
+        iv["speed"] = round(max(MIN_SPEED, min(MAX_SPEED, raw_speed)), 1)
+        iv["incline"] = max(0, min(MAX_INCLINE, round(raw_incline * 2) / 2))
+        iv["duration"] = max(MIN_DURATION, int(raw_duration))
+    except (TypeError, ValueError, OverflowError) as e:
+        raise ValueError(f"{label} numeric value out of range: {e}") from e
+    if "name" not in iv or not isinstance(iv["name"], str) or not iv["name"].strip():
         iv["name"] = f"Interval {index + 1}" if index is not None else "Added"
     return iv
 
@@ -220,6 +232,7 @@ class ProgramState:
         self._encouragement_milestones = set()
         self._last_encouragement_interval = -3
         self._pending_encouragement = None
+        self._stop_epoch = 0
         # Wall-clock timing fields
         self._clock = time.monotonic  # replaceable for testing
         self._loop_start = 0.0
@@ -266,6 +279,7 @@ class ProgramState:
         self._pending_encouragement = None
 
     def load(self, program):
+        self._stop_epoch += 1
         self._cancel_task()
         self.program = program
         self.running = False
@@ -283,8 +297,10 @@ class ProgramState:
         self._interval_start_elapsed = 0
 
     async def start(self, on_change, on_update, *, resume_interval=0, resume_elapsed=0):
-        await self.stop()
-        if not self.program:
+        self._stop_epoch += 1
+        epoch = self._stop_epoch
+        await self._stop_internal(bump_epoch=False)
+        if self._stop_epoch != epoch or not self.program:
             return
         self._on_change = on_change
         self._on_update = on_update
@@ -305,10 +321,48 @@ class ProgramState:
         iv = self.current_iv
         if iv and self._on_change:
             await self._on_change(iv["speed"], iv["incline"])
+        if self._stop_epoch != epoch or self.paused:
+            return
         await self._broadcast()
+        if self._stop_epoch != epoch or self.paused:
+            return
         self._task = asyncio.create_task(self._tick_loop())
 
-    async def stop(self):
+    async def replace_running(self, program, on_change, on_update):
+        """Atomically replace a running program without stopping the belt or broadcasting running=False."""
+        self._stop_epoch += 1
+        epoch = self._stop_epoch
+        self._cancel_task()
+        self.program = program
+        self._on_change = on_change
+        self._on_update = on_update
+        self.running = True
+        self.paused = False
+        self.completed = False
+        self.current_interval = 0
+        self.interval_elapsed = 0
+        self.total_elapsed = 0
+        self._encouragement_milestones = set()
+        self._last_encouragement_interval = -3
+        self._pending_encouragement = None
+        self._loop_start = self._clock()
+        self._pause_accumulated = 0.0
+        self._pause_start = 0.0
+        self._interval_start_elapsed = 0
+        self._mark_passed_milestones()
+        iv = self.current_iv
+        if iv and self._on_change:
+            await self._on_change(iv["speed"], iv["incline"])
+        if self._stop_epoch != epoch or self.paused:
+            return
+        await self._broadcast()
+        if self._stop_epoch != epoch or self.paused:
+            return
+        self._task = asyncio.create_task(self._tick_loop())
+
+    async def _stop_internal(self, *, bump_epoch=True):
+        if bump_epoch:
+            self._stop_epoch += 1
         self._cancel_task()
         was_running = self.running
         self.running = False
@@ -317,8 +371,12 @@ class ProgramState:
             await self._on_change(0, 0)
         await self._broadcast()
 
+    async def stop(self):
+        await self._stop_internal(bump_epoch=True)
+
     async def reset(self):
         """Full reset: stop, clear program and completed state."""
+        self._stop_epoch += 1
         self._cancel_task()
         was_running = self.running
         self.program = None
@@ -341,7 +399,8 @@ class ProgramState:
 
     async def toggle_pause(self):
         if not self.paused:
-            # Pausing: record when pause started
+            # Pausing: invalidate any in-flight start/replace and record pause start
+            self._stop_epoch += 1
             self.paused = True
             self._pause_start = self._clock()
         else:

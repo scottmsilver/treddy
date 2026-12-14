@@ -2,6 +2,7 @@ package com.precor.treadmill.data.remote
 
 import com.precor.treadmill.data.remote.models.ExtendRequest
 import com.precor.treadmill.data.remote.models.InclineRequest
+import com.precor.treadmill.data.remote.models.Interval
 import com.precor.treadmill.data.remote.models.Program
 import com.precor.treadmill.data.remote.models.ProgramMessage
 import com.precor.treadmill.data.remote.models.SpeedRequest
@@ -174,6 +175,10 @@ class TreadmillToolExecutor(
     /** Live `/ws` program supplier for instant read-only `get_workout` inspection (falls back to `api.getProgram()`). */
     private val liveProgramProvider: (() -> ProgramMessage?)? = null,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val timelineState: ActiveRunTimelineState? = null,
+    private val workoutSessionNotes: WorkoutSessionNotes? = null,
+    private val liveSpeedInclineProvider: (() -> Pair<Double, Double>)? = null,
+    private val onProgramModified: ((ProgramMessage) -> Unit)? = null,
 ) {
     companion object {
         const val STALE_STOP_REFUSAL = "Refused: treadmill was stopped while the request was in flight."
@@ -210,6 +215,7 @@ class TreadmillToolExecutor(
                 "extend_interval" -> handleExtend(args)
                 "generate_workout" -> handleGenerateWorkout(args, isStale)
                 "start_workout" -> handleStartWorkout(args, isStale)
+                "modify_workout" -> handleModifyWorkout(args, isStale)
                 "load_workout" -> handleLoadWorkout(args, isStale)
                 "add_time" -> ToolExecutionResult(
                     "Adding extra intervals is not supported directly on this treadmill; use extend_interval instead",
@@ -241,7 +247,12 @@ class TreadmillToolExecutor(
         }
         val rounded = (raw * 10.0).roundToInt() / 10.0
         api.setSpeed(SpeedRequest(rounded))
-        return ToolExecutionResult("Speed set to $rounded mph", succeeded = true)
+        val hint = if (rounded > 0.0) upcomingStageOverrideHint() else null
+        return if (hint != null) {
+            ToolExecutionResult("Speed set to $rounded mph $hint", succeeded = true)
+        } else {
+            ToolExecutionResult("Speed set to $rounded mph", succeeded = true)
+        }
     }
 
     private suspend fun handleSetIncline(args: Map<String, JsonElement>): ToolExecutionResult {
@@ -253,7 +264,24 @@ class TreadmillToolExecutor(
         // Safety: enforce 0..15% in 0.5% steps (mirrors server.py / TreadmillViewModel).
         val snapped = (raw * 2.0).roundToInt() / 2.0
         api.setIncline(InclineRequest(snapped))
-        return ToolExecutionResult("Incline set to $snapped%", succeeded = true)
+        val hint = upcomingStageOverrideHint()
+        return if (hint != null) {
+            ToolExecutionResult("Incline set to $snapped% $hint", succeeded = true)
+        } else {
+            ToolExecutionResult("Incline set to $snapped%", succeeded = true)
+        }
+    }
+
+    private fun upcomingStageOverrideHint(): String? {
+        val raw = liveProgramProvider?.invoke() ?: return null
+        val state = timelineState?.project(raw, clockMs()) ?: raw
+        val prog = state.program ?: return null
+        if (!state.running || prog.manual == true) return null
+        val nextIv = prog.intervals.getOrNull(state.currentInterval + 1) ?: return null
+        return "for current block (next stage \"${nextIv.name}\" will change to " +
+            "${"%.1f".format(nextIv.speed)} mph @ ${"%.1f".format(nextIv.incline)}%). " +
+            "Briefly confirm and ask if they want to hold this for the rest of the workout or just this block; " +
+            "if they say hold or rest of workout, call modify_workout(steady=true)."
     }
 
     private suspend fun handleStop(args: Map<String, JsonElement>): ToolExecutionResult {
@@ -283,6 +311,7 @@ class TreadmillToolExecutor(
             // Fail-safe guarantee: if reset=true, state unknown/not running-unpaused, or pauseProgram()
             // threw / did not confirm paused=true (including concurrent pause toggle races),
             // IMMEDIATELY call api.stopProgram() on STOP_LANE so belt stops to 0.0 mph.
+            timelineState?.clear()
             api.stopProgram()
             ToolExecutionResult("Treadmill stopped", succeeded = true)
         }
@@ -358,6 +387,8 @@ class TreadmillToolExecutor(
     ): Program? {
         if (isStale()) return null
         val t0 = clockMs()
+        // Always run deterministic steady-state parsing on the RAW description first so
+        // historical words in WorkoutSessionNotes never trip COMPLEX_KEYWORDS.
         SteadyStateWorkoutParser.tryBuild(description)?.let { localProgram ->
             val elapsed = (clockMs() - t0).coerceAtLeast(0L)
             onWorkoutGenerated("local", elapsed)
@@ -370,7 +401,13 @@ class TreadmillToolExecutor(
         // Never start a second cold REST call if Stop tripped while awaiting speculative cache.
         if (isStale()) return null
         val generator = workoutGenerator ?: return null
-        val program = generator(description)
+        val notesBlock = workoutSessionNotes?.formattedContextBlock().orEmpty()
+        val prompt = if (notesBlock.isNotBlank()) {
+            "$description\n\n$notesBlock"
+        } else {
+            description
+        }
+        val program = generator(prompt)
         val elapsed = (clockMs() - t0).coerceAtLeast(0L)
         onWorkoutGenerated("cold_rest", elapsed)
         return program
@@ -395,18 +432,19 @@ class TreadmillToolExecutor(
                 live
             }
         }
-        val program = state.program
+        val projectedState = timelineState?.project(state, clockMs()) ?: state
+        val program = projectedState.program
         if (program == null || program.intervals.isEmpty()) {
             return ToolExecutionResult("No workout program is currently running or loaded.", succeeded = true)
         }
         return ToolExecutionResult(
             formatProgramOverview(
                 program = program,
-                running = state.running,
-                paused = state.paused,
-                currentInterval = state.currentInterval,
-                intervalElapsed = state.intervalElapsed,
-                totalElapsed = state.totalElapsed,
+                running = projectedState.running,
+                paused = projectedState.paused,
+                currentInterval = projectedState.currentInterval,
+                intervalElapsed = projectedState.intervalElapsed,
+                totalElapsed = projectedState.totalElapsed,
             ),
             succeeded = true,
         )
@@ -418,10 +456,12 @@ class TreadmillToolExecutor(
     ): ToolExecutionResult {
         val description = args["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (description.isEmpty()) return ToolExecutionResult("Missing workout description", succeeded = false)
+        workoutSessionNotes?.recordUserNote(description)
 
         val program = resolveWorkoutProgram(description, isStale)
         if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
         if (program == null) return ToolExecutionResult("Workout generator is not configured", succeeded = false)
+        timelineState?.clear()
         api.loadProgram(program)
         val overview = formatProgramOverview(program)
         return ToolExecutionResult(
@@ -436,9 +476,11 @@ class TreadmillToolExecutor(
     ): ToolExecutionResult {
         val description = args["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (description.isNotEmpty()) {
+            workoutSessionNotes?.recordUserNote(description)
             val program = resolveWorkoutProgram(description, isStale)
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
             if (program == null) return ToolExecutionResult("Workout generator is not configured", succeeded = false)
+            timelineState?.clear()
             api.loadProgram(program)
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
             val state = api.startProgram()
@@ -481,6 +523,228 @@ class TreadmillToolExecutor(
         }
         val progName = state.program?.name?.ifBlank { null } ?: "loaded workout"
         return ToolExecutionResult("Started '$progName'", succeeded = true)
+    }
+
+    private suspend fun handleModifyWorkout(
+        args: Map<String, JsonElement>,
+        isStale: () -> Boolean,
+    ): ToolExecutionResult {
+        val steadyArg = args["steady"]?.let { el ->
+            el is JsonPrimitive && !el.isString && el.booleanOrNull == true
+        } == true
+        val remainingMinutes = args["remaining_minutes"]?.jsonPrimitive?.doubleOrNull
+        if (remainingMinutes != null && (remainingMinutes.isNaN() || remainingMinutes.isInfinite() || remainingMinutes < 0.2 || remainingMinutes > 240.0)) {
+            return ToolExecutionResult("Remaining duration out of range (1-240 minutes)", succeeded = false)
+        }
+        val mphArg = args["mph"]?.jsonPrimitive?.doubleOrNull
+        if (mphArg != null && (mphArg.isNaN() || mphArg.isInfinite() || mphArg < 0.5 || mphArg > 12.0)) {
+            return ToolExecutionResult("Speed out of safe range (0.5-12.0 mph)", succeeded = false)
+        }
+        val inclineArg = args["incline"]?.jsonPrimitive?.doubleOrNull
+        if (inclineArg != null && (inclineArg.isNaN() || inclineArg.isInfinite() || inclineArg < 0.0 || inclineArg > 15.0)) {
+            return ToolExecutionResult("Incline out of safe range (0.0-15.0%)", succeeded = false)
+        }
+        val description = args["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (description.isNotEmpty()) {
+            workoutSessionNotes?.recordUserNote(description)
+        }
+
+        val rawCurrent = liveProgramProvider?.invoke() ?: runCatching { api.getProgram() }.getOrNull()
+        val current = rawCurrent?.let { timelineState?.project(it, clockMs()) ?: it }
+        val activeProg = current?.program?.takeIf { it.intervals.isNotEmpty() }
+
+        // Safety (P0): never start a stopped or paused belt from modify_workout.
+        if (current == null || activeProg == null || !current.running) {
+            return ToolExecutionResult(
+                "No workout is currently running — use start_workout to start a new workout.",
+                succeeded = false,
+            )
+        }
+        if (current.paused) {
+            return ToolExecutionResult(
+                "Workout is currently paused — resume first before modifying, or ask to start a new workout.",
+                succeeded = false,
+            )
+        }
+
+        val initialSplit = ActiveRunTimelineState.splitAtNow(current)
+        val curIv = activeProg.intervals[current.currentInterval.coerceIn(0, activeProg.intervals.lastIndex)]
+        val (liveMph, liveInc) = liveSpeedInclineProvider?.invoke() ?: (curIv.speed to curIv.incline)
+        val parsedSteady = description.takeIf { it.isNotEmpty() }?.let { SteadyStateWorkoutParser.tryBuild(it) }
+        val isSteadyModify = steadyArg || description.isEmpty() || parsedSteady != null
+
+        val targetRemainingSec = remainingMinutes?.let { (it * 60.0).roundToInt().coerceAtLeast(ActiveRunTimelineState.MIN_FUTURE_INTERVAL_SEC) }
+            ?: parsedSteady?.intervals?.sumOf { it.duration }?.roundToInt()?.coerceAtLeast(ActiveRunTimelineState.MIN_FUTURE_INTERVAL_SEC)
+            ?: initialSplit.remainingProgramSec
+
+        val revision = timelineState?.beginMutation() ?: 0L
+
+        val futureIntervals: List<Interval> = if (isSteadyModify) {
+            val baseMph = mphArg
+                ?: parsedSteady?.intervals?.firstOrNull()?.speed
+                ?: liveMph.takeIf { it >= 0.5 }
+                ?: curIv.speed.coerceAtLeast(0.5)
+            val baseInc = inclineArg
+                ?: parsedSteady?.intervals?.firstOrNull()?.incline
+                ?: liveInc.coerceIn(0.0, 15.0)
+            val roundedMph = (baseMph.coerceIn(0.5, 12.0) * 10.0).roundToInt() / 10.0
+            val snappedInc = (baseInc.coerceIn(0.0, 15.0) * 2.0).roundToInt() / 2.0
+            listOf(
+                Interval(
+                    name = ActiveRunTimelineState.holdIntervalName(roundedMph, snappedInc),
+                    duration = targetRemainingSec.toDouble(),
+                    speed = roundedMph,
+                    incline = snappedInc,
+                ),
+            )
+        } else {
+            val generator = workoutGenerator
+                ?: return ToolExecutionResult("Workout generator is not configured", succeeded = false)
+            val remMin = (targetRemainingSec / 60.0).roundToInt().coerceAtLeast(1)
+            val notesBlock = workoutSessionNotes?.formattedContextBlock().orEmpty()
+            val prompt = buildString {
+                append("Modify the REMAINING $remMin minutes ($targetRemainingSec seconds) of an in-progress workout. ")
+                append("User is currently at ${"%.1f".format(liveMph)} mph and ${"%.1f".format(liveInc)}% incline (already warmed up — do NOT add a slow warm-up unless requested). ")
+                append("Modification request: $description")
+                if (notesBlock.isNotBlank()) {
+                    append("\n\n")
+                    append(notesBlock)
+                }
+            }
+            val generated = generator(prompt)
+            if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
+            normalizeFutureIntervals(generated.intervals, targetRemainingSec, avoidFirstName = activeProg.intervals.firstOrNull()?.name)
+        }
+
+        if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
+        if (timelineState != null && timelineState.currentRevision() != revision) {
+            return ToolExecutionResult("Workout was updated by a newer change; skipping stale modification.", succeeded = false)
+        }
+
+        // Re-split right before sending so elapsed time during LLM generation is reflected accurately.
+        val freshCurrent = (liveProgramProvider?.invoke() ?: current).let { timelineState?.project(it, clockMs()) ?: it }
+        if (!freshCurrent.running || freshCurrent.paused) {
+            return ToolExecutionResult("Workout is no longer running — modification cancelled.", succeeded = false)
+        }
+        val finalSplit = ActiveRunTimelineState.splitAtNow(freshCurrent)
+        val progName = activeProg.name.trim().ifEmpty { "Workout" }.take(40)
+        // Preserve manual=true on Quick Start / manual runs so Esp32Tap keeps LeaseKind::AppDeadman.
+        val preserveManual = activeProg.manual == true
+        val futureProgram = fitWithinBoardJsonBudget(
+            Program(
+                name = progName,
+                manual = preserveManual,
+                intervals = futureIntervals,
+            ),
+        )
+
+        val prevSnapshot = timelineState?.snapshot()
+        val optimistic = timelineState?.installSplice(
+            prefix = finalSplit.walkedPrefix,
+            futureProgram = futureProgram,
+            nowMs = clockMs(),
+            paused = false,
+        )
+        val boardState = try {
+            replaceRunningProgramAtomically(api, futureProgram, isStale)
+        } catch (e: CancellationException) {
+            if (prevSnapshot != null) timelineState.rollbackIfRevision(revision, prevSnapshot)
+            throw e
+        } catch (e: Exception) {
+            if (prevSnapshot != null) timelineState.rollbackIfRevision(revision, prevSnapshot)
+            throw e
+        }
+        if (boardState == null ||
+            !boardState.running ||
+            isStale() ||
+            (timelineState != null && timelineState.currentRevision() != revision)
+        ) {
+            if (prevSnapshot != null) timelineState.rollbackIfRevision(revision, prevSnapshot)
+            val msg = when {
+                isStale() -> STALE_STOP_REFUSAL
+                timelineState != null && timelineState.currentRevision() != revision ->
+                    "Workout was updated by a newer change; skipping stale modification."
+                else -> "Failed to modify workout: ${boardState?.error?.takeIf { it.isNotBlank() } ?: "treadmill refused update"}"
+            }
+            return ToolExecutionResult(msg, succeeded = false)
+        }
+        timelineState?.clearBackup()
+        val projected = timelineState?.project(boardState, clockMs()) ?: optimistic ?: boardState
+        timelineState?.notifyProgramModified(projected)
+        onProgramModified?.invoke(projected)
+        onWorkoutStarted()
+        val finalProg = projected.program?.takeIf { it.intervals.isNotEmpty() } ?: futureProgram
+        val overview = formatProgramOverview(
+            program = finalProg,
+            running = projected.running,
+            paused = projected.paused,
+            currentInterval = projected.currentInterval,
+            intervalElapsed = projected.intervalElapsed,
+            totalElapsed = projected.totalElapsed,
+        )
+        return ToolExecutionResult("Modified workout from current position: $overview", succeeded = true)
+    }
+
+    private fun normalizeFutureIntervals(
+        raw: List<Interval>,
+        targetTotalSec: Int,
+        avoidFirstName: String?,
+    ): List<Interval> {
+        val maxStagesForDuration = (targetTotalSec / ActiveRunTimelineState.MIN_FUTURE_INTERVAL_SEC)
+            .coerceIn(1, ActiveRunTimelineState.MAX_BOARD_INTERVALS)
+        val bounded = raw.take(maxStagesForDuration).ifEmpty {
+            return listOf(
+                Interval(
+                    name = "Modified",
+                    duration = targetTotalSec.toDouble(),
+                    speed = 3.0,
+                    incline = 0.0,
+                ),
+            )
+        }
+        val rawSum = bounded.sumOf { it.duration.coerceAtLeast(10.0) }.coerceAtLeast(10.0)
+        val scale = targetTotalSec.toDouble() / rawSum
+        val scaled = bounded.mapIndexed { idx, iv ->
+            val dur = (iv.duration.coerceAtLeast(10.0) * scale).roundToInt()
+                .coerceAtLeast(ActiveRunTimelineState.MIN_FUTURE_INTERVAL_SEC)
+            var name = iv.name.trim().ifEmpty { "Stage ${idx + 1}" }.take(16)
+            if (idx == 0 && !avoidFirstName.isNullOrBlank() && name == avoidFirstName) {
+                name = "Mod $name".take(16)
+            }
+            Interval(
+                name = name,
+                duration = dur.toDouble(),
+                speed = (iv.speed.coerceIn(0.5, 12.0) * 10.0).roundToInt() / 10.0,
+                incline = (iv.incline.coerceIn(0.0, 15.0) * 2.0).roundToInt() / 2.0,
+            )
+        }.toMutableList()
+        var diff = targetTotalSec - scaled.sumOf { it.duration.roundToInt() }
+        // Distribute remainder safely without dropping any interval below MIN_FUTURE_INTERVAL_SEC.
+        for (idx in scaled.lastIndex downTo 0) {
+            if (diff == 0) break
+            val cur = scaled[idx].duration.roundToInt()
+            val next = (cur + diff).coerceAtLeast(ActiveRunTimelineState.MIN_FUTURE_INTERVAL_SEC)
+            diff -= (next - cur)
+            scaled[idx] = scaled[idx].copy(duration = next.toDouble())
+        }
+        return scaled
+    }
+
+    private fun fitWithinBoardJsonBudget(program: Program, maxBytes: Int = 2048): Program {
+        var current = program
+        fun encodedSize(p: Program): Int =
+            com.precor.treadmill.di.AppJson.encodeToString(Program.serializer(), p)
+                .toByteArray(Charsets.UTF_8).size
+        while (encodedSize(current) > maxBytes && current.intervals.size > 1) {
+            val list = current.intervals.toMutableList()
+            // Prefer merging adjacent interior stages when >= 3 stages so any final cool-down stays intact.
+            val mergeSecondIdx = if (list.size >= 3) list.lastIndex - 1 else list.lastIndex
+            val second = list.removeAt(mergeSecondIdx)
+            val first = list.removeAt(mergeSecondIdx - 1)
+            list.add(mergeSecondIdx - 1, first.copy(duration = first.duration + second.duration))
+            current = current.copy(intervals = list)
+        }
+        return current
     }
 
     private suspend fun handleLoadWorkout(
@@ -544,6 +808,7 @@ class TreadmillToolExecutor(
         }
 
         if (loadedName == null) return ToolExecutionResult("Workout '$idOrName' not found", succeeded = false)
+        timelineState?.clear()
         if (start) {
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
             val state = api.startProgram()

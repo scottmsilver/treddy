@@ -27,7 +27,7 @@ from contextlib import asynccontextmanager
 import program_engine
 import uvicorn
 from db import DEFAULT_WEIGHT_LBS, GUEST_PROFILE_ID, TreadmillDB  # noqa: F401
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from google import genai
@@ -1401,7 +1401,33 @@ async def api_generate_program(req: GenerateRequest):
 
 
 @app.post("/api/program/start")
-async def api_start_program():
+async def api_start_program(program: object | None = Body(default=None)):
+    if program is not None:
+        if not isinstance(program, dict):
+            return JSONResponse({"ok": False, "error": "Program body must be a JSON object"}, status_code=400)
+        raw_intervals = program.get("intervals")
+        if not isinstance(raw_intervals, list) or not raw_intervals:
+            return JSONResponse({"ok": False, "error": "Program must include non-empty intervals"}, status_code=400)
+        if len(raw_intervals) > 24:
+            return JSONResponse({"ok": False, "error": "Program exceeds maximum of 24 intervals"}, status_code=400)
+        try:
+            validated_intervals = [
+                validate_interval(dict(iv) if isinstance(iv, dict) else iv, idx)
+                for idx, iv in enumerate(raw_intervals)
+            ]
+        except (TypeError, ValueError, OverflowError) as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+        validated = {
+            "name": str(program.get("name") or "Workout")[:48],
+            "manual": bool(program.get("manual", False)),
+            "intervals": validated_intervals,
+        }
+        _add_to_history(validated, "")
+        if sess.prog.running and not sess.prog.paused:
+            sess.start()
+            await sess.prog.replace_running(validated, _prog_on_change(), _prog_on_update())
+            return sess.prog.to_dict()
+        sess.prog.load(validated)
     if not sess.prog.program:
         return {"ok": False, "error": "No program loaded"}
     await sess.start_program(_prog_on_change(), _prog_on_update())

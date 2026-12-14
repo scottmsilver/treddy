@@ -55,9 +55,11 @@ fun HistoryList(
         }
     }
 
+    val timelineState: com.precor.treadmill.data.remote.ActiveRunTimelineState = org.koin.compose.koinInject()
     val handleLoad: (String) -> Unit = { id ->
         scope.launch {
             runCatching {
+                timelineState.clear()
                 val res = api.loadFromHistory(id)
                 if (res.ok) onAfterLoad()
             }.onFailure {
@@ -69,6 +71,7 @@ fun HistoryList(
     val handleResume: (String) -> Unit = { id ->
         scope.launch {
             runCatching {
+                timelineState.clear()
                 api.resumeFromHistory(id)
                 onAfterLoad()
             }.onFailure {

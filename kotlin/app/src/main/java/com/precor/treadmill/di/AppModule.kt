@@ -2,6 +2,7 @@ package com.precor.treadmill.di
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.GeminiDirectClient
 import com.precor.treadmill.data.remote.MOTION_LANE
 import com.precor.treadmill.data.remote.REST_BASE_URL
@@ -9,6 +10,7 @@ import com.precor.treadmill.data.remote.STOP_LANE
 import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillWebSocket
+import com.precor.treadmill.data.remote.WorkoutSessionNotes
 import com.precor.treadmill.discovery.BleTreadmillDiscovery
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import com.precor.treadmill.ui.viewmodel.VoiceViewModel
@@ -101,8 +103,12 @@ val appModule = module {
 
     single { StopFence() }
 
-    viewModel { TreadmillViewModel(get(), get(), get(), get(), get(), get()) }
-    viewModel { VoiceViewModel(get(), get(named("gemini")), get(), get(), get()) }
+    single { ActiveRunTimelineState() }
+
+    single { WorkoutSessionNotes() }
+
+    viewModel { TreadmillViewModel(get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { VoiceViewModel(get(), get(named("gemini")), get(), get(), get(), timelineState = get(), workoutSessionNotes = get()) }
 }
 
 /**

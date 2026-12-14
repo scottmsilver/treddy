@@ -115,6 +115,9 @@ class GeminiLiveClient(
     companion object {
         private const val TAG = "GeminiLive"
         private const val TURN_COMPLETE_DELAY_MS = 200L
+        internal const val UNPROMPTED_TOOL_REFUSAL =
+            "Refused: no user voice or text request occurred in this turn; do not change treadmill or workout state unprompted."
+        private val READ_ONLY_TOOLS = setOf("get_status", "get_workout", "get_workouts", "get_history")
 
         /**
          * Strict filter for AUDIO-only `outputTranscription` fallback rescue: avoids sending
@@ -153,6 +156,7 @@ class GeminiLiveClient(
     private var state: ClientState = ClientState.DISCONNECTED
     private var setupDone = false
     private var connectionToken: ConnectionToken? = null
+    @Volatile
     private var receivingAudio = false
     private var turnInProgress = false
     @Volatile
@@ -160,7 +164,12 @@ class GeminiLiveClient(
     private val toolResponseEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile
     private var awaitingPostToolResponseEpoch: Long = 0L
-    private var pendingStateContext: String? = null
+    private var lastSyncedStateContext: String = ""
+    private var userTurnAuthorized: Boolean = true
+    private var serverVadSpeechActive: Boolean = false
+    private var newUserInputDuringAssistantTurn: Boolean = false
+    private var bargeInPendingNextTurn: Boolean = false
+    private var prePromotionTurnCompleted: Boolean = false
     private var turnCompleteJob: Job? = null
     private val turnTextParts = mutableListOf<String>()
     private val turnInputTranscriptionParts = mutableListOf<String>()
@@ -214,6 +223,7 @@ class GeminiLiveClient(
         val stopEpoch: Long,
         val isEmergencyStop: Boolean = false,
         val deferredRefusedSiblings: List<PendingToolCall> = emptyList(),
+        val turnAuthorizedByUser: Boolean = true,
     )
 
     private data class TerminalEvent(
@@ -225,9 +235,28 @@ class GeminiLiveClient(
     /** Set by VoiceViewModel to read speech-end timestamp from AudioCapture. */
     var speechEndTimestampProvider: (() -> Long)? = null
 
+    /** Optional live treadmill state supplier (e.g. VoiceViewModel.currentStateContext) for piggybacked sync. */
+    @Volatile
+    var stateContextProvider: (() -> String)? = null
+
+    /** Optional local mic speech-active supplier (e.g. AudioCapture.isSpeaking) for turn-origin authorization. */
+    @Volatile
+    var localUserSpeakingProvider: (() -> Boolean)? = null
+
     /** Optional latency telemetry hook invoked on the first audio or tool response after a sent turn. */
     @Volatile
     var onFirstResponseLatency: ((sendToFirstMs: Long) -> Unit)? = null
+
+    /** Records confirmed local user speech (e.g. from AudioCapture) to authorize the current/next user turn. */
+    fun notifyUserSpeechObserved() {
+        synchronized(this) {
+            userTurnAuthorized = true
+            prePromotionTurnCompleted = false
+            if (turnInProgress || awaitingPostToolTurn || receivingAudio) {
+                newUserInputDuringAssistantTurn = true
+            }
+        }
+    }
 
     fun setFirstTurnOriginStopEpoch(epoch: Long?) {
         firstTurnOriginStopEpoch = epoch
@@ -248,11 +277,26 @@ class GeminiLiveClient(
      * Atomically marks this client as promoted for tool execution / StopFence tripping and
      * consumes any deferred pre-promotion `stop_treadmill` or `pause_program` recorded before flip.
      */
-    internal fun markPromotedAndConsumeDeferredStop(): Boolean = synchronized(promotionStateLock) {
-        promotedForTools = true
-        val hadStop = deferredPrePromotionStopIds.isNotEmpty()
-        deferredPrePromotionStopIds.clear()
-        hadStop
+    internal fun markPromotedAndConsumeDeferredStop(): Boolean {
+        val hadStop = synchronized(promotionStateLock) {
+            promotedForTools = true
+            val stop = deferredPrePromotionStopIds.isNotEmpty()
+            deferredPrePromotionStopIds.clear()
+            stop
+        }
+        synchronized(this) {
+            if (prePromotionTurnCompleted &&
+                !turnInProgress &&
+                !awaitingPostToolTurn &&
+                activeToolBatchCount.get() == 0 &&
+                !serverVadSpeechActive &&
+                !newUserInputDuringAssistantTurn
+            ) {
+                userTurnAuthorized = false
+            }
+            prePromotionTurnCompleted = false
+        }
+        return hadStop
     }
 
     val isConnected: Boolean
@@ -263,95 +307,62 @@ class GeminiLiveClient(
         callbacks.onStateChange(s)
     }
 
-    /** Update the treadmill state context. Sends to Gemini mid-session if connected. */
+    /**
+     * Updates the latest treadmill state snapshot in memory without pushing an unsolicited
+     * standalone WebSocket turn (which Gemini Live treats as a new user message, causing
+     * duplicate confirmations or unprompted tool calls).
+     *
+     * Fresh state is delivered piggybacked inside every `toolResponse` (`current_state`),
+     * prepended to explicit `sendTextPrompt` turns when changed since last sync, and
+     * queryable on demand via the read-only `get_status` / `get_workout` tools.
+     */
     fun updateStateContext(ctx: String) {
-        val sendNow = synchronized(this) {
-            if (ws == null) {
-                stateContext = ctx
-                return
-            }
-            if (!setupDone) {
-                // Handshake/setup already sent or in flight; queue for immediate flush on setupComplete
-                // without overwriting stateContext so a post-connect sync never drops the change.
-                if (ctx != stateContext) {
-                    pendingStateContext = ctx
-                }
-                return
-            }
+        synchronized(this) {
             if (ctx == stateContext) return
             stateContext = ctx
-            if (turnInProgress || activeToolBatchCount.get() > 0 || awaitingPostToolTurn) {
-                pendingStateContext = ctx
-                false
-            } else {
-                pendingStateContext = null
-                true
-            }
         }
-        if (sendNow) {
-            sendStateUpdate(ctx)
-        } else {
-            debugLog("Deferring state update until turn/tool cycle completes")
+    }
+
+    private fun snapshotCurrentStateAndMarkSynced(): String = synchronized(this) {
+        val provided = stateContextProvider?.invoke()?.takeIf { it.isNotEmpty() }
+        if (provided != null) {
+            stateContext = provided
         }
+        stateContext.also { lastSyncedStateContext = it }
+    }
+
+    private fun isAllowedWithoutFreshUserInput(call: PendingToolCall): Boolean = when (call.name) {
+        "stop_treadmill", "pause_program", "pause", "close_mic" -> true
+        in READ_ONLY_TOOLS -> true
+        "set_speed" -> call.args["mph"]?.jsonPrimitive?.doubleOrNull == 0.0
+        else -> false
     }
 
     private fun markTurnInProgress() {
         val started = synchronized(this) {
             if (turnInProgress) false else {
                 turnInProgress = true
+                bargeInPendingNextTurn = false
+                serverVadSpeechActive = false
+                newUserInputDuringAssistantTurn = false
                 true
             }
         }
         if (started) debugLog("Turn activity started")
     }
 
-    private fun completeTurnAndTakePendingState(clearAwaitingPostTool: Boolean): String? = synchronized(this) {
-        turnInProgress = false
-        if (clearAwaitingPostTool) {
-            awaitingPostToolTurn = false
-            awaitingPostToolResponseEpoch = 0L
-        }
-        if (activeToolBatchCount.get() == 0 && !awaitingPostToolTurn) {
-            pendingStateContext.also { pendingStateContext = null }
-        } else {
-            null
-        }
-    }
-
-    private fun sendStateUpdate(ctx: String) {
-        if (ws == null || !setupDone) return
-        val msg = if (isV31) {
-            // 3.1: mid-session text goes through realtimeInput
-            buildJsonObject {
-                putJsonObject("realtimeInput") {
-                    put("text", "[State update — do not respond]\n$ctx")
-                }
-            }
-        } else {
-            // 2.5: mid-session text goes through client_content
-            buildJsonObject {
-                putJsonObject("client_content") {
-                    putJsonArray("turns") {
-                        addJsonObject {
-                            put("role", "user")
-                            putJsonArray("parts") {
-                                addJsonObject {
-                                    put("text", "[State update — do not respond]\n$ctx")
-                                }
-                            }
-                        }
-                    }
-                    put("turn_complete", true)
-                }
-            }
-        }
-        ws?.send(msg.toString())
-    }
-
     fun connect() {
         if (ws != null) return
         val token = ConnectionToken()
         connectionToken = token
+        synchronized(this) {
+            lastSyncedStateContext = ""
+            userTurnAuthorized = true
+            serverVadSpeechActive = false
+            newUserInputDuringAssistantTurn = false
+            bargeInPendingNextTurn = false
+            prePromotionTurnCompleted = false
+        }
         setState(ClientState.CONNECTING)
 
         // CRITICAL: limitedParallelism(1) ensures messages are processed
@@ -533,7 +544,12 @@ class GeminiLiveClient(
             turnInProgress = false
             awaitingPostToolTurn = false
             awaitingPostToolResponseEpoch = 0L
-            pendingStateContext = null
+            lastSyncedStateContext = ""
+            userTurnAuthorized = true
+            serverVadSpeechActive = false
+            newUserInputDuringAssistantTurn = false
+            bargeInPendingNextTurn = false
+            prePromotionTurnCompleted = false
             turnTextParts.clear()
             turnInputTranscriptionParts.clear()
             turnOutputTranscriptionParts.clear()
@@ -595,22 +611,28 @@ class GeminiLiveClient(
         } else {
             "$promptWithCloseMic\n- get_workout: inspect the currently running or loaded workout program (intervals, speeds, inclines, top speed, max incline, distance, climb, progress). Always use state context or get_workout — never guess."
         }
-        val prompt = if ("stay completely silent" in promptWithGetWorkout) {
+        val promptWithGetStatus = if ("get_status" in promptWithGetWorkout) {
             promptWithGetWorkout
         } else {
-            "$promptWithGetWorkout\n- If incoming audio is just treadmill belt/footstep noise, unintelligible mumbling, distant TV/podcast dialogue, or side conversation between other people not addressed to you as a treadmill coach, stay completely silent and do not reply."
+            "$promptWithGetWorkout\n- get_status: read live speed, incline, mode, running/paused program & interval, elapsed/remaining time, distance, climb, calories, heart rate, and session notes when asked about live status."
+        }
+        val prompt = if ("stay completely silent" in promptWithGetStatus) {
+            promptWithGetStatus
+        } else {
+            "$promptWithGetStatus\n- If incoming audio is just treadmill belt/footstep noise, unintelligible mumbling, distant TV/podcast dialogue, or side conversation between other people not addressed to you as a treadmill coach, stay completely silent and do not reply."
         }
         val smartassText = serverSmartass ?: VOICE_SMARTASS_ADDENDUM
         val basePrompt = if (smartass) prompt + smartassText else prompt
-        val systemText = if (stateContext.isNotEmpty()) {
-            "$basePrompt\n\nCurrent treadmill state:\n$stateContext"
+        val setupState = snapshotCurrentStateAndMarkSynced()
+        val systemText = if (setupState.isNotEmpty()) {
+            "$basePrompt\n\nCurrent treadmill state:\n$setupState"
         } else {
             basePrompt
         }
 
         // Use server-provided tools (Pi mode) or Android's up-to-date TOOL_DECLARATIONS.
-        // Always ensure Android's `close_mic` and `get_workout` tools are merged in even when
-        // legacy/Pi serverTools omits them.
+        // Always ensure Android's `close_mic`, `get_workout`, and `get_status` tools are merged in
+        // even when legacy/Pi serverTools omits them.
         val rawToolDecls = if (serverTools != null && serverTools.isNotEmpty()) {
             // Server sends [{functionDeclarations: [...]}] — extract the inner array
             val first = serverTools[0] as? kotlinx.serialization.json.JsonObject
@@ -626,7 +648,7 @@ class GeminiLiveClient(
         val existingToolNames = rawToolDecls.mapNotNull { el ->
             (el as? kotlinx.serialization.json.JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
         }.toSet()
-        val missingRequiredDecls = listOf("close_mic", "get_workout").mapNotNull { reqName ->
+        val missingRequiredDecls = listOf("close_mic", "get_workout", "get_status").mapNotNull { reqName ->
             if (reqName in existingToolNames) null
             else TOOL_DECLARATIONS.firstOrNull { it.name == reqName }
         }
@@ -724,16 +746,8 @@ class GeminiLiveClient(
         // Setup complete
         if ("setupComplete" in msg || "setup_complete" in msg) {
             debugLog("Setup complete, ready for audio")
-            val pendingBeforeSetup = synchronized(this) {
+            synchronized(this) {
                 setupDone = true
-                pendingStateContext?.takeIf { it != stateContext }?.also {
-                    stateContext = it
-                    pendingStateContext = null
-                }
-            }
-            pendingBeforeSetup?.let { pending ->
-                debugLog("Flushing state update received during handshake")
-                sendStateUpdate(pending)
             }
             setState(ClientState.CONNECTED)
             return
@@ -749,19 +763,12 @@ class GeminiLiveClient(
                     deferredPrePromotionStopIds.removeAll(cancelIds.toSet())
                 }
             }
-            val pendingAfterCancel = synchronized(this) {
+            synchronized(this) {
                 if (activeToolBatchCount.get() == 0) {
                     turnInProgress = false
                     awaitingPostToolTurn = false
                     awaitingPostToolResponseEpoch = 0L
-                    pendingStateContext?.also { pendingStateContext = null }
-                } else {
-                    null
                 }
-            }
-            pendingAfterCancel?.let { pending ->
-                debugLog("Sending deferred state update after toolCallCancellation")
-                sendStateUpdate(pending)
             }
             return
         }
@@ -776,12 +783,22 @@ class GeminiLiveClient(
                 )?.jsonPrimitive?.contentOrNull
             if (activityType == "ACTIVITY_END") {
                 debugLog("Server VAD: ACTIVITY_END")
+                synchronized(this) {
+                    serverVadSpeechActive = false
+                    userTurnAuthorized = true
+                }
                 flushUserTranscription()
                 callbacks.onUserSpeechEnd()
             } else if (activityType == "ACTIVITY_START") {
                 synchronized(this) {
                     awaitingPostToolTurn = false
                     awaitingPostToolResponseEpoch = 0L
+                    userTurnAuthorized = true
+                    prePromotionTurnCompleted = false
+                    serverVadSpeechActive = true
+                    if (turnInProgress || receivingAudio) {
+                        newUserInputDuringAssistantTurn = true
+                    }
                 }
                 callbacks.onUserSpeechStart()
             }
@@ -812,6 +829,9 @@ class GeminiLiveClient(
                     turnInProgress = false
                     awaitingPostToolTurn = false
                     awaitingPostToolResponseEpoch = 0L
+                    userTurnAuthorized = true
+                    bargeInPendingNextTurn = true
+                    newUserInputDuringAssistantTurn = false
                 }
                 receivingAudio = false
                 // Reset timing so next turn measures from fresh
@@ -838,6 +858,13 @@ class GeminiLiveClient(
             val inputTranscription = (serverContent["inputTranscription"] ?: serverContent["input_transcription"])?.jsonObject
             val inTransText = inputTranscription?.get("text")?.jsonPrimitive?.contentOrNull
             if (!inTransText.isNullOrEmpty()) {
+                if (inTransText.isNotBlank()) {
+                    synchronized(this) {
+                        if (!turnInProgress && !awaitingPostToolTurn && !receivingAudio) {
+                            userTurnAuthorized = true
+                        }
+                    }
+                }
                 synchronized(turnInputTranscriptionParts) {
                     if (turnInputTranscriptionParts.size < 256 &&
                         turnInputTranscriptionParts.sumOf { it.length } + inTransText.length <= 4096
@@ -852,6 +879,7 @@ class GeminiLiveClient(
             val outTransText = outputTranscription?.get("text")?.jsonPrimitive?.contentOrNull
             if (!outTransText.isNullOrEmpty()) {
                 if (turnStartStopEpoch == null) turnStartStopEpoch = receivedStopEpoch
+                markTurnInProgress()
                 turnOutputTranscriptionParts.add(outTransText)
             }
 
@@ -894,11 +922,14 @@ class GeminiLiveClient(
                 val turnEpoch = turnStartStopEpoch
                 val originStale = (originEpoch != null && stopFence.isStale(originEpoch)) ||
                     (turnEpoch != null && stopFence.isStale(turnEpoch))
-                // STRICTLY suppress onTextFallback on post-toolResponse confirmation turns so
-                // Gemini's spoken confirmation ("Your HIIT workout is now underway", "Your speed
-                // is now adjusted", "The belt stopped...") can never double-fire tools.
+                val wasAuthorizedTurn = synchronized(this) { userTurnAuthorized } ||
+                    (localUserSpeakingProvider?.invoke() == true)
+                // STRICTLY suppress onTextFallback on post-toolResponse confirmation turns and
+                // unprompted turns without fresh user input so Gemini's confirmation or phantom
+                // follow-up narration can never fire or double-fire treadmill tools.
                 val fallbackNarration = when {
                     postToolTurn -> ""
+                    !wasAuthorizedTurn -> ""
                     textJoined.isNotEmpty() -> textJoined
                     transcriptionJoined.isNotEmpty() &&
                         !hadToolCall &&
@@ -925,11 +956,28 @@ class GeminiLiveClient(
                 firstTurnOriginStopEpoch = null
                 turnStartStopEpoch = null
 
-                completeTurnAndTakePendingState(
-                    clearAwaitingPostTool = (arrivedAfterToolResponse || (!waitingForPostTool && !hadToolCall)) && activeToolBatchCount.get() == 0,
-                )?.let { pending ->
-                    debugLog("Sending deferred state update after turn complete")
-                    sendStateUpdate(pending)
+                val clearAwaiting = (arrivedAfterToolResponse || (!waitingForPostTool && !hadToolCall)) &&
+                    activeToolBatchCount.get() == 0
+                val localSpeakingNow = localUserSpeakingProvider?.invoke() == true
+                synchronized(this) {
+                    turnInProgress = false
+                    if (clearAwaiting) {
+                        awaitingPostToolTurn = false
+                        awaitingPostToolResponseEpoch = 0L
+                    }
+                    if (isSilentIgnoredTurn && bargeInPendingNextTurn) {
+                        // Empty closeout turnComplete immediately following `interrupted: true`:
+                        // consume the closeout marker and keep userTurnAuthorized = true for the barge-in turn.
+                        bargeInPendingNextTurn = false
+                    } else if (promotedForTools && activeToolBatchCount.get() == 0 && !awaitingPostToolTurn) {
+                        if (!serverVadSpeechActive && !newUserInputDuringAssistantTurn && !localSpeakingNow) {
+                            userTurnAuthorized = false
+                        }
+                        newUserInputDuringAssistantTurn = false
+                        bargeInPendingNextTurn = false
+                    } else if (!promotedForTools && !isSilentIgnoredTurn && activeToolBatchCount.get() == 0 && !awaitingPostToolTurn) {
+                        prePromotionTurnCompleted = true
+                    }
                 }
 
                 if (turnAudioChunks == 0 && activeToolBatchCount.get() == 0 && !closeMicRequestedInTurn) {
@@ -1020,13 +1068,22 @@ class GeminiLiveClient(
             }
             turnHadToolCall = true
             flushUserTranscription()
-            if (parsedCalls.any { it.name != "close_mic" }) {
-                synchronized(this) {
+            val localSpeaking = localUserSpeakingProvider?.invoke() == true
+            val turnAuthorized = synchronized(this) {
+                if (localSpeaking) userTurnAuthorized = true
+                if (!turnInProgress) {
+                    bargeInPendingNextTurn = false
+                    serverVadSpeechActive = false
+                    newUserInputDuringAssistantTurn = false
+                }
+                if (parsedCalls.any { it.name != "close_mic" }) {
                     awaitingPostToolTurn = true
                     awaitingPostToolResponseEpoch = Long.MAX_VALUE
                     turnInProgress = true
                 }
-            } else {
+                userTurnAuthorized
+            }
+            if (parsedCalls.all { it.name == "close_mic" }) {
                 markTurnInProgress()
             }
             callbacks.onServerResponse()
@@ -1090,6 +1147,7 @@ class GeminiLiveClient(
                         stopEpoch = newEpoch,
                         isEmergencyStop = true,
                         deferredRefusedSiblings = if (allowTrip) emptyList() else nonStopQueuedCalls,
+                        turnAuthorizedByUser = turnAuthorized,
                     )
                     // Launch with NonCancellable so concurrent close_mic / disconnect / onPause
                     // scope cancellation can never drop or abort an emergency stop_treadmill,
@@ -1120,6 +1178,7 @@ class GeminiLiveClient(
                             context = context,
                             fallbackText = fallbackText,
                             stopEpoch = receivedStopEpoch,
+                            turnAuthorizedByUser = turnAuthorized,
                         ),
                     )
                 }
@@ -1236,7 +1295,7 @@ class GeminiLiveClient(
                 turnToolCalls.add(call.name)
                 val originEpoch = firstTurnOriginStopEpoch
                 val isStopOrPauseTool = call.name in FunctionBridge.STOP_TOOLS || call.name == "pause"
-                val supersededByStop = !batch.isEmergencyStop && !isStopOrPauseTool && (
+                val supersededByStop = !batch.isEmergencyStop && !isStopOrPauseTool && call.name !in READ_ONLY_TOOLS && (
                     stopFence.isStale(batch.stopEpoch) ||
                         (originEpoch != null && stopFence.isStale(originEpoch))
                     )
@@ -1248,6 +1307,16 @@ class GeminiLiveClient(
                         TreadmillToolExecutor.STALE_STOP_REFUSAL,
                         call.id,
                     )
+                    continue
+                }
+                val currentlyAuthorized = batch.turnAuthorizedByUser ||
+                    synchronized(this) { userTurnAuthorized } ||
+                    (localUserSpeakingProvider?.invoke() == true)
+                if (!currentlyAuthorized && !isAllowedWithoutFreshUserInput(call)) {
+                    anyRefusedAsStale = true
+                    if (call.name == "generate_workout") turnGenerateWorkoutFailed = true
+                    debugLog("toolCall refused (unprompted turn without user input): ${call.name} id=${call.id}")
+                    sendToolResponse(call.name, UNPROMPTED_TOOL_REFUSAL, call.id)
                     continue
                 }
                 if (call.name == "start_workout" && turnGenerateWorkoutFailed) {
@@ -1307,19 +1376,12 @@ class GeminiLiveClient(
             }
         } finally {
             if (activeToolBatchCount.decrementAndGet() == 0) {
-                val orphanedPending = synchronized(this) {
+                synchronized(this) {
                     if (awaitingPostToolTurn && awaitingPostToolResponseEpoch == Long.MAX_VALUE) {
                         awaitingPostToolTurn = false
                         awaitingPostToolResponseEpoch = 0L
                         turnInProgress = false
-                        pendingStateContext?.also { pendingStateContext = null }
-                    } else {
-                        null
                     }
-                }
-                orphanedPending?.let { pending ->
-                    debugLog("Sending deferred state update after cancelled/empty tool batch")
-                    sendStateUpdate(pending)
                 }
                 callbacks.onToolCallEnd()
             }
@@ -1327,7 +1389,7 @@ class GeminiLiveClient(
         val fallback = batch.fallbackText
         val originEpoch = firstTurnOriginStopEpoch
         val originStale = originEpoch != null && stopFence.isStale(originEpoch)
-        if (fallback != null && !anyRefusedAsStale && !anyCancelledOrAborted && !turnGenerateWorkoutFailed && !turnCloseMicRequested &&
+        if (fallback != null && batch.turnAuthorizedByUser && !anyRefusedAsStale && !anyCancelledOrAborted && !turnGenerateWorkoutFailed && !turnCloseMicRequested &&
             (batch.isEmergencyStop || (!stopFence.isStale(batch.stopEpoch) && !originStale))
         ) {
             debugLog("Fallback (post-toolCall): already_executed=$turnToolCalls")
@@ -1352,9 +1414,10 @@ class GeminiLiveClient(
     private fun sendToolResponse(name: String, response: String, id: String? = null) {
         if (ws == null) return
         // Mark the upcoming Gemini confirmation audio as a post-toolResponse turn so
-        // outputTranscription onTextFallback cannot re-extract tools from Gemini's confirmation,
-        // and keep state updates deferred until Gemini finishes speaking its confirmation.
-        if (name != "close_mic") {
+        // outputTranscription onTextFallback cannot re-extract tools from Gemini's confirmation.
+        // Piggyback fresh treadmill state directly in `current_state` instead of sending an
+        // unsolicited follow-up WebSocket text turn.
+        val currentState = if (name != "close_mic") {
             synchronized(this) {
                 val ep = toolResponseEpoch.incrementAndGet()
                 isPostToolResponseTurn = true
@@ -1362,9 +1425,11 @@ class GeminiLiveClient(
                 awaitingPostToolTurn = true
                 awaitingPostToolResponseEpoch = ep
             }
+            snapshotCurrentStateAndMarkSynced()
         } else {
             isPostToolResponseTurn = true
             turnHadToolCall = false
+            ""
         }
         val msg = buildJsonObject {
             putJsonObject("toolResponse") {
@@ -1374,6 +1439,9 @@ class GeminiLiveClient(
                         put("name", name)
                         putJsonObject("response") {
                             put("result", response)
+                            if (currentState.isNotEmpty()) {
+                                put("current_state", currentState)
+                            }
                         }
                     }
                 }
@@ -1395,11 +1463,31 @@ class GeminiLiveClient(
             Log.w(TAG, "sendTextPrompt skipped: ws=${ws != null}, setupDone=$setupDone")
             return
         }
+        val wireText = synchronized(this) {
+            val activeTurn = turnInProgress || awaitingPostToolTurn || receivingAudio
+            awaitingPostToolTurn = false
+            userTurnAuthorized = true
+            prePromotionTurnCompleted = false
+            if (activeTurn) {
+                newUserInputDuringAssistantTurn = true
+            }
+            bargeInPendingNextTurn = false
+            val latest = stateContextProvider?.invoke()?.takeIf { it.isNotEmpty() } ?: stateContext
+            if (latest.isNotEmpty()) {
+                stateContext = latest
+            }
+            if (latest.isNotEmpty() && latest != lastSyncedStateContext) {
+                lastSyncedStateContext = latest
+                "[Current treadmill state]\n$latest\n\nUser request: $text"
+            } else {
+                text
+            }
+        }
         val msg = if (isV31) {
             // 3.1/4: text goes through realtimeInput
             buildJsonObject {
                 putJsonObject("realtimeInput") {
-                    put("text", text)
+                    put("text", wireText)
                 }
             }
         } else {
@@ -1410,7 +1498,7 @@ class GeminiLiveClient(
                         addJsonObject {
                             put("role", "user")
                             putJsonArray("parts") {
-                                addJsonObject { put("text", text) }
+                                addJsonObject { put("text", wireText) }
                             }
                         }
                     }
@@ -1419,9 +1507,6 @@ class GeminiLiveClient(
             }
         }
         val sentAt = elapsedRealtime()
-        synchronized(this) {
-            awaitingPostToolTurn = false
-        }
         isPostToolResponseTurn = false
         turnHadToolCall = false
         if (turnStartStopEpoch == null) turnStartStopEpoch = stopFence.current()
@@ -1430,7 +1515,7 @@ class GeminiLiveClient(
         turnTimestampLockedToText = true
         firstResponseMs = 0L
         firstAudioChunkMs = 0L
-        debugLog("Sending text prompt (len=${text.length}, endTurnSignal=$endTurnSignal)")
+        debugLog("Sending text prompt (len=${wireText.length}, endTurnSignal=$endTurnSignal)")
         ws?.send(msg.toString())
         if (endTurnSignal && isV31) {
             ws?.send("""{"realtimeInput":{"audioStreamEnd":true}}""")

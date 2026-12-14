@@ -122,9 +122,28 @@ class GeminiLiveClientSendTest {
     }
 
     @Test
-    fun stateUpdatesDuringTurn_areDeferredAndCoalescedUntilTurnComplete() {
-        val harness = Harness()
-        val connection = harness.connectAndReady()
+    fun stateUpdatesNeverPushUnsolicitedWsTurns_andPiggybackOnToolResponseAndTextPrompt() {
+        val api = fakeProgramApi(
+            onLoad = {},
+            onStart = { testProgramMessage(running = true) },
+            onStop = {},
+        )
+        val executor = TreadmillToolExecutor(
+            api = api,
+            liveStatusSummaryProvider = { "Speed: 3.0 mph\nIncline: 1.0%" },
+        )
+        val sharedStopFence = StopFence()
+        val harness = Harness(
+            model = "gemini-4-live",
+            stopFence = sharedStopFence,
+            functionBridge = FunctionBridge(
+                api = api,
+                directExecutor = executor,
+                preferDirect = true,
+                stopGenerationProvider = { sharedStopFence.current() },
+            ),
+        )
+        val connection = harness.connectAndReady(sendOnOpen = true)
         connection.socket.sentTexts.clear()
 
         connection.listener.onMessage(
@@ -141,16 +160,64 @@ class GeminiLiveClientSendTest {
             connection.socket,
             """{"serverContent":{"turnComplete":true}}""",
         )
+        assertTrue(harness.await { harness.debugLogs.any { "Turn complete:" in it } })
+        Thread.sleep(60)
+        assertTrue("turnComplete must NEVER push unsolicited [State update] turn", connection.socket.sentTexts.none { "[State update" in it })
+        assertTrue("turnComplete must emit zero unsolicited WS frames", connection.socket.sentTexts.isEmpty())
 
-        assertTrue(harness.await { connection.socket.sentTexts.count { "[State update" in it } == 1 })
-        val update = connection.socket.sentTexts.single { "[State update" in it }
-        assertTrue("latest state should be sent", "Speed: 3.0 mph" in update)
-        assertFalse("superseded state must be dropped", "Speed: 2.0 mph" in update)
+        // Subsequent toolCall receives latest state piggybacked inside toolResponse.current_state
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"st1","name":"get_status","args":{}}]}}""",
+        )
+        assertTrue(harness.await { connection.socket.sentTexts.any { "\"id\":\"st1\"" in it && "\"toolResponse\"" in it } })
+        val toolResp = connection.socket.sentTexts.single { "\"id\":\"st1\"" in it }
+        assertTrue("toolResponse must include current_state with latest speed: $toolResp", "\"current_state\":\"Speed: 3.0 mph\"" in toolResp)
+        assertFalse("superseded state must not appear", "Speed: 2.0 mph" in toolResp)
+
+        // State change followed by explicit sendTextPrompt prepends changed state ONCE
+        harness.client.updateStateContext("Speed: 4.5 mph")
+        assertTrue("Idle updateStateContext must NOT push unsolicited WS turn", connection.socket.sentTexts.none { "[State update" in it })
+        harness.client.sendTextPrompt("How fast am I going?")
+        val firstPrompt = connection.socket.sentTexts.last()
+        assertTrue("sendTextPrompt must include changed state: $firstPrompt", "Speed: 4.5 mph" in firstPrompt && "How fast am I going?" in firstPrompt)
+
+        harness.client.sendTextPrompt("And incline?")
+        val secondPrompt = connection.socket.sentTexts.last()
+        assertFalse("Unchanged state must NOT be redundantly prepended: $secondPrompt", "[Current treadmill state]" in secondPrompt)
+        assertTrue("Second prompt must still contain user text: $secondPrompt", "And incline?" in secondPrompt)
     }
 
     @Test
-    fun genuineInterruptionStillFlushesPlayback_beforeDeferredStateIsSent() {
-        val harness = Harness()
+    fun genuineInterruptionFlushesPlaybackWithoutUnsolicitedStateTurn_andKeepsBargeInTurnAuthorized() {
+        val speedCalls = CopyOnWriteArrayList<Double>()
+        val api = Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "setIncline" -> {
+                    val req = args[0] as com.precor.treadmill.data.remote.models.InclineRequest
+                    speedCalls += req.value
+                    com.precor.treadmill.data.remote.models.StatusMessage(
+                        proxy = false, emulate = true, emuSpeed = 30, emuSpeedMph = 3.0, emuIncline = req.value, treadmillConnected = true,
+                    )
+                }
+                else -> null
+            }
+        } as TreadmillApi
+        val executor = TreadmillToolExecutor(api = api)
+        val sharedStopFence = StopFence()
+        val harness = Harness(
+            model = "gemini-4-live",
+            stopFence = sharedStopFence,
+            functionBridge = FunctionBridge(
+                api = api,
+                directExecutor = executor,
+                preferDirect = true,
+                stopGenerationProvider = { sharedStopFence.current() },
+            ),
+        )
         val connection = harness.connectAndReady()
         connection.socket.sentTexts.clear()
         connection.listener.onMessage(
@@ -168,11 +235,23 @@ class GeminiLiveClientSendTest {
         assertTrue(harness.await { harness.callbacks.interruptions == 1 })
         assertTrue(connection.socket.sentTexts.none { "[State update" in it })
 
+        // Closeout turnComplete after barge-in interruption must NOT send unsolicited state
+        // AND must keep the barge-in follow-up turn authorized.
         connection.listener.onMessage(
             connection.socket,
             """{"serverContent":{"turnComplete":true}}""",
         )
-        assertTrue(harness.await { connection.socket.sentTexts.any { "Incline: 5.0%" in it } })
+        Thread.sleep(60)
+        assertTrue("Must never emit unsolicited [State update] turn", connection.socket.sentTexts.none { "[State update" in it })
+
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"barge1","name":"set_incline","args":{"incline":6.0}}]}}""",
+        )
+        assertTrue(harness.await { connection.socket.sentTexts.any { "\"id\":\"barge1\"" in it && "\"toolResponse\"" in it } })
+        assertEquals("Barge-in follow-up set_incline must execute", listOf(6.0), speedCalls.toList())
+        val resp = connection.socket.sentTexts.single { "\"id\":\"barge1\"" in it }
+        assertTrue("Barge-in toolResponse must carry updated Incline: 5.0% state: $resp", "Incline: 5.0%" in resp)
     }
 
     @Test
@@ -851,7 +930,7 @@ class GeminiLiveClientSendTest {
             connection.socket,
             """{"serverContent":{"turnComplete":true}}""",
         )
-        assertTrue(harness.await { harness.callbacks.serverResponses >= 1 })
+        assertTrue(harness.await { harness.debugLogs.any { "Turn complete:" in it } })
 
         // Turn 2 starts narrating a speed change, then user hits Stop mid-turn before turnComplete
         connection.listener.onMessage(
@@ -980,12 +1059,15 @@ class GeminiLiveClientSendTest {
 
         assertTrue("Setup must preserve server tool set_speed: $setup", "\"name\":\"set_speed\"" in setup)
         assertTrue("Setup must merge client-side close_mic even when serverTools omits it: $setup", "\"name\":\"close_mic\"" in setup)
+        assertTrue("Setup must merge client-side get_status even when serverTools omits it: $setup", "\"name\":\"get_status\"" in setup)
         assertTrue("Setup prompt must include close_mic guidance when serverPrompt omits it", "close_mic" in setup)
+        assertTrue("Setup prompt must include get_status guidance when serverPrompt omits it", "get_status" in setup)
 
         // Verify Android's built-in TOOL_DECLARATIONS & VOICE_SYSTEM_PROMPT
         val startWorkoutDecl = TOOL_DECLARATIONS.firstOrNull { it.name == "start_workout" }
         assertTrue("start_workout must be declared with optional description", startWorkoutDecl != null && startWorkoutDecl.parameters.required == null)
         assertTrue("generate_workout must be declared", TOOL_DECLARATIONS.any { it.name == "generate_workout" })
+        assertTrue("get_status must be declared", TOOL_DECLARATIONS.any { it.name == "get_status" })
         assertTrue("VOICE_SYSTEM_PROMPT must instruct direct start_workout without confirmation", "WITHOUT asking for confirmation" in VOICE_SYSTEM_PROMPT)
         assertTrue("VOICE_SYSTEM_PROMPT must include ACSM calorie math guidance", "ACSM" in VOICE_SYSTEM_PROMPT && "170 lb" in VOICE_SYSTEM_PROMPT)
     }
@@ -998,9 +1080,16 @@ class GeminiLiveClientSendTest {
             onStop = {},
         )
         val executor = TreadmillToolExecutor(api = api)
+        val sharedStopFence = StopFence()
         val harness = Harness(
             model = "gemini-4-live",
-            functionBridge = FunctionBridge(api = api, directExecutor = executor, preferDirect = true),
+            stopFence = sharedStopFence,
+            functionBridge = FunctionBridge(
+                api = api,
+                directExecutor = executor,
+                preferDirect = true,
+                stopGenerationProvider = { sharedStopFence.current() },
+            ),
         )
         val connection = harness.connectAndReady()
 
@@ -1029,8 +1118,29 @@ class GeminiLiveClientSendTest {
             harness.callbacks.textFallbacks.size,
         )
 
-        // 2. Subsequent user-initiated turn where Gemini drops toolCall and narrates an action ->
-        //    onTextFallback MUST fire to rescue it!
+        // 2. Unprompted Turn 2 narration without any user input must be suppressed!
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"outputTranscription":{"text":"Setting speed to 7.5 mph."}}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.serverResponses >= 3 })
+        Thread.sleep(60)
+        assertEquals(
+            "Unprompted Turn 2 narration without user input must NOT trigger onTextFallback",
+            0,
+            harness.callbacks.textFallbacks.size,
+        )
+
+        // 3. Subsequent user-initiated turn (ACTIVITY_START) where Gemini drops toolCall and
+        //    narrates an action -> onTextFallback MUST fire to rescue it!
+        connection.listener.onMessage(
+            connection.socket,
+            """{"voiceActivity":{"type":"ACTIVITY_START"}}""",
+        )
         connection.listener.onMessage(
             connection.socket,
             """{"serverContent":{"outputTranscription":{"text":"Setting speed to 7.5 mph."}}}""",
@@ -1041,6 +1151,170 @@ class GeminiLiveClientSendTest {
         )
         assertTrue(harness.await { harness.callbacks.textFallbacks.size == 1 })
         assertEquals("Setting speed to 7.5 mph.", harness.callbacks.textFallbacks[0].first)
+    }
+
+    @Test
+    fun unpromptedSecondTurnAfterCompletedReply_refusesMutatingToolsFailClosed_whileAllowingStopCloseMicAndReadOnlyTools() {
+        val events = CopyOnWriteArrayList<String>()
+        val api = Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "loadWorkout" -> {
+                    events += "loadWorkout"
+                    com.precor.treadmill.data.remote.models.LoadHistoryResponse(ok = false, error = "not found")
+                }
+                "loadFromHistory" -> com.precor.treadmill.data.remote.models.LoadHistoryResponse(ok = false, error = "not found")
+                "getWorkouts" -> emptyList<com.precor.treadmill.data.remote.models.SavedWorkout>()
+                "getHistory" -> emptyList<com.precor.treadmill.data.remote.models.HistoryEntry>()
+                "loadProgram" -> {
+                    events += "loadProgram"
+                    testProgramMessage(running = false)
+                }
+                "startProgram" -> {
+                    events += "startProgram"
+                    testProgramMessage(running = true)
+                }
+                "setSpeed" -> {
+                    val req = args[0] as com.precor.treadmill.data.remote.models.SpeedRequest
+                    events += "setSpeed:${req.value}"
+                    com.precor.treadmill.data.remote.models.StatusMessage(
+                        proxy = false, emulate = true, emuSpeed = (req.value * 10).toInt(), emuSpeedMph = req.value, emuIncline = 0.0, treadmillConnected = true,
+                    )
+                }
+                "setIncline" -> {
+                    val req = args[0] as com.precor.treadmill.data.remote.models.InclineRequest
+                    events += "setIncline:${req.value}"
+                    com.precor.treadmill.data.remote.models.StatusMessage(
+                        proxy = false, emulate = true, emuSpeed = 0, emuSpeedMph = 0.0, emuIncline = req.value, treadmillConnected = true,
+                    )
+                }
+                "pauseProgram" -> {
+                    events += "pauseProgram:${args[0]}"
+                    testProgramMessage(running = true).copy(paused = true)
+                }
+                "stopProgram" -> {
+                    events += "stopProgram"
+                    testProgramMessage(running = false)
+                }
+                "getProgram" -> testProgramMessage(running = true, program = Program("Active Run", intervals = listOf(Interval("Run", 600.0, 5.0, 2.0))))
+                else -> null
+            }
+        } as TreadmillApi
+        val executor = TreadmillToolExecutor(
+            api = api,
+            workoutGenerator = {
+                events += "generateWorkout"
+                Program("Generated", intervals = listOf(Interval("Run", 600.0, 5.0, 0.0)))
+            },
+            liveStatusSummaryProvider = { "Speed: 0.0 mph\nIncline: 0.0%" },
+            liveProgramProvider = { testProgramMessage(running = true, program = Program("Active Run", intervals = listOf(Interval("Run", 600.0, 5.0, 2.0)))) },
+        )
+        val sharedStopFence = StopFence()
+        val harness = Harness(
+            model = "gemini-4-live",
+            stopFence = sharedStopFence,
+            functionBridge = FunctionBridge(
+                api = api,
+                directExecutor = executor,
+                preferDirect = true,
+                stopGenerationProvider = { sharedStopFence.current() },
+            ),
+        )
+        val connection = harness.connectAndReady(sendOnOpen = true)
+        harness.client.updateStateContext("Speed: 0.0 mph\nIncline: 0.0%")
+
+        // 1. Reproduce Sunday 9:45:21: Turn 1 load_workout("Hamstring Stretch") fails, then Treddy
+        //    finishes her spoken reply and emits turnComplete (zero unsolicited [State update] frames!).
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"t1-load","name":"load_workout","args":{"id":"Hamstring Stretch"}}]}}""",
+        )
+        assertTrue(harness.await { connection.socket.sentTexts.any { "\"id\":\"t1-load\"" in it && "\"toolResponse\"" in it } })
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"outputTranscription":{"text":"I couldn't find Hamstring Stretch."},"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAA"}}]}}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"turnComplete":true}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.serverResponses >= 2 })
+        Thread.sleep(50)
+        assertTrue("Zero unsolicited [State update] frames may be emitted", connection.socket.sentTexts.none { "[State update" in it })
+        events.clear()
+
+        // 2. Reproduce Sunday 9:45:27: Unprompted Turn 2 mutating toolCalls MUST ALL be refused fail-closed!
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[
+                {"id":"u-start","name":"start_workout","args":{"description":"40 minute interval workout"}},
+                {"id":"u-spd","name":"set_speed","args":{"mph":5.0}},
+                {"id":"u-inc","name":"set_incline","args":{"incline":4.0}},
+                {"id":"u-mod","name":"modify_workout","args":{"steady":true}},
+                {"id":"u-res","name":"resume_program","args":{}}
+            ]}}""",
+        )
+        assertTrue(harness.await { connection.socket.sentTexts.any { "\"id\":\"u-res\"" in it } })
+        assertEquals("Unprompted mutating tools must execute ZERO treadmill actions", emptyList<String>(), events.toList())
+        for (id in listOf("u-start", "u-spd", "u-inc", "u-mod", "u-res")) {
+            assertTrue(
+                "$id must return UNPROMPTED_TOOL_REFUSAL",
+                connection.socket.sentTexts.any { "\"id\":\"$id\"" in it && GeminiLiveClient.UNPROMPTED_TOOL_REFUSAL in it },
+            )
+        }
+
+        // 3. Even while unprompted, read-only tools, stop/pause/set_speed(0), and close_mic MUST still work,
+        //    and unprompted modelTurn narration paired with an allowed read-only tool must NOT fire onTextFallback!
+        connection.listener.onMessage(
+            connection.socket,
+            """{"serverContent":{"modelTurn":{"parts":[{"text":"Setting speed to 8 mph."}]}}}""",
+        )
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[
+                {"id":"ok-status","name":"get_status","args":{}},
+                {"id":"ok-workout","name":"get_workout","args":{}},
+                {"id":"ok-zero","name":"set_speed","args":{"mph":0.0}},
+                {"id":"ok-pause","name":"pause_program","args":{}}
+            ]}}""",
+        )
+        assertTrue(harness.await { connection.socket.sentTexts.any { "\"id\":\"ok-pause\"" in it } })
+        assertTrue("get_status must succeed unprompted", connection.socket.sentTexts.any { "\"id\":\"ok-status\"" in it && "Speed: 0.0 mph" in it })
+        assertTrue("get_workout must succeed unprompted", connection.socket.sentTexts.any { "\"id\":\"ok-workout\"" in it && "Active Run" in it })
+        assertTrue("set_speed(0.0) must execute unprompted", "setSpeed:0.0" in events)
+        assertTrue("pause_program must execute unprompted", "pauseProgram:pause" in events)
+        assertEquals("Unprompted modelTurn narration with allowed tool must NOT fire onTextFallback", 0, harness.callbacks.textFallbacks.size)
+
+        // stop_treadmill + close_mic unprompted
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"ok-stop","name":"stop_treadmill","args":{"reset":true}},{"id":"ok-close","name":"close_mic","args":{}}]}}""",
+        )
+        assertTrue(harness.await { harness.callbacks.closeMicRequests == 1 })
+        assertTrue("stop_treadmill must execute unprompted", "stopProgram" in events)
+
+        // Read-only get_status remains allowed even right after StopFence trips
+        sharedStopFence.trip()
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"ok-status-post-stop","name":"get_status","args":{}}]}}""",
+        )
+        assertTrue(
+            "get_status must succeed even after StopFence trip",
+            harness.await { connection.socket.sentTexts.any { "\"id\":\"ok-status-post-stop\"" in it && "Speed: 0.0 mph" in it } },
+        )
+
+        // 4. Once real local user speech arrives, mutating toolCalls execute normally!
+        events.clear()
+        harness.client.notifyUserSpeechObserved()
+        connection.listener.onMessage(
+            connection.socket,
+            """{"toolCall":{"functionCalls":[{"id":"auth-spd","name":"set_speed","args":{"mph":5.5}}]}}""",
+        )
+        assertTrue(harness.await { connection.socket.sentTexts.any { "\"id\":\"auth-spd\"" in it && "Speed set to 5.5 mph" in it } })
+        assertEquals(listOf("setSpeed:5.5"), events.toList())
     }
 
     @Test

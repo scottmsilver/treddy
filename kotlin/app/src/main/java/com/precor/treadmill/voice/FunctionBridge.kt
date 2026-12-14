@@ -42,6 +42,9 @@ class FunctionBridge(
         /** Voice tools that change speed or incline: the motion lane (TreadmillApi.MOTION_LANE). */
         internal val MOTION_TOOLS = setOf("set_speed", "set_incline")
 
+        /** Read-only inspection tools that never mutate belt or workout state. */
+        internal val READ_ONLY_TOOLS = setOf("get_status", "get_workout", "get_workouts", "get_history")
+
         internal const val SESSION_INACTIVE_RESPONSE = "Voice session is no longer active"
     }
 
@@ -82,11 +85,16 @@ class FunctionBridge(
             if (isCallCancelled()) {
                 return FunctionResult(name = name, response = "Tool call cancelled", cancelled = true)
             }
-            if (name !in STOP_TOOLS && name != "pause" && name != "close_mic" && stopGenerationProvider() != startStopGen) {
+            if (name !in STOP_TOOLS &&
+                name !in READ_ONLY_TOOLS &&
+                name != "pause" &&
+                name != "close_mic" &&
+                stopGenerationProvider() != startStopGen
+            ) {
                 return FunctionResult(name = name, response = TreadmillToolExecutor.STALE_STOP_REFUSAL)
             }
         }
-        if ((preferDirect || name == "modify_workout") && directExecutor != null) {
+        if ((preferDirect || name == "modify_workout" || name == "get_status") && directExecutor != null) {
             return executeDirect(name, args, directExecutor, startStopGen)
         }
         return when (val remote = executeRemote(name, args, context, startStopGen)) {
@@ -113,7 +121,7 @@ class FunctionBridge(
         return FunctionResult(
             name = name,
             response = executor.execute(name, args) {
-                name !in STOP_TOOLS && name != "pause" && stopGenerationProvider() != startStopGen
+                name !in STOP_TOOLS && name !in READ_ONLY_TOOLS && name != "pause" && stopGenerationProvider() != startStopGen
             },
         )
     }
@@ -126,7 +134,12 @@ class FunctionBridge(
     ): RemoteOutcome = suspendCancellableCoroutine { continuation ->
         var staleRefused = false
         val started = authorizeAndStart {
-            if (name !in STOP_TOOLS && name != "pause" && name != "close_mic" && stopGenerationProvider() != startStopGen) {
+            if (name !in STOP_TOOLS &&
+                name !in READ_ONLY_TOOLS &&
+                name != "pause" &&
+                name != "close_mic" &&
+                stopGenerationProvider() != startStopGen
+            ) {
                 staleRefused = true
                 return@authorizeAndStart
             }

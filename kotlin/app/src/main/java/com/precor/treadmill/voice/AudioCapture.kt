@@ -101,6 +101,10 @@ class AudioCapture(
     @Volatile
     var onLocalBargeIn: ((turnEpoch: Long) -> Unit)? = null
 
+    /** Optional callback invoked outside [dispatchLock] when local speech gate confirms real user speech. */
+    @Volatile
+    var onUserSpeechObserved: (() -> Unit)? = null
+
     /** Optional callback invoked outside [dispatchLock] with idle (wake-word) speech samples for background-media detection. */
     @Volatile
     var onIdleSpeechSample: ((nowMs: Long, speechProb: Float, postFilterRms: Int) -> Unit)? = null
@@ -273,6 +277,7 @@ class AudioCapture(
                         var duckCallback: ((Long, Boolean) -> Unit)? = null
                         var duckTurnEpoch = 0L
                         var duckNextState = false
+                        var speechObservedCallback: (() -> Unit)? = null
                         var idleSampleCallback: ((Long, Float, Int) -> Unit)? = null
                         var idleSampleNowMs = 0L
                         var idleSampleProb = 0f
@@ -357,6 +362,7 @@ class AudioCapture(
                                     }
                                     lastSpeechMs = now
                                     silentChunks = 0
+                                    speechObservedCallback = onUserSpeechObserved
                                 } else {
                                     silentChunks++
                                     if (isSpeaking && silentChunks >= SILENCE_CHUNKS_REQUIRED) {
@@ -428,6 +434,13 @@ class AudioCapture(
                                 onBargeIn(bargeInTurnEpoch)
                             } catch (e: Exception) {
                                 Log.e(TAG, "Error in onLocalBargeIn callback", e)
+                            }
+                        }
+                        speechObservedCallback?.let { onSpeech ->
+                            try {
+                                onSpeech()
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Error in onUserSpeechObserved callback", e)
                             }
                         }
                         val cb = outboundCallback

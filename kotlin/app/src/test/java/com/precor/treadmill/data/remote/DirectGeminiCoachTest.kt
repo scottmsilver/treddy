@@ -1149,4 +1149,57 @@ class DirectGeminiCoachTest {
         assertTrue("extractIntent prompt must list get_workout()", "get_workout()" in capturedExtractPrompt)
         assertEquals(listOf("get_workout"), extracted.map { it.name })
     }
+
+    @Test
+    fun `get_status reads liveStatusSummaryProvider in zero ms, falls back cleanly, and routes directly in FunctionBridge`() = runBlocking {
+        val unusedApi = java.lang.reflect.Proxy.newProxyInstance(
+            TreadmillApi::class.java.classLoader,
+            arrayOf(TreadmillApi::class.java),
+        ) { _, method, _ -> error("Unexpected API call: ${method.name}") } as TreadmillApi
+
+        // 1. Fast path via liveStatusSummaryProvider (even when isStale() == true after Stop!)
+        val fastExec = TreadmillToolExecutor(
+            api = unusedApi,
+            liveStatusSummaryProvider = { "Speed: 4.5 mph\nIncline: 8.0%\nSession calories: 312 kcal" },
+        )
+        val fastRes = fastExec.executeTyped("get_status", emptyMap(), isStale = { true })
+        assertTrue("get_status must succeed via liveStatusSummaryProvider", fastRes.succeeded)
+        assertTrue("Must return live summary: ${fastRes.message}", "4.5 mph" in fastRes.message && "312 kcal" in fastRes.message)
+
+        // 2. Fallback path via liveSpeedInclineProvider + liveProgramProvider + workoutSessionNotes
+        val notes = WorkoutSessionNotes()
+        notes.recordUserNote("Keep incline steep today")
+        val fallbackExec = TreadmillToolExecutor(
+            api = unusedApi,
+            liveSpeedInclineProvider = { 3.2 to 10.5 },
+            liveProgramProvider = {
+                com.precor.treadmill.data.remote.models.ProgramMessage(
+                    running = true,
+                    paused = false,
+                    currentInterval = 0,
+                    program = com.precor.treadmill.data.remote.models.Program(
+                        "Steep Hike",
+                        intervals = listOf(com.precor.treadmill.data.remote.models.Interval("Climb", 600.0, 3.2, 10.5)),
+                    ),
+                )
+            },
+            workoutSessionNotes = notes,
+        )
+        val fbRes = fallbackExec.executeTyped("get_status", emptyMap())
+        assertTrue("Fallback get_status must succeed", fbRes.succeeded)
+        assertTrue("Must include speed/incline: ${fbRes.message}", "3.2 mph" in fbRes.message && "10.5%" in fbRes.message)
+        assertTrue("Must include active program: ${fbRes.message}", "Steep Hike" in fbRes.message)
+        assertTrue("Must include session notes: ${fbRes.message}", "Keep incline steep today" in fbRes.message)
+
+        // 3. FunctionBridge routes get_status directly to directExecutor even when preferDirect = false
+        val bridge = com.precor.treadmill.voice.FunctionBridge(
+            api = unusedApi,
+            directExecutor = fastExec,
+            preferDirect = false,
+            stopGenerationProvider = { 99L },
+        )
+        val bridgeRes = bridge.execute("get_status", emptyMap(), originStopEpoch = 1L)
+        assertEquals("get_status", bridgeRes.name)
+        assertTrue("FunctionBridge must route get_status directly even with stale stop epoch: ${bridgeRes.response}", "312 kcal" in bridgeRes.response)
+    }
 }

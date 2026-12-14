@@ -183,6 +183,7 @@ class TreadmillToolExecutor(
     private val onProgramModified: ((ProgramMessage) -> Unit)? = null,
     private val pauseCommandGate: PauseCommandGate? = null,
     private val flightRecorder: FlightRecorder? = null,
+    private val liveStatusSummaryProvider: (() -> String?)? = null,
 ) {
     companion object {
         const val STALE_STOP_REFUSAL = "Refused: treadmill was stopped while the request was in flight."
@@ -199,7 +200,14 @@ class TreadmillToolExecutor(
         args: Map<String, JsonElement>,
         isStale: () -> Boolean = { false },
     ): ToolExecutionResult {
-        if (name != "stop_treadmill" && name != "pause_program" && name != "pause" && name != "close_mic" && name != "get_workout" && isStale()) {
+        if (name != "stop_treadmill" &&
+            name != "pause_program" &&
+            name != "pause" &&
+            name != "close_mic" &&
+            name != "get_workout" &&
+            name != "get_status" &&
+            isStale()
+        ) {
             return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
         }
         return try {
@@ -212,6 +220,7 @@ class TreadmillToolExecutor(
                     ToolExecutionResult("Microphone closed", succeeded = true)
                 }
                 "get_workout" -> handleGetWorkout()
+                "get_status" -> handleGetStatus()
                 "pause_program", "pause" -> handlePause()
                 "resume_program", "resume" -> handleResume(isStale)
                 "skip_interval" -> handleSkip()
@@ -534,6 +543,68 @@ class TreadmillToolExecutor(
             ),
             succeeded = true,
         )
+    }
+
+    private suspend fun handleGetStatus(): ToolExecutionResult {
+        val liveSummary = liveStatusSummaryProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() }
+        if (liveSummary != null) {
+            return ToolExecutionResult(liveSummary, succeeded = true)
+        }
+        val livePair = liveSpeedInclineProvider?.invoke()
+        val fetchedStatus = if (livePair == null) {
+            try {
+                api.getStatus()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        val rawProg = liveProgramProvider?.invoke() ?: try {
+            api.getProgram()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val projectedProg = rawProg?.let { timelineState?.project(it, clockMs()) ?: it }
+        if (livePair == null && fetchedStatus == null && projectedProg == null) {
+            return ToolExecutionResult(
+                "Error executing get_status: unable to read treadmill status",
+                succeeded = false,
+            )
+        }
+        val lines = mutableListOf<String>()
+        if (livePair != null) {
+            lines += "Speed: ${"%.1f".format(safeNonNeg(livePair.first))} mph"
+            lines += "Incline: ${"%.1f".format(safeNonNeg(livePair.second))}%"
+        } else if (fetchedStatus != null) {
+            val mph = if (fetchedStatus.emulate) fetchedStatus.emuSpeed / 10.0 else (fetchedStatus.speed ?: 0.0)
+            val inc = if (fetchedStatus.emulate) fetchedStatus.emuIncline else (fetchedStatus.incline ?: 0.0)
+            lines += "Speed: ${"%.1f".format(safeNonNeg(mph))} mph"
+            lines += "Incline: ${"%.1f".format(safeNonNeg(inc))}%"
+            lines += "Mode: ${if (fetchedStatus.emulate) "emulate" else "proxy"}"
+        }
+        val activeProgram = projectedProg?.program?.takeIf { it.intervals.isNotEmpty() }
+        if (activeProgram != null) {
+            lines += formatProgramOverview(
+                program = activeProgram,
+                running = projectedProg.running,
+                paused = projectedProg.paused,
+                currentInterval = projectedProg.currentInterval,
+                intervalElapsed = projectedProg.intervalElapsed,
+                totalElapsed = projectedProg.totalElapsed,
+            )
+        } else {
+            lines += "Program: none running"
+        }
+        val notesBlock = workoutSessionNotes?.formattedContextBlock().orEmpty()
+        if (notesBlock.isNotBlank()) {
+            lines += notesBlock
+        }
+        return ToolExecutionResult(lines.joinToString("\n"), succeeded = true)
     }
 
     private suspend fun handleGenerateWorkout(

@@ -696,7 +696,7 @@ class Sys2LatencyOptimizationTest {
     }
 
     @Test
-    fun `gemini live updateStateContext during handshake flushes on setupComplete instead of being deduplicated`() {
+    fun `gemini live updateStateContext during handshake never sends unsolicited WS turn and piggybacks on next prompt`() {
         val sentFrames = mutableListOf<String>()
         lateinit var capturedListener: WebSocketListener
         val fakeWs = object : WebSocket {
@@ -750,13 +750,21 @@ class Sys2LatencyOptimizationTest {
         capturedListener.onMessage(fakeWs, """{"setupComplete":{}}""")
         assertTrue(connectedLatch.await(3, TimeUnit.SECONDS))
 
-        // Post-connect redundant call with same state should NOT send a duplicate
+        // Zero unsolicited [State update] frames may be pushed on setupComplete or idle update
         client.updateStateContext("Speed: 5.5 mph\nIncline: 2.0%")
+        assertEquals(
+            "Handshake state change must NOT push unsolicited WS turn on setupComplete",
+            0,
+            synchronized(sentFrames) { sentFrames.count { it.contains("Speed: 5.5 mph") } },
+        )
 
-        val stateFrames = synchronized(sentFrames) {
+        // Next explicit sendTextPrompt MUST carry the changed handshake state once (not lost/deduplicated)
+        client.sendTextPrompt("How fast am I going?")
+        val promptFrames = synchronized(sentFrames) {
             sentFrames.filter { it.contains("Speed: 5.5 mph") }
         }
-        assertEquals("Handshake state update must be sent exactly once upon setupComplete", 1, stateFrames.size)
+        assertEquals("Handshake state update must piggyback on the next user prompt", 1, promptFrames.size)
+        assertTrue(promptFrames.single().contains("How fast am I going?"))
         client.disconnect()
     }
 
@@ -1075,47 +1083,47 @@ class Sys2LatencyOptimizationTest {
         capturedListener.onMessage(fakeWs, """{"setupComplete":{}}""")
         assertTrue(connectedLatch.await(3, TimeUnit.SECONDS))
 
-        // Setup must merge BOTH close_mic and get_workout even when legacy serverTools omitted them
+        // Setup must merge close_mic, get_workout, AND get_status even when legacy serverTools omitted them
         val setupFrame = synchronized(sentFrames) { sentFrames.first() }
         assertTrue("Setup must merge close_mic", setupFrame.contains("\"close_mic\""))
         assertTrue("Setup must merge get_workout", setupFrame.contains("\"get_workout\""))
+        assertTrue("Setup must merge get_status", setupFrame.contains("\"get_status\""))
 
         // 1. Model emits toolCall + Turn 1 turnComplete (simulating the 14:52:46.150 timeline!)
         capturedListener.onMessage(fakeWs, """{"toolCall":{"functionCalls":[{"id":"c1","name":"start_workout","args":{}}]}}""")
         assertTrue(toolStartedLatch.await(3, TimeUnit.SECONDS))
         capturedListener.onMessage(fakeWs, """{"serverContent":{"turnComplete":true}}""")
 
-        // 2. /ws running=true state update arrives DURING tool execution -> MUST be deferred!
+        // 2. /ws running=true state update arrives DURING tool execution -> stored in memory, ZERO WS push!
         client.updateStateContext("Speed: 5.0 mph\nProgram: \"Hill Climb\" running")
         assertEquals(
-            "State update during tool execution must NOT interrupt Gemini",
+            "State update during tool execution must NOT push unsolicited WS turn",
             0,
             synchronized(sentFrames) { sentFrames.count { it.contains("State update") } },
         )
 
-        // 3. Tool finishes and sendToolResponse executes; another state update arrives right before Gemini speaks -> MUST STILL be deferred!
+        // 3. Tool finishes and sendToolResponse piggybacks latest current_state directly inside toolResponse!
         allowToolFinishLatch.countDown()
         assertTrue(toolResponseSentLatch.await(3, TimeUnit.SECONDS))
+        val toolRespFrame = synchronized(sentFrames) { sentFrames.single { it.contains("\"toolResponse\"") } }
+        assertTrue("toolResponse must piggyback current_state", toolRespFrame.contains("\"current_state\"") && toolRespFrame.contains("Hill Climb"))
+
         client.updateStateContext("Speed: 5.0 mph\nIncline: 6.0%\nProgram: \"Hill Climb\" running")
         assertEquals(
-            "State update after toolResponse before post-tool reply completes must NOT self-interrupt",
+            "State update after toolResponse before post-tool reply completes must NOT push WS turn",
             0,
             synchronized(sentFrames) { sentFrames.count { it.contains("State update") } },
         )
 
-        // 4. Post-tool confirmation audio arrives and Turn 2 turnComplete finishes -> deferred state update flushes cleanly!
+        // 4. Post-tool confirmation audio arrives and Turn 2 turnComplete finishes -> STILL zero unsolicited WS turns!
         capturedListener.onMessage(fakeWs, """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"AAAA"}}]}}}""")
         capturedListener.onMessage(fakeWs, """{"serverContent":{"turnComplete":true}}""")
-        // Wait briefly for limitedParallelism(1) IO dispatcher to process turnComplete
-        val deadline = System.currentTimeMillis() + 3_000L
-        while (System.currentTimeMillis() < deadline &&
-            synchronized(sentFrames) { sentFrames.count { it.contains("State update") } } == 0
-        ) {
-            Thread.sleep(20L)
-        }
-        val flushed = synchronized(sentFrames) { sentFrames.filter { it.contains("State update") } }
-        assertEquals("Deferred state update must flush once post-tool reply turnComplete arrives", 1, flushed.size)
-        assertTrue("Flushed state update must contain latest state", flushed.single().contains("Incline: 6.0%"))
+        Thread.sleep(100L)
+        assertEquals(
+            "Post-tool reply turnComplete must NEVER push unsolicited [State update] turn",
+            0,
+            synchronized(sentFrames) { sentFrames.count { it.contains("State update") } },
+        )
         client.disconnect()
 
         // 5. VoiceViewModel.updateTreadmillState enriches currentStateContext with full workout schedule
@@ -1279,68 +1287,69 @@ class Sys2LatencyOptimizationTest {
         // (a) Single-turnComplete Gemini Live sequence: toolCall -> toolResponse -> audio -> ONE turnComplete
         capturedListener.onMessage(fakeWs, """{"toolCall":{"functionCalls":[{"id":"c1","name":"set_speed","args":{"mph":5.0}}]}}""")
         assertTrue(toolResponseDone.await(3, TimeUnit.SECONDS))
-        // State update while awaiting post-tool confirmation is deferred
         client.updateStateContext("Speed: 5.0 mph")
         assertEquals(0, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
 
-        // Single turnComplete arrives after confirmation audio -> flushes deferred state AND unblocks future updates!
+        // Single turnComplete arrives after confirmation audio -> ZERO unsolicited state frames,
+        // and turn authorization resets so unprompted follow-up set_speed is refused!
         capturedListener.onMessage(fakeWs, """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"AAAA"}}]}}}""")
         capturedListener.onMessage(fakeWs, """{"serverContent":{"turnComplete":true}}""")
-        val deadline = System.currentTimeMillis() + 3_000L
-        while (System.currentTimeMillis() < deadline &&
-            synchronized(sentFrames) { sentFrames.count { it.contains("State update") } } < 1
+        Thread.sleep(80L)
+        assertEquals(0, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
+
+        capturedListener.onMessage(fakeWs, """{"toolCall":{"functionCalls":[{"id":"c-unprompted","name":"set_speed","args":{"mph":6.0}}]}}""")
+        val unpromptedDeadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < unpromptedDeadline &&
+            synchronized(sentFrames) { sentFrames.none { it.contains("\"c-unprompted\"") } }
         ) {
             Thread.sleep(20L)
         }
-        assertEquals(1, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
-        // Subsequent state update must send IMMEDIATELY (proving awaitingPostToolTurn is NOT wedged!)
-        client.updateStateContext("Speed: 5.5 mph")
-        assertEquals(2, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
+        assertTrue(
+            "Unprompted Turn 2 set_speed must be refused fail-closed",
+            synchronized(sentFrames) {
+                sentFrames.any { it.contains("\"c-unprompted\"") && it.contains(GeminiLiveClient.UNPROMPTED_TOOL_REFUSAL) }
+            },
+        )
 
-        // (b) toolCallCancellation clears awaitingPostToolTurn so state updates are never wedged
+        // (b) User speaks (ACTIVITY_START) -> Turn 2 set_speed(6.0) executes with latest state in toolResponse,
+        // and toolCallCancellation clears awaitingPostToolTurn cleanly without emitting unsolicited state frames.
+        client.updateStateContext("Speed: 5.5 mph")
+        capturedListener.onMessage(fakeWs, """{"voiceActivity":{"type":"ACTIVITY_START"}}""")
         capturedListener.onMessage(fakeWs, """{"toolCall":{"functionCalls":[{"id":"c2","name":"set_speed","args":{"mph":6.0}}]}}""")
-        // Wait for c2 tool batch to finish
         val c2Deadline = System.currentTimeMillis() + 3_000L
         while (System.currentTimeMillis() < c2Deadline &&
             synchronized(sentFrames) { sentFrames.none { it.contains("\"c2\"") } }
         ) {
             Thread.sleep(20L)
         }
+        assertTrue(
+            "Authorized Turn 2 toolResponse must carry updated Speed: 5.5 mph",
+            synchronized(sentFrames) { sentFrames.any { it.contains("\"c2\"") && it.contains("Speed: 5.5 mph") } },
+        )
         client.updateStateContext("Speed: 6.0 mph")
-        assertEquals("Still deferred before cancel", 2, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
         capturedListener.onMessage(fakeWs, """{"toolCallCancellation":{"ids":["c2"]}}""")
-        val cancelDeadline = System.currentTimeMillis() + 3_000L
-        while (System.currentTimeMillis() < cancelDeadline &&
-            synchronized(sentFrames) { sentFrames.count { it.contains("State update") } } < 3
-        ) {
-            Thread.sleep(20L)
-        }
-        assertEquals("toolCallCancellation must clear awaitingPostToolTurn and flush deferred state", 3, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
-        client.updateStateContext("Speed: 6.5 mph")
-        assertEquals("Immediate send must work after toolCallCancellation", 4, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
+        Thread.sleep(80L)
+        assertEquals("toolCallCancellation must never push unsolicited state turn", 0, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
 
-        // (c) interrupted == true clears stale pendingStateContext so old moving speed cannot flush after stop!
+        // (c) interrupted == true clears turnInProgress/awaitingPostToolTurn without pushing unsolicited state frames
         val audioStarted = CountDownLatch(1)
         partCAudioLatch = audioStarted
         capturedListener.onMessage(fakeWs, """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"AAAA"}}]}}}""")
         assertTrue("modelTurn must mark turnInProgress before updateStateContext", audioStarted.await(3, TimeUnit.SECONDS))
         client.updateStateContext("Speed: 7.0 mph")
-        assertEquals("Speed: 7.0 mph must be deferred during active speech turn", 4, synchronized(sentFrames) { sentFrames.count { it.contains("State update") } })
 
-        // Server interrupts turn -> clears turnInProgress, awaitingPostToolTurn, AND stale pendingStateContext
         capturedListener.onMessage(fakeWs, """{"serverContent":{"interrupted":true}}""")
         assertTrue("onInterrupted must fire deterministically", interruptedLatch.await(3, TimeUnit.SECONDS))
         client.updateStateContext("Speed: 0.0 mph")
-        val stopStateCount = synchronized(sentFrames) { sentFrames.count { it.contains("State update") } }
-        assertEquals("Newer Speed: 0.0 mph must send immediately after interrupt", 5, stopStateCount)
-        assertTrue(synchronized(sentFrames) { sentFrames.last { it.contains("State update") }.contains("Speed: 0.0 mph") })
-
-        // Next turnComplete must NOT flush the stale Speed: 7.0 mph!
         capturedListener.onMessage(fakeWs, """{"serverContent":{"turnComplete":true}}""")
-        Thread.sleep(100L)
+        Thread.sleep(80L)
         val allStateUpdates = synchronized(sentFrames) { sentFrames.filter { it.contains("State update") } }
-        assertEquals("Stale pre-interrupt pendingStateContext must never flush after newer state", 5, allStateUpdates.size)
-        assertFalse("Stale Speed: 7.0 mph must never have been sent", allStateUpdates.any { it.contains("Speed: 7.0 mph") })
+        assertEquals("Zero unsolicited [State update] frames may ever be sent", 0, allStateUpdates.size)
+        // Next explicit prompt carries the newest Speed: 0.0 mph (never the superseded Speed: 7.0 mph)
+        client.sendTextPrompt("What is my speed?")
+        val finalPrompt = synchronized(sentFrames) { sentFrames.last() }
+        assertTrue("Latest state must be carried on next prompt: $finalPrompt", finalPrompt.contains("Speed: 0.0 mph"))
+        assertFalse("Superseded Speed: 7.0 mph must never be sent: $finalPrompt", finalPrompt.contains("Speed: 7.0 mph"))
         client.disconnect()
     }
 }

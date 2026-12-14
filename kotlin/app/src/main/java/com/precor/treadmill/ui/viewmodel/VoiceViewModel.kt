@@ -138,6 +138,7 @@ class VoiceViewModel(
             onProgramModified = { projected -> latestProgramMessage = projected },
             pauseCommandGate = pauseCommandGate,
             flightRecorder = flightRecorder,
+            liveStatusSummaryProvider = { currentStateContext.takeIf { it.isNotBlank() } },
         )
     }
 
@@ -156,6 +157,7 @@ class VoiceViewModel(
     private val configCacheEpoch = AtomicLong(0L)
     private var resolvedConfig: ResolvedGeminiVoiceConfig? = null
     private var activeDirectExecutor: TreadmillToolExecutor? = null
+    @Volatile
     private var geminiClient: GeminiLiveClient? = null
     private val audioLock = Any()
     @Volatile
@@ -337,6 +339,7 @@ class VoiceViewModel(
     private var lastWeightKey: String? = null
     @Volatile
     private var latestProgramMessage: ProgramMessage? = null
+    @Volatile
     internal var currentStateContext: String = ""
         private set
     /** True only when the user explicitly activated voice (wake, tap, or VOICE_TEST). */
@@ -440,6 +443,11 @@ class VoiceViewModel(
         capture.backgroundMediaActiveProvider = { activeSessionBackgroundMedia }
         capture.onLocalDuckChanged = ::onLocalPlaybackDuckChanged
         capture.onLocalBargeIn = ::onLocalUserBargeIn
+        capture.onUserSpeechObserved = {
+            if (userActivated) {
+                geminiClient?.notifyUserSpeechObserved()
+            }
+        }
         capture.onIdleSpeechSample = { nowMs, prob, rms ->
             if (!userActivated && !postWakeListening && _voiceState.value == VoiceState.IDLE) {
                 backgroundMediaDetector.recordIdleSample(nowMs, prob, rms)
@@ -1093,6 +1101,8 @@ class VoiceViewModel(
                         slotRef.firstResponseSendToFirstMs = ms
                     }
                 }
+                client.stateContextProvider = { currentStateContext }
+                client.localUserSpeakingProvider = { audioCapture?.isSpeaking == true }
                 val installed = synchronized(prewarmLock) {
                     if (!isActive ||
                         prewarmConnectJob !== myJob ||
@@ -1223,6 +1233,7 @@ class VoiceViewModel(
             onProgramModified = { projected -> latestProgramMessage = projected },
             pauseCommandGate = pauseCommandGate,
             flightRecorder = flightRecorder,
+            liveStatusSummaryProvider = { currentStateContext.takeIf { it.isNotBlank() } },
         )
     }
 
@@ -1584,6 +1595,8 @@ class VoiceViewModel(
                 if (!userActivated) return@runIfActive
                 geminiClient = client
                 client.speechEndTimestampProvider = { audioCapture?.silenceStartMs ?: 0L }
+                client.stateContextProvider = { currentStateContext }
+                client.localUserSpeakingProvider = { audioCapture?.isSpeaking == true }
                 runCatching { Log.d(TAG, "Opening on-demand Gemini Live connection (model=${resolved.liveModel}, offboarded=${resolved.offboarded})") }
                 client.connect()
                 if (resolved.authMode == GeminiLiveAuthMode.EPHEMERAL_TOKEN) {
@@ -2579,6 +2592,7 @@ class VoiceViewModel(
                     usedLivePcmPrewarm = observedLivePcm
                     wakeTriggeredConnecting = false
                     pendingEscalatedText = null
+                    promoted.client.speechEndTimestampProvider = { audioCapture?.silenceStartMs ?: 0L }
                     if (currentStateContext.isNotEmpty() && currentStateContext != promoted.initialStateContext) {
                         promoted.client.updateStateContext(currentStateContext)
                     }
@@ -2586,6 +2600,7 @@ class VoiceViewModel(
                         // Real-time PCM was already streamed into PrewarmSlot: skip sendTextPrompt
                         // and skip re-sending utteranceChunks (zero duplicate send!).
                         if (midUtterance) {
+                            promoted.client.notifyUserSpeechObserved()
                             activeLatencyTrace = activeLatencyTrace?.copy(
                                 wsPrewarmHit = true,
                                 escalateMode = "dual_track_live_pcm",
@@ -2611,6 +2626,7 @@ class VoiceViewModel(
                         emitState = VoiceState.LISTENING
                         watchdog.onListeningReady(now)
                         if (midUtterance) {
+                            promoted.client.notifyUserSpeechObserved()
                             watchdog.onUserSpeechStart(now)
                         }
                     }
@@ -2858,6 +2874,7 @@ class VoiceViewModel(
                 val speakingNow = _voiceState.value == VoiceState.SPEAKING || audioPlayer?.isActivelyOutputtingAudio == true
                 if (!speakingNow) return@runIfActive
                 audioPlayer?.setDucked(true)
+                geminiClient?.notifyUserSpeechObserved()
                 runCatching { Log.i(TAG, "Local barge-in ducking AudioPlayer volume (16%)") }
             } else {
                 audioPlayer?.setDucked(false)
@@ -2882,6 +2899,7 @@ class VoiceViewModel(
             if (!speakingNow) return@runIfActive
             localBargeInMutedTurn = true
             midUtteranceTurnInFlight = false
+            geminiClient?.notifyUserSpeechObserved()
             runCatching { Log.i(TAG, "Local neural barge-in confirmed — flushing AudioPlayer immediately") }
             audioPlayer?.flush()
             if (_voiceState.value == VoiceState.SPEAKING) {

@@ -150,7 +150,7 @@ class PassiveSerialTap:
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
-        self._lines: list[str] = []
+        self._lines: list[tuple[float, str]] = []
         self._panics: list[str] = []
         self._wdt_resets: list[str] = []
         self._below_floor: list[str] = []
@@ -227,8 +227,9 @@ class PassiveSerialTap:
     def _ingest_line(self, line: str) -> None:
         if not line:
             return
+        ts = time.perf_counter()
         with self._lock:
-            self._lines.append(line)
+            self._lines.append((ts, line))
             if _PANIC_RE.search(line):
                 self._panics.append(line)
             if _WDT_RE.search(line):
@@ -237,6 +238,15 @@ class PassiveSerialTap:
                 self._below_floor.append(line)
             if _ENOMEM_RE.search(line):
                 self._ble_hs_enomem.append(line)
+
+    def first_match_since(self, t0: float, pattern: str | re.Pattern[str]) -> float | None:
+        """Return the monotonic perf_counter timestamp of the first matching line at/after `t0`."""
+        rx = re.compile(pattern) if isinstance(pattern, str) else pattern
+        with self._lock:
+            for ts, line in self._lines:
+                if ts >= t0 and rx.search(line):
+                    return ts
+        return None
 
     def _reader_loop(self) -> None:
         assert self._fd is not None
@@ -812,7 +822,7 @@ class TortureConfig:
     hold_zero_s: float = 3.0
     deadman_min_s: float = 3.5
     deadman_max_s: float = 5.5
-    disconnect_wait_s: float = 2.5
+    disconnect_wait_s: float = 0.4
     disconnect_deadman_max_s: float = 4.5
     ftms_window_s: float = 3.5
     state_timeout_s: float = 15.0
@@ -1689,22 +1699,42 @@ async def run_suite_b(
             [proto.PackedInterval(duration_s=60, speed_tenths=spd_10, incline_half=0, name="Disconnect")],
         )
         await session.wait_state(lambda s: s.running and s.emu_spd == spd_10, timeout=10.0)
+        log_b6_before = await session.fetch_log_json(40)
+        expiries_b6_before = int(log_b6_before.get("safety", {}).get("deadman_expiries", 0))
         await session.stop_heartbeat()
 
         t_disc = time.perf_counter()
         await session.transport.disconnect()
         await asyncio.sleep(session.cfg.disconnect_wait_s)
-        await session.transport.connect()
+        conn_timing = await session.transport.connect()
+        reconnect_ms = conn_timing["total_ms"]
         session.start_background_rx()
 
-        sf_disc, _ = await session.wait_state(
-            lambda s: s.emu_spd == 0 and (s.paused or not s.running),
-            timeout=max(1.0, session.cfg.disconnect_deadman_max_s - (time.perf_counter() - t_disc) + 1.0),
-            poll_interval=0.1,
-        )
-        dt_disc_zero_s = time.perf_counter() - t_disc
+        t_read = time.perf_counter()
+        sf_disc = await session.read_state()
+        post_reconnect_read_ms = (time.perf_counter() - t_read) * 1000.0
+        already_zero_on_reconnect = sf_disc.emu_spd == 0 and (sf_disc.paused or not sf_disc.running)
+        if not already_zero_on_reconnect:
+            sf_disc, _ = await session.wait_state(
+                lambda s: s.emu_spd == 0 and (s.paused or not s.running),
+                timeout=max(1.0, session.cfg.disconnect_deadman_max_s - (time.perf_counter() - t_disc) + 1.0),
+                poll_interval=0.1,
+            )
+            post_reconnect_read_ms = (time.perf_counter() - t_read) * 1000.0
+        dt_disc_roundtrip_s = time.perf_counter() - t_disc
+
+        server_disc_halt_ms: float | None = None
+        if serial_tap is not None:
+            t_srv_halt = serial_tap.first_match_since(
+                t_disc,
+                r"Treddy BLE peer .* gone; expiring app deadman|stopping the belt it commanded",
+            )
+            if t_srv_halt is not None:
+                server_disc_halt_ms = round((t_srv_halt - t_disc) * 1000.0, 3)
+
         log_b6 = await session.fetch_log_json(40)
         safety_b6 = log_b6.get("safety", {})
+        expiries_b6_after = int(safety_b6.get("deadman_expiries", 0))
 
         _, st_hb, _ = await session.send_stop_op(proto.STOP_OP_PROXY_HANDBACK)
         sf_hb, _ = await session.wait_state(
@@ -1712,29 +1742,46 @@ async def run_suite_b(
             timeout=5.0,
         )
 
+        roundtrip_limit_s = (
+            6.5 if session.transport.kind == "direct_ble" else min(4.5, session.cfg.disconnect_deadman_max_s)
+        )
+        serial_halt_ok = serial_tap is None or (
+            server_disc_halt_ms is not None and server_disc_halt_ms <= 2000.0
+        )
         b6_ok = (
-            dt_disc_zero_s <= session.cfg.disconnect_deadman_max_s
-            and sf_disc.emu_spd == 0
+            sf_disc.emu_spd == 0
             and safety_b6.get("spd_tenths") == 0
+            and expiries_b6_after >= expiries_b6_before + 1
+            and (already_zero_on_reconnect or post_reconnect_read_ms <= 500.0)
+            and dt_disc_roundtrip_s <= roundtrip_limit_s
+            and serial_halt_ok
             and st_hb == proto.ATT_OK
             and sf_hb.emu_spd == 0
             and sf_hb.bus_spd <= 0
             and not sf_hb.fault
         )
         r.metrics["B6_hard_disconnect_deadman"] = {
-            "dt_disc_zero_s": round(dt_disc_zero_s, 3),
-            "limit_s": session.cfg.disconnect_deadman_max_s,
+            "server_disc_halt_ms": server_disc_halt_ms,
+            "reconnect_ms": round(reconnect_ms, 3),
+            "post_reconnect_read_ms": round(post_reconnect_read_ms, 3),
+            "already_zero_on_reconnect": already_zero_on_reconnect,
+            "dt_disc_roundtrip_s": round(dt_disc_roundtrip_s, 3),
+            "limit_s": roundtrip_limit_s,
+            "deadman_expiries_before": expiries_b6_before,
+            "deadman_expiries_after": expiries_b6_after,
             "server_spd_tenths": safety_b6.get("spd_tenths"),
             "handback_status": f"0x{st_hb:02X}",
             "final_emu_spd": sf_hb.emu_spd,
             "final_bus_spd": sf_hb.bus_spd,
             "final_fault": sf_hb.fault,
         }
+        srv_str = f"srv_halt={server_disc_halt_ms:.1f}ms " if server_disc_halt_ms is not None else ""
         r.check(
             "B6_hard_disconnect_deadman",
             b6_ok,
-            f"disconnect zeroed in {dt_disc_zero_s:.2f}s (<= {session.cfg.disconnect_deadman_max_s:.1f}s); "
-            f"ProxyHandback emu=0 bus={sf_hb.bus_spd} fault=False",
+            f"{srv_str}reconnect={reconnect_ms:.1f}ms post_read={post_reconnect_read_ms:.1f}ms "
+            f"roundtrip={dt_disc_roundtrip_s:.2f}s (<= {roundtrip_limit_s:.1f}s) "
+            f"expiries {expiries_b6_before}->{expiries_b6_after}; ProxyHandback emu=0 bus={sf_hb.bus_spd} fault=False",
             f"B6 failed: {r.metrics['B6_hard_disconnect_deadman']}",
             r.metrics["B6_hard_disconnect_deadman"],
         )

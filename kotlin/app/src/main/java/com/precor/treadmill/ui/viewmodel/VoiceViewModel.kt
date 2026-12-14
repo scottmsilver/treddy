@@ -196,8 +196,33 @@ class VoiceViewModel(
     @Volatile
     private var localBargeInMutedTurn = false
     private val speakingTurnEpoch = AtomicLong(0L)
+    private val backgroundMediaDetector = BackgroundMediaDetector()
+    @Volatile
+    private var activeSessionBackgroundMedia = false
+    @Volatile
+    private var lastAssistantTurnAskedQuestion = false
+    private var postReplyAutoCloseJob: Job? = null
 
     internal fun currentSpeakingTurnEpochForTest(): Long = speakingTurnEpoch.get()
+
+    internal fun recordIdleSpeechSampleForTest(nowMs: Long, speechProb: Float, postFilterRms: Int) {
+        backgroundMediaDetector.recordIdleSample(nowMs, speechProb, postFilterRms)
+    }
+
+    internal fun setActiveSessionBackgroundMediaForTest(active: Boolean) {
+        activeSessionBackgroundMedia = active
+    }
+
+    internal fun isActiveSessionBackgroundMediaForTest(): Boolean = activeSessionBackgroundMedia
+
+    internal fun didAssistantAskDirectQuestion(spokenText: String): Boolean {
+        val trimmed = spokenText.trimEnd { ch ->
+            ch.isWhitespace() ||
+                ch == '"' || ch == '\'' || ch == '”' || ch == '’' || ch == ')' || ch == ']' ||
+                Character.getType(ch) == Character.OTHER_SYMBOL.toInt()
+        }
+        return trimmed.endsWith("?")
+    }
 
     private val pendingAudioBuffer = PendingAudioBuffer()
     private val watchdog = VoiceSessionWatchdog()
@@ -226,6 +251,7 @@ class VoiceViewModel(
         override fun onUserSpeechStart() = delegate.onUserSpeechStart()
         override fun onUserSpeechEnd() = delegate.onUserSpeechEnd()
         override fun onUserTranscription(transcript: String) = delegate.onUserTranscription(transcript)
+        override fun onAssistantTurnComplete(spokenText: String) = delegate.onAssistantTurnComplete(spokenText)
         override fun onTurnCompleteWithoutSpeech() = delegate.onTurnCompleteWithoutSpeech()
     }
 
@@ -242,6 +268,7 @@ class VoiceViewModel(
         object UserSpeechStart : BufferedPrewarmEvent
         object UserSpeechEnd : BufferedPrewarmEvent
         data class UserTranscription(val transcript: String) : BufferedPrewarmEvent
+        data class AssistantTurnComplete(val spokenText: String) : BufferedPrewarmEvent
         object TurnCompleteWithoutSpeech : BufferedPrewarmEvent
         data class TextFallback(
             val text: String,
@@ -402,7 +429,22 @@ class VoiceViewModel(
             _voiceState.value == VoiceState.SPEAKING || audioPlayer?.isActivelyOutputtingAudio == true
         }
         capture.speakingTurnEpochProvider = { speakingTurnEpoch.get() }
+        capture.msSinceSpeakerStartProvider = {
+            val startMs = audioPlayer?.currentPlaybackStartElapsedMs ?: 0L
+            if (startMs > 0L) {
+                (runCatching { SystemClock.elapsedRealtime() }.getOrElse { clockMs() } - startMs).coerceAtLeast(0L)
+            } else {
+                Long.MAX_VALUE
+            }
+        }
+        capture.backgroundMediaActiveProvider = { activeSessionBackgroundMedia }
+        capture.onLocalDuckChanged = ::onLocalPlaybackDuckChanged
         capture.onLocalBargeIn = ::onLocalUserBargeIn
+        capture.onIdleSpeechSample = { nowMs, prob, rms ->
+            if (!userActivated && !postWakeListening && _voiceState.value == VoiceState.IDLE) {
+                backgroundMediaDetector.recordIdleSample(nowMs, prob, rms)
+            }
+        }
         attachLoadedVadLocked(capture)
         if (liveSpeechVad.get() == null && speechVadAssets != null) {
             ensureLiveSpeechVadLoaded()
@@ -600,6 +642,8 @@ class VoiceViewModel(
                     prewarmAudioFilter.reset()
                 }
                 midUtteranceTurnInFlight = false
+                activeSessionBackgroundMedia = backgroundMediaDetector.isBackgroundMediaPlaying(clockMs())
+                lastAssistantTurnAskedQuestion = false
                 postWakeListening = true
                 entered = true
             }
@@ -816,6 +860,7 @@ class VoiceViewModel(
                     BufferedPrewarmEvent.UserSpeechStart -> liveCallbacks.onUserSpeechStart()
                     BufferedPrewarmEvent.UserSpeechEnd -> liveCallbacks.onUserSpeechEnd()
                     is BufferedPrewarmEvent.UserTranscription -> liveCallbacks.onUserTranscription(event.transcript)
+                    is BufferedPrewarmEvent.AssistantTurnComplete -> liveCallbacks.onAssistantTurnComplete(event.spokenText)
                     BufferedPrewarmEvent.TurnCompleteWithoutSpeech -> liveCallbacks.onTurnCompleteWithoutSpeech()
                     is BufferedPrewarmEvent.TextFallback -> {
                         if (!stopFence.isStale(event.receivedStopEpoch)) {
@@ -970,6 +1015,9 @@ class VoiceViewModel(
                         routePrewarmCallback(slotRef, BufferedPrewarmEvent.UserSpeechEnd) { it.onUserSpeechEnd() }
                     override fun onUserTranscription(transcript: String) =
                         routePrewarmCallback(slotRef, BufferedPrewarmEvent.UserTranscription(transcript)) { it.onUserTranscription(transcript) }
+
+                    override fun onAssistantTurnComplete(spokenText: String) =
+                        routePrewarmCallback(slotRef, BufferedPrewarmEvent.AssistantTurnComplete(spokenText)) { it.onAssistantTurnComplete(spokenText) }
 
                     override fun onTurnCompleteWithoutSpeech() =
                         routePrewarmCallback(slotRef, BufferedPrewarmEvent.TurnCompleteWithoutSpeech) { it.onTurnCompleteWithoutSpeech() }
@@ -1653,6 +1701,9 @@ class VoiceViewModel(
             var emitProcessing = false
             gate.runIfActive(generation) {
                 if (userActivated) {
+                    postReplyAutoCloseJob?.cancel()
+                    postReplyAutoCloseJob = null
+                    player.setDucked(false)
                     speakingTurnEpoch.incrementAndGet()
                     midUtteranceTurnInFlight = false
                     isToolCallActive = true
@@ -1683,8 +1734,12 @@ class VoiceViewModel(
 
         override fun onUserSpeechStart() {
             gate.runIfActive(generation) {
-                if (userActivated && _voiceState.value == VoiceState.LISTENING) {
-                    watchdog.onUserSpeechStart(clockMs())
+                if (userActivated) {
+                    postReplyAutoCloseJob?.cancel()
+                    postReplyAutoCloseJob = null
+                    if (_voiceState.value == VoiceState.LISTENING) {
+                        watchdog.onUserSpeechStart(clockMs())
+                    }
                 }
             }
         }
@@ -1722,10 +1777,19 @@ class VoiceViewModel(
             workoutSessionNotes.recordUserNote(transcript)
         }
 
+        override fun onAssistantTurnComplete(spokenText: String) {
+            gate.runIfActive(generation) {
+                if (userActivated) {
+                    lastAssistantTurnAskedQuestion = didAssistantAskDirectQuestion(spokenText)
+                }
+            }
+        }
+
         override fun onTurnCompleteWithoutSpeech() {
             var shouldStartMic = false
             var emitListening = false
             var clearMidTurn = false
+            var endedGen: Long? = null
             gate.runIfActive(generation) {
                 if (userActivated) {
                     val wasMidUtterance = midUtteranceTurnInFlight
@@ -1734,7 +1798,16 @@ class VoiceViewModel(
                         clearMidTurn = true
                     }
                     if (!isToolCallActive) {
-                        if (_voiceState.value == VoiceState.PROCESSING) {
+                        if (!wasMidUtterance && lastSessionPlayedTts &&
+                            _voiceState.value != VoiceState.SPEAKING &&
+                            !player.isActivelyOutputtingAudio
+                        ) {
+                            // Unaddressed background speech occurred in the open post-reply window:
+                            // treat as active background media and close the mic immediately.
+                            activeSessionBackgroundMedia = true
+                            runCatching { Log.i(TAG, "Unaddressed background speech after reply — auto-closing mic") }
+                            endedGen = endSessionLocked()
+                        } else if (_voiceState.value == VoiceState.PROCESSING) {
                             emitListening = true
                             watchdog.onSilentTurnIgnored(clockMs())
                             if (!isMicActive()) {
@@ -1750,6 +1823,10 @@ class VoiceViewModel(
                         }
                     }
                 }
+            }
+            if (endedGen != null) {
+                endedGen?.let(::finishSessionEndedOutsideGate)
+                return
             }
             if (clearMidTurn) {
                 _midUtteranceTurnActive.value = false
@@ -1787,6 +1864,9 @@ class VoiceViewModel(
             var emitSpeaking = false
             gate.runIfActive(generation) {
                 if (userActivated) {
+                    postReplyAutoCloseJob?.cancel()
+                    postReplyAutoCloseJob = null
+                    player.setDucked(false)
                     speakingTurnEpoch.incrementAndGet()
                     localBargeInMutedTurn = false
                     midUtteranceTurnInFlight = false
@@ -1804,25 +1884,75 @@ class VoiceViewModel(
         override fun onSpeakingEnd() {
             var shouldStartMic = false
             var emitListening = false
+            var endedGen: Long? = null
+            var scheduledAutoClose = false
             gate.runIfActive(generation) {
                 if (!userActivated) return@runIfActive
+                player.setDucked(false)
                 val wasMutedByLocalBargeIn = localBargeInMutedTurn
                 localBargeInMutedTurn = false
-                speakingTurnEpoch.incrementAndGet()
+                val endTurnEpoch = speakingTurnEpoch.incrementAndGet()
                 midUtteranceTurnInFlight = false
                 val now = clockMs()
                 lastTreddyTurnMs = now
                 val inActiveProcessingOrTool = isToolCallActive || _voiceState.value == VoiceState.PROCESSING
                 if (!inActiveProcessingOrTool && (!wasMutedByLocalBargeIn || _voiceState.value == VoiceState.SPEAKING)) {
-                    emitListening = true
-                    watchdog.onSpeakingEnded(now)
-                    startWatchdog(generation)
+                    if (activeSessionBackgroundMedia && lastSessionPlayedTts && !lastAssistantTurnAskedQuestion) {
+                        // Background video/podcast detected and Treddy did not ask a direct question:
+                        // detach outbound mic immediately so console media cannot inject a follow-up,
+                        // and close cleanly once speaker audio finishes draining (zero clipped tail).
+                        audioCapture?.updateCallback(null)
+                        micActive = false
+                        if (!player.isActivelyOutputtingAudio) {
+                            runCatching { Log.i(TAG, "Background media active — closing mic immediately after reply") }
+                            endedGen = endSessionLocked()
+                        } else {
+                            runCatching { Log.i(TAG, "Background media active — closing mic as soon as reply audio finishes") }
+                            scheduledAutoClose = true
+                            postReplyAutoCloseJob?.cancel()
+                            postReplyAutoCloseJob = vmScope.launch {
+                                var waitedMs = 0L
+                                while (player.isActivelyOutputtingAudio && waitedMs < 60_000L) {
+                                    delay(40)
+                                    waitedMs += 40
+                                }
+                                var deferredEndedGen: Long? = null
+                                gate.runIfActive(generation) {
+                                    if (userActivated &&
+                                        speakingTurnEpoch.get() == endTurnEpoch &&
+                                        !isToolCallActive &&
+                                        _voiceState.value != VoiceState.PROCESSING
+                                    ) {
+                                        deferredEndedGen = endSessionLocked()
+                                    }
+                                }
+                                deferredEndedGen?.let(::finishSessionEndedOutsideGate)
+                            }
+                        }
+                    } else {
+                        val silenceBudgetMs = if (activeSessionBackgroundMedia && lastAssistantTurnAskedQuestion) {
+                            VoiceSessionWatchdog.BACKGROUND_MEDIA_QUESTION_SILENCE_TIMEOUT_MS
+                        } else {
+                            VoiceSessionWatchdog.POST_TURN_IDLE_SILENCE_TIMEOUT_MS
+                        }
+                        lastAssistantTurnAskedQuestion = false
+                        emitListening = true
+                        watchdog.onSpeakingEnded(now, postTurnSilenceTimeoutMs = silenceBudgetMs)
+                        startWatchdog(generation)
+                    }
                 }
-                // Start mic if not already running (deferred from text prompt)
-                if (audioCapture?.let { !isMicActive() } == true) {
+                // Start mic if not already running (deferred from text prompt), unless auto-closing.
+                if (endedGen == null && !scheduledAutoClose && audioCapture?.let { !isMicActive() } == true) {
                     runCatching { Log.d(TAG, "Starting deferred mic capture after speaking") }
                     shouldStartMic = true
                 }
+            }
+            if (endedGen != null) {
+                endedGen?.let(::finishSessionEndedOutsideGate)
+                return
+            }
+            if (scheduledAutoClose) {
+                return
             }
             if (emitListening && gate.isActive(generation) && userActivated) {
                 _midUtteranceTurnActive.value = false
@@ -1835,6 +1965,9 @@ class VoiceViewModel(
             var emitListening = false
             gate.runIfActive(generation) {
                 runCatching { Log.d(TAG, "onInterrupted — flushing player (barge-in)") }
+                postReplyAutoCloseJob?.cancel()
+                postReplyAutoCloseJob = null
+                player.setDucked(false)
                 val wasMutedByLocalBargeIn = localBargeInMutedTurn
                 localBargeInMutedTurn = false
                 speakingTurnEpoch.incrementAndGet()
@@ -2044,6 +2177,8 @@ class VoiceViewModel(
         var nextState: VoiceState? = null
         gate.runIfActive(generation) {
             postWakeListening = false
+            activeSessionBackgroundMedia = backgroundMediaDetector.isBackgroundMediaPlaying(clockMs())
+            lastAssistantTurnAskedQuestion = false
             userActivated = true
             if (geminiClient?.isConnected == true) {
                 runCatching { Log.d(TAG, "Sending test command: $text") }
@@ -2093,6 +2228,8 @@ class VoiceViewModel(
         return when (_voiceState.value) {
             VoiceState.IDLE -> {
                 postWakeListening = false
+                activeSessionBackgroundMedia = backgroundMediaDetector.isBackgroundMediaPlaying(clockMs())
+                lastAssistantTurnAskedQuestion = false
                 userActivated = true
                 pendingPrompt = prompt
                 pendingAudioBuffer.clear()
@@ -2275,11 +2412,15 @@ class VoiceViewModel(
         // Keep submitPostWakePcm16 accepting chunks across the microsecond window between
         // clearing postWakeListening and detaching onRawPcmChunk in handoffRawTapToGemini,
         // so zero 128 ms frames can drop during live-PCM prewarm promotion.
-        if (postWakeListening) {
+        val wasPostWake = postWakeListening
+        if (wasPostWake) {
             synchronized(prewarmLock) {
                 promotingLivePcmPrewarm = true
             }
+        } else {
+            activeSessionBackgroundMedia = backgroundMediaDetector.isBackgroundMediaPlaying(clockMs())
         }
+        lastAssistantTurnAskedQuestion = false
         postWakeListening = false
         midUtteranceTurnInFlight = midUtterance
         userActivated = true
@@ -2700,10 +2841,36 @@ class VoiceViewModel(
     }
 
     /**
+     * Non-destructively ducks or restores Treddy's local speaker gain when on-device neural VAD
+     * senses tentative user speech during playback, keeping incoming audio chunks intact so brief
+     * echoes/coughs restore smoothly to 100% while genuine interruptions are confirmed and flushed
+     * by server `onInterrupted()` (~100-200 ms later).
+     */
+    internal fun onLocalPlaybackDuckChanged(
+        turnEpoch: Long = speakingTurnEpoch.get(),
+        ducked: Boolean,
+    ) {
+        val generation = activeSessionGeneration
+        gate.runIfActive(generation) {
+            if (!userActivated) return@runIfActive
+            if (turnEpoch != speakingTurnEpoch.get()) return@runIfActive
+            if (ducked) {
+                val speakingNow = _voiceState.value == VoiceState.SPEAKING || audioPlayer?.isActivelyOutputtingAudio == true
+                if (!speakingNow) return@runIfActive
+                audioPlayer?.setDucked(true)
+                runCatching { Log.i(TAG, "Local barge-in ducking AudioPlayer volume (16%)") }
+            } else {
+                audioPlayer?.setDucked(false)
+                runCatching { Log.i(TAG, "Restoring AudioPlayer volume (100%)") }
+            }
+        }
+    }
+
+    /**
      * Immediately silences Treddy's local speaker output when on-device neural VAD confirms
-     * user barge-in speech while playback is active, muting any remaining in-flight audio
-     * packets of the interrupted model turn until the server sends `interrupted`, `turnComplete`,
-     * `toolCall`, or the next turn's `onSpeakingStart`.
+     * sustained user barge-in speech (~1.0s fallback if server `interrupted` is delayed), muting
+     * remaining in-flight audio packets until `interrupted`, `turnComplete`, `toolCall`, or the
+     * next turn's `onSpeakingStart`.
      */
     internal fun onLocalUserBargeIn(turnEpoch: Long = speakingTurnEpoch.get()) {
         val generation = activeSessionGeneration
@@ -2845,6 +3012,10 @@ class VoiceViewModel(
         postWakeListening = false
         midUtteranceTurnInFlight = false
         localBargeInMutedTurn = false
+        activeSessionBackgroundMedia = false
+        lastAssistantTurnAskedQuestion = false
+        postReplyAutoCloseJob?.cancel()
+        postReplyAutoCloseJob = null
         speakingTurnEpoch.incrementAndGet()
         promotingLivePcmPrewarm = false
         keepRunningMicForNextConnect = false
@@ -2932,8 +3103,12 @@ class VoiceViewModel(
         disableWatchdogForTest = true
         deferredMicStarterForTest = onDeferredMicStart
         gate.runIfActive(gen) {
+            audioPlayer = player
             postWakeListening = false
             midUtteranceTurnInFlight = false
+            lastSessionPlayedTts = false
+            activeSessionBackgroundMedia = false
+            lastAssistantTurnAskedQuestion = false
             userActivated = true
             micActive = micAlreadyActive
             isToolCallActive = false

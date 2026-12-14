@@ -114,38 +114,146 @@ class VoiceAudioFilterTest {
         assertFalse(distantMurmur.isRealUserSpeech)
         assertFalse(distantMurmur.triggerLocalBargeIn)
 
-        // Single 128ms cough/onset forwards full volume (0 ms onset clipping) without cutting off local playback
-        val singleBurst = gate.evaluate(speechProb = 0.72f, postFilterRms = 900, isAssistantSpeaking = true)
+        // Single 128ms cough/onset forwards full volume (0 ms onset clipping) without ducking or flushing
+        val singleBurst = gate.evaluate(speechProb = 0.72f, postFilterRms = 1_100, isAssistantSpeaking = true)
         assertTrue("Chunk 1 speech onset must forward full volume so 0 ms of the word is clipped", singleBurst.forwardFullVolume)
         assertFalse("Single 128ms burst must not mark confirmed user speech yet", singleBurst.isRealUserSpeech)
+        assertFalse("Single 128ms cough must not duck local playback", singleBurst.shouldDuckLocalPlayback)
         assertFalse("Single 128ms cough must not flush local speaker playback", singleBurst.triggerLocalBargeIn)
 
-        // Silence after single cough resets streak without firing local barge-in
+        // Silence after single cough resets streak without ducking or flushing
         val afterCough = gate.evaluate(speechProb = 0.10f, postFilterRms = 1_200, isAssistantSpeaking = true)
         assertFalse(afterCough.isRealUserSpeech)
+        assertFalse(afterCough.shouldDuckLocalPlayback)
         assertFalse(afterCough.triggerLocalBargeIn)
 
-        // Two consecutive AEC-attenuated near-field speech chunks (RMS ~950..1096, prob >= 0.55) confirm local barge-in once
+        // Quiet residual echo (RMS 809 < 900) passes upstream (>= 450) without ducking local speaker
+        val quietEcho1 = gate.evaluate(speechProb = 0.72f, postFilterRms = 809, isAssistantSpeaking = true)
+        val quietEcho2 = gate.evaluate(speechProb = 0.74f, postFilterRms = 809, isAssistantSpeaking = true)
+        assertTrue(quietEcho1.forwardFullVolume && quietEcho2.forwardFullVolume)
+        assertFalse("Quiet residual echo (RMS 809) must not duck local playback", quietEcho2.shouldDuckLocalPlayback)
+        assertFalse(quietEcho2.triggerLocalBargeIn)
+
+        // Two consecutive near-field speech chunks (RMS >= 900, prob >= 0.55) duck locally WITHOUT flushing
         val chunk1 = gate.evaluate(speechProb = 0.72f, postFilterRms = 950, isAssistantSpeaking = true)
         assertTrue(chunk1.forwardFullVolume)
+        assertFalse(chunk1.shouldDuckLocalPlayback)
         assertFalse(chunk1.triggerLocalBargeIn)
 
         val chunk2 = gate.evaluate(speechProb = 0.74f, postFilterRms = 1_096, isAssistantSpeaking = true)
-        assertTrue("2 consecutive AEC-attenuated speech chunks must forward full volume", chunk2.forwardFullVolume)
-        assertTrue("2 consecutive AEC-attenuated speech chunks must confirm user speech", chunk2.isRealUserSpeech)
-        assertTrue("2 consecutive AEC-attenuated speech chunks must fire local barge-in flush once", chunk2.triggerLocalBargeIn)
+        assertTrue("2 consecutive near-field speech chunks must forward full volume", chunk2.forwardFullVolume)
+        assertTrue("2 consecutive near-field speech chunks must confirm user speech", chunk2.isRealUserSpeech)
+        assertTrue("2 consecutive near-field speech chunks must duck local playback", chunk2.shouldDuckLocalPlayback)
+        assertFalse("2 chunks must duck, NOT destructively flush local playback", chunk2.triggerLocalBargeIn)
 
-        // Third consecutive chunk stays open but does NOT re-fire triggerLocalBargeIn in the same speaking turn
-        val chunk3 = gate.evaluate(speechProb = 0.76f, postFilterRms = 1_150, isAssistantSpeaking = true)
-        assertTrue(chunk3.forwardFullVolume)
-        assertTrue(chunk3.isRealUserSpeech)
-        assertFalse("triggerLocalBargeIn must fire once per assistant speaking turn", chunk3.triggerLocalBargeIn)
+        // Brief silence (4 chunks = 512 ms) smoothly restores volume back to 100%
+        repeat(LiveSpeechGate.BARGE_IN_UNDUCK_HOLD_CHUNKS - 1) {
+            val hold = gate.evaluate(speechProb = 0.05f, postFilterRms = 200, isAssistantSpeaking = true)
+            assertTrue("Duck hold chunk ${it + 1} stays ducked", hold.shouldDuckLocalPlayback)
+        }
+        val restored = gate.evaluate(speechProb = 0.05f, postFilterRms = 200, isAssistantSpeaking = true)
+        assertFalse("Volume must restore to 100% after unduck hold expires", restored.shouldDuckLocalPlayback)
 
-        // Missing/null VAD frame resets bargeInStreak so non-consecutive speech chunks cannot confirm barge-in
+        // Missing/null VAD frame resets streak so non-consecutive speech chunks cannot confirm duck/flush
         val freshGate = LiveSpeechGate()
-        assertFalse(freshGate.evaluate(speechProb = 0.60f, postFilterRms = 900, isAssistantSpeaking = true, speakingTurnEpoch = 1L).triggerLocalBargeIn)
-        assertFalse(freshGate.evaluate(speechProb = null, postFilterRms = 900, isAssistantSpeaking = true, speakingTurnEpoch = 1L).triggerLocalBargeIn)
-        assertFalse(freshGate.evaluate(speechProb = 0.60f, postFilterRms = 900, isAssistantSpeaking = true, speakingTurnEpoch = 1L).triggerLocalBargeIn)
+        assertFalse(freshGate.evaluate(speechProb = 0.60f, postFilterRms = 1_100, isAssistantSpeaking = true, speakingTurnEpoch = 1L).shouldDuckLocalPlayback)
+        assertFalse(freshGate.evaluate(speechProb = null, postFilterRms = 1_100, isAssistantSpeaking = true, speakingTurnEpoch = 1L).shouldDuckLocalPlayback)
+        assertFalse(freshGate.evaluate(speechProb = 0.60f, postFilterRms = 1_100, isAssistantSpeaking = true, speakingTurnEpoch = 1L).shouldDuckLocalPlayback)
+    }
+
+    @Test
+    fun liveSpeechGate_honorsSpeakerOnsetGraceWindow_backgroundMediaFloor_andSustainedFallbackFlush() {
+        val gate = LiveSpeechGate()
+
+        // 1. Inside 400 ms physical speaker-onset grace window: forwards upstream without ducking/flushing
+        val g1 = gate.evaluate(
+            speechProb = 0.80f,
+            postFilterRms = 2_500,
+            isAssistantSpeaking = true,
+            speakingTurnEpoch = 1L,
+            msSinceSpeakerOutputStart = 120L,
+        )
+        val g2 = gate.evaluate(
+            speechProb = 0.82f,
+            postFilterRms = 2_500,
+            isAssistantSpeaking = true,
+            speakingTurnEpoch = 1L,
+            msSinceSpeakerOutputStart = 248L,
+        )
+        assertTrue("Grace window still forwards speech upstream so 0 ms is clipped", g1.forwardFullVolume && g2.forwardFullVolume)
+        assertFalse("Grace window must never duck local playback", g2.shouldDuckLocalPlayback)
+        assertFalse("Grace window must never flush local playback", g2.triggerLocalBargeIn)
+
+        // 2. Sustained loud speech (8 consecutive chunks = 1,024 ms) triggers fallback hard-flush once
+        var flushCount = 0
+        for (i in 1..10) {
+            val ev = gate.evaluate(
+                speechProb = 0.80f,
+                postFilterRms = 3_500,
+                isAssistantSpeaking = true,
+                speakingTurnEpoch = 1L,
+                msSinceSpeakerOutputStart = 500L + i * 128L,
+            )
+            if (ev.triggerLocalBargeIn) flushCount++
+            if (i >= 2) assertTrue("Chunk $i should keep playback ducked", ev.shouldDuckLocalPlayback)
+        }
+        assertEquals("Sustained loud speech must fire fallback flush exactly once per turn", 1, flushCount)
+
+        // 3. When background video/media is active, console-level dialogue (RMS 1,600) does NOT duck Treddy
+        val mediaGate = LiveSpeechGate()
+        repeat(4) { i ->
+            val ev = mediaGate.evaluate(
+                speechProb = 0.72f,
+                postFilterRms = 1_600,
+                isAssistantSpeaking = true,
+                speakingTurnEpoch = 2L,
+                msSinceSpeakerOutputStart = 600L + i * 128L,
+                backgroundMediaActive = true,
+            )
+            assertFalse("Console video dialogue (RMS 1600) must not duck Treddy", ev.shouldDuckLocalPlayback)
+        }
+        // Loud near-field user speech (3 chunks at RMS 2,500, prob >= 0.62) ducks cleanly
+        assertFalse(mediaGate.evaluate(0.75f, 2_500, true, 2L, 1_200L, true).shouldDuckLocalPlayback)
+        assertFalse(mediaGate.evaluate(0.75f, 2_500, true, 2L, 1_328L, true).shouldDuckLocalPlayback)
+        assertTrue(mediaGate.evaluate(0.75f, 2_500, true, 2L, 1_456L, true).shouldDuckLocalPlayback)
+    }
+
+    @Test
+    fun backgroundMediaDetector_distinguishesBeltNoiseAndWakeLeadIn_fromConsoleVideoDialogue() {
+        // 1. Loud treadmill belt/incline noise (RMS 4,500, Silero prob 0.12) -> false
+        val beltDetector = BackgroundMediaDetector()
+        for (i in 0 until 120) {
+            beltDetector.recordIdleSample(nowMs = 10_000L + i * 128L, speechProb = 0.12f, postFilterRms = 4_500)
+        }
+        assertFalse("Belt noise must not register as background video", beltDetector.isBackgroundMediaPlaying(10_000L + 120 * 128L))
+
+        // 2. Quiet room with user saying "Hey Treddy" ONLY in trailing 1.5 s -> false
+        val wakeLeadDetector = BackgroundMediaDetector()
+        val wakeNow = 30_000L
+        for (i in 0 until 120) {
+            val ts = wakeNow - (120 - i) * 128L
+            val inTrailingWake = ts > wakeNow - BackgroundMediaDetector.WAKE_LEAD_EXCLUSION_MS
+            wakeLeadDetector.recordIdleSample(
+                nowMs = ts,
+                speechProb = if (inTrailingWake) 0.92f else 0.05f,
+                postFilterRms = if (inTrailingWake) 5_000 else 180,
+            )
+        }
+        assertFalse("User's own wake phrase in trailing 1.5s must not trigger background media", wakeLeadDetector.isBackgroundMediaPlaying(wakeNow))
+
+        // 3. Console phone playing YouTube/podcast dialogue (~25% speech across pre-wake 16s) -> true
+        val videoDetector = BackgroundMediaDetector()
+        val videoNow = 50_000L
+        for (i in 0 until 120) {
+            val ts = videoNow - (120 - i) * 128L
+            val dialogueChunk = (i % 16) in 2..5 // 4/16 = 25% duty cycle across multiple bursts
+            videoDetector.recordIdleSample(
+                nowMs = ts,
+                speechProb = if (dialogueChunk) 0.72f else 0.08f,
+                postFilterRms = if (dialogueChunk) 1_400 else 450,
+            )
+        }
+        assertTrue("Sustained console video dialogue must be detected", videoDetector.isBackgroundMediaPlaying(videoNow))
     }
 
     @Test

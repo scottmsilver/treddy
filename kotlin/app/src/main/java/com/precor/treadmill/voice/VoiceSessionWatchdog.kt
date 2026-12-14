@@ -16,6 +16,7 @@ internal class VoiceSessionWatchdog {
         const val IDLE_SILENCE_TIMEOUT_MS = 10_000L
         const val NO_RESPONSE_TIMEOUT_MS = 10_000L
         const val POST_TURN_IDLE_SILENCE_TIMEOUT_MS = 6_500L
+        const val BACKGROUND_MEDIA_QUESTION_SILENCE_TIMEOUT_MS = 3_500L
         const val POST_TURN_MAX_UNANSWERED_MS = 15_000L
         const val MAX_LISTENING_WITHOUT_RESPONSE_MS = 30_000L
         const val TOOL_CALL_TIMEOUT_MS = 45_000L
@@ -35,6 +36,7 @@ internal class VoiceSessionWatchdog {
     private var activeToolCalls: Int = 0
     private var toolCallSinceMs: Long = 0L
     private var lastSpeakingActivityMs: Long = 0L
+    private var postTurnSilenceTimeoutOverrideMs: Long = 0L
 
     @Synchronized
     fun reset() {
@@ -51,6 +53,7 @@ internal class VoiceSessionWatchdog {
         activeToolCalls = 0
         toolCallSinceMs = 0L
         lastSpeakingActivityMs = 0L
+        postTurnSilenceTimeoutOverrideMs = 0L
     }
 
     @Synchronized
@@ -80,6 +83,7 @@ internal class VoiceSessionWatchdog {
         awaitingResponseSinceMs = nowMs
         awaitingExplicitPromptOrToolReply = true
         sawSpeechInTurn = false
+        postTurnSilenceTimeoutOverrideMs = 0L
     }
 
     /** Records server VAD `ACTIVITY_START` so genuine user speech extends the active listening window. */
@@ -187,7 +191,10 @@ internal class VoiceSessionWatchdog {
     }
 
     @Synchronized
-    fun onSpeakingEnded(nowMs: Long) {
+    fun onSpeakingEnded(
+        nowMs: Long,
+        postTurnSilenceTimeoutMs: Long = POST_TURN_IDLE_SILENCE_TIMEOUT_MS,
+    ) {
         connectingSinceMs = 0L
         lastSpeakingActivityMs = 0L
         turnEpochMs = nowMs
@@ -197,6 +204,7 @@ internal class VoiceSessionWatchdog {
         listeningSinceMs = nowMs
         idleSilenceSinceMs = nowMs
         sawSpeechInTurn = false
+        postTurnSilenceTimeoutOverrideMs = postTurnSilenceTimeoutMs
     }
 
     @Synchronized
@@ -284,8 +292,13 @@ internal class VoiceSessionWatchdog {
             idleSilenceSinceMs = endMs
         }
 
-        val postTurnOrOpeningResponseTimeoutMs = if (isPostTurnIdle) {
+        val postTurnSilenceLimitMs = if (postTurnSilenceTimeoutOverrideMs > 0L) {
+            postTurnSilenceTimeoutOverrideMs
+        } else {
             POST_TURN_IDLE_SILENCE_TIMEOUT_MS
+        }
+        val postTurnOrOpeningResponseTimeoutMs = if (isPostTurnIdle) {
+            postTurnSilenceLimitMs
         } else {
             NO_RESPONSE_TIMEOUT_MS
         }
@@ -306,7 +319,7 @@ internal class VoiceSessionWatchdog {
         }
 
         val idleSilenceTimeoutMs = if (isPostTurnIdle) {
-            POST_TURN_IDLE_SILENCE_TIMEOUT_MS
+            postTurnSilenceLimitMs
         } else {
             IDLE_SILENCE_TIMEOUT_MS
         }

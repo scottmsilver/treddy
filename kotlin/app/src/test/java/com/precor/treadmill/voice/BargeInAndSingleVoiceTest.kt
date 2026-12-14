@@ -199,4 +199,89 @@ class BargeInAndSingleVoiceTest {
                 "status_query_live_voice" in mainActivitySrc,
         )
     }
+
+    @Test
+    fun localDucking_ducksAndRestoresWithoutDroppingChunksOrMutingTurn() {
+        val vm = newViewModel()
+        val player = AudioPlayer(sampleRate = 24000)
+        val enqueued = mutableListOf<String>()
+        vm.onEnqueuedAudioChunkForTest = { enqueued.add(it) }
+
+        val callbacks = vm.activateLiveCallbacksForTest(initialState = VoiceState.LISTENING, player = player)
+        callbacks.onSpeakingStart()
+        callbacks.onAudioChunk("chunk-1")
+        assertFalse(player.isDucked)
+
+        // Tentative local speech ducks speaker volume without muting or dropping chunks
+        vm.onLocalPlaybackDuckChanged(ducked = true)
+        assertTrue("AudioPlayer must be soft-ducked", player.isDucked)
+        assertEquals(VoiceState.SPEAKING, vm.voiceState.value)
+        callbacks.onAudioChunk("chunk-2-during-duck")
+        assertEquals(listOf("chunk-1", "chunk-2-during-duck"), enqueued)
+
+        // False blip ends without server interruption -> restores 100% volume cleanly
+        vm.onLocalPlaybackDuckChanged(ducked = false)
+        assertFalse("AudioPlayer must restore to 100% volume", player.isDucked)
+        callbacks.onAudioChunk("chunk-3-after-restore")
+        assertEquals(listOf("chunk-1", "chunk-2-during-duck", "chunk-3-after-restore"), enqueued)
+
+        // Genuine server interruption clears duck state and moves to LISTENING
+        vm.onLocalPlaybackDuckChanged(ducked = true)
+        assertTrue(player.isDucked)
+        callbacks.onInterrupted()
+        assertFalse(player.isDucked)
+        assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+    }
+
+    @Test
+    fun backgroundMediaActive_autoClosesMicAfterStatement_butKeepsShortWindowForDirectQuestion() {
+        var nowMs = 50_000L
+        val vm = newViewModel(clock = { nowMs })
+        vm.onEnqueuedAudioChunkForTest = { }
+        val callbacks = vm.activateLiveCallbacksForTest(initialState = VoiceState.LISTENING)
+        vm.setActiveSessionBackgroundMediaForTest(true)
+
+        // 1. Treddy replies with a direct question -> stays LISTENING with 3.5 s reply budget
+        callbacks.onSpeakingStart()
+        callbacks.onAudioChunk("q-audio")
+        callbacks.onAssistantTurnComplete("Hold 12% for the rest of the workout, or just this block?")
+        callbacks.onSpeakingEnd()
+        assertEquals("Direct question must keep mic open for user answer", VoiceState.LISTENING, vm.voiceState.value)
+        assertEquals(WatchdogAction.NONE, vm.evaluateWatchdogForTest(nowMs = nowMs + 3_000L))
+        assertEquals(
+            "Background-media question window must auto-sleep at 3.5s instead of 6.5s",
+            WatchdogAction.AUTO_SLEEP,
+            vm.evaluateWatchdogForTest(nowMs = nowMs + 3_600L),
+        )
+
+        // 2. Treddy replies with a statement/confirmation -> closes mic immediately to IDLE
+        nowMs += 1_000L
+        callbacks.onSpeakingStart()
+        callbacks.onAudioChunk("confirm-audio")
+        callbacks.onAssistantTurnComplete("Got it, holding 12% for the rest of your workout.")
+        callbacks.onSpeakingEnd()
+        assertEquals("Statement reply with background video active must close mic to IDLE", VoiceState.IDLE, vm.voiceState.value)
+    }
+
+    @Test
+    fun quietRoom_keepsStandard6500msFollowUpWindow_andPostReplyIgnoredSpeechAutoCloses() {
+        var nowMs = 80_000L
+        val vm = newViewModel(clock = { nowMs })
+        vm.onEnqueuedAudioChunkForTest = { }
+        val callbacks = vm.activateLiveCallbacksForTest(initialState = VoiceState.LISTENING)
+        vm.setActiveSessionBackgroundMediaForTest(false)
+
+        // Quiet room: statement reply stays LISTENING across 4.0s and sleeps at 6.5s
+        callbacks.onSpeakingStart()
+        callbacks.onAudioChunk("reply-audio")
+        callbacks.onAssistantTurnComplete("Incline set to 12 percent.")
+        callbacks.onSpeakingEnd()
+        assertEquals(VoiceState.LISTENING, vm.voiceState.value)
+        assertEquals(WatchdogAction.NONE, vm.evaluateWatchdogForTest(nowMs = nowMs + 4_500L))
+        assertEquals(WatchdogAction.AUTO_SLEEP, vm.evaluateWatchdogForTest(nowMs = nowMs + 6_600L))
+
+        // Mid-session unaddressed background dialogue ignored by server during open follow-up window -> closes mic
+        callbacks.onTurnCompleteWithoutSpeech()
+        assertEquals("Unaddressed background speech after reply must auto-close mic to IDLE", VoiceState.IDLE, vm.voiceState.value)
+    }
 }

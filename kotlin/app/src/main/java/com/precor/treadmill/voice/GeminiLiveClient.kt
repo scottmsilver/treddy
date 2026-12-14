@@ -43,6 +43,7 @@ interface GeminiLiveCallbacks {
     fun onUserSpeechStart() {}
     fun onUserSpeechEnd() {}
     fun onUserTranscription(transcript: String) {}
+    fun onAssistantTurnComplete(spokenText: String) {}
     fun onTurnCompleteWithoutSpeech() {}
 }
 
@@ -906,6 +907,10 @@ class GeminiLiveClient(
                 }
                 if (fallbackNarration.isNotEmpty() && !turnGenerateWorkoutFailed && !originStale && !closeMicRequestedInTurn) {
                     callbacks.onTextFallback(fallbackNarration, turnToolCalls.toList())
+                }
+                val assistantSpokenText = transcriptionJoined.ifEmpty { textJoined }
+                if ((turnAudioChunks > 0 || assistantSpokenText.isNotEmpty()) && !isSilentIgnoredTurn && !closeMicRequestedInTurn) {
+                    callbacks.onAssistantTurnComplete(assistantSpokenText)
                 }
                 turnTextParts.clear()
                 flushUserTranscription()

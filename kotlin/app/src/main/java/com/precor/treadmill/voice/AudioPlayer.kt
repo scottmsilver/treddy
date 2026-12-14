@@ -30,6 +30,8 @@ class AudioPlayer(
         private const val BATCH_MIN_BYTES = 9600  // 200ms at 24kHz mono PCM16
         internal const val MAX_QUEUE_SECONDS = 120
         private const val PREBUFFER_MS = 150
+        const val FULL_GAIN = 1.0f
+        const val DUCKED_GAIN = 0.16f
 
         internal fun maxQueueBytes(sampleRate: Int): Int = sampleRate * 2 * MAX_QUEUE_SECONDS
 
@@ -44,7 +46,7 @@ class AudioPlayer(
 
     private val queueLock = Any()
     private val queue = ArrayDeque<QueuedChunk>()
-    private var audioTrack: AudioTrack? = null
+    @Volatile private var audioTrack: AudioTrack? = null
     private var playbackThread: Thread? = null
     private val queuedBytes = AtomicInteger(0)
     private val firstEnqueueMs = AtomicLong(0)
@@ -61,6 +63,8 @@ class AudioPlayer(
 
     private val sessionActive = AtomicBoolean(false)
     private val activelyOutputting = AtomicBoolean(false)
+    @Volatile private var ducked = false
+    private val lastPlaybackStartMs = AtomicLong(0L)
 
     /** True while Gemini TTS audio is actively playing or still queued in the playback buffer. */
     val isAudioPlaying: Boolean
@@ -72,6 +76,22 @@ class AudioPlayer(
      */
     val isActivelyOutputtingAudio: Boolean
         get() = activelyOutputting.get() || queuedBytes.get() > 0
+
+    /** True while speaker playback is soft-ducked to [DUCKED_GAIN] during tentative local barge-in. */
+    val isDucked: Boolean
+        get() = ducked
+
+    /** Monotonic [SystemClock.elapsedRealtime] when physical AudioTrack output began for the active turn, or 0. */
+    val currentPlaybackStartElapsedMs: Long
+        get() = if (activelyOutputting.get()) lastPlaybackStartMs.get() else 0L
+
+    /** Non-destructively lowers or restores speaker gain without dropping buffered audio chunks. */
+    fun setDucked(duck: Boolean) {
+        ducked = duck
+        runCatching {
+            audioTrack?.setVolume(if (duck) DUCKED_GAIN else FULL_GAIN)
+        }
+    }
 
     private fun ensureTrack(): AudioTrack {
         audioTrack?.let { return it }
@@ -177,6 +197,8 @@ class AudioPlayer(
                 Log.i("VoiceTiming", "PLAYER_PLAY_START: ${sinceFirstEnqueue}ms after first enqueue (prebuf waited ${waited}ms)")
 
                 val underrunsBefore = if (Build.VERSION.SDK_INT >= 24) track.underrunCount else -1
+                runCatching { track.setVolume(if (ducked) DUCKED_GAIN else FULL_GAIN) }
+                lastPlaybackStartMs.set(SystemClock.elapsedRealtime())
                 track.play()
                 sessionActive.set(true)
                 activelyOutputting.set(true)
@@ -237,6 +259,9 @@ class AudioPlayer(
 
                 // End of session — all AudioTrack ops on THIS thread only
                 activelyOutputting.set(false)
+                lastPlaybackStartMs.set(0L)
+                ducked = false
+                runCatching { track.setVolume(FULL_GAIN) }
                 if (flushRequested.get() || flushEpoch.get() != sessionEpoch) {
                     track.pause()
                     track.flush()
@@ -303,6 +328,8 @@ class AudioPlayer(
     }
 
     internal fun flushWithoutTrackForTest() {
+        ducked = false
+        lastPlaybackStartMs.set(0L)
         synchronized(queueLock) {
             val newEpoch = flushEpoch.incrementAndGet()
             flushRequested.set(true)
@@ -341,6 +368,9 @@ class AudioPlayer(
 
     /** Flush all queued and playing audio (barge-in). Returns immediately without wiping newer post-flush chunks. */
     fun flush() {
+        ducked = false
+        lastPlaybackStartMs.set(0L)
+        runCatching { audioTrack?.setVolume(FULL_GAIN) }
         synchronized(queueLock) {
             val newEpoch = flushEpoch.incrementAndGet()
             // Signal the playback thread — it handles all AudioTrack ops

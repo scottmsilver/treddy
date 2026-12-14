@@ -85,9 +85,28 @@ class AudioCapture(
     @Volatile
     var speakingTurnEpochProvider: (() -> Long)? = null
 
-    /** Optional callback invoked outside [dispatchLock] when local neural barge-in confirms during playback. */
+    /** Returns milliseconds elapsed since physical speaker playback began for the active turn, or Long.MAX_VALUE. */
+    @Volatile
+    var msSinceSpeakerStartProvider: (() -> Long)? = null
+
+    /** Returns true when background video/podcast media was detected for the current session. */
+    @Volatile
+    var backgroundMediaActiveProvider: (() -> Boolean)? = null
+
+    /** Optional callback invoked outside [dispatchLock] when local soft-ducking turns on or off during playback. */
+    @Volatile
+    var onLocalDuckChanged: ((turnEpoch: Long, ducked: Boolean) -> Unit)? = null
+
+    /** Optional callback invoked outside [dispatchLock] when sustained local barge-in fallback flush fires. */
     @Volatile
     var onLocalBargeIn: ((turnEpoch: Long) -> Unit)? = null
+
+    /** Optional callback invoked outside [dispatchLock] with idle (wake-word) speech samples for background-media detection. */
+    @Volatile
+    var onIdleSpeechSample: ((nowMs: Long, speechProb: Float, postFilterRms: Int) -> Unit)? = null
+
+    private var lastEmittedDucked = false
+    private var lastEmittedDuckEpoch = Long.MIN_VALUE
 
     /** Optional cleanup hook invoked during [release] (e.g. closing dedicated SileroVadDetector). */
     @Volatile
@@ -140,6 +159,8 @@ class AudioCapture(
         lastSpeechMs = 0L
         silenceStartMs = 0L
         isSpeaking = false
+        lastEmittedDucked = false
+        lastEmittedDuckEpoch = Long.MIN_VALUE
         voiceAudioFilter.reset()
         liveSpeechGate.reset()
         runCatching { speechProbabilityReset?.invoke() }
@@ -249,6 +270,13 @@ class AudioCapture(
                         var outboundEncoded: String? = null
                         var bargeInCallback: ((Long) -> Unit)? = null
                         var bargeInTurnEpoch = 0L
+                        var duckCallback: ((Long, Boolean) -> Unit)? = null
+                        var duckTurnEpoch = 0L
+                        var duckNextState = false
+                        var idleSampleCallback: ((Long, Float, Int) -> Unit)? = null
+                        var idleSampleNowMs = 0L
+                        var idleSampleProb = 0f
+                        var idleSampleRms = 0
                         synchronized(dispatchLock) {
                             // Bounded debug raw PCM capture (strict 30s cap; raw unfiltered waveform)
                             recordingStream?.let { stream ->
@@ -288,12 +316,35 @@ class AudioCapture(
                                 }.getOrNull()
                                 val assistantSpeaking = assistantSpeakingProvider?.invoke() == true
                                 val turnEpoch = speakingTurnEpochProvider?.invoke() ?: 0L
+                                val msSinceSpeakerStart = msSinceSpeakerStartProvider?.invoke() ?: Long.MAX_VALUE
+                                val bgMediaActive = backgroundMediaActiveProvider?.invoke() == true
                                 val gateEval = liveSpeechGate.evaluate(
                                     speechProb = speechProb,
                                     postFilterRms = rms,
                                     isAssistantSpeaking = assistantSpeaking,
                                     speakingTurnEpoch = turnEpoch,
+                                    msSinceSpeakerOutputStart = msSinceSpeakerStart,
+                                    backgroundMediaActive = bgMediaActive,
                                 )
+                                if (!assistantSpeaking) {
+                                    if (lastEmittedDucked) {
+                                        duckCallback = onLocalDuckChanged
+                                        duckTurnEpoch = lastEmittedDuckEpoch
+                                        duckNextState = false
+                                        lastEmittedDucked = false
+                                    }
+                                } else {
+                                    if (turnEpoch != lastEmittedDuckEpoch) {
+                                        lastEmittedDucked = false
+                                        lastEmittedDuckEpoch = turnEpoch
+                                    }
+                                    if (gateEval.shouldDuckLocalPlayback != lastEmittedDucked) {
+                                        lastEmittedDucked = gateEval.shouldDuckLocalPlayback
+                                        duckCallback = onLocalDuckChanged
+                                        duckTurnEpoch = turnEpoch
+                                        duckNextState = gateEval.shouldDuckLocalPlayback
+                                    }
+                                }
                                 if (gateEval.triggerLocalBargeIn) {
                                     bargeInCallback = onLocalBargeIn
                                     bargeInTurnEpoch = turnEpoch
@@ -331,10 +382,47 @@ class AudioCapture(
                                 outboundCallback = chunkCb
                             } else {
                                 silentChunks = 0
+                                if (lastEmittedDucked) {
+                                    duckCallback = onLocalDuckChanged
+                                    duckTurnEpoch = lastEmittedDuckEpoch
+                                    duckNextState = false
+                                    lastEmittedDucked = false
+                                }
+                                val idleCb = onIdleSpeechSample
+                                val vadProvider = speechProbabilityProvider
+                                if (onRawPcmChunk != null && idleCb != null && vadProvider != null) {
+                                    val filteredLen = voiceAudioFilter.processPcm16(
+                                        src = buffer,
+                                        length = bytesRead,
+                                        dst = filteredBuffer,
+                                    )
+                                    val rms = computeRms(filteredBuffer, filteredLen)
+                                    val prob = runCatching { vadProvider.invoke(filteredBuffer, filteredLen) }.getOrNull()
+                                    if (prob != null && prob.isFinite()) {
+                                        idleSampleCallback = idleCb
+                                        idleSampleNowMs = SystemClock.elapsedRealtime()
+                                        idleSampleProb = prob
+                                        idleSampleRms = rms
+                                    }
+                                }
                             }
                         }
-                        // Dispatch local barge-in and Gemini audio callback strictly OUTSIDE dispatchLock so
-                        // dispatchLock remains a leaf lock and can never invert with VoiceViewModel.gate.
+                        // Dispatch local ducking, barge-in, idle media sampling, and Gemini audio callback
+                        // strictly OUTSIDE dispatchLock so dispatchLock remains a leaf lock.
+                        idleSampleCallback?.let { onIdle ->
+                            try {
+                                onIdle(idleSampleNowMs, idleSampleProb, idleSampleRms)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Error in onIdleSpeechSample callback", e)
+                            }
+                        }
+                        duckCallback?.let { onDuck ->
+                            try {
+                                onDuck(duckTurnEpoch, duckNextState)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Error in onLocalDuckChanged callback", e)
+                            }
+                        }
                         bargeInCallback?.let { onBargeIn ->
                             try {
                                 onBargeIn(bargeInTurnEpoch)

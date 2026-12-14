@@ -258,9 +258,12 @@ class VoiceAudioFilter(
  *     belt thumps / distant TV from triggering server VAD or mid-sentence barge-in cutoffs,
  *  3. Opens immediately (1 chunk, `1,024 ms` hangover) on gentle user speech during `LISTENING`;
  *     while Treddy is `SPEAKING`, forwards Chunk 1 at full volume immediately on neural speech
- *     (`prob >= 0.48`, `rms >= 450`, accommodating hardware-AEC double-talk attenuation so `0 ms`
- *     of the opening syllable is clipped) and confirms local barge-in on 2 consecutive chunks
- *     (`256 ms`, `prob >= 0.55`, `rms >= 450`) so a single cough never cuts off Treddy locally.
+ *     (`prob >= 0.48`, `rms >= 450`, so `0 ms` of the opening syllable is clipped), honors a
+ *     `400 ms` physical speaker-onset grace window while Android's AEC settles, then soft-ducks
+ *     local playback volume (`shouldDuckLocalPlayback`) on 2 consecutive chunks (`rms >= 900`, or
+ *     3 chunks at `rms >= 2,200` when background video is detected) and smoothly restores volume
+ *     after `~512 ms` of non-speech if the server did not interrupt. Local hard-flush
+ *     (`triggerLocalBargeIn`) fires ONLY as a `~1,024 ms` sustained loud-speech Wi-Fi-lag fallback.
  */
 class LiveSpeechGate {
     companion object {
@@ -270,10 +273,23 @@ class LiveSpeechGate {
         const val LISTENING_MIN_RMS = 350
         const val LISTENING_HANGOVER_CHUNKS = 8 // 8 x 128 ms = 1,024 ms
 
+        const val SPEAKER_ONSET_SETTLE_MS = 400L
+
         const val BARGE_IN_PASS_PROB = 0.48f
         const val BARGE_IN_ONSET_PROB = 0.55f
         const val BARGE_IN_CONSECUTIVE_CHUNKS = 2 // 2 x 128 ms = 256 ms
         const val BARGE_IN_MIN_RMS = 450
+        const val BARGE_IN_DUCK_PROB = 0.55f
+        const val BARGE_IN_DUCK_MIN_RMS = 900
+        const val BARGE_IN_DUCK_CONSECUTIVE_CHUNKS = 2 // 2 x 128 ms = 256 ms
+        const val BARGE_IN_MEDIA_DUCK_PROB = 0.62f
+        const val BARGE_IN_MEDIA_DUCK_MIN_RMS = 2_200
+        const val BARGE_IN_MEDIA_DUCK_CONSECUTIVE_CHUNKS = 3 // 3 x 128 ms = 384 ms
+        const val BARGE_IN_UNDUCK_HOLD_CHUNKS = 4 // 4 x 128 ms = 512 ms
+        const val BARGE_IN_FALLBACK_FLUSH_PROB = 0.65f
+        const val BARGE_IN_FALLBACK_FLUSH_MIN_RMS = 1_800
+        const val BARGE_IN_MEDIA_FALLBACK_FLUSH_MIN_RMS = 3_200
+        const val BARGE_IN_FALLBACK_FLUSH_CHUNKS = 8 // 8 x 128 ms = 1,024 ms
         const val BARGE_IN_PASS_HANGOVER_CHUNKS = 2 // 2 x 128 ms = 256 ms
         const val BARGE_IN_HANGOVER_CHUNKS = 6 // 6 x 128 ms = 768 ms
 
@@ -299,18 +315,25 @@ class LiveSpeechGate {
     data class Evaluation(
         val forwardFullVolume: Boolean,
         val isRealUserSpeech: Boolean,
+        val shouldDuckLocalPlayback: Boolean = false,
         val triggerLocalBargeIn: Boolean = false,
     )
 
     private var hangoverRemaining = 0
-    private var bargeInStreak = 0
+    private var duckStreak = 0
+    private var duckHoldRemaining = 0
+    private var currentlyDucked = false
+    private var fallbackFlushStreak = 0
     private var wasAssistantSpeaking = false
     private var localBargeInTriggeredInTurn = false
     private var lastSpeakingTurnEpoch = Long.MIN_VALUE
 
     fun reset() {
         hangoverRemaining = 0
-        bargeInStreak = 0
+        duckStreak = 0
+        duckHoldRemaining = 0
+        currentlyDucked = false
+        fallbackFlushStreak = 0
         wasAssistantSpeaking = false
         localBargeInTriggeredInTurn = false
         lastSpeakingTurnEpoch = Long.MIN_VALUE
@@ -321,56 +344,131 @@ class LiveSpeechGate {
         postFilterRms: Int,
         isAssistantSpeaking: Boolean,
         speakingTurnEpoch: Long = 0L,
+        msSinceSpeakerOutputStart: Long = Long.MAX_VALUE,
+        backgroundMediaActive: Boolean = false,
     ): Evaluation {
         if (isAssistantSpeaking && (!wasAssistantSpeaking || speakingTurnEpoch != lastSpeakingTurnEpoch)) {
             // Entering SPEAKING (or starting a new assistant speaking turn): clear stale state cleanly.
             hangoverRemaining = 0
-            bargeInStreak = 0
+            duckStreak = 0
+            duckHoldRemaining = 0
+            currentlyDucked = false
+            fallbackFlushStreak = 0
             localBargeInTriggeredInTurn = false
             lastSpeakingTurnEpoch = speakingTurnEpoch
         } else if (!isAssistantSpeaking && wasAssistantSpeaking) {
-            bargeInStreak = 0
+            duckStreak = 0
+            duckHoldRemaining = 0
+            currentlyDucked = false
+            fallbackFlushStreak = 0
             localBargeInTriggeredInTurn = false
         }
         wasAssistantSpeaking = isAssistantSpeaking
 
         if (speechProb == null || !speechProb.isFinite()) {
-            bargeInStreak = 0
+            duckStreak = 0
+            fallbackFlushStreak = 0
+            if (currentlyDucked) {
+                duckHoldRemaining--
+                if (duckHoldRemaining <= 0) currentlyDucked = false
+            }
             return Evaluation(
                 forwardFullVolume = true,
                 isRealUserSpeech = postFilterRms >= FALLBACK_RMS_THRESHOLD,
+                shouldDuckLocalPlayback = currentlyDucked,
             )
         }
 
         if (isAssistantSpeaking) {
             val passCandidate = speechProb >= BARGE_IN_PASS_PROB && postFilterRms >= BARGE_IN_MIN_RMS
-            val confirmCandidate = speechProb >= BARGE_IN_ONSET_PROB && postFilterRms >= BARGE_IN_MIN_RMS
-            if (confirmCandidate) {
-                bargeInStreak++
-                if (bargeInStreak >= BARGE_IN_CONSECUTIVE_CHUNKS) {
-                    hangoverRemaining = BARGE_IN_HANGOVER_CHUNKS
-                    val fireLocalFlush = !localBargeInTriggeredInTurn
-                    localBargeInTriggeredInTurn = true
-                    return Evaluation(
-                        forwardFullVolume = true,
-                        isRealUserSpeech = true,
-                        triggerLocalBargeIn = fireLocalFlush,
-                    )
-                }
-                hangoverRemaining = maxOf(hangoverRemaining, BARGE_IN_PASS_HANGOVER_CHUNKS)
-                return Evaluation(forwardFullVolume = true, isRealUserSpeech = false, triggerLocalBargeIn = false)
-            } else {
-                bargeInStreak = 0
+            val inOnsetGrace = msSinceSpeakerOutputStart in 0 until SPEAKER_ONSET_SETTLE_MS
+
+            if (inOnsetGrace) {
+                duckStreak = 0
+                duckHoldRemaining = 0
+                currentlyDucked = false
+                fallbackFlushStreak = 0
                 if (passCandidate) {
                     hangoverRemaining = maxOf(hangoverRemaining, BARGE_IN_PASS_HANGOVER_CHUNKS)
-                    return Evaluation(forwardFullVolume = true, isRealUserSpeech = false, triggerLocalBargeIn = false)
+                    return Evaluation(
+                        forwardFullVolume = true,
+                        isRealUserSpeech = false,
+                        shouldDuckLocalPlayback = false,
+                        triggerLocalBargeIn = false,
+                    )
+                }
+                if (hangoverRemaining > 0) {
+                    hangoverRemaining--
+                    return Evaluation(
+                        forwardFullVolume = true,
+                        isRealUserSpeech = false,
+                        shouldDuckLocalPlayback = false,
+                        triggerLocalBargeIn = false,
+                    )
+                }
+                return Evaluation(
+                    forwardFullVolume = false,
+                    isRealUserSpeech = false,
+                    shouldDuckLocalPlayback = false,
+                    triggerLocalBargeIn = false,
+                )
+            }
+
+            val duckProbReq = if (backgroundMediaActive) BARGE_IN_MEDIA_DUCK_PROB else BARGE_IN_DUCK_PROB
+            val duckRmsReq = if (backgroundMediaActive) BARGE_IN_MEDIA_DUCK_MIN_RMS else BARGE_IN_DUCK_MIN_RMS
+            val duckChunksReq = if (backgroundMediaActive) {
+                BARGE_IN_MEDIA_DUCK_CONSECUTIVE_CHUNKS
+            } else {
+                BARGE_IN_DUCK_CONSECUTIVE_CHUNKS
+            }
+            val duckCandidate = speechProb >= duckProbReq && postFilterRms >= duckRmsReq
+
+            val flushRmsReq = if (backgroundMediaActive) {
+                BARGE_IN_MEDIA_FALLBACK_FLUSH_MIN_RMS
+            } else {
+                BARGE_IN_FALLBACK_FLUSH_MIN_RMS
+            }
+            val flushCandidate = speechProb >= BARGE_IN_FALLBACK_FLUSH_PROB && postFilterRms >= flushRmsReq
+            fallbackFlushStreak = if (flushCandidate) fallbackFlushStreak + 1 else 0
+
+            if (duckCandidate) {
+                duckStreak++
+                if (duckStreak >= duckChunksReq) {
+                    currentlyDucked = true
+                    duckHoldRemaining = BARGE_IN_UNDUCK_HOLD_CHUNKS
+                    hangoverRemaining = maxOf(hangoverRemaining, BARGE_IN_HANGOVER_CHUNKS)
+                } else {
+                    hangoverRemaining = maxOf(hangoverRemaining, BARGE_IN_PASS_HANGOVER_CHUNKS)
+                }
+            } else {
+                duckStreak = 0
+                if (currentlyDucked) {
+                    duckHoldRemaining--
+                    if (duckHoldRemaining <= 0) {
+                        currentlyDucked = false
+                    }
+                }
+                if (passCandidate) {
+                    hangoverRemaining = maxOf(hangoverRemaining, BARGE_IN_PASS_HANGOVER_CHUNKS)
+                } else if (hangoverRemaining > 0) {
+                    hangoverRemaining--
                 }
             }
-            if (hangoverRemaining > 0) {
-                hangoverRemaining--
-                return Evaluation(forwardFullVolume = true, isRealUserSpeech = false, triggerLocalBargeIn = false)
+
+            var fireLocalFlush = false
+            if (fallbackFlushStreak >= BARGE_IN_FALLBACK_FLUSH_CHUNKS && !localBargeInTriggeredInTurn) {
+                localBargeInTriggeredInTurn = true
+                fireLocalFlush = true
             }
-            return Evaluation(forwardFullVolume = false, isRealUserSpeech = false, triggerLocalBargeIn = false)
+
+            val confirmedSpeech = currentlyDucked && duckCandidate
+            val forward = passCandidate || duckCandidate || currentlyDucked || hangoverRemaining > 0
+            return Evaluation(
+                forwardFullVolume = forward,
+                isRealUserSpeech = confirmedSpeech,
+                shouldDuckLocalPlayback = currentlyDucked,
+                triggerLocalBargeIn = fireLocalFlush,
+            )
         }
 
         val isRealSpeech = speechProb >= WATCHDOG_SPEECH_PROB && postFilterRms >= WATCHDOG_MIN_RMS

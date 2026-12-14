@@ -75,9 +75,12 @@
 
 // The tiers that stamp are behind `net` / `ble`; the safety-only image has
 // none of them and does not spawn this task.
-#![cfg_attr(not(feature = "net"), allow(dead_code))]
+#![cfg_attr(not(any(feature = "net", feature = "ble")), allow(dead_code))]
 
 use crate::context::{lock, FirmwareContext};
+#[cfg(feature = "qemu-test")]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicU32, Ordering};
 use safety_core::safety::controller::SafeMode;
 use safety_core::units::Micros;
 use std::sync::Mutex;
@@ -89,15 +92,22 @@ pub enum Tier {
     Ble,
     /// `net::ws::push_work`, once per queued `/ws` push (the httpd task).
     WsPush,
+    /// NimBLE host task (`ble_hs`, prio 21), via its 1 s `ble_npl_callout`
+    /// calling [`note_ble_host_alive`]. Tracked via an atomic uptime stamp
+    /// rather than `STAMPS` so `ble_hs` never blocks on a mutex.
+    BleHost,
 }
 
-const TIERS: [Tier; 2] = [Tier::Ble, Tier::WsPush];
+const MUTEX_TIERS: [Tier; 2] = [Tier::Ble, Tier::WsPush];
+#[cfg(feature = "qemu-test")]
+const ALL_TIERS: [Tier; 3] = [Tier::Ble, Tier::WsPush, Tier::BleHost];
 
 impl Tier {
     const fn name(self) -> &'static str {
         match self {
             Tier::Ble => "ble",
             Tier::WsPush => "httpd",
+            Tier::BleHost => "ble_hs",
         }
     }
 }
@@ -117,7 +127,7 @@ pub const STACK_BYTES: usize = 4096;
 pub const PRIORITY: u8 = 4;
 
 struct Stamps {
-    /// Last stamp per tier; `None` = never stamped, so not supervised.
+    /// Last stamp per mutex-tracked tier (`Ble`, `WsPush`); `None` = never stamped.
     last: [Option<Micros>; 2],
     /// Test image only: tiers `QT sup_wedge` froze. Their stamps are ignored.
     #[cfg(feature = "qemu-test")]
@@ -130,8 +140,29 @@ static STAMPS: Mutex<Stamps> = Mutex::new(Stamps {
     wedged: [false; 2],
 });
 
+/// Uptime seconds of the latest `ble_hs` 1 s callout heartbeat (`0` = never stamped).
+static BLE_HOST_ALIVE_S: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "qemu-test")]
+static BLE_HOST_WEDGED: AtomicBool = AtomicBool::new(false);
+
+/// Lock-free heartbeat stamp for the NimBLE host task (`ble_hs`, prio 21),
+/// called from its 1 s `ble_npl_callout`. Never takes a mutex.
+#[allow(dead_code)]
+pub fn note_ble_host_alive() {
+    #[cfg(feature = "qemu-test")]
+    if BLE_HOST_WEDGED.load(Ordering::Relaxed) {
+        return;
+    }
+    let secs = ((crate::CTX.clock.now().get() / 1_000_000).max(1)).min(u32::MAX as i64) as u32;
+    BLE_HOST_ALIVE_S.store(secs, Ordering::Relaxed);
+}
+
 /// "This tier is still running." Cheap: one uncontended lock and a store.
 pub fn stamp(tier: Tier) {
+    if tier == Tier::BleHost {
+        note_ble_host_alive();
+        return;
+    }
     let now = crate::CTX.clock.now();
     let mut s = lock(&STAMPS);
     #[cfg(feature = "qemu-test")]
@@ -146,6 +177,10 @@ pub fn stamp(tier: Tier) {
 /// stamped, so the supervisor's decision can be exercised for any tier.
 #[cfg(feature = "qemu-test")]
 pub fn wedge(tier: Tier) {
+    if tier == Tier::BleHost {
+        BLE_HOST_WEDGED.store(true, Ordering::Relaxed);
+        return;
+    }
     let now = crate::CTX.clock.now();
     let mut s = lock(&STAMPS);
     s.wedged[tier as usize] = true;
@@ -155,17 +190,46 @@ pub fn wedge(tier: Tier) {
 /// Parse a tier name as the log and `QT sup_wedge` spell it.
 #[cfg(feature = "qemu-test")]
 pub fn tier_named(name: &str) -> Option<Tier> {
-    TIERS.into_iter().find(|t| t.name() == name)
+    ALL_TIERS.into_iter().find(|t| t.name() == name)
 }
 
 /// The stalest supervised tier past [`STALE`], and how long it has been quiet.
 fn stale(now: Micros) -> Option<(Tier, Micros)> {
-    let s = lock(&STAMPS);
-    TIERS
-        .into_iter()
-        .filter_map(|t| s.last[t as usize].map(|at| (t, now - at)))
-        .filter(|&(_, quiet)| quiet > STALE)
-        .max_by_key(|&(_, quiet)| quiet)
+    let mut best = {
+        let s = lock(&STAMPS);
+        MUTEX_TIERS
+            .into_iter()
+            .filter_map(|t| s.last[t as usize].map(|at| (t, now - at)))
+            .filter(|&(_, quiet)| quiet > STALE)
+            .max_by_key(|&(_, quiet)| quiet)
+    };
+
+    let ble_host_quiet = {
+        #[cfg(feature = "qemu-test")]
+        let wedged = BLE_HOST_WEDGED.load(Ordering::Relaxed);
+        #[cfg(not(feature = "qemu-test"))]
+        let wedged = false;
+
+        if wedged {
+            Some(STALE + Micros::from_secs(1))
+        } else {
+            let last_s = BLE_HOST_ALIVE_S.load(Ordering::Relaxed);
+            if last_s == 0 {
+                None
+            } else {
+                let now_s = (now.get() / 1_000_000).clamp(0, u32::MAX as i64) as u32;
+                let quiet = Micros::from_secs(now_s.saturating_sub(last_s) as i64);
+                (quiet > STALE).then_some(quiet)
+            }
+        }
+    };
+
+    if let Some(quiet) = ble_host_quiet {
+        if best.is_none_or(|(_, bq)| quiet > bq) {
+            best = Some((Tier::BleHost, quiet));
+        }
+    }
+    best
 }
 
 /// Whether the console may be commanding a moving belt. `heard` = any console

@@ -1,5 +1,9 @@
-//! The interval executor: what makes a workout survive the tablet walking
-//! away.
+//! The interval executor: drives structured and manual workout intervals on a
+//! 1 Hz clock under the controller's `AppDeadman` (4.0 s) lease.
+//!
+//! All workouts (structured and manual) run under [`crate::control::LeaseKind::AppDeadman`]:
+//! if the companion app stops renewing its deadman (freeze, crash, or link
+//! loss), the belt stops and the executor safety-pauses the workout within 4 s.
 //!
 //! It is a 1 s WDT-supervised task and nothing else. The DECISIONS — advance,
 //! finish, what motion each interval wants — belong to `program_core`, which

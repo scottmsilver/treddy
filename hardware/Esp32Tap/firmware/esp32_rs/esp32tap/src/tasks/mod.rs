@@ -6,9 +6,10 @@
 //! | emulate_cycle  | 0    | 9    | 6144  | subscribe, ABORT on fail  | 100 ms  | tasks/emulate_cycle |
 //! | interval_exec  | 0    | 5    | 16384 | subscribe, ABORT on fail  | 1 s     | tasks/interval_executor |
 //! | session        | 0    | 4    | 12288 | subscribe, ABORT on fail  | 1 s     | net/session (feature `net`) |
+//! | session_runtime| 0    | 4    | 4096  | subscribe, ABORT on fail  | 1 s     | session_runtime (feature `ble` without `net`) |
 //! | shim_task      | 0    | 4    | 14336 | subscribe, ABORT on fail  | 100 ms  | qemu_test/shim_task (feature `qemu-test`, NEVER flashed) |
 //! | ble            | 0    | 3    | 4096  | EXEMPT, argued below      | 1 s     | ble (feature `ble`) |
-//! | supervisor     | 0    | 4    | 4096  | EXEMPT, argued below      | 1 s     | tasks/supervisor (feature `net`) |
+//! | supervisor     | 0    | 4    | 4096  | EXEMPT, argued below      | 1 s     | tasks/supervisor (feature `net` or `ble`) |
 //!
 //! THE TABLE IS THE ONLY SOURCE OF THESE NUMBERS, and it is CHECKED.
 //! `tools/check_wdt_chain.py` reads every `spawn_pinned` call site in `main.rs`

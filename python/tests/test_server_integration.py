@@ -2378,7 +2378,59 @@ class TestProgramDurationValidation:
             r5 = client.post("/api/program/pause", json={"action": "resume"})
             assert r5.status_code == 200
             assert r5.json()["paused"] is False
+
+            # Bodyless query-param contract (?action=pause / ?action=resume) matches Esp32Tap
+            r6 = client.post("/api/program/pause?action=pause")
+            assert r6.status_code == 200 and r6.json()["paused"] is True
+            r7 = client.post("/api/program/pause?action=pause")
+            assert r7.status_code == 200 and r7.json()["paused"] is True
+            r8 = client.post("/api/program/pause?action=resume")
+            assert r8.status_code == 200 and r8.json()["paused"] is False
+            r9 = client.post("/api/program/pause?action=resume")
+            assert r9.status_code == 200 and r9.json()["paused"] is False
+
+            # Empty or unknown action must return 400 (never silently toggle!)
+            r_bad_q = client.post("/api/program/pause?action=bogus")
+            assert r_bad_q.status_code == 400
+            r_empty_q = client.post("/api/program/pause?action=")
+            assert r_empty_q.status_code == 400
+            r_bad_b = client.post("/api/program/pause", json={"action": "bogus"})
+            assert r_bad_b.status_code == 400
+            assert server.sess.prog.paused is False
         finally:
+            client.post("/api/program/stop")
+
+    def test_ws_disconnect_deadman_pauses_structured_workout(self, test_app, monkeypatch):
+        """When the last /ws client drops, a running structured workout must pause and zero speed."""
+        import asyncio
+
+        client, server, _ = test_app
+        monkeypatch.setattr(server, "WS_DEADMAN_SEC", 0.05)
+        server.sess.prog.load({
+            "name": "Structured Deadman Test",
+            "manual": False,
+            "intervals": [{"name": "Push", "duration": 180, "speed": 5.5, "incline": 2.0}],
+        })
+        server.sess.prog.running = True
+        server.sess.prog.paused = False
+        server.sess.prog._on_update = AsyncMock()
+        server.state["emulate"] = True
+        server.state["emu_speed"] = 55
+
+        async def _exercise():
+            fake_ws = MagicMock()
+            fake_ws.accept = AsyncMock()
+            await server.manager.connect(fake_ws)
+            assert server.sess.prog.paused is False
+            server.manager.disconnect(fake_ws)
+            await asyncio.sleep(0.12)
+
+        try:
+            asyncio.run(_exercise())
+            assert server.sess.prog.paused is True
+            assert server.state["emu_speed"] == 0
+        finally:
+            server._pause_lock = None
             client.post("/api/program/stop")
 
     def test_get_workout_and_enriched_start_workout_tool(self, test_app):

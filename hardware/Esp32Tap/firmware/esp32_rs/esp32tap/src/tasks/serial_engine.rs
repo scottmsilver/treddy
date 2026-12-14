@@ -12,8 +12,9 @@
 
 use crate::context::{lock, FirmwareContext, Guarded};
 use crate::hal::{delay::RomDelay, pulse, wdt};
-use crate::logi;
+use crate::{logi, logw};
 use crate::tasks::{delay_ms, SERIAL_LOOP_MS};
+use safety_core::FixedStr;
 use safety_core::hal::{DelayUs, SafetyIo, SerialIn};
 use safety_core::kv::kv_parse;
 use safety_core::liveness::pulse_wanted;
@@ -68,7 +69,7 @@ impl FeedbackWindowIo for WindowIo<'_> {
 /// `scratch_raw` / `scratch_pairs` are MEMBERS of `Guarded`, not stack
 /// locals — see the comment on those fields. Nothing here may become a
 /// multi-KB stack local without re-sizing the task stack.
-fn drain_console(g: &mut Guarded, now: Micros) {
+fn drain_console(g: &mut Guarded, now: Micros) -> Option<(FixedStr<16>, FixedStr<16>)> {
     let Guarded {
         console_uart,
         scratch_raw,
@@ -84,12 +85,13 @@ fn drain_console(g: &mut Guarded, now: Micros) {
     } = g;
     let n = console_uart.read(scratch_raw);
     if n == 0 {
-        return;
+        return None;
     }
     *last_console_rx = now;
     controller.observe_console_bytes(&scratch_raw[..n], now);
     mode.add_console_bytes(n as u32);
 
+    let mut takeover: Option<(FixedStr<16>, FixedStr<16>)> = None;
     console_parse.append(&scratch_raw[..n]);
     let r = kv_parse(console_parse.as_slice(), scratch_pairs);
     for pair in &scratch_pairs[..r.n] {
@@ -118,6 +120,13 @@ fn drain_console(g: &mut Guarded, now: Micros) {
         {
             *executor_inhibited = true;
             *executor_inhibited_at = Some(now);
+            if takeover.is_none() {
+                let mut k = FixedStr::<16>::new();
+                k.push_str(key);
+                let mut v = FixedStr::<16>::new();
+                v.push_str(value);
+                takeover = Some((k, v));
+            }
         }
     }
     console_parse.consume(r.consumed);
@@ -133,6 +142,7 @@ fn drain_console(g: &mut Guarded, now: Micros) {
         // audit line, because on a healthy bus it should never happen.
         controller.note_console_parse_resync();
     }
+    takeover
 }
 
 /// Drain the motor tap: byte counter plus KV parse. Each pair goes to
@@ -210,7 +220,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             }
 
             // Drain both taps.
-            drain_console(&mut g, now);
+            let takeover_log = drain_console(&mut g, now);
             drain_motor(&mut g, now);
 
             // Console inter-frame gap qualification for relay transfers.
@@ -283,6 +293,10 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             // authoritative safety controller.
             if g.controller.mode() != SafeMode::Emulating && g.mode.is_emulating() {
                 g.mode.watchdog_reset_to_proxy();
+            }
+            drop(g);
+            if let Some((key, val)) = takeover_log {
+                logw!("safety: console takeover ({}={})", key.as_str(), val.as_str());
             }
         }
         delay_ms(SERIAL_LOOP_MS);

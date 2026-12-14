@@ -89,6 +89,11 @@ data class HrmStatusResponse(
 // --- Response models ---
 
 @Serializable
+data class BannerResponse(
+    val service: String = "",
+)
+
+@Serializable
 data class GenericOkResponse(
     @Serializable(with = LenientBoolSerializer::class) val ok: Boolean,
     val error: String? = null,
@@ -230,7 +235,13 @@ data class AppConfig(
 )
 
 @Serializable
-data class LogResponse(val lines: List<String>)
+data class LogResponse(
+    val lines: List<String> = emptyList(),
+    @Serializable(with = LenientIntSerializer::class) val dropped: Int = 0,
+    val safety: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
+    @SerialName("critical_events") val criticalEvents: List<String> = emptyList(),
+    @SerialName("recent_events") val recentEvents: List<String> = emptyList(),
+)
 
 @Serializable
 data class VoicePromptResponse(val prompt: String)

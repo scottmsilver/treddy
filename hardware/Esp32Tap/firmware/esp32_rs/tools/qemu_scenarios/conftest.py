@@ -74,6 +74,12 @@ def qemu(request, _verified_test_bundle):
                 print(s.debug_dump())
             crashes += _crash_lines(s)
         finally:
+            app_ws = getattr(s, "_app_ws", None)
+            if app_ws is not None:
+                try:
+                    app_ws.__exit__(None, None, None)
+                except Exception:  # noqa: BLE001
+                    pass
             s.close()
     # A CRASH IS NAMED, NOT INFERRED. A stack overflow in the httpd task once
     # reached a test as `RemoteDisconnected: Remote end closed connection

@@ -742,47 +742,66 @@ fn motion_impl(req: *mut sys::httpd_req_t, is_incline: bool) -> sys::esp_err_t {
         }
         // Unreachable from here: no fence is passed, so the router cannot
         // find the request stale. Answered as the refusal it would be.
-        Err(MotionReject::Stale) => respond(
-            req,
-            c"409 Conflict",
-            br#"{"ok":false,"error":"rejected by safety controller"}"#,
-        ),
+        Err(MotionReject::Stale) => {
+            crate::logw!("http: motion 409 (stale)");
+            respond(
+                req,
+                c"409 Conflict",
+                br#"{"ok":false,"error":"rejected by safety controller"}"#,
+            )
+        }
         // Unreachable from here since WP-A (a running program takes the
         // motion as a split or override); kept as the honest refusal.
-        Err(MotionReject::Control(control::Reject::NotOwner)) => respond(
-            req,
-            c"409 Conflict",
-            br#"{"ok":false,"error":"a program owns the belt; pause or stop it first"}"#,
-        ),
+        Err(MotionReject::Control(control::Reject::NotOwner)) => {
+            crate::logw!("http: motion 409 (not_owner)");
+            respond(
+                req,
+                c"409 Conflict",
+                br#"{"ok":false,"error":"a program owns the belt; pause or stop it first"}"#,
+            )
+        }
         // A console press paused the program: the person on the treadmill has
         // the belt, and a speed is not a Resume (owner decision).
-        Err(MotionReject::ConsoleHasBelt) => respond(
-            req,
-            c"409 Conflict",
-            br#"{"ok":false,"error":"the console has the belt; resume the program to take it back"}"#,
-        ),
-        Err(MotionReject::Control(control::Reject::ExecutorInhibited)) => respond(
-            req,
-            c"409 Conflict",
-            br#"{"ok":false,"error":"program executor is safety-paused; explicit resume required"}"#,
-        ),
+        Err(MotionReject::ConsoleHasBelt) => {
+            crate::logw!("http: motion 409 (console_has_belt)");
+            respond(
+                req,
+                c"409 Conflict",
+                br#"{"ok":false,"error":"the console has the belt; resume the program to take it back"}"#,
+            )
+        }
+        Err(MotionReject::Control(control::Reject::ExecutorInhibited)) => {
+            crate::logw!("http: motion 409 (executor_inhibited)");
+            respond(
+                req,
+                c"409 Conflict",
+                br#"{"ok":false,"error":"program executor is safety-paused; explicit resume required"}"#,
+            )
+        }
         // The controller refused — clamp violation, wrong mode, or a latched
         // fault. It has already recorded WHY in the audit ring; the handler
         // does not second-guess or paraphrase it.
-        Err(MotionReject::Control(control::Reject::Refused)) => respond(
-            req,
-            c"409 Conflict",
-            br#"{"ok":false,"error":"rejected by safety controller"}"#,
-        ),
+        Err(MotionReject::Control(control::Reject::Refused)) => {
+            crate::logw!("http: motion 409 (refused)");
+            respond(
+                req,
+                c"409 Conflict",
+                br#"{"ok":false,"error":"rejected by safety controller"}"#,
+            )
+        }
         Err(MotionReject::Control(r @ control::Reject::ExitInProgress)) => {
             crate::net::program::respond_reject(req, r)
         }
-        Err(MotionReject::Control(control::Reject::GenerationExhausted)) => respond(
-            req,
-            c"503 Service Unavailable",
-            br#"{"ok":false,"error":"generation exhausted"}"#,
-        ),
+        Err(MotionReject::Control(control::Reject::GenerationExhausted)) => {
+            crate::logw!("http: motion 503 (generation_exhausted)");
+            respond(
+                req,
+                c"503 Service Unavailable",
+                br#"{"ok":false,"error":"generation exhausted"}"#,
+            )
+        }
         Err(MotionReject::Control(control::Reject::ProxyOnly)) => {
+            crate::logw!("http: motion 409 (proxy_only)");
             respond(req, c"409 Conflict", PROXY_ONLY_BODY)
         }
     }

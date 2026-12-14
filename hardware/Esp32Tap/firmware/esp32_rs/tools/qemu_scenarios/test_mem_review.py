@@ -44,6 +44,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 import httpc  # noqa: E402
 import synth  # noqa: E402
+import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
 
 PACER_INTERVAL = 0.10
@@ -93,6 +94,9 @@ def armed(qemu):
     s.cmd_ok("QT k1 auto")
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
     s.wait_audit("complete_console_frame", timeout=30)
+    ws = wsc.WsClient(s).__enter__()
+    assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+    s._app_ws = ws
     return s
 
 

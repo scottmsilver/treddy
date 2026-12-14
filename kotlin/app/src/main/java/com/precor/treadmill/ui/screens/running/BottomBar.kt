@@ -97,7 +97,7 @@ fun BottomBar(
                 ActionButton(
                     text = "Resume",
                     brand = Color(0xFF6BC89B),
-                    onClick = { viewModel.pauseProgram(); haptic(context, 25) },
+                    onClick = { viewModel.requestResumeProgram(); haptic(context, 25) },
                     fontSize = 17.sp,
                     modifier = Modifier.weight(2f).height(defaultHeight),
                 )
@@ -113,7 +113,7 @@ fun BottomBar(
                 ActionButton(
                     text = "Stop",
                     brand = Color(0xFFC45C52),
-                    onClick = { viewModel.pauseProgram(); haptic(context, longArrayOf(50, 30, 50)) },
+                    onClick = { viewModel.requestStopOrPauseFromRedButton(); haptic(context, longArrayOf(50, 30, 50)) },
                     enabled = true,
                     fontSize = 17.sp,
                     modifier = Modifier.weight(1f).height(stopHeight),

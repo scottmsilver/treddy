@@ -384,7 +384,7 @@ pub(crate) fn route_motion_in(
             // an app speed did here before WP-A after any safety stop or
             // deadman expiry: a new command takes the held belt. Resumed
             // FIRST, so a refused entry leaves the workout unchanged.
-            resume_transaction_in(p, g, now, LeaseKind::NoDeadline)
+            resume_transaction_in(p, g, now, LeaseKind::AppDeadman)
                 .map_err(MotionReject::Control)?;
         }
         // Only the APP's own command is evidence the app is there. A coach
@@ -599,7 +599,26 @@ pub(crate) fn pause_transaction(
     }
     let plan = p.prepare_pause();
     let mut g = lock(&crate::CTX.guarded);
-    apply_plan(&mut g, plan, false, now)?;
+    if let Err(reject) = apply_plan(&mut g, plan, false, now) {
+        let executor_owns = control::owner(&g, control::Surface::Executor)
+            .identity()
+            .is_some_and(|id| g.controller.owner() == Some(id));
+        let motion_already_zero = g.controller.mode() == safety_core::safety::controller::SafeMode::Proxy
+            || g.controller.speed_tenths().is_zero();
+        if !executor_owns && motion_already_zero {
+            g.executor_inhibited = true;
+            let pause_at = g.executor_inhibited_at.unwrap_or(now);
+            if !p.paused() {
+                let _ = p.tick(pause_at);
+            }
+            let _ = p.pause_due_to_safety(pause_at);
+            control::note_user_pause(&mut g);
+            drop(g);
+            crate::logw!("program: pause synchronized with prior safety cut");
+            return Ok(PauseOutcome::Paused);
+        }
+        return Err(reject);
+    }
     // The app's Stop on a running program IS this pause, and the executor
     // keeps its lease through it, so neither `stop_belt` nor `release` runs:
     // without this a coach Resume/Start accepted before the press restarted
@@ -802,6 +821,28 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
     if matches!(verb, V_STOP | V_PAUSE | V_SKIP | V_PREV | V_RESET) && reject_unexpected_body(req) {
         return sys::ESP_OK;
     }
+    let pause_action = if verb == V_PAUSE {
+        let mut uri = [0u8; 128];
+        let Some(uri_n) = crate::net::debug::request_uri(req, &mut uri) else {
+            return respond(
+                req,
+                c"400 Bad Request",
+                br#"{"ok":false,"error":"request URI too long"}"#,
+            );
+        };
+        match crate::net::debug::parse_pause_action_query(&uri[..uri_n]) {
+            Some(a) => a,
+            None => {
+                return respond(
+                    req,
+                    c"400 Bad Request",
+                    br#"{"ok":false,"error":"action must be pause or resume"}"#,
+                );
+            }
+        }
+    } else {
+        crate::net::debug::PauseAction::Toggle
+    };
     // The proxy-only build: a workout timer may not run while the console
     // drives the belt. Refused before the body is read or anything is loaded.
     if !crate::control::may_start_program() && matches!(verb, V_START | V_QUICK) {
@@ -906,7 +947,7 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
                     Some(br#"{"ok":false,"error":"No program loaded"}"#),
                 )
             } else {
-                if let Err(reject) = start_transaction(&mut p, now, 0, 0, LeaseKind::NoDeadline) {
+                if let Err(reject) = start_transaction(&mut p, now, 0, 0, LeaseKind::AppDeadman) {
                     drop(p);
                     return respond_reject(req, reject);
                 }
@@ -920,10 +961,38 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
         // `server.py::api_reset`: stop, clear the program, zero the belt.
         V_RESET => (p.reset(), true, None),
         V_PAUSE => {
-            let result = if p.paused() {
-                resume_transaction(&mut p, now, LeaseKind::NoDeadline).map(|()| PauseOutcome::Paused)
-            } else {
-                pause_transaction(&mut p, now)
+            use crate::net::debug::PauseAction;
+            let result = match pause_action {
+                PauseAction::Pause => {
+                    if p.running() && p.paused() {
+                        Ok(PauseOutcome::Paused)
+                    } else {
+                        pause_transaction(&mut p, now)
+                    }
+                }
+                PauseAction::Resume => {
+                    if p.running() && !p.paused() {
+                        Ok(PauseOutcome::Paused)
+                    } else if p.paused() {
+                        resume_transaction(&mut p, now, LeaseKind::AppDeadman)
+                            .map(|()| PauseOutcome::Paused)
+                    } else {
+                        drop(p);
+                        return respond(
+                            req,
+                            c"200 OK",
+                            br#"{"ok":false,"error":"No paused program"}"#,
+                        );
+                    }
+                }
+                PauseAction::Toggle => {
+                    if p.paused() {
+                        resume_transaction(&mut p, now, LeaseKind::AppDeadman)
+                            .map(|()| PauseOutcome::Paused)
+                    } else {
+                        pause_transaction(&mut p, now)
+                    }
+                }
             };
             match result {
                 Ok(PauseOutcome::Paused) => {}
@@ -1069,7 +1138,23 @@ fn post_impl(req: *mut sys::httpd_req_t, verb: usize) -> sys::esp_err_t {
     }
     let mut buf = [0u8; STATE_BUF];
     let n = render_state(&mut buf, &p, OK_LEAD);
+    let (out_running, out_paused) = (p.running(), p.paused());
     drop(p);
+    if matches!(verb, V_START | V_STOP | V_PAUSE | V_QUICK) {
+        let vname = match verb {
+            V_START => "start",
+            V_STOP => "stop",
+            V_PAUSE => "pause",
+            V_QUICK => "quick",
+            _ => "other",
+        };
+        crate::logi!(
+            "http: program {} ok (running={}, paused={})",
+            vname,
+            out_running,
+            out_paused
+        );
+    }
     respond_rendered(req, &buf, n)
 }
 
@@ -1114,22 +1199,30 @@ pub(crate) fn respond_reject(
     req: *mut sys::httpd_req_t,
     reject: control::Reject,
 ) -> sys::esp_err_t {
-    let body: &[u8] = match reject {
-        control::Reject::NotOwner => {
-            br#"{"ok":false,"error":"belt is owned by another control surface"}"#
-        }
-        control::Reject::ExecutorInhibited => {
-            br#"{"ok":false,"error":"program executor is safety-paused"}"#
-        }
-        control::Reject::Refused => br#"{"ok":false,"error":"rejected by safety controller"}"#,
-        control::Reject::ExitInProgress => {
-            br#"{"ok":false,"error":"normal safety exit is still in progress"}"#
-        }
-        control::Reject::GenerationExhausted => {
-            br#"{"ok":false,"error":"control generation exhausted"}"#
-        }
-        control::Reject::ProxyOnly => crate::net::api::PROXY_ONLY_BODY,
+    let (tag, body): (&str, &[u8]) = match reject {
+        control::Reject::NotOwner => (
+            "not_owner",
+            br#"{"ok":false,"error":"belt is owned by another control surface"}"#,
+        ),
+        control::Reject::ExecutorInhibited => (
+            "executor_inhibited",
+            br#"{"ok":false,"error":"program executor is safety-paused"}"#,
+        ),
+        control::Reject::Refused => (
+            "refused",
+            br#"{"ok":false,"error":"rejected by safety controller"}"#,
+        ),
+        control::Reject::ExitInProgress => (
+            "exit_in_progress",
+            br#"{"ok":false,"error":"normal safety exit is still in progress"}"#,
+        ),
+        control::Reject::GenerationExhausted => (
+            "generation_exhausted",
+            br#"{"ok":false,"error":"control generation exhausted"}"#,
+        ),
+        control::Reject::ProxyOnly => ("proxy_only", crate::net::api::PROXY_ONLY_BODY),
     };
+    crate::logw!("http: 409 reject ({})", tag);
     respond(req, c"409 Conflict", body)
 }
 

@@ -26,6 +26,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 import httpc  # noqa: E402
 import synth  # noqa: E402
+import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
 
 BOOTED = r"esp32tap phase-1 safety core started"
@@ -77,6 +78,9 @@ def test_a_wedged_ble_with_the_belt_moving_does_not_restart(qemu):
     s.cmd_ok("QT k1 auto")
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
     s.wait_audit("complete_console_frame", timeout=30)
+    ws = wsc.WsClient(s).__enter__()
+    assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+    s._app_ws = ws
     st, body = http(s, "POST", "/api/program/start", PROGRAM)
     assert st == 200 and body["running"] is True, body
     s.wait_tx_contains(WIRE_3, timeout=60)

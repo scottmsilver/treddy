@@ -303,19 +303,32 @@ def test_a_manual_program_posted_to_start_keeps_the_deadman(qemu):
     s.stop_pacer()
 
 
-def test_a_loaded_workout_still_survives_the_tablet_walking_away(qemu):
-    """The deadman is for app-started MANUAL runs only. A structured workout
-    keeps the executor's no-deadline lease."""
+def test_a_structured_workout_also_stops_on_the_deadman_when_ws_drops(qemu):
+    """Owner rule: ALL workouts (structured AND manual) require a live `/ws`
+    tablet connection so the user can always stop from both treadmill and tablet.
+    - While `/ws` stays connected, a structured workout runs past 10 s cleanly.
+    - Once `/ws` drops, the belt holds at 0 mph and the workout safety-pauses
+      within `DEADMAN_BOUND_US` (<= 6 s)."""
     s = armed(qemu)
-    st, body = http(s, "POST", "/api/program/start", STRUCTURED)
-    assert st == 200 and body["running"] is True, body
-    s.wait_tx_contains(WIRE_3, timeout=60)
-    idx0 = next_index(s)
-    wait_guest(s, 10_000_000)
-    events = texts_since(s, idx0)
-    assert not [t for t in events if t in HOLDS or "lease_expired" in t], events[:40]
-    after = status(s)
-    assert after["mode"] == "emulate" and after["speed"] == 3.0, after
+    with wsc.WsClient(s) as ws:
+        assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+        idx0 = next_index(s)
+        st, body = http(s, "POST", "/api/program/start", STRUCTURED)
+        assert st == 200 and body["running"] is True, body
+        s.wait_tx_contains(WIRE_3, timeout=60)
+        wait_guest(s, 10_000_000, ws=ws)
+        events = texts_since(s, idx0)
+        assert not [t for t in events if t in HOLDS or "lease_expired" in t], events[:40]
+        after = status(s)
+        assert after["mode"] == "emulate" and after["speed"] == 3.0, after
+        p = prog(s)
+        assert p["running"] is True and p["paused"] is False, p
+    # Tablet `/ws` dropped: structured workout must also stop on the 4 s deadman.
+    t0 = guest_us(s)
+    hold, dt = wait_hold(s, idx0, t0)
+    print(f"\nstructured workout, ws dropped: {hold} {dt} us")
+    assert dt <= DEADMAN_BOUND_US, f"structured workout outlived /ws by {dt} us"
+    assert_held_and_paused(s)
     http(s, "POST", "/api/program/stop")
     s.stop_pacer()
 

@@ -13,9 +13,12 @@ class TreadmillWebSocket(
     private val reconnectDelaysMs: LongArray = BACKOFF_STEPS_MS,
     private val webSocketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket =
         { c, req, listener -> c.newWebSocket(req, listener) },
+    private val flightRecorder: FlightRecorder? = null,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     companion object {
         private const val TAG = "TreadmillWS"
+        private const val WS_GAP_THRESHOLD_MS = 2_000L
         internal val BACKOFF_STEPS_MS = longArrayOf(2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
     }
 
@@ -31,6 +34,7 @@ class TreadmillWebSocket(
     private var serverUrl: String = ""
     private var shouldReconnect = false
     private var reconnectAttempt = 0
+    private var lastFrameAtMs: Long = 0L
 
     internal fun nextReconnectDelayMs(): Long = synchronized(stateLock) {
         nextReconnectDelayMsLocked()
@@ -90,6 +94,7 @@ class TreadmillWebSocket(
                 val isCurrent = synchronized(stateLock) {
                     if (this@TreadmillWebSocket.webSocket === webSocket) {
                         reconnectAttempt = 0
+                        lastFrameAtMs = clockMs()
                         true
                     } else {
                         false
@@ -100,14 +105,26 @@ class TreadmillWebSocket(
                     return
                 }
                 runCatching { Log.d(TAG, "Connected to $wsUrl") }
+                flightRecorder?.recordWsLifecycle("ws_open", mapOf("url" to wsUrl))
                 _connected.value = true
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                val now = clockMs()
+                var gapMs: Long? = null
                 val isCurrent = synchronized(stateLock) {
-                    this@TreadmillWebSocket.webSocket === webSocket
+                    if (this@TreadmillWebSocket.webSocket !== webSocket) return@synchronized false
+                    val prev = lastFrameAtMs
+                    lastFrameAtMs = now
+                    if (prev > 0L && (now - prev) > WS_GAP_THRESHOLD_MS) {
+                        gapMs = now - prev
+                    }
+                    true
                 }
                 if (!isCurrent) return
+                gapMs?.let { gap ->
+                    flightRecorder?.recordWsLifecycle("ws_gap", mapOf("gap_ms" to gap))
+                }
                 try {
                     val message = json.decodeFromString(ServerMessage.serializer(), text)
                     _messages.tryEmit(message)
@@ -124,9 +141,11 @@ class TreadmillWebSocket(
                 val shouldRetry = synchronized(stateLock) {
                     if (this@TreadmillWebSocket.webSocket !== webSocket) return
                     this@TreadmillWebSocket.webSocket = null
+                    lastFrameAtMs = 0L
                     shouldReconnect
                 }
                 runCatching { Log.d(TAG, "Closed: $code $reason") }
+                flightRecorder?.recordWsLifecycle("ws_closed", mapOf("code" to code, "reason" to reason))
                 _connected.value = false
                 if (shouldRetry) scheduleReconnect()
             }
@@ -135,9 +154,14 @@ class TreadmillWebSocket(
                 val shouldRetry = synchronized(stateLock) {
                     if (this@TreadmillWebSocket.webSocket !== webSocket) return
                     this@TreadmillWebSocket.webSocket = null
+                    lastFrameAtMs = 0L
                     shouldReconnect
                 }
                 runCatching { Log.w(TAG, "WebSocket failure: ${t.message}") }
+                flightRecorder?.recordWsLifecycle(
+                    "ws_failure",
+                    mapOf("err" to (t.message ?: t.javaClass.simpleName), "code" to response?.code),
+                )
                 _connected.value = false
                 if (shouldRetry) scheduleReconnect()
             }

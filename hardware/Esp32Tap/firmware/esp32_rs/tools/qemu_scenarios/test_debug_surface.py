@@ -360,3 +360,35 @@ def _tick_end(ws, timeout=20):
         assert f is not None, "socket closed"
         if f["type"] == "hr":
             return time.monotonic()
+
+
+def test_log_exposes_safety_and_critical_events_and_filters_heartbeat_chatter(qemu):
+    """Flight-recorder contract on GET /api/log:
+    - Exposes structured `safety`, `critical_events`, and `recent_events`.
+    - Filters periodic `heartbeat uptime=` lines from `/api/log` ring (UART0 still gets them).
+    - Preserves `emergency:console_takeover` in `critical_events` after a console takeover.
+    """
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/speed", {"value": 2.0})
+    assert st == 200, body
+    wait_mode(s, "emulate")
+
+    # Simulate a console button press while emulating -> emergency:console_takeover
+    s.stop_pacer()
+    s.start_pacer(synth.console_cycle_bytes(10, 0), PACER_INTERVAL)
+    s.wait_audit("emergency:console_takeover", timeout=30)
+
+    # Wait for a UART0 heartbeat so we prove heartbeat is still on UART0 yet excluded from /api/log
+    n_lines = len(s.lines())
+    s.wait_log(r"heartbeat uptime=", timeout=30, since_line=n_lines)
+
+    st, log_body = http(s, "GET", "/api/log?lines=100")
+    assert st == 200, log_body
+    assert not any(x.startswith("heartbeat uptime=") for x in log_body["lines"]), log_body["lines"]
+    assert "safety" in log_body and isinstance(log_body["safety"], dict), log_body
+    assert log_body["safety"]["mode"] == "proxy", log_body["safety"]
+    assert "critical_events" in log_body and any(
+        "emergency:console_takeover" in ev for ev in log_body["critical_events"]
+    ), log_body["critical_events"]
+    assert "recent_events" in log_body and len(log_body["recent_events"]) > 0, log_body
+    s.stop_pacer()

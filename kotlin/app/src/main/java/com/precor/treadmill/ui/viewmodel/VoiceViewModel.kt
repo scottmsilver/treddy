@@ -7,7 +7,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.ActiveRunTimelineState
+import com.precor.treadmill.data.remote.FlightRecorder
 import com.precor.treadmill.data.remote.GeminiDirectClient
+import com.precor.treadmill.data.remote.PauseCommandGate
 import com.precor.treadmill.data.remote.SpeculativeWorkoutCache
 import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
@@ -83,6 +85,8 @@ class VoiceViewModel(
     private val scopeOverride: CoroutineScope? = null,
     private val timelineState: ActiveRunTimelineState = ActiveRunTimelineState(),
     private val workoutSessionNotes: WorkoutSessionNotes = WorkoutSessionNotes(),
+    private val pauseCommandGate: PauseCommandGate? = null,
+    private val flightRecorder: FlightRecorder? = null,
 ) : ViewModel() {
 
     private val vmScope: CoroutineScope
@@ -132,6 +136,8 @@ class VoiceViewModel(
             workoutSessionNotes = workoutSessionNotes,
             liveSpeedInclineProvider = { val c = _liveWorkoutContext.value; c.speedMph to c.inclinePct },
             onProgramModified = { projected -> latestProgramMessage = projected },
+            pauseCommandGate = pauseCommandGate,
+            flightRecorder = flightRecorder,
         )
     }
 
@@ -1167,6 +1173,8 @@ class VoiceViewModel(
             workoutSessionNotes = workoutSessionNotes,
             liveSpeedInclineProvider = { val c = _liveWorkoutContext.value; c.speedMph to c.inclinePct },
             onProgramModified = { projected -> latestProgramMessage = projected },
+            pauseCommandGate = pauseCommandGate,
+            flightRecorder = flightRecorder,
         )
     }
 

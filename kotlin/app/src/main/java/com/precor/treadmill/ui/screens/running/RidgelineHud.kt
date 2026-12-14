@@ -657,7 +657,8 @@ fun RidgelineHud(
                         }
                     },
                     onPlayPause = {
-                        viewModel.pauseProgram(); autoHideKey++
+                        if (pgm.paused) viewModel.requestResumeProgram() else viewModel.requestPauseProgram()
+                        autoHideKey++
                         view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                     },
                     onNext = {
@@ -1263,7 +1264,10 @@ private fun ActionBar(
                 HudActionButton(
                     text = (if (paused) "RESUME" else "PAUSE").uppercase(),
                     brand = RidgelineTheme.accent,
-                    onClick = { viewModel.pauseProgram(); haptic(context, 25) },
+                    onClick = {
+                        if (paused) viewModel.requestResumeProgram() else viewModel.requestPauseProgram()
+                        haptic(context, 25)
+                    },
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
                 // Stop — danger, ~32% width, brand red as scrim (DirectionD/README:96-100).
@@ -1271,7 +1275,7 @@ private fun ActionBar(
                     text = "STOP",
                     brand = Color(0xFFC9544A), // rgb(201,84,74) — solved to an opaque red surface
                     onClick = {
-                        if (isRunning) { viewModel.pauseProgram(); haptic(context, longArrayOf(50, 30, 50)) }
+                        if (isRunning) { viewModel.requestStopOrPauseFromRedButton(); haptic(context, longArrayOf(50, 30, 50)) }
                         else viewModel.resetAll()
                     },
                     enabled = true,

@@ -637,17 +637,57 @@ async def _session_tick_loop():
 # --- WebSocket manager ---
 
 
+WS_DEADMAN_SEC = 4.0
+
+
 class ConnectionManager:
     def __init__(self):
         self.connections: list[WebSocket] = []
+        self._deadman_task: asyncio.Task | None = None
+
+    def _cancel_deadman(self):
+        if self._deadman_task is not None and not self._deadman_task.done():
+            self._deadman_task.cancel()
+        self._deadman_task = None
 
     async def connect(self, ws: WebSocket):
         await ws.accept()
+        self._cancel_deadman()
         self.connections.append(ws)
 
     def disconnect(self, ws: WebSocket):
+        was_nonempty = len(self.connections) > 0
         if ws in self.connections:
             self.connections.remove(ws)
+        if was_nonempty and len(self.connections) == 0:
+            self._schedule_deadman()
+
+    def _schedule_deadman(self):
+        self._cancel_deadman()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._deadman_task = loop.create_task(self._run_deadman())
+
+    async def _run_deadman(self):
+        try:
+            await asyncio.sleep(WS_DEADMAN_SEC)
+        except asyncio.CancelledError:
+            return
+        if len(self.connections) > 0:
+            return
+        async with _get_pause_lock():
+            if len(self.connections) > 0:
+                return
+            if sess.prog.running and not sess.prog.paused:
+                log.warning("Last /ws client disconnected; deadman pausing workout")
+                await _apply_pause_toggle()
+            elif state["emulate"] and state["emu_speed"] > 0:
+                log.warning("Last /ws client disconnected; deadman stopping manual belt")
+                state["emu_speed"] = 0
+                await _hw_set_speed(0)
+                await broadcast_status()
 
     async def broadcast(self, msg: dict):
         data = json.dumps(msg)
@@ -1472,27 +1512,53 @@ async def api_reset():
     return {"ok": True}
 
 
+_pause_lock: asyncio.Lock | None = None
+
+
+def _get_pause_lock() -> asyncio.Lock:
+    global _pause_lock
+    if _pause_lock is None:
+        _pause_lock = asyncio.Lock()
+    return _pause_lock
+
+
 @app.post("/api/program/pause")
 async def api_pause_program(request: Request):
     action = None
-    try:
-        raw = await request.body()
-        if raw:
-            body = json.loads(raw)
-            if isinstance(body, dict) and isinstance(body.get("action"), str):
-                action = body["action"].strip().lower()
-    except Exception:
-        action = None
+    if "action" in request.query_params:
+        q_action = request.query_params.get("action", "").strip().lower()
+        if q_action not in ("pause", "resume"):
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "action must be pause or resume"},
+            )
+        action = q_action
+    if action is None:
+        try:
+            raw = await request.body()
+            if raw:
+                body = json.loads(raw)
+                if isinstance(body, dict) and "action" in body:
+                    raw_act = body.get("action")
+                    if not isinstance(raw_act, str) or raw_act.strip().lower() not in ("pause", "resume"):
+                        return JSONResponse(
+                            status_code=400,
+                            content={"ok": False, "error": "action must be pause or resume"},
+                        )
+                    action = raw_act.strip().lower()
+        except Exception:
+            action = None
 
-    if action == "pause":
-        if sess.prog.running and not sess.prog.paused:
+    async with _get_pause_lock():
+        if action == "pause":
+            if sess.prog.running and not sess.prog.paused:
+                await _apply_pause_toggle()
+        elif action == "resume":
+            if sess.prog.running and sess.prog.paused:
+                await _apply_pause_toggle()
+        else:
             await _apply_pause_toggle()
-    elif action == "resume":
-        if sess.prog.running and sess.prog.paused:
-            await _apply_pause_toggle()
-    else:
-        await _apply_pause_toggle()
-    return sess.prog.to_dict()
+        return sess.prog.to_dict()
 
 
 @app.post("/api/program/skip")

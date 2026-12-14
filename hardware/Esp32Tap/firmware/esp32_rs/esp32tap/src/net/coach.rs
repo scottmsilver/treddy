@@ -137,7 +137,7 @@ fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> 
             if let Some(why) = arm_entry_fence(action, accepted) {
                 return Some(why);
             }
-            let started = start_transaction(&mut p, now, 0, 0, LeaseKind::NoDeadline);
+            let started = start_transaction(&mut p, now, 0, 0, LeaseKind::AppDeadman);
             match (started, disarm_entry_fence()) {
                 (Ok(()), _) => None,
                 (Err(_), Some(why)) => Some(why),
@@ -172,7 +172,7 @@ fn apply(action: &Action, accepted: control::StopEpoch) -> Option<&'static str> 
             if let Some(why) = arm_entry_fence(action, accepted) {
                 return Some(why);
             }
-            let resumed = resume_transaction(&mut p, now, LeaseKind::NoDeadline);
+            let resumed = resume_transaction(&mut p, now, LeaseKind::AppDeadman);
             match (resumed, disarm_entry_fence()) {
                 (Ok(()), _) => None,
                 (Err(_), Some(why)) => Some(why),

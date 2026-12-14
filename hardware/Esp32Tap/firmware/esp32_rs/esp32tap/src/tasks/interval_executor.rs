@@ -265,6 +265,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             .identity()
             .is_some_and(|id| g.controller.owner() == Some(id));
         let safety_blocked = p.running() && (g.executor_inhibited || !executor_owns);
+        let mut safety_pause_log: Option<(usize, i64)> = None;
         let newly_paused = if safety_blocked {
             g.executor_inhibited = true;
             let changed = !p.paused();
@@ -282,6 +283,9 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             let plan = p.pause_due_to_safety(pause_at);
             debug_assert!(plan.is_empty());
             was_running = p.running();
+            if changed {
+                safety_pause_log = Some((p.current_interval(), p.total_elapsed()));
+            }
             changed
         } else {
             let plan = p.tick(now);
@@ -334,6 +338,9 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         }
         if ended_log {
             logi!("program: ended, belt released");
+        }
+        if let Some((iv, elapsed)) = safety_pause_log {
+            crate::logw!("program: safety-paused at iv={} elapsed={}s", iv, elapsed);
         }
         if newly_paused {
             #[cfg(feature = "net")]

@@ -225,7 +225,7 @@ fun MiniStatusCard(
                         haptic(context, 25)
                         if (canResume) {
                             (onResume ?: {
-                                viewModel.pauseProgram()
+                                viewModel.requestResumeProgram()
                                 onClick()
                             })()
                         } else {

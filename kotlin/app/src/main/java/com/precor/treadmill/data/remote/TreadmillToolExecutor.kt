@@ -9,6 +9,7 @@ import com.precor.treadmill.data.remote.models.SpeedRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -16,6 +17,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import retrofit2.HttpException
 import java.io.IOException
 import kotlin.math.roundToInt
 
@@ -179,6 +181,8 @@ class TreadmillToolExecutor(
     private val workoutSessionNotes: WorkoutSessionNotes? = null,
     private val liveSpeedInclineProvider: (() -> Pair<Double, Double>)? = null,
     private val onProgramModified: ((ProgramMessage) -> Unit)? = null,
+    private val pauseCommandGate: PauseCommandGate? = null,
+    private val flightRecorder: FlightRecorder? = null,
 ) {
     companion object {
         const val STALE_STOP_REFUSAL = "Refused: treadmill was stopped while the request was in flight."
@@ -209,7 +213,7 @@ class TreadmillToolExecutor(
                 }
                 "get_workout" -> handleGetWorkout()
                 "pause_program", "pause" -> handlePause()
-                "resume_program", "resume" -> handleResume()
+                "resume_program", "resume" -> handleResume(isStale)
                 "skip_interval" -> handleSkip()
                 "prev_interval" -> handlePrev()
                 "extend_interval" -> handleExtend(args)
@@ -293,14 +297,15 @@ class TreadmillToolExecutor(
         // getProgram()), so slow REST calls can never head-of-line block emergency stop and
         // caller/scope cancellation can never prevent the belt from stopping.
         return withContext(NonCancellable) {
-            if (!reset && isProgramPausedAtRest?.invoke() == true) {
+            val touchResumeInFlight = pauseCommandGate?.isTouchResumeInFlight() == true
+            if (!reset && !touchResumeInFlight && isProgramPausedAtRest?.invoke() == true) {
                 return@withContext ToolExecutionResult(
                     "Treadmill is already paused — say reset to end the workout",
                     succeeded = true,
                 )
             }
-            if (!reset && isProgramRunningUnpaused?.invoke() == true) {
-                val pausedRes = runCatching { api.pauseProgram() }.getOrNull()
+            if (!reset && !touchResumeInFlight && isProgramRunningUnpaused?.invoke() == true && pauseCommandGate?.isTouchPauseInFlight() != true) {
+                val pausedRes = runCatching { api.pauseProgram(action = "pause") }.getOrNull()
                 if (pausedRes != null && pausedRes.error.isNullOrBlank() && pausedRes.paused) {
                     return@withContext ToolExecutionResult(
                         "Treadmill stopped — paused so you can resume",
@@ -308,38 +313,119 @@ class TreadmillToolExecutor(
                     )
                 }
             }
-            // Fail-safe guarantee: if reset=true, state unknown/not running-unpaused, or pauseProgram()
-            // threw / did not confirm paused=true (including concurrent pause toggle races),
-            // IMMEDIATELY call api.stopProgram() on STOP_LANE so belt stops to 0.0 mph.
-            timelineState?.clear()
-            api.stopProgram()
-            ToolExecutionResult("Treadmill stopped", succeeded = true)
+            // Fail-safe guarantee: if reset=true, touch pause/resume is in flight, state
+            // unknown/not running-unpaused, or pauseProgram() threw / did not confirm paused=true,
+            // IMMEDIATELY hard-stop via STOP_LANE / MOTION_LANE so belt stops to 0.0 mph.
+            if (failSafeHardStopBelt()) {
+                ToolExecutionResult("Treadmill stopped", succeeded = true)
+            } else {
+                ToolExecutionResult("Failed to stop treadmill; use the console", succeeded = false)
+            }
         }
     }
 
+    private suspend fun failSafeHardStopBelt(): Boolean {
+        timelineState?.clear()
+        val stopRes = runCatching { api.stopProgram() }.getOrNull()
+        val stopCleared = stopRes != null && !stopRes.running && stopRes.error.isNullOrBlank()
+        if (stopCleared) return true
+        return runCatching { api.setSpeed(SpeedRequest(0.0)) }.isSuccess
+    }
+
     private suspend fun handlePause(): ToolExecutionResult {
-        val current = runCatching { api.getProgram() }.getOrNull()
+        val touchResumeInFlight = pauseCommandGate?.isTouchResumeInFlight() == true
+        if (!touchResumeInFlight && isProgramPausedAtRest?.invoke() == true) {
+            onStopTripped()
+            return ToolExecutionResult("Program already paused", succeeded = true)
+        }
+        if (touchResumeInFlight || pauseCommandGate?.isTouchPauseInFlight() == true) {
+            onStopTripped()
+            flightRecorder?.recordPauseCtrl(
+                if (touchResumeInFlight) "voice_pause_while_touch_resume_in_flight" else "voice_pause_while_touch_in_flight",
+            )
+            return withContext(NonCancellable) {
+                if (failSafeHardStopBelt()) {
+                    ToolExecutionResult("Treadmill stopped", succeeded = true)
+                } else {
+                    ToolExecutionResult("Failed to pause or stop treadmill; use the console", succeeded = false)
+                }
+            }
+        }
+        val current = liveProgramProvider?.invoke()
+            ?: runCatching { api.getProgram() }.getOrNull()
             ?: return ToolExecutionResult("Unable to verify program state; pause refused for safety", succeeded = false)
         if (!current.running) return ToolExecutionResult("No program running", succeeded = false)
         if (current.paused) {
             onStopTripped()
-            return ToolExecutionResult("Program already paused", succeeded = true)
+            // Only treat cached paused=true as safe no-op if we do NOT know the belt is still moving.
+            if (isProgramPausedAtRest == null || isProgramPausedAtRest.invoke()) {
+                return ToolExecutionResult("Program already paused", succeeded = true)
+            }
+            flightRecorder?.recordPauseCtrl("voice_pause_cached_paused_but_moving")
+            return withContext(NonCancellable) {
+                if (failSafeHardStopBelt()) {
+                    ToolExecutionResult("Treadmill stopped", succeeded = true)
+                } else {
+                    ToolExecutionResult("Failed to pause or stop treadmill; use the console", succeeded = false)
+                }
+            }
         }
         // Trip StopFence on pause so queued 150 ms speed debounces / stale voice actions cannot restart a paused belt.
         onStopTripped()
-        val res = api.pauseProgram()
-        if (!res.error.isNullOrBlank() || !res.paused) {
-            val reason = res.error?.takeIf { it.isNotBlank() } ?: "treadmill did not confirm pause"
-            return ToolExecutionResult("Failed to pause program: $reason", succeeded = false)
+        return withContext(NonCancellable) {
+            try {
+                val res = api.pauseProgram(action = "pause")
+                if (!res.error.isNullOrBlank() || !res.paused) {
+                    val reason = res.error?.takeIf { it.isNotBlank() } ?: "treadmill did not confirm pause"
+                    flightRecorder?.recordPauseCtrl(
+                        "voice_pause_unconfirmed_200",
+                        mapOf("running" to res.running, "paused" to res.paused, "err" to res.error),
+                    )
+                    // Fail-safe guarantee: even if HTTP 200 returned paused=false (e.g. toggle race),
+                    // immediately hard-stop the belt before reporting pause failure.
+                    val stopped = failSafeHardStopBelt()
+                    val suffix = if (stopped) " (belt stopped for safety)" else ""
+                    ToolExecutionResult("Failed to pause program: $reason$suffix", succeeded = false)
+                } else {
+                    ToolExecutionResult("Program paused", succeeded = true)
+                }
+            } catch (t: Throwable) {
+                val unwrapped = PauseResumeController.unwrapProxyThrowable(t)
+                if (unwrapped is CancellationException) throw unwrapped
+                if (unwrapped is HttpException && unwrapped.code() == 409) {
+                    val errBody = PauseResumeController.readErrorBody(unwrapped)
+                    flightRecorder?.recordPauseCtrl("voice_pause_409", mapOf("body" to errBody))
+                    if (errBody.contains("safety-paused", ignoreCase = true)) {
+                        val freshStatus = withTimeoutOrNull(PauseResumeController.SAFETY_CHECK_TIMEOUT_MS) {
+                            runCatching { api.getStatus() }.getOrNull()
+                        }
+                        // Fail closed: null/timeout, unknown physical speed in proxy mode, or nonzero speed.
+                        val stillMoving = freshStatus == null ||
+                            (freshStatus.emulate && freshStatus.emuSpeed > 0) ||
+                            (!freshStatus.emulate && freshStatus.speed == null) ||
+                            ((freshStatus.speed ?: 0.0) > 0.05)
+                        if (!stillMoving) {
+                            return@withContext ToolExecutionResult("Program paused", succeeded = true)
+                        }
+                    }
+                }
+                // Fail-safe guarantee: a spoken pause on a moving belt that hits 409 / network error
+                // must stop the belt via idempotent STOP_LANE / MOTION_LANE rather than leaving it moving.
+                if (failSafeHardStopBelt()) {
+                    ToolExecutionResult("Treadmill stopped (pause unavailable)", succeeded = true)
+                } else {
+                    ToolExecutionResult("Failed to pause or stop treadmill; use the console", succeeded = false)
+                }
+            }
         }
-        return ToolExecutionResult("Program paused", succeeded = true)
     }
 
-    private suspend fun handleResume(): ToolExecutionResult {
+    private suspend fun handleResume(isStale: () -> Boolean): ToolExecutionResult {
         val current = runCatching { api.getProgram() }.getOrNull()
             ?: return ToolExecutionResult("Unable to verify program state; resume refused for safety", succeeded = false)
+        if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
         if (!current.running || !current.paused) return ToolExecutionResult("No paused program", succeeded = false)
-        val res = api.pauseProgram()
+        val res = api.pauseProgram(action = "resume")
         if (!res.error.isNullOrBlank() || !res.running || res.paused) {
             val reason = res.error?.takeIf { it.isNotBlank() } ?: "treadmill refused resume"
             return ToolExecutionResult("Failed to resume program: $reason", succeeded = false)

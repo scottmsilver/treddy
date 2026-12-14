@@ -3,8 +3,11 @@ package com.precor.treadmill.di
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.ActiveRunTimelineState
+import com.precor.treadmill.data.remote.DeviceConnectionActivityTracker
+import com.precor.treadmill.data.remote.FlightRecorder
 import com.precor.treadmill.data.remote.GeminiDirectClient
 import com.precor.treadmill.data.remote.MOTION_LANE
+import com.precor.treadmill.data.remote.PauseCommandGate
 import com.precor.treadmill.data.remote.REST_BASE_URL
 import com.precor.treadmill.data.remote.STOP_LANE
 import com.precor.treadmill.data.remote.StopFence
@@ -21,20 +24,30 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Connection
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.EventListener
+import okhttp3.Handshake
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Response
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModel
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import retrofit2.Retrofit
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
@@ -54,6 +67,12 @@ val appModule = module {
 
     single { AppJson }
 
+    single { DeviceConnectionActivityTracker() }
+
+    single { FlightRecorder(androidContext().filesDir) }
+
+    single { PauseCommandGate() }
+
     single {
         // The treadmill is a personal LAN appliance serving a per-device
         // self-signed cert (generated on the Pi at setup time). There is no CA
@@ -62,10 +81,23 @@ val appModule = module {
         // Mirrors the iOS client (TrustAllDelegate) and the app's
         // cleartext-allowed posture; acceptable for a non-internet-facing box.
         val (sslSocketFactory, trustManager) = trustAllTls()
+        val callTimings = ConcurrentHashMap<Call, HttpCallTiming>()
+        val flightRecorder: FlightRecorder = get()
+        val activityTracker: DeviceConnectionActivityTracker = get()
         OkHttpClient.Builder()
             .sslSocketFactory(sslSocketFactory, trustManager)
             .hostnameVerifier { _, _ -> true }
-            .addInterceptor(DynamicBaseUrlInterceptor(get()))
+            .eventListenerFactory { call ->
+                val timing = HttpCallTiming()
+                callTimings[call] = timing
+                FlightRecorderEventListener(timing) {
+                    callTimings.remove(call)
+                    if (timing.trackedDeviceCall.compareAndSet(true, false)) {
+                        activityTracker.onCallEnd()
+                    }
+                }
+            }
+            .addInterceptor(DynamicBaseUrlInterceptor(get(), activityTracker, flightRecorder, callTimings))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -97,7 +129,7 @@ val appModule = module {
 
     single { get<Retrofit>().create(TreadmillApi::class.java) }
 
-    single { TreadmillWebSocket(get(), get()) }
+    single { TreadmillWebSocket(get(), get(), flightRecorder = get()) }
 
     single { BleTreadmillDiscovery(androidContext()) }
 
@@ -107,8 +139,20 @@ val appModule = module {
 
     single { WorkoutSessionNotes() }
 
-    viewModel { TreadmillViewModel(get(), get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { VoiceViewModel(get(), get(named("gemini")), get(), get(), get(), timelineState = get(), workoutSessionNotes = get()) }
+    viewModel { TreadmillViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel {
+        VoiceViewModel(
+            get(),
+            get(named("gemini")),
+            get(),
+            get(),
+            get(),
+            timelineState = get(),
+            workoutSessionNotes = get(),
+            pauseCommandGate = get(),
+            flightRecorder = get(),
+        )
+    }
 }
 
 /**
@@ -136,8 +180,67 @@ internal fun trustAllTls(): Pair<SSLSocketFactory, X509TrustManager> {
  * Uses a cached @Volatile field updated by a coroutine collector instead of
  * runBlocking on every request, which would block OkHttp dispatcher threads.
  */
+private class HttpCallTiming {
+    @Volatile var connectStartMs: Long = -1L
+    @Volatile var connectMs: Long = -1L
+    @Volatile var tlsStartMs: Long = -1L
+    @Volatile var tlsMs: Long = -1L
+    @Volatile var connReused: Boolean = true
+    val trackedDeviceCall = AtomicBoolean(false)
+}
+
+private class FlightRecorderEventListener(
+    private val timing: HttpCallTiming,
+    private val onDone: () -> Unit,
+) : EventListener() {
+    private fun monoMs(): Long = System.nanoTime() / 1_000_000L
+
+    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+        timing.connReused = false
+        timing.connectStartMs = monoMs()
+    }
+
+    override fun secureConnectStart(call: Call) {
+        timing.tlsStartMs = monoMs()
+    }
+
+    override fun secureConnectEnd(call: Call, handshake: Handshake?) {
+        val start = timing.tlsStartMs
+        if (start >= 0L) timing.tlsMs = (monoMs() - start).coerceAtLeast(0L)
+    }
+
+    override fun connectEnd(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?) {
+        val start = timing.connectStartMs
+        if (start >= 0L) timing.connectMs = (monoMs() - start).coerceAtLeast(0L)
+    }
+
+    override fun connectFailed(
+        call: Call,
+        inetSocketAddress: InetSocketAddress,
+        proxy: Proxy,
+        protocol: Protocol?,
+        ioe: IOException,
+    ) {
+        val start = timing.connectStartMs
+        if (start >= 0L) timing.connectMs = (monoMs() - start).coerceAtLeast(0L)
+    }
+
+    override fun connectionAcquired(call: Call, connection: Connection) {
+        if (timing.connectStartMs < 0L) {
+            timing.connReused = true
+        }
+    }
+
+    override fun callEnd(call: Call) = onDone()
+
+    override fun callFailed(call: Call, ioe: IOException) = onDone()
+}
+
 private class DynamicBaseUrlInterceptor(
     serverPreferences: ServerPreferences,
+    private val activityTracker: DeviceConnectionActivityTracker,
+    private val flightRecorder: FlightRecorder? = null,
+    private val callTimings: ConcurrentHashMap<Call, HttpCallTiming>? = null,
 ) : Interceptor {
     @Volatile
     private var cachedUrl: String = runBlocking { serverPreferences.serverUrl.first() }
@@ -158,7 +261,78 @@ private class DynamicBaseUrlInterceptor(
             return chain.proceed(original)
         }
 
-        return chain.proceed(original.newBuilder().url(toDevice(original.url.toString(), serverUrl)).build())
+        val originalUrl = original.url.toString()
+        val rewrittenUrl = toDevice(originalUrl, serverUrl)
+        if (rewrittenUrl == originalUrl) {
+            return chain.proceed(original)
+        }
+
+        val lane = when {
+            originalUrl.startsWith("$STOP_LANE/") -> "STOP"
+            originalUrl.startsWith("$MOTION_LANE/") -> "MOTION"
+            else -> "REST"
+        }
+        val path = original.url.encodedPath
+        val query = original.url.query
+        val method = original.method
+        val startMs = System.nanoTime() / 1_000_000L
+
+        val timing = callTimings?.get(chain.call())
+        activityTracker.onCallStart()
+        val endHandledByEventListener = timing?.trackedDeviceCall?.compareAndSet(false, true) == true
+        return try {
+            val response = chain.proceed(original.newBuilder().url(rewrittenUrl).build())
+            val totalMs = ((System.nanoTime() / 1_000_000L) - startMs).coerceAtLeast(0L)
+            val isWarmPing = method == "GET" && path == "/"
+            val shouldLog = !isWarmPing || response.code >= 400 || totalMs >= 250L
+            if (shouldLog && flightRecorder != null) {
+                val finalPath = response.request.url.encodedPath
+                val isConfigPath = path == "/api/config" || finalPath == "/api/config"
+                val shouldPeekBody = !isConfigPath && (
+                    response.code >= 400 ||
+                        path == "/api/program/pause" ||
+                        path == "/api/program/stop" ||
+                        path == "/api/reset"
+                    )
+                val snippet = if (shouldPeekBody) {
+                    runCatching { response.peekBody(384).string().take(384) }.getOrNull()
+                } else {
+                    null
+                }
+                flightRecorder.recordHttp(
+                    lane = lane,
+                    method = method,
+                    path = path,
+                    query = query,
+                    code = response.code,
+                    totalMs = totalMs,
+                    connReused = timing?.connReused ?: true,
+                    connectMs = timing?.connectMs ?: -1L,
+                    tlsMs = timing?.tlsMs ?: -1L,
+                    errorSnippet = snippet,
+                )
+            }
+            response
+        } catch (t: Throwable) {
+            val totalMs = ((System.nanoTime() / 1_000_000L) - startMs).coerceAtLeast(0L)
+            flightRecorder?.recordHttp(
+                lane = lane,
+                method = method,
+                path = path,
+                query = query,
+                code = null,
+                totalMs = totalMs,
+                connReused = timing?.connReused ?: false,
+                connectMs = timing?.connectMs ?: -1L,
+                tlsMs = timing?.tlsMs ?: -1L,
+                errorSnippet = "${t.javaClass.simpleName}: ${t.message}".take(384),
+            )
+            throw t
+        } finally {
+            if (!endHandledByEventListener) {
+                activityTracker.onCallEnd()
+            }
+        }
     }
 }
 

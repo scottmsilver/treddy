@@ -128,11 +128,21 @@ pub const LEVEL_ERROR: u32 = esp_idf_sys::esp_log_level_t_ESP_LOG_ERROR;
 pub const LEVEL_WARN: u32 = esp_idf_sys::esp_log_level_t_ESP_LOG_WARN;
 pub const LEVEL_INFO: u32 = esp_idf_sys::esp_log_level_t_ESP_LOG_INFO;
 
+/// Lines that are useful on UART0 (e.g., QEMU liveness checks) but would flood
+/// the 2.5 KB `/api/log` ring buffer every few minutes and evict real events.
+fn skip_ring(line: &str) -> bool {
+    line.starts_with("heartbeat uptime=") || line == "ble: scanning for a heart-rate strap"
+}
+
 /// Write one already-rendered line at `level`.
 pub fn write_line(level: u32, line: &str) {
     let mut buf = FixedStr::<192>::new();
     buf.push_str(line);
-    record(buf.as_str());
+    if skip_ring(buf.as_str()) {
+        seed_once();
+    } else {
+        record(buf.as_str());
+    }
     // NUL-terminate in place: `esp_log_write` takes a C string.
     let mut bytes = [0u8; 193];
     let n = core::cmp::min(buf.as_bytes().len(), 192);

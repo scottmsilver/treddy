@@ -764,7 +764,7 @@ fn install(
             now,
             interval,
             elapsed,
-            crate::control::LeaseKind::NoDeadline,
+            crate::control::LeaseKind::AppDeadman,
         )?;
     }
     Ok(())

@@ -376,7 +376,7 @@ class DirectGeminiCoachTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = request.body.readUtf8()
                 treadmillRequests += (request.path.orEmpty() to body)
-                return when (request.path) {
+                return when (request.requestUrl?.encodedPath) {
                     "/api/program" -> MockResponse().setResponseCode(200).setBody(
                         """{"type":"program","running":true,"paused":$pausedState,"completed":false,"current_interval":0,"interval_elapsed":10,"total_elapsed":10,"total_duration":300}"""
                     )
@@ -488,7 +488,10 @@ class DirectGeminiCoachTest {
         val pauseRes = executor.execute("pause_program", emptyMap())
         val resumeRes = executor.execute("resume_program", emptyMap())
 
-        assertFalse("Must NOT call /api/program/pause when getProgram fails", treadmillRequests.any { it.first == "/api/program/pause" })
+        assertFalse(
+            "Must NOT call /api/program/pause when getProgram fails",
+            treadmillRequests.any { it.first.substringBefore('?') == "/api/program/pause" },
+        )
         assertTrue("Pause refusal should explain safety check: $pauseRes", "unable" in pauseRes.lowercase() || "refused" in pauseRes.lowercase())
         assertTrue("Resume refusal should explain safety check: $resumeRes", "unable" in resumeRes.lowercase() || "refused" in resumeRes.lowercase())
     }
@@ -618,7 +621,7 @@ class DirectGeminiCoachTest {
         var startedSignals = 0
         treadmillServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                return when (request.path) {
+                return when (request.requestUrl?.encodedPath) {
                     "/api/program" -> MockResponse().setResponseCode(200)
                         .setBody("""{"type":"program","running":true,"paused":true,"completed":false,"current_interval":0,"interval_elapsed":10,"total_elapsed":10,"total_duration":300}""")
                     "/api/program/pause", "/api/program/extend" -> MockResponse().setResponseCode(200)
@@ -734,15 +737,19 @@ class DirectGeminiCoachTest {
     @Test
     fun `handlePause rejects TOCTOU toggle that returned paused=false and handleStop trips StopFence`() = runBlocking {
         var stopTrips = 0
+        var hardStopCalls = 0
         treadmillServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                return when (request.path) {
+                return when (request.requestUrl?.encodedPath) {
                     "/api/program" -> MockResponse().setResponseCode(200)
                         .setBody("""{"type":"program","running":true,"paused":false,"completed":false,"current_interval":0,"interval_elapsed":10,"total_elapsed":10,"total_duration":300}""")
                     // Simulate TOCTOU race: another surface paused first, so toggle POST resumed (paused=false)!
                     "/api/program/pause" -> MockResponse().setResponseCode(200)
                         .setBody("""{"type":"program","running":true,"paused":false,"completed":false,"current_interval":0,"interval_elapsed":10,"total_elapsed":10,"total_duration":300}""")
-                    "/api/program/stop" -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                    "/api/program/stop" -> {
+                        hardStopCalls++
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                    }
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -753,6 +760,7 @@ class DirectGeminiCoachTest {
         )
         val pauseRes = executor.executeTyped("pause_program", emptyMap())
         assertFalse("Toggle returning paused=false must report failure: $pauseRes", pauseRes.succeeded)
+        assertEquals("Unconfirmed pause must fail safe to stopProgram()", 1, hardStopCalls)
         assertEquals("handlePause must trip StopFence callback", 1, stopTrips)
 
         val stopRes = executor.executeTyped("stop_treadmill", emptyMap())

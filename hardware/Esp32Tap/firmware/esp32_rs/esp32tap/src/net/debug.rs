@@ -49,6 +49,7 @@ use safety_core::FixedStr;
 
 #[path = "debugparse.rs"]
 mod parse;
+pub(crate) use parse::{parse_pause_action_query, PauseAction};
 
 /// Largest `/api/device-log` body. Bigger is 413 (`read_body_into` refuses it
 /// before reading a byte). One log line holds 192 bytes, so this is already
@@ -184,19 +185,24 @@ unsafe extern "C" fn log_handler(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
 }
 
 /// The request URI (path and query), copied out of the live request.
-fn request_uri(req: *mut sys::httpd_req_t, out: &mut [u8; 64]) -> usize {
+/// Returns `None` if the URI does not fit in `out` (truncated before NUL).
+pub(crate) fn request_uri(req: *mut sys::httpd_req_t, out: &mut [u8; 128]) -> Option<usize> {
     // SAFETY: `req` is live; `uri` is a NUL-terminated char array inside it,
     // read here by value and not retained.
     let src = unsafe { &(*req).uri };
     let mut n = 0usize;
     for (d, s) in out.iter_mut().zip(src.iter()) {
         if *s == 0 {
-            break;
+            return Some(n);
         }
         *d = *s as u8;
         n += 1;
     }
-    n
+    if src.get(n).copied() == Some(0) {
+        Some(n)
+    } else {
+        None
+    }
 }
 
 fn send_chunk(req: *mut sys::httpd_req_t, bytes: &[u8]) -> bool {
@@ -211,13 +217,86 @@ fn send_chunk(req: *mut sys::httpd_req_t, bytes: &[u8]) -> bool {
     }
 }
 
+fn safe_mode_str(m: SafeMode) -> &'static str {
+    match m {
+        SafeMode::Proxy => "proxy",
+        SafeMode::EntryWaitGap => "entry_wait_gap",
+        SafeMode::EntryWaitFeedback => "entry_wait_feedback",
+        SafeMode::Emulating => "emulate",
+        SafeMode::ExitWaitGap => "exit_wait_gap",
+        SafeMode::ExitWaitFeedback => "exit_wait_feedback",
+    }
+}
+
+/// Append `bytes` into the chunk buffer `out[..used]`, flushing via `send_chunk`
+/// whenever it would not fit.
+fn push_chunked(
+    req: *mut sys::httpd_req_t,
+    out: &mut [u8; LOG_CHUNK],
+    used: &mut usize,
+    bytes: &[u8],
+) -> bool {
+    let mut off = 0usize;
+    while off < bytes.len() {
+        let space = LOG_CHUNK - *used;
+        if space == 0 {
+            if !send_chunk(req, &out[..*used]) {
+                return false;
+            }
+            *used = 0;
+            continue;
+        }
+        let take = core::cmp::min(space, bytes.len() - off);
+        out[*used..*used + take].copy_from_slice(&bytes[off..off + take]);
+        *used += take;
+        off += take;
+    }
+    true
+}
+
+/// Append a JSON-escaped string `"#<idx>:<text>"` into the chunked stream.
+fn push_indexed_event(
+    req: *mut sys::httpd_req_t,
+    out: &mut [u8; LOG_CHUNK],
+    used: &mut usize,
+    first: &mut bool,
+    idx: u64,
+    text: &str,
+) -> bool {
+    if !*first && !push_chunked(req, out, used, b",") {
+        return false;
+    }
+    *first = false;
+    let mut prefix = FixedStr::<24>::new();
+    {
+        use core::fmt::Write as _;
+        let _ = write!(prefix, "\"#{idx}:");
+    }
+    if !push_chunked(req, out, used, prefix.as_bytes()) {
+        return false;
+    }
+    for &b in text.as_bytes() {
+        let ok = match b {
+            b'"' => push_chunked(req, out, used, br#"\""#),
+            b'\\' => push_chunked(req, out, used, br#"\\"#),
+            0x20..=0x7e => push_chunked(req, out, used, &[b]),
+            _ => push_chunked(req, out, used, b"?"),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    push_chunked(req, out, used, b"\"")
+}
+
 fn log_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
     if reject_unexpected_body(req) {
         return sys::ESP_OK;
     }
-    let mut uri = [0u8; 64];
-    let n = request_uri(req, &mut uri);
-    let lines = parse::parse_lines_query(&uri[..n]).unwrap_or(DEFAULT_LOG_LINES);
+    let mut uri = [0u8; 128];
+    let lines = request_uri(req, &mut uri)
+        .and_then(|n| parse::parse_lines_query(&uri[..n]))
+        .unwrap_or(DEFAULT_LOG_LINES);
     let (mut cursor, dropped) = crate::log::read_begin(lines);
     let non_empty = !cursor.is_done();
 
@@ -241,26 +320,100 @@ fn log_impl(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
             used = 0;
         }
     }
-    let mut tail = FixedStr::<48>::new();
+
+    // Scalar safety + program snapshot under the standard lock order
+    // (program -> guarded), dropped immediately before any TLS chunk send.
+    let (running, paused, mode_name, spd_tenths, inc_half, fault, inhibited, deadman_exp, crit_total, ev_total) = {
+        let p = lock(&crate::CTX.program);
+        let g = lock(&crate::CTX.guarded);
+        (
+            p.running(),
+            p.paused(),
+            safe_mode_str(g.controller.mode()),
+            g.controller.speed_tenths().get(),
+            g.controller.incline_half_percent().get(),
+            g.controller.fault_latched(),
+            g.executor_inhibited,
+            g.app_deadman_expiries,
+            g.controller.critical_event_count(),
+            g.controller.event_count(),
+        )
+    };
+
+    let mut mid = FixedStr::<256>::new();
     {
         use core::fmt::Write as _;
         let _ = write!(
-            tail,
-            r#"{}],"dropped":{}}}"#,
+            mid,
+            r#"{}],"dropped":{},"safety":{{"mode":"{}","spd_tenths":{},"inc_half":{},"fault":{},"inhibited":{},"running":{},"paused":{},"deadman_expiries":{},"critical_total":{},"event_total":{}}},"critical_events":["#,
             if non_empty { "\"" } else { "" },
-            dropped
+            dropped,
+            mode_name,
+            spd_tenths,
+            inc_half,
+            fault,
+            inhibited,
+            running,
+            paused,
+            deadman_exp,
+            crit_total,
+            ev_total,
         );
     }
-    let t = tail.as_bytes();
-    if LOG_CHUNK - used < t.len() {
-        if used > 0 && !send_chunk(req, &out[..used]) {
+    if !push_chunked(req, &mut out, &mut used, mid.as_bytes()) {
+        return sys::ESP_FAIL;
+    }
+
+    // Stream up to 16 eviction-resistant critical safety events (one short
+    // guarded lock per slot; never held across send_chunk).
+    let mut first = true;
+    for slot in 0..16usize {
+        let item = {
+            let g = lock(&crate::CTX.guarded);
+            let res = g.controller.critical_events().nth(slot).map(|(idx, txt)| {
+                let mut copy = FixedStr::<64>::new();
+                copy.push_str(txt);
+                (idx, copy)
+            });
+            res
+        };
+        let Some((idx, txt)) = item else {
+            break;
+        };
+        if !push_indexed_event(req, &mut out, &mut used, &mut first, idx, txt.as_str()) {
             return sys::ESP_FAIL;
         }
-        used = 0;
     }
-    out[used..used + t.len()].copy_from_slice(t);
-    used += t.len();
-    if !send_chunk(req, &out[..used]) {
+
+    if !push_chunked(req, &mut out, &mut used, br#"],"recent_events":["#) {
+        return sys::ESP_FAIL;
+    }
+
+    // Stream the newest 16 safety controller audit events.
+    let start_ev = ev_total.saturating_sub(16);
+    first = true;
+    for idx in start_ev..ev_total {
+        let item = {
+            let g = lock(&crate::CTX.guarded);
+            let res = g.controller.event_at(idx).map(|txt| {
+                let mut copy = FixedStr::<64>::new();
+                copy.push_str(txt);
+                copy
+            });
+            res
+        };
+        let Some(txt) = item else {
+            continue;
+        };
+        if !push_indexed_event(req, &mut out, &mut used, &mut first, idx, txt.as_str()) {
+            return sys::ESP_FAIL;
+        }
+    }
+
+    if !push_chunked(req, &mut out, &mut used, b"]}") {
+        return sys::ESP_FAIL;
+    }
+    if used > 0 && !send_chunk(req, &out[..used]) {
         return sys::ESP_FAIL;
     }
     // The zero-length chunk (NULL buffer, the documented form) ends the

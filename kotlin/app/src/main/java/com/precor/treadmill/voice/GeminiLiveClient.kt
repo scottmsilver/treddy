@@ -156,6 +156,9 @@ class GeminiLiveClient(
     private var turnInProgress = false
     @Volatile
     private var awaitingPostToolTurn = false
+    private val toolResponseEpoch = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var awaitingPostToolResponseEpoch: Long = 0L
     private var pendingStateContext: String? = null
     private var turnCompleteJob: Job? = null
     private val turnTextParts = mutableListOf<String>()
@@ -305,6 +308,7 @@ class GeminiLiveClient(
         turnInProgress = false
         if (clearAwaitingPostTool) {
             awaitingPostToolTurn = false
+            awaitingPostToolResponseEpoch = 0L
         }
         if (activeToolBatchCount.get() == 0 && !awaitingPostToolTurn) {
             pendingStateContext.also { pendingStateContext = null }
@@ -395,19 +399,25 @@ class GeminiLiveClient(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (!isCurrentConnection(webSocket, token)) return
                 val receivedStopEpoch = stopFence.current()
+                val receivedToolResponseEpoch = toolResponseEpoch.get()
                 debugLog("onMessage(text): ${text.take(300)}")
                 scope?.launch {
-                    if (isCurrentConnection(webSocket, token)) handleMessage(text, receivedStopEpoch)
+                    if (isCurrentConnection(webSocket, token)) {
+                        handleMessage(text, receivedStopEpoch, receivedToolResponseEpoch)
+                    }
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
                 if (!isCurrentConnection(webSocket, token)) return
                 val receivedStopEpoch = stopFence.current()
+                val receivedToolResponseEpoch = toolResponseEpoch.get()
                 val text = bytes.utf8()
                 debugLog("onMessage(binary, ${bytes.size} bytes): ${text.take(300)}")
                 scope?.launch {
-                    if (isCurrentConnection(webSocket, token)) handleMessage(text, receivedStopEpoch)
+                    if (isCurrentConnection(webSocket, token)) {
+                        handleMessage(text, receivedStopEpoch, receivedToolResponseEpoch)
+                    }
                 }
             }
 
@@ -521,6 +531,7 @@ class GeminiLiveClient(
             receivingAudio = false
             turnInProgress = false
             awaitingPostToolTurn = false
+            awaitingPostToolResponseEpoch = 0L
             pendingStateContext = null
             turnTextParts.clear()
             turnInputTranscriptionParts.clear()
@@ -689,11 +700,19 @@ class GeminiLiveClient(
         ws?.send(setupStr)
     }
 
-    internal suspend fun handleMessageForTest(raw: String, receivedStopEpoch: Long = 0L) {
-        handleMessage(raw, receivedStopEpoch)
+    internal suspend fun handleMessageForTest(
+        raw: String,
+        receivedStopEpoch: Long = 0L,
+        receivedToolResponseEpoch: Long = toolResponseEpoch.get(),
+    ) {
+        handleMessage(raw, receivedStopEpoch, receivedToolResponseEpoch)
     }
 
-    private suspend fun handleMessage(raw: String, receivedStopEpoch: Long) {
+    private suspend fun handleMessage(
+        raw: String,
+        receivedStopEpoch: Long,
+        receivedToolResponseEpoch: Long,
+    ) {
         val msg = try {
             json.parseToJsonElement(raw).jsonObject
         } catch (e: Exception) {
@@ -733,6 +752,7 @@ class GeminiLiveClient(
                 if (activeToolBatchCount.get() == 0) {
                     turnInProgress = false
                     awaitingPostToolTurn = false
+                    awaitingPostToolResponseEpoch = 0L
                     pendingStateContext?.also { pendingStateContext = null }
                 } else {
                     null
@@ -760,6 +780,7 @@ class GeminiLiveClient(
             } else if (activityType == "ACTIVITY_START") {
                 synchronized(this) {
                     awaitingPostToolTurn = false
+                    awaitingPostToolResponseEpoch = 0L
                 }
                 callbacks.onUserSpeechStart()
             }
@@ -789,6 +810,7 @@ class GeminiLiveClient(
                 synchronized(this) {
                     turnInProgress = false
                     awaitingPostToolTurn = false
+                    awaitingPostToolResponseEpoch = 0L
                 }
                 receivingAudio = false
                 // Reset timing so next turn measures from fresh
@@ -839,7 +861,10 @@ class GeminiLiveClient(
                 flushUserTranscription()
                 val textJoined = turnTextParts.joinToString(" ").trim()
                 val transcriptionJoined = turnOutputTranscriptionParts.joinToString("").trim()
-                val postToolTurn = isPostToolResponseTurn
+                val (waitingForPostTool, arrivedAfterToolResponse) = synchronized(this) {
+                    awaitingPostToolTurn to (awaitingPostToolTurn && receivedToolResponseEpoch >= awaitingPostToolResponseEpoch)
+                }
+                val postToolTurn = isPostToolResponseTurn && (!waitingForPostTool || arrivedAfterToolResponse)
                 val hadToolCall = turnHadToolCall || turnToolCalls.isNotEmpty()
                 val turnAudioChunks = audioChunkCount
                 val closeMicRequestedInTurn = turnCloseMicRequested
@@ -889,12 +914,14 @@ class GeminiLiveClient(
                 turnGenerateWorkoutFailed = false
                 turnCloseMicRequested = false
                 turnHadToolCall = false
-                isPostToolResponseTurn = false
+                if (!waitingForPostTool || arrivedAfterToolResponse) {
+                    isPostToolResponseTurn = false
+                }
                 firstTurnOriginStopEpoch = null
                 turnStartStopEpoch = null
 
                 completeTurnAndTakePendingState(
-                    clearAwaitingPostTool = (postToolTurn || !hadToolCall) && activeToolBatchCount.get() == 0,
+                    clearAwaitingPostTool = (arrivedAfterToolResponse || (!waitingForPostTool && !hadToolCall)) && activeToolBatchCount.get() == 0,
                 )?.let { pending ->
                     debugLog("Sending deferred state update after turn complete")
                     sendStateUpdate(pending)
@@ -991,6 +1018,7 @@ class GeminiLiveClient(
             if (parsedCalls.any { it.name != "close_mic" }) {
                 synchronized(this) {
                     awaitingPostToolTurn = true
+                    awaitingPostToolResponseEpoch = Long.MAX_VALUE
                     turnInProgress = true
                 }
             } else {
@@ -1274,6 +1302,20 @@ class GeminiLiveClient(
             }
         } finally {
             if (activeToolBatchCount.decrementAndGet() == 0) {
+                val orphanedPending = synchronized(this) {
+                    if (awaitingPostToolTurn && awaitingPostToolResponseEpoch == Long.MAX_VALUE) {
+                        awaitingPostToolTurn = false
+                        awaitingPostToolResponseEpoch = 0L
+                        turnInProgress = false
+                        pendingStateContext?.also { pendingStateContext = null }
+                    } else {
+                        null
+                    }
+                }
+                orphanedPending?.let { pending ->
+                    debugLog("Sending deferred state update after cancelled/empty tool batch")
+                    sendStateUpdate(pending)
+                }
                 callbacks.onToolCallEnd()
             }
         }
@@ -1307,12 +1349,17 @@ class GeminiLiveClient(
         // Mark the upcoming Gemini confirmation audio as a post-toolResponse turn so
         // outputTranscription onTextFallback cannot re-extract tools from Gemini's confirmation,
         // and keep state updates deferred until Gemini finishes speaking its confirmation.
-        isPostToolResponseTurn = true
-        turnHadToolCall = false
         if (name != "close_mic") {
             synchronized(this) {
+                val ep = toolResponseEpoch.incrementAndGet()
+                isPostToolResponseTurn = true
+                turnHadToolCall = false
                 awaitingPostToolTurn = true
+                awaitingPostToolResponseEpoch = ep
             }
+        } else {
+            isPostToolResponseTurn = true
+            turnHadToolCall = false
         }
         val msg = buildJsonObject {
             putJsonObject("toolResponse") {

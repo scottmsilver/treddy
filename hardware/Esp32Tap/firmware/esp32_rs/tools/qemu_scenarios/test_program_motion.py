@@ -59,6 +59,9 @@ def armed(qemu):
     s.cmd_ok("QT k1 auto")
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
     s.wait_audit("complete_console_frame", timeout=30)
+    ws = wsc.WsClient(s).__enter__()
+    assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+    s._app_ws = ws
     return s
 
 

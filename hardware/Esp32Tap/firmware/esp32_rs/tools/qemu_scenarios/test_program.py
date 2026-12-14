@@ -212,6 +212,9 @@ def armed(qemu):
     s.cmd_ok("QT k1 auto")
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
     s.wait_audit("complete_console_frame", timeout=30)
+    ws = wsc.WsClient(s).__enter__()
+    assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
+    s._app_ws = ws
     return s
 
 
@@ -1062,4 +1065,44 @@ def test_stale_console_start_rolls_back_until_a_fresh_explicit_start(qemu):
     st, state = http(s, "GET", "/api/status")
     assert state["emulate"] is True, state
     assert state["speed"] == 1.0, state
+    s.stop_pacer()
+
+
+def test_pause_query_action_is_idempotent_and_syncs_after_safety_takeover(qemu):
+    """POST /api/program/pause?action=pause|resume contract:
+    - `?action=pause` pauses and stays paused on repeat (never resumes).
+    - `?action=resume` resumes and stays running on repeat (never pauses).
+    - `?action=bogus` returns 400 (never silently toggles).
+    - After a real console takeover zeroes controller motion, `?action=pause`
+      returns 200 (`paused: true`) instead of 409 even before the 1 Hz tick.
+    """
+    s = armed(qemu)
+    st, body = http(s, "POST", "/api/program/start", PROGRAM)
+    assert st == 200 and body["running"] is True and body["paused"] is False, body
+    s.wait_tx_contains(WIRE[1.0], timeout=60)
+
+    # Bogus action -> 400, belt untouched
+    st, bad = http(s, "POST", "/api/program/pause?action=bogus")
+    assert st == 400 and bad["ok"] is False, (st, bad)
+
+    # Idempotent pause twice -> stays paused
+    st, p1 = http(s, "POST", "/api/program/pause?action=pause")
+    assert st == 200 and p1["running"] is True and p1["paused"] is True, p1
+    st, p2 = http(s, "POST", "/api/program/pause?action=pause")
+    assert st == 200 and p2["running"] is True and p2["paused"] is True, p2
+
+    # Idempotent resume twice -> stays running unpaused
+    st, r1 = http(s, "POST", "/api/program/pause?action=resume")
+    assert st == 200 and r1["running"] is True and r1["paused"] is False, r1
+    st, r2 = http(s, "POST", "/api/program/pause?action=resume")
+    assert st == 200 and r2["running"] is True and r2["paused"] is False, r2
+
+    # Console takeover drops ownership and switches to Proxy -> pause syncs cleanly (200 paused=true)
+    s.stop_pacer()
+    s.start_pacer(synth.console_cycle_bytes(10, 0), PACER_INTERVAL)
+    s.wait_audit("emergency:console_takeover", timeout=30)
+    st, synced = http(s, "POST", "/api/program/pause?action=pause")
+    assert st == 200 and synced["running"] is True and synced["paused"] is True, (st, synced)
+
+    http(s, "POST", "/api/program/stop")
     s.stop_pacer()

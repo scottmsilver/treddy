@@ -164,6 +164,44 @@ pub fn parse_lines_query(uri: &[u8]) -> Option<usize> {
     None
 }
 
+/// Optional explicit action on `POST /api/program/pause?action=pause|resume`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseAction {
+    Toggle,
+    Pause,
+    Resume,
+}
+
+/// Parse optional `action=pause` or `action=resume` from a request URI query.
+///
+/// - Absent `action` key -> `Some(PauseAction::Toggle)` (legacy toggle).
+/// - `action=pause` -> `Some(PauseAction::Pause)` (idempotent pause, never resumes).
+/// - `action=resume` -> `Some(PauseAction::Resume)` (idempotent resume, never pauses).
+/// - `action=<anything else>` -> `None` (caller answers 400 rather than guessing).
+pub fn parse_pause_action_query(uri: &[u8]) -> Option<PauseAction> {
+    let Some(q) = uri.iter().position(|&b| b == b'?') else {
+        return Some(PauseAction::Toggle);
+    };
+    for pair in uri[q + 1..].split(|&b| b == b'&') {
+        let Some(eq) = pair.iter().position(|&b| b == b'=') else {
+            if pair == b"action" {
+                return None;
+            }
+            continue;
+        };
+        let (k, v) = (&pair[..eq], &pair[eq + 1..]);
+        if k != b"action" {
+            continue;
+        }
+        return match v {
+            b"pause" => Some(PauseAction::Pause),
+            b"resume" => Some(PauseAction::Resume),
+            _ => None,
+        };
+    }
+    Some(PauseAction::Toggle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,5 +283,17 @@ mod tests {
         assert_eq!(parse_lines_query(b"/api/log?lines=abc"), None);
         assert_eq!(parse_lines_query(b"/api/log?lines"), None);
         assert_eq!(parse_lines_query(b"/api/log?x&lines=4"), Some(4));
+    }
+
+    #[test]
+    fn pause_action_query() {
+        assert_eq!(parse_pause_action_query(b"/api/program/pause"), Some(PauseAction::Toggle));
+        assert_eq!(parse_pause_action_query(b"/api/program/pause?foo=1"), Some(PauseAction::Toggle));
+        assert_eq!(parse_pause_action_query(b"/api/program/pause?fraction=pause"), Some(PauseAction::Toggle));
+        assert_eq!(parse_pause_action_query(b"/api/program/pause?action=pause"), Some(PauseAction::Pause));
+        assert_eq!(parse_pause_action_query(b"/api/program/pause?x=1&action=resume&y=2"), Some(PauseAction::Resume));
+        assert_eq!(parse_pause_action_query(b"/api/program/pause?action=bogus"), None);
+        assert_eq!(parse_pause_action_query(b"/api/program/pause?action="), None);
+        assert_eq!(parse_pause_action_query(b"/api/program/pause?action"), None);
     }
 }

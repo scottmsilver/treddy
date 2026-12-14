@@ -5,8 +5,12 @@ import androidx.lifecycle.viewModelScope
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.CoachChat
+import com.precor.treadmill.data.remote.DeviceConnectionActivityTracker
 import com.precor.treadmill.data.remote.DirectGeminiCoach
+import com.precor.treadmill.data.remote.FlightRecorder
 import com.precor.treadmill.data.remote.GeminiDirectClient
+import com.precor.treadmill.data.remote.PauseCommandGate
+import com.precor.treadmill.data.remote.PauseResumeController
 import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
@@ -168,6 +172,9 @@ class TreadmillViewModel(
     private val stopFence: StopFence = StopFence(),
     private val timelineState: ActiveRunTimelineState = ActiveRunTimelineState(),
     private val workoutSessionNotes: WorkoutSessionNotes = WorkoutSessionNotes(),
+    private val connectionActivityTracker: DeviceConnectionActivityTracker = DeviceConnectionActivityTracker(),
+    private val pauseCommandGate: PauseCommandGate = PauseCommandGate(),
+    private val flightRecorder: FlightRecorder? = null,
 ) : ViewModel() {
 
     // --- Core state ---
@@ -283,6 +290,8 @@ class TreadmillViewModel(
                 applyProjectedProgramState(projected)
                 clearScheduleOverrideBanner()
             },
+            pauseCommandGate = pauseCommandGate,
+            flightRecorder = flightRecorder,
         )
         DirectGeminiCoach(
             geminiClient = client,
@@ -364,14 +373,24 @@ class TreadmillViewModel(
     //     restart the belt after a spoken or UI Stop/Pause) ---
     private val debouncedSetSpeed = TrailingDebounce<Pair<Double, Long>>(150, viewModelScope) { (mph, gen) ->
         if (stopFence.isStale(gen)) return@TrailingDebounce
-        runCatching { api.setSpeed(SpeedRequest(mph)) }
-            .onFailure { Log.e(TAG, "Failed to set speed", it) }
+        try {
+            api.setSpeed(SpeedRequest(mph))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.e(TAG, "Failed to set speed", e)
+        }
     }
 
     private val debouncedSetIncline = TrailingDebounce<Pair<Double, Long>>(150, viewModelScope) { (inc, gen) ->
         if (stopFence.isStale(gen)) return@TrailingDebounce
-        runCatching { api.setIncline(InclineRequest(inc)) }
-            .onFailure { Log.e(TAG, "Failed to set incline", it) }
+        try {
+            api.setIncline(InclineRequest(inc))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.e(TAG, "Failed to set incline", e)
+        }
     }
 
     private fun liveSpeedIncline(): Pair<Double, Double> {
@@ -463,13 +482,78 @@ class TreadmillViewModel(
     // --- Leading guards ---
     private val startGuard = LeadingGuard(1000)
     private val stopGuard = LeadingGuard(1000)
-    private val stopPauseGuard = LeadingGuard(500)
-    private val resumeGuard = LeadingGuard(500)
     private val skipGuard = LeadingGuard(400)
     private val prevGuard = LeadingGuard(400)
     private val extendGuard = LeadingGuard(400)
     private val resetGuard = LeadingGuard(1000)
     private val modeGuard = LeadingGuard(1000)
+
+    @Volatile
+    private var lastBoardSnapshotAtMs: Long = Long.MIN_VALUE
+
+    private fun captureBoardSnapshot(trigger: String) {
+        val recorder = flightRecorder ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (lastBoardSnapshotAtMs != Long.MIN_VALUE && (now - lastBoardSnapshotAtMs) < 5_000L) return
+        lastBoardSnapshotAtMs = now
+        viewModelScope.launch {
+            val logResp = runCatching { api.getLog(lines = 40) }.getOrNull() ?: return@launch
+            recorder.recordBoardSnapshot(
+                trigger = trigger,
+                safety = logResp.safety,
+                criticalEvents = logResp.criticalEvents,
+                recentEvents = logResp.recentEvents,
+                tailLines = logResp.lines.takeLast(20),
+            )
+        }
+    }
+
+    private val pauseResumeController = PauseResumeController(
+        scope = viewModelScope,
+        api = api,
+        currentProgram = {
+            val p = _program.value
+            ProgramMessage(
+                program = p.program,
+                running = p.running,
+                paused = p.paused,
+                completed = p.completed,
+                currentInterval = p.currentInterval,
+                intervalElapsed = p.intervalElapsed,
+                totalElapsed = p.totalElapsed,
+                totalDuration = p.totalDuration,
+            )
+        },
+        isBeltCommandingMotion = {
+            val s = _status.value
+            s.emulate && s.emuSpeed > 0
+        },
+        onTripStop = {
+            tripStopAndCancelDebounces()
+            dirtySpeed = SystemClock.elapsedRealtime()
+            _status.update { it.copy(emuSpeed = 0) }
+            timelineState.beginMutation()
+            timelineState.clearBackup()
+            clearScheduleOverrideBanner()
+        },
+        onClearTimelineForHardStop = {
+            timelineState.clear()
+            clearScheduleOverrideBanner()
+        },
+        onProgramUpdated = { msg -> handleProgramUpdate(msg) },
+        onStatusUpdated = { msg -> handleStatusUpdate(msg) },
+        onZeroOptimisticSpeed = {
+            dirtySpeed = SystemClock.elapsedRealtime()
+            _status.update { it.copy(emuSpeed = 0) }
+        },
+        onToast = { msg -> _toast.tryEmit(msg) },
+        errorLog = { msg, err ->
+            if (err != null) Log.e(TAG, msg, err) else Log.w(TAG, msg)
+        },
+        pauseCommandGate = pauseCommandGate,
+        flightRecorder = flightRecorder,
+        onUnexpectedConflict = { trigger -> captureBoardSnapshot(trigger) },
+    )
 
     // --- Derived state (with local clock interpolation at 10Hz) ---
     // Local ticker emits at 100ms intervals for smooth timer display
@@ -530,6 +614,8 @@ class TreadmillViewModel(
                     if (url != lastAppliedUrl) {
                         lastAppliedUrl = url
                         stopGeneration.incrementAndGet()
+                        pauseResumeController.invalidatePendingTransactions("server_url_changed")
+                        connectionActivityTracker.reset()
                         coachChat.resetServerMode()
                         directGeminiCoach?.clearHistory()
                         workoutSessionNotes.clear()
@@ -559,6 +645,36 @@ class TreadmillViewModel(
                 applyProjectedProgramState(projected)
                 clearScheduleOverrideBanner()
             }
+        }
+
+        // Keep the single pooled HTTPS socket warm while the belt is moving so Pause/Stop never
+        // pays a cold 1-4.5s ESP32 TLS handshake after 30s of walking without button presses.
+        // Uses lock-free GET / on REST_BASE_URL only when no HTTP call is in flight and idle >= 18s.
+        viewModelScope.launch {
+            combine(
+                webSocket.connected,
+                _foregroundActive,
+                _status,
+                _program,
+            ) { wsConn, fg, stat, pgm ->
+                fg && wsConn && stat.emulate && (stat.emuSpeed > 0 || (pgm.running && !pgm.paused))
+            }
+                .distinctUntilChanged()
+                .collectLatest { activeRun ->
+                    if (!activeRun) return@collectLatest
+                    while (true) {
+                        if (connectionActivityTracker.shouldWarmNow(DeviceConnectionActivityTracker.DEFAULT_WARM_IDLE_MS)) {
+                            try {
+                                api.pingBanner()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                // Best-effort warmer; real commands handle errors on their own lane.
+                            }
+                        }
+                        delay(5_000L)
+                    }
+                }
         }
 
         // Fetch initial program state on connect
@@ -634,12 +750,40 @@ class TreadmillViewModel(
 
     private fun handleStatusUpdate(msg: StatusMessage) {
         val prev = _status.value
+        val unexpectedSafetyCut = prev.emulate && !msg.emulate &&
+            _program.value.running && !_program.value.paused
         if ((prev.emulate && !msg.emulate) || (prev.treadmillConnected && !msg.treadmillConnected)) {
             stopGeneration.incrementAndGet()
         }
         val now = SystemClock.elapsedRealtime()
         val speedDirty = now - dirtySpeed < DIRTY_GRACE_MS
         val inclineDirty = now - dirtyIncline < DIRTY_GRACE_MS
+
+        val newEmuSpeed = if (speedDirty) prev.emuSpeed else msg.emuSpeed
+        val newEmuIncline = if (inclineDirty) prev.emuIncline else msg.emuIncline
+        val newSpeed = msg.speed ?: prev.speed
+        val prevSpeedVal = prev.speed ?: 0.0
+        val newSpeedVal = newSpeed ?: 0.0
+        val speedZeroCross = (prevSpeedVal <= 0.05) != (newSpeedVal <= 0.05)
+        val prevErr = prev.motor["err"]
+        val newErr = msg.motor["err"]
+
+        if (flightRecorder != null) {
+            val edge = LinkedHashMap<String, Any?>()
+            if (prev.emulate != msg.emulate) edge["emulate"] = msg.emulate
+            if (prev.proxy != msg.proxy) edge["proxy"] = msg.proxy
+            if (prev.treadmillConnected != msg.treadmillConnected) edge["connected"] = msg.treadmillConnected
+            if (prev.emuSpeed != newEmuSpeed) edge["emu_speed"] = newEmuSpeed
+            if (prev.emuIncline != newEmuIncline) edge["emu_incline"] = newEmuIncline
+            if (speedZeroCross || abs(prevSpeedVal - newSpeedVal) >= 0.3) edge["speed"] = newSpeed
+            if (prevErr != newErr) edge["motor_err"] = newErr
+            if (edge.isNotEmpty()) {
+                flightRecorder.recordWsStatusEdge(edge)
+            }
+        }
+        if (unexpectedSafetyCut) {
+            captureBoardSnapshot("unexpected_emulate_drop")
+        }
 
         _status.update { cur ->
             cur.copy(
@@ -700,7 +844,20 @@ class TreadmillViewModel(
     }
 
     private fun handleProgramUpdate(rawMsg: ProgramMessage) {
+        val prev = _program.value
         val msg = timelineState.project(rawMsg, SystemClock.elapsedRealtime())
+        if (flightRecorder != null) {
+            val edge = LinkedHashMap<String, Any?>()
+            if (prev.running != msg.running) edge["running"] = msg.running
+            if (prev.paused != msg.paused) edge["paused"] = msg.paused
+            if (prev.completed != msg.completed) edge["completed"] = msg.completed
+            if (prev.currentInterval != msg.currentInterval) edge["iv"] = msg.currentInterval
+            val nextName = msg.program?.name ?: prev.program?.name
+            if (prev.program?.name != nextName) edge["name"] = nextName
+            if (edge.isNotEmpty()) {
+                flightRecorder.recordWsProgramEdge(edge)
+            }
+        }
         applyProjectedProgramState(msg)
         if (!msg.running || msg.paused) {
             timelineState.clearBackup()
@@ -765,6 +922,7 @@ class TreadmillViewModel(
     }
 
     fun keepUpcomingStages() {
+        flightRecorder?.recordUi("keep_upcoming_stages")
         debouncedScreenProgramHold.cancel()
         keepUpcomingStagesJob?.cancel()
         keepUpcomingStagesJob = null
@@ -890,6 +1048,7 @@ class TreadmillViewModel(
 
     fun setSpeed(mph: Double) {
         val clamped = (mph * 10).roundToInt().coerceIn(0, 120)
+        flightRecorder?.recordUi("set_speed", mapOf("mph" to clamped / 10.0))
         dirtySpeed = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuSpeed = clamped) }
         val gen = stopFence.current()
@@ -900,6 +1059,7 @@ class TreadmillViewModel(
     fun setIncline(value: Double) {
         // Safety: application layer enforces 0..15 (hardware accepts 0..99). Per CLAUDE.md.
         val clamped = (Math.round(value * 2) / 2.0).coerceIn(0.0, 15.0)
+        flightRecorder?.recordUi("set_incline", mapOf("incline" to clamped))
         dirtyIncline = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuIncline = clamped) }
         val gen = stopFence.current()
@@ -910,6 +1070,7 @@ class TreadmillViewModel(
     fun adjustSpeed(deltaTenths: Int) {
         val cur = _status.value.emuSpeed
         val newSpeed = (cur + deltaTenths).coerceIn(0, 120)
+        flightRecorder?.recordUi("adjust_speed", mapOf("delta" to deltaTenths, "target_mph" to newSpeed / 10.0))
         dirtySpeed = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuSpeed = newSpeed) }
         val gen = stopFence.current()
@@ -921,6 +1082,7 @@ class TreadmillViewModel(
         val cur = _status.value.emuIncline
         // Safety: application layer enforces 0..15 (hardware accepts 0..99). Per CLAUDE.md.
         val newInc = (Math.round((cur + delta) * 2) / 2.0).coerceIn(0.0, 15.0)
+        flightRecorder?.recordUi("adjust_incline", mapOf("delta" to delta, "target" to newInc))
         dirtyIncline = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuIncline = newInc) }
         val gen = stopFence.current()
@@ -930,6 +1092,8 @@ class TreadmillViewModel(
 
     /** Emergency stop — never debounced, fires all three API calls simultaneously. */
     fun emergencyStop() {
+        flightRecorder?.recordUi("emergency_stop")
+        pauseResumeController.invalidatePendingTransactions("emergency_stop")
         tripStopAndCancelDebounces()
         timelineState.clear()
         clearScheduleOverrideBanner()
@@ -949,6 +1113,8 @@ class TreadmillViewModel(
     }
 
     fun resetAll() {
+        flightRecorder?.recordUi("reset_all")
+        pauseResumeController.invalidatePendingTransactions("reset_all")
         tripStopAndCancelDebounces()
         timelineState.clear()
         workoutSessionNotes.clear()
@@ -965,6 +1131,8 @@ class TreadmillViewModel(
     }
 
     fun startProgram() {
+        flightRecorder?.recordUi("start_program")
+        pauseResumeController.invalidatePendingTransactions("start_program")
         viewModelScope.launch {
             startGuard.tryExecuteSuspend {
                 runCatching { api.startProgram() }
@@ -977,6 +1145,8 @@ class TreadmillViewModel(
     }
 
     fun stopProgram() {
+        flightRecorder?.recordUi("stop_program")
+        pauseResumeController.invalidatePendingTransactions("stop_program")
         tripStopAndCancelDebounces()
         timelineState.clear()
         clearScheduleOverrideBanner()
@@ -991,41 +1161,42 @@ class TreadmillViewModel(
         }
     }
 
+    fun requestPauseProgram() {
+        val p = _program.value
+        val s = _status.value
+        flightRecorder?.recordUi(
+            "pause_button",
+            mapOf("running" to p.running, "paused" to p.paused, "emulate" to s.emulate, "emu_speed" to s.emuSpeed),
+        )
+        pauseResumeController.requestPause(fromRedStopButton = false)
+    }
+
+    fun requestStopOrPauseFromRedButton() {
+        val p = _program.value
+        val s = _status.value
+        flightRecorder?.recordUi(
+            "red_stop_button",
+            mapOf("running" to p.running, "paused" to p.paused, "emulate" to s.emulate, "emu_speed" to s.emuSpeed),
+        )
+        pauseResumeController.requestPause(fromRedStopButton = true)
+    }
+
+    fun requestResumeProgram() {
+        val p = _program.value
+        flightRecorder?.recordUi("resume_button", mapOf("running" to p.running, "paused" to p.paused))
+        pauseResumeController.requestResume()
+    }
+
     fun pauseProgram() {
-        val currentlyPaused = _program.value.paused
-        if (!currentlyPaused) {
-            // RunningScreen's red Stop button pauses/stops a moving belt:
-            // - Uses dedicated stopPauseGuard (separate from resumeGuard) so pressing Stop right
-            //   after Resume is NEVER throttled, while double-tapping Stop within 500 ms before
-            //   WS delivers paused=true can NEVER send a second toggle POST that resumes the belt.
-            tripStopAndCancelDebounces()
-            timelineState.beginMutation()
-            timelineState.clearBackup()
-            clearScheduleOverrideBanner()
-            viewModelScope.launch {
-                stopPauseGuard.tryExecuteSuspend {
-                    runCatching { api.pauseProgram() }
-                        .onFailure {
-                            Log.e(TAG, "Failed to pause program", it)
-                            _toast.tryEmit("Failed to pause program")
-                        }
-                }
-            }
+        if (_program.value.paused) {
+            requestResumeProgram()
         } else {
-            // Resuming from paused stays debounced against accidental double-taps on its own guard.
-            viewModelScope.launch {
-                resumeGuard.tryExecuteSuspend {
-                    runCatching { api.pauseProgram() }
-                        .onFailure {
-                            Log.e(TAG, "Failed to resume program", it)
-                            _toast.tryEmit("Failed to resume program")
-                        }
-                }
-            }
+            requestPauseProgram()
         }
     }
 
     fun skipInterval() {
+        flightRecorder?.recordUi("skip_interval")
         viewModelScope.launch {
             skipGuard.tryExecuteSuspend {
                 runCatching { api.skipInterval() }
@@ -1035,6 +1206,7 @@ class TreadmillViewModel(
     }
 
     fun prevInterval() {
+        flightRecorder?.recordUi("prev_interval")
         viewModelScope.launch {
             prevGuard.tryExecuteSuspend {
                 runCatching { api.prevInterval() }
@@ -1044,6 +1216,7 @@ class TreadmillViewModel(
     }
 
     fun extendInterval(seconds: Int) {
+        flightRecorder?.recordUi("extend_interval", mapOf("seconds" to seconds))
         viewModelScope.launch {
             extendGuard.tryExecuteSuspend {
                 runCatching { api.extendInterval(ExtendRequest(seconds)) }
@@ -1074,6 +1247,8 @@ class TreadmillViewModel(
     }
 
     fun quickStart(speed: Double = 3.0, incline: Double = 0.0, durationMinutes: Int = 60) {
+        flightRecorder?.recordUi("quick_start", mapOf("speed" to speed, "incline" to incline, "mins" to durationMinutes))
+        pauseResumeController.invalidatePendingTransactions("quick_start")
         timelineState.clear()
         clearScheduleOverrideBanner()
         viewModelScope.launch {
@@ -1130,6 +1305,8 @@ class TreadmillViewModel(
     }
 
     fun stopAndReset(onDone: () -> Unit) {
+        flightRecorder?.recordUi("stop_and_reset")
+        pauseResumeController.invalidatePendingTransactions("stop_and_reset")
         tripStopAndCancelDebounces()
         timelineState.clear()
         workoutSessionNotes.clear()

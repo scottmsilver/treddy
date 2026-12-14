@@ -24,8 +24,8 @@ use esp_idf_sys as sys;
 /// `main` has returned on board 1 (both well inside 10 s).
 pub const IDLE_FIRST_S: u32 = 30;
 
-/// Seconds between idle reports.
-pub const IDLE_EVERY_S: u32 = 300;
+/// Seconds between idle reports (30 minutes so `/api/log` stays quiet).
+pub const IDLE_EVERY_S: u32 = 1800;
 
 static NEXT_IDLE_S: AtomicU32 = AtomicU32::new(IDLE_FIRST_S);
 

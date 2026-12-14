@@ -626,7 +626,7 @@ pub fn expire_app_deadman(g: &mut Guarded, now: Micros) -> bool {
     if now < due {
         return false;
     }
-    logi!("control: app deadman expired; holding the manual run at zero");
+    crate::logw!("control: app deadman expired; holding the run at zero");
     g.stop_events = g.stop_events.wrapping_add(1);
     g.app_deadman_expiries = g.app_deadman_expiries.wrapping_add(1);
     owner_mut(g, Surface::Executor).deadman_until = None;

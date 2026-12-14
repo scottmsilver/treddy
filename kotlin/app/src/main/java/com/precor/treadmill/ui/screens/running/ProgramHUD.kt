@@ -146,9 +146,10 @@ fun ProgramHUD(
                                 pauseBounds != Rect.Zero && pauseBounds.contains(offset) -> {
                                     view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                                     pressedButton = "pause"
+                                    val wasPaused = pgm.paused
+                                    if (wasPaused) viewModel.requestResumeProgram() else viewModel.requestPauseProgram()
                                     scope.launch {
                                         delay(120)
-                                        viewModel.pauseProgram()
                                         pressedButton = null
                                         // If was playing -> now paused -> overlay stays (auto-hide LaunchedEffect handles it)
                                         // If was paused -> now playing -> auto-hide will kick in

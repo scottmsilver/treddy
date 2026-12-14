@@ -32,6 +32,9 @@ interface TreadmillApi {
 
     // --- Status & Control ---
 
+    @GET("/")
+    suspend fun pingBanner(): BannerResponse
+
     @GET("/api/status")
     suspend fun getStatus(): StatusMessage
 
@@ -77,7 +80,7 @@ interface TreadmillApi {
     suspend fun stopProgram(): ProgramMessage
 
     @POST("$STOP_LANE/api/program/pause")
-    suspend fun pauseProgram(): ProgramMessage
+    suspend fun pauseProgram(@Query("action") action: String? = null): ProgramMessage
 
     @POST("/api/program/skip")
     suspend fun skipInterval(): ProgramMessage

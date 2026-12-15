@@ -39,6 +39,7 @@ import com.precor.treadmill.ui.theme.LegibleText
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.fmtDur
 import com.precor.treadmill.ui.util.haptic
+import com.precor.treadmill.ui.viewmodel.DerivedProgram
 import com.precor.treadmill.ui.viewmodel.ElevationSegment
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import org.koin.androidx.compose.koinViewModel
@@ -133,6 +134,22 @@ fun MiniStatusCard(
         "${fmtDur(program.totalRemaining.toInt())} left"
     } else {
         "${session.distDisplay} mi \u00B7 ${session.caloriesDisplay} cal"
+    }
+
+    if (controls != null) {
+        LiveStrip(
+            onClick = onClick,
+            controls = controls,
+            accentColor = accentColor,
+            isPaused = isPaused,
+            program = program,
+            title = workoutTitle,
+            subtitle = subtitle,
+            primaryTime = primaryTime,
+            secondaryTime = secondaryTime,
+            modifier = modifier,
+        )
+        return
     }
 
     LegibleGlassPanel(
@@ -267,6 +284,96 @@ fun MiniStatusCard(
             controls()
         }
     }
+    }
+}
+
+/**
+ * The lobby's one-row version: a reminder of the walk in progress plus the run screen's own
+ * Stop/Resume buttons ([controls]), sized so Home stays Home. Tapping the strip opens the run.
+ */
+@Composable
+private fun LiveStrip(
+    onClick: () -> Unit,
+    controls: @Composable () -> Unit,
+    accentColor: Color,
+    isPaused: Boolean,
+    program: DerivedProgram,
+    title: String,
+    subtitle: String,
+    primaryTime: String,
+    secondaryTime: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalPrecorColors.current
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(16.dp)
+    val intervals = program.program?.intervals.orEmpty()
+    val progress = if (program.totalDuration > 0.0) (program.totalElapsed / program.totalDuration).toFloat() else null
+
+    LegibleGlassPanel(
+        accents = listOf(colors.text, accentColor),
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .clickable(onClickLabel = "Open the run screen") {
+                    haptic(context, 25)
+                    onClick()
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (program.running && intervals.isNotEmpty()) {
+                WorkoutSpine(intervals = intervals, progress = progress, modifier = Modifier.size(width = 112.dp, height = 36.dp))
+                Spacer(Modifier.width(16.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(accentColor))
+                    Spacer(Modifier.width(8.dp))
+                    LegibleText(
+                        text = if (isPaused) "PAUSED" else "LIVE",
+                        color = accentColor,
+                        style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    LegibleText(
+                        text = title,
+                        color = colors.text,
+                        style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                    )
+                }
+                LegibleText(
+                    text = if (program.running && program.intervalCount > 1) {
+                        "${program.currentInterval + 1} of ${program.intervalCount} \u00B7 $subtitle"
+                    } else {
+                        subtitle
+                    },
+                    color = colors.text2,
+                    style = TextStyle(fontSize = 14.sp),
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                LegibleText(
+                    text = primaryTime,
+                    color = colors.text,
+                    style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                )
+                LegibleText(
+                    text = secondaryTime,
+                    color = colors.text2,
+                    style = TextStyle(fontSize = 13.sp, fontFeatureSettings = "tnum"),
+                )
+            }
+            Spacer(Modifier.width(16.dp))
+            Box(Modifier.width(280.dp)) { controls() }
+        }
     }
 }
 

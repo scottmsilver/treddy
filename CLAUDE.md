@@ -259,7 +259,8 @@ Workouts" section in the Kotlin/Android UI.
 The app is multi-user. Each profile owns its runs, saved workouts, program history, coach
 messages, and an optional avatar image (stored as a BLOB). A **guest mode** lets someone
 run without creating a profile; guest data can be converted into a real profile afterwards.
-Profile switching is blocked mid-session. The Android app opens on a profile picker, so the
+Profile switching is blocked mid-session. The Android app opens on a profile picker on every launch (even when the server
+remembers the last profile), so the
 `/api/profiles*` and `/api/profile/*` endpoints are required for the app to get past its
 first screen.
 A paused or finished run screen left untouched for 5 minutes returns the app to the picker

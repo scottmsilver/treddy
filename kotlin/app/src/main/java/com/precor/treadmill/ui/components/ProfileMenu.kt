@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -53,7 +54,9 @@ import com.precor.treadmill.ui.theme.LocalPrecorColors
  * A glass panel over the photo; the caller positions it and dismisses it on an outside tap.
  *
  * Profile switching is rejected by the server mid-session, so [switchingLocked] greys the
- * profile rows instead of letting a tap fail.
+ * profile rows instead of letting a tap fail. "Log out" goes back to the start screen
+ * (the profile picker) and ends nothing; [beltMoving] greys it, since leaving Home would
+ * take the strip's Stop button off screen.
  */
 @Composable
 fun ProfileMenu(
@@ -62,7 +65,9 @@ fun ProfileMenu(
     guestMode: Boolean,
     hrmConnected: Boolean,
     switchingLocked: Boolean,
+    beltMoving: Boolean,
     onSelectProfile: (Profile) -> Unit,
+    onSwitchProfile: () -> Unit,
     onSelectGuest: () -> Unit,
     onAddProfile: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -107,6 +112,13 @@ fun ProfileMenu(
                     onClick = onSelectGuest,
                 ) { ProfileAvatarCircle(profile = null, size = 36.dp) }
             }
+            MenuRow(
+                icon = Icons.AutoMirrored.Outlined.Logout,
+                title = "Log out",
+                detail = if (beltMoving) "Stop the belt first" else "Back to the start screen",
+                enabled = !beltMoving,
+                onClick = onSwitchProfile,
+            )
             MenuRow(icon = Icons.Outlined.Add, title = "Add a profile", enabled = !switchingLocked, onClick = onAddProfile)
             Box(
                 Modifier
@@ -187,7 +199,8 @@ private fun MenuRow(
                 contentDescription = listOfNotNull(title, detail).joinToString(", ")
                 role = Role.Button
                 if (!enabled) disabled()
-                this.onClick(label = null, action = { click(); true })
+                // A disabled row must not answer accessibility clicks either.
+                if (enabled) this.onClick(label = null, action = { click(); true })
             }
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -103,6 +103,9 @@ class MainActivity : ComponentActivity() {
     private var lastObservedPostWake = false
     private var localTtsRearmJob: Job? = null
     private var wakeWordForeground = false
+    // "Hey Treddy" answers only once someone has picked a profile (Home and Run), never on
+    // "Who's walking?" or setup; set from AppNavigation as the screen changes.
+    private var wakeWordScreenAllowed = false
     private var wakeWordListening = false
     private var wakeWordHandoffInProgress = false
     @Volatile
@@ -142,7 +145,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             PrecorTreadmillTheme {
-                AppNavigation(onVoiceInputDisabled = ::disableVoiceInputImmediately)
+                AppNavigation(
+                    onVoiceInputDisabled = ::disableVoiceInputImmediately,
+                    onWakeWordScreenAllowed = ::setWakeWordScreenAllowed,
+                )
             }
         }
 
@@ -387,6 +393,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun setWakeWordScreenAllowed(allowed: Boolean) {
+        if (wakeWordScreenAllowed == allowed) return
+        wakeWordScreenAllowed = allowed
+        // Start the detector's flush and quiet-baseline over, so a "Hey Treddy" heard where wake
+        // is off can't carry its streak onto the next screen and fire there.
+        wakeWordDetector?.reset()
+        wakeWordActivationPolicy.onListeningStopped()
+        if (wakeWordListening) wakeWordActivationPolicy.onListeningStarted(SystemClock.elapsedRealtime())
+        // A wake heard on Home that is still listening for its command ends when Home is left.
+        if (!allowed) {
+            stopPostWakePrewarmFeed()
+            if (voiceViewModel.exitPostWakeListening()) system1Pipeline?.reset()
+        }
+    }
+
     private fun disableVoiceInputImmediately() {
         voiceInputEnabled = false
         pendingVoiceToggleIntent = false
@@ -607,6 +628,7 @@ class MainActivity : ComponentActivity() {
             wakeWordDetectionJob = lifecycleScope.launch {
                 detector.scores.collect { sample ->
                     if (!wakeWordSensitivity.isEnabled) return@collect
+                    if (!wakeWordScreenAllowed) return@collect
                     if (wakeWordStage2InFlight) return@collect
                     if (!wakeWordActivationPolicy.shouldActivate(
                             score = sample.score,
@@ -658,7 +680,7 @@ class MainActivity : ComponentActivity() {
                         }
                         if (
                             !isActive || !wakeWordForeground || !voiceInputEnabled ||
-                            !wakeWordSensitivity.isEnabled ||
+                            !wakeWordSensitivity.isEnabled || !wakeWordScreenAllowed ||
                             localTtsSpeaking ||
                             !wakeWordActivationPolicy.isHandoffCurrent(handoffGeneration) ||
                             voiceViewModel.voiceState.value != VoiceState.IDLE ||
@@ -943,7 +965,7 @@ class MainActivity : ComponentActivity() {
             system1PrewarmJob?.cancel()
             system1PrewarmJob = lifecycleScope.launch {
                 sys1.prewarmEvents.collect {
-                    if (voiceInputEnabled && wakeWordForeground && voiceViewModel.isPostWakeListening) {
+                    if (voiceInputEnabled && wakeWordForeground && wakeWordScreenAllowed && voiceViewModel.isPostWakeListening) {
                         voiceViewModel.prewarmSystem2()
                     }
                 }
@@ -962,7 +984,7 @@ class MainActivity : ComponentActivity() {
                     if (result.postWakeWord) {
                         // Drop stale buffered post-wake results if the user already cancelled via orb tap / pause.
                         if (!inPostWakeUi) return@collect
-                        if (!wakeWordSensitivity.isEnabled) {
+                        if (!wakeWordSensitivity.isEnabled || !wakeWordScreenAllowed) {
                             voiceViewModel.exitPostWakeListening()
                             return@collect
                         }

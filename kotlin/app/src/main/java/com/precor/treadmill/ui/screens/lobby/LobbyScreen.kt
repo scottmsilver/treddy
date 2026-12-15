@@ -119,6 +119,7 @@ fun LobbyScreen(
     onVoiceToggle: (String?) -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onManageProfiles: () -> Unit = {},
+    onSwitchProfile: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val session by viewModel.derivedSession.collectAsState()
@@ -127,6 +128,12 @@ fun LobbyScreen(
     val statusState = viewModel.status.collectAsState()
     val physicalBeltMoving by remember {
         derivedStateOf { !statusState.value.emulate && (statusState.value.speed ?: 0.0) > 0.0 }
+    }
+    val beltMoving by remember {
+        derivedStateOf {
+            val s = statusState.value
+            (s.emulate && s.emuSpeed > 0) || (s.speed ?: 0.0) > 0.0
+        }
     }
     val hrmConnected by remember { derivedStateOf { statusState.value.hrmConnected } }
     val activeProfile by viewModel.activeProfile.collectAsState()
@@ -284,6 +291,8 @@ fun LobbyScreen(
                 guestMode = guestMode,
                 hrmConnected = hrmConnected,
                 switchingLocked = workoutActive,
+                beltMoving = beltMoving,
+                onSwitchProfile = { menuOpen = false; onSwitchProfile() },
                 onSelectProfile = { p ->
                     viewModel.selectProfile(
                         p.id,

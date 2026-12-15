@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -90,9 +91,6 @@ fun ProfilePickerScreen(
 
     val configuration = LocalConfiguration.current
     val tablet = configuration.screenWidthDp >= 600
-    val tileWidth = if (tablet) 220.dp else 150.dp
-    val tileHeight = if (tablet) 280.dp else 200.dp
-    val avatarSize = if (tablet) 132.dp else 88.dp
 
     // A switch the server refuses mid-workout asks first, then ends the workout and retries.
     val onSwitchError: (String, () -> Unit) -> Unit = { err, retry ->
@@ -185,9 +183,18 @@ fun ProfilePickerScreen(
                 add(PickerItem.Guest)
                 add(PickerItem.AddProfile)
             }
+            val tileWidth = pickerTileWidthDp(configuration.screenWidthDp, items.size, tablet).dp
+            // Tablets scale height and avatar with the fitted width; phones keep their fixed size.
+            val tileHeight = if (tablet) tileWidth * (280f / 220f) else 200.dp
+            val avatarSize = if (tablet) tileWidth * 0.6f else 88.dp
+            // Profiles load after Guest/Add are already showing; the row anchors on the first
+            // visible tile, so without this the real profiles land scrolled off to the left.
+            val rowState = rememberLazyListState()
+            LaunchedEffect(items.firstOrNull()?.key) { rowState.scrollToItem(0) }
             // One opacity for every tile, so the row reads as one material whatever is behind each.
             CompositionLocalProvider(LocalOpacityGroup provides remember { OpacityGroup() }) {
             LazyRow(
+                state = rowState,
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 32.dp),
                 horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
@@ -373,4 +380,16 @@ private sealed class PickerItem(val key: String) {
     data class UserProfile(val profile: Profile) : PickerItem("profile-${profile.id}")
     data object Guest : PickerItem("guest")
     data object AddProfile : PickerItem("add-profile")
+}
+
+/**
+ * Tile width that fits every tile on one screen when it can (32dp edges, 24dp gaps), never
+ * wider than the full size and never smaller than still reads well; past that the row scrolls.
+ */
+internal fun pickerTileWidthDp(screenWidthDp: Int, tileCount: Int, tablet: Boolean): Int {
+    val full = if (tablet) 220 else 150
+    val floor = if (tablet) 170 else full // phone tiles don't shrink; their content needs it
+    if (tileCount <= 0) return full
+    val fit = (screenWidthDp - 2 * 32 - 24 * (tileCount - 1)) / tileCount
+    return fit.coerceIn(floor, full)
 }

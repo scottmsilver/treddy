@@ -45,6 +45,22 @@ import com.precor.treadmill.ui.viewmodel.ElevationSegment
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import org.koin.androidx.compose.koinViewModel
 
+/** What the Home card says about the walk: LIVE while the belt is (or should be) moving. */
+internal enum class RunPhase { LIVE, PAUSED, DONE }
+
+/** A stopped or finished run with the belt still reads DONE, never LIVE. */
+internal fun runPhase(
+    programRunning: Boolean,
+    programPaused: Boolean,
+    programCompleted: Boolean,
+    beltMoving: Boolean,
+): RunPhase = when {
+    programRunning && programPaused -> RunPhase.PAUSED
+    programRunning -> RunPhase.LIVE
+    beltMoving -> RunPhase.LIVE
+    else -> RunPhase.DONE
+}
+
 private const val MINI_ELEV_W = 400f
 private const val MINI_ELEV_H = 140f
 private const val MINI_ELEV_BASE_Y = 130f
@@ -97,8 +113,16 @@ fun MiniStatusCard(
 
     val isPaused = program.running && program.paused
     val physicalBeltMoving = !status.emulate && (status.speed ?: 0.0) > 0.0
+    // Any reading of a moving belt counts, including one still coasting down after a stop.
+    val beltMoving = (status.emulate && status.emuSpeed > 0) || (status.speed ?: 0.0) > 0.0
+    val phase = runPhase(program.running, program.paused, program.completed, beltMoving)
     val canResume = isPaused && !physicalBeltMoving
-    val accentColor = if (isPaused) colors.yellow else colors.green
+    val accentColor = when (phase) {
+        RunPhase.LIVE -> colors.green
+        RunPhase.PAUSED -> colors.yellow
+        RunPhase.DONE -> colors.text2
+    }
+    val phaseLabel = phase.name
     val cardShape = RoundedCornerShape(16.dp)
     val liveIncline = if (status.emulate) status.emuIncline.toDouble() else (status.incline ?: 0.0)
     val workoutTitle = if (program.running) {
@@ -141,7 +165,7 @@ fun MiniStatusCard(
             onClick = onClick,
             controls = controls,
             accentColor = accentColor,
-            isPaused = isPaused,
+            phaseLabel = phaseLabel,
             program = program,
             title = workoutTitle,
             subtitle = subtitle,
@@ -181,7 +205,7 @@ fun MiniStatusCard(
                     )
                     Spacer(Modifier.width(8.dp))
                     LegibleText(
-                        text = if (isPaused) "PAUSED" else "LIVE",
+                        text = phaseLabel,
                         color = accentColor,
                         style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp),
                     )
@@ -292,7 +316,7 @@ private fun LiveStrip(
     onClick: () -> Unit,
     controls: @Composable () -> Unit,
     accentColor: Color,
-    isPaused: Boolean,
+    phaseLabel: String,
     program: DerivedProgram,
     title: String,
     subtitle: String,
@@ -305,7 +329,8 @@ private fun LiveStrip(
     val shape = RoundedCornerShape(16.dp)
     val intervals = program.program?.intervals.orEmpty()
     val progress = if (program.totalDuration > 0.0) (program.totalElapsed / program.totalDuration).toFloat() else null
-    val narrow = LocalConfiguration.current.screenWidthDp < 600
+    // Below 840dp the 280dp button box leaves no room for the label and title: stack it.
+    val narrow = LocalConfiguration.current.screenWidthDp < 840
 
     LegibleGlassPanel(
         accents = listOf(colors.text, accentColor),
@@ -333,7 +358,7 @@ private fun LiveStrip(
                     Box(Modifier.size(8.dp).clip(CircleShape).background(accentColor))
                     Spacer(Modifier.width(8.dp))
                     LegibleText(
-                        text = if (isPaused) "PAUSED" else "LIVE",
+                        text = phaseLabel,
                         color = accentColor,
                         style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp),
                     )

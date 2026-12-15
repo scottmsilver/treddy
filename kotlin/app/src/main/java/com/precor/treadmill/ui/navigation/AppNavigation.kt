@@ -59,6 +59,7 @@ fun AppNavigation(
     navController: NavHostController = rememberNavController(),
     serverPreferences: ServerPreferences = koinInject(),
     onVoiceInputDisabled: () -> Unit = {},
+    onWakeWordScreenAllowed: (Boolean) -> Unit = {},
 ) {
     val colors = LocalPrecorColors.current
     val context = LocalContext.current
@@ -240,7 +241,8 @@ fun AppNavigation(
         }
     }
 
-    // On app restart, check if server already has an active profile — skip picker if so
+    // Fetch the server's last profile so the picker can mark it ("Last here") and send it
+    // straight to Home when tapped. It never skips the picker: see startDestinationFor.
     var checkedActiveProfile by remember { mutableStateOf(false) }
     LaunchedEffect(url) {
         if (url.isNotBlank() && !checkedActiveProfile) {
@@ -251,11 +253,9 @@ fun AppNavigation(
         }
     }
 
-    val startDestination = when {
-        url.isBlank() -> Routes.SETUP
-        activeProfile != null || guestMode -> Routes.LOBBY
-        else -> Routes.PROFILES
-    }
+    // Fixed at first composition: a later change (setup saving the URL) would rebuild the graph
+    // under the setup screen's own navigate and leave a duplicate picker on the back stack.
+    val startDestination = remember { startDestinationFor(url) }
 
     // Current route for tab bar highlighting
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -350,6 +350,18 @@ fun AppNavigation(
     // Orientation detection
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
+    val latestWakeGate by rememberUpdatedState(onWakeWordScreenAllowed)
+    LaunchedEffect(currentRoute) { latestWakeGate(wakeWordAllowedOn(currentRoute)) }
+
+    // Back to the start screen with nothing under it (Log out, and the idle return).
+    // Ends nothing: the picker sends the same profile straight back to Home.
+    val goToPicker: () -> Unit = {
+        navController.navigate(Routes.PROFILES) {
+            popUpTo(navController.graph.id) { inclusive = true }
+            launchSingleTop = true
+        }
+    }
+
     // Navigation callbacks shared between NavRail and content
     val navigateTo: (String) -> Unit = { route ->
         if (route != currentRoute) {
@@ -403,6 +415,7 @@ fun AppNavigation(
                         scope.launch { settingsSheetState.show() }
                     },
                     onManageProfiles = { navigateTo(Routes.PROFILES) },
+                    onSwitchProfile = { goToPicker() },
                 )
     }
 
@@ -473,12 +486,7 @@ fun AppNavigation(
             sheetOpen = showSettings || showChat,
         ),
         clock = activityClock,
-    ) {
-        navController.navigate(Routes.PROFILES) {
-            popUpTo(navController.graph.id) { inclusive = true }
-            launchSingleTop = true
-        }
-    }
+    ) { goToPicker() }
 
     Box(
         modifier = Modifier

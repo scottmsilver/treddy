@@ -54,9 +54,9 @@ import com.precor.treadmill.ui.theme.LocalPrecorColors
  * A glass panel over the photo; the caller positions it and dismisses it on an outside tap.
  *
  * Profile switching is rejected by the server mid-session, so [switchingLocked] greys the
- * profile rows instead of letting a tap fail. "Log out" goes back to the start screen
- * (the profile picker) and ends nothing; [beltMoving] greys it, since leaving Home would
- * take the strip's Stop button off screen.
+ * profile rows instead of letting a tap fail. "Log out" ends everything (the belt, the
+ * workout, any voice conversation) and goes back to the start screen; [workoutOpen] only
+ * changes its wording, since stopping is always safe.
  */
 @Composable
 fun ProfileMenu(
@@ -65,7 +65,7 @@ fun ProfileMenu(
     guestMode: Boolean,
     hrmConnected: Boolean,
     switchingLocked: Boolean,
-    beltMoving: Boolean,
+    workoutOpen: Boolean,
     onSelectProfile: (Profile) -> Unit,
     onSwitchProfile: () -> Unit,
     onSelectGuest: () -> Unit,
@@ -115,8 +115,7 @@ fun ProfileMenu(
             MenuRow(
                 icon = Icons.AutoMirrored.Outlined.Logout,
                 title = "Log out",
-                detail = if (beltMoving) "Stop the belt first" else "Back to the start screen",
-                enabled = !beltMoving,
+                detail = if (workoutOpen) "Ends your workout" else "Back to the start screen",
                 onClick = onSwitchProfile,
             )
             MenuRow(icon = Icons.Outlined.Add, title = "Add a profile", enabled = !switchingLocked, onClick = onAddProfile)

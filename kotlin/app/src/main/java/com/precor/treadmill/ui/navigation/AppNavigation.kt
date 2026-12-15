@@ -353,13 +353,21 @@ fun AppNavigation(
     val latestWakeGate by rememberUpdatedState(onWakeWordScreenAllowed)
     LaunchedEffect(currentRoute) { latestWakeGate(wakeWordAllowedOn(currentRoute)) }
 
-    // Back to the start screen with nothing under it (Log out, and the idle return).
-    // Ends nothing: the picker sends the same profile straight back to Home.
+    // Back to the start screen with nothing under it. The idle return ends nothing: the picker
+    // sends the same profile straight back to Home.
     val goToPicker: () -> Unit = {
         navController.navigate(Routes.PROFILES) {
             popUpTo(navController.graph.id) { inclusive = true }
             launchSingleTop = true
         }
+    }
+
+    // Log out ends everything: any voice conversation, the belt and the workout (saved like any
+    // stopped workout). The start screen comes up at once; the stop finishes behind it.
+    val logOut: () -> Unit = {
+        voiceViewModel.dismissVoiceSession()
+        viewModel.stopAndReset {}
+        goToPicker()
     }
 
     // Navigation callbacks shared between NavRail and content
@@ -415,7 +423,7 @@ fun AppNavigation(
                         scope.launch { settingsSheetState.show() }
                     },
                     onManageProfiles = { navigateTo(Routes.PROFILES) },
-                    onSwitchProfile = { goToPicker() },
+                    onSwitchProfile = logOut,
                 )
     }
 

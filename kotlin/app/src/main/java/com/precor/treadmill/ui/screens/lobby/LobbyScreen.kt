@@ -129,12 +129,6 @@ fun LobbyScreen(
     val physicalBeltMoving by remember {
         derivedStateOf { !statusState.value.emulate && (statusState.value.speed ?: 0.0) > 0.0 }
     }
-    val beltMoving by remember {
-        derivedStateOf {
-            val s = statusState.value
-            (s.emulate && s.emuSpeed > 0) || (s.speed ?: 0.0) > 0.0
-        }
-    }
     val hrmConnected by remember { derivedStateOf { statusState.value.hrmConnected } }
     val activeProfile by viewModel.activeProfile.collectAsState()
     val guestMode by viewModel.guestMode.collectAsState()
@@ -291,7 +285,7 @@ fun LobbyScreen(
                 guestMode = guestMode,
                 hrmConnected = hrmConnected,
                 switchingLocked = workoutActive,
-                beltMoving = beltMoving,
+                workoutOpen = workoutActive,
                 onSwitchProfile = { menuOpen = false; onSwitchProfile() },
                 onSelectProfile = { p ->
                     viewModel.selectProfile(

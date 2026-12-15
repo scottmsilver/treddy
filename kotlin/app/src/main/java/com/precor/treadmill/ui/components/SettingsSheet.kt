@@ -700,6 +700,7 @@ fun SettingsSheet(
             val savedBridgeUrl by serverPreferences.bleBridgeUrl.collectAsState(
                 initial = ServerPreferences.DEFAULT_BLE_BRIDGE_URL,
             )
+            val connStatus by viewModel.connectionUiStatus.collectAsState()
             var bridgeDraft by remember(savedBridgeUrl) { mutableStateOf(savedBridgeUrl) }
 
             Column(
@@ -715,6 +716,54 @@ fun SettingsSheet(
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 0.3.sp,
                 )
+                val statusAccent = when {
+                    connStatus.connected -> colors.green
+                    connStatus.isProbing -> colors.teal
+                    else -> colors.text3
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            color = colors.fill,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = connStatus.activeTransportLabel,
+                            color = colors.text,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = connStatus.detailText,
+                            color = if (connStatus.connected) colors.green else colors.text3,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(statusAccent),
+                        )
+                        Text(
+                            text = connStatus.badgeText,
+                            color = statusAccent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
                 val modes = listOf(
                     SmartGattPort.MODE_BLE_AUTO to "BLE Auto",
                     SmartGattPort.MODE_BLE_DIRECT to "Direct BLE",

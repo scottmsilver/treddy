@@ -504,4 +504,48 @@ class BleSafetyDiagnosticRunnerTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun formatConnectionUiStatus_reportsProbingDirectBridgeAndWifiAccurately() {
+        val probing = com.precor.treadmill.ui.viewmodel.formatConnectionUiStatus(
+            selectedMode = SmartGattPort.MODE_BLE_AUTO,
+            resolvedTransport = SmartGattPort.TRANSPORT_PROBING,
+            connected = false,
+            bridgeUrl = "192.168.1.155:8765",
+        )
+        assertEquals("Direct BLE", probing.activeTransportLabel)
+        assertEquals("Scanning", probing.badgeText)
+        assertTrue(probing.isProbing)
+        assertFalse(probing.connected)
+
+        val autoDirect = com.precor.treadmill.ui.viewmodel.formatConnectionUiStatus(
+            selectedMode = SmartGattPort.MODE_BLE_AUTO,
+            resolvedTransport = "ble_direct",
+            connected = true,
+            bridgeUrl = "192.168.1.155:8765",
+        )
+        assertEquals("Direct BLE", autoDirect.activeTransportLabel)
+        assertEquals("Connected", autoDirect.badgeText)
+        assertTrue(autoDirect.connected)
+
+        val autoBridge = com.precor.treadmill.ui.viewmodel.formatConnectionUiStatus(
+            selectedMode = SmartGattPort.MODE_BLE_AUTO,
+            resolvedTransport = "ble_bridge",
+            connected = true,
+            bridgeUrl = "192.168.1.155:8765",
+        )
+        assertEquals("Pi Bridge", autoBridge.activeTransportLabel)
+        assertTrue(autoBridge.detailText.contains("192.168.1.155:8765"))
+        assertEquals("Connected", autoBridge.badgeText)
+
+        val wifiOffline = com.precor.treadmill.ui.viewmodel.formatConnectionUiStatus(
+            selectedMode = SmartGattPort.MODE_WIFI_LEGACY,
+            resolvedTransport = "ble_bridge",
+            connected = false,
+            bridgeUrl = "192.168.1.155:8765",
+        )
+        assertEquals("Wi-Fi", wifiOffline.activeTransportLabel)
+        assertEquals("Offline", wifiOffline.badgeText)
+        assertFalse(wifiOffline.connected)
+    }
 }

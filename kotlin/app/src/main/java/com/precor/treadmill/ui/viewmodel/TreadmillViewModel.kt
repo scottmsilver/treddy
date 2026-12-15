@@ -87,6 +87,65 @@ data class KVEntry(
     val value: String,
 )
 
+data class ConnectionUiStatus(
+    val connected: Boolean = false,
+    val activeTransportLabel: String = "BLE Auto",
+    val detailText: String = "Connecting…",
+    val badgeText: String = "Connecting",
+    val isProbing: Boolean = false,
+)
+
+internal fun formatConnectionUiStatus(
+    selectedMode: String,
+    resolvedTransport: String,
+    connected: Boolean,
+    bridgeUrl: String,
+): ConnectionUiStatus {
+    val cleanBridge = bridgeUrl.trim().ifEmpty { ServerPreferences.DEFAULT_BLE_BRIDGE_URL }
+    if (selectedMode == SmartGattPort.MODE_WIFI_LEGACY) {
+        return ConnectionUiStatus(
+            connected = connected,
+            activeTransportLabel = "Wi-Fi",
+            detailText = if (connected) "Connected over Wi-Fi" else "Disconnected",
+            badgeText = if (connected) "Connected" else "Offline",
+        )
+    }
+    if (resolvedTransport == SmartGattPort.TRANSPORT_PROBING && !connected) {
+        return ConnectionUiStatus(
+            connected = false,
+            activeTransportLabel = "Direct BLE",
+            detailText = "Scanning nearby over Bluetooth…",
+            badgeText = "Scanning",
+            isProbing = true,
+        )
+    }
+    val effective = when {
+        resolvedTransport == "ble_direct" || selectedMode == SmartGattPort.MODE_BLE_DIRECT -> "ble_direct"
+        resolvedTransport == "ble_bridge" || selectedMode == SmartGattPort.MODE_BLE_BRIDGE -> "ble_bridge"
+        else -> SmartGattPort.MODE_BLE_AUTO
+    }
+    return when (effective) {
+        "ble_direct" -> ConnectionUiStatus(
+            connected = connected,
+            activeTransportLabel = "Direct BLE",
+            detailText = if (connected) "Connected directly over Bluetooth" else "Connecting over Bluetooth…",
+            badgeText = if (connected) "Connected" else "Connecting",
+        )
+        "ble_bridge" -> ConnectionUiStatus(
+            connected = connected,
+            activeTransportLabel = "Pi Bridge",
+            detailText = if (connected) "Connected via $cleanBridge" else "Connecting to $cleanBridge…",
+            badgeText = if (connected) "Connected" else "Connecting",
+        )
+        else -> ConnectionUiStatus(
+            connected = connected,
+            activeTransportLabel = "BLE Auto",
+            detailText = if (connected) "Connected" else "Connecting…",
+            badgeText = if (connected) "Connected" else "Connecting",
+        )
+    }
+}
+
 // --- Derived state ---
 
 data class DerivedSession(
@@ -208,6 +267,25 @@ class TreadmillViewModel(
     } else {
         webSocket.connected
     }
+
+    private val fallbackTransportFlow = MutableStateFlow(SmartGattPort.MODE_WIFI_LEGACY)
+    val connectionUiStatus: StateFlow<ConnectionUiStatus> = combine(
+        _transportMode,
+        bleEngine?.activeTransport ?: fallbackTransportFlow,
+        wsConnected,
+        prefs.bleBridgeUrl.distinctUntilChanged(),
+    ) { mode, activeTrans, conn, bridgeUrl ->
+        formatConnectionUiStatus(
+            selectedMode = mode,
+            resolvedTransport = activeTrans,
+            connected = conn,
+            bridgeUrl = bridgeUrl,
+        )
+    }.distinctUntilChanged().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        ConnectionUiStatus(),
+    )
     private val _foregroundActive = MutableStateFlow(true)
     private val foregroundOwnersLock = Any()
     private val activeForegroundOwners = mutableSetOf<Int>()

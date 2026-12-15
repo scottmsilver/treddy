@@ -84,6 +84,8 @@ class BleTreadmillEngine(
 
     val connected: StateFlow<Boolean> = port.connected
     val transportLabel: String get() = port.transportLabel
+    val activeTransport: StateFlow<String> =
+        port.activeTransportFlow ?: kotlinx.coroutines.flow.MutableStateFlow(port.transportLabel)
 
     private val _messages = MutableSharedFlow<ServerMessage>(extraBufferCapacity = 128)
     val messages: SharedFlow<ServerMessage> = _messages.asSharedFlow()

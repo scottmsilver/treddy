@@ -70,6 +70,7 @@ interface GattPort {
     val connected: StateFlow<Boolean>
     val notifications: SharedFlow<GattNotification>
     val transportLabel: String
+    val activeTransportFlow: StateFlow<String>? get() = null
 
     fun connect()
     fun disconnect()

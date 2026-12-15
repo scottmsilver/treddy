@@ -40,11 +40,16 @@ class SmartGattPort(
         const val MODE_BLE_DIRECT = "ble_direct"
         const val MODE_BLE_BRIDGE = "ble_bridge"
         const val MODE_WIFI_LEGACY = "wifi_legacy"
+        const val TRANSPORT_PROBING = "ble_probing"
+        const val TRANSPORT_IDLE = "idle"
         private const val AUTO_DIRECT_PROBE_MS = 1_500L
     }
 
     private val _connected = MutableStateFlow(false)
     override val connected: StateFlow<Boolean> = _connected.asStateFlow()
+
+    private val _activeTransport = MutableStateFlow(TRANSPORT_IDLE)
+    override val activeTransportFlow: StateFlow<String> = _activeTransport.asStateFlow()
 
     private val _notifications = MutableSharedFlow<GattNotification>(extraBufferCapacity = 128)
     override val notifications: SharedFlow<GattNotification> = _notifications.asSharedFlow()
@@ -86,6 +91,7 @@ class SmartGattPort(
         directPort.disconnect()
         bridgePort.disconnect()
         _connected.value = false
+        _activeTransport.value = TRANSPORT_IDLE
     }
 
     override suspend fun write(
@@ -108,6 +114,7 @@ class SmartGattPort(
 
     private suspend fun selectAutoPort(): GattPort {
         if (directPort.connected.value) return directPort
+        _activeTransport.value = TRANSPORT_PROBING
         if (directPort.isBluetoothReady() && directPort.hasScanPermission()) {
             val found = directPort.scanForTreddyDevice(timeoutMs = AUTO_DIRECT_PROBE_MS)
             if (found != null) {
@@ -127,9 +134,11 @@ class SmartGattPort(
         relayConnJob?.cancel()
         relayNotifyJob?.cancel()
         if (port == null) {
+            _activeTransport.value = MODE_WIFI_LEGACY
             _connected.value = false
             return
         }
+        _activeTransport.value = port.transportLabel
         relayConnJob = scope.launch {
             port.connected.collect { _connected.value = it }
         }

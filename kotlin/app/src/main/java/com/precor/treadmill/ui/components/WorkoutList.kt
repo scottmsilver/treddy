@@ -21,7 +21,10 @@ import androidx.compose.ui.unit.sp
 import android.widget.Toast
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.models.SavedWorkout
+import com.precor.treadmill.ui.theme.LegibleGlassPanel
 import com.precor.treadmill.ui.theme.LegibleText
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.fmtDur
 import kotlinx.coroutines.Dispatchers
@@ -117,50 +120,55 @@ internal fun WorkoutCard(
     val totalSecs = workout.program?.intervals?.sumOf { it.duration }?.toInt() ?: 0
     val duration = fmtDur(totalSecs)
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(
-                color = colors.card,
-                shape = MaterialTheme.shapes.medium,
-            )
-            .clickable { onLoad() }
-            .padding(12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+    LegibleGlassPanel(
+        accents = listOf(colors.text, colors.text2),
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = name,
-                color = colors.text,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "$duration \u00B7 $intervals interval${if (intervals != 1) "s" else ""}",
-                color = colors.text3,
-                fontSize = 12.sp,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = workout.usageText.ifBlank { "Never used" },
-                color = colors.text3,
-                fontSize = 11.sp,
-            )
-        }
-        IconButton(
-            onClick = onDelete,
-            modifier = Modifier.size(32.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(76.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClickLabel = "Start $name") { onLoad() }
+                .padding(start = 16.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = "Delete workout",
-                tint = colors.text3,
-                modifier = Modifier.size(16.dp),
+            WorkoutSpine(
+                intervals = workout.program?.intervals.orEmpty(),
+                modifier = Modifier.width(104.dp).height(34.dp),
             )
+            Spacer(Modifier.width(16.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                LegibleText(
+                    text = name,
+                    color = colors.text,
+                    style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(2.dp))
+                LegibleText(
+                    text = listOf(
+                        duration,
+                        "$intervals interval${if (intervals != 1) "s" else ""}",
+                        workout.usageText.ifBlank { "Never used" },
+                    ).joinToString(" \u00B7 "),
+                    color = colors.text2,
+                    style = TextStyle(fontSize = 14.sp),
+                    maxLines = 1,
+                )
+            }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Delete $name",
+                    tint = colors.text2,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }

@@ -1117,33 +1117,6 @@ private fun parseHexColor(hex: String): Color {
     }
 }
 
-/**
- * Loads a bitmap from a URL on a background thread.
- * Returns null on failure.
- */
-@Composable
-private fun rememberAvatarBitmap(avatarUrl: String?): Bitmap? {
-    var bitmap by remember(avatarUrl) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(avatarUrl) {
-        if (avatarUrl.isNullOrBlank()) {
-            bitmap = null
-            return@LaunchedEffect
-        }
-        bitmap = withContext(Dispatchers.IO) {
-            try {
-                val conn = URL(avatarUrl).openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                conn.useCaches = true
-                conn.inputStream.use { BitmapFactory.decodeStream(it) }
-            } catch (_: Exception) {
-                null
-            }
-        }
-    }
-    return bitmap
-}
-
 @Composable
 private fun ProfileSection(
     viewModel: TreadmillViewModel,

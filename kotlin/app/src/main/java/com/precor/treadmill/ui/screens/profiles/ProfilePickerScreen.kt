@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.models.Profile
+import com.precor.treadmill.ui.components.rememberAvatarBitmap
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.haptic
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
@@ -290,33 +291,6 @@ private sealed class PickerItem(val key: String) {
     data class UserProfile(val profile: Profile) : PickerItem("profile-${profile.id}")
     data object Guest : PickerItem("guest")
     data object AddProfile : PickerItem("add-profile")
-}
-
-/**
- * Loads a bitmap from a URL on a background thread.
- * Returns null on failure.
- */
-@Composable
-private fun rememberAvatarBitmap(avatarUrl: String?): Bitmap? {
-    var bitmap by remember(avatarUrl) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(avatarUrl) {
-        if (avatarUrl.isNullOrBlank()) {
-            bitmap = null
-            return@LaunchedEffect
-        }
-        bitmap = withContext(Dispatchers.IO) {
-            try {
-                val conn = URL(avatarUrl).openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                conn.useCaches = true
-                conn.inputStream.use { BitmapFactory.decodeStream(it) }
-            } catch (_: Exception) {
-                null
-            }
-        }
-    }
-    return bitmap
 }
 
 @Composable

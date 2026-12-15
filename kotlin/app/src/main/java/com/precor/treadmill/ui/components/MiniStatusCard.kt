@@ -2,12 +2,10 @@ package com.precor.treadmill.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,9 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,11 +32,11 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.precor.treadmill.ui.theme.LegibleGlassPanel
+import com.precor.treadmill.ui.theme.LegibleText
 import com.precor.treadmill.ui.theme.LocalPrecorColors
-import com.precor.treadmill.ui.theme.PillShape
 import com.precor.treadmill.ui.util.fmtDur
 import com.precor.treadmill.ui.util.haptic
 import com.precor.treadmill.ui.viewmodel.ElevationSegment
@@ -86,6 +81,9 @@ fun MiniStatusCard(
     onResume: (() -> Unit)? = null,
     viewModel: TreadmillViewModel = koinViewModel(),
     modifier: Modifier = Modifier,
+    // Optional row under the card (the lobby passes the run screen's own Stop/Resume row),
+    // so the belt can be stopped from Home without opening the run screen.
+    controls: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalPrecorColors.current
     val context = LocalContext.current
@@ -97,9 +95,10 @@ fun MiniStatusCard(
 
     val isPaused = program.running && program.paused
     val physicalBeltMoving = !status.emulate && (status.speed ?: 0.0) > 0.0
-    val canResume = isPaused && !physicalBeltMoving
+    // With the run screen's own Stop/Resume row underneath, the card's button only navigates.
+    val canResume = isPaused && !physicalBeltMoving && controls == null
     val accentColor = if (isPaused) colors.yellow else colors.green
-    val cardShape = RoundedCornerShape(18.dp)
+    val cardShape = RoundedCornerShape(16.dp)
     val liveIncline = if (status.emulate) status.emuIncline.toDouble() else (status.incline ?: 0.0)
     val workoutTitle = if (program.running) {
         program.program?.name?.takeIf { it.isNotBlank() } ?: "Manual Run"
@@ -136,17 +135,20 @@ fun MiniStatusCard(
         "${session.distDisplay} mi \u00B7 ${session.caloriesDisplay} cal"
     }
 
+    LegibleGlassPanel(
+        accents = listOf(colors.text, accentColor),
+        modifier = modifier.fillMaxWidth(),
+        shape = cardShape,
+    ) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(colors.card)
-            .border(1.dp, accentColor.copy(alpha = 0.45f), cardShape)
-            .clickable {
+            .clickable(onClickLabel = "Open the run screen") {
                 haptic(context, 25)
                 onClick()
             }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 18.dp, vertical = 16.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -156,45 +158,38 @@ fun MiniStatusCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
                             .background(accentColor),
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
+                    Spacer(Modifier.width(8.dp))
+                    LegibleText(
                         text = if (isPaused) "PAUSED" else "LIVE",
                         color = accentColor,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp,
+                        style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp),
                     )
                     if (program.running && program.intervalCount > 1) {
-                        Text(
-                            text = " \u00B7 Interval ${program.currentInterval + 1} of ${program.intervalCount}",
-                            color = colors.text3,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
+                        LegibleText(
+                            text = " \u00B7 INTERVAL ${program.currentInterval + 1} OF ${program.intervalCount}",
+                            color = colors.text2,
+                            style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(
+                Spacer(Modifier.height(6.dp))
+                LegibleText(
                     text = workoutTitle,
                     color = colors.text,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
+                LegibleText(
                     text = subtitle,
                     color = colors.text2,
-                    fontSize = 13.sp,
+                    style = TextStyle(fontSize = 15.sp),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -205,22 +200,21 @@ fun MiniStatusCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(
+                    LegibleText(
                         text = primaryTime,
                         color = colors.text,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        style = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
                     )
-                    Text(
+                    LegibleText(
                         text = secondaryTime,
-                        color = colors.text3,
-                        fontSize = 12.sp,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        color = colors.text2,
+                        style = TextStyle(fontSize = 14.sp, fontFeatureSettings = "tnum"),
                     )
                 }
 
-                Button(
+                GlassActionButton(
+                    text = if (canResume) "\u25B6 Resume" else "View Run \u2192",
+                    brand = colors.green,
                     onClick = {
                         haptic(context, 25)
                         if (canResume) {
@@ -232,20 +226,9 @@ fun MiniStatusCard(
                             onClick()
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.green,
-                        contentColor = colors.bg,
-                    ),
-                    shape = PillShape,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                    modifier = Modifier.height(42.dp),
-                ) {
-                    Text(
-                        text = if (canResume) "\u25B6 Resume" else "View Run \u2192",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+                    fontSize = 15.sp,
+                    modifier = Modifier.height(48.dp).width(150.dp),
+                )
             }
         }
 
@@ -271,14 +254,19 @@ fun MiniStatusCard(
                         .background(accentColor.copy(alpha = 0.35f)),
                 )
                 Spacer(Modifier.height(6.dp))
-                Text(
+                LegibleText(
                     text = "${session.distDisplay} mi \u00B7 ${session.vertDisplay} ft \u00B7 ${session.caloriesDisplay} cal",
-                    color = colors.text3,
-                    fontSize = 12.sp,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    color = colors.text2,
+                    style = TextStyle(fontSize = 14.sp, fontFeatureSettings = "tnum"),
                 )
             }
         }
+
+        if (controls != null) {
+            Spacer(Modifier.height(12.dp))
+            controls()
+        }
+    }
     }
 }
 

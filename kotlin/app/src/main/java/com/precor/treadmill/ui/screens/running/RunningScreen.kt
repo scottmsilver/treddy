@@ -277,7 +277,7 @@ internal object RunBackgroundCache {
  * [AdvicePrior] still yields a legible-by-construction result via APCA.
  */
 @Composable
-private fun rememberRunReadability(bgRes: Int): RunReadability {
+internal fun rememberRunReadability(bgRes: Int): RunReadability {
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val density = LocalDensity.current

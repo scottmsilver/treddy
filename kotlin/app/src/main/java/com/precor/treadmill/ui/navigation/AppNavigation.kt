@@ -395,6 +395,14 @@ fun AppNavigation(
                     },
                     viewModel = viewModel,
                     isVisible = currentRoute == Routes.LOBBY,
+                    voiceState = voiceStateEnum,
+                    voiceInputEnabled = voiceInputEnabled,
+                    onVoiceToggle = handleVoiceToggle,
+                    onOpenSettings = {
+                        showSettings = true
+                        scope.launch { settingsSheetState.show() }
+                    },
+                    onManageProfiles = { navigateTo(Routes.PROFILES) },
                 )
     }
 
@@ -470,7 +478,8 @@ fun AppNavigation(
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             Row(modifier = Modifier.fillMaxSize()) {
-                                navRail()
+                                // Home carries its own header (Ask Treddy, profile menu with Settings).
+                                if (currentRoute != Routes.LOBBY) navRail()
                                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                     navHostContent()
                                     if (lobbyVisited) {
@@ -529,7 +538,7 @@ fun AppNavigation(
                         }
                     }
                 }
-                if (showChrome) navRail()
+                if (showChrome && currentRoute != Routes.LOBBY) navRail()
             }
         }
 

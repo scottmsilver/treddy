@@ -3,6 +3,7 @@ package com.precor.treadmill.ui.components
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -58,34 +59,33 @@ internal object ProgramBrowserCache {
 }
 
 /**
- * Shared component that shows both My Workouts and Your Programs (history).
- * Use everywhere program lists are shown for consistent behavior.
- *
- * - lobby variant: lazy vertical list with headers, bidirectional refresh
- * - compact variant: delegates to HistoryList compact (lazy horizontal row)
+ * The active profile's saved workouts and program history, plus the actions on them, loaded
+ * off the main thread and seeded from [ProgramBrowserCache]. Shared by the lobby's lists and
+ * its resume tile so both read one fetch.
  */
+@Stable
+class ProgramLibrary internal constructor(
+    val workouts: List<SavedWorkout>,
+    val history: List<HistoryEntry>,
+    val loadWorkout: (String) -> Unit,
+    val deleteWorkout: (String) -> Unit,
+    val loadHistory: (String) -> Unit,
+    val resumeHistory: (String) -> Unit,
+    val toggleSaveHistory: (HistoryEntry) -> Unit,
+)
+
 @Composable
-fun ProgramBrowser(
-    variant: String,
-    onAfterLoad: () -> Unit = {},
-    modifier: Modifier = Modifier,
+fun rememberProgramLibrary(
+    onAfterLoad: () -> Unit,
     cacheKey: String = "default",
     isVisible: Boolean = true,
     api: TreadmillApi = koinInject(),
-) {
-    val colors = LocalPrecorColors.current
+): ProgramLibrary {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val timelineState: ActiveRunTimelineState = koinInject()
-
-    if (variant == "compact") {
-        HistoryList(
-            variant = "compact",
-            onAfterLoad = onAfterLoad,
-            modifier = modifier,
-        )
-        return
-    }
+    // The handlers below are remembered with the library, so they call the latest callback.
+    val currentOnAfterLoad by rememberUpdatedState(onAfterLoad)
 
     var workoutListKey by remember { mutableIntStateOf(0) }
     var historyListKey by remember { mutableIntStateOf(0) }
@@ -124,7 +124,7 @@ fun ProgramBrowser(
             runCatching {
                 timelineState.clear()
                 val res = api.loadWorkout(id)
-                if (res.ok) onAfterLoad()
+                if (res.ok) currentOnAfterLoad()
             }.onFailure {
                 Toast.makeText(context, "Failed to load workout", Toast.LENGTH_SHORT).show()
             }
@@ -152,7 +152,7 @@ fun ProgramBrowser(
             runCatching {
                 timelineState.clear()
                 val res = api.loadFromHistory(id)
-                if (res.ok) onAfterLoad()
+                if (res.ok) currentOnAfterLoad()
             }.onFailure {
                 Toast.makeText(context, "Failed to load program", Toast.LENGTH_SHORT).show()
             }
@@ -164,7 +164,7 @@ fun ProgramBrowser(
             runCatching {
                 timelineState.clear()
                 api.resumeFromHistory(id)
-                onAfterLoad()
+                currentOnAfterLoad()
             }.onFailure {
                 Toast.makeText(context, "Failed to resume program", Toast.LENGTH_SHORT).show()
             }
@@ -193,62 +193,124 @@ fun ProgramBrowser(
         }
     }
 
+    // A new library only when the lists (or the profile) change, so the lobby's once-a-second
+    // status ticks don't recompose both columns.
+    return remember(workouts, history, cacheKey) {
+        ProgramLibrary(
+            workouts = workouts,
+            history = history,
+            loadWorkout = handleLoadWorkout,
+            deleteWorkout = handleDeleteWorkout,
+            loadHistory = handleLoadHistory,
+            resumeHistory = handleResumeHistory,
+            toggleSaveHistory = handleToggleSaveHistory,
+        )
+    }
+}
+
+/**
+ * Shared component that shows both My Workouts and Recent (history).
+ * Use everywhere program lists are shown for consistent behavior.
+ *
+ * - lobby variant: lazy vertical list with headers, bidirectional refresh
+ * - compact variant: delegates to HistoryList compact (lazy horizontal row)
+ */
+@Composable
+fun ProgramBrowser(
+    variant: String,
+    onAfterLoad: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    cacheKey: String = "default",
+    isVisible: Boolean = true,
+    api: TreadmillApi = koinInject(),
+) {
+    if (variant == "compact") {
+        HistoryList(
+            variant = "compact",
+            onAfterLoad = onAfterLoad,
+            modifier = modifier,
+        )
+        return
+    }
+    ProgramLibraryList(rememberProgramLibrary(onAfterLoad, cacheKey, isVisible, api), modifier)
+}
+
+/** My Workouts then Recent, in one scrolling column (portrait). */
+@Composable
+fun ProgramLibraryList(library: ProgramLibrary, modifier: Modifier = Modifier) {
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item(key = "header_my_workouts", contentType = "header") {
+        item(key = "header_my_workouts", contentType = "header") { LibraryHeader("MY WORKOUTS") }
+        workoutItems(library)
+        item(key = "header_recent", contentType = "header") { LibraryHeader("RECENT") }
+        historyItems(library)
+    }
+}
+
+/** My Workouts and Recent side by side, each scrolling on its own (landscape). */
+@Composable
+fun ProgramLibraryColumns(library: ProgramLibrary, modifier: Modifier = Modifier) {
+    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+        Column(Modifier.weight(1f)) {
+            LibraryHeader("MY WORKOUTS")
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) { workoutItems(library) }
+        }
+        Column(Modifier.weight(1f)) {
+            LibraryHeader("RECENT")
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) { historyItems(library) }
+        }
+    }
+}
+
+@Composable
+private fun LibraryHeader(text: String) {
+    val colors = LocalPrecorColors.current
+    LegibleText(
+        text = text,
+        color = colors.text2,
+        style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp),
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 10.dp),
+    )
+}
+
+private fun LazyListScope.workoutItems(library: ProgramLibrary) {
+    if (library.workouts.isEmpty()) {
+        item(key = "empty_workouts", contentType = "empty") {
             LegibleText(
-                text = "MY WORKOUTS",
-                color = colors.text3,
-                style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp),
-                modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
+                text = "No saved workouts yet. Tap the heart on a recent one to keep it here.",
+                color = LocalPrecorColors.current.text2,
+                style = TextStyle(fontSize = 15.sp),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
             )
         }
-        if (workouts.isEmpty()) {
-            item(key = "empty_workouts", contentType = "empty") {
-                LegibleText(
-                    text = "No saved workouts yet",
-                    color = colors.text3,
-                    style = TextStyle(fontSize = 13.sp),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-        } else {
-            items(
-                items = workouts,
-                key = { "w_${it.id}" },
-                contentType = { "workout" },
-            ) { workout ->
-                WorkoutCard(
-                    workout = workout,
-                    onLoad = { handleLoadWorkout(workout.id) },
-                    onDelete = { handleDeleteWorkout(workout.id) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                )
-            }
-        }
-        item(key = "header_your_programs", contentType = "header") {
-            LegibleText(
-                text = "YOUR PROGRAMS",
-                color = colors.text3,
-                style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp),
-                modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
+    } else {
+        items(items = library.workouts, key = { "w_${it.id}" }, contentType = { "workout" }) { workout ->
+            WorkoutCard(
+                workout = workout,
+                onLoad = { library.loadWorkout(workout.id) },
+                onDelete = { library.deleteWorkout(workout.id) },
             )
         }
-        items(
-            items = history,
-            key = { "h_${it.id}" },
-            contentType = { "history" },
-        ) { entry ->
-            HistoryCard(
-                entry = entry,
-                variant = "lobby",
-                onLoad = handleLoadHistory,
-                onResume = handleResumeHistory,
-                onToggleSave = handleToggleSaveHistory,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-            )
-        }
+    }
+}
+
+private fun LazyListScope.historyItems(library: ProgramLibrary) {
+    items(items = library.history, key = { "h_${it.id}" }, contentType = { "history" }) { entry ->
+        HistoryCard(
+            entry = entry,
+            variant = "lobby",
+            onLoad = library.loadHistory,
+            onResume = library.resumeHistory,
+            onToggleSave = library.toggleSaveHistory,
+        )
     }
 }

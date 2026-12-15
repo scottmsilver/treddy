@@ -466,7 +466,11 @@ object TreddyBleProtocol {
         val hrmConnected: Boolean get() = (flags and FLAG_HRM_CONNECTED) != 0
         val lastRunPending: Boolean get() = (flags and FLAG_LAST_RUN_PENDING) != 0
         val isManual: Boolean get() = (flags and FLAG_MANUAL) != 0
-        val sessionActive: Boolean get() = running || (isEmulate && emuSpeedTenths > 0) || sessElapsedSec > 0L
+        // The board's own rule (program_core::metrics::session_live): a program runs, paused
+        // included, or the belt is commanded to move. emuSpeedTenths is the board's commanded speed
+        // in every mode; the motor-tap bus speed lags a stop and can drop out, so it isn't used.
+        // A finished session keeps showing its time, so elapsed time must not count either.
+        val sessionActive: Boolean get() = running || emuSpeedTenths > 0
     }
 
     fun decodeStateNotify(data: ByteArray): StateNotifyFrame? {

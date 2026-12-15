@@ -232,6 +232,24 @@ class BleTreadmillEngine(
         }
     }
 
+    /**
+     * Whether the board has a relay fault latched right now: a fresh read of its state, since the
+     * last notification can be missing (just connected) or out of date. Falls back to the last
+     * notification only when the read fails.
+     */
+    suspend fun readFaultLatched(): Boolean {
+        val fresh = try {
+            TreddyBleProtocol.decodeStateNotify(
+                port.read(TreddyBleProtocol.CHAR_ID_STATE_NOTIFY, GattPriority.P1_MOTION_CONTROL),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        return fresh?.fault ?: synchronized(stateLock) { lastFrame?.fault == true }
+    }
+
     suspend fun resetFault(): GenericOkResponse = mapAttErrors {
         val payload = TreddyBleProtocol.encodeStopPause(nextSeq(), TreddyBleProtocol.StopOp.RESET_FAULT)
         port.write(

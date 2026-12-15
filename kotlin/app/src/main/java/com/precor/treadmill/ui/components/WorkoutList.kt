@@ -24,7 +24,9 @@ import com.precor.treadmill.data.remote.models.SavedWorkout
 import com.precor.treadmill.ui.theme.LegibleText
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.fmtDur
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 @Composable
@@ -42,9 +44,11 @@ fun WorkoutList(
     var workouts by remember { mutableStateOf<List<SavedWorkout>>(emptyList()) }
 
     LaunchedEffect(refreshKey) {
-        runCatching { workouts = api.getWorkouts() }.onFailure {
-            Toast.makeText(context, "Failed to load workouts", Toast.LENGTH_SHORT).show()
-        }
+        runCatching { withContext(Dispatchers.IO) { api.getWorkouts() } }
+            .onSuccess { workouts = it }
+            .onFailure {
+                Toast.makeText(context, "Failed to load workouts", Toast.LENGTH_SHORT).show()
+            }
     }
 
     val timelineState: com.precor.treadmill.data.remote.ActiveRunTimelineState = org.koin.compose.koinInject()
@@ -101,7 +105,7 @@ fun WorkoutList(
 }
 
 @Composable
-private fun WorkoutCard(
+internal fun WorkoutCard(
     workout: SavedWorkout,
     onLoad: () -> Unit,
     onDelete: () -> Unit,

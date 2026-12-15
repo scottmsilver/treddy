@@ -2,8 +2,6 @@ package com.precor.treadmill.ui.screens.lobby
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,6 +35,7 @@ private fun greeting(): String {
 fun LobbyScreen(
     onNavigateToRun: () -> Unit,
     viewModel: TreadmillViewModel = koinViewModel(),
+    isVisible: Boolean = true,
 ) {
     val colors = LocalPrecorColors.current
     val context = LocalContext.current
@@ -134,22 +133,20 @@ fun LobbyScreen(
             }
         }
 
-        // Workouts + History
-        Column(
+        // Workouts + History (lazy vertical list — only visible cards are composed/shaped)
+        ProgramBrowser(
+            variant = "lobby",
+            onAfterLoad = {
+                viewModel.startProgram()
+                haptic(context, longArrayOf(25, 30, 25))
+                onNavigateToRun()
+            },
+            cacheKey = activeProfile?.id ?: "guest",
+            isVisible = isVisible,
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            ProgramBrowser(
-                variant = "lobby",
-                onAfterLoad = {
-                    viewModel.startProgram()
-                    haptic(context, longArrayOf(25, 30, 25))
-                    onNavigateToRun()
-                },
-            )
-            Spacer(Modifier.height(16.dp))
-        }
+                .fillMaxWidth(),
+        )
     }
 }
 

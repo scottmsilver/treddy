@@ -38,12 +38,13 @@ private fun hrColor(bpm: Int): Color = when {
 fun MetricsRow(
     viewModel: TreadmillViewModel,
     scale: Float = 1f,
+    isVisible: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val sess by viewModel.derivedSession.collectAsState()
     val status by viewModel.status.collectAsState()
     val pgm by viewModel.derivedProgram.collectAsState()
-    val advancing = sess.active && !pgm.paused &&
+    val advancing = isVisible && sess.active && !pgm.paused &&
         (pgm.running || status.emuSpeed > 0 || (status.speed ?: 0.0) > 0.0)
 
     AnimatedVisibility(

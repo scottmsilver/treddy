@@ -669,11 +669,12 @@ fun RidgelineMap(
         val labelFrameCache = remember(preparedLabels) {
             TransitionLabelFrameCache<androidx.compose.ui.text.TextLayoutResult>()
         }
-        // Paint ownership follows the route just like the label caches. Camera/canvas
-        // changes update the slot key; marker-pulse redraws reuse its shader and blur.
-        val steepnessPaint = remember(route) { SteepnessPaintSlot() }
-        val minimapRibbon = remember(route) { MinimapRibbonSlot() }
-        val speedWaveRibbon = remember(route) { SpeedWaveRibbonSlot() }
+        // Paint ownership follows the route just like the label caches. Retaining slots in
+        // RidgelineRenderSlotStore avoids rebuilding spline/ribbon geometry on Run <-> Home swaps.
+        val cachedSlots = remember(route) { RidgelineRenderSlotStore.slotsFor(route) }
+        val steepnessPaint = cachedSlots.steepnessPaint
+        val minimapRibbon = cachedSlots.minimapRibbon
+        val speedWaveRibbon = cachedSlots.speedWaveRibbon
         val headCalloutCache = remember(route, overlayBg, measurer) { HeadCalloutCache() }
         val tetherDashEffect = remember(density.density) {
             PathEffect.dashPathEffect(floatArrayOf(5f * density.density, 4f * density.density))
@@ -2331,6 +2332,66 @@ private const val SHOW_CONTOURS = false
  * Cached grade paint for the mono trail. Its inputs exclude marker position and pulse,
  * so steady animated frames reuse the gradient, native Paint, shader, and blur filter.
  */
+private class RidgelineRenderSlots(
+    val steepnessPaint: SteepnessPaintSlot = SteepnessPaintSlot(),
+    val minimapRibbon: MinimapRibbonSlot = MinimapRibbonSlot(),
+    val speedWaveRibbon: SpeedWaveRibbonSlot = SpeedWaveRibbonSlot(),
+)
+
+private object RidgelineRenderSlotStore {
+    private var cachedRoute: RidgelineRoute? = null
+    private var cachedSlots: RidgelineRenderSlots? = null
+
+    @Synchronized
+    fun slotsFor(route: RidgelineRoute): RidgelineRenderSlots {
+        if (!RidgelineSessionCache.isCachedRoute(route)) return RidgelineRenderSlots()
+        if (cachedRoute === route) {
+            cachedSlots?.let { return it }
+        }
+        val created = RidgelineRenderSlots()
+        cachedRoute = route
+        cachedSlots = created
+        return created
+    }
+
+    @Synchronized
+    fun clear() {
+        cachedRoute = null
+        cachedSlots = null
+    }
+}
+
+/**
+ * Single-entry process cache for the active workout's [RidgelineRoute] and its pure geometry/paint
+ * slots ([SteepnessPaintSlot], [MinimapRibbonSlot], [SpeedWaveRibbonSlot]). Holds zero Context or
+ * TextMeasurer references; standalone routes constructed directly in tests receive fresh slots.
+ */
+internal object RidgelineSessionCache {
+    private class Entry(
+        val intervals: List<RouteInterval>,
+        val route: RidgelineRoute,
+    )
+
+    private var cached: Entry? = null
+
+    @Synchronized
+    fun routeFor(intervals: List<RouteInterval>): RidgelineRoute {
+        cached?.let { if (it.intervals == intervals) return it.route }
+        val route = RidgelineRoute(intervals)
+        cached = Entry(intervals, route)
+        return route
+    }
+
+    @Synchronized
+    internal fun isCachedRoute(route: RidgelineRoute): Boolean = cached?.route === route
+
+    @Synchronized
+    internal fun clearForTest() {
+        cached = null
+        RidgelineRenderSlotStore.clear()
+    }
+}
+
 private class SteepnessPaintSlot {
     private var routeKey: RidgelineRoute? = null
     private var camLoBits = 0L

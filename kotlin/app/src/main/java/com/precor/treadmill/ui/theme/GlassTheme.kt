@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.currentCompositeKeyHash
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -19,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.precor.treadmill.ui.theme.readability.IntegralRgb
 import com.precor.treadmill.ui.theme.readability.Rgb
 import com.precor.treadmill.ui.theme.readability.Theme as ReadTheme
 import com.precor.treadmill.ui.theme.readability.ensureLegible
@@ -34,7 +36,7 @@ import com.precor.treadmill.ui.theme.readability.NormRect
 import com.precor.treadmill.ui.theme.readability.Role
 import com.precor.treadmill.ui.theme.readability.composite
 import com.precor.treadmill.ui.theme.readability.cropMapRect
-import com.precor.treadmill.ui.theme.readability.sampleRegionPixels
+import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -143,23 +145,60 @@ val LocalOverlayBackground = compositionLocalOf { Color(0xFF101010) }
 private fun Color.toReadRgb() = Rgb(red.toDouble() * 255, green.toDouble() * 255, blue.toDouble() * 255)
 private fun Rgb.toComposeColor() = Color(r.toInt().coerceIn(0, 255), g.toInt().coerceIn(0, 255), b.toInt().coerceIn(0, 255))
 
+private data class LegibleColorKey(val fgValue: ULong, val bgValue: ULong, val targetLcBits: Long)
+
+private object LegibleColorCache {
+    private const val MAX_ENTRIES = 256
+    private val map = object : LinkedHashMap<LegibleColorKey, Color>(MAX_ENTRIES + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LegibleColorKey, Color>?): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    @Synchronized
+    fun getOrPut(fg: Color, bg: Color, targetLc: Double, compute: () -> Color): Color {
+        val key = LegibleColorKey(fg.value, bg.value, targetLc.toRawBits())
+        return map[key] ?: compute().also { map[key] = it }
+    }
+}
+
 /** Return this color adjusted (hue/chroma preserved) to clear [targetLc] APCA against [bg]. */
 fun Color.legibleOn(bg: Color, targetLc: Double = 60.0): Color =
-    ensureLegible(toReadRgb(), bg.toReadRgb(), targetLc).toComposeColor()
+    LegibleColorCache.getOrPut(this, bg, targetLc) {
+        ensureLegible(toReadRgb(), bg.toReadRgb(), targetLc).toComposeColor()
+    }
 
 /**
  * Samples the *actual* background pixels behind a widget at its measured screen bounds
  * (after ContentScale.Crop), composited with the panel scrim. This is what overlay
  * colors are checked against, so legibility is measured against what's really rendered
  * behind each element — not one screen-wide estimate.
+ *
+ * Uses a 2D summed-area table ([IntegralRgb]) for O(1) exact region means and caches
+ * per-slot initial colors across navigation swaps to avoid 2-pass layout recompositions.
  */
-class PhotoSampler(
-    private val pixels: IntArray,
-    private val imgW: Int,
-    private val imgH: Int,
+class PhotoSampler internal constructor(
+    private val integral: IntegralRgb,
     private val containerW: Float,
     private val containerH: Float,
 ) {
+    constructor(
+        pixels: IntArray,
+        imgW: Int,
+        imgH: Int,
+        containerW: Float,
+        containerH: Float,
+    ) : this(IntegralRgb(pixels, imgW, imgH), containerW, containerH)
+
+    private val slotBgCache = ConcurrentHashMap<Int, Color>()
+
+    internal fun cachedSlotBg(slotKey: Int): Color? = slotBgCache[slotKey]
+
+    internal fun cacheSlotBg(slotKey: Int, color: Color) {
+        if (slotBgCache.size < 128 || slotBgCache.containsKey(slotKey)) {
+            slotBgCache[slotKey] = color
+        }
+    }
+
     /** The RAW (un-scrimmed) average photo color behind [coords], or null if not measurable yet. */
     fun bgAt(coords: LayoutCoordinates): Color? {
         if (!coords.isAttached || containerW <= 0f || containerH <= 0f) return null
@@ -171,8 +210,8 @@ class PhotoSampler(
             (r.width / containerW).toDouble(),
             (r.height / containerH).toDouble(),
         )
-        val mapped = cropMapRect(imgW, imgH, containerW, containerH, rect)
-        return sampleRegionPixels(pixels, imgW, imgH, mapped, "x", Role.BODY).avg.toComposeColor()
+        val mapped = cropMapRect(integral.width, integral.height, containerW, containerH, rect)
+        return integral.avgIn(mapped).toComposeColor()
     }
 }
 
@@ -203,14 +242,16 @@ fun LegibleGlassPanel(
 ) {
     val sampler = LocalPhotoSampler.current
     val base = LocalGlassParams.current
-    var rawBg by remember { mutableStateOf<Color?>(null) }
-    val scrimRgb = scrimColor.toReadRgb()
-    val ownAlpha: Float = run {
-        val b = rawBg ?: return@run base.panelOpacity.coerceAtMost(maxOpacity) // pre-measure fallback
+    val slotKey = currentCompositeKeyHash
+    var rawBg by remember(sampler, slotKey) { mutableStateOf(sampler?.cachedSlotBg(slotKey)) }
+    val ownAlpha: Float = remember(rawBg, accents, scrimColor, targetLc, surfaceLc, maxOpacity, base.panelOpacity) {
+        val b = rawBg ?: return@remember base.panelOpacity.coerceAtMost(maxOpacity) // pre-measure fallback
+        val scrimRgb = scrimColor.toReadRgb()
+        val bRgb = b.toReadRgb()
         val legibilityNeed = accents.maxOfOrNull { acc ->
-            legibleTreatment(acc.toReadRgb(), b.toReadRgb(), scrimRgb, targetLc).scrimAlpha
+            legibleTreatment(acc.toReadRgb(), bRgb, scrimRgb, targetLc).scrimAlpha
         } ?: 0.0
-        val affordanceNeed = surfaceScrimAlpha(b.toReadRgb(), scrimRgb, surfaceLc, maxOpacity.toDouble())
+        val affordanceNeed = surfaceScrimAlpha(bRgb, scrimRgb, surfaceLc, maxOpacity.toDouble())
         maxOf(legibilityNeed, affordanceNeed).toFloat().coerceIn(0f, maxOpacity)
     }
     // If inside an opacity group (e.g. a button row), all members share the MAX need so they
@@ -222,9 +263,16 @@ fun LegibleGlassPanel(
         onDispose { group?.release(key) }
     }
     val alpha = group?.maxAlpha() ?: ownAlpha
-    val effectiveBg = composite((rawBg ?: base.panelBg).toReadRgb(), scrimRgb, alpha.toDouble()).toComposeColor()
+    val effectiveBg = remember(rawBg, base.panelBg, scrimColor, alpha) {
+        composite((rawBg ?: base.panelBg).toReadRgb(), scrimColor.toReadRgb(), alpha.toDouble()).toComposeColor()
+    }
     var m = modifier
-        .onGloballyPositioned { c -> sampler?.bgAt(c)?.let { if (it != rawBg) rawBg = it } }
+        .onGloballyPositioned { c ->
+            sampler?.bgAt(c)?.let { sampled ->
+                sampler.cacheSlotBg(slotKey, sampled)
+                if (sampled != rawBg) rawBg = sampled
+            }
+        }
         .background(scrimColor.copy(alpha = alpha), shape)
         .border(1.dp, Color.White.copy(alpha = base.borderOpacity), shape)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && base.blur.value > 0f) m = m.blur(base.blur)
@@ -284,7 +332,8 @@ fun LegibleText(
         return
     }
     val bg = LocalOverlayBackground.current
-    Text(text = text, modifier = modifier, style = style.copy(color = color.legibleOn(bg, targetLc)))
+    val legibleColor = remember(color, bg, targetLc) { color.legibleOn(bg, targetLc) }
+    Text(text = text, modifier = modifier, style = style.copy(color = legibleColor))
 }
 
 /** The engine's photo-derived scrim tint as an opaque Compose color (alpha applied by the panel). */

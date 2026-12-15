@@ -2,9 +2,9 @@ package com.precor.treadmill.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -31,7 +31,9 @@ import com.precor.treadmill.ui.theme.LegibleText
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.fmtDur
 import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 @Composable
@@ -46,13 +48,18 @@ fun HistoryList(
     val colors = LocalPrecorColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var history by remember { mutableStateOf<List<HistoryEntry>>(emptyList()) }
+    var history by remember { mutableStateOf(ProgramBrowserCache.get("default").history) }
 
     LaunchedEffect(refreshKey) {
-        runCatching { history = api.getHistory() }.onFailure { e ->
-            android.util.Log.e("HistoryList", "Failed to load history", e)
-            Toast.makeText(context, "Failed to load history", Toast.LENGTH_SHORT).show()
-        }
+        runCatching { withContext(Dispatchers.IO) { api.getHistory() } }
+            .onSuccess { fresh ->
+                if (fresh != history) history = fresh
+                ProgramBrowserCache.updateHistory("default", fresh)
+            }
+            .onFailure { e ->
+                android.util.Log.e("HistoryList", "Failed to load history", e)
+                Toast.makeText(context, "Failed to load history", Toast.LENGTH_SHORT).show()
+            }
     }
 
     val timelineState: com.precor.treadmill.data.remote.ActiveRunTimelineState = org.koin.compose.koinInject()
@@ -134,22 +141,18 @@ fun HistoryList(
                     style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp),
                 )
             }
-            Row(
-                modifier = Modifier
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                history.forEach { entry ->
-                    key(entry.id) {
-                        HistoryCard(
-                            entry = entry,
-                            variant = "compact",
-                            onLoad = handleLoad,
-                            onResume = handleResume,
-                            onToggleSave = handleToggleSave,
-                        )
-                    }
+                items(items = history, key = { it.id }) { entry ->
+                    HistoryCard(
+                        entry = entry,
+                        variant = "compact",
+                        onLoad = handleLoad,
+                        onResume = handleResume,
+                        onToggleSave = handleToggleSave,
+                    )
                 }
             }
         }
@@ -157,12 +160,13 @@ fun HistoryList(
 }
 
 @Composable
-private fun HistoryCard(
+internal fun HistoryCard(
     entry: HistoryEntry,
     variant: String,
     onLoad: (String) -> Unit,
     onResume: (String) -> Unit = {},
     onToggleSave: (HistoryEntry) -> Unit = {},
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalPrecorColors.current
     val name = entry.program?.name?.ifBlank { "Workout" } ?: "Workout"
@@ -174,7 +178,7 @@ private fun HistoryCard(
 
     if (variant == "lobby") {
         Row(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxWidth()
                 .background(
                     color = colors.card,
@@ -238,7 +242,7 @@ private fun HistoryCard(
         }
     } else {
         Column(
-            modifier = Modifier
+            modifier = modifier
                 .width(140.dp)
                 .background(
                     color = colors.card,

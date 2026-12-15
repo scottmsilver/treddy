@@ -1,6 +1,7 @@
 package com.precor.treadmill.ui.screens.running
 
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.BitmapFactory
 import android.graphics.Paint
 import android.graphics.Rect
@@ -23,7 +24,9 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.layout
@@ -55,6 +58,7 @@ import com.precor.treadmill.ui.theme.TimerFontFamily
 import com.precor.treadmill.ui.theme.composeTextColor
 import com.precor.treadmill.ui.theme.composeTintColor
 import com.precor.treadmill.ui.theme.readability.AdvicePrior
+import com.precor.treadmill.ui.theme.readability.IntegralRgb
 import com.precor.treadmill.ui.theme.readability.NormRect
 import com.precor.treadmill.ui.theme.readability.Role
 import com.precor.treadmill.ui.theme.readability.Theme as ReadTheme
@@ -78,6 +82,7 @@ import com.precor.treadmill.ui.util.haptic
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import com.precor.treadmill.ui.viewmodel.VoiceState
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 /** Symmetric edge padding for top (via timer trim) and bottom (via Column padding) */
 private val EdgePad = 16.dp
@@ -114,7 +119,7 @@ private fun timerGlyphBounds(fontSize: TextUnit): Pair<Int, Int> {
  * text block needs to clear its APCA target, and a bridging [GlassParams] so the
  * child panels that still read [LocalGlassParams] stay visually coherent.
  */
-private data class RunReadability(
+internal data class RunReadability(
     val theme: ReadTheme,
     val scrims: Map<String, Double>,
     val glass: GlassParams,
@@ -129,34 +134,95 @@ private data class RunReadability(
 )
 
 /**
- * Sample the local background under each text block of the running layout, pick one
- * coherent Theme via the readability engine, and compute the per-region scrim alphas.
- * Runs once (remembered) — no Gemini call; a neutral [AdvicePrior] still yields a
- * legible-by-construction result via APCA.
+ * Process-scoped cache for the single active running-screen background photo:
+ * holds the decoded display [ImageBitmap], downsampled pixel buffer + 2D [IntegralRgb]
+ * summed-area table, and size-keyed [RunReadability] (whose [PhotoSampler] retains per-slot
+ * sampled colors across `Run <-> Home` navigation swaps). Replacing [bgRes] evicts the
+ * previous photo so memory stays bounded to one background at a time.
  */
-@Composable
-private fun rememberRunReadability(bgRes: Int): RunReadability {
-    val context = LocalContext.current
-    // The background is drawn full-screen with ContentScale.Crop, so sample the
-    // pixels the user actually sees by mapping each block through the same crop.
-    val config = LocalConfiguration.current
-    val density = LocalDensity.current
-    val containerW = with(density) { config.screenWidthDp.dp.toPx() }
-    val containerH = with(density) { config.screenHeightDp.dp.toPx() }
-    return remember(containerW, containerH, bgRes) {
-        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-        val bmp = BitmapFactory.decodeResource(context.resources, bgRes, opts)
-        if (bmp == null) {
-            // decodeResource can return null — fall back to the engine's neutral theme.
-            val neutral = chooseTheme(emptyList(), AdvicePrior()).theme
-            return@remember RunReadability(neutral, emptyMap(), GlassParams.Default, null, Color(0xFFE8E4DF), 0.0, Color(0xFF6BC89B))
+internal object RunBackgroundCache {
+    private class Entry(
+        val bgRes: Int,
+        val displayBitmap: ImageBitmap?,
+        val sampledPixels: IntArray?,
+        val pxW: Int,
+        val pxH: Int,
+        val integral: IntegralRgb?,
+        val readabilityBySize: MutableMap<Pair<Int, Int>, RunReadability> = HashMap(4),
+    )
+
+    @Volatile
+    private var current: Entry? = null
+
+    fun prewarm(resources: Resources, bgRes: Int) {
+        if (current?.bgRes == bgRes) return
+        ensureEntry(resources, bgRes)
+    }
+
+    fun displayBitmap(resources: Resources, bgRes: Int): ImageBitmap? =
+        ensureEntry(resources, bgRes).displayBitmap
+
+    fun readability(
+        resources: Resources,
+        bgRes: Int,
+        containerW: Float,
+        containerH: Float,
+    ): RunReadability {
+        val entry = ensureEntry(resources, bgRes)
+        val sizeKey = containerW.roundToInt() to containerH.roundToInt()
+        synchronized(this) {
+            entry.readabilityBySize[sizeKey]?.let { return it }
         }
-        // Pull the pixels once; reused for block sampling AND the per-element PhotoSampler.
-        val pxW = bmp.width
-        val pxH = bmp.height
-        val px = IntArray(pxW * pxH)
-        bmp.getPixels(px, 0, pxW, 0, 0, pxW, pxH)
-        bmp.recycle()
+        val computed = computeRunReadability(entry, containerW, containerH)
+        synchronized(this) {
+            if (entry.readabilityBySize.size >= 4) {
+                entry.readabilityBySize.clear()
+            }
+            entry.readabilityBySize[sizeKey] = computed
+        }
+        return computed
+    }
+
+    private fun ensureEntry(resources: Resources, bgRes: Int): Entry {
+        current?.let { if (it.bgRes == bgRes) return it }
+        val displayBmp = BitmapFactory.decodeResource(resources, bgRes)?.asImageBitmap()
+        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+        val sampledBmp = BitmapFactory.decodeResource(resources, bgRes, opts)
+        val pxW: Int
+        val pxH: Int
+        val px: IntArray?
+        val integral: IntegralRgb?
+        if (sampledBmp != null) {
+            pxW = sampledBmp.width
+            pxH = sampledBmp.height
+            px = IntArray(pxW * pxH)
+            sampledBmp.getPixels(px, 0, pxW, 0, 0, pxW, pxH)
+            sampledBmp.recycle()
+            integral = IntegralRgb(px, pxW, pxH)
+        } else {
+            pxW = 0; pxH = 0; px = null; integral = null
+        }
+        synchronized(this) {
+            current?.let { if (it.bgRes == bgRes) return it }
+            val created = Entry(bgRes, displayBmp, px, pxW, pxH, integral)
+            current = created
+            return created
+        }
+    }
+
+    private fun computeRunReadability(
+        entry: Entry,
+        containerW: Float,
+        containerH: Float,
+    ): RunReadability {
+        val px = entry.sampledPixels
+        val integral = entry.integral
+        if (px == null || integral == null) {
+            val neutral = chooseTheme(emptyList(), AdvicePrior()).theme
+            return RunReadability(neutral, emptyMap(), GlassParams.Default, null, Color(0xFFE8E4DF), 0.0, Color(0xFF6BC89B))
+        }
+        val pxW = entry.pxW
+        val pxH = entry.pxH
         val blocks = listOf(
             Triple("timer", Role.HERO, NormRect(0.30, 0.06, 0.40, 0.18)),
             Triple("speed", Role.BODY, NormRect(0.08, 0.30, 0.26, 0.12)),
@@ -169,17 +235,8 @@ private fun rememberRunReadability(bgRes: Int): RunReadability {
         }
         val choice = chooseTheme(regions, AdvicePrior())
         val perRegion = regions.associate { it.id to fitRegion(choice.theme, it).scrimAlpha }
-        // Bridge to GlassParams for child panels (MetricsRow / HUD / controls / bottom bar)
-        // that still read LocalGlassParams: drive their tint opacity from the metrics scrim
-        // so they darken in step with the engine decision; keep the photo-derived blur.
-        // Engine base opacity (a floor). Each panel raises it further for ITS OWN accents
-        // over ITS OWN measured background via LegibleGlassPanel — a uniform per-panel scrim
-        // (consistent in x/y within each panel), so darkening is tailored to where each
-        // panel actually sits on the photo.
         val metricsScrim = perRegion["speed"] ?: choice.theme.baseScrimAlpha
         val panelOpacity = metricsScrim.toFloat().coerceIn(0.30f, 0.62f)
-        // The effective color behind panel text = the engine tint composited over the
-        // metrics-region photo at the panel opacity. Accent text is checked against this.
         val speedAvg = regions.first { it.id == "speed" }.avg
         val panelBgRgb = composite(speedAvg, choice.theme.tint, panelOpacity.toDouble())
         val panelBg = Color(
@@ -194,10 +251,7 @@ private fun rememberRunReadability(bgRes: Int): RunReadability {
             textColor = choice.theme.composeTextColor(),
             panelBg = panelBg,
         )
-        // Per-element sampler: each overlay widget measures the actual pixels behind it.
-        val sampler = PhotoSampler(px, pxW, pxH, containerW, containerH)
-        // Free-floating text (timer/encouragement/hint) over the raw photo: solve its own
-        // polarity + scrim against the timer region (the brightest hero spot).
+        val sampler = PhotoSampler(integral, containerW, containerH)
         val (freeRgb, freeScrim) = solveFreeText(
             regions.first { it.id == "timer" }.avg, choice.theme.tint, 75.0,
         )
@@ -212,7 +266,25 @@ private fun rememberRunReadability(bgRes: Int): RunReadability {
             encRgb.g.toInt().coerceIn(0, 255),
             encRgb.b.toInt().coerceIn(0, 255),
         )
-        RunReadability(choice.theme, perRegion, glass, sampler, freeColor, freeScrim, encouragementColor)
+        return RunReadability(choice.theme, perRegion, glass, sampler, freeColor, freeScrim, encouragementColor)
+    }
+}
+
+/**
+ * Sample the local background under each text block of the running layout, pick one
+ * coherent Theme via the readability engine, and compute the per-region scrim alphas.
+ * Cached across navigation swaps in [RunBackgroundCache] — no Gemini call; a neutral
+ * [AdvicePrior] still yields a legible-by-construction result via APCA.
+ */
+@Composable
+private fun rememberRunReadability(bgRes: Int): RunReadability {
+    val context = LocalContext.current
+    val config = LocalConfiguration.current
+    val density = LocalDensity.current
+    val containerW = with(density) { config.screenWidthDp.dp.toPx() }
+    val containerH = with(density) { config.screenHeightDp.dp.toPx() }
+    return remember(containerW, containerH, bgRes) {
+        RunBackgroundCache.readability(context.resources, bgRes, containerW, containerH)
     }
 }
 
@@ -222,6 +294,7 @@ fun RunningScreen(
     onVoiceToggle: (String?) -> Unit,
     voiceState: VoiceState = VoiceState.IDLE,
     onExitToHome: () -> Unit = {},
+    isVisible: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val sess by viewModel.derivedSession.collectAsState()
@@ -271,6 +344,7 @@ fun RunningScreen(
             viewModel = viewModel,
             onVoiceToggle = onVoiceToggle,
             voiceState = voiceState,
+            isVisible = isVisible,
             timerVisible = timerVisible,
             isManual = isManual,
             durationEditOpen = durationEditOpen,
@@ -303,13 +377,23 @@ fun RunningScreen(
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        // Background image (full-bleed; per-region scrim handles legibility)
-        Image(
-            painter = painterResource(bgRes),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        // Background image (full-bleed; cached in RunBackgroundCache to avoid UI-thread JPEG decode on swap)
+        val bgBitmap = remember(bgRes) { RunBackgroundCache.displayBitmap(context.resources, bgRes) }
+        if (bgBitmap != null) {
+            Image(
+                bitmap = bgBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Image(
+                painter = painterResource(bgRes),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         CompositionLocalProvider(
             LocalGlassParams provides readability.glass,
@@ -463,7 +547,7 @@ fun RunningScreen(
             }
         }
 
-        MetricsRow(viewModel = viewModel)
+        MetricsRow(viewModel = viewModel, isVisible = isVisible)
 
         // ROW 2: HUD / Complete / Idle (fills remaining space)
         Box(
@@ -538,6 +622,7 @@ private fun RunningScreenLandscape(
     onVoiceToggle: (String?) -> Unit,
     voiceState: VoiceState,
     onExitToHome: () -> Unit,
+    isVisible: Boolean,
     timerVisible: MutableTransitionState<Boolean>,
     isManual: Boolean,
     durationEditOpen: Boolean,
@@ -562,13 +647,23 @@ private fun RunningScreenLandscape(
         val theme = readability.theme
         val timerScrimColor = theme.composeTintColor().copy(alpha = readability.freeScrimAlpha.toFloat())
 
-        // Background image (full-bleed; per-region scrim handles legibility)
-        Image(
-            painter = painterResource(bgRes),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        // Background image (full-bleed; cached in RunBackgroundCache to avoid UI-thread JPEG decode on swap)
+        val bgBitmap = remember(bgRes) { RunBackgroundCache.displayBitmap(context.resources, bgRes) }
+        if (bgBitmap != null) {
+            Image(
+                bitmap = bgBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Image(
+                painter = painterResource(bgRes),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         // Proportional scaling (reference: ~740dp tablet landscape)
         val h = maxHeight.value
@@ -603,6 +698,7 @@ private fun RunningScreenLandscape(
                 onExitToHome = onExitToHome,
                 onVoiceToggle = { onVoiceToggle(null) },
                 voiceState = voiceState,
+                isVisible = isVisible,
                 modifier = Modifier.fillMaxSize(),
             )
         }

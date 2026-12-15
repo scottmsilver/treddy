@@ -9,6 +9,8 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -16,8 +18,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.core.content.ContextCompat
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -226,6 +230,16 @@ fun AppNavigation(
     val url = serverUrl ?: return
     if (voiceInputPreference == null) return
 
+    // Prewarm the active running-screen background photo + integral sampler off the UI thread
+    // while on Lobby/Profiles so the first Home -> Run swap incurs zero JPEG decode jank.
+    val bgKey by serverPreferences.backgroundImage.collectAsState(initial = "ridge")
+    LaunchedEffect(bgKey) {
+        val bgRes = com.precor.treadmill.ui.theme.Backgrounds.resFor(bgKey)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.precor.treadmill.ui.screens.running.RunBackgroundCache.prewarm(context.resources, bgRes)
+        }
+    }
+
     // On app restart, check if server already has an active profile — skip picker if so
     var checkedActiveProfile by remember { mutableStateOf(false) }
     LaunchedEffect(url) {
@@ -367,10 +381,41 @@ fun AppNavigation(
         )
     }
 
+    // Keep Lobby and Running warm once visited so swapping Home <-> Run never tears down
+    // and cold-recreates either Compose tree or resizes the outgoing screen by 56 dp.
+    var lobbyVisited by remember { mutableStateOf(false) }
+    var runningVisited by remember { mutableStateOf(false) }
+    if (currentRoute == Routes.LOBBY) lobbyVisited = true
+    if (currentRoute == Routes.RUNNING) runningVisited = true
+
+    val persistentLobby = @Composable {
+                LobbyScreen(
+                    onNavigateToRun = {
+                        navigateTo(Routes.RUNNING)
+                    },
+                    viewModel = viewModel,
+                    isVisible = currentRoute == Routes.LOBBY,
+                )
+    }
+
+    val persistentRunning = @Composable {
+                RunningScreen(
+                    viewModel = viewModel,
+                    onVoiceToggle = handleVoiceToggle,
+                    voiceState = voiceStateEnum,
+                    onExitToHome = { navigateTo(Routes.LOBBY) },
+                    isVisible = currentRoute == Routes.RUNNING,
+                )
+    }
+
     val navHostContent = @Composable {
         NavHost(
             navController = navController,
             startDestination = startDestination,
+            enterTransition = { EnterTransition.None },
+            exitTransition = { ExitTransition.None },
+            popEnterTransition = { EnterTransition.None },
+            popExitTransition = { ExitTransition.None },
         ) {
             composable(Routes.SETUP) {
                 SetupScreen(
@@ -392,20 +437,10 @@ fun AppNavigation(
                 )
             }
             composable(Routes.LOBBY) {
-                LobbyScreen(
-                    onNavigateToRun = {
-                        navigateTo(Routes.RUNNING)
-                    },
-                    viewModel = viewModel,
-                )
+                // Rendered by persistent KeepAliveLayer to keep Home warm across swaps.
             }
             composable(Routes.RUNNING) {
-                RunningScreen(
-                    viewModel = viewModel,
-                    onVoiceToggle = handleVoiceToggle,
-                    voiceState = voiceStateEnum,
-                    onExitToHome = { navigateTo(Routes.LOBBY) },
-                )
+                // Rendered by persistent KeepAliveLayer to keep Run warm across swaps.
             }
             composable(Routes.DEBUG) {
                 DebugScreen(viewModel = viewModel)
@@ -425,10 +460,46 @@ fun AppNavigation(
                 if (showChrome) {
                     DisconnectBanner(connected = wsConnected)
                 }
-                Row(modifier = Modifier.weight(1f)) {
-                    if (showChrome && !hideRail) navRail()
-                    Box(modifier = Modifier.weight(1f)) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (!showChrome) {
                         navHostContent()
+                    } else {
+                        val fullBleedRun = com.precor.treadmill.ui.screens.running.SEE_THROUGH_MAP
+                        KeepAliveLayer(
+                            visible = !(fullBleedRun && currentRoute == Routes.RUNNING),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                navRail()
+                                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    navHostContent()
+                                    if (lobbyVisited) {
+                                        KeepAliveLayer(
+                                            visible = currentRoute == Routes.LOBBY,
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) {
+                                            persistentLobby()
+                                        }
+                                    }
+                                    if (!fullBleedRun && runningVisited) {
+                                        KeepAliveLayer(
+                                            visible = currentRoute == Routes.RUNNING,
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) {
+                                            persistentRunning()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (fullBleedRun && runningVisited) {
+                            KeepAliveLayer(
+                                visible = currentRoute == Routes.RUNNING,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                persistentRunning()
+                            }
+                        }
                     }
                 }
             }
@@ -437,8 +508,26 @@ fun AppNavigation(
                 if (showChrome) {
                     DisconnectBanner(connected = wsConnected)
                 }
-                Box(modifier = Modifier.weight(1f)) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     navHostContent()
+                    if (showChrome) {
+                        if (lobbyVisited) {
+                            KeepAliveLayer(
+                                visible = currentRoute == Routes.LOBBY,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                persistentLobby()
+                            }
+                        }
+                        if (runningVisited) {
+                            KeepAliveLayer(
+                                visible = currentRoute == Routes.RUNNING,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                persistentRunning()
+                            }
+                        }
+                    }
                 }
                 if (showChrome) navRail()
             }
@@ -491,5 +580,31 @@ fun AppNavigation(
             onToast = showToast,
             onSend = viewModel::sendChat,
         )
+    }
+}
+
+/**
+ * Keeps [content] composed in memory when [visible] is false while unplacing its LayoutNodes
+ * (`isPlaced = false`): zero draw calls, zero pointer hit-testing, zero accessibility semantics,
+ * and skipped background re-measures, while preserving all remembered state and caches across swaps.
+ */
+@Composable
+private fun KeepAliveLayer(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(
+        content = content,
+        modifier = if (visible) modifier else Modifier.clearAndSetSemantics {},
+    ) { measurables, constraints ->
+        if (!visible) {
+            layout(0, 0) {}
+        } else {
+            val placeables = measurables.map { it.measure(constraints) }
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                placeables.forEach { it.placeRelative(0, 0) }
+            }
+        }
     }
 }

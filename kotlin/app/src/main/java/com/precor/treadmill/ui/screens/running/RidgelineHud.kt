@@ -147,6 +147,7 @@ fun RidgelineHud(
     // Permission-safe voice toggle lifted from AppNavigation (see BottomBar's mic button).
     onVoiceToggle: (() -> Unit)? = null,
     voiceState: VoiceState = VoiceState.IDLE,
+    isVisible: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val status by viewModel.status.collectAsState()
@@ -169,7 +170,7 @@ fun RidgelineHud(
     // and the dot advances steadily regardless of belt speed.
     val intervals = pgm.program?.intervals ?: emptyList()
     val route = remember(intervals) {
-        RidgelineRoute(
+        RidgelineSessionCache.routeFor(
             intervals.map { iv ->
                 RouteInterval(
                     grade = iv.incline,
@@ -184,8 +185,8 @@ fun RidgelineHud(
     val serverMd = if (pgm.completed) route.total
         else route.posAtProgram(pgm.currentInterval, pgm.intervalElapsed)
 
-    // The program advances the marker only while it is actually running (and not paused).
-    val advancing = pgm.running && !pgm.paused
+    // The program advances the marker only while it is visible, running, and not paused.
+    val advancing = isVisible && pgm.running && !pgm.paused
     // Live belt speed (mph) — still shown in the metrics pill's power estimate.
     val curSpdMph = status.emuSpeed / 10.0
 

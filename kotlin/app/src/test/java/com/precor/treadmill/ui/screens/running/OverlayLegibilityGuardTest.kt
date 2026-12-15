@@ -21,6 +21,7 @@ class OverlayLegibilityGuardTest {
     private val dirs = listOf(
         File("src/main/java/com/precor/treadmill/ui/screens/running"),
         File("src/main/java/com/precor/treadmill/ui/screens/lobby"),
+        File("src/main/java/com/precor/treadmill/ui/screens/profiles"),
     )
     private fun photoFiles() = dirs.flatMap { d -> d.listFiles { f -> f.extension == "kt" }!!.toList() }.sortedBy { it.path }
 
@@ -39,6 +40,7 @@ class OverlayLegibilityGuardTest {
         val names = photoFiles().map { it.name }
         assertTrue("guard must scan the run screen", "RunningScreen.kt" in names)
         assertTrue("guard must scan the lobby", "LobbyScreen.kt" in names)
+        assertTrue("guard must scan the profile picker", "ProfilePickerScreen.kt" in names)
     }
 
     @Test

@@ -262,6 +262,9 @@ run without creating a profile; guest data can be converted into a real profile 
 Profile switching is blocked mid-session. The Android app opens on a profile picker, so the
 `/api/profiles*` and `/api/profile/*` endpoints are required for the app to get past its
 first screen.
+A paused or finished run screen left untouched for 5 minutes returns the app to the picker
+(`ui/navigation/IdleReturn.kt`; never while the belt moves). It ends nothing: tapping the
+active profile carries on with the paused workout, and anyone else is asked before it ends.
 
 ### Auto Proxy/Emulate Mode
 

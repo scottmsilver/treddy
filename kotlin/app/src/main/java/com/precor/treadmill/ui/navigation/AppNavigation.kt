@@ -458,10 +458,33 @@ fun AppNavigation(
 
     val showChrome = currentRoute != Routes.SETUP && currentRoute != Routes.PROFILES
 
+    // A paused or finished run left alone for five minutes hands the treadmill back to the
+    // profile picker for whoever walks up next. Nothing is ended here: the owner can pick
+    // themselves and carry on; anyone else is asked before the paused workout ends.
+    val activityClock = rememberActivityClock()
+    val beltMoving = (treadmillStatus.emulate && treadmillStatus.emuSpeed > 0) || (treadmillStatus.speed ?: 0.0) > 0.0
+    IdleReturnEffect(
+        eligible = idleReturnEligible(
+            route = currentRoute,
+            beltMoving = beltMoving,
+            programRunning = programState.running,
+            programPaused = programState.paused,
+            voiceActive = voiceStateEnum != VoiceState.IDLE,
+            sheetOpen = showSettings || showChat,
+        ),
+        clock = activityClock,
+    ) {
+        navController.navigate(Routes.PROFILES) {
+            popUpTo(navController.graph.id) { inclusive = true }
+            launchSingleTop = true
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.bg),
+            .background(colors.bg)
+            .recordActivity(activityClock),
     ) {
         if (isLandscape) {
             Column(modifier = Modifier.fillMaxSize()) {

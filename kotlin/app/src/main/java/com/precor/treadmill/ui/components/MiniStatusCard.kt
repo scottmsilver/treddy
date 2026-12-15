@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -96,8 +97,7 @@ fun MiniStatusCard(
 
     val isPaused = program.running && program.paused
     val physicalBeltMoving = !status.emulate && (status.speed ?: 0.0) > 0.0
-    // With the run screen's own Stop/Resume row underneath, the card's button only navigates.
-    val canResume = isPaused && !physicalBeltMoving && controls == null
+    val canResume = isPaused && !physicalBeltMoving
     val accentColor = if (isPaused) colors.yellow else colors.green
     val cardShape = RoundedCornerShape(16.dp)
     val liveIncline = if (status.emulate) status.emuIncline.toDouble() else (status.incline ?: 0.0)
@@ -279,10 +279,6 @@ fun MiniStatusCard(
             }
         }
 
-        if (controls != null) {
-            Spacer(Modifier.height(12.dp))
-            controls()
-        }
     }
     }
 }
@@ -309,12 +305,14 @@ private fun LiveStrip(
     val shape = RoundedCornerShape(16.dp)
     val intervals = program.program?.intervals.orEmpty()
     val progress = if (program.totalDuration > 0.0) (program.totalElapsed / program.totalDuration).toFloat() else null
+    val narrow = LocalConfiguration.current.screenWidthDp < 600
 
     LegibleGlassPanel(
         accents = listOf(colors.text, accentColor),
         modifier = modifier.fillMaxWidth(),
         shape = shape,
     ) {
+        Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -326,7 +324,7 @@ private fun LiveStrip(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (program.running && intervals.isNotEmpty()) {
+            if (!narrow && program.running && intervals.isNotEmpty()) {
                 WorkoutSpine(intervals = intervals, progress = progress, modifier = Modifier.size(width = 112.dp, height = 36.dp))
                 Spacer(Modifier.width(16.dp))
             }
@@ -349,7 +347,7 @@ private fun LiveStrip(
                 }
                 LegibleText(
                     text = if (program.running && program.intervalCount > 1) {
-                        "${program.currentInterval + 1} of ${program.intervalCount} \u00B7 $subtitle"
+                        "${program.currentInterval.coerceIn(0, program.intervalCount - 1) + 1} of ${program.intervalCount} \u00B7 $subtitle"
                     } else {
                         subtitle
                     },
@@ -371,8 +369,15 @@ private fun LiveStrip(
                     style = TextStyle(fontSize = 13.sp, fontFeatureSettings = "tnum"),
                 )
             }
-            Spacer(Modifier.width(16.dp))
-            Box(Modifier.width(280.dp)) { controls() }
+            if (!narrow) {
+                Spacer(Modifier.width(16.dp))
+                Box(Modifier.width(280.dp)) { controls() }
+            }
+        }
+        // On a phone the buttons can't share the row with the summary; they sit under it.
+        if (narrow) {
+            Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { controls() }
+        }
         }
     }
 }

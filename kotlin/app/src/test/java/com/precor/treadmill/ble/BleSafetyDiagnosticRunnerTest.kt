@@ -380,7 +380,13 @@ class BleSafetyDiagnosticRunnerTest {
 
             assertEquals(SafetySuiteStatus.FAILED, result.status)
             assertEquals(SafetySuiteKind.BELT, result.suiteKind)
-            assertTrue("Must perform zero GATT writes when refused", port.writes.isEmpty())
+            // The engine sends its own heartbeat as soon as the port is up, on another thread, so
+            // it can land at any moment; only the runner's writes count (precor-9_3x-0v0p).
+            val runnerWrites = port.writes.filterNot { (charId, payload) ->
+                charId == TreddyBleProtocol.CHAR_ID_CMD_CONTROL &&
+                    payload.getOrNull(1)?.toInt() == TreddyBleProtocol.ControlOp.HEARTBEAT.code
+            }
+            assertTrue("Must perform zero GATT writes when refused, got ${runnerWrites.size}", runnerWrites.isEmpty())
             assertEquals(0, port.emuSpeedTenths)
         } finally {
             scope.cancel()

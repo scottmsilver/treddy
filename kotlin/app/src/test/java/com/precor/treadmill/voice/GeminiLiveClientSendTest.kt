@@ -1062,12 +1062,14 @@ class GeminiLiveClientSendTest {
         assertTrue("Setup must merge client-side get_status even when serverTools omits it: $setup", "\"name\":\"get_status\"" in setup)
         assertTrue("Setup prompt must include close_mic guidance when serverPrompt omits it", "close_mic" in setup)
         assertTrue("Setup prompt must include get_status guidance when serverPrompt omits it", "get_status" in setup)
+        assertTrue("Setup prompt must include strict English-only lock even when serverPrompt omits it", "ALWAYS speak and respond strictly in English" in setup)
 
         // Verify Android's built-in TOOL_DECLARATIONS & VOICE_SYSTEM_PROMPT
         val startWorkoutDecl = TOOL_DECLARATIONS.firstOrNull { it.name == "start_workout" }
         assertTrue("start_workout must be declared with optional description", startWorkoutDecl != null && startWorkoutDecl.parameters.required == null)
         assertTrue("generate_workout must be declared", TOOL_DECLARATIONS.any { it.name == "generate_workout" })
         assertTrue("get_status must be declared", TOOL_DECLARATIONS.any { it.name == "get_status" })
+        assertTrue("VOICE_SYSTEM_PROMPT must lock responses strictly to English", "ALWAYS speak and respond strictly in English" in VOICE_SYSTEM_PROMPT)
         assertTrue("VOICE_SYSTEM_PROMPT must instruct direct start_workout without confirmation", "WITHOUT asking for confirmation" in VOICE_SYSTEM_PROMPT)
         assertTrue("VOICE_SYSTEM_PROMPT must include ACSM calorie math guidance", "ACSM" in VOICE_SYSTEM_PROMPT && "170 lb" in VOICE_SYSTEM_PROMPT)
     }

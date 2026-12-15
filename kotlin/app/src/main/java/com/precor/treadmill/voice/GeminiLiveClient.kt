@@ -621,8 +621,13 @@ class GeminiLiveClient(
         } else {
             "$promptWithGetStatus\n- If incoming audio is just treadmill belt/footstep noise, unintelligible mumbling, distant TV/podcast dialogue, or side conversation between other people not addressed to you as a treadmill coach, stay completely silent and do not reply."
         }
+        val promptWithEnglishLock = if ("ALWAYS speak and respond strictly in English" in prompt) {
+            prompt
+        } else {
+            "$prompt\n- LANGUAGE RULE — CRITICAL: The user ALWAYS speaks English. Always interpret short, muffled, or noisy audio as English, and ALWAYS speak and respond strictly in English."
+        }
         val smartassText = serverSmartass ?: VOICE_SMARTASS_ADDENDUM
-        val basePrompt = if (smartass) prompt + smartassText else prompt
+        val basePrompt = if (smartass) promptWithEnglishLock + smartassText else promptWithEnglishLock
         val setupState = snapshotCurrentStateAndMarkSynced()
         val systemText = if (setupState.isNotEmpty()) {
             "$basePrompt\n\nCurrent treadmill state:\n$setupState"

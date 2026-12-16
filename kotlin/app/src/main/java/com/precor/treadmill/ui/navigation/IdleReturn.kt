@@ -11,13 +11,13 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.delay
 
-/** How long a paused or finished run screen sits untouched before the app returns to the profile picker. */
+/** How long Home or a paused or finished run sits untouched before the app returns to the profile picker. */
 const val IDLE_RETURN_MS = 5 * 60_000L
 
 /**
- * Whether the idle clock should run: on the run screen, with the belt stopped, and the workout
- * paused or over. Never while a program is running, the belt is moving (by app or console), or
- * someone is talking to the coach or has a sheet open.
+ * Whether the idle clock should run: on Home or the run screen, with the belt stopped, and no
+ * workout or a paused or finished one. Never while a program is running, the belt is moving (by
+ * app or console), or someone is talking to the coach or has a sheet open.
  */
 internal fun idleReturnEligible(
     route: String,
@@ -27,7 +27,7 @@ internal fun idleReturnEligible(
     voiceActive: Boolean,
     sheetOpen: Boolean,
 ): Boolean =
-    route == Routes.RUNNING &&
+    (route == Routes.LOBBY || route == Routes.RUNNING) &&
         !beltMoving &&
         !voiceActive &&
         !sheetOpen &&

@@ -479,10 +479,12 @@ fun AppNavigation(
 
     val showChrome = currentRoute != Routes.SETUP && currentRoute != Routes.PROFILES
 
-    // A paused or finished run left alone for five minutes hands the treadmill back to the
+    // Home or a paused or finished run left alone for five minutes hands the treadmill back to the
     // profile picker for whoever walks up next. Nothing is ended here: the owner can pick
     // themselves and carry on; anyone else is asked before the paused workout ends.
     val activityClock = rememberActivityClock()
+    // A system Back gesture changes screens without a touch reaching the app.
+    LaunchedEffect(currentRoute) { activityClock.touch() }
     val beltMoving = (treadmillStatus.emulate && treadmillStatus.emuSpeed > 0) || (treadmillStatus.speed ?: 0.0) > 0.0
     IdleReturnEffect(
         eligible = idleReturnEligible(

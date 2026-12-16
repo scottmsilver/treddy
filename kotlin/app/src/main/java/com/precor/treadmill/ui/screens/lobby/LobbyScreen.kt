@@ -73,9 +73,9 @@ private fun greeting(): String {
 
 /** Example requests that teach what Treddy can do; tapping one asks it out loud. */
 internal val VOICE_PROMPT_EXAMPLES = listOf(
-    "A 30-minute hill climb",
-    "Walk 3 miles, brisk",
-    "Repeat my last walk",
+    "a 30-minute hill climb",
+    "I'd like a 600-calorie walk",
+    "repeat my last walk",
 )
 
 /** What the big tile beside "Just walk" offers, most specific first. */
@@ -478,7 +478,7 @@ private fun TrySayingRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 LegibleFreeText(
-                    text = "Try saying",
+                    text = "Hey Treddy,",
                     style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold),
                     maxLines = 1,
                 )

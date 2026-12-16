@@ -29,9 +29,19 @@ class IdleReturnTest {
     }
 
     @Test
-    fun onlyTheRunScreenAndOnlyWhenNobodyIsUsingIt() {
-        assertFalse(eligible(route = Routes.LOBBY))
+    fun homeTimesOutToo() {
+        // Paused workout left on Home, and an empty Home with nothing loaded.
+        assertTrue(eligible(route = Routes.LOBBY, running = true, paused = true))
+        assertTrue(eligible(route = Routes.LOBBY, running = false, paused = false))
+        assertFalse(eligible(route = Routes.LOBBY, running = true, paused = false))
+        assertFalse(eligible(route = Routes.LOBBY, beltMoving = true))
+    }
+
+    @Test
+    fun onlyHomeAndRunAndOnlyWhenNobodyIsUsingIt() {
         assertFalse(eligible(route = Routes.PROFILES))
+        assertFalse(eligible(route = Routes.SETUP))
+        assertFalse(eligible(route = Routes.DEBUG))
         assertFalse(eligible(voice = true))
         assertFalse(eligible(sheet = true))
     }

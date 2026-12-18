@@ -67,6 +67,14 @@ class LocalTreadmillStore(
     private data class HistoryDoc(
         val history: List<HistoryEntry> = emptyList(),
         val runs: List<RunRecord> = emptyList(),
+        /** The history entry the workout on the board was started from. */
+        val activeHistoryId: String? = null,
+        /**
+         * How much of that entry comes before the board's program: non-zero after a resume,
+         * which loads only the rest. Kept while that program stays loaded, so starting it over
+         * or a repeated run report lands at the same place.
+         */
+        val activeWalkedSec: Double = 0.0,
     )
 
     @Serializable
@@ -265,9 +273,25 @@ class LocalTreadmillStore(
         val list = historyDoc.history.toMutableList()
         if (existingIdx >= 0) list.removeAt(existingIdx)
         list.add(0, entry)
-        historyDoc = historyDoc.copy(history = list.take(MAX_HISTORY))
+        historyDoc = historyDoc.copy(history = list.take(MAX_HISTORY), activeHistoryId = entry.id, activeWalkedSec = 0.0)
         writeAtomic(historyFile, historyDoc)
         enrichHistory(entry)
+    }
+
+    /**
+     * Notes that the workout now on the board was started from [historyId], with [walkedSec]
+     * of it already walked (a resume sends the board only the rest).
+     */
+    fun markHistoryActive(historyId: String, walkedSec: Double) = synchronized(lock) {
+        historyDoc = historyDoc.copy(activeHistoryId = historyId, activeWalkedSec = walkedSec.coerceAtLeast(0.0))
+        writeAtomic(historyFile, historyDoc)
+    }
+
+    /** The board's program no longer comes from history (Quick Start replaced it). */
+    fun clearHistoryActive() = synchronized(lock) {
+        if (historyDoc.activeHistoryId == null) return@synchronized
+        historyDoc = historyDoc.copy(activeHistoryId = null, activeWalkedSec = 0.0)
+        writeAtomic(historyFile, historyDoc)
     }
 
     /**
@@ -292,7 +316,27 @@ class LocalTreadmillStore(
         val nextRuns = if (isDup) historyDoc.runs else (listOf(runWithId) + historyDoc.runs).take(MAX_RUNS)
 
         var nextHistory = historyDoc.history.toMutableList()
-        if (program != null && program.intervals.isNotEmpty()) {
+        val activeIdx = startedEntryIndex(nextHistory, runWithId, program)
+        if (activeIdx >= 0) {
+            // The run belongs to the workout that was started, however the board's copy was
+            // reshaped on the way (a resume slice, a coach change): keep that workout and move
+            // its cursor by what this run walked.
+            val cur = nextHistory.removeAt(activeIdx)
+            val intervals = cur.program?.intervals.orEmpty()
+            val totalDur = intervals.sumOf { it.duration }
+            val cursor = (historyDoc.activeWalkedSec + lastElapsedSec).coerceIn(0.0, totalDur)
+            nextHistory.add(
+                0,
+                cur.copy(
+                    totalDuration = totalDur,
+                    completed = runWithId.programCompleted || (totalDur > 0 && cursor >= totalDur - 1.0),
+                    lastInterval = intervalIndexAt(intervals, cursor),
+                    lastElapsed = cursor,
+                    lastRun = runWithId,
+                    lastRunText = formatRunText(runWithId),
+                ),
+            )
+        } else if (program != null && program.intervals.isNotEmpty()) {
             val fp = programFingerprint(program)
             val idx = nextHistory.indexOfFirst { h ->
                 h.program != null && programFingerprint(h.program) == fp
@@ -333,8 +377,30 @@ class LocalTreadmillStore(
                 )
             }
         }
-        historyDoc = HistoryDoc(history = nextHistory.take(MAX_HISTORY), runs = nextRuns)
+        historyDoc = historyDoc.copy(history = nextHistory.take(MAX_HISTORY), runs = nextRuns)
         writeAtomic(historyFile, historyDoc)
+    }
+
+    /**
+     * Where the started workout sits in [history], or -1 when this run is not it: a manual run,
+     * or a program of another name (one loaded on the board by something other than this app).
+     */
+    private fun startedEntryIndex(history: List<HistoryEntry>, run: RunRecord, program: Program?): Int {
+        if (run.isManual) return -1
+        val id = historyDoc.activeHistoryId ?: return -1
+        val idx = history.indexOfFirst { it.id == id }
+        if (idx < 0) return -1
+        val name = program?.name ?: run.programName ?: return -1
+        return if (history[idx].program?.name == name) idx else -1
+    }
+
+    private fun intervalIndexAt(intervals: List<Interval>, elapsedSec: Double): Int {
+        var end = 0.0
+        intervals.forEachIndexed { i, iv ->
+            end += iv.duration
+            if (elapsedSec < end) return i
+        }
+        return (intervals.size - 1).coerceAtLeast(0)
     }
 
     /**
@@ -590,7 +656,7 @@ class LocalTreadmillStore(
             writeAtomic(workoutsFile, workoutsDoc)
         }
         if (hCount > 0 || rCount > 0) {
-            historyDoc = HistoryDoc(
+            historyDoc = historyDoc.copy(
                 history = historyList.take(MAX_HISTORY),
                 runs = runsList.take(MAX_RUNS),
             )

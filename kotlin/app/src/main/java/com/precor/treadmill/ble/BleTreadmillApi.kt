@@ -97,13 +97,15 @@ class BleTreadmillApi(
 
     override suspend fun quickStart(request: QuickStartRequest): GenericOkResponse {
         val user = store.getUser()
-        return engine.quickStart(
+        val started = engine.quickStart(
             speed = request.speed,
             incline = request.incline,
             durationMinutes = request.durationMinutes,
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
+        store.clearHistoryActive()
+        return started
     }
 
     override suspend fun adjustDuration(request: AdjustDurationRequest): ProgramMessage =
@@ -138,6 +140,7 @@ class BleTreadmillApi(
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
+        store.markHistoryActive(entry.id, walkedSec = 0.0)
         return LoadHistoryResponse(ok = true, program = prog)
     }
 
@@ -154,12 +157,14 @@ class BleTreadmillApi(
             )
             timelineState.notifyProgramModified(projected)
         }
-        return engine.pushAndCommitProgram(
+        val started = engine.pushAndCommitProgram(
             program = slice.remainingProgram,
             action = TreddyBleProtocol.ProgCommitAction.START,
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
+        store.markHistoryActive(slice.entry.id, walkedSec = slice.walkedPrefix.sumOf { it.duration })
+        return started
     }
 
     // --- Bucket B: Workouts (+ board sync) ---

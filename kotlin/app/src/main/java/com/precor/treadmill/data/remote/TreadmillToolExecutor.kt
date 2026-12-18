@@ -825,7 +825,6 @@ class TreadmillToolExecutor(
             }
             return ToolExecutionResult(msg, succeeded = false)
         }
-        timelineState?.clearBackup()
         val projected = timelineState?.project(boardState, clockMs()) ?: optimistic ?: boardState
         timelineState?.notifyProgramModified(projected)
         onProgramModified?.invoke(projected)

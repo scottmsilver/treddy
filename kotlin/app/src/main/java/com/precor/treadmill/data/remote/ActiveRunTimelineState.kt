@@ -23,15 +23,7 @@ data class ProgramSplitPoint(
 )
 
 /**
- * Restored schedule built when the user taps "Keep stages" on the 2B screen-override pill.
- */
-data class KeepStagesPlan(
-    val walkedPrefix: List<Interval>,
-    val futureProgram: Program,
-)
-
-/**
- * Thread-safe, per-run timeline splicer and 2B screen-override schedule backup.
+ * Thread-safe, per-run timeline splicer.
  *
  * When a running workout is modified or flattened mid-run, the tablet sends ONLY
  * the future intervals from "now" onward to `POST /api/program/start` (so Esp32Tap keeps the
@@ -45,7 +37,6 @@ class ActiveRunTimelineState {
         const val MIN_FUTURE_INTERVAL_SEC = 10
         const val MAX_PREFIX_INTERVALS = 32
         const val STALE_FRAME_GRACE_MS = 3_000L
-        const val DEFAULT_BANNER_TTL_MS = 10_000L
         private const val MAX_INTERVAL_NAME_LEN = 16
 
         fun holdIntervalName(speedMph: Double, inclinePct: Double): String {
@@ -116,13 +107,6 @@ class ActiveRunTimelineState {
         }
     }
 
-    private data class SavedScheduleBackup(
-        val programName: String,
-        val originalIntervals: List<Interval>,
-        val stageIndex: Int,
-        var expiresAtMs: Long,
-    )
-
     class SpliceSnapshot internal constructor(
         internal val prefixIntervals: List<Interval>,
         internal val prefixDurationSec: Double,
@@ -153,7 +137,6 @@ class ActiveRunTimelineState {
     private var boardConfirmed: Boolean = false
     private var installedAtMs: Long = 0L
     private var lastProjected: ProgramMessage? = null
-    private var savedBackup: SavedScheduleBackup? = null
 
     fun currentRevision(): Long = mutationRevision.get()
 
@@ -197,20 +180,6 @@ class ActiveRunTimelineState {
     fun clear() = synchronized(lock) {
         mutationRevision.incrementAndGet()
         clearLocked()
-    }
-
-    fun clearBackup() = synchronized(lock) {
-        savedBackup = null
-    }
-
-    fun hasActiveBackup(nowMs: Long): Boolean = synchronized(lock) {
-        val b = savedBackup ?: return@synchronized false
-        if (nowMs >= b.expiresAtMs) {
-            savedBackup = null
-            false
-        } else {
-            true
-        }
     }
 
     fun installSplice(
@@ -335,107 +304,6 @@ class ActiveRunTimelineState {
         raw
     }
 
-    /**
-     * Captures the pre-flatten upcoming stages for 2B screen overrides.
-     * Returns true when a "Keep stages" pill should be shown (either newly captured or refreshed
-     * within an active multi-tap override window).
-     */
-    fun captureBackupIfNeeded(
-        projected: ProgramMessage,
-        nowMs: Long,
-        bannerTtlMs: Long = DEFAULT_BANNER_TTL_MS,
-    ): Boolean = synchronized(lock) {
-        val prog = projected.program ?: return@synchronized false
-        if (!projected.running || projected.paused || prog.manual == true) return@synchronized false
-
-        val existing = savedBackup
-        if (existing != null && nowMs < existing.expiresAtMs) {
-            existing.expiresAtMs = nowMs + bannerTtlMs
-            return@synchronized true
-        }
-        savedBackup = null
-
-        val intervals = prog.intervals
-        if (intervals.isEmpty()) return@synchronized false
-        val curIdx = projected.currentInterval.coerceIn(0, intervals.lastIndex)
-        if (curIdx >= intervals.lastIndex) return@synchronized false
-
-        savedBackup = SavedScheduleBackup(
-            programName = prog.name,
-            originalIntervals = intervals,
-            stageIndex = curIdx,
-            expiresAtMs = nowMs + bannerTtlMs,
-        )
-        true
-    }
-
-    /**
-     * Restores the backed-up upcoming stages ahead of "now", subtracting any elapsed time
-     * across stage boundaries and keeping the user's new speed/incline only on the stage
-     * where the override occurred. Returns null if the backup has expired or no time remains.
-     */
-    fun consumeBackupForKeepStages(
-        currentProjected: ProgramMessage,
-        currentSpeedMph: Double,
-        currentInclinePct: Double,
-        nowMs: Long,
-    ): KeepStagesPlan? = synchronized(lock) {
-        val backup = savedBackup ?: return@synchronized null
-        savedBackup = null
-        if (nowMs >= backup.expiresAtMs) return@synchronized null
-
-        val split = splitAtNow(currentProjected)
-        val nowElapsed = split.prefixDurationSec
-
-        // Locate the actual original stage covering `nowElapsed` across `backup.originalIntervals`.
-        var cursor = 0.0
-        var locatedIdx = -1
-        var elapsedInStage = 0.0
-        for (i in backup.originalIntervals.indices) {
-            val dur = backup.originalIntervals[i].duration.coerceAtLeast(0.0)
-            if (nowElapsed < cursor + dur) {
-                locatedIdx = i
-                elapsedInStage = (nowElapsed - cursor).coerceAtLeast(0.0)
-                break
-            }
-            cursor += dur
-        }
-        if (locatedIdx < 0) return@synchronized null
-
-        val locatedIv = backup.originalIntervals[locatedIdx]
-        val remInLocated = (locatedIv.duration - elapsedInStage).roundToInt()
-        val subsequent = backup.originalIntervals.drop(locatedIdx + 1)
-            .filter { it.duration >= 1.0 }
-            .map { iv ->
-                iv.copy(
-                    duration = iv.duration.roundToInt().coerceAtLeast(MIN_FUTURE_INTERVAL_SEC).toDouble(),
-                )
-            }
-
-        val futureIntervals = mutableListOf<Interval>()
-        if (remInLocated >= 1) {
-            val keepOverrideOnThisStage = locatedIdx == backup.stageIndex
-            futureIntervals += locatedIv.copy(
-                name = locatedIv.name.ifBlank { holdIntervalName(currentSpeedMph, currentInclinePct) }
-                    .take(MAX_INTERVAL_NAME_LEN),
-                duration = remInLocated.coerceAtLeast(MIN_FUTURE_INTERVAL_SEC).toDouble(),
-                speed = if (keepOverrideOnThisStage) currentSpeedMph else locatedIv.speed,
-                incline = if (keepOverrideOnThisStage) currentInclinePct else locatedIv.incline,
-            )
-        }
-        futureIntervals += subsequent
-        if (futureIntervals.isEmpty()) return@synchronized null
-
-        KeepStagesPlan(
-            walkedPrefix = split.walkedPrefix,
-            futureProgram = Program(
-                name = backup.programName,
-                manual = false,
-                intervals = futureIntervals.take(MAX_BOARD_INTERVALS),
-            ),
-        )
-    }
-
     private fun clearLocked() {
         prefixIntervals = emptyList()
         prefixDurationSec = 0.0
@@ -448,7 +316,6 @@ class ActiveRunTimelineState {
         boardConfirmed = false
         installedAtMs = 0L
         lastProjected = null
-        savedBackup = null
     }
 }
 

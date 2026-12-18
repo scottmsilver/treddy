@@ -54,6 +54,7 @@ class BleTreadmillEngine(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val heartbeatIntervalMs: Long = DEFAULT_HEARTBEAT_MS,
     private val bulkTimeoutMs: Long = DEFAULT_BULK_TIMEOUT_MS,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     companion object {
         private const val TAG = "BleTreadmillEngine"
@@ -689,6 +690,7 @@ class BleTreadmillEngine(
             programName = lr.programName ?: prog?.name,
             programCompleted = lr.programCompleted || lr.endReason == "completed",
             isManual = lr.isManual,
+            transport = transportLabel,
         )
         localStore.recordCompletedRun(
             run = runRecord,
@@ -703,7 +705,7 @@ class BleTreadmillEngine(
             writeType = GattWriteType.WITH_RESPONSE,
             priority = GattPriority.P1_MOTION_CONTROL,
         )
-        flightRecorder?.recordBle("ack_run", mapOf("run_seq" to lr.runSeq, "reason" to lr.endReason))
+        flightRecorder?.recordBle("ack_run", mapOf("run_seq" to lr.runSeq, "reason" to lr.endReason, "tr" to transportLabel))
     }
 
     private fun handleBulkChunk(payload: ByteArray) {
@@ -724,7 +726,10 @@ class BleTreadmillEngine(
     private fun startHeartbeatLoop() {
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
+            val watch = KeepAliveWatch()
             while (isActive && port.connected.value) {
+                val sentAt = clockMs()
+                var error: String? = null
                 try {
                     val hb = TreddyBleProtocol.encodeHeartbeat(nextSeq())
                     port.write(
@@ -736,8 +741,15 @@ class BleTreadmillEngine(
                     )
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
                     // Link drop or transient busy; loop retries while connected
+                    error = t.message ?: t.javaClass.simpleName
+                }
+                // Never let the record of a keep-alive stop the keep-alives.
+                runCatching {
+                    for (ev in watch.onWrite(sentAt, clockMs(), error)) {
+                        flightRecorder?.recordBle(ev.name, ev.details + ("tr" to transportLabel))
+                    }
                 }
                 delay(heartbeatIntervalMs)
             }

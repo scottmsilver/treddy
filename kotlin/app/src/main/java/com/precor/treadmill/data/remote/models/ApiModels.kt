@@ -156,6 +156,8 @@ data class RunRecord(
     @SerialName("program_name") val programName: String? = null,
     @Serializable(with = LenientBoolSerializer::class) @SerialName("program_completed") val programCompleted: Boolean = false,
     @Serializable(with = LenientBoolSerializer::class) @SerialName("is_manual") val isManual: Boolean = false,
+    /** How the tablet reached the board for this run: `ble_direct` or `ble_bridge`. */
+    val transport: String? = null,
 )
 
 @Serializable

@@ -1134,6 +1134,97 @@ class _QueuedOp:
     char_id: int
     payload: bytes
     cancelled: bool = False
+    enqueued_at: float = 0.0
+    ops_ahead: int = 0
+
+
+# The board stops the belt when the app's keep-alive goes quiet for a few seconds. These
+# thresholds sit well inside that window, so the journal shows the trouble building.
+KEEPALIVE_GAP_WARN_S = 2.0
+KEEPALIVE_SLOW_WARN_S = 1.0
+KEEPALIVE_SUMMARY_S = 60.0
+
+
+def is_keepalive(char_id: int, payload: bytes) -> bool:
+    return char_id == proto.CHAR_CMD_CONTROL and len(payload) >= 2 and payload[1] == proto.CTRL_OP_HEARTBEAT
+
+
+@dataclass
+class _ClientKeepAlive:
+    window_start: float
+    last_arrival: float | None = None
+    count: int = 0
+    max_gap_s: float = 0.0
+    max_delay_s: float = 0.0
+    refused: int = 0
+
+
+class KeepAliveLog:
+    """Writes each client's keep-alive timing to the log (the journal, under systemd).
+
+    Splits a pause the board blames on a lost app into its two possible causes: nothing
+    arrived from the client (a gap), or it arrived and then waited or crawled on its way to
+    the board (a delay). A summary per client each minute records what normal looked like.
+    """
+
+    def __init__(
+        self,
+        log: logging.Logger | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        gap_warn_s: float = KEEPALIVE_GAP_WARN_S,
+        slow_warn_s: float = KEEPALIVE_SLOW_WARN_S,
+        summary_s: float = KEEPALIVE_SUMMARY_S,
+    ) -> None:
+        self.log = log or LOG
+        self.clock = clock
+        self.gap_warn_s = gap_warn_s
+        self.slow_warn_s = slow_warn_s
+        self.summary_s = summary_s
+        self._clients: dict[int, _ClientKeepAlive] = {}
+
+    def arrived(self, client_id: int) -> None:
+        now = self.clock()
+        st = self._clients.setdefault(client_id, _ClientKeepAlive(window_start=now))
+        if st.last_arrival is not None:
+            gap = now - st.last_arrival
+            st.max_gap_s = max(st.max_gap_s, gap)
+            if gap >= self.gap_warn_s:
+                self.log.warning("client #%d keep-alive gap %.1fs: nothing arrived from the client", client_id, gap)
+        st.last_arrival = now
+        st.count += 1
+        if now - st.window_start >= self.summary_s:
+            self.log.info(
+                "client #%d keep-alive last %.0fs: %d arrived, max gap %.1fs, max delay to board %dms, %d refused",
+                client_id,
+                now - st.window_start,
+                st.count,
+                st.max_gap_s,
+                round(st.max_delay_s * 1000),
+                st.refused,
+            )
+            self._clients[client_id] = _ClientKeepAlive(window_start=now, last_arrival=now)
+
+    def delivered(self, client_id: int, queued_s: float, write_s: float, status: int, queue_depth: int) -> None:
+        st = self._clients.get(client_id)
+        delay = queued_s + write_s
+        if st is not None:
+            st.max_delay_s = max(st.max_delay_s, delay)
+        if status != proto.ATT_OK:
+            if st is not None:
+                st.refused += 1
+            self.log.warning("client #%d keep-alive refused by the board: status 0x%02X", client_id, status)
+        if delay >= self.slow_warn_s:
+            self.log.warning(
+                "client #%d keep-alive took %dms to reach the board (queued %dms with %d ops waiting, BLE write %dms)",
+                client_id,
+                round(delay * 1000),
+                round(queued_s * 1000),
+                queue_depth,
+                round(write_s * 1000),
+            )
+
+    def forget(self, client_id: int) -> None:
+        self._clients.pop(client_id, None)
 
 
 class BleWifiBridge:
@@ -1156,6 +1247,7 @@ class BleWifiBridge:
         self._worker_task: asyncio.Task[None] | None = None
         self._server: Any = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self.keepalive = KeepAliveLog()
 
         self.backend.set_notify_callback(self._on_ble_notify)
         self.backend.set_link_callback(self._on_ble_link)
@@ -1224,6 +1316,7 @@ class BleWifiBridge:
         self._schedule_broadcast(frame)
 
     def _on_ble_link(self, ble_connected: bool) -> None:
+        LOG.info("BLE link to board %s", "up" if ble_connected else "down")
         frame = proto.encode_bridge_link_state(ble_connected)
         self._schedule_broadcast(frame)
 
@@ -1278,6 +1371,8 @@ class BleWifiBridge:
                     proto.BRIDGE_REQ_WRITE_NO_RSP,
                     proto.BRIDGE_REQ_READ,
                 ):
+                    if is_keepalive(frame.arg, frame.payload):
+                        self.keepalive.arrived(client_id)
                     op = _QueuedOp(
                         client_id=client_id,
                         ws=ws,
@@ -1285,6 +1380,8 @@ class BleWifiBridge:
                         req_id=frame.req_id,
                         char_id=frame.arg,
                         payload=frame.payload,
+                        enqueued_at=time.monotonic(),
+                        ops_ahead=self._queue.qsize(),
                     )
                     self._pending_by_client[client_id].append(op)
                     prio = char_priority(frame.arg)
@@ -1294,6 +1391,7 @@ class BleWifiBridge:
         finally:
             self._clients.pop(client_id, None)
             self._cancel_client_pending(client_id)
+            self.keepalive.forget(client_id)
             LOG.info("WS client #%d disconnected; cleared pending queue", client_id)
 
     async def _gatt_worker(self) -> None:
@@ -1310,7 +1408,16 @@ class BleWifiBridge:
                         pass
 
                 if op.msg_type == proto.BRIDGE_REQ_WRITE_RSP:
+                    started = time.monotonic()
                     status = await self.backend.write_gatt_char(op.char_id, op.payload, response=True)
+                    if is_keepalive(op.char_id, op.payload):
+                        self.keepalive.delivered(
+                            op.client_id,
+                            queued_s=max(0.0, started - op.enqueued_at),
+                            write_s=time.monotonic() - started,
+                            status=status,
+                            queue_depth=op.ops_ahead,
+                        )
                     reply = proto.encode_bridge_reply(proto.BRIDGE_RSP_WRITE_RSP, op.req_id, status)
                 elif op.msg_type == proto.BRIDGE_REQ_WRITE_NO_RSP:
                     status = await self.backend.write_gatt_char(op.char_id, op.payload, response=False)

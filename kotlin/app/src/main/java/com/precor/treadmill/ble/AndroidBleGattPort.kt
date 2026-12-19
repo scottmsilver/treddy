@@ -22,6 +22,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.precor.treadmill.data.remote.FlightRecorder
 import com.precor.treadmill.discovery.BleTreadmillDiscovery
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -205,7 +206,14 @@ class AndroidBleGattPort(
      * in direct BLE radio range before deciding between Direct BLE and Pi Bridge.
      */
     @SuppressLint("MissingPermission")
-    suspend fun scanForTreddyDevice(timeoutMs: Long = SCAN_TIMEOUT_MS): BluetoothDevice? {
+    suspend fun scanForTreddyDevice(timeoutMs: Long = SCAN_TIMEOUT_MS): BluetoothDevice? =
+        scanForTreddy(timeoutMs)?.first
+
+    /** Signal strength (dBm) of the board if it is heard within [timeoutMs], else null. */
+    suspend fun scanForTreddyRssi(timeoutMs: Long): Int? = scanForTreddy(timeoutMs)?.second
+
+    @SuppressLint("MissingPermission")
+    private suspend fun scanForTreddy(timeoutMs: Long): Pair<BluetoothDevice, Int>? {
         val adapter = bluetoothAdapter() ?: return null
         if (!adapter.isEnabled || !hasConnectPermission() || !hasScanPermission()) return null
         val scanner = adapter.bluetoothLeScanner ?: return null
@@ -213,7 +221,7 @@ class AndroidBleGattPort(
         // Stop any competing discovery scan first
         bleDiscovery?.stop(clearResults = false)
 
-        val found = CompletableDeferred<BluetoothDevice?>()
+        val found = CompletableDeferred<Pair<BluetoothDevice, Int>?>()
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val dev = result.device ?: return
@@ -222,7 +230,7 @@ class AndroidBleGattPort(
                     it.uuid == TreddyBleProtocol.SERVICE_UUID
                 } == true
                 if (hasService || name.startsWith(targetDeviceNamePrefix, ignoreCase = true)) {
-                    found.complete(dev)
+                    found.complete(dev to result.rssi)
                 }
             }
 
@@ -243,6 +251,8 @@ class AndroidBleGattPort(
         return try {
             scanner.startScan(filters, settings, callback)
             withTimeoutOrNull(timeoutMs) { found.await() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             Log.w(TAG, "BLE scan failed", t)
             null
@@ -323,7 +333,27 @@ class AndroidBleGattPort(
         }
         if (gatt == null) return false
         gattRef.set(gatt)
+        return try {
+            setUpGatt(gatt, device, connectWaiter)
+        } catch (e: CancellationException) {
+            // disconnect() cancels this and tears down on its own coroutine, which may have run
+            // before this connection was published above. Close it here if nothing else has.
+            if (gattRef.compareAndSet(gatt, null)) {
+                runCatching { gatt.disconnect() }
+                runCatching { gatt.close() }
+                flightRecorder?.recordBle("closed", mapOf("reason" to "connect_cancelled", "refreshed" to false))
+            }
+            throw e
+        }
+    }
 
+    /** MTU, services, characteristics and subscriptions on a fresh connection. */
+    @SuppressLint("MissingPermission")
+    private suspend fun setUpGatt(
+        gatt: BluetoothGatt,
+        device: BluetoothDevice,
+        connectWaiter: CompletableDeferred<Int>,
+    ): Boolean {
         val connStatus = withTimeoutOrNull(5_000L) { connectWaiter.await() }
         pendingConnect.compareAndSet(connectWaiter, null)
         if (connStatus != BluetoothGatt.GATT_SUCCESS) {
@@ -437,10 +467,14 @@ class AndroidBleGattPort(
         val discWaiter = CompletableDeferred<Unit>()
         pendingDisconnect.set(discWaiter)
         runCatching { gatt.disconnect() }
-        withTimeoutOrNull(DISCONNECT_AWAIT_MS) { discWaiter.await() }
-        pendingDisconnect.compareAndSet(discWaiter, null)
-        runCatching { gatt.close() }
-        flightRecorder?.recordBle("closed", mapOf("reason" to reason, "refreshed" to refreshCache))
+        try {
+            withTimeoutOrNull(DISCONNECT_AWAIT_MS) { discWaiter.await() }
+        } finally {
+            // Nothing else holds this connection any more: close it even if this wait is cancelled.
+            pendingDisconnect.compareAndSet(discWaiter, null)
+            runCatching { gatt.close() }
+            flightRecorder?.recordBle("closed", mapOf("reason" to reason, "refreshed" to refreshCache))
+        }
     }
 
     /** Post-OTA / Service Changed / GATT-133 Samsung One UI GATT handle cache refresh. */

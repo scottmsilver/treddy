@@ -1,5 +1,7 @@
 package com.precor.treadmill.discovery
 
+import com.precor.treadmill.ble.SmartGattPort
+
 /**
  * Pure Kotlin parser and policy for Esp32Tap's passive BLE Scan Response beacon.
  *
@@ -141,6 +143,13 @@ fun selectRecoveredServerUrl(
     }
     return candidate
 }
+
+/**
+ * Whether the recovery scan has a link to recover: the Wi-Fi link to the board, used only in
+ * Wi-Fi mode (or when the app has no BLE transport at all).
+ */
+internal fun dhcpRecoveryApplies(hasBleTransport: Boolean, transportMode: String): Boolean =
+    !hasBleTransport || transportMode == SmartGattPort.MODE_WIFI_LEGACY
 
 /**
  * Rate-limits passive BLE DHCP-recovery scans while disconnected so the app never spams BLE.

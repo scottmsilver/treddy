@@ -238,4 +238,14 @@ class BleTreadmillBeaconTest {
         assertFalse("SetupScreen must not display Precor brand name", setup.contains("Precor Treadmill") || setup.contains("Precor 9.31"))
         assertTrue("SetupScreen headline must display Treddy", setup.contains("text = \"Treddy\""))
     }
+
+    @Test
+    fun recoveryScanRunsOnlyWhenTheWiFiLinkIsTheOneInUse() {
+        // 2026-12-18: 6,148 five-second scans on the tablet, all in a BLE mode, all for nothing.
+        for (mode in listOf("ble_auto", "ble_direct", "ble_bridge")) {
+            assertFalse(mode, dhcpRecoveryApplies(hasBleTransport = true, transportMode = mode))
+        }
+        assertTrue(dhcpRecoveryApplies(hasBleTransport = true, transportMode = "wifi_legacy"))
+        assertTrue(dhcpRecoveryApplies(hasBleTransport = false, transportMode = "ble_auto"))
+    }
 }

@@ -25,6 +25,7 @@ import com.precor.treadmill.data.remote.models.*
 import com.precor.treadmill.data.remote.models.Profile
 import com.precor.treadmill.discovery.BleDhcpRecoveryGate
 import com.precor.treadmill.discovery.BleTreadmillDiscovery
+import com.precor.treadmill.discovery.dhcpRecoveryApplies
 import com.precor.treadmill.discovery.selectRecoveredServerUrl
 import com.precor.treadmill.voice.GeminiDefaults
 import okhttp3.MediaType.Companion.toMediaType
@@ -742,10 +743,15 @@ class TreadmillViewModel(
                     webSocket.connected,
                     prefs.serverUrl,
                     _foregroundActive,
-                ) { connected, url, foreground -> Triple(connected, url, foreground) }
+                    prefs.transportMode,
+                ) { connected, url, foreground, mode ->
+                    Triple(connected, url, foreground && dhcpRecoveryApplies(bleEngine != null, mode))
+                }
                     .distinctUntilChanged()
-                    .collectLatest { (connected, savedUrl, foreground) ->
-                        if (!foreground || connected || savedUrl.isBlank()) return@collectLatest
+                    .collectLatest { (connected, savedUrl, wanted) ->
+                        // In a BLE mode the Wi-Fi socket is never opened, so "disconnected" is
+                        // permanent there and this scan would repeat for as long as the app is open.
+                        if (!wanted || connected || savedUrl.isBlank()) return@collectLatest
                         delay(6_000L)
                         while (_foregroundActive.value && !webSocket.connected.value) {
                             if (dhcpRecoveryGate.shouldScanNow(SystemClock.elapsedRealtime(), connected = false, savedUrl = savedUrl)) {

@@ -278,25 +278,41 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// under the lock makes the decision time never older than the state it reads.
 pub fn lock_guarded_at() -> (std::sync::MutexGuard<'static, Guarded>, safety_core::units::Micros) {
     #[cfg(feature = "qemu-test")]
-    crate::qemu_test::treddy_race_window(crate::CTX.clock.now());
+    crate::qemu_test::treddy_race_window(crate::CTX.clock.now(), false);
     let g = lock(&crate::CTX.guarded);
     let now = crate::CTX.clock.now();
     (g, now)
 }
 
+/// The two holds of [`lock_program_guarded_at`] and the two clock readings
+/// taken under them. Named fields, so the two `Micros` cannot be swapped.
+pub struct ProgramGuarded {
+    pub p: std::sync::MutexGuard<'static, program_core::ProgramState>,
+    pub g: std::sync::MutexGuard<'static, Guarded>,
+    /// PROGRAM-LIFECYCLE TIME, read once `program` is held and BEFORE waiting
+    /// for `guarded`. Everything the program clock commits takes this one:
+    /// `prepare_start` (`loop_start`), `prepare_resume` and `commit_pause`
+    /// (the recorded pause), `skip`, `prev`, `split_for_manual`. The wait for
+    /// the safety lock is not program time: a Start that took the later
+    /// reading would start the workout late by that wait, and a Resume would
+    /// record it as pause (precor-9_3x-7cw9 R4-1).
+    pub program_now: safety_core::units::Micros,
+    /// SAFETY-DECISION TIME, read once `guarded` is held: every controller
+    /// input (entry, motion, stop, lease) takes this one, so it is never
+    /// older than a console frame stamped while the caller waited for the
+    /// lock (see [`lock_guarded_at`]).
+    pub now: safety_core::units::Micros,
+}
+
 /// [`lock_guarded_at`] for a caller that also needs the program, in the
-/// mandatory order (`program` before `guarded`). The program clock's own
-/// timestamps (`prepare_*`, `skip`, `prev`, `split_for_manual`) take the same
-/// post-lock reading, so no timestamp feeding a decision predates the locks.
-pub fn lock_program_guarded_at() -> (
-    std::sync::MutexGuard<'static, program_core::ProgramState>,
-    std::sync::MutexGuard<'static, Guarded>,
-    safety_core::units::Micros,
-) {
-    #[cfg(feature = "qemu-test")]
-    crate::qemu_test::treddy_race_window(crate::CTX.clock.now());
+/// mandatory order (`program` before `guarded`), with each clock reading
+/// taken under the lock that governs it ([`ProgramGuarded`]).
+pub fn lock_program_guarded_at() -> ProgramGuarded {
     let p = lock(&crate::CTX.program);
+    let program_now = crate::CTX.clock.now();
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::treddy_race_window(program_now, true);
     let g = lock(&crate::CTX.guarded);
     let now = crate::CTX.clock.now();
-    (p, g, now)
+    ProgramGuarded { p, g, program_now, now }
 }

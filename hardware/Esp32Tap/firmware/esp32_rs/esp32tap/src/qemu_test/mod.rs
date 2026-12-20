@@ -60,32 +60,73 @@ pub fn entry_gap_held() -> bool {
     ENTRY_GAP_HELD.load(Ordering::Acquire)
 }
 
-/// Event-synchronized race window for the Treddy/FTMS write paths. While armed
-/// for the shim thread, `lock_guarded_at` / `lock_program_guarded_at` stop
-/// BEFORE taking their locks and wait (bounded) until the serial engine has
-/// stamped a complete console frame newer than the clock reading they began
-/// with, then count it. A pre-lock sample would therefore be older than the
-/// frame, and the test can assert the interleaving really happened (`raced`).
-/// Only the arming thread (the shim) is affected, never the BLE tick or the
-/// executor. Test image only.
+/// Event-synchronized race window for the paths that take `guarded` to decide
+/// with a clock reading. While armed for a thread, that thread stops right
+/// BEFORE it takes `guarded` (after `program`, when it holds one) and waits
+/// (bounded) until the serial engine has stamped a complete console frame
+/// newer than the reading it passes in, then counts it. A decision time
+/// sampled before `guarded` would therefore be older than the frame, and the
+/// test can assert the interleaving really happened (`raced`).
+///
+/// Two arming points: the shim's own thread (its Treddy/FTMS writes), or the
+/// interval executor's thread (its tick, precor-9_3x-7cw9 R4-2). Only the
+/// armed thread is affected. Test image only.
 static RACE_THREAD: std::sync::Mutex<Option<std::thread::ThreadId>> = std::sync::Mutex::new(None);
+static EXECUTOR_THREAD: std::sync::Mutex<Option<std::thread::ThreadId>> = std::sync::Mutex::new(None);
 static RACED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-const RACE_WAIT_MS: u32 = 3000;
+/// The program-lock reading of the most recent armed window that held the
+/// program lock (`None` since arming). A test compares the program's clock
+/// against it. A mutex, not an atomic: the Xtensa target has no 64-bit ones.
+static RACE_PROGRAM_AT: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
+/// Bound on one window. Every armed caller is a WDT-supervised task (the shim
+/// and the executor, `CONFIG_ESP_TASK_WDT_TIMEOUT_S = 2`), and the window
+/// feeds the watchdog while it polls, so a frame that never arrives ends as
+/// `raced` not counting, never as a watchdog panic. The bound also stays
+/// under half the 2 s budget, so the caller's work after the window keeps
+/// its own share even where a feed would not register.
+const RACE_WAIT_MS: u32 = 1000;
+const RACE_POLL_MS: u32 = 5;
+const _: () = assert!(RACE_WAIT_MS <= 2000 / 2);
 
-/// Arm (on) for the calling thread, or disarm (off). Returns the number of
-/// windows in which a newer frame was observed since arming.
-pub fn set_treddy_race(on: bool) -> u32 {
-    let mut slot = crate::context::lock(&RACE_THREAD);
-    let raced = RACED.swap(0, Ordering::AcqRel);
-    *slot = on.then(|| std::thread::current().id());
-    raced
+/// Which thread a `QT treddy_race` arms.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RaceTarget {
+    Off,
+    /// The calling thread (the shim).
+    Caller,
+    /// The interval executor's thread.
+    Executor,
 }
 
-/// Called with the clock reading the caller began with, before it locks.
-pub fn treddy_race_window(t0: safety_core::units::Micros) {
+/// The executor records its thread once at start so the shim can arm it.
+pub fn register_executor_thread() {
+    *crate::context::lock(&EXECUTOR_THREAD) = Some(std::thread::current().id());
+}
+
+/// Arm or disarm. Returns the windows in which a newer frame was observed
+/// since the previous call, and the last program-lock reading recorded.
+pub fn set_treddy_race(target: RaceTarget) -> (u32, Option<i64>) {
+    let mut slot = crate::context::lock(&RACE_THREAD);
+    let raced = RACED.swap(0, Ordering::AcqRel);
+    let at = crate::context::lock(&RACE_PROGRAM_AT).take();
+    *slot = match target {
+        RaceTarget::Off => None,
+        RaceTarget::Caller => Some(std::thread::current().id()),
+        RaceTarget::Executor => *crate::context::lock(&EXECUTOR_THREAD),
+    };
+    (raced, at)
+}
+
+/// Called right before the caller takes `guarded`. `t0` is the latest clock
+/// reading the caller already holds: its program-lock reading when
+/// `program_at`, otherwise one taken just before this call.
+pub fn treddy_race_window(t0: safety_core::units::Micros, program_at: bool) {
     let armed = *crate::context::lock(&RACE_THREAD) == Some(std::thread::current().id());
     if !armed {
         return;
+    }
+    if program_at {
+        *crate::context::lock(&RACE_PROGRAM_AT) = Some(t0.get());
     }
     let mut waited = 0;
     while waited < RACE_WAIT_MS {
@@ -99,9 +140,42 @@ pub fn treddy_race_window(t0: safety_core::units::Micros) {
             RACED.fetch_add(1, Ordering::AcqRel);
             return;
         }
-        crate::tasks::delay_ms(5);
-        waited += 5;
+        crate::hal::wdt::feed();
+        crate::tasks::delay_ms(RACE_POLL_MS);
+        waited += RACE_POLL_MS;
     }
+}
+
+/// The instant the running program's clock read zero (`loop_start` plus the
+/// accumulated pause), found exactly from the public `live_elapsed`: the
+/// first instant it reads `k` seconds is `epoch + k s`. `None` unless the
+/// program is running and unpaused, or if the current interval would clamp
+/// the search. The caller holds the program lock.
+pub fn program_epoch(
+    p: &program_core::ProgramState,
+    now: safety_core::units::Micros,
+) -> Option<i64> {
+    use safety_core::units::Micros;
+    const SEC: i64 = 1_000_000;
+    if !p.running() || p.paused() {
+        return None;
+    }
+    let k = p.live_elapsed(now).1 + 1;
+    let reaches = |t: i64| p.live_elapsed(Micros::new(t)).1 >= k;
+    let (mut lo, mut hi) = (now.get(), now.get() + 2 * SEC);
+    if reaches(lo) || !reaches(hi) {
+        return None;
+    }
+    // Invariant: !reaches(lo) && reaches(hi).
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if reaches(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Some(hi - k * SEC)
 }
 
 /// Raw console print with NO `ESP_LOG` decoration — the exact equivalent of

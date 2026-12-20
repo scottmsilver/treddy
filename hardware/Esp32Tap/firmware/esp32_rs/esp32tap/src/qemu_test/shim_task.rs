@@ -261,16 +261,40 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
             }
             qt!("QTOK executor_hold v={}", v);
         }
-        // `QT treddy_race 1|0`: arm/disarm the event-synchronized race window
-        // for the shim's own writes (see `qemu_test::treddy_race_window`).
-        // Disarming reports how many windows saw a newer console frame.
+        // `QT treddy_race 1|exec|0`: arm the event-synchronized race window
+        // for the shim's own writes (1) or for the interval executor's tick
+        // (exec), or disarm (0) (see `qemu_test::treddy_race_window`). Every
+        // call reports how many windows saw a newer console frame since the
+        // previous one, and the program-lock reading of the last window that
+        // held the program lock (`prog_at=-1`: none).
         "treddy_race" => {
-            let Some(v) = parse_int(args) else {
-                qt!("QTERR treddy_race_args");
-                return;
+            use crate::qemu_test::RaceTarget;
+            let target = match args {
+                "1" => RaceTarget::Caller,
+                "exec" => RaceTarget::Executor,
+                "0" => RaceTarget::Off,
+                _ => {
+                    qt!("QTERR treddy_race_args");
+                    return;
+                }
             };
-            let raced = crate::qemu_test::set_treddy_race(v != 0);
-            qt!("QTOK treddy_race v={} raced={}", v, raced);
+            let (raced, prog_at) = crate::qemu_test::set_treddy_race(target);
+            qt!(
+                "QTOK treddy_race v={} raced={} prog_at={}",
+                args,
+                raced,
+                prog_at.unwrap_or(-1)
+            );
+        }
+        // `QT prog_epoch`: the guest instant (us) the running program's clock
+        // read zero (`qemu_test::program_epoch`), and the guest clock now.
+        "prog_epoch" => {
+            let p = lock(&ctx.program);
+            let now = ctx.clock.now();
+            match crate::qemu_test::program_epoch(&p, now) {
+                Some(epoch) => qt!("QTOK prog_epoch epoch={} now={}", epoch, now.get()),
+                None => qt!("QTERR prog_epoch_not_running"),
+            }
         }
         // Hold an emulate entry in ENTRY_WAIT_GAP (see
         // `qemu_test::set_entry_gap_held`). Test image only.

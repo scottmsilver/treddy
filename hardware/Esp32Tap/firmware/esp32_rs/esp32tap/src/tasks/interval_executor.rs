@@ -195,6 +195,8 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         wdt::abort(c"interval_exec: task WDT subscribe failed");
     }
     logi!("interval_executor task started (WDT-supervised)");
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::register_executor_thread();
 
     let mut seconds: u32 = 0;
     // EDGE, not level: the belt is handed back on the tick where the program
@@ -238,10 +240,19 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         // other core) costs nothing: the program still finishes on time. That
         // is the 59:18 fix from the Python, and it matters more here than it
         // did there.
-        let now = ctx.clock.now();
+        //
+        // TWO READINGS, each taken under the lock that governs it, exactly as
+        // `context::ProgramGuarded`: the program clock advances on the one
+        // read once `program` is held, and every safety input (deadman,
+        // ownership, plan, re-assert) decides on the one read once `guarded`
+        // is held. A single reading from before the locks is older than a
+        // console frame the serial task stamps while this tick waits for
+        // them; its negative age is `console_stale`, an emergency stop of a
+        // live belt (precor-9_3x-7cw9 R4-2).
         let mut interval_log = None;
         let mut ended_log = false;
         let mut p = lock(&ctx.program);
+        let program_now = ctx.clock.now();
 
         // Test-shim barrier: a tick may have passed the cheap check above and
         // then blocked behind the shim while it acquired this lock and set
@@ -265,6 +276,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             drop(p);
             if ended {
                 let mut g = lock(&ctx.guarded);
+                let now = ctx.clock.now();
                 control::release(&mut g, Surface::Executor, now);
                 logi!("program: ended, belt released");
             }
@@ -274,7 +286,10 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             continue;
         }
 
+        #[cfg(feature = "qemu-test")]
+        crate::qemu_test::treddy_race_window(program_now, true);
         let mut g = lock(&ctx.guarded);
+        let now = ctx.clock.now();
 
         // THE APP DEADMAN of an app-started manual run (`control::LeaseKind::
         // AppDeadman`). Checked here, every tick, because this task's own
@@ -302,7 +317,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             // console takeover, `net::program::route_motion`), and stays
             // until an accepted Start/Resume clears it with the inhibit. A
             // paused run never re-reads it as a pause instant (`changed`).
-            let pause_at = g.executor_inhibited_at.unwrap_or(now);
+            let pause_at = g.executor_inhibited_at.unwrap_or(program_now);
             if changed {
                 // Advance the wall-clock state to the exact takeover instant
                 // before freezing it. Any boundary plan is intentionally
@@ -317,7 +332,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             }
             changed
         } else {
-            let plan = p.tick(now);
+            let plan = p.tick(program_now);
             let running = p.running();
             let ended = was_running && !running;
             was_running = running;

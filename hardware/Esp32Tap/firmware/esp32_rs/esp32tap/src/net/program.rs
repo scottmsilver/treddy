@@ -295,15 +295,17 @@ pub(crate) fn route_motion(
     if control::PROXY_ONLY {
         return Err(MotionReject::Control(control::Reject::ProxyOnly));
     }
-    let mut p = lock(&crate::CTX.program);
-    let mut g = lock(&crate::CTX.guarded);
-    let now = crate::CTX.clock.now();
-    route_motion_in(origin, &mut p, &mut g, speed, incline, fence, now)
+    let crate::context::ProgramGuarded { mut p, mut g, program_now, now } =
+        crate::context::lock_program_guarded_at();
+    route_motion_in(origin, &mut p, &mut g, speed, incline, fence, program_now, now)
 }
 
 /// [`route_motion`] inside the program and guarded holds the caller already
 /// has, for `ble::ftms::apply_for`, which decides "is a program running?" and
-/// commands under the same holds. `now` must be read inside them.
+/// commands under the same holds. Both readings must be taken inside them
+/// ([`crate::context::ProgramGuarded`]): `program_now` is what a recorded
+/// motion commits to the program clock, `now` is the safety decision time.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn route_motion_in(
     origin: MotionOrigin,
     p: &mut ProgramState,
@@ -311,6 +313,7 @@ pub(crate) fn route_motion_in(
     speed: Option<SpeedTenths>,
     incline: Option<InclineHalfPct>,
     fence: Option<StopEpoch>,
+    program_now: Micros,
     now: Micros,
 ) -> Result<(), MotionReject> {
     if control::PROXY_ONLY {
@@ -384,7 +387,7 @@ pub(crate) fn route_motion_in(
             }
             // An incline alone is recorded and does not start a held belt.
             if speed.is_none() {
-                record_motion(p, now, sp, inc);
+                record_motion(p, program_now, sp, inc);
                 return Ok(());
             }
             // A POSITIVE SPEED IS "GO": it resumes the paused run, through
@@ -405,7 +408,7 @@ pub(crate) fn route_motion_in(
         let renew = origin == MotionOrigin::App;
         control::command_program_motion(g, sp, inc, now, renew)
             .map_err(MotionReject::Control)?;
-        record_motion(p, now, sp, inc);
+        record_motion(p, program_now, sp, inc);
         return Ok(());
     }
 

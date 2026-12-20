@@ -12,7 +12,7 @@
 //! `dispatch_write` and `dispatch_read` are pure safe functions also driven by
 //! `QT ble_gatt_w` / `QT ble_gatt_r` / `QT ble_gatt_disc` in `qemu-test`.
 
-use crate::context::{lock, lock_guarded_at, lock_program_guarded_at};
+use crate::context::{lock, lock_guarded_at, lock_program_guarded_at, ProgramGuarded};
 use crate::control::{self, LeaseKind, Surface};
 use crate::hr;
 use crate::session_runtime;
@@ -428,7 +428,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
     };
     let status = match cmd.op {
         StopPauseOp::Stop => {
-            let (mut p, mut g, now) = lock_program_guarded_at();
+            let ProgramGuarded { mut p, mut g, now, .. } = lock_program_guarded_at();
             let plan = p.stop();
             if stop_program_and_belt(&mut g, plan, now) {
                 ATT_OK
@@ -437,7 +437,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             }
         }
         StopPauseOp::EmergencyStop => {
-            let (mut p, mut g, now) = lock_program_guarded_at();
+            let ProgramGuarded { mut p, mut g, now, .. } = lock_program_guarded_at();
             let _ = p.stop();
             if control::emergency_stop_belt(&mut g, now) {
                 ATT_OK
@@ -446,7 +446,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             }
         }
         StopPauseOp::Pause => {
-            let (mut p, mut g, now) = lock_program_guarded_at();
+            let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
             if !p.running() {
                 // No program: Pause stops the belt exactly as Stop does (Pi
                 // parity: `_apply_pause_toggle` always zeroes speed). A peer's
@@ -462,7 +462,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
                 match apply_plan(&mut g, plan, false, now) {
                     Ok(_) => {
                         control::note_user_pause(&mut g);
-                        p.commit_pause(now);
+                        p.commit_pause(program_now);
                         ATT_OK
                     }
                     Err(reject) => {
@@ -473,7 +473,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
                             || g.controller.speed_tenths().is_zero();
                         if !executor_owns && motion_already_zero {
                             g.executor_inhibited = true;
-                            let pause_at = g.executor_inhibited_at.unwrap_or(now);
+                            let pause_at = g.executor_inhibited_at.unwrap_or(program_now);
                             if !p.paused() {
                                 let _ = p.tick(pause_at);
                             }
@@ -499,11 +499,11 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             if !control::may_start_program() {
                 return ATT_ERR_PROXY_ONLY;
             }
-            let (mut p, mut g, now) = lock_program_guarded_at();
+            let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
             if !p.running() || !p.paused() {
                 return ATT_ERR_NO_PAUSED_PROG;
             }
-            let prepared = p.prepare_resume(now);
+            let prepared = p.prepare_resume(program_now);
             if prepared.plan().is_empty() {
                 return ATT_ERR_REFUSED;
             }
@@ -528,7 +528,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             }
         }
         StopPauseOp::ProxyHandback => {
-            let (mut p, mut g, now) = lock_program_guarded_at();
+            let ProgramGuarded { mut p, mut g, now, .. } = lock_program_guarded_at();
             let _ = p.stop();
             if control::proxy_handback(&mut g, now) {
                 ATT_OK
@@ -621,7 +621,7 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
                     }
                 }
             } else {
-                let (mut p, mut g, now) = lock_program_guarded_at();
+                let ProgramGuarded { mut p, mut g, now, .. } = lock_program_guarded_at();
                 let _ = p.stop();
                 if control::proxy_handback(&mut g, now) {
                     ATT_OK
@@ -667,9 +667,9 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
                 SpeedTenths::new(spd),
                 InclineHalfPct::new(inc),
             ));
-            let (mut p, mut g, now) = lock_program_guarded_at();
+            let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
             p.load(*prog);
-            start_loaded_treddy(conn_handle, &mut p, &mut g, now)
+            start_loaded_treddy(conn_handle, &mut p, &mut g, program_now, now)
         }
         ControlCmd::ProgBegin {
             total_intervals,
@@ -715,15 +715,17 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
     status
 }
 
-/// Start the loaded program. The caller holds BOTH locks and passes the
-/// decision time sampled under them ([`lock_program_guarded_at`]).
+/// Start the loaded program. The caller holds BOTH locks and passes the two
+/// readings taken under them ([`ProgramGuarded`]): the program clock starts at
+/// `program_now`, the safety entry decides at `now`.
 fn start_loaded_treddy(
     conn_handle: u16,
     p: &mut program_core::ProgramState,
     g: &mut crate::context::Guarded,
+    program_now: Micros,
     now: Micros,
 ) -> u8 {
-    let prepared = p.prepare_start(now, 0, 0);
+    let prepared = p.prepare_start(program_now, 0, 0);
     if prepared.plan().is_empty() {
         return ATT_ERR_REFUSED;
     }
@@ -779,7 +781,7 @@ fn handle_prog_commit(conn_handle: u16, action: u8) -> u8 {
     if weight_lbs > 0 {
         session_runtime::set_user_metrics(weight_lbs, vest_lbs);
     }
-    let (mut p, mut g, now) = lock_program_guarded_at();
+    let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
     match action {
         PROG_COMMIT_LOAD_ONLY => {
             p.load(*prog);
@@ -791,7 +793,7 @@ fn handle_prog_commit(conn_handle: u16, action: u8) -> u8 {
                 let _ = stop_program_and_belt(&mut g, stop_plan, now);
             }
             p.load(*prog);
-            start_loaded_treddy(conn_handle, &mut p, &mut g, now)
+            start_loaded_treddy(conn_handle, &mut p, &mut g, program_now, now)
         }
         _ => ATT_ERR_BAD_FORMAT,
     }
@@ -805,7 +807,7 @@ fn handle_set_motion(
     if control::PROXY_ONLY {
         return ATT_ERR_PROXY_ONLY;
     }
-    let (mut p, mut g, now) = lock_program_guarded_at();
+    let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
 
     // Speed 0 is always a Stop.
     if speed == Some(SpeedTenths::ZERO) {
@@ -842,7 +844,7 @@ fn handle_set_motion(
                 if g.executor_inhibited {
                     return ATT_ERR_INHIBITED;
                 }
-                let prepared = p.prepare_resume(now);
+                let prepared = p.prepare_resume(program_now);
                 if prepared.plan().is_empty() {
                     return ATT_ERR_REFUSED;
                 }
@@ -861,7 +863,7 @@ fn handle_set_motion(
                 p.commit_resume(prepared);
                 p.set_lease_kind(LeaseKind::AppDeadman);
             }
-            if !p.split_for_manual(now, target_s, target_i) {
+            if !p.split_for_manual(program_now, target_s, target_i) {
                 let _ = p.set_override(target_s, target_i);
             }
             return ATT_OK;
@@ -872,7 +874,7 @@ fn handle_set_motion(
         {
             return reject_to_att(r);
         }
-        if !p.split_for_manual(now, target_s, target_i) {
+        if !p.split_for_manual(program_now, target_s, target_i) {
             let _ = p.set_override(target_s, target_i);
         }
         return ATT_OK;
@@ -888,7 +890,7 @@ fn handle_set_motion(
         let mut prog = Box::new(Program::new("60-Min Manual", true));
         prog.push(Interval::new("Manual", 3600, s, inc));
         p.load(*prog);
-        let prepared = p.prepare_start(now, 0, 0);
+        let prepared = p.prepare_start(program_now, 0, 0);
         match apply_program_entry_treddy(
             &mut g,
             conn_handle,
@@ -920,13 +922,13 @@ fn handle_set_motion(
 }
 
 fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32) -> u8 {
-    let (mut p, mut g, now) = lock_program_guarded_at();
+    let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
     match sub_op {
         INTERVAL_OP_SKIP => {
             if !p.running() {
                 return ATT_ERR_REFUSED;
             }
-            let plan = p.skip(now);
+            let plan = p.skip(program_now);
             let ended = !p.running();
             match apply_plan(&mut g, plan, ended, now) {
                 Ok(_) => ATT_OK,
@@ -937,7 +939,7 @@ fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32) -> u8 {
             if !p.running() {
                 return ATT_ERR_REFUSED;
             }
-            let plan = p.prev(now);
+            let plan = p.prev(program_now);
             match apply_plan(&mut g, plan, false, now) {
                 Ok(_) => ATT_OK,
                 Err(r) => reject_to_att(r),
@@ -961,7 +963,7 @@ fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32) -> u8 {
             if !control::may_start_program() {
                 return ATT_ERR_PROXY_ONLY;
             }
-            start_loaded_treddy(conn_handle, &mut p, &mut g, now)
+            start_loaded_treddy(conn_handle, &mut p, &mut g, program_now, now)
         }
         _ => ATT_ERR_BAD_FORMAT,
     }

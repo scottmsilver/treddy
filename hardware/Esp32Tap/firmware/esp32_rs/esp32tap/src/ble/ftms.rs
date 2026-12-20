@@ -596,12 +596,13 @@ pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
         // PROGRAM FIRST (lock order program -> guarded, `context.rs`), held
         // through the command, so "no program is running" and the BLE lease
         // command below are one decision against a concurrent Start.
-        let (mut p, mut g, now) = crate::context::lock_program_guarded_at();
+        let crate::context::ProgramGuarded { mut p, mut g, program_now, now } =
+            crate::context::lock_program_guarded_at();
         if p.running() {
             #[cfg(feature = "net")]
-            return program_motion(effect, &mut p, &mut g, now);
+            return program_motion(effect, &mut p, &mut g, program_now, now);
             #[cfg(not(feature = "net"))]
-            return program_motion_ble_only(effect, &mut p, &mut g, now);
+            return program_motion_ble_only(effect, &mut p, &mut g, program_now, now);
         }
         let now_belt = proto::BeltNow {
             speed: g.controller.speed_tenths(),
@@ -681,6 +682,7 @@ fn program_motion(
     effect: proto::CpEffect,
     p: &mut program_core::ProgramState,
     g: &mut crate::context::Guarded,
+    program_now: safety_core::units::Micros,
     now: safety_core::units::Micros,
 ) -> u8 {
     use crate::net::program::{route_motion_in, MotionOrigin, MotionReject};
@@ -705,7 +707,7 @@ fn program_motion(
         }
     };
     let loud = cp_log_due();
-    match route_motion_in(MotionOrigin::Ble, p, g, speed, incline, None, now) {
+    match route_motion_in(MotionOrigin::Ble, p, g, speed, incline, None, program_now, now) {
         Ok(()) => {
             if loud {
                 logi!("ble: control point applied to the running program");
@@ -737,6 +739,7 @@ fn program_motion_ble_only(
     effect: proto::CpEffect,
     p: &mut program_core::ProgramState,
     g: &mut crate::context::Guarded,
+    program_now: safety_core::units::Micros,
     now: safety_core::units::Micros,
 ) -> u8 {
     use program_core::model::{MAX_INCLINE_HALF, MAX_SPEED_TENTHS, MIN_SPEED_TENTHS};
@@ -788,7 +791,7 @@ fn program_motion_ble_only(
     }
     match control::command_program_motion(g, target_s, target_i, now, false) {
         Ok(()) => {
-            if !p.split_for_manual(now, target_s, target_i) {
+            if !p.split_for_manual(program_now, target_s, target_i) {
                 let _ = p.set_override(target_s, target_i);
             }
             proto::RESULT_SUCCESS
@@ -846,7 +849,8 @@ const CP_LOG_EVERY: u32 = 64;
 #[inline(never)]
 fn stop_the_belt() -> u8 {
     let stopped = {
-        let (mut p, mut g, now) = crate::context::lock_program_guarded_at();
+        let crate::context::ProgramGuarded { mut p, mut g, now, .. } =
+            crate::context::lock_program_guarded_at();
         let plan = p.stop();
         crate::tasks::interval_executor::stop_program_and_belt(&mut g, plan, now)
     };

@@ -115,6 +115,32 @@ class AndroidLocalTests(unittest.TestCase):
             with self.subTest(label), self.assertRaisesRegex(RuntimeError, "package"):
                 runner.parse_manifest_dump(MANIFEST_HEAD + only)
 
+    def test_codex_round4_namespace_uris_with_equals_and_colons_are_counted(self):
+        """Review case: a namespace URI containing '=' (and ':') hid an extra declaration."""
+        uris = ("https://example.org/ns?v=1", "urn:x:y=z:a=b", "https://e.org/p?a=1&b=c:d")
+        plain_pkg = '    A: package="example.actual" (Raw: "example.actual")\n'
+        target = f'        A: {ANDROID}:targetPackage(0x01010021)="a.app" (Raw: "a.app")\n'
+        for uri in uris:
+            for rid in ("", "(0x7f010000)"):
+                extra_pkg = f'    A: {uri}:package{rid}="example.other"\n'
+                for text in (MANIFEST_HEAD + plain_pkg + extra_pkg, MANIFEST_HEAD + extra_pkg + plain_pkg):
+                    with self.subTest(uri=uri, rid=rid, attr="package"), \
+                            self.assertRaisesRegex(RuntimeError, "package"):
+                        runner.parse_manifest_dump(text)
+                extra_target = f'        A: {uri}:targetPackage{rid}="example.other"\n'
+                for body in (target + extra_target, extra_target + target):
+                    text = MANIFEST_HEAD + '    A: package="a.test"\n      E: instrumentation (line=9)\n' + body
+                    with self.subTest(uri=uri, rid=rid, attr="targetPackage"), \
+                            self.assertRaisesRegex(RuntimeError, "instrumentation"):
+                        runner.parse_manifest_dump(text)
+
+    def test_attribute_line_without_a_value_is_refused(self):
+        for text in (MANIFEST_HEAD + '    A: package="a.test"\n    A: garbled\n',
+                     MANIFEST_HEAD + '    A: package="a.test"\n      E: instrumentation (line=9)\n'
+                     f'        A: {ANDROID}:targetPackage(0x01010021)="a.app"\n        A: garbled\n'):
+            with self.subTest(text=text), self.assertRaisesRegex(RuntimeError, "attribute"):
+                runner.parse_manifest_dump(text)
+
     def test_codex_round3_extra_resource_id_package_is_refused(self):
         """Review case: an extra unqualified package(0x7f010000)="example.other" beside a valid one."""
         text = (MANIFEST_HEAD + '    A: package="example.actual" (Raw: "example.actual")\n'

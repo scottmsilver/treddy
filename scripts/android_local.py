@@ -246,8 +246,11 @@ class Manifest:
 
 _ANDROID_NS = "http://schemas.android.com/apk/res/android"
 _PACKAGE_NAME = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*"
-# Any attribute line: optional namespace, local name, optional resource id, then '='.
-_ATTRIBUTE_NAME = re.compile(r'^A: (?:[^\s"=]*:)?([A-Za-z_][\w.-]*)(?:\(0x[0-9a-fA-F]+\))?=')
+# A line declares an attribute if the name, an optional resource id and '=' appear anywhere
+# in it. Namespace URIs may contain ':' and '=', so the line is not split; over-counting
+# can only refuse an APK, never accept one.
+_DECLARES_PACKAGE = re.compile(r"package(?:\(0x[0-9a-fA-F]+\))?=")
+_DECLARES_TARGET_PACKAGE = re.compile(r"targetPackage(?:\(0x[0-9a-fA-F]+\))?=")
 _STRING_VALUE = rf'="({_PACKAGE_NAME})"(?: \(Raw: "([^"]*)"\))?$'
 _MANIFEST_PACKAGE = re.compile(r"^A: package" + _STRING_VALUE)
 _TARGET_PACKAGE = re.compile(rf"^A: {re.escape(_ANDROID_NS)}:targetPackage\(0x01010021\)" + _STRING_VALUE)
@@ -267,10 +270,10 @@ def _single_string(pattern: re.Pattern, line: str, what: str) -> str:
 def parse_manifest_dump(text: str) -> Manifest:
     """Read `aapt2 dump xmltree` output strictly; anything ambiguous or unparsed is refused.
 
-    The single root <manifest> must carry exactly one attribute named `package` (any
-    namespace or resource id counts), and it must be the plain unqualified one.
-    Each <instrumentation>, directly under <manifest>, must carry exactly one attribute
-    named `targetPackage`, and it must be android:targetPackage. Shown raw values must
+    The single root <manifest> must carry exactly one line declaring `package` (any
+    namespace text or resource id counts), and it must be the plain unqualified one.
+    Each <instrumentation>, directly under <manifest>, must carry exactly one line
+    declaring `targetPackage`, and it must be android:targetPackage. Shown raw values must
     equal decoded ones, and all instrumentations must name the same target."""
     stack: list[tuple[int, str]] = []
     packages: list[str] = []
@@ -296,12 +299,14 @@ def parse_manifest_dump(text: str) -> Manifest:
             continue
         if not stripped.startswith("A: ") or not stack:
             continue
-        attribute = _ATTRIBUTE_NAME.match(stripped)
-        local_name = attribute.group(1) if attribute else None
         path = [n for _, n in stack]
-        if path == ["manifest"] and local_name == "package":
+        if path not in (["manifest"], ["manifest", "instrumentation"]):
+            continue
+        if "=" not in stripped:
+            raise RuntimeError(f"attribute line could not be read: {stripped!r}")
+        if path == ["manifest"] and _DECLARES_PACKAGE.search(stripped):
             packages.append(_single_string(_MANIFEST_PACKAGE, stripped, "manifest package"))
-        elif path == ["manifest", "instrumentation"] and local_name == "targetPackage":
+        elif path == ["manifest", "instrumentation"] and _DECLARES_TARGET_PACKAGE.search(stripped):
             instrumentations[-1].append(_single_string(_TARGET_PACKAGE, stripped, "instrumentation targetPackage"))
     if manifests != 1:
         raise RuntimeError("manifest dump has no <manifest> element")

@@ -68,7 +68,9 @@ from blec import (  # noqa: E402
     OP_SET_TARGET_INCLINATION,
     OP_SET_TARGET_SPEED,
     OP_STOP,
+    OP_PROG_COMMIT,
     OP_STOP_OR_PAUSE,
+    PROG_COMMIT_LOAD_AND_START,
     PROG_COMMIT_LOAD_ONLY,
     RESULT_FAILED,
     RESULT_INVALID_PARAM,
@@ -77,6 +79,7 @@ from blec import (  # noqa: E402
     beat,
     ble_cp,
     boot,
+    control_write,
     frame,
     hold_guest,
     log_line_since,
@@ -91,6 +94,7 @@ from blec import (  # noqa: E402
     stage_program,
     stop_op,
     wait_beating,
+    wait_driving,
     wait_guest_time_delta,
     wire_wait,
 )
@@ -520,8 +524,63 @@ def test_a_treddy_stop_stops_an_ftms_owned_belt(qemu):
     s.stop_pacer()
 
 
+#: The takeover's other log line: its entry was refused after the release.
+TAKEOVER_REFUSED_LOG = (
+    r"control: Treddy BLE peer \(handle {conn}\) released FTMS peer \(handle {ftms}\)'s belt"
+)
+
+
+def test_a_takeover_that_meets_the_ftms_lease_deadline_records_no_takeover(qemu):
+    """Codex 6b re-review (Important): a Treddy takeover landing at the FTMS
+    lease's own deadline. Due safety runs first and wins (the lease expires,
+    `hold_zero:lease_expired`), so the takeover released nothing and records
+    nothing: no `takeover:` outcome, no hand-over, no log line naming the
+    FTMS peer."""
+    # `QT ble_takeover_at_deadline` runs `control::treddy_takeover` at the
+    # deadline instant under the guarded lock, with an entry that only notes
+    # it ran: the wrapper's own bookkeeping is the subject.
+    s = armed(qemu)
+    _ftms_drives_at_3(s)
+    idx1, line1 = next_audit(s), s.line_count()
+    r = qt_fields(s.cmd_ok("QT ble_takeover_at_deadline", timeout=30))
+    print("\nTreddy takeover at the FTMS lease deadline:", r)
+    assert r["holder_before"] == f"ftms:{FTMS}", r
+    assert 0 <= int(r["early_us"]) <= 4_000_000, r
+    # The slot was free once the lease expired, so the entry ran.
+    assert r["entry_ran"] == "1" and r["outcome"] == "ok", r
+    assert r["owns_after"] == "0" and r["mode"] == "EMULATING", r
+    # The expiry is the lease's own record. Everything the takeover would
+    # write is pushed in the same lock hold, after it, and the shim drains
+    # the ring to empty in one pass: once this is seen, so is the rest.
+    s.wait_audit("hold_zero:lease_expired", since=idx1, timeout=30)
+    events = texts_since(s, idx1)
+    print("audit:", events[:30])
+    claimed = {
+        "takeover": [e for e in events if e.startswith("takeover:")],
+        "handover": [e for e in events if e.startswith("lease_handover:") or e == HANDOVER_HOLD],
+        "owner_disconnect": [e for e in events if e.endswith(":owner_disconnect")],
+        "log": [
+            pat
+            for pat in (
+                TAKEOVER_LOG.format(conn=CONN, ftms=FTMS),
+                TAKEOVER_REFUSED_LOG.format(conn=CONN, ftms=FTMS),
+            )
+            if log_line_since(s, pat, line1)
+        ],
+    }
+    want = {"takeover": [], "handover": [], "owner_disconnect": [], "log": []}
+    assert claimed == want, f"a takeover of an already-expired lease was recorded: {claimed}"
+    s.cmd_ok("QT ble_link down")
+    s.stop_pacer()
+
+
 #: What the Treddy had loaded before the FTMS peer took the belt.
 PRELOADED = (b"QEMU Preloaded", [(1800, 25, 2, b"Kept")])
+
+#: The user's weight before the refused command, and what it must still be
+#: afterwards. Unlike both weights the refused commands carry (the
+#: QuickStart's 100 lb, the staged program's 165 + 10).
+OLD_WEIGHT_LBS = 400
 
 
 @pytest.mark.parametrize("kind", ["commit", "quick_start", "set_speed", "start_loaded"])
@@ -544,6 +603,8 @@ def test_a_treddy_speed_during_a_normal_exit_of_an_ftms_lease_is_refused(qemu, k
     if kind == "commit":
         # Staged, not committed: the shim commits it inside the exit.
         assert stage_program(s, CONN, b"QEMU Takeover", [(1800, 40, 0, b"Steady")], action=None) == 0
+    # The user's weight now. The refused QuickStart and commit carry others.
+    assert set_user_metrics(s, CONN, weight_lbs=OLD_WEIGHT_LBS) == 0
     _ftms_drives_at_3(s)
     loaded = read_prog(s, CONN, 1)
     assert loaded["program"]["name"] == name.decode() and loaded["running"] is False, loaded
@@ -592,8 +653,36 @@ def test_a_treddy_speed_during_a_normal_exit_of_an_ftms_lease_is_refused(qemu, k
     speeds = re.findall(rb"\[hmph:([0-9A-F]+)\]", wire)
     assert speeds and int(speeds[-1], 16) == 0, speeds[-10:]
     assert set(nonzero_speed_frames(wire)) <= {b"12C"}, nonzero_speed_frames(wire)
+    if kind in ("commit", "quick_start"):
+        _refusal_kept_metrics_and_staging(s, kind)
     s.cmd_ok("QT ble_link down")
     s.stop_pacer()
+
+
+def _refusal_kept_metrics_and_staging(s, kind: str) -> None:
+    """After a QuickStart or commit refused mid-exit, once that exit has
+    finished (the caller saw Proxy): the user's weight and vest are still the
+    old ones, and (commit) the staged program is still staged, so repeating
+    the commit starts it instead of `ATT_ERR_BAD_FORMAT`. Codex 6b re-review,
+    check C.
+
+    The weight is read where calorie accounting reads it,
+    `session_runtime::user_metrics()` (`QT ble_user_metrics`): in the BLE-only
+    image `session_runtime` feeds it to `Metrics::tick` every tick. This test
+    image also builds `net`, whose session computes calories from the net
+    profile instead, so a run's calories here cannot show it."""
+    m = qt_fields(s.cmd_ok("QT ble_user_metrics"))
+    after_exit = {"weight": (int(m["weight"]), int(m["vest"]))}
+    want = {"weight": (OLD_WEIGHT_LBS, 0)}
+    if kind == "commit":
+        after_exit["recommit"] = control_write(s, CONN, OP_PROG_COMMIT, bytes([PROG_COMMIT_LOAD_AND_START]))
+        want["recommit"] = 0
+    assert after_exit == want, f"the refused {kind} changed what it must not: {after_exit}"
+    if kind == "commit":
+        wait_driving(s, CONN, 40, "the repeated commit's 4.0 mph")
+        prog = read_prog(s, CONN, 9)
+        assert prog["program"]["name"] == "QEMU Takeover" and prog["running"] is True, prog
+        assert stop_op(s, CONN, OP_STOP) == 0
 
 
 # ---------------------------------------------------------------------------

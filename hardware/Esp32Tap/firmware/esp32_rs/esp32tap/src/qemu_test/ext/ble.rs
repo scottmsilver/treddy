@@ -19,6 +19,9 @@
 //!    belt the manual lease holds (bd precor-9_3x-6qs4).
 //!  * `QT ble_hold_manual_lease` — keep the manual lease's deadline from
 //!    running out, as a test precondition (bd precor-9_3x-6qs4).
+//!  * `QT ble_takeover_at_deadline` — a Treddy takeover of an FTMS-held
+//!    lease landing at that lease's own deadline (bd precor-9_3x-6qs4).
+//!  * `QT ble_user_metrics` — the weight and vest calorie accounting reads.
 //!
 //! Each is out of line (`#[inline(never)]`): inlining shim bodies into the
 //! dispatcher has tripped an xtensa LLVM assembly failure before (see
@@ -46,6 +49,8 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             "ble_beacon" => ble_beacon(),
             "ble_takeover_mid_exit" => ble_takeover_mid_exit(args),
             "ble_hold_manual_lease" => ble_hold_manual_lease(),
+            "ble_takeover_at_deadline" => ble_takeover_at_deadline(),
+            "ble_user_metrics" => ble_user_metrics(),
             _ => return false,
         }
         true
@@ -259,16 +264,25 @@ fn ble_takeover_mid_exit(args: &str) {
 
     /// The Treddy peer the BLE scenarios drive.
     const CONN: u16 = 1;
+    /// The weight the QuickStart carries (its vest is 0); the staged
+    /// program's are the scenario's ProgBegin's.
+    const QUICK_START_WEIGHT_LBS: u16 = 100;
 
     let kind = args.trim();
     if !matches!(kind, "set_speed" | "quick_start" | "commit" | "start_loaded") {
         qt!("QTERR ble_takeover_mid_exit_args");
         return;
     }
-    // The handler's order: STAGED is taken and dropped before the program lock.
+    // The handler's order: STAGED is taken and dropped, and the staged
+    // weight and vest applied, before the program lock.
     let staged = if kind == "commit" {
         match crate::ble::treddy::take_staged_program() {
-            Ok((prog, _, _)) => Some(prog),
+            Ok((prog, weight_lbs, vest_lbs)) => {
+                if weight_lbs > 0 {
+                    crate::session_runtime::set_user_metrics(weight_lbs, vest_lbs);
+                }
+                Some(prog)
+            }
             Err(status) => {
                 qt!("QTERR ble_takeover_mid_exit_staged status={}", status);
                 return;
@@ -318,6 +332,8 @@ fn ble_takeover_mid_exit(args: &str) {
             None,
         ),
         ("quick_start", _) => {
+            // The handler's order: the command's weight and vest first.
+            crate::session_runtime::set_user_metrics(QUICK_START_WEIGHT_LBS, 0);
             crate::ble::treddy::quick_start_in(CONN, &mut p, &mut g, program_now, now, 40, 0, 30)
         }
         ("commit", Some(prog)) => crate::ble::treddy::commit_in(
@@ -390,4 +406,74 @@ fn ble_hold_manual_lease() {
         who.as_str(),
         g.controller.mode().as_str()
     );
+}
+
+/// `QT ble_takeover_at_deadline` — a Treddy takeover
+/// (`control::treddy_takeover`) of the FTMS peer's manual lease, landing at
+/// THAT LEASE'S OWN DEADLINE, with an entry that only notes it ran.
+///
+/// The collision is a real interleaving (the serial engine has not yet
+/// advanced due safety when the BLE host takes the lock at the deadline
+/// instant), but host scheduling cannot hit a microsecond. So the clock is
+/// read under the lock as everywhere, and the takeover is handed
+/// `max(now, deadline)`: the instant the guest would reach within the
+/// lease's remaining time. Due safety therefore wins inside the takeover,
+/// and the question is what the wrapper then records. A hold at zero stores
+/// no timestamp, so nothing is left dated in the future.
+///
+/// Requires an FTMS peer's command to hold the manual lease; otherwise
+/// `QTERR` and nothing runs. Reports `holder_before`, `early_us` (how far
+/// ahead of the guest clock the deadline was), `entry_ran`, `outcome`
+/// (`ok` or the reject), `owns_after` and `mode`. Test image only.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_takeover_at_deadline() {
+    use crate::control::{self, Reject, Via};
+
+    /// The Treddy peer the BLE scenarios drive.
+    const CONN: u16 = 1;
+
+    let (mut g, now) = crate::context::lock_guarded_at();
+    let holder = match control::manual_lease_holder(&g) {
+        Some(Via::Ftms(h)) => h,
+        _ => {
+            qt!("QTERR ble_takeover_at_deadline_setup holder=not_ftms");
+            return;
+        }
+    };
+    let Some(deadline) = g.controller.lease_expires_at() else {
+        qt!("QTERR ble_takeover_at_deadline_setup deadline=none");
+        return;
+    };
+    let at = if now > deadline { now } else { deadline };
+    let mut entry_ran = false;
+    let outcome = control::treddy_takeover(&mut g, CONN, at, |_| {
+        entry_ran = true;
+        Ok::<(), Reject>(())
+    });
+    let owns_after = control::manual_lease_holder(&g).is_some();
+    qt!(
+        "QTOK ble_takeover_at_deadline holder_before=ftms:{} early_us={} entry_ran={} outcome={} \
+owns_after={} mode={}",
+        holder,
+        (deadline - now).get(),
+        entry_ran as u32,
+        match outcome {
+            Ok(()) => "ok",
+            Err(_) => "refused",
+        },
+        owns_after as u32,
+        g.controller.mode().as_str()
+    );
+}
+
+/// `QT ble_user_metrics` — `weight=<lbs> vest=<lbs>`: the user's metrics as
+/// `session_runtime::user_metrics()` holds them, which is what the BLE-only
+/// image's calorie accounting reads (`session_runtime::weight_grams`). Read
+/// only. Test image only.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_user_metrics() {
+    let m = crate::session_runtime::user_metrics();
+    qt!("QTOK ble_user_metrics weight={} vest={}", m.weight_lbs, m.vest_lbs);
 }

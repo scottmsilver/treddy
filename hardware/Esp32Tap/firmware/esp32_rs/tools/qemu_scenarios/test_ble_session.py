@@ -86,16 +86,17 @@ from blec import (  # noqa: E402
     frame,
     heartbeat_until,
     hold_guest,
-    hold_manual_lease,
     log_line_since,
     next_audit,
     nonzero_speed_frames,
+    pin_manual_lease,
     read_last_run,
     set_speed,
     stage_and_start_program,
     stop_op,
     wait_beating,
     wait_driving,
+    wait_guest_time_delta,
     wait_last_run,
     wire_wait,
 )
@@ -244,12 +245,8 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     # The FTMS peer is a linked device whose 1 Hz housekeeping runs
     # throughout (`QT ble_link`, `QT ble_tick`), as on the radio.
     s.cmd_ok(f"QT ble_link up {FTMS}")
-    ftms_idx = next_audit(s)
-    op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH_3)
-    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_INVALID_PARAM), (op, result)
-    assert_refused_now("straight after the FTMS SetTargetSpeed refusal")
 
-    # The refused FTMS write still minted the shared manual lease, which
+    # The refused FTMS write below still mints the shared manual lease, which
     # outlives the refusal at zero in Proxy (`control::command_via`). Nothing
     # renews a lease held in Proxy, not even its own peer's housekeeping
     # (`control::keep_ftms_lease`, the L3 contract,
@@ -259,23 +256,35 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     # over") supersedes rulings R12 and R18: the Treddy SetSpeed in (c) takes
     # that lease over at once (`control::treddy_takeover`), so (c) no longer
     # waits for the lapse. The claim needs the lease still held at (c), and
-    # the steps to get there are host-scheduled: the test image pins that
-    # precondition (`QT ble_hold_manual_lease`) between steps instead of
-    # racing the 4 s deadline.
+    # the steps to get there are host-scheduled, so the test image PINS it
+    # inside the guest (`QT ble_pin_manual_lease`): the shim's own tick
+    # renews an FTMS-held manual lease while the pin is armed. It is armed
+    # before the write mints the lease and released only once the takeover
+    # is recorded, so no host gap anywhere in between can lose it.
+    pinned = pin_manual_lease(s, "on")
+    assert pinned["pinned"] == "1" and pinned["owns"] == "0", pinned
+    ftms_idx = next_audit(s)
+    op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH_3)
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_INVALID_PARAM), (op, result)
+    assert_refused_now("straight after the FTMS SetTargetSpeed refusal")
+
     def ftms_still_holds(what: str) -> None:
         s.cmd_ok("QT ble_tick")
-        held = hold_manual_lease(s)
+        held = pin_manual_lease(s, "query")
+        assert held["pinned"] == "1", (what, held)
         assert held["owns"] == "1" and held["via"] == f"ftms:{FTMS}", (what, held)
         assert held["mode"] == "PROXY", (what, held)
 
     ftms_still_holds("straight after the refused FTMS write")
+    # The pin is the guest's own: six guest seconds, longer than the lease,
+    # with NO renewal from the host, and the lease still holds.
+    wait_guest_time_delta(s, 6_000_000, timeout=90)
+    ftms_still_holds("six guest seconds later, nothing renewed from the host")
 
     # (c) The console returns: motion is accepted again.
     fresh = next_audit(s)
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
-    ftms_still_holds("with the console pacer restarted")
     s.wait_audit("complete_console_frame", since=fresh, timeout=30)
-    ftms_still_holds("once a console frame arrived")
     f = frame(s, CONN)
     assert f["flags"] & FLAG_TREAD_OK, f
     beat(s, CONN)
@@ -313,6 +322,10 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     assert "lease_expired" not in " ".join(since_ftms), since_ftms[:60]
     who = rf"control: Treddy BLE peer \(handle {CONN}\) took the belt from FTMS peer \(handle {FTMS}\)"
     assert log_line_since(s, who, line1), f"no takeover record for the refused FTMS write's lease: {who}"
+    # The pin renews only an FTMS-held lease, so it has had nothing to do
+    # since the takeover; released explicitly all the same.
+    released = pin_manual_lease(s, "off")
+    assert released["pinned"] == "0" and released["via"] == f"treddy:{CONN}", released
     assert stop_op(s, CONN, OP_STOP) == 0
     s.cmd_ok("QT ble_link down")
     s.stop_pacer()

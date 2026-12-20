@@ -551,13 +551,15 @@ def qt_fields(line: str) -> dict:
     return {k: v for k, v in (tok.split("=", 1) for tok in line.split() if "=" in tok)}
 
 
-def hold_manual_lease(s) -> dict:
-    """`QT ble_hold_manual_lease`: a TEST PRECONDITION PIN. Renews the shared
-    manual lease's deadline whatever its mode (production renews nothing in
-    Proxy, sweep L3) and reports `owns`, `via` (`ftms:2`, `treddy:1`, `app`,
-    `none`) and `mode`. For a scenario whose later step needs a lease that
-    would otherwise lapse on host scheduling (bd precor-9_3x-6qs4)."""
-    return qt_fields(s.cmd_ok("QT ble_hold_manual_lease"))
+def pin_manual_lease(s, action: str) -> dict:
+    """`QT ble_pin_manual_lease on|off|query`: a TEST PRECONDITION PIN, held
+    INSIDE THE GUEST. While armed (`on`, until `off`), the shim's own tick
+    renews a manual lease an FTMS peer's command holds, whatever the mode
+    (production renews nothing in Proxy, sweep L3), so a scenario step that
+    needs that lease is independent of host scheduling (bd precor-9_3x-6qs4).
+    Reports `pinned`, `owns`, `via` (`ftms:2`, `treddy:1`, `app`, `none`)
+    and `mode`, all from one snapshot taken after `action`."""
+    return qt_fields(s.cmd_ok(f"QT ble_pin_manual_lease {action}"))
 
 
 def stop_op(s, conn: int, op: int) -> int:

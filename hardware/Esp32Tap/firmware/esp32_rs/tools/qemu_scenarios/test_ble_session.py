@@ -525,10 +525,11 @@ def test_the_users_weight_and_vest_feed_the_calorie_burn(qemu):
     """test_profiles.py::test_the_settings_sheet_can_read_and_write_the_weight,
     the part that survives the profile store: the weight AND the vest the app
     sends are the mass the session's ACSM accumulator burns calories for, by
-    both routes the app has. Two flat 3.0 mph runs of 30 s in one boot:
+    both routes the app has. Two flat 3.0 mph runs of 30 s in one boot, body
+and vest UNEQUAL in each so no field can stand in for the other:
 
-    1. 200 lb with a 200 lb vest (400 lb), sent in the program's ProgBegin.
-    2. 350 lb with a 350 lb vest (700 lb), sent by OP_SET_USER_METRICS; its
+    1. 250 lb with a 90 lb vest (340 lb), sent in the program's ProgBegin.
+    2. 120 lb with a 300 lb vest (420 lb), sent by OP_SET_USER_METRICS; its
        program's ProgBegin weight is 0, which keeps them.
 
     Before each run the device's own metrics (`QT ble_user_metrics`) must
@@ -536,13 +537,14 @@ def test_the_users_weight_and_vest_feed_the_calorie_burn(qemu):
     bracket for its own mass, distance and time, and OUTSIDE the bracket of
     every mass a broken accounting would use instead: the 154 lb default
     (the stored weight ignored), the body alone (the vest dropped), the vest
-    alone (the body dropped), and for run 2 run 1's 400 lb (the update
+    alone (the body dropped), twice the body and twice the vest (one field
+    copied into the other), and for run 2 run 1's 340 lb (the update
     ignored). The test first asserts, for each run's own distance and time,
     that none of those brackets overlaps the run's own."""
     s = armed(qemu)
     seq, previous = 0, None
     problems = []
-    for weight, vest, by_metrics_op in ((200, 200, False), (350, 350, True)):
+    for weight, vest, by_metrics_op in ((250, 90, False), (120, 300, True)):
         if by_metrics_op:
             assert set_user_metrics(s, CONN, weight, vest) == 0
             assert stage_program(s, CONN, FLAT_NAME, FLAT, weight_lbs=0, vest_lbs=0) == 0
@@ -566,6 +568,8 @@ def test_the_users_weight_and_vest_feed_the_calorie_burn(qemu):
             (DEFAULT_LBS, "the stored weight ignored (default)"),
             (weight, "the vest dropped (body only)"),
             (vest, "the body dropped (vest only)"),
+            (2 * weight, "the body counted twice (weight copied into the vest)"),
+            (2 * vest, "the vest counted twice (vest copied into the weight)"),
             (previous, "the update ignored (the previous run's mass)"),
         ):
             if other is not None:

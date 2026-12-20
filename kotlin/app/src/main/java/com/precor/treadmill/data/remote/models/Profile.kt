@@ -12,4 +12,6 @@ data class Profile(
     @Serializable(with = LenientDoubleSerializer::class) @SerialName("weight_lbs") val weightLbs: Double = 154.0,
     @Serializable(with = LenientDoubleSerializer::class) @SerialName("vest_lbs") val vestLbs: Double = 0.0,
     @Serializable(with = LenientBoolSerializer::class) @SerialName("has_avatar") val hasAvatar: Boolean = false,
+    /** Bumped by the local store whenever the avatar is replaced or removed, so UIs reload the bitmap. */
+    @SerialName("avatar_version") val avatarVersion: Long = 0L,
 )

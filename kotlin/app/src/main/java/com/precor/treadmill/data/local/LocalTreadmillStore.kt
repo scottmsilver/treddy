@@ -569,7 +569,7 @@ class LocalTreadmillStore(
             tmp.delete()
         }
         profilesDoc = profilesDoc.copy(
-            profiles = profilesDoc.profiles.map { if (it.id == id) cur.copy(hasAvatar = true) else it },
+            profiles = profilesDoc.profiles.map { if (it.id == id) cur.copy(hasAvatar = true, avatarVersion = System.currentTimeMillis()) else it },
         )
         writeAtomic(profilesFile, profilesDoc)
         GenericOkResponse(ok = true)
@@ -580,7 +580,7 @@ class LocalTreadmillStore(
             ?: return GenericOkResponse(ok = false, error = "Profile not found")
         avatarFile(id).delete()
         profilesDoc = profilesDoc.copy(
-            profiles = profilesDoc.profiles.map { if (it.id == id) cur.copy(hasAvatar = false) else it },
+            profiles = profilesDoc.profiles.map { if (it.id == id) cur.copy(hasAvatar = false, avatarVersion = System.currentTimeMillis()) else it },
         )
         writeAtomic(profilesFile, profilesDoc)
         GenericOkResponse(ok = true)

@@ -1127,14 +1127,10 @@ private fun ProfileSection(
     val scope = rememberCoroutineScope()
     val activeProfile by viewModel.activeProfile.collectAsState()
     val guestMode by viewModel.guestMode.collectAsState()
-    val serverPreferences: ServerPreferences = koinInject()
-    val serverUrl by serverPreferences.serverUrl.collectAsState(initial = "")
 
     var editingName by remember { mutableStateOf(false) }
     var nameText by remember { mutableStateOf("") }
     var confirmingDelete by remember { mutableStateOf(false) }
-    // Bump this to force avatar reload after upload/delete
-    var avatarVersion by remember { mutableStateOf(0) }
 
     LaunchedEffect(Unit) {
         viewModel.fetchActiveProfile()
@@ -1154,7 +1150,6 @@ private fun ProfileSection(
                     id = profile.id,
                     imageBytes = bytes,
                     onSuccess = {
-                        avatarVersion++
                         onToast("Avatar updated")
                         haptic(context, 25)
                     },
@@ -1181,7 +1176,6 @@ private fun ProfileSection(
                     id = profile.id,
                     imageBytes = bytes,
                     onSuccess = {
-                        avatarVersion++
                         onToast("Avatar updated")
                         haptic(context, 25)
                     },
@@ -1209,10 +1203,10 @@ private fun ProfileSection(
     }
 
     if (profile != null) {
-        val avatarUrl = if (profile.hasAvatar && serverUrl.isNotBlank()) {
-            "${serverUrl.trimEnd('/')}/api/profiles/${profile.id}/avatar?v=$avatarVersion"
-        } else null
-        val avatarBitmap = rememberAvatarBitmap(avatarUrl)
+        val avatarBitmap = rememberAvatarBitmap(
+            profileId = profile.takeIf { it.hasAvatar }?.id,
+            version = profile.avatarVersion,
+        )
 
         // Avatar + editable name row
         Row(
@@ -1419,8 +1413,7 @@ private fun ProfileSection(
                         viewModel.deleteAvatar(
                             id = profile.id,
                             onSuccess = {
-                                avatarVersion++
-                                onToast("Photo removed")
+                                        onToast("Photo removed")
                             },
                             onError = { err -> onToast("Failed: $err") },
                         )

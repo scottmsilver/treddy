@@ -533,6 +533,13 @@ fn manual_lease(g: &Guarded) -> Option<(ConnectionIdentity, Via)> {
     (g.controller.owner() == Some(id)).then_some((id, o.via))
 }
 
+/// Which transport commanded the shared manual lease last, when that lease
+/// holds the belt RIGHT NOW; `None` otherwise. Read-only.
+#[allow(dead_code)]
+pub fn manual_lease_holder(g: &Guarded) -> Option<Via> {
+    manual_lease(g).map(|(_, via)| via)
+}
+
 /// THE TABLET TAKES OVER A BELT AN FTMS APP HOLDS (owner decision, bd
 /// precor-9_3x-6qs4): the Treddy twin of HTTP `take_manual_lease`, called by
 /// a Treddy SetSpeed with nothing running, Quick Start and Start, in their

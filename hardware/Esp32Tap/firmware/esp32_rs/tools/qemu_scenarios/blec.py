@@ -284,13 +284,15 @@ def stage_program(
     conn: int,
     name: bytes,
     intervals: list[tuple[int, int, int, bytes]],
-    action: int = PROG_COMMIT_LOAD_AND_START,
+    action: int | None = PROG_COMMIT_LOAD_AND_START,
     manual: bool = False,
     per_chunk: int | None = None,
 ) -> int:
     """Stage `intervals` = [(duration_s, speed_tenths, incline_half, iv_name), ...]
     and commit `action`. Begin and chunk must be accepted; the COMMIT's ATT
     status is returned, because a refused Start is data to a safety test.
+    `action=None` stages without committing (returns 0), for a commit a
+    test-image verb makes itself.
     `manual` sets PROG_FLAG_MANUAL (a manual run, `program["manual"]`).
     `per_chunk` splits the intervals into ProgChunks of at most that many
     (default: one chunk), for programs whose one chunk would pass the ATT
@@ -316,6 +318,8 @@ def stage_program(
         chunk_payload = struct.pack("<BBBB", 2, OP_PROG_CHUNK, start, len(part)) + b"".join(part)
         assert gatt_write(s, conn, CHAR_CMD_CONTROL, chunk_payload) == 0
 
+    if action is None:
+        return 0
     commit_payload = struct.pack("<BBB", 3, OP_PROG_COMMIT, action)
     return gatt_write(s, conn, CHAR_CMD_CONTROL, commit_payload)
 
@@ -540,6 +544,20 @@ def prog_epoch(s) -> int:
     m = re.search(r"epoch=(-?\d+)", line)
     assert m, f"no running, unpaused program to read the clock of: {line!r}"
     return int(m.group(1))
+
+
+def qt_fields(line: str) -> dict:
+    """The `key=value` tokens of a `QTOK` reply."""
+    return {k: v for k, v in (tok.split("=", 1) for tok in line.split() if "=" in tok)}
+
+
+def hold_manual_lease(s) -> dict:
+    """`QT ble_hold_manual_lease`: a TEST PRECONDITION PIN. Renews the shared
+    manual lease's deadline whatever its mode (production renews nothing in
+    Proxy, sweep L3) and reports `owns`, `via` (`ftms:2`, `treddy:1`, `app`,
+    `none`) and `mode`. For a scenario whose later step needs a lease that
+    would otherwise lapse on host scheduling (bd precor-9_3x-6qs4)."""
+    return qt_fields(s.cmd_ok("QT ble_hold_manual_lease"))
 
 
 def stop_op(s, conn: int, op: int) -> int:

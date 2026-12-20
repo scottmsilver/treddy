@@ -14,8 +14,11 @@
 //!    PERSISTS the user's choice. The radio half (connect, scan) is not run.
 //!  * `QT hrm_state` — what is remembered and what flash holds.
 //!  * `QT ble_data` — the Treadmill Data value a peer would be notified.
-//!  * `QT ble_takeover_mid_exit` — a Treddy SetSpeed landing inside the
-//!    normal exit of a belt the manual lease holds (bd precor-9_3x-6qs4).
+//!  * `QT ble_takeover_mid_exit <kind>` — a Treddy SetSpeed, QuickStart,
+//!    ProgCommit Start or StartLoaded landing inside the normal exit of a
+//!    belt the manual lease holds (bd precor-9_3x-6qs4).
+//!  * `QT ble_hold_manual_lease` — keep the manual lease's deadline from
+//!    running out, as a test precondition (bd precor-9_3x-6qs4).
 //!
 //! Each is out of line (`#[inline(never)]`): inlining shim bodies into the
 //! dispatcher has tripped an xtensa LLVM assembly failure before (see
@@ -41,7 +44,8 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             "ble_adv_start" => ble_adv_start(),
             "ble_adv_state" => ble_adv_state(),
             "ble_beacon" => ble_beacon(),
-            "ble_takeover_mid_exit" => ble_takeover_mid_exit(),
+            "ble_takeover_mid_exit" => ble_takeover_mid_exit(args),
+            "ble_hold_manual_lease" => ble_hold_manual_lease(),
             _ => return false,
         }
         true
@@ -216,9 +220,10 @@ fn ble_beacon() {
     }
 }
 
-/// `QT ble_takeover_mid_exit` — a Treddy SetSpeed 4.0 (conn 1) landing while
-/// the manual lease (an FTMS peer's, in the scenario) is in its normal exit,
-/// pinned instead of raced (bd precor-9_3x-6qs4).
+/// `QT ble_takeover_mid_exit <set_speed|quick_start|commit|start_loaded>` —
+/// a Treddy run-starting command (conn 1, 4.0 mph) landing while the manual
+/// lease (an FTMS peer's, in the scenario) is in its normal exit, pinned
+/// instead of raced (bd precor-9_3x-6qs4).
 ///
 /// The exit phases are tens of milliseconds wide and are left by the serial
 /// engine, so over GATT the outcome would depend on the scheduler. This holds
@@ -229,22 +234,49 @@ fn ble_beacon() {
 ///  1. the Treddy ProxyHandback op's body (`ProgramState::stop()` then
 ///     `control::proxy_handback`), which starts the gap-safe normal exit of
 ///     the lease holding the belt;
-///  2. the Treddy SetSpeed body (`ble::treddy::set_motion_in`), conn 1, 4.0 mph.
+///  2. the command's real body, in the same holds:
+///     `set_speed`    `ble::treddy::set_motion_in`, SetSpeed 4.0;
+///     `quick_start`  `ble::treddy::quick_start_in`, 4.0 mph, 0 %, 30 min;
+///     `commit`       `ble::treddy::commit_in` with LoadAndStart, on the
+///                    program the scenario staged (taken from `STAGED` first,
+///                    before the program lock, as the handler does);
+///     `start_loaded` `ble::treddy::start_loaded_treddy` (IntervalOp
+///                    StartLoaded) on the loaded program.
 ///
-/// The SetSpeed runs ONLY when the setup put the controller in an exit phase
+/// The command runs ONLY when the setup put the controller in an exit phase
 /// with the manual lease holding the belt and no program running: a failed
-/// setup issues no motion. Reports the ATT status and what the belt is told
-/// afterwards. Test image only.
+/// setup issues no motion. Reports the ATT status, what the belt is told
+/// afterwards, and the executor inhibit before and after the command (a
+/// refusal must leave it as it was). Test image only.
 #[cfg(feature = "ble")]
 #[inline(never)]
-fn ble_takeover_mid_exit() {
+fn ble_takeover_mid_exit(args: &str) {
     use crate::context::lock;
     use crate::control::{self, Surface};
+    use ble_core::treddy::PROG_COMMIT_LOAD_AND_START;
     use safety_core::safety::controller::SafeMode;
     use safety_core::units::SpeedTenths;
 
     /// The Treddy peer the BLE scenarios drive.
     const CONN: u16 = 1;
+
+    let kind = args.trim();
+    if !matches!(kind, "set_speed" | "quick_start" | "commit" | "start_loaded") {
+        qt!("QTERR ble_takeover_mid_exit_args");
+        return;
+    }
+    // The handler's order: STAGED is taken and dropped before the program lock.
+    let staged = if kind == "commit" {
+        match crate::ble::treddy::take_staged_program() {
+            Ok((prog, _, _)) => Some(prog),
+            Err(status) => {
+                qt!("QTERR ble_takeover_mid_exit_staged status={}", status);
+                return;
+            }
+        }
+    } else {
+        None
+    };
 
     let ctx = &crate::CTX;
     let mut p = lock(&ctx.program);
@@ -274,20 +306,37 @@ fn ble_takeover_mid_exit() {
         return;
     }
     let before = g.controller.mode();
-    let status = crate::ble::treddy::set_motion_in(
-        CONN,
-        &mut p,
-        &mut g,
-        program_now,
-        now,
-        Some(SpeedTenths::new(40)),
-        None,
-    );
+    let inhibited_before = g.executor_inhibited;
+    let status = match (kind, staged) {
+        ("set_speed", _) => crate::ble::treddy::set_motion_in(
+            CONN,
+            &mut p,
+            &mut g,
+            program_now,
+            now,
+            Some(SpeedTenths::new(40)),
+            None,
+        ),
+        ("quick_start", _) => {
+            crate::ble::treddy::quick_start_in(CONN, &mut p, &mut g, program_now, now, 40, 0, 30)
+        }
+        ("commit", Some(prog)) => crate::ble::treddy::commit_in(
+            CONN,
+            PROG_COMMIT_LOAD_AND_START,
+            prog,
+            &mut p,
+            &mut g,
+            program_now,
+            now,
+        ),
+        _ => crate::ble::treddy::start_loaded_treddy(CONN, &mut p, &mut g, program_now, now),
+    };
     let exec = control::owner(&g, Surface::Executor).identity();
     let owner = g.controller.owner();
     qt!(
-        "QTOK ble_takeover_mid_exit before={} status={} after={} speed={} incline={} \
-http_owns={} exec_owns={} running={}",
+        "QTOK ble_takeover_mid_exit kind={} before={} status={} after={} speed={} incline={} \
+http_owns={} exec_owns={} running={} inhibited_before={} inhibited_after={}",
+        kind,
         before.as_str(),
         status,
         g.controller.mode().as_str(),
@@ -295,6 +344,50 @@ http_owns={} exec_owns={} running={}",
         g.controller.incline_half_percent().get(),
         http_owns(&g) as u32,
         (exec.is_some() && owner == exec) as u32,
-        p.running() as u32
+        p.running() as u32,
+        inhibited_before as u32,
+        g.executor_inhibited as u32
+    );
+}
+
+/// `QT ble_hold_manual_lease` — renew the shared manual lease's deadline, as
+/// an owner heartbeat does, WHATEVER the mode and whoever commanded it, and
+/// report who holds it: `owns=<0|1> via=<none|app|treddy:N|ftms:N> mode=...`.
+///
+/// A TEST PRECONDITION PIN, not a behaviour: in production a lease held in
+/// Proxy is renewed by nothing (`control::keep_manual_lease`, sweep L3) and
+/// lapses on its 4 s deadline. A scenario that needs such a lease to still
+/// hold at a later step (a Treddy takeover of the lease a REFUSED FTMS write
+/// minted, bd precor-9_3x-6qs4) calls this between its steps, so the
+/// precondition never depends on host scheduling. Renews nothing unless the
+/// manual slot owns the belt; never commands motion. Test image only.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_hold_manual_lease() {
+    use crate::context::lock;
+    use crate::control::{self, Surface, Via};
+
+    let ctx = &crate::CTX;
+    let mut g = lock(&ctx.guarded);
+    let now = ctx.clock.now();
+    let via = control::manual_lease_holder(&g);
+    if via.is_some() {
+        if let Some(id) = control::owner(&g, Surface::Http).identity() {
+            let _ = g.controller.heartbeat(&id, now);
+            g.apply_outputs();
+        }
+    }
+    let mut who = safety_core::FixedStr::<16>::new();
+    let _ = match control::manual_lease_holder(&g) {
+        None => core::fmt::Write::write_str(&mut who, "none"),
+        Some(Via::App) => core::fmt::Write::write_str(&mut who, "app"),
+        Some(Via::Treddy(h)) => core::fmt::Write::write_fmt(&mut who, format_args!("treddy:{}", h)),
+        Some(Via::Ftms(h)) => core::fmt::Write::write_fmt(&mut who, format_args!("ftms:{}", h)),
+    };
+    qt!(
+        "QTOK ble_hold_manual_lease owns={} via={} mode={}",
+        via.is_some() as u32,
+        who.as_str(),
+        g.controller.mode().as_str()
     );
 }

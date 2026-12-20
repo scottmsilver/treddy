@@ -659,17 +659,8 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
             if weight_lbs > 0 {
                 session_runtime::set_user_metrics(weight_lbs, vest_lbs);
             }
-            let dur_s = (duration_min.clamp(1, 240) as u32) * 60;
-            let mut prog = Box::new(Program::new("Quick Start", true));
-            prog.push(Interval::new(
-                "Run",
-                dur_s,
-                SpeedTenths::new(spd),
-                InclineHalfPct::new(inc),
-            ));
             let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
-            p.load(*prog);
-            start_loaded_treddy(conn_handle, &mut p, &mut g, program_now, now)
+            quick_start_in(conn_handle, &mut p, &mut g, program_now, now, spd, inc, duration_min)
         }
         ControlCmd::ProgBegin {
             total_intervals,
@@ -718,7 +709,7 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
 /// Start the loaded program. The caller holds BOTH locks and passes the two
 /// readings taken under them ([`ProgramGuarded`]): the program clock starts at
 /// `program_now`, the safety entry decides at `now`.
-fn start_loaded_treddy(
+pub(crate) fn start_loaded_treddy(
     conn_handle: u16,
     p: &mut program_core::ProgramState,
     g: &mut crate::context::Guarded,
@@ -751,34 +742,57 @@ fn handle_prog_commit(conn_handle: u16, action: u8) -> u8 {
     if action != PROG_COMMIT_LOAD_ONLY && !control::may_start_program() {
         return ATT_ERR_PROXY_ONLY;
     }
-    // Build `Program` on heap (`Box`) rather than `ble_hs`'s stack (~1 KB).
-    let (prog, weight_lbs, vest_lbs) = {
-        let mut st = lock(&STAGED);
-        if st.verify().is_none() {
-            return ATT_ERR_BAD_FORMAT;
-        }
-        let name = core::str::from_utf8(st.name_bytes()).unwrap_or("Workout");
-        let mut prog = Box::new(Program::new(name, st.manual()));
-        for iv in st.intervals_slice() {
-            let iv_name = core::str::from_utf8(iv.name_bytes()).unwrap_or("");
-            if !prog.push(Interval::new(
-                iv_name,
-                iv.duration_s as u32,
-                SpeedTenths::new(iv.speed_tenths as i32),
-                InclineHalfPct::new(iv.incline_half as i32),
-            )) {
-                return ATT_ERR_BAD_FORMAT;
-            }
-        }
-        let w = st.weight_lbs;
-        let v = st.vest_lbs;
-        st.reset();
-        (prog, w, v)
+    let (prog, weight_lbs, vest_lbs) = match take_staged_program() {
+        Ok(staged) => staged,
+        Err(status) => return status,
     };
     if weight_lbs > 0 {
         session_runtime::set_user_metrics(weight_lbs, vest_lbs);
     }
     let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
+    commit_in(conn_handle, action, prog, &mut p, &mut g, program_now, now)
+}
+
+/// The verified staged program, built on the heap (`Box`) rather than
+/// `ble_hs`'s stack (~1 KB), with the staged weight and vest. Consumes the
+/// staging buffer. Takes and drops `STAGED` before the caller takes the
+/// program and guarded locks.
+pub(crate) fn take_staged_program() -> Result<(Box<Program>, u16, u16), u8> {
+    let mut st = lock(&STAGED);
+    if st.verify().is_none() {
+        return Err(ATT_ERR_BAD_FORMAT);
+    }
+    let name = core::str::from_utf8(st.name_bytes()).unwrap_or("Workout");
+    let mut prog = Box::new(Program::new(name, st.manual()));
+    for iv in st.intervals_slice() {
+        let iv_name = core::str::from_utf8(iv.name_bytes()).unwrap_or("");
+        if !prog.push(Interval::new(
+            iv_name,
+            iv.duration_s as u32,
+            SpeedTenths::new(iv.speed_tenths as i32),
+            InclineHalfPct::new(iv.incline_half as i32),
+        )) {
+            return Err(ATT_ERR_BAD_FORMAT);
+        }
+    }
+    let w = st.weight_lbs;
+    let v = st.vest_lbs;
+    st.reset();
+    Ok((prog, w, v))
+}
+
+/// The body of a ProgCommit, in the caller's program and guarded holds
+/// ([`ProgramGuarded`]). Split out so the test image can land the real commit
+/// inside a pinned controller phase (`QT ble_takeover_mid_exit`).
+pub(crate) fn commit_in(
+    conn_handle: u16,
+    action: u8,
+    prog: Box<Program>,
+    p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
+    program_now: Micros,
+    now: Micros,
+) -> u8 {
     match action {
         PROG_COMMIT_LOAD_ONLY => {
             p.load(*prog);
@@ -787,13 +801,40 @@ fn handle_prog_commit(conn_handle: u16, action: u8) -> u8 {
         PROG_COMMIT_LOAD_AND_START | PROG_COMMIT_REPLACE_ACTIVE => {
             if action == PROG_COMMIT_REPLACE_ACTIVE && p.running() {
                 let stop_plan = p.stop();
-                let _ = stop_program_and_belt(&mut g, stop_plan, now);
+                let _ = stop_program_and_belt(g, stop_plan, now);
             }
             p.load(*prog);
-            start_loaded_treddy(conn_handle, &mut p, &mut g, program_now, now)
+            start_loaded_treddy(conn_handle, p, g, program_now, now)
         }
         _ => ATT_ERR_BAD_FORMAT,
     }
+}
+
+/// The body of a Treddy QuickStart whose speed and incline are already in
+/// range, in the caller's program and guarded holds ([`ProgramGuarded`]).
+/// Split out so the test image can land the real command inside a pinned
+/// controller phase (`QT ble_takeover_mid_exit`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quick_start_in(
+    conn_handle: u16,
+    p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
+    program_now: Micros,
+    now: Micros,
+    speed_tenths: i32,
+    incline_half: i32,
+    duration_min: u16,
+) -> u8 {
+    let dur_s = (duration_min.clamp(1, 240) as u32) * 60;
+    let mut prog = Box::new(Program::new("Quick Start", true));
+    prog.push(Interval::new(
+        "Run",
+        dur_s,
+        SpeedTenths::new(speed_tenths),
+        InclineHalfPct::new(incline_half),
+    ));
+    p.load(*prog);
+    start_loaded_treddy(conn_handle, p, g, program_now, now)
 }
 
 fn handle_set_motion(

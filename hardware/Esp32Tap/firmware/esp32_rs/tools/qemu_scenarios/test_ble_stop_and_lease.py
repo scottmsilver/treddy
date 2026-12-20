@@ -60,6 +60,7 @@ from blec import (  # noqa: E402
     ATT_ERR_EXITING,
     ATT_ERR_REFUSED,
     FLAG_FAULT,
+    FLAG_INHIBITED,
     FLAG_RELAY,
     FLAG_RUNNING,
     MODE_EMULATE,
@@ -80,13 +81,16 @@ from blec import (  # noqa: E402
     hold_guest,
     log_line_since,
     next_audit,
+    qt_fields,
     quick_start,
+    read_prog,
     set_incline,
     set_speed,
     set_user_metrics,
     stage_and_start_program,
     stage_program,
     stop_op,
+    wait_beating,
     wait_guest_time_delta,
     wire_wait,
 )
@@ -384,8 +388,14 @@ TAKEOVERS = {
     "start": lambda s: stage_program(s, CONN, b"QEMU Takeover", [(1800, 40, 0, b"Steady")]),
 }
 
-#: The firmware's record of WHO took the belt (`control::treddy_take_ftms_lease`).
-TAKEOVER_LOG = r"control: Treddy BLE peer \(handle {conn}\) takes the belt from FTMS peer \(handle {ftms}\)"
+#: The takeover's audit record, written once the entry has answered
+#: (`control::treddy_takeover`): who took the belt from whom, and the outcome.
+TAKEOVER_ACCEPTED = "takeover:treddy_from_ftms:accepted"
+#: The controller's record of the deliberate release (not an owner loss):
+#: the hand-back hold of a moving belt.
+HANDOVER_HOLD = "hold_zero:treddy_takeover"
+#: The firmware log line naming both peers, written after the outcome.
+TAKEOVER_LOG = r"control: Treddy BLE peer \(handle {conn}\) took the belt from FTMS peer \(handle {ftms}\)"
 
 
 def _ftms_drives_at_3(s) -> None:
@@ -434,12 +444,24 @@ def test_an_accepted_treddy_command_puts_a_ble_lease_back_on_treddy_renewal(qemu
     assert "owns=1" in s.cmd_ok("QT program_owner")
     wire_wait(s, CONN, WIRE_4, timeout=60, offset=tx0)
 
-    # The audit names the release and who took the belt.
+    # The audit names the release and who took the belt: a deliberate
+    # hand-over, recorded with its outcome, and no owner loss or emergency.
+    # The outcome is pushed last, in the takeover's own lock hold: once it is
+    # drained, so is everything the takeover wrote.
+    wait_beating(
+        s,
+        CONN,
+        lambda: [e for e in texts_since(s, idx0) if e.startswith("takeover:")],
+        "the takeover's audit record",
+        timeout=30,
+    )
     events = texts_since(s, idx0)
     print(f"\nTreddy {command} over an FTMS lease:", events[:40])
-    assert "hold_zero:owner_disconnect" in events, events[:40]
+    assert HANDOVER_HOLD in events, events[:40]
+    assert TAKEOVER_ACCEPTED in events, events[:40]
+    assert events.index(HANDOVER_HOLD) < events.index(TAKEOVER_ACCEPTED), events[:40]
     assert [e for e in events if e.startswith("lease_acquired:")], events[:40]
-    for bad in ("emergency:", "lease_expired", "entry_abort:"):
+    for bad in ("emergency:", "owner_disconnect", "lease_expired", "entry_abort:", "takeover:treddy_from_ftms:refused"):
         assert not [e for e in events if bad in e], events[:40]
     for transfer in ("relay_cmd_on", "wait_entry_gap"):
         assert transfer not in events, f"the takeover went through a relay transfer: {events[:40]}"
@@ -448,7 +470,9 @@ def test_an_accepted_treddy_command_puts_a_ble_lease_back_on_treddy_renewal(qemu
 
     # The FTMS peer now writes to a Treddy-owned run: refused FAILED with the
     # override off (boot default, owner decision #3), and the belt stays the
-    # Treddy's.
+    # Treddy's. From the instant before that write, every moving frame on the
+    # wire is the Treddy's 4.0 (no transient return to the FTMS 3.0).
+    tx_ftms = len(s.tx_bytes())
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH_3)
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_FAILED), (op, result)
     assert_driving_now(s, CONN, 40, "straight after the refused FTMS write")
@@ -461,34 +485,93 @@ def test_an_accepted_treddy_command_puts_a_ble_lease_back_on_treddy_renewal(qemu
     assert after["flags"] & FLAG_RUNNING, after
     moving = set(nonzero_speed_frames(s.tx_bytes()[tx0:]))
     assert moving <= {b"12C", b"190"}, f"a foreign speed reached the motor: {moving}"
+    since_ftms = set(nonzero_speed_frames(s.tx_bytes()[tx_ftms:]))
+    assert since_ftms == {b"190"}, f"the refused FTMS write moved the belt: {since_ftms}"
     assert stop_op(s, CONN, OP_STOP) == 0
     s.cmd_ok("QT ble_link down")
     s.stop_pacer()
 
 
-def test_a_treddy_speed_during_a_normal_exit_of_an_ftms_lease_is_refused(qemu):
-    """bd precor-9_3x-6qs4: the takeover never interrupts a normal exit. A
-    Treddy SetSpeed landing inside the exit of an FTMS-held belt is refused
-    ATT_ERR_EXITING (`take_manual_lease`'s `ExitInProgress`), takes no lease,
-    and the exit runs on to zero and Proxy."""
-    # New (no HTTP original). Releasing mid-exit would turn the gap-safe exit
-    # into an emergency stop, and an entry would strand the new run after the
-    # exit drops the relay. `QT ble_takeover_mid_exit` pins the window: the
-    # Treddy ProxyHandback starts the exit, then the real SetSpeed body runs
-    # in the same holds.
+def test_a_treddy_stop_stops_an_ftms_owned_belt(qemu):
+    """Stop means stop across owners: with an FTMS peer driving the belt, the
+    Treddy Stop stops it (the hand-back hold), takes nothing and records no
+    takeover."""
+    # Kept from the R12 port's tail (its "The Treddy Stop still stops the
+    # FTMS-owned belt"), which the 6qs4 takeover test no longer reaches: Stop
+    # is not a takeover, and must work whoever owns the belt.
     s = armed(qemu)
     _ftms_drives_at_3(s)
+    idx1, line1 = next_audit(s), s.line_count()
+    assert stop_op(s, CONN, OP_STOP) == 0
+    s.wait_audit("hold_zero:owner_disconnect", since=idx1, timeout=30)
+    stopped = frame(s, CONN)
+    assert stopped["emu_speed_tenths"] == 0 and not stopped["flags"] & FLAG_RUNNING, stopped
+    assert s.state()["speed"] == 0
+    tx1 = len(s.tx_bytes())
+    wait_guest_time_delta(s, 1_000_000, timeout=60)
+    assert not nonzero_speed_frames(s.tx_bytes()[tx1:]), nonzero_speed_frames(s.tx_bytes()[tx1:])
+    events = texts_since(s, idx1)
+    print("\nTreddy Stop of an FTMS-owned belt:", events[:30])
+    assert not [e for e in events if e.startswith("lease_acquired:")], events[:30]
+    assert not [e for e in events if e.startswith("takeover:")], events[:30]
+    assert not log_line_since(s, TAKEOVER_LOG.format(conn=CONN, ftms=FTMS), line1)
+    assert "owns=0" in s.cmd_ok("QT program_owner")
+    s.cmd_ok("QT ble_link down")
+    s.stop_pacer()
+
+
+#: What the Treddy had loaded before the FTMS peer took the belt.
+PRELOADED = (b"QEMU Preloaded", [(1800, 25, 2, b"Kept")])
+
+
+@pytest.mark.parametrize("kind", ["commit", "quick_start", "set_speed", "start_loaded"])
+def test_a_treddy_speed_during_a_normal_exit_of_an_ftms_lease_is_refused(qemu, kind):
+    """bd precor-9_3x-6qs4: the takeover never interrupts a normal exit. A
+    Treddy SetSpeed, Quick Start or Start landing inside the exit of an
+    FTMS-held belt is refused ATT_ERR_EXITING (`take_manual_lease`'s
+    `ExitInProgress`) before it changes anything, takes no lease, and the exit
+    runs on to zero and Proxy."""
+    # New (no HTTP original). Releasing mid-exit would turn the gap-safe exit
+    # into an emergency stop, and an entry would strand the new run after the
+    # exit drops the relay. `QT ble_takeover_mid_exit <kind>` pins the window:
+    # the Treddy ProxyHandback starts the exit, then the real body of the
+    # command (SetSpeed, QuickStart, ProgCommit Start, IntervalOp
+    # StartLoaded) runs in the same holds. A refusal is not a transaction: the
+    # workout the Treddy had loaded and the executor inhibit survive it.
+    s = armed(qemu)
+    name, intervals = PRELOADED
+    assert stage_program(s, CONN, name, intervals, action=PROG_COMMIT_LOAD_ONLY) == 0
+    if kind == "commit":
+        # Staged, not committed: the shim commits it inside the exit.
+        assert stage_program(s, CONN, b"QEMU Takeover", [(1800, 40, 0, b"Steady")], action=None) == 0
+    _ftms_drives_at_3(s)
+    loaded = read_prog(s, CONN, 1)
+    assert loaded["program"]["name"] == name.decode() and loaded["running"] is False, loaded
+    assert not frame(s, CONN)["flags"] & FLAG_INHIBITED
 
     idx0, tx0, line0 = next_audit(s), len(s.tx_bytes()), s.line_count()
-    line = s.cmd_ok("QT ble_takeover_mid_exit", timeout=30)
-    r = {k: v for k, v in (tok.split("=", 1) for tok in line.split() if "=" in tok)}
-    print("\nTreddy SetSpeed mid-exit:", r)
+    r = qt_fields(s.cmd_ok(f"QT ble_takeover_mid_exit {kind}", timeout=30))
+    print(f"\nTreddy {kind} mid-exit:", r)
+    assert r["kind"] == kind, r
     assert r["before"] in ("EXIT_WAIT_GAP", "EXIT_WAIT_FEEDBACK"), r
     assert int(r["status"]) == ATT_ERR_EXITING, r
     assert r["speed"] == "0" and r["incline"] == "0", f"motion survived the refusal: {r}"
     # Nothing was taken or released: the exiting lease is still the one
     # holding the belt, and no run started.
     assert r["http_owns"] == "1" and r["exec_owns"] == "0" and r["running"] == "0", r
+    # Nothing else changed either: the executor inhibit is as it was, and the
+    # loaded workout is still the Treddy's (no 60-Min Manual / Quick Start /
+    # staged program replaced it).
+    kept = read_prog(s, CONN, 2)
+    survived = {
+        "inhibited_before": r["inhibited_before"],
+        "inhibited_after": r["inhibited_after"],
+        "loaded": kept["program"]["name"],
+        "running": kept["running"],
+    }
+    want = {"inhibited_before": "0", "inhibited_after": "0", "loaded": name.decode(), "running": False}
+    assert survived == want, f"the refused {kind} changed state: {survived}"
+    assert not frame(s, CONN)["flags"] & FLAG_INHIBITED
 
     after = wait_qtstate_mode(s, "PROXY")
     assert after["speed"] == 0 and after["incline"] == 0 and after["relay"] == 0, after
@@ -500,6 +583,7 @@ def test_a_treddy_speed_during_a_normal_exit_of_an_ftms_lease_is_refused(qemu):
     print("audit:", events[:40])
     assert not [e for e in events if e.startswith("lease_acquired:")], events[:40]
     assert not [e for e in events if e.startswith("emergency:")], events[:40]
+    assert not [e for e in events if e.startswith("takeover:")], events[:40]
     assert not log_line_since(s, TAKEOVER_LOG.format(conn=CONN, ftms=FTMS), line0)
     # The wire went to zero: the Treddy's 4.0 never appeared, and the last
     # speed sent before the relay opened is the exit's zero frame.

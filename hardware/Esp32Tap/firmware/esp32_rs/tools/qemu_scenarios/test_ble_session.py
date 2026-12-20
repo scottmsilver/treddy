@@ -86,6 +86,7 @@ from blec import (  # noqa: E402
     frame,
     heartbeat_until,
     hold_guest,
+    hold_manual_lease,
     log_line_since,
     next_audit,
     nonzero_speed_frames,
@@ -240,26 +241,41 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     # Treddy heartbeating (the app is there).
     hold_guest(s, CONN, 2)
     assert_refused_now("two guest seconds after the Treddy refusal")
+    # The FTMS peer is a linked device whose 1 Hz housekeeping runs
+    # throughout (`QT ble_link`, `QT ble_tick`), as on the radio.
+    s.cmd_ok(f"QT ble_link up {FTMS}")
     ftms_idx = next_audit(s)
-    ftms_at = s.state()["t_us"]
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH_3)
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_INVALID_PARAM), (op, result)
     assert_refused_now("straight after the FTMS SetTargetSpeed refusal")
 
     # The refused FTMS write still minted the shared manual lease, which
-    # outlives the refusal at zero in Proxy (`control::command_via`) and lapses
-    # on its own 4 s deadline (the L3 contract,
-    # test_ble_stop_and_lease::test_treddy_does_not_renew_a_treddy_lease_held_in_proxy).
+    # outlives the refusal at zero in Proxy (`control::command_via`). Nothing
+    # renews a lease held in Proxy, not even its own peer's housekeeping
+    # (`control::keep_ftms_lease`, the L3 contract,
+    # test_ble_stop_and_lease::test_treddy_does_not_renew_a_treddy_lease_held_in_proxy),
+    # so it lapses on its 4 s deadline.
     # Owner decision bd precor-9_3x-6qs4 ("tablet should be able to take
     # over") supersedes rulings R12 and R18: the Treddy SetSpeed in (c) takes
-    # that lease over at once (`control::treddy_take_ftms_lease`), so (c) no
-    # longer waits for the lapse. It runs while the lease still holds, which
-    # (c) proves rather than assumes.
+    # that lease over at once (`control::treddy_takeover`), so (c) no longer
+    # waits for the lapse. The claim needs the lease still held at (c), and
+    # the steps to get there are host-scheduled: the test image pins that
+    # precondition (`QT ble_hold_manual_lease`) between steps instead of
+    # racing the 4 s deadline.
+    def ftms_still_holds(what: str) -> None:
+        s.cmd_ok("QT ble_tick")
+        held = hold_manual_lease(s)
+        assert held["owns"] == "1" and held["via"] == f"ftms:{FTMS}", (what, held)
+        assert held["mode"] == "PROXY", (what, held)
+
+    ftms_still_holds("straight after the refused FTMS write")
 
     # (c) The console returns: motion is accepted again.
     fresh = next_audit(s)
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
+    ftms_still_holds("with the console pacer restarted")
     s.wait_audit("complete_console_frame", since=fresh, timeout=30)
+    ftms_still_holds("once a console frame arrived")
     f = frame(s, CONN)
     assert f["flags"] & FLAG_TREAD_OK, f
     beat(s, CONN)
@@ -270,20 +286,35 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     tx1 = len(s.tx_bytes())
     window = s.tx_bytes()[tx0:tx1]
     assert not nonzero_speed_frames(window), nonzero_speed_frames(window)
-    line1 = s.line_count()
+    ftms_still_holds("the instant before the recovery SetSpeed")
+    line1, idx1 = s.line_count(), next_audit(s)
     st = set_speed(s, CONN, 30)
-    took_at = s.state()["t_us"]
     assert st == 0, f"Treddy SetSpeed after the console returned: {st:#x}"
-    print(f"\nrefused FTMS write -> Treddy SetSpeed: {(took_at - ftms_at) / 1e6:.2f} guest s")
-    # The lease was still the FTMS write's when the SetSpeed took it: it had
-    # not lapsed, and the firmware recorded the takeover from that peer.
-    lapsed = [i for i, t in s.audit_events() if i >= ftms_idx and t == "emergency:lease_expired"]
-    assert not lapsed, "the refused FTMS write's lease lapsed before the SetSpeed: not a takeover"
-    who = rf"control: Treddy BLE peer \(handle {CONN}\) takes the belt from FTMS peer \(handle {FTMS}\)"
-    assert log_line_since(s, who, line1), f"no takeover record for the refused FTMS write's lease: {who}"
     wire_wait(s, CONN, WIRE_3, timeout=60, offset=tx1)
     wait_driving(s, CONN, 30, "3.0 mph after the console returned")
+    # The takeover, audited as one: the refused write's lease handed over
+    # (not an owner loss, not an emergency) and the outcome recorded, with
+    # the firmware log naming both peers.
+    # The outcome is pushed last, in the takeover's own lock hold: once it is
+    # drained, so is everything the takeover wrote.
+    wait_beating(
+        s,
+        CONN,
+        lambda: any(i >= idx1 and t.startswith("takeover:") for i, t in s.audit_events()),
+        "the takeover's audit record",
+        timeout=30,
+    )
+    events = [t for i, t in s.audit_events() if i >= idx1 and t != "complete_console_frame"]
+    print("\nTreddy SetSpeed over the refused FTMS write's lease:", events[:40])
+    assert "lease_handover:treddy_takeover" in events, events[:40]
+    assert "takeover:treddy_from_ftms:accepted" in events, events[:40]
+    since_ftms = [t for i, t in s.audit_events() if i >= ftms_idx]
+    assert not [t for t in since_ftms if t.startswith("emergency:")], since_ftms[:60]
+    assert "lease_expired" not in " ".join(since_ftms), since_ftms[:60]
+    who = rf"control: Treddy BLE peer \(handle {CONN}\) took the belt from FTMS peer \(handle {FTMS}\)"
+    assert log_line_since(s, who, line1), f"no takeover record for the refused FTMS write's lease: {who}"
     assert stop_op(s, CONN, OP_STOP) == 0
+    s.cmd_ok("QT ble_link down")
     s.stop_pacer()
 
 

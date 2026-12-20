@@ -497,19 +497,28 @@ _CAL_DIV = 1_200_000_000_000_000
 _S_PER_TENTH = 268_224  # 0.1*S in micro-units per mph tenth (26.8224 m/min/mph)
 
 
-def _acsm_bracket(rec: dict, lbs: int) -> tuple[int, int]:
+def _acsm_bracket(rec: dict, lbs: int, max_tenths: int = 30) -> tuple[int, int]:
     """The calories (tenths) a flat walking run with `rec`'s distance and
     elapsed time can have burned at `lbs` total body mass, from metrics.rs's
-    own ACSM terms: at least the speed term over the distance run, at most the
-    speed term plus the 3.5 resting term over the whole elapsed time. Both
-    bounds carry the rounding of distance to a milli-mile and time to a
-    second."""
+    own terms (`Metrics::tick`, lines 82-108: VO2 = 3.5 + 0.1*S per moving
+    millisecond, times grams, / 1.2e15).
+
+    The speed term is fixed by the distance: sum(tenths x ms). The 3.5
+    resting term runs only while the belt moves, for at least
+    distance / `max_tenths` (the belt never exceeds the program's 3.0 mph)
+    and at most the whole elapsed time. Both bounds carry the rounding of
+    distance to a milli-mile and time to a second."""
     grams = lbs * 45_359 // 100
     milli = round(rec["distance_mm"] / 1_609.344)
     speed_lo, speed_hi = milli * 36_000, (milli + 1) * 36_000  # sum(tenths x ms)
-    lo = _S_PER_TENTH * grams * speed_lo // _CAL_DIV
+    moving_lo_ms = speed_lo // max_tenths
+    lo = (3_500_000 * grams * moving_lo_ms + _S_PER_TENTH * grams * speed_lo) // _CAL_DIV
     hi = (3_500_000 * grams * (rec["elapsed_s"] + 1) * 1000 + _S_PER_TENTH * grams * speed_hi) // _CAL_DIV + 1
     return lo, hi
+
+
+#: The boot default `session_runtime` burns for when nothing was sent.
+DEFAULT_LBS = 154
 
 
 def test_the_users_weight_and_vest_feed_the_calorie_burn(qemu):
@@ -518,27 +527,22 @@ def test_the_users_weight_and_vest_feed_the_calorie_burn(qemu):
     sends are the mass the session's ACSM accumulator burns calories for, by
     both routes the app has. Two flat 3.0 mph runs of 30 s in one boot:
 
-    1. 300 lb with no vest, sent in the program's ProgBegin.
-    2. 50 lb with a 100 lb vest (150 lb), sent by OP_SET_USER_METRICS; its
+    1. 200 lb with a 200 lb vest (400 lb), sent in the program's ProgBegin.
+    2. 350 lb with a 350 lb vest (700 lb), sent by OP_SET_USER_METRICS; its
        program's ProgBegin weight is 0, which keeps them.
 
     Before each run the device's own metrics (`QT ble_user_metrics`) must
     read back what was sent. Each run's latched calories must sit inside the
-    ACSM bracket for its own mass, distance and time (metrics.rs's own
-    terms), and outside the brackets of the masses a broken route would
-    leave: run 1 above the most the 154 lb default could burn; run 2 above
-    the most 50 lb (vest ignored) could burn, and below the least run 1's
-    300 lb (the second update ignored) could burn. The masses are chosen so
-    those brackets do not overlap. Profile persistence went with the store."""
+    bracket for its own mass, distance and time, and OUTSIDE the bracket of
+    every mass a broken accounting would use instead: the 154 lb default
+    (the stored weight ignored), the body alone (the vest dropped), the vest
+    alone (the body dropped), and for run 2 run 1's 400 lb (the update
+    ignored). The test first asserts, for each run's own distance and time,
+    that none of those brackets overlaps the run's own."""
     s = armed(qemu)
-    seq = 0
-    runs = (
-        # (weight, vest, by SetUserMetrics, must burn above these masses, below these)
-        (300, 0, False, (154,), ()),
-        (50, 100, True, (50,), (300,)),
-    )
+    seq, previous = 0, None
     problems = []
-    for weight, vest, by_metrics_op, above, below in runs:
+    for weight, vest, by_metrics_op in ((200, 200, False), (350, 350, True)):
         if by_metrics_op:
             assert set_user_metrics(s, CONN, weight, vest) == 0
             assert stage_program(s, CONN, FLAT_NAME, FLAT, weight_lbs=0, vest_lbs=0) == 0
@@ -553,20 +557,25 @@ def test_the_users_weight_and_vest_feed_the_calorie_burn(qemu):
         rec = wait_last_run(s, CONN, _req, after_seq=seq, timeout=15)
         seq = rec["run_seq"]
         assert rec["end_reason"] == "user_stop" and rec["distance_mm"] > 0, rec
-        cal = rec["calories_tenths"]
-        lo, hi = _acsm_bracket(rec, weight + vest)
+        cal, mass = rec["calories_tenths"], weight + vest
+        lo, hi = _acsm_bracket(rec, mass)
         if not lo <= cal <= hi:
-            problems.append(f"{weight}+{vest} lb: {cal} outside its ACSM bracket [{lo}, {hi}]: {rec}")
-        for other in above:
-            ceiling = _acsm_bracket(rec, other)[1]
-            assert ceiling < lo, f"the {other} lb bracket overlaps {weight}+{vest} lb's: {ceiling} >= {lo}"
-            if cal <= ceiling:
-                problems.append(f"{weight}+{vest} lb burned {cal}, no more than {other} lb could ({ceiling})")
-        for other in below:
-            floor = _acsm_bracket(rec, other)[0]
-            assert hi < floor, f"the {other} lb bracket overlaps {weight}+{vest} lb's: {floor} <= {hi}"
-            if cal >= floor:
-                problems.append(f"{weight}+{vest} lb burned {cal}, at least what {other} lb would ({floor})")
+            problems.append(f"{weight}+{vest} lb: {cal} outside its bracket [{lo}, {hi}]: {rec}")
+        wrong: dict[int, str] = {}
+        for other, what in (
+            (DEFAULT_LBS, "the stored weight ignored (default)"),
+            (weight, "the vest dropped (body only)"),
+            (vest, "the body dropped (vest only)"),
+            (previous, "the update ignored (the previous run's mass)"),
+        ):
+            if other is not None:
+                wrong[other] = f"{wrong[other]} / {what}" if other in wrong else what
+        for other, what in wrong.items():
+            olo, ohi = _acsm_bracket(rec, other)
+            assert ohi < lo or hi < olo, f"{other} lb [{olo}, {ohi}] overlaps {mass} lb [{lo}, {hi}]: the test cannot tell {what}"
+            if olo <= cal <= ohi:
+                problems.append(f"{weight}+{vest} lb burned {cal}, inside {other} lb's [{olo}, {ohi}]: {what}")
+        previous = mass
     assert not problems, "\n".join(problems)
     s.stop_pacer()
 

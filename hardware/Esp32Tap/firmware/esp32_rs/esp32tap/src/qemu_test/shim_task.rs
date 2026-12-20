@@ -612,7 +612,11 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
         "ble_gatt_disc" => ble_gatt_disc(args),
 
         #[cfg(feature = "net")]
-        "stop_race" => stop_race(ctx, args),
+        "stop_race" => stop_race(ctx, verb, args, false),
+        // Same pinned Stop through the Treddy paths, so it survives a
+        // BLE-only image.
+        #[cfg(feature = "ble")]
+        "ble_stop_race" => stop_race(ctx, verb, args, true),
 
         // `wsdrophello` is NETWORK-TIER ONLY and out of scope for this port,
         // so it is deliberately NOT implemented and falls through to
@@ -933,95 +937,157 @@ fn ble_gatt_disc(args: &str) {
     qt!("QTOK ble_gatt_disc conn={}", conn);
 }
 
-/// `QT stop_race <entry_http|entry_program|exit_http>` — a Stop landing in a
-/// transfer phase, pinned instead of raced.
+/// `QT stop_race <entry_http|entry_program|exit_http|lost_program>` and its
+/// Treddy twin `QT ble_stop_race <entry_treddy|entry_program|exit_treddy|lost_program>`
+/// — a Stop landing in a transfer phase, pinned instead of raced.
 ///
 /// The phases a Stop can land in are tens of milliseconds wide and are left by
-/// the serial engine, so over HTTP the outcome would depend on the scheduler.
-/// This holds program -> guarded (the mandatory order) across the real setup
-/// and the real Stop, so the serial engine cannot advance the transfer between
-/// them:
+/// the serial engine, so over HTTP or GATT the outcome would depend on the
+/// scheduler. This holds program -> guarded (the mandatory order) across the
+/// real setup and the real Stop, so the serial engine cannot advance the
+/// transfer between them. Both clock readings are taken under those holds, as
+/// every production handler takes them (`context::lock_program_guarded_at`,
+/// precor-9_3x-7cw9).
 ///
 ///  * `entry_http`    `control::command(Http, 3.0 mph)` from Proxy, which
 ///                    auto-enters emulate and leaves ENTRY_WAIT_GAP holding the
 ///                    re-asserted speed (safety sweep H3).
+///    `entry_treddy`  the same on the shared manual lease as a Treddy peer
+///                    (`control::command_treddy`, conn 1).
 ///  * `entry_program` the program Start transaction for the loaded program,
-///                    leaving the executor's NoDeadline lease in
-///                    ENTRY_WAIT_GAP (safety sweep L4).
-///  * `exit_http`     from Emulating under the HTTP lease: the normal exit a
-///                    Stop begins, then a queued `POST /api/speed 3.0` through
-///                    `control::command` (which must refuse it), then motion
-///                    forced at the controller so the Stop's exit-phase zeroing
-///                    is exercised regardless.
+///                    leaving the executor's lease in ENTRY_WAIT_GAP (safety
+///                    sweep L4). `stop_race`: the NoDeadline entry;
+///                    `ble_stop_race`: the Treddy Start's AppDeadman entry
+///                    bound to conn 1 (`apply_program_entry_treddy`).
+///  * `exit_http`     from Emulating under the manual lease: the normal exit a
+///    `exit_treddy`   Stop begins, then a queued speed 3.0 through
+///                    `control::command` (`command_treddy`), which must refuse
+///                    it, and a program entry (which must be refused
+///                    ExitInProgress), then motion forced at the controller so
+///                    the Stop's exit-phase zeroing is exercised regardless.
 ///  * `lost_program`  a running program whose executor lease a safety stop
 ///                    has just taken (before the executor's next tick notices):
 ///                    the Stop must not mint a new executor lease to zero it.
 ///
 /// Then THE Stop: `ProgramState::stop()`'s plan through
 /// `interval_executor::stop_program_and_belt`, the function every production
-/// Stop path calls. Test image only.
+/// Stop path calls (the Treddy Stop op included). Test image only. The Treddy
+/// verb exists so this coverage survives the BLE-only image.
 ///
 /// Out of line for the reason `ble_cp` is (an xtensa LLVM assembly failure
 /// when `execute_command` grows).
-#[cfg(feature = "net")]
+#[cfg(any(feature = "net", feature = "ble"))]
 #[inline(never)]
-fn stop_race(ctx: &'static FirmwareContext, args: &str) {
+fn stop_race(ctx: &'static FirmwareContext, verb: &str, args: &str, treddy: bool) {
     use crate::control::{self, Surface};
     use safety_core::safety::controller::SafeMode;
-    use safety_core::units::{InclineHalfPct, SpeedTenths};
+    use safety_core::units::{InclineHalfPct, Micros, SpeedTenths};
 
-    let now = ctx.clock.now();
+    /// The Treddy peer the BLE scenarios drive.
+    const CONN: u16 = 1;
+
+    let kind_ok = match args {
+        "entry_program" | "lost_program" => true,
+        "entry_http" | "exit_http" => !treddy,
+        "entry_treddy" | "exit_treddy" => treddy,
+        _ => false,
+    };
+    if !kind_ok {
+        qt!("QTERR {}_args", verb);
+        return;
+    }
+
     let mut p = lock(&ctx.program);
+    let program_now = ctx.clock.now();
     let mut g = lock(&ctx.guarded);
+    let now = ctx.clock.now();
     let three = SpeedTenths::new(30);
-    // exit_http only: whether `control::command` refused the mid-exit write,
-    // and whether a program entry was refused ExitInProgress
+    let manual = |g: &mut crate::context::Guarded, s: SpeedTenths, i: InclineHalfPct, now: Micros| {
+        if treddy {
+            control::command_treddy(g, CONN, s, i, now)
+        } else {
+            control::command(g, s, i, now)
+        }
+    };
+    // exit_* only: whether the manual command path refused the mid-exit
+    // write, and whether a program entry was refused ExitInProgress
     // (`control::command_program_entry`'s guard; since the hand-back hold no
     // app path starts a normal exit, so only this pins it).
     let mut mid_exit_refused = false;
     let mut mid_exit_entry_refused = false;
 
     let setup_ok = match args {
-        "entry_http" => {
-            control::command(&mut g, three, InclineHalfPct::ZERO, now).is_ok()
+        "entry_http" | "entry_treddy" => {
+            manual(&mut g, three, InclineHalfPct::ZERO, now).is_ok()
                 && g.controller.mode() == SafeMode::EntryWaitGap
         }
         "entry_program" => {
-            let prepared = p.prepare_start(now, 0, 0);
-            let ok = crate::tasks::interval_executor::apply_program_entry(
-                &mut g,
-                prepared.plan(),
-                now,
-                control::LeaseKind::NoDeadline,
-            )
-            .is_ok();
+            let prepared = p.prepare_start(program_now, 0, 0);
+            let entry = if treddy {
+                // Only the `ble`-gated verb passes true.
+                #[cfg(feature = "ble")]
+                {
+                    crate::tasks::interval_executor::apply_program_entry_treddy(
+                        &mut g,
+                        CONN,
+                        prepared.plan(),
+                        now,
+                        control::LeaseKind::AppDeadman,
+                    )
+                }
+                #[cfg(not(feature = "ble"))]
+                {
+                    Err(control::Reject::ProxyOnly)
+                }
+            } else {
+                crate::tasks::interval_executor::apply_program_entry(
+                    &mut g,
+                    prepared.plan(),
+                    now,
+                    control::LeaseKind::NoDeadline,
+                )
+            };
+            let ok = entry.is_ok();
             if ok {
                 g.executor_inhibited = false;
                 g.executor_inhibited_at = None;
                 p.commit_start(prepared);
+                if treddy {
+                    p.set_lease_kind(control::LeaseKind::AppDeadman);
+                }
             }
             ok && p.running() && g.controller.mode() == SafeMode::EntryWaitGap
         }
-        "exit_http" => {
+        "exit_http" | "exit_treddy" => {
             let id = control::owner(&g, Surface::Http).identity();
             let owns = id.is_some() && g.controller.owner() == id;
             let exiting = owns
                 && g.controller.mode() == SafeMode::Emulating
                 && id.is_some_and(|id| g.controller.request_normal_exit(&id, now));
             g.apply_outputs();
-            // The queued `POST /api/speed 3.0`, through the real path.
+            // The queued speed 3.0, through the real path.
             mid_exit_refused = exiting
-                && control::command(&mut g, three, InclineHalfPct::ZERO, now)
+                && manual(&mut g, three, InclineHalfPct::ZERO, now)
                     == Err(control::Reject::ExitInProgress);
-            mid_exit_entry_refused = exiting
-                && control::command_program_entry(
+            let entry = if treddy {
+                control::command_program_entry_treddy(
+                    &mut g,
+                    CONN,
+                    three,
+                    InclineHalfPct::ZERO,
+                    now,
+                    control::LeaseKind::AppDeadman,
+                )
+            } else {
+                control::command_program_entry(
                     &mut g,
                     three,
                     InclineHalfPct::ZERO,
                     now,
                     control::LeaseKind::NoDeadline,
                 )
-                    == Err(control::Reject::ExitInProgress);
+            };
+            mid_exit_entry_refused = exiting && entry == Err(control::Reject::ExitInProgress);
             // Whatever that answered, put motion on the still-owning identity
             // at the CONTROLLER (test-only), so the Stop below is proven to
             // zero both axes in an exit phase even if some path lets one in.
@@ -1041,14 +1107,11 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
             }
             running && g.controller.owner().is_none()
         }
-        _ => {
-            qt!("QTERR stop_race_args");
-            return;
-        }
+        _ => false,
     };
     let before = g.controller.mode();
     if !setup_ok {
-        qt!("QTERR stop_race_setup mode={}", before.as_str());
+        qt!("QTERR {}_setup mode={}", verb, before.as_str());
         return;
     }
 
@@ -1059,9 +1122,10 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
     let exec = control::owner(&g, Surface::Executor).identity();
     let owner = g.controller.owner();
     qt!(
-        "QTOK stop_race kind={} before={} after={} stopped={} speed={} incline={} \
+        "QTOK {} kind={} before={} after={} stopped={} speed={} incline={} \
 relay={} tx={} http_owns={} exec_owns={} running={} mid_exit_refused={} \
 mid_exit_entry_refused={}",
+        verb,
         args,
         before.as_str(),
         g.controller.mode().as_str(),

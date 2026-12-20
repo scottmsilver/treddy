@@ -43,6 +43,7 @@ OP_RESET_FAULT = 0x06
 OP_HEARTBEAT = 0x01
 OP_SET_SPEED = 0x02
 OP_SET_INCLINE = 0x03
+OP_SET_USER_METRICS = 0x05
 OP_QUICK_START = 0x06
 OP_PROG_BEGIN = 0x07
 OP_PROG_CHUNK = 0x08
@@ -74,6 +75,9 @@ MODE_FAULT = 3
 
 PROG_COMMIT_LOAD_ONLY = 0
 PROG_COMMIT_LOAD_AND_START = 1
+
+# ProgBegin flags (`ble_core::treddy::PROG_FLAG_MANUAL`): a manual run.
+PROG_FLAG_MANUAL = 0x01
 
 # FTMS result codes (spec Table 4.24), as `ble_core::ftms` defines them.
 RESULT_SUCCESS = 1
@@ -231,11 +235,13 @@ def stage_program(
     name: bytes,
     intervals: list[tuple[int, int, int, bytes]],
     action: int = PROG_COMMIT_LOAD_AND_START,
+    manual: bool = False,
 ) -> int:
     """Stage `intervals` = [(duration_s, speed_tenths, incline_half, iv_name), ...]
     and commit `action`. Begin and chunk must be accepted; the COMMIT's ATT
-    status is returned, because a refused Start is data to a safety test."""
-    flags = 0
+    status is returned, because a refused Start is data to a safety test.
+    `manual` sets PROG_FLAG_MANUAL (a manual run, `program["manual"]`)."""
+    flags = PROG_FLAG_MANUAL if manual else 0
     packed_list = []
     canonical = bytearray([len(intervals), flags, len(name)]) + bytearray(name)
     for dur_s, spd, inc, iv_name in intervals:
@@ -293,6 +299,22 @@ def set_speed(s, conn: int, speed_tenths: int) -> int:
 
 def set_incline(s, conn: int, incline_half: int) -> int:
     return control_write(s, conn, OP_SET_INCLINE, struct.pack("<h", incline_half))
+
+
+def set_user_metrics(
+    s, conn: int, weight_lbs: int = 0, vest_lbs: int = 0, ftms_override_allowed: bool = False
+) -> int:
+    """OP_SET_USER_METRICS: the user's weight and vest (0 = the default
+    weight) and the app's FTMS-override setting. With the override off (the
+    boot default, owner decision #3) an FTMS motion write during a
+    Treddy-owned program is refused RESULT_FAILED; with it on the write goes
+    through the program."""
+    return control_write(
+        s,
+        conn,
+        OP_SET_USER_METRICS,
+        struct.pack("<HHB", weight_lbs, vest_lbs, 1 if ftms_override_allowed else 0),
+    )
 
 
 def heartbeat_until(s, conn: int, predicate, timeout: float, seq: int = 100) -> dict:

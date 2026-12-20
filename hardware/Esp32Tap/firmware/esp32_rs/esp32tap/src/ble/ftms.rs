@@ -1077,31 +1077,76 @@ static TREDDY_SVC_UUID: sys::ble_uuid128_t = sys::ble_uuid128_t {
     value: ble_core::treddy::SERVICE_UUID_LE,
 };
 
+/// The scan response. BLE-only builds carry the complete 128-bit Treddy
+/// Service UUID (a `'static`), so a scanner finds the app's service with no IP
+/// endpoint; net builds carry the optional 14-byte `"TRDY"` Manufacturer
+/// Specific Data payload, whose pointer borrows `mfg`. `Default` is bindgen's
+/// all-zero value, "field absent" for every field.
+fn scan_rsp_fields(mfg: Option<&[u8; MFG_DATA_LEN]>) -> sys::ble_hs_adv_fields {
+    let mut rsp = sys::ble_hs_adv_fields::default();
+    #[cfg(not(feature = "net"))]
+    {
+        let _ = mfg;
+        rsp.uuids128 = core::ptr::addr_of!(TREDDY_SVC_UUID);
+        rsp.num_uuids128 = 1;
+        rsp.set_uuids128_is_complete(1);
+    }
+    #[cfg(feature = "net")]
+    if let Some(m) = mfg {
+        rsp.mfg_data = m.as_ptr();
+        rsp.mfg_data_len = m.len() as u8;
+    }
+    rsp
+}
+
+/// The advertisement: general-discoverable flags, the complete device name and
+/// the FTMS 16-bit Service UUID. `DEVICE_NAME` and `SVC_UUID` are `'static`, so
+/// the pointers outlive any call that reads them.
+fn adv_fields() -> sys::ble_hs_adv_fields {
+    let name = super::DEVICE_NAME.to_bytes();
+    let mut fields = sys::ble_hs_adv_fields::default();
+    fields.flags = (sys::BLE_HS_ADV_F_DISC_GEN | sys::BLE_HS_ADV_F_BREDR_UNSUP) as u8;
+    fields.name = name.as_ptr();
+    fields.name_len = name.len() as u8;
+    fields.set_name_is_complete(1);
+    fields.uuids16 = core::ptr::addr_of!(SVC_UUID);
+    fields.num_uuids16 = 1;
+    fields.set_uuids16_is_complete(1);
+    fields
+}
+
+/// TEST IMAGE ONLY (`QT ble_adv_payload`): the advertisement and the scan
+/// response exactly as [`start_advertising`] hands them to NimBLE, encoded by
+/// NimBLE's own `ble_hs_adv_set_fields` (the encoder `ble_gap_adv_set_fields`
+/// and `ble_gap_adv_rsp_set_fields` run) against the 31-byte legacy limit.
+/// QEMU has no radio, so this is how a scenario reads what a scanner would.
+/// Each entry is `(rc, bytes, len)`: advertisement first, then scan response.
+#[cfg(feature = "qemu-test")]
+pub(crate) fn test_adv_payloads() -> [(core::ffi::c_int, [u8; 31], u8); 2] {
+    let mfg = current_endpoint_mfg_data();
+    let encode = |f: &sys::ble_hs_adv_fields| {
+        let mut buf = [0u8; 31];
+        let mut len = 0u8;
+        // SAFETY: `f` holds only `'static` pointers or pointers into `mfg`,
+        // which outlives this call; `buf` is 31 writable bytes and `max_len`
+        // says so; `len` is a valid out-parameter. The encoder is pure: it
+        // writes AD structures into `buf` and touches no host state.
+        let rc = unsafe { sys::ble_hs_adv_set_fields(f, buf.as_mut_ptr(), &mut len, 31) };
+        (rc, buf, len)
+    };
+    [encode(&adv_fields()), encode(&scan_rsp_fields(mfg.as_ref()))]
+}
+
 fn set_scan_response_raw(mfg: Option<&[u8; MFG_DATA_LEN]>) -> core::ffi::c_int {
     #[cfg(feature = "qemu-test")]
     if test_adv_sim_active() {
         return 0;
     }
-    // SAFETY: `ble_hs_adv_fields` is a zero-initialised bindgen POD; in BLE-only
-    // builds it carries the `'static` 128-bit Treddy Service UUID, and in net
-    // builds it carries the optional 14-byte `"TRDY"` Manufacturer Specific Data
-    // payload. NimBLE copies the bytes into the controller before returning.
-    unsafe {
-        let mut rsp: sys::ble_hs_adv_fields = core::mem::zeroed();
-        #[cfg(not(feature = "net"))]
-        {
-            let _ = mfg;
-            rsp.uuids128 = core::ptr::addr_of!(TREDDY_SVC_UUID);
-            rsp.num_uuids128 = 1;
-            rsp.set_uuids128_is_complete(1);
-        }
-        #[cfg(feature = "net")]
-        if let Some(m) = mfg {
-            rsp.mfg_data = m.as_ptr();
-            rsp.mfg_data_len = m.len() as u8;
-        }
-        sys::ble_gap_adv_rsp_set_fields(&rsp)
-    }
+    let rsp = scan_rsp_fields(mfg);
+    // SAFETY: `rsp` holds only `'static` pointers or pointers into `mfg`,
+    // which outlives this call. NimBLE copies the bytes into the controller
+    // before returning.
+    unsafe { sys::ble_gap_adv_rsp_set_fields(&rsp) }
 }
 
 fn apply_scan_response() -> bool {
@@ -1257,25 +1302,17 @@ fn start_advertising_raw() -> Result<(), (&'static str, core::ffi::c_int)> {
         }
     }
 
-    // SAFETY: `ble_hs_adv_fields` and `ble_gap_adv_params` are bindgen PODs
-    // with bitfields; zero is the documented "field absent" value for all
-    // of them, and every field this advertisement uses is set explicitly.
-    // `NAME` and `SVC_UUID` are `'static`, so the pointers stored into
-    // `fields` outlive the call that reads them (NimBLE copies the payload
-    // into the controller). `ble_gap_adv_active` takes no arguments.
-    let name = super::DEVICE_NAME.to_bytes();
+    let fields = adv_fields();
+    // SAFETY: `ble_gap_adv_params` is a bindgen POD with bitfields; zero is
+    // the documented "field absent" value, and every field this advertisement
+    // uses is set explicitly. `fields` holds only `'static` pointers
+    // ([`adv_fields`]), so they outlive the call that reads them (NimBLE
+    // copies the payload into the controller). `ble_gap_adv_active` takes no
+    // arguments.
     unsafe {
         if sys::ble_gap_adv_active() != 0 {
             Err(("already advertising", sys::BLE_HS_EALREADY as core::ffi::c_int))
         } else {
-            let mut fields: sys::ble_hs_adv_fields = core::mem::zeroed();
-            fields.flags = (sys::BLE_HS_ADV_F_DISC_GEN | sys::BLE_HS_ADV_F_BREDR_UNSUP) as u8;
-            fields.name = name.as_ptr();
-            fields.name_len = name.len() as u8;
-            fields.set_name_is_complete(1);
-            fields.uuids16 = core::ptr::addr_of!(SVC_UUID);
-            fields.num_uuids16 = 1;
-            fields.set_uuids16_is_complete(1);
             let rc = sys::ble_gap_adv_set_fields(&fields);
             if rc != 0 {
                 Err(("advertisement payload rejected", rc))

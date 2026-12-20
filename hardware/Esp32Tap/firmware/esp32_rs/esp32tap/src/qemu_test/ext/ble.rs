@@ -23,6 +23,8 @@
 //!  * `QT ble_takeover_at_deadline` — a Treddy takeover of an FTMS-held
 //!    lease landing at that lease's own deadline (bd precor-9_3x-6qs4).
 //!  * `QT ble_user_metrics` — the weight and vest calorie accounting reads.
+//!  * `QT ble_adv_payload` — the advertisement and scan response bytes a
+//!    scanner would see, as NimBLE encodes them.
 //!
 //! Each is out of line (`#[inline(never)]`): inlining shim bodies into the
 //! dispatcher has tripped an xtensa LLVM assembly failure before (see
@@ -48,6 +50,7 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             "ble_adv_start" => ble_adv_start(),
             "ble_adv_state" => ble_adv_state(),
             "ble_beacon" => ble_beacon(),
+            "ble_adv_payload" => ble_adv_payload(),
             "ble_takeover_mid_exit" => ble_takeover_mid_exit(args),
             "ble_pin_manual_lease" => ble_pin_manual_lease(args),
             "ble_takeover_at_deadline" => ble_takeover_at_deadline(),
@@ -224,6 +227,39 @@ fn ble_beacon() {
         }
         None => qt!("QTOK ble_beacon mfg=none dirty={}", dirty),
     }
+}
+
+/// `QT ble_adv_payload` -> `QTOK ble_adv_payload adv_rc=<rc> adv=<hex>
+/// rsp_rc=<rc> rsp=<hex>`: the advertisement and scan response AD structures
+/// from `ble::ftms::test_adv_payloads` (the production field builders, through
+/// NimBLE's own encoder). An empty payload prints `-`.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_adv_payload() {
+    let [(adv_rc, adv, adv_len), (rsp_rc, rsp, rsp_len)] = crate::ble::ftms::test_adv_payloads();
+    let (mut a, mut r) = ([0u8; 62], [0u8; 62]);
+    qt!(
+        "QTOK ble_adv_payload adv_rc={} adv={} rsp_rc={} rsp={}",
+        adv_rc,
+        hex_or_dash(&adv[..usize::from(adv_len).min(31)], &mut a),
+        rsp_rc,
+        hex_or_dash(&rsp[..usize::from(rsp_len).min(31)], &mut r)
+    );
+}
+
+/// Lower-case hex of up to 31 bytes into `out`, or `-` for none.
+#[cfg(feature = "ble")]
+fn hex_or_dash<'a>(raw: &[u8], out: &'a mut [u8; 62]) -> &'a str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let raw = &raw[..raw.len().min(31)];
+    if raw.is_empty() {
+        return "-";
+    }
+    for (i, b) in raw.iter().enumerate() {
+        out[2 * i] = HEX[usize::from(b >> 4)];
+        out[2 * i + 1] = HEX[usize::from(b & 0x0F)];
+    }
+    core::str::from_utf8(&out[..raw.len() * 2]).unwrap_or("?")
 }
 
 /// `QT ble_takeover_mid_exit <set_speed|quick_start|commit|start_loaded>` —

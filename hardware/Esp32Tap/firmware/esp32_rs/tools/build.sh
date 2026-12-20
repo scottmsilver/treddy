@@ -4,7 +4,7 @@
 #
 # ONLY selects what is built (each is published as its own link):
 #   prod     build/            safety controller only (no net, no ble)
-#   qemu     build_qemu_test/  qemu-test,net,ble — never flash to hardware
+#   qemu     build_qemu_test/  qemu-test,ble — never flash to hardware
 #   hw       build_hw/         ble — the standalone pure BLE-only hardware image
 #                              (Treddy GATT + FTMS + HRM central, Wi-Fi/TLS off)
 #   hwproxy  build_hw_proxy/   ble,proxy-only — first treadmill contact: relay
@@ -193,7 +193,7 @@ def acquire_worktree_lock() -> None:
 # (artifact kind, target-cache kind, public link, Cargo features).
 _TREADMILL_KINDS = {
     "prod": ("production", "prod", "build", ()),
-    "qemu": ("qemu-test", "qemu", "build_qemu_test", ("qemu-test", "net", "ble")),
+    "qemu": ("qemu-test", "qemu", "build_qemu_test", ("qemu-test", "ble")),
     "hw": ("hardware", "hw", "build_hw", ("ble",)),
     "hwproxy": (
         "hardware-proxy",

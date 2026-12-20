@@ -76,7 +76,7 @@ ALLOWED_STRENGTHENING: dict[str, tuple[str, str]] = {
         "(l012). No scenario assertion or bound changes.",
     ),
     "qemu_session.py": (
-        "52a24308d53b803fb2d7058712cc02efc139f4df5b0d5a27c84683b432d780ec",
+        "fe63643608c44da60ff8afd60b2e061de45fd1105ace6b596fa95d5a19649816",
         "(a) the emulated flash is padded to the size the image header "
         "declares (read from the build's own flash_args) instead of a "
         "hard-coded 2MB; a header that claims more flash than the emulated "
@@ -87,9 +87,9 @@ ALLOWED_STRENGTHENING: dict[str, tuple[str, str]] = {
         "two sessions cannot boot from an image the other is still "
         "rewriting and nothing a guest commits to NVS outlives its "
         "session. "
-        "(b) `net=True` attaches the emulated openeth NIC and forwards a host "
-        "port to the guest's :8000 — purely ADDITIVE: it is off by default "
-        "and no existing scenario passes it. (c) PORT LEASING: ports come "
+        "(b) NO NIC: the C++ harness's `net=True` openeth NIC and its :8000 "
+        "port forward are removed, because the Rust test image is BLE-only and "
+        "has no network tier to reach; no scenario passed it. (c) PORT LEASING: ports come "
         "from a flock'd lease file rather than bind-port-0-and-close, which "
         "was a TOCTOU that handed two concurrent runs the same port and cost "
         "a 120 s phantom 'guest never booted'. (d) WRITES ARE WHOLE: "

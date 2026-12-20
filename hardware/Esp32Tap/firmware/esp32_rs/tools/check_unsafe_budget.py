@@ -95,15 +95,12 @@ QEMU_UNSAFE = {
     # NVS-persistence claim can be PROVEN across a real SoC reset rather than
     # asserted from a return code. Test-image only — `feature = "qemu-test"`
     # is never enabled in the flashed build, so nothing can reboot a treadmill.
-    "qemu_test/shim_task.rs": 11,
-    # WP-I2: `QT got_ip` / `QT lost_ip` post IP_EVENT_ETH_{GOT,LOST}_IP to
-    # drive BLE beacon lease updates under slirp. Test-image only.
-    "qemu_test/ext/i2.rs": 29,  # removed QT mdns_storm/mdns_query (-12), added QT lost_ip (+4)
-    # bd q0ho: `QT fdsteal` opens a UDP socket from the server's DISCONNECTED
-    # event (a handler counted whole), binds it to an ephemeral port and
-    # checks it with fcntl + getsockname (identity), standing in
-    # for another task's socket between IDF's two closes. Test-image only.
-    "qemu_test/ext/hs.rs": 45,
+    # 11 -> 10: the BLE-only test image dropped `QT store_stat`'s heap read.
+    "qemu_test/shim_task.rs": 10,
+    # WP-I2: the heap probes (`QT heap_leave`/`heap_block`/`heap_watch`).
+    # 29 -> 10: the BLE-only test image dropped `QT got_ip` / `QT lost_ip`
+    # (IP_EVENT posts for the retired IP beacon). Test-image only.
+    "qemu_test/ext/i2.rs": 10,
     # Slice 1 network foundation. Behind `feature = "net"`, which the
     # production image does NOT enable, so none of this is flashed to a
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier
@@ -160,7 +157,10 @@ QEMU_UNSAFE = {
     # FFI at all and is `#![forbid(unsafe_code)]`, which is why it is in
     # FORBID_MODULES instead.
     "ble/mod.rs": 56,  # +12: 1s ble_npl_callout heartbeat on ble_hs (host_heartbeat_cb + arm_host_heartbeat)
-    "ble/ftms.rs": 211,  # +27: 128-bit Treddy UUID scan response, configure_link (DLE/2M PHY/conn params), CONN_UPDATE
+    # 211 -> 189: the advertisement and scan response fields are built by safe
+    # `adv_fields`/`scan_rsp_fields` (bindgen `Default`, no `zeroed`), shared
+    # with the test-image `test_adv_payloads` encoder (+1 FFI call).
+    "ble/ftms.rs": 189,
     "ble/treddy.rs": 61,  # Treddy 6-char GATT service registration + thin access_cb mbuf copy
     "ble/ota_ble.rs": 44,  # 4 KB-window BLE OTA: otatok NVS read, esp_fill_random, esp_ota_* FFI, esp_restart
     "ble/central.rs": 233,  # WP-G: on_advert merges names across packets (+1)

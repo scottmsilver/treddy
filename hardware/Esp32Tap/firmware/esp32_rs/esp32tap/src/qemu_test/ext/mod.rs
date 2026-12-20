@@ -6,19 +6,15 @@
 //! (motor injection: `bus.rs`, WP-C; BLE strap/peer: `ble.rs`, WP-G; the debug
 //! surface: `debug.rs`, WP-D) and never edits the shared dispatcher.
 //!
-//! Test image only, like the rest of `qemu_test`. No verbs exist yet, so every
-//! call returns `false` and the shim answers exactly as it did before.
+//! Test image only, like the rest of `qemu_test`. The test image is BLE-only:
+//! the network-tier verbs (records, the OTA token, the handshake and socket
+//! hooks, the DHCP lease events) went with the HTTP scenarios that used them.
 
 pub(crate) mod ble;
 mod bus;
 mod debug;
-mod records;
-mod ota;
-// WP-I2: the supervisor wedge and the mDNS re-announce.
+// WP-I2: the supervisor wedge and the heap probes.
 mod i2;
-// bd 5mue: our own handshake work, as the board's ECC costs it.
-#[cfg(feature = "net")]
-mod hs;
 
 /// Run `verb` if a package owns it. Returns whether it was handled (and so
 /// answered); `false` leaves the answer to the caller.
@@ -26,18 +22,5 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
     bus::dispatch(verb, args)
         || ble::dispatch(verb, args)
         || debug::dispatch(verb, args)
-        || records::dispatch(verb, args)
-        || ota::dispatch(verb, args)
         || i2::dispatch(verb, args)
-        || hs_dispatch(verb, args)
-}
-
-#[cfg(feature = "net")]
-fn hs_dispatch(verb: &str, args: &str) -> bool {
-    hs::dispatch(verb, args)
-}
-
-#[cfg(not(feature = "net"))]
-fn hs_dispatch(_verb: &str, _args: &str) -> bool {
-    false
 }

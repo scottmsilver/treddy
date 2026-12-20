@@ -76,12 +76,11 @@ struct Owner {
 }
 
 /// A program ends and a new one starts in the SAME lock hold (see the
-/// `program_exit_race` verb). `treddy` restarts through the Treddy GATT path
-/// (`apply_program_entry_treddy`, AppDeadman on conn 1); otherwise through the
-/// HTTP path (NoDeadline).
-#[cfg(any(feature = "net", feature = "ble"))]
-fn program_exit_race(ctx: &'static FirmwareContext, args: &str, treddy: bool) {
-    let verb = if treddy { "ble_program_exit_race" } else { "program_exit_race" };
+/// `ble_program_exit_race` verb), restarting through the Treddy GATT path
+/// (`apply_program_entry_treddy`, AppDeadman on conn 1).
+#[cfg(feature = "ble")]
+fn program_exit_race(ctx: &'static FirmwareContext, args: &str) {
+    let verb = "ble_program_exit_race";
     if args != "stop" && args != "finish" {
         qt!("QTERR program_exit_race_args");
         return;
@@ -110,45 +109,26 @@ fn program_exit_race(ctx: &'static FirmwareContext, args: &str, treddy: bool) {
     let exit_ok =
         crate::tasks::interval_executor::apply_plan(&mut g, exit_plan, true, now).is_ok();
     if args == "stop" {
-        // Match POST /api/program/stop's unconditional belt half.
+        // Match the program Stop's unconditional belt half.
         let _ = crate::control::stop_belt(&mut g, now);
     }
 
     let before = g.controller.mode();
     let prepared = p.prepare_start(now, 0, 0);
-    let entry = if treddy {
-        // The Treddy path a BLE Start takes: AppDeadman bound to conn 1. It
-        // exists only in a `ble` build; only the `ble`-gated verb passes true.
-        #[cfg(feature = "ble")]
-        {
-            crate::tasks::interval_executor::apply_program_entry_treddy(
-                &mut g,
-                1,
-                prepared.plan(),
-                now,
-                crate::control::LeaseKind::AppDeadman,
-            )
-        }
-        #[cfg(not(feature = "ble"))]
-        {
-            Err(crate::control::Reject::ProxyOnly)
-        }
-    } else {
-        crate::tasks::interval_executor::apply_program_entry(
-            &mut g,
-            prepared.plan(),
-            now,
-            crate::control::LeaseKind::NoDeadline,
-        )
-    };
+    // The Treddy path a BLE Start takes: AppDeadman bound to conn 1.
+    let entry = crate::tasks::interval_executor::apply_program_entry_treddy(
+        &mut g,
+        1,
+        prepared.plan(),
+        now,
+        crate::control::LeaseKind::AppDeadman,
+    );
     let start_ok = match entry {
         Ok(_) => {
             g.executor_inhibited = false;
             g.executor_inhibited_at = None;
             p.commit_start(prepared);
-            if treddy {
-                p.set_lease_kind(crate::control::LeaseKind::AppDeadman);
-            }
+            p.set_lease_kind(crate::control::LeaseKind::AppDeadman);
             true
         }
         Err(_) => {
@@ -202,19 +182,16 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
             );
         }
 
-        // A program ends and a new one is started in the SAME lock hold, with
-        // no scheduler gap between them. Both variants hold program→guarded
-        // across the real program end, the real release and the real
-        // transactional entry path. `stop` ends it as POST /api/program/stop
-        // does; `finish` lets it run out. Since the hand-back hold (safety
-        // sweep H4) the release holds the belt at zero in EMULATING instead of
-        // starting a normal exit, so the Start takes the held belt directly.
-        #[cfg(feature = "net")]
-        "program_exit_race" => program_exit_race(ctx, args, false),
-
-        // Same race through the Treddy path, so it survives a BLE-only image.
+        // A program ends and a new one is started through the Treddy path in
+        // the SAME lock hold, with no scheduler gap between them. Both
+        // variants hold program→guarded across the real program end, the real
+        // release and the real transactional entry path. `stop` ends it as a
+        // program Stop does; `finish` lets it run out. Since the hand-back
+        // hold (safety sweep H4) the release holds the belt at zero in
+        // EMULATING instead of starting a normal exit, so the Start takes the
+        // held belt directly.
         #[cfg(feature = "ble")]
-        "ble_program_exit_race" => program_exit_race(ctx, args, true),
+        "ble_program_exit_race" => program_exit_race(ctx, args),
 
         // Freeze the 1 s executor before setting its sticky interlock. Taking
         // program→guarded here drains any in-flight tick before QTOK, making
@@ -448,109 +425,6 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
         // fragmentation, not exhaustion, is what actually kills a long-running
         // allocator: a heap with 100 KB free in 1 KB pieces cannot serve a
         // 40 KB TLS session.
-        // Store probes. The persistence tier's only claim that matters is
-        // "it survives a reboot", and that cannot be shown from the HTTP API
-        // alone — the harness must be able to write, reboot, and read back.
-        // THE PROBES USE THE MOUNTED STORE, not a private mount of their own.
-        // They used to call `Stores::mount()` per command, which was harmless
-        // while nothing else touched flash and is a BUG now that the endpoints
-        // do: two mounts of one ring hold two independent indexes, so a write
-        // through either is invisible to the other until it re-mounts, and
-        // both would eventually choose the same slot for different records.
-        "store_put" => {
-            let payload = args.as_bytes();
-            let w = crate::net::store::Which::History;
-            match crate::net::store::with(|st| st.raw_append(w, payload)) {
-                Some(Some(seq)) => qt!("QTOK store_put seq={} len={}", seq, payload.len()),
-                Some(None) => qt!("QTERR store_put write_failed"),
-                None => qt!("QTERR store_put no_partition"),
-            }
-        }
-
-        "store_get" => {
-            let n: usize = args.trim().parse().unwrap_or(0);
-            let mut buf = [0u8; 256];
-            let w = crate::net::store::Which::History;
-            match crate::net::store::with(|st| st.raw_read(w, n, &mut buf)) {
-                Some(Some(len)) => {
-                    let text = core::str::from_utf8(&buf[..len]).unwrap_or("<non-utf8>");
-                    qt!("QTOK store_get n={} len={} body={}", n, len, text);
-                }
-                Some(None) => qt!("QTOK store_get n={} absent", n),
-                None => qt!("QTERR store_get no_partition"),
-            }
-        }
-
-        // `resident=` KEEPS ITS NAME because the acceptance tests parse it, and
-        // it is what it always was: the LATCHED cost of mounting (index +
-        // `esp_vfs_littlefs_register`), which cannot move after boot. `heap=` is
-        // beside it because a field that cannot move cannot detect growth, and
-        // "resident memory does not grow with stored volume" is the property
-        // that actually matters. See `net::store::Stores::mount_cost_bytes`.
-        "store_stat" => {
-            match crate::net::store::with(|st| st.counts()) {
-                Some((h, w, r)) => {
-                    // SAFETY: one argument-free IDF accessor that returns an
-                    // integer by value and touches no Rust memory.
-                    let free = unsafe { esp_idf_sys::esp_get_free_heap_size() };
-                    qt!(
-                        "QTOK store_stat history={} workouts={} runs={} resident={} heap={}",
-                        h,
-                        w,
-                        r,
-                        crate::net::store::Stores::mount_cost_bytes(),
-                        free
-                    )
-                }
-                None => qt!("QTERR store_stat no_partition"),
-            }
-        }
-
-        // A POWER CUT AT A CHOSEN POINT INSIDE ONE WRITE.
-        //
-        // `QT store_tear <point> <off> <n> <payload>` replaces the nth-newest
-        // history record IN PLACE and interrupts the write:
-        //   point 0  do not interrupt (the baseline: this must simply succeed)
-        //   point 1  reset after `<off>` bytes of the payload have been staged
-        //   point 2  reset after the staging file is written AND synced,
-        //            immediately before the rename
-        //   point 3  reset immediately after the rename commit returns
-        //
-        // The device RESETS, so there is no QTOK for points 1-3 — the harness
-        // waits for the next boot banner exactly as it does for `QT reboot`, and
-        // then asserts the slot reads as the old record or the new one and
-        // nothing else. This is `recstore`'s torn-write test translated to
-        // LittleFS: the claim that a rename is atomic is measured on a real
-        // guest rather than taken from the component's design.
-        "store_tear" => {
-            let mut it = args.split_whitespace();
-            let point = it.next().and_then(|s| s.parse::<usize>().ok());
-            let off = it.next().and_then(|s| s.parse::<usize>().ok());
-            let n = it.next().and_then(|s| s.parse::<usize>().ok());
-            let payload = it.next().unwrap_or("");
-            let (Some(point), Some(off), Some(n)) = (point, off, n) else {
-                qt!("QTERR store_tear args");
-                return;
-            };
-            if payload.is_empty() {
-                qt!("QTERR store_tear args");
-                return;
-            }
-            if !crate::net::store::arm_tear(point, off) {
-                qt!("QTERR store_tear point");
-                return;
-            }
-            let w = crate::net::store::Which::History;
-            let wrote =
-                crate::net::store::with(|st| st.raw_replace(w, n, payload.as_bytes()));
-            // Only reachable with point 0 (or a point the write never passed).
-            crate::net::store::arm_tear(0, 0);
-            match wrote {
-                Some(ok) => qt!("QTOK store_tear point={} ok={}", point, ok as u32),
-                None => qt!("QTERR store_tear no_partition"),
-            }
-        }
-
         "heap" => {
             // SAFETY: three IDF accessors that take no arguments, return
             // integers by value, and touch no Rust memory.
@@ -611,17 +485,10 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
         #[cfg(feature = "ble")]
         "ble_gatt_disc" => ble_gatt_disc(args),
 
-        #[cfg(feature = "net")]
-        "stop_race" => stop_race(ctx, verb, args, false),
-        // Same pinned Stop through the Treddy paths, so it survives a
-        // BLE-only image.
+        // A Stop pinned in a transfer phase, through the Treddy paths.
         #[cfg(feature = "ble")]
-        "ble_stop_race" => stop_race(ctx, verb, args, true),
+        "ble_stop_race" => stop_race(ctx, args),
 
-        // `wsdrophello` is NETWORK-TIER ONLY and out of scope for this port,
-        // so it is deliberately NOT implemented and falls through to
-        // unknown_verb. Nothing in S1-S7 uses it; only `test_net_scenarios.py`
-        // does, and that file is `-m net`.
         // Package-owned verbs (`qemu_test::ext`), then unknown.
         _ => {
             if !crate::qemu_test::ext::dispatch(verb, args) {
@@ -941,48 +808,44 @@ fn ble_gatt_disc(args: &str) {
     qt!("QTOK ble_gatt_disc conn={}", conn);
 }
 
-/// `QT stop_race <entry_http|entry_program|exit_http|lost_program>` and its
-/// Treddy twin `QT ble_stop_race <entry_treddy|entry_program|exit_treddy|lost_program>`
+/// `QT ble_stop_race <entry_treddy|entry_program|exit_treddy|lost_program>`
 /// — a Stop landing in a transfer phase, pinned instead of raced.
 ///
 /// The phases a Stop can land in are tens of milliseconds wide and are left by
-/// the serial engine, so over HTTP or GATT the outcome would depend on the
+/// the serial engine, so over GATT the outcome would depend on the
 /// scheduler. This holds program -> guarded (the mandatory order) across the
 /// real setup and the real Stop, so the serial engine cannot advance the
 /// transfer between them. Both clock readings are taken under those holds, as
 /// every production handler takes them (`context::lock_program_guarded_at`,
 /// precor-9_3x-7cw9).
 ///
-///  * `entry_http`    `control::command(Http, 3.0 mph)` from Proxy, which
-///                    auto-enters emulate and leaves ENTRY_WAIT_GAP holding the
-///                    re-asserted speed (safety sweep H3).
-///    `entry_treddy`  the same on the shared manual lease as a Treddy peer
-///                    (`control::command_treddy`, conn 1).
-///  * `entry_program` the program Start transaction for the loaded program,
-///                    leaving the executor's lease in ENTRY_WAIT_GAP (safety
-///                    sweep L4). `stop_race`: the NoDeadline entry;
-///                    `ble_stop_race`: the Treddy Start's AppDeadman entry
-///                    bound to conn 1 (`apply_program_entry_treddy`).
-///  * `exit_http`     from Emulating under the manual lease: the normal exit a
-///    `exit_treddy`   Stop begins, then a queued speed 3.0 through
-///                    `control::command` (`command_treddy`), which must refuse
-///                    it, and a program entry (which must be refused
-///                    ExitInProgress), then motion forced at the controller so
-///                    the Stop's exit-phase zeroing is exercised regardless.
+///  * `entry_treddy`  `control::command_treddy(conn 1, 3.0 mph)` from Proxy on
+///                    the shared manual lease, which auto-enters emulate and
+///                    leaves ENTRY_WAIT_GAP holding the re-asserted speed
+///                    (safety sweep H3).
+///  * `entry_program` the program Start transaction for the loaded program:
+///                    the Treddy Start's AppDeadman entry bound to conn 1
+///                    (`apply_program_entry_treddy`), leaving the executor's
+///                    lease in ENTRY_WAIT_GAP (safety sweep L4).
+///  * `exit_treddy`   from Emulating under the manual lease: the normal exit a
+///                    Stop begins, then a queued speed 3.0 through
+///                    `control::command_treddy`, which must refuse it, and a
+///                    program entry (which must be refused ExitInProgress),
+///                    then motion forced at the controller so the Stop's
+///                    exit-phase zeroing is exercised regardless.
 ///  * `lost_program`  a running program whose executor lease a safety stop
 ///                    has just taken (before the executor's next tick notices):
 ///                    the Stop must not mint a new executor lease to zero it.
 ///
 /// Then THE Stop: `ProgramState::stop()`'s plan through
 /// `interval_executor::stop_program_and_belt`, the function every production
-/// Stop path calls (the Treddy Stop op included). Test image only. The Treddy
-/// verb exists so this coverage survives the BLE-only image.
+/// Stop path calls (the Treddy Stop op included). Test image only.
 ///
 /// Out of line for the reason `ble_cp` is (an xtensa LLVM assembly failure
 /// when `execute_command` grows).
-#[cfg(any(feature = "net", feature = "ble"))]
+#[cfg(feature = "ble")]
 #[inline(never)]
-fn stop_race(ctx: &'static FirmwareContext, verb: &str, args: &str, treddy: bool) {
+fn stop_race(ctx: &'static FirmwareContext, args: &str) {
     use crate::control::{self, Surface};
     use safety_core::safety::controller::SafeMode;
     use safety_core::units::{InclineHalfPct, Micros, SpeedTenths};
@@ -990,12 +853,11 @@ fn stop_race(ctx: &'static FirmwareContext, verb: &str, args: &str, treddy: bool
     /// The Treddy peer the BLE scenarios drive.
     const CONN: u16 = 1;
 
-    let kind_ok = match args {
-        "entry_program" | "lost_program" => true,
-        "entry_http" | "exit_http" => !treddy,
-        "entry_treddy" | "exit_treddy" => treddy,
-        _ => false,
-    };
+    let verb = "ble_stop_race";
+    let kind_ok = matches!(
+        args,
+        "entry_program" | "lost_program" | "entry_treddy" | "exit_treddy"
+    );
     if !kind_ok {
         qt!("QTERR {}_args", verb);
         return;
@@ -1007,11 +869,7 @@ fn stop_race(ctx: &'static FirmwareContext, verb: &str, args: &str, treddy: bool
     let now = ctx.clock.now();
     let three = SpeedTenths::new(30);
     let manual = |g: &mut crate::context::Guarded, s: SpeedTenths, i: InclineHalfPct, now: Micros| {
-        if treddy {
-            control::command_treddy(g, CONN, s, i, now)
-        } else {
-            control::command(g, s, i, now)
-        }
+        control::command_treddy(g, CONN, s, i, now)
     };
     // exit_* only: whether the manual command path refused the mid-exit
     // write, and whether a program entry was refused ExitInProgress
@@ -1021,48 +879,29 @@ fn stop_race(ctx: &'static FirmwareContext, verb: &str, args: &str, treddy: bool
     let mut mid_exit_entry_refused = false;
 
     let setup_ok = match args {
-        "entry_http" | "entry_treddy" => {
+        "entry_treddy" => {
             manual(&mut g, three, InclineHalfPct::ZERO, now).is_ok()
                 && g.controller.mode() == SafeMode::EntryWaitGap
         }
         "entry_program" => {
             let prepared = p.prepare_start(program_now, 0, 0);
-            let entry = if treddy {
-                // Only the `ble`-gated verb passes true.
-                #[cfg(feature = "ble")]
-                {
-                    crate::tasks::interval_executor::apply_program_entry_treddy(
-                        &mut g,
-                        CONN,
-                        prepared.plan(),
-                        now,
-                        control::LeaseKind::AppDeadman,
-                    )
-                }
-                #[cfg(not(feature = "ble"))]
-                {
-                    Err(control::Reject::ProxyOnly)
-                }
-            } else {
-                crate::tasks::interval_executor::apply_program_entry(
-                    &mut g,
-                    prepared.plan(),
-                    now,
-                    control::LeaseKind::NoDeadline,
-                )
-            };
+            let entry = crate::tasks::interval_executor::apply_program_entry_treddy(
+                &mut g,
+                CONN,
+                prepared.plan(),
+                now,
+                control::LeaseKind::AppDeadman,
+            );
             let ok = entry.is_ok();
             if ok {
                 g.executor_inhibited = false;
                 g.executor_inhibited_at = None;
                 p.commit_start(prepared);
-                if treddy {
-                    p.set_lease_kind(control::LeaseKind::AppDeadman);
-                }
+                p.set_lease_kind(control::LeaseKind::AppDeadman);
             }
             ok && p.running() && g.controller.mode() == SafeMode::EntryWaitGap
         }
-        "exit_http" | "exit_treddy" => {
+        "exit_treddy" => {
             let id = control::owner(&g, Surface::Http).identity();
             let owns = id.is_some() && g.controller.owner() == id;
             let exiting = owns
@@ -1076,24 +915,14 @@ fn stop_race(ctx: &'static FirmwareContext, verb: &str, args: &str, treddy: bool
             // Only inside the exit: a failed setup must never issue an entry
             // (it would take the executor lease and command the belt).
             if exiting {
-                let entry = if treddy {
-                    control::command_program_entry_treddy(
-                        &mut g,
-                        CONN,
-                        three,
-                        InclineHalfPct::ZERO,
-                        now,
-                        control::LeaseKind::AppDeadman,
-                    )
-                } else {
-                    control::command_program_entry(
-                        &mut g,
-                        three,
-                        InclineHalfPct::ZERO,
-                        now,
-                        control::LeaseKind::NoDeadline,
-                    )
-                };
+                let entry = control::command_program_entry_treddy(
+                    &mut g,
+                    CONN,
+                    three,
+                    InclineHalfPct::ZERO,
+                    now,
+                    control::LeaseKind::AppDeadman,
+                );
                 mid_exit_entry_refused = entry == Err(control::Reject::ExitInProgress);
             }
             // Whatever that answered, put motion on the still-owning identity

@@ -207,16 +207,11 @@ class QemuSession:
     image, with both serial chardevs connected over TCP."""
 
     def __init__(
-        self, esp32_dir: Path, build_dir: str, boot_timeout: float = 120.0, expect_shim: bool = True, net: bool = False
+        self, esp32_dir: Path, build_dir: str, boot_timeout: float = 120.0, expect_shim: bool = True
     ):
         self.esp32_dir = Path(esp32_dir)
         self.build_dir = build_dir
         self.expect_shim = expect_shim
-        # `net` attaches QEMU's emulated openeth NIC and forwards a host
-        # port to the guest's :8000, so a scenario can drive the device
-        # over real HTTP instead of only through the QT serial shim.
-        self.net = net
-        self.http_port = None
         # qemu_smoke.sh convention: repo root is 4 parents up from esp32/.
         self.repo_root = self.esp32_dir.parents[3]
         self.rel = self.esp32_dir.relative_to(self.repo_root)
@@ -298,10 +293,6 @@ class QemuSession:
             p0, p1 = self._lease(), self._lease()
             # Retain the legacy build lock too while C++ builders still share it.
             self._leases.append(_lease_build_shared())
-            nic = ""
-            if self.net:
-                self.http_port = self._lease()
-                nic = " -nic user,model=open_eth,hostfwd=tcp::%d-:8000" % self.http_port
             assert self._bundle_path is not None
             # The repository is mounted at /project in the container, so the
             # leased host path is reached there by its validated public name.
@@ -344,8 +335,7 @@ class QemuSession:
                 "-drive file=" + flash_img + ",if=mtd,format=raw "
                 "-serial tcp:127.0.0.1:%d,server=on,wait=on "
                 "-serial tcp:127.0.0.1:%d,server=on,wait=on"
-                "%s"
-            ) % (bdir, p0, p1, nic)
+            ) % (bdir, p0, p1)
             self.proc = subprocess.Popen(
                 [
                     "docker",

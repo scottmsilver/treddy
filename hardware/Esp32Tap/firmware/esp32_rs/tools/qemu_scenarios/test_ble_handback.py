@@ -160,7 +160,7 @@ def test_m5_console_press_during_the_entry_window_aborts_the_entry(qemu):
     # BLE: the original never used HTTP. It drives the controller through the
     # non-net shim verbs (`QT lease`, `QT emulate`, `QT motion`), so it moves
     # over unchanged onto the NIC-less image.
-    s = qemu(net=False)
+    s = qemu()
     assert_boot_proxy(s)
     s.start_pacer(synth.console_cycle_bytes(50, 0), PACER_INTERVAL)  # console at 5.0 mph
     s.wait_audit("complete_console_frame", timeout=30)

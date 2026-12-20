@@ -34,10 +34,10 @@ A NOTE ON WHERE THE REAL COVERAGE IS
 ====================================
 
 The BLE feature is carried by the WHOLE qemu-test image (`tools/build.sh`
-builds it `--features qemu-test,net,ble`), so every one of the ~20 scenarios in
-this directory already runs against a device whose radio failed to come up. If
-the failing radio disturbed the belt, the store, TLS, mDNS or `/ws`, they would
-all go red together. This file states the property explicitly and pins the
+builds it `--features qemu-test,ble`), so every scenario in this directory
+already runs against a device whose radio failed to come up. If the failing
+radio disturbed the belt or the BLE dispatch behind it, they would all go red
+together. This file states the property explicitly and pins the
 things that would otherwise only be implied.
 """
 

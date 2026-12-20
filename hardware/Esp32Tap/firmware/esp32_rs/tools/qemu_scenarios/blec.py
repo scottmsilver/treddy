@@ -2,8 +2,8 @@
 
 Everything here drives the board through the QEMU-test-only verbs
 (`QT ble_gatt_w`, `QT ble_gatt_r`, `QT ble_cp`) that call the same dispatch
-functions the radio path calls, so a BLE scenario needs no radio and, when
-booted with `net=False`, no network either.
+functions the radio path calls, so a BLE scenario needs no radio and no
+network.
 
 Each name is defined once, here. Scenario files import from this module.
 """
@@ -142,29 +142,22 @@ BOOT_DONE = r"Returned from app_main\(\)"
 BOOT_BANNER = r"esp32tap phase-1 safety core started"
 
 
-def boot(qemu, net: bool = False, console_tenths: int = 0, armed: bool = True):
+def boot(qemu, console_tenths: int = 0, armed: bool = True):
     """A booted guest with the hardware preconditions for emulate entry met:
     tread poles closed, k1 auto, console pacer running (at `console_tenths`,
     the console's own speed setpoint), and one complete console frame seen.
-
-    `net` is kept until the Wi-Fi removal lands; with `net=False` there is no
-    NIC and no HTTPS wait, so the only way in is BLE.
 
     `armed=False` returns as soon as boot finished, with none of the hardware
     preconditions scripted and NO console pacer: for a scenario whose original
     booted a bare device (`served`/`booted`), and for one that reboots the
     guest (console bytes share UART0 with the bootloader under `qemu-test`,
     and rebooting into that stream hangs the guest before the banner)."""
-    s = qemu(net=net)
-    if net:
-        s.wait_log(r"https server up on :8000", timeout=180)
-    else:
-        # Boot is guest-CPU-bound (TLS identity generation, store mount). A test
-        # that starts commanding the belt while the guest is still starving for
-        # cycles trips the 1.5 s console-staleness and 4 s deadman guards for a
-        # reason that has nothing to do with the claim under test. Wait on the
-        # guest fact that boot finished, not on a sleep.
-        s.wait_log(BOOT_DONE, timeout=180)
+    s = qemu()
+    # Boot is guest-CPU-bound. A test that starts commanding the belt while the
+    # guest is still starving for cycles trips the 1.5 s console-staleness and
+    # 4 s deadman guards for a reason that has nothing to do with the claim
+    # under test. Wait on the guest fact that boot finished, not on a sleep.
+    s.wait_log(BOOT_DONE, timeout=180)
     if not armed:
         return s
     s.cmd_ok("QT tread 1", timeout=180)

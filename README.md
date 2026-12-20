@@ -43,7 +43,7 @@ A Raspberry Pi sits between the console and motor controller of a Precor 9.31 tr
 ┌───────────────────────────────────────────────────────┐
 │  Android (Kotlin + Compose)                           │
 ├───────────────────────────────────────────────────────┤
-│  REST / WebSocket / Gemini Live (voice)               │
+│  BLE (direct or Pi bridge) / Gemini (voice, chat)     │
 ├───────────────────────────────────────────────────────┤
 │  server.py (FastAPI)                                  │
 │  Sessions, programs, AI chat, workout query DB        │
@@ -61,7 +61,7 @@ A Raspberry Pi sits between the console and motor controller of a Precor 9.31 tr
 - **Python server** — FastAPI. All the logic: Gemini AI, workouts, sessions, run history
 - **FTMS daemon** — Rust. Bluetooth for fitness apps
 - **HRM daemon** — Rust. Connects to heart rate straps
-- **Android** — display layer. All decisions happen server-side.
+- **Android** — display layer. Reaches the treadmill over BLE only (direct, the Pi bridge, or Auto); no HTTP server URL.
 
 Details: [CLAUDE.md](CLAUDE.md)
 

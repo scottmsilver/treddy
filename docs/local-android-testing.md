@@ -177,8 +177,7 @@ for each edit/test cycle.
 During runner validation on sukkot, the dedicated fast AVD booted in 29.628s
 after its initial setup. The focused two-test class passed in 4.664s and 4.687s;
 the latter job took **16.70s end to end**, including installs and mock setup.
-The mock UI reached the lobby with HTTP/WebSocket traffic to the owned local
-server. A simultaneous test request timed out on the job lock, as intended.
+(This measurement predates the BLE-only app: the UI then reached the lobby through an owned local mock server; it now uses the fake board.) A simultaneous test request timed out on the job lock, as intended.
 SIGTERM of the view job reaped its server and force-stopped the app. The Android
 build and all 163 JVM tests also passed. These timings vary with host load.
 

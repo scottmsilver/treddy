@@ -81,7 +81,7 @@ scripts/setup-worktree.sh        # creates worktree.env with random free ports
 ./scripts/dev.sh                 # connects to real Pi
 TREADMILL_MOCK=1 ./scripts/dev.sh  # mock mode, no Pi needed
 
-# The server URL is printed on startup.
+# The server URL is printed on startup (for the iOS app and tools; the Android app does not use it).
 # Ports are dynamic (from worktree.env). Do NOT hardcode port numbers.
 ```
 
@@ -95,7 +95,7 @@ the direct BLE and the Pi-bridge ports, so the emulator cannot reach a real belt
 Do not bypass an active job's lock with raw adb commands.
 This workflow never deploys to the physical tablet or real treadmill.
 
-**Verifying UI changes:** The UI is the Android app (`kotlin/`). Build and install it on the emulator or tablet (see Kotlin/Android notes) and point it at the dev server or the Pi.
+**Verifying UI changes:** The UI is the Android app (`kotlin/`). Build and install it on the emulator (the `uiTest` build with its fake board, see `docs/local-android-testing.md`) or on the tablet (real board over BLE). The app has no server URL; it reaches the treadmill only over BLE.
 
 ## Issue Closure Evidence
 
@@ -123,8 +123,8 @@ An issue is ready to close only after the implementation is landed and delivered
 The Pi advertises one DNS-SD service via a static Avahi file
 (`/etc/avahi/services/treadmill.service`, installed from
 `deploy/treadmill.avahi-service` through the manifest): type
-`_treadmill._tcp`, port 8000, TXT `scheme=https`, `path=/`. Native apps
-(Android `NsdManager`, iOS `NWBrowser`) discover it and either auto-connect
+`_treadmill._tcp`, port 8000, TXT `scheme=https`, `path=/`. The iOS app
+(`NWBrowser`) discovers it and either auto-connect
 (single result) or show a picker (multiple), with manual entry as the
 zero-result fallback. The `scheme=https` contract depends on the
 per-device self-signed cert work (`precor-9_3x-41a`).
@@ -204,7 +204,7 @@ A Rust daemon (`rust/hrm/`) that acts as a BLE GATT client, scanning for and con
 
 ### Server (API + WebSocket)
 
-`python/server.py` is an API + WebSocket backend only — there is no web UI. `GET /` returns a small JSON banner (`{"service": "precor-treadmill", "api": "/api", "ws": "/ws"}`); clients (Android app, iOS app) discover the server via mDNS and talk to `/api/*` and `/ws`. Runs as a systemd service (`treadmill-server.service`).
+`python/server.py` is an API + WebSocket backend only — there is no web UI. `GET /` returns a small JSON banner (`{"service": "precor-treadmill", "api": "/api", "ws": "/ws"}`); the iOS app discovers the server via mDNS and talks to `/api/*` and `/ws`. The Android app does not use this server: it talks to the treadmill over BLE only (direct, the Pi bridge, or Auto). Runs as a systemd service (`treadmill-server.service`).
 
 ### Adaptive Text Readability (on-photo legibility)
 
@@ -261,10 +261,9 @@ Workouts" section in the Kotlin/Android UI.
 The app is multi-user. Each profile owns its runs, saved workouts, program history, coach
 messages, and an optional avatar image (stored as a BLOB). A **guest mode** lets someone
 run without creating a profile; guest data can be converted into a real profile afterwards.
-Profile switching is blocked mid-session. The Android app opens on a profile picker on every launch (even when the server
-remembers the last profile), so the
-`/api/profiles*` and `/api/profile/*` endpoints are required for the app to get past its
-first screen.
+Profile switching is blocked mid-session. The Android app opens on a profile picker on every launch. The
+`/api/profiles*` and `/api/profile/*` endpoints serve the iOS app and other HTTP clients;
+Android does not call them.
 A paused or finished run screen left untouched for 5 minutes returns the app to the picker
 (`ui/navigation/IdleReturn.kt`; never while the belt moves). It ends nothing: tapping the
 active profile carries on with the paused workout, and anyone else is asked before it ends.
@@ -383,7 +382,7 @@ Note: `make test` automatically stops the `treadmill-io` service before running 
 | `/api/workouts/{id}/load` | POST | Load a saved workout into the program engine |
 
 ### Profiles
-The Android app opens on a profile picker — these endpoints are required for it to reach the Lobby.
+These endpoints serve the iOS app and other HTTP clients. The Android app does not call them.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -423,7 +422,7 @@ The Android app opens on a profile picker — these endpoints are required for i
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/config` | GET | Client config: ephemeral Gemini Live token, tool declarations |
-| `/api/device-log` | POST | Accept debug logs from iOS/Android clients |
+| `/api/device-log` | POST | Accept debug logs from iOS clients |
 | `/api/log` | GET | Tail the `treadmill_io` log |
 
 ### WebSocket
@@ -438,7 +437,7 @@ When reviewing or writing code in this project, enforce these principles:
 ### Postel's Law (Robustness Principle)
 **Be conservative in what you send, be liberal in what you accept.**
 
-Clients (Android, iOS) must tolerate unexpected data from the server: unknown fields, null where a value was expected, missing optional fields, extra fields added later. The server evolves faster than clients update, so clients that crash on unfamiliar input are bugs.
+Clients (Android, iOS) must tolerate unexpected data from the server (Android: from the Pi bridge or board over BLE): unknown fields, null where a value was expected, missing optional fields, extra fields added later. The server evolves faster than clients update, so clients that crash on unfamiliar input are bugs.
 
 In practice:
 - **Kotlin**: kotlinx.serialization uses `ignoreUnknownKeys`, `coerceInputValues` (null → default), `isLenient`, `explicitNulls = false`. All model fields that could ever be null from the server must be nullable with a default. See `AppModule.kt` Json config.
@@ -515,10 +514,10 @@ All C++ code in `cpp/` must follow these rules. The environment is resource-cons
 - State management (speed, incline, mode, program)
 - Endpoint validation and clamping
 - Coordinating between program engine and treadmill client
-- Multiple clients (Android app, FTMS daemon, future CLI, future watch app) all connect through the same socket — logic must not leak into any single client.
+- Multiple clients (FTMS daemon, iOS app, future CLI, future watch app) all connect through the same socket — logic must not leak into any single client.
 
 **UI** (`kotlin/` — Android is the primary UI; `ios/` Treddy exists but is secondary): Display layer only. Principles:
-- **No business logic.** All decisions happen server-side. The UI calls API endpoints and renders what comes back.
+- **No business logic.** Decisions live below the UI: on the Pi server for HTTP clients (iOS), and in the app's BLE link and Pi-side logic for Android. The UI renders what comes back.
 - **Safety first.** Stop button always visible when belt is moving. Emergency stop is one tap.
 - **Minimal by default.** Show only what's needed right now. Debug info (mode badge, raw state) hidden behind triple-tap.
 - **Beautiful and peaceful.** Warm muted palette, subtle texture, organic curves. No neon, no visual noise.

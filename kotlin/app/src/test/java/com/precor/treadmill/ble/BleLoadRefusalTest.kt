@@ -1,13 +1,17 @@
 package com.precor.treadmill.ble
 
 import com.precor.treadmill.data.local.LocalTreadmillStore
+import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.models.Interval
+import com.precor.treadmill.data.remote.models.ProgramMessage
+import com.precor.treadmill.data.remote.models.RunRecord
 import com.precor.treadmill.data.remote.models.Program
 import com.precor.treadmill.data.remote.models.SaveWorkoutRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -17,6 +21,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -45,7 +50,9 @@ class BleLoadRefusalTest {
         override suspend fun write(
             charId: Int, payload: ByteArray, writeType: GattWriteType, priority: GattPriority, coalesceKey: String?,
         ) {
-            if (refuse && charId == TreddyBleProtocol.CHAR_ID_CMD_CONTROL && priority == GattPriority.P1_MOTION_CONTROL) {
+            if (refuse && charId == TreddyBleProtocol.CHAR_ID_CMD_CONTROL &&
+                (payload[1].toInt() and 0xFF) == TreddyBleProtocol.ControlOp.PROG_COMMIT.code
+            ) {
                 throw GattException(TreddyBleProtocol.AttError.REFUSED.code)
             }
         }
@@ -58,6 +65,8 @@ class BleLoadRefusalTest {
     private fun snapshot(dir: File): Map<String, String> =
         dir.walkTopDown().filter { it.isFile }.associate { it.relativeTo(dir).path to it.readText() }
 
+    private val timeline = ActiveRunTimelineState()
+
     private fun withApi(block: suspend (Board, LocalTreadmillStore, BleTreadmillApi, BleTreadmillEngine, File) -> Unit) = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
@@ -65,7 +74,7 @@ class BleLoadRefusalTest {
             val board = Board()
             val store = LocalTreadmillStore(dir)
             val engine = BleTreadmillEngine(board, store, scope = scope, heartbeatIntervalMs = 60_000L)
-            block(board, store, BleTreadmillApi(engine, store), engine, dir)
+            block(board, store, BleTreadmillApi(engine, store, timeline), engine, dir)
         } finally {
             scope.cancel()
         }
@@ -129,5 +138,51 @@ class BleLoadRefusalTest {
         assertRefused { api.uploadGpx(part) }
         assertEquals(before, snapshot(dir))
         assertEquals(programBefore, engine.currentProgram().program)
+    }
+
+    private val steady = Program(
+        "Steady", false,
+        listOf(Interval("Warm", 300.0, 2.0, 1.0), Interval("Main", 600.0, 3.0, 5.0)),
+    )
+
+    @Test
+    fun refusedResume_failsAndRestoresTheTimelineAndNotifiesNobody() = withApi { board, store, api, engine, dir ->
+        val id = store.recordProgramLoaded(steady).id
+        store.recordCompletedRun(
+            RunRecord(
+                endedAt = "2026-12-17T14:49:06Z", elapsed = 400.0, distance = 1.0, calories = 50.0,
+                endReason = "user_stop", programName = steady.name, programCompleted = false, isManual = false,
+            ),
+            program = steady, lastElapsedSec = 400.0,
+        )
+        // A splice from an earlier run is installed; a refused resume must leave it exactly so.
+        val earlier = Program("Earlier", false, listOf(Interval("E", 120.0, 2.5, 2.0)))
+        timeline.installSplice(listOf(Interval("Walked", 60.0, 2.5, 2.0)), earlier, nowMs = 0L)
+        val emissions = mutableListOf<ProgramMessage>()
+        val job = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Unconfined) { timeline.programModified.collect { emissions += it } }
+        val before = snapshot(dir)
+        board.refuse = true
+        assertRefused { api.resumeFromHistory(id) }
+        job.cancel()
+        assertEquals(before, snapshot(dir))
+        assertTrue("no program-modified notification on refusal: $emissions", emissions.isEmpty())
+        // The timeline still projects the earlier splice, not the refused resume.
+        val raw = ProgramMessage(program = earlier, running = true, totalElapsed = 5.0, intervalElapsed = 5.0)
+        val projected = timeline.project(raw, nowMs = 1_000L)
+        assertEquals(listOf("Walked", "E"), projected.program!!.intervals.map { it.name })
+    }
+
+    @Test
+    fun bookkeepingFailureAfterAcceptedCommit_doesNotFailTheLoad() = withApi { _, store, api, engine, dir ->
+        dir.setWritable(false)
+        try {
+            val res = api.loadProgram(first)
+            assertEquals(first, engine.currentProgram().program)
+            assertTrue(res.program == first)
+            // A failed write leaves memory as it was, too.
+            assertTrue(store.getHistory().isEmpty())
+        } finally {
+            dir.setWritable(true)
+        }
     }
 }

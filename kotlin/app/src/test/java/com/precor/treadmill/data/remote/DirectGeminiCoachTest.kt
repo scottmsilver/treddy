@@ -356,6 +356,24 @@ class DirectGeminiCoachTest {
     }
 
     @Test
+    fun `load_workout surfaces a board refusal instead of reporting not found`() = runBlocking {
+        treadmill.dispatcher = object : TreadmillRoutes() {
+            override fun dispatch(request: TreadmillRequest): MockResponse {
+                treadmillRequests += (request.path.orEmpty() to request.body.readUtf8())
+                return when (request.path) {
+                    "/api/workouts/w1/load" -> MockResponse().setResponseCode(409)
+                        .setBody("""{"error":"command refused in current state"}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val executor = TreadmillToolExecutor(api = api)
+        val res = executor.execute("load_workout", mapOf("id" to JsonPrimitive("w1")))
+        assertTrue("refusal must be reported: $res", "command refused in current state" in res)
+        assertFalse("must not start after a refused load", treadmillRequests.any { it.first == "/api/program/start" })
+    }
+
+    @Test
     fun `finding 3 - load_workout only auto-starts when start is omitted or explicitly boolean true`() = runBlocking {
         treadmill.dispatcher = object : TreadmillRoutes() {
             override fun dispatch(request: TreadmillRequest): MockResponse {

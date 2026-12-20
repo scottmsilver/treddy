@@ -717,7 +717,7 @@ def test_pause_with_no_program_stops_a_ble_belt(qemu):
     one manual belt with no program left is a BLE peer's (an FTMS write never
     creates a program)."""
     s = armed(qemu)
-    line = s.cmd_ok("QT ble_cp 02 E3 01", timeout=30)  # Set Target Speed 3.0 mph
+    line = s.cmd_ok("QT ble_cp 1 02 E3 01", timeout=30)  # Set Target Speed 3.0 mph
     assert "result=1" in line, line
     s.wait_tx_contains(b"[hmph:12C]", timeout=60)
     assert prog(s)["running"] is False

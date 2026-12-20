@@ -161,7 +161,7 @@ def test_an_upload_does_not_touch_a_belt_moving_by_hand(qemu):
     link renews it, `ble_tick`)."""
     s = armed(qemu)
     s.cmd_ok("QT ble_link up 1")
-    line = s.cmd_ok("QT ble_cp 02 E3 01", timeout=30)  # 4.83 km/h = 3.0 mph
+    line = s.cmd_ok("QT ble_cp 1 02 E3 01", timeout=30)  # 4.83 km/h = 3.0 mph
     assert "result=1" in line, line
     s.wait_tx_contains(WIRE_3, timeout=60)
     s.cmd_ok("QT ble_tick")

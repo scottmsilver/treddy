@@ -202,7 +202,7 @@ pub(crate) enum MotionOrigin {
     /// turn was accepted (always with a fence).
     Coach,
     /// An FTMS Control Point SetTargetSpeed / SetTargetInclination while a
-    /// program runs (`ble::ftms::apply`; with nothing running BLE keeps its
+    /// program runs (`ble::ftms::apply_for`; with nothing running BLE keeps its
     /// own lease and never comes here). Pi parity: the daemon's write holds
     /// until the next interval, i.e. an override. It is NOT the app: it never
     /// renews an app deadman, and it never resumes a paused run.
@@ -273,7 +273,7 @@ fn console_has_belt(g: &Guarded) -> bool {
 /// NOT FOR STOP OR PAUSE. Those go through `drive_stop` / `pause_transaction`
 /// and must stay impossible to deny; the FTMS Stop/Pause opcode is
 /// `ble::ftms::stop_the_belt`, never this. With NO program running an FTMS
-/// write stays on `control::command_ble` (BLE's own lease), so a BLE write
+/// write stays on `control::command_ftms` (BLE's own lease), so a BLE write
 /// never creates a program.
 ///
 /// `fence` is the stop epoch a DEFERRED request was accepted under (the
@@ -302,7 +302,7 @@ pub(crate) fn route_motion(
 }
 
 /// [`route_motion`] inside the program and guarded holds the caller already
-/// has, for `ble::ftms::apply`, which decides "is a program running?" and
+/// has, for `ble::ftms::apply_for`, which decides "is a program running?" and
 /// commands under the same holds. `now` must be read inside them.
 pub(crate) fn route_motion_in(
     origin: MotionOrigin,
@@ -409,7 +409,7 @@ pub(crate) fn route_motion_in(
         return Ok(());
     }
 
-    // BLE with nothing running keeps its own lease (`control::command_ble`,
+    // BLE with nothing running keeps its own lease (`control::command_ftms`,
     // decided by the caller under these same holds) and never creates a
     // program. Refused rather than routed, should a caller ever get it wrong.
     if origin == MotionOrigin::Ble {

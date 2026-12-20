@@ -36,6 +36,7 @@ import httpc  # noqa: E402
 import synth  # noqa: E402
 import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
+from blec import ble_cp  # noqa: E402
 
 PACER_INTERVAL = 0.10
 WIRE_3 = b"[hmph:12C]"  # 3.00 mph
@@ -120,12 +121,6 @@ def wait_mode(s, mode: str, timeout: float = 60.0):
         time.sleep(0.2)
     raise AssertionError(f"never reached mode {mode}; last {last}")
 
-
-def ble_cp(s, *bytes_: int) -> tuple[int, int]:
-    args = " ".join(f"{b:02X}" for b in bytes_)
-    line = s.cmd_ok(f"QT ble_cp {args}", timeout=30)
-    f = dict(tok.split("=", 1) for tok in line.split() if "=" in tok)
-    return int(f["op"]), int(f["result"])
 
 
 def stop_race(s, kind: str) -> dict:
@@ -235,7 +230,7 @@ def test_ws_does_not_renew_a_lease_a_ble_peer_took(qemu):
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
-        op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH_3)
+        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH_3)
         assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
         s.wait_tx_contains(WIRE_3, timeout=60)
         idx0 = next_index(s)
@@ -325,7 +320,7 @@ def test_a_refused_ble_write_does_not_cost_the_app_its_renewal(qemu):
         st, body = http(s, "POST", "/api/speed", {"value": 3.0})
         assert st == 200, body
         s.wait_tx_contains(WIRE_3, timeout=60)
-        op, result = ble_cp(s, OP_SET_TARGET_SPEED, 0x25, 0x19)  # 64.37 km/h = 40 mph
+        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, 0x25, 0x19)  # 64.37 km/h = 40 mph
         assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_INVALID_PARAM)
         events, after = _lease_over_8s(s, ws)
     assert not [e for e in events if "lease_expired" in e], events[:30]
@@ -349,7 +344,7 @@ def test_a_ble_write_goes_through_an_app_started_run_without_taking_it(qemu):
         st, body = http(s, "POST", "/api/speed", {"value": 3.0})
         assert st == 200, body
         s.wait_tx_contains(WIRE_3, timeout=60)
-        op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x14, 0x00)  # 2.0 %
+        op, result = ble_cp(s, 1, OP_SET_TARGET_INCLINATION, 0x14, 0x00)  # 2.0 %
         assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_SUCCESS)
         events, after = _lease_over_8s(s, ws)
         owner = s.cmd_ok("QT program_owner")
@@ -370,7 +365,7 @@ def test_an_accepted_app_command_puts_a_ble_lease_back_on_ws_renewal(qemu):
     s = armed(qemu)
     with wsc.WsClient(s) as ws:
         assert ws.frame(timeout=20) == {"type": "connection", "connected": True}
-        op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH_3)
+        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH_3)
         assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
         s.wait_tx_contains(WIRE_3, timeout=60)
         st, body = http(s, "POST", "/api/speed", {"value": 4.0})
@@ -393,7 +388,7 @@ def test_ble_stop_from_idle_proxy_takes_nothing(qemu):
     """A BLE Stop with nothing running must not take the lease or the relay."""
     s = armed(qemu)
     idx0 = next_index(s)
-    op, result = ble_cp(s, OP_STOP_OR_PAUSE, 0x01)
+    op, result = ble_cp(s, 1, OP_STOP_OR_PAUSE, 0x01)
     assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
     wait_guest(s, 1_000_000)
     events = texts_since(s, idx0)
@@ -411,11 +406,11 @@ def test_ble_stop_of_a_manual_run_holds_at_zero_and_frees_the_lease(qemu):
     deadman wait). The belt is held at zero in emulate, not handed back to the
     console's stale setpoint (sweep H4); the freed lease lets a program start."""
     s = armed(qemu)
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH_3)
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH_3)
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
     s.wait_tx_contains(WIRE_3, timeout=60)
     idx0 = next_index(s)
-    op, result = ble_cp(s, OP_STOP_OR_PAUSE, 0x01)
+    op, result = ble_cp(s, 1, OP_STOP_OR_PAUSE, 0x01)
     assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
     s.wait_audit("hold_zero:owner_disconnect", since=idx0, timeout=30)
     events = texts_since(s, idx0)

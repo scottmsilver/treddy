@@ -10,7 +10,7 @@
  *
  * A peer's write is parsed by `ble_core::ftms::parse_control_point` (total
  * over every byte string), turned into a `CpEffect` carrying `SpeedTenths` /
- * `InclineHalfPct`, and handed to [`crate::control::command_ble`] — the SAME
+ * `InclineHalfPct`, and handed to [`crate::control::command_ftms`] — the SAME
  * path `POST /api/speed` and the interval executor take, plus a note that BLE
  * commanded last (which decides the lease's liveness). One lease, one set of
  * clamps, one auto-emulate policy, one `apply_outputs()`.
@@ -582,15 +582,10 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// `Reject::NotOwner` still means what it meant.
 ///
 /// ONE LEASE, BUT NOT ONE LIVENESS. The write goes through
-/// `control::command_ble`, which records that BLE commanded last. From then
+/// `control::command_ftms`, which records that BLE commanded last. From then
 /// on the BLE link keeps the lease alive ([`tick`]) and losing the link stops
 /// the belt ([`peer_disconnected`]); the app's `/ws` renews it again only once
 /// the app commands (safety sweep M4).
-#[inline(never)]
-pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
-    apply_for(control::LEGACY_FTMS_HANDLE, effect)
-}
-
 #[inline(never)]
 pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
     if let proto::CpEffect::Stop { .. } = effect {
@@ -981,7 +976,7 @@ fn indicate(conn_handle: u16, attr_handle: u16, data: &[u8]) {
 /// no peer is connected, so an unattended treadmill costs no radio time.
 ///
 /// THE LINK IS BLE'S LIVENESS. While a peer is connected and BLE commanded the
-/// belt last, this renews the 4 s manual lease (`control::keep_ble_lease`).
+/// belt last, this renews the 4 s manual lease (`control::keep_ftms_lease`).
 /// A peer that goes silent is dropped by link supervision and the drop stops
 /// the belt ([`peer_disconnected`]); a stalled BLE task stops renewing and the
 /// lease stops it.
@@ -1440,7 +1435,7 @@ pub(crate) fn peer_disconnected_handle(handle: u16) {
     super::treddy::on_disconnect(handle);
 }
 
-/// All peripheral peers disconnected (host reset or legacy `QT ble_link down`).
+/// All peripheral peers disconnected (host reset or `QT ble_link down`).
 pub(crate) fn peer_disconnected() {
     let handles: [Option<u16>; MAX_PERIPHERALS] = {
         let mut peers = crate::context::lock(&PEERS);
@@ -1452,20 +1447,13 @@ pub(crate) fn peer_disconnected() {
     };
     CP_WRITES.store(0, Ordering::Relaxed);
     adv_retry_clear();
-    let mut any = false;
     for h in handles.into_iter().flatten() {
-        any = true;
         {
             let mut g = crate::context::lock(&crate::CTX.guarded);
             let now = crate::CTX.clock.now();
             control::ftms_link_lost(&mut g, h, now);
         }
         super::treddy::on_disconnect(h);
-    }
-    if !any {
-        let mut g = crate::context::lock(&crate::CTX.guarded);
-        let now = crate::CTX.clock.now();
-        control::ble_link_lost(&mut g, now);
     }
 }
 

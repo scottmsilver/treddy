@@ -35,6 +35,7 @@ sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 import synth  # noqa: E402
 import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
+from blec import ble_cp  # noqa: E402
 from test_ble_control_point import (  # noqa: E402
     KMH,
     OP_SET_TARGET_INCLINATION,
@@ -44,7 +45,6 @@ from test_ble_control_point import (  # noqa: E402
     RESULT_FAILED,
     RESULT_SUCCESS,
     armed,
-    ble_cp,
     http,
     status,
     wait_for,
@@ -122,7 +122,7 @@ def test_an_incline_write_while_the_console_drives_does_not_take_the_belt(qemu):
     s = armed(qemu)
     n0, tx0 = console_drives_at_6mph(s)
 
-    op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x32, 0x00)  # 5.0%
+    op, result = ble_cp(s, 1, OP_SET_TARGET_INCLINATION, 0x32, 0x00)  # 5.0%
     assert op == OP_SET_TARGET_INCLINATION
     settle(s)
     assert_the_console_keeps_the_belt(s, n0, tx0)
@@ -137,10 +137,10 @@ def test_start_while_the_console_drives_does_not_take_the_belt(qemu):
     emulate entry under a console-driven belt (H5).
     """
     s = armed(qemu)
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[5.0])
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[5.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
     s.wait_tx_contains(WIRE_5, timeout=60)
-    op, result = ble_cp(s, OP_STOP_OR_PAUSE, 0x01)
+    op, result = ble_cp(s, 1, OP_STOP_OR_PAUSE, 0x01)
     assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
     # The Stop holds the belt at zero (sweep H4); the console press ends it.
     wait_for(s, lambda x: x["speed"] == 0.0, "the belt held at zero")
@@ -148,7 +148,7 @@ def test_start_while_the_console_drives_does_not_take_the_belt(qemu):
     wait_for(s, lambda x: x["mode"] == "proxy", "the console press ending the hold")
 
     n0, tx0 = console_drives_at_6mph(s)
-    op, result = ble_cp(s, OP_START_OR_RESUME)
+    op, result = ble_cp(s, 1, OP_START_OR_RESUME)
     assert op == OP_START_OR_RESUME
     settle(s)
     assert_the_console_keeps_the_belt(s, n0, tx0)
@@ -177,7 +177,7 @@ def test_start_never_jumps_to_an_earlier_ble_speed(qemu):
         st, body = http(s, "POST", "/api/speed", {"value": 3.0})
         assert st == 200 and body["ok"] is True, body
         s.wait_tx_contains(WIRE_3, timeout=60)
-        op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[5.0])
+        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[5.0])
         assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
         s.wait_tx_contains(WIRE_5, timeout=60)
         assert "owns=1" in s.cmd_ok("QT program_owner")
@@ -186,7 +186,7 @@ def test_start_never_jumps_to_an_earlier_ble_speed(qemu):
         wait_for_ws(s, ws, lambda x: x["speed"] == 0.0, "the belt at zero")
 
         tx0 = len(s.tx_bytes())
-        op, result = ble_cp(s, OP_START_OR_RESUME)
+        op, result = ble_cp(s, 1, OP_START_OR_RESUME)
         assert op == OP_START_OR_RESUME
         assert status(s)["speed"] == 0.0, "a Start jumped the belt to an earlier speed"
         settle(s, ws)
@@ -205,7 +205,7 @@ def test_a_stop_with_nothing_running_touches_nothing(qemu):
     minted a lease and began an emulate entry."""
     s = armed(qemu)
     n0, tx0 = len(s.audit_events()), len(s.tx_bytes())
-    op, result = ble_cp(s, OP_STOP_OR_PAUSE, 0x01)
+    op, result = ble_cp(s, 1, OP_STOP_OR_PAUSE, 0x01)
     assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
     settle(s)
     events = non_frame_events(s, n0)
@@ -228,7 +228,7 @@ def test_a_stop_on_a_manual_run_hands_the_belt_back(qemu):
         s.wait_tx_contains(WIRE_3, timeout=60)
         n0 = len(s.audit_events())
 
-        op, result = ble_cp(s, OP_STOP_OR_PAUSE, 0x01)
+        op, result = ble_cp(s, 1, OP_STOP_OR_PAUSE, 0x01)
         assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
         wait_for_ws(
             s,
@@ -259,7 +259,7 @@ def test_an_ftms_only_run_keeps_its_belt_while_the_link_is_up(qemu):
     liveness, so the belt must not be stopped 4 s after the write."""
     s = armed(qemu)
     s.cmd_ok("QT ble_link up 1")
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[3.0])
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[3.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
     s.wait_tx_contains(WIRE_3, timeout=60)
     n0 = len(s.audit_events())
@@ -283,7 +283,7 @@ def test_a_ble_drop_stops_a_ble_commanded_belt_even_with_the_app_open(qemu):
     with wsc.WsClient(s) as ws:
         ws.frame(timeout=20)
         s.cmd_ok("QT ble_link up 1")
-        op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[3.0])
+        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[3.0])
         assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
         s.wait_tx_contains(WIRE_3, timeout=60)
         n0 = len(s.audit_events())
@@ -310,7 +310,7 @@ def test_the_app_does_not_renew_a_ble_commanded_lease(qemu):
     with wsc.WsClient(s) as ws:
         ws.frame(timeout=20)
         s.cmd_ok("QT ble_link up 1")
-        op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[3.0])
+        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[3.0])
         assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
         s.wait_tx_contains(WIRE_3, timeout=60)
         n0 = len(s.audit_events())
@@ -355,7 +355,7 @@ def test_a_ble_drop_leaves_an_app_run_it_overrode_alone(qemu):
         st, body = http(s, "POST", "/api/speed", {"value": 3.0})
         assert st == 200 and body["ok"] is True, body
         s.wait_tx_contains(WIRE_3, timeout=60)
-        op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[5.0])
+        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[5.0])
         assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
         s.wait_tx_contains(WIRE_5, timeout=60)
         n0 = len(s.audit_events())
@@ -384,7 +384,7 @@ def test_a_refused_ble_write_does_not_leave_a_lease_the_app_keeps_alive(qemu):
         ws.frame(timeout=20)
         s.cmd_ok("QT ble_link up 1")
         s.cmd_ok("QT tread 0")
-        op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[3.0])
+        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[3.0])
         assert op == OP_SET_TARGET_SPEED and result != RESULT_SUCCESS, result
         n0 = len(s.audit_events())
 

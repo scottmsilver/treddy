@@ -502,9 +502,9 @@ start_ok={} running={} paused={} current={} active={} owns={}",
 
         // THE BLE BELT EDGE, WITH NO RADIO.
         //
-        // `QT ble_cp <hex> [<hex> ...]` feeds bytes to the exact functions a
+        // `QT ble_cp <conn> [<hex> ...]` feeds bytes to the exact functions a
         // Control Point write reaches after `access_cb` has copied them out of
-        // the mbuf: `ble::ftms::plan` -> `effect_of` -> `ble::ftms::apply` ->
+        // the mbuf: `ble::ftms::plan` -> `effect_of` -> `ble::ftms::apply_for` ->
         // `control::command`, the lease, the clamps, the auto-emulate policy
         // and the FTMS result mapping. NONE of that contains FFI or radio —
         // only the mbuf copy above it does — so the whole belt edge of the BLE
@@ -683,11 +683,11 @@ fn ble_link(args: &str) {
     }
 }
 
-/// `QT ble_cp <hex> [<hex> ...]` — THE BLE BELT EDGE, WITH NO RADIO.
+/// `QT ble_cp <conn> [<hex> ...]` — THE BLE BELT EDGE, WITH NO RADIO.
 ///
 /// Feeds bytes to the exact functions a Control Point write reaches after
 /// `access_cb` has copied them out of the mbuf: `ble::ftms::plan` ->
-/// `effect_of` -> `ble::ftms::apply` -> `control::command`, the lease, the
+/// `effect_of` -> `ble::ftms::apply_for` -> `control::command`, the lease, the
 /// clamps, the auto-emulate policy and the FTMS result mapping. NONE of that
 /// contains FFI or radio — only the mbuf copy above it does — so the whole
 /// belt edge of the BLE tier runs under the existing QEMU harness on a machine
@@ -710,11 +710,23 @@ fn ble_link(args: &str) {
 /// time, with no source location. Keep it out of line.
 #[cfg(feature = "ble")]
 fn ble_cp(args: &str) {
+    // First token is the connection handle the write arrives on: the same
+    // `conn_handle` the radio path passes to `apply_for`, so the lease it
+    // takes is the one `ftms::tick` renews for a linked peer
+    // (`QT ble_link up <conn>`). precor-9_3x-igts.
+    let mut toks = args.split(' ').filter(|t| !t.is_empty());
+    let conn = match toks.next().map(str::parse::<u16>) {
+        Some(Ok(h)) if h != 0xFFFF => h,
+        _ => {
+            qt!("QTERR ble_cp_args");
+            return;
+        }
+    };
     // The same bound `access_cb` copies into, so a write this verb can express
     // is exactly a write the radio path can express — no more.
     let mut bytes = [0u8; 20];
     let mut n = 0usize;
-    for tok in args.split(' ').filter(|t| !t.is_empty()) {
+    for tok in toks {
         if n == bytes.len() || tok.len() > 2 {
             qt!("QTERR ble_cp_args");
             return;
@@ -735,7 +747,7 @@ fn ble_cp(args: &str) {
     // supported", naming an opcode the peer never sent.
     match crate::ble::ftms::plan(&bytes[..n]) {
         Ok(cmd) => {
-            let result = crate::ble::ftms::apply(ble_core::ftms::effect_of(cmd));
+            let result = crate::ble::ftms::apply_for(conn, ble_core::ftms::effect_of(cmd));
             qt!("QTOK ble_cp op={} result={}", cmd.opcode(), result);
         }
         Err(refusal) => qt!(

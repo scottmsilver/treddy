@@ -70,6 +70,7 @@ import httpc  # noqa: E402
 import synth  # noqa: E402
 import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
+from blec import ble_cp  # noqa: E402
 
 PACER_INTERVAL = 0.10
 
@@ -153,18 +154,6 @@ class app_present:
         return self.ws.__exit__(*exc)
 
 
-def ble_cp(s, *bytes_: int) -> tuple[int, int]:
-    """Drive one Control Point write. Returns (echoed opcode, result code).
-
-    The reply line is `QTOK ble_cp op=<n> result=<n>`; `cmd_ok` waits for the
-    `QTOK ble_cp ` prefix, so this cannot pick up a stale line from an earlier
-    write in the same session.
-    """
-    args = " ".join(f"{b:02X}" for b in bytes_)
-    line = s.cmd_ok(f"QT ble_cp {args}".rstrip(), timeout=30)
-    fields = dict(tok.split("=", 1) for tok in line.split() if "=" in tok)
-    return int(fields["op"]), int(fields["result"])
-
 
 #: The audit prefix of a lease taken by the HTTP/BLE slot (`control::HTTP_HANDLE`
 #: = "HTTP" = 0x48545450). The executor's leases are `EXECUTOR:2:` or, for an
@@ -226,13 +215,13 @@ def test_stop_zeroes_the_belt_while_a_program_owns_the_lease(qemu):
     # (WP-A follow-up, Pi parity: the daemon's write holds until the next
     # interval), answered SUCCESS, and the EXECUTOR still owns the belt. That
     # ownership is exactly what used to swallow the BLE stop.
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[5.0])
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[5.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS), result
     s.wait_tx_contains(b"[hmph:1F4]", timeout=60)  # 5.00 mph
     assert "owns=1" in s.cmd_ok("QT program_owner")
 
     # THE ASSERTION. `08 01` = StopOrPause(stop).
-    op, result = ble_cp(s, OP_STOP_OR_PAUSE, 0x01)
+    op, result = ble_cp(s, 1, OP_STOP_OR_PAUSE, 0x01)
     assert op == OP_STOP_OR_PAUSE
     assert result == RESULT_SUCCESS, (
         f"FTMS Stop answered {result} (RESULT_FAILED=4 means the lease denied it). "
@@ -266,7 +255,7 @@ def test_stop_hands_the_belt_back_so_a_manual_command_works_again(qemu):
     assert st == 200, body
     wait_for(s, lambda x: x["speed"] == 4.0, "the program's belt speed")
 
-    op, result = ble_cp(s, OP_STOP_OR_PAUSE, 0x01)
+    op, result = ble_cp(s, 1, OP_STOP_OR_PAUSE, 0x01)
     assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
     wait_for(s, lambda x: x["speed"] == 0.0, "the belt at zero")
 
@@ -328,7 +317,7 @@ def test_each_axis_survives_a_write_to_the_other(qemu):
         assert st == 200
         # ...and a BLE speed write must NOT drag it back down. See KMH below
         # for why 4.0 mph is written as 644 and not 643.
-        op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[4.0])
+        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[4.0])
         assert op == OP_SET_TARGET_SPEED
         assert result == RESULT_SUCCESS, result
         st = status(s)
@@ -342,7 +331,7 @@ def test_each_axis_survives_a_write_to_the_other(qemu):
         # the HTTP surface just set.
         st, _ = http(s, "POST", "/api/speed", {"value": 5.0})
         assert st == 200
-        op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x1E, 0x00)  # 30 = 3.0%
+        op, result = ble_cp(s, 1, OP_SET_TARGET_INCLINATION, 0x1E, 0x00)  # 30 = 3.0%
         assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_SUCCESS)
         st = status(s)
         assert st["speed"] == 5.0, f"a BLE SetTargetInclination reverted the speed to {st['speed']}"
@@ -383,7 +372,7 @@ def test_an_ftms_speed_overrides_a_structured_interval_until_its_boundary(qemu):
     s.wait_tx_contains(b"[hmph:12C]", timeout=60)  # 3.00 mph
     n0 = next_index(s)
 
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[5.0])
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[5.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS), result
     s.wait_tx_contains(b"[hmph:1F4]", timeout=60)  # 5.00 mph
     st, prog = http(s, "GET", "/api/program")
@@ -429,18 +418,18 @@ def test_an_ftms_write_during_a_console_takeover_hold_is_refused(qemu):
         time.sleep(0.2)
 
     n1, tx0 = next_index(s), len(s.tx_bytes())
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[4.0])
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[4.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_FAILED), result
-    op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x32, 0x00)  # 5.0 %
+    op, result = ble_cp(s, 1, OP_SET_TARGET_INCLINATION, 0x32, 0x00)  # 5.0 %
     assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_FAILED), result
     # A ZERO target is a write too (codex): it must not end the held program,
     # or the next positive write would take the belt on BLE's own lease
     # without any Resume. The Stop opcode is the undeniable stop, not this.
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, 0x00, 0x00)
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, 0x00, 0x00)
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_FAILED), result
     _, held = http(s, "GET", "/api/program")
     assert held["running"] is True and held["paused"] is True, f"a zero write ended the held run: {held}"
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[4.0])
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[4.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_FAILED), result
     audit_from = next_index(s)
     s.wait_audit("complete_console_frame", since=audit_from, timeout=15)
@@ -472,7 +461,7 @@ def test_the_advertised_minimum_speed_is_accepted_during_a_program(qemu):
     st, body = http(s, "POST", "/api/program/start", program)
     assert st == 200 and body["running"] is True, body
     s.wait_tx_contains(b"[hmph:12C]", timeout=60)
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, 0x50, 0x00)  # 80 = 0.80 km/h
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, 0x50, 0x00)  # 80 = 0.80 km/h
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS), result
     s.wait_tx_contains(b"[hmph:32]", timeout=60)  # 0.50 mph
     wait_for(s, lambda x: x["speed"] == 0.5, "the program's minimum speed")
@@ -504,7 +493,7 @@ def test_a_descent_flattens_the_belt_instead_of_being_refused(qemu):
         assert st == 200
         wait_for(s, lambda x: x["incline"] == 8.0, "the uphill grade")
 
-        op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x9C, 0xFF)  # -100 tenths
+        op, result = ble_cp(s, 1, OP_SET_TARGET_INCLINATION, 0x9C, 0xFF)  # -100 tenths
         assert op == OP_SET_TARGET_INCLINATION
         assert result == RESULT_SUCCESS, f"a descent was answered {result}; the belt is stuck on the last hill"
         wait_for(s, lambda x: x["incline"] == 0.0, "the belt flattened for the descent")
@@ -530,7 +519,7 @@ def test_incline_above_the_range_clamps_to_15_and_answers_success(qemu):
         assert st == 200
         wait_for(s, lambda x: x["speed"] == 3.0, "the belt running")
 
-        op, result = ble_cp(s, OP_SET_TARGET_INCLINATION, 0x90, 0x01)  # 400 tenths
+        op, result = ble_cp(s, 1, OP_SET_TARGET_INCLINATION, 0x90, 0x01)  # 400 tenths
         assert op == OP_SET_TARGET_INCLINATION
         assert result == RESULT_SUCCESS, result
         wait_for(s, lambda x: x["incline"] == 15.0, "the incline clamped to 15%")
@@ -542,7 +531,7 @@ def test_speed_above_the_range_is_still_refused(qemu):
     """Only INCLINE clamps. A 40 mph write is refused and the belt stays put."""
     s = armed(qemu)
     # 64.37 km/h = 40 mph
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, 0x25, 0x19)
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, 0x25, 0x19)
     assert op == OP_SET_TARGET_SPEED
     assert result == RESULT_INVALID_PARAM, result
     assert status(s)["emu_speed_mph"] == 0.0
@@ -584,7 +573,7 @@ def test_kmh_to_mph_conversion_happens_at_the_edge(qemu):
     a km/h value the belt would run 60% too fast at.
     """
     s = armed(qemu)
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[4.0])
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[4.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
     wait_for(s, lambda x: x["speed"] == 4.0, "4.0 mph from a 6.44 km/h write")
     s.wait_tx_contains(b"[hmph:190]", timeout=60)  # 4.00 mph = 400 = 0x190
@@ -598,7 +587,7 @@ def test_positive_speed_reports_failed_recovery_while_feedback_is_invalid(qemu):
     s.wait_audit("emergency:relay_feedback_both_closed", timeout=30)
 
     tx0 = len(s.tx_bytes())
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[2.0])
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[2.0])
     assert op == OP_SET_TARGET_SPEED
     # `control::Reject::Refused` deliberately uses the existing FTMS mapping:
     # the write was accepted syntactically, but the controller rejected it.
@@ -630,7 +619,7 @@ def test_a_zero_length_write_is_not_answered_as_opcode_zero(qemu):
     the truth.
     """
     s = armed(qemu)
-    op, result = ble_cp(s)
+    op, result = ble_cp(s, 1)
     assert result == RESULT_INVALID_PARAM, (
         f"a zero-length write was answered {result}; NOT_SUPPORTED(2) alongside "
         "op=0 is the old bug, which claims RequestControl is unsupported"
@@ -638,7 +627,7 @@ def test_a_zero_length_write_is_not_answered_as_opcode_zero(qemu):
 
     # ...and RequestControl itself is still accepted, which is what makes the
     # old answer a lie rather than merely imprecise.
-    op, result = ble_cp(s, OP_REQUEST_CONTROL)
+    op, result = ble_cp(s, 1, OP_REQUEST_CONTROL)
     assert (op, result) == (OP_REQUEST_CONTROL, RESULT_SUCCESS)
     s.stop_pacer()
 
@@ -667,7 +656,7 @@ def test_garbage_and_truncated_writes_never_reach_the_belt(qemu):
             (OP_STOP_OR_PAUSE,),  # opcode, no parameter
         ]
         for write in malformed:
-            op, result = ble_cp(s, *write)
+            op, result = ble_cp(s, 1, *write)
             assert result == RESULT_NOT_SUPPORTED, (write, result)
             assert op == write[0], (write, op)
 
@@ -690,13 +679,13 @@ def test_repeated_writes_do_not_cycle_the_relay(qemu):
     emergency-stop the treadmill mid-stride, once per write.
     """
     s = armed(qemu)
-    op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[4.0])
+    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[4.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
     wait_for(s, lambda x: x["speed"] == 4.0, "the belt at 4.0 mph")
     n0 = len(s.audit_events())
 
     for mph in (2.0, 3.0, 5.0):
-        op, result = ble_cp(s, OP_SET_TARGET_SPEED, *KMH[mph])
+        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[mph])
         assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS), (mph, result)
         wait_for(s, lambda x, m=mph: x["speed"] == m, f"the belt at {mph} mph")
 

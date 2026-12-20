@@ -91,8 +91,8 @@ pub struct Owner {
     /// The identity currently in play, if any.
     current: Option<ConnectionIdentity>,
     /// Which transport last had a motion command accepted on this lease. Only
-    /// the HTTP slot uses it: BLE shares that lease (see `ble::ftms::apply`),
-    /// and this is what gives BLE a liveness of its own. See [`command_ble`].
+    /// the HTTP slot uses it: BLE shares that lease (see `ble::ftms::apply_for`),
+    /// and this is what gives BLE a liveness of its own. See [`command_ftms`].
     via: Via,
     /// The APP DEADMAN of an app-started manual run (executor slot only,
     /// [`LeaseKind::AppDeadman`]): the instant the run stops unless the app
@@ -113,11 +113,6 @@ pub struct Owner {
     /// is unchanged.
     deadman_until: Option<Micros>,
 }
-
-/// Sentinel connection handle used by single-peer FTMS callers (`command_ble`,
-/// `keep_ble_lease`, `ble_link_lost`) before multi-slot FTMS passes real
-/// NimBLE `conn_handle`s.
-pub const LEGACY_FTMS_HANDLE: u16 = u16::MAX;
 
 /// The transport (and BLE connection handle, when over BLE) behind a lease's
 /// latest accepted command.
@@ -406,7 +401,7 @@ fn hold_lease(
 /// The APP's manual command (an HTTP request or the coach), through the full
 /// safety path, on the shared manual lease (`Surface::Http`). An open `/ws`
 /// may keep that lease alive; a BLE peer uses [`command_treddy`] or
-/// [`command_ble`] instead, and a running program uses [`command_executor`].
+/// [`command_ftms`] instead, and a running program uses [`command_executor`].
 ///
 /// Returns `Ok(())` only when the controller ACCEPTED the motion. The caller
 /// never pre-validates: deciding whether a motion is safe is the controller's
@@ -471,22 +466,6 @@ pub fn command_ftms(
     command_via(g, Surface::Http, Via::Ftms(conn_handle), speed, incline, now)
 }
 
-/// [`command`] for an FTMS Control Point write (legacy single-peer wrapper).
-///
-/// The SAME lease as the app (`Surface::Http`; `ble::ftms::apply` says why),
-/// but an accepted write marks FTMS as the transport the belt now answers to:
-/// from then on the BLE link, not `/ws`, keeps the lease alive
-/// ([`keep_ble_lease`]), and losing the link stops the belt
-/// ([`ble_link_lost`]).
-pub fn command_ble(
-    g: &mut Guarded,
-    speed: SpeedTenths,
-    incline: InclineHalfPct,
-    now: Micros,
-) -> Result<(), Reject> {
-    command_ftms(g, LEGACY_FTMS_HANDLE, speed, incline, now)
-}
-
 /// FTMS INCLINE ABOVE THE APPLICATION RANGE CLAMPS TO IT (owner decision, Pi
 /// parity): the daemon clamps an out-of-range SetTargetInclination to 15% and
 /// answers SUCCESS, and a Zwift/Kinomap grade above 15% is a normal terrain
@@ -496,7 +475,7 @@ pub fn command_ble(
 /// out-of-range speed stays refused (INVALID_PARAM).
 ///
 /// The ONE clamp for both FTMS motion paths: a BLE-owned belt
-/// ([`command_ble`]) and a write through a running program
+/// ([`command_ftms`]) and a write through a running program
 /// (`ble::ftms::program_motion`, WP-A), which would otherwise be judged
 /// against the program's 0-15% range and refused.
 pub fn ftms_incline(incline: InclineHalfPct) -> InclineHalfPct {
@@ -898,8 +877,8 @@ fn command_as(
 /// * the HTTP identity holds the lease RIGHT NOW: nothing here can mint, take
 ///   or extend a lease somebody else owns;
 /// * the last command under it was the APP's ([`command`]), not a BLE Control
-///   Point's ([`command_ble`]). That lease answers to the BLE link
-///   ([`keep_ble_lease`], [`ble_link_lost`]); the app's socket is no evidence
+///   Point's ([`command_ftms`]). That lease answers to the BLE link
+///   ([`keep_ftms_lease`], [`ftms_link_lost`]); the app's socket is no evidence
 ///   a phone on Bluetooth is still in range (M4);
 /// * the controller is not in Proxy, i.e. the lease is actually driving the
 ///   belt or moving it across K1. An entry refused by the controller leaves
@@ -977,11 +956,6 @@ pub fn keep_ftms_lease(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
         return false;
     }
     keep_manual_lease(g, Via::Ftms(conn_handle), now)
-}
-
-/// Keep a BLE-commanded lease alive while the legacy single FTMS peer is connected.
-pub fn keep_ble_lease(g: &mut Guarded, now: Micros) -> bool {
-    keep_ftms_lease(g, LEGACY_FTMS_HANDLE, now)
 }
 
 fn keep_manual_lease(g: &mut Guarded, via: Via, now: Micros) -> bool {
@@ -1299,11 +1273,6 @@ pub fn ftms_link_lost(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
         }
         _ => false,
     }
-}
-
-/// Legacy single-peer FTMS link-loss wrapper (`LEGACY_FTMS_HANDLE`).
-pub fn ble_link_lost(g: &mut Guarded, now: Micros) -> bool {
-    ftms_link_lost(g, LEGACY_FTMS_HANDLE, now)
 }
 
 const fn surface_name(s: Surface) -> &'static str {

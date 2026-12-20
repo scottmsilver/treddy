@@ -315,8 +315,12 @@ def test_program_exit_race_never_restarts_a_program_whose_lease_was_lost(qemu):
         line = race_reply(s, f"QT ble_program_exit_race {kind}")
         wait_guest_time_delta(s, 1_500_000, timeout=120)
         wire = s.tx_bytes()[tx1:]
+        # The held run is still on the wire, at zero: require that zero, then
+        # nothing but zero after it. A window with no zero frame proves
+        # nothing about motion, so it fails rather than passes.
         first_zero = wire.find(b"[hmph:0]")
-        assert first_zero < 0 or not nonzero_speed_frames(wire[first_zero:]), (kind, line, nonzero_speed_frames(wire))
+        assert first_zero >= 0, (kind, line, "no zero frame in the window", wire[-200:])
+        assert not nonzero_speed_frames(wire[first_zero:]), (kind, line, nonzero_speed_frames(wire))
         owner = s.cmd_ok("QT program_owner")
         assert "owns=0" in owner, (kind, line, owner)
         events = texts_since(s, idx1)

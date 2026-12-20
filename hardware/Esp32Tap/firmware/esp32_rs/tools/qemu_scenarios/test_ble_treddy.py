@@ -30,6 +30,7 @@ from blec import (  # noqa: E402
     PACER_INTERVAL,
     next_audit,
     set_speed,
+    ATT_ERR_BAD_FORMAT,
     ATT_ERR_INHIBITED,
     ATT_ERR_REFUSED,
     CHAR_CMD_CONTROL,
@@ -424,14 +425,16 @@ def test_an_accepted_motion_command_requests_an_immediate_state_push(qemu):
     the half QEMU can reach: every accepted Treddy command, a speed or an
     incline among them, raises the "push the state now" request that the BLE
     task takes on its next 50 ms slice instead of waiting for the 1 s tick.
-    A refused command raises none, and an idle device raises none. The
+    A refused (malformed, exactly ATT 0x80) command raises none, and an
+    idle device with the app heartbeating raises none. The
     notify itself needs a radio (bead l0h); QEMU's BLE task never syncs, so
     `QT ble_push_taken` is the request's only consumer here."""
     s = boot(qemu)
     s.cmd_ok("QT ble_push_taken")  # whatever boot and arming left
+    # Half a guest second of an idle device and the app's heartbeats: a
+    # heartbeat is answered without a push (ble/treddy.rs), so nothing.
     hold_guest(s, CONN, 0.5)
-    s.cmd_ok("QT ble_push_taken")  # ...and the heartbeats hold_guest sent
-    assert "v=0" in s.cmd_ok("QT ble_push_taken"), "an idle device requested a push"
+    assert "v=0" in s.cmd_ok("QT ble_push_taken"), "an idle device or a heartbeat requested a push"
     for what, write, check in (
         ("3.0 mph", lambda: set_speed(s, CONN, 30), lambda f: f["emu_speed_tenths"] == 30),
         ("3.5 mph", lambda: set_speed(s, CONN, 35), lambda f: f["emu_speed_tenths"] == 35),
@@ -441,7 +444,7 @@ def test_an_accepted_motion_command_requests_an_immediate_state_push(qemu):
         assert "v=1" in s.cmd_ok("QT ble_push_taken"), f"{what} requested no push"
         assert "v=0" in s.cmd_ok("QT ble_push_taken"), f"{what}: the request was not taken once"
         assert check(frame(s, CONN)), (what, frame(s, CONN))
-    assert control_write(s, CONN, OP_SET_EMULATE, b"") != 0  # malformed: refused
+    assert control_write(s, CONN, OP_SET_EMULATE, b"") == ATT_ERR_BAD_FORMAT  # malformed: refused
     assert "v=0" in s.cmd_ok("QT ble_push_taken"), "a refused command requested a push"
     assert stop_op(s, CONN, OP_STOP) == 0
     s.stop_pacer()

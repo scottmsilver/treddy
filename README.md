@@ -40,14 +40,16 @@ A Raspberry Pi sits between the console and motor controller of a Precor 9.31 tr
 ## Architecture
 
 ```
+ Android (Kotlin + Compose)         iOS app, tools
+ on-tablet store, Gemini direct          │
+        │                                │ REST / WebSocket
+        │ BLE: direct to the board       ▼
+        │ or via the Pi bridge   ┌─────────────────────────────┐
+        │                        │  server.py (FastAPI)        │
+        │                        │  Sessions, programs, AI chat│
+        │                        └──────────────┬──────────────┘
+        ▼                                       ▼
 ┌───────────────────────────────────────────────────────┐
-│  Android (Kotlin + Compose)                           │
-├───────────────────────────────────────────────────────┤
-│  BLE (direct or Pi bridge) / Gemini (voice, chat)     │
-├───────────────────────────────────────────────────────┤
-│  server.py (FastAPI)                                  │
-│  Sessions, programs, AI chat, workout query DB        │
-├──────────────────┬──────────────┬─────────────────────┤
 │  treadmill_io    │  ftms-daemon │  hrm-daemon         │
 │  C++20, GPIO     │  Rust, BLE   │  Rust, BLE          │
 │  serial, safety  │  FTMS        │  heart rate         │
@@ -58,10 +60,10 @@ A Raspberry Pi sits between the console and motor controller of a Precor 9.31 tr
 ```
 
 - **C++ binary** — reads/writes the serial bus, enforces safety (3-hour timeout, physical buttons always override software)
-- **Python server** — FastAPI. All the logic: Gemini AI, workouts, sessions, run history
+- **Python server** — FastAPI. Gemini AI, workouts, sessions, run history for the iOS app and tools
 - **FTMS daemon** — Rust. Bluetooth for fitness apps
 - **HRM daemon** — Rust. Connects to heart rate straps
-- **Android** — display layer. Reaches the treadmill over BLE only (direct, the Pi bridge, or Auto); no HTTP server URL.
+- **Android** — reaches the treadmill over BLE only (direct, the Pi bridge, or Auto) and does not call `server.py`. It keeps profiles, runs and workouts on the tablet and talks to Gemini directly.
 
 Details: [CLAUDE.md](CLAUDE.md)
 

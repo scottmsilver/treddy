@@ -124,8 +124,8 @@ The Pi advertises one DNS-SD service via a static Avahi file
 (`/etc/avahi/services/treadmill.service`, installed from
 `deploy/treadmill.avahi-service` through the manifest): type
 `_treadmill._tcp`, port 8000, TXT `scheme=https`, `path=/`. The iOS app
-(`NWBrowser`) discovers it and either auto-connect
-(single result) or show a picker (multiple), with manual entry as the
+(`NWBrowser`) discovers it and either auto-connects
+(single result) or shows a picker (multiple), with manual entry as the
 zero-result fallback. The `scheme=https` contract depends on the
 per-device self-signed cert work (`precor-9_3x-41a`).
 
@@ -213,11 +213,12 @@ The running screen draws a full-bleed background photo; all text/widgets over it
 - **Pure engine** — APCA Lc contrast + a minimized "beauty cost" pick one coherent screen `Theme` (photo-derived tint + ivory/charcoal text + blur) plus per-region scrim. The single implementation is `kotlin/.../ui/theme/readability/` (Kotlin), asserting against the canonical spec vectors in `docs/bg-lab/golden.json` (**load-bearing**: `GoldenSyncTest` hard-codes that path and fails the Kotlin build if it drifts — do not move or delete it). APCA is the on-device guarantee. (A TS twin in `web/src/bglab/` and its `/bg-lab` tuning bench were retired with the web UI.)
 - **Compose bridge** (`kotlin/.../ui/theme/GlassTheme.kt`) — `LegibleGlassPanel` darkens each panel just enough for its accents to clear APCA over the real pixels behind it (`PhotoSampler`); `LegibleText` solves text color (photo-aware: passthrough off-photo); `LegibleFreeText` does the same for panel-less text on the photo (the lobby greeting), solving polarity plus a feathered shade via `solveFreeText`; `PhotoBackdrop` (screens/running) gives the lobby the run screen's cached photo and sampler, so both screens sit on the same photo; buttons solve their brand-color opacity *as a scrim* with the same math (`OpacityGroup` keeps a row uniform); the hero timer solves its own polarity (`solveFreeText`) and sits below a display cutout.
 - **Structural guard** — `OverlayLegibilityGuardTest` scans `screens/running/` and `screens/lobby/` and **fails the build** on raw `Text(`/`BasicText(`/`ClickableText(`/`drawText(` not routed through the system (or marked `// legible-exempt: why`), so on-photo text can't be added without the guarantee.
-- **Server advisor** — `POST /api/background/advise` returns a cached Gemini "prior" (palette hue / polarity / mood) that only *nudges* the engine; it is **non-authoritative** (APCA still decides).
+- **Server advisor** — `POST /api/background/advise` returns a cached Gemini "prior" (palette hue / polarity / mood) that only *nudges* the engine; it is **non-authoritative** (APCA still decides). Pi-server feature for HTTP clients; the Android app does not call it.
 
 ### AI Coach — Gemini Integration
 
-`python/program_engine.py` handles Gemini API calls and interval program execution:
+`python/program_engine.py` handles Gemini API calls and interval program execution on the Pi server (iOS/HTTP clients). The Android app does not use it: it reaches Gemini directly (`GeminiDirectClient` for typed chat, `GeminiLiveClient` for voice).
+
 - **Gemini model**: `gemini-2.5-flash` via REST API with function calling
 - **Tools**: `set_speed`, `set_incline`, `start_workout`, `stop_treadmill`, `pause/resume/skip`, `extend_interval`, `add_time`, `load_workout`, `query_workout_data`
 - **Workout query**: `query_workout_data` gives Gemini a read-only SQL interface to an in-memory SQLite DB (`python/workout_db.py`) populated from workout history, saved workouts, run records, and the live active program. Gemini writes its own SQL to query interval structures, compare past runs, and give contextual coaching. Engine-level read-only enforcement via `set_authorizer()`.
@@ -227,12 +228,14 @@ The running screen draws a full-bleed background photo; all text/widgets over it
 
 ### Persistence (SQLite)
 
-All user data lives in a SQLite DB (`treadmill.db`, override with `TREADMILL_DB`) owned by
+On the Pi server, all user data lives in a SQLite DB (`treadmill.db`, override with `TREADMILL_DB`) owned by
 `python/db.py` (`TreadmillDB`). Tables: `profiles`, `runs`, `saved_workouts`,
 `program_history`, `coach_messages`, `app_state`. **Everything is scoped per profile** —
 the app is multi-user (see Profiles below). Legacy flat files (`program_history.json`,
 `run_history.json`, `saved_workouts.json`, `user_profile.json`) are imported once on first
 boot and renamed `*.migrated`; they are never written again.
+
+The Android app does not use this DB. It keeps profiles, runs, saved workouts, program history and avatars on the tablet in `LocalTreadmillStore` (`files/local_store`, atomic JSON files).
 
 ### Program History
 
@@ -253,8 +256,8 @@ server crashes. Records include `program_fingerprint` for matching runs to worko
 
 Users can save favorite programs from history to the `saved_workouts` table (uncapped) for
 permanent access. Saved workouts persist independently of the rolling history window and
-track usage stats (times used, last used). Accessible via REST API and shown in a "My
-Workouts" section in the Kotlin/Android UI.
+track usage stats (times used, last used). Accessible via the Pi's REST API; the Android
+app shows its own tablet-local saved workouts in a "My Workouts" section.
 
 ### Profiles
 
@@ -440,7 +443,7 @@ When reviewing or writing code in this project, enforce these principles:
 Clients (Android, iOS) must tolerate unexpected data from the server (Android: from the Pi bridge or board over BLE): unknown fields, null where a value was expected, missing optional fields, extra fields added later. The server evolves faster than clients update, so clients that crash on unfamiliar input are bugs.
 
 In practice:
-- **Kotlin**: kotlinx.serialization uses `ignoreUnknownKeys`, `coerceInputValues` (null → default), `isLenient`, `explicitNulls = false`. All model fields that could ever be null from the server must be nullable with a default. See `AppModule.kt` Json config.
+- **Kotlin**: kotlinx.serialization uses `ignoreUnknownKeys`, `coerceInputValues` (null → default), `isLenient`, `explicitNulls = false`. All model fields that could ever be null in external or persisted payloads (board over BLE, Gemini, local JSON) must be nullable with a default. See `AppModule.kt` Json config.
 - **Swift (iOS)**: Don't assert response shapes. Optional properties with defaults; decode leniently. If a field might not exist, handle it.
 - **Python (server)**: Validate at system boundaries (user input, API requests). Trust internal data structures. Send clean, well-typed JSON.
 
@@ -514,10 +517,11 @@ All C++ code in `cpp/` must follow these rules. The environment is resource-cons
 - State management (speed, incline, mode, program)
 - Endpoint validation and clamping
 - Coordinating between program engine and treadmill client
-- Multiple clients (FTMS daemon, iOS app, future CLI, future watch app) all connect through the same socket — logic must not leak into any single client.
+- Multiple clients (the iOS app, future CLI, future watch app) use its HTTP/WebSocket API; the FTMS daemon and the server itself connect to `treadmill_io` over its Unix socket. Business logic must not leak into any single client.
+- The Android app does not call this server (BLE to the board, Gemini direct, tablet-local storage).
 
-**UI** (`kotlin/` — Android is the primary UI; `ios/` Treddy exists but is secondary): Display layer only. Principles:
-- **No business logic.** Decisions live below the UI: on the Pi server for HTTP clients (iOS), and in the app's BLE link and Pi-side logic for Android. The UI renders what comes back.
+**UI** (`kotlin/` — Android is the primary UI; `ios/` Treddy exists but is secondary): Principles:
+- **Thin screens.** Compose screens hold no business logic; they render state from the app's on-tablet layer (BLE link, `LocalTreadmillStore`, direct Gemini clients). iOS screens defer to the Pi server.
 - **Safety first.** Stop button always visible when belt is moving. Emergency stop is one tap.
 - **Minimal by default.** Show only what's needed right now. Debug info (mode badge, raw state) hidden behind triple-tap.
 - **Beautiful and peaceful.** Warm muted palette, subtle texture, organic curves. No neon, no visual noise.

@@ -18,6 +18,7 @@ STATE_NOTIFY field, or the controller's own monotonic clock (`t_us`).
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 from pathlib import Path
@@ -936,26 +937,44 @@ def test_a_completed_ble_program_latches_its_run(qemu):
     s.stop_pacer()
 
 
+def raced(s, op):
+    """Run `op()` with the event-synchronized race window armed: every Treddy or
+    FTMS write the shim makes stops BEFORE taking its locks until the serial
+    engine has stamped a complete console frame newer than the clock reading it
+    began with. A decision time sampled before the locks would then be OLDER than
+    that frame (negative age). Asserts the interleaving really happened, so a
+    pass cannot be a window that never opened."""
+    s.cmd_ok("QT treddy_race 1")
+    try:
+        result = op()
+    finally:
+        out = s.cmd_ok("QT treddy_race 0")
+    n = int(re.search(r"raced=(\d+)", out).group(1))
+    assert n >= 1, f"no console frame landed inside the race window: {out!r}"
+    return result
+
+
+def no_stale_console(s, since: int, label: str) -> None:
+    s.assert_no_audit(
+        lambda t: t in ("entry_rejected:console_not_fresh", "emergency:console_stale"),
+        since=since,
+        label=label,
+    )
+
+
 def test_resume_is_not_refused_by_a_console_frame_stamped_after_the_clock_sample(qemu):
-    """The Treddy write samples `now`, then takes the program and guarded locks.
-    A console frame the serial engine stamps in that window is NEWER than `now`:
-    its age is negative and `console_is_fresh` rejects it, so a perfectly live
-    console refuses the Resume (0x83, `entry_rejected:console_not_fresh`).
-    `QT treddy_race` widens that window deterministically."""
+    """The decision time must be sampled UNDER the locks: a console frame the
+    serial engine stamps while the write waits for them is newer than an
+    earlier reading, its age is negative and `console_is_fresh` rejects it, so a
+    perfectly live console refuses the Resume (0x83, `entry_rejected:
+    console_not_fresh`)."""
     s = boot(qemu)
     start_program(s)
     wire_wait(s, WIRE[1.0], timeout=60)
     assert stop_op(s, CONN, OP_PAUSE) == 0
-    s.cmd_ok("QT treddy_race 400")
     since = next_audit(s)
-    status = stop_op(s, CONN, OP_RESUME)
-    s.cmd_ok("QT treddy_race 0")
-    assert status == 0, status
-    s.assert_no_audit(
-        lambda t: t == "entry_rejected:console_not_fresh",
-        since=since,
-        label="a Resume with a live console",
-    )
+    assert raced(s, lambda: stop_op(s, CONN, OP_RESUME)) == 0
+    no_stale_console(s, since, "a Resume with a live console")
     assert not (st(s)["flags"] & FLAG_PAUSED)
     s.stop_pacer()
 
@@ -964,16 +983,9 @@ def test_start_is_not_refused_by_a_console_frame_stamped_after_the_clock_sample(
     """Same window as the Resume test, on the Start path (a fresh entry from
     Proxy through CMD_CONTROL)."""
     s = boot(qemu)
-    s.cmd_ok("QT treddy_race 400")
     since = next_audit(s)
-    status = set_speed(s, CONN, 20)
-    s.cmd_ok("QT treddy_race 0")
-    assert status == 0, status
-    s.assert_no_audit(
-        lambda t: t == "entry_rejected:console_not_fresh",
-        since=since,
-        label="a Start with a live console",
-    )
+    assert raced(s, lambda: set_speed(s, CONN, 20)) == 0
+    no_stale_console(s, since, "a Start with a live console")
     wire_wait(s, WIRE[2.0], timeout=45)
     s.stop_pacer()
 
@@ -991,9 +1003,50 @@ def test_reset_fault_is_not_refused_by_a_console_frame_stamped_after_the_clock_s
     s.cmd_ok("QT k1 auto")
     s.wait_audit("complete_console_frame", since=healthy_from, timeout=20)
 
-    s.cmd_ok("QT treddy_race 400")
-    status = stop_op(s, CONN, OP_RESET_FAULT)
-    s.cmd_ok("QT treddy_race 0")
-    assert status == 0, status
+    assert raced(s, lambda: stop_op(s, CONN, OP_RESET_FAULT)) == 0
     assert not s.state()["fault"], s.state()
+    s.stop_pacer()
+
+
+def test_heartbeat_does_not_emergency_stop_a_running_belt_on_a_newer_console_frame(qemu):
+    """A heartbeat decides with a clock reading too. In EMULATING every timed
+    controller input first enforces the safety deadlines, and a reading older
+    than the last console frame has a negative age: `console_stale`, an
+    emergency stop of a belt whose console is alive."""
+    s = boot(qemu)
+    start_program(s)
+    wire_wait(s, WIRE[1.0], timeout=60)
+    since = next_audit(s)
+    assert raced(s, lambda: control_write(s, CONN, OP_HEARTBEAT)) == 0
+    no_stale_console(s, since, "a heartbeat with a live console")
+    f = st(s)
+    assert f["flags"] & FLAG_RUNNING and not (f["flags"] & FLAG_PAUSED), f
+    assert s.state()["speed"] == 10, s.state()
+    s.stop_pacer()
+
+
+def test_skip_does_not_emergency_stop_a_running_belt_on_a_newer_console_frame(qemu):
+    s = boot(qemu)
+    start_program(s)
+    wire_wait(s, WIRE[1.0], timeout=60)
+    since = next_audit(s)
+    assert raced(s, lambda: interval_op(s, CONN, INTERVAL_OP_SKIP)) == 0
+    no_stale_console(s, since, "a Skip with a live console")
+    f = st(s)
+    assert f["cur_iv"] == 1 and f["flags"] & FLAG_RUNNING, f
+    s.stop_pacer()
+
+
+def test_ftms_stop_hands_the_belt_back_on_a_newer_console_frame(qemu):
+    """FTMS Stop (`stop_the_belt`) must take the same post-lock reading: with a
+    stale one the zero command hits `console_stale` and is an emergency stop
+    instead of the normal hold-at-zero hand-back."""
+    s = boot(qemu)
+    start_program(s)
+    wire_wait(s, WIRE[1.0], timeout=60)
+    since = next_audit(s)
+    op, res = raced(s, lambda: ble_cp(s, CONN, 0x08, 0x01))
+    assert (op, res) == (0x08, 1), (op, res)
+    s.wait_audit("hold_zero:owner_disconnect", since=since, timeout=30)
+    no_stale_console(s, since, "an FTMS Stop with a live console")
     s.stop_pacer()

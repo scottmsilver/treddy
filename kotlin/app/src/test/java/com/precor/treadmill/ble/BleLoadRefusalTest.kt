@@ -189,8 +189,8 @@ class BleLoadRefusalTest {
             val res = api.loadProgram(first)
             assertEquals(first, engine.currentProgram().program)
             assertTrue(res.program == first)
-            // A failed write leaves memory as it was, too.
-            assertTrue(store.getHistory().isEmpty())
+            // Memory follows the board; only the disk write was lost.
+            assertEquals(listOf("First"), store.getHistory().map { it.program?.name })
         } finally {
             dirs.forEach { it.setWritable(true) }
         }

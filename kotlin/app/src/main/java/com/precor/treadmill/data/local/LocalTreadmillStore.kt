@@ -226,9 +226,8 @@ class LocalTreadmillStore(
         val list = workoutsDoc.workouts.toMutableList()
         list.removeAt(idx)
         list.add(0, updatedItem)
-        val next = workoutsDoc.copy(workouts = list)
-        writeAtomic(workoutsFile, next)
-        workoutsDoc = next
+        workoutsDoc = workoutsDoc.copy(workouts = list)
+        persistBestEffort(workoutsFile, workoutsDoc)
         enrichWorkout(updatedItem)
     }
 
@@ -279,7 +278,8 @@ class LocalTreadmillStore(
         val list = historyDoc.history.toMutableList()
         if (existingIdx >= 0) list.removeAt(existingIdx)
         list.add(0, entry)
-        commitActiveHistory(historyDoc.copy(history = list.take(MAX_HISTORY), activeHistoryId = entry.id, activeWalkedSec = 0.0))
+        historyDoc = historyDoc.copy(history = list.take(MAX_HISTORY), activeHistoryId = entry.id, activeWalkedSec = 0.0)
+        persistBestEffort(historyFile, historyDoc)
         enrichHistory(entry)
     }
 
@@ -288,30 +288,27 @@ class LocalTreadmillStore(
      * of it already walked (a resume sends the board only the rest).
      */
     fun markHistoryActive(historyId: String, walkedSec: Double) = synchronized(lock) {
-        commitActiveHistory(historyDoc.copy(activeHistoryId = historyId, activeWalkedSec = walkedSec.coerceAtLeast(0.0)))
+        historyDoc = historyDoc.copy(activeHistoryId = historyId, activeWalkedSec = walkedSec.coerceAtLeast(0.0))
+        persistBestEffort(historyFile, historyDoc)
     }
 
     /**
-     * Persists a history doc that makes a new entry active. If the write fails, the previous
-     * entry must not stay active: the board now runs something else, so a finished run would be
-     * credited to the wrong entry. The in-memory cursor is cleared and the failure rethrown.
+     * Memory follows the board; disk is best-effort. A failed write is logged and the in-memory doc
+     * kept, so the next successful write (each rewrites the whole doc) persists everything.
      */
-    private fun commitActiveHistory(next: HistoryDoc) {
+    private inline fun <reified T> persistBestEffort(file: File, doc: T) {
         try {
-            writeAtomic(historyFile, next)
-            historyDoc = next
+            writeAtomic(file, doc)
         } catch (e: Exception) {
-            historyDoc = historyDoc.copy(activeHistoryId = null, activeWalkedSec = 0.0)
-            throw e
+            runCatching { android.util.Log.w("LocalTreadmillStore", "Couldn't save ${file.name}; keeping it in memory", e) }
         }
     }
 
     /** The board's program no longer comes from history (Quick Start replaced it). */
     fun clearHistoryActive() = synchronized(lock) {
         if (historyDoc.activeHistoryId == null) return@synchronized
-        val next = historyDoc.copy(activeHistoryId = null, activeWalkedSec = 0.0)
-        writeAtomic(historyFile, next)
-        historyDoc = next
+        historyDoc = historyDoc.copy(activeHistoryId = null, activeWalkedSec = 0.0)
+        persistBestEffort(historyFile, historyDoc)
     }
 
     /**
@@ -359,7 +356,7 @@ class LocalTreadmillStore(
         } else if (program != null && program.intervals.isNotEmpty()) {
             val fp = programFingerprint(program)
             val idx = nextHistory.indexOfFirst { h ->
-                h.program != null && programFingerprint(h.program) == fp
+                h.program != null && programFingerprint(h.program) == fp && h.program.name == program.name
             }
             val totalDur = program.intervals.sumOf { it.duration }
             val completed = runWithId.programCompleted || (totalDur > 0 && lastElapsedSec >= totalDur - 1.0)
@@ -397,9 +394,8 @@ class LocalTreadmillStore(
                 )
             }
         }
-        val nextHistoryDoc = historyDoc.copy(history = nextHistory.take(MAX_HISTORY), runs = nextRuns)
-        writeAtomic(historyFile, nextHistoryDoc)
-        historyDoc = nextHistoryDoc
+        historyDoc = historyDoc.copy(history = nextHistory.take(MAX_HISTORY), runs = nextRuns)
+        persistBestEffort(historyFile, historyDoc)
     }
 
     /**

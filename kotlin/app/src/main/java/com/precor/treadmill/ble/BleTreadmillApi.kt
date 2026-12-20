@@ -96,7 +96,7 @@ class BleTreadmillApi(
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
-        store.clearHistoryActive()
+        afterCommit { store.clearHistoryActive() }
         return started
     }
 
@@ -143,7 +143,8 @@ class BleTreadmillApi(
         // Nothing touches the timeline until the board accepts the program, so a refusal leaves it
         // exactly as it was. The post-commit install is fenced by the revision seen before the
         // commit: a Stop, Quick Start or another load that cleared the timeline meanwhile wins.
-        val revision = timelineState.currentRevision()
+        // beginMutation makes this resume's revision unique: of two overlapping resumes the later wins.
+        val revision = timelineState.beginMutation()
         val started = engine.pushAndCommitProgram(
             program = slice.remainingProgram,
             action = TreddyBleProtocol.ProgCommitAction.START,
@@ -157,7 +158,7 @@ class BleTreadmillApi(
                 futureProgram = slice.remainingProgram,
                 nowMs = nowMs(),
                 paused = false,
-            )?.let { timelineState.notifyProgramModified(it) }
+            )
         } else {
             timelineState.clearIfRevision(revision)
         }
@@ -191,10 +192,9 @@ class BleTreadmillApi(
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
-        afterCommit {
-            store.markWorkoutUsed(id)
-            store.recordProgramLoaded(prog, prompt = workout.prompt.ifBlank { null })
-        }
+        // Independent steps: one failing must not skip the other.
+        afterCommit { store.markWorkoutUsed(id) }
+        afterCommit { store.recordProgramLoaded(prog, prompt = workout.prompt.ifBlank { null }) }
         return LoadHistoryResponse(ok = true, program = prog)
     }
 

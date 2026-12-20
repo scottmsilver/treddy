@@ -140,7 +140,7 @@ class ActiveRunTimelineState {
 
     fun currentRevision(): Long = mutationRevision.get()
 
-    fun beginMutation(): Long = mutationRevision.incrementAndGet()
+    fun beginMutation(): Long = synchronized(lock) { mutationRevision.incrementAndGet() }
 
     fun snapshot(): SpliceSnapshot = synchronized(lock) {
         SpliceSnapshot(
@@ -173,7 +173,12 @@ class ActiveRunTimelineState {
         lastProjected = previous.lastProjected
     }
 
-    /** [installSplice], unless the timeline was mutated (Stop, Quick Start, another load) since [revision]. */
+    /**
+     * [installSplice], unless the timeline was mutated since [revision]. An install is itself a
+     * mutation (it bumps the revision) and is announced under the same lock, so a later [clear]
+     * or install cannot interleave between the decision and the notification. Returns the
+     * announced projection, or null when the fence rejected the install.
+     */
     fun installSpliceIfRevision(
         revision: Long,
         prefix: List<Interval>,
@@ -182,7 +187,10 @@ class ActiveRunTimelineState {
         paused: Boolean = false,
     ): ProgramMessage? = synchronized(lock) {
         if (mutationRevision.get() != revision) return@synchronized null
-        installSplice(prefix, futureProgram, nowMs, paused)
+        mutationRevision.incrementAndGet()
+        val projected = installSplice(prefix, futureProgram, nowMs, paused)
+        _programModified.tryEmit(projected)
+        projected
     }
 
     /** [clear], unless the timeline was mutated since [revision]. */

@@ -264,7 +264,8 @@ def test_an_ftms_write_neither_takes_nor_renews_a_treddy_run(qemu):
     s = armed(qemu)
     s.cmd_ok(f"QT ble_link up {FTMS}")
     # BLE: "goes through the program" is the app's FTMS override (owner
-    # decision #3); with it off the write is refused FAILED.
+    # decision #3); with it off the write is refused FAILED. Turning it on
+    # here is the original's precondition (Task 4 ruling).
     assert set_user_metrics(s, CONN, ftms_override_allowed=True) == 0
     beat(s, CONN)
     idx0, _ = start_manual_run(s, beating=True)
@@ -307,7 +308,9 @@ def test_quick_start_has_the_deadman_and_resume_restores_it(qemu):
     assert quick_start(s, CONN, 30, 0, 30) == 0
     body = prog(s)
     assert body["running"] is True, body
-    assert body["program"]["name"] == "30-Min Manual", body
+    # Ruling R13: the BLE Quick Start program is named "Quick Start" (HTTP
+    # named it "30-Min Manual"); the deadman and Resume claims are unchanged.
+    assert body["program"]["name"] == "Quick Start", body
     s.wait_tx_contains(WIRE_3, timeout=60)
     hold, dt = wait_hold(s, idx0, guest_us(s))
     assert dt <= DEADMAN_BOUND_US, f"Quick Start outlived the treddy by {dt} us"

@@ -55,6 +55,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 from conftest import *  # noqa: F401,F403,E402
 from blec import (  # noqa: E402
+    ATT_ERR_NOT_OWNER,
     ATT_ERR_REFUSED,
     FLAG_RELAY,
     FLAG_RUNNING,
@@ -74,6 +75,7 @@ from blec import (  # noqa: E402
     frame,
     hold_guest,
     next_audit,
+    quick_start,
     set_incline,
     set_speed,
     set_user_metrics,
@@ -349,6 +351,7 @@ def test_a_ble_write_goes_through_a_treddy_started_run_without_taking_it(qemu):
     # BLE: "goes through the program" is the app's FTMS override (owner
     # decision #3); with it off the write is refused FAILED, which
     # test_a_refused_ble_write_does_not_cost_the_treddy_its_renewal pins.
+    # Turning it on here is the original's precondition (Task 4 ruling).
     assert set_user_metrics(s, CONN, ftms_override_allowed=True) == 0
     beat(s, CONN)
     assert set_speed(s, CONN, 30) == 0
@@ -368,22 +371,81 @@ def test_a_ble_write_goes_through_a_treddy_started_run_without_taking_it(qemu):
     s.stop_pacer()
 
 
+def _ftms_keeps_its_link(s, guest_us_wanted: int, timeout: float = 60.0) -> None:
+    """Advance the guest clock with the FTMS peer's link up and its 1 Hz BLE
+    housekeeping tick running (what renews an FTMS-commanded lease), and no
+    Treddy heartbeat."""
+    start = s.state()["t_us"]
+    deadline = time.monotonic() + timeout
+    while s.state()["t_us"] - start < guest_us_wanted:
+        assert time.monotonic() < deadline, "guest clock did not advance"
+        s.cmd_ok("QT ble_tick")
+        time.sleep(0.3)
+
+
 def test_an_accepted_treddy_command_puts_a_ble_lease_back_on_treddy_renewal(qemu):
     """BLE lease, then an accepted treddy speed: the treddy commanded last, so
     its heartbeat renews it again. Since WP-A the treddy speed hands the BLE
     lease to a 60-Min Manual program (`ensure_manual`), whose deadman the
     treddy's heartbeat renews."""
+    # Ruling R12 (owner question bd precor-9_3x-6qs4): over BLE a Treddy
+    # SetSpeed does NOT take a belt an FTMS peer holds. Treddy `handle_set_motion`
+    # has no `take_manual_lease` (HTTP `ensure_manual` releases the manual lease
+    # first), so the 60-Min Manual entry is refused NotOwner (0x81); QuickStart
+    # and ProgCommit(Start) share the gap. Until 6qs4 is decided this port pins
+    # the BLE contract: all three are refused with exactly 0x81, the
+    # FTMS-owned belt is unaffected (speed and owner, and nothing foreign on
+    # the wire), and the Treddy Stop still stops it.
     s = armed(qemu)
+    # The FTMS peer's link is up and ticking, so its own liveness keeps its
+    # lease for the whole test; nothing here may end it but the Stop.
+    s.cmd_ok(f"QT ble_link up {FTMS}")
     beat(s, CONN)
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH_3)
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
-    wire_wait(s, CONN, WIRE_3, timeout=60)
-    assert set_speed(s, CONN, 40) == 0
-    wire_wait(s, CONN, WIRE_4, timeout=60)
-    events, after = _lease_over_8s(s)
-    assert not [e for e in events if "lease_expired" in e], events[:30]
-    assert after["mode"] == MODE_EMULATE and after["emu_speed_tenths"] == 40, after
+    deadline = time.monotonic() + 60
+    while WIRE_3 not in s.tx_bytes():
+        assert time.monotonic() < deadline, "the FTMS speed never reached the motor"
+        s.cmd_ok("QT ble_tick")
+        time.sleep(0.2)
+    before = frame(s, CONN)
+    assert before["mode"] == MODE_EMULATE and before["emu_speed_tenths"] == 30, before
+    assert not before["flags"] & FLAG_RUNNING, before
+    assert "owns=0" in s.cmd_ok("QT program_owner")
+
+    idx0, tx0 = next_audit(s), len(s.tx_bytes())
+    assert set_speed(s, CONN, 40) == ATT_ERR_NOT_OWNER
+    s.cmd_ok("QT ble_tick")
+    assert quick_start(s, CONN, 40, 0, 30) == ATT_ERR_NOT_OWNER
+    s.cmd_ok("QT ble_tick")
+    name, intervals = ONE_INTERVAL
+    assert stage_program(s, CONN, name, [(1800, 40, 0, b"Steady")]) == ATT_ERR_NOT_OWNER
+    _ftms_keeps_its_link(s, 2_000_000)
+
+    events = texts_since(s, idx0)
+    print("\nTreddy commands over an FTMS lease:", events[:40])
+    after = frame(s, CONN)
+    hw = s.state()
+    assert after["mode"] == MODE_EMULATE and after["emu_speed_tenths"] == 30, after
+    assert not after["flags"] & FLAG_RUNNING, after
+    assert hw["mode"] == "EMULATING" and hw["speed"] == 30 and hw["relay"] == 1, hw
+    # The owner is unchanged: the FTMS lease was never dropped, expired or
+    # taken, and the refused entries left no executor lease behind.
+    assert not [e for e in events if e.startswith("lease_acquired:")], events[:40]
+    for bad in ("hold_zero:", "emergency:", "lease_expired"):
+        assert not [e for e in events if bad in e], events[:40]
+    assert "owns=0" in s.cmd_ok("QT program_owner")
+    moving = set(nonzero_speed_frames(s.tx_bytes()[tx0:]))
+    assert moving <= {b"12C"}, f"a foreign speed reached the motor: {moving}"
+
+    # The Treddy Stop still stops the FTMS-owned belt.
+    idx1 = next_audit(s)
     assert stop_op(s, CONN, OP_STOP) == 0
+    s.wait_audit("hold_zero:owner_disconnect", since=idx1, timeout=30)
+    stopped = frame(s, CONN)
+    assert stopped["emu_speed_tenths"] == 0, stopped
+    assert s.state()["speed"] == 0
+    s.cmd_ok("QT ble_link down")
     s.stop_pacer()
 
 

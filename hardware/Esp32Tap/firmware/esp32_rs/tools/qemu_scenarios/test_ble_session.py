@@ -323,9 +323,12 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     who = rf"control: Treddy BLE peer \(handle {CONN}\) took the belt from FTMS peer \(handle {FTMS}\)"
     assert log_line_since(s, who, line1), f"no takeover record for the refused FTMS write's lease: {who}"
     # The pin renews only an FTMS-held lease, so it has had nothing to do
-    # since the takeover; released explicitly all the same.
+    # since the takeover: the manual slot holds nothing now (the SetSpeed's
+    # 60-Min Manual runs on the executor's lease). Released explicitly all
+    # the same.
     released = pin_manual_lease(s, "off")
-    assert released["pinned"] == "0" and released["via"] == f"treddy:{CONN}", released
+    assert released["pinned"] == "0" and released["via"] == "none", released
+    assert "owns=1" in s.cmd_ok("QT program_owner")
     assert stop_op(s, CONN, OP_STOP) == 0
     s.cmd_ok("QT ble_link down")
     s.stop_pacer()

@@ -9,7 +9,7 @@
 //! Test image only, like the rest of `qemu_test`. No verbs exist yet, so every
 //! call returns `false` and the shim answers exactly as it did before.
 
-mod ble;
+pub(crate) mod ble;
 mod bus;
 mod debug;
 mod records;

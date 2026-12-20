@@ -569,7 +569,9 @@ pub fn exit_in_progress(g: &Guarded) -> bool {
 /// path with every controller gate (console freshness, fault latch,
 /// TREAD_OK). Its outcome is recorded LAST, once known:
 /// `takeover:treddy_from_ftms:accepted` or `...:refused:<reason>`, plus a log
-/// line naming both peers. Nothing is claimed before it happened.
+/// line naming both peers. Nothing is claimed before it happened, and
+/// nothing is claimed at all when a due deadline released the lease first
+/// (the controller's own record, e.g. `hold_zero:lease_expired`, says so).
 ///
 /// Nothing else is touched: a Treddy's or the app's own manual lease stays
 /// (the entry is refused NotOwner as before), a running program is the
@@ -593,13 +595,16 @@ pub fn treddy_takeover<T>(
             // Handing an owned belt over is a stop for every deferred command
             // accepted before it ([`StopEpoch`]), as [`release`] counts it.
             g.stop_events = g.stop_events.wrapping_add(1);
-            if !g.controller.hand_over_lease(&id, TAKEOVER_REASON, now)
-                && g.controller.owner() == Some(id)
-            {
-                let _ = g.controller.disconnect(&id, now);
-            }
+            // Due safety runs first inside `hand_over_lease`. When a deadline
+            // wins (the FTMS lease's own expiry, say) the controller has
+            // already released it and recorded why; this takeover released
+            // nothing and must not claim it did.
+            let released = g.controller.hand_over_lease(&id, TAKEOVER_REASON, now)
+                || (g.controller.owner() == Some(id)
+                    && g.controller.disconnect(&id, now)
+                    && g.controller.owner() != Some(id));
             g.apply_outputs();
-            Some(ftms)
+            released.then_some(ftms)
         }
         _ => None,
     };

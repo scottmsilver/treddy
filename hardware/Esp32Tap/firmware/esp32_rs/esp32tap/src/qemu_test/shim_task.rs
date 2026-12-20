@@ -715,6 +715,10 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             }
         }
 
+        // A test-image lease pin, when a scenario armed one.
+        #[cfg(feature = "ble")]
+        crate::qemu_test::ext::ble::service_lease_pin();
+
         // Report any command the ring had to drop. Without this the harness
         // sees a probe that never answers, which is indistinguishable from a
         // wedged device — the adversarial storm scenario hit exactly that.

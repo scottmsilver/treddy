@@ -656,11 +656,21 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
             {
                 return ATT_ERR_REFUSED;
             }
-            if weight_lbs > 0 {
-                session_runtime::set_user_metrics(weight_lbs, vest_lbs);
-            }
             let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
-            quick_start_in(conn_handle, &mut p, &mut g, program_now, now, spd, inc, duration_min)
+            quick_start_in(
+                conn_handle,
+                &mut p,
+                &mut g,
+                program_now,
+                now,
+                QuickStartArgs {
+                    speed_tenths: spd,
+                    incline_half: inc,
+                    duration_min,
+                    weight_lbs,
+                    vest_lbs,
+                },
+            )
         }
         ControlCmd::ProgBegin {
             total_intervals,
@@ -746,6 +756,29 @@ fn handle_prog_commit(conn_handle: u16, action: u8) -> u8 {
     if action != PROG_COMMIT_LOAD_ONLY && !control::may_start_program() {
         return ATT_ERR_PROXY_ONLY;
     }
+    let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
+    commit_staged_in(conn_handle, action, &mut p, &mut g, program_now, now)
+}
+
+/// The body of a ProgCommit, in the caller's program and guarded holds
+/// ([`ProgramGuarded`]). A Start refused for a normal exit in flight is
+/// refused FIRST, so it changes nothing: the staged program stays staged (a
+/// repeat after the exit commits it) and the staged weight and vest are not
+/// applied. Split out so the test image can land the real commit inside a
+/// pinned controller phase (`QT ble_takeover_mid_exit`).
+pub(crate) fn commit_staged_in(
+    conn_handle: u16,
+    action: u8,
+    p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
+    program_now: Micros,
+    now: Micros,
+) -> u8 {
+    if matches!(action, PROG_COMMIT_LOAD_AND_START | PROG_COMMIT_REPLACE_ACTIVE)
+        && control::exit_in_progress(g)
+    {
+        return ATT_ERR_EXITING;
+    }
     let (prog, weight_lbs, vest_lbs) = match take_staged_program() {
         Ok(staged) => staged,
         Err(status) => return status,
@@ -753,15 +786,15 @@ fn handle_prog_commit(conn_handle: u16, action: u8) -> u8 {
     if weight_lbs > 0 {
         session_runtime::set_user_metrics(weight_lbs, vest_lbs);
     }
-    let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
-    commit_in(conn_handle, action, prog, &mut p, &mut g, program_now, now)
+    commit_in(conn_handle, action, prog, p, g, program_now, now)
 }
 
 /// The verified staged program, built on the heap (`Box`) rather than
 /// `ble_hs`'s stack (~1 KB), with the staged weight and vest. Consumes the
-/// staging buffer. Takes and drops `STAGED` before the caller takes the
-/// program and guarded locks.
-pub(crate) fn take_staged_program() -> Result<(Box<Program>, u16, u16), u8> {
+/// staging buffer. Called in the program and guarded holds: `STAGED` (like
+/// `session_runtime`'s metrics) is a leaf lock, never held while either of
+/// those is taken.
+fn take_staged_program() -> Result<(Box<Program>, u16, u16), u8> {
     let mut st = lock(&STAGED);
     if st.verify().is_none() {
         return Err(ATT_ERR_BAD_FORMAT);
@@ -785,10 +818,8 @@ pub(crate) fn take_staged_program() -> Result<(Box<Program>, u16, u16), u8> {
     Ok((prog, w, v))
 }
 
-/// The body of a ProgCommit, in the caller's program and guarded holds
-/// ([`ProgramGuarded`]). Split out so the test image can land the real commit
-/// inside a pinned controller phase (`QT ble_takeover_mid_exit`).
-pub(crate) fn commit_in(
+/// A ProgCommit with its staged program taken, in the caller's holds.
+fn commit_in(
     conn_handle: u16,
     action: u8,
     prog: Box<Program>,
@@ -803,11 +834,8 @@ pub(crate) fn commit_in(
             ATT_OK
         }
         PROG_COMMIT_LOAD_AND_START | PROG_COMMIT_REPLACE_ACTIVE => {
-            // A refusal changes nothing: checked before the staged program
-            // replaces (or stops) the loaded one.
-            if control::exit_in_progress(g) {
-                return ATT_ERR_EXITING;
-            }
+            // `commit_staged_in` refused an exit in flight before taking the
+            // staged program, so it is never here.
             if action == PROG_COMMIT_REPLACE_ACTIVE && p.running() {
                 let stop_plan = p.stop();
                 let _ = stop_program_and_belt(g, stop_plan, now);
@@ -819,25 +847,35 @@ pub(crate) fn commit_in(
     }
 }
 
-/// The body of a Treddy QuickStart whose speed and incline are already in
-/// range, in the caller's program and guarded holds ([`ProgramGuarded`]).
-/// Split out so the test image can land the real command inside a pinned
-/// controller phase (`QT ble_takeover_mid_exit`).
-#[allow(clippy::too_many_arguments)]
+/// A Treddy QuickStart whose speed and incline are already in range.
+pub(crate) struct QuickStartArgs {
+    pub speed_tenths: i32,
+    pub incline_half: i32,
+    pub duration_min: u16,
+    /// 0: keep the user's current metrics.
+    pub weight_lbs: u16,
+    pub vest_lbs: u16,
+}
+
+/// The body of a Treddy QuickStart, in the caller's program and guarded
+/// holds ([`ProgramGuarded`]). Split out so the test image can land the real
+/// command inside a pinned controller phase (`QT ble_takeover_mid_exit`).
 pub(crate) fn quick_start_in(
     conn_handle: u16,
     p: &mut program_core::ProgramState,
     g: &mut crate::context::Guarded,
     program_now: Micros,
     now: Micros,
-    speed_tenths: i32,
-    incline_half: i32,
-    duration_min: u16,
+    args: QuickStartArgs,
 ) -> u8 {
-    // A refusal changes nothing: checked before Quick Start replaces the
-    // loaded workout.
+    let QuickStartArgs { speed_tenths, incline_half, duration_min, weight_lbs, vest_lbs } = args;
+    // A refusal changes nothing: checked before the command's weight and
+    // vest are applied and before Quick Start replaces the loaded workout.
     if control::exit_in_progress(g) {
         return ATT_ERR_EXITING;
+    }
+    if weight_lbs > 0 {
+        session_runtime::set_user_metrics(weight_lbs, vest_lbs);
     }
     let dur_s = (duration_min.clamp(1, 240) as u32) * 60;
     let mut prog = Box::new(Program::new("Quick Start", true));

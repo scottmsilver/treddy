@@ -17,8 +17,9 @@
 //!  * `QT ble_takeover_mid_exit <kind>` — a Treddy SetSpeed, QuickStart,
 //!    ProgCommit Start or StartLoaded landing inside the normal exit of a
 //!    belt the manual lease holds (bd precor-9_3x-6qs4).
-//!  * `QT ble_hold_manual_lease` — keep the manual lease's deadline from
-//!    running out, as a test precondition (bd precor-9_3x-6qs4).
+//!  * `QT ble_pin_manual_lease on|off|query` — the guest keeps an
+//!    FTMS-held manual lease from running out, as a test precondition
+//!    (bd precor-9_3x-6qs4); serviced by [`service_lease_pin`].
 //!  * `QT ble_takeover_at_deadline` — a Treddy takeover of an FTMS-held
 //!    lease landing at that lease's own deadline (bd precor-9_3x-6qs4).
 //!  * `QT ble_user_metrics` — the weight and vest calorie accounting reads.
@@ -48,7 +49,7 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             "ble_adv_state" => ble_adv_state(),
             "ble_beacon" => ble_beacon(),
             "ble_takeover_mid_exit" => ble_takeover_mid_exit(args),
-            "ble_hold_manual_lease" => ble_hold_manual_lease(),
+            "ble_pin_manual_lease" => ble_pin_manual_lease(args),
             "ble_takeover_at_deadline" => ble_takeover_at_deadline(),
             "ble_user_metrics" => ble_user_metrics(),
             _ => return false,
@@ -241,10 +242,10 @@ fn ble_beacon() {
 ///     the lease holding the belt;
 ///  2. the command's real body, in the same holds:
 ///     `set_speed`    `ble::treddy::set_motion_in`, SetSpeed 4.0;
-///     `quick_start`  `ble::treddy::quick_start_in`, 4.0 mph, 0 %, 30 min;
-///     `commit`       `ble::treddy::commit_in` with LoadAndStart, on the
-///                    program the scenario staged (taken from `STAGED` first,
-///                    before the program lock, as the handler does);
+///     `quick_start`  `ble::treddy::quick_start_in`, 4.0 mph, 0 %, 30 min,
+///                    carrying a 100 lb weight;
+///     `commit`       `ble::treddy::commit_staged_in` with LoadAndStart, on
+///                    the program (and weight) the scenario staged;
 ///     `start_loaded` `ble::treddy::start_loaded_treddy` (IntervalOp
 ///                    StartLoaded) on the loaded program.
 ///
@@ -273,25 +274,6 @@ fn ble_takeover_mid_exit(args: &str) {
         qt!("QTERR ble_takeover_mid_exit_args");
         return;
     }
-    // The handler's order: STAGED is taken and dropped, and the staged
-    // weight and vest applied, before the program lock.
-    let staged = if kind == "commit" {
-        match crate::ble::treddy::take_staged_program() {
-            Ok((prog, weight_lbs, vest_lbs)) => {
-                if weight_lbs > 0 {
-                    crate::session_runtime::set_user_metrics(weight_lbs, vest_lbs);
-                }
-                Some(prog)
-            }
-            Err(status) => {
-                qt!("QTERR ble_takeover_mid_exit_staged status={}", status);
-                return;
-            }
-        }
-    } else {
-        None
-    };
-
     let ctx = &crate::CTX;
     let mut p = lock(&ctx.program);
     let program_now = ctx.clock.now();
@@ -321,8 +303,8 @@ fn ble_takeover_mid_exit(args: &str) {
     }
     let before = g.controller.mode();
     let inhibited_before = g.executor_inhibited;
-    let status = match (kind, staged) {
-        ("set_speed", _) => crate::ble::treddy::set_motion_in(
+    let status = match kind {
+        "set_speed" => crate::ble::treddy::set_motion_in(
             CONN,
             &mut p,
             &mut g,
@@ -331,15 +313,23 @@ fn ble_takeover_mid_exit(args: &str) {
             Some(SpeedTenths::new(40)),
             None,
         ),
-        ("quick_start", _) => {
-            // The handler's order: the command's weight and vest first.
-            crate::session_runtime::set_user_metrics(QUICK_START_WEIGHT_LBS, 0);
-            crate::ble::treddy::quick_start_in(CONN, &mut p, &mut g, program_now, now, 40, 0, 30)
-        }
-        ("commit", Some(prog)) => crate::ble::treddy::commit_in(
+        "quick_start" => crate::ble::treddy::quick_start_in(
+            CONN,
+            &mut p,
+            &mut g,
+            program_now,
+            now,
+            crate::ble::treddy::QuickStartArgs {
+                speed_tenths: 40,
+                incline_half: 0,
+                duration_min: 30,
+                weight_lbs: QUICK_START_WEIGHT_LBS,
+                vest_lbs: 0,
+            },
+        ),
+        "commit" => crate::ble::treddy::commit_staged_in(
             CONN,
             PROG_COMMIT_LOAD_AND_START,
-            prog,
             &mut p,
             &mut g,
             program_now,
@@ -366,46 +356,90 @@ http_owns={} exec_owns={} running={} inhibited_before={} inhibited_after={}",
     );
 }
 
-/// `QT ble_hold_manual_lease` — renew the shared manual lease's deadline, as
-/// an owner heartbeat does, WHATEVER the mode and whoever commanded it, and
-/// report who holds it: `owns=<0|1> via=<none|app|treddy:N|ftms:N> mode=...`.
+/// Whether `QT ble_pin_manual_lease` is armed.
+#[cfg(feature = "ble")]
+static LEASE_PIN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Renew an armed pin's lease once less than this is left of it: about one
+/// heartbeat a second, with three seconds of slack against a slow shim tick.
+#[cfg(feature = "ble")]
+const LEASE_PIN_RENEW_BELOW_US: i64 = 3_000_000;
+
+/// `QT ble_pin_manual_lease on|off|query` — arm, release or just read the
+/// guest-side lease pin, then report `pinned=<0|1> owns=<0|1>
+/// via=<none|app|treddy:N|ftms:N> mode=...`, every field from ONE snapshot
+/// taken under the guarded lock after the action.
 ///
 /// A TEST PRECONDITION PIN, not a behaviour: in production a lease held in
 /// Proxy is renewed by nothing (`control::keep_manual_lease`, sweep L3) and
-/// lapses on its 4 s deadline. A scenario that needs such a lease to still
-/// hold at a later step (a Treddy takeover of the lease a REFUSED FTMS write
-/// minted, bd precor-9_3x-6qs4) calls this between its steps, so the
-/// precondition never depends on host scheduling. Renews nothing unless the
-/// manual slot owns the belt; never commands motion. Test image only.
+/// lapses on its 4 s deadline. While armed, the shim's own tick
+/// ([`service_lease_pin`]) renews the manual lease whenever an FTMS peer's
+/// command holds it, so a scenario that needs that lease at a later step (a
+/// Treddy takeover of the lease a REFUSED FTMS write minted) does not depend
+/// on host scheduling at all. Arm it before the lease is minted, release it
+/// explicitly. Never commands motion. Test image only.
 #[cfg(feature = "ble")]
 #[inline(never)]
-fn ble_hold_manual_lease() {
-    use crate::context::lock;
-    use crate::control::{self, Surface, Via};
+fn ble_pin_manual_lease(args: &str) {
+    use crate::control::{self, Via};
+    use core::sync::atomic::Ordering;
 
-    let ctx = &crate::CTX;
-    let mut g = lock(&ctx.guarded);
-    let now = ctx.clock.now();
-    let via = control::manual_lease_holder(&g);
-    if via.is_some() {
-        if let Some(id) = control::owner(&g, Surface::Http).identity() {
-            let _ = g.controller.heartbeat(&id, now);
-            g.apply_outputs();
+    match args.trim() {
+        "on" => LEASE_PIN.store(true, Ordering::SeqCst),
+        "off" => LEASE_PIN.store(false, Ordering::SeqCst),
+        "query" => {}
+        _ => {
+            qt!("QTERR ble_pin_manual_lease_args");
+            return;
         }
     }
+    let g = crate::context::lock(&crate::CTX.guarded);
+    let pinned = LEASE_PIN.load(Ordering::SeqCst);
+    let via = control::manual_lease_holder(&g);
     let mut who = safety_core::FixedStr::<16>::new();
-    let _ = match control::manual_lease_holder(&g) {
+    let _ = match via {
         None => core::fmt::Write::write_str(&mut who, "none"),
         Some(Via::App) => core::fmt::Write::write_str(&mut who, "app"),
         Some(Via::Treddy(h)) => core::fmt::Write::write_fmt(&mut who, format_args!("treddy:{}", h)),
         Some(Via::Ftms(h)) => core::fmt::Write::write_fmt(&mut who, format_args!("ftms:{}", h)),
     };
     qt!(
-        "QTOK ble_hold_manual_lease owns={} via={} mode={}",
+        "QTOK ble_pin_manual_lease pinned={} owns={} via={} mode={}",
+        pinned as u32,
         via.is_some() as u32,
         who.as_str(),
         g.controller.mode().as_str()
     );
+}
+
+/// The armed pin's service, run on every shim tick (`shim_task`): renew the
+/// manual lease with an owner heartbeat (the controller's own renewal) when
+/// an FTMS peer's command holds it and less than
+/// [`LEASE_PIN_RENEW_BELOW_US`] is left. Takes the guarded lock alone, its
+/// clock read under it (plainly: the shim thread may be the one a race
+/// scenario armed in `context::lock_guarded_at`). Does nothing unarmed.
+#[cfg(feature = "ble")]
+pub fn service_lease_pin() {
+    use crate::control::{self, Surface, Via};
+    use core::sync::atomic::Ordering;
+
+    if !LEASE_PIN.load(Ordering::SeqCst) {
+        return;
+    }
+    let ctx = &crate::CTX;
+    let mut g = crate::context::lock(&ctx.guarded);
+    let now = ctx.clock.now();
+    if !matches!(control::manual_lease_holder(&g), Some(Via::Ftms(_))) {
+        return;
+    }
+    let due = matches!(
+        g.controller.lease_expires_at(),
+        Some(deadline) if (deadline - now).get() < LEASE_PIN_RENEW_BELOW_US
+    );
+    if let (true, Some(id)) = (due, control::owner(&g, Surface::Http).identity()) {
+        let _ = g.controller.heartbeat(&id, now);
+        g.apply_outputs();
+    }
 }
 
 /// `QT ble_takeover_at_deadline` — a Treddy takeover

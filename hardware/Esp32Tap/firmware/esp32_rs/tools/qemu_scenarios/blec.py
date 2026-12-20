@@ -382,6 +382,24 @@ def wait_driving(
         time.sleep(0.3)
 
 
+def assert_driving_now(
+    s, conn: int, speed_tenths: int, what: str, incline_half: int | None = None
+) -> tuple[dict, dict]:
+    """ONE reading, no polling: the BLE twin of asserting on an HTTP
+    response's `speed` (and `incline`). Read straight after the command's
+    answer; the device must already be driving at that value (zero for a
+    stop), on STATE_NOTIFY and QTSTATE EMULATING alike."""
+    f = frame(s, conn)
+    hw = s.state()
+    assert f["emu_speed_tenths"] == speed_tenths, f"{what}: {f!r}"
+    assert hw["mode"] == "EMULATING" and hw["speed"] == speed_tenths, f"{what}: {hw!r}"
+    if incline_half is not None:
+        assert f["emu_incline_half"] == incline_half and hw["incline"] == incline_half, (
+            f"{what}: frame={f!r} qtstate={hw!r}"
+        )
+    return f, hw
+
+
 def beat(s, conn: int) -> None:
     """One Treddy HEARTBEAT: renews the leases `conn` owns."""
     assert control_write(s, conn, OP_HEARTBEAT) == 0

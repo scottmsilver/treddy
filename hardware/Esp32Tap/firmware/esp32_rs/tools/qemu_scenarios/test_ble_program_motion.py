@@ -29,8 +29,10 @@ repro: env -C tools/qemu_scenarios python3 -m pytest test_ble_program_motion.py 
 # bulk read; the /ws `session` frame's `end_reason` is the run latched when
 # the session ends (LastRunJson). A 409 refusal is the specific ATT code:
 # 0x83 for a controller/range refusal, 0x87 when the console has the belt.
-# A response or status `speed` (the device driving at that speed) is
-# `wait_driving`: STATE_NOTIFY's commanded speed AND QTSTATE EMULATING.
+# A response's or status's `speed` (the device driving at that speed) is
+# `assert_driving_now`: ONE reading of STATE_NOTIFY's commanded speed AND
+# QTSTATE EMULATING, straight after the command, as the original asserted it
+# on the response. Only where the original waited does the port poll.
 #
 # The app's /ws (open in every original test: `armed` opened one) is the
 # Treddy HEARTBEAT about once a guest second (`wire_wait`, `hold_guest`,
@@ -62,6 +64,7 @@ from blec import (  # noqa: E402
     OP_RESUME,
     OP_SET_SPEED,
     OP_STOP,
+    assert_driving_now,
     beat,
     boot,
     control_write,
@@ -77,7 +80,6 @@ from blec import (  # noqa: E402
     stage_and_start_program,
     stop_op,
     texts_since,
-    wait_driving,
     wire_wait,
 )
 
@@ -123,22 +125,24 @@ def no_lease_churn(s, since: int, label: str) -> None:
     assert not bad, f"{label}: {bad} in {events[:40]}"
 
 
-def final_run(s, guest_s: float, harness_timeout: float = 90.0) -> dict:
-    """The run latched when its session ended (LastRunJson), which must show
-    within `guest_s` of GUEST time from the call. A fresh boot has latched
-    none (`run_seq` 0), so the first one seen is this test's.
-    `harness_timeout` (wall) only catches a stalled guest."""
-    start = s.state()["t_us"]
+def final_run(s, since_us: int, guest_s: float, harness_timeout: float = 90.0) -> dict:
+    """The run latched when its session ended (LastRunJson). It must be
+    there within `guest_s` of GUEST time after `since_us`: each read is
+    judged by the guest clock sampled BEFORE it, and a record is accepted
+    only from a read that began inside the window, so a record that first
+    appears after the deadline fails. A fresh boot has latched none
+    (`run_seq` 0), so the first one seen is this test's. `harness_timeout`
+    (wall) only catches a stalled guest."""
     deadline = time.monotonic() + harness_timeout
     while True:
+        waited = s.state()["t_us"] - since_us
+        assert waited <= guest_s * 1_000_000, f"no session end within {guest_s} guest s of the stop ({waited} us)"
         r = read_last_run(s, CONN, next(_req) & 0xFF)
         if r["run_seq"] > 0:
             return r
-        waited = s.state()["t_us"] - start
-        assert waited <= guest_s * 1_000_000, f"no session end within {guest_s} guest s ({waited} us): {r}"
         assert time.monotonic() < deadline, f"the guest stalled ({waited} us in {harness_timeout} s): {r}"
         beat(s, CONN)
-        time.sleep(0.3)
+        time.sleep(0.1)
 
 
 def test_a_treddy_speed_starts_a_manual_program_and_changes_split_it(qemu):
@@ -160,11 +164,11 @@ def test_a_treddy_speed_starts_a_manual_program_and_changes_split_it(qemu):
     hold_guest(s, CONN, 2.5)  # let Seg 1 run a couple of guest seconds
     n0 = next_audit(s)
     assert set_speed(s, CONN, 40) == 0
-    wait_driving(s, CONN, 40, "the response's speed 4.0")
+    assert_driving_now(s, CONN, 40, "the response's speed 4.0")
     wire_wait(s, CONN, wire(4.0), timeout=60)
     hold_guest(s, CONN, 1.5)
     assert set_incline(s, CONN, 5) == 0  # 2.5 %
-    wait_driving(s, CONN, 40, "the response's incline 2.5", incline_half=5)
+    assert_driving_now(s, CONN, 40, "the response's incline 2.5", incline_half=5)
     p = prog(s)
     ivs = p["program"]["intervals"]
     assert [iv["name"] for iv in ivs][:2] == ["Manual", "Seg 2"], ivs  # R14
@@ -189,7 +193,7 @@ def test_a_treddy_speed_overrides_a_structured_interval_until_its_boundary(qemu)
     wire_wait(s, CONN, wire(3.0), timeout=60)
     n0 = next_audit(s)
     assert set_speed(s, CONN, 50) == 0
-    wait_driving(s, CONN, 50, "the response's speed 5.0")
+    assert_driving_now(s, CONN, 50, "the response's speed 5.0")
     wire_wait(s, CONN, wire(5.0), timeout=60)
     p = prog(s)
     assert p["program"]["intervals"][0]["speed"] == 3.0, f"an override rewrote the plan: {p}"
@@ -200,7 +204,7 @@ def test_a_treddy_speed_overrides_a_structured_interval_until_its_boundary(qemu)
     wait_frame(s, lambda f: f["cur_iv"] == 1, "interval B")
     tx0 = len(s.tx_bytes())
     wire_wait(s, CONN, wire(2.0), timeout=60, offset=tx0)
-    wait_driving(s, CONN, 20, "interval B's own speed")
+    assert_driving_now(s, CONN, 20, "interval B's own speed")
     stop_op(s, CONN, OP_STOP)
     s.stop_pacer()
 
@@ -215,17 +219,18 @@ def test_speed_zero_ends_the_program_and_the_session_as_user_stop(qemu):
     hold_guest(s, CONN, 7)  # past the recorder's 5 s minimum
     assert st(s)["session_elapsed_s"] >= 5, st(s)
     n0 = next_audit(s)
+    t_stop = s.state()["t_us"]
     assert set_speed(s, CONN, 0) == 0
     # The response's `speed` 0.0: held at zero, still emulating.
-    wait_driving(s, CONN, 0, "the response's speed 0.0")
+    assert_driving_now(s, CONN, 0, "the response's speed 0.0")
     s.wait_audit("hold_zero:owner_disconnect", since=n0, timeout=30)
     p = prog(s)
     assert p["running"] is False and p["completed"] is False, p
     assert len(p["program"]["intervals"]) == 1, f"speed 0 split the run: {p}"
     assert "owns=0" in s.cmd_ok("QT program_owner")
     # The original's `ws.collect(6)`: the session end must show within 6 s
-    # of GUEST time from here.
-    rec = final_run(s, guest_s=6.0)
+    # of GUEST time of the stop.
+    rec = final_run(s, since_us=t_stop, guest_s=6.0)
     assert rec["end_reason"] == "user_stop", rec
     ended = st(s)
     # The session is over (`active: false`): nothing running, its run latched.
@@ -266,7 +271,7 @@ def test_while_paused_an_incline_is_recorded_and_a_speed_resumes(qemu):
     tx0 = len(s.tx_bytes())
     assert set_incline(s, CONN, 4) == 0  # 2.0 %
     # The response's `speed` 0.0: held at zero in emulate, not moved.
-    wait_driving(s, CONN, 0, "an incline leaving the paused run at zero")
+    assert_driving_now(s, CONN, 0, "an incline leaving the paused run at zero")
     hold_guest(s, CONN, 2.0)
     assert wire(3.0) not in s.tx_bytes()[tx0:], "the belt moved while paused"
     assert not nonzero_speed_frames(s.tx_bytes()[tx0:]), "the belt moved while paused"

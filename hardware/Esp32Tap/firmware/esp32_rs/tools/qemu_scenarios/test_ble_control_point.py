@@ -106,6 +106,7 @@ from blec import (  # noqa: E402,F401
     RESULT_INVALID_PARAM,
     RESULT_NOT_SUPPORTED,
     RESULT_SUCCESS,
+    assert_driving_now,
     assert_emulate_entry_completed,
     beat,
     ble_cp,
@@ -541,11 +542,11 @@ def test_an_ftms_speed_write_during_a_treddy_program_is_routed_into_it(qemu):
     tx_inc = len(s.tx_bytes())
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_INCLINATION, 0x14, 0x00)  # 2.0 %
     assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_SUCCESS), result
-    st, hw = driving(s, 40, "4.0 mph kept across an incline-only write", incline_half=4)
+    st, hw = assert_driving_now(s, CONN, 40, "4.0 mph kept across an incline-only write", incline_half=4)
     assert st["flags"] & FLAG_RUNNING and not st["flags"] & FLAG_PAUSED, st
     wire_wait(s, CONN, b"[inc:4]", timeout=60, offset=tx_inc)
     hold_guest(s, CONN, 2)
-    driving(s, 40, "4.0 mph two guest seconds after the incline write", incline_half=4)
+    assert_driving_now(s, CONN, 40, "4.0 mph two guest seconds after the incline write", incline_half=4)
     moving = set(nonzero_speed_frames(s.tx_bytes()[tx_inc:]))
     assert moving <= {b"190"}, f"the incline write dropped the override's speed: {moving}"
 

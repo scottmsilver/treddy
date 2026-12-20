@@ -136,6 +136,7 @@ class AndroidLocalTests(unittest.TestCase):
                 return mock.Mock(stdout=b"")
             with mock.patch.object(runner, "read_manifest", side_effect=reader), \
                     mock.patch.object(runner, "adb", side_effect=fake_adb), \
+                    mock.patch.object(runner, "remove_real_capable_packages"), \
                     mock.patch.object(runner, "set_preferences") as prefs:
                 runner.install_and_prepare("adb", 5582, app, test, 1)
         self.assertEqual([p for p, _, _ in installed], read)
@@ -144,6 +145,60 @@ class AndroidLocalTests(unittest.TestCase):
         self.assertTrue(all(mode == "0o700" for _, _, mode in installed))
         self.assertEqual(prefs.call_args.args[2], runner.preferences_bytes())
         self.assertFalse(any(p.exists() for p, _, _ in installed), "staging directory left behind")
+
+    def test_old_real_capable_packages_are_removed_on_the_test_avd(self):
+        calls = []
+        def fake_adb(_adb, port, *args, **_kwargs):
+            calls.append((runner.serial(port), args))
+            if args[:3] == ("emu", "avd", "name"):
+                return mock.Mock(stdout=b"treddy_local_test\nOK\n")
+            if args[:3] == ("shell", "pm", "list"):
+                return mock.Mock(stdout=b"package:com.precor.treadmill\npackage:com.precor.treadmill.uitest\n"
+                                        b"package:com.precor.treadmill.test\n")
+            return mock.Mock(stdout=b"Success\n")
+        with mock.patch.object(runner, "adb", side_effect=fake_adb):
+            removed = runner.remove_real_capable_packages("adb", 5582, 1)
+        self.assertEqual(removed, ["com.precor.treadmill", "com.precor.treadmill.test"])
+        uninstalls = [(dev, args) for dev, args in calls if args[0] == "uninstall"]
+        self.assertEqual(uninstalls, [("emulator-5582", ("uninstall", "com.precor.treadmill")),
+                                      ("emulator-5582", ("uninstall", "com.precor.treadmill.test"))])
+        self.assertTrue(all(dev == "emulator-5582" for dev, _ in calls))
+
+    def test_nothing_to_remove_issues_no_uninstall(self):
+        def fake_adb(_adb, _port, *args, **_kwargs):
+            if args[:3] == ("emu", "avd", "name"):
+                return mock.Mock(stdout=b"treddy_local_test\nOK\n")
+            return mock.Mock(stdout=b"package:com.precor.treadmill.uitest\npackage:com.precor.treadmill.uitest.test\n")
+        with mock.patch.object(runner, "adb", side_effect=fake_adb) as adb:
+            self.assertEqual(runner.remove_real_capable_packages("adb", 5582, 1), [])
+        self.assertFalse(any(call.args[2] == "uninstall" for call in adb.call_args_list))
+
+    def test_removal_is_refused_on_any_other_device(self):
+        def fake_adb(_adb, _port, *args, **_kwargs):
+            if args[:3] == ("emu", "avd", "name"):
+                return mock.Mock(stdout=b"someone_else\nOK\n")
+            return mock.Mock(stdout=b"package:com.precor.treadmill\n")
+        with mock.patch.object(runner, "adb", side_effect=fake_adb) as adb:
+            with self.assertRaisesRegex(RuntimeError, "expected AVD"):
+                runner.remove_real_capable_packages("adb", 5584, 1)
+        self.assertEqual([call.args[2:5] for call in adb.call_args_list], [("emu", "avd", "name")])
+
+    def test_removal_is_refused_when_the_device_does_not_answer_as_an_emulator(self):
+        with mock.patch.object(runner, "adb", side_effect=subprocess.CalledProcessError(1, "adb")) as adb:
+            with self.assertRaises((RuntimeError, subprocess.CalledProcessError)):
+                runner.remove_real_capable_packages("adb", 5582, 1)
+        self.assertEqual(adb.call_count, 1)
+
+    def test_install_removes_old_packages_after_validation_and_before_installing(self):
+        order = []
+        with tempfile.TemporaryDirectory() as directory:
+            app = make_apk(Path(directory) / "app.apk", marker=True)
+            with mock.patch.object(runner, "read_manifest", return_value=runner.Manifest(runner.PACKAGE, ())), \
+                    mock.patch.object(runner, "remove_real_capable_packages", side_effect=lambda *a: order.append("remove")), \
+                    mock.patch.object(runner, "adb", side_effect=lambda _a, _p, *args, **_k: order.append(args[0]) or mock.Mock(stdout=b"")), \
+                    mock.patch.object(runner, "set_preferences"):
+                runner.install_and_prepare("adb", 5582, app, None, 1)
+        self.assertEqual(order[:2], ["remove", "install"])
 
     def assert_refused(self, app, test, why):
         """app/test: (manifest package, instrumentation targets, carries the marker), or None for no test APK."""

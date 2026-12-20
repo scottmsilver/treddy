@@ -25,6 +25,8 @@ AVD = "treddy_local_test"
 PACKAGE = "com.precor.treadmill.uitest"
 TEST_PACKAGE = f"{PACKAGE}.test"
 TEST_RUNNER = f"{TEST_PACKAGE}/androidx.test.runner.AndroidJUnitRunner"
+# Earlier runs installed the real-capable app under its own id; it can reach the Pi bridge.
+REAL_CAPABLE_PACKAGES = ("com.precor.treadmill", "com.precor.treadmill.test")
 MAIN_ACTIVITY = f"{PACKAGE}/com.precor.treadmill.MainActivity"
 CACHE = Path.home() / ".cache" / "treddy-android"
 TIMEOUT = 90.0
@@ -154,6 +156,11 @@ def avd_name_from_output(output: bytes) -> str:
     return "\n".join(line for line in lines if line != "OK")
 
 
+def require_avd_name(port: int, name: str) -> None:
+    if name != AVD:
+        raise RuntimeError(f"refusing {serial(port)}: expected AVD {AVD!r}, got {name!r}")
+
+
 def verify_device(adb_executable: str | Path, port: int, timeout: float = TIMEOUT,
                   owner: subprocess.Popen | None = None) -> None:
     deadline = time.monotonic() + timeout
@@ -168,8 +175,7 @@ def verify_device(adb_executable: str | Path, port: int, timeout: float = TIMEOU
             if time.monotonic() >= deadline:
                 raise TimeoutError("adb did not become ready before deadline")
             time.sleep(.5)
-    if name != AVD:
-        raise RuntimeError(f"refusing {serial(port)}: expected AVD {AVD!r}, got {name!r}")
+    require_avd_name(port, name)
     while True:
         if owner is not None and owner.poll() is not None:
             raise RuntimeError("owned emulator exited before boot completed")
@@ -313,6 +319,18 @@ def validate_test(apk: Path, adb_executable: str | Path) -> None:
                            f"is not the instrumentation APK {TEST_PACKAGE!r} for {PACKAGE!r}")
 
 
+def remove_real_capable_packages(adb_executable: str | Path, port: int, timeout: float) -> list[str]:
+    """Uninstall the real-capable app and its tests from the dedicated test AVD, and only from it."""
+    name = avd_name_from_output(adb(adb_executable, port, "emu", "avd", "name", timeout=timeout).stdout)
+    require_avd_name(port, name)
+    listed = adb(adb_executable, port, "shell", "pm", "list", "packages", timeout=timeout).stdout.decode(errors="replace")
+    installed = {line.strip().removeprefix("package:") for line in listed.splitlines()}
+    removed = [package for package in REAL_CAPABLE_PACKAGES if package in installed]
+    for package in removed:
+        adb(adb_executable, port, "uninstall", package, timeout=timeout)
+    return removed
+
+
 def install_and_prepare(adb_executable: str | Path, port: int, app: Path, test: Path | None,
                         timeout: float) -> None:
     """Copy both APKs somewhere private, validate the copies, and install exactly those copies.
@@ -333,6 +351,7 @@ def install_and_prepare(adb_executable: str | Path, port: int, app: Path, test: 
         validate_app(staged_app, adb_executable)
         if staged_test is not None:
             validate_test(staged_test, adb_executable)
+        remove_real_capable_packages(adb_executable, port, timeout)
         for apk in (staged_app, staged_test):
             if apk is not None:
                 adb(adb_executable, port, "install", "-r", str(apk), timeout=timeout)

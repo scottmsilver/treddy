@@ -1252,6 +1252,23 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
     g.controller.mode() == SafeMode::Proxy || g.controller.speed_tenths() == SpeedTenths::ZERO
 }
 
+/// Would [`stop_belt`] leave motion commanded? Read only, for a caller that
+/// must refuse BEFORE it changes anything (porting lesson 25: a refusal
+/// changes nothing). `stop_belt` zeroes only a belt that the executor or the
+/// HTTP surface owns, so the motion it leaves is motion outside Proxy that
+/// nobody owns or that someone else owns. Mirrors `stop_belt`'s return value.
+pub fn stop_belt_would_leave_motion(g: &Guarded) -> bool {
+    if g.controller.mode() == SafeMode::Proxy || g.controller.speed_tenths() == SpeedTenths::ZERO {
+        return false;
+    }
+    let Some(current) = g.controller.owner() else {
+        return true;
+    };
+    ![Surface::Executor, Surface::Http]
+        .into_iter()
+        .any(|surface| owner(g, surface).identity() == Some(current))
+}
+
 /// Atomic emergency stop: zero BOTH speed and incline for whichever surface
 /// holds the belt, then release the lease.
 #[allow(dead_code)]

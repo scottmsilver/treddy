@@ -780,6 +780,13 @@ pub(crate) fn commit_staged_in(
     {
         return ATT_ERR_EXITING;
     }
+    // A load that would stop a running program whose belt the stop cannot
+    // zero is refused, and it is refused HERE, before the staging is
+    // consumed, the weight and vest applied or the old program stopped
+    // (porting lesson 25): the refused load leaves everything as it was.
+    if action == PROG_COMMIT_LOAD_ONLY && p.running() && control::stop_belt_would_leave_motion(g) {
+        return ATT_ERR_REFUSED;
+    }
     let (prog, weight_lbs, vest_lbs) = match take_staged_program() {
         Ok(staged) => staged,
         Err(status) => return status,
@@ -838,8 +845,10 @@ fn commit_in(
             // and a tick that never saw the program run sees no edge at all;
             // the Treddy heartbeat then renews that lease indefinitely. A
             // stop that leaves motion commanded refuses the load, as the HTTP
-            // load did. With nothing running the belt is not touched, so an
-            // FTMS peer's manual run keeps going.
+            // load did; `commit_staged_in` refuses that case before anything
+            // changes, so this check is the backstop. With nothing running
+            // the belt is not touched, so an FTMS peer's manual run keeps
+            // going.
             if p.running() {
                 let stop_plan = p.stop();
                 if !stop_program_and_belt(g, stop_plan, now) {

@@ -143,8 +143,10 @@ def test_a_treddy_speed_starts_a_manual_program_and_changes_split_it(qemu):
     p = prog(s)
     assert p["running"] is True and p["program"]["manual"] is True, p
     assert p["program"]["name"] == "60-Min Manual", p
+    # Ruling R14: the Treddy manual program's first interval is named
+    # "Manual" (HTTP and the Pi call it "Seg 1"); a split still adds "Seg 2".
     assert p["program"]["intervals"] == [
-        {"name": "Seg 1", "duration": 3600, "speed": 3.0, "incline": 0.0}
+        {"name": "Manual", "duration": 3600, "speed": 3.0, "incline": 0.0}
     ], p
 
     hold_guest(s, CONN, 2.5)  # let Seg 1 run a couple of guest seconds
@@ -157,7 +159,7 @@ def test_a_treddy_speed_starts_a_manual_program_and_changes_split_it(qemu):
     assert st(s)["emu_incline_half"] == 5
     p = prog(s)
     ivs = p["program"]["intervals"]
-    assert [iv["name"] for iv in ivs][:2] == ["Seg 1", "Seg 2"], ivs
+    assert [iv["name"] for iv in ivs][:2] == ["Manual", "Seg 2"], ivs  # R14
     assert ivs[1]["speed"] == 4.0, ivs
     assert ivs[-1]["speed"] == 4.0 and ivs[-1]["incline"] == 2.5, ivs
     assert p["total_duration"] == 3600, f"a split changed the run's length: {p}"

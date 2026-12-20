@@ -771,34 +771,52 @@ OTHER = (b"Loaded Later", [(600, 20, 0, b"Easy")])
 
 
 def test_a_load_over_a_running_program_hands_the_belt_back(qemu):
+    """bd precor-9_3x-y03s. A LOAD_ONLY commit over a running program must stop
+    it AND hand its belt back in the same transaction, not leave the
+    executor's lease to be noticed on the executor's next tick.
+
+    `QT executor_hold 1` freezes that tick for the whole check, so nothing
+    but the load itself can release the lease: the program is started and
+    replaced with the executor never having seen it run. The Treddy keeps
+    heartbeating throughout, as the tablet does; that renews any lease the
+    executor still holds, so a stranded lease keeps the old speed on the wire
+    for as long as the app is connected."""
     s = armed(qemu)
+    s.cmd_ok("QT executor_hold 1")
     stage_and_start_program(s, CONN, *ONE_INTERVAL)
     wait_driving(s, CONN, 30, "the program at 3.0 mph")
     wire_wait(s, CONN, WIRE_3)
+    assert "owns=1" in s.cmd_ok("QT program_owner"), "the started program does not own the belt"
 
     tx0 = len(s.tx_bytes())
     assert stage_program(s, CONN, *OTHER, action=PROG_COMMIT_LOAD_ONLY) == 0
     f = frame(s, CONN)
-    assert not f["flags"] & FLAG_RUNNING, f"a load left the old program running: {f!r}"
-    wire_wait(s, CONN, b"[hmph:0]", timeout=30, offset=tx0)
-    assert frame(s, CONN)["emu_speed_tenths"] == 0, "a load left the belt at the old speed"
+    owner = s.cmd_ok("QT program_owner")
+    # Let the device drive the motor for two guest seconds, heartbeating,
+    # with the executor still frozen. Its first frames may still carry the
+    # old speed (the load lands mid-frame); every frame after the first zero
+    # must be zero.
+    hold_guest(s, CONN, 2)
+    wire = s.tx_bytes()[tx0:]
+    first_zero = wire.find(b"[hmph:0]")
+    after_zero = nonzero_speed_frames(wire[first_zero:]) if first_zero >= 0 else None
+    still = frame(s, CONN)
+    problems = []
+    if f["flags"] & FLAG_RUNNING:
+        problems.append(f"the load left the old program running: {f!r}")
+    if "owns=0" not in owner:
+        problems.append(f"the executor still owns the belt after the load: {owner}")
+    if first_zero < 0 or after_zero:
+        problems.append(f"motion stayed on the wire: first_zero={first_zero} nonzero_after={after_zero}")
+    if still["emu_speed_tenths"] != 0:
+        problems.append(f"the device still commands the old speed: {still!r}")
+    s.cmd_ok("QT executor_hold 0")
+    assert not problems, "\n".join(problems)
 
-    # The belt is idle and no program runs: a manual command must work. A
-    # load that reset the program without releasing the executor's lease
-    # leaves the belt driven by nobody's program and manual control dead.
-    deadline = time.monotonic() + 20
-    last = None
-    while time.monotonic() < deadline:
-        beat(s, CONN)
-        last = set_speed(s, CONN, 20)
-        if last == 0:
-            break
-        time.sleep(0.5)
-    assert last == 0, (
-        "after a LOAD_ONLY commit over a running program the executor still "
-        f"owns the belt lease; manual control is dead: ATT {last:#x}"
-    )
-    wait_driving(s, CONN, 20, "the manual 2.0 mph after the load")
+    # Released: the executor's next ticks must not resurrect anything.
+    hold_guest(s, CONN, 2)
+    assert "owns=0" in s.cmd_ok("QT program_owner")
+    assert frame(s, CONN)["emu_speed_tenths"] == 0
     s.stop_pacer()
 
 

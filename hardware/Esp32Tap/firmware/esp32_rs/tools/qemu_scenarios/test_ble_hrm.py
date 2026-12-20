@@ -29,6 +29,18 @@ arrives as an event, and that a real connect follows the persisted address.
 #     (or no finished) result", and the "an EVENT, not state: not repeated"
 #     half of the first test has nothing to pin over BLE.
 #
+# The two refusal tests are the BLE half of `/api/hrm*` answering without a
+# radio: GET /api/hrm is HrmJson, the 200 `ok: true` of forget/scan is ATT
+# status 0, the 404 for an address never seen advertising is 0x83 (REFUSED),
+# and each malformed address is 0x80 (BAD_FORMAT), whether it fails the wire
+# parse (empty, over 32 bytes) or the address parse (`hr::Addr::parse`). A
+# JSON envelope error (`{}`, a missing key) has no BLE form: it is the empty
+# address. The original's 400-byte address stands in as the longest Select
+# the test hook can carry: `QT ble_gatt_w` arrives on a 256-byte command line
+# (`qemu_test::motor_tap::CMD_MAX`), so one write is at most 119 bytes, the
+# Select's address at most 116 (a radio write may carry 244; the wire parse
+# refuses anything past 32 either way).
+#
 # The scan packets themselves come from the existing test-image hooks
 # (`QT hrm_scan_begin` / `hrm_scan` / `hrm_scan_done`, `QT hrm_cmd`,
 # `QT hrm_state`); no firmware was added.
@@ -44,6 +56,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 from conftest import *  # noqa: F401,F403,E402
 from blec import (  # noqa: E402
+    ATT_ERR_BAD_FORMAT,
+    ATT_ERR_REFUSED,
     BLE_UNAVAILABLE,
     HRM_OP_FORGET,
     HRM_OP_SCAN,
@@ -78,6 +92,56 @@ def scan(s, *packets):
     for addr, rssi, flag, name in packets:
         s.cmd_ok(f"QT hrm_scan {addr} {rssi} {flag} {name}".rstrip())
     s.cmd_ok("QT hrm_scan_done")
+
+
+# ---------------------------------------------------------------------------
+# `/api/hrm*` answers WITHOUT a radio — the Pi's contract with hrm-daemon down
+# ---------------------------------------------------------------------------
+
+
+def test_hrm_routes_answer_rather_than_404(qemu):
+    s = served(qemu)
+    body = hrm(s)
+    # `HrmStatusResponse` in ApiModels.kt.
+    assert body["heart_rate"] == 0, body
+    assert body["connected"] is False, body
+    assert body["device"] == "", body
+    assert body["available_devices"] == [], body
+
+    # The three the picker calls. A 404 on any of them is a dead settings
+    # screen, which is what "no radio" must NOT look like to a client.
+    for sub_op in (HRM_OP_FORGET, HRM_OP_SCAN):
+        st = hrm_op(s, CONN, sub_op)
+        assert st == 0, (sub_op, f"{st:#x}")
+
+    # `select` refuses an address the device has never seen advertise, rather
+    # than guessing an address type and connecting to a stranger.
+    st = hrm_op(s, CONN, HRM_OP_SELECT, "AA:BB:CC:DD:EE:FF")
+    assert st == ATT_ERR_REFUSED, f"{st:#x}"
+    body = hrm(s)
+    assert body["connected"] is False and body["device"] == "", body
+
+
+def test_a_malformed_address_is_rejected_and_nothing_wedges(qemu):
+    """`POST /api/hrm/select` takes a string off the LAN. It must be total."""
+    s = served(qemu)
+    for bad in [
+        "",  # {}, {"address": ""}, {"notaddress": ...}: no address at all
+        "AA:BB:CC:DD:EE",
+        "ZZ:BB:CC:DD:EE:FF",
+        "A" * 32,  # fits the wire field, too many hex digits for an address
+        "A" * 33,  # one past the wire field (MAX_HRM_ADDR_LEN = 32)
+        "A" * 116,  # the longest Select `QT ble_gatt_w` can carry
+        '"},{"x":1',
+    ]:
+        st = hrm_op(s, CONN, HRM_OP_SELECT, bad)
+        assert st == ATT_ERR_BAD_FORMAT, (bad, f"{st:#x}")
+
+    # The surface is still alive afterwards — a rejected request costs nothing
+    # permanent, which is the same claim `test_mem_review.py` makes of the
+    # other endpoints.
+    body = hrm(s)
+    assert body["connected"] is False, body
 
 
 def test_scan_result_frame_is_pushed_once_with_names_merged_across_packets(qemu):

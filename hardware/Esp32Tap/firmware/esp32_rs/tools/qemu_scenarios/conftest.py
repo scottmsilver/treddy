@@ -72,6 +72,7 @@ def qemu(request, _verified_test_bundle):
 
     failed = getattr(request.node, "rep_call", None)
     crashes: list[str] = []
+    deaths: list[str] = []
     saved: list[str] = []
     for n, s in enumerate(sessions):
         try:
@@ -80,6 +81,8 @@ def qemu(request, _verified_test_bundle):
             found = _crash_lines(s)
             crashes += found
             died = _qemu_died(s)
+            if died:
+                deaths.append(f"session {n}: {died}")
             if found or died:
                 saved.append(_save_crash_log(request.node.nodeid, n, s, found, died))
         finally:
@@ -96,10 +99,21 @@ def qemu(request, _verified_test_bundle):
     # device REBOOTING, which drops the relay mid-run. Every session is checked
     # for the guest's own crash banners so the failure says what happened, and
     # so a crash during a test that otherwise PASSED cannot go unnoticed.
-    if crashes:
+    #
+    # The same holds for the emulator itself: a QEMU that exited (or closed
+    # its UART1 socket) under a session the test never closed means the last
+    # stretch of the test ran against nothing, so it FAILS even with no guest
+    # banner (bd precor-9_3x-l012 is one such host crash). A session the test
+    # closed on purpose (QemuSession._closed) is not a death.
+    if crashes or deaths:
         raise AssertionError(
-            "the guest crashed:\n  "
-            + "\n  ".join(crashes)
+            ("the guest crashed:\n  " + "\n  ".join(crashes) if crashes else "")
+            + ("\n" if crashes and deaths else "")
+            + (
+                "the host QEMU died under the test (not closed by it):\n  " + "\n  ".join(deaths)
+                if deaths
+                else ""
+            )
             + "".join(f"\n  full UART log: {p}" for p in saved)
         )
 
@@ -116,18 +130,30 @@ _CRASH_MARKERS = (
 )
 
 
-#: Where a crashed session's UART log goes. OUTSIDE the source tree on
-#: purpose: the artifact provenance check snapshots the tree, so a log written
-#: into it would make the next run's image look stale.
-CRASH_LOG_DIR = Path(
-    os.environ.get("ESP32TAP_CRASH_LOG_DIR")
-    or Path(tempfile.gettempdir()) / "esp32tap-qemu-crashes"
-)
+def _crash_log_dir(override: str | None) -> Path:
+    """Where a crashed session's UART log goes. OUTSIDE the source tree on
+    purpose: the artifact provenance check snapshots the tree, so a log written
+    into it would make the next run's image look stale. An override that
+    resolves inside REPO_ROOT is refused, not honoured."""
+    d = Path(override) if override else Path(tempfile.gettempdir()) / "esp32tap-qemu-crashes"
+    resolved = d.expanduser().resolve()
+    if resolved == REPO_ROOT or REPO_ROOT in resolved.parents:
+        raise ValueError(
+            f"ESP32TAP_CRASH_LOG_DIR={override!r} resolves to {resolved}, inside the "
+            f"checkout {REPO_ROOT}; crash logs must be written outside it"
+        )
+    return resolved
+
+
+CRASH_LOG_DIR = _crash_log_dir(os.environ.get("ESP32TAP_CRASH_LOG_DIR"))
 
 
 def _qemu_died(session) -> str | None:
     """Why the emulator itself went away under the test (a host QEMU segfault
-    closes its sockets, bd precor-9_3x-l012), or None. Read before close()."""
+    closes its sockets, bd precor-9_3x-l012), or None. Read before close().
+    A session the test closed itself is not a death."""
+    if getattr(session, "_closed", False):
+        return None
     proc = getattr(session, "proc", None)
     rc = proc.poll() if proc is not None else None
     reader = getattr(session, "_reader_error", None)

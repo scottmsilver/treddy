@@ -184,8 +184,17 @@ def next_audit(s) -> int:
     return events[-1][0] + 1 if events else 0
 
 
+#: `qemu_test::motor_tap::CMD_MAX`: the guest drops a longer QT line whole,
+#: with no reply, so an over-long write would read as a hung device.
+QT_CMD_MAX = 256
+
+
 def gatt_write(s, conn: int, char_id: int, payload: bytes) -> int:
-    line = s.cmd_ok(f"QT ble_gatt_w {conn} {char_id} {payload.hex()}")
+    cmd = f"QT ble_gatt_w {conn} {char_id} {payload.hex()}"
+    assert len(cmd) <= QT_CMD_MAX, (
+        f"a {len(payload)}-byte write does not fit one QT line ({len(cmd)} > {QT_CMD_MAX})"
+    )
+    line = s.cmd_ok(cmd)
     m = _GATT_W_RE.search(line)
     assert m, f"unexpected ble_gatt_w reply: {line!r}"
     assert int(m.group(1)) == conn and int(m.group(2)) == char_id
@@ -276,11 +285,15 @@ def stage_program(
     intervals: list[tuple[int, int, int, bytes]],
     action: int = PROG_COMMIT_LOAD_AND_START,
     manual: bool = False,
+    per_chunk: int | None = None,
 ) -> int:
     """Stage `intervals` = [(duration_s, speed_tenths, incline_half, iv_name), ...]
     and commit `action`. Begin and chunk must be accepted; the COMMIT's ATT
     status is returned, because a refused Start is data to a safety test.
-    `manual` sets PROG_FLAG_MANUAL (a manual run, `program["manual"]`)."""
+    `manual` sets PROG_FLAG_MANUAL (a manual run, `program["manual"]`).
+    `per_chunk` splits the intervals into ProgChunks of at most that many
+    (default: one chunk), for programs whose one chunk would pass the ATT
+    write limit."""
     flags = PROG_FLAG_MANUAL if manual else 0
     packed_list = []
     canonical = bytearray([len(intervals), flags, len(name)]) + bytearray(name)
@@ -296,9 +309,11 @@ def stage_program(
     )
     assert gatt_write(s, conn, CHAR_CMD_CONTROL, begin_payload) == 0
 
-    chunk_body = b"".join(packed_list)
-    chunk_payload = struct.pack("<BBBB", 2, OP_PROG_CHUNK, 0, len(intervals)) + chunk_body
-    assert gatt_write(s, conn, CHAR_CMD_CONTROL, chunk_payload) == 0
+    step = per_chunk or len(packed_list)
+    for start in range(0, len(packed_list), step):
+        part = packed_list[start : start + step]
+        chunk_payload = struct.pack("<BBBB", 2, OP_PROG_CHUNK, start, len(part)) + b"".join(part)
+        assert gatt_write(s, conn, CHAR_CMD_CONTROL, chunk_payload) == 0
 
     commit_payload = struct.pack("<BBB", 3, OP_PROG_COMMIT, action)
     return gatt_write(s, conn, CHAR_CMD_CONTROL, commit_payload)
@@ -447,8 +462,16 @@ def wire_wait(s, conn: int, needle: bytes, timeout: float = 60.0, offset: int = 
             s.wait_tx_contains(needle, timeout=0.7, offset=offset)
             return
         except AssertionError as e:
-            if not str(e).startswith("UART1 TX never contained") or time.monotonic() > deadline:
+            if not str(e).startswith("UART1 TX never contained"):
                 raise
+            if time.monotonic() > deadline:
+                # Name the state the belt is in while the evidence still
+                # exists: the audit ring is 64 entries and console frames
+                # evict the event that explains a silent wire within seconds.
+                raise AssertionError(
+                    f"{e}\n  STATE_NOTIFY: {frame(s, conn)}\n  QTSTATE: {s.state()}\n"
+                    f"  non-console audit: {texts_since(s, 0)[-30:]}"
+                ) from e
 
 
 def hold_guest(s, conn: int, delta_s: float, timeout: float = 90.0) -> None:

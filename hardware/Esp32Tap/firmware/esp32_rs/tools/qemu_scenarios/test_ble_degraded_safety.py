@@ -66,12 +66,13 @@ things that would otherwise only be implied.
 # property):
 #   * test_the_https_tier_is_untouched: the HTTPS banner and /api/status shape.
 #   * test_the_ws_push_is_untouched: /ws `status`/`session`/`hr` frames.
-#   * test_hrm_routes_answer_rather_than_404: the /api/hrm* routes.
-#   * test_a_malformed_address_is_rejected_and_nothing_wedges: /api/hrm/select
-#     body parsing.
 #
 # Ported to test_ble_hrm.py (ruling R17: HRM ships over BLE), through the BLE
 # HRM ops and HrmJson:
+#   * test_hrm_routes_answer_rather_than_404 (HrmJson, Forget/Scan accepted,
+#     an unseen address refused 0x83)
+#   * test_a_malformed_address_is_rejected_and_nothing_wedges (each malformed
+#     address refused 0x80; the JSON envelope errors are the empty address)
 #   * test_scan_result_frame_is_pushed_once_with_names_merged_across_packets
 #   * test_a_scan_that_finishes_with_nobody_listening_is_delivered_to_the_next_client
 #   * test_an_uncollected_result_is_superseded_by_the_next_scan_not_replayed_partial
@@ -106,6 +107,7 @@ from blec import (  # noqa: E402
     boot,
     frame,
     next_audit,
+    nonzero_speed_frames,
     read_hrm_json,
     set_speed,
     wait_guest_time_delta,
@@ -377,5 +379,6 @@ def test_positive_speed_reports_rejected_recovery_truthfully(qemu):
     assert hw["speed"] == 0, hw
     audit0 = next_audit(s)
     s.wait_audit("complete_console_frame", since=audit0, timeout=5)
-    assert b"[hmph:C8]" not in s.tx_bytes()[tx0:]
+    # Lesson 15: no nonzero speed at all, not just not the refused 2.0.
+    assert not nonzero_speed_frames(s.tx_bytes()[tx0:]), nonzero_speed_frames(s.tx_bytes()[tx0:])
     s.stop_pacer()

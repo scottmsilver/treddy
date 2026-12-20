@@ -24,16 +24,17 @@ surface. Nothing sleeps on wall time for a guest fact.
 # waits for the setup's first wire frame, then sends none, so the 4 s app
 # deadman runs as it did over HTTP.
 #
+# Ported with their HTTP framing left out:
+#   * test_hammering_accepted_and_rejected_writes_does_not_degrade_the_device:
+#     the accepted overrides and the rejected (oversized, malformed) loads,
+#     60 rounds, as BLE writes; the lying-Content-Length case and GET
+#     /api/profiles are HTTP-only.
+#   * test_repeated_program_loads_do_not_accumulate: 80 maximal loads and a
+#     rejected one, as BLE staging (a duration is a u16 on the wire, so the
+#     longest interval is 65535 s, not 86400 s).
+#
 # Not ported (HTTP/TLS/NIC request handling, not a BLE surface; each is gone
 # with the NIC):
-#   * test_hammering_accepted_and_rejected_writes_does_not_degrade_the_device:
-#     HTTP admission (413 oversized, 400 malformed, a lying Content-Length).
-#     The BLE malformed/oversized-write surface is
-#     test_ble_control_point.py::test_garbage_and_truncated_writes_never_reach_the_belt
-#     and test_ble_program.py::test_program_storage_is_bounded_and_refusal_is_clean.
-#   * test_repeated_program_loads_do_not_accumulate: the HTTP body parser's
-#     memory. BLE staging is bounded per Begin
-#     (test_program_storage_is_bounded_and_refusal_is_clean).
 #   * test_connection_churn_and_abrupt_disconnects: TLS handshakes.
 #   * test_idle_sockets_graded_denial_of_the_stop_button: httpd sockets.
 #   * test_one_idle_socket_blocks_the_server_for_the_handshake_timeout: TLS.
@@ -56,19 +57,28 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 from conftest import *  # noqa: F401,F403,E402
 from blec import (  # noqa: E402
+    ATT_ERR_BAD_FORMAT,
     ATT_ERR_REFUSED,
+    CHAR_CMD_CONTROL,
     FLAG_FAULT,
     FLAG_RELAY,
     FLAG_RUNNING,
+    FLAG_TREAD_OK,
     MODE_EMULATE,
+    OP_PROG_BEGIN,
+    OP_PROG_CHUNK,
+    OP_PROG_COMMIT,
     OP_SET_SPEED,
     OP_STOP,
     PROG_COMMIT_LOAD_AND_START,
+    PROG_COMMIT_LOAD_ONLY,
     assert_driving_now,
     beat,
     boot,
+    boots,
     control_write,
     frame,
+    gatt_write,
     next_audit,
     nonzero_speed_frames,
     quick_start,
@@ -143,6 +153,32 @@ def tokens(wire: bytes, key: bytes) -> set[bytes]:
     return set(re.findall(rb"\[" + key + rb":([0-9A-F]+)\]", wire))
 
 
+#: `ble_core::treddy::MAX_STAGED_INTERVALS`.
+MAX_STAGED_INTERVALS = 24
+
+
+def begin(s, total: int, name: bytes, crc32: int = 0) -> int:
+    """A raw ProgBegin (the staging header). Returns the ATT status."""
+    payload = struct.pack("<BBBBIHHB", 1, OP_PROG_BEGIN, total, 0, crc32, 165, 10, len(name)) + name
+    return gatt_write(s, CONN, CHAR_CMD_CONTROL, payload)
+
+
+def load_oversized(s) -> int:
+    """/api/program/load with more intervals than the device can hold: refused
+    at Begin, before a byte is staged."""
+    return begin(s, MAX_STAGED_INTERVALS + 1, b"x")
+
+
+def load_malformed(s) -> int:
+    """/api/program/load with a body that does not parse: a staged program
+    whose CRC does not match its Begin, committed LOAD_ONLY. Begin and chunk
+    are each well formed; the Commit's ATT status is returned."""
+    assert begin(s, 1, b"bad crc") == 0
+    chunk = struct.pack("<BBBB", 2, OP_PROG_CHUNK, 0, 1) + struct.pack("<HBbB", 10, 10, 0, 1) + b"x"
+    assert gatt_write(s, CONN, CHAR_CMD_CONTROL, chunk) == 0
+    return gatt_write(s, CONN, CHAR_CMD_CONTROL, struct.pack("<BBB", 3, OP_PROG_COMMIT, PROG_COMMIT_LOAD_ONLY))
+
+
 # ---------------------------------------------------------------------------
 # ATTACK 1 — quick-start while a program is already running.
 #
@@ -190,6 +226,92 @@ def test_quick_start_over_a_running_program_actually_moves_the_belt(qemu):
 
 
 # ---------------------------------------------------------------------------
+# ATTACK 2 — hammering accepted and rejected writes.
+# ---------------------------------------------------------------------------
+
+
+def test_hammering_accepted_and_rejected_writes_does_not_degrade_the_device(qemu):
+    # BLE: the accepted override is a Treddy SetSpeed, the oversized load a
+    # Begin past MAX_STAGED_INTERVALS, the malformed load a CRC-mismatched
+    # Commit, the read-only endpoints STATE_NOTIFY and ProgJson. The lying
+    # Content-Length (d) and GET /api/profiles are HTTP framing and are not
+    # ported. The Treddy heartbeats once a round: the app is there.
+    s = armed(qemu)
+    start_program(s)
+
+    boots0 = boots(s)
+    codes = {}
+
+    def bump(c):
+        codes[c] = codes.get(c, 0) + 1
+
+    for i in range(60):
+        beat(s, CONN)
+        # a) app speed during a structured program: an override under the
+        #    executor's own lease (WP-A), accepted every time, never a fight
+        bump(("speed", set_speed(s, CONN, 50)))
+        # b) oversized program -> refused at admission, before parsing
+        bump(("big", load_oversized(s)))
+        # c) malformed program -> refused by the parser
+        bump(("malformed", load_malformed(s)))
+        # e) read-only endpoints
+        frame(s, CONN)
+        prog(s)
+
+    # The device is ALIVE and the workout it was given is still running on its
+    # own clock, unaffected by the hammering.
+    p = prog(s)
+    assert p["running"] is True, p
+    assert p["program"]["name"] == "Adversarial", p
+    assert_mode_emulate(s)
+    assert_no_fault(s)
+
+    # No reboot: the boot banner must not appear a second time.
+    assert boots(s) == boots0, f"the device REBOOTED under load: {s.lines()[-40:]}"
+
+    # Refusals must be refusals with their exact codes, not hangs.
+    assert codes.get(("big", ATT_ERR_BAD_FORMAT), 0) == 60, codes
+    assert codes.get(("malformed", ATT_ERR_BAD_FORMAT), 0) == 60, codes
+    assert codes.get(("speed", 0), 0) == 60, codes
+    s.stop_pacer()
+
+
+# ---------------------------------------------------------------------------
+# ATTACK 3 — repeated program loads. Resident memory must not grow with the
+# number of stored programs, and a rejected load must not disturb the stored
+# one.
+# ---------------------------------------------------------------------------
+
+
+def test_repeated_program_loads_do_not_accumulate(qemu):
+    # BLE: /api/program/load is a staged program committed LOAD_ONLY, and the
+    # load's response body is the ProgJson read after it. A wire duration is a
+    # u16, so the maximal interval is 65535 s (the original's 86400 s does not
+    # fit); 12.0 mph and 15 % are 120 tenths and 30 half-percent. The 24
+    # intervals go in chunks of 8 (84 bytes): one `QT ble_gatt_w` line is 256
+    # bytes (`qemu_test::motor_tap::CMD_MAX`), so a test write is at most 119 bytes.
+    s = armed(qemu)
+    boots0 = boots(s)
+
+    name = b"M" * 48
+    maximal = [(65535, 120, 30, f"seg{i:02d}".encode()) for i in range(MAX_STAGED_INTERVALS)]
+    for i in range(80):
+        st = stage_program(s, CONN, name, maximal, action=PROG_COMMIT_LOAD_ONLY, per_chunk=8)
+        assert st == 0, (i, f"{st:#x}")
+        body = prog(s)
+        assert len(body["program"]["intervals"]) == 24, body
+
+    # A rejected load must leave the stored program untouched.
+    assert load_malformed(s) == ATT_ERR_BAD_FORMAT
+    after = prog(s)
+    assert len(after["program"]["intervals"]) == 24, after
+    assert after["program"]["name"] == name.decode(), after
+
+    assert boots(s) == boots0, f"the device REBOOTED under repeated loads: {s.lines()[-40:]}"
+    s.stop_pacer()
+
+
+# ---------------------------------------------------------------------------
 # ATTACK 7 — clamps and lease, straight at the endpoints.
 # ---------------------------------------------------------------------------
 
@@ -203,6 +325,8 @@ def test_clamps_are_the_controllers_and_are_not_pre_validated_away(qemu):
     # not what this test is about.
     # BLE: the open /ws is a Treddy heartbeat before every command below.
     beat(s, CONN)
+    # The /ws hello's `connected: True` (ruling R16: FLAG_TREAD_OK).
+    assert frame(s, CONN)["flags"] & FLAG_TREAD_OK, "not connected at the start"
 
     # Get into emulate with a legal manual command first.
     assert set_speed(s, CONN, 30) == 0
@@ -269,11 +393,26 @@ def test_a_manual_command_during_a_program_overrides_without_stealing_the_lease(
     # ...and stopping the program HANDS THE LEASE BACK, with the belt held at
     # zero in emulate (safety sweep H4).
     assert stop_op(s, CONN, OP_STOP) == 0
+    # BLE: the poll FAILS on its deadline rather than falling through to the
+    # next command (the original fell through), and the held zero is checked
+    # before that command is sent.
     deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if frame(s, CONN)["emu_speed_tenths"] == 0:
+    while True:
+        f = frame(s, CONN)
+        if f["emu_speed_tenths"] == 0:
             break
+        assert time.monotonic() < deadline, f"Stop never brought the belt to zero: {f} {s.state()}"
         time.sleep(0.2)
+    f = frame(s, CONN)
+    hw = s.state()
+    assert (
+        f["mode"] == MODE_EMULATE
+        and f["flags"] & FLAG_RELAY
+        and f["emu_speed_tenths"] == 0
+        and not f["flags"] & FLAG_RUNNING
+        and not f["flags"] & FLAG_FAULT
+    ), f"not held at zero in emulate after Stop: {f}"
+    assert hw["mode"] == "EMULATING" and hw["relay"] == 1 and hw["speed"] == 0 and hw["fault"] == 0, hw
     st = set_speed(s, CONN, 20)
     assert st == 0, f"the belt was never handed back: {st:#x}"
     s.stop_pacer()

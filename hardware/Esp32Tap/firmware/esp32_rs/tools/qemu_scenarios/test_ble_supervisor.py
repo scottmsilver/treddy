@@ -51,6 +51,7 @@ from blec import (  # noqa: E402
     BOOT_DONE,
     FLAG_RELAY,
     FLAG_RUNNING,
+    FLAG_TREAD_OK,
     MODE_EMULATE,
     MODE_PROXY,
     OP_PROXY_HANDBACK,
@@ -83,6 +84,10 @@ PROGRAM = [(600, 30, 0, b"A")]
 # SETTLE (10 s) plus the 1 s check, twice over: a supervisor without the guard
 # would have restarted well inside this much guest time.
 NO_RESTART_WINDOW_S = 25
+# SETTLE (10 s) plus the 1 s check, with margin: the guest-clock watch after a
+# Stop, before the hand-back. A supervisor that began its settlement countdown
+# at Stop would restart inside it.
+SETTLE_WATCH_S = 15
 
 _req = itertools.count(1)
 
@@ -107,6 +112,8 @@ def test_a_wedged_ble_with_the_belt_idle_restarts_the_device(qemu):
 def test_a_wedged_ble_with_the_belt_moving_does_not_restart(qemu):
     s = boot(qemu)
     beat(s, CONN)  # the app's /ws hello
+    # The hello's `connected: True` (ruling R16: FLAG_TREAD_OK).
+    assert frame(s, CONN)["flags"] & FLAG_TREAD_OK, "not connected at the start"
     stage_and_start_program(s, CONN, PROGRAM_NAME, PROGRAM)
     assert frame(s, CONN)["flags"] & FLAG_RUNNING
     wire_wait(s, CONN, WIRE_3, timeout=60)
@@ -187,6 +194,7 @@ def test_a_wedged_ble_host_restarts_only_when_idle(qemu):
     restart, seen as a second boot banner."""
     s = boot(qemu)
     beat(s, CONN)
+    assert frame(s, CONN)["flags"] & FLAG_TREAD_OK, "not connected at the start"
     stage_and_start_program(s, CONN, PROGRAM_NAME, PROGRAM)
     assert frame(s, CONN)["flags"] & FLAG_RUNNING
     wire_wait(s, CONN, WIRE_3, timeout=60)
@@ -218,6 +226,17 @@ def test_a_wedged_ble_host_restarts_only_when_idle(qemu):
     assert held["mode"] == MODE_EMULATE and held["flags"] & FLAG_RELAY, held
     assert held["emu_speed_tenths"] == 0 and not held["flags"] & FLAG_RUNNING, held
     assert boots(s) == 1
+    # Watched on the guest clock across the whole settlement window (the app
+    # heartbeating): the Stop alone never lets the supervisor restart, and the
+    # belt stays held at zero in emulate throughout.
+    hold_guest(s, CONN, SETTLE_WATCH_S, timeout=120)
+    assert boots(s) == 1, "the device restarted after a Stop alone (held at zero in emulate)"
+    assert log_line_since(s, RESTARTING_HS, mark) is None
+    held = frame(s, CONN)
+    hw = s.state()
+    assert held["mode"] == MODE_EMULATE and held["flags"] & FLAG_RELAY, held
+    assert held["emu_speed_tenths"] == 0 and not held["flags"] & FLAG_RUNNING, held
+    assert hw["mode"] == "EMULATING" and hw["relay"] == 1 and hw["speed"] == 0, hw
 
     # 3. Hand the belt back to the console (op 5): Proxy, relay released.
     # Then stop the console before SETTLE runs out, so the reset does not

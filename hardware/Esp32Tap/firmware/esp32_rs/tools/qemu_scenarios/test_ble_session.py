@@ -218,22 +218,31 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     f = frame(s, CONN)
     assert f["flags"] & FLAG_TREAD_OK, f
 
-    # (b) Motion is refused with the console quiet.
+    # (b) Motion is refused with the console quiet. Each refusal is checked at
+    # once (controller, app frame, wire), and the wire from tx0 is held to
+    # "no nonzero speed" until the instant before (c)'s deliberate command.
     tx0 = len(s.tx_bytes())
+
+    def assert_refused_now(what: str) -> None:
+        hw = s.state()
+        assert hw["mode"] != "EMULATING" and hw["speed"] == 0, (what, hw)
+        f = frame(s, CONN)
+        assert f["emu_speed_tenths"] == 0 and not f["flags"] & FLAG_RUNNING, (what, f)
+        moving = nonzero_speed_frames(s.tx_bytes()[tx0:])
+        assert not moving, (what, moving)
+
     st = set_speed(s, CONN, 30)
     assert st == ATT_ERR_REFUSED, f"Treddy SetSpeed with a quiet console: {st:#x}"
+    assert_refused_now("straight after the Treddy SetSpeed refusal, before the FTMS write")
     beat(s, CONN)
     ftms_idx = next_audit(s)
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH_3)
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_INVALID_PARAM), (op, result)
+    assert_refused_now("straight after the FTMS SetTargetSpeed refusal")
     # Lesson 15: the refused window carries no motion. Two guest seconds, the
     # Treddy heartbeating (the app is there).
     hold_guest(s, CONN, 2)
-    hw = s.state()
-    assert hw["mode"] != "EMULATING" and hw["speed"] == 0, hw
-    f = frame(s, CONN)
-    assert f["emu_speed_tenths"] == 0 and not f["flags"] & FLAG_RUNNING, f
-    assert not nonzero_speed_frames(s.tx_bytes()[tx0:]), nonzero_speed_frames(s.tx_bytes()[tx0:])
+    assert_refused_now("two guest seconds after the refusals")
 
     # The refused FTMS write still minted the shared manual lease, which
     # outlives the refusal at zero in Proxy (`control::command_via`) and lapses
@@ -251,6 +260,7 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
         "the refused FTMS write's lease lapsing",
         timeout=60,
     )
+    assert_refused_now("once the refused FTMS write's lease lapsed")
 
     # (c) The console returns: motion is accepted again.
     fresh = next_audit(s)
@@ -259,7 +269,13 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     f = frame(s, CONN)
     assert f["flags"] & FLAG_TREAD_OK, f
     beat(s, CONN)
+    # The instant before the deliberate recovery command: the whole window
+    # from tx0 (the quiet console, both refusals, the lease lapse, the console
+    # returning) carried no nonzero speed, and the controller is still idle.
+    assert_refused_now("the instant before the recovery SetSpeed")
     tx1 = len(s.tx_bytes())
+    window = s.tx_bytes()[tx0:tx1]
+    assert not nonzero_speed_frames(window), nonzero_speed_frames(window)
     st = set_speed(s, CONN, 30)
     assert st == 0, f"Treddy SetSpeed after the console returned: {st:#x}"
     wire_wait(s, CONN, WIRE_3, timeout=60, offset=tx1)

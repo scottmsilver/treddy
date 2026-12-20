@@ -15,6 +15,7 @@ Drives the exact `ble::treddy::dispatch_write`, `dispatch_read`, and
 
 from __future__ import annotations
 
+import re
 import struct
 import sys
 import time
@@ -43,17 +44,23 @@ from blec import (  # noqa: E402
     OP_HEARTBEAT,
     OP_PAUSE,
     OP_RESUME,
+    OP_SET_EMULATE,
     OP_SET_SPEED,
+    OP_STOP,
     ble_cp,
     boot,
+    control_write,
     decode_state,
+    frame,
     gatt_read,
     gatt_write,
     heartbeat_until,
     hold_guest,
     read_last_run,
     read_log_json,
+    set_incline,
     stage_and_start_program,
+    stop_op,
 )
 
 #: The Treddy tablet (the app).
@@ -396,15 +403,77 @@ def test_log_json_is_seeded_with_reset_reason_and_build_id_and_bounded(qemu):
 def test_log_json_lines_parameter_returns_only_the_tail(qemu):
     """test_debug_surface.py::test_log_lines_parameter_returns_only_the_tail,
     on LogJson's own line limit (`max_lines`, the BLE twin of `?lines=`):
-    asking for 3 returns exactly 3, and they are the newest lines of the ring,
-    consecutive. A full read taken right after finds them as one contiguous
-    run with nothing after it but what was logged between the two reads.
-    (LogJson maps 0 to its 50-line default, where /api/log returned none;
-    that difference is the protocol's, not this test's.)"""
+    six markers are logged (`QT log_mark`, the stand-in for the
+    /api/device-log POSTs), and asking for 3 lines returns exactly the newest
+    three, in order, the last being the newest marker. (LogJson maps 0 to its
+    50-line default, where /api/log returned none; that difference is the
+    protocol's, not this test's.)"""
     s = boot(qemu, armed=False)
+    for i in range(6):
+        assert f"n={i}" in s.cmd_ok(f"QT log_mark {i}")
     tail = read_log_json(s, CONN, req_id=12, max_lines=3)["lines"]
-    full = read_log_json(s, CONN, req_id=13, max_lines=200)["lines"]
     assert len(tail) == 3, tail
-    at = next((k for k in range(len(full) - 2) if full[k : k + 3] == tail), None)
-    assert at is not None, f"the tail is not a contiguous run of the ring: {tail} vs {full[-8:]}"
-    assert len(full) - (at + 3) <= 5, f"the tail was not the newest lines: {full[at:]}"
+    assert [ln.endswith(f"qt-mark {i}") for i, ln in zip(range(3, 6), tail)] == [True] * 3, tail
+    full = read_log_json(s, CONN, req_id=13, max_lines=200)["lines"]
+    marks = [ln for ln in full if "qt-mark " in ln]
+    assert [m.rsplit(" ", 1)[1] for m in marks] == [str(i) for i in range(6)], full[-10:]
+
+
+def test_an_accepted_motion_command_requests_an_immediate_state_push(qemu):
+    """test_debug_surface.py::test_speed_and_incline_posts_push_status_without_waiting_for_the_tick,
+    the half QEMU can reach: every accepted Treddy command, a speed or an
+    incline among them, raises the "push the state now" request that the BLE
+    task takes on its next 50 ms slice instead of waiting for the 1 s tick.
+    A refused command raises none, and an idle device raises none. The
+    notify itself needs a radio (bead l0h); QEMU's BLE task never syncs, so
+    `QT ble_push_taken` is the request's only consumer here."""
+    s = boot(qemu)
+    s.cmd_ok("QT ble_push_taken")  # whatever boot and arming left
+    hold_guest(s, CONN, 0.5)
+    s.cmd_ok("QT ble_push_taken")  # ...and the heartbeats hold_guest sent
+    assert "v=0" in s.cmd_ok("QT ble_push_taken"), "an idle device requested a push"
+    for what, write, check in (
+        ("3.0 mph", lambda: set_speed(s, CONN, 30), lambda f: f["emu_speed_tenths"] == 30),
+        ("3.5 mph", lambda: set_speed(s, CONN, 35), lambda f: f["emu_speed_tenths"] == 35),
+        ("2.0 %", lambda: set_incline(s, CONN, 4), lambda f: f["emu_incline_half"] == 4),
+    ):
+        assert write() == 0, what
+        assert "v=1" in s.cmd_ok("QT ble_push_taken"), f"{what} requested no push"
+        assert "v=0" in s.cmd_ok("QT ble_push_taken"), f"{what}: the request was not taken once"
+        assert check(frame(s, CONN)), (what, frame(s, CONN))
+    assert control_write(s, CONN, OP_SET_EMULATE, b"") != 0  # malformed: refused
+    assert "v=0" in s.cmd_ok("QT ble_push_taken"), "a refused command requested a push"
+    assert stop_op(s, CONN, OP_STOP) == 0
+    s.stop_pacer()
+
+
+_SPAM = re.compile(r"^QTSPAM (\d+) abcdefghijklmnopqrstuvwxyz0123456789-abcdefghijklmnopqrstuvwxyz0123456789-end$")
+_HEARTBEAT = re.compile(r"^heartbeat uptime=(\d+)s$")
+
+
+def test_shim_lines_and_log_lines_never_land_inside_each_other(qemu):
+    """test_socket_budget.py::test_shim_lines_and_log_lines_never_land_inside_each_other
+    (bd dwbn). The console carries the shim's lines and the firmware's log
+    lines; a line must never land inside another. The second writer here is
+    the interval executor's `heartbeat uptime=` line, logged every 5 s
+    through the firmware logger by its own task (the retired test used the
+    httpd's refusal line). The shim prints `QTSPAM` lines without pause for
+    6 s of guest time (`QT spam 6000`), so at least one heartbeat must land
+    between two shim lines, and every line of both writers must arrive
+    whole."""
+    s = boot(qemu, armed=False)
+    mark = s.line_count()
+    s.cmd("QT spam 6000")
+    done = s.wait_log(r"QTOK spam lines=(\d+)", timeout=120, since_line=mark)
+    n = int(re.search(r"lines=(\d+)", done).group(1))
+    lines = s.lines()[mark:]
+    spam = [i for i, ln in enumerate(lines) if _SPAM.match(ln)]
+    mixed = [
+        ln
+        for ln in lines
+        if ("QTSPAM" in ln and not _SPAM.match(ln)) or ("heartbeat uptime" in ln and not _HEARTBEAT.match(ln))
+    ]
+    overlap = [ln for ln in lines[spam[0] : spam[-1]] if _HEARTBEAT.match(ln)] if spam else []
+    assert not mixed, f"{len(mixed)} lines carry another inside them: {mixed[:5]}"
+    assert overlap, f"no heartbeat landed while the shim printed {n} lines: the writers never overlapped"
+    assert len(spam) == n, f"{len(spam)} of {n} shim lines arrived whole"

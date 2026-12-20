@@ -25,6 +25,10 @@
 //!  * `QT ble_user_metrics` — the weight and vest calorie accounting reads.
 //!  * `QT ble_adv_payload` — the advertisement and scan response bytes a
 //!    scanner would see, as NimBLE encodes them.
+//!  * `QT ble_push_taken` — takes the Treddy "push the state now" request
+//!    (`treddy::take_push_requested`, what the BLE task's 50 ms slice takes
+//!    before `push_state_all`). QEMU's BLE task never syncs, so this verb is
+//!    its only consumer.
 //!
 //! Each is out of line (`#[inline(never)]`): inlining shim bodies into the
 //! dispatcher has tripped an xtensa LLVM assembly failure before (see
@@ -55,6 +59,7 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             "ble_pin_manual_lease" => ble_pin_manual_lease(args),
             "ble_takeover_at_deadline" => ble_takeover_at_deadline(),
             "ble_user_metrics" => ble_user_metrics(),
+            "ble_push_taken" => ble_push_taken(),
             _ => return false,
         }
         true
@@ -546,4 +551,13 @@ owns_after={} mode={}",
 fn ble_user_metrics() {
     let m = crate::session_runtime::user_metrics();
     qt!("QTOK ble_user_metrics weight={} vest={}", m.weight_lbs, m.vest_lbs);
+}
+
+/// `QT ble_push_taken` — `v=1` if a Treddy state push was requested since the
+/// last take, and takes it. Test image only.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_push_taken() {
+    let v = crate::ble::treddy::take_push_requested();
+    qt!("QTOK ble_push_taken v={}", v as u32);
 }

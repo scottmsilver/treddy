@@ -240,7 +240,8 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     # on its own 4 s deadline (the L3 contract,
     # test_ble_stop_and_lease::test_treddy_does_not_renew_a_treddy_lease_held_in_proxy).
     # Until it lapses, ruling R12 (bd precor-9_3x-6qs4) refuses a Treddy
-    # SetSpeed 0x81, because an FTMS peer "holds" the manual lease. So (c)
+    # SetSpeed 0x81, because an FTMS peer "holds" the manual lease. Ruling R18
+    # (this case is filed under bd precor-9_3x-6qs4): keep the wait. So (c)
     # waits for that lapse, as positive evidence, before the console returns;
     # the Treddy heartbeats throughout and cannot renew it.
     wait_beating(

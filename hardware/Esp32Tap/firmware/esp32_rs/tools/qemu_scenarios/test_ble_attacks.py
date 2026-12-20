@@ -38,7 +38,9 @@ sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 from conftest import *  # noqa: F401,F403,E402
 import synth  # noqa: E402
 from blec import (  # noqa: E402
+    ATT_ERR_CONSOLE_HAS_BELT,
     ATT_ERR_FAULT_LATCHED,
+    ATT_ERR_INHIBITED,
     ATT_ERR_REFUSED,
     FLAG_FAULT,
     FLAG_PAUSED,
@@ -49,8 +51,11 @@ from blec import (  # noqa: E402
     MODE_PROXY,
     OP_RESET_FAULT,
     OP_RESUME,
+    OP_SET_TARGET_SPEED,
     OP_STOP,
+    RESULT_SUCCESS,
     beat,
+    ble_cp,
     boot,
     frame,
     heartbeat_until,
@@ -109,9 +114,14 @@ def assert_proxy_fault_stop(s):
     assert hardware["fault"] == 1, hardware
 
 
-def inject_relay_feedback_fault(s):
+def inject_relay_feedback_fault(s, take_belt=None):
     """Pin K1 to Bypass while Emulating and observe the fail-closed result."""
-    assert set_speed(s, CONN, 30) == 0
+    # BLE: `take_belt` puts 3.0 mph on the belt; by default the Treddy app's
+    # SetSpeed (which, like POST /api/speed, starts a manual run).
+    if take_belt is None:
+        assert set_speed(s, CONN, 30) == 0
+    else:
+        take_belt()
     wire_wait(s, CONN, WIRE_3, timeout=60)
     idx0 = s.audit_events()[-1][0] + 1
     s.cmd_ok("QT k1 bypass")
@@ -461,7 +471,18 @@ def test_e_a_lease_expiry_does_not_latch_a_fault(qemu):
     assert not after["flags"] & FLAG_FAULT, after
 
     # And the belt can be driven again straight away, exactly as the app would.
+    # BLE contract (ruling R11): the expiry safety-paused the app's manual run,
+    # and over BLE a speed never resumes a safety-paused run; only an explicit
+    # Resume does. So the speed is refused, exactly INHIBITED, and moves
+    # nothing; then Resume and the speed drive the belt. That nothing latched
+    # is what lets them, which is this attack's point.
     tx0 = len(s.tx_bytes())
+    rc = set_speed(s, CONN, 20)
+    assert rc == ATT_ERR_INHIBITED, f"{rc:#x}"
+    refused = st(s)
+    assert refused["emu_speed_tenths"] == 0 and not refused["flags"] & FLAG_FAULT, refused
+    assert s.state()["speed"] == 0, s.state()
+    assert stop_op(s, CONN, OP_RESUME) == 0
     assert set_speed(s, CONN, 20) == 0
     wire_wait(s, CONN, WIRE_2, timeout=20, offset=tx0)
     s.stop_pacer()
@@ -520,17 +541,43 @@ def test_e_b_a_welded_relay_stays_latched_until_it_releases_then_reset_clears_it
     assert not st(s)["flags"] & FLAG_FAULT
     assert "fault_cleared" in [t for _, t in s.audit_events()]
 
+    # BLE contract (ruling R11): POST /api/reset also cleared the program;
+    # ResetFault clears only the latch. The console press that exposed the
+    # weld paused the app's manual run as a console takeover, and that claim
+    # outlives the reset, so a speed is refused as the console's until an
+    # explicit Resume takes the belt back (Task 2's F4).
     tx0 = len(s.tx_bytes())
+    rc = set_speed(s, CONN, 20)
+    assert rc == ATT_ERR_CONSOLE_HAS_BELT, f"{rc:#x}"
+    assert stop_op(s, CONN, OP_RESUME) == 0
     assert set_speed(s, CONN, 20) == 0
     wire_wait(s, CONN, WIRE_2, timeout=20, offset=tx0)  # after the reset the belt drives again
     s.stop_pacer()
 
 
+# An FTMS peer on its own handle: Set Target Speed 4.83 km/h = 3.0 mph.
+FTMS_CONN = 2
+FTMS_KMH_3 = (0xE3, 0x01)
+
+
 def test_e_c_a_motion_command_never_acknowledges_a_latched_fault(qemu):
+    # BLE contract (ruling R11): a speed never resumes a SAFETY-PAUSED run, so
+    # with the app's manual run paused by the fault the speed would be refused
+    # (ATT_ERR_INHIBITED) before the controller is ever asked, and this attack
+    # would prove nothing about the latch. The belt is therefore taken by an
+    # FTMS peer, which owns the manual lease and creates no program: when the
+    # fault latches there is no run to pause, and the app's fresh speed below
+    # is a new manual-run entry that the controller itself must refuse.
     s = boot(qemu)
-    fault_idx = inject_relay_feedback_fault(s)
+
+    def ftms_takes_the_belt():
+        reply = ble_cp(s, FTMS_CONN, OP_SET_TARGET_SPEED, *FTMS_KMH_3)
+        assert reply == (OP_SET_TARGET_SPEED, RESULT_SUCCESS), reply
+
+    fault_idx = inject_relay_feedback_fault(s, ftms_takes_the_belt)
     wait_for_qualified_bypass(s)
     assert_proxy_fault_stop(s)
+    assert not st(s)["flags"] & FLAG_RUNNING, "a program would make the speed a Resume"
 
     # Every physical prerequisite is restored, and a fresh positive speed is
     # still refused: it is a command, not an acknowledgement.

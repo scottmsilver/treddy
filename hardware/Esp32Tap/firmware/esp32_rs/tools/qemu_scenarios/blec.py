@@ -386,16 +386,27 @@ def set_user_metrics(
     )
 
 
-def heartbeat_until(s, conn: int, predicate, timeout: float, seq: int = 100) -> dict:
+def heartbeat_until(
+    s, conn: int, predicate, timeout: float, seq: int = 100, deadline: float | None = None
+) -> dict:
     """Send a Treddy HEARTBEAT about once a second (as the tablet does) until
-    the decoded STATE_NOTIFY frame satisfies `predicate`. Returns that frame."""
-    deadline = time.monotonic() + timeout
+    the decoded STATE_NOTIFY frame satisfies `predicate`. Returns that frame.
+
+    `deadline` (absolute `time.monotonic()`) replaces `timeout` and is a hard
+    bound shared with the caller's other waits: it is checked before each
+    write AND after the read that satisfied `predicate`, so a frame whose read
+    returned past it fails instead of passing."""
+    hard = deadline is not None
+    if deadline is None:
+        deadline = time.monotonic() + timeout
     st = None
     while time.monotonic() < deadline:
         assert gatt_write(s, conn, CHAR_CMD_CONTROL, bytes([seq & 0xFF, OP_HEARTBEAT])) == 0
         seq += 1
         st = frame(s, conn)
         if predicate(st):
+            late = time.monotonic() - deadline
+            assert not hard or late <= 0, f"heartbeat_until: frame read {late:.3f}s past the deadline: {st!r}"
             return st
         time.sleep(0.8)
     raise AssertionError(f"heartbeat_until timed out; last frame={st!r}")

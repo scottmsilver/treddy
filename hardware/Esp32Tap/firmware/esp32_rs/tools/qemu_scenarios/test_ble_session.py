@@ -294,11 +294,21 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     ftms_still_holds("six guest seconds later, nothing renewed from the host")
 
     # (c) The console returns: motion is accepted again.
+    # `connection` true again within the original's ONE 60 s wait, which
+    # starts when the pacer restarts: a single deadline bounds both waits
+    # below, and the successful frame's read must return before it.
     fresh = next_audit(s)
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
-    s.wait_audit("complete_console_frame", since=fresh, timeout=30)
-    # `connection` true again, within the original's 60 s wait.
-    f = heartbeat_until(s, CONN, lambda f: f["flags"] & FLAG_CONSOLE_FRESH, timeout=60)
+    recovery_deadline = time.monotonic() + 60
+    s.wait_audit(
+        "complete_console_frame",
+        since=fresh,
+        timeout=max(0.0, recovery_deadline - time.monotonic()),
+    )
+    f = heartbeat_until(
+        s, CONN, lambda f: f["flags"] & FLAG_CONSOLE_FRESH, timeout=0, deadline=recovery_deadline
+    )
+    assert time.monotonic() <= recovery_deadline, f"`connection` true only after the 60 s wait: {f}"
     assert f["flags"] & FLAG_TREAD_OK, f
     beat(s, CONN)
     # The instant before the deliberate recovery command: the whole window

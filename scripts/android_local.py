@@ -246,21 +246,34 @@ class Manifest:
 
 _ANDROID_NS = "http://schemas.android.com/apk/res/android"
 _PACKAGE_NAME = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*"
-_RAW = r'(?: \(Raw: "[^"]*"\))?'
-_MANIFEST_PACKAGE = re.compile(rf'^A: package="({_PACKAGE_NAME})"{_RAW}$')
-_TARGET_PACKAGE_PREFIX = f"A: {_ANDROID_NS}:targetPackage"
-_TARGET_PACKAGE = re.compile(rf'^A: {re.escape(_ANDROID_NS)}:targetPackage\(0x01010021\)="({_PACKAGE_NAME})"{_RAW}$')
+# Any attribute line: optional namespace, local name, optional resource id, then '='.
+_ATTRIBUTE_NAME = re.compile(r'^A: (?:[^\s"=]*:)?([A-Za-z_][\w.-]*)(?:\(0x[0-9a-fA-F]+\))?=')
+_STRING_VALUE = rf'="({_PACKAGE_NAME})"(?: \(Raw: "([^"]*)"\))?$'
+_MANIFEST_PACKAGE = re.compile(r"^A: package" + _STRING_VALUE)
+_TARGET_PACKAGE = re.compile(rf"^A: {re.escape(_ANDROID_NS)}:targetPackage\(0x01010021\)" + _STRING_VALUE)
 _BADGING_PACKAGE = re.compile(rf"^package: name='({_PACKAGE_NAME})'(?: |$)")
+
+
+def _single_string(pattern: re.Pattern, line: str, what: str) -> str:
+    """The value of the one allowed form of an attribute; its raw value, if shown, must match."""
+    match = pattern.match(line)
+    if not match:
+        raise RuntimeError(f"{what} is not in its one allowed form: {line!r}")
+    if match.group(2) is not None and match.group(2) != match.group(1):
+        raise RuntimeError(f"{what} decoded and raw values differ: {line!r}")
+    return match.group(1)
 
 
 def parse_manifest_dump(text: str) -> Manifest:
     """Read `aapt2 dump xmltree` output strictly; anything ambiguous or unparsed is refused.
 
-    The package is only the unqualified `package` attribute of the single root <manifest>
-    element. Instrumentation targets are only android:targetPackage on <instrumentation>
-    elements directly under <manifest>; each needs exactly one, and all must agree."""
+    The single root <manifest> must carry exactly one attribute named `package` (any
+    namespace or resource id counts), and it must be the plain unqualified one.
+    Each <instrumentation>, directly under <manifest>, must carry exactly one attribute
+    named `targetPackage`, and it must be android:targetPackage. Shown raw values must
+    equal decoded ones, and all instrumentations must name the same target."""
     stack: list[tuple[int, str]] = []
-    package = None
+    packages: list[str] = []
     manifests = 0
     instrumentations: list[list[str]] = []
     for line in text.splitlines():
@@ -283,30 +296,24 @@ def parse_manifest_dump(text: str) -> Manifest:
             continue
         if not stripped.startswith("A: ") or not stack:
             continue
+        attribute = _ATTRIBUTE_NAME.match(stripped)
+        local_name = attribute.group(1) if attribute else None
         path = [n for _, n in stack]
-        if path == ["manifest"] and stripped.startswith("A: package="):
-            match = _MANIFEST_PACKAGE.match(stripped)
-            if not match:
-                raise RuntimeError(f"manifest package attribute is not a plain package name: {stripped!r}")
-            if package is not None:
-                raise RuntimeError("manifest declares its package more than once")
-            package = match.group(1)
-        elif path == ["manifest", "instrumentation"] and stripped.startswith(_TARGET_PACKAGE_PREFIX):
-            match = _TARGET_PACKAGE.match(stripped)
-            if not match:
-                raise RuntimeError(f"instrumentation targetPackage could not be parsed: {stripped!r}")
-            instrumentations[-1].append(match.group(1))
+        if path == ["manifest"] and local_name == "package":
+            packages.append(_single_string(_MANIFEST_PACKAGE, stripped, "manifest package"))
+        elif path == ["manifest", "instrumentation"] and local_name == "targetPackage":
+            instrumentations[-1].append(_single_string(_TARGET_PACKAGE, stripped, "instrumentation targetPackage"))
     if manifests != 1:
         raise RuntimeError("manifest dump has no <manifest> element")
-    if package is None:
-        raise RuntimeError("manifest has no unqualified package attribute")
+    if len(packages) != 1:
+        raise RuntimeError(f"manifest must declare exactly one package attribute, found {len(packages)}")
     for declared in instrumentations:
         if len(declared) != 1:
-            raise RuntimeError(f"instrumentation must declare exactly one android:targetPackage, found {len(declared)}")
+            raise RuntimeError(f"instrumentation must declare exactly one targetPackage, found {len(declared)}")
     targets = tuple(sorted({declared[0] for declared in instrumentations}))
     if len(targets) > 1:
         raise RuntimeError(f"instrumentation declarations disagree on their target: {', '.join(targets)}")
-    return Manifest(package, targets)
+    return Manifest(packages[0], targets)
 
 
 def parse_badging_package(text: str) -> str:

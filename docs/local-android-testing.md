@@ -131,10 +131,12 @@ Three checks hold that line:
   pass. The app must be `com.precor.treadmill.uitest` with no instrumentation and
   must carry the uiTest-only asset `assets/fake_board.txt`. The test APK must be
   `com.precor.treadmill.uitest.test` with instrumentation targeting only the
-  uiTest app. Manifests are read with the SDK's `aapt2`, strictly: the package
-  must be the same in `dump badging` and in the root `<manifest>`'s unqualified
-  `package` attribute, targets come only from `android:targetPackage`, and a
-  duplicate, unparsed or conflicting declaration refuses the APK. Before installing, the
+  uiTest app. Manifests are read with the SDK's `aapt2`, strictly. The root
+  `<manifest>` must have exactly one attribute named `package` in any namespace,
+  and it must be the plain unqualified one, matching `dump badging`. Each
+  `<instrumentation>` must have exactly one `targetPackage`, and it must be
+  `android:targetPackage`. Raw values must equal decoded ones. Anything else
+  refuses the APK. Before installing, the
   runner confirms the device is the `treddy_local_test` AVD and uninstalls any
   earlier real-capable `com.precor.treadmill` or `com.precor.treadmill.test`.
 - Package names are fixed in the runner, so `--app-apk`/`--test-apk` cannot point

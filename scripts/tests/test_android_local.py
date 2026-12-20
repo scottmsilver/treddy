@@ -89,20 +89,49 @@ class AndroidLocalTests(unittest.TestCase):
             f'        A: {ANDROID}:targetPackage(0x01010021)="example.app" (Raw: "example.app")\n'
             '      E: instrumentation (line=12)\n'
             f'        A: {ANDROID}:targetPackage(0x01010021)=@0x7f010000\n')
+        with self.assertRaisesRegex(RuntimeError, "package"):
+            runner.parse_manifest_dump(text)
+        # Each half on its own is refused too.
+        without_namespaced = text.replace(
+            '    A: http://example.com/meta:package="example.metadata" (Raw: "example.metadata")\n', "")
         with self.assertRaisesRegex(RuntimeError, "instrumentation"):
+            runner.parse_manifest_dump(without_namespaced)
+
+    def test_exactly_one_package_attribute_of_any_form_is_allowed(self):
+        plain = MANIFEST_HEAD + '    A: package="example.actual" (Raw: "example.actual")\n'
+        self.assertEqual(runner.parse_manifest_dump(plain).package, "example.actual")
+        extras = {
+            "namespaced beside plain": '    A: http://example.com/meta:package="example.metadata"\n',
+            "resource id beside plain": '    A: package(0x7f010000)="example.other"\n',
+            "android namespace beside plain": f'    A: {ANDROID}:package(0x01010000)="example.other"\n',
+        }
+        for label, extra in extras.items():
+            for text in (plain + extra, MANIFEST_HEAD + extra + plain[len(MANIFEST_HEAD):]):
+                with self.subTest(label), self.assertRaisesRegex(RuntimeError, "package"):
+                    runner.parse_manifest_dump(text)
+        for label, only in {"namespaced only": '    A: http://example.com/meta:package="example.metadata"\n',
+                            "resource id only": '    A: package(0x7f010000)="example.other"\n',
+                            "nested": '      E: application (line=3)\n        A: package="example.nested"\n'}.items():
+            with self.subTest(label), self.assertRaisesRegex(RuntimeError, "package"):
+                runner.parse_manifest_dump(MANIFEST_HEAD + only)
+
+    def test_codex_round3_extra_resource_id_package_is_refused(self):
+        """Review case: an extra unqualified package(0x7f010000)="example.other" beside a valid one."""
+        text = (MANIFEST_HEAD + '    A: package="example.actual" (Raw: "example.actual")\n'
+                '    A: package(0x7f010000)="example.other" (Raw: "example.other")\n')
+        with self.assertRaisesRegex(RuntimeError, "package"):
             runner.parse_manifest_dump(text)
 
-    def test_package_comes_only_from_the_unqualified_manifest_attribute(self):
-        namespaced_first = MANIFEST_HEAD + (
-            '    A: http://example.com/meta:package="example.metadata" (Raw: "example.metadata")\n'
-            '    A: package="example.actual" (Raw: "example.actual")\n')
-        self.assertEqual(runner.parse_manifest_dump(namespaced_first).package, "example.actual")
-        only_namespaced = MANIFEST_HEAD + '    A: http://example.com/meta:package="example.metadata"\n'
-        with self.assertRaisesRegex(RuntimeError, "package"):
-            runner.parse_manifest_dump(only_namespaced)
-        nested = MANIFEST_HEAD + '      E: application (line=3)\n        A: package="example.nested"\n'
-        with self.assertRaisesRegex(RuntimeError, "package"):
-            runner.parse_manifest_dump(nested)
+    def test_codex_round3_conflicting_raw_target_is_refused(self):
+        """Review case: decoded targetPackage and its raw value differ."""
+        text = (MANIFEST_HEAD + '    A: package="a.test"\n      E: instrumentation (line=9)\n'
+                f'        A: {ANDROID}:targetPackage(0x01010021)="a.app" (Raw: "b.app")\n')
+        with self.assertRaisesRegex(RuntimeError, "raw"):
+            runner.parse_manifest_dump(text)
+
+    def test_conflicting_raw_package_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, "raw"):
+            runner.parse_manifest_dump(MANIFEST_HEAD + '    A: package="a.one" (Raw: "a.two")\n')
 
     def test_duplicate_or_unparsed_package_is_refused(self):
         for attrs in ('    A: package="a.one"\n    A: package="a.two"\n',
@@ -134,12 +163,19 @@ class AndroidLocalTests(unittest.TestCase):
             with self.subTest(label), self.assertRaisesRegex(RuntimeError, "instrumentation"):
                 runner.parse_manifest_dump(MANIFEST_HEAD + '    A: package="a.test"\n' + body)
 
-    def test_matching_instrumentations_and_foreign_extras_are_accepted(self):
+    def test_matching_instrumentations_are_accepted(self):
         body = (f'      E: instrumentation (line=9)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app" (Raw: "a.app")\n'
-                '        A: http://example.com/meta:targetPackage="ignored.app"\n'
                 f'      E: instrumentation (line=12)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app"\n')
         self.assertEqual(runner.parse_manifest_dump(MANIFEST_HEAD + '    A: package="a.test"\n' + body),
                          runner.Manifest("a.test", ("a.app",)))
+
+    def test_any_extra_target_package_attribute_is_refused(self):
+        for extra in ('        A: http://example.com/meta:targetPackage="a.app"\n',
+                      '        A: targetPackage="a.app"\n'):
+            body = (f'      E: instrumentation (line=9)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app"\n'
+                    + extra)
+            with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, "instrumentation"):
+                runner.parse_manifest_dump(MANIFEST_HEAD + '    A: package="a.test"\n' + body)
 
     def test_badging_gives_exactly_one_package(self):
         self.assertEqual(runner.parse_badging_package(BADGING), "com.precor.treadmill.uitest")

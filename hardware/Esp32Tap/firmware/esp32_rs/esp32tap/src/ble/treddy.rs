@@ -729,13 +729,10 @@ fn start_loaded_treddy(
     if prepared.plan().is_empty() {
         return ATT_ERR_REFUSED;
     }
-    match apply_program_entry_treddy(
-        g,
-        conn_handle,
-        prepared.plan(),
-        now,
-        LeaseKind::AppDeadman,
-    ) {
+    // The tablet takes over an FTMS-held belt (bd precor-9_3x-6qs4).
+    match control::treddy_take_ftms_lease(g, conn_handle, now).and_then(|()| {
+        apply_program_entry_treddy(g, conn_handle, prepared.plan(), now, LeaseKind::AppDeadman)
+    }) {
         Ok(_) => {
             g.executor_inhibited = false;
             g.executor_inhibited_at = None;
@@ -906,13 +903,11 @@ pub(crate) fn set_motion_in(
         prog.push(Interval::new("Manual", 3600, s, inc));
         p.load(*prog);
         let prepared = p.prepare_start(program_now, 0, 0);
-        match apply_program_entry_treddy(
-            g,
-            conn_handle,
-            prepared.plan(),
-            now,
-            LeaseKind::AppDeadman,
-        ) {
+        // `ensure_manual`: the tablet takes over an FTMS-held belt (bd
+        // precor-9_3x-6qs4).
+        match control::treddy_take_ftms_lease(g, conn_handle, now).and_then(|()| {
+            apply_program_entry_treddy(g, conn_handle, prepared.plan(), now, LeaseKind::AppDeadman)
+        }) {
             Ok(_) => {
                 g.executor_inhibited = false;
                 g.executor_inhibited_at = None;

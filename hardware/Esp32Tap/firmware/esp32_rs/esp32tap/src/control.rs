@@ -533,6 +533,44 @@ fn manual_lease(g: &Guarded) -> Option<(ConnectionIdentity, Via)> {
     (g.controller.owner() == Some(id)).then_some((id, o.via))
 }
 
+/// THE TABLET TAKES OVER A BELT AN FTMS APP HOLDS (owner decision, bd
+/// precor-9_3x-6qs4): the Treddy twin of HTTP `take_manual_lease`, called by
+/// a Treddy SetSpeed with nothing running, Quick Start and Start, in their
+/// guarded hold, before their program entry.
+///
+/// When an FTMS peer's command holds the shared manual lease (including the
+/// one a REFUSED FTMS write minted, which waits at zero in Proxy for its
+/// deadline), that lease is released through [`release`], the hand-back
+/// hold, so the entry that follows takes the belt through the normal path:
+/// same lease, same controller gates (console freshness, fault latch, TREAD_OK),
+/// and from Emulating the held belt is commanded directly, without a relay
+/// transfer. Nothing else is touched: a Treddy's or the app's own manual
+/// lease stays (the entry is refused NotOwner as before), a running program
+/// is the executor's, and FTMS's rights over a Treddy-owned belt are unchanged.
+///
+/// Refused `ExitInProgress` during a normal exit, BEFORE anything is
+/// released: releasing then would turn the gap-safe exit into an emergency
+/// stop, and the entry would be stranded when the exit opens K1.
+#[allow(dead_code)]
+pub fn treddy_take_ftms_lease(g: &mut Guarded, conn_handle: u16, now: Micros) -> Result<(), Reject> {
+    if matches!(
+        g.controller.mode(),
+        SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback
+    ) {
+        return Err(Reject::ExitInProgress);
+    }
+    let Some((_, Via::Ftms(ftms))) = manual_lease(g) else {
+        return Ok(());
+    };
+    logi!(
+        "control: Treddy BLE peer (handle {}) takes the belt from FTMS peer (handle {})",
+        conn_handle,
+        ftms
+    );
+    release(g, Surface::Http, now);
+    Ok(())
+}
+
 /// What kind of lease a program entry asks for (Pi-parity plan v2, WP-A,
 /// section 4). Owned by `program_core` because the PROGRAM carries it across
 /// a pause; re-exported here because every entry path names it.

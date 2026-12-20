@@ -49,6 +49,10 @@ run coachcore  cargo test --manifest-path coach_core/Cargo.toml -q
 # a regression means a phone that worked against the Pi would see different
 # bytes from the ESP32.
 run blecore    cargo test --manifest-path ble_core/Cargo.toml -q
+# The log ring behind LogJson: bounded retention that evicts the oldest WHOLE
+# lines, the tail line limit, JSON escaping. A pure module inside the
+# firmware crate, so it is compiled alone by rustc (~1 s).
+run logring    bash tools/logring_host_test.sh
 run difftest   cargo test --manifest-path difftest/Cargo.toml -q
 run normalexit env -C tools/qemu_scenarios python3 -m pytest test_normal_exit.py -q
 run httpentry  env -C tools/qemu_scenarios python3 -m pytest test_http_entry.py -q

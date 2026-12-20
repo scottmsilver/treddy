@@ -110,6 +110,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     _cargo("progcore", "program_core", 30),
     _cargo("coachcore", "coach_core", 30),
     _cargo("blecore", "ble_core", 30),
+    Gate("logring", "host", ESP, ["bash", "tools/logring_host_test.sh"], weight=5),
     _cargo("difftest", "difftest", 60),
     Gate("cpphost", "host", ESP.parent / "esp32" / "host", ["make", "test"], weight=40),
     # The firmware-facing part of hardware/Esp32Tap/tests. The rest of that
@@ -166,7 +167,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     _scenario("memheap", "test_mem_review.py", 2, k="storm or rejected", weight=300),
 ]}
 
-HOST = ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "difftest", "cpphost", "boardtests"]
+HOST = ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "logring", "difftest", "cpphost", "boardtests"]
 QEMU = ["logcontr", "normalexit", "httpentry", "routetable", "profiles", "program", "progmotion", "deadman",
         "reviewer", "stoplease", "handback", "sockreap", "sesslife", "debugsurf", "busobs", "voice", "gpx", "bleident",
         "recparity", "profmulti", "supervisor", "sockbudget", "freshprobe", "slowhs", "records", "storepers", "storetorn", "otabackup", "wspush", "wslive", "wsslowack",
@@ -176,7 +177,7 @@ GROUPS = {
     "host": HOST,
     "qemu": QEMU,
     # Exactly tools/sweep.sh's per-commit set (it has no cpphost/boardtests).
-    "sweep": ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "difftest"] + QEMU,
+    "sweep": ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "logring", "difftest"] + QEMU,
     "deep": DEEP,
     "all": HOST + QEMU + DEEP,
     "none": [],  # build only (with --images)

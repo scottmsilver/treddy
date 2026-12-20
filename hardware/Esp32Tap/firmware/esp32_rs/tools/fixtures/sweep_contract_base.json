@@ -72,6 +72,13 @@
       ]
     },
     {
+      "name": "logring",
+      "argv": [
+        "bash",
+        "tools/logring_host_test.sh"
+      ]
+    },
+    {
       "name": "difftest",
       "argv": [
         "cargo",
@@ -692,5 +699,5 @@
   ],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "d158d89992f13d636144aa7583185f2374f0b08e9236cf0f32795098abfcb79c"
+  "sweep_sha256": "52a3536952d0f316ad2c1fadda537eadef6379057a7405bd99c77036dd0ad30b"
 }

@@ -91,12 +91,23 @@ class BleTreadmillEngine(
     private val _messages = MutableSharedFlow<ServerMessage>(extraBufferCapacity = 128)
     val messages: SharedFlow<ServerMessage> = _messages.asSharedFlow()
 
+    private val _keepAlives = MutableSharedFlow<KeepAliveSample>(extraBufferCapacity = 256)
+    /** Torture test: runs the board finishes are acknowledged but not added to history. */
+    @Volatile var keepRunsOutOfHistory: Boolean = false
+
+    /** Torture test's last resort: send no keep-alives, so the board's own lease stops the belt. */
+    @Volatile var holdKeepAlivesForTest: Boolean = false
+
+    /** Every keep-alive write, ok or failed, for anyone timing them (the torture test). */
+    val keepAlives: SharedFlow<KeepAliveSample> = _keepAlives.asSharedFlow()
+
     private val cmdSeq = AtomicInteger(1)
     private val bulkReqSeq = AtomicInteger(1)
     private var heartbeatJob: Job? = null
 
     private val stateLock = Any()
     private var lastFrame: TreddyBleProtocol.StateNotifyFrame? = null
+    private var lastFrameAtMs = 0L
     private var lastStatus: StatusMessage = StatusMessage(
         proxy = true,
         emulate = false,
@@ -152,6 +163,8 @@ class BleTreadmillEngine(
     fun currentStatus(): StatusMessage = synchronized(stateLock) { lastStatus }
 
     fun currentProgram(): ProgramMessage = synchronized(stateLock) { lastProgramMsg }
+
+    fun latestFrame(): TimedFrame? = synchronized(stateLock) { lastFrame?.let { TimedFrame(it, lastFrameAtMs) } }
 
     /** Seed the cached program locally (e.g., right after pushing a program to the board). */
     fun cacheProgram(program: Program, crc16: Int) {
@@ -544,6 +557,7 @@ class BleTreadmillEngine(
 
         synchronized(stateLock) {
             lastFrame = frame
+            lastFrameAtMs = clockMs()
             treadChanged = lastTreadOk != frame.treadOk
             lastTreadOk = frame.treadOk
 
@@ -692,12 +706,14 @@ class BleTreadmillEngine(
             isManual = lr.isManual,
             transport = transportLabel,
         )
-        localStore.recordCompletedRun(
-            run = runRecord,
-            program = prog,
-            lastInterval = lr.curIv,
-            lastElapsedSec = elapsedS.toDouble(),
-        )
+        if (!keepRunsOutOfHistory) {
+            localStore.recordCompletedRun(
+                run = runRecord,
+                program = prog,
+                lastInterval = lr.curIv,
+                lastElapsedSec = elapsedS.toDouble(),
+            )
+        }
         val ack = TreddyBleProtocol.encodeAckRun(nextSeq(), lr.runSeq)
         port.write(
             charId = TreddyBleProtocol.CHAR_ID_CMD_CONTROL,
@@ -728,6 +744,7 @@ class BleTreadmillEngine(
         heartbeatJob = scope.launch {
             val watch = KeepAliveWatch()
             while (isActive && port.connected.value) {
+                if (holdKeepAlivesForTest) { delay(heartbeatIntervalMs); continue }
                 val sentAt = clockMs()
                 var error: String? = null
                 try {
@@ -747,7 +764,9 @@ class BleTreadmillEngine(
                 }
                 // Never let the record of a keep-alive stop the keep-alives.
                 runCatching {
-                    for (ev in watch.onWrite(sentAt, clockMs(), error)) {
+                    val doneAt = clockMs()
+                    _keepAlives.tryEmit(KeepAliveSample(sentAt, doneAt, transportLabel, error))
+                    for (ev in watch.onWrite(sentAt, doneAt, error)) {
                         flightRecorder?.recordBle(ev.name, ev.details + ("tr" to transportLabel))
                     }
                 }

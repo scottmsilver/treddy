@@ -354,6 +354,7 @@ class TreadmillViewModel(
             },
             onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
             onStopTripped = { tripStopAndCancelDebounces() },
+            onOwnerStop = { stopFence.noteOwnerStop() },
             isProgramRunningUnpaused = { val p = _program.value; p.running && !p.paused },
             isProgramPausedAtRest = {
                 val p = _program.value
@@ -479,7 +480,7 @@ class TreadmillViewModel(
     }
 
     private fun tripStopAndCancelDebounces() {
-        stopGeneration.incrementAndGet()
+        stopFence.trip()
         debouncedSetSpeed.cancel()
         debouncedSetIncline.cancel()
     }
@@ -995,6 +996,7 @@ class TreadmillViewModel(
         flightRecorder?.recordUi("set_speed", mapOf("mph" to clamped / 10.0))
         dirtySpeed = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuSpeed = clamped) }
+        if (clamped == 0) stopFence.noteOwnerStop()
         val gen = stopFence.current()
         debouncedSetSpeed.invoke(mph to gen)
     }
@@ -1015,6 +1017,7 @@ class TreadmillViewModel(
         flightRecorder?.recordUi("adjust_speed", mapOf("delta" to deltaTenths, "target_mph" to newSpeed / 10.0))
         dirtySpeed = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuSpeed = newSpeed) }
+        if (newSpeed == 0) stopFence.noteOwnerStop()
         val gen = stopFence.current()
         debouncedSetSpeed.invoke((newSpeed / 10.0) to gen)
     }
@@ -1172,6 +1175,8 @@ class TreadmillViewModel(
     }
 
     fun setMode(mode: String) {
+        // Handing back to the console stops the program: the person's stop, even if debounced below.
+        if (mode != "emulate") stopFence.noteOwnerStop()
         viewModelScope.launch {
             modeGuard.tryExecuteSuspend {
                 if (mode == "emulate") {

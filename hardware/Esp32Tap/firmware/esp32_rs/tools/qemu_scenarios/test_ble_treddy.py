@@ -433,3 +433,73 @@ def test_treddy_disconnect_deadman_and_ftms_readonly_arbitration(qemu):
     assert any(
         ":dm:" in entry for entry in log_after["flight"]
     ), f"missing deadman entry in flight ring: {log_after['flight']!r}"
+
+
+def heartbeat_until(s, conn: int, predicate, timeout: float, seq: int = 100) -> dict:
+    """Send a Treddy HEARTBEAT about once a second (as the tablet does) until
+    the decoded STATE_NOTIFY frame satisfies `predicate`. Returns that frame."""
+    deadline = time.monotonic() + timeout
+    st = None
+    while time.monotonic() < deadline:
+        assert gatt_write(s, conn, CHAR_CMD_CONTROL, bytes([seq & 0xFF, OP_HEARTBEAT])) == 0
+        seq += 1
+        _, raw = gatt_read(s, conn, CHAR_STATE_NOTIFY)
+        st = decode_state(raw)
+        if predicate(st):
+            return st
+        time.sleep(0.8)
+    raise AssertionError(f"heartbeat_until timed out; last frame={st!r}")
+
+
+def _start_two_interval_treddy_program(s, conn: int) -> None:
+    stage_and_start_program(
+        s, conn, b"Two Step", [(4, 30, 4, b"Warm"), (120, 50, 6, b"Push")]
+    )
+    wait_state(s, lambda q: q["mode"] == "EMULATING" and q["speed"] == 30, timeout=15)
+    # The board's own interval timer moves the program to its second interval.
+    heartbeat_until(
+        s, conn, lambda st: st["cur_iv"] == 1 and st["emu_speed_tenths"] == 50, timeout=60
+    )
+
+
+def test_treddy_heartbeats_keep_a_program_alive_past_an_interval_change(qemu):
+    """precor-9_3x-o1u7: the interval change must not hand the program's lease
+    to the app's /ws. Before the fix the board recorded the executor's own
+    interval command as an APP command, so the Treddy peer's heartbeats stopped
+    renewing it and the 4 s deadman safety-paused the belt."""
+    s = armed(qemu)
+    conn = 1
+    _start_two_interval_treddy_program(s, conn)
+
+    # Well past the 4 s deadman, with the peer heartbeating the whole time.
+    stop_at = time.monotonic() + 8.0
+    st = None
+    seq = 150
+    while time.monotonic() < stop_at:
+        assert gatt_write(s, conn, CHAR_CMD_CONTROL, bytes([seq & 0xFF, OP_HEARTBEAT])) == 0
+        seq += 1
+        _, raw = gatt_read(s, conn, CHAR_STATE_NOTIFY)
+        st = decode_state(raw)
+        assert st["flags"] & FLAG_RUNNING, f"program stopped after the interval change: {st!r}"
+        assert not (st["flags"] & FLAG_PAUSED), f"belt safety-paused after the interval change: {st!r}"
+        assert st["emu_speed_tenths"] == 50, st
+        time.sleep(0.8)
+    log = read_log_json(s, conn, req_id=40)
+    assert log["safety"]["deadman_expiries"] == 0, log["safety"]
+
+
+def test_treddy_disconnect_after_an_interval_change_stops_the_belt_at_once(qemu):
+    """precor-9_3x-o1u7: after the interval change the program still answers to
+    the Treddy link, so dropping that link stops the belt immediately
+    (`treddy_link_lost`) instead of waiting out the 4 s deadman."""
+    s = armed(qemu)
+    conn = 1
+    _start_two_interval_treddy_program(s, conn)
+
+    s.cmd_ok(f"QT ble_gatt_disc {conn}")
+    # The link loss itself ends the run, not a deadman that ran out later.
+    s.wait_log(r"Treddy BLE peer \(handle 1\) gone; expiring app deadman", timeout=10)
+    wait_state(s, lambda q: q["speed"] == 0, timeout=10)
+    assert not any("app deadman expired" in line for line in s.lines()), (
+        "the belt stopped on the deadman, not on the Treddy link loss"
+    )

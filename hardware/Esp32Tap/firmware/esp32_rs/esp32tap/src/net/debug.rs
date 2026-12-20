@@ -120,7 +120,6 @@ fn enter_emulate(req: *mut sys::httpd_req_t) -> sys::esp_err_t {
                 // already past Proxy is left exactly as it is.
                 SafeMode::Proxy => control::command(
                     &mut g,
-                    control::Surface::Http,
                     SpeedTenths::ZERO,
                     InclineHalfPct::ZERO,
                     now,

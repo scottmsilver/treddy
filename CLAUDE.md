@@ -325,6 +325,14 @@ Other unit-tested modules not named above: `test_db.py` (SQLite persistence),
 (`test_voice_commands.py` + `voice_test_cases.py` + `generate_voice_audio.py`) needs a live
 Gemini API key and is nondeterministic — exclude it with `-m "not hardware and not voice"`.
 
+**On-tablet link stress test (debug builds only).** Debug Console → TORTURE, or
+`adb shell am start --activity-single-top -n com.precor.treadmill/.MainActivity -a com.precor.treadmill.TORTURE --es suite quick`
+(`quick` never moves the belt; `belt`, `soak` [`--ei soak_min N`] and `walkaway` move an EMPTY belt at
+≤2.0 mph and wait for an on-screen "Belt is clear" tap). It drives the app's real link code against the
+board on direct BLE and the bridge, then restores the owner's link mode. Reports:
+`adb shell run-as com.precor.treadmill ls files/torture`. Design:
+`docs/superpowers/specs/2026-12-19-tablet-torture-test-design.md`.
+
 Note: `make test` automatically stops the `treadmill-io` service before running (to free the socket) and restarts it after, even if tests fail.
 
 ## API Reference

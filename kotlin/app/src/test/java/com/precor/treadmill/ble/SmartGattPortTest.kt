@@ -30,6 +30,8 @@ class SmartGattPortTest {
         override val notifications: SharedFlow<GattNotification> = frames
         override fun connect() { if (reachable) _connected.value = true }
         override fun disconnect() { _connected.value = false }
+        @Volatile var drops = 0
+        override fun dropLinkForTest() { drops++; _connected.value = false }
         override suspend fun write(charId: Int, payload: ByteArray, writeType: GattWriteType, priority: GattPriority, coalesceKey: String?) {}
         override suspend fun read(charId: Int, priority: GattPriority): ByteArray = ByteArray(0)
 
@@ -265,5 +267,48 @@ class SmartGattPortTest {
         inRange.set(true)
         delay(300L)
         assertFalse("left a moving belt's link before its keep-alives lapsed", direct.connected.value)
+    }
+
+    @Test
+    fun aTestLinkDropGoesToTheLinkInUse() = runBlocking {
+        val direct = Port("ble_direct", reachable = true)
+        val bridge = Port("ble_bridge", reachable = true)
+        val port = smart(direct, bridge) { -60 }
+        port.connect()
+        assertNotNull(port.awaitTransport("ble_direct"))
+        port.dropLinkForTest()
+        assertEquals(1, direct.drops)
+        assertEquals(0, bridge.drops)
+    }
+
+    @Test
+    fun aTestCanStartAutoOnTheBridgeEvenWithTheBoardInRange() = runBlocking {
+        val direct = Port("ble_direct", reachable = true)
+        val bridge = Port("ble_bridge", reachable = true)
+        val port = smart(direct, bridge) { -60 }
+        port.startAutoOnBridgeForTest = true
+        port.connect()
+        assertNotNull(port.awaitTransport("ble_bridge"))
+        assertFalse(direct.connected.value)
+    }
+
+    @Test
+    fun aTestCanShortenAutosTiming() = runBlocking {
+        val direct = Port("ble_direct", reachable = true)
+        val bridge = Port("ble_bridge", reachable = true)
+        val inRange = java.util.concurrent.atomic.AtomicBoolean(false)
+        val port = SmartGattPort(
+            directPort = direct, bridgePort = bridge,
+            transportMode = { SmartGattPort.MODE_BLE_AUTO },
+            probeDirect = { if (inRange.get()) -60 else null },
+            flightRecorder = recorder, scope = scope,
+            timing = fast.copy(recheckMs = 60_000L),
+        )
+        port.autoTimingOverride = fast.copy(recheckMs = 100L)
+        port.connect()
+        assertNotNull(port.awaitTransport("ble_bridge"))
+        bridge.sendState(running = false, speedTenths = 0)
+        inRange.set(true)
+        assertNotNull("override not used", port.awaitTransport("ble_direct", ms = 2_000L))
     }
 }

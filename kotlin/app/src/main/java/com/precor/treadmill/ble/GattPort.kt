@@ -75,6 +75,9 @@ interface GattPort {
     fun connect()
     fun disconnect()
 
+    /** Debug builds' torture test only: lose the link the way a real fault does, without a clean close. */
+    fun dropLinkForTest() {}
+
     suspend fun write(
         charId: Int,
         payload: ByteArray,

@@ -71,7 +71,7 @@ pub fn apply_plan(
 ) -> Result<usize, control::Reject> {
     let mut accepted = 0usize;
     for (speed, incline) in plan.commands() {
-        control::command(g, Surface::Executor, *speed, *incline, now)?;
+        control::command_executor(g, *speed, *incline, now)?;
         accepted += 1;
     }
     if release_belt {

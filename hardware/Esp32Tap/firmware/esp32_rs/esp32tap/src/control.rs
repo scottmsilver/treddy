@@ -403,23 +403,43 @@ fn hold_lease(
     Ok(id)
 }
 
-/// Command speed and incline as `surface`, through the full safety path.
+/// The APP's manual command (an HTTP request or the coach), through the full
+/// safety path, on the shared manual lease (`Surface::Http`). An open `/ws`
+/// may keep that lease alive; a BLE peer uses [`command_treddy`] or
+/// [`command_ble`] instead, and a running program uses [`command_executor`].
 ///
 /// Returns `Ok(())` only when the controller ACCEPTED the motion. The caller
 /// never pre-validates: deciding whether a motion is safe is the controller's
 /// job, and a caller that helpfully checked first would be a second opinion.
-///
-/// An HTTP-surface command through here is the APP's (an HTTP request or the
-/// coach), so an open `/ws` may keep its lease alive; a BLE Control Point uses
-/// [`command_ble`] instead.
 pub fn command(
     g: &mut Guarded,
-    surface: Surface,
     speed: SpeedTenths,
     incline: InclineHalfPct,
     now: Micros,
 ) -> Result<(), Reject> {
-    command_via(g, surface, Via::App, speed, incline, now)
+    command_via(g, Surface::Http, Via::App, speed, incline, now)
+}
+
+/// A running program's own motion (an interval boundary, Skip, Prev, Pause,
+/// or an override routed into the program) on the executor's lease.
+///
+/// Keeps the transport that owns the run NOW, and only that transport's
+/// keep-alives renew it. `via` is set by Start/Resume
+/// ([`command_program_entry`] / [`command_program_entry_treddy`]) and moved
+/// only by a peer's own accepted override ([`command_program_motion_treddy`]);
+/// the program's own steps never move it. Recording them as app commands
+/// moved a Treddy-started run onto `/ws` at its first interval change, so the
+/// tablet's heartbeats stopped counting and the 4 s deadman safety-paused the
+/// belt (precor-9_3x-o1u7). This never mints: a lost executor lease is
+/// refused by `hold_lease` (`ExecutorInhibited`).
+pub fn command_executor(
+    g: &mut Guarded,
+    speed: SpeedTenths,
+    incline: InclineHalfPct,
+    now: Micros,
+) -> Result<(), Reject> {
+    let via = owner(g, Surface::Executor).via;
+    command_via(g, Surface::Executor, via, speed, incline, now)
 }
 
 /// [`command`] for a Treddy GATT peer identified by `conn_handle`.
@@ -657,7 +677,7 @@ pub fn command_program_motion(
     now: Micros,
     renew: bool,
 ) -> Result<(), Reject> {
-    command_via(g, Surface::Executor, owner(g, Surface::Executor).via, speed, incline, now)?;
+    command_executor(g, speed, incline, now)?;
     let o = owner_mut(g, Surface::Executor);
     if renew && o.deadman_until.is_some() {
         o.deadman_until = Some(now + MANUAL_LEASE_US);

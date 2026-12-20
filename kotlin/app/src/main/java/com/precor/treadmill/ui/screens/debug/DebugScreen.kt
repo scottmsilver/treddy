@@ -30,19 +30,25 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.androidx.compose.koinViewModel
 
-private enum class DebugTab { STREAM, LOG, SAFETY }
+private enum class DebugTab { STREAM, LOG, SAFETY, TORTURE }
 
 @Composable
 fun DebugScreen(
     viewModel: TreadmillViewModel = koinViewModel(),
     api: TreadmillApi = koinInject(),
     safetyRunner: BleSafetyDiagnosticRunner = koinInject(),
+    tortureRunner: com.precor.treadmill.torture.TortureRunner = koinInject(),
 ) {
     val colors = LocalPrecorColors.current
     val status by viewModel.status.collectAsState()
     val kvLog by viewModel.kvLog.collectAsState()
 
     var tab by remember { mutableStateOf(DebugTab.STREAM) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val debuggable = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    val tabs = DebugTab.entries.filter { it != DebugTab.TORTURE || debuggable }
+    val tortureState by tortureRunner.state.collectAsState()
+    val safetyState by safetyRunner.uiState.collectAsState()
 
     Column(
         modifier = Modifier
@@ -59,7 +65,7 @@ fun DebugScreen(
                 .fillMaxWidth()
                 .height(44.dp),
         ) {
-            DebugTab.entries.forEach { t ->
+            tabs.forEach { t ->
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -97,7 +103,8 @@ fun DebugScreen(
         when (tab) {
             DebugTab.STREAM -> KVStream(kvLog = kvLog)
             DebugTab.LOG -> LogViewer(api = api)
-            DebugTab.SAFETY -> SafetyCheckPanel(safetyRunner = safetyRunner)
+            DebugTab.SAFETY -> SafetyCheckPanel(safetyRunner = safetyRunner, tortureBusy = tortureState.running)
+            DebugTab.TORTURE -> TorturePanel(runner = tortureRunner, safetyBusy = safetyState.status == SafetySuiteStatus.RUNNING)
         }
     }
 }
@@ -304,7 +311,7 @@ private fun LogViewer(api: TreadmillApi) {
 }
 
 @Composable
-private fun SafetyCheckPanel(safetyRunner: BleSafetyDiagnosticRunner) {
+private fun SafetyCheckPanel(safetyRunner: BleSafetyDiagnosticRunner, tortureBusy: Boolean) {
     val colors = LocalPrecorColors.current
     val scope = rememberCoroutineScope()
     val uiState by safetyRunner.uiState.collectAsState()
@@ -384,7 +391,7 @@ private fun SafetyCheckPanel(safetyRunner: BleSafetyDiagnosticRunner) {
         ) {
             Button(
                 onClick = { scope.launch { safetyRunner.runNoBeltSuite() } },
-                enabled = !isRunning,
+                enabled = !isRunning && !tortureBusy,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.teal,
                     contentColor = colors.bg,
@@ -398,7 +405,7 @@ private fun SafetyCheckPanel(safetyRunner: BleSafetyDiagnosticRunner) {
             }
             Button(
                 onClick = { showBeltConfirmDialog = true },
-                enabled = !isRunning,
+                enabled = !isRunning && !tortureBusy,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.elevated,
                     contentColor = colors.text,

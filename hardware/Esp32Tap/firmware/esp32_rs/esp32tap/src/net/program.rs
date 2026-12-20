@@ -427,7 +427,7 @@ pub(crate) fn route_motion_in(
         None => {
             let sp = g.controller.speed_tenths();
             let inc = incline.unwrap_or_else(|| g.controller.incline_half_percent());
-            control::command(g, control::Surface::Http, sp, inc, now)
+            control::command(g, sp, inc, now)
                 .map_err(MotionReject::Control)
         }
     }

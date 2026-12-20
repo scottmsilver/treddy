@@ -119,6 +119,12 @@ class SmartGattPort(
     private var relayConnJob: Job? = null
     private var relayNotifyJob: Job? = null
 
+    /** Torture test only: Auto timing to use in place of [timing] while set. */
+    @Volatile var autoTimingOverride: AutoTiming? = null
+    /** Torture test only: Auto's first choice is the bridge, even with the board in range. */
+    @Volatile var startAutoOnBridgeForTest: Boolean = false
+    private val t: AutoTiming get() = autoTimingOverride ?: timing
+
     @Volatile private var lastState: TreddyBleProtocol.StateNotifyFrame? = null
     @Volatile private var lastStateAtMs = 0L
     @Volatile private var lastCommandAtMs: Long? = null
@@ -160,10 +166,11 @@ class SmartGattPort(
     private suspend fun runAuto(gen: Long) {
         var current = selectAutoPort(gen) ?: return
         if (activatePort(current, gen) == Activation.SUPERSEDED) return
-        var recheckMs = timing.recheckMs
+        // Which interval applies, not its value: a test may change the timing while this runs.
+        var afterFail = false
         while (true) {
             if (current === directPort) {
-                awaitDirectDown(timing.directFallbackMs)
+                awaitDirectDown(t.directFallbackMs)
                 // Direct may have come back since the wait ended, and been given a command.
                 when (activatePort(bridgePort, gen) { !directPort.connected.value }) {
                     Activation.SUPERSEDED -> return
@@ -171,10 +178,10 @@ class SmartGattPort(
                     Activation.DONE -> {}
                 }
                 current = bridgePort
-                flightRecorder?.recordBle("smart_fallback", mapOf("from" to "ble_direct", "after_ms" to timing.directFallbackMs))
-                recheckMs = timing.recheckAfterFailMs
+                flightRecorder?.recordBle("smart_fallback", mapOf("from" to "ble_direct", "after_ms" to t.directFallbackMs))
+                afterFail = true
             } else {
-                delay(recheckMs)
+                delay(if (afterFail) t.recheckAfterFailMs else t.recheckMs)
                 if (!safeToSwitch()) continue
                 val rssi = probeDirect.probe(AUTO_DIRECT_PROBE_MS)
                 if (!usable(rssi)) continue
@@ -187,7 +194,7 @@ class SmartGattPort(
                 }
                 current = directPort
                 flightRecorder?.recordBle("smart_switch", mapOf("to" to "ble_direct", "rssi" to rssi))
-                recheckMs = timing.recheckMs
+                afterFail = false
             }
         }
     }
@@ -200,7 +207,7 @@ class SmartGattPort(
         }
     }
 
-    private fun usable(rssi: Int?): Boolean = rssi != null && rssi >= timing.minDirectRssi
+    private fun usable(rssi: Int?): Boolean = rssi != null && rssi >= t.minDirectRssi
 
     /**
      * Dropping the bridge is safe only when there is nothing to interrupt: the app has sent no
@@ -211,20 +218,24 @@ class SmartGattPort(
      */
     private fun safeToSwitch(): Boolean {
         val now = clockMs()
-        lastCommandAtMs?.let { if (now - it < timing.quietAfterCommandMs) return false }
+        lastCommandAtMs?.let { if (now - it < t.quietAfterCommandMs) return false }
         val f = lastState
         if (!bridgePort.connected.value) {
             // Reports can stall while keep-alives still renew the lease: only the keep-alives count.
             val keepAlive = lastBridgeKeepAliveAtMs ?: return true
-            return now - keepAlive > timing.keepAliveLapseMs
+            return now - keepAlive > t.keepAliveLapseMs
         }
-        if (f == null || now - lastStateAtMs > timing.stateFreshMs) return false
+        if (f == null || now - lastStateAtMs > t.stateFreshMs) return false
         return idle(f)
     }
 
     // The board reports -1 for a speed it has not seen.
     private fun idle(f: TreddyBleProtocol.StateNotifyFrame): Boolean =
         f.flags and TreddyBleProtocol.FLAG_RUNNING == 0 && f.emuSpeedTenths <= 0 && f.busSpeedTenths <= 0
+
+    override fun dropLinkForTest() {
+        activePortRef.get()?.dropLinkForTest()
+    }
 
     override fun disconnect() {
         synchronized(lock) {
@@ -278,7 +289,7 @@ class SmartGattPort(
             _activeTransport.value = TRANSPORT_PROBING
         }
         val rssi = probeDirect.probe(AUTO_DIRECT_PROBE_MS)
-        val chosen = if (usable(rssi)) directPort else bridgePort
+        val chosen = if (usable(rssi) && !startAutoOnBridgeForTest) directPort else bridgePort
         flightRecorder?.recordBle("smart_select", mapOf("chosen" to chosen.transportLabel, "rssi" to rssi))
         return chosen
     }

@@ -170,6 +170,24 @@ val appModule = module {
 
     single { BleSafetyDiagnosticRunner(engine = get(), port = get(), flightRecorder = get()) }
 
+    // Debug builds' torture test (Debug Console → TORTURE, or adb). Inert until started.
+    single {
+        val ctx = androidContext()
+        val info = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0) }.getOrNull()
+        val build = "${info?.versionName ?: "?"} installed ${info?.let { java.time.Instant.ofEpochMilli(it.lastUpdateTime) } ?: "?"}"
+        val link = com.precor.treadmill.torture.EngineTortureLink(engine = get(), smart = get<GattPort>() as SmartGattPort, prefs = get(), stopFence = get())
+        val writer = com.precor.treadmill.torture.ReportWriter(ctx.filesDir)
+        com.precor.treadmill.torture.TortureRunner(
+            link = link,
+            belt = com.precor.treadmill.torture.BeltGuard(link),
+            modes = com.precor.treadmill.torture.ModeRestore(com.precor.treadmill.torture.PrefsModeStore(get())),
+            safety = com.precor.treadmill.torture.DiagnosticSafetySuites(get()),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            build = build,
+            writeReport = writer::write,
+        )
+    }
+
     single { BleTreadmillApi(engine = get(), store = get(), timelineState = get()) }
 
     single<TreadmillApi> {

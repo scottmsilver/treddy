@@ -11,6 +11,8 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
+import com.precor.treadmill.ble.ScanBudget
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
@@ -110,6 +112,7 @@ class BleTreadmillDiscovery(context: Context) {
         synchronized(scanLock) {
             if (activeCallback != null) return
             try {
+                ScanBudget.app.note(SystemClock.elapsedRealtime())
                 scanner.startScan(buildFilters(), buildSettings(), callback)
                 activeScanner = scanner
                 activeCallback = callback
@@ -172,6 +175,7 @@ class BleTreadmillDiscovery(context: Context) {
         try {
             started = withContext(NonCancellable + Dispatchers.IO) {
                 try {
+                    ScanBudget.app.note(SystemClock.elapsedRealtime())
                     scanner.startScan(buildFilters(), buildSettings(), callback)
                     true
                 } catch (_: SecurityException) {

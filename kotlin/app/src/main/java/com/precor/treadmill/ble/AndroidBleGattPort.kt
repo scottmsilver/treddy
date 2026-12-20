@@ -17,6 +17,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -65,6 +66,8 @@ class AndroidBleGattPort(
         private const val TAG = "AndroidBleGatt"
         private const val DISCONNECT_AWAIT_MS = 500L
         private const val SCAN_TIMEOUT_MS = 3_000L
+        /** A reconnect waits for a scan slot rather than run a scan Android would ignore. */
+        private const val RECONNECT_SCAN_MAX_WAIT_MS = 31_000L
         private const val SETUP_STEP_TIMEOUT_MS = 2_000L
         private val RECONNECT_BACKOFF_MS = longArrayOf(250L, 500L, 1_000L, 2_000L)
     }
@@ -80,6 +83,9 @@ class AndroidBleGattPort(
     private val shouldConnect = AtomicBoolean(false)
     private var connectLoopJob: Job? = null
     private val gattRef = AtomicReference<BluetoothGatt?>(null)
+    private val scanBudget = ScanBudget.app
+    /** The board last connected to: reconnects go straight to it, with no scan. */
+    @Volatile private var knownDevice: BluetoothDevice? = null
     private val charsById = mutableMapOf<Int, BluetoothGattCharacteristic>()
 
     // Pending single-flight GATT callbacks
@@ -212,10 +218,29 @@ class AndroidBleGattPort(
     /** Signal strength (dBm) of the board if it is heard within [timeoutMs], else null. */
     suspend fun scanForTreddyRssi(timeoutMs: Long): Int? = scanForTreddy(timeoutMs)?.second
 
+    /**
+     * Scans for up to [timeoutMs] once Android will allow a scan. Waits up to [maxWaitMs] for
+     * that (by default the scan's own time); gives up at once, with no scan, if it is further off.
+     */
     @SuppressLint("MissingPermission")
-    private suspend fun scanForTreddy(timeoutMs: Long): Pair<BluetoothDevice, Int>? {
+    private suspend fun scanForTreddy(timeoutMs: Long, maxWaitMs: Long = timeoutMs): Pair<BluetoothDevice, Int>? {
         val adapter = bluetoothAdapter() ?: return null
         if (!adapter.isEnabled || !hasConnectPermission() || !hasScanPermission()) return null
+        val now = SystemClock.elapsedRealtime()
+        val wait = scanBudget.reserve(now, maxWaitMs)
+        if (wait == null) {
+            flightRecorder?.recordBle("scan_deferred", mapOf("max_wait_ms" to maxWaitMs))
+            return null
+        }
+        if (wait > 0) {
+            flightRecorder?.recordBle("scan_wait", mapOf("ms" to wait))
+            try {
+                delay(wait)
+            } catch (e: CancellationException) {
+                scanBudget.release(now + wait)
+                throw e
+            }
+        }
         val scanner = adapter.bluetoothLeScanner ?: return null
 
         // Stop any competing discovery scan first
@@ -284,6 +309,12 @@ class AndroidBleGattPort(
         }
     }
 
+    @SuppressLint("MissingPermission")
+    override fun dropLinkForTest() {
+        // The link drops; the stack reports it as any loss, and the connect loop takes it from there.
+        runCatching { gattRef.get()?.disconnect() }
+    }
+
     override fun disconnect() {
         shouldConnect.set(false)
         connectLoopJob?.cancel()
@@ -313,7 +344,23 @@ class AndroidBleGattPort(
             flightRecorder?.recordBle("bt_not_ready")
             return false
         }
-        val device = scanForTreddyDevice(SCAN_TIMEOUT_MS) ?: return false
+        val known = knownDevice
+        val device = known
+            ?: scanForTreddy(SCAN_TIMEOUT_MS, maxWaitMs = RECONNECT_SCAN_MAX_WAIT_MS)?.first
+            ?: return false
+        val ok = connectTo(device)
+        if (ok) {
+            knownDevice = device
+        } else if (known != null) {
+            // Maybe out of range, maybe a different board now: the next attempt scans.
+            knownDevice = null
+            flightRecorder?.recordBle("known_device_failed", mapOf("addr" to known.address))
+        }
+        return ok
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun connectTo(device: BluetoothDevice): Boolean {
 
         // Ensure all active BLE scans are stopped before connectGatt (GATT 133 mitigation)
         bleDiscovery?.stop(clearResults = false)
@@ -456,9 +503,19 @@ class AndroidBleGattPort(
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun teardownGatt(reason: String, refreshCache: Boolean) {
+    /**
+     * Tears down the current connection, or, given [only], that one connection: if a newer one
+     * has replaced it, the newer one is left alone and only the old one is closed.
+     */
+    private suspend fun teardownGatt(reason: String, refreshCache: Boolean, only: BluetoothGatt? = null) {
+        if (only != null && !gattRef.compareAndSet(only, null)) {
+            retired += only
+            runCatching { only.close() }
+            return
+        }
         _connected.value = false
-        val gatt = gattRef.getAndSet(null) ?: return
+        val gatt = only ?: gattRef.getAndSet(null) ?: return
+        retired += gatt
         charsById.clear()
         actor.cancelAll(reason)
         if (refreshCache) {
@@ -488,8 +545,25 @@ class AndroidBleGattPort(
         return mgr?.adapter
     }
 
+    /** Connections already torn down: weakly held, so a closed one is forgotten once collected. */
+    private val retired: MutableSet<BluetoothGatt> = java.util.Collections.synchronizedSet(
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap<BluetoothGatt, Boolean>()),
+    )
+
+    /**
+     * A callback from a connection that is no longer the current one (it must not touch shared
+     * state), including one torn down before the next connection's gatt is published.
+     */
+    private fun isStale(gatt: BluetoothGatt): Boolean =
+        retired.contains(gatt) || gattRef.get().let { it != null && it !== gatt }
+
     private fun createGattCallback(): BluetoothGattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (isStale(gatt)) {
+                // A connection already torn down: it may only finish its own teardown's wait.
+                if (newState == BluetoothProfile.STATE_DISCONNECTED) pendingDisconnect.get()?.complete(Unit)
+                return
+            }
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 pendingConnect.get()?.complete(status)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -499,16 +573,18 @@ class AndroidBleGattPort(
                     flightRecorder?.recordBle("disconnected", mapOf("st" to status))
                     actor.cancelAll("ble_disconnected_status_$status")
                     val needRefresh = status == GattException.STATUS_GATT_ERROR_133
-                    scope.launch { teardownGatt("link_drop_$status", refreshCache = needRefresh) }
+                    scope.launch { teardownGatt("link_drop_$status", refreshCache = needRefresh, only = gatt) }
                 }
             }
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            if (isStale(gatt)) return
             pendingMtu.get()?.complete(mtu to status)
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (isStale(gatt)) return
             pendingServices.get()?.complete(status)
         }
 
@@ -517,6 +593,7 @@ class AndroidBleGattPort(
             characteristic: BluetoothGattCharacteristic,
             status: Int,
         ) {
+            if (isStale(gatt)) return
             pendingWrite.get()?.complete(status)
         }
 
@@ -526,6 +603,7 @@ class AndroidBleGattPort(
             value: ByteArray,
             status: Int,
         ) {
+            if (isStale(gatt)) return
             pendingRead.get()?.complete(status to value)
         }
 
@@ -535,6 +613,7 @@ class AndroidBleGattPort(
             characteristic: BluetoothGattCharacteristic,
             status: Int,
         ) {
+            if (isStale(gatt)) return
             @Suppress("DEPRECATION")
             val bytes = characteristic.value ?: ByteArray(0)
             pendingRead.get()?.complete(status to bytes)
@@ -563,12 +642,14 @@ class AndroidBleGattPort(
             descriptor: BluetoothGattDescriptor,
             status: Int,
         ) {
+            if (isStale(gatt)) return
             pendingDescriptorWrite.get()?.complete(status)
         }
 
         override fun onServiceChanged(gatt: BluetoothGatt) {
+            if (isStale(gatt)) return
             flightRecorder?.recordBle("service_changed_cb")
-            scope.launch { teardownGatt("service_changed", refreshCache = true) }
+            scope.launch { teardownGatt("service_changed", refreshCache = true, only = gatt) }
         }
     }
 
@@ -577,9 +658,10 @@ class AndroidBleGattPort(
         characteristic: BluetoothGattCharacteristic,
         value: ByteArray,
     ) {
+        if (isStale(gatt)) return // an old connection's reports must not look like the current link's
         if (characteristic.uuid == TreddyBleProtocol.SERVICE_CHANGED_UUID) {
             flightRecorder?.recordBle("service_changed_indication")
-            scope.launch { teardownGatt("service_changed_0x2a05", refreshCache = true) }
+            scope.launch { teardownGatt("service_changed_0x2a05", refreshCache = true, only = gatt) }
             return
         }
         val charId = TreddyBleProtocol.charIdForUuid(characteristic.uuid) ?: return

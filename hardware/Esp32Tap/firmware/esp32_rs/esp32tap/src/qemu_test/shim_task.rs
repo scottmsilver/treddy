@@ -900,7 +900,7 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
 
     let setup_ok = match args {
         "entry_http" => {
-            control::command(&mut g, Surface::Http, three, InclineHalfPct::ZERO, now).is_ok()
+            control::command(&mut g, three, InclineHalfPct::ZERO, now).is_ok()
                 && g.controller.mode() == SafeMode::EntryWaitGap
         }
         "entry_program" => {
@@ -928,7 +928,7 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
             g.apply_outputs();
             // The queued `POST /api/speed 3.0`, through the real path.
             mid_exit_refused = exiting
-                && control::command(&mut g, Surface::Http, three, InclineHalfPct::ZERO, now)
+                && control::command(&mut g, three, InclineHalfPct::ZERO, now)
                     == Err(control::Reject::ExitInProgress);
             mid_exit_entry_refused = exiting
                 && control::command_program_entry(

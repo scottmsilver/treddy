@@ -18,9 +18,7 @@ STATE_NOTIFY field, or the controller's own monotonic clock (`t_us`).
 
 from __future__ import annotations
 
-import re
 import sys
-import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -28,6 +26,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 from conftest import *  # noqa: F401,F403,E402
 import synth  # noqa: E402
+import blec  # noqa: E402
 from blec import (  # noqa: E402
     ATT_ERR_BAD_FORMAT,
     ATT_ERR_INHIBITED,
@@ -63,7 +62,11 @@ from blec import (  # noqa: E402
     gatt_write,
     heartbeat_until,
     interval_op,
+    next_audit,
+    prog_epoch,
     quick_start,
+    race_report,
+    raced_at,
     read_last_run,
     read_prog,
     set_incline,
@@ -96,7 +99,7 @@ def start_program(s, intervals=PROGRAM, name=PROGRAM_NAME) -> None:
 
 
 def beat(s) -> None:
-    assert control_write(s, CONN, OP_HEARTBEAT) == 0
+    blec.beat(s, CONN)
 
 
 def st(s) -> dict:
@@ -108,31 +111,11 @@ def prog(s, req_id: int = 50) -> dict:
 
 
 def wire_wait(s, needle: bytes, timeout: float = 60.0, offset: int = 0) -> None:
-    """Wait for `needle` on the motor wire, heartbeating the Treddy peer's
-    lease while it does (the tablet does, once a second)."""
-    deadline = time.monotonic() + timeout
-    while True:
-        beat(s)
-        try:
-            s.wait_tx_contains(needle, timeout=0.7, offset=offset)
-            return
-        except AssertionError as e:
-            if not str(e).startswith("UART1 TX never contained") or time.monotonic() > deadline:
-                raise
+    blec.wire_wait(s, CONN, needle, timeout, offset)
 
 
 def hold_guest(s, delta_s: float, timeout: float = 90.0) -> None:
-    """Let the GUEST's own monotonic clock (QTSTATE `t_us`) advance `delta_s`,
-    heartbeating throughout. Never wall time."""
-    start = s.state()["t_us"]
-    deadline = time.monotonic() + timeout
-    while s.state()["t_us"] - start < delta_s * 1_000_000:
-        assert time.monotonic() < deadline, f"guest clock stalled from {start}"
-        beat(s)
-        time.sleep(0.4)
-    # A final renewal: the caller's next (possibly blocking) shim command must
-    # not start with the deadman already most of the way spent.
-    beat(s)
+    blec.hold_guest(s, CONN, delta_s, timeout)
 
 
 def wait_frame(s, predicate, what: str, timeout: float = 90.0) -> dict:
@@ -140,11 +123,6 @@ def wait_frame(s, predicate, what: str, timeout: float = 90.0) -> dict:
         return heartbeat_until(s, CONN, predicate, timeout=timeout)
     except AssertionError as e:
         raise AssertionError(f"never observed {what}: {e}") from None
-
-
-def next_audit(s) -> int:
-    events = s.audit_events()
-    return events[-1][0] + 1 if events else 0
 
 
 def test_a_ble_program_is_stored_and_echoed(qemu):
@@ -937,46 +915,8 @@ def test_a_completed_ble_program_latches_its_run(qemu):
     s.stop_pacer()
 
 
-def race_report(out: str) -> tuple[int, int | None]:
-    """`QTOK treddy_race ... raced=N prog_at=T` -> (N, T or None)."""
-    n = int(re.search(r"raced=(\d+)", out).group(1))
-    at = int(re.search(r"prog_at=(-?\d+)", out).group(1))
-    return n, (None if at == -1 else at)
-
-
-def raced_at(s, op, target: str = "1"):
-    """Run `op()` with the event-synchronized race window armed (`target` "1":
-    the shim's own Treddy/FTMS writes; "exec": the interval executor's tick).
-    Each armed path stops right BEFORE it takes `guarded` (after `program`, when
-    it holds one) until the serial engine has stamped a complete console frame
-    newer than the latest clock reading it holds. A decision time sampled before
-    `guarded` would then be OLDER than that frame (negative age). Asserts the
-    interleaving really happened, so a pass cannot be a window that never
-    opened. Returns (op's result, the program-lock reading of the last window
-    that held the program lock, or None)."""
-    s.cmd_ok(f"QT treddy_race {target}")
-    try:
-        result = op()
-    finally:
-        out = s.cmd_ok("QT treddy_race 0")
-    n, prog_at = race_report(out)
-    assert n >= 1, f"no console frame landed inside the race window: {out!r}"
-    return result, prog_at
-
-
 def raced(s, op):
     return raced_at(s, op)[0]
-
-
-def prog_epoch(s) -> int:
-    """The guest instant (us) the running program's clock read zero
-    (`loop_start` plus accumulated pause), from `QT prog_epoch`."""
-    n0 = s.line_count()
-    s.cmd("QT prog_epoch")
-    line = s.wait_log(r"QT(?:OK|ERR) prog_epoch", timeout=15, since_line=n0)
-    m = re.search(r"epoch=(-?\d+)", line)
-    assert m, f"no running, unpaused program to read the clock of: {line!r}"
-    return int(m.group(1))
 
 
 def no_stale_console(s, since: int, label: str) -> None:

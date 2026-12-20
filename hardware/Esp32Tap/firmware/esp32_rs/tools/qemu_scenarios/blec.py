@@ -63,6 +63,14 @@ ATT_ERR_INHIBITED = 0x82  # 130
 ATT_ERR_REFUSED = 0x83  # 131
 ATT_ERR_CONSOLE_HAS_BELT = 0x87  # 135
 ATT_ERR_NO_PAUSED_PROG = 0x8A  # 138
+ATT_ERR_FAULT_LATCHED = 0x8B  # 139: ResetFault refused, the latch stays
+
+# STATE_NOTIFY `mode` byte. A latched fault reads MODE_FAULT whatever the
+# controller mode (QTSTATE still says PROXY).
+MODE_PROXY = 0
+MODE_EMULATE = 1
+MODE_EXITING = 2
+MODE_FAULT = 3
 
 PROG_COMMIT_LOAD_ONLY = 0
 PROG_COMMIT_LOAD_AND_START = 1
@@ -102,10 +110,10 @@ _BLE_CP_RE = re.compile(r"QTOK ble_cp op=(\d+) result=(\d+)")
 _stop_seq = [200]
 
 
-def boot(qemu, net: bool = False):
+def boot(qemu, net: bool = False, console_tenths: int = 0):
     """A booted guest with the hardware preconditions for emulate entry met:
-    tread poles closed, k1 auto, console pacer running, and one complete
-    console frame seen.
+    tread poles closed, k1 auto, console pacer running (at `console_tenths`,
+    the console's own speed setpoint), and one complete console frame seen.
 
     `net` is kept until the Wi-Fi removal lands; with `net=False` there is no
     NIC and no HTTPS wait, so the only way in is BLE."""
@@ -121,9 +129,15 @@ def boot(qemu, net: bool = False):
         s.wait_log(r"Returned from app_main\(\)", timeout=180)
     s.cmd_ok("QT tread 1", timeout=180)
     s.cmd_ok("QT k1 auto")
-    s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
+    s.start_pacer(synth.console_cycle_bytes(console_tenths, 0), PACER_INTERVAL)
     s.wait_audit("complete_console_frame", timeout=30)
     return s
+
+
+def next_audit(s) -> int:
+    """The audit-ring index the next event will get."""
+    events = s.audit_events()
+    return events[-1][0] + 1 if events else 0
 
 
 def gatt_write(s, conn: int, char_id: int, payload: bytes) -> int:
@@ -294,6 +308,92 @@ def heartbeat_until(s, conn: int, predicate, timeout: float, seq: int = 100) -> 
             return st
         time.sleep(0.8)
     raise AssertionError(f"heartbeat_until timed out; last frame={st!r}")
+
+
+def beat(s, conn: int) -> None:
+    """One Treddy HEARTBEAT: renews the leases `conn` owns."""
+    assert control_write(s, conn, OP_HEARTBEAT) == 0
+
+
+def wire_wait(s, conn: int, needle: bytes, timeout: float = 60.0, offset: int = 0) -> None:
+    """Wait for `needle` on the motor wire, heartbeating `conn`'s lease while
+    it does (the tablet does, once a second)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        beat(s, conn)
+        try:
+            s.wait_tx_contains(needle, timeout=0.7, offset=offset)
+            return
+        except AssertionError as e:
+            if not str(e).startswith("UART1 TX never contained") or time.monotonic() > deadline:
+                raise
+
+
+def hold_guest(s, conn: int, delta_s: float, timeout: float = 90.0) -> None:
+    """Let the GUEST's own monotonic clock (QTSTATE `t_us`) advance `delta_s`,
+    heartbeating `conn` throughout. Never wall time."""
+    start = s.state()["t_us"]
+    deadline = time.monotonic() + timeout
+    while s.state()["t_us"] - start < delta_s * 1_000_000:
+        assert time.monotonic() < deadline, f"guest clock stalled from {start}"
+        beat(s, conn)
+        time.sleep(0.4)
+    # A final renewal: the caller's next (possibly blocking) shim command must
+    # not start with the deadman already most of the way spent.
+    beat(s, conn)
+
+
+def wait_guest_time_delta(s, delta_us: int, timeout: float):
+    """Wait on the controller's own monotonic clock (QTSTATE `t_us`) with NO
+    peer traffic: for claims about what happens when the app is gone.
+    Returns (start, end) readings."""
+    start = s.state()["t_us"]
+    last = start
+    deadline = time.monotonic() + timeout
+    while last - start < delta_us:
+        if time.monotonic() > deadline:
+            raise AssertionError(f"guest monotonic advanced only {last - start}us; wanted {delta_us}us")
+        time.sleep(0.05)
+        last = s.state()["t_us"]
+    return start, last
+
+
+def race_report(out: str) -> tuple[int, int | None]:
+    """`QTOK treddy_race ... raced=N prog_at=T` -> (N, T or None)."""
+    n = int(re.search(r"raced=(\d+)", out).group(1))
+    at = int(re.search(r"prog_at=(-?\d+)", out).group(1))
+    return n, (None if at == -1 else at)
+
+
+def raced_at(s, op, target: str = "1"):
+    """Run `op()` with the event-synchronized race window armed (`target` "1":
+    the shim's own Treddy/FTMS writes; "exec": the interval executor's tick).
+    Each armed path stops right BEFORE it takes `guarded` (after `program`, when
+    it holds one) until the serial engine has stamped a complete console frame
+    newer than the latest clock reading it holds. A decision time sampled before
+    `guarded` would then be OLDER than that frame (negative age). Asserts the
+    interleaving really happened, so a pass cannot be a window that never
+    opened. Returns (op's result, the program-lock reading of the last window
+    that held the program lock, or None)."""
+    s.cmd_ok(f"QT treddy_race {target}")
+    try:
+        result = op()
+    finally:
+        out = s.cmd_ok("QT treddy_race 0")
+    n, prog_at = race_report(out)
+    assert n >= 1, f"no console frame landed inside the race window: {out!r}"
+    return result, prog_at
+
+
+def prog_epoch(s) -> int:
+    """The guest instant (us) the running program's clock read zero
+    (`loop_start` plus accumulated pause), from `QT prog_epoch`."""
+    n0 = s.line_count()
+    s.cmd("QT prog_epoch")
+    line = s.wait_log(r"QT(?:OK|ERR) prog_epoch", timeout=15, since_line=n0)
+    m = re.search(r"epoch=(-?\d+)", line)
+    assert m, f"no running, unpaused program to read the clock of: {line!r}"
+    return int(m.group(1))
 
 
 def stop_op(s, conn: int, op: int) -> int:

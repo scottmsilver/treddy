@@ -831,6 +831,21 @@ fn commit_in(
 ) -> u8 {
     match action {
         PROG_COMMIT_LOAD_ONLY => {
+            // LOADING OVER A RUNNING PROGRAM STOPS IT, BELT AND ALL, in this
+            // lock hold (bd precor-9_3x-y03s). `load` alone resets the program
+            // to not-running and leaves the executor's lease commanding the
+            // old speed until the executor's next tick sees the ended edge,
+            // and a tick that never saw the program run sees no edge at all;
+            // the Treddy heartbeat then renews that lease indefinitely. A
+            // stop that leaves motion commanded refuses the load, as the HTTP
+            // load did. With nothing running the belt is not touched, so an
+            // FTMS peer's manual run keeps going.
+            if p.running() {
+                let stop_plan = p.stop();
+                if !stop_program_and_belt(g, stop_plan, now) {
+                    return ATT_ERR_REFUSED;
+                }
+            }
             p.load(*prog);
             ATT_OK
         }

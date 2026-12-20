@@ -10,7 +10,10 @@
 //!   1. the eviction-resistant critical-event log (a routine-traffic flood
 //!      must not be able to erase WHY the machine stopped);
 //!   2. `ParseBuf`'s bounded wedge recovery (an unterminated `[` must not be
-//!      able to permanently kill the console-takeover interlock).
+//!      able to permanently kill the console-takeover interlock);
+//!   3. the deliberate lease hand-over and its takeover record (bd
+//!      precor-9_3x-6qs4: a Treddy taking a belt an FTMS peer holds is not an
+//!      owner loss and must not read as a safety incident).
 
 use safety_core::kv::kv_parse;
 use safety_core::parse_buf::{ParseBuf, MAX_FRAME_BYTES};
@@ -337,4 +340,152 @@ fn the_buffer_can_never_fill_with_unconsumable_bytes() {
     feed(&mut buf, b"[hmph:C8]");
     assert_eq!(feed(&mut buf, b"[hmph:C8]"), 1);
     assert!(buf.is_empty());
+}
+
+// ── 3. deliberate lease hand-over (bd precor-9_3x-6qs4) ─────────────
+
+/// A controller whose manual (`Wss`) lease is held by `id`, in Proxy.
+fn proxy_owned(id: &ConnectionIdentity) -> SafetyController {
+    let mut c = SafetyController::new();
+    c.observe_relay_feedback(NcHigh(false), NoHigh(true), Micros::ZERO); // BYPASS
+    assert!(c.connect(id));
+    assert!(c.acquire(id, Micros::ZERO));
+    c.observe_console_bytes(b"[hmph:0000]", Micros::ZERO);
+    c
+}
+
+/// The same, carried through the full gap-safe entry to Emulating.
+fn emulating_owned(id: &ConnectionIdentity) -> SafetyController {
+    let mut c = proxy_owned(id);
+    assert!(c.request_emulate(id, Micros::ZERO, true));
+    assert!(c.observe_interframe_gap(Micros::new(100_000)));
+    c.observe_relay_feedback(NcHigh(true), NoHigh(false), Micros::new(105_000));
+    c.observe_relay_feedback(NcHigh(true), NoHigh(false), Micros::new(106_000));
+    assert_eq!(c.mode(), SafeMode::Emulating);
+    c
+}
+
+fn events_since(c: &SafetyController, idx: u64) -> Vec<String> {
+    (idx..c.event_count())
+        .filter_map(|i| c.event_at(i).map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_hand_over_of_an_idle_proxy_lease_is_not_an_emergency() {
+    let id = ConnectionIdentity::new(Transport::Wss, 0x4854_5450, 1).unwrap();
+    let mut c = proxy_owned(&id);
+    let now = Micros::new(200_000);
+    let idx = c.event_count();
+    let critical = c.critical_event_count();
+
+    assert!(c.hand_over_lease(&id, "treddy_takeover", now));
+
+    assert_eq!(c.owner(), None, "the lease was not released");
+    assert!(!c.is_connected(&id), "the old identity stayed registered");
+    assert_eq!(c.mode(), SafeMode::Proxy);
+    assert!(!c.relay_cmd().get() && !c.tx_enable().get());
+    assert!(c.speed_tenths().is_zero() && c.incline_half_percent().is_zero());
+    assert!(!c.fault_latched());
+    assert_eq!(events_since(&c, idx), vec!["lease_handover:treddy_takeover"]);
+    assert_eq!(
+        c.critical_event_count(),
+        critical,
+        "a deliberate hand-over was recorded as a safety incident"
+    );
+    // The lease is free for the next owner.
+    let next = ConnectionIdentity::new(Transport::Wss, 2, 1).unwrap();
+    assert!(c.connect(&next) && c.acquire(&next, now));
+}
+
+#[test]
+fn a_hand_over_of_a_moving_belt_is_the_hand_back_hold_with_its_reason() {
+    let id = ConnectionIdentity::new(Transport::Wss, 0x4854_5450, 1).unwrap();
+    let mut c = emulating_owned(&id);
+    let now = Micros::new(150_000);
+    c.observe_console_bytes(b"[hmph:0000]", now);
+    assert!(c.command_motion(&id, SpeedTenths::new(30), InclineHalfPct::new(4), now));
+    let idx = c.event_count();
+
+    assert!(c.hand_over_lease(&id, "treddy_takeover", now));
+
+    assert_eq!(c.owner(), None);
+    assert!(!c.is_connected(&id));
+    // Held at zero in emulate, K1 closed: the new owner commands the held
+    // belt without a relay transfer.
+    assert_eq!(c.mode(), SafeMode::Emulating);
+    assert!(c.relay_cmd().get());
+    assert!(c.speed_tenths().is_zero() && c.incline_half_percent().is_zero());
+    let ev = events_since(&c, idx);
+    assert_eq!(ev, vec!["hold_zero:treddy_takeover"]);
+    assert!(!ev.iter().any(|e| e.starts_with("emergency:")));
+    let next = ConnectionIdentity::new(Transport::Wss, 2, 1).unwrap();
+    assert!(c.connect(&next) && c.acquire(&next, now));
+    assert!(c.command_motion(&next, SpeedTenths::new(40), InclineHalfPct::ZERO, now));
+    assert_eq!(c.mode(), SafeMode::Emulating);
+}
+
+#[test]
+fn a_hand_over_refuses_a_transfer_phase_and_changes_nothing() {
+    // Entry in flight: K1 is moving. The caller falls back to the safety
+    // path (`disconnect`), which aborts the transfer and says so.
+    let id = ConnectionIdentity::new(Transport::Wss, 1, 1).unwrap();
+    let mut c = proxy_owned(&id);
+    assert!(c.request_emulate(&id, Micros::ZERO, true));
+    assert_eq!(c.mode(), SafeMode::EntryWaitGap);
+    let idx = c.event_count();
+    assert!(!c.hand_over_lease(&id, "treddy_takeover", Micros::new(10_000)));
+    assert_eq!(c.owner(), Some(id));
+    assert_eq!(c.mode(), SafeMode::EntryWaitGap);
+    assert!(events_since(&c, idx).is_empty());
+
+    // A normal exit in flight: never interrupted.
+    let mut c = emulating_owned(&id);
+    let now = Micros::new(150_000);
+    c.observe_console_bytes(b"[hmph:0000]", now);
+    assert!(c.request_normal_exit(&id, now));
+    assert_eq!(c.mode(), SafeMode::ExitWaitGap);
+    let idx = c.event_count();
+    assert!(!c.hand_over_lease(&id, "treddy_takeover", now));
+    assert_eq!(c.owner(), Some(id));
+    assert_eq!(c.mode(), SafeMode::ExitWaitGap);
+    assert!(events_since(&c, idx).is_empty());
+}
+
+#[test]
+fn only_the_owner_can_hand_over() {
+    let id = ConnectionIdentity::new(Transport::Wss, 1, 1).unwrap();
+    let other = ConnectionIdentity::new(Transport::Wss, 2, 1).unwrap();
+    let mut c = proxy_owned(&id);
+    assert!(c.connect(&other));
+    let idx = c.event_count();
+    assert!(!c.hand_over_lease(&other, "treddy_takeover", Micros::new(1_000)));
+    assert_eq!(c.owner(), Some(id));
+    assert!(events_since(&c, idx).is_empty());
+}
+
+#[test]
+fn a_hand_over_never_beats_a_due_safety_deadline() {
+    // The manual lease's 4 s deadline is due: it expires (the controller's
+    // own record) and there is nothing left to hand over.
+    let id = ConnectionIdentity::new(Transport::Wss, 1, 1).unwrap();
+    let mut c = proxy_owned(&id);
+    let late = Micros::new(4_000_000);
+    assert!(!c.hand_over_lease(&id, "treddy_takeover", late));
+    assert_eq!(c.owner(), None);
+    let idx = c.event_count() - 1;
+    assert_eq!(c.event_at(idx), Some("emergency:lease_expired"));
+}
+
+#[test]
+fn the_takeover_record_is_routine_and_names_its_outcome() {
+    let mut c = SafetyController::new();
+    let critical = c.critical_event_count();
+    c.note_takeover("treddy_from_ftms", "accepted");
+    c.note_takeover("treddy_from_ftms", "refused:not_owner");
+    let n = c.event_count();
+    assert_eq!(c.event_at(n - 2), Some("takeover:treddy_from_ftms:accepted"));
+    assert_eq!(c.event_at(n - 1), Some("takeover:treddy_from_ftms:refused:not_owner"));
+    assert_eq!(c.critical_event_count(), critical);
+    assert!(c.owner().is_none() && c.mode() == SafeMode::Proxy);
 }

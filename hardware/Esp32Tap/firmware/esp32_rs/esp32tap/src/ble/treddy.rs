@@ -716,12 +716,16 @@ pub(crate) fn start_loaded_treddy(
     program_now: Micros,
     now: Micros,
 ) -> u8 {
+    // A refusal changes nothing: checked before the inhibit can be touched.
+    if control::exit_in_progress(g) {
+        return ATT_ERR_EXITING;
+    }
     let prepared = p.prepare_start(program_now, 0, 0);
     if prepared.plan().is_empty() {
         return ATT_ERR_REFUSED;
     }
     // The tablet takes over an FTMS-held belt (bd precor-9_3x-6qs4).
-    match control::treddy_take_ftms_lease(g, conn_handle, now).and_then(|()| {
+    match control::treddy_takeover(g, conn_handle, now, |g| {
         apply_program_entry_treddy(g, conn_handle, prepared.plan(), now, LeaseKind::AppDeadman)
     }) {
         Ok(_) => {
@@ -799,6 +803,11 @@ pub(crate) fn commit_in(
             ATT_OK
         }
         PROG_COMMIT_LOAD_AND_START | PROG_COMMIT_REPLACE_ACTIVE => {
+            // A refusal changes nothing: checked before the staged program
+            // replaces (or stops) the loaded one.
+            if control::exit_in_progress(g) {
+                return ATT_ERR_EXITING;
+            }
             if action == PROG_COMMIT_REPLACE_ACTIVE && p.running() {
                 let stop_plan = p.stop();
                 let _ = stop_program_and_belt(g, stop_plan, now);
@@ -825,6 +834,11 @@ pub(crate) fn quick_start_in(
     incline_half: i32,
     duration_min: u16,
 ) -> u8 {
+    // A refusal changes nothing: checked before Quick Start replaces the
+    // loaded workout.
+    if control::exit_in_progress(g) {
+        return ATT_ERR_EXITING;
+    }
     let dur_s = (duration_min.clamp(1, 240) as u32) * 60;
     let mut prog = Box::new(Program::new("Quick Start", true));
     prog.push(Interval::new(
@@ -939,6 +953,11 @@ pub(crate) fn set_motion_in(
         if !(MIN_SPEED_TENTHS..=MAX_SPEED_TENTHS).contains(&s.get()) {
             return ATT_ERR_REFUSED;
         }
+        // A refusal changes nothing: checked before the 60-Min Manual
+        // replaces the loaded workout and before the inhibit is touched.
+        if control::exit_in_progress(g) {
+            return ATT_ERR_EXITING;
+        }
         let inc = incline.unwrap_or(g.controller.incline_half_percent());
         let mut prog = Box::new(Program::new("60-Min Manual", true));
         prog.push(Interval::new("Manual", 3600, s, inc));
@@ -946,7 +965,7 @@ pub(crate) fn set_motion_in(
         let prepared = p.prepare_start(program_now, 0, 0);
         // `ensure_manual`: the tablet takes over an FTMS-held belt (bd
         // precor-9_3x-6qs4).
-        match control::treddy_take_ftms_lease(g, conn_handle, now).and_then(|()| {
+        match control::treddy_takeover(g, conn_handle, now, |g| {
             apply_program_entry_treddy(g, conn_handle, prepared.plan(), now, LeaseKind::AppDeadman)
         }) {
             Ok(_) => {

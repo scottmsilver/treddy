@@ -1394,6 +1394,75 @@ impl SafetyController {
         self.push_event("console_parse_resync");
     }
 
+    /// FORK EXTENSION (no `safety_model.py` counterpart). A DELIBERATE
+    /// hand-over of the lease by its owner, so another surface can take the
+    /// belt (bd precor-9_3x-6qs4: the tablet takes over from an FTMS app).
+    /// [`disconnect`](Self::disconnect) records every release as an owner
+    /// LOSS, and in Proxy that is `emergency:owner_disconnect`: an intended
+    /// takeover would read as a safety incident. This records it as what it
+    /// is, and is otherwise exactly the state `disconnect` leaves:
+    ///
+    /// * EMULATING: the hand-back hold (`lose_owner`): zero motion, K1 stays
+    ///   closed, lease released, `hold_zero:<reason>`. The next owner commands
+    ///   the held belt directly.
+    /// * PROXY with K1 and TX already released (an idle lease, e.g. one a
+    ///   refused command minted): zero motion, lease released SILENTLY,
+    ///   `lease_handover:<reason>`. Nothing physical changes, so it is not a
+    ///   critical record. What `emergency_stop` would add here (relay off,
+    ///   TX off, phase Proxy) is already true.
+    /// * Any TRANSFER phase (entry or exit in flight): refused, nothing
+    ///   changes. An entry is moving K1, and only the safety path
+    ///   (`disconnect`) may abort it; a normal exit must finish.
+    ///
+    /// Like every timed operation it advances due safety first: a deadline
+    /// that fires wins, and there is nothing left to hand over. Returns
+    /// whether the lease was handed over; false changes nothing beyond what a
+    /// due deadline did.
+    pub fn hand_over_lease(
+        &mut self,
+        connection: &ConnectionIdentity,
+        reason: &str,
+        now: Micros,
+    ) -> bool {
+        if self.enforce_due_safety(now) {
+            return false;
+        }
+        if !self.is_owner(connection) {
+            return false;
+        }
+        match self.phase {
+            Phase::Emulating => {
+                self.retain_active(|a| a != connection);
+                self.lose_owner(reason, now);
+                true
+            }
+            Phase::Proxy if !self.relay_cmd.get() && !self.tx_enable.get() => {
+                self.retain_active(|a| a != connection);
+                self.speed_tenths = SpeedTenths::ZERO;
+                self.incline_half_percent = InclineHalfPct::ZERO;
+                self.exit_zero_frame_owed = false;
+                self.exit_zero_frame_in_flight = false;
+                self.release_lease(false);
+                self.push_event2("lease_handover:", reason);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// FORK EXTENSION (no `safety_model.py` counterpart). Record a takeover
+    /// and its outcome as `takeover:<what>:<outcome>` (bd precor-9_3x-6qs4).
+    /// Observable ONLY as an audit line: it changes no motion, mode, relay,
+    /// lease or fault state, and the `takeover:` prefix is never critical.
+    pub fn note_takeover(&mut self, what: &str, outcome: &str) {
+        let mut buf = EventText::new();
+        buf.push_str("takeover:");
+        buf.push_str(what);
+        buf.push_str(":");
+        buf.push_str(outcome);
+        self.push_event_owned(buf);
+    }
+
     /// TREAD_OK loss is HARDWARE permission loss: immediate, never waits for a
     /// gap (N20).
     pub fn set_tread_ok(&mut self, value: TreadOk, now: Micros) {

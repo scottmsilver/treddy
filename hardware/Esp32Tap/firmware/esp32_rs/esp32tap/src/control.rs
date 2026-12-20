@@ -540,42 +540,110 @@ pub fn manual_lease_holder(g: &Guarded) -> Option<Via> {
     manual_lease(g).map(|(_, via)| via)
 }
 
+/// Whether a gap-safe normal exit is in flight. Nothing may start, take or
+/// command the belt then (see [`command_via`]): a caller that would change
+/// state before its entry checks this first, so a refusal changes nothing.
+#[allow(dead_code)]
+pub fn exit_in_progress(g: &Guarded) -> bool {
+    matches!(
+        g.controller.mode(),
+        SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback
+    )
+}
+
 /// THE TABLET TAKES OVER A BELT AN FTMS APP HOLDS (owner decision, bd
-/// precor-9_3x-6qs4): the Treddy twin of HTTP `take_manual_lease`, called by
-/// a Treddy SetSpeed with nothing running, Quick Start and Start, in their
-/// guarded hold, before their program entry.
+/// precor-9_3x-6qs4): the Treddy twin of HTTP `take_manual_lease`. A Treddy
+/// SetSpeed with nothing running, Quick Start and Start run their program
+/// `entry` through this, in their guarded hold.
 ///
 /// When an FTMS peer's command holds the shared manual lease (including the
 /// one a REFUSED FTMS write minted, which waits at zero in Proxy for its
-/// deadline), that lease is released through [`release`], the hand-back
-/// hold, so the entry that follows takes the belt through the normal path:
-/// same lease, same controller gates (console freshness, fault latch, TREAD_OK),
-/// and from Emulating the held belt is commanded directly, without a relay
-/// transfer. Nothing else is touched: a Treddy's or the app's own manual
-/// lease stays (the entry is refused NotOwner as before), a running program
-/// is the executor's, and FTMS's rights over a Treddy-owned belt are unchanged.
+/// deadline), that lease is HANDED OVER first
+/// (`SafetyController::hand_over_lease`, reason `treddy_takeover`): from
+/// Emulating the hand-back hold (`hold_zero:treddy_takeover`), so the entry
+/// commands the held belt directly without a relay transfer; an idle Proxy
+/// lease is released without an emergency record
+/// (`lease_handover:treddy_takeover`). An entry still in flight under the
+/// FTMS lease is moving K1, so that one is released through the safety path
+/// ([`release`]), which aborts it and says so. Then `entry` runs, the normal
+/// path with every controller gate (console freshness, fault latch,
+/// TREAD_OK). Its outcome is recorded LAST, once known:
+/// `takeover:treddy_from_ftms:accepted` or `...:refused:<reason>`, plus a log
+/// line naming both peers. Nothing is claimed before it happened.
 ///
-/// Refused `ExitInProgress` during a normal exit, BEFORE anything is
-/// released: releasing then would turn the gap-safe exit into an emergency
-/// stop, and the entry would be stranded when the exit opens K1.
+/// Nothing else is touched: a Treddy's or the app's own manual lease stays
+/// (the entry is refused NotOwner as before), a running program is the
+/// executor's, and FTMS's rights over a Treddy-owned belt are unchanged.
+///
+/// Refused `ExitInProgress` during a normal exit before anything is handed
+/// over or entered (callers check [`exit_in_progress`] earlier still, before
+/// their own state changes).
 #[allow(dead_code)]
-pub fn treddy_take_ftms_lease(g: &mut Guarded, conn_handle: u16, now: Micros) -> Result<(), Reject> {
-    if matches!(
-        g.controller.mode(),
-        SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback
-    ) {
+pub fn treddy_takeover<T>(
+    g: &mut Guarded,
+    conn_handle: u16,
+    now: Micros,
+    entry: impl FnOnce(&mut Guarded) -> Result<T, Reject>,
+) -> Result<T, Reject> {
+    if exit_in_progress(g) {
         return Err(Reject::ExitInProgress);
     }
-    let Some((_, Via::Ftms(ftms))) = manual_lease(g) else {
-        return Ok(());
+    let from = match manual_lease(g) {
+        Some((id, Via::Ftms(ftms))) => {
+            // Handing an owned belt over is a stop for every deferred command
+            // accepted before it ([`StopEpoch`]), as [`release`] counts it.
+            g.stop_events = g.stop_events.wrapping_add(1);
+            if !g.controller.hand_over_lease(&id, TAKEOVER_REASON, now)
+                && g.controller.owner() == Some(id)
+            {
+                let _ = g.controller.disconnect(&id, now);
+            }
+            g.apply_outputs();
+            Some(ftms)
+        }
+        _ => None,
     };
-    logi!(
-        "control: Treddy BLE peer (handle {}) takes the belt from FTMS peer (handle {})",
-        conn_handle,
-        ftms
-    );
-    release(g, Surface::Http, now);
-    Ok(())
+    let outcome = entry(g);
+    if let Some(ftms) = from {
+        match &outcome {
+            Ok(_) => {
+                g.controller.note_takeover("treddy_from_ftms", "accepted");
+                logi!(
+                    "control: Treddy BLE peer (handle {}) took the belt from FTMS peer (handle {})",
+                    conn_handle,
+                    ftms
+                );
+            }
+            Err(r) => {
+                let mut refused = safety_core::FixedStr::<40>::new();
+                refused.push_str("refused:");
+                refused.push_str(reject_name(*r));
+                g.controller.note_takeover("treddy_from_ftms", refused.as_str());
+                crate::logw!(
+                    "control: Treddy BLE peer (handle {}) released FTMS peer (handle {})'s belt; its entry was refused ({})",
+                    conn_handle,
+                    ftms,
+                    reject_name(*r)
+                );
+            }
+        }
+    }
+    outcome
+}
+
+/// The controller's reason for a Treddy takeover's hand-over.
+const TAKEOVER_REASON: &str = "treddy_takeover";
+
+/// A [`Reject`] as an audit token.
+const fn reject_name(r: Reject) -> &'static str {
+    match r {
+        Reject::ExecutorInhibited => "inhibited",
+        Reject::NotOwner => "not_owner",
+        Reject::Refused => "refused",
+        Reject::ExitInProgress => "exit_in_progress",
+        Reject::GenerationExhausted => "generation_exhausted",
+        Reject::ProxyOnly => "proxy_only",
+    }
 }
 
 /// What kind of lease a program entry asks for (Pi-parity plan v2, WP-A,

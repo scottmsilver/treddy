@@ -516,35 +516,58 @@ def test_the_users_weight_and_vest_feed_the_calorie_burn(qemu):
     """test_profiles.py::test_the_settings_sheet_can_read_and_write_the_weight,
     the part that survives the profile store: the weight AND the vest the app
     sends are the mass the session's ACSM accumulator burns calories for, by
-    both routes the app has. Two flat 3.0 mph runs in one boot: one at 300 lb
-    with no vest, sent in the program's ProgBegin, and one at 150 lb with a
-    150 lb vest, sent by OP_SET_USER_METRICS (its program's ProgBegin weight
-    is 0, which keeps them). Each run's latched calories
-    must sit inside the 300 lb bracket for its own distance and time, and
-    above the most a 150 lb runner (the vest ignored) or the 154 lb default
-    (the weight ignored) could have burned. The profile persistence the
-    original also checked went with the store."""
+    both routes the app has. Two flat 3.0 mph runs of 30 s in one boot:
+
+    1. 300 lb with no vest, sent in the program's ProgBegin.
+    2. 50 lb with a 100 lb vest (150 lb), sent by OP_SET_USER_METRICS; its
+       program's ProgBegin weight is 0, which keeps them.
+
+    Before each run the device's own metrics (`QT ble_user_metrics`) must
+    read back what was sent. Each run's latched calories must sit inside the
+    ACSM bracket for its own mass, distance and time (metrics.rs's own
+    terms), and outside the brackets of the masses a broken route would
+    leave: run 1 above the most the 154 lb default could burn; run 2 above
+    the most 50 lb (vest ignored) could burn, and below the least run 1's
+    300 lb (the second update ignored) could burn. The masses are chosen so
+    those brackets do not overlap. Profile persistence went with the store."""
     s = armed(qemu)
     seq = 0
-    for weight, vest, by_metrics_op in ((300, 0, False), (150, 150, True)):
+    runs = (
+        # (weight, vest, by SetUserMetrics, must burn above these masses, below these)
+        (300, 0, False, (154,), ()),
+        (50, 100, True, (50,), (300,)),
+    )
+    problems = []
+    for weight, vest, by_metrics_op, above, below in runs:
         if by_metrics_op:
             assert set_user_metrics(s, CONN, weight, vest) == 0
             assert stage_program(s, CONN, FLAT_NAME, FLAT, weight_lbs=0, vest_lbs=0) == 0
         else:
             assert stage_program(s, CONN, FLAT_NAME, FLAT, weight_lbs=weight, vest_lbs=vest) == 0
+        held = s.cmd_ok("QT ble_user_metrics")
+        if f"weight={weight} vest={vest}" not in held:
+            problems.append(f"{weight}+{vest} lb was not what the device holds: {held}")
         wait_driving(s, CONN, 30, f"the flat walk at {weight}+{vest} lb")
-        heartbeat_until(s, CONN, lambda f: f["session_elapsed_s"] >= 20, timeout=120)
+        heartbeat_until(s, CONN, lambda f: f["session_elapsed_s"] >= 30, timeout=120)
         assert stop_op(s, CONN, OP_STOP) == 0
         rec = wait_last_run(s, CONN, _req, after_seq=seq, timeout=15)
         seq = rec["run_seq"]
         assert rec["end_reason"] == "user_stop" and rec["distance_mm"] > 0, rec
         cal = rec["calories_tenths"]
         lo, hi = _acsm_bracket(rec, weight + vest)
-        assert lo <= cal <= hi, f"{weight}+{vest} lb: {cal} outside the ACSM bracket [{lo}, {hi}]: {rec}"
-        for ignored, what in ((weight, "the vest"), (154, "the weight and vest")):
-            ceiling = _acsm_bracket(rec, ignored)[1]
-            if ignored != weight + vest:
-                assert cal > ceiling, f"{weight}+{vest} lb burned {cal}, no more than {ignored} lb could ({ceiling}): {what} ignored? {rec}"
+        if not lo <= cal <= hi:
+            problems.append(f"{weight}+{vest} lb: {cal} outside its ACSM bracket [{lo}, {hi}]: {rec}")
+        for other in above:
+            ceiling = _acsm_bracket(rec, other)[1]
+            assert ceiling < lo, f"the {other} lb bracket overlaps {weight}+{vest} lb's: {ceiling} >= {lo}"
+            if cal <= ceiling:
+                problems.append(f"{weight}+{vest} lb burned {cal}, no more than {other} lb could ({ceiling})")
+        for other in below:
+            floor = _acsm_bracket(rec, other)[0]
+            assert hi < floor, f"the {other} lb bracket overlaps {weight}+{vest} lb's: {floor} <= {hi}"
+            if cal >= floor:
+                problems.append(f"{weight}+{vest} lb burned {cal}, at least what {other} lb would ({floor})")
+    assert not problems, "\n".join(problems)
     s.stop_pacer()
 
 

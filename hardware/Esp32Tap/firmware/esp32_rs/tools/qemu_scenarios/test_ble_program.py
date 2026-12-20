@@ -976,3 +976,24 @@ def test_start_is_not_refused_by_a_console_frame_stamped_after_the_clock_sample(
     )
     wire_wait(s, WIRE[2.0], timeout=45)
     s.stop_pacer()
+
+
+def test_reset_fault_is_not_refused_by_a_console_frame_stamped_after_the_clock_sample(qemu):
+    """ResetFault is gated on a fresh console too (`fault_clear_refused:
+    console_not_fresh`), so it has the same clock-sample-before-lock window."""
+    s = boot(qemu)
+    start_program(s)
+    wire_wait(s, WIRE[1.0], timeout=60)
+    s.cmd_ok("QT k1 closed")
+    s.wait_audit("emergency:", timeout=20, prefix=True)
+    assert s.state()["fault"], s.state()
+    healthy_from = next_audit(s)
+    s.cmd_ok("QT k1 auto")
+    s.wait_audit("complete_console_frame", since=healthy_from, timeout=20)
+
+    s.cmd_ok("QT treddy_race 400")
+    status = stop_op(s, CONN, OP_RESET_FAULT)
+    s.cmd_ok("QT treddy_race 0")
+    assert status == 0, status
+    assert not s.state()["fault"], s.state()
+    s.stop_pacer()

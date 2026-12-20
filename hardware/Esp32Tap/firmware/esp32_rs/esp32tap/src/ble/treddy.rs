@@ -374,6 +374,7 @@ pub(crate) fn on_disconnect(conn_handle: u16) {
     let now = crate::CTX.clock.now();
     let ended = {
         let mut g = lock(&crate::CTX.guarded);
+        let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
         control::treddy_link_lost(&mut g, conn_handle, now)
     };
     if ended {
@@ -435,6 +436,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             let mut p = lock(&crate::CTX.program);
             let plan = p.stop();
             let mut g = lock(&crate::CTX.guarded);
+            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             if stop_program_and_belt(&mut g, plan, now) {
                 ATT_OK
             } else {
@@ -445,6 +447,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             let mut p = lock(&crate::CTX.program);
             let _ = p.stop();
             let mut g = lock(&crate::CTX.guarded);
+            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             if control::emergency_stop_belt(&mut g, now) {
                 ATT_OK
             } else {
@@ -459,6 +462,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
                 // FTMS-commanded belt has no program to pause.
                 let plan = p.stop();
                 let mut g = lock(&crate::CTX.guarded);
+                let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
                 if stop_program_and_belt(&mut g, plan, now) {
                     ATT_OK
                 } else {
@@ -467,6 +471,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             } else {
                 let plan = p.prepare_pause();
                 let mut g = lock(&crate::CTX.guarded);
+                let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
                 match apply_plan(&mut g, plan, false, now) {
                     Ok(_) => {
                         control::note_user_pause(&mut g);
@@ -544,6 +549,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             let mut p = lock(&crate::CTX.program);
             let _ = p.stop();
             let mut g = lock(&crate::CTX.guarded);
+            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             if control::proxy_handback(&mut g, now) {
                 ATT_OK
             } else {
@@ -552,6 +558,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
         }
         StopPauseOp::ResetFault => {
             let mut g = lock(&crate::CTX.guarded);
+            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             if control::clear_fault(&mut g, now) {
                 ATT_OK
             } else {
@@ -598,6 +605,7 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
         ControlCmd::Heartbeat => {
             let now = crate::CTX.clock.now();
             let mut g = lock(&crate::CTX.guarded);
+            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             control::keep_treddy_leases(&mut g, conn_handle, now);
             LAST_CMD_SEQ_ACK.store(seq, Ordering::Relaxed);
             return ATT_OK;
@@ -646,6 +654,7 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
                 let mut p = lock(&crate::CTX.program);
                 let _ = p.stop();
                 let mut g = lock(&crate::CTX.guarded);
+                let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
                 if control::proxy_handback(&mut g, now) {
                     ATT_OK
                 } else {
@@ -814,6 +823,7 @@ fn handle_prog_commit(conn_handle: u16, action: u8, now: Micros) -> u8 {
             if action == PROG_COMMIT_REPLACE_ACTIVE && p.running() {
                 let stop_plan = p.stop();
                 let mut g = lock(&crate::CTX.guarded);
+                let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
                 let _ = stop_program_and_belt(&mut g, stop_plan, now);
             }
             p.load(*prog);
@@ -961,6 +971,7 @@ fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32, now: Micros) -
             let plan = p.skip(now);
             let ended = !p.running();
             let mut g = lock(&crate::CTX.guarded);
+            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             match apply_plan(&mut g, plan, ended, now) {
                 Ok(_) => ATT_OK,
                 Err(r) => reject_to_att(r),
@@ -972,6 +983,7 @@ fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32, now: Micros) -
             }
             let plan = p.prev(now);
             let mut g = lock(&crate::CTX.guarded);
+            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             match apply_plan(&mut g, plan, false, now) {
                 Ok(_) => ATT_OK,
                 Err(r) => reject_to_att(r),

@@ -60,20 +60,47 @@ pub fn entry_gap_held() -> bool {
     ENTRY_GAP_HELD.load(Ordering::Acquire)
 }
 
-/// Milliseconds a Treddy write sleeps between sampling the clock and taking
-/// the locks (`ble::treddy`), so a test can make a console frame land inside
-/// that window deterministically instead of by host-load luck. Test image only.
-static TREDDY_RACE_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Event-synchronized race window for the Treddy/FTMS write paths. While armed
+/// for the shim thread, `lock_guarded_at` / `lock_program_guarded_at` stop
+/// BEFORE taking their locks and wait (bounded) until the serial engine has
+/// stamped a complete console frame newer than the clock reading they began
+/// with, then count it. A pre-lock sample would therefore be older than the
+/// frame, and the test can assert the interleaving really happened (`raced`).
+/// Only the arming thread (the shim) is affected, never the BLE tick or the
+/// executor. Test image only.
+static RACE_THREAD: std::sync::Mutex<Option<std::thread::ThreadId>> = std::sync::Mutex::new(None);
+static RACED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const RACE_WAIT_MS: u32 = 3000;
 
-pub fn set_treddy_race_ms(ms: u32) {
-    TREDDY_RACE_MS.store(ms, Ordering::Release);
+/// Arm (on) for the calling thread, or disarm (off). Returns the number of
+/// windows in which a newer frame was observed since arming.
+pub fn set_treddy_race(on: bool) -> u32 {
+    let mut slot = crate::context::lock(&RACE_THREAD);
+    let raced = RACED.swap(0, Ordering::AcqRel);
+    *slot = on.then(|| std::thread::current().id());
+    raced
 }
 
-/// Called by the Treddy write path right after it samples `now`.
-pub fn treddy_race_window() {
-    let ms = TREDDY_RACE_MS.load(Ordering::Acquire);
-    if ms != 0 {
-        crate::tasks::delay_ms(ms);
+/// Called with the clock reading the caller began with, before it locks.
+pub fn treddy_race_window(t0: safety_core::units::Micros) {
+    let armed = *crate::context::lock(&RACE_THREAD) == Some(std::thread::current().id());
+    if !armed {
+        return;
+    }
+    let mut waited = 0;
+    while waited < RACE_WAIT_MS {
+        let newer = {
+            let g = crate::context::lock(&crate::CTX.guarded);
+            g.controller
+                .last_complete_console_frame_at()
+                .is_some_and(|ts| ts > t0)
+        };
+        if newer {
+            RACED.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        crate::tasks::delay_ms(5);
+        waited += 5;
     }
 }
 

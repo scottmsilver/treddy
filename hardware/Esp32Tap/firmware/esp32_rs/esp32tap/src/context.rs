@@ -267,3 +267,36 @@ impl Default for FirmwareContext {
 pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// Take `guarded` and sample the DECISION TIME under it.
+///
+/// Every Treddy and FTMS site that decides with a clock reading goes through
+/// here (or [`lock_program_guarded_at`]). A reading taken BEFORE the lock can
+/// be older than a console frame the serial engine stamps while the caller
+/// waits for the lock; `console_is_fresh` rejects that negative age, so a live
+/// console would refuse a Start/Resume/ResetFault (precor-9_3x-7cw9). Sampling
+/// under the lock makes the decision time never older than the state it reads.
+pub fn lock_guarded_at() -> (std::sync::MutexGuard<'static, Guarded>, safety_core::units::Micros) {
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::treddy_race_window(crate::CTX.clock.now());
+    let g = lock(&crate::CTX.guarded);
+    let now = crate::CTX.clock.now();
+    (g, now)
+}
+
+/// [`lock_guarded_at`] for a caller that also needs the program, in the
+/// mandatory order (`program` before `guarded`). The program clock's own
+/// timestamps (`prepare_*`, `skip`, `prev`, `split_for_manual`) take the same
+/// post-lock reading, so no timestamp feeding a decision predates the locks.
+pub fn lock_program_guarded_at() -> (
+    std::sync::MutexGuard<'static, program_core::ProgramState>,
+    std::sync::MutexGuard<'static, Guarded>,
+    safety_core::units::Micros,
+) {
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::treddy_race_window(crate::CTX.clock.now());
+    let p = lock(&crate::CTX.program);
+    let g = lock(&crate::CTX.guarded);
+    let now = crate::CTX.clock.now();
+    (p, g, now)
+}

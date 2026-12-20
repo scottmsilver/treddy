@@ -596,10 +596,8 @@ pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
         // PROGRAM FIRST (lock order program -> guarded, `context.rs`), held
         // through the command, so "no program is running" and the BLE lease
         // command below are one decision against a concurrent Start.
-        let mut p = crate::context::lock(&crate::CTX.program);
-        let mut g = crate::context::lock(&crate::CTX.guarded);
+        let (mut p, mut g, now) = crate::context::lock_program_guarded_at();
         if p.running() {
-            let now = crate::CTX.clock.now();
             #[cfg(feature = "net")]
             return program_motion(effect, &mut p, &mut g, now);
             #[cfg(not(feature = "net"))]
@@ -620,7 +618,6 @@ pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
                 return proto::result_for_reject(reject);
             }
         };
-        let now = crate::CTX.clock.now();
         (
             control::command_ftms(&mut g, conn_handle, speed, incline, now),
             speed,
@@ -849,10 +846,8 @@ const CP_LOG_EVERY: u32 = 64;
 #[inline(never)]
 fn stop_the_belt() -> u8 {
     let stopped = {
-        let mut p = crate::context::lock(&crate::CTX.program);
+        let (mut p, mut g, now) = crate::context::lock_program_guarded_at();
         let plan = p.stop();
-        let now = crate::CTX.clock.now();
-        let mut g = crate::context::lock(&crate::CTX.guarded);
         crate::tasks::interval_executor::stop_program_and_belt(&mut g, plan, now)
     };
     if stopped {
@@ -997,8 +992,7 @@ pub fn tick() {
     let h_td = H_TREADMILL_DATA.load(Ordering::Relaxed);
     for slot in snapshot.into_iter().flatten() {
         {
-            let mut g = crate::context::lock(&crate::CTX.guarded);
-            let now = crate::CTX.clock.now();
+            let (mut g, now) = crate::context::lock_guarded_at();
             control::keep_ftms_lease(&mut g, slot.handle, now);
         }
         if (slot.subscribed & SUB_TREADMILL_DATA) != 0 {
@@ -1428,8 +1422,7 @@ pub(crate) fn peer_disconnected_handle(handle: u16) {
     CP_WRITES.store(0, Ordering::Relaxed);
     adv_retry_clear();
     {
-        let mut g = crate::context::lock(&crate::CTX.guarded);
-        let now = crate::CTX.clock.now();
+        let (mut g, now) = crate::context::lock_guarded_at();
         control::ftms_link_lost(&mut g, handle, now);
     }
     super::treddy::on_disconnect(handle);
@@ -1449,8 +1442,7 @@ pub(crate) fn peer_disconnected() {
     adv_retry_clear();
     for h in handles.into_iter().flatten() {
         {
-            let mut g = crate::context::lock(&crate::CTX.guarded);
-            let now = crate::CTX.clock.now();
+            let (mut g, now) = crate::context::lock_guarded_at();
             control::ftms_link_lost(&mut g, h, now);
         }
         super::treddy::on_disconnect(h);

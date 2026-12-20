@@ -12,7 +12,7 @@
 //! `dispatch_write` and `dispatch_read` are pure safe functions also driven by
 //! `QT ble_gatt_w` / `QT ble_gatt_r` / `QT ble_gatt_disc` in `qemu-test`.
 
-use crate::context::lock;
+use crate::context::{lock, lock_guarded_at, lock_program_guarded_at};
 use crate::control::{self, LeaseKind, Surface};
 use crate::hr;
 use crate::session_runtime;
@@ -371,10 +371,8 @@ pub(crate) fn on_disconnect(conn_handle: u16) {
         }
     }
     super::ota_ble::on_disconnect(conn_handle);
-    let now = crate::CTX.clock.now();
     let ended = {
-        let mut g = lock(&crate::CTX.guarded);
-        let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
+        let (mut g, now) = lock_guarded_at();
         control::treddy_link_lost(&mut g, conn_handle, now)
     };
     if ended {
@@ -428,15 +426,10 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
     let Some(cmd) = StopPauseCmd::parse(payload) else {
         return ATT_ERR_BAD_FORMAT;
     };
-    let now = crate::CTX.clock.now();
-    #[cfg(feature = "qemu-test")]
-    crate::qemu_test::treddy_race_window();
     let status = match cmd.op {
         StopPauseOp::Stop => {
-            let mut p = lock(&crate::CTX.program);
+            let (mut p, mut g, now) = lock_program_guarded_at();
             let plan = p.stop();
-            let mut g = lock(&crate::CTX.guarded);
-            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             if stop_program_and_belt(&mut g, plan, now) {
                 ATT_OK
             } else {
@@ -444,10 +437,8 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             }
         }
         StopPauseOp::EmergencyStop => {
-            let mut p = lock(&crate::CTX.program);
+            let (mut p, mut g, now) = lock_program_guarded_at();
             let _ = p.stop();
-            let mut g = lock(&crate::CTX.guarded);
-            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             if control::emergency_stop_belt(&mut g, now) {
                 ATT_OK
             } else {
@@ -455,14 +446,12 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             }
         }
         StopPauseOp::Pause => {
-            let mut p = lock(&crate::CTX.program);
+            let (mut p, mut g, now) = lock_program_guarded_at();
             if !p.running() {
                 // No program: Pause stops the belt exactly as Stop does (Pi
                 // parity: `_apply_pause_toggle` always zeroes speed). A peer's
                 // FTMS-commanded belt has no program to pause.
                 let plan = p.stop();
-                let mut g = lock(&crate::CTX.guarded);
-                let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
                 if stop_program_and_belt(&mut g, plan, now) {
                     ATT_OK
                 } else {
@@ -470,8 +459,6 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
                 }
             } else {
                 let plan = p.prepare_pause();
-                let mut g = lock(&crate::CTX.guarded);
-                let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
                 match apply_plan(&mut g, plan, false, now) {
                     Ok(_) => {
                         control::note_user_pause(&mut g);
@@ -512,7 +499,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             if !control::may_start_program() {
                 return ATT_ERR_PROXY_ONLY;
             }
-            let mut p = lock(&crate::CTX.program);
+            let (mut p, mut g, now) = lock_program_guarded_at();
             if !p.running() || !p.paused() {
                 return ATT_ERR_NO_PAUSED_PROG;
             }
@@ -520,11 +507,6 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             if prepared.plan().is_empty() {
                 return ATT_ERR_REFUSED;
             }
-            let mut g = lock(&crate::CTX.guarded);
-            // Decision time is sampled WITH the locks held: a console frame the serial
-            // engine stamped while we waited for them is newer than an earlier `now`, and
-            // `console_is_fresh` rejects a negative age.
-            let now = crate::CTX.clock.now();
             match apply_program_entry_treddy(
                 &mut g,
                 conn_handle,
@@ -546,10 +528,8 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             }
         }
         StopPauseOp::ProxyHandback => {
-            let mut p = lock(&crate::CTX.program);
+            let (mut p, mut g, now) = lock_program_guarded_at();
             let _ = p.stop();
-            let mut g = lock(&crate::CTX.guarded);
-            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             if control::proxy_handback(&mut g, now) {
                 ATT_OK
             } else {
@@ -557,8 +537,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             }
         }
         StopPauseOp::ResetFault => {
-            let mut g = lock(&crate::CTX.guarded);
-            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
+            let (mut g, now) = lock_guarded_at();
             if control::clear_fault(&mut g, now) {
                 ATT_OK
             } else {
@@ -603,9 +582,7 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
             return ATT_OK;
         }
         ControlCmd::Heartbeat => {
-            let now = crate::CTX.clock.now();
-            let mut g = lock(&crate::CTX.guarded);
-            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
+            let (mut g, now) = lock_guarded_at();
             control::keep_treddy_leases(&mut g, conn_handle, now);
             LAST_CMD_SEQ_ACK.store(seq, Ordering::Relaxed);
             return ATT_OK;
@@ -618,27 +595,20 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
         }
     }
 
-    let now = crate::CTX.clock.now();
-    #[cfg(feature = "qemu-test")]
-    crate::qemu_test::treddy_race_window();
     let status = match cmd {
         ControlCmd::Heartbeat | ControlCmd::AuthSession { .. } => ATT_OK,
         ControlCmd::SetSpeed { speed_tenths } => {
-            handle_set_motion(conn_handle, Some(SpeedTenths::new(speed_tenths as i32)), None, now)
+            handle_set_motion(conn_handle, Some(SpeedTenths::new(speed_tenths as i32)), None)
         }
         ControlCmd::SetIncline { incline_half } => {
-            handle_set_motion(conn_handle, None, Some(InclineHalfPct::new(incline_half as i32)), now)
+            handle_set_motion(conn_handle, None, Some(InclineHalfPct::new(incline_half as i32)))
         }
         ControlCmd::SetEmulate { enabled } => {
             if enabled {
                 if control::PROXY_ONLY {
                     ATT_ERR_PROXY_ONLY
                 } else {
-                    let mut g = lock(&crate::CTX.guarded);
-                    // Decision time is sampled WITH the locks held: a console frame the serial
-                    // engine stamped while we waited for them is newer than an earlier `now`, and
-                    // `console_is_fresh` rejects a negative age.
-                    let now = crate::CTX.clock.now();
+                    let (mut g, now) = lock_guarded_at();
                     match control::command_treddy(
                         &mut g,
                         conn_handle,
@@ -651,10 +621,8 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
                     }
                 }
             } else {
-                let mut p = lock(&crate::CTX.program);
+                let (mut p, mut g, now) = lock_program_guarded_at();
                 let _ = p.stop();
-                let mut g = lock(&crate::CTX.guarded);
-                let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
                 if control::proxy_handback(&mut g, now) {
                     ATT_OK
                 } else {
@@ -699,9 +667,9 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
                 SpeedTenths::new(spd),
                 InclineHalfPct::new(inc),
             ));
-            let mut p = lock(&crate::CTX.program);
+            let (mut p, mut g, now) = lock_program_guarded_at();
             p.load(*prog);
-            start_loaded_treddy(conn_handle, &mut p, now)
+            start_loaded_treddy(conn_handle, &mut p, &mut g, now)
         }
         ControlCmd::ProgBegin {
             total_intervals,
@@ -730,9 +698,9 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
                 ATT_ERR_BAD_FORMAT
             }
         }
-        ControlCmd::ProgCommit { action } => handle_prog_commit(conn_handle, action, now),
+        ControlCmd::ProgCommit { action } => handle_prog_commit(conn_handle, action),
         ControlCmd::IntervalOp { sub_op, delta_s } => {
-            handle_interval_op(conn_handle, sub_op, delta_s, now)
+            handle_interval_op(conn_handle, sub_op, delta_s)
         }
         ControlCmd::HrmOp { sub_op, addr } => handle_hrm_op(sub_op, addr),
         ControlCmd::AckRun { run_seq } => {
@@ -747,22 +715,20 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
     status
 }
 
+/// Start the loaded program. The caller holds BOTH locks and passes the
+/// decision time sampled under them ([`lock_program_guarded_at`]).
 fn start_loaded_treddy(
     conn_handle: u16,
     p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
     now: Micros,
 ) -> u8 {
     let prepared = p.prepare_start(now, 0, 0);
     if prepared.plan().is_empty() {
         return ATT_ERR_REFUSED;
     }
-    let mut g = lock(&crate::CTX.guarded);
-    // Decision time is sampled WITH the locks held: a console frame the serial
-    // engine stamped while we waited for them is newer than an earlier `now`, and
-    // `console_is_fresh` rejects a negative age.
-    let now = crate::CTX.clock.now();
     match apply_program_entry_treddy(
-        &mut g,
+        g,
         conn_handle,
         prepared.plan(),
         now,
@@ -782,7 +748,7 @@ fn start_loaded_treddy(
     }
 }
 
-fn handle_prog_commit(conn_handle: u16, action: u8, now: Micros) -> u8 {
+fn handle_prog_commit(conn_handle: u16, action: u8) -> u8 {
     if action != PROG_COMMIT_LOAD_ONLY && !control::may_start_program() {
         return ATT_ERR_PROXY_ONLY;
     }
@@ -813,7 +779,7 @@ fn handle_prog_commit(conn_handle: u16, action: u8, now: Micros) -> u8 {
     if weight_lbs > 0 {
         session_runtime::set_user_metrics(weight_lbs, vest_lbs);
     }
-    let mut p = lock(&crate::CTX.program);
+    let (mut p, mut g, now) = lock_program_guarded_at();
     match action {
         PROG_COMMIT_LOAD_ONLY => {
             p.load(*prog);
@@ -822,12 +788,10 @@ fn handle_prog_commit(conn_handle: u16, action: u8, now: Micros) -> u8 {
         PROG_COMMIT_LOAD_AND_START | PROG_COMMIT_REPLACE_ACTIVE => {
             if action == PROG_COMMIT_REPLACE_ACTIVE && p.running() {
                 let stop_plan = p.stop();
-                let mut g = lock(&crate::CTX.guarded);
-                let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
                 let _ = stop_program_and_belt(&mut g, stop_plan, now);
             }
             p.load(*prog);
-            start_loaded_treddy(conn_handle, &mut p, now)
+            start_loaded_treddy(conn_handle, &mut p, &mut g, now)
         }
         _ => ATT_ERR_BAD_FORMAT,
     }
@@ -837,17 +801,11 @@ fn handle_set_motion(
     conn_handle: u16,
     speed: Option<SpeedTenths>,
     incline: Option<InclineHalfPct>,
-    now: Micros,
 ) -> u8 {
     if control::PROXY_ONLY {
         return ATT_ERR_PROXY_ONLY;
     }
-    let mut p = lock(&crate::CTX.program);
-    let mut g = lock(&crate::CTX.guarded);
-    // Decision time is sampled WITH the locks held: a console frame the serial
-    // engine stamped while we waited for them is newer than an earlier `now`, and
-    // `console_is_fresh` rejects a negative age.
-    let now = crate::CTX.clock.now();
+    let (mut p, mut g, now) = lock_program_guarded_at();
 
     // Speed 0 is always a Stop.
     if speed == Some(SpeedTenths::ZERO) {
@@ -961,8 +919,8 @@ fn handle_set_motion(
     }
 }
 
-fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32, now: Micros) -> u8 {
-    let mut p = lock(&crate::CTX.program);
+fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32) -> u8 {
+    let (mut p, mut g, now) = lock_program_guarded_at();
     match sub_op {
         INTERVAL_OP_SKIP => {
             if !p.running() {
@@ -970,8 +928,6 @@ fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32, now: Micros) -
             }
             let plan = p.skip(now);
             let ended = !p.running();
-            let mut g = lock(&crate::CTX.guarded);
-            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             match apply_plan(&mut g, plan, ended, now) {
                 Ok(_) => ATT_OK,
                 Err(r) => reject_to_att(r),
@@ -982,8 +938,6 @@ fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32, now: Micros) -
                 return ATT_ERR_REFUSED;
             }
             let plan = p.prev(now);
-            let mut g = lock(&crate::CTX.guarded);
-            let now = crate::CTX.clock.now(); // sampled under the lock (7cw9)
             match apply_plan(&mut g, plan, false, now) {
                 Ok(_) => ATT_OK,
                 Err(r) => reject_to_att(r),
@@ -1007,7 +961,7 @@ fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32, now: Micros) -
             if !control::may_start_program() {
                 return ATT_ERR_PROXY_ONLY;
             }
-            start_loaded_treddy(conn_handle, &mut p, now)
+            start_loaded_treddy(conn_handle, &mut p, &mut g, now)
         }
         _ => ATT_ERR_BAD_FORMAT,
     }
@@ -1047,7 +1001,6 @@ fn handle_hrm_op(sub_op: u8, addr: &[u8]) -> u8 {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn build_state_frame(conn_handle: u16) -> StateFrame {
-    let now = crate::CTX.clock.now();
     let observed = crate::bus::observed();
     let hr_snap = hr::snapshot();
     let sess = session_runtime::snapshot();
@@ -1073,6 +1026,7 @@ pub(crate) fn build_state_frame(conn_handle: u16) -> StateFrame {
         emu_incline,
     ) = {
         let p = lock(&crate::CTX.program);
+        let now = crate::CTX.clock.now();
         let (iv_el, tot_el) = p.live_elapsed(now);
         let g = lock(&crate::CTX.guarded);
         (
@@ -1364,8 +1318,8 @@ fn render_log_json(max_lines: usize) -> Vec<u8> {
 
 fn render_prog_json() -> Vec<u8> {
     let mut s = String::with_capacity(512);
-    let now = crate::CTX.clock.now();
     let p = lock(&crate::CTX.program);
+    let now = crate::CTX.clock.now();
     let _ = program_core::json::write_state_at_with_lead(&mut s, &p, now, "");
     s.into_bytes()
 }

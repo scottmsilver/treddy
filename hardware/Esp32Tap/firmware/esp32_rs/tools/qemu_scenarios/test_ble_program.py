@@ -937,21 +937,46 @@ def test_a_completed_ble_program_latches_its_run(qemu):
     s.stop_pacer()
 
 
-def raced(s, op):
-    """Run `op()` with the event-synchronized race window armed: every Treddy or
-    FTMS write the shim makes stops BEFORE taking its locks until the serial
-    engine has stamped a complete console frame newer than the clock reading it
-    began with. A decision time sampled before the locks would then be OLDER than
-    that frame (negative age). Asserts the interleaving really happened, so a
-    pass cannot be a window that never opened."""
-    s.cmd_ok("QT treddy_race 1")
+def race_report(out: str) -> tuple[int, int | None]:
+    """`QTOK treddy_race ... raced=N prog_at=T` -> (N, T or None)."""
+    n = int(re.search(r"raced=(\d+)", out).group(1))
+    at = int(re.search(r"prog_at=(-?\d+)", out).group(1))
+    return n, (None if at == -1 else at)
+
+
+def raced_at(s, op, target: str = "1"):
+    """Run `op()` with the event-synchronized race window armed (`target` "1":
+    the shim's own Treddy/FTMS writes; "exec": the interval executor's tick).
+    Each armed path stops right BEFORE it takes `guarded` (after `program`, when
+    it holds one) until the serial engine has stamped a complete console frame
+    newer than the latest clock reading it holds. A decision time sampled before
+    `guarded` would then be OLDER than that frame (negative age). Asserts the
+    interleaving really happened, so a pass cannot be a window that never
+    opened. Returns (op's result, the program-lock reading of the last window
+    that held the program lock, or None)."""
+    s.cmd_ok(f"QT treddy_race {target}")
     try:
         result = op()
     finally:
         out = s.cmd_ok("QT treddy_race 0")
-    n = int(re.search(r"raced=(\d+)", out).group(1))
+    n, prog_at = race_report(out)
     assert n >= 1, f"no console frame landed inside the race window: {out!r}"
-    return result
+    return result, prog_at
+
+
+def raced(s, op):
+    return raced_at(s, op)[0]
+
+
+def prog_epoch(s) -> int:
+    """The guest instant (us) the running program's clock read zero
+    (`loop_start` plus accumulated pause), from `QT prog_epoch`."""
+    n0 = s.line_count()
+    s.cmd("QT prog_epoch")
+    line = s.wait_log(r"QT(?:OK|ERR) prog_epoch", timeout=15, since_line=n0)
+    m = re.search(r"epoch=(-?\d+)", line)
+    assert m, f"no running, unpaused program to read the clock of: {line!r}"
+    return int(m.group(1))
 
 
 def no_stale_console(s, since: int, label: str) -> None:
@@ -1050,3 +1075,93 @@ def test_ftms_stop_hands_the_belt_back_on_a_newer_console_frame(qemu):
     s.wait_audit("hold_zero:owner_disconnect", since=since, timeout=30)
     no_stale_console(s, since, "an FTMS Stop with a live console")
     s.stop_pacer()
+
+
+# One long interval: the program clock reads in whole seconds and the epoch
+# probe must not be clamped by an interval ending.
+LONG = [(600, 10, 0, b"Long")]
+LONG_NAME = b"QEMU Long"
+
+
+def test_a_start_s_program_clock_does_not_include_the_wait_for_the_safety_lock(qemu):
+    """Program time and decision time are two readings (precor-9_3x-7cw9 R4-1).
+    The program clock starts at the reading taken once the PROGRAM lock is
+    held; the safety decision uses a later one taken once `guarded` is held.
+    With the window held open between the two, the program's clock must read
+    zero at the program-lock instant, exactly: a Start that used the decision
+    time would start the clock late by the whole wait for the safety lock."""
+    s = boot(qemu)
+    since = next_audit(s)
+    _, prog_at = raced_at(s, lambda: start_program(s, LONG, LONG_NAME))
+    assert prog_at is not None
+    no_stale_console(s, since, "a Start with a live console")
+    epoch = prog_epoch(s)
+    assert epoch == prog_at, (
+        f"program clock starts {epoch - prog_at} us after the program-lock reading"
+    )
+    s.stop_pacer()
+
+
+def test_a_resume_s_program_clock_does_not_include_the_wait_for_the_safety_lock(qemu):
+    """The R4-1 twin for Pause/Resume. The recorded pause runs from the Pause's
+    program-lock reading to the Resume's, so the program's clock moves by
+    exactly that much and never by a wait for the safety lock."""
+    s = boot(qemu)
+    start_program(s, LONG, LONG_NAME)
+    wire_wait(s, WIRE[1.0], timeout=60)
+    e0 = prog_epoch(s)
+    rc, paused_at = raced_at(s, lambda: stop_op(s, CONN, OP_PAUSE))
+    assert rc == 0 and paused_at is not None
+    assert st(s)["flags"] & FLAG_PAUSED
+    hold_guest(s, 1.0)
+    since = next_audit(s)
+    rc, resumed_at = raced_at(s, lambda: stop_op(s, CONN, OP_RESUME))
+    assert rc == 0 and resumed_at is not None
+    no_stale_console(s, since, "a Resume with a live console")
+    e1 = prog_epoch(s)
+    assert e1 - e0 == resumed_at - paused_at, (
+        f"program clock moved {e1 - e0} us for a pause of {resumed_at - paused_at} us"
+    )
+    s.stop_pacer()
+
+
+def test_executor_tick_does_not_emergency_stop_a_running_belt_on_a_newer_console_frame(qemu):
+    """The interval executor decides with a clock reading every tick too
+    (precor-9_3x-7cw9 R4-2): the app deadman check and the re-assert run the
+    controller's safety deadlines. A reading taken before the locks is older
+    than a console frame stamped while the tick waited for them; its negative
+    age is `console_stale`, an emergency stop of a belt whose console is
+    alive."""
+    s = boot(qemu)
+    start_program(s, LONG, LONG_NAME)
+    wire_wait(s, WIRE[1.0], timeout=60)
+    since = next_audit(s)
+    raced_at(s, lambda: hold_guest(s, 3.0), target="exec")
+    no_stale_console(s, since, "executor ticks with a live console")
+    f = st(s)
+    assert f["flags"] & FLAG_RUNNING and not (f["flags"] & FLAG_PAUSED), f
+    state = s.state()
+    assert state["mode"] == "EMULATING" and state["speed"] == 10, state
+    s.stop_pacer()
+
+
+def test_a_race_window_that_never_sees_a_console_frame_ends_within_its_bound(qemu):
+    """The race hook is bounded (1 s) and feeds the task watchdog while it polls
+    (R4-3): with no console at all the armed write still completes, reports
+    `raced=0`, and the device keeps answering. QEMU does not deliver the task-WDT
+    panic (`hal/wdt.rs`), so this pins the bound, not the watchdog itself."""
+    s = boot(qemu)
+    s.stop_pacer()
+    # A frame already on the wire when the pacer stopped completes within
+    # ~160 ms of guest time; let the guest clock pass that first.
+    hold_guest(s, 0.5)
+    s.cmd_ok("QT treddy_race 1")
+    try:
+        t0 = s.state()["t_us"]
+        assert control_write(s, CONN, OP_HEARTBEAT) == 0
+        waited = s.state()["t_us"] - t0
+    finally:
+        out = s.cmd_ok("QT treddy_race 0")
+    assert race_report(out) == (0, None), out
+    assert waited >= 1_000_000, f"the window closed after {waited} us without a frame"
+    assert s.state()["mode"] == "PROXY", s.state()

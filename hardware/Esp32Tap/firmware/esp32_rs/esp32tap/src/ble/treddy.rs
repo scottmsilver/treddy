@@ -452,7 +452,16 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
         StopPauseOp::Pause => {
             let mut p = lock(&crate::CTX.program);
             if !p.running() {
-                ATT_OK
+                // No program: Pause stops the belt exactly as Stop does (Pi
+                // parity: `_apply_pause_toggle` always zeroes speed). A peer's
+                // FTMS-commanded belt has no program to pause.
+                let plan = p.stop();
+                let mut g = lock(&crate::CTX.guarded);
+                if stop_program_and_belt(&mut g, plan, now) {
+                    ATT_OK
+                } else {
+                    ATT_ERR_REFUSED
+                }
             } else {
                 let plan = p.prepare_pause();
                 let mut g = lock(&crate::CTX.guarded);

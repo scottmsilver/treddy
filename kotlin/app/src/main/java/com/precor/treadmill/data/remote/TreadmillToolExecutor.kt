@@ -156,11 +156,8 @@ fun formatProgramOverview(
 }
 
 /**
- * Executes AI coach / voice tool calls directly against standard treadmill REST
- * endpoints (`/api/speed`, `/api/incline`, `/api/program/...`, `/api/workouts/...`).
- *
- * Used in offboarded mode (Esp32Tap) so neither voice nor text coach relies on
- * ESP32 `/api/tool`, `/api/chat`, or `/api/program/generate`.
+ * Executes AI coach / voice tool calls on the tablet through [TreadmillApi]: speed, incline,
+ * program control and saved workouts.
  */
 class TreadmillToolExecutor(
     private val api: TreadmillApi,

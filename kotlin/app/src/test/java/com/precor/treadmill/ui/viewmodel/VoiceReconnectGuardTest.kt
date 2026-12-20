@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/** Guards the single-use Gemini ephemeral-token reconnect contract. */
+/** Guards the reconnect contract: each connection closes its predecessor first. */
 class VoiceReconnectGuardTest {
     private val source = File(
         "src/main/java/com/precor/treadmill/ui/viewmodel/VoiceViewModel.kt",
@@ -15,14 +15,13 @@ class VoiceReconnectGuardTest {
         .substringBefore("/** Callbacks for the always-on background connection. */")
 
     @Test
-    fun everyConnectionClosesItsPredecessorAndFetchesAFreshToken() {
+    fun everyConnectionClosesItsPredecessorAndNeverAsksTheTreadmillForAKey() {
         val disconnect = connectBody.indexOf("geminiClient?.disconnect()")
-        val fetch = connectBody.indexOf("api.getConfig()")
         val create = connectBody.indexOf("GeminiLiveClient(")
 
         assertTrue("superseded Gemini client must be disconnected", disconnect >= 0)
-        assertTrue("config token must be fetched for every connection", fetch >= 0)
-        assertTrue("disconnect and token fetch must happen before client creation", disconnect < create && fetch < create)
+        assertTrue("disconnect must happen before client creation", disconnect < create)
+        assertFalse("the key comes from Settings, never the treadmill", connectBody.contains("api.getConfig()"))
         assertFalse("single-use tokens must never be guarded by a config cache", connectBody.contains("if (config == null)"))
     }
 }

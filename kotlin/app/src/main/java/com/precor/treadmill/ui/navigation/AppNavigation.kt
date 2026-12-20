@@ -237,17 +237,9 @@ fun AppNavigation(
         }
     }
 
-    // Fetch the server's last profile so the picker can mark it ("Last here") and send it
-    // straight to Home when tapped. It never skips the picker: see startDestination.
-    var checkedActiveProfile by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (!checkedActiveProfile) {
-            viewModel.fetchActiveProfile()
-            // Small delay for the network call to complete
-            kotlinx.coroutines.delay(500)
-            checkedActiveProfile = true
-        }
-    }
+    // Read the last profile so the picker can mark it ("Last here") and send it straight to
+    // Home when tapped. It never skips the picker: see startDestination.
+    LaunchedEffect(Unit) { viewModel.fetchActiveProfile() }
 
     val startDestination = remember { startDestination() }
 

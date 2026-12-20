@@ -138,39 +138,6 @@ class FlightRecorder(
         emit("u", action, details)
     }
 
-    fun recordHttp(
-        lane: String,
-        method: String,
-        path: String,
-        query: String?,
-        code: Int?,
-        totalMs: Long,
-        connReused: Boolean,
-        connectMs: Long,
-        tlsMs: Long,
-        errorSnippet: String? = null,
-    ) {
-        val compactPath = path.removePrefix("/api/")
-        val event = if (!query.isNullOrBlank()) "$method $compactPath?$query" else "$method $compactPath"
-        val details = LinkedHashMap<String, Any?>()
-        details["l"] = when (lane) {
-            "STOP" -> "S"
-            "REST" -> "R"
-            else -> lane
-        }
-        if (code != null) details["st"] = code
-        details["ms"] = totalMs
-        details["r"] = if (connReused) 1 else 0
-        if (!connReused && connectMs > 0L) details["cm"] = connectMs
-        if (!connReused && tlsMs > 0L) details["tm"] = tlsMs
-        if (!errorSnippet.isNullOrBlank()) details["err"] = errorSnippet.take(240)
-        emit("h", event, details)
-    }
-
-    fun recordWsLifecycle(event: String, details: Map<String, Any?> = emptyMap()) {
-        emit("w", event.removePrefix("ws_"), details)
-    }
-
     fun recordWsStatusEdge(changes: Map<String, Any?>) {
         if (changes.isEmpty()) return
         emit("s", null, changes)

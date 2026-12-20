@@ -54,7 +54,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.koin.compose.koinInject
 import org.koin.androidx.compose.koinViewModel
 import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
 import java.net.URL
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -768,7 +767,6 @@ fun SettingsSheet(
                     SmartGattPort.MODE_BLE_AUTO to "BLE Auto",
                     SmartGattPort.MODE_BLE_DIRECT to "Direct BLE",
                     SmartGattPort.MODE_BLE_BRIDGE to "Pi Bridge",
-                    SmartGattPort.MODE_WIFI_LEGACY to "Wi-Fi",
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),

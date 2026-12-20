@@ -8,16 +8,12 @@ import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.models.*
 import okhttp3.MultipartBody
 import okio.Buffer
-import retrofit2.Call
-import retrofit2.Callback
-import retrofit2.Response
 
 /**
  * BLE-native implementation of [TreadmillApi] routing:
  * - **Bucket B** (workouts, history, user, profiles, avatars, GPX) to [LocalTreadmillStore] + [GpxParser],
  *   pushing loaded/resumed programs and weight updates to the board via [BleTreadmillEngine]
  * - **Bucket C** (status, motion, program control, HRM, log) to [BleTreadmillEngine]
- * - **Bucket A** (already offboarded AI/Voice config) locally with `coachOffboarded = true`
  */
 class BleTreadmillApi(
     private val engine: BleTreadmillEngine,
@@ -27,9 +23,6 @@ class BleTreadmillApi(
 ) : TreadmillApi {
 
     // --- Bucket C: Status & Control ---
-
-    override suspend fun pingBanner(): BannerResponse =
-        BannerResponse(service = "treddy-ble:${engine.transportLabel}")
 
     override suspend fun getStatus(): StatusMessage = engine.currentStatus()
 
@@ -63,9 +56,6 @@ class BleTreadmillApi(
         engine.currentProgram().let { cur ->
             if (cur.program != null) cur else runCatching { engine.fetchProgramFromBoard() }.getOrDefault(cur)
         }
-
-    override suspend fun generateProgram(request: GenerateRequest): GenerateResponse =
-        GenerateResponse(ok = false, error = "AI workout generation runs directly on tablet")
 
     override suspend fun loadProgram(program: Program): ProgramMessage {
         val user = store.getUser()
@@ -217,29 +207,6 @@ class BleTreadmillApi(
         return GpxUploadResponse(ok = true, program = prog)
     }
 
-    // --- Bucket A: Offboarded AI/Voice routes ---
-
-    override suspend fun sendChat(request: ChatRequest): Response<ChatResponse> =
-        Response.success(ChatResponse(text = "AI Coach runs directly on tablet in BLE mode."))
-
-    override suspend fun sendVoiceChat(request: VoiceChatRequest): ChatResponse =
-        ChatResponse(text = "Voice AI runs directly on tablet in BLE mode.")
-
-    override suspend fun extractIntent(request: ExtractIntentRequest): ExtractIntentResponse =
-        ExtractIntentResponse()
-
-    override suspend fun requestTts(request: TtsRequest): TtsResponse =
-        TtsResponse(ok = false, error = "TTS runs locally on tablet")
-
-    override fun execToolCall(request: ToolCallRequest): Call<ToolCallResponse> =
-        unsupportedCall("Tool calls execute directly via TreadmillToolExecutor in BLE mode")
-
-    override fun execMotionToolCall(request: ToolCallRequest): Call<ToolCallResponse> =
-        unsupportedCall("Motion tool calls execute directly via TreadmillToolExecutor in BLE mode")
-
-    override fun execStopToolCall(request: ToolCallRequest): Call<ToolCallResponse> =
-        unsupportedCall("Stop tool calls execute directly via TreadmillToolExecutor in BLE mode")
-
     // --- Bucket C: HRM ---
 
     override suspend fun getHrmStatus(): HrmStatusResponse = engine.fetchHrmStatus()
@@ -304,32 +271,13 @@ class BleTreadmillApi(
 
     override suspend fun deleteAvatar(id: String): GenericOkResponse = store.deleteAvatar(id)
 
-    // --- Bucket C / A: Log & Config ---
+    // --- Bucket C: Log ---
 
     override suspend fun getLog(lines: Int): LogResponse = engine.fetchLog(lines)
-
-    override suspend fun getConfig(): AppConfig = AppConfig(coachOffboarded = true)
-
-    override suspend fun getVoicePrompt(id: String): VoicePromptResponse =
-        VoicePromptResponse(prompt = "")
 
     private fun readPartBytes(part: MultipartBody.Part): ByteArray {
         val buf = Buffer()
         part.body.writeTo(buf)
         return buf.readByteArray()
-    }
-
-    private fun unsupportedCall(error: String): Call<ToolCallResponse> = object : Call<ToolCallResponse> {
-        override fun execute(): Response<ToolCallResponse> =
-            Response.success(ToolCallResponse(ok = false, error = error))
-        override fun enqueue(callback: Callback<ToolCallResponse>) {
-            callback.onResponse(this, execute())
-        }
-        override fun isExecuted(): Boolean = false
-        override fun cancel() {}
-        override fun isCanceled(): Boolean = false
-        override fun clone(): Call<ToolCallResponse> = this
-        override fun request(): okhttp3.Request = okhttp3.Request.Builder().url("http://ble.local/api/tool").build()
-        override fun timeout(): okio.Timeout = okio.Timeout.NONE
     }
 }

@@ -1,5 +1,6 @@
 package com.precor.treadmill.voice
 
+import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.preferences.isValidApiKeyFormat
@@ -191,7 +192,7 @@ class GeminiConfigResolverTest {
                 override fun onInterrupted() = Unit
                 override fun onError(msg: String) = Unit
             },
-            functionBridge = FunctionBridge(dummyApi),
+            functionBridge = FunctionBridge(TreadmillToolExecutor(api = dummyApi)),
             okHttpClient = OkHttpClient(),
             webSocketFactory = { _, request, listener ->
                 capturedRequests += request

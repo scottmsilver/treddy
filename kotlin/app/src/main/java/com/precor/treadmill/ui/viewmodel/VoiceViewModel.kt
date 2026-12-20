@@ -16,7 +16,6 @@ import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.WorkoutSessionNotes
 import com.precor.treadmill.data.remote.models.AppConfig
-import com.precor.treadmill.data.remote.models.ExtractIntentRequest
 import com.precor.treadmill.data.remote.models.ProgramMessage
 import com.precor.treadmill.data.remote.models.StatusMessage
 import com.precor.treadmill.voice.*
@@ -374,16 +373,7 @@ class VoiceViewModel(
 
     init {
         prefs?.let { store ->
-            viewModelScope.launch {
-                store.serverUrl
-                    .distinctUntilChanged()
-                    .drop(1)
-                    .collect {
-                        Log.d(TAG, "Server URL changed — invalidating cached voice config")
-                        invalidateConfigCache()
-                    }
-            }
-            viewModelScope.launch {
+            vmScope.launch {
                 combine(store.geminiApiKey, store.geminiLiveModel, store.geminiChatModel) { k, l, c ->
                     Triple(k, l, c)
                 }
@@ -907,9 +897,7 @@ class VoiceViewModel(
 
     fun prewarmSystem2() {
         if (!voiceInputEnabled || !postWakeListening || userActivated) return
-        // Only prewarm from an already-cached reusable static config (e.g. Esp32Tap offboarded).
-        // Never call api.getConfig() here — Pi servers mint and discard a single-use ephemeral
-        // token on every GET /api/config.
+        // Only prewarm from an already-cached reusable static config (LOCAL_VOICE_CONFIG).
         val cfg = cachedReusableConfig?.takeIf(::isReusableVoiceConfig) ?: return
         synchronized(prewarmLock) {
             if (prewarmSlot != null || prewarmConnectJob?.isActive == true) return
@@ -1056,9 +1044,7 @@ class VoiceViewModel(
                     voice = resolved.voice,
                     callbacks = switchable,
                     functionBridge = FunctionBridge(
-                        api = api,
-                        directExecutor = directExecutor,
-                        preferDirect = resolved.offboarded,
+                        executor = directExecutor,
                         stopGenerationProvider = { stopFence.current() },
                         awaitPromotion = {
                             val promotedGen = withTimeoutOrNull(prewarmToolPromotionTimeoutMsForTest) {
@@ -1419,12 +1405,8 @@ class VoiceViewModel(
         if (configPrefetchJob?.isActive == true) return
         val epoch = configCacheEpoch.get()
         configPrefetchJob = vmScope.launch {
-            val fetched = try { api.getConfig() } catch (e: Exception) {
-                Log.d(TAG, "Prefetch /api/config skipped: ${e.message}")
-                null
-            }
-            if (serverConnected && configCacheEpoch.get() == epoch && isReusableVoiceConfig(fetched)) {
-                cachedReusableConfig = fetched
+            if (serverConnected && configCacheEpoch.get() == epoch) {
+                cachedReusableConfig = LOCAL_VOICE_CONFIG
                 Log.d(TAG, "Cached reusable static voice config for instant on-demand wake")
             }
         }
@@ -1494,18 +1476,14 @@ class VoiceViewModel(
         connectJob?.cancel()
         val fetchEpoch = configCacheEpoch.get()
         connectJob = vmScope.launch {
-            // Gemini ephemeral tokens are single-use. Close any connection attempt
-            // being superseded and fetch a fresh token unless the server provides
-            // a reusable static config with no single-use token (e.g. Esp32Tap offboard).
+            // Close any connection attempt being superseded. The key comes from Settings
+            // (LOCAL_VOICE_CONFIG carries none), resolved below.
             geminiClient?.disconnect()
             geminiClient = null
             val reusable = cachedReusableConfig?.takeIf(::isReusableVoiceConfig)
-            config = reusable ?: try { api.getConfig() } catch (e: Exception) {
-                Log.e(TAG, "Failed to fetch config for voice connect", e)
-                null
-            }.also { fetched ->
-                if (serverConnected && configCacheEpoch.get() == fetchEpoch && isReusableVoiceConfig(fetched)) {
-                    cachedReusableConfig = fetched
+            config = reusable ?: LOCAL_VOICE_CONFIG.also { local ->
+                if (serverConnected && configCacheEpoch.get() == fetchEpoch) {
+                    cachedReusableConfig = local
                 }
             }
             if (!gate.isActive(generation)) return@launch
@@ -1524,7 +1502,7 @@ class VoiceViewModel(
             )
             resolvedConfig = resolved
             if (resolved == null) {
-                Log.w(TAG, "No Gemini credential from server or local settings — ending voice session")
+                runCatching { Log.w(TAG, "No Gemini key in Settings — ending voice session") }
                 var endedGen: Long? = null
                 var showUnavailableToast = false
                 gate.runIfActive(generation) {
@@ -1567,9 +1545,7 @@ class VoiceViewModel(
                 voice = resolved.voice,
                 callbacks = backgroundCallbacks(player, generation),
                 functionBridge = FunctionBridge(
-                    api = api,
-                    directExecutor = directExecutor,
-                    preferDirect = resolved.offboarded,
+                    executor = directExecutor,
                     stopGenerationProvider = { stopFence.current() },
                 ) { start ->
                     gate.runIfActive(generation, start)
@@ -2079,19 +2055,6 @@ class VoiceViewModel(
                     }
                     return@launch
                 }
-                if (stopFence.isStale(fallbackStopGen)) return@launch
-                Log.d(TAG, "Extracting intent via server...")
-                val result = api.extractIntent(
-                    ExtractIntentRequest(text, executedCalls)
-                )
-                if (!gate.isActive(generation)) return@launch
-                Log.d(TAG, "Fallback result: actions=${result.actions}, text=${result.text}")
-                if (result.actions.isNotEmpty()) {
-                    Log.d(TAG, "Fallback executed: ${result.actions.map { "${it.name} -> ${it.result}" }}")
-                    if (result.actions.any { it.name == "close_mic" }) {
-                        dismissVoiceSession()
-                    }
-                }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.e(TAG, "Intent extraction failed", e)
@@ -2483,9 +2446,8 @@ class VoiceViewModel(
             rawCleanText
         }
 
-        // Launch parallel speculative workout generation ONLY when offboarded direct workout
-        // generation is active (never waste a direct Gemini REST call when talking to a Pi server
-        // that executes /api/tool server-side). Local steady-state requests bypass REST in < 1 ms.
+        // Launch parallel speculative workout generation ONLY when direct workout generation is
+        // active. Local steady-state requests bypass REST in < 1 ms.
         val canSpeculateDirect = (promoted?.resolved?.offboarded == true) ||
             (cachedReusableConfig?.takeIf(::isReusableVoiceConfig)?.coachOffboarded == true)
         if (canSpeculateDirect && cleanText != null && SpeculativeWorkoutCache.isSpeculativeWorkoutCandidate(cleanText)) {

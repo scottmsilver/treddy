@@ -364,7 +364,7 @@ class ModifyWorkoutAndOverrideTest {
                     captured += transcript
                 }
             },
-            functionBridge = FunctionBridge(fakeApi()),
+            functionBridge = FunctionBridge(TreadmillToolExecutor(api = fakeApi())),
             okHttpClient = OkHttpClient(),
             debugLog = {},
             infoLog = { _, _ -> },
@@ -497,7 +497,7 @@ class ModifyWorkoutAndOverrideTest {
     }
 
     @Test
-    fun `FunctionBridge routes modify_workout to directExecutor even when preferDirect is false`() = runBlocking {
+    fun `FunctionBridge runs modify_workout through the executor`() = runBlocking {
         val startBodyCalls = AtomicInteger(0)
         val runningAt10Min = ProgramMessage(
             program = hamstringProgram(),
@@ -513,11 +513,7 @@ class ModifyWorkoutAndOverrideTest {
             timelineState = ActiveRunTimelineState(),
             liveSpeedInclineProvider = { 2.5 to 12.0 },
         )
-        val bridge = FunctionBridge(
-            api = fakeApi(),
-            directExecutor = executor,
-            preferDirect = false,
-        )
+        val bridge = FunctionBridge(executor = executor)
         val result = bridge.execute("modify_workout", mapOf("steady" to JsonPrimitive(true)))
         assertTrue("Expected direct modify_workout execution: ${result.response}", result.response.startsWith("Modified workout"))
         assertEquals(1, startBodyCalls.get())

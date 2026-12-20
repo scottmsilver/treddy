@@ -336,7 +336,6 @@ dependencies {
     // Networking
     implementation(libs.okhttp)
     implementation(libs.retrofit)
-    implementation(libs.retrofit.serialization)
 
     // Serialization
     implementation(libs.kotlinx.serialization.json)

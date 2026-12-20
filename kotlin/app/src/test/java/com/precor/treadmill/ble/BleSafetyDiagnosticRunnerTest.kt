@@ -567,16 +567,6 @@ class BleSafetyDiagnosticRunnerTest {
         assertEquals("Pi Bridge", autoBridge.activeTransportLabel)
         assertTrue(autoBridge.detailText.contains("192.168.1.155:8765"))
         assertEquals("Connected", autoBridge.badgeText)
-
-        val wifiOffline = com.precor.treadmill.ui.viewmodel.formatConnectionUiStatus(
-            selectedMode = SmartGattPort.MODE_WIFI_LEGACY,
-            resolvedTransport = "ble_bridge",
-            connected = false,
-            bridgeUrl = "192.168.1.155:8765",
-        )
-        assertEquals("Wi-Fi", wifiOffline.activeTransportLabel)
-        assertEquals("Offline", wifiOffline.badgeText)
-        assertFalse(wifiOffline.connected)
     }
 
     /** The real board writes compact flight codes and its belt takes seconds to read zero after a stop. */

@@ -2,7 +2,6 @@ package com.precor.treadmill.torture
 
 import com.precor.treadmill.ble.BleSafetyDiagnosticRunner
 import com.precor.treadmill.ble.SafetySuiteUiState
-import com.precor.treadmill.ble.SmartGattPort
 import com.precor.treadmill.data.remote.models.LogResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -186,11 +185,6 @@ class TortureRunner(
         var historyOff = false
         var stopFailed = false
         try {
-            if (link.mode() == SmartGattPort.MODE_WIFI_LEGACY) {
-                note("The app is in Wi-Fi mode: pick a Bluetooth mode and run again.")
-                skipRest("Wi-Fi mode")
-                return finish(suite, mph, startedAt, results, ka, board, notes)
-            }
             notReady()?.let {
                 note(it)
                 skipRest("treadmill not free")

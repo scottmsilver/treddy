@@ -46,7 +46,7 @@ class FakeBoardWiringTest {
 
     @Test
     fun `every BLE mode lands on the fake board`() = runBlocking<Unit> {
-        for (mode in listOf(SmartGattPort.MODE_BLE_AUTO, SmartGattPort.MODE_BLE_DIRECT, SmartGattPort.MODE_BLE_BRIDGE, "nonsense")) {
+        for (mode in listOf(SmartGattPort.MODE_BLE_AUTO, SmartGattPort.MODE_BLE_DIRECT, SmartGattPort.MODE_BLE_BRIDGE, "nonsense", "wifi_legacy")) {
             val fake = FakeBoardGattPort(scope)
             val port: GattPort = fakeBoardTransport(fake, scope) { mode }
             port.connect()
@@ -60,16 +60,5 @@ class FakeBoardWiringTest {
             assertEquals(mode, 22, frame?.emuSpeedTenths)
             port.disconnect()
         }
-    }
-
-    @Test
-    fun `wifi_legacy gets no link at all, never a real one`() = runBlocking<Unit> {
-        val fake = FakeBoardGattPort(scope)
-        val port = fakeBoardTransport(fake, scope) { SmartGattPort.MODE_WIFI_LEGACY }
-        port.connect()
-        delay(200)
-        assertFalse(port.connected.value)
-        assertFalse(fake.connected.value)
-        assertTrue(port.activeTransportFlow?.value == SmartGattPort.MODE_WIFI_LEGACY)
     }
 }

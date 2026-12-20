@@ -30,7 +30,6 @@ import java.util.concurrent.atomic.AtomicReference
  *   to direct. It never changes links while a workout runs or the belt moves.
  * - `"ble_direct"`: forces [AndroidBleGattPort].
  * - `"ble_bridge"`: forces [BridgeGattPort].
- * - `"wifi_legacy"`: stays disconnected (legacy Retrofit + `/ws` path owns the link).
  */
 class SmartGattPort(
     private val directPort: GattPort,
@@ -92,7 +91,6 @@ class SmartGattPort(
         const val MODE_BLE_AUTO = "ble_auto"
         const val MODE_BLE_DIRECT = "ble_direct"
         const val MODE_BLE_BRIDGE = "ble_bridge"
-        const val MODE_WIFI_LEGACY = "wifi_legacy"
         const val TRANSPORT_PROBING = "ble_probing"
         const val TRANSPORT_IDLE = "idle"
         private const val AUTO_DIRECT_PROBE_MS = 1_500L
@@ -151,7 +149,6 @@ class SmartGattPort(
                     MODE_BLE_AUTO
                 }
                 when (mode) {
-                    MODE_WIFI_LEGACY -> activatePort(null, gen)
                     MODE_BLE_DIRECT -> activatePort(directPort, gen)
                     MODE_BLE_BRIDGE -> activatePort(bridgePort, gen)
                     else -> runAuto(gen)
@@ -298,7 +295,7 @@ class SmartGattPort(
      * Makes [port] the link, unless a later connect or disconnect has taken over (SUPERSEDED) or
      * [allowed], asked under the lock, says no (DECLINED).
      */
-    private fun activatePort(port: GattPort?, gen: Long, allowed: () -> Boolean = { true }): Activation {
+    private fun activatePort(port: GattPort, gen: Long, allowed: () -> Boolean = { true }): Activation {
         synchronized(lock) {
             if (!shouldConnect.get() || gen != generation) return Activation.SUPERSEDED
             if (!allowed()) return Activation.DECLINED
@@ -309,11 +306,6 @@ class SmartGattPort(
             val prev = activePortRef.getAndSet(port)
             if (prev !== port) {
                 prev?.disconnect()
-            }
-            if (port == null) {
-                _activeTransport.value = MODE_WIFI_LEGACY
-                _connected.value = false
-                return Activation.DONE
             }
             _activeTransport.value = port.transportLabel
             _connected.value = port.connected.value

@@ -96,6 +96,7 @@ from blec import (  # noqa: E402
     set_speed,
     set_user_metrics,
     stage_and_start_program,
+    stage_program,
     stop_op,
     wait_beating,
     wait_driving,
@@ -484,6 +485,66 @@ def test_a_user_stop_latches_user_stop_with_its_elapsed_time_and_metrics(qemu):
     assert rec["calories_tenths"] > 0, rec
     ended = frame(s, CONN)
     assert not ended["flags"] & FLAG_RUNNING and ended["flags"] & FLAG_LAST_RUN_PENDING, ended
+    s.stop_pacer()
+
+
+#: Flat and under 4.5 mph: the ACSM walking equation with no grade term,
+#: VO2 = 3.5 + 0.1*S, so the burn is bracketed by distance and time alone.
+FLAT_NAME = b"Flat Walk"
+FLAT = [(600, 30, 0, b"Flat")]
+#: metrics.rs: cal_acc = VO2(micro) x grams x ms, read out / 1.2e18 x 1000.
+_CAL_DIV = 1_200_000_000_000_000
+_S_PER_TENTH = 268_224  # 0.1*S in micro-units per mph tenth (26.8224 m/min/mph)
+
+
+def _acsm_bracket(rec: dict, lbs: int) -> tuple[int, int]:
+    """The calories (tenths) a flat walking run with `rec`'s distance and
+    elapsed time can have burned at `lbs` total body mass, from metrics.rs's
+    own ACSM terms: at least the speed term over the distance run, at most the
+    speed term plus the 3.5 resting term over the whole elapsed time. Both
+    bounds carry the rounding of distance to a milli-mile and time to a
+    second."""
+    grams = lbs * 45_359 // 100
+    milli = round(rec["distance_mm"] / 1_609.344)
+    speed_lo, speed_hi = milli * 36_000, (milli + 1) * 36_000  # sum(tenths x ms)
+    lo = _S_PER_TENTH * grams * speed_lo // _CAL_DIV
+    hi = (3_500_000 * grams * (rec["elapsed_s"] + 1) * 1000 + _S_PER_TENTH * grams * speed_hi) // _CAL_DIV + 1
+    return lo, hi
+
+
+def test_the_users_weight_and_vest_feed_the_calorie_burn(qemu):
+    """test_profiles.py::test_the_settings_sheet_can_read_and_write_the_weight,
+    the part that survives the profile store: the weight AND the vest the app
+    sends are the mass the session's ACSM accumulator burns calories for, by
+    both routes the app has. Two flat 3.0 mph runs in one boot: one at 300 lb
+    with no vest, sent in the program's ProgBegin, and one at 150 lb with a
+    150 lb vest, sent by OP_SET_USER_METRICS (its program's ProgBegin weight
+    is 0, which keeps them). Each run's latched calories
+    must sit inside the 300 lb bracket for its own distance and time, and
+    above the most a 150 lb runner (the vest ignored) or the 154 lb default
+    (the weight ignored) could have burned. The profile persistence the
+    original also checked went with the store."""
+    s = armed(qemu)
+    seq = 0
+    for weight, vest, by_metrics_op in ((300, 0, False), (150, 150, True)):
+        if by_metrics_op:
+            assert set_user_metrics(s, CONN, weight, vest) == 0
+            assert stage_program(s, CONN, FLAT_NAME, FLAT, weight_lbs=0, vest_lbs=0) == 0
+        else:
+            assert stage_program(s, CONN, FLAT_NAME, FLAT, weight_lbs=weight, vest_lbs=vest) == 0
+        wait_driving(s, CONN, 30, f"the flat walk at {weight}+{vest} lb")
+        heartbeat_until(s, CONN, lambda f: f["session_elapsed_s"] >= 20, timeout=120)
+        assert stop_op(s, CONN, OP_STOP) == 0
+        rec = wait_last_run(s, CONN, _req, after_seq=seq, timeout=15)
+        seq = rec["run_seq"]
+        assert rec["end_reason"] == "user_stop" and rec["distance_mm"] > 0, rec
+        cal = rec["calories_tenths"]
+        lo, hi = _acsm_bracket(rec, weight + vest)
+        assert lo <= cal <= hi, f"{weight}+{vest} lb: {cal} outside the ACSM bracket [{lo}, {hi}]: {rec}"
+        for ignored, what in ((weight, "the vest"), (154, "the weight and vest")):
+            ceiling = _acsm_bracket(rec, ignored)[1]
+            if ignored != weight + vest:
+                assert cal > ceiling, f"{weight}+{vest} lb burned {cal}, no more than {ignored} lb could ({ceiling}): {what} ignored? {rec}"
     s.stop_pacer()
 
 

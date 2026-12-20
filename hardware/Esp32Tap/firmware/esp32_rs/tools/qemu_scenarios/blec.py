@@ -285,6 +285,8 @@ def stage_program(
     action: int | None = PROG_COMMIT_LOAD_AND_START,
     manual: bool = False,
     per_chunk: int | None = None,
+    weight_lbs: int = 165,
+    vest_lbs: int = 10,
 ) -> int:
     """Stage `intervals` = [(duration_s, speed_tenths, incline_half, iv_name), ...]
     and commit `action`. Begin and chunk must be accepted; the COMMIT's ATT
@@ -294,7 +296,9 @@ def stage_program(
     `manual` sets PROG_FLAG_MANUAL (a manual run, `program["manual"]`).
     `per_chunk` splits the intervals into ProgChunks of at most that many
     (default: one chunk), for programs whose one chunk would pass the ATT
-    write limit."""
+    write limit. `weight_lbs`/`vest_lbs` ride in ProgBegin; a commit applies
+    them to the session's calorie mass unless the weight is 0 (keep what
+    OP_SET_USER_METRICS set)."""
     flags = PROG_FLAG_MANUAL if manual else 0
     packed_list = []
     canonical = bytearray([len(intervals), flags, len(name)]) + bytearray(name)
@@ -305,7 +309,9 @@ def stage_program(
     crc32 = zlib.crc32(canonical) & 0xFFFFFFFF
 
     begin_payload = (
-        struct.pack("<BBBBIHHB", 1, OP_PROG_BEGIN, len(intervals), flags, crc32, 165, 10, len(name))
+        struct.pack(
+            "<BBBBIHHB", 1, OP_PROG_BEGIN, len(intervals), flags, crc32, weight_lbs, vest_lbs, len(name)
+        )
         + name
     )
     assert gatt_write(s, conn, CHAR_CMD_CONTROL, begin_payload) == 0

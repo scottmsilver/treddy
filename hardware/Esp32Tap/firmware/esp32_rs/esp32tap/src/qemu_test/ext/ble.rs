@@ -14,6 +14,8 @@
 //!    PERSISTS the user's choice. The radio half (connect, scan) is not run.
 //!  * `QT hrm_state` — what is remembered and what flash holds.
 //!  * `QT ble_data` — the Treadmill Data value a peer would be notified.
+//!  * `QT ble_takeover_mid_exit` — a Treddy SetSpeed landing inside the
+//!    normal exit of a belt the manual lease holds (bd precor-9_3x-6qs4).
 //!
 //! Each is out of line (`#[inline(never)]`): inlining shim bodies into the
 //! dispatcher has tripped an xtensa LLVM assembly failure before (see
@@ -39,6 +41,7 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             "ble_adv_start" => ble_adv_start(),
             "ble_adv_state" => ble_adv_state(),
             "ble_beacon" => ble_beacon(),
+            "ble_takeover_mid_exit" => ble_takeover_mid_exit(),
             _ => return false,
         }
         true
@@ -211,4 +214,87 @@ fn ble_beacon() {
         }
         None => qt!("QTOK ble_beacon mfg=none dirty={}", dirty),
     }
+}
+
+/// `QT ble_takeover_mid_exit` — a Treddy SetSpeed 4.0 (conn 1) landing while
+/// the manual lease (an FTMS peer's, in the scenario) is in its normal exit,
+/// pinned instead of raced (bd precor-9_3x-6qs4).
+///
+/// The exit phases are tens of milliseconds wide and are left by the serial
+/// engine, so over GATT the outcome would depend on the scheduler. This holds
+/// program -> guarded (the mandatory order) across the real setup and the real
+/// command, with both clock readings taken under those holds as every
+/// production handler takes them (`context::lock_program_guarded_at`):
+///
+///  1. the Treddy ProxyHandback op's body (`ProgramState::stop()` then
+///     `control::proxy_handback`), which starts the gap-safe normal exit of
+///     the lease holding the belt;
+///  2. the Treddy SetSpeed body (`ble::treddy::set_motion_in`), conn 1, 4.0 mph.
+///
+/// The SetSpeed runs ONLY when the setup put the controller in an exit phase
+/// with the manual lease holding the belt and no program running: a failed
+/// setup issues no motion. Reports the ATT status and what the belt is told
+/// afterwards. Test image only.
+#[cfg(feature = "ble")]
+#[inline(never)]
+fn ble_takeover_mid_exit() {
+    use crate::context::lock;
+    use crate::control::{self, Surface};
+    use safety_core::safety::controller::SafeMode;
+    use safety_core::units::SpeedTenths;
+
+    /// The Treddy peer the BLE scenarios drive.
+    const CONN: u16 = 1;
+
+    let ctx = &crate::CTX;
+    let mut p = lock(&ctx.program);
+    let program_now = ctx.clock.now();
+    let mut g = lock(&ctx.guarded);
+    let now = ctx.clock.now();
+
+    let http_owns = |g: &crate::context::Guarded| {
+        let id = control::owner(g, Surface::Http).identity();
+        id.is_some() && g.controller.owner() == id
+    };
+    let ready = http_owns(&g) && !p.running() && g.controller.mode() == SafeMode::Emulating;
+    let exiting = ready && {
+        let _ = p.stop();
+        control::proxy_handback(&mut g, now)
+            && matches!(
+                g.controller.mode(),
+                SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback
+            )
+    };
+    if !exiting {
+        qt!(
+            "QTERR ble_takeover_mid_exit_setup mode={} ready={}",
+            g.controller.mode().as_str(),
+            ready as u32
+        );
+        return;
+    }
+    let before = g.controller.mode();
+    let status = crate::ble::treddy::set_motion_in(
+        CONN,
+        &mut p,
+        &mut g,
+        program_now,
+        now,
+        Some(SpeedTenths::new(40)),
+        None,
+    );
+    let exec = control::owner(&g, Surface::Executor).identity();
+    let owner = g.controller.owner();
+    qt!(
+        "QTOK ble_takeover_mid_exit before={} status={} after={} speed={} incline={} \
+http_owns={} exec_owns={} running={}",
+        before.as_str(),
+        status,
+        g.controller.mode().as_str(),
+        g.controller.speed_tenths().get(),
+        g.controller.incline_half_percent().get(),
+        http_owns(&g) as u32,
+        (exec.is_some() && owner == exec) as u32,
+        p.running() as u32
+    );
 }

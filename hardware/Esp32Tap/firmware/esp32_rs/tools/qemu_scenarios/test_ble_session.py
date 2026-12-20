@@ -201,7 +201,9 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     #   (b) a Treddy SetSpeed and an FTMS speed write are each refused with
     #       their exact codes, the controller does not emulate, and no moving
     #       frame reaches the motor;
-    #   (c) once the console resumes, motion is accepted again.
+    #   (c) once the console resumes, motion is accepted again: at once, even
+    #       though the refused FTMS write minted a manual lease (bd
+    #       precor-9_3x-6qs4 supersedes ruling R18's wait for its lapse).
     # The name is kept so the mapping to the original stays one-to-one.
     s = armed(qemu)
     beat(s, CONN)  # hello
@@ -234,33 +236,25 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     st = set_speed(s, CONN, 30)
     assert st == ATT_ERR_REFUSED, f"Treddy SetSpeed with a quiet console: {st:#x}"
     assert_refused_now("straight after the Treddy SetSpeed refusal, before the FTMS write")
-    beat(s, CONN)
-    ftms_idx = next_audit(s)
-    op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH_3)
-    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_INVALID_PARAM), (op, result)
-    assert_refused_now("straight after the FTMS SetTargetSpeed refusal")
     # Lesson 15: the refused window carries no motion. Two guest seconds, the
     # Treddy heartbeating (the app is there).
     hold_guest(s, CONN, 2)
-    assert_refused_now("two guest seconds after the refusals")
+    assert_refused_now("two guest seconds after the Treddy refusal")
+    ftms_idx = next_audit(s)
+    ftms_at = s.state()["t_us"]
+    op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH_3)
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_INVALID_PARAM), (op, result)
+    assert_refused_now("straight after the FTMS SetTargetSpeed refusal")
 
     # The refused FTMS write still minted the shared manual lease, which
     # outlives the refusal at zero in Proxy (`control::command_via`) and lapses
     # on its own 4 s deadline (the L3 contract,
     # test_ble_stop_and_lease::test_treddy_does_not_renew_a_treddy_lease_held_in_proxy).
-    # Until it lapses, ruling R12 (bd precor-9_3x-6qs4) refuses a Treddy
-    # SetSpeed 0x81, because an FTMS peer "holds" the manual lease. Ruling R18
-    # (this case is filed under bd precor-9_3x-6qs4): keep the wait. So (c)
-    # waits for that lapse, as positive evidence, before the console returns;
-    # the Treddy heartbeats throughout and cannot renew it.
-    wait_beating(
-        s,
-        CONN,
-        lambda: any(i >= ftms_idx and t == "emergency:lease_expired" for i, t in s.audit_events()),
-        "the refused FTMS write's lease lapsing",
-        timeout=60,
-    )
-    assert_refused_now("once the refused FTMS write's lease lapsed")
+    # Owner decision bd precor-9_3x-6qs4 ("tablet should be able to take
+    # over") supersedes rulings R12 and R18: the Treddy SetSpeed in (c) takes
+    # that lease over at once (`control::treddy_take_ftms_lease`), so (c) no
+    # longer waits for the lapse. It runs while the lease still holds, which
+    # (c) proves rather than assumes.
 
     # (c) The console returns: motion is accepted again.
     fresh = next_audit(s)
@@ -270,14 +264,23 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     assert f["flags"] & FLAG_TREAD_OK, f
     beat(s, CONN)
     # The instant before the deliberate recovery command: the whole window
-    # from tx0 (the quiet console, both refusals, the lease lapse, the console
-    # returning) carried no nonzero speed, and the controller is still idle.
+    # from tx0 (the quiet console, both refusals, the console returning)
+    # carried no nonzero speed, and the controller is still idle.
     assert_refused_now("the instant before the recovery SetSpeed")
     tx1 = len(s.tx_bytes())
     window = s.tx_bytes()[tx0:tx1]
     assert not nonzero_speed_frames(window), nonzero_speed_frames(window)
+    line1 = s.line_count()
     st = set_speed(s, CONN, 30)
+    took_at = s.state()["t_us"]
     assert st == 0, f"Treddy SetSpeed after the console returned: {st:#x}"
+    print(f"\nrefused FTMS write -> Treddy SetSpeed: {(took_at - ftms_at) / 1e6:.2f} guest s")
+    # The lease was still the FTMS write's when the SetSpeed took it: it had
+    # not lapsed, and the firmware recorded the takeover from that peer.
+    lapsed = [i for i, t in s.audit_events() if i >= ftms_idx and t == "emergency:lease_expired"]
+    assert not lapsed, "the refused FTMS write's lease lapsed before the SetSpeed: not a takeover"
+    who = rf"control: Treddy BLE peer \(handle {CONN}\) takes the belt from FTMS peer \(handle {FTMS}\)"
+    assert log_line_since(s, who, line1), f"no takeover record for the refused FTMS write's lease: {who}"
     wire_wait(s, CONN, WIRE_3, timeout=60, offset=tx1)
     wait_driving(s, CONN, 30, "3.0 mph after the console returned")
     assert stop_op(s, CONN, OP_STOP) == 0

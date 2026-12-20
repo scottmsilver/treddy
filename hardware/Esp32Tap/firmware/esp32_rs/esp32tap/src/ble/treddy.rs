@@ -808,11 +808,26 @@ fn handle_set_motion(
         return ATT_ERR_PROXY_ONLY;
     }
     let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
+    set_motion_in(conn_handle, &mut p, &mut g, program_now, now, speed, incline)
+}
 
+/// The body of a Treddy SetSpeed / SetIncline, in the caller's program and
+/// guarded holds with the two clock readings taken under them
+/// ([`ProgramGuarded`]). Split out only so the test image can land the real
+/// command inside a pinned controller phase (`QT ble_takeover_mid_exit`).
+pub(crate) fn set_motion_in(
+    conn_handle: u16,
+    p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
+    program_now: Micros,
+    now: Micros,
+    speed: Option<SpeedTenths>,
+    incline: Option<InclineHalfPct>,
+) -> u8 {
     // Speed 0 is always a Stop.
     if speed == Some(SpeedTenths::ZERO) {
         let plan = p.stop();
-        return if stop_program_and_belt(&mut g, plan, now) {
+        return if stop_program_and_belt(g, plan, now) {
             ATT_OK
         } else {
             ATT_ERR_REFUSED
@@ -838,7 +853,7 @@ fn handle_set_motion(
 
         if p.paused() {
             if speed.is_some() {
-                if console_has_belt(&g) {
+                if console_has_belt(g) {
                     return ATT_ERR_CONSOLE_HAS_BELT;
                 }
                 if g.executor_inhibited {
@@ -849,7 +864,7 @@ fn handle_set_motion(
                     return ATT_ERR_REFUSED;
                 }
                 if let Err(r) = apply_program_entry_treddy(
-                    &mut g,
+                    g,
                     conn_handle,
                     program_core::Plan::one(target_s, target_i),
                     now,
@@ -870,7 +885,7 @@ fn handle_set_motion(
         }
 
         if let Err(r) =
-            control::command_program_motion_treddy(&mut g, conn_handle, target_s, target_i, now, true)
+            control::command_program_motion_treddy(g, conn_handle, target_s, target_i, now, true)
         {
             return reject_to_att(r);
         }
@@ -892,7 +907,7 @@ fn handle_set_motion(
         p.load(*prog);
         let prepared = p.prepare_start(program_now, 0, 0);
         match apply_program_entry_treddy(
-            &mut g,
+            g,
             conn_handle,
             prepared.plan(),
             now,
@@ -912,7 +927,7 @@ fn handle_set_motion(
         }
     } else if let Some(inc) = incline {
         let cur_s = g.controller.speed_tenths();
-        match control::command_treddy(&mut g, conn_handle, cur_s, inc, now) {
+        match control::command_treddy(g, conn_handle, cur_s, inc, now) {
             Ok(()) => ATT_OK,
             Err(r) => reject_to_att(r),
         }

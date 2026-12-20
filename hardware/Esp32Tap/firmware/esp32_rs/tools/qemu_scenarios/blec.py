@@ -69,6 +69,7 @@ ATT_ERR_BAD_FORMAT = 0x80  # 128
 ATT_ERR_NOT_OWNER = 0x81  # 129
 ATT_ERR_INHIBITED = 0x82  # 130
 ATT_ERR_REFUSED = 0x83  # 131
+ATT_ERR_EXITING = 0x84  # 132: `Reject::ExitInProgress`, a normal exit is in flight
 ATT_ERR_CONSOLE_HAS_BELT = 0x87  # 135
 ATT_ERR_NO_PAUSED_PROG = 0x8A  # 138
 ATT_ERR_FAULT_LATCHED = 0x8B  # 139: ResetFault refused, the latch stays

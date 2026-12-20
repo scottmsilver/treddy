@@ -4,7 +4,6 @@ import contextlib
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -78,6 +77,93 @@ class AndroidLocalTests(unittest.TestCase):
         test = runner.parse_manifest_dump(TEST_DUMP)
         self.assertEqual(test, runner.Manifest("com.precor.treadmill.uitest.test", ("com.precor.treadmill.uitest",)))
         self.assertEqual(runner.parse_manifest_dump(dump("com.precor.treadmill")).package, "com.precor.treadmill")
+
+    def test_codex_example_with_a_namespaced_package_and_two_instrumentations_is_refused(self):
+        """Reproduces the review's case: a namespaced package attribute plus the real one, and two
+        instrumentation declarations, one of them not a quoted string. The old parser returned
+        Manifest('example.metadata', ('example.app',))."""
+        text = MANIFEST_HEAD + (
+            '    A: http://example.com/meta:package="example.metadata" (Raw: "example.metadata")\n'
+            '    A: package="example.actual" (Raw: "example.actual")\n'
+            '      E: instrumentation (line=9)\n'
+            f'        A: {ANDROID}:targetPackage(0x01010021)="example.app" (Raw: "example.app")\n'
+            '      E: instrumentation (line=12)\n'
+            f'        A: {ANDROID}:targetPackage(0x01010021)=@0x7f010000\n')
+        with self.assertRaisesRegex(RuntimeError, "instrumentation"):
+            runner.parse_manifest_dump(text)
+
+    def test_package_comes_only_from_the_unqualified_manifest_attribute(self):
+        namespaced_first = MANIFEST_HEAD + (
+            '    A: http://example.com/meta:package="example.metadata" (Raw: "example.metadata")\n'
+            '    A: package="example.actual" (Raw: "example.actual")\n')
+        self.assertEqual(runner.parse_manifest_dump(namespaced_first).package, "example.actual")
+        only_namespaced = MANIFEST_HEAD + '    A: http://example.com/meta:package="example.metadata"\n'
+        with self.assertRaisesRegex(RuntimeError, "package"):
+            runner.parse_manifest_dump(only_namespaced)
+        nested = MANIFEST_HEAD + '      E: application (line=3)\n        A: package="example.nested"\n'
+        with self.assertRaisesRegex(RuntimeError, "package"):
+            runner.parse_manifest_dump(nested)
+
+    def test_duplicate_or_unparsed_package_is_refused(self):
+        for attrs in ('    A: package="a.one"\n    A: package="a.two"\n',
+                      '    A: package="a.one"\n    A: package="a.one"\n',
+                      '    A: package=@0x7f010000\n'):
+            with self.subTest(attrs=attrs), self.assertRaisesRegex(RuntimeError, "package"):
+                runner.parse_manifest_dump(MANIFEST_HEAD + attrs)
+
+    def test_a_second_manifest_element_is_refused(self):
+        text = MANIFEST_HEAD + '    A: package="a.one"\n  E: manifest (line=40)\n    A: package="a.two"\n'
+        with self.assertRaisesRegex(RuntimeError, "manifest"):
+            runner.parse_manifest_dump(text)
+
+    def test_instrumentation_target_is_only_androids_target_package(self):
+        cases = {
+            "no target": '      E: instrumentation (line=9)\n',
+            "foreign namespace only": '      E: instrumentation (line=9)\n'
+                                      '        A: http://example.com/meta:targetPackage="a.app"\n',
+            "unqualified only": '      E: instrumentation (line=9)\n        A: targetPackage="a.app"\n',
+            "unquoted": f'      E: instrumentation (line=9)\n        A: {ANDROID}:targetPackage(0x01010021)=@0x7f010000\n',
+            "two targets": f'      E: instrumentation (line=9)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app"\n'
+                           f'        A: {ANDROID}:targetPackage(0x01010021)="b.app"\n',
+            "differing instrumentations": f'      E: instrumentation (line=9)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app"\n'
+                                          f'      E: instrumentation (line=12)\n        A: {ANDROID}:targetPackage(0x01010021)="b.app"\n',
+            "nested instrumentation": '      E: application (line=3)\n        E: instrumentation (line=4)\n'
+                                      f'          A: {ANDROID}:targetPackage(0x01010021)="a.app"\n',
+        }
+        for label, body in cases.items():
+            with self.subTest(label), self.assertRaisesRegex(RuntimeError, "instrumentation"):
+                runner.parse_manifest_dump(MANIFEST_HEAD + '    A: package="a.test"\n' + body)
+
+    def test_matching_instrumentations_and_foreign_extras_are_accepted(self):
+        body = (f'      E: instrumentation (line=9)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app" (Raw: "a.app")\n'
+                '        A: http://example.com/meta:targetPackage="ignored.app"\n'
+                f'      E: instrumentation (line=12)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app"\n')
+        self.assertEqual(runner.parse_manifest_dump(MANIFEST_HEAD + '    A: package="a.test"\n' + body),
+                         runner.Manifest("a.test", ("a.app",)))
+
+    def test_badging_gives_exactly_one_package(self):
+        self.assertEqual(runner.parse_badging_package(BADGING), "com.precor.treadmill.uitest")
+        for bad in ("", "package: name='a.one' versionCode='1'\npackage: name='a.two'\n", "package: versionCode='1'\n"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "package"):
+                runner.parse_badging_package(bad)
+
+    def test_badging_and_manifest_must_agree(self):
+        def fake_run(argv, **_kwargs):
+            out = BADGING if "badging" in argv else APP_DUMP.replace("com.precor.treadmill.uitest", "com.precor.treadmill")
+            return mock.Mock(stdout=out.encode())
+        with mock.patch.object(runner, "aapt2_path", return_value=Path("/sdk/aapt2")), \
+                mock.patch.object(runner, "run", side_effect=fake_run):
+            with self.assertRaisesRegex(RuntimeError, "disagree"):
+                runner.read_manifest(Path("app.apk"), "adb")
+
+    def test_read_manifest_uses_both_dumps(self):
+        def fake_run(argv, **_kwargs):
+            return mock.Mock(stdout=(BADGING if "badging" in argv else APP_DUMP).encode())
+        with mock.patch.object(runner, "aapt2_path", return_value=Path("/sdk/aapt2")), \
+                mock.patch.object(runner, "run", side_effect=fake_run) as run:
+            self.assertEqual(runner.read_manifest(Path("app.apk"), "adb"), runner.Manifest(runner.PACKAGE, ()))
+        self.assertEqual(sorted(call.args[0][1] for call in run.call_args_list), ["dump", "dump"])
+        self.assertEqual(sorted(call.args[0][2] for call in run.call_args_list), ["badging", "xmltree"])
 
     def test_identities_are_the_uitest_build(self):
         self.assertEqual(runner.PACKAGE, "com.precor.treadmill.uitest")
@@ -453,6 +539,12 @@ def dump(package, targets=()):
                   f'"{target}" (Raw: "{target}")']
     return "\n".join(lines) + "\n"
 
+
+ANDROID = "http://schemas.android.com/apk/res/android"
+MANIFEST_HEAD = "N: android=http://schemas.android.com/apk/res/android (line=2)\n  E: manifest (line=2)\n"
+BADGING = ("package: name='com.precor.treadmill.uitest' versionCode='1' versionName='1.0' "
+           "platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35'\n"
+           "minSdkVersion:'28'\ntargetSdkVersion:'35'\n")
 
 # Real `aapt2 dump xmltree --file AndroidManifest.xml` output (trimmed) for the two uiTest APKs.
 APP_DUMP = """N: android=http://schemas.android.com/apk/res/android (line=2)

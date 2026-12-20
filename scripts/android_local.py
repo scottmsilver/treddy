@@ -244,33 +244,80 @@ class Manifest:
     instrumentation_targets: tuple[str, ...]
 
 
-_ATTRIBUTE = re.compile(r'^A: (?:\S*:)?(\w+)(?:\(0x[0-9a-fA-F]+\))?="([^"]*)"')
+_ANDROID_NS = "http://schemas.android.com/apk/res/android"
+_PACKAGE_NAME = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*"
+_RAW = r'(?: \(Raw: "[^"]*"\))?'
+_MANIFEST_PACKAGE = re.compile(rf'^A: package="({_PACKAGE_NAME})"{_RAW}$')
+_TARGET_PACKAGE_PREFIX = f"A: {_ANDROID_NS}:targetPackage"
+_TARGET_PACKAGE = re.compile(rf'^A: {re.escape(_ANDROID_NS)}:targetPackage\(0x01010021\)="({_PACKAGE_NAME})"{_RAW}$')
+_BADGING_PACKAGE = re.compile(rf"^package: name='({_PACKAGE_NAME})'(?: |$)")
 
 
 def parse_manifest_dump(text: str) -> Manifest:
-    """Read `aapt2 dump xmltree` output for the manifest's package and instrumentation targets."""
+    """Read `aapt2 dump xmltree` output strictly; anything ambiguous or unparsed is refused.
+
+    The package is only the unqualified `package` attribute of the single root <manifest>
+    element. Instrumentation targets are only android:targetPackage on <instrumentation>
+    elements directly under <manifest>; each needs exactly one, and all must agree."""
     stack: list[tuple[int, str]] = []
     package = None
-    targets = []
+    manifests = 0
+    instrumentations: list[list[str]] = []
     for line in text.splitlines():
         stripped = line.lstrip()
         indent = len(line) - len(stripped)
         while stack and stack[-1][0] >= indent:
             stack.pop()
         if stripped.startswith("E: "):
-            stack.append((indent, stripped[3:].split(" ", 1)[0]))
+            name = stripped[3:].split(" ", 1)[0]
+            stack.append((indent, name))
+            path = [n for _, n in stack]
+            if name == "manifest":
+                manifests += 1
+                if manifests > 1 or path != ["manifest"]:
+                    raise RuntimeError("manifest dump has more than one <manifest> element")
+            elif name == "instrumentation":
+                if path != ["manifest", "instrumentation"]:
+                    raise RuntimeError("instrumentation declared outside the root <manifest>")
+                instrumentations.append([])
             continue
-        match = _ATTRIBUTE.match(stripped)
-        if not match or not stack:
+        if not stripped.startswith("A: ") or not stack:
             continue
-        path = [name for _, name in stack]
-        if path == ["manifest"] and match.group(1) == "package":
-            package = match.group(2)
-        elif path == ["manifest", "instrumentation"] and match.group(1) == "targetPackage":
-            targets.append(match.group(2))
+        path = [n for _, n in stack]
+        if path == ["manifest"] and stripped.startswith("A: package="):
+            match = _MANIFEST_PACKAGE.match(stripped)
+            if not match:
+                raise RuntimeError(f"manifest package attribute is not a plain package name: {stripped!r}")
+            if package is not None:
+                raise RuntimeError("manifest declares its package more than once")
+            package = match.group(1)
+        elif path == ["manifest", "instrumentation"] and stripped.startswith(_TARGET_PACKAGE_PREFIX):
+            match = _TARGET_PACKAGE.match(stripped)
+            if not match:
+                raise RuntimeError(f"instrumentation targetPackage could not be parsed: {stripped!r}")
+            instrumentations[-1].append(match.group(1))
+    if manifests != 1:
+        raise RuntimeError("manifest dump has no <manifest> element")
     if package is None:
-        raise RuntimeError("manifest has no package")
-    return Manifest(package, tuple(targets))
+        raise RuntimeError("manifest has no unqualified package attribute")
+    for declared in instrumentations:
+        if len(declared) != 1:
+            raise RuntimeError(f"instrumentation must declare exactly one android:targetPackage, found {len(declared)}")
+    targets = tuple(sorted({declared[0] for declared in instrumentations}))
+    if len(targets) > 1:
+        raise RuntimeError(f"instrumentation declarations disagree on their target: {', '.join(targets)}")
+    return Manifest(package, targets)
+
+
+def parse_badging_package(text: str) -> str:
+    """The package from `aapt2 dump badging` (`package: name='...'`): exactly one, or refuse."""
+    lines = [line for line in text.splitlines() if line.startswith("package:")]
+    if len(lines) != 1:
+        raise RuntimeError(f"badging must have exactly one package line, found {len(lines)}")
+    match = _BADGING_PACKAGE.match(lines[0])
+    if not match:
+        raise RuntimeError(f"badging package line could not be parsed: {lines[0]!r}")
+    return match.group(1)
 
 
 def aapt2_path(adb_executable: str | Path) -> Path:
@@ -284,12 +331,23 @@ def aapt2_path(adb_executable: str | Path) -> Path:
 
 
 def read_manifest(apk: Path, adb_executable: str | Path) -> Manifest:
+    """Package from badging and from the manifest tree must agree; targets from the tree."""
+    aapt2 = str(aapt2_path(adb_executable))
     try:
-        result = run([str(aapt2_path(adb_executable)), "dump", "xmltree", "--file", "AndroidManifest.xml", str(apk)],
-                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        badging = run([aapt2, "dump", "badging", str(apk)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        tree = run([aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", str(apk)],
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except subprocess.CalledProcessError as error:
         raise RuntimeError(f"refusing {apk.name}: aapt2 could not read its manifest") from error
-    return parse_manifest_dump(result.stdout.decode(errors="replace"))
+    try:
+        package = parse_badging_package(badging.stdout.decode(errors="replace"))
+        manifest = parse_manifest_dump(tree.stdout.decode(errors="replace"))
+    except RuntimeError as error:
+        raise RuntimeError(f"refusing {apk.name}: {error}") from error
+    if manifest.package != package:
+        raise RuntimeError(f"refusing {apk.name}: badging package {package} and manifest package "
+                           f"{manifest.package} disagree")
+    return manifest
 
 
 def has_fake_board_marker(apk: Path) -> bool:

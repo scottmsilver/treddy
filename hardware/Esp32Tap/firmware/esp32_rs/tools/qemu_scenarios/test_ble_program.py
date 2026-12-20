@@ -900,9 +900,18 @@ def test_pause_query_action_is_idempotent_and_syncs_after_safety_takeover(qemu):
 
 def test_a_completed_ble_program_latches_its_run(qemu):
     """A 2-interval program runs to the end: the board latches the run, flags it
-    pending in STATE_NOTIFY and serves it over BULK_STREAM until acknowledged."""
+    pending in STATE_NOTIFY and serves it over BULK_STREAM until acknowledged.
+
+    Also the surviving half of test_records.py::
+    test_a_completed_program_is_recorded_as_program_complete (Task 7 fix
+    round 1): the end reason is the REAL one, `program_complete`, never a
+    default, and the latched run is this program's (its CRC) with its own
+    elapsed time and distance. The history row the HTTP test also checked
+    went with the record store."""
     s = boot(qemu)
     start_program(s, [(3, 20, 0, b"One"), (3, 30, 2, b"Two")], b"Short Run")
+    running_crc = st(s)["program_crc16"]
+    assert running_crc != 0, st(s)
     # The board clamps each interval to its 10 s minimum.
     done = wait_frame(
         s,
@@ -912,7 +921,75 @@ def test_a_completed_ble_program_latches_its_run(qemu):
     )
     assert done["flags"] & FLAG_LAST_RUN_PENDING
     assert frame(s, CONN)["flags"] & FLAG_LAST_RUN_PENDING
-    assert read_last_run(s, CONN, 60)["end_reason"] == "program_complete"
+    rec = read_last_run(s, CONN, 60)
+    assert rec["end_reason"] == "program_complete", rec
+    assert rec["program_crc16"] == running_crc, (running_crc, rec)
+    # Two intervals clamped to the 10 s minimum: the run lasted ~20 s.
+    assert rec["elapsed_s"] >= 19, rec
+    assert rec["distance_mm"] > 0, rec
+    s.stop_pacer()
+
+
+def test_an_idle_load_only_loads(qemu):
+    """test_gpx.py::test_an_upload_loads_the_pis_program_and_only_loads, on
+    the load every app path makes now (history, workout, GPX: a staged program
+    committed LOAD_ONLY). With nothing running a load is THE loaded program,
+    not running, and nothing reaches the relay, TX enable or the motor."""
+    s = boot(qemu)
+    idx0, tx0 = next_audit(s), len(s.tx_bytes())
+    assert stage_program(s, CONN, PROGRAM_NAME, PROGRAM, PROG_COMMIT_LOAD_ONLY) == 0
+    loaded = prog(s)
+    assert loaded["program"]["name"] == PROGRAM_NAME.decode(), loaded
+    assert [(i["duration"], i["speed"]) for i in loaded["program"]["intervals"]] == [
+        (d, spd / 10) for d, spd, _, _ in PROGRAM
+    ], loaded
+    assert loaded["running"] is False, loaded
+    # A guest second and a half for anything the load set in motion to show.
+    blec.wait_guest_time_delta(s, 1_500_000, timeout=120)
+    f = st(s)
+    assert not f["flags"] & (FLAG_RUNNING | blec.FLAG_RELAY), f
+    assert f["mode"] == blec.MODE_PROXY and f["emu_speed_tenths"] == 0, f
+    hw = s.state()
+    assert hw["mode"] == "PROXY" and hw["relay"] == 0 and hw["tx"] == 0, hw
+    s.assert_no_audit(
+        lambda t: t.startswith(("relay_cmd", "emergency", "tx_enable", "lease_acquired")),
+        since=idx0,
+        label="an idle load",
+    )
+    assert s.tx_bytes()[tx0:] == b"", "an idle load put bytes on the motor wire"
+    s.stop_pacer()
+
+
+def test_a_refused_start_of_the_loaded_program_strands_no_lease_and_can_be_retried(qemu):
+    """The surviving half of test_records.py::
+    test_history_resume_rolls_back_on_safety_refusal_and_can_be_retried: a
+    resume is a Start of the loaded program (INTERVAL_OP_START_LOADED). One
+    refused for safety (tread poles open) is a failed transaction: no
+    executor identity is left behind, an INCLINE (which takes the manual
+    lease, not a program) is accepted at once, and after Stop a fresh Start
+    of the same loaded program commits. The history lookup went with the
+    record store."""
+    s = boot(qemu)
+    assert stage_program(s, CONN, PROGRAM_NAME, PROGRAM, PROG_COMMIT_LOAD_ONLY) == 0
+    s.cmd_ok("QT tread 0")
+    status = interval_op(s, CONN, INTERVAL_OP_START_LOADED)
+    assert status == ATT_ERR_REFUSED, f"a Start with the tread poles open: {status:#x}"
+    p = prog(s)
+    assert p["running"] is False and p["paused"] is False, p
+    owner = s.cmd_ok("QT program_owner")
+    assert "current=0" in owner and "owns=0" in owner, owner
+
+    s.cmd_ok("QT tread 1")
+    assert set_incline(s, CONN, 4) == 0, "manual control is dead after the refused Start"
+    wire_wait(s, b"[inc:4]", timeout=45)
+    assert "owns=0" in s.cmd_ok("QT program_owner")
+    assert stop_op(s, CONN, OP_STOP) == 0
+    beat(s)
+    assert interval_op(s, CONN, INTERVAL_OP_START_LOADED) == 0, "the retried Start was refused"
+    f = wait_frame(s, lambda f: f["flags"] & FLAG_RUNNING, "the retried program running")
+    assert f["program_crc16"] != 0, f
+    assert "owns=1" in s.cmd_ok("QT program_owner")
+    stop_op(s, CONN, OP_STOP)
     s.stop_pacer()
 
 
@@ -1118,3 +1195,66 @@ def test_a_race_window_that_never_sees_a_console_frame_ends_within_its_bound(qem
     assert race_report(out) == (0, None), out
     assert waited >= 1_000_000, f"the window closed after {waited} us without a frame"
     assert s.state()["mode"] == "PROXY", s.state()
+
+
+# Moved verbatim from test_program.py when the HTTP scenarios were deleted
+# (Task 7): both are source checks on the shipped interval executor, not
+# HTTP tests, so they stay.
+INTERVAL_EXECUTOR_RS = (
+    HERE.parents[1] / "esp32tap" / "src" / "tasks" / "interval_executor.rs"
+)
+
+
+def test_executor_hold_is_rechecked_after_acquiring_program_lock():
+    """The QEMU hold must close the pre-lock check/use race.
+
+    A tick can pass the cheap pre-lock check, wait behind the test shim's
+    program lock, and wake only after the shim has set the hold. Rechecking
+    while owning that lock ensures the shim's lock drain is a real barrier.
+    """
+    source = INTERVAL_EXECUTOR_RS.read_text()
+    lock_at = source.index("let mut p = lock(&ctx.program);")
+    first_mutation = source.index("if !p.running()", lock_at)
+    post_lock_gate = source[lock_at:first_mutation]
+    assert "executor_held()" in post_lock_gate, post_lock_gate
+    assert "drop(p);" in post_lock_gate, post_lock_gate
+    assert "continue;" in post_lock_gate, post_lock_gate
+
+
+def test_executor_feeds_wdt_across_sliced_tick_delay():
+    """`interval_exec` must not burn half its 2 s WDT budget sleeping.
+
+    With `CONFIG_ESP_TASK_WDT_TIMEOUT_S = 2`, a single un-fed
+    `delay_ms(EXECUTOR_TICK_MS)` (1000 ms) spends half the watchdog budget
+    before the tick even wakes (precor-9_3x-1syw). The executor must slice the
+    1 s wait to <= 500 ms with `wdt::feed()` before each slice AND feed again
+    after the delay before acquiring `ctx.program` (matching `net/session.rs`).
+    """
+    import re
+
+    sys.path.insert(0, str(HERE.parent))
+    import check_wdt_chain  # noqa: E402
+
+    code = check_wdt_chain.strip_comments(INTERVAL_EXECUTOR_RS.read_text())
+    m = re.search(r"const\s+WDT_SLEEP_SLICE_MS\s*:\s*u32\s*=\s*([0-9_]+)\s*;", code)
+    assert m is not None, "WDT_SLEEP_SLICE_MS constant missing from interval_executor.rs"
+    slice_ms = int(m.group(1).replace("_", ""))
+    assert 0 < slice_ms <= 500, f"WDT_SLEEP_SLICE_MS must be in 1..=500, got {slice_ms}"
+    assert 1000 % slice_ms == 0, f"WDT_SLEEP_SLICE_MS ({slice_ms}) must divide 1000 ms evenly"
+
+    run_start = code.index("pub fn run(")
+    loop_start = code.index("loop {", run_start)
+    lock_at = code.index("let mut p = lock(&ctx.program);", loop_start)
+    pre_work = code[loop_start:lock_at]
+
+    assert "delay_ms(EXECUTOR_TICK_MS)" not in pre_work, (
+        "interval_exec must not sleep a full un-fed EXECUTOR_TICK_MS (1000 ms)"
+    )
+    assert "sleep_slice_ms(" in pre_work, pre_work
+    assert "next_deadline(" in pre_work, pre_work
+    assert "delay_ms(slice_ms)" in pre_work, pre_work
+    delay_pos = pre_work.index("delay_ms(slice_ms)")
+    assert "wdt::feed();" in pre_work[:delay_pos], "missing wdt::feed() before delay_ms"
+    assert "wdt::feed();" in pre_work[delay_pos:], (
+        "missing wdt::feed() after delay_ms before tick work"
+    )

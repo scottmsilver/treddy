@@ -24,7 +24,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 from conftest import *  # noqa: F401,F403,E402
+import synth  # noqa: E402
 from blec import (  # noqa: E402
+    PACER_INTERVAL,
+    next_audit,
+    set_speed,
     ATT_ERR_INHIBITED,
     ATT_ERR_REFUSED,
     CHAR_CMD_CONTROL,
@@ -51,6 +55,10 @@ from blec import (  # noqa: E402
     read_log_json,
     stage_and_start_program,
 )
+
+#: The Treddy tablet (the app).
+CONN = 1
+
 
 def wait_state(s, predicate, timeout: float = 15.0) -> dict:
     deadline = time.monotonic() + timeout
@@ -322,3 +330,81 @@ def test_treddy_disconnect_after_an_interval_change_stops_the_belt_at_once(qemu)
     assert not any("app deadman expired" in line for line in s.lines()), (
         "the belt stopped on the deadman, not on the Treddy link loss"
     )
+
+
+def test_log_json_keeps_the_console_takeover_and_filters_heartbeat_chatter(qemu):
+    """test_debug_surface.py::
+    test_log_exposes_safety_and_critical_events_and_filters_heartbeat_chatter,
+    on the BLE twin of GET /api/log (BULK_STREAM LogJson). After a console
+    takeover of an app-driven belt:
+      * `critical_events` still holds `emergency:console_takeover`;
+      * `safety.mode` is proxy, the console has the belt;
+      * `recent_events` is non-empty and the flight recorder holds the boot,
+        a mode change, a speed command and the takeover;
+      * the 5 s `heartbeat uptime=` line reaches UART0 but not the log ring."""
+    s = boot(qemu)
+    assert set_speed(s, CONN, 20) == 0
+    wait_state(s, lambda q: q["mode"] == "EMULATING" and q["speed"] == 20, timeout=30)
+
+    # A console button press while emulating: the console's frames now carry
+    # a speed of their own.
+    idx0 = next_audit(s)
+    s.stop_pacer()
+    s.start_pacer(synth.console_cycle_bytes(10, 0), PACER_INTERVAL)
+    s.wait_audit("emergency:console_takeover", since=idx0, timeout=30)
+
+    mark = s.line_count()
+    s.wait_log(r"heartbeat uptime=", timeout=30, since_line=mark)
+
+    doc = read_log_json(s, CONN, req_id=9, max_lines=100)
+    assert not [ln for ln in doc["lines"] if ln.startswith("heartbeat uptime=")], doc["lines"]
+    assert isinstance(doc["safety"], dict) and doc["safety"]["mode"] == "proxy", doc["safety"]
+    assert any("emergency:console_takeover" in ev for ev in doc["critical_events"]), doc["critical_events"]
+    assert doc["recent_events"], doc
+    flight = doc["flight"]
+    assert isinstance(flight, list) and len(flight) >= 3, doc
+    for tag in (":boot:", ":m:", ":spd:", ":tk:"):
+        assert any(tag in ev for ev in flight), (tag, flight)
+    s.stop_pacer()
+
+
+#: `logring::RING_BYTES`: the text log ring never holds more than this.
+LOG_RING_BYTES = 3584
+
+
+def test_log_json_is_seeded_with_reset_reason_and_build_id_and_bounded(qemu):
+    """test_debug_surface.py::test_log_is_the_pi_shape_and_seeded_with_reset_reason_and_build_id
+    and the BLE-observable half of ::test_log_is_bounded_and_keeps_the_newest_lines.
+    LogJson's `lines` are strings, seeded at boot with the reset reason and
+    the build id, fed by the device's own log, and never more than the ring
+    holds however many lines are asked for. Eviction of the oldest whole
+    lines is logring.rs's own host test
+    (`the_ring_is_bounded_and_evicts_the_oldest_whole_lines`); BLE has no
+    path that injects a flood, which is what the HTTP test used."""
+    s = boot(qemu, armed=False)
+    doc = read_log_json(s, CONN, req_id=11, max_lines=200)
+    lines = doc["lines"]
+    assert isinstance(lines, list) and all(isinstance(x, str) for x in lines), doc
+    text = "\n".join(lines)
+    assert "reset reason:" in text, f"the ring was not seeded with the reset reason:\n{text}"
+    assert "build id: esp32tap" in text, f"the ring was not seeded with a build id:\n{text}"
+    assert any(x.startswith("ble: ") for x in lines), f"the device's own lines are missing:\n{text}"
+    assert len(lines) <= 200, len(lines)
+    assert sum(len(x) + 1 for x in lines) <= LOG_RING_BYTES, "LogJson returned more than the ring holds"
+
+
+def test_log_json_lines_parameter_returns_only_the_tail(qemu):
+    """test_debug_surface.py::test_log_lines_parameter_returns_only_the_tail,
+    on LogJson's own line limit (`max_lines`, the BLE twin of `?lines=`):
+    asking for 3 returns exactly 3, and they are the newest lines of the ring,
+    consecutive. A full read taken right after finds them as one contiguous
+    run with nothing after it but what was logged between the two reads.
+    (LogJson maps 0 to its 50-line default, where /api/log returned none;
+    that difference is the protocol's, not this test's.)"""
+    s = boot(qemu, armed=False)
+    tail = read_log_json(s, CONN, req_id=12, max_lines=3)["lines"]
+    full = read_log_json(s, CONN, req_id=13, max_lines=200)["lines"]
+    assert len(tail) == 3, tail
+    at = next((k for k in range(len(full) - 2) if full[k : k + 3] == tail), None)
+    assert at is not None, f"the tail is not a contiguous run of the ring: {tail} vs {full[-8:]}"
+    assert len(full) - (at + 3) <= 5, f"the tail was not the newest lines: {full[at:]}"

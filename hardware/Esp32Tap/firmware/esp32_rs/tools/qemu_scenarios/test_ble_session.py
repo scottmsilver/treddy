@@ -94,6 +94,7 @@ from blec import (  # noqa: E402
     pin_manual_lease,
     read_last_run,
     set_speed,
+    set_user_metrics,
     stage_and_start_program,
     stop_op,
     wait_beating,
@@ -451,4 +452,62 @@ def test_a_ble_link_loss_ends_the_session_as_disconnect(qemu):
     stopped = wait_last_run(s, CONN, _req, after_seq=dropped["run_seq"], timeout=30, beating=True)
     assert stopped["end_reason"] == "user_stop", stopped
     assert stopped["run_seq"] == dropped["run_seq"] + 1, (dropped, stopped)
+    s.stop_pacer()
+
+
+# ---------------------------------------------------------------------------
+# Task 7 fix round 1: the surviving halves of deleted HTTP/ws tests.
+# ---------------------------------------------------------------------------
+
+
+def test_a_user_stop_latches_user_stop_with_its_elapsed_time_and_metrics(qemu):
+    """test_records.py::test_a_run_is_created_checkpointed_in_place_and_finalised
+    and test_ws.py::test_the_last_session_frame_carries_the_end_reason, the
+    part that survives the record store: a run the user stops is latched with
+    the REAL reason, `user_stop`, and with the elapsed time, distance and
+    calories it actually ran (LastRunJson). The persisted checkpoints and the
+    reboot went with the store."""
+    s = armed(qemu)
+    assert set_user_metrics(s, CONN, 180, 0) == 0  # calories need a weight
+    stage_and_start_program(s, CONN, PROGRAM_NAME, PROGRAM)
+    wait_driving(s, CONN, 30, "the program at 3.0 mph")
+    ran = heartbeat_until(s, CONN, lambda f: f["session_elapsed_s"] >= 8, timeout=120)
+    assert ran["flags"] & FLAG_RUNNING and ran["distance_mm"] > 0, ran
+    crc = ran["program_crc16"]
+
+    assert stop_op(s, CONN, OP_STOP) == 0
+    rec = wait_last_run(s, CONN, _req, timeout=15)
+    assert rec["end_reason"] == "user_stop", rec
+    assert rec["program_crc16"] == crc, (crc, rec)
+    assert rec["elapsed_s"] >= ran["session_elapsed_s"] >= 8, (ran, rec)
+    assert rec["distance_mm"] >= ran["distance_mm"] > 0, (ran, rec)
+    assert rec["calories_tenths"] > 0, rec
+    ended = frame(s, CONN)
+    assert not ended["flags"] & FLAG_RUNNING and ended["flags"] & FLAG_LAST_RUN_PENDING, ended
+    s.stop_pacer()
+
+
+def test_program_elapsed_advances_once_per_guest_second(qemu):
+    """test_ws.py::test_ws_program_elapsed_advances_monotonically_without_duplicate_seconds.
+    Read once per GUEST second (the /ws push cadence), a running program's
+    `iv_elapsed_s` and `total_elapsed_s` never go back, never repeat (the
+    old drift between the session and executor loops showed as a repeated
+    second then a +2 s jump), never jump more than 2 s, and keep pace with
+    the guest clock."""
+    s = armed(qemu)
+    stage_and_start_program(s, CONN, PROGRAM_NAME, PROGRAM)
+    heartbeat_until(s, CONN, lambda f: f["total_elapsed_s"] >= 1, timeout=60)
+    frames = []
+    for _ in range(10):
+        hold_guest(s, CONN, 1.0)
+        frames.append(frame(s, CONN))
+    assert all(f["flags"] & FLAG_RUNNING and not f["flags"] & FLAG_PAUSED for f in frames), frames
+    assert all(f["cur_iv"] == 0 for f in frames), "the sample crossed an interval boundary"
+    for label in ("iv_elapsed_s", "total_elapsed_s"):
+        seq = [f[label] for f in frames]
+        for prev, curr in zip(seq, seq[1:]):
+            assert curr > prev, f"{label} repeated or went back across guest seconds: {seq}"
+            assert curr - prev <= 2, f"{label} jumped more than 2 s in a guest second: {seq}"
+        assert seq[-1] - seq[0] >= len(seq) - 1, f"{label} fell behind the guest clock: {seq}"
+    stop_op(s, CONN, OP_STOP)
     s.stop_pacer()

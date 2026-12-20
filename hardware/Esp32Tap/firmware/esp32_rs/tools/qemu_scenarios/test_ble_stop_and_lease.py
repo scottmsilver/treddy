@@ -57,6 +57,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 from conftest import *  # noqa: F401,F403,E402
 from blec import (  # noqa: E402
+    ATT_ERR_BAD_FORMAT,
     ATT_ERR_EXITING,
     ATT_ERR_REFUSED,
     FLAG_FAULT,
@@ -65,6 +66,7 @@ from blec import (  # noqa: E402
     FLAG_RUNNING,
     MODE_EMULATE,
     MODE_PROXY,
+    OP_SET_EMULATE,
     OP_SET_TARGET_INCLINATION,
     OP_SET_TARGET_SPEED,
     OP_STOP,
@@ -737,4 +739,147 @@ def test_ble_stop_of_a_manual_run_holds_at_zero_and_frees_the_lease(qemu):
     stage_and_start_program(s, CONN, name, intervals)
     assert frame(s, CONN)["flags"] & FLAG_RUNNING
     assert stop_op(s, CONN, OP_STOP) == 0
+    s.stop_pacer()
+
+
+# ---------------------------------------------------------------------------
+# Belt claims of the deleted HTTP scenarios (Task 7). The HTTP routes went
+# with the network tier; these are the same claims on the Treddy ops that
+# replaced them.
+#
+#   test_mem_review.py::test_a_history_load_hands_the_belt_back,
+#   ::test_a_workout_load_hands_the_belt_back and
+#   test_gpx.py::test_loading_over_a_running_program_stops_it_like_any_load
+#     -> test_a_load_over_a_running_program_hands_the_belt_back
+#        (the app's history, workout and GPX loads are all a staged program
+#        committed LOAD_ONLY)
+#   test_gpx.py::test_an_upload_does_not_touch_a_belt_moving_by_hand
+#     -> test_a_load_does_not_touch_a_belt_moving_by_hand
+#   test_debug_surface.py::test_emulate_true_enters_emulate_at_zero
+#     -> test_set_emulate_on_enters_emulate_at_zero
+#   test_debug_surface.py::test_emulate_is_refused_while_a_program_owns_the_belt
+#     -> test_set_emulate_on_is_refused_while_a_program_owns_the_belt
+#   test_debug_surface.py::test_proxy_true_stops_a_running_program and
+#   ::test_proxy_false_and_emulate_false_follow_the_one_stop_path
+#     -> test_set_emulate_off_stops_a_running_program_and_hands_the_belt_back
+#   test_debug_surface.py::test_mode_toggles_reject_a_missing_or_malformed_body
+#     -> test_set_emulate_rejects_a_malformed_body_and_changes_nothing
+# ---------------------------------------------------------------------------
+
+#: A second program for the loads: different name, different speed.
+OTHER = (b"Loaded Later", [(600, 20, 0, b"Easy")])
+
+
+def test_a_load_over_a_running_program_hands_the_belt_back(qemu):
+    s = armed(qemu)
+    stage_and_start_program(s, CONN, *ONE_INTERVAL)
+    wait_driving(s, CONN, 30, "the program at 3.0 mph")
+    wire_wait(s, CONN, WIRE_3)
+
+    tx0 = len(s.tx_bytes())
+    assert stage_program(s, CONN, *OTHER, action=PROG_COMMIT_LOAD_ONLY) == 0
+    f = frame(s, CONN)
+    assert not f["flags"] & FLAG_RUNNING, f"a load left the old program running: {f!r}"
+    wire_wait(s, CONN, b"[hmph:0]", timeout=30, offset=tx0)
+    assert frame(s, CONN)["emu_speed_tenths"] == 0, "a load left the belt at the old speed"
+
+    # The belt is idle and no program runs: a manual command must work. A
+    # load that reset the program without releasing the executor's lease
+    # leaves the belt driven by nobody's program and manual control dead.
+    deadline = time.monotonic() + 20
+    last = None
+    while time.monotonic() < deadline:
+        beat(s, CONN)
+        last = set_speed(s, CONN, 20)
+        if last == 0:
+            break
+        time.sleep(0.5)
+    assert last == 0, (
+        "after a LOAD_ONLY commit over a running program the executor still "
+        f"owns the belt lease; manual control is dead: ATT {last:#x}"
+    )
+    wait_driving(s, CONN, 20, "the manual 2.0 mph after the load")
+    s.stop_pacer()
+
+
+def test_a_load_does_not_touch_a_belt_moving_by_hand(qemu):
+    """A belt driven with NO program (an FTMS peer's manual run) keeps moving
+    through a load: a load replaces the program, and there is none."""
+    s = armed(qemu)
+    _ftms_drives_at_3(s)
+    idx0 = next_audit(s)
+
+    assert stage_program(s, CONN, *OTHER, action=PROG_COMMIT_LOAD_ONLY) == 0
+    s.cmd_ok("QT ble_tick")
+    beat(s, CONN)
+
+    f = frame(s, CONN)
+    assert f["mode"] == MODE_EMULATE and f["emu_speed_tenths"] == 30, f
+    assert not f["flags"] & FLAG_RUNNING, f
+    hw = s.state()
+    assert hw["mode"] == "EMULATING" and hw["speed"] == 30 and hw["relay"] == 1, hw
+    s.assert_no_audit(
+        lambda t: t.startswith(("relay_cmd_off", "emergency", "hold_zero")),
+        since=idx0,
+        label="a load over a hand-driven belt",
+    )
+    s.cmd_ok("QT ble_link down")
+    s.stop_pacer()
+
+
+def set_emulate(s, conn: int, body: bytes) -> int:
+    return control_write(s, conn, OP_SET_EMULATE, body)
+
+
+def test_set_emulate_on_enters_emulate_at_zero(qemu):
+    s = armed(qemu)
+    idx0 = next_audit(s)
+    tx0 = len(s.tx_bytes())
+    assert set_emulate(s, CONN, b"\x01") == 0
+    wait_beating(s, CONN, lambda: "relay_cmd_on" in texts_since(s, idx0), "relay_cmd_on")
+    wire_wait(s, CONN, b"[hmph:0]", offset=tx0)
+    f, _ = wait_driving(s, CONN, 0, "emulate at zero")
+    assert f["mode"] == MODE_EMULATE and f["flags"] & FLAG_RELAY, f
+    assert not nonzero_speed_frames(s.tx_bytes()[tx0:]), nonzero_speed_frames(s.tx_bytes()[tx0:])
+    s.stop_pacer()
+
+
+def test_set_emulate_on_is_refused_while_a_program_owns_the_belt(qemu):
+    s = armed(qemu)
+    stage_and_start_program(s, CONN, *ONE_INTERVAL)
+    wait_driving(s, CONN, 30, "the program at 3.0 mph")
+    st = set_emulate(s, CONN, b"\x01")
+    assert st != 0, "SetEmulate(on) was accepted over a running program"
+    f, _ = assert_driving_now(s, CONN, 30, "the program after the refused SetEmulate")
+    assert f["flags"] & FLAG_RUNNING, f
+    assert stop_op(s, CONN, OP_STOP) == 0
+    s.stop_pacer()
+
+
+def test_set_emulate_off_stops_a_running_program_and_hands_the_belt_back(qemu):
+    s = armed(qemu)
+    stage_and_start_program(s, CONN, *ONE_INTERVAL)
+    wait_driving(s, CONN, 30, "the program at 3.0 mph")
+    assert set_emulate(s, CONN, b"\x00") == 0
+    f = frame(s, CONN)
+    assert not f["flags"] & FLAG_RUNNING, f"SetEmulate(off) left the program running: {f!r}"
+    assert f["emu_speed_tenths"] == 0, f
+    wait_qtstate_mode(s, "PROXY")
+    # Off in proxy is the same stop path, already done: accepted, no motion.
+    idx0 = next_audit(s)
+    assert set_emulate(s, CONN, b"\x00") == 0
+    assert s.state()["mode"] == "PROXY"
+    assert "relay_cmd_on" not in texts_since(s, idx0), texts_since(s, idx0)
+    s.stop_pacer()
+
+
+def test_set_emulate_rejects_a_malformed_body_and_changes_nothing(qemu):
+    s = armed(qemu)
+    idx0 = next_audit(s)
+    for bad in (b"", b"\x07", b"\x01\x00"):
+        st = set_emulate(s, CONN, bad)
+        assert st == ATT_ERR_BAD_FORMAT, (bad, st)
+    wait_guest_time_delta(s, 1_000_000, timeout=120)
+    assert s.state()["mode"] == "PROXY", "a refused SetEmulate changed the mode"
+    assert "relay_cmd_on" not in texts_since(s, idx0), texts_since(s, idx0)
     s.stop_pacer()

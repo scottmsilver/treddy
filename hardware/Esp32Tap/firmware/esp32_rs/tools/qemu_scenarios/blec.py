@@ -36,18 +36,35 @@ OP_STOP = 0x01
 OP_EMERGENCY_STOP = 0x02
 OP_PAUSE = 0x03
 OP_RESUME = 0x04
+OP_PROXY_HANDBACK = 0x05
+OP_RESET_FAULT = 0x06
 
 # CMD_CONTROL ops
 OP_HEARTBEAT = 0x01
 OP_SET_SPEED = 0x02
+OP_SET_INCLINE = 0x03
+OP_QUICK_START = 0x06
 OP_PROG_BEGIN = 0x07
 OP_PROG_CHUNK = 0x08
 OP_PROG_COMMIT = 0x09
+OP_INTERVAL_OP = 0x0A
+
+# OP_INTERVAL_OP sub-ops
+INTERVAL_OP_SKIP = 1
+INTERVAL_OP_PREV = 2
+INTERVAL_OP_EXTEND = 3
+INTERVAL_OP_ADJUST_DURATION = 4
+INTERVAL_OP_START_LOADED = 5
 
 # ATT application error codes (`ble_core::treddy`)
+ATT_ERR_BAD_FORMAT = 0x80  # 128
+ATT_ERR_NOT_OWNER = 0x81  # 129
 ATT_ERR_INHIBITED = 0x82  # 130
 ATT_ERR_REFUSED = 0x83  # 131
+ATT_ERR_CONSOLE_HAS_BELT = 0x87  # 135
+ATT_ERR_NO_PAUSED_PROG = 0x8A  # 138
 
+PROG_COMMIT_LOAD_ONLY = 0
 PROG_COMMIT_LOAD_AND_START = 1
 
 # FTMS result codes (spec Table 4.24), as `ble_core::ftms` defines them.
@@ -68,7 +85,11 @@ FLAG_RELAY = 1 << 0
 FLAG_INHIBITED = 1 << 2
 FLAG_TREAD_OK = 1 << 3
 FLAG_RUNNING = 1 << 4
+FLAG_FAULT = 1 << 1
 FLAG_PAUSED = 1 << 5
+FLAG_COMPLETED = 1 << 6
+FLAG_LAST_RUN_PENDING = 1 << 8
+FLAG_MANUAL = 1 << 9
 
 _GATT_W_RE = re.compile(r"QTOK ble_gatt_w conn=(\d+) char_id=(\d+) status=(\d+)")
 _GATT_R_RE = re.compile(
@@ -91,6 +112,13 @@ def boot(qemu, net: bool = False):
     s = qemu(net=net)
     if net:
         s.wait_log(r"https server up on :8000", timeout=180)
+    else:
+        # Boot is guest-CPU-bound (TLS identity generation, store mount). A test
+        # that starts commanding the belt while the guest is still starving for
+        # cycles trips the 1.5 s console-staleness and 4 s deadman guards for a
+        # reason that has nothing to do with the claim under test. Wait on the
+        # guest fact that boot finished, not on a sleep.
+        s.wait_log(r"Returned from app_main\(\)", timeout=180)
     s.cmd_ok("QT tread 1", timeout=180)
     s.cmd_ok("QT k1 auto")
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
@@ -183,10 +211,16 @@ def frame(s, conn: int) -> dict:
     return decode_state(raw)
 
 
-def stage_and_start_program(
-    s, conn: int, name: bytes, intervals: list[tuple[int, int, int, bytes]]
-) -> None:
-    """Stage `intervals` = [(duration_s, speed_tenths, incline_half, iv_name), ...] and commit Start."""
+def stage_program(
+    s,
+    conn: int,
+    name: bytes,
+    intervals: list[tuple[int, int, int, bytes]],
+    action: int = PROG_COMMIT_LOAD_AND_START,
+) -> int:
+    """Stage `intervals` = [(duration_s, speed_tenths, incline_half, iv_name), ...]
+    and commit `action`. Begin and chunk must be accepted; the COMMIT's ATT
+    status is returned, because a refused Start is data to a safety test."""
     flags = 0
     packed_list = []
     canonical = bytearray([len(intervals), flags, len(name)]) + bytearray(name)
@@ -206,8 +240,45 @@ def stage_and_start_program(
     chunk_payload = struct.pack("<BBBB", 2, OP_PROG_CHUNK, 0, len(intervals)) + chunk_body
     assert gatt_write(s, conn, CHAR_CMD_CONTROL, chunk_payload) == 0
 
-    commit_payload = struct.pack("<BBB", 3, OP_PROG_COMMIT, PROG_COMMIT_LOAD_AND_START)
-    assert gatt_write(s, conn, CHAR_CMD_CONTROL, commit_payload) == 0
+    commit_payload = struct.pack("<BBB", 3, OP_PROG_COMMIT, action)
+    return gatt_write(s, conn, CHAR_CMD_CONTROL, commit_payload)
+
+
+def stage_and_start_program(
+    s, conn: int, name: bytes, intervals: list[tuple[int, int, int, bytes]]
+) -> None:
+    """Stage `intervals` and commit Start; the Start must be accepted."""
+    assert stage_program(s, conn, name, intervals) == 0
+
+
+_ctl_seq = [0]
+
+
+def control_write(s, conn: int, op: int, body: bytes = b"") -> int:
+    """One CMD_CONTROL write `[seq, op, body...]`. Returns the ATT status."""
+    _ctl_seq[0] = (_ctl_seq[0] + 1) & 0xFF
+    return gatt_write(s, conn, CHAR_CMD_CONTROL, bytes([_ctl_seq[0], op]) + body)
+
+
+def interval_op(s, conn: int, sub_op: int, delta_s: int = 0) -> int:
+    """OP_INTERVAL_OP (Skip, Prev, Extend, AdjustDuration, StartLoaded)."""
+    return control_write(s, conn, OP_INTERVAL_OP, struct.pack("<Bi", sub_op, delta_s))
+
+
+def quick_start(
+    s, conn: int, speed_tenths: int, incline_half: int, duration_min: int
+) -> int:
+    return control_write(
+        s, conn, OP_QUICK_START, struct.pack("<HhHHH", speed_tenths, incline_half, duration_min, 0, 0)
+    )
+
+
+def set_speed(s, conn: int, speed_tenths: int) -> int:
+    return control_write(s, conn, OP_SET_SPEED, struct.pack("<H", speed_tenths))
+
+
+def set_incline(s, conn: int, incline_half: int) -> int:
+    return control_write(s, conn, OP_SET_INCLINE, struct.pack("<h", incline_half))
 
 
 def heartbeat_until(s, conn: int, predicate, timeout: float, seq: int = 100) -> dict:
@@ -259,3 +330,43 @@ def read_log_json(s, conn: int, req_id: int, max_lines: int = 20) -> dict:
 def read_last_run(s, conn: int, req_id: int) -> dict:
     """BULK_STREAM LastRunJson (kind 4): flat JSON, no "run" wrapper."""
     return _read_bulk(s, conn, req_id, 4, 0)
+
+
+def read_prog(s, conn: int, req_id: int) -> dict:
+    """BULK_STREAM ProgJson (kind 2): the loaded program, in the Pi's
+    `ProgramState.to_dict()` shape."""
+    return _read_bulk(s, conn, req_id, 2, 0)
+
+
+def assert_emulate_entry_completed(s, since: int, timeout: float = 30.0) -> None:
+    """Wait for the guest fact that emulate entry FINISHED, not for its effects.
+
+    `relay_cmd_on` proves only that entry BEGAN. The 10 ms relay feedback window
+    is fail-closed: `entry_feedback_timeout` latches a fault and the belt never
+    transmits a byte. A test that waits for wire bytes cannot tell that from a
+    silent firmware, so assert the entry outcome at the entry, where the audit
+    ring still names the mechanism.
+
+    IF THIS FIRES, READ BEAD precor-9_3x-9aj BEFORE CHANGING ANYTHING: the 10 ms
+    deadline runs on QEMU's wall-driven virtual clock while the poll loop runs on
+    guest instruction time, so a descheduled QEMU process can spend the budget
+    without advancing the loop. Do NOT raise the deadline, retry, sleep or lower
+    -n: each hides the divergence and none removes it.
+    """
+
+    def entry_events():
+        return [(i, t) for i, t in s.audit_events() if i >= since and t != "complete_console_frame"]
+
+    deadline = time.monotonic() + timeout
+    while True:
+        events = entry_events()
+        if "feedback_emulate_stable" in [t for _, t in events]:
+            return
+        bad = [(i, t) for i, t in events if t.startswith("emergency:") or t.startswith("entry_abort:")]
+        if bad or time.monotonic() > deadline:
+            raise AssertionError(
+                "emulate entry did not complete: no `feedback_emulate_stable`.\n"
+                f"  aborts seen: {bad or 'none'}\n"
+                f"  transfer events since the command: {events[:40]}"
+            )
+        time.sleep(0.05)

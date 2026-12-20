@@ -102,6 +102,9 @@ FLAG_PAUSED = 1 << 5
 FLAG_COMPLETED = 1 << 6
 FLAG_LAST_RUN_PENDING = 1 << 8
 FLAG_MANUAL = 1 << 9
+# The app's FTMS-override setting (`STATE_FLAG_FTMS_OVERRIDE`), as last set by
+# OP_SET_USER_METRICS.
+FLAG_FTMS_OVERRIDE = 1 << 12
 
 _GATT_W_RE = re.compile(r"QTOK ble_gatt_w conn=(\d+) char_id=(\d+) status=(\d+)")
 _GATT_R_RE = re.compile(
@@ -136,6 +139,16 @@ def boot(qemu, net: bool = False, console_tenths: int = 0):
     s.start_pacer(synth.console_cycle_bytes(console_tenths, 0), PACER_INTERVAL)
     s.wait_audit("complete_console_frame", timeout=30)
     return s
+
+
+def nonzero_speed_frames(wire: bytes) -> list[bytes]:
+    """Every `[hmph:...]` token on `wire` that commands the belt to move."""
+    return [t for t in re.findall(rb"\[hmph:([0-9A-F]+)\]", wire) if int(t, 16) != 0]
+
+
+def texts_since(s, idx: int) -> list[str]:
+    """Audit texts at ring index >= `idx`, console frames left out."""
+    return [t for i, t in s.audit_events() if i >= idx and t != "complete_console_frame"]
 
 
 def next_audit(s) -> int:

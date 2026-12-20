@@ -23,6 +23,26 @@ BLE task's 1 Hz housekeeping tick. Nothing here proves anything about the
 radio; bead precor-9_3x-l0h still owns that.
 """
 
+# BLE-only since the Wi-Fi removal: no NIC, no HTTP, `blec.boot(qemu)` (via
+# test_ble_control_point's `armed`).
+#
+# The app is a Treddy GATT peer on CONN; the Control Point peer is a
+# different device on its own connection, FTMS, and `QT ble_link up/down`
+# links that connection. `QT ble_link down` drops only linked handles, so the
+# Treddy (never linked here) is not touched by it.
+#
+# Mapping: POST /api/speed is Treddy SetSpeed (with nothing running it starts
+# the 60-Min Manual program), /api/program/start is a staged program
+# committed with Start. GET /api/status is STATE_NOTIFY plus QTSTATE. The
+# app's open /ws (`with wsc.WsClient(s)`) is the Treddy HEARTBEAT about once a
+# guest second (`settle(beating=True)`, `wait_for(beating=True)`); a test
+# whose original opens no explicit /ws ("Zwift alone, no app") sends none.
+#
+# Deleted with the app's /ws lease (it no longer exists without `net`):
+#   * test_the_app_does_not_renew_a_ble_commanded_lease
+#   * test_a_ble_drop_leaves_an_app_commanded_belt_alone
+#   * test_a_ble_drop_leaves_an_app_run_it_overrode_alone
+
 from __future__ import annotations
 
 import sys
@@ -33,23 +53,37 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 import synth  # noqa: E402
-import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
 from blec import (  # noqa: E402
+    FLAG_RELAY,
+    FLAG_RUNNING,
+    MODE_EMULATE,
+    MODE_PROXY,
     OP_SET_TARGET_INCLINATION,
     OP_SET_TARGET_SPEED,
     OP_START_OR_RESUME,
+    OP_STOP,
     OP_STOP_OR_PAUSE,
     RESULT_FAILED,
+    RESULT_INVALID_PARAM,
     RESULT_SUCCESS,
+    beat,
     ble_cp,
+    frame,
+    next_audit,
+    nonzero_speed_frames,
+    set_speed,
+    set_user_metrics,
+    stage_and_start_program,
+    stop_op,
+    texts_since,
+    wire_wait,
 )
 from test_ble_control_point import (  # noqa: E402
+    CONN,
+    FTMS,
     KMH,
     armed,
-    http,
-    status,
-    wait_for,
 )
 
 WIRE_3 = b"[hmph:12C]"  # 3.00 mph
@@ -61,53 +95,60 @@ def guest_us(s) -> int:
     return s.state()["t_us"]
 
 
-def settle(s, ws=None, delta_us: int = 2_000_000, timeout: float = 60.0):
+def settle(s, beating: bool = False, delta_us: int = 2_000_000, timeout: float = 60.0):
     """Let `delta_us` of GUEST time pass (the clock the controller runs on),
-    reading /ws meanwhile so the device never sees a stalled client."""
+    heartbeating as the Treddy does when `beating` (the app is open)."""
     start = guest_us(s)
     deadline = time.monotonic() + timeout
     while guest_us(s) - start < delta_us:
         if time.monotonic() > deadline:
             raise AssertionError("guest clock did not advance")
-        if ws is not None:
-            ws.collect(0.3)
+        if beating:
+            beat(s, CONN)
+            time.sleep(0.3)
         else:
             time.sleep(0.1)
 
 
-def wait_for_ws(s, ws, predicate, what: str, timeout: float = 20.0):
+def wait_for(s, predicate, what: str, beating: bool = False, timeout: float = 20.0) -> dict:
+    """Poll STATE_NOTIFY until `predicate(frame)`."""
     deadline = time.monotonic() + timeout
     last = None
     while time.monotonic() < deadline:
-        last = status(s)
+        if beating:
+            beat(s, CONN)
+        last = frame(s, CONN)
         if predicate(last):
             return last
-        ws.collect(0.3)
-    raise AssertionError(f"never observed {what}; last status was {last!r}")
+        time.sleep(0.2)
+    raise AssertionError(f"never observed {what}; last frame was {last!r}")
 
 
-def non_frame_events(s, since: int) -> list[str]:
-    return [t for _, t in s.audit_events()[since:] if t != "complete_console_frame"]
+def held_at_zero(f: dict) -> bool:
+    """Held at zero in emulate (sweep H4): K1 closed, zero commanded."""
+    return f["mode"] == MODE_EMULATE and bool(f["flags"] & FLAG_RELAY) and f["emu_speed_tenths"] == 0
 
 
 def assert_the_console_keeps_the_belt(s, n0: int, tx0: int):
     """Nothing of the device's reached the motor: no transfer began, the relay
     stayed on copper and the transmitter sent nothing."""
-    events = non_frame_events(s, n0)
+    events = texts_since(s, n0)
     began = [e for e in events if e in ("tx_enable_on", "relay_cmd_on", "wait_entry_gap")]
     assert not began, f"a transfer began under the console's belt: {events[:40]}"
-    st = status(s)
-    assert st["mode"] == "proxy", st
-    assert st["relay"] is False, st
+    st = frame(s, CONN)
+    assert st["mode"] == MODE_PROXY, st
+    assert not st["flags"] & FLAG_RELAY, st
+    hw = s.state()
+    assert hw["mode"] == "PROXY" and hw["relay"] == 0, hw
     sent = s.tx_bytes()[tx0:]
     assert b"[hmph:" not in sent, f"the device drove the motor: {sent[:200]!r}"
 
 
 def console_drives_at_6mph(s) -> tuple[int, int]:
     s.set_pacer_payload(CONSOLE_6MPH)
-    n0 = len(s.audit_events())
+    n0 = next_audit(s)
     s.wait_audit("complete_console_frame", since=n0, timeout=30)
-    return len(s.audit_events()), len(s.tx_bytes())
+    return next_audit(s), len(s.tx_bytes())
 
 
 # ---------------------------------------------------------------------------
@@ -124,7 +165,7 @@ def test_an_incline_write_while_the_console_drives_does_not_take_the_belt(qemu):
     s = armed(qemu)
     n0, tx0 = console_drives_at_6mph(s)
 
-    op, result = ble_cp(s, 1, OP_SET_TARGET_INCLINATION, 0x32, 0x00)  # 5.0%
+    op, result = ble_cp(s, FTMS, OP_SET_TARGET_INCLINATION, 0x32, 0x00)  # 5.0%
     assert op == OP_SET_TARGET_INCLINATION
     settle(s)
     assert_the_console_keeps_the_belt(s, n0, tx0)
@@ -139,18 +180,18 @@ def test_start_while_the_console_drives_does_not_take_the_belt(qemu):
     emulate entry under a console-driven belt (H5).
     """
     s = armed(qemu)
-    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[5.0])
+    op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH[5.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
     s.wait_tx_contains(WIRE_5, timeout=60)
-    op, result = ble_cp(s, 1, OP_STOP_OR_PAUSE, 0x01)
+    op, result = ble_cp(s, FTMS, OP_STOP_OR_PAUSE, 0x01)
     assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
     # The Stop holds the belt at zero (sweep H4); the console press ends it.
-    wait_for(s, lambda x: x["speed"] == 0.0, "the belt held at zero")
+    wait_for(s, lambda x: x["emu_speed_tenths"] == 0, "the belt held at zero")
     s.set_pacer_payload(CONSOLE_6MPH)
-    wait_for(s, lambda x: x["mode"] == "proxy", "the console press ending the hold")
+    wait_for(s, lambda x: x["mode"] == MODE_PROXY, "the console press ending the hold")
 
     n0, tx0 = console_drives_at_6mph(s)
-    op, result = ble_cp(s, 1, OP_START_OR_RESUME)
+    op, result = ble_cp(s, FTMS, OP_START_OR_RESUME)
     assert op == OP_START_OR_RESUME
     settle(s)
     assert_the_console_keeps_the_belt(s, n0, tx0)
@@ -166,34 +207,37 @@ def test_start_while_the_console_drives_does_not_take_the_belt(qemu):
 def test_start_never_jumps_to_an_earlier_ble_speed(qemu):
     """The device drives the belt at zero; a Start must not bring back 5 mph.
 
-    HTTP 3 mph, BLE 5 mph, HTTP 0 (the device keeps the belt, at zero), then
+    Treddy 3 mph, BLE 5 mph, Treddy 0 (the device keeps the belt, at zero), then
     an FTMS Start. Before the fix the Start resumed the BLE's 5 mph.
 
-    The 3 mph is the app's manual run (WP-A), so the BLE 5 mph goes through
-    that program like the app's own change: SUCCESS, the executor keeps the
-    lease. HTTP 0 is the Stop that ends the run.
+    The 3 mph is the treddy's manual run (WP-A), so the BLE 5 mph goes through
+    that program like the treddy's own change: SUCCESS, the executor keeps the
+    lease. Treddy 0 is the Stop that ends the run.
     """
     s = armed(qemu)
-    with wsc.WsClient(s) as ws:
-        ws.frame(timeout=20)
-        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
-        assert st == 200 and body["ok"] is True, body
-        s.wait_tx_contains(WIRE_3, timeout=60)
-        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[5.0])
-        assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
-        s.wait_tx_contains(WIRE_5, timeout=60)
-        assert "owns=1" in s.cmd_ok("QT program_owner")
-        st, body = http(s, "POST", "/api/speed", {"value": 0.0})
-        assert st == 200, body
-        wait_for_ws(s, ws, lambda x: x["speed"] == 0.0, "the belt at zero")
+    # BLE: "goes through that program" is the app's FTMS override (owner
+    # decision #3); with it off the write is refused FAILED. Turning it on is
+    # the original's precondition (Task 4 ruling).
+    assert set_user_metrics(s, CONN, ftms_override_allowed=True) == 0
+    beat(s, CONN)
+    assert set_speed(s, CONN, 30) == 0
+    wire_wait(s, CONN, WIRE_3, timeout=60)
+    op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH[5.0])
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
+    wire_wait(s, CONN, WIRE_5, timeout=60)
+    assert "owns=1" in s.cmd_ok("QT program_owner")
+    assert set_speed(s, CONN, 0) == 0
+    wait_for(s, lambda x: x["emu_speed_tenths"] == 0, "the belt at zero", beating=True)
 
-        tx0 = len(s.tx_bytes())
-        op, result = ble_cp(s, 1, OP_START_OR_RESUME)
-        assert op == OP_START_OR_RESUME
-        assert status(s)["speed"] == 0.0, "a Start jumped the belt to an earlier speed"
-        settle(s, ws)
-        sent = s.tx_bytes()[tx0:]
-        assert WIRE_5 not in sent, "a Start resumed an earlier BLE session's 5 mph"
+    tx0 = len(s.tx_bytes())
+    op, result = ble_cp(s, FTMS, OP_START_OR_RESUME)
+    assert op == OP_START_OR_RESUME
+    after = frame(s, CONN)
+    assert after["emu_speed_tenths"] == 0, f"a Start jumped the belt to an earlier speed: {after}"
+    assert s.state()["speed"] == 0, "a Start jumped the belt to an earlier speed"
+    settle(s, beating=True)
+    sent = s.tx_bytes()[tx0:]
+    assert WIRE_5 not in sent, "a Start resumed an earlier BLE session's 5 mph"
     s.stop_pacer()
 
 
@@ -206,48 +250,44 @@ def test_a_stop_with_nothing_running_touches_nothing(qemu):
     """Proxy, no owner, FTMS Stop: SUCCESS and nothing else. Before the fix it
     minted a lease and began an emulate entry."""
     s = armed(qemu)
-    n0, tx0 = len(s.audit_events()), len(s.tx_bytes())
-    op, result = ble_cp(s, 1, OP_STOP_OR_PAUSE, 0x01)
+    n0, tx0 = next_audit(s), len(s.tx_bytes())
+    op, result = ble_cp(s, FTMS, OP_STOP_OR_PAUSE, 0x01)
     assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
     settle(s)
-    events = non_frame_events(s, n0)
+    events = texts_since(s, n0)
     assert not [e for e in events if e.startswith("lease_acquired")], events[:40]
     assert_the_console_keeps_the_belt(s, n0, tx0)
     s.stop_pacer()
 
 
 def test_a_stop_on_a_manual_run_hands_the_belt_back(qemu):
-    """App-started manual run with the app connected, then an FTMS Stop.
+    """Treddy-started manual run with the treddy connected, then an FTMS Stop.
 
     Before the fix the belt was zeroed but the lease never released, and the
-    /ws renewal held it in emulate forever: a program Start answered 409.
+    treddy renewal held it in emulate forever: a program Start answered 409.
     """
     s = armed(qemu)
-    with wsc.WsClient(s) as ws:
-        ws.frame(timeout=20)
-        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
-        assert st == 200 and body["ok"] is True, body
-        s.wait_tx_contains(WIRE_3, timeout=60)
-        n0 = len(s.audit_events())
+    beat(s, CONN)
+    assert set_speed(s, CONN, 30) == 0
+    wire_wait(s, CONN, WIRE_3, timeout=60)
+    n0 = next_audit(s)
 
-        op, result = ble_cp(s, 1, OP_STOP_OR_PAUSE, 0x01)
-        assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
-        wait_for_ws(
-            s,
-            ws,
-            lambda x: x["mode"] == "emulate" and x["relay"] is True and x["speed"] == 0.0,
-            "the belt held at zero after a BLE stop (sweep H4)",
-        )
-        events = non_frame_events(s, n0)
-        assert not [e for e in events if "lease_expired" in e], (
-            f"the deadman, not the Stop, handed the belt back: {events[:40]}"
-        )
-        program = {
-            "name": "After Stop",
-            "intervals": [{"name": "Walk", "duration": 600, "speed": 2.0, "incline": 0}],
-        }
-        st, body = http(s, "POST", "/api/program/start", program)
-        assert st == 200, (st, body)
+    op, result = ble_cp(s, FTMS, OP_STOP_OR_PAUSE, 0x01)
+    assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
+    wait_for(
+        s,
+        held_at_zero,
+        "the belt held at zero after a BLE stop (sweep H4)",
+        beating=True,
+    )
+    events = texts_since(s, n0)
+    assert not [e for e in events if "lease_expired" in e], (
+        f"the deadman, not the Stop, handed the belt back: {events[:40]}"
+    )
+    # BLE: the program Start's 200 is the staged commit's ATT 0.
+    stage_and_start_program(s, CONN, b"After Stop", [(600, 20, 0, b"Walk")])
+    assert frame(s, CONN)["flags"] & FLAG_RUNNING
+    assert stop_op(s, CONN, OP_STOP) == 0
     s.stop_pacer()
 
 
@@ -257,151 +297,91 @@ def test_a_stop_on_a_manual_run_hands_the_belt_back(qemu):
 
 
 def test_an_ftms_only_run_keeps_its_belt_while_the_link_is_up(qemu):
-    """Zwift alone, no app: writes only on change. The connected link is the
+    """Zwift alone, no treddy: writes only on change. The connected link is the
     liveness, so the belt must not be stopped 4 s after the write."""
     s = armed(qemu)
-    s.cmd_ok("QT ble_link up 1")
-    op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[3.0])
+    s.cmd_ok(f"QT ble_link up {FTMS}")
+    op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH[3.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
     s.wait_tx_contains(WIRE_3, timeout=60)
-    n0 = len(s.audit_events())
+    n0 = next_audit(s)
 
     start = guest_us(s)
     while guest_us(s) - start < 8_000_000:
         s.cmd_ok("QT ble_tick")
         time.sleep(0.3)
 
-    events = non_frame_events(s, n0)
+    events = texts_since(s, n0)
     assert not [e for e in events if "lease_expired" in e], events[:40]
-    st = status(s)
-    assert st["mode"] == "emulate" and st["speed"] == 3.0, st
+    st = frame(s, CONN)
+    assert st["mode"] == MODE_EMULATE and st["emu_speed_tenths"] == 30, st
+    hw = s.state()
+    assert hw["mode"] == "EMULATING" and hw["speed"] == 30, hw
+    s.cmd_ok("QT ble_link down")
     s.stop_pacer()
 
 
-def test_a_ble_drop_stops_a_ble_commanded_belt_even_with_the_app_open(qemu):
-    """PLAN: BLE manual, BLE drop -> zero + hold. An idle tablet on /ws must
+def test_a_ble_drop_stops_a_ble_commanded_belt_even_with_the_treddy_open(qemu):
+    """PLAN: BLE manual, BLE drop -> zero + hold. An idle tablet on the treddy must
     not keep a belt alive that a phone on Bluetooth commanded and then left."""
     s = armed(qemu)
-    with wsc.WsClient(s) as ws:
-        ws.frame(timeout=20)
-        s.cmd_ok("QT ble_link up 1")
-        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[3.0])
-        assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
-        s.wait_tx_contains(WIRE_3, timeout=60)
-        n0 = len(s.audit_events())
+    beat(s, CONN)
+    s.cmd_ok(f"QT ble_link up {FTMS}")
+    op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH[3.0])
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
+    wire_wait(s, CONN, WIRE_3, timeout=60)
+    n0, line0 = next_audit(s), s.line_count()
 
-        s.cmd_ok("QT ble_link down")
-        wait_for_ws(
-            s,
-            ws,
-            lambda x: x["mode"] == "emulate" and x["relay"] is True and x["speed"] == 0.0,
-            "the belt held at zero by the BLE drop (sweep H4)",
-            timeout=15,
-        )
-        events = non_frame_events(s, n0)
-        assert not [e for e in events if "lease_expired" in e], (
-            f"the deadman, not the drop, stopped the belt: {events[:40]}"
-        )
+    s.cmd_ok("QT ble_link down")
+    wait_for(
+        s,
+        held_at_zero,
+        "the belt held at zero by the BLE drop (sweep H4)",
+        beating=True,
+        timeout=15,
+    )
+    # Lesson 17: the drop itself ended it (`control::ftms_link_lost`), not a
+    # deadman that ran out later.
+    s.wait_log(rf"FTMS peer \(handle {FTMS}\) gone", timeout=10, since_line=line0)
+    s.wait_audit("hold_zero:owner_disconnect", since=n0, timeout=15)
+    events = texts_since(s, n0)
+    assert not [e for e in events if "lease_expired" in e], (
+        f"the deadman, not the drop, stopped the belt: {events[:40]}"
+    )
     s.stop_pacer()
 
 
-def test_the_app_does_not_renew_a_ble_commanded_lease(qemu):
-    """The link is up but the BLE task has stopped ticking (stalled). The /ws
-    renewal belongs to the app's commands only, so the deadman still fires."""
-    s = armed(qemu)
-    with wsc.WsClient(s) as ws:
-        ws.frame(timeout=20)
-        s.cmd_ok("QT ble_link up 1")
-        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[3.0])
-        assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
-        s.wait_tx_contains(WIRE_3, timeout=60)
-        n0 = len(s.audit_events())
-
-        settle(s, ws, delta_us=8_000_000, timeout=90)
-        events = non_frame_events(s, n0)
-        assert "hold_zero:lease_expired" in events, events[:40]
-        st = status(s)
-        assert st["mode"] == "emulate" and st["speed"] == 0.0, st
-    s.stop_pacer()
-
-
-def test_a_ble_drop_leaves_an_app_commanded_belt_alone(qemu):
-    """The other half: the app commanded last, so a phone leaving Bluetooth
-    range is not this belt's business."""
-    s = armed(qemu)
-    with wsc.WsClient(s) as ws:
-        ws.frame(timeout=20)
-        s.cmd_ok("QT ble_link up 1")
-        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
-        assert st == 200 and body["ok"] is True, body
-        s.wait_tx_contains(WIRE_3, timeout=60)
-        n0 = len(s.audit_events())
-
-        s.cmd_ok("QT ble_link down")
-        settle(s, ws, delta_us=6_000_000, timeout=90)
-        events = non_frame_events(s, n0)
-        assert not [e for e in events if e.startswith("emergency:")], events[:40]
-        st = status(s)
-        assert st["mode"] == "emulate" and st["speed"] == 3.0, st
-    s.stop_pacer()
-
-
-def test_a_ble_drop_leaves_an_app_run_it_overrode_alone(qemu):
-    """An FTMS write on the app's manual run goes through the program, so the
-    belt is still the APP's: the write does not hand it to BLE, and the phone
-    leaving Bluetooth range afterwards neither stops it nor pauses the run."""
-    s = armed(qemu)
-    with wsc.WsClient(s) as ws:
-        ws.frame(timeout=20)
-        s.cmd_ok("QT ble_link up 1")
-        st, body = http(s, "POST", "/api/speed", {"value": 3.0})
-        assert st == 200 and body["ok"] is True, body
-        s.wait_tx_contains(WIRE_3, timeout=60)
-        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[5.0])
-        assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
-        s.wait_tx_contains(WIRE_5, timeout=60)
-        n0 = len(s.audit_events())
-
-        s.cmd_ok("QT ble_link down")
-        settle(s, ws, delta_us=6_000_000, timeout=90)
-        events = non_frame_events(s, n0)
-        assert not [e for e in events if e.startswith("emergency:") or e.startswith("hold_zero:")], events[:40]
-        st = status(s)
-        assert st["mode"] == "emulate" and st["speed"] == 5.0, st
-        _, prog = http(s, "GET", "/api/program")
-        assert prog["running"] is True and prog["paused"] is False, prog
-        assert "owns=1" in s.cmd_ok("QT program_owner")
-        http(s, "POST", "/api/program/stop")
-    s.stop_pacer()
-
-
-def test_a_refused_ble_write_does_not_leave_a_lease_the_app_keeps_alive(qemu):
+def test_a_refused_ble_write_does_not_leave_a_lease_the_treddy_keeps_alive(qemu):
     """Codex review: a BLE write mints a fresh lease, the entry is refused
     (tread not OK), and the lease stays at zero in Proxy. It was tagged with
-    the PREVIOUS lease's transport (the app), so an open /ws renewed it
+    the PREVIOUS lease's transport (the treddy), so an open treddy renewed it
     forever and every program Start answered 409. A BLE-minted lease answers
     to BLE, and BLE does not renew a lease that is not driving the belt."""
+    # BLE: the open treddy is the Treddy heartbeating throughout.
     s = armed(qemu)
-    with wsc.WsClient(s) as ws:
-        ws.frame(timeout=20)
-        s.cmd_ok("QT ble_link up 1")
-        s.cmd_ok("QT tread 0")
-        op, result = ble_cp(s, 1, OP_SET_TARGET_SPEED, *KMH[3.0])
-        assert op == OP_SET_TARGET_SPEED and result != RESULT_SUCCESS, result
-        n0 = len(s.audit_events())
+    beat(s, CONN)
+    s.cmd_ok(f"QT ble_link up {FTMS}")
+    s.cmd_ok("QT tread 0")
+    tx0 = len(s.tx_bytes())
+    op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH[3.0])
+    # The controller refused the entry (`Reject::Refused` -> INVALID_PARAM).
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_INVALID_PARAM), result
+    n0 = next_audit(s)
 
-        start = guest_us(s)
-        while guest_us(s) - start < 8_000_000:
-            s.cmd_ok("QT ble_tick")
-            ws.collect(0.3)
-        events = non_frame_events(s, n0)
-        assert [e for e in events if "lease_expired" in e], events[:40]
+    start = guest_us(s)
+    while guest_us(s) - start < 8_000_000:
+        s.cmd_ok("QT ble_tick")
+        beat(s, CONN)
+        time.sleep(0.3)
+    events = texts_since(s, n0)
+    assert [e for e in events if "lease_expired" in e], events[:40]
+    # Lesson 15: the refused write moved nothing in its window.
+    assert not nonzero_speed_frames(s.tx_bytes()[tx0:]), nonzero_speed_frames(s.tx_bytes()[tx0:])
 
-        s.cmd_ok("QT tread 1")
-        program = {
-            "name": "After Refusal",
-            "intervals": [{"name": "Walk", "duration": 600, "speed": 2.0, "incline": 0}],
-        }
-        st, body = http(s, "POST", "/api/program/start", program)
-        assert st == 200, (st, body)
+    s.cmd_ok("QT tread 1")
+    # BLE: the program Start's 200 is the staged commit's ATT 0.
+    stage_and_start_program(s, CONN, b"After Refusal", [(600, 20, 0, b"Walk")])
+    assert frame(s, CONN)["flags"] & FLAG_RUNNING
+    assert stop_op(s, CONN, OP_STOP) == 0
+    s.cmd_ok("QT ble_link down")
     s.stop_pacer()

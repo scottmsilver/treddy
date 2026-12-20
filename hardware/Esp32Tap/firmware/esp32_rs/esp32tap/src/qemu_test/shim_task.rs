@@ -80,6 +80,7 @@ struct Owner {
 /// (`apply_program_entry_treddy`, AppDeadman on conn 1).
 #[cfg(feature = "ble")]
 fn program_exit_race(ctx: &'static FirmwareContext, args: &str) {
+    use safety_core::safety::controller::SafeMode;
     let verb = "ble_program_exit_race";
     if args != "stop" && args != "finish" {
         qt!("QTERR program_exit_race_args");
@@ -88,6 +89,23 @@ fn program_exit_race(ctx: &'static FirmwareContext, args: &str) {
     let now = ctx.clock.now();
     let mut p = lock(&ctx.program);
     let mut g = lock(&ctx.guarded);
+
+    // FAIL CLOSED BEFORE ANY MOTION (Task 7 review #5): the race ends a
+    // program its executor OWNS, in Emulating. Anything else (nothing
+    // running, or a lease a safety stop or a disconnect already took) is a
+    // setup that cannot hold, and the entry below would put motion back under
+    // an owner that is gone.
+    let owner0 = crate::control::program_owner_debug(&g);
+    if !p.running() || !owner0.owns || g.controller.mode() != SafeMode::Emulating {
+        qt!(
+            "QTERR {}_precondition running={} owns={} mode={}",
+            verb,
+            p.running() as u32,
+            owner0.owns as u32,
+            g.controller.mode().as_str()
+        );
+        return;
+    }
 
     let exit_plan = if args == "stop" {
         p.stop()
@@ -102,15 +120,25 @@ fn program_exit_race(ctx: &'static FirmwareContext, args: &str) {
         p.tick(finish_at)
     };
     if exit_plan.is_empty() || p.running() {
-        qt!("QTERR program_exit_race_not_running");
+        // The program did not end: stop it the one way, so the QTERR leaves
+        // nothing commanded.
+        let plan = p.stop();
+        let _ = crate::tasks::interval_executor::stop_program_and_belt(&mut g, plan, now);
+        qt!("QTERR {}_not_ended", verb);
         return;
     }
 
-    let exit_ok =
+    let mut exit_ok =
         crate::tasks::interval_executor::apply_plan(&mut g, exit_plan, true, now).is_ok();
     if args == "stop" {
         // Match the program Stop's unconditional belt half.
+        exit_ok &= crate::control::stop_belt(&mut g, now);
+    }
+    if !exit_ok {
+        // NEVER START AFTER A FAILED EXIT: zero whatever the exit left.
         let _ = crate::control::stop_belt(&mut g, now);
+        qt!("QTERR {}_exit_failed mode={}", verb, g.controller.mode().as_str());
+        return;
     }
 
     let before = g.controller.mode();
@@ -878,6 +906,40 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
     let mut mid_exit_refused = false;
     let mut mid_exit_entry_refused = false;
 
+    // THE INITIAL PHASE AND OWNERSHIP, CHECKED BEFORE ANY MOTION (Task 7
+    // review #5). The entry kinds command 3.0 mph and are only a pinned entry
+    // from Proxy with nobody owning the belt and no program running; against
+    // a belt something already drives, the command would be ACCEPTED as
+    // ordinary motion (`command_as` on the current owner) and the phase
+    // check after it would fail with that motion left on the wire.
+    // `exit_treddy` needs the manual lease in Emulating; `lost_program` a
+    // running program in Emulating. Neither precondition costs a command.
+    let precondition = match args {
+        "entry_treddy" | "entry_program" => {
+            g.controller.mode() == SafeMode::Proxy
+                && g.controller.owner().is_none()
+                && !p.running()
+                && (args == "entry_treddy" || p.total_duration() > 0)
+        }
+        "exit_treddy" => {
+            let id = control::owner(&g, Surface::Http).identity();
+            id.is_some() && g.controller.owner() == id && g.controller.mode() == SafeMode::Emulating
+        }
+        "lost_program" => p.running() && g.controller.mode() == SafeMode::Emulating,
+        _ => false,
+    };
+    if !precondition {
+        qt!(
+            "QTERR {}_precondition kind={} mode={} owned={} running={}",
+            verb,
+            args,
+            g.controller.mode().as_str(),
+            g.controller.owner().is_some() as u32,
+            p.running() as u32
+        );
+        return;
+    }
+
     let setup_ok = match args {
         "entry_treddy" => {
             manual(&mut g, three, InclineHalfPct::ZERO, now).is_ok()
@@ -948,7 +1010,18 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
     };
     let before = g.controller.mode();
     if !setup_ok {
-        qt!("QTERR {}_setup mode={}", verb, before.as_str());
+        // The setup may have commanded motion before its phase check failed:
+        // the one Stop zeroes and releases it before the QTERR, so a failed
+        // setup never leaves the belt moving.
+        let plan = p.stop();
+        let stopped = crate::tasks::interval_executor::stop_program_and_belt(&mut g, plan, now);
+        qt!(
+            "QTERR {}_setup mode={} stopped={} after={}",
+            verb,
+            before.as_str(),
+            stopped as u32,
+            g.controller.mode().as_str()
+        );
         return;
     }
 

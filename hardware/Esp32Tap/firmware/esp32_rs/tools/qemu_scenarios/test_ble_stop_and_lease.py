@@ -247,6 +247,86 @@ def test_stop_after_a_lost_executor_lease_mints_nothing(qemu):
 
 
 # ---------------------------------------------------------------------------
+# The race verbs FAIL CLOSED (lesson 18, Task 7 review #5). A pinned race whose
+# setup cannot hold must answer QTERR WITHOUT having commanded the belt: no
+# speed on the wire, no lease taken. The verbs check the initial phase and
+# ownership BEFORE any motion, and compensate with the one Stop if a check
+# after the motion fails.
+# ---------------------------------------------------------------------------
+
+
+def race_reply(s, command: str, timeout: float = 30.0) -> str:
+    """Send a race verb and return its reply line, QTOK or QTERR."""
+    verb = command.split()[1].removeprefix("ble_")
+    n0 = s.line_count()
+    s.cmd(command)
+    return s.wait_log(rf"QT(?:OK|ERR) (?:ble_)?{re.escape(verb)}", timeout=timeout, since_line=n0)
+
+
+def test_stop_race_entry_setup_never_commands_an_already_driven_belt(qemu):
+    """`entry_treddy` and `entry_program` start from Proxy with nobody owning
+    the belt. Against a belt the Treddy already drives (an incline, the app's
+    manual lease) they must refuse before commanding 3.0 mph."""
+    s = armed(qemu)
+    name, intervals = ONE_INTERVAL
+    assert stage_program(s, CONN, name, intervals, action=PROG_COMMIT_LOAD_ONLY) == 0
+    assert set_incline(s, CONN, 4) == 0  # 2.0 %: a manual lease, no program
+    wait_qtstate_mode(s, "EMULATING")
+    beat(s, CONN)
+    for kind in ("entry_treddy", "entry_program"):
+        tx0, idx0 = len(s.tx_bytes()), next_audit(s)
+        line = race_reply(s, f"QT ble_stop_race {kind}")
+        hold_guest(s, CONN, 1.5)
+        wire = s.tx_bytes()[tx0:]
+        assert WIRE_3 not in wire and not nonzero_speed_frames(wire), (kind, line, nonzero_speed_frames(wire))
+        hw = s.state()
+        assert hw["mode"] == "EMULATING" and hw["speed"] == 0 and hw["incline"] == 4, (kind, line, hw)
+        f = frame(s, CONN)
+        assert not f["flags"] & FLAG_RUNNING and f["emu_speed_tenths"] == 0, (kind, line, f)
+        assert "owns=0" in s.cmd_ok("QT program_owner"), (kind, line)
+        assert not [e for e in texts_since(s, idx0) if e.startswith("lease_acquired:")], (kind, line)
+        assert line.startswith("QTERR ble_stop_race_precondition"), f"{kind}: {line}"
+    s.stop_pacer()
+
+
+def test_program_exit_race_never_restarts_a_program_whose_lease_was_lost(qemu):
+    """`ble_program_exit_race` ends a program its executor OWNS and starts the
+    next. With nothing running, or with the executor's lease already gone
+    (the Treddy disconnected, and the frozen executor has not yet seen it),
+    it must refuse before the entry: a restart there would put motion back
+    under a peer that has left."""
+    s = armed(qemu)
+    tx0, idx0 = len(s.tx_bytes()), next_audit(s)
+    line = race_reply(s, "QT ble_program_exit_race stop")
+    assert line.startswith("QTERR"), f"nothing running: {line}"
+    assert "relay_cmd_on" not in texts_since(s, idx0)
+    assert not nonzero_speed_frames(s.tx_bytes()[tx0:])
+
+    s.cmd_ok("QT executor_hold 1")
+    stage_and_start_program(s, CONN, *ONE_INTERVAL)
+    wait_driving(s, CONN, 30, "the program at 3.0 mph")
+    wire_wait(s, CONN, WIRE_3)
+    s.cmd_ok(f"QT ble_gatt_disc {CONN}")
+    assert "owns=0" in s.cmd_ok("QT program_owner"), "the disconnect did not take the lease"
+    assert frame(s, CONN)["flags"] & FLAG_RUNNING, "precondition: the frozen program still reads running"
+    for kind in ("stop", "finish"):
+        tx1, idx1 = len(s.tx_bytes()), next_audit(s)
+        line = race_reply(s, f"QT ble_program_exit_race {kind}")
+        wait_guest_time_delta(s, 1_500_000, timeout=120)
+        wire = s.tx_bytes()[tx1:]
+        first_zero = wire.find(b"[hmph:0]")
+        assert first_zero < 0 or not nonzero_speed_frames(wire[first_zero:]), (kind, line, nonzero_speed_frames(wire))
+        owner = s.cmd_ok("QT program_owner")
+        assert "owns=0" in owner, (kind, line, owner)
+        events = texts_since(s, idx1)
+        assert not [e for e in events if e.startswith("lease_acquired:")], (kind, line, events)
+        assert s.state()["speed"] == 0, (kind, line)
+        assert line.startswith("QTERR ble_program_exit_race_precondition"), f"{kind} with the lease lost: {line}"
+    s.cmd_ok("QT executor_hold 0")
+    s.stop_pacer()
+
+
+# ---------------------------------------------------------------------------
 # R4: the Treddy's heartbeat renews only the lease a Treddy command took, while
 # it drives the belt
 # ---------------------------------------------------------------------------

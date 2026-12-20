@@ -1,7 +1,8 @@
 """tools/ota_deploy.py and tools/migrate_partitions.py, without a board.
 
-The device side of both is proven in QEMU (firmware/esp32_rs/tools/
-qemu_scenarios/test_ota_backup.py, which drives ota_deploy itself). What is
+The device side of ota_deploy's HTTP routes went with the network tier; the
+BLE update path is proven in QEMU (firmware/esp32_rs/tools/qemu_scenarios/
+test_ble_ota.py, which drives ble_ota_deploy itself). What is
 pinned here is the part no guest can see: the refusals the tools make on their
 own, the order migrate_partitions writes in and the regions it never writes,
 and that the token stays out of output and out of world-readable files.

@@ -86,6 +86,10 @@ run bledegrade env -C tools/qemu_scenarios python3 -m pytest test_ble_degraded_s
 # part of a Control Point write that needs Bluetooth; everything below it is
 # ordinary Rust on the real controller, and `QT ble_cp` drives exactly that.
 run blecp      env -C tools/qemu_scenarios python3 -m pytest test_ble_control_point.py -q -n 4
+# BLE OTA through the real `ota_ble` handlers and the real IDF update path:
+# the token, the belt interlocks, apply + confirm, bootloader rollback and the
+# stale tail (ble_ota_deploy.py drives the apply and rollback cases).
+run bleota     env -C tools/qemu_scenarios python3 -m pytest test_ble_ota.py -q -n 4
 run smoke      bash tools/qemu_smoke.sh
 run scenarios  env -C tools/qemu_harness python3 -m pytest test_scenarios.py -q -n 4
 if [ -n "${DEEP:-}" ]; then

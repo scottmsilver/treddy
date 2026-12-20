@@ -353,6 +353,21 @@
       ]
     },
     {
+      "name": "bleota",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_ble_ota.py",
+        "-q",
+        "-n",
+        "4"
+      ]
+    },
+    {
       "name": "smoke",
       "argv": [
         "bash",
@@ -378,5 +393,5 @@
   "deep": [],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "a36aa580a2b8bf86216f2fd1e61c715c1865f405a3ef91a1848400cbfd5d8052"
+  "sweep_sha256": "e6b74da8eb5beb4bb84be17b8e2eb143740106561f02f654550d13b7e2e8545e"
 }

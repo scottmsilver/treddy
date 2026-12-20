@@ -864,14 +864,20 @@ otadata points at it, and a plain USB flash of factory is NOT what boots.
 Erase otadata as part of any USB flash: `esptool.py erase_region 0x310000
 0x2000`.
 
-**What QEMU proves** (`tools/qemu_scenarios/test_ota_backup.py`): token
-refusals on every route (and that a refusal does not wait for a declared
-body), the belt refusals and the dropped upload, an image that applies and
-reports the new build id (driven through `ota_deploy.py` itself), an image that
-never confirms and is rolled back by the real bootloader, and a backup that
-restores idempotently. **What it does not**: Wi-Fi throughput and heap
-pressure with BLE up (QEMU has neither), flash timing on the real part, and the
-migration itself.
+**What QEMU proves** (`tools/qemu_scenarios/test_ble_ota.py`, the BLE path
+`ble/ota_ble.rs`; the HTTP routes above went with the network tier and
+nothing tests them now): BEGIN refused without a MAC under the `otatok` key
+(and everything refused with no token), the lockout after three bad MACs, the
+belt refusals (BEGIN, the dropped upload, a COMMIT that would restart, with the
+relay engaged too), window CRC and whole-image digest refusals, an image that
+applies, boots from `ota_0`, is confirmed and reports the new build id (driven
+through `ble_ota_deploy.py` itself), an image that never confirms and is rolled
+back by the real bootloader (and reported in the log), and a head-only upload
+that does not verify against the stale bytes after it. **What it does not**:
+the radio (QEMU has none: the data arrives through `QT ota_feed`, and the
+advertising edge that confirms a boot is `QT ota_confirm_request`), BLE
+throughput and heap pressure, flash timing on the real part, and the migration
+itself.
 
 ### BLE (`ble_core`) — what is proven, and what is not
 

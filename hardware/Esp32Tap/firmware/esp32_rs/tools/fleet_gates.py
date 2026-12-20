@@ -142,12 +142,13 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     _scenario("blebeacon", "test_ble_beacon.py", weight=90),
     _scenario("bledegrade", "test_ble_degraded_safety.py", 3, weight=90),
     _scenario("blecp", "test_ble_control_point.py", 4, weight=120),
+    _scenario("bleota", "test_ble_ota.py", 4, weight=300),
 ]}
 
 HOST = ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "logring", "difftest", "cpphost", "boardtests"]
 QEMU = ["logcontr", "normalexit", "teardown", "bleprogram", "blemotion", "bledeadman", "bleattacks", "blestop",
         "blehandbk", "blesession", "blebus", "bleident", "blesuper", "bleadvers", "blehrm", "bletreddy", "blebeacon",
-        "bledegrade", "blecp", "smoke", "harness"]
+        "bledegrade", "blecp", "bleota", "smoke", "harness"]
 # sweep.sh's DEEP=1 block is empty: the HTTP soaks went with the network tier.
 DEEP: list[str] = []
 GROUPS = {

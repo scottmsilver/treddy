@@ -40,7 +40,6 @@ class IdleReturnTest {
     @Test
     fun onlyHomeAndRunAndOnlyWhenNobodyIsUsingIt() {
         assertFalse(eligible(route = Routes.PROFILES))
-        assertFalse(eligible(route = Routes.SETUP))
         assertFalse(eligible(route = Routes.DEBUG))
         assertFalse(eligible(voice = true))
         assertFalse(eligible(sheet = true))

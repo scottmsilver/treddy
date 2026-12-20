@@ -199,11 +199,10 @@ class BleTreadmillBeaconTest {
     }
 
     @Test
-    fun `manifest, scanner, SetupScreen, and TreadmillViewModel obey BLE safety and lifecycle invariants`() {
+    fun `manifest, scanner, and TreadmillViewModel obey BLE safety and lifecycle invariants`() {
         val manifest = File("src/main/AndroidManifest.xml").readText()
         val scanner = File("src/main/java/com/precor/treadmill/discovery/BleTreadmillDiscovery.kt").readText()
         val mdns = File("src/main/java/com/precor/treadmill/discovery/TreadmillDiscovery.kt").readText()
-        val setup = File("src/main/java/com/precor/treadmill/ui/screens/setup/SetupScreen.kt").readText()
         val vm = File("src/main/java/com/precor/treadmill/ui/viewmodel/TreadmillViewModel.kt").readText()
 
         assertTrue("Manifest must declare BLUETOOTH_SCAN", manifest.contains("android.permission.BLUETOOTH_SCAN"))
@@ -219,10 +218,6 @@ class BleTreadmillBeaconTest {
         assertTrue("BleTreadmillDiscovery.stop must support clearResults = false", scanner.contains("fun stop(clearResults: Boolean = true)") && scanner.contains("if (clearResults)"))
         assertTrue("TreadmillDiscovery.stop must support clearResults = false", mdns.contains("fun stop(clearResults: Boolean = true)") && mdns.contains("if (clearResults)"))
 
-        assertTrue("SetupScreen must merge BLE and mDNS discovery", setup.contains("mergeDiscoveredTreadmills("))
-        assertTrue("SetupScreen must wait for BLE permission resolution before auto-connecting", setup.contains("blePermissionResolved"))
-        assertTrue("SetupScreen must not auto-connect while user is editing manual URL or connecting", setup.contains("!userEditedUrl") && setup.contains("!connecting"))
-        assertTrue("SetupScreen timeout must preserve discovered picker results", setup.contains("bleDiscovery.stop(clearResults = false)") && setup.contains("mdnsDiscovery.stop(clearResults = false)"))
 
         // Finding #1: serverUrl switch bumps stopGeneration; DHCP recovery rethrows CancellationException & re-checks connected
         val urlCollector = vm.substringAfter("prefs.serverUrl").substringBefore("webSocket.messages.collect")
@@ -235,8 +230,6 @@ class BleTreadmillBeaconTest {
         val stringsXml = File("src/main/res/values/strings.xml").readText()
         assertTrue("strings.xml app_name must be Treddy", stringsXml.contains("<string name=\"app_name\">Treddy</string>"))
         assertFalse("Manifest must not hardcode Precor label", manifest.contains("Precor Treadmill"))
-        assertFalse("SetupScreen must not display Precor brand name", setup.contains("Precor Treadmill") || setup.contains("Precor 9.31"))
-        assertTrue("SetupScreen headline must display Treddy", setup.contains("text = \"Treddy\""))
     }
 
     @Test

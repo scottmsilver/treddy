@@ -36,7 +36,6 @@ import com.precor.treadmill.ui.screens.debug.DebugScreen
 import com.precor.treadmill.ui.screens.lobby.LobbyScreen
 import com.precor.treadmill.ui.screens.profiles.ProfilePickerScreen
 import com.precor.treadmill.ui.screens.running.RunningScreen
-import com.precor.treadmill.ui.screens.setup.SetupScreen
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import com.precor.treadmill.ui.viewmodel.VoiceState
@@ -46,7 +45,6 @@ import org.koin.compose.koinInject
 import org.koin.androidx.compose.koinViewModel
 
 object Routes {
-    const val SETUP = "setup"
     const val PROFILES = "profiles"
     const val LOBBY = "lobby"
     const val RUNNING = "running"
@@ -63,7 +61,6 @@ fun AppNavigation(
 ) {
     val colors = LocalPrecorColors.current
     val context = LocalContext.current
-    val serverUrl by serverPreferences.serverUrl.collectAsState(initial = null)
     val viewModel: TreadmillViewModel = koinViewModel()
     val voiceViewModel: VoiceViewModel = koinViewModel()
     val wsConnected by viewModel.wsConnected.collectAsState()
@@ -228,7 +225,6 @@ fun AppNavigation(
     }
 
     // Wait for DataStore to load before deciding start destination
-    val url = serverUrl ?: return
     if (voiceInputPreference == null) return
 
     // Prewarm the active running-screen background photo + integral sampler off the UI thread
@@ -242,10 +238,10 @@ fun AppNavigation(
     }
 
     // Fetch the server's last profile so the picker can mark it ("Last here") and send it
-    // straight to Home when tapped. It never skips the picker: see startDestinationFor.
+    // straight to Home when tapped. It never skips the picker: see startDestination.
     var checkedActiveProfile by remember { mutableStateOf(false) }
-    LaunchedEffect(url) {
-        if (url.isNotBlank() && !checkedActiveProfile) {
+    LaunchedEffect(Unit) {
+        if (!checkedActiveProfile) {
             viewModel.fetchActiveProfile()
             // Small delay for the network call to complete
             kotlinx.coroutines.delay(500)
@@ -253,9 +249,7 @@ fun AppNavigation(
         }
     }
 
-    // Fixed at first composition: a later change (setup saving the URL) would rebuild the graph
-    // under the setup screen's own navigate and leave a duplicate picker on the back stack.
-    val startDestination = remember { startDestinationFor(url) }
+    val startDestination = remember { startDestination() }
 
     // Current route for tab bar highlighting
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -446,15 +440,6 @@ fun AppNavigation(
             popEnterTransition = { EnterTransition.None },
             popExitTransition = { ExitTransition.None },
         ) {
-            composable(Routes.SETUP) {
-                SetupScreen(
-                    onConnected = {
-                        navController.navigate(Routes.PROFILES) {
-                            popUpTo(Routes.SETUP) { inclusive = true }
-                        }
-                    }
-                )
-            }
             composable(Routes.PROFILES) {
                 ProfilePickerScreen(
                     onProfileSelected = {
@@ -477,7 +462,7 @@ fun AppNavigation(
         }
     }
 
-    val showChrome = currentRoute != Routes.SETUP && currentRoute != Routes.PROFILES
+    val showChrome = currentRoute != Routes.PROFILES
 
     // Home or a paused or finished run left alone for five minutes hands the treadmill back to the
     // profile picker for whoever walks up next. Nothing is ended here: the owner can pick

@@ -201,7 +201,7 @@ class WorkoutAutoNavTrackerTest {
 
     @Test
     fun neverNavigatesFromSetupProfilesDebugOrAlreadyRunningRoutes() {
-        for (route in listOf(Routes.SETUP, Routes.PROFILES, Routes.DEBUG, Routes.RUNNING)) {
+        for (route in listOf(Routes.PROFILES, Routes.DEBUG, Routes.RUNNING)) {
             val tracker = WorkoutAutoNavTracker()
             assertFalse(tracker.onSnapshot(snap(), route))
             assertFalse(

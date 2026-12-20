@@ -129,6 +129,9 @@ def hold_guest(s, delta_s: float, timeout: float = 90.0) -> None:
         assert time.monotonic() < deadline, f"guest clock stalled from {start}"
         beat(s)
         time.sleep(0.4)
+    # A final renewal: the caller's next (possibly blocking) shim command must
+    # not start with the deadman already most of the way spent.
+    beat(s)
 
 
 def wait_frame(s, predicate, what: str, timeout: float = 90.0) -> dict:
@@ -677,7 +680,7 @@ def _verb_after_non_console_safety_stop(qemu, verb: str):
     assert state["mode"] == "PROXY" and not state["relay"], state
     s.wait_audit("complete_console_frame", since=next_audit(s), timeout=30)
     after = [t for i, t in s.audit_events() if i >= since]
-    assert not any(t.startswith("lease_acquired:EXECUTOR") for t in after), after
+    assert not any(t.startswith("lease_acquired:") for t in after), after
     assert "relay_cmd_on" not in after and "tx_enable_on" not in after, after
     assert WIRE[4.0] not in s.tx_bytes()[tx0:]
 
@@ -792,15 +795,17 @@ def test_program_storage_is_bounded_and_refusal_is_clean(qemu):
     # (1) Too many intervals: refused at Begin, not truncated.
     assert begin(30, b"huge") == ATT_ERR_BAD_FORMAT
 
+    # (1b) A Commit with NOTHING staged (the refused Begin staged nothing) is
+    # refused, checked before any valid Begin below could be mistaken for it.
+    assert gatt_write(s, CONN, CHAR_CMD_CONTROL, struct.pack("<BBB", 9, OP_PROG_COMMIT, 1)) == ATT_ERR_BAD_FORMAT
+
     # (2) A name longer than the wire allows (MAX_PROG_NAME_LEN = 64) is
     # refused at ADMISSION, before a byte is staged, while the longest legal
     # one is accepted: the bound is exactly 64, not "something small".
     assert begin(1, b"x" * 65) == ATT_ERR_BAD_FORMAT
     assert begin(1, b"y" * 64) == 0
 
-    # (3) Malformed: a Commit with nothing (valid) staged, and a Begin whose
-    # CRC does not match what is chunked in.
-    assert gatt_write(s, CONN, CHAR_CMD_CONTROL, struct.pack("<BBB", 9, OP_PROG_COMMIT, 1)) == ATT_ERR_BAD_FORMAT
+    # (3) Malformed: a Begin whose CRC does not match what is chunked in.
     assert begin(1, b"bad crc") == 0
     chunk = struct.pack("<BBBB", 10, 0x08, 0, 1) + struct.pack("<HBbB", 10, 10, 0, 1) + b"x"
     assert gatt_write(s, CONN, CHAR_CMD_CONTROL, chunk) == 0
@@ -842,7 +847,7 @@ def test_stale_console_start_rolls_back_until_a_fresh_explicit_start(qemu):
     assert b"[hmph:" not in s.tx_bytes(), "the belt moved with a stale console"
     s.wait_guest_uptime_delta(6, timeout=90)
     s.assert_no_audit(
-        lambda t: t.startswith("lease_acquired:EXECUTOR"),
+        lambda t: t.startswith("lease_acquired:"),
         since=rollback + 1,
         label="after a rejected transactional Start",
     )

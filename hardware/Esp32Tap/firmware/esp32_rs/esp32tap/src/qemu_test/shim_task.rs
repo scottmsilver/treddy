@@ -117,14 +117,22 @@ fn program_exit_race(ctx: &'static FirmwareContext, args: &str, treddy: bool) {
     let before = g.controller.mode();
     let prepared = p.prepare_start(now, 0, 0);
     let entry = if treddy {
-        // The Treddy path a BLE Start takes: AppDeadman bound to conn 1.
-        crate::tasks::interval_executor::apply_program_entry_treddy(
-            &mut g,
-            1,
-            prepared.plan(),
-            now,
-            crate::control::LeaseKind::AppDeadman,
-        )
+        // The Treddy path a BLE Start takes: AppDeadman bound to conn 1. It
+        // exists only in a `ble` build; only the `ble`-gated verb passes true.
+        #[cfg(feature = "ble")]
+        {
+            crate::tasks::interval_executor::apply_program_entry_treddy(
+                &mut g,
+                1,
+                prepared.plan(),
+                now,
+                crate::control::LeaseKind::AppDeadman,
+            )
+        }
+        #[cfg(not(feature = "ble"))]
+        {
+            Err(crate::control::Reject::ProxyOnly)
+        }
     } else {
         crate::tasks::interval_executor::apply_program_entry(
             &mut g,

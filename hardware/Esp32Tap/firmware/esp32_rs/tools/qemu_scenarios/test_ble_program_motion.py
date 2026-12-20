@@ -127,18 +127,23 @@ def no_lease_churn(s, since: int, label: str) -> None:
 
 def final_run(s, since_us: int, guest_s: float, harness_timeout: float = 90.0) -> dict:
     """The run latched when its session ended (LastRunJson). It must be
-    there within `guest_s` of GUEST time after `since_us`: each read is
-    judged by the guest clock sampled BEFORE it, and a record is accepted
-    only from a read that began inside the window, so a record that first
-    appears after the deadline fails. A fresh boot has latched none
-    (`run_seq` 0), so the first one seen is this test's. `harness_timeout`
-    (wall) only catches a stalled guest."""
+    there within `guest_s` of GUEST time after `since_us`. LastRunJson carries
+    no end timestamp (its `elapsed_s` is the session's own clock), so the
+    bound is the guest clock read on both sides of each read: before it (no
+    read starts late) and again after a read that returned the record (the
+    record is accepted only if it was seen within the window). A fresh boot
+    has latched none (`run_seq` 0), so the first one seen is this test's.
+    `harness_timeout` (wall) only catches a stalled guest."""
+    bound = guest_s * 1_000_000
     deadline = time.monotonic() + harness_timeout
     while True:
         waited = s.state()["t_us"] - since_us
-        assert waited <= guest_s * 1_000_000, f"no session end within {guest_s} guest s of the stop ({waited} us)"
+        assert waited <= bound, f"no session end within {guest_s} guest s of the stop ({waited} us)"
         r = read_last_run(s, CONN, next(_req) & 0xFF)
         if r["run_seq"] > 0:
+            seen = s.state()["t_us"] - since_us
+            assert seen <= bound, f"the session end was first seen {seen} us after the stop (> {guest_s} s): {r}"
+            assert time.monotonic() < deadline, f"the guest stalled ({seen} us in {harness_timeout} s): {r}"
             return r
         assert time.monotonic() < deadline, f"the guest stalled ({waited} us in {harness_timeout} s): {r}"
         beat(s, CONN)

@@ -929,3 +929,45 @@ def test_a_completed_ble_program_latches_its_run(qemu):
     assert frame(s, CONN)["flags"] & FLAG_LAST_RUN_PENDING
     assert read_last_run(s, CONN, 60)["end_reason"] == "program_complete"
     s.stop_pacer()
+
+
+def test_resume_is_not_refused_by_a_console_frame_stamped_after_the_clock_sample(qemu):
+    """The Treddy write samples `now`, then takes the program and guarded locks.
+    A console frame the serial engine stamps in that window is NEWER than `now`:
+    its age is negative and `console_is_fresh` rejects it, so a perfectly live
+    console refuses the Resume (0x83, `entry_rejected:console_not_fresh`).
+    `QT treddy_race` widens that window deterministically."""
+    s = boot(qemu)
+    start_program(s)
+    wire_wait(s, WIRE[1.0], timeout=60)
+    assert stop_op(s, CONN, OP_PAUSE) == 0
+    s.cmd_ok("QT treddy_race 400")
+    since = next_audit(s)
+    status = stop_op(s, CONN, OP_RESUME)
+    s.cmd_ok("QT treddy_race 0")
+    assert status == 0, status
+    s.assert_no_audit(
+        lambda t: t == "entry_rejected:console_not_fresh",
+        since=since,
+        label="a Resume with a live console",
+    )
+    assert not (st(s)["flags"] & FLAG_PAUSED)
+    s.stop_pacer()
+
+
+def test_start_is_not_refused_by_a_console_frame_stamped_after_the_clock_sample(qemu):
+    """Same window as the Resume test, on the Start path (a fresh entry from
+    Proxy through CMD_CONTROL)."""
+    s = boot(qemu)
+    s.cmd_ok("QT treddy_race 400")
+    since = next_audit(s)
+    status = set_speed(s, CONN, 20)
+    s.cmd_ok("QT treddy_race 0")
+    assert status == 0, status
+    s.assert_no_audit(
+        lambda t: t == "entry_rejected:console_not_fresh",
+        since=since,
+        label="a Start with a live console",
+    )
+    wire_wait(s, WIRE[2.0], timeout=45)
+    s.stop_pacer()

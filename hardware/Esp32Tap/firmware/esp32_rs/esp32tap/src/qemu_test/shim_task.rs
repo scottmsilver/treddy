@@ -253,6 +253,16 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
             }
             qt!("QTOK executor_hold v={}", v);
         }
+        // `QT treddy_race <ms>`: make every Treddy write sleep <ms> between
+        // sampling the clock and taking the locks (0 disarms).
+        "treddy_race" => {
+            let Some(v) = parse_int(args) else {
+                qt!("QTERR treddy_race_args");
+                return;
+            };
+            crate::qemu_test::set_treddy_race_ms(v.clamp(0, 5000) as u32);
+            qt!("QTOK treddy_race v={}", v);
+        }
         // Hold an emulate entry in ENTRY_WAIT_GAP (see
         // `qemu_test::set_entry_gap_held`). Test image only.
         "entry_gap_hold" => {

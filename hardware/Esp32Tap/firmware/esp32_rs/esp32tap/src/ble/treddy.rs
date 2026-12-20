@@ -428,6 +428,8 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
         return ATT_ERR_BAD_FORMAT;
     };
     let now = crate::CTX.clock.now();
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::treddy_race_window();
     let status = match cmd.op {
         StopPauseOp::Stop => {
             let mut p = lock(&crate::CTX.program);
@@ -514,6 +516,10 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
                 return ATT_ERR_REFUSED;
             }
             let mut g = lock(&crate::CTX.guarded);
+            // Decision time is sampled WITH the locks held: a console frame the serial
+            // engine stamped while we waited for them is newer than an earlier `now`, and
+            // `console_is_fresh` rejects a negative age.
+            let now = crate::CTX.clock.now();
             match apply_program_entry_treddy(
                 &mut g,
                 conn_handle,
@@ -605,6 +611,8 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
     }
 
     let now = crate::CTX.clock.now();
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::treddy_race_window();
     let status = match cmd {
         ControlCmd::Heartbeat | ControlCmd::AuthSession { .. } => ATT_OK,
         ControlCmd::SetSpeed { speed_tenths } => {
@@ -619,6 +627,10 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
                     ATT_ERR_PROXY_ONLY
                 } else {
                     let mut g = lock(&crate::CTX.guarded);
+                    // Decision time is sampled WITH the locks held: a console frame the serial
+                    // engine stamped while we waited for them is newer than an earlier `now`, and
+                    // `console_is_fresh` rejects a negative age.
+                    let now = crate::CTX.clock.now();
                     match control::command_treddy(
                         &mut g,
                         conn_handle,
@@ -736,6 +748,10 @@ fn start_loaded_treddy(
         return ATT_ERR_REFUSED;
     }
     let mut g = lock(&crate::CTX.guarded);
+    // Decision time is sampled WITH the locks held: a console frame the serial
+    // engine stamped while we waited for them is newer than an earlier `now`, and
+    // `console_is_fresh` rejects a negative age.
+    let now = crate::CTX.clock.now();
     match apply_program_entry_treddy(
         &mut g,
         conn_handle,
@@ -818,6 +834,10 @@ fn handle_set_motion(
     }
     let mut p = lock(&crate::CTX.program);
     let mut g = lock(&crate::CTX.guarded);
+    // Decision time is sampled WITH the locks held: a console frame the serial
+    // engine stamped while we waited for them is newer than an earlier `now`, and
+    // `console_is_fresh` rejects a negative age.
+    let now = crate::CTX.clock.now();
 
     // Speed 0 is always a Stop.
     if speed == Some(SpeedTenths::ZERO) {

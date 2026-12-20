@@ -60,6 +60,23 @@ pub fn entry_gap_held() -> bool {
     ENTRY_GAP_HELD.load(Ordering::Acquire)
 }
 
+/// Milliseconds a Treddy write sleeps between sampling the clock and taking
+/// the locks (`ble::treddy`), so a test can make a console frame land inside
+/// that window deterministically instead of by host-load luck. Test image only.
+static TREDDY_RACE_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_treddy_race_ms(ms: u32) {
+    TREDDY_RACE_MS.store(ms, Ordering::Release);
+}
+
+/// Called by the Treddy write path right after it samples `now`.
+pub fn treddy_race_window() {
+    let ms = TREDDY_RACE_MS.load(Ordering::Acquire);
+    if ms != 0 {
+        crate::tasks::delay_ms(ms);
+    }
+}
+
 /// Raw console print with NO `ESP_LOG` decoration — the exact equivalent of
 /// the C++ shim's `std::printf`.
 ///

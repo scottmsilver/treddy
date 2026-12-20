@@ -350,10 +350,58 @@ def test_constructor_failure_after_lock_releases_bundle_and_port(monkeypatch):
         lambda *_args: provenance.Result(0, "current"),
     )
     monkeypatch.setattr(module, "_lease_port", port)
+    monkeypatch.setattr(module, "require_qemu_image", lambda: None)
     monkeypatch.setattr(module.subprocess, "run", lambda *_args, **_kwargs: None)
     with pytest.raises(RuntimeError, match="second port failed"):
         module.QemuSession(ESP32_RS, "build_qemu_test")
     assert events == ["bundle:lock", "port:close", "bundle:unlock"]
+
+
+def test_missing_qemu_image_fails_loudly_and_releases_bundle(monkeypatch):
+    """l012: sessions run the pinned-QEMU toolchain image. When it is absent
+    the session fails naming tools/build_image.sh; it never falls back to the
+    floating espressif/idf:release-v5.5 image, and it leaks no lease."""
+    monkeypatch.delenv("IDF_IMAGE", raising=False)
+    module = _load(
+        "l012_qemu_session_missing_image",
+        TOOLS / "qemu_harness" / "qemu_session.py",
+    )
+    assert module.IDF_IMAGE == "esp32tap-rust:build"
+    events: list[str] = []
+    inspected: list[list[str]] = []
+
+    class Lease:
+        # A plain object, not a generator context manager: its release must
+        # come from QemuSession's own cleanup, never from garbage collection.
+        def __enter__(self):
+            events.append("bundle:lock")
+            return ESP32_RS / "build_qemu_test"
+
+        def __exit__(self, *_exc):
+            events.append("bundle:unlock")
+
+    def lease(_root: Path, _kind: str):
+        return Lease()
+
+    def port():
+        raise AssertionError("no port may be leased without the QEMU image")
+
+    def run(argv, **_kwargs):
+        inspected.append(list(argv))
+        return subprocess.CompletedProcess(argv, 1)
+
+    monkeypatch.setattr(module, "shared_bundle", lease)
+    monkeypatch.setattr(
+        module,
+        "_verify_current",
+        lambda *_args: provenance.Result(0, "current"),
+    )
+    monkeypatch.setattr(module, "_lease_port", port)
+    monkeypatch.setattr(module.subprocess, "run", run)
+    with pytest.raises(module.HarnessError, match="tools/build_image.sh"):
+        module.QemuSession(ESP32_RS, "build_qemu_test")
+    assert inspected == [["docker", "image", "inspect", module.IDF_IMAGE]]
+    assert events == ["bundle:lock", "bundle:unlock"]
 
 
 def test_close_attempts_all_resources_and_releases_bundle_last(monkeypatch):

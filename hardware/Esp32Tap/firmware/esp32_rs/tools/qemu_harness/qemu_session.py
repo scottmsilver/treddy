@@ -45,7 +45,13 @@ from artifact_provenance import (  # noqa: E402
     verify_locked,
 )
 
-IDF_IMAGE = os.environ.get("IDF_IMAGE", "espressif/idf:release-v5.5")
+# The image whose qemu-system-xtensa runs every session: the Rust toolchain
+# image, which pins a QEMU release (Dockerfile step 5). Never the base
+# espressif/idf:release-v5.5 tag: it floats, and the QEMU it carried flushed
+# one vCPU's TLB from another vCPU's thread and crashed the host process
+# intermittently (bd precor-9_3x-l012). A missing image is a hard error that
+# names the build command, not a silent fallback.
+IDF_IMAGE = os.environ.get("IDF_IMAGE", "esp32tap-rust:build")
 
 _QTAUDIT_RE = re.compile(r"QTAUDIT (\d+) (.*)$")
 _QTSTATE_RE = re.compile(
@@ -138,6 +144,30 @@ def _lease_build_shared() -> "object":
 
 class HarnessError(AssertionError):
     pass
+
+
+_image_present = False
+
+
+def require_qemu_image() -> None:
+    """Raise HarnessError, naming the build command, unless IDF_IMAGE exists."""
+    global _image_present
+    if _image_present:
+        return
+    rc = subprocess.run(
+        ["docker", "image", "inspect", IDF_IMAGE],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode
+    if rc != 0:
+        raise HarnessError(
+            f"QEMU image {IDF_IMAGE!r} is not present. Build it with "
+            "hardware/Esp32Tap/firmware/esp32_rs/tools/build_image.sh "
+            "(it pins the QEMU release these sessions require); the floating "
+            "espressif/idf:release-v5.5 image is not a substitute."
+        )
+    _image_present = True
 
 
 def _lease_port() -> tuple[int, "object"]:
@@ -262,6 +292,7 @@ class QemuSession:
             # Artifact provenance is the first external operation. The shared
             # lease remains held through flash assembly and complete teardown.
             self._acquire_verified_bundle()
+            require_qemu_image()
             # Leases are held (flock) until close(), so QEMU's own bind on these
             # ports cannot race any other harness process.
             p0, p1 = self._lease(), self._lease()

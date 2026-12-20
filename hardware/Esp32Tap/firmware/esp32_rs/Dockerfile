@@ -2,14 +2,15 @@
 # core and tools/qemu_smoke.sh already use, so that:
 #   * esp-idf-sys builds against the container's IDF (v5.5.5-260-gdd8d7946bb4)
 #     instead of vendoring a second, different IDF checkout;
-#   * the esp-QEMU fork (esp_develop_9.2.2_20260417) that gates the C++
-#     image is present in the very same image that produced the Rust one.
+#   * the esp-QEMU fork that runs the QEMU gates is present in the very
+#     same image that produced the Rust one (pinned in step 5).
 #
 # Pinned inputs (change deliberately, never float):
 #   base    espressif/idf:release-v5.5   (IDF v5.5.5-260-gdd8d7946bb4)
 #   espup   v0.15.1
 #   rust    1.90.0.0  (Espressif Xtensa fork — channel name "esp")
 #   ldproxy 0.3.4
+#   qemu    esp_develop_9.2.2_20261109 (Espressif release tarball, sha256-pinned)
 FROM espressif/idf:release-v5.5
 
 ARG ESPUP_VERSION=v0.15.1
@@ -80,15 +81,35 @@ ENV ESP_IDF_TOOLS_INSTALL_DIR=fromenv \
     IDF_PATH=/opt/esp/idf \
     LIBCLANG_PATH=/opt/rust/rustup/toolchains/esp/xtensa-esp32-elf-clang/esp-19.1.2_20250225/esp-clang/lib
 
-# 5. Checking the IDF out at v5.5.4 makes idf_tools consider the image's
-#    qemu-xtensa "not used by the active ESP-IDF version", so export.sh
-#    drops it from PATH. The binary is still on disk and is the exact
-#    esp_develop_9.2.2_20260417 build the C++ gate runs, so link it into
-#    /usr/local/bin. tools/qemu_smoke.sh then works against this image
-#    completely unmodified.
-RUN ln -sf "$(ls -d /opt/esp/tools/qemu-xtensa/*/qemu/bin/qemu-system-xtensa | head -1)" \
+# 5. PIN QEMU TO A RELEASE THAT CARRIES THE CROSS-vCPU TLB FLUSH FIX.
+#
+#    The base image's qemu-xtensa floats with the release-v5.5 tag (it held
+#    esp_develop_9.2.2_20260417). That build flushes one vCPU's softmmu TLB
+#    from ANOTHER vCPU's thread whenever the guest changes a flash-cache MMU
+#    entry (every esp_partition_mmap/munmap), freeing a table the other vCPU
+#    is still using: intermittent host SIGSEGV / heap corruption, worse under
+#    parallel runs (bd precor-9_3x-l012). Fixed upstream by espressif/qemu
+#    1bfac25 "system/physmem: flush a TLB on the thread that owns it",
+#    first released in esp-develop-9.2.2-20261109.
+#
+#    Install that exact tarball, checked against its published sha256, and
+#    link it by its explicit path (a `qemu-xtensa/*` glob would still pick
+#    the base image's older build, which sorts first). Checking the IDF out
+#    at v5.5.4 also makes export.sh drop qemu-xtensa from PATH, so the
+#    /usr/local/bin link is what every QEMU gate runs.
+ARG QEMU_RELEASE=esp-develop-9.2.2-20261109
+ARG QEMU_VERSION=esp_develop_9.2.2_20261109
+ARG QEMU_SHA256=fbc3bffa9fa71192847969a627a584aabe2e86d85bed4902a096ff06c2b8a815
+RUN curl -sSfL -o /tmp/qemu-xtensa.tar.xz \
+      "https://github.com/espressif/qemu/releases/download/${QEMU_RELEASE}/qemu-xtensa-softmmu-${QEMU_VERSION}-x86_64-linux-gnu.tar.xz" \
+    && echo "${QEMU_SHA256}  /tmp/qemu-xtensa.tar.xz" | sha256sum -c - \
+    && mkdir -p "/opt/esp/tools/qemu-xtensa/${QEMU_VERSION}" \
+    && tar -C "/opt/esp/tools/qemu-xtensa/${QEMU_VERSION}" -xJf /tmp/qemu-xtensa.tar.xz \
+    && rm -f /tmp/qemu-xtensa.tar.xz \
+    && ln -sf "/opt/esp/tools/qemu-xtensa/${QEMU_VERSION}/qemu/bin/qemu-system-xtensa" \
         /usr/local/bin/qemu-system-xtensa \
-    && qemu-system-xtensa --version | head -1
+    && qemu-system-xtensa --version | head -1 \
+    && qemu-system-xtensa --version | grep -qF "(${QEMU_VERSION})"
 
 RUN chmod -R a+rwX /opt/rust
 USER root

@@ -82,6 +82,10 @@ class Gate:
     needs: tuple[str, ...] = ()  # firmware images (keys of BUILD_DIRS)
     weight: int = 60  # rough seconds on an 8-core worker, for shard balancing
     env: dict[str, str] = field(default_factory=dict)
+    # Docker gate that runs the BASE image's own QEMU (the read-only C++ smoke
+    # gate). Every other docker gate runs the Rust toolchain image, whose QEMU
+    # is pinned: the base image's floating QEMU crashes the host (l012).
+    base_qemu: bool = False
 
 
 def _cargo(name: str, crate: str, weight: int) -> Gate:
@@ -117,7 +121,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     Gate("boardall", "host", BOARD, ["{py}", "-m", "pytest", "-q", "tests"], pytest=True, weight=120,
          env={"PYTHONPATH": str(REPO)}),
     Gate("logcontr", "docker", ESP, ["bash", "tools/check_log_contract.sh"], needs=("prod", "qemu"), weight=5),
-    Gate("smoke", "docker", ESP, ["bash", "tools/qemu_smoke.sh"], needs=("prod",), weight=30),
+    Gate("smoke", "docker", ESP, ["bash", "tools/qemu_smoke.sh"], needs=("prod",), weight=30, base_qemu=True),
     _scenario("harness", "test_scenarios.py", 4, weight=240, cwd=HERE / "qemu_harness", needs=("prod", "qemu")),
     _scenario("normalexit", "test_normal_exit.py", weight=60),
     _scenario("httpentry", "test_http_entry.py", weight=40),
@@ -499,9 +503,9 @@ def toolchain_plan(r: Runner, policy: str) -> str:
 
 def obtain_toolchain(r: Runner, args, need_toolchain: bool) -> dict:
     """Reuse or build esp32tap-rust:build (see toolchain_plan), make sure the
-    espressif/idf:release-v5.5 tag the harness insists on exists (the pinned
-    digest on a fresh worker), and return the exact image IDs the build and the
-    QEMU gates are then pinned to. The decision and its cost go in the summary."""
+    espressif/idf:release-v5.5 tag exists (the pinned digest on a fresh
+    worker; the toolchain builds FROM it and the C++ smoke gate runs it), and
+    return the exact image IDs the build and the QEMU gates are then pinned to. The decision and its cost go in the summary."""
     dockerfile = ESP / "Dockerfile"
     want = sha256(dockerfile)
     result: dict = dict(tag=TOOLCHAIN_TAG, dockerfile_sha256=want, policy=args.toolchain, pinned_base=BASE_IMAGE)
@@ -630,8 +634,9 @@ def run_gate(r: Runner, gate: Gate, py: str, args) -> dict:
             argv += ["-n", str(args.xdist) if args.xdist > 1 else "0"]
     r.say(f"gate {gate.name}: {' '.join(argv)}  (cwd {gate.cwd.relative_to(REPO)})")
     env = dict(gate.env, PYTHONDONTWRITEBYTECODE="1")
-    if args.idf_image_id:
-        env["IDF_IMAGE"] = args.idf_image_id
+    qemu_image = args.idf_image_id if gate.base_qemu else args.rust_image_id
+    if qemu_image:
+        env["IDF_IMAGE"] = qemu_image
     if args.rust_image_id:
         # The harness re-derives the toolchain facts with build_image.sh
         # --check, and those facts record the image reference verbatim: the

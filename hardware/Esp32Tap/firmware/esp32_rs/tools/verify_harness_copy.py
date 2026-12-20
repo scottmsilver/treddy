@@ -66,14 +66,17 @@ IGNORE_NAMES = {"__pycache__", ".pytest_cache"}
 # small harness edit" cannot ride along unnoticed.
 ALLOWED_STRENGTHENING: dict[str, tuple[str, str]] = {
     "conftest.py": (
-        "2424ac204e21d954e59b3298a9d0390efd28783351cd8c563b2e520026eecf99",
+        "5511e717e790517b90b34ab04004e09b7e3520f62c555fe96024a9409a22054e",
         "ARTIFACT PROVENANCE: both production and qemu-test bundles are "
         "mandatory session fixtures, verified while shared locks remain "
         "held through every S6 read; Docker availability is checked only "
-        "after artifact rejection. No scenario assertion or bound changes.",
+        "after artifact rejection. PINNED QEMU IMAGE: a missing QEMU image "
+        "FAILS the session (qemu_session.require_qemu_image, naming "
+        "tools/build_image.sh) instead of skipping on the floating base tag "
+        "(l012). No scenario assertion or bound changes.",
     ),
     "qemu_session.py": (
-        "0847de505627f89b2359f6964510796b8f52f16a543722fa10b30f0976afffee",
+        "52a24308d53b803fb2d7058712cc02efc139f4df5b0d5a27c84683b432d780ec",
         "(a) the emulated flash is padded to the size the image header "
         "declares (read from the build's own flash_args) instead of a "
         "hard-coded 2MB; a header that claims more flash than the emulated "
@@ -111,7 +114,13 @@ ALLOWED_STRENGTHENING: dict[str, tuple[str, str]] = {
         "hang for the next build. "
         "(f) ARTIFACT PROVENANCE is verified before port allocation and its "
         "shared lease is held through flash assembly and teardown, including "
-        "every constructor-failure path. None of (a)-(f) touches an assertion, "
+        "every constructor-failure path. "
+        "(g) PINNED QEMU IMAGE: IDF_IMAGE defaults to esp32tap-rust:build, "
+        "whose Dockerfile pins a QEMU release, not the floating "
+        "espressif/idf:release-v5.5 whose QEMU flushed one vCPU's TLB from "
+        "another vCPU's thread and crashed the host (bd precor-9_3x-l012); "
+        "a missing image is a HarnessError naming tools/build_image.sh, never "
+        "a fallback. None of (a)-(g) touches an assertion, "
         "a bound, a comparison or a control flow of any scenario.",
     ),
     "run.sh": (

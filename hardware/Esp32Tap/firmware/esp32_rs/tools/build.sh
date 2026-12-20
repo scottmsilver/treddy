@@ -460,7 +460,8 @@ def run_docker(
 set -euo pipefail
 source /opt/rust/esp-export.sh >/dev/null 2>&1
 source /opt/esp/idf/export.sh >/dev/null 2>&1
-export PATH="$PATH:$(dirname "$(ls /opt/esp/tools/qemu-xtensa/*/qemu/bin/qemu-system-xtensa | head -1)")"
+QEMU_BIN="$(readlink -e /usr/local/bin/qemu-system-xtensa)"
+export PATH="$PATH:${QEMU_BIN%/*}"
 
 RS_DIR=/project/hardware/Esp32Tap/firmware/esp32_rs
 CRATE="$RS_DIR/esp32tap"

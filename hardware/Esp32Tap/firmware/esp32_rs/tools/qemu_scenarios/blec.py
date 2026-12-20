@@ -116,14 +116,25 @@ _BLE_CP_RE = re.compile(r"QTOK ble_cp op=(\d+) result=(\d+)")
 # from one write to the next within a test.
 _stop_seq = [200]
 
+#: The guest fact that boot finished (`app_main` returned), on a NIC-less image.
+BOOT_DONE = r"Returned from app_main\(\)"
+#: Printed once per boot, before any task that can reach the belt starts.
+BOOT_BANNER = r"esp32tap phase-1 safety core started"
 
-def boot(qemu, net: bool = False, console_tenths: int = 0):
+
+def boot(qemu, net: bool = False, console_tenths: int = 0, armed: bool = True):
     """A booted guest with the hardware preconditions for emulate entry met:
     tread poles closed, k1 auto, console pacer running (at `console_tenths`,
     the console's own speed setpoint), and one complete console frame seen.
 
     `net` is kept until the Wi-Fi removal lands; with `net=False` there is no
-    NIC and no HTTPS wait, so the only way in is BLE."""
+    NIC and no HTTPS wait, so the only way in is BLE.
+
+    `armed=False` returns as soon as boot finished, with none of the hardware
+    preconditions scripted and NO console pacer: for a scenario whose original
+    booted a bare device (`served`/`booted`), and for one that reboots the
+    guest (console bytes share UART0 with the bootloader under `qemu-test`,
+    and rebooting into that stream hangs the guest before the banner)."""
     s = qemu(net=net)
     if net:
         s.wait_log(r"https server up on :8000", timeout=180)
@@ -133,7 +144,9 @@ def boot(qemu, net: bool = False, console_tenths: int = 0):
         # cycles trips the 1.5 s console-staleness and 4 s deadman guards for a
         # reason that has nothing to do with the claim under test. Wait on the
         # guest fact that boot finished, not on a sleep.
-        s.wait_log(r"Returned from app_main\(\)", timeout=180)
+        s.wait_log(BOOT_DONE, timeout=180)
+    if not armed:
+        return s
     s.cmd_ok("QT tread 1", timeout=180)
     s.cmd_ok("QT k1 auto")
     s.start_pacer(synth.console_cycle_bytes(console_tenths, 0), PACER_INTERVAL)
@@ -520,6 +533,58 @@ def read_log_json(s, conn: int, req_id: int, max_lines: int = 20) -> dict:
 def read_last_run(s, conn: int, req_id: int) -> dict:
     """BULK_STREAM LastRunJson (kind 4): flat JSON, no "run" wrapper."""
     return _read_bulk(s, conn, req_id, 4, 0)
+
+
+def read_hrm_json(s, conn: int, req_id: int) -> dict:
+    """BULK_STREAM HrmJson (kind 3), the BLE twin of GET /api/hrm."""
+    return _read_bulk(s, conn, req_id, 3, 0)
+
+
+def wait_last_run(
+    s, conn: int, req_ids, after_seq: int = 0, timeout: float = 60.0, beating: bool = False
+) -> dict:
+    """The run latched when a session ended (LastRunJson) with a `run_seq`
+    newer than `after_seq` (0: a fresh boot has latched none). `req_ids` is an
+    iterator of BULK_STREAM request ids. Heartbeats `conn` while it waits when
+    `beating`."""
+    deadline = time.monotonic() + timeout
+    while True:
+        r = read_last_run(s, conn, next(req_ids) & 0xFF)
+        if r["run_seq"] > after_seq:
+            return r
+        assert time.monotonic() < deadline, f"no run newer than {after_seq} was latched: {r}"
+        if beating:
+            beat(s, conn)
+        time.sleep(0.3)
+
+
+def wait_beating(s, conn: int, check, what: str, timeout: float = 60.0):
+    """Poll `check()` until it returns something truthy, heartbeating `conn`
+    about every 0.4 s meanwhile (the app is there). For a wait on a log line
+    or an audit event that the original made with its /ws open: a plain
+    `wait_log`/`wait_audit` would let the 4 s app deadman run out under it.
+    Returns `check()`'s value."""
+    deadline = time.monotonic() + timeout
+    while True:
+        beat(s, conn)
+        got = check()
+        if got:
+            return got
+        if time.monotonic() > deadline:
+            raise AssertionError(f"never observed {what}")
+        time.sleep(0.4)
+
+
+def log_line_since(s, pattern: str, since_line: int):
+    """The first UART log line at or after `since_line` matching `pattern`, or None."""
+    rx = re.compile(pattern)
+    return next((ln for ln in s.lines()[since_line:] if rx.search(ln)), None)
+
+
+def boots(s) -> int:
+    """How many times the guest has printed its boot banner in this session."""
+    rx = re.compile(BOOT_BANNER)
+    return sum(1 for ln in s.lines() if rx.search(ln))
 
 
 def read_prog(s, conn: int, req_id: int) -> dict:

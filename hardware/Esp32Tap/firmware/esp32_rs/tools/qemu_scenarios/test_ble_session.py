@@ -1,0 +1,285 @@
+"""Session and /ws lifecycle (Pi-parity plan v2, WP-B).
+
+What the Pi's `WorkoutSession` + `/ws` do that this device did not, one test
+each:
+
+* a user PAUSE is not the end of the session (gap #2): `session.active` stays
+  true across a pause and the elapsed clock freezes, then continues, instead of
+  closing the run and starting a second one on Resume;
+* a state change is PUSHED, not left for the next 1 s tick (gap #13): the app
+  discards every program-endpoint response body, so the push is the only way
+  its screen follows a button;
+* a new `/ws` client gets status, session and program at once, not up to a
+  second later, and learns the treadmill's real connection state (A5);
+* `connection:false` is sent when the console goes quiet, and `true` when it
+  returns (A5);
+* the safety side cutting the belt ends the session `disconnect` (gap #14);
+* `GET /api/session` exists (A4) and has the `session` frame's shape.
+
+Every wait is on a frame or a guest-observed fact. The one timing bound, the
+push cadence, is a count over several samples against the recorder's 1 s
+tick; see that test.
+"""
+
+# BLE twin of the safety half of `test_session_lifecycle.py`. The app is a
+# Treddy GATT peer on CONN. No NIC, no HTTP: `blec.boot(qemu)`.
+#
+# Mapping: /api/program/start is a staged program committed with Start,
+# /api/program/pause is the Pause op (its resume half the Resume op),
+# /api/program/stop is the Stop op. A `/ws` `session` frame is two reads:
+#   * the live half (active, elapsed, distance) is STATE_NOTIFY:
+#     `session_elapsed_s`, `distance_mm`; the session is active while no run
+#     has been latched for it;
+#   * the end (`active: false`, `end_reason`) is the run the session recorder
+#     latches when the session ends (LastRunJson; `FLAG_LAST_RUN_PENDING` and
+#     the `session_runtime: ended` log line say it happened).
+# The `connection` frame is the flag the BLE app shows as
+# `treadmill_connected`: STATE_NOTIFY `FLAG_TREAD_OK`
+# (`BleTreadmillEngine.kt`: `treadmillConnected = frame.treadOk`).
+#
+# The app's open /ws is the Treddy peer's HEARTBEAT, about once a guest
+# second, wherever the original holds a WsClient open.
+#
+# Not ported (the /ws transport and the HTTP route, not a belt-safety claim;
+# BLE notifications need a radio QEMU does not have):
+#   * test_a_state_change_is_pushed_at_once_not_on_the_next_tick: the /ws push
+#     cadence. STATE_NOTIFY is read on demand here; there is no notify to time.
+#   * test_a_new_socket_gets_status_session_and_program_at_once: the /ws
+#     handshake. A Treddy peer reads STATE_NOTIFY when it connects.
+#   * test_get_api_session_has_the_session_frame_shape: the GET /api/session
+#     route and its JSON field types. The session's clock and its user_stop
+#     end are test_pause_and_resume_are_one_session's.
+#
+# New (Review focus 2): test_a_ble_link_loss_ends_the_session_as_disconnect.
+
+from __future__ import annotations
+
+import itertools
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "qemu_harness"))
+from conftest import *  # noqa: F401,F403,E402
+import synth  # noqa: E402
+from blec import (  # noqa: E402
+    FLAG_LAST_RUN_PENDING,
+    FLAG_PAUSED,
+    FLAG_RELAY,
+    FLAG_RUNNING,
+    FLAG_TREAD_OK,
+    MODE_EMULATE,
+    OP_PAUSE,
+    OP_RESUME,
+    OP_STOP,
+    PACER_INTERVAL,
+    beat,
+    boot,
+    frame,
+    heartbeat_until,
+    log_line_since,
+    next_audit,
+    read_last_run,
+    stage_and_start_program,
+    stop_op,
+    wait_beating,
+    wait_last_run,
+    wire_wait,
+)
+
+#: The Treddy tablet (the app).
+CONN = 1
+
+PROGRAM_NAME = b"Lifecycle"
+PROGRAM = [
+    (600, 30, 2, b"A"),  # 3.0 mph, 1.0 %
+    (600, 40, 4, b"B"),  # 4.0 mph, 2.0 %
+]
+
+WIRE_3 = b"[hmph:12C]"  # 3.00 mph
+
+#: The session recorder's line when a session ends (`session_runtime`).
+SESSION_ENDED = r"session_runtime: ended "
+
+_req = itertools.count(1)
+
+
+def armed(qemu):
+    return boot(qemu)
+
+
+def guest_us(s) -> int:
+    return s.state()["t_us"]
+
+
+def sample(s, guest_s: float, timeout: float = 120.0) -> list[dict]:
+    """STATE_NOTIFY about every 0.8 s for `guest_s` of GUEST time, the Treddy
+    heartbeating throughout: the BLE twin of `ws.collect(guest_s)` (the /ws
+    `session` frame comes once a second)."""
+    start = guest_us(s)
+    deadline = time.monotonic() + timeout
+    out = []
+    while True:
+        beat(s, CONN)
+        out.append(frame(s, CONN))
+        if guest_us(s) - start >= guest_s * 1_000_000:
+            return out
+        assert time.monotonic() < deadline, f"guest clock stalled from {start}"
+        time.sleep(0.8)
+
+
+def assert_session_open(frames: list[dict], what: str) -> None:
+    """`active is True and end_reason is None` on every frame: the program is
+    still running and no run has been latched for the session."""
+    for f in frames:
+        assert f["flags"] & FLAG_RUNNING, f"{what}: the program stopped: {f}"
+        assert not f["flags"] & FLAG_LAST_RUN_PENDING, f"{what} ended the session: {f}"
+
+
+def test_pause_and_resume_are_one_session(qemu):
+    s = armed(qemu)
+    beat(s, CONN)  # hello
+    stage_and_start_program(s, CONN, PROGRAM_NAME, PROGRAM)
+    assert frame(s, CONN)["flags"] & FLAG_RUNNING
+    heartbeat_until(s, CONN, lambda f: f["session_elapsed_s"] >= 3, timeout=40)
+
+    mark = s.line_count()
+    assert stop_op(s, CONN, OP_PAUSE) == 0
+    sess = sample(s, 6)
+    assert sess
+    assert_session_open(sess, "a user pause")
+    assert all(f["flags"] & FLAG_PAUSED for f in sess[1:]), sess
+    assert log_line_since(s, SESSION_ENDED, mark) is None, "a user pause ended the session"
+    assert read_last_run(s, CONN, next(_req) & 0xFF)["run_seq"] == 0, "a user pause latched a run"
+    # The clock freezes while paused (allow the one frame already in
+    # flight when the pause landed).
+    settled = [f["session_elapsed_s"] for f in sess[2:]]
+    # BLE: `session_elapsed_s` is whole seconds, so "< 0.5 s apart" is "equal".
+    assert len(settled) >= 2 and max(settled) - min(settled) < 0.5, settled
+
+    assert stop_op(s, CONN, OP_RESUME) == 0  # resume
+    sess2 = sample(s, 5)
+    assert sess2
+    assert_session_open(sess2, "a resume")
+    assert log_line_since(s, SESSION_ENDED, mark) is None, "the resume ended the session"
+    assert sess2[-1]["session_elapsed_s"] > settled[-1] + 1, (
+        settled,
+        [f["session_elapsed_s"] for f in sess2],
+    )
+
+    stop_op(s, CONN, OP_STOP)
+    last = wait_last_run(s, CONN, _req, timeout=15)
+    assert last["end_reason"] == "user_stop", last
+    assert not frame(s, CONN)["flags"] & FLAG_RUNNING
+    s.stop_pacer()
+
+
+def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(qemu):
+    s = armed(qemu)
+    beat(s, CONN)  # hello
+    assert frame(s, CONN)["flags"] & FLAG_TREAD_OK, "not connected with the console talking"
+    sample(s, 1.5)
+    s.stop_pacer()
+    f = heartbeat_until(s, CONN, lambda f: not f["flags"] & FLAG_TREAD_OK, timeout=60)
+    assert not f["flags"] & FLAG_TREAD_OK, f
+    # GET /api/status `treadmill_connected`: the same flag, on a fresh read.
+    assert not frame(s, CONN)["flags"] & FLAG_TREAD_OK
+    s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
+    f = heartbeat_until(s, CONN, lambda f: bool(f["flags"] & FLAG_TREAD_OK), timeout=60)
+    assert f["flags"] & FLAG_TREAD_OK, f
+    s.stop_pacer()
+
+
+def test_a_safety_cut_ends_the_session_as_disconnect(qemu):
+    s = armed(qemu)
+    beat(s, CONN)  # hello
+    stage_and_start_program(s, CONN, PROGRAM_NAME, PROGRAM)
+    assert frame(s, CONN)["flags"] & FLAG_RUNNING
+    heartbeat_until(
+        s, CONN, lambda f: f["session_elapsed_s"] > 0 and f["distance_mm"] > 0, timeout=40
+    )
+    n0 = next_audit(s)
+    s.stop_pacer()  # the console goes silent under a moving belt: stale console
+    wait_beating(
+        s,
+        CONN,
+        lambda: any(i >= n0 and t.startswith("emergency:") for i, t in s.audit_events()),
+        "an emergency: after the console went silent",
+        timeout=60,
+    )
+    stop_op(s, CONN, OP_STOP)
+    last = wait_last_run(s, CONN, _req, timeout=30, beating=True)
+    assert last["end_reason"] == "disconnect", last
+    assert not frame(s, CONN)["flags"] & FLAG_RUNNING
+    s.stop_pacer()
+
+
+# ---------------------------------------------------------------------------
+# Review focus 2 (new): the BLE link IS the app's connection. Losing it ends
+# the session `disconnect`, as the Pi does when its WebSocket drops; the same
+# run ended by the person's own Stop is `user_stop`.
+# ---------------------------------------------------------------------------
+
+
+def test_a_ble_link_loss_ends_the_session_as_disconnect(qemu):
+    """A Treddy program whose link drops (`QT ble_gatt_disc`, the radio-free
+    half of the GAP disconnect) is cut by the link loss itself
+    (`control::treddy_link_lost`: `hold_zero:owner_disconnect`, the app
+    deadman expired). The run is held at zero and safety-paused, so its
+    session is still open; when the app reconnects and the person presses
+    Stop, the run is recorded `disconnect`, because the app going away is
+    what ended it. The same program ended by that Stop with the link up is
+    `user_stop`."""
+    s = armed(qemu)
+
+    # 1. A running Treddy program, its session open and the belt moving.
+    beat(s, CONN)
+    stage_and_start_program(s, CONN, PROGRAM_NAME, PROGRAM)
+    assert frame(s, CONN)["flags"] & FLAG_RUNNING
+    wire_wait(s, CONN, WIRE_3, timeout=60)
+    heartbeat_until(s, CONN, lambda f: f["session_elapsed_s"] >= 3, timeout=60)
+    assert read_last_run(s, CONN, next(_req) & 0xFF)["run_seq"] == 0
+
+    # 2. The link drops. The disconnect handler itself ends the run (lesson
+    # 17: the disconnect-specific reason, not a deadman that ran out later).
+    idx0, n0 = next_audit(s), s.line_count()
+    s.cmd_ok(f"QT ble_gatt_disc {CONN}")
+    s.wait_log(
+        rf"Treddy BLE peer \(handle {CONN}\) gone; expiring app deadman", timeout=10, since_line=n0
+    )
+    s.wait_audit("hold_zero:owner_disconnect", since=idx0, timeout=30)
+    assert not [t for i, t in s.audit_events() if i >= idx0 and "lease_expired" in t]
+
+    # 3. The app reconnects (its next GATT operation on the handle). The belt
+    # is held at zero in emulate and the program is safety-paused, so the
+    # session is still open: nothing has been latched yet.
+    deadline = time.monotonic() + 30
+    while not frame(s, CONN)["flags"] & FLAG_PAUSED:
+        assert time.monotonic() < deadline, "the executor never safety-paused the run"
+        time.sleep(0.2)
+    held = frame(s, CONN)
+    assert held["emu_speed_tenths"] == 0 and held["flags"] & FLAG_RUNNING, held
+    assert held["mode"] == MODE_EMULATE and held["flags"] & FLAG_RELAY, held
+    hw = s.state()
+    assert hw["mode"] == "EMULATING" and hw["speed"] == 0 and hw["relay"] == 1, hw
+    assert read_last_run(s, CONN, next(_req) & 0xFF)["run_seq"] == 0, "the session ended before Stop"
+
+    # The person presses Stop; the run still ended because the app went away.
+    assert stop_op(s, CONN, OP_STOP) == 0
+    dropped = wait_last_run(s, CONN, _req, timeout=30)
+    assert dropped["end_reason"] == "disconnect", dropped
+
+    # 4. The same program, the link up throughout, ended by the Treddy Stop.
+    beat(s, CONN)
+    stage_and_start_program(s, CONN, PROGRAM_NAME, PROGRAM)
+    assert frame(s, CONN)["flags"] & FLAG_RUNNING
+    wire_wait(s, CONN, WIRE_3, timeout=60, offset=len(s.tx_bytes()))
+    heartbeat_until(s, CONN, lambda f: f["session_elapsed_s"] >= 3, timeout=60)
+    assert read_last_run(s, CONN, next(_req) & 0xFF)["run_seq"] == dropped["run_seq"]
+    assert stop_op(s, CONN, OP_STOP) == 0
+    stopped = wait_last_run(s, CONN, _req, after_seq=dropped["run_seq"], timeout=30, beating=True)
+    assert stopped["end_reason"] == "user_stop", stopped
+    assert stopped["run_seq"] == dropped["run_seq"] + 1, (dropped, stopped)
+    s.stop_pacer()

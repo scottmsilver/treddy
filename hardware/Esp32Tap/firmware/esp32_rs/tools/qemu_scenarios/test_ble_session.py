@@ -33,10 +33,11 @@ tick; see that test.
 #   * the end (`active: false`, `end_reason`) is the run the session recorder
 #     latches when the session ends (LastRunJson; `FLAG_LAST_RUN_PENDING` and
 #     the `session_runtime: ended` log line say it happened).
-# The `connection` frame is the flag the BLE app shows as
-# `treadmill_connected`: STATE_NOTIFY `FLAG_TREAD_OK`
-# (`BleTreadmillEngine.kt`: `treadmillConnected = frame.treadOk`). It follows
-# the tread GPIO, not the console (ruling R16, bd precor-9_3x-2bxg); see
+# The `connection` frame is what the BLE app shows as `treadmill_connected`:
+# STATE_NOTIFY `FLAG_TREAD_OK && FLAG_CONSOLE_FRESH` (owner decision bd
+# precor-9_3x-2bxg, superseding ruling R16; the app half is on
+# feat/ble-only-app). FLAG_CONSOLE_FRESH is the safety controller's own
+# console-freshness rule; see
 # test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns.
 #
 # The app's open /ws is the Treddy peer's HEARTBEAT, about once a guest
@@ -68,6 +69,7 @@ from conftest import *  # noqa: F401,F403,E402
 import synth  # noqa: E402
 from blec import (  # noqa: E402
     ATT_ERR_REFUSED,
+    FLAG_CONSOLE_FRESH,
     FLAG_LAST_RUN_PENDING,
     FLAG_PAUSED,
     FLAG_RELAY,
@@ -193,23 +195,29 @@ def test_pause_and_resume_are_one_session(qemu):
 
 
 def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(qemu):
-    # Ruling R16 (display gap filed as bd precor-9_3x-2bxg). Over BLE the
-    # app's "treadmill connected" is STATE_NOTIFY FLAG_TREAD_OK
-    # (`BleTreadmillEngine.kt`: `treadmillConnected = frame.treadOk`), which is
-    # the TREAD_OK GPIO, not console freshness; no BLE read carries console
-    # freshness today. Until 2bxg is decided this port pins today's contract
-    # and keeps the original's safety meaning: with the console quiet,
-    #   (a) FLAG_TREAD_OK still reports the tread GPIO (closed: set);
+    # Owner decision bd precor-9_3x-2bxg (supersedes ruling R16): the app must
+    # not show "connected" while the console has gone quiet. Over BLE the
+    # app's "treadmill connected" is STATE_NOTIFY
+    # `FLAG_TREAD_OK && FLAG_CONSOLE_FRESH` (feat/ble-only-app), and
+    # FLAG_CONSOLE_FRESH is the safety controller's own freshness rule, the one
+    # that refuses emulate entry `console_not_fresh`. So this port keeps the
+    # original's meaning (`connection` false when the console goes quiet, true
+    # when it returns) and its safety meaning: with the console quiet,
+    #   (a) FLAG_CONSOLE_FRESH is clear (the app shows disconnected), while
+    #       FLAG_TREAD_OK still reports the tread GPIO (closed: set);
     #   (b) a Treddy SetSpeed and an FTMS speed write are each refused with
     #       their exact codes, the controller does not emulate, and no moving
     #       frame reaches the motor;
     #   (c) once the console resumes, motion is accepted again: at once, even
     #       though the refused FTMS write minted a manual lease (bd
-    #       precor-9_3x-6qs4 supersedes ruling R18's wait for its lapse).
+    #       precor-9_3x-6qs4 supersedes ruling R18's wait for its lapse), and
+    #       FLAG_CONSOLE_FRESH is set again (the app shows connected).
     # The name is kept so the mapping to the original stays one-to-one.
     s = armed(qemu)
     beat(s, CONN)  # hello
-    assert frame(s, CONN)["flags"] & FLAG_TREAD_OK, "not connected with the console talking"
+    f = frame(s, CONN)
+    assert f["flags"] & FLAG_TREAD_OK, f"not connected with the console talking: {f}"
+    assert f["flags"] & FLAG_CONSOLE_FRESH, f"not connected with the console talking: {f}"
     sample(s, 1.5)
     s.stop_pacer()
     # The console is quiet for twice the 1.5 s freshness bound, on the guest
@@ -218,8 +226,12 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     hold_guest(s, CONN, 3)
     assert s.state()["cons_bytes"] == cons0, "console bytes still arriving"
 
-    # (a) Today's value: the tread GPIO is closed, so the flag stays set.
+    # (a) `connection` false: the console is stale by the controller's own
+    # rule, so the app shows disconnected. The tread GPIO is still closed.
+    # The original waited up to 60 s for the frame; three guest seconds of
+    # silence are already twice the bound, so this asserts at once.
     f = frame(s, CONN)
+    assert not f["flags"] & FLAG_CONSOLE_FRESH, f"connected with the console quiet: {f}"
     assert f["flags"] & FLAG_TREAD_OK, f
 
     # (b) Motion is refused with the console quiet. Each refusal is checked at
@@ -285,7 +297,8 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     fresh = next_audit(s)
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
     s.wait_audit("complete_console_frame", since=fresh, timeout=30)
-    f = frame(s, CONN)
+    # `connection` true again, within the original's 60 s wait.
+    f = heartbeat_until(s, CONN, lambda f: f["flags"] & FLAG_CONSOLE_FRESH, timeout=60)
     assert f["flags"] & FLAG_TREAD_OK, f
     beat(s, CONN)
     # The instant before the deliberate recovery command: the whole window

@@ -113,6 +113,10 @@ FLAG_MANUAL = 1 << 9
 # The app's FTMS-override setting (`STATE_FLAG_FTMS_OVERRIDE`), as last set by
 # OP_SET_USER_METRICS.
 FLAG_FTMS_OVERRIDE = 1 << 12
+# The safety controller's own console-freshness rule says the console is fresh
+# (`STATE_FLAG_CONSOLE_FRESH`, owner decision bd precor-9_3x-2bxg). The app shows
+# "treadmill connected" only with both this and FLAG_TREAD_OK.
+FLAG_CONSOLE_FRESH = 1 << 13
 
 _GATT_W_RE = re.compile(r"QTOK ble_gatt_w conn=(\d+) char_id=(\d+) status=(\d+)")
 _GATT_R_RE = re.compile(

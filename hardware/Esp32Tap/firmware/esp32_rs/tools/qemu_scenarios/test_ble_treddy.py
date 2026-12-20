@@ -30,6 +30,7 @@ from blec import (  # noqa: E402
     CHAR_CMD_CONTROL,
     CHAR_CMD_STOP_PAUSE,
     CHAR_STATE_NOTIFY,
+    FLAG_CONSOLE_FRESH,
     FLAG_INHIBITED,
     FLAG_PAUSED,
     FLAG_RUNNING,
@@ -45,6 +46,7 @@ from blec import (  # noqa: E402
     gatt_read,
     gatt_write,
     heartbeat_until,
+    hold_guest,
     read_last_run,
     read_log_json,
     stage_and_start_program,
@@ -72,6 +74,9 @@ def test_treddy_gatt_lifecycle_heartbeat_pause_resume_estop_and_bulk_log(qemu):
     assert st["flags"] & FLAG_TREAD_OK
     assert not (st["flags"] & FLAG_RUNNING)
     assert st["program_crc16"] == 0
+    # bd precor-9_3x-2bxg: a booted board with the console pacer running
+    # reports the console fresh (the app's "treadmill connected").
+    assert st["flags"] & FLAG_CONSOLE_FRESH, st
 
     # 1b. Out-of-clamp SetSpeed(250) when idle must return 0x83 (ATT_ERR_REFUSED)
     assert (
@@ -134,6 +139,16 @@ def test_treddy_gatt_lifecycle_heartbeat_pause_resume_estop_and_bulk_log(qemu):
     assert not (st["flags"] & FLAG_RUNNING)
     assert st["emu_speed_tenths"] == 0
     assert st["emu_incline_half"] == 0
+    # bd precor-9_3x-2bxg: a stopped, idle board keeps reporting the console
+    # fresh while console frames flow: at once, and after twice the 1.5 s
+    # freshness bound of guest time (a stale flag would have cleared by then).
+    assert st["flags"] & FLAG_CONSOLE_FRESH, st
+    hold_guest(s, conn, 3)
+    status, raw = gatt_read(s, conn, CHAR_STATE_NOTIFY)
+    assert status == 0
+    st = decode_state(raw)
+    assert not (st["flags"] & FLAG_RUNNING)
+    assert st["flags"] & FLAG_CONSOLE_FRESH, st
 
     # 5. BULK_STREAM LogJson chunked readback matches GET /api/log JSON shape
     doc = read_log_json(s, conn, req_id=7)

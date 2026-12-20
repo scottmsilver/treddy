@@ -1824,6 +1824,36 @@ mod tests {
         out
     }
 
+    /// bd precor-9_3x-2bxg: the app reads console freshness from bit 13
+    /// (`FLAG_CONSOLE_FRESH = 1 shl 13`, feat/ble-only-app). The bit is part of
+    /// the wire contract, and no other STATE_FLAG_* may share it.
+    #[test]
+    fn console_fresh_flag_is_bit_13_and_collides_with_no_other_state_flag() {
+        assert_eq!(STATE_FLAG_CONSOLE_FRESH, 1 << 13);
+        let all = [
+            STATE_FLAG_RELAY,
+            STATE_FLAG_FAULT,
+            STATE_FLAG_INHIBITED,
+            STATE_FLAG_TREAD_OK,
+            STATE_FLAG_RUNNING,
+            STATE_FLAG_PAUSED,
+            STATE_FLAG_COMPLETED,
+            STATE_FLAG_HRM_CONNECTED,
+            STATE_FLAG_LAST_RUN_PENDING,
+            STATE_FLAG_MANUAL,
+            STATE_FLAG_AUTH_REQUIRED,
+            STATE_FLAG_AUTH_OK,
+            STATE_FLAG_FTMS_OVERRIDE,
+            STATE_FLAG_CONSOLE_FRESH,
+        ];
+        let mut seen: u16 = 0;
+        for f in all {
+            assert_eq!(f.count_ones(), 1, "{f:#06x} is not a single bit");
+            assert_eq!(seen & f, 0, "{f:#06x} collides with another STATE_FLAG_*");
+            seen |= f;
+        }
+    }
+
     #[test]
     fn uuids_match_rfc4122_and_nimble_le_order() {
         let svc_be = hex_to_bytes::<16>("7472656464794001800000805f9b34fb");

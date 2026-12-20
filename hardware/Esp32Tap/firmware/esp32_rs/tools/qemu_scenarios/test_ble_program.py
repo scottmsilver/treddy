@@ -36,6 +36,7 @@ from blec import (  # noqa: E402
     ATT_ERR_NO_PAUSED_PROG,
     CHAR_CMD_CONTROL,
     FLAG_COMPLETED,
+    FLAG_CONSOLE_FRESH,
     FLAG_LAST_RUN_PENDING,
     FLAG_MANUAL,
     FLAG_PAUSED,
@@ -1014,6 +1015,18 @@ def test_ftms_stop_hands_the_belt_back_on_a_newer_console_frame(qemu):
     assert (op, res) == (0x08, 1), (op, res)
     s.wait_audit("hold_zero:owner_disconnect", since=since, timeout=30)
     no_stale_console(s, since, "an FTMS Stop with a live console")
+    s.stop_pacer()
+
+
+def test_state_notify_reports_a_live_console_fresh_on_a_frame_stamped_after_the_clock_sample(qemu):
+    """STATE_NOTIFY's FLAG_CONSOLE_FRESH (bd precor-9_3x-2bxg) is the
+    controller's `console_is_fresh`, so its clock reading has the same window
+    (precor-9_3x-7cw9): a console frame stamped while the read waits for
+    `guarded` is newer than a reading taken before it, its age is negative,
+    and a live console would flicker to "disconnected" in the app."""
+    s = boot(qemu)
+    f = raced(s, lambda: st(s))
+    assert f["flags"] & FLAG_CONSOLE_FRESH, f
     s.stop_pacer()
 
 

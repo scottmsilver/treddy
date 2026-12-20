@@ -69,12 +69,13 @@ things that would otherwise only be implied.
 #   * test_hrm_routes_answer_rather_than_404: the /api/hrm* routes.
 #   * test_a_malformed_address_is_rejected_and_nothing_wedges: /api/hrm/select
 #     body parsing.
-#   * test_scan_result_frame_is_pushed_once_with_names_merged_across_packets,
-#     test_a_scan_that_finishes_with_nobody_listening_is_delivered_to_the_next_client,
-#     test_an_uncollected_result_is_superseded_by_the_next_scan_not_replayed_partial:
-#     the /ws `scan_result` frame.
-#   * test_the_chosen_strap_survives_a_reboot_and_forget_is_remembered_too:
-#     strap persistence driven through /api/hrm/select and /api/hrm/forget.
+#
+# Ported to test_ble_hrm.py (ruling R17: HRM ships over BLE), through the BLE
+# HRM ops and HrmJson:
+#   * test_scan_result_frame_is_pushed_once_with_names_merged_across_packets
+#   * test_a_scan_that_finishes_with_nobody_listening_is_delivered_to_the_next_client
+#   * test_an_uncollected_result_is_superseded_by_the_next_scan_not_replayed_partial
+#   * test_the_chosen_strap_survives_a_reboot_and_forget_is_remembered_too
 #
 # From test_http_entry.py, not ported: test_http_speed_causes_a_real_relay_transfer
 # (the HTTP entry path and the app's status JSON shape). The BLE twin of its
@@ -93,6 +94,7 @@ sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 from conftest import *  # noqa: F401,F403,E402
 import synth  # noqa: E402
 from blec import (  # noqa: E402
+    BLE_UNAVAILABLE,
     FLAG_FAULT,
     FLAG_RELAY,
     MODE_EMULATE,
@@ -117,7 +119,7 @@ FTMS = 2
 # The EXACT line `ble::run` prints when bring-up is refused or fails. Matched
 # as a whole so a future edit that quietly drops the "unaffected" promise from
 # the message has to come through here.
-UNAVAILABLE = re.compile(r"ble: unavailable \(err -?\d+\) — HTTPS, /ws, the belt and the console are unaffected")
+UNAVAILABLE = re.compile(BLE_UNAVAILABLE)
 # The line it prints when the host DOES come up. Under QEMU it never should;
 # if it ever does, this suite is no longer testing what it says it is and must
 # fail loudly rather than pass quietly.

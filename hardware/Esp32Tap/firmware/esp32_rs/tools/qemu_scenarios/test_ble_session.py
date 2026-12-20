@@ -35,7 +35,9 @@ tick; see that test.
 #     the `session_runtime: ended` log line say it happened).
 # The `connection` frame is the flag the BLE app shows as
 # `treadmill_connected`: STATE_NOTIFY `FLAG_TREAD_OK`
-# (`BleTreadmillEngine.kt`: `treadmillConnected = frame.treadOk`).
+# (`BleTreadmillEngine.kt`: `treadmillConnected = frame.treadOk`). It follows
+# the tread GPIO, not the console (ruling R16, bd precor-9_3x-2bxg); see
+# test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns.
 #
 # The app's open /ws is the Treddy peer's HEARTBEAT, about once a guest
 # second, wherever the original holds a WsClient open.
@@ -65,6 +67,7 @@ sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 from conftest import *  # noqa: F401,F403,E402
 import synth  # noqa: E402
 from blec import (  # noqa: E402
+    ATT_ERR_REFUSED,
     FLAG_LAST_RUN_PENDING,
     FLAG_PAUSED,
     FLAG_RELAY,
@@ -73,24 +76,35 @@ from blec import (  # noqa: E402
     MODE_EMULATE,
     OP_PAUSE,
     OP_RESUME,
+    OP_SET_TARGET_SPEED,
     OP_STOP,
     PACER_INTERVAL,
+    RESULT_INVALID_PARAM,
     beat,
+    ble_cp,
     boot,
     frame,
     heartbeat_until,
+    hold_guest,
     log_line_since,
     next_audit,
+    nonzero_speed_frames,
     read_last_run,
+    set_speed,
     stage_and_start_program,
     stop_op,
     wait_beating,
+    wait_driving,
     wait_last_run,
     wire_wait,
 )
 
 #: The Treddy tablet (the app).
 CONN = 1
+#: An FTMS Control Point peer: a different device, on its own connection.
+FTMS = 2
+#: 4.83 km/h, decodes to exactly 3.0 mph (see test_ble_control_point).
+KMH_3 = (0xE3, 0x01)
 
 PROGRAM_NAME = b"Lifecycle"
 PROGRAM = [
@@ -177,18 +191,79 @@ def test_pause_and_resume_are_one_session(qemu):
 
 
 def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(qemu):
+    # Ruling R16 (display gap filed as bd precor-9_3x-2bxg). Over BLE the
+    # app's "treadmill connected" is STATE_NOTIFY FLAG_TREAD_OK
+    # (`BleTreadmillEngine.kt`: `treadmillConnected = frame.treadOk`), which is
+    # the TREAD_OK GPIO, not console freshness; no BLE read carries console
+    # freshness today. Until 2bxg is decided this port pins today's contract
+    # and keeps the original's safety meaning: with the console quiet,
+    #   (a) FLAG_TREAD_OK still reports the tread GPIO (closed: set);
+    #   (b) a Treddy SetSpeed and an FTMS speed write are each refused with
+    #       their exact codes, the controller does not emulate, and no moving
+    #       frame reaches the motor;
+    #   (c) once the console resumes, motion is accepted again.
+    # The name is kept so the mapping to the original stays one-to-one.
     s = armed(qemu)
     beat(s, CONN)  # hello
     assert frame(s, CONN)["flags"] & FLAG_TREAD_OK, "not connected with the console talking"
     sample(s, 1.5)
     s.stop_pacer()
-    f = heartbeat_until(s, CONN, lambda f: not f["flags"] & FLAG_TREAD_OK, timeout=60)
-    assert not f["flags"] & FLAG_TREAD_OK, f
-    # GET /api/status `treadmill_connected`: the same flag, on a fresh read.
-    assert not frame(s, CONN)["flags"] & FLAG_TREAD_OK
-    s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
-    f = heartbeat_until(s, CONN, lambda f: bool(f["flags"] & FLAG_TREAD_OK), timeout=60)
+    # The console is quiet for twice the 1.5 s freshness bound, on the guest
+    # clock, and the guest sees no console byte in that window.
+    cons0 = s.state()["cons_bytes"]
+    hold_guest(s, CONN, 3)
+    assert s.state()["cons_bytes"] == cons0, "console bytes still arriving"
+
+    # (a) Today's value: the tread GPIO is closed, so the flag stays set.
+    f = frame(s, CONN)
     assert f["flags"] & FLAG_TREAD_OK, f
+
+    # (b) Motion is refused with the console quiet.
+    tx0 = len(s.tx_bytes())
+    st = set_speed(s, CONN, 30)
+    assert st == ATT_ERR_REFUSED, f"Treddy SetSpeed with a quiet console: {st:#x}"
+    beat(s, CONN)
+    ftms_idx = next_audit(s)
+    op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH_3)
+    assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_INVALID_PARAM), (op, result)
+    # Lesson 15: the refused window carries no motion. Two guest seconds, the
+    # Treddy heartbeating (the app is there).
+    hold_guest(s, CONN, 2)
+    hw = s.state()
+    assert hw["mode"] != "EMULATING" and hw["speed"] == 0, hw
+    f = frame(s, CONN)
+    assert f["emu_speed_tenths"] == 0 and not f["flags"] & FLAG_RUNNING, f
+    assert not nonzero_speed_frames(s.tx_bytes()[tx0:]), nonzero_speed_frames(s.tx_bytes()[tx0:])
+
+    # The refused FTMS write still minted the shared manual lease, which
+    # outlives the refusal at zero in Proxy (`control::command_via`) and lapses
+    # on its own 4 s deadline (the L3 contract,
+    # test_ble_stop_and_lease::test_treddy_does_not_renew_a_treddy_lease_held_in_proxy).
+    # Until it lapses, ruling R12 (bd precor-9_3x-6qs4) refuses a Treddy
+    # SetSpeed 0x81, because an FTMS peer "holds" the manual lease. So (c)
+    # waits for that lapse, as positive evidence, before the console returns;
+    # the Treddy heartbeats throughout and cannot renew it.
+    wait_beating(
+        s,
+        CONN,
+        lambda: any(i >= ftms_idx and t == "emergency:lease_expired" for i, t in s.audit_events()),
+        "the refused FTMS write's lease lapsing",
+        timeout=60,
+    )
+
+    # (c) The console returns: motion is accepted again.
+    fresh = next_audit(s)
+    s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
+    s.wait_audit("complete_console_frame", since=fresh, timeout=30)
+    f = frame(s, CONN)
+    assert f["flags"] & FLAG_TREAD_OK, f
+    beat(s, CONN)
+    tx1 = len(s.tx_bytes())
+    st = set_speed(s, CONN, 30)
+    assert st == 0, f"Treddy SetSpeed after the console returned: {st:#x}"
+    wire_wait(s, CONN, WIRE_3, timeout=60, offset=tx1)
+    wait_driving(s, CONN, 30, "3.0 mph after the console returned")
+    assert stop_op(s, CONN, OP_STOP) == 0
     s.stop_pacer()
 
 
@@ -267,6 +342,10 @@ def test_a_ble_link_loss_ends_the_session_as_disconnect(qemu):
     assert read_last_run(s, CONN, next(_req) & 0xFF)["run_seq"] == 0, "the session ended before Stop"
 
     # The person presses Stop; the run still ended because the app went away.
+    # Accepted departure from the brief's wording (Task 6 concern 4): the end
+    # reason cannot be read at reconnect, because a safety-paused program
+    # keeps its session live (`session_runtime::session_live`); the run is
+    # latched by this Stop, as in test_ble_deadman's disconnect-record test.
     assert stop_op(s, CONN, OP_STOP) == 0
     dropped = wait_last_run(s, CONN, _req, timeout=30)
     assert dropped["end_reason"] == "disconnect", dropped

@@ -17,7 +17,11 @@ separately.
 
 from __future__ import annotations
 
+import os
+import re
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -68,11 +72,16 @@ def qemu(request, _verified_test_bundle):
 
     failed = getattr(request.node, "rep_call", None)
     crashes: list[str] = []
-    for s in sessions:
+    saved: list[str] = []
+    for n, s in enumerate(sessions):
         try:
             if failed is not None and failed.failed:
                 print(s.debug_dump())
-            crashes += _crash_lines(s)
+            found = _crash_lines(s)
+            crashes += found
+            died = _qemu_died(s)
+            if found or died:
+                saved.append(_save_crash_log(request.node.nodeid, n, s, found, died))
         finally:
             app_ws = getattr(s, "_app_ws", None)
             if app_ws is not None:
@@ -88,7 +97,11 @@ def qemu(request, _verified_test_bundle):
     # for the guest's own crash banners so the failure says what happened, and
     # so a crash during a test that otherwise PASSED cannot go unnoticed.
     if crashes:
-        raise AssertionError("the guest crashed:\n  " + "\n  ".join(crashes))
+        raise AssertionError(
+            "the guest crashed:\n  "
+            + "\n  ".join(crashes)
+            + "".join(f"\n  full UART log: {p}" for p in saved)
+        )
 
 
 # Substrings the guest only ever prints when something went badly wrong. Kept
@@ -101,6 +114,56 @@ _CRASH_MARKERS = (
     "Task watchdog got triggered",
     "assert failed:",
 )
+
+
+#: Where a crashed session's UART log goes. OUTSIDE the source tree on
+#: purpose: the artifact provenance check snapshots the tree, so a log written
+#: into it would make the next run's image look stale.
+CRASH_LOG_DIR = Path(
+    os.environ.get("ESP32TAP_CRASH_LOG_DIR")
+    or Path(tempfile.gettempdir()) / "esp32tap-qemu-crashes"
+)
+
+
+def _qemu_died(session) -> str | None:
+    """Why the emulator itself went away under the test (a host QEMU segfault
+    closes its sockets, bd precor-9_3x-l012), or None. Read before close()."""
+    proc = getattr(session, "proc", None)
+    rc = proc.poll() if proc is not None else None
+    reader = getattr(session, "_reader_error", None)
+    if rc is None and reader is None:
+        return None
+    return f"qemu process rc={rc!r}; UART1 reader error={reader!r}"
+
+
+def _save_crash_log(nodeid: str, n: int, session, crash_lines: list[str], died: str | None) -> str:
+    """Save everything the session captured, so a crash that does not
+    reproduce can still be diagnosed (PC, EXCVADDR, backtrace, what ran
+    before). Never raises: losing the log must not hide the crash itself."""
+    try:
+        CRASH_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", nodeid)[-150:]
+        path = CRASH_LOG_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{stem}-s{n}.log"
+        parts = [
+            f"test: {nodeid} (session {n})",
+            f"saved: {time.strftime('%Y-%m-%d %H:%M:%S %Z')}",
+            f"guest crash lines: {crash_lines or 'none'}",
+            f"qemu: {died or 'alive at teardown'}",
+            "",
+        ]
+        try:
+            parts.append(session.debug_dump())
+        except Exception as e:  # noqa: BLE001
+            parts.append(f"(debug_dump failed: {e!r})")
+        try:
+            parts += ["", "=== full UART0 log ===", *session.lines()]
+        except Exception as e:  # noqa: BLE001
+            parts.append(f"(UART0 lines unreadable: {e!r})")
+        path.write_text("\n".join(parts) + "\n", errors="replace")
+        print(f"\nsaved the crashed session's UART log: {path}")
+        return str(path)
+    except Exception as e:  # noqa: BLE001
+        return f"(could not save the UART log: {e!r})"
 
 
 def _crash_lines(session) -> list[str]:

@@ -199,6 +199,9 @@ def test_a_wedged_ble_host_restarts_only_when_idle(qemu):
         s, CONN, lambda: log_line_since(s, REFUSED_HS, mark), "the ble_hs deferral", timeout=60
     )
     assert "emulating" in line, line
+    # Accepted departure from the brief's "audit shows the deferral" (Task 6
+    # concern 4): the supervisor records no audit event, so the deferral is
+    # read from the device log ring the app reads over BULK_STREAM (LogJson).
     log = read_log_json(s, CONN, next(_req) & 0xFF, max_lines=50)
     assert [ln for ln in log["lines"] if "ble_hs" in ln and "NOT restarting" in ln], log["lines"]
     hold_guest(s, CONN, NO_RESTART_WINDOW_S, timeout=180)

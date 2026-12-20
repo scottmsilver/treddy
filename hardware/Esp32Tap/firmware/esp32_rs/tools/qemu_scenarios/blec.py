@@ -49,6 +49,13 @@ OP_PROG_BEGIN = 0x07
 OP_PROG_CHUNK = 0x08
 OP_PROG_COMMIT = 0x09
 OP_INTERVAL_OP = 0x0A
+OP_HRM_OP = 0x0B
+
+# OP_HRM_OP sub-ops (`ble_core::treddy::HRM_OP_*`): the BLE twins of
+# POST /api/hrm/scan, /api/hrm/forget and /api/hrm/select.
+HRM_OP_SCAN = 1
+HRM_OP_FORGET = 2
+HRM_OP_SELECT = 3
 
 # OP_INTERVAL_OP sub-ops
 INTERVAL_OP_SKIP = 1
@@ -115,6 +122,13 @@ _BLE_CP_RE = re.compile(r"QTOK ble_cp op=(\d+) result=(\d+)")
 # CMD_* sequence numbers for `stop_op`; the board only needs them to differ
 # from one write to the next within a test.
 _stop_seq = [200]
+
+#: The EXACT line `ble::run` prints when bring-up is refused or fails (QEMU
+#: has no radio). Matched as a whole so a future edit that quietly drops the
+#: "unaffected" promise from the message has to come through the tests.
+BLE_UNAVAILABLE = (
+    r"ble: unavailable \(err -?\d+\) — HTTPS, /ws, the belt and the console are unaffected"
+)
 
 #: The guest fact that boot finished (`app_main` returned), on a NIC-less image.
 BOOT_DONE = r"Returned from app_main\(\)"
@@ -304,6 +318,11 @@ def control_write(s, conn: int, op: int, body: bytes = b"") -> int:
     """One CMD_CONTROL write `[seq, op, body...]`. Returns the ATT status."""
     _ctl_seq[0] = (_ctl_seq[0] + 1) & 0xFF
     return gatt_write(s, conn, CHAR_CMD_CONTROL, bytes([_ctl_seq[0], op]) + body)
+
+
+def hrm_op(s, conn: int, sub_op: int, addr: str = "") -> int:
+    """OP_HRM_OP (Scan, Forget, Select `addr` as "AA:BB:CC:DD:EE:FF")."""
+    return control_write(s, conn, OP_HRM_OP, bytes([sub_op]) + addr.encode())
 
 
 def interval_op(s, conn: int, sub_op: int, delta_s: int = 0) -> int:

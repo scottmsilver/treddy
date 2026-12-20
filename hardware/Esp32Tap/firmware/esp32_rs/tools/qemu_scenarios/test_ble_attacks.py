@@ -37,6 +37,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 from conftest import *  # noqa: F401,F403,E402
 import synth  # noqa: E402
+from test_scenarios import assert_state  # noqa: E402
 from blec import (  # noqa: E402
     ATT_ERR_CONSOLE_HAS_BELT,
     ATT_ERR_FAULT_LATCHED,
@@ -93,6 +94,11 @@ ENTRY_SEQUENCE = [
 
 def st(s) -> dict:
     return frame(s, CONN)
+
+
+def nonzero_speed_frames(wire: bytes) -> list[bytes]:
+    """Every `[hmph:...]` token on `wire` that commands the belt to move."""
+    return [t for t in re.findall(rb"\[hmph:([0-9A-F]+)\]", wire) if int(t, 16) != 0]
 
 
 def assert_proxy_fault_stop(s):
@@ -156,7 +162,7 @@ def wait_for_qualified_bypass(s):
 # ---------------------------------------------------------------------------
 
 
-def test_a_manual_speed_survives_ten_seconds_while_the_app_is_connected(qemu):
+def test_a_manual_speed_survives_ten_seconds_while_the_treddy_is_connected(qemu):
     s = boot(qemu)
     # BLE: "connected" is the peer's heartbeat being accepted (the /ws hello).
     beat(s, CONN)
@@ -186,7 +192,7 @@ def test_a_manual_speed_survives_ten_seconds_while_the_app_is_connected(qemu):
     s.stop_pacer()
 
 
-def test_a_with_no_app_connected_the_lease_still_stops_the_belt(qemu):
+def test_a_with_no_treddy_connected_the_lease_still_stops_the_belt(qemu):
     # The deadman half of the same decision: renewal is tied to a connected
     # app, not unconditional. No heartbeat, no renewal, and the belt stops
     # within the lease. It is HELD at zero in emulate rather than handed back
@@ -361,11 +367,7 @@ def test_d_console_takeover_is_not_undone_by_the_running_program(qemu):
     after = st(s)
     assert observed_t_us - takeover_t_us >= 25_000_000
     post_takeover_wire = s.tx_bytes()[tx0:]
-    nonzero_motor = [
-        token
-        for token in re.findall(rb"\[hmph:([0-9A-F]+)\]", post_takeover_wire)
-        if int(token, 16) != 0
-    ]
+    nonzero_motor = nonzero_speed_frames(post_takeover_wire)
     print(f"\nATTACK D: reclaimed={reclaimed}")
     print(f"          program={after}")
     print(f"          forbidden audit={forbidden}")
@@ -469,6 +471,7 @@ def test_e_a_lease_expiry_does_not_latch_a_fault(qemu):
     assert "hold_zero:lease_expired" in events, events
     assert "proxy_feedback_invalid" not in events, events
     assert not after["flags"] & FLAG_FAULT, after
+    assert s.state()["fault"] == 0, s.state()
 
     # And the belt can be driven again straight away, exactly as the app would.
     # BLE contract (ruling R11): the expiry safety-paused the app's manual run,
@@ -476,15 +479,22 @@ def test_e_a_lease_expiry_does_not_latch_a_fault(qemu):
     # Resume does. So the speed is refused, exactly INHIBITED, and moves
     # nothing; then Resume and the speed drive the belt. That nothing latched
     # is what lets them, which is this attack's point.
-    tx0 = len(s.tx_bytes())
+    tx_refused = len(s.tx_bytes())
     rc = set_speed(s, CONN, 20)
     assert rc == ATT_ERR_INHIBITED, f"{rc:#x}"
     refused = st(s)
     assert refused["emu_speed_tenths"] == 0 and not refused["flags"] & FLAG_FAULT, refused
-    assert s.state()["speed"] == 0, s.state()
+    hardware = s.state()
+    assert hardware["speed"] == 0 and hardware["fault"] == 0, hardware
+    # The refused speed moved nothing: the held belt's wire carries a fresh
+    # zero after it, and no nonzero speed up to the Resume.
+    s.wait_tx_contains(WIRE_0, timeout=20, offset=tx_refused)
+    refused_window = s.tx_bytes()[tx_refused:]
+    assert not nonzero_speed_frames(refused_window), refused_window
     assert stop_op(s, CONN, OP_RESUME) == 0
+    tx_go = len(s.tx_bytes())
     assert set_speed(s, CONN, 20) == 0
-    wire_wait(s, CONN, WIRE_2, timeout=20, offset=tx0)
+    wire_wait(s, CONN, WIRE_2, timeout=20, offset=tx_go)
     s.stop_pacer()
 
 
@@ -507,6 +517,7 @@ def test_e_a_console_takeover_release_does_not_latch_a_fault(qemu):
     assert after["mode"] == MODE_PROXY and not after["flags"] & FLAG_RELAY, after
     assert "proxy_feedback_invalid" not in events, events
     assert not after["flags"] & FLAG_FAULT, after
+    assert s.state()["fault"] == 0, s.state()
     s.stop_pacer()
 
 
@@ -525,12 +536,14 @@ def test_e_b_a_welded_relay_stays_latched_until_it_releases_then_reset_clears_it
     s.wait_audit("proxy_feedback_invalid", since=idx0, timeout=30)
     latched = st(s)
     assert latched["flags"] & FLAG_FAULT, latched
+    assert s.state()["fault"] == 1, s.state()
     assert "proxy_feedback_invalid" in [t for _, t in s.audit_events()], "a weld must still latch"
 
     rc = stop_op(s, CONN, OP_RESET_FAULT)
     print(f"\nATTACK E-B: reset while welded -> {rc:#x}")
     assert rc == ATT_ERR_FAULT_LATCHED, f"{rc:#x}"
     assert st(s)["flags"] & FLAG_FAULT
+    assert s.state()["fault"] == 1, s.state()
 
     s.cmd_ok("QT k1 auto")  # the contacts release
     # Past the 50 ms settle window, with a bypass run long enough to qualify.
@@ -539,6 +552,7 @@ def test_e_b_a_welded_relay_stays_latched_until_it_releases_then_reset_clears_it
     print(f"            reset once released -> {rc:#x}")
     assert rc == 0, f"{rc:#x}"
     assert not st(s)["flags"] & FLAG_FAULT
+    assert s.state()["fault"] == 0, s.state()
     assert "fault_cleared" in [t for _, t in s.audit_events()]
 
     # BLE contract (ruling R11): POST /api/reset also cleared the program;
@@ -546,12 +560,18 @@ def test_e_b_a_welded_relay_stays_latched_until_it_releases_then_reset_clears_it
     # weld paused the app's manual run as a console takeover, and that claim
     # outlives the reset, so a speed is refused as the console's until an
     # explicit Resume takes the belt back (Task 2's F4).
-    tx0 = len(s.tx_bytes())
+    tx_refused = len(s.tx_bytes())
     rc = set_speed(s, CONN, 20)
     assert rc == ATT_ERR_CONSOLE_HAS_BELT, f"{rc:#x}"
+    # The refused speed moved nothing: the console still has the belt (Proxy,
+    # K1 open, TX off) and no nonzero speed reached the wire up to the Resume.
+    assert_state(s, mode="PROXY", relay=0, tx=0, fault=0)
+    refused_window = s.tx_bytes()[tx_refused:]
+    assert not nonzero_speed_frames(refused_window), refused_window
     assert stop_op(s, CONN, OP_RESUME) == 0
+    tx_go = len(s.tx_bytes())
     assert set_speed(s, CONN, 20) == 0
-    wire_wait(s, CONN, WIRE_2, timeout=20, offset=tx0)  # after the reset the belt drives again
+    wire_wait(s, CONN, WIRE_2, timeout=20, offset=tx_go)  # after the reset the belt drives again
     s.stop_pacer()
 
 
@@ -594,14 +614,18 @@ def test_e_c_a_motion_command_never_acknowledges_a_latched_fault(qemu):
         since=fault_idx + 1,
         label="before the explicit reset",
     )
-    assert WIRE_2 not in s.tx_bytes()[tx0:]
+    refused_window = s.tx_bytes()[tx0:]
+    assert WIRE_2 not in refused_window
+    assert not nonzero_speed_frames(refused_window), refused_window
 
     # The reset clears the latch and moves nothing.
     reset_from = s.audit_events()[-1][0] + 1
+    tx_reset = len(s.tx_bytes())
     assert stop_op(s, CONN, OP_RESET_FAULT) == 0
     s.wait_audit("fault_cleared", since=reset_from, timeout=15)
     cleared = st(s)
     assert not cleared["flags"] & FLAG_FAULT, cleared
+    assert s.state()["fault"] == 0, s.state()
     assert cleared["mode"] == MODE_PROXY and not cleared["flags"] & FLAG_RELAY, cleared
     s.assert_no_audit(
         lambda text: text == "relay_cmd_on",
@@ -611,12 +635,16 @@ def test_e_c_a_motion_command_never_acknowledges_a_latched_fault(qemu):
 
     # The next command enters emulate through the complete normal choreography.
     entry_from = s.audit_events()[-1][0] + 1
+    tx_go = len(s.tx_bytes())
+    reset_window = s.tx_bytes()[tx_reset:tx_go]
+    assert not nonzero_speed_frames(reset_window), reset_window
     assert set_speed(s, CONN, 20) == 0
     s.wait_audit_sequence(ENTRY_SEQUENCE, since=entry_from, timeout=45)
-    wire_wait(s, CONN, WIRE_2, timeout=45, offset=tx0)
+    wire_wait(s, CONN, WIRE_2, timeout=45, offset=tx_go)
     after = st(s)
     assert after["mode"] == MODE_EMULATE and after["flags"] & FLAG_RELAY, after
     assert after["emu_speed_tenths"] == 20 and not after["flags"] & FLAG_FAULT, after
+    assert s.state()["fault"] == 0, s.state()
     s.stop_pacer()
 
 
@@ -660,6 +688,7 @@ def test_f_unhealthy_resets_keep_the_fault_latched(qemu):
     assert stop_op(s, CONN, OP_RESET_FAULT) == 0
     s.wait_audit("fault_cleared", since=reset_from, timeout=15)
     assert not st(s)["flags"] & FLAG_FAULT
+    assert s.state()["fault"] == 0, s.state()
     s.stop_pacer()
 
 

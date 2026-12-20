@@ -82,7 +82,7 @@ def wait_for_audit(s, predicate, since: int, timeout: float) -> str:
         time.sleep(0.05)
 
 
-def assert_held_at_zero(s, since: int) -> None:
+def assert_held_at_zero(s, since: int) -> dict:
     """K1 closed, TX on, belt commanded zero, nothing handed back since `since`."""
     st = assert_state(s, mode="EMULATING", relay=1, tx=1, fault=0, speed=0, incline=0, io_relay=1, io_tx=1)
     s.assert_no_audit(

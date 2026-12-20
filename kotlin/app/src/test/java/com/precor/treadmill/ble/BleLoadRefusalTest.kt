@@ -174,7 +174,8 @@ class BleLoadRefusalTest {
 
     @Test
     fun bookkeepingFailureAfterAcceptedCommit_doesNotFailTheLoad() = withApi { _, store, api, engine, dir ->
-        dir.setWritable(false)
+        val dirs = dir.walkTopDown().filter { it.isDirectory }.toList()
+        dirs.forEach { it.setWritable(false) }
         try {
             val res = api.loadProgram(first)
             assertEquals(first, engine.currentProgram().program)
@@ -182,7 +183,7 @@ class BleLoadRefusalTest {
             // A failed write leaves memory as it was, too.
             assertTrue(store.getHistory().isEmpty())
         } finally {
-            dir.setWritable(true)
+            dirs.forEach { it.setWritable(true) }
         }
     }
 }

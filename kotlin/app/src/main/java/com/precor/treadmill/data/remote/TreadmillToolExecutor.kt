@@ -618,8 +618,8 @@ class TreadmillToolExecutor(
         val program = resolveWorkoutProgram(description, isStale)
         if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
         if (program == null) return ToolExecutionResult("Workout generator is not configured", succeeded = false)
-        timelineState?.clear()
         api.loadProgram(program)
+        timelineState?.clear()
         val overview = formatProgramOverview(program)
         return ToolExecutionResult(
             "Generated $overview. Loaded and ready to start.",
@@ -637,8 +637,8 @@ class TreadmillToolExecutor(
             val program = resolveWorkoutProgram(description, isStale)
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
             if (program == null) return ToolExecutionResult("Workout generator is not configured", succeeded = false)
-            timelineState?.clear()
             api.loadProgram(program)
+            timelineState?.clear()
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
             val state = api.startProgram()
             if (!state.running) {
@@ -903,7 +903,22 @@ class TreadmillToolExecutor(
         return current
     }
 
+    /** A board refusal (HTTP 409) of a load is reported as a failure; cancellation always propagates. */
     private suspend fun handleLoadWorkout(
+        args: Map<String, JsonElement>,
+        isStale: () -> Boolean,
+    ): ToolExecutionResult = try {
+        handleLoadWorkoutUnguarded(args, isStale)
+    } catch (t: Throwable) {
+        val unwrapped = PauseResumeController.unwrapProxyThrowable(t)
+        if (unwrapped is CancellationException) throw unwrapped
+        if (unwrapped !is HttpException) throw unwrapped
+        val reason = PauseResumeController.extractJsonError(PauseResumeController.readErrorBody(unwrapped))
+            .ifBlank { "HTTP ${unwrapped.code()}" }
+        ToolExecutionResult("Failed to load workout: $reason", succeeded = false)
+    }
+
+    private suspend fun handleLoadWorkoutUnguarded(
         args: Map<String, JsonElement>,
         isStale: () -> Boolean,
     ): ToolExecutionResult {
@@ -920,14 +935,14 @@ class TreadmillToolExecutor(
 
         var loadedName: String? = null
         var loadedProgram: Program? = null
-        val savedAttempt = runCatching { api.loadWorkout(idOrName) }.getOrNull()
+        val savedAttempt = api.loadWorkout(idOrName)
         if (savedAttempt?.ok == true) {
             loadedProgram = savedAttempt.program
             loadedName = savedAttempt.program?.name ?: idOrName
         }
 
         if (loadedName == null) {
-            val histAttempt = runCatching { api.loadFromHistory(idOrName) }.getOrNull()
+            val histAttempt = api.loadFromHistory(idOrName)
             if (histAttempt?.ok == true) {
                 loadedProgram = histAttempt.program
                 loadedName = histAttempt.program?.name ?: idOrName

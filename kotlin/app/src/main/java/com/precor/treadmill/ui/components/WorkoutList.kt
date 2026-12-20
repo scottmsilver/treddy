@@ -58,9 +58,11 @@ fun WorkoutList(
     val handleLoad: (String) -> Unit = { id ->
         scope.launch {
             runCatching {
-                timelineState.clear()
                 val res = api.loadWorkout(id)
-                if (res.ok) onAfterLoad()
+                if (res.ok) {
+                    timelineState.clear()
+                    onAfterLoad()
+                }
             }.onFailure {
                 Toast.makeText(context, "Failed to load workout", Toast.LENGTH_SHORT).show()
             }

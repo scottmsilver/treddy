@@ -221,8 +221,9 @@ class LocalTreadmillStore(
         val list = workoutsDoc.workouts.toMutableList()
         list.removeAt(idx)
         list.add(0, updatedItem)
-        workoutsDoc = workoutsDoc.copy(workouts = list)
-        writeAtomic(workoutsFile, workoutsDoc)
+        val next = workoutsDoc.copy(workouts = list)
+        writeAtomic(workoutsFile, next)
+        workoutsDoc = next
         enrichWorkout(updatedItem)
     }
 
@@ -273,8 +274,9 @@ class LocalTreadmillStore(
         val list = historyDoc.history.toMutableList()
         if (existingIdx >= 0) list.removeAt(existingIdx)
         list.add(0, entry)
-        historyDoc = historyDoc.copy(history = list.take(MAX_HISTORY), activeHistoryId = entry.id, activeWalkedSec = 0.0)
-        writeAtomic(historyFile, historyDoc)
+        val next = historyDoc.copy(history = list.take(MAX_HISTORY), activeHistoryId = entry.id, activeWalkedSec = 0.0)
+        writeAtomic(historyFile, next)
+        historyDoc = next
         enrichHistory(entry)
     }
 
@@ -283,15 +285,17 @@ class LocalTreadmillStore(
      * of it already walked (a resume sends the board only the rest).
      */
     fun markHistoryActive(historyId: String, walkedSec: Double) = synchronized(lock) {
-        historyDoc = historyDoc.copy(activeHistoryId = historyId, activeWalkedSec = walkedSec.coerceAtLeast(0.0))
-        writeAtomic(historyFile, historyDoc)
+        val next = historyDoc.copy(activeHistoryId = historyId, activeWalkedSec = walkedSec.coerceAtLeast(0.0))
+        writeAtomic(historyFile, next)
+        historyDoc = next
     }
 
     /** The board's program no longer comes from history (Quick Start replaced it). */
     fun clearHistoryActive() = synchronized(lock) {
         if (historyDoc.activeHistoryId == null) return@synchronized
-        historyDoc = historyDoc.copy(activeHistoryId = null, activeWalkedSec = 0.0)
-        writeAtomic(historyFile, historyDoc)
+        val next = historyDoc.copy(activeHistoryId = null, activeWalkedSec = 0.0)
+        writeAtomic(historyFile, next)
+        historyDoc = next
     }
 
     /**

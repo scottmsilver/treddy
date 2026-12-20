@@ -115,7 +115,12 @@ fun SettingsSheet(
                     onToast("GPX upload failed: ${res.error ?: "unknown error"}")
                 }
             }.onFailure { e ->
-                onToast("GPX upload failed: ${e.message ?: "unknown error"}")
+                val refusal = (e as? retrofit2.HttpException)?.let {
+                    com.precor.treadmill.data.remote.PauseResumeController.extractJsonError(
+                        com.precor.treadmill.data.remote.PauseResumeController.readErrorBody(it),
+                    )
+                }
+                onToast("GPX upload failed: ${refusal?.takeIf { it.isNotBlank() } ?: e.message ?: "unknown error"}")
             }
         }
     }

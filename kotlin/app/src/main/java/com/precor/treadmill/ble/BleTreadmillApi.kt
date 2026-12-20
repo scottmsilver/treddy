@@ -66,7 +66,7 @@ class BleTreadmillApi(
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
-        store.recordProgramLoaded(program)
+        afterCommit { store.recordProgramLoaded(program) }
         return loaded
     }
 
@@ -132,7 +132,7 @@ class BleTreadmillApi(
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
-        store.markHistoryActive(entry.id, walkedSec = 0.0)
+        afterCommit { store.markHistoryActive(entry.id, walkedSec = 0.0) }
         return LoadHistoryResponse(ok = true, program = prog)
     }
 
@@ -140,22 +140,33 @@ class BleTreadmillApi(
         val slice = store.buildResumeSlice(id)
             ?: throw IllegalStateException("History entry not resumable: $id")
         val user = store.getUser()
-        if (slice.walkedPrefix.isNotEmpty()) {
-            val projected = timelineState.installSplice(
+        // Install the walked-prefix splice optimistically so incoming frames project onto it, but
+        // announce it (and keep it) only once the board accepted the program; a refusal restores it.
+        val revision = timelineState.beginMutation()
+        val prevSnapshot = timelineState.snapshot()
+        val projected = if (slice.walkedPrefix.isNotEmpty()) {
+            timelineState.installSplice(
                 prefix = slice.walkedPrefix,
                 futureProgram = slice.remainingProgram,
                 nowMs = nowMs(),
                 paused = false,
             )
-            timelineState.notifyProgramModified(projected)
+        } else {
+            null
         }
-        val started = engine.pushAndCommitProgram(
-            program = slice.remainingProgram,
-            action = TreddyBleProtocol.ProgCommitAction.START,
-            weightLbs = user.weightLbs,
-            vestLbs = user.vestLbs,
-        )
-        store.markHistoryActive(slice.entry.id, walkedSec = slice.walkedPrefix.sumOf { it.duration })
+        val started = try {
+            engine.pushAndCommitProgram(
+                program = slice.remainingProgram,
+                action = TreddyBleProtocol.ProgCommitAction.START,
+                weightLbs = user.weightLbs,
+                vestLbs = user.vestLbs,
+            )
+        } catch (e: Throwable) {
+            timelineState.rollbackIfRevision(revision, prevSnapshot)
+            throw e
+        }
+        if (projected != null) timelineState.notifyProgramModified(projected) else timelineState.clear()
+        afterCommit { store.markHistoryActive(slice.entry.id, walkedSec = slice.walkedPrefix.sumOf { it.duration }) }
         return started
     }
 
@@ -173,7 +184,7 @@ class BleTreadmillApi(
         store.deleteWorkout(id)
 
     override suspend fun loadWorkout(id: String): LoadHistoryResponse {
-        val workout = store.getWorkouts().firstOrNull { it.id == id }
+        val workout = store.getWorkoutById(id)
             ?: return LoadHistoryResponse(ok = false, error = "Workout not found")
         val prog = workout.program
             ?: return LoadHistoryResponse(ok = false, error = "Workout has no program")
@@ -185,8 +196,10 @@ class BleTreadmillApi(
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
-        store.markWorkoutUsed(id)
-        store.recordProgramLoaded(prog, prompt = workout.prompt.ifBlank { null })
+        afterCommit {
+            store.markWorkoutUsed(id)
+            store.recordProgramLoaded(prog, prompt = workout.prompt.ifBlank { null })
+        }
         return LoadHistoryResponse(ok = true, program = prog)
     }
 
@@ -205,7 +218,7 @@ class BleTreadmillApi(
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
-        store.recordProgramLoaded(prog)
+        afterCommit { store.recordProgramLoaded(prog) }
         return GpxUploadResponse(ok = true, program = prog)
     }
 
@@ -281,5 +294,19 @@ class BleTreadmillApi(
         val buf = Buffer()
         part.body.writeTo(buf)
         return buf.readByteArray()
+    }
+
+    /**
+     * Local bookkeeping after the board accepted a load. The board is authoritative, so a failed
+     * history write must not turn an accepted load into a failed one.
+     */
+    private inline fun afterCommit(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { android.util.Log.w("BleTreadmillApi", "history bookkeeping failed after board commit", e) }
+        }
     }
 }

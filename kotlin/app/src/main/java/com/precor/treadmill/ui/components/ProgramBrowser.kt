@@ -122,9 +122,11 @@ fun rememberProgramLibrary(
     val handleLoadWorkout: (String) -> Unit = { id ->
         scope.launch {
             runCatching {
-                timelineState.clear()
                 val res = api.loadWorkout(id)
-                if (res.ok) currentOnAfterLoad()
+                if (res.ok) {
+                    timelineState.clear()
+                    currentOnAfterLoad()
+                }
             }.onFailure {
                 Toast.makeText(context, "Failed to load workout", Toast.LENGTH_SHORT).show()
             }
@@ -150,9 +152,11 @@ fun rememberProgramLibrary(
     val handleLoadHistory: (String) -> Unit = { id ->
         scope.launch {
             runCatching {
-                timelineState.clear()
                 val res = api.loadFromHistory(id)
-                if (res.ok) currentOnAfterLoad()
+                if (res.ok) {
+                    timelineState.clear()
+                    currentOnAfterLoad()
+                }
             }.onFailure {
                 Toast.makeText(context, "Failed to load program", Toast.LENGTH_SHORT).show()
             }
@@ -162,7 +166,6 @@ fun rememberProgramLibrary(
     val handleResumeHistory: (String) -> Unit = { id ->
         scope.launch {
             runCatching {
-                timelineState.clear()
                 api.resumeFromHistory(id)
                 currentOnAfterLoad()
             }.onFailure {

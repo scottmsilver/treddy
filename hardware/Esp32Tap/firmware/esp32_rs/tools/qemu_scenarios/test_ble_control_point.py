@@ -251,13 +251,14 @@ def test_stop_zeroes_the_belt_while_a_program_owns_the_lease(qemu):
         "The belt is still running at the program's speed and a BLE-only peer "
         "has no other way to stop it."
     )
+    tx_answered = len(s.tx_bytes())  # only zeros from here on count as fresh
 
     # The belt is ACTUALLY stopped, not merely answered SUCCESS: the device
     # reports zero, and the MOTOR WIRE carries fresh zero frames with nothing
     # moving after them (the deleted HTTP twin read the wire too)...
     driving(s, 0, "the belt at zero after a BLE stop")
     assert s.state()["speed"] == 0
-    assert_wire_zeroed_since(s, tx_stop, "an FTMS Stop of a Treddy program")
+    assert_wire_zeroed_since(s, tx_stop, "an FTMS Stop of a Treddy program", fresh_from=tx_answered)
     # ...and the program is over, the way the Treddy Stop leaves it.
     p = prog(s)
     assert p["running"] is False, p

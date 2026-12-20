@@ -172,21 +172,34 @@ def nonzero_speed_frames(wire: bytes) -> list[bytes]:
     return [t for t in re.findall(rb"\[hmph:([0-9A-F]+)\]", wire) if int(t, 16) != 0]
 
 
-def assert_wire_zeroed_since(s, tx0: int, what: str, guest_us: int = 1_000_000, min_zero_frames: int = 3) -> None:
-    """After a Stop: the motor wire from `tx0` on, over `guest_us` more of
-    guest time, must carry POSITIVE evidence that the belt was zeroed: at
-    least `min_zero_frames` `[hmph:0]` frames, and no nonzero speed after the
-    first of them (frames already in flight when the Stop landed may precede
-    it). An empty capture, or one with no zero frame, fails: it proves
-    nothing about the belt."""
+def assert_wire_zeroed_since(
+    s, tx0: int, what: str, *, fresh_from: int, guest_us: int = 1_000_000, min_zero_frames: int = 3
+) -> None:
+    """After a Stop, over `guest_us` more of guest time, the motor wire must
+    carry POSITIVE evidence that the belt was zeroed by the Stop:
+
+    - from `tx0` (taken just BEFORE the Stop was sent) on, nothing nonzero
+      after the first `[hmph:0]` (frames already in flight when the Stop
+      landed may precede it), so resumed motion anywhere after the Stop fails;
+    - from `fresh_from` (taken right AFTER the Stop was answered SUCCESS) on,
+      at least `min_zero_frames` `[hmph:0]` frames. Zeros sent between the
+      snapshot and the processing of the command do not count.
+
+    An empty capture, or one with no zero frame, fails: it proves nothing
+    about the belt."""
+    assert fresh_from >= tx0, (tx0, fresh_from)
     wait_guest_time_delta(s, guest_us, timeout=120)
-    wire = s.tx_bytes()[tx0:]
+    full = s.tx_bytes()
+    wire = full[tx0:]
     first_zero = wire.find(b"[hmph:0]")
     assert first_zero >= 0, f"{what}: no zero speed frame on the motor wire after the Stop ({len(wire)} bytes): {wire[-200:]!r}"
     after = wire[first_zero:]
-    zeros = after.count(b"[hmph:0]")
-    assert zeros >= min_zero_frames, f"{what}: only {zeros} zero frames after the Stop: {after[-200:]!r}"
     assert not nonzero_speed_frames(after), f"{what}: motion after the first zero: {nonzero_speed_frames(after)}"
+    fresh = full[fresh_from:]
+    zeros = fresh.count(b"[hmph:0]")
+    assert zeros >= min_zero_frames, (
+        f"{what}: only {zeros} zero frames after the Stop was answered ({len(fresh)} bytes): {fresh[-200:]!r}"
+    )
 
 
 def texts_since(s, idx: int) -> list[str]:

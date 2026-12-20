@@ -873,6 +873,10 @@ def test_a_load_over_a_running_program_hands_the_belt_back(qemu):
     assert stage_program(s, CONN, *OTHER, action=PROG_COMMIT_LOAD_ONLY) == 0
     f = frame(s, CONN)
     owner = s.cmd_ok("QT program_owner")
+    # The load must have installed the replacement (deleted test_gpx.py read
+    # its name back): a load that only stopped the old program would pass
+    # every belt check below, and the next Start would run the wrong workout.
+    loaded = read_prog(s, CONN, 31)
     # Let the device drive the motor for two guest seconds, heartbeating,
     # with the executor still frozen. Its first frames may still carry the
     # old speed (the load lands mid-frame); every frame after the first zero
@@ -891,6 +895,11 @@ def test_a_load_over_a_running_program_hands_the_belt_back(qemu):
         problems.append(f"motion stayed on the wire: first_zero={first_zero} nonzero_after={after_zero}")
     if still["emu_speed_tenths"] != 0:
         problems.append(f"the device still commands the old speed: {still!r}")
+    want = (OTHER[0].decode(), [(d, spd / 10, inc / 2, n.decode()) for d, spd, inc, n in OTHER[1]])
+    got = loaded.get("program") or {}
+    got = (got.get("name"), [(i["duration"], i["speed"], i["incline"], i["name"]) for i in got.get("intervals", [])])
+    if got != want or loaded.get("running") is not False:
+        problems.append(f"the load did not install the replacement, stopped: want {want}, got {got}: {loaded!r}")
     s.cmd_ok("QT executor_hold 0")
     assert not problems, "\n".join(problems)
 

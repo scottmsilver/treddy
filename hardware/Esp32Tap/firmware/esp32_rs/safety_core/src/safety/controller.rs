@@ -1696,9 +1696,11 @@ pub struct ExitZeroFrameOwed(());
 /// check A). [`SafetyController::hand_over_lease`] must leave the controller
 /// EXACTLY where the owner-loss path it stands in for (`disconnect` of the
 /// owner) leaves it, audit trail aside: the hand-over is a different RECORD
-/// (`lease_handover:` / `hold_zero:<reason>` instead of `emergency:` /
-/// `hold_zero:owner_disconnect`), never a different state. Compared field by
-/// field over the whole struct, from identical starting states.
+/// (`lease_handover:` / `hold_zero:<reason>` and the wrapper's
+/// `takeover:<what>:<outcome>` from [`SafetyController::note_takeover`],
+/// instead of `emergency:` / `hold_zero:owner_disconnect`), never a different
+/// state. Compared field by field over the whole struct, from identical
+/// starting states, for both takeover outcomes.
 ///
 /// In-crate because the comparison must reach private fields; neither method
 /// has a C++ twin for `difftest` to diff against.
@@ -1816,29 +1818,47 @@ emulate_session={emulate_session:?}"
         c
     }
 
-    /// Hand over on one copy, disconnect the owner on an identical other,
-    /// compare; then drive both on identically and compare again.
+    /// The takeover outcomes the BLE wrapper records after a hand-over
+    /// (`control::treddy_takeover`): accepted, and refused with its reason.
+    const OUTCOMES: [&str; 2] = ["accepted", "refused:not_owner"];
+
+    /// For each takeover outcome: hand over on one copy and record the
+    /// takeover (`note_takeover`), as the BLE wrapper does; disconnect the
+    /// owner on an identical other; compare. Then drive both on identically
+    /// and compare again.
     fn assert_equivalent(start: fn(&ConnectionIdentity) -> SafetyController, now: Micros) {
-        let owner = id(0x4854_5450);
-        let mut handed = start(&owner);
-        let mut lost = start(&owner);
-        assert_eq!(non_audit_state(&handed), non_audit_state(&lost), "the two starts differ");
-        assert!(handed.hand_over_lease(&owner, "treddy_takeover", now));
-        assert!(lost.disconnect(&owner, now));
-        assert_eq!(
-            non_audit_state(&handed),
-            non_audit_state(&lost),
-            "hand_over_lease left a state the owner-loss path does not"
-        );
-        // And they behave alike after: the next owner takes the lease and
-        // commands motion on both.
-        let next = id(2);
-        for c in [&mut handed, &mut lost] {
-            assert!(c.connect(&next) && c.acquire(&next, now));
-            c.observe_console_bytes(b"[hmph:0000]", now + t(1_000));
-            assert!(c.command_motion(&next, SpeedTenths::new(40), InclineHalfPct::ZERO, now + t(1_000)));
+        for outcome in OUTCOMES {
+            let owner = id(0x4854_5450);
+            let mut handed = start(&owner);
+            let mut lost = start(&owner);
+            assert_eq!(non_audit_state(&handed), non_audit_state(&lost), "the two starts differ");
+            assert!(handed.hand_over_lease(&owner, "treddy_takeover", now));
+            handed.note_takeover("treddy_from_ftms", outcome);
+            assert!(lost.disconnect(&owner, now));
+            assert_eq!(
+                non_audit_state(&handed),
+                non_audit_state(&lost),
+                "hand_over_lease + note_takeover({outcome}) left a state the owner-loss path does not"
+            );
+            // And they behave alike after: the next owner takes the lease and
+            // commands motion on both.
+            let next = id(2);
+            for c in [&mut handed, &mut lost] {
+                assert!(c.connect(&next) && c.acquire(&next, now));
+                c.observe_console_bytes(b"[hmph:0000]", now + t(1_000));
+                assert!(c.command_motion(
+                    &next,
+                    SpeedTenths::new(40),
+                    InclineHalfPct::ZERO,
+                    now + t(1_000)
+                ));
+            }
+            assert_eq!(
+                non_audit_state(&handed),
+                non_audit_state(&lost),
+                "they diverged afterwards ({outcome})"
+            );
         }
-        assert_eq!(non_audit_state(&handed), non_audit_state(&lost), "they diverged afterwards");
     }
 
     #[test]

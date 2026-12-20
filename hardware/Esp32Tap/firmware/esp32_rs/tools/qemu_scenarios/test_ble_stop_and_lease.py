@@ -550,9 +550,13 @@ def test_a_takeover_that_meets_the_ftms_lease_deadline_records_no_takeover(qemu)
     assert r["entry_ran"] == "1" and r["outcome"] == "ok", r
     assert r["owns_after"] == "0" and r["mode"] == "EMULATING", r
     # The expiry is the lease's own record. Everything the takeover would
-    # write is pushed in the same lock hold, after it, and the shim drains
-    # the ring to empty in one pass: once this is seen, so is the rest.
+    # write is pushed in the same lock hold, after it, so it is all in the
+    # ring before the shim's next drain. The drain empties the ring, each
+    # record on its own UART line, BEFORE that shim tick answers queued
+    # commands. So a `QT state` reply requested after the expiry was seen
+    # arrives after every one of those lines: a drain barrier.
     s.wait_audit("hold_zero:lease_expired", since=idx1, timeout=30)
+    s.state()
     events = texts_since(s, idx1)
     print("audit:", events[:30])
     claimed = {

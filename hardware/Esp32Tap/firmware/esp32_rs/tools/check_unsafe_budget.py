@@ -101,6 +101,11 @@ QEMU_UNSAFE = {
     # 29 -> 10: the BLE-only test image dropped `QT got_ip` / `QT lost_ip`
     # (IP_EVENT posts for the retired IP beacon). Test-image only.
     "qemu_test/ext/i2.rs": 10,
+    # Task 7b, BLE OTA coverage: the otatok token write (NVS partition init,
+    # open, deinit and the volatile wipe), the factory read behind `QT
+    # ota_feed`, and the read-only IDF slot/state lookups of `QT ota_state`.
+    # Test-image only.
+    "qemu_test/ext/ota.rs": 41,
     # Slice 1 network foundation. Behind `feature = "net"`, which the
     # production image does NOT enable, so none of this is flashed to a
     # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier

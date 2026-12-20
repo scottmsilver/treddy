@@ -10,6 +10,7 @@ Each name is defined once, here. Scenario files import from this module.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import struct
@@ -160,11 +161,19 @@ def boot(qemu, console_tenths: int = 0, armed: bool = True):
     s.wait_log(BOOT_DONE, timeout=180)
     if not armed:
         return s
+    arm(s, console_tenths)
+    return s
+
+
+def arm(s, console_tenths: int = 0) -> None:
+    """The hardware preconditions for emulate entry, on a booted guest: tread
+    poles closed, k1 auto, console pacer running (at `console_tenths`), and
+    one complete console frame seen. For a scenario that has to reboot first
+    (`boot(armed=False)`), and `boot`'s own armed case."""
     s.cmd_ok("QT tread 1", timeout=180)
     s.cmd_ok("QT k1 auto")
     s.start_pacer(synth.console_cycle_bytes(console_tenths, 0), PACER_INTERVAL)
     s.wait_audit("complete_console_frame", timeout=30)
-    return s
 
 
 def nonzero_speed_frames(wire: bytes) -> list[bytes]:
@@ -733,3 +742,252 @@ def assert_emulate_entry_completed(s, since: int, timeout: float = 30.0) -> None
                 f"  transfer events since the command: {events[:40]}"
             )
         time.sleep(0.05)
+
+
+# ---------------------------------------------------------------------------
+# BLE OTA (`ble::ota_ble`): OTA_CTRL (char 5) and OTA_DATA (char 6).
+#
+# The wire codec is the host tool's own (hardware/Esp32Tap/tools/
+# treddy_ble_proto.py), and `QemuOtaTransport` lets the tool itself
+# (ble_ota_deploy.ble_deploy) drive the guest. The guest side is the real
+# handler path; the QEMU-only verbs are in qemu_test/ext/ota.rs.
+# ---------------------------------------------------------------------------
+
+sys.path.insert(0, str(HERE.parents[3] / "tools"))  # hardware/Esp32Tap/tools
+import ble_ota_deploy  # noqa: E402
+import ota_deploy  # noqa: E402
+import treddy_ble_proto as proto  # noqa: E402
+
+CHAR_OTA_CTRL = proto.CHAR_OTA_CTRL
+CHAR_OTA_DATA = proto.CHAR_OTA_DATA
+ATT_ERR_AUTH_REQUIRED = 0x88  # 136: `ble_core::treddy::ATT_ERR_AUTH_REQUIRED`
+ATT_ERR_BUSY = 0x89  # 137: `ble_core::treddy::ATT_ERR_BUSY`
+# `ble_core::treddy::OTA_STATE_*` (the host tool names 2 and 3 "staged" and
+# "restarting").
+OTA_STATE_IDLE = 0
+OTA_STATE_RECEIVING = 1
+OTA_STATE_VERIFYING = 2
+# `OtaCtrlRead.slot`: 0 = ota_0, 1 = ota_1, 2 = anything else (factory).
+OTA_SLOT_FACTORY = 2
+
+_OTA_ACK_RE = re.compile(r"QTOTAACK conn=(\d+) hex=([0-9a-f]{12})$")
+_OTA_FEED_RE = re.compile(r"QTOK ota_feed packets=(\d+) fed=(\d+) status=(\d+)")
+#: Data bytes one `QT ble_gatt_w <conn> 6 <hex>` line can carry: the line is
+#: at most QT_CMD_MAX, the hex doubles, and the packet's first 2 bytes are its
+#: window offset.
+OTA_HEX_PIECE = (QT_CMD_MAX - len("QT ble_gatt_w 1 6 ")) // 2 - 2
+
+
+def ota_status(s, conn: int) -> "proto.OtaCtrlStatus":
+    """The 24-byte OTA_CTRL read, decoded by the host tool's codec."""
+    status, raw = gatt_read(s, conn, CHAR_OTA_CTRL)
+    assert status == 0, f"OTA_CTRL read failed with ATT status {status:#x}"
+    return proto.OtaCtrlStatus.decode(raw)
+
+
+def ota_state(s) -> dict:
+    """`QT ota_state`: what IDF itself says about the slots (test image only)."""
+    return qt_fields(s.cmd_ok("QT ota_state"))
+
+
+def ota_acks_since(s, line: int) -> list[tuple[int, "proto.OtaSyncAck"]]:
+    """Every OTA_CTRL notification printed at or after UART line `line`, as
+    (line index, decoded ack)."""
+    out = []
+    for i, ln in enumerate(s.lines()[line:], start=line):
+        m = _OTA_ACK_RE.search(ln)
+        if m:
+            out.append((i, proto.decode_ota_ack(bytes.fromhex(m.group(2)))))
+    return out
+
+
+def wait_ota_ack(s, since_line: int, timeout: float = 30.0) -> tuple[int, "proto.OtaSyncAck"]:
+    """The first OTA_CTRL notification at or after `since_line`."""
+    deadline = time.monotonic() + timeout
+    while True:
+        acks = ota_acks_since(s, since_line)
+        if acks:
+            return acks[0]
+        assert time.monotonic() < deadline, f"no OTA_CTRL notification since line {since_line}"
+        time.sleep(0.02)
+
+
+def ota_ctrl(s, conn: int, payload: bytes, timeout: float = 30.0):
+    """One OTA_CTRL write. Returns (ATT status, the ack it produced or None).
+    The handler only queues the op for `ota_worker`, so an accepted write is
+    followed by an acknowledgement, which is waited for; a refused write
+    produces none, which is checked."""
+    n0 = s.line_count()
+    att = gatt_write(s, conn, CHAR_OTA_CTRL, payload)
+    if att != 0:
+        assert not ota_acks_since(s, n0), "a refused OTA_CTRL write was acknowledged"
+        return att, None
+    return att, wait_ota_ack(s, n0, timeout)[1]
+
+
+def ota_begin(s, conn: int, k_ota: bytes, total_size: int, image_sha256: bytes, nonce: bytes | None = None):
+    """BEGIN, its HMAC over the board's current nonce (or `nonce`). Returns
+    (ATT status, ack)."""
+    if nonce is None:
+        nonce = ota_status(s, conn).nonce
+    mac = proto.ota_begin_hmac(k_ota, nonce, total_size, image_sha256)
+    return ota_ctrl(s, conn, proto.encode_ota_begin(total_size, image_sha256, mac))
+
+
+def ota_deliver_window(s, conn: int, factory: bytes, offset: int, packets) -> None:
+    """Deliver one window's OTA_DATA packets `[(win_rel, data), ...]`, as the
+    host tool wrote them, to `ble::ota_ble::write_data`.
+
+    A run of packets whose bytes ARE the factory image's at `offset + win_rel`
+    goes through `QT ota_feed`, which reads them from the guest's own
+    `factory` partition and makes the same `write_data` calls, packet for
+    packet (the tool's 240-byte packets, so a run is coalesced only while its
+    packets are full). Any other packet goes as ordinary `QT ble_gatt_w`
+    OTA_DATA writes of at most OTA_HEX_PIECE bytes each. Either way the
+    window's CRC, checked by the guest at SYNC_WINDOW against what the tool
+    computed, decides whether these were the bytes the tool meant."""
+    step = proto.OTA_DATA_CHUNK_MAX
+    run: list[int] = []  # [win_rel, length]
+
+    def flush() -> None:
+        if not run:
+            return
+        rel, length = run
+        line = s.cmd_ok(f"QT ota_feed {conn} {offset + rel} {length} {rel} {step}")
+        m = _OTA_FEED_RE.search(line)
+        assert m, f"unexpected ota_feed reply: {line!r}"
+        assert int(m.group(3)) == 0 and int(m.group(2)) == length, f"ota_feed refused: {line!r}"
+        run.clear()
+
+    for rel, data in packets:
+        src = offset + rel
+        if factory[src : src + len(data)] == data:
+            if run and run[0] + run[1] == rel and run[1] % step == 0:
+                run[1] += len(data)
+                continue
+            flush()
+            run.extend([rel, len(data)])
+            continue
+        flush()
+        for i in range(0, len(data), OTA_HEX_PIECE):
+            piece = data[i : i + OTA_HEX_PIECE]
+            st = gatt_write(s, conn, CHAR_OTA_DATA, struct.pack("<H", rel + i) + piece)
+            assert st == 0, f"OTA_DATA write at window {offset} + {rel + i} refused: {st:#x}"
+    flush()
+
+
+def ota_packets(window: bytes) -> list[tuple[int, bytes]]:
+    """`window` as the host tool packetizes it: (win_rel, data) of 240 bytes."""
+    step = proto.OTA_DATA_CHUNK_MAX
+    return [(r, window[r : r + step]) for r in range(0, len(window), step)]
+
+
+def ota_send_window(s, conn: int, factory: bytes, image: bytes, offset: int):
+    """One whole window of `image` at `offset`, in the tool's packets, then
+    its SYNC_WINDOW. Returns (ATT status, ack)."""
+    window = image[offset : offset + proto.OTA_WINDOW_SIZE]
+    ota_deliver_window(s, conn, factory, offset, ota_packets(window))
+    return ota_ctrl(s, conn, proto.encode_ota_sync_window(offset, proto.crc32_ieee(window)))
+
+
+def ota_upload(s, conn: int, factory: bytes, image: bytes) -> None:
+    """Every window of `image` (after an accepted BEGIN), each acknowledged OK
+    with the running total."""
+    for off in range(0, len(image), proto.OTA_WINDOW_SIZE):
+        att, ack = ota_send_window(s, conn, factory, image, off)
+        want = min(off + proto.OTA_WINDOW_SIZE, len(image))
+        assert att == 0 and ack is not None, f"SYNC_WINDOW at {off} refused: {att:#x}"
+        assert (ack.op_ack, ack.status, ack.received) == (proto.OTA_NOTIFY_SYNC_ACK, 0, want), (off, ack)
+
+
+class QemuOtaTransport:
+    """The host tool's `BleOtaTransport` (ble_ota_deploy.py) over the QT shim,
+    so `ble_ota_deploy.ble_deploy` itself drives the guest: its safety check,
+    HMAC, window loop, retries, COMMIT and confirmation poll all run as they
+    do against a board.
+
+    * reads and OTA_CTRL writes are `QT ble_gatt_r` / `QT ble_gatt_w`;
+    * OTA_DATA writes (Write Without Response) are held until the window's
+      SYNC_WINDOW and delivered by `ota_deliver_window`;
+    * notifications are the guest's `QTOTAACK` lines, in order;
+    * `wait_for_reconnect` is the reboot: the next boot banner, then boot
+      done. A peer can reconnect only once the board advertises, and
+      production confirms the boot exactly then (`ble::on_sync`); so with
+      `radio=True` it then sends `QT ota_confirm_request`, which calls that
+      same `request_confirm_boot`. `radio=False` is a board whose radio never
+      comes up: the boot is never confirmed. `before_confirm` is the OTA_CTRL
+      read taken after the reboot and before that edge."""
+
+    def __init__(self, s, conn: int, factory: bytes, radio: bool = True, boot_timeout: float = 240.0):
+        self.s = s
+        self.conn = conn
+        self.factory = factory
+        self.radio = radio
+        self.boot_timeout = boot_timeout
+        self.cursor = s.line_count()
+        self.window: list[tuple[int, bytes]] = []
+        self.commit_line: int | None = None
+        self.before_confirm = None
+
+    async def connect(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+    async def read_char(self, char_id: int, timeout: float = 15.0) -> bytes:
+        status, raw = gatt_read(self.s, self.conn, char_id)
+        if status:
+            raise ble_ota_deploy.BleAttStatusError(char_id, status, "read")
+        return raw
+
+    async def write_char(self, char_id: int, data: bytes, response: bool = True, timeout: float = 15.0) -> None:
+        if char_id == CHAR_OTA_DATA:
+            self.window.append((struct.unpack_from("<H", data)[0], bytes(data[2:])))
+            return
+        if char_id == CHAR_OTA_CTRL and data[:1] == bytes([proto.OTA_OP_SYNC_WINDOW]):
+            offset = struct.unpack_from("<I", data, 1)[0]
+            ota_deliver_window(self.s, self.conn, self.factory, offset, self.window)
+            self.window = []
+        if char_id == CHAR_OTA_CTRL and data[:1] == bytes([proto.OTA_OP_COMMIT]):
+            self.commit_line = self.s.line_count()
+        status = gatt_write(self.s, self.conn, char_id, bytes(data))
+        if status:
+            raise ble_ota_deploy.BleAttStatusError(char_id, status, "write")
+
+    async def wait_ota_notify(self, timeout: float = 15.0) -> bytes:
+        deadline = time.monotonic() + timeout
+        while True:
+            for i, ln in enumerate(self.s.lines()[self.cursor :], start=self.cursor):
+                m = _OTA_ACK_RE.search(ln)
+                if m:
+                    self.cursor = i + 1
+                    return bytes.fromhex(m.group(2))
+            if time.monotonic() > deadline:
+                raise ble_ota_deploy.DeployError(f"no OTA_CTRL notification within {timeout:.0f}s")
+            time.sleep(0.02)
+
+    async def wait_for_reconnect(self, timeout: float = 120.0) -> None:
+        assert self.commit_line is not None, "reconnect before any COMMIT"
+        self.s.wait_log(BOOT_BANNER, timeout=self.boot_timeout, since_line=self.commit_line)
+        self.s.wait_log(BOOT_DONE, timeout=self.boot_timeout, since_line=self.commit_line)
+        self.cursor = self.s.line_count()
+        self.before_confirm = ota_status(self.s, self.conn)
+        if self.radio:
+            self.s.cmd_ok("QT ota_confirm_request")
+
+
+def with_new_build_id(image: bytes) -> bytes:
+    """The same image under a different build id, still a valid image."""
+    d = bytearray(image)
+    at = ota_deploy.checksum_offset(bytes(d))
+    assert ota_deploy.image_checksum(bytes(d)) == d[at], "checksum walk disagrees with the image"
+    i = ota_deploy.ELF_SHA_OFFSET
+    old = d[i]
+    d[i] ^= 0x5A
+    d[at] ^= old ^ d[i]
+    if d[23] == 1:
+        d[at + 1 : at + 33] = hashlib.sha256(bytes(d[: at + 1])).digest()
+    out = bytes(d)
+    ota_deploy.parse_image(out)  # verifies checksum and digest as the tool does
+    return out

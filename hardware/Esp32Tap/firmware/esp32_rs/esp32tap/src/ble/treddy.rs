@@ -1304,6 +1304,9 @@ pub(crate) fn push_state_all() {
 
 /// Send an `OTA_CTRL` notification/indication ack to `conn_handle`.
 pub(crate) fn notify_ota_ctrl(conn_handle: u16, data: &[u8]) {
+    // Test image only: QEMU has no radio, so a scenario receives the ack here.
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::ext::ota::tap_ack(conn_handle, data);
     let h = ota_ctrl_handle();
     if h == 0 {
         return;

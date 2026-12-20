@@ -15,6 +15,9 @@ mod bus;
 mod debug;
 // WP-I2: the supervisor wedge and the heap probes.
 mod i2;
+// Task 7b: BLE OTA (token, boot confirmation, bulk data, IDF slot state).
+#[cfg(feature = "ble")]
+pub(crate) mod ota;
 
 /// Run `verb` if a package owns it. Returns whether it was handled (and so
 /// answered); `false` leaves the answer to the caller.
@@ -23,4 +26,15 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
         || ble::dispatch(verb, args)
         || debug::dispatch(verb, args)
         || i2::dispatch(verb, args)
+        || ota_dispatch(verb, args)
+}
+
+#[cfg(feature = "ble")]
+fn ota_dispatch(verb: &str, args: &str) -> bool {
+    ota::dispatch(verb, args)
+}
+
+#[cfg(not(feature = "ble"))]
+fn ota_dispatch(_verb: &str, _args: &str) -> bool {
+    false
 }

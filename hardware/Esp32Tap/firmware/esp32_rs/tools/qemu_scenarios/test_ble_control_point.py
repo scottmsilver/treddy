@@ -106,6 +106,7 @@ from blec import (  # noqa: E402,F401
     RESULT_INVALID_PARAM,
     RESULT_NOT_SUPPORTED,
     RESULT_SUCCESS,
+    assert_emulate_entry_completed,
     beat,
     ble_cp,
     boot,
@@ -121,6 +122,7 @@ from blec import (  # noqa: E402,F401
     stage_and_start_program,
     stop_op,
     texts_since,
+    wait_driving,
     wire_wait,
 )
 
@@ -172,6 +174,13 @@ def wait_frame(s, predicate, what: str, timeout: float = 60.0) -> dict:
         raise AssertionError(f"never observed {what}: {e}") from None
 
 
+def driving(s, speed_tenths: int, what: str, incline_half: int | None = None, timeout: float = 60.0):
+    """The BLE twin of waiting on HTTP status `speed` (and `incline`): the
+    device is DRIVING the belt at that value, on STATE_NOTIFY and QTSTATE
+    EMULATING alike. Heartbeats as the app does."""
+    return wait_driving(s, CONN, speed_tenths, what, incline_half=incline_half, timeout=timeout)
+
+
 def override_on(s) -> None:
     """The app turns its FTMS override on (owner decision #3)."""
     assert set_user_metrics(s, CONN, ftms_override_allowed=True) == 0
@@ -219,7 +228,7 @@ def test_stop_zeroes_the_belt_while_a_program_owns_the_lease(qemu):
 
     # The belt is genuinely moving under the EXECUTOR's lease before the stop.
     wire_wait(s, CONN, b"[hmph:258]", timeout=60)  # 6.00 mph = 600 = 0x258
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 60, "the program's belt speed")
+    driving(s, 60, "the program's belt speed")
     assert_driving(s, 60)
 
     # An FTMS speed while the program runs is an OVERRIDE through the program
@@ -241,7 +250,7 @@ def test_stop_zeroes_the_belt_while_a_program_owns_the_lease(qemu):
     )
 
     # The belt is ACTUALLY stopped, not merely answered SUCCESS...
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 0, "the belt at zero after a BLE stop")
+    driving(s, 0, "the belt at zero after a BLE stop")
     assert s.state()["speed"] == 0
     # ...and the program is over, the way the Treddy Stop leaves it.
     p = prog(s)
@@ -262,27 +271,23 @@ def test_stop_hands_the_belt_back_so_a_manual_command_works_again(qemu):
     s = armed(qemu)
     start_program(s, b"QEMU Long Run", [(1800, 40, 0, b"Steady")])
     wire_wait(s, CONN, b"[hmph:190]", timeout=60)  # 4.00 mph
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 40, "the program's belt speed")
+    driving(s, 40, "the program's belt speed")
     idx0 = next_audit(s)
 
     op, result = ble_cp(s, FTMS, OP_STOP_OR_PAUSE, 0x01)
     assert (op, result) == (OP_STOP_OR_PAUSE, RESULT_SUCCESS)
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 0, "the belt at zero")
+    driving(s, 0, "the belt at zero")
 
     # The release HOLDS: K1 stays closed and the wire carries zero.
-    wait_frame(
-        s,
-        lambda f: f["mode"] == MODE_EMULATE and f["flags"] & FLAG_RELAY and f["emu_speed_tenths"] == 0,
-        "the belt held at zero in emulate",
-    )
-    hw = s.state()
-    assert hw["mode"] == "EMULATING" and hw["relay"] == 1 and hw["speed"] == 0, hw
+    held, hw = driving(s, 0, "the belt held at zero in emulate")
+    assert held["mode"] == MODE_EMULATE and held["flags"] & FLAG_RELAY, held
+    assert hw["relay"] == 1, hw
     s.wait_audit("hold_zero:owner_disconnect", since=idx0, timeout=30)
 
     # The lease came back: a treddy speed starts a manual run on the held belt.
     idx1 = next_audit(s)
     assert set_speed(s, CONN, 20) == 0
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 20, "the manual speed after a BLE stop")
+    driving(s, 20, "the manual speed after a BLE stop")
     wire_wait(s, CONN, b"[hmph:C8]", timeout=60)  # 2.00 mph
     assert_driving(s, 20)
     assert "relay_cmd_on" not in texts_since(s, idx1), "the held belt was re-entered through a relay transfer"
@@ -324,9 +329,9 @@ def test_each_axis_survives_a_write_to_the_other(qemu):
     # being refused, so no lease refusal can mask the bug.
     assert set_speed(s, CONN, 30) == 0
     wire_wait(s, CONN, b"[hmph:12C]", timeout=60)
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 30, "the manual belt speed")
+    driving(s, 30, "the manual belt speed")
     assert set_incline(s, CONN, 4) == 0  # 2.0 %
-    wait_frame(s, lambda f: f["emu_incline_half"] == 4, "the manual incline")
+    driving(s, 30, "the manual incline", incline_half=4)
     n0 = next_audit(s)
 
     for _ in range(6):
@@ -339,6 +344,7 @@ def test_each_axis_survives_a_write_to_the_other(qemu):
         assert result == RESULT_SUCCESS, result
         st = frame(s, CONN)
         hw = s.state()
+        assert hw["mode"] == "EMULATING", hw
         assert st["emu_incline_half"] == 16 and hw["incline"] == 16, (
             f"a BLE SetTargetSpeed reverted the incline to {st['emu_incline_half']} half-pct "
             f"(controller {hw['incline']}) — it carried an incline read under a DIFFERENT "
@@ -352,6 +358,7 @@ def test_each_axis_survives_a_write_to_the_other(qemu):
         assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_SUCCESS)
         st = frame(s, CONN)
         hw = s.state()
+        assert hw["mode"] == "EMULATING", hw
         assert st["emu_speed_tenths"] == 50 and hw["speed"] == 50, (
             f"a BLE SetTargetInclination reverted the speed to {st['emu_speed_tenths']} tenths "
             f"(controller {hw['speed']})"
@@ -405,7 +412,7 @@ def test_an_ftms_speed_overrides_a_structured_interval_until_its_boundary(qemu):
     wait_frame(s, lambda f: f["cur_iv"] == 1, "interval B", timeout=90)
     tx0 = len(s.tx_bytes())
     wire_wait(s, CONN, b"[hmph:C8]", timeout=60, offset=tx0)  # 2.00 mph
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 20, "interval B's own speed")
+    driving(s, 20, "interval B's own speed")
     assert stop_op(s, CONN, OP_STOP) == 0
     s.stop_pacer()
 
@@ -471,7 +478,7 @@ def test_the_advertised_minimum_speed_is_accepted_during_a_program(qemu):
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, 0x50, 0x00)  # 80 = 0.80 km/h
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS), result
     wire_wait(s, CONN, b"[hmph:32]", timeout=60)  # 0.50 mph
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 5, "the program's minimum speed")
+    driving(s, 5, "the program's minimum speed")
     assert_driving(s, 5)
     assert stop_op(s, CONN, OP_STOP) == 0
     s.stop_pacer()
@@ -527,6 +534,21 @@ def test_an_ftms_speed_write_during_a_treddy_program_is_routed_into_it(qemu):
     assert p["program"]["intervals"][0]["speed"] == 3.0, f"an override rewrote the plan: {p}"
     assert "owns=1" in s.cmd_ok("QT program_owner")
 
+    # The override is the PROGRAM's target, not only a command to the belt:
+    # an incline-only write carries the speed from the program's current
+    # motion (`motion_of_current`), so it keeps 4.0 mph only if the speed
+    # write updated the program (`set_override`), not just the controller.
+    tx_inc = len(s.tx_bytes())
+    op, result = ble_cp(s, FTMS, OP_SET_TARGET_INCLINATION, 0x14, 0x00)  # 2.0 %
+    assert (op, result) == (OP_SET_TARGET_INCLINATION, RESULT_SUCCESS), result
+    st, hw = driving(s, 40, "4.0 mph kept across an incline-only write", incline_half=4)
+    assert st["flags"] & FLAG_RUNNING and not st["flags"] & FLAG_PAUSED, st
+    wire_wait(s, CONN, b"[inc:4]", timeout=60, offset=tx_inc)
+    hold_guest(s, CONN, 2)
+    driving(s, 40, "4.0 mph two guest seconds after the incline write", incline_half=4)
+    moving = set(nonzero_speed_frames(s.tx_bytes()[tx_inc:]))
+    assert moving <= {b"190"}, f"the incline write dropped the override's speed: {moving}"
+
     # OFF again: the toggle is live, not only the boot default. The next
     # write is refused and the override's 4.0 mph stays.
     override_off(s)
@@ -569,14 +591,14 @@ def test_a_descent_flattens_the_belt_instead_of_being_refused(qemu):
 
     assert set_speed(s, CONN, 30) == 0
     wire_wait(s, CONN, b"[hmph:12C]", timeout=60)
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 30, "the belt running")
+    driving(s, 30, "the belt running")
     assert set_incline(s, CONN, 16) == 0  # 8.0 %
-    wait_frame(s, lambda f: f["emu_incline_half"] == 16, "the uphill grade")
+    driving(s, 30, "the uphill grade", incline_half=16)
 
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_INCLINATION, 0x9C, 0xFF)  # -100 tenths
     assert op == OP_SET_TARGET_INCLINATION
     assert result == RESULT_SUCCESS, f"a descent was answered {result}; the belt is stuck on the last hill"
-    wait_frame(s, lambda f: f["emu_incline_half"] == 0, "the belt flattened for the descent")
+    driving(s, 30, "the belt flattened for the descent", incline_half=0)
     assert s.state()["incline"] == 0
     # The speed is untouched — this was an inclination write.
     assert_driving(s, 30, 0)
@@ -592,18 +614,18 @@ def test_incline_above_the_range_clamps_to_15_and_answers_success(qemu):
     """The Pi's behaviour, by owner decision: 40.0% is clamped to 15.0% and the
     write is answered SUCCESS (Zwift/Kinomap grades above 15% are ordinary
     terrain). The clamp is in the controller command path, not `ble_core`.
-    Since WP-A the treddy speed below is a 60-Min Manual PROGRAM, so the write
+    Since WP-A the app speed below is a 60-Min Manual PROGRAM, so the write
     goes through the program's override path, and it must clamp there too."""
     s = armed(qemu)
     override_on(s)
     assert set_speed(s, CONN, 30) == 0
     wire_wait(s, CONN, b"[hmph:12C]", timeout=60)
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 30, "the belt running")
+    driving(s, 30, "the belt running")
 
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_INCLINATION, 0x90, 0x01)  # 400 tenths
     assert op == OP_SET_TARGET_INCLINATION
     assert result == RESULT_SUCCESS, result
-    wait_frame(s, lambda f: f["emu_incline_half"] == 30, "the incline clamped to 15%")
+    driving(s, 30, "the incline clamped to 15%", incline_half=30)
     assert_driving(s, 30, 30)  # an incline write must not touch the speed
     s.stop_pacer()
 
@@ -640,9 +662,9 @@ def test_treadmill_data_follows_the_commanded_belt_while_emulating(qemu):
     assert (speed, incline) == (50, 0), "idle in Proxy: the 0.50 km/h alive floor"
     assert set_speed(s, CONN, 30) == 0
     wire_wait(s, CONN, b"[hmph:12C]", timeout=60)
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 30, "the belt running")
+    driving(s, 30, "the belt running")
     assert set_incline(s, CONN, 10) == 0  # 5.0 %
-    wait_frame(s, lambda f: f["emu_incline_half"] == 10, "the incline")
+    driving(s, 30, "the incline", incline_half=10)
     speed, incline = ble_data(s)
     assert speed == 482, speed  # 30 tenths mph -> 482 km/h x100 (the daemon's truncation)
     assert incline == 50, incline
@@ -661,7 +683,7 @@ def test_kmh_to_mph_conversion_happens_at_the_edge(qemu):
     s = armed(qemu)
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH[4.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 40, "4.0 mph from a 6.44 km/h write")
+    driving(s, 40, "4.0 mph from a 6.44 km/h write")
     wire_wait(s, CONN, b"[hmph:190]", timeout=60)  # 4.00 mph = 400 = 0x190
     assert_driving(s, 40)
     s.stop_pacer()
@@ -736,7 +758,7 @@ def test_garbage_and_truncated_writes_never_reach_the_belt(qemu):
     s = armed(qemu)
     assert set_speed(s, CONN, 30) == 0
     wire_wait(s, CONN, b"[hmph:12C]", timeout=60)
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 30, "the belt running")
+    driving(s, 30, "the belt running")
     n0 = next_audit(s)
 
     malformed = [
@@ -772,16 +794,20 @@ def test_repeated_writes_do_not_cycle_the_relay(qemu):
     emergency-stop the treadmill mid-stride, once per write.
     """
     s = armed(qemu)
+    entry_from = next_audit(s)
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH[4.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
-    wait_frame(s, lambda f: f["emu_speed_tenths"] == 40, "the belt at 4.0 mph")
+    driving(s, 40, "the belt at 4.0 mph")
+    # The baseline is taken after the entry FINISHED, so the writes below
+    # are judged against a belt that is genuinely emulating.
+    assert_emulate_entry_completed(s, entry_from)
     n0 = next_audit(s)
 
     for mph in (2.0, 3.0, 5.0):
         op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH[mph])
         assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS), (mph, result)
         tenths = round(mph * 10)
-        wait_frame(s, lambda f, t=tenths: f["emu_speed_tenths"] == t, f"the belt at {mph} mph")
+        driving(s, tenths, f"the belt at {mph} mph")
 
     s.assert_no_audit(
         lambda t: t.startswith("emergency:"),

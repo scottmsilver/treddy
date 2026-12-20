@@ -1,4 +1,4 @@
-"""The program owns treddy motion (Pi-parity plan v2, WP-A).
+"""The program owns HTTP motion (Pi-parity plan v2, WP-A).
 
 `server.py::_apply_speed` / `_apply_incline`, on the device:
 
@@ -12,8 +12,8 @@
     session as `user_stop`;
   * none of it takes a lease from the executor or cycles the relay.
 
-The commands run under the treddy's heartbeat, as the treddy does, so the
-manual runs' 4 s deadman (test_ble_deadman.py) is renewed throughout.
+The commands run under the app's /ws, as the app does, so the manual runs'
+4 s deadman (test_deadman.py) is renewed throughout.
 
 repro: env -C tools/qemu_scenarios python3 -m pytest test_ble_program_motion.py -q -s
 """
@@ -27,8 +27,10 @@ repro: env -C tools/qemu_scenarios python3 -m pytest test_ble_program_motion.py 
 # resume half the Resume op. GET /api/status is STATE_NOTIFY (the commanded
 # `emu_*`, mode, FLAG_RELAY) plus QTSTATE; GET /api/program is the ProgJson
 # bulk read; the /ws `session` frame's `end_reason` is the run latched when
-# the session ends (LastRunJson). HTTP 409 is the specific ATT code: 0x83 for
-# a controller/range refusal, 0x87 when the console has the belt.
+# the session ends (LastRunJson). A 409 refusal is the specific ATT code:
+# 0x83 for a controller/range refusal, 0x87 when the console has the belt.
+# A response or status `speed` (the device driving at that speed) is
+# `wait_driving`: STATE_NOTIFY's commanded speed AND QTSTATE EMULATING.
 #
 # The app's /ws (open in every original test: `armed` opened one) is the
 # Treddy HEARTBEAT about once a guest second (`wire_wait`, `hold_guest`,
@@ -75,6 +77,7 @@ from blec import (  # noqa: E402
     stage_and_start_program,
     stop_op,
     texts_since,
+    wait_driving,
     wire_wait,
 )
 
@@ -120,15 +123,20 @@ def no_lease_churn(s, since: int, label: str) -> None:
     assert not bad, f"{label}: {bad} in {events[:40]}"
 
 
-def final_run(s, timeout: float = 120.0) -> dict:
-    """The run latched when its session ended (LastRunJson). A fresh boot has
-    latched none (`run_seq` 0), so the first one seen is this test's."""
-    deadline = time.monotonic() + timeout
+def final_run(s, guest_s: float, harness_timeout: float = 90.0) -> dict:
+    """The run latched when its session ended (LastRunJson), which must show
+    within `guest_s` of GUEST time from the call. A fresh boot has latched
+    none (`run_seq` 0), so the first one seen is this test's.
+    `harness_timeout` (wall) only catches a stalled guest."""
+    start = s.state()["t_us"]
+    deadline = time.monotonic() + harness_timeout
     while True:
         r = read_last_run(s, CONN, next(_req) & 0xFF)
         if r["run_seq"] > 0:
             return r
-        assert time.monotonic() < deadline, f"the run never finalised: {r}"
+        waited = s.state()["t_us"] - start
+        assert waited <= guest_s * 1_000_000, f"no session end within {guest_s} guest s ({waited} us): {r}"
+        assert time.monotonic() < deadline, f"the guest stalled ({waited} us in {harness_timeout} s): {r}"
         beat(s, CONN)
         time.sleep(0.3)
 
@@ -152,11 +160,11 @@ def test_a_treddy_speed_starts_a_manual_program_and_changes_split_it(qemu):
     hold_guest(s, CONN, 2.5)  # let Seg 1 run a couple of guest seconds
     n0 = next_audit(s)
     assert set_speed(s, CONN, 40) == 0
-    assert st(s)["emu_speed_tenths"] == 40
+    wait_driving(s, CONN, 40, "the response's speed 4.0")
     wire_wait(s, CONN, wire(4.0), timeout=60)
     hold_guest(s, CONN, 1.5)
     assert set_incline(s, CONN, 5) == 0  # 2.5 %
-    assert st(s)["emu_incline_half"] == 5
+    wait_driving(s, CONN, 40, "the response's incline 2.5", incline_half=5)
     p = prog(s)
     ivs = p["program"]["intervals"]
     assert [iv["name"] for iv in ivs][:2] == ["Manual", "Seg 2"], ivs  # R14
@@ -181,7 +189,7 @@ def test_a_treddy_speed_overrides_a_structured_interval_until_its_boundary(qemu)
     wire_wait(s, CONN, wire(3.0), timeout=60)
     n0 = next_audit(s)
     assert set_speed(s, CONN, 50) == 0
-    assert st(s)["emu_speed_tenths"] == 50
+    wait_driving(s, CONN, 50, "the response's speed 5.0")
     wire_wait(s, CONN, wire(5.0), timeout=60)
     p = prog(s)
     assert p["program"]["intervals"][0]["speed"] == 3.0, f"an override rewrote the plan: {p}"
@@ -192,8 +200,7 @@ def test_a_treddy_speed_overrides_a_structured_interval_until_its_boundary(qemu)
     wait_frame(s, lambda f: f["cur_iv"] == 1, "interval B")
     tx0 = len(s.tx_bytes())
     wire_wait(s, CONN, wire(2.0), timeout=60, offset=tx0)
-    assert st(s)["emu_speed_tenths"] == 20
-    assert s.state()["speed"] == 20
+    wait_driving(s, CONN, 20, "interval B's own speed")
     stop_op(s, CONN, OP_STOP)
     s.stop_pacer()
 
@@ -209,13 +216,16 @@ def test_speed_zero_ends_the_program_and_the_session_as_user_stop(qemu):
     assert st(s)["session_elapsed_s"] >= 5, st(s)
     n0 = next_audit(s)
     assert set_speed(s, CONN, 0) == 0
-    assert st(s)["emu_speed_tenths"] == 0
+    # The response's `speed` 0.0: held at zero, still emulating.
+    wait_driving(s, CONN, 0, "the response's speed 0.0")
     s.wait_audit("hold_zero:owner_disconnect", since=n0, timeout=30)
     p = prog(s)
     assert p["running"] is False and p["completed"] is False, p
     assert len(p["program"]["intervals"]) == 1, f"speed 0 split the run: {p}"
     assert "owns=0" in s.cmd_ok("QT program_owner")
-    rec = final_run(s)
+    # The original's `ws.collect(6)`: the session end must show within 6 s
+    # of GUEST time from here.
+    rec = final_run(s, guest_s=6.0)
     assert rec["end_reason"] == "user_stop", rec
     ended = st(s)
     # The session is over (`active: false`): nothing running, its run latched.
@@ -255,16 +265,17 @@ def test_while_paused_an_incline_is_recorded_and_a_speed_resumes(qemu):
     assert st(s)["flags"] & FLAG_PAUSED
     tx0 = len(s.tx_bytes())
     assert set_incline(s, CONN, 4) == 0  # 2.0 %
-    paused = st(s)
-    assert paused["emu_speed_tenths"] == 0, f"an incline moved a paused run: {paused}"
-    assert s.state()["speed"] == 0
+    # The response's `speed` 0.0: held at zero in emulate, not moved.
+    wait_driving(s, CONN, 0, "an incline leaving the paused run at zero")
     hold_guest(s, CONN, 2.0)
     assert wire(3.0) not in s.tx_bytes()[tx0:], "the belt moved while paused"
     assert not nonzero_speed_frames(s.tx_bytes()[tx0:]), "the belt moved while paused"
     assert prog(s)["paused"] is True
+    # Fresh evidence for the resume: nothing sent while paused may count.
+    tx1 = len(s.tx_bytes())
     assert set_speed(s, CONN, 45) == 0
-    wire_wait(s, CONN, wire(4.5), timeout=60, offset=tx0)
-    wire_wait(s, CONN, b"[inc:4]", timeout=60, offset=tx0)
+    wire_wait(s, CONN, wire(4.5), timeout=60, offset=tx1)
+    wire_wait(s, CONN, b"[inc:4]", timeout=60, offset=tx1)
     p = prog(s)
     assert p["running"] is True and p["paused"] is False, p
     stop_op(s, CONN, OP_STOP)
@@ -273,10 +284,12 @@ def test_while_paused_an_incline_is_recorded_and_a_speed_resumes(qemu):
 
 def test_after_a_console_takeover_a_speed_does_not_resume_the_run(qemu):
     """Owner decision: a console press that pauses a program gives the belt to
-    the person on the treadmill. A treddy speed must not resume the run or take
+    the person on the treadmill. An app speed must not resume the run or take
     the belt back; it is refused with a 409 that says the console has it. Only
     an explicit Resume (the pause toggle, or the coach's resume) restarts the
     run. A USER pause is different: a speed there still resumes (above)."""
+    # BLE: the app's speed is Treddy SetSpeed; its 409 "the console has it" is
+    # ATT_ERR_CONSOLE_HAS_BELT (0x87); the pause toggle's resume is Resume.
     s = armed(qemu)
     assert set_speed(s, CONN, 30) == 0
     wire_wait(s, CONN, wire(3.0), timeout=60)
@@ -286,7 +299,6 @@ def test_after_a_console_takeover_a_speed_does_not_resume_the_run(qemu):
     wait_frame(s, lambda f: f["flags"] & FLAG_PAUSED, "the takeover pausing the run", timeout=30)
 
     n1, tx0 = next_audit(s), len(s.tx_bytes())
-    # The 409 "the console has the belt" is ATT_ERR_CONSOLE_HAS_BELT.
     assert set_speed(s, CONN, 45) == ATT_ERR_CONSOLE_HAS_BELT
     hold_guest(s, CONN, 2.0)
     p = prog(s)

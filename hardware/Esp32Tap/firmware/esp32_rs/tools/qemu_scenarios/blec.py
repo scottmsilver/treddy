@@ -345,6 +345,43 @@ def heartbeat_until(s, conn: int, predicate, timeout: float, seq: int = 100) -> 
     raise AssertionError(f"heartbeat_until timed out; last frame={st!r}")
 
 
+def wait_driving(
+    s,
+    conn: int,
+    speed_tenths: int,
+    what: str,
+    incline_half: int | None = None,
+    timeout: float = 60.0,
+    beating: bool = True,
+) -> tuple[dict, dict]:
+    """Wait until the device is DRIVING the belt at `speed_tenths` (and
+    `incline_half`, if given): the BLE twin of an HTTP status `speed` check,
+    which reports the commanded value only once the controller is emulating.
+    STATE_NOTIFY's `emu_*` exists before entry completes and its MODE_EMULATE
+    covers the entry phases, so QTSTATE must say EMULATING with the same
+    values too. Heartbeats `conn` while it waits when `beating` (the app is
+    there). Returns (STATE_NOTIFY frame, QTSTATE)."""
+    deadline = time.monotonic() + timeout
+    f = hw = None
+    while True:
+        if beating:
+            assert control_write(s, conn, OP_HEARTBEAT) == 0
+        f = frame(s, conn)
+        hw = s.state()
+        ok = (
+            f["emu_speed_tenths"] == speed_tenths
+            and hw["mode"] == "EMULATING"
+            and hw["speed"] == speed_tenths
+        )
+        if ok and incline_half is not None:
+            ok = f["emu_incline_half"] == incline_half and hw["incline"] == incline_half
+        if ok:
+            return f, hw
+        if time.monotonic() > deadline:
+            raise AssertionError(f"never observed {what}; last frame={f!r} qtstate={hw!r}")
+        time.sleep(0.3)
+
+
 def beat(s, conn: int) -> None:
     """One Treddy HEARTBEAT: renews the leases `conn` owns."""
     assert control_write(s, conn, OP_HEARTBEAT) == 0

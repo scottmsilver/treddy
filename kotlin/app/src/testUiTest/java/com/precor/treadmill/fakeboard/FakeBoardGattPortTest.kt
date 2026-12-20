@@ -104,6 +104,14 @@ class FakeBoardGattPortTest {
     )
 
     @Test
+    fun `reports a fresh console until a test silences it`() = runBlocking<Unit> {
+        assertTrue(awaitFrame("fresh") { true }.consoleFresh)
+        board.consoleQuiet = true
+        val quiet = awaitFrame("quiet") { !it.consoleFresh }
+        assertTrue(quiet.treadOk)
+    }
+
+    @Test
     fun `answers a state notify frame every board second while connected`() = runBlocking<Unit> {
         val first = awaitFrame("any") { true }
         val later = awaitFrame("a later sequence") { it.stateSeq >= first.stateSeq + 2 }

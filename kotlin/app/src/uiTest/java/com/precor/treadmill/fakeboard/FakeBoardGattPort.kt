@@ -97,6 +97,9 @@ class FakeBoardGattPort(
     private var runSeq = 0L
     private var pendingRun: String? = null
 
+    /** Test hook: the console has gone quiet, so the board stops reporting CONSOLE_FRESH. */
+    @Volatile var consoleQuiet = false
+
     private var tickJob: Job? = null
     private var leaseJob: Job? = null
     /** Bumped by every renewal and stop: a lease timer that fires late may not pause a renewed belt. */
@@ -430,6 +433,7 @@ class FakeBoardGattPort(
     private fun frame(): TreddyBleProtocol.StateNotifyFrame {
         val p = program
         var flags = TreddyBleProtocol.FLAG_TREAD_OK
+        if (!consoleQuiet) flags = flags or TreddyBleProtocol.FLAG_CONSOLE_FRESH
         if (mode == TreddyBleProtocol.MODE_EMULATE) flags = flags or TreddyBleProtocol.FLAG_RELAY
         if (running) flags = flags or TreddyBleProtocol.FLAG_RUNNING
         if (paused) flags = flags or TreddyBleProtocol.FLAG_PAUSED

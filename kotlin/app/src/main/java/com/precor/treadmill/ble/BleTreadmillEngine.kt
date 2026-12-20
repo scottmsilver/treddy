@@ -554,12 +554,14 @@ class BleTreadmillEngine(
         val progMsg: ProgramMessage
         val sessMsg: SessionMessage
         val hrMsg: HRMessage?
+        // "Connected" = tread talking AND console frames fresh (board bit 13). Gates only speed/incline UI; Stop never reads it.
+        val consoleLive = frame.treadOk && frame.consoleFresh
 
         synchronized(stateLock) {
             lastFrame = frame
             lastFrameAtMs = clockMs()
-            treadChanged = lastTreadOk != frame.treadOk
-            lastTreadOk = frame.treadOk
+            treadChanged = lastTreadOk != consoleLive
+            lastTreadOk = consoleLive
 
             val motorMap = if (frame.motorErr != 0) {
                 mapOf("err" to "E${frame.motorErr}")
@@ -575,7 +577,7 @@ class BleTreadmillEngine(
                 speed = if (frame.busSpeedTenths >= 0) TreddyBleProtocol.tenthsToMph(frame.busSpeedTenths) else null,
                 incline = if (frame.busInclineHalfPct >= 0) TreddyBleProtocol.halfPctToIncline(frame.busInclineHalfPct) else null,
                 motor = motorMap,
-                treadmillConnected = frame.treadOk,
+                treadmillConnected = consoleLive,
                 heartRate = frame.hrBpm,
                 hrmConnected = frame.hrmConnected,
                 hrmDevice = if (frame.hrmConnected) cachedHrmDevice else "",
@@ -630,7 +632,7 @@ class BleTreadmillEngine(
         }
 
         if (treadChanged) {
-            _messages.tryEmit(ConnectionMessage(connected = frame.treadOk))
+            _messages.tryEmit(ConnectionMessage(connected = consoleLive))
         }
         _messages.tryEmit(statusMsg)
         _messages.tryEmit(progMsg)

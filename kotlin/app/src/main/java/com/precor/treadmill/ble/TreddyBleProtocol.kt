@@ -417,6 +417,8 @@ object TreddyBleProtocol {
     const val FLAG_FAULT = 1 shl 1
     const val FLAG_INHIBITED = 1 shl 2
     const val FLAG_TREAD_OK = 1 shl 3
+    /** Console frames are fresh by the controller's own console_not_fresh rule (board STATE_FLAG_CONSOLE_FRESH). */
+    const val FLAG_CONSOLE_FRESH = 1 shl 13
     const val FLAG_RUNNING = 1 shl 4
     const val FLAG_PAUSED = 1 shl 5
     const val FLAG_COMPLETED = 1 shl 6
@@ -460,6 +462,7 @@ object TreddyBleProtocol {
         val fault: Boolean get() = (flags and FLAG_FAULT) != 0
         val inhibited: Boolean get() = (flags and FLAG_INHIBITED) != 0
         val treadOk: Boolean get() = (flags and FLAG_TREAD_OK) != 0
+        val consoleFresh: Boolean get() = (flags and FLAG_CONSOLE_FRESH) != 0
         val running: Boolean get() = (flags and FLAG_RUNNING) != 0
         val paused: Boolean get() = (flags and FLAG_PAUSED) != 0
         val completed: Boolean get() = (flags and FLAG_COMPLETED) != 0

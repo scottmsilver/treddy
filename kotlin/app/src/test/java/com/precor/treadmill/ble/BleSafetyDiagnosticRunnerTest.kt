@@ -97,7 +97,7 @@ class BleSafetyDiagnosticRunnerTest {
         }
 
         fun emitCurrentState() {
-            val flags = (if (treadOk) TreddyBleProtocol.FLAG_TREAD_OK else 0) or
+            val flags = (if (treadOk) TreddyBleProtocol.FLAG_TREAD_OK or TreddyBleProtocol.FLAG_CONSOLE_FRESH else 0) or
                 (if (mode == TreddyBleProtocol.MODE_EMULATE) TreddyBleProtocol.FLAG_RELAY else 0) or
                 (if (fault) TreddyBleProtocol.FLAG_FAULT else 0) or
                 (if (running) TreddyBleProtocol.FLAG_RUNNING else 0) or

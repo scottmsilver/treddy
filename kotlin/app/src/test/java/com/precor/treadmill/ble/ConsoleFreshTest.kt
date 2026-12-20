@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import com.precor.treadmill.data.remote.models.ConnectionMessage
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -81,5 +83,34 @@ class ConsoleFreshTest {
     @Test
     fun consoleFreshWithoutTreadOk_isNotConnected() {
         assertFalse(connectedFor(TreddyBleProtocol.FLAG_CONSOLE_FRESH))
+    }
+
+    private fun emit(board: Board, flags: Int, seq: Int) =
+        board.frames.tryEmit(GattNotification(TreddyBleProtocol.CHAR_ID_STATE_NOTIFY, TreddyBleProtocol.encodeStateNotify(frame(flags, seq))))
+
+    private fun connectionEdges(first: Int, second: Int): List<Boolean> = runBlocking {
+        val board = Board()
+        val engine = BleTreadmillEngine(board, LocalTreadmillStore(tmpDir.newFolder()), scope = scope, heartbeatIntervalMs = 60_000L)
+        val edges = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { engine.messages.collect { if (it is ConnectionMessage) edges.add(it.connected) } }
+        withTimeout(5_000) { board.frames.subscriptionCount.first { it > 0 } }
+        emit(board, first, 1)
+        withTimeout(5_000) { while (edges.isEmpty()) delay(5) }
+        emit(board, second, 2)
+        withTimeout(5_000) { while (edges.size < 2) delay(5) }
+        job.cancel()
+        edges.toList()
+    }
+
+    @Test
+    fun consoleGoingQuiet_emitsDisconnectedEdge() {
+        val both = TreddyBleProtocol.FLAG_TREAD_OK or TreddyBleProtocol.FLAG_CONSOLE_FRESH
+        assertEquals(listOf(true, false), connectionEdges(both, TreddyBleProtocol.FLAG_TREAD_OK))
+    }
+
+    @Test
+    fun consoleReturning_emitsConnectedEdge() {
+        val both = TreddyBleProtocol.FLAG_TREAD_OK or TreddyBleProtocol.FLAG_CONSOLE_FRESH
+        assertEquals(listOf(false, true), connectionEdges(TreddyBleProtocol.FLAG_TREAD_OK, both))
     }
 }

@@ -75,6 +75,97 @@ struct Owner {
     generation: i64,
 }
 
+/// A program ends and a new one starts in the SAME lock hold (see the
+/// `program_exit_race` verb). `treddy` restarts through the Treddy GATT path
+/// (`apply_program_entry_treddy`, AppDeadman on conn 1); otherwise through the
+/// HTTP path (NoDeadline).
+#[cfg(any(feature = "net", feature = "ble"))]
+fn program_exit_race(ctx: &'static FirmwareContext, args: &str, treddy: bool) {
+    let verb = if treddy { "ble_program_exit_race" } else { "program_exit_race" };
+    if args != "stop" && args != "finish" {
+        qt!("QTERR program_exit_race_args");
+        return;
+    }
+    let now = ctx.clock.now();
+    let mut p = lock(&ctx.program);
+    let mut g = lock(&ctx.guarded);
+
+    let exit_plan = if args == "stop" {
+        p.stop()
+    } else {
+        // Tests load a one-interval program. Advancing beyond its
+        // duration exercises ProgramState's natural finish path
+        // without waiting ten guest seconds.
+        let finish_at = safety_core::units::Micros::new(
+            now.get()
+                .saturating_add((p.total_duration().saturating_add(1)) * 1_000_000),
+        );
+        p.tick(finish_at)
+    };
+    if exit_plan.is_empty() || p.running() {
+        qt!("QTERR program_exit_race_not_running");
+        return;
+    }
+
+    let exit_ok =
+        crate::tasks::interval_executor::apply_plan(&mut g, exit_plan, true, now).is_ok();
+    if args == "stop" {
+        // Match POST /api/program/stop's unconditional belt half.
+        let _ = crate::control::stop_belt(&mut g, now);
+    }
+
+    let before = g.controller.mode();
+    let prepared = p.prepare_start(now, 0, 0);
+    let entry = if treddy {
+        // The Treddy path a BLE Start takes: AppDeadman bound to conn 1.
+        crate::tasks::interval_executor::apply_program_entry_treddy(
+            &mut g,
+            1,
+            prepared.plan(),
+            now,
+            crate::control::LeaseKind::AppDeadman,
+        )
+    } else {
+        crate::tasks::interval_executor::apply_program_entry(
+            &mut g,
+            prepared.plan(),
+            now,
+            crate::control::LeaseKind::NoDeadline,
+        )
+    };
+    let start_ok = match entry {
+        Ok(_) => {
+            g.executor_inhibited = false;
+            g.executor_inhibited_at = None;
+            p.commit_start(prepared);
+            if treddy {
+                p.set_lease_kind(crate::control::LeaseKind::AppDeadman);
+            }
+            true
+        }
+        Err(_) => {
+            g.executor_inhibited = true;
+            false
+        }
+    };
+    let owner = crate::control::program_owner_debug(&g);
+    qt!(
+        "QTOK {} kind={} exit_ok={} before={} after={} \
+start_ok={} running={} paused={} current={} active={} owns={}",
+        verb,
+        args,
+        exit_ok as u32,
+        before.as_str(),
+        g.controller.mode().as_str(),
+        start_ok as u32,
+        p.running() as u32,
+        p.paused() as u32,
+        owner.current as u32,
+        owner.active as u32,
+        owner.owns as u32
+    );
+}
+
 fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner) {
     let Some(rest) = line.strip_prefix("QT ") else {
         qt!("QTERR bad_frame");
@@ -111,74 +202,11 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
         // sweep H4) the release holds the belt at zero in EMULATING instead of
         // starting a normal exit, so the Start takes the held belt directly.
         #[cfg(feature = "net")]
-        "program_exit_race" => {
-            if args != "stop" && args != "finish" {
-                qt!("QTERR program_exit_race_args");
-                return;
-            }
-            let now = ctx.clock.now();
-            let mut p = lock(&ctx.program);
-            let mut g = lock(&ctx.guarded);
+        "program_exit_race" => program_exit_race(ctx, args, false),
 
-            let exit_plan = if args == "stop" {
-                p.stop()
-            } else {
-                // Tests load a one-interval program. Advancing beyond its
-                // duration exercises ProgramState's natural finish path
-                // without waiting ten guest seconds.
-                let finish_at = safety_core::units::Micros::new(
-                    now.get()
-                        .saturating_add((p.total_duration().saturating_add(1)) * 1_000_000),
-                );
-                p.tick(finish_at)
-            };
-            if exit_plan.is_empty() || p.running() {
-                qt!("QTERR program_exit_race_not_running");
-                return;
-            }
-
-            let exit_ok =
-                crate::tasks::interval_executor::apply_plan(&mut g, exit_plan, true, now).is_ok();
-            if args == "stop" {
-                // Match POST /api/program/stop's unconditional belt half.
-                let _ = crate::control::stop_belt(&mut g, now);
-            }
-
-            let before = g.controller.mode();
-            let prepared = p.prepare_start(now, 0, 0);
-            let start_ok = match crate::tasks::interval_executor::apply_program_entry(
-                &mut g,
-                prepared.plan(),
-                now,
-                crate::control::LeaseKind::NoDeadline,
-            ) {
-                Ok(_) => {
-                    g.executor_inhibited = false;
-                    g.executor_inhibited_at = None;
-                    p.commit_start(prepared);
-                    true
-                }
-                Err(_) => {
-                    g.executor_inhibited = true;
-                    false
-                }
-            };
-            let owner = crate::control::program_owner_debug(&g);
-            qt!(
-                "QTOK program_exit_race kind={} exit_ok={} before={} after={} \
-start_ok={} running={} paused={} current={} active={} owns={}",
-                args,
-                exit_ok as u32,
-                before.as_str(),
-                g.controller.mode().as_str(),
-                start_ok as u32,
-                p.running() as u32,
-                p.paused() as u32,
-                owner.current as u32,
-                owner.active as u32,
-                owner.owns as u32
-            );
-        }
+        // Same race through the Treddy path, so it survives a BLE-only image.
+        #[cfg(feature = "ble")]
+        "ble_program_exit_race" => program_exit_race(ctx, args, true),
 
         // Freeze the 1 s executor before setting its sticky interlock. Taking
         // program→guarded here drains any in-flight tick before QTOK, making

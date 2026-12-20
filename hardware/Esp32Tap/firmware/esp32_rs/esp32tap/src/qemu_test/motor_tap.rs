@@ -25,7 +25,7 @@ use safety_core::FixedStr;
 use std::sync::Mutex;
 
 /// Max command line length.
-pub const CMD_MAX: usize = 96;
+pub const CMD_MAX: usize = 256;
 /// Queue capacity.
 pub const QUEUE_SLOTS: usize = 8;
 

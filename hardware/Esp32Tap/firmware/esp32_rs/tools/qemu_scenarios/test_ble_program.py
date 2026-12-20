@@ -29,6 +29,9 @@ from conftest import *  # noqa: F401,F403,E402
 import synth  # noqa: E402
 from blec import (  # noqa: E402
     ATT_ERR_BAD_FORMAT,
+    ATT_ERR_INHIBITED,
+    ATT_ERR_NOT_OWNER,
+    ATT_ERR_REFUSED,
     ATT_ERR_CONSOLE_HAS_BELT,
     ATT_ERR_NO_PAUSED_PROG,
     CHAR_CMD_CONTROL,
@@ -212,7 +215,7 @@ def test_failed_start_is_rolled_back_and_does_not_strand_the_executor_lease(qemu
     s.cmd_ok("QT tread 0")
 
     status = stage_program(s, CONN, PROGRAM_NAME, PROGRAM)
-    assert status != 0, "a Start with the tread poles open was accepted"
+    assert status == ATT_ERR_REFUSED, f"a Start with the tread poles open: {status:#x}"
     loaded = prog(s)
     assert loaded["program"]["name"] == PROGRAM_NAME.decode(), loaded
     assert loaded["running"] is False and loaded["paused"] is False, loaded
@@ -241,7 +244,7 @@ def test_start_ownership_conflict_cleans_attempted_executor_identity(qemu):
     assert not (st(s)["flags"] & FLAG_RUNNING)
 
     beat(s)
-    assert interval_op(s, CONN, INTERVAL_OP_START_LOADED) != 0, "Start stole a held manual lease"
+    assert interval_op(s, CONN, INTERVAL_OP_START_LOADED) == ATT_ERR_NOT_OWNER
     owner = s.cmd_ok("QT program_owner")
     assert "generation=1" in owner, owner
     assert "current=0" in owner and "active=0" in owner and "owns=0" in owner, owner
@@ -340,7 +343,7 @@ def test_rejected_pause_does_not_publish_paused_while_motion_remains_nonzero(qem
     held = s.state()
     assert held["speed"] == 10 and held["mode"] == "EMULATING", held
 
-    assert stop_op(s, CONN, OP_PAUSE) != 0
+    assert stop_op(s, CONN, OP_PAUSE) == ATT_ERR_INHIBITED
     f = st(s)
     assert f["flags"] & FLAG_RUNNING and not (f["flags"] & FLAG_PAUSED), f
     belt = s.state()
@@ -364,7 +367,7 @@ def test_failed_resume_stays_paused_and_does_not_strand_the_executor_lease(qemu)
     s.set_pacer_payload(synth.console_cycle_bytes(20, 0))
     s.wait_audit("emergency:console_takeover", timeout=20)
     s.cmd_ok("QT k1 closed")
-    assert stop_op(s, CONN, OP_RESUME) != 0
+    assert stop_op(s, CONN, OP_RESUME) == ATT_ERR_REFUSED
     after = st(s)
     assert after["flags"] & FLAG_RUNNING and after["flags"] & FLAG_PAUSED, after
     assert after["total_elapsed_s"] == held, (held, after)
@@ -393,7 +396,12 @@ def test_failed_resume_stays_paused_and_does_not_strand_the_executor_lease(qemu)
     assert "owns=0" in s.cmd_ok("QT program_owner")
 
     assert stop_op(s, CONN, OP_RESET_FAULT) == 0
-    assert stop_op(s, CONN, OP_STOP) == 0
+    # ResetFault clears the latch only. The console's claim on the belt (the
+    # sticky executor inhibit) outlives it, so a speed is STILL refused until
+    # an explicit Resume takes the belt back (no Stop needed).
+    assert set_speed(s, CONN, 20) == ATT_ERR_CONSOLE_HAS_BELT
+    assert stop_op(s, CONN, OP_RESUME) == 0
+    assert not (st(s)["flags"] & FLAG_PAUSED)
     assert set_speed(s, CONN, 20) == 0
     wire_wait(s, WIRE[2.0], timeout=45)
     s.stop_pacer()
@@ -473,13 +481,15 @@ def test_skip_and_prev_while_paused_only_reposition_and_keep_the_belt_at_zero(qe
 
 
 def test_pause_of_a_treddy_manual_run_holds_zero_while_the_app_is_connected(qemu):
-    """Sweep H1: the app's Stop button is a Pause.
+    """Sweep H1, after WP-A: the app's Stop button sends `/api/program/pause`.
 
-    A speed with nothing running is a 60-Min Manual PROGRAM (the Pi's
-    `ensure_manual`), so the app's Stop pauses it. The connected peer's
-    heartbeats renew the run's deadman every second; that must keep the PAUSED
-    run paused, never bring the belt back.
+    An app speed with nothing running is a 60-Min Manual PROGRAM now (the Pi's
+    `ensure_manual`), so the app's Stop pauses it. The connected /ws client
+    renews the run's deadman every second; that must keep the PAUSED run
+    paused, never bring the belt back.
     """
+    # BLE: the app's Stop is a CMD_STOP_PAUSE Pause; the peer's Treddy
+    # heartbeats stand in for the /ws client that renewed the deadman.
     s = boot(qemu)
     assert set_speed(s, CONN, 30) == 0
     wire_wait(s, b"[hmph:12C]", timeout=60)
@@ -561,26 +571,26 @@ def test_stop_ends_the_program_zeroes_the_belt_and_returns_the_lease(qemu):
     s.stop_pacer()
 
 
-def _end_then_start(qemu, how: str):
-    """A program ends and a new one starts with no gap between.
+def _end_then_start_in_one_hold(qemu, kind):
+    """A program ends and a new one starts with no scheduler gap between.
 
     Since the hand-back hold (safety sweep H4) ending a program holds the belt
     at zero in EMULATING rather than starting a normal exit, so there is no
     exit in flight to wait for and nothing to race: the Start takes the held
     belt directly, without a relay transfer, under a fresh executor lease.
     """
+    # BLE: `QT ble_program_exit_race` does the end and the restart in ONE
+    # program->guarded hold, the restart through the Treddy entry path.
     s = boot(qemu)
     start_program(s, ONE_INTERVAL, ONE_INTERVAL_NAME)
     wire_wait(s, WIRE[1.0], timeout=60)
 
     n0 = len(s.audit_events())
-    if how == "finish":
-        # Let it run out on the guest clock, then start at once.
-        wait_frame(s, lambda f: not (f["flags"] & FLAG_RUNNING), "natural completion")
-        assert interval_op(s, CONN, INTERVAL_OP_START_LOADED) == 0
-    else:
-        assert stop_op(s, CONN, OP_STOP) == 0
-        assert interval_op(s, CONN, INTERVAL_OP_START_LOADED) == 0
+    race = s.cmd_ok(f"QT ble_program_exit_race {kind}")
+    assert "exit_ok=1" in race and "before=EMULATING" in race, race
+    assert "after=EMULATING" in race, race
+    assert "start_ok=1" in race and "running=1" in race and "paused=0" in race, race
+    assert "owns=1" in race, race
     s.wait_audit("hold_zero:owner_disconnect", since=n0, timeout=15)
     s.assert_no_audit(
         lambda text: text.startswith("emergency:") or text.startswith("relay_cmd"),
@@ -589,18 +599,17 @@ def _end_then_start(qemu, how: str):
     )
     f = st(s)
     assert f["flags"] & FLAG_RUNNING and not (f["flags"] & FLAG_PAUSED), f
-    assert "owns=1" in s.cmd_ok("QT program_owner")
     tx0 = len(s.tx_bytes())
     wire_wait(s, WIRE[1.0], timeout=60, offset=tx0)
     s.stop_pacer()
 
 
 def test_stop_then_immediate_start_takes_the_held_belt(qemu):
-    _end_then_start(qemu, "stop")
+    _end_then_start_in_one_hold(qemu, "stop")
 
 
 def test_natural_completion_then_immediate_start_takes_the_held_belt(qemu):
-    _end_then_start(qemu, "finish")
+    _end_then_start_in_one_hold(qemu, "finish")
 
 
 def test_zero_then_motion_start_may_continue_through_legitimate_entry_phase(qemu):
@@ -697,9 +706,11 @@ def test_repeated_manual_commands_do_not_cycle_the_relay(qemu):
 
     `SafetyController::connect` emergency-stops when a NEW generation arrives
     for a connection that already owns the lease (`owner_superseded`). The old
-    handler minted one per request, so the SECOND speed command dropped the
-    relay and re-entered emulate, mid-stride, on a moving treadmill.
+    handler minted one per request, so the SECOND `POST /api/speed` dropped the
+    relay and re-entered emulate — mid-stride, on a moving treadmill. Only one
+    scenario covered the endpoint and it issued one request.
     """
+    # BLE: each "POST /api/speed" is a CMD_CONTROL SetSpeed from the same peer.
     s = boot(qemu)
 
     entry_from = len(s.audit_events())
@@ -767,26 +778,25 @@ def test_extend_changes_the_running_interval(qemu):
 
 def test_program_storage_is_bounded_and_refusal_is_clean(qemu):
     """The C++ tier died of unbounded client-supplied storage. Prove it cannot
-    happen here, and that a refusal leaves the loaded program untouched."""
+    happen here — and that a refusal leaves the loaded program untouched."""
     import struct
 
     s = boot(qemu)
     assert stage_program(s, CONN, PROGRAM_NAME, PROGRAM, PROG_COMMIT_LOAD_ONLY) == 0
     good = prog(s)["program"]
 
-    def begin(total: int, name: bytes, declared_len: int | None = None) -> int:
-        n = len(name) if declared_len is None else declared_len
-        payload = struct.pack("<BBBBIHHB", 1, OP_PROG_BEGIN, total, 0, 0, 165, 10, n) + name
+    def begin(total: int, name: bytes) -> int:
+        payload = struct.pack("<BBBBIHHB", 1, OP_PROG_BEGIN, total, 0, 0, 165, 10, len(name)) + name
         return gatt_write(s, CONN, CHAR_CMD_CONTROL, payload)
 
     # (1) Too many intervals: refused at Begin, not truncated.
     assert begin(30, b"huge") == ATT_ERR_BAD_FORMAT
 
-    # (2) A name longer than the wire allows (MAX_PROG_NAME_LEN = 64): refused
-    # at ADMISSION, before a byte is staged. The QEMU shim's 96-byte command
-    # line cannot carry a 65-byte name, so the length is DECLARED in the
-    # envelope; the parser must refuse it on the header alone.
-    assert begin(1, b"x" * 4, declared_len=65) == ATT_ERR_BAD_FORMAT
+    # (2) A name longer than the wire allows (MAX_PROG_NAME_LEN = 64) is
+    # refused at ADMISSION, before a byte is staged, while the longest legal
+    # one is accepted: the bound is exactly 64, not "something small".
+    assert begin(1, b"x" * 65) == ATT_ERR_BAD_FORMAT
+    assert begin(1, b"y" * 64) == 0
 
     # (3) Malformed: a Commit with nothing (valid) staged, and a Begin whose
     # CRC does not match what is chunked in.
@@ -823,7 +833,7 @@ def test_stale_console_start_rolls_back_until_a_fresh_explicit_start(qemu):
     s.wait_log(r"heartbeat uptime=", timeout=30, since_line=n_lines)
 
     idx0 = s.audit_events()[-1][0] if s.audit_events() else 0
-    assert stage_program(s, CONN, PROGRAM_NAME, PROGRAM) != 0
+    assert stage_program(s, CONN, PROGRAM_NAME, PROGRAM) == ATT_ERR_REFUSED
     f = st(s)
     assert not (f["flags"] & FLAG_RUNNING) and not (f["flags"] & FLAG_PAUSED), f
 
@@ -854,15 +864,18 @@ def test_stale_console_start_rolls_back_until_a_fresh_explicit_start(qemu):
     s.stop_pacer()
 
 
-def test_pause_resume_are_idempotent_and_pause_syncs_after_safety_takeover(qemu):
-    """CMD_STOP_PAUSE contract:
-    - Pause pauses and stays paused on repeat (never resumes).
-    - Resume resumes; a second Resume on a running program is refused with
-      ATT_ERR_NO_PAUSED_PROG and never pauses (BLE Resume is not a toggle).
-    - An unknown op is BAD_FORMAT (never silently toggles).
-    - After a real console takeover zeroes controller motion, Pause succeeds
-      (paused) instead of being refused, even before the 1 Hz tick.
+def test_pause_query_action_is_idempotent_and_syncs_after_safety_takeover(qemu):
+    """POST /api/program/pause?action=pause|resume contract:
+    - `?action=pause` pauses and stays paused on repeat (never resumes).
+    - `?action=resume` resumes and stays running on repeat (never pauses).
+    - `?action=bogus` returns 400 (never silently toggles).
+    - After a real console takeover zeroes controller motion, `?action=pause`
+      returns 200 (`paused: true`) instead of 409 even before the 1 Hz tick.
     """
+    # BLE: `?action=pause|resume` are the distinct CMD_STOP_PAUSE ops Pause and
+    # Resume. Resume is not a toggle: a second Resume on a running program is
+    # refused with ATT_ERR_NO_PAUSED_PROG (never pauses), and an unknown op is
+    # ATT_ERR_BAD_FORMAT (the 400). A takeover-synced Pause is accepted (200).
     s = boot(qemu)
     start_program(s)
     f = st(s)

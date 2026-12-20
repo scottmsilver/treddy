@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -66,35 +67,43 @@ class AndroidLocalTests(unittest.TestCase):
         runner.stop_owned(child, timeout=1)
         self.assertIsNotNone(child.returncode)
 
-    def test_mock_server_reserves_socket_and_cleans_child(self):
-        created = []
+    def test_runner_has_no_mock_server_or_server_url(self):
+        for gone in ("MockServer", "mock_server", "wait_for_health"):
+            self.assertFalse(hasattr(runner, gone), gone)
+        self.assertNotIn(b"server_url", runner.preferences_bytes())
 
-        class FakeChild:
-            returncode = None
-            def poll(self): return None
-            def terminate(self): self.returncode = 0
-            def wait(self, timeout=None): return 0
+    def test_app_apk_without_the_fake_board_is_refused_before_install(self):
+        with tempfile.TemporaryDirectory() as directory:
+            real = Path(directory) / "app-debug.apk"
+            with zipfile.ZipFile(real, "w") as apk:
+                apk.writestr("classes.dex", b"dex")
+            with mock.patch.object(runner, "adb") as adb:
+                with self.assertRaisesRegex(RuntimeError, "fake board"):
+                    runner.install_and_prepare("adb", 5582, real, None, 1)
+            adb.assert_not_called()
 
-        def fake_popen(argv, **kwargs):
-            created.append((argv, kwargs))
-            return FakeChild()
+    def test_a_file_that_is_not_an_apk_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            junk = Path(directory) / "app.apk"
+            junk.write_bytes(b"not a zip")
+            with mock.patch.object(runner, "adb") as adb:
+                with self.assertRaisesRegex(RuntimeError, "fake board"):
+                    runner.install_and_prepare("adb", 5582, junk, None, 1)
+            adb.assert_not_called()
 
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(runner.subprocess, "Popen", fake_popen), \
-                mock.patch.object(runner, "wait_for_health"):
-            with runner.mock_server(Path(directory), timeout=1) as server:
-                self.assertEqual(server.host, "127.0.0.1")
-            self.assertTrue(server.database.is_absolute())
-            self.assertTrue(created[0][1]["pass_fds"])
-            self.assertIn("--fd", created[0][0])
-            self.assertNotEqual(Path(created[0][1]["cwd"]).parent, Path(directory))
-            self.assertEqual(created[0][1]["stderr"], subprocess.STDOUT)
-            self.assertEqual(created[0][1]["env"]["TREADMILL_MOCK"], "1")
-            self.assertEqual(created[0][1]["env"]["GEMINI_API_KEY"], "local-test-disabled")
+    def test_fake_board_apk_installs_then_sets_preferences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app, test = fake_board_apk(Path(directory)), Path(directory) / "test.apk"
+            test.touch()
+            with mock.patch.object(runner, "adb") as adb, mock.patch.object(runner, "set_preferences") as prefs:
+                runner.install_and_prepare("adb", 5582, app, test, 1)
+        installs = [call.args[2:] for call in adb.call_args_list if call.args[2] == "install"]
+        self.assertEqual(installs, [("install", "-r", str(app)), ("install", "-r", str(test))])
+        self.assertEqual(prefs.call_args.args[2], runner.preferences_bytes())
 
     def test_preferences_are_independently_decodable(self):
-        encoded = runner.preferences_bytes("http://10.0.2.2:4567")
+        encoded = runner.preferences_bytes()
         self.assertEqual(decode_preferences(encoded), {
-            "server_url": "http://10.0.2.2:4567",
             "voice_input_enabled": False,
             "microphone_permission_requested": True,
         })
@@ -177,17 +186,8 @@ class AndroidLocalTests(unittest.TestCase):
                 mock.patch.object(runner.time, "sleep", side_effect=warm_sleep):
             runner.execute_start(config, 1)
 
-    def test_successful_test_still_force_stops_and_reaps_mock_server(self):
-        server = mock.Mock()
-        server.url = "http://10.0.2.2:1234"
-        server.child = mock.Mock()
+    def test_successful_test_still_force_stops(self):
         result = mock.Mock(stdout=b"OK (2 tests)\nINSTRUMENTATION_CODE: -1\n")
-        @contextlib.contextmanager
-        def owned_server(*_args):
-            try:
-                yield server
-            finally:
-                runner.stop_owned(server.child)
         with tempfile.TemporaryDirectory() as directory:
             app, test = Path(directory) / "app.apk", Path(directory) / "test.apk"
             app.touch()
@@ -195,25 +195,15 @@ class AndroidLocalTests(unittest.TestCase):
             with mock.patch.object(runner, "file_lock", return_value=contextlib.nullcontext()), \
                     mock.patch.object(runner, "require_lifecycle_owner"), \
                     mock.patch.object(runner, "verify_device"), \
-                    mock.patch.object(runner, "mock_server", side_effect=owned_server), \
-                    mock.patch.object(runner, "install_and_prepare"), \
-                    mock.patch.object(runner, "adb", return_value=result) as adb, \
-                    mock.patch.object(runner, "stop_owned") as stop:
+                    mock.patch.object(runner, "install_and_prepare") as install, \
+                    mock.patch.object(runner, "adb", return_value=result) as adb:
                 count = runner.execute_test(runner.Config(Path("/sdk"), Path("/vgl"), 5582), app, test, None, 1)
         self.assertEqual(count, 2)
-        self.assertTrue(stop.called)
-        self.assertTrue(any(call.args[2:5] == ("shell", "am", "force-stop") for call in adb.call_args_list))
+        self.assertEqual(install.call_args.args[2:4], (app, test))
+        self.assertEqual(adb.call_args_list[-1].args[2:5], ("shell", "am", "force-stop"))
 
-    def test_test_timeout_force_stops_before_owned_server_context_reaps(self):
+    def test_test_timeout_still_force_stops(self):
         events = []
-        server = mock.Mock(url="http://10.0.2.2:1234")
-        server.child = mock.Mock()
-        @contextlib.contextmanager
-        def owned_server(*_args):
-            try:
-                yield server
-            finally:
-                events.append("reap-server")
         def fake_adb(_adb, _port, *args, **_kwargs):
             if args[:3] == ("shell", "am", "force-stop"):
                 events.append("force-stop")
@@ -225,24 +215,14 @@ class AndroidLocalTests(unittest.TestCase):
             with mock.patch.object(runner, "file_lock", return_value=contextlib.nullcontext()), \
                     mock.patch.object(runner, "require_lifecycle_owner"), \
                     mock.patch.object(runner, "verify_device"), \
-                    mock.patch.object(runner, "mock_server", side_effect=owned_server), \
                     mock.patch.object(runner, "install_and_prepare"), \
                     mock.patch.object(runner, "adb", side_effect=fake_adb):
                 with self.assertRaisesRegex(TimeoutError, "instrumentation"):
                     runner.execute_test(runner.Config(Path("/sdk"), Path("/vgl"), 5582), app, test, None, 1)
-        self.assertEqual(events, ["force-stop", "reap-server"])
+        self.assertEqual(events, ["force-stop"])
 
-    def test_view_device_timeout_force_stops_before_owned_server_context_reaps(self):
+    def test_view_device_timeout_still_force_stops(self):
         events = []
-        server = mock.Mock(url="http://10.0.2.2:1234")
-        server.child.poll.return_value = None
-        server.log.name = "/tmp/uvicorn.log"
-        @contextlib.contextmanager
-        def owned_server(*_args):
-            try:
-                yield server
-            finally:
-                events.append("reap-server")
         def fake_adb(_adb, _port, *args, **_kwargs):
             if args[:3] == ("shell", "am", "force-stop"):
                 events.append("force-stop")
@@ -255,12 +235,12 @@ class AndroidLocalTests(unittest.TestCase):
             with mock.patch.object(runner, "file_lock", return_value=contextlib.nullcontext()), \
                     mock.patch.object(runner, "require_lifecycle_owner"), \
                     mock.patch.object(runner, "verify_device"), \
-                    mock.patch.object(runner, "mock_server", side_effect=owned_server), \
-                    mock.patch.object(runner, "install_and_prepare"), \
+                    mock.patch.object(runner, "install_and_prepare") as install, \
                     mock.patch.object(runner, "adb", side_effect=fake_adb):
                 with self.assertRaisesRegex(TimeoutError, "device died"):
                     runner.execute_view(runner.Config(Path("/sdk"), Path("/vgl"), 5582), app, 1)
-        self.assertEqual(events, ["force-stop", "reap-server"])
+        self.assertEqual(install.call_args.args[2:4], (app, None))
+        self.assertEqual(events, ["force-stop"])
 
     def test_avd_protocol_trailer_is_not_part_of_the_avd_name(self):
         self.assertEqual(runner.avd_name_from_output(b"treddy_local_test\nOK\r\n"), "treddy_local_test")
@@ -333,6 +313,14 @@ class AndroidLocalTests(unittest.TestCase):
         with mock.patch.object(runner, "adb", side_effect=responses):
             with self.assertRaisesRegex(RuntimeError, "display profile"):
                 runner.apply_display_profile("adb", runner.Config(Path("/sdk"), Path("/vgl"), 5582, "fast"), 1)
+
+
+def fake_board_apk(directory):
+    apk_path = directory / "app-uiTest.apk"
+    with zipfile.ZipFile(apk_path, "w") as apk:
+        apk.writestr("classes.dex", b"dex")
+        apk.writestr(runner.FAKE_BOARD_MARKER, b"fake board")
+    return apk_path
 
 
 def read_varint(data, index):

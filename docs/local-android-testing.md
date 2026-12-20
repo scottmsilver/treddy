@@ -7,7 +7,7 @@ it is not a physical-tablet deployment tool.
 ## One-time setup (Linux x86_64 / NVIDIA)
 
 Requirements: working `/dev/kvm`, Android SDK emulator and API 35 Google APIs
-x86_64 image, Python with the project's server dependencies, and a usable X
+x86_64 image, Python 3, and a usable X
 display (the NVIDIA EGL route works through this machine's VNC display).
 No cloud subscription or system driver changes are required.
 
@@ -63,10 +63,9 @@ python3 scripts/android_local.py test \
 ```
 
 `test` uses that checkout's unminified `uiTest` and Android-test APKs, installs
-them on the exact emulator serial, configures a private mock backend, and checks
-the instrumentation result rather than trusting adb's exit status alone. Use
-`--app-apk` and `--test-apk` for explicitly selected artifacts. Normal production
-build settings are unchanged.
+them on the exact emulator serial, and checks the instrumentation result rather
+than trusting adb's exit status alone. Use `--app-apk` and `--test-apk` for
+explicitly selected artifacts. Normal production build settings are unchanged.
 
 For interactive UI inspection:
 
@@ -74,10 +73,10 @@ For interactive UI inspection:
 python3 scripts/android_local.py view
 ```
 
-Keep `view` running while taking screenshots or exercising the mock UI. It owns
-the emulator job lock and mock server until Ctrl-C. Store evidence under `/tmp`
+Keep `view` running while taking screenshots or exercising the UI against the
+fake board. It owns the emulator job lock until Ctrl-C. Store evidence under `/tmp`
 or another directory outside git, and upload relevant images directly to GitHub
-issues. Never use the Setup screen to discover or connect to a real treadmill.
+issues.
 
 ## Profiles and ownership
 
@@ -103,13 +102,31 @@ tests concurrently; they must use this runner for emulator jobs. Arbitrary raw
 adb commands can bypass cooperative locks, so do not issue them from another
 agent while a job owns the device. Do not restart adb or kill other emulators.
 
-Each job creates its own mock server with `TREADMILL_MOCK=1`, a reserved loopback
-socket and disposable working directory/database. The app gets only the emulator
-host alias URL, with voice disabled. The runner bypasses Setup discovery, verifies
-preference readback, and force-stops the app before removing its mock server.
-An invalid placeholder overrides Gemini credentials so neither inherited keys
-nor home-directory fallback keys are used. Cloud/voice features are not supported
-by this mock-only workflow.
+## The fake board
+
+The emulator has no treadmill, and must never reach the real one: the Pi BLE
+bridge drives the real belt. So the `uiTest` build talks to a fake board instead
+(`kotlin/app/src/uiTest/.../ble/FakeBoardGattPort.kt`). It speaks the board's
+TRDY-GATT protocol with the app's own encoders, runs programs on its own clock,
+reports the belt at the commanded speed, and safety-pauses when keep-alives stop
+for 4 s, as the board does. Its Koin module (`src/uiTest/.../di/GattPortModule.kt`)
+puts it in place of both the direct BLE port and the bridge port, whatever
+transport mode is saved. The real ports and the bridge's WebSocket client are
+bound only in `src/realBoard`, which is compiled into debug and release but not
+uiTest, so a uiTest build cannot construct them.
+
+Two checks hold that line:
+
+- `./gradlew :app:verifyFakeBoardRelease` (and `...Debug`) fail the build if any
+  compiled class names `FakeBoard`; `verifyFakeBoardUiTest` fails if the fake is
+  missing from uiTest. `assemble<Variant>` and `check` depend on them.
+- The runner refuses to install an app APK that lacks the uiTest-only asset
+  `assets/fake_board.txt`, so `--app-apk` cannot point it at a debug or release
+  build.
+
+The runner writes only two preferences (voice off, microphone already asked),
+verifies their readback, and force-stops the app when the job ends. There is no
+backend process. Cloud/voice features are not supported by this workflow.
 This is a controlled testing workflow, not an OS-level network sandbox.
 
 ## Recovery and verification
@@ -150,5 +167,5 @@ The full profile subsequently booted in 25.811s and passed both layout tests in
 7.687s. A job submitted during startup correctly waited for configuration to
 finish (35.00s total, including the startup wait). A deliberately nonexistent
 test class returned runner exit status 2 despite Android reporting completion
-code -1, and its mock backend was cleaned up. That is a runner failure-path
+code -1, and its mock backend (since replaced by the fake board) was cleaned up. That is a runner failure-path
 check, not a failing reproduction of an application bug.

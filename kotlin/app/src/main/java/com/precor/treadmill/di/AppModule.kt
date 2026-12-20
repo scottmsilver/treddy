@@ -1,11 +1,9 @@
 package com.precor.treadmill.di
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
-import com.precor.treadmill.ble.AndroidBleGattPort
 import com.precor.treadmill.ble.BleSafetyDiagnosticRunner
 import com.precor.treadmill.ble.BleTreadmillApi
 import com.precor.treadmill.ble.BleTreadmillEngine
-import com.precor.treadmill.ble.BridgeGattPort
 import com.precor.treadmill.ble.GattPort
 import com.precor.treadmill.ble.SmartGattPort
 import com.precor.treadmill.data.local.LocalTreadmillStore
@@ -140,31 +138,7 @@ val appModule = module {
 
     single { LocalTreadmillStore(androidContext().filesDir, get()) }
 
-    single(named("bleBridgeHttp")) {
-        OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
-            .pingInterval(15, TimeUnit.SECONDS)
-            .build()
-    }
-
-    single { AndroidBleGattPort(androidContext(), bleDiscovery = get(), flightRecorder = get()) }
-
-    single {
-        val prefs: ServerPreferences = get()
-        val cachedHost = java.util.concurrent.atomic.AtomicReference(ServerPreferences.DEFAULT_BLE_BRIDGE_URL)
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            prefs.bleBridgeUrl.collect { cachedHost.set(it) }
-        }
-        BridgeGattPort(
-            client = get(named("bleBridgeHttp")),
-            bridgeHostProvider = { cachedHost.get() },
-            flightRecorder = get(),
-        )
-    }
-
-    single<GattPort> { SmartGattPort(get(), get(), get(), flightRecorder = get()) }
+    // GattPort (and the real BLE and bridge ports behind it) is bound per build type in gattPortModule.
 
     single { BleTreadmillEngine(port = get(), localStore = get(), flightRecorder = get(), json = get()) }
 

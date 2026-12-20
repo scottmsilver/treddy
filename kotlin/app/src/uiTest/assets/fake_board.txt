@@ -1,0 +1,2 @@
+This APK binds the uiTest fake board in place of the real BLE and bridge ports.
+scripts/android_local.py refuses to install an app APK without this file.

@@ -1,5 +1,6 @@
 import java.net.URI
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 
 plugins {
     alias(libs.plugins.android.application)
@@ -140,6 +141,10 @@ android {
         getByName("main") {
             assets.srcDir(generatedSttAssetsDir)
         }
+        // The real BLE and Pi-bridge ports are bound only in builds that may reach a treadmill.
+        // uiTest binds a fake board from src/uiTest instead (see verifyNoFakeBoard below).
+        getByName("debug") { java.srcDir("src/realBoard/java") }
+        getByName("release") { java.srcDir("src/realBoard/java") }
     }
 
     packaging {
@@ -153,6 +158,89 @@ android {
 
 tasks.named("preBuild").configure {
     dependsOn(downloadSttAssets)
+}
+
+/**
+ * Fails the build if the uiTest-only fake board leaks into a build that may reach a real
+ * treadmill, or is missing from the uiTest build (which would mean this scan sees nothing).
+ * Scans every class the project compiles for the variant: a class named FakeBoard*, or any
+ * reference to one, names it in the class file's constant pool.
+ */
+abstract class VerifyFakeBoardTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val allJars: ListProperty<RegularFile>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val allDirectories: ListProperty<Directory>
+
+    @get:Input
+    abstract val expectFakeBoard: Property<Boolean>
+
+    @get:OutputFile
+    abstract val report: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val needle = "FakeBoard".toByteArray()
+        fun ByteArray.mentions(): Boolean {
+            outer@ for (i in 0..size - needle.size) {
+                for (j in needle.indices) if (this[i + j] != needle[j]) continue@outer
+                return true
+            }
+            return false
+        }
+        var scanned = 0
+        val hits = mutableListOf<String>()
+        for (dir in allDirectories.get()) {
+            val root = dir.asFile
+            root.walkTopDown().filter { it.isFile && it.name.endsWith(".class") }.forEach { f ->
+                scanned++
+                if (f.readBytes().mentions()) hits += f.relativeTo(root).path
+            }
+        }
+        for (jar in allJars.get()) {
+            ZipFile(jar.asFile).use { zip ->
+                for (entry in zip.entries()) {
+                    if (entry.isDirectory || !entry.name.endsWith(".class")) continue
+                    scanned++
+                    if (zip.getInputStream(entry).use { it.readBytes() }.mentions()) hits += "${jar.asFile.name}!${entry.name}"
+                }
+            }
+        }
+        if (scanned == 0) throw GradleException("$name: no classes to scan")
+        val expect = expectFakeBoard.get()
+        if (!expect && hits.isNotEmpty()) {
+            throw GradleException("$name: the uiTest fake board must never ship, but these classes name it:\n" + hits.sorted().joinToString("\n"))
+        }
+        if (expect && hits.isEmpty()) {
+            throw GradleException("$name: the uiTest build has no FakeBoard class; the scan or the wiring is broken")
+        }
+        val verdict = if (expect) "present (${hits.size} classes), as it must be" else "absent"
+        report.get().asFile.writeText("scanned=$scanned fakeBoard=$verdict\n")
+        logger.lifecycle("$name: scanned $scanned classes; FakeBoard $verdict")
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val cap = variant.name.replaceFirstChar { it.uppercase() }
+        val verify = tasks.register<VerifyFakeBoardTask>("verifyFakeBoard$cap") {
+            group = "verification"
+            description = "Checks the uiTest fake board is ${if (variant.buildType == "uiTest") "in" else "absent from"} the ${variant.name} classes."
+            expectFakeBoard.set(variant.buildType == "uiTest")
+            report.set(layout.buildDirectory.file("reports/verifyFakeBoard/${variant.name}.txt"))
+        }
+        variant.artifacts.forScope(com.android.build.api.variant.ScopedArtifacts.Scope.PROJECT)
+            .use(verify)
+            .toGet(
+                com.android.build.api.artifact.ScopedArtifact.CLASSES,
+                VerifyFakeBoardTask::allJars,
+                VerifyFakeBoardTask::allDirectories,
+            )
+        tasks.matching { it.name == "assemble$cap" || it.name == "check" }.configureEach { dependsOn(verify) }
+    }
 }
 
 val trainVoiceModelsWithTheta by tasks.registering(Exec::class) {

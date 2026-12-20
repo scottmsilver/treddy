@@ -12,9 +12,8 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import time
-import urllib.request
+import zipfile
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +24,9 @@ TEST_RUNNER = "com.precor.treadmill.test/androidx.test.runner.AndroidJUnitRunner
 CACHE = Path.home() / ".cache" / "treddy-android"
 TIMEOUT = 90.0
 PROFILES = {"fast": ("1280x800", "160"), "full": ("2560x1600", "320")}
+# Only the uiTest build carries this asset, and only the uiTest build binds the fake board in
+# place of the real BLE and Pi-bridge ports. An app APK without it could drive a real belt.
+FAKE_BOARD_MARKER = "assets/fake_board.txt"
 
 
 @dataclass(frozen=True)
@@ -33,21 +35,6 @@ class Config:
     vgl_root: Path
     port: int
     profile: str = "fast"
-
-
-@dataclass
-class MockServer:
-    host: str
-    port: int
-    database: Path
-    child: subprocess.Popen
-    tempdir: tempfile.TemporaryDirectory
-    listener: socket.socket
-    log: object
-
-    @property
-    def url(self):
-        return f"http://10.0.2.2:{self.port}"
 
 
 def config_from_env(port: int, profile: str = "fast") -> Config:
@@ -206,50 +193,6 @@ def require_lifecycle_owner(port: int) -> None:
     raise RuntimeError("no managed start process owns this emulator; refusing external device")
 
 
-def wait_for_health(server: MockServer, timeout: float) -> None:
-    deadline = time.monotonic() + timeout
-    url = f"http://{server.host}:{server.port}/api/status"
-    while time.monotonic() < deadline:
-        if server.child.poll() is not None:
-            raise RuntimeError("mock server exited before health check")
-        try:
-            with urllib.request.urlopen(url, timeout=1) as response:
-                if response.status == 200:
-                    return
-        except OSError:
-            time.sleep(.1)
-    raise TimeoutError("mock server health check timed out")
-
-
-@contextmanager
-def mock_server(root: Path, timeout: float = TIMEOUT):
-    temporary = tempfile.TemporaryDirectory(prefix="treddy-android-")
-    workdir = Path(temporary.name)
-    database = (workdir / "mock.sqlite3").resolve()
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(16)
-    port = listener.getsockname()[1]
-    env = os.environ.copy()
-    env.update({"TREADMILL_MOCK": "1", "TREADMILL_DB": str(database),
-                "GEMINI_API_KEY": "local-test-disabled"})
-    argv = [sys.executable, "-m", "uvicorn", "server:app", "--fd", str(listener.fileno()),
-            "--app-dir", str((root / "python").resolve())]
-    log = (workdir / "uvicorn.log").open("wb")
-    child = subprocess.Popen(argv, cwd=workdir, env=env, pass_fds=(listener.fileno(),),
-                             stdout=log, stderr=subprocess.STDOUT)
-    server = MockServer("127.0.0.1", port, database, child, temporary, listener, log)
-    try:
-        wait_for_health(server, timeout)
-        yield server
-    finally:
-        stop_owned(child)
-        listener.close()
-        log.close()
-        temporary.cleanup()
-
-
 def varint(value: int) -> bytes:
     result = bytearray()
     while value > 127:
@@ -269,9 +212,8 @@ def preference_entry(key: str, value: str | bool) -> bytes:
     return field(10, key_bytes) + field(18, encoded_value)
 
 
-def preferences_bytes(server_url: str) -> bytes:
-    values = (("server_url", server_url), ("voice_input_enabled", False),
-              ("microphone_permission_requested", True))
+def preferences_bytes() -> bytes:
+    values = (("voice_input_enabled", False), ("microphone_permission_requested", True))
     return b"".join(field(10, preference_entry(key, value)) for key, value in values)
 
 
@@ -285,15 +227,28 @@ def set_preferences(adb_executable: str | Path, port: int, payload: bytes, timeo
         raise RuntimeError("DataStore preferences readback did not match bytes written")
 
 
+def require_fake_board(app: Path) -> None:
+    """Refuse an app APK that is not the uiTest build: anything else may reach a real treadmill."""
+    try:
+        with zipfile.ZipFile(app) as apk:
+            if FAKE_BOARD_MARKER in apk.namelist():
+                return
+    except (OSError, zipfile.BadZipFile):
+        pass
+    raise RuntimeError(f"refusing {app}: not a uiTest build with the fake board ({FAKE_BOARD_MARKER} missing)")
+
+
 def install_and_prepare(adb_executable: str | Path, port: int, app: Path, test: Path | None,
-                        server: MockServer, timeout: float) -> None:
+                        timeout: float) -> None:
+    for apk in (app, test):
+        if apk is not None and not apk.is_file():
+            raise FileNotFoundError(f"APK not found: {apk}")
+    require_fake_board(app)
     for apk in (app, test):
         if apk is not None:
-            if not apk.is_file():
-                raise FileNotFoundError(f"APK not found: {apk}")
             adb(adb_executable, port, "install", "-r", str(apk), timeout=timeout)
     adb(adb_executable, port, "shell", "am", "force-stop", PACKAGE, timeout=timeout)
-    set_preferences(adb_executable, port, preferences_bytes(server.url), timeout)
+    set_preferences(adb_executable, port, preferences_bytes(), timeout)
 
 
 def parse_instrumentation(output: str) -> int:
@@ -335,18 +290,17 @@ def execute_test(config: Config, app: Path, test: Path, test_class: str | None, 
     with file_lock(job_lock(), timeout):
         require_lifecycle_owner(config.port)
         verify_device(adb_executable, config.port, timeout)
-        with mock_server(repo_root(), timeout) as server:
-            try:
-                install_and_prepare(adb_executable, config.port, app, test, server, timeout)
-                command = ["shell", "am", "instrument", "-w", "-r"]
-                if test_class:
-                    command += ["-e", "class", test_class]
-                result = adb(adb_executable, config.port, *command, TEST_RUNNER, timeout=timeout)
-                output = result.stdout.decode(errors="replace")
-                print(output, end="" if output.endswith("\n") else "\n")
-                return parse_instrumentation(output)
-            finally:
-                force_stop(adb_executable, config.port, timeout)
+        try:
+            install_and_prepare(adb_executable, config.port, app, test, timeout)
+            command = ["shell", "am", "instrument", "-w", "-r"]
+            if test_class:
+                command += ["-e", "class", test_class]
+            result = adb(adb_executable, config.port, *command, TEST_RUNNER, timeout=timeout)
+            output = result.stdout.decode(errors="replace")
+            print(output, end="" if output.endswith("\n") else "\n")
+            return parse_instrumentation(output)
+        finally:
+            force_stop(adb_executable, config.port, timeout)
 
 
 def execute_view(config: Config, app: Path, timeout: float) -> None:
@@ -354,18 +308,15 @@ def execute_view(config: Config, app: Path, timeout: float) -> None:
     with file_lock(job_lock(), timeout):
         require_lifecycle_owner(config.port)
         verify_device(adb_executable, config.port, timeout)
-        with mock_server(repo_root(), timeout) as server:
-            try:
-                install_and_prepare(adb_executable, config.port, app, None, server, timeout)
-                adb(adb_executable, config.port, "shell", "am", "start", "-n", f"{PACKAGE}/.MainActivity", timeout=timeout)
-                print(f"view ready: {serial(config.port)} mock={server.url} log={server.log.name}")
-                while True:
-                    if server.child.poll() is not None:
-                        raise RuntimeError("owned mock server exited while view was active")
-                    adb(adb_executable, config.port, "get-state", timeout=min(10, timeout))
-                    time.sleep(1)
-            finally:
-                force_stop(adb_executable, config.port, timeout)
+        try:
+            install_and_prepare(adb_executable, config.port, app, None, timeout)
+            adb(adb_executable, config.port, "shell", "am", "start", "-n", f"{PACKAGE}/.MainActivity", timeout=timeout)
+            print(f"view ready: {serial(config.port)} backend=fake board (uiTest build)")
+            while True:
+                adb(adb_executable, config.port, "get-state", timeout=min(10, timeout))
+                time.sleep(1)
+        finally:
+            force_stop(adb_executable, config.port, timeout)
 
 
 def execute_start(config: Config, timeout: float) -> None:

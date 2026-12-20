@@ -89,8 +89,10 @@ TREADMILL_MOCK=1 ./scripts/dev.sh  # mock mode, no Pi needed
 
 **Fast local Android tests:** Follow [the warm-emulator workflow](docs/local-android-testing.md).
 Builds may run in parallel; emulator jobs must use `scripts/android_local.py`
-(`start`, `test`, `view`) for exclusive access to the dedicated test AVD and
-mock-only backend. Do not bypass an active job's lock with raw adb commands.
+(`start`, `test`, `view`) for exclusive access to the dedicated test AVD. It
+installs only the `uiTest` build, whose fake board (`src/uiTest`) replaces both
+the direct BLE and the Pi-bridge ports, so the emulator cannot reach a real belt.
+Do not bypass an active job's lock with raw adb commands.
 This workflow never deploys to the physical tablet or real treadmill.
 
 **Verifying UI changes:** The UI is the Android app (`kotlin/`). Build and install it on the emulator or tablet (see Kotlin/Android notes) and point it at the dev server or the Pi.

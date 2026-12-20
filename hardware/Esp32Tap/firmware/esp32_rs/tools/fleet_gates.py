@@ -167,7 +167,7 @@ for _g in GATES.values():
 
 
 def resolve(spec: str) -> list[str]:
-    """'host,test_ws.py,records' -> ordered, de-duplicated gate names."""
+    """'host,test_ble_program.py,blecp' -> ordered, de-duplicated gate names."""
     names: list[str] = []
     for item in filter(None, (s.strip() for s in spec.split(","))):
         if item in GROUPS:

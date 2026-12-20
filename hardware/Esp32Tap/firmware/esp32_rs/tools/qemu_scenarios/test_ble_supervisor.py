@@ -69,6 +69,7 @@ from blec import (  # noqa: E402
     stage_and_start_program,
     stop_op,
     wait_beating,
+    wait_guest_time_delta,
     wire_wait,
 )
 
@@ -107,6 +108,21 @@ def test_a_wedged_ble_with_the_belt_idle_restarts_the_device(qemu):
     # And it comes back as itself: Proxy, server up.
     s.wait_log(BOOT_DONE, timeout=180, since_line=mark)
     assert s.state()["mode"] == "PROXY"
+
+
+def test_the_absent_httpd_tier_cannot_be_wedged_on_a_ble_only_image(qemu):
+    """The `/ws` push tier (`httpd`) is never started without the network
+    tier. `QT sup_wedge httpd` must be refused, not mark a task that does not
+    exist as stale and restart an idle device for it (Task 7 review #9)."""
+    s = boot(qemu, armed=False)
+    assert boots(s) == 1
+    mark = s.line_count()
+    s.cmd("QT sup_wedge httpd")
+    line = s.wait_log(r"QT(?:OK|ERR) sup_wedge", timeout=30, since_line=mark)
+    assert line.startswith("QTERR sup_wedge tier_absent"), line
+    wait_guest_time_delta(s, NO_RESTART_WINDOW_S * 1_000_000, timeout=180)
+    assert log_line_since(s, r"supervisor: .*restarting", mark) is None
+    assert boots(s) == 1
 
 
 def test_a_wedged_ble_with_the_belt_moving_does_not_restart(qemu):

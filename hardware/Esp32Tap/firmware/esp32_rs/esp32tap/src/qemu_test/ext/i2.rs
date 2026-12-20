@@ -1,8 +1,11 @@
 //! Field-resilience verbs (WP-I2): the supervisor and heap probes.
 //!
-//! * `QT sup_wedge <ble|httpd>`: the tier stops counting as alive, as
+//! * `QT sup_wedge <ble|ble_hs|httpd>`: the tier stops counting as alive, as
 //!   if it had stopped stamping `tasks::supervisor::STALE` ago
 //!   (`supervisor::wedge`). The supervisor's decision is then the real one.
+//!   `httpd` (the `/ws` push tier) exists only with the network tier; a
+//!   BLE-only image refuses it (`QTERR sup_wedge tier_absent`) rather than
+//!   wedge a task it never started and restart an idle device for it.
 //! * `QT heap_leave <bytes>` / `QT heap_release`: hold heap as ballast until
 //!   only <bytes> are free, so QEMU's ~130 KB can stand in for the ~30 KB
 //!   board 1 has after BLE. `QT heap_block <bytes>` holds one contiguous
@@ -16,6 +19,9 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
     match verb {
         "sup_wedge" => {
             match crate::tasks::supervisor::tier_named(args.trim()) {
+                Some(crate::tasks::supervisor::Tier::WsPush) if cfg!(not(feature = "net")) => {
+                    qt!("QTERR sup_wedge tier_absent tier={}", args.trim());
+                }
                 Some(t) => {
                     crate::tasks::supervisor::wedge(t);
                     qt!("QTOK sup_wedge tier={}", args.trim());

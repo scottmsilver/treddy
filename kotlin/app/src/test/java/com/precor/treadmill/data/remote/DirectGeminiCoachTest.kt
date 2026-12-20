@@ -373,6 +373,48 @@ class DirectGeminiCoachTest {
         assertFalse("must not start after a refused load", treadmillRequests.any { it.first == "/api/program/start" })
     }
 
+    private val hillsBody = """{"ok":true,"program":{"name":"Hills","intervals":[{"name":"W","duration":60,"speed":3.0,"incline":2.0}]}}"""
+
+    @Test
+    fun `load_workout falls through a 404 to the history lookup`() = runBlocking {
+        treadmill.dispatcher = object : TreadmillRoutes() {
+            override fun dispatch(request: TreadmillRequest): MockResponse {
+                treadmillRequests += (request.path.orEmpty() to request.body.readUtf8())
+                return when (request.path) {
+                    "/api/programs/history/h1/load" -> MockResponse().setResponseCode(200).setBody(hillsBody)
+                    else -> MockResponse().setResponseCode(404).setBody("""{"error":"not found"}""")
+                }
+            }
+        }
+        val res = TreadmillToolExecutor(api = api).execute("load_workout", mapOf("id" to JsonPrimitive("h1"), "start" to JsonPrimitive(false)))
+        assertTrue("404 on the workout lookup must fall through: $res", "Loaded" in res)
+    }
+
+    @Test
+    fun `load_workout reports a refused start as loaded but not started`() = runBlocking {
+        treadmill.dispatcher = object : TreadmillRoutes() {
+            override fun dispatch(request: TreadmillRequest): MockResponse = when (request.path) {
+                "/api/workouts/w1/load" -> MockResponse().setResponseCode(200).setBody(hillsBody)
+                "/api/program/start" -> MockResponse().setResponseCode(409).setBody("""{"error":"another control surface owns the belt"}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val res = TreadmillToolExecutor(api = api).execute("load_workout", mapOf("id" to JsonPrimitive("w1")))
+        assertTrue("start refusal must read as loaded-but-not-started: $res", "Loaded 'Hills', but failed to start" in res && "owns the belt" in res)
+    }
+
+    @Test
+    fun `load_workout surfaces an ok=false that is not a not-found`() = runBlocking {
+        treadmill.dispatcher = object : TreadmillRoutes() {
+            override fun dispatch(request: TreadmillRequest): MockResponse = when (request.path) {
+                "/api/workouts/w1/load" -> MockResponse().setResponseCode(200).setBody("""{"ok":false,"error":"Workout has no program"}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val res = TreadmillToolExecutor(api = api).execute("load_workout", mapOf("id" to JsonPrimitive("w1")))
+        assertTrue("must report the real reason: $res", "Workout has no program" in res && "not found" !in res)
+    }
+
     @Test
     fun `finding 3 - load_workout only auto-starts when start is omitted or explicitly boolean true`() = runBlocking {
         treadmill.dispatcher = object : TreadmillRoutes() {

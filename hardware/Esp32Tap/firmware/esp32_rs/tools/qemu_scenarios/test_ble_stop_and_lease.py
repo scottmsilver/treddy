@@ -84,6 +84,7 @@ from blec import (  # noqa: E402
     boot,
     control_write,
     frame,
+    heartbeat_until,
     hold_guest,
     log_line_since,
     next_audit,
@@ -907,6 +908,66 @@ def test_a_load_over_a_running_program_hands_the_belt_back(qemu):
     hold_guest(s, CONN, 2)
     assert "owns=0" in s.cmd_ok("QT program_owner")
     assert frame(s, CONN)["emu_speed_tenths"] == 0
+    s.stop_pacer()
+
+
+def test_a_refused_load_over_a_running_program_changes_nothing(qemu):
+    """A load over a running program is refused (ATT 0x83) when stopping the
+    program could not stop the belt, and a refusal changes nothing (porting
+    lesson 25): it must not consume the staged program, apply its weight and
+    vest, or stop the old program first.
+
+    The belt here moves for someone the stop cannot zero. The executor is
+    frozen (`QT executor_hold 1`) with the program started, and the test
+    app then goes quiet past its deadman, which drops the executor's lease;
+    the test image's independent owner (`QT lease`, `QT emulate`,
+    `QT motion`) takes the belt to 3.0 mph. The frozen executor's program
+    still reads running and owns nothing: the moving-foreign-owner state
+    the review found. The
+    load that is then refused must leave the old program loaded and running,
+    the user's weight and vest as they were, and the foreign lease's speed
+    on the wire."""
+    s = armed(qemu)
+    s.cmd_ok("QT executor_hold 1")
+    stage_and_start_program(s, CONN, *ONE_INTERVAL)
+    wait_driving(s, CONN, 30, "the program at 3.0 mph")
+    # The app goes quiet past its deadman: the controller drops the
+    # executor's lease. The frozen executor never sees it, so the program
+    # still reads running.
+    wait_guest_time_delta(s, 6_000_000, timeout=120)
+    assert "owns=0" in s.cmd_ok("QT program_owner"), "precondition: the executor still owns the belt"
+    held = s.state()
+    assert held["mode"] in ("EMULATING", "PROXY") and held["speed"] == 0, f"the deadman did not zero the run: {held}"
+    assert "acquire=1" in s.cmd_ok("QT lease"), "the independent owner did not take the lease"
+    if held["mode"] == "PROXY":
+        assert "ok=1" in s.cmd_ok("QT emulate")
+    assert "ok=1" in s.cmd_ok("QT motion 30 0")
+    heartbeat_until(s, CONN, lambda f: f["emu_speed_tenths"] == 30 and f["mode"] == MODE_EMULATE, timeout=60)
+    before = read_prog(s, CONN, 41)
+    assert before["running"] is True and before["program"]["name"] == ONE_INTERVAL[0].decode(), before
+    metrics0 = s.cmd_ok("QT ble_user_metrics")
+    tx0 = len(s.tx_bytes())
+
+    status = stage_program(s, CONN, *OTHER, action=PROG_COMMIT_LOAD_ONLY, weight_lbs=250, vest_lbs=20)
+    after = read_prog(s, CONN, 42)
+    metrics1 = s.cmd_ok("QT ble_user_metrics")
+    f = frame(s, CONN)
+    hold_guest(s, CONN, 1.5)
+    wire = s.tx_bytes()[tx0:]
+    s.cmd_ok("QT executor_hold 0")
+
+    problems = []
+    if status != ATT_ERR_REFUSED:
+        problems.append(f"the load was not refused 0x83: {status:#x}")
+    if after.get("program") != before["program"] or after.get("running") is not True:
+        problems.append(f"the refused load changed the program: before {before!r}, after {after!r}")
+    if metrics1.split("ble_user_metrics", 1)[1] != metrics0.split("ble_user_metrics", 1)[1]:
+        problems.append(f"the refused load applied its weight and vest: {metrics0!r} -> {metrics1!r}")
+    if not f["flags"] & FLAG_RUNNING or f["emu_speed_tenths"] != 30:
+        problems.append(f"the refused load stopped the program or the belt: {f!r}")
+    if b"[hmph:0]" in wire:
+        problems.append("the refused load put a zero on the wire")
+    assert not problems, "\n".join(problems)
     s.stop_pacer()
 
 

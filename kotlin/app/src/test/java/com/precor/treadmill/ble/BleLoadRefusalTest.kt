@@ -6,6 +6,7 @@ import com.precor.treadmill.data.remote.models.Interval
 import com.precor.treadmill.data.remote.models.ProgramMessage
 import com.precor.treadmill.data.remote.models.RunRecord
 import com.precor.treadmill.data.remote.models.Program
+import com.precor.treadmill.data.remote.models.QuickStartRequest
 import com.precor.treadmill.data.remote.models.SaveWorkoutRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +80,7 @@ class BleLoadRefusalTest {
             val board = Board()
             val store = LocalTreadmillStore(dir)
             val engine = BleTreadmillEngine(board, store, scope = scope, heartbeatIntervalMs = 60_000L)
-            block(board, store, BleTreadmillApi(engine, store, timeline), engine, dir)
+            block(board, store, BleTreadmillApi(engine, store, timeline, nowMs = { 1_000L }), engine, dir)
         } finally {
             scope.cancel()
         }
@@ -207,11 +208,9 @@ class BleLoadRefusalTest {
         return id
     }
 
-    private fun resumedRaw(): ProgramMessage {
-        // The board runs only the remaining slice (Main, 500 s left of 600 after 100 s walked into it).
-        val remaining = Program("Steady", false, listOf(Interval("Warm", 200.0, 2.0, 1.0), Interval("Main", 600.0, 3.0, 5.0)))
-        return ProgramMessage(program = remaining, running = true, totalElapsed = 1.0, intervalElapsed = 1.0)
-    }
+    /** What the board reports once it runs the real resume slice for [id]. */
+    private fun rawFor(store: LocalTreadmillStore, id: String): ProgramMessage =
+        ProgramMessage(program = store.buildResumeSlice(id)!!.remainingProgram, running = true, totalElapsed = 1.0, intervalElapsed = 1.0)
 
     @Test
     fun acceptedResume_installsTheSpliceAndNotifiesOnce() = withApi { _, store, api, _, _ ->
@@ -224,7 +223,10 @@ class BleLoadRefusalTest {
             job.cancel()
         }
         assertEquals(1, emissions.size)
-        assertTrue(emissions[0].program!!.intervals.size > 1)
+        // Incoming board frames now project onto the walked prefix + the remaining slice.
+        val projected = timeline.project(rawFor(store, id), nowMs = 2_000L)
+        val slice = store.buildResumeSlice(id)!!
+        assertEquals(slice.walkedPrefix.size + slice.remainingProgram.intervals.size, projected.program!!.intervals.size)
     }
 
     @Test
@@ -240,8 +242,8 @@ class BleLoadRefusalTest {
             job.cancel()
         }
         assertTrue("a Stop during the commit must not be clobbered by the splice: $emissions", emissions.isEmpty())
-        val raw = resumedRaw()
-        assertEquals(raw.program, timeline.project(raw, nowMs = 1_000L).program)
+        val raw = rawFor(store, id)
+        assertEquals(raw.program, timeline.project(raw, nowMs = 2_000L).program)
     }
 
     @Test
@@ -266,5 +268,54 @@ class BleLoadRefusalTest {
         val earlier = store.getHistory().first { it.program?.intervals == first.intervals }
         assertEquals(0.0, earlier.lastElapsed, 0.01)
         assertFalse(earlier.completed)
+    }
+
+    private fun runRecord(name: String, elapsed: Double, completed: Boolean) = RunRecord(
+        endedAt = "2026-12-17T15:30:00Z", elapsed = elapsed, distance = 1.0, calories = 50.0,
+        endReason = if (completed) "program_complete" else "user_stop", programName = name,
+        programCompleted = completed, isManual = false,
+    )
+
+    @Test
+    fun resumeWithAFailingStore_stillCreditsTheRunToTheResumedEntryWithFullProgress() = withApi { _, store, api, _, dir ->
+        val id = resumableId(store) // 400 s of 900 walked
+        val slice = store.buildResumeSlice(id)!!
+        val dirs = dir.walkTopDown().filter { it.isDirectory }.toList()
+        dirs.forEach { it.setWritable(false) }
+        try {
+            api.resumeFromHistory(id) // the board accepts; the disk write fails
+        } finally {
+            dirs.forEach { it.setWritable(true) }
+        }
+        store.recordCompletedRun(runRecord(steady.name, 200.0, completed = false), program = slice.remainingProgram, lastElapsedSec = 200.0)
+        val history = store.getHistory()
+        assertEquals(1, history.size)
+        assertEquals(600.0, history[0].lastElapsed, 0.5)
+    }
+
+    @Test
+    fun failingStore_workoutLoad_stillRecordsUsageAndHistory() = withApi { _, store, api, _, dir ->
+        val wid = store.saveWorkout(SaveWorkoutRequest(program = second, source = "manual")).workout!!.id
+        val dirs = dir.walkTopDown().filter { it.isDirectory }.toList()
+        dirs.forEach { it.setWritable(false) }
+        try {
+            api.loadWorkout(wid)
+        } finally {
+            dirs.forEach { it.setWritable(true) }
+        }
+        assertEquals(1, store.getWorkoutById(wid)!!.timesUsed)
+        assertTrue(store.getHistory().any { it.program?.name == "Second" })
+    }
+
+    @Test
+    fun failingStore_quickStart_doesNotThrowAfterTheBeltStarted() = withApi { _, _, api, _, dir ->
+        api.loadProgram(first) // makes a history entry active
+        val dirs = dir.walkTopDown().filter { it.isDirectory }.toList()
+        dirs.forEach { it.setWritable(false) }
+        try {
+            assertTrue(api.quickStart(QuickStartRequest(speed = 3.0, incline = 0.0, durationMinutes = 30)).ok)
+        } finally {
+            dirs.forEach { it.setWritable(true) }
+        }
     }
 }

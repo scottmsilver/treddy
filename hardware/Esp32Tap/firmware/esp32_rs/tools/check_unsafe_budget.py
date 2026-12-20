@@ -167,7 +167,9 @@ QEMU_UNSAFE = {
     # with the test-image `test_adv_payloads` encoder (+1 FFI call).
     "ble/ftms.rs": 189,
     "ble/treddy.rs": 61,  # Treddy 6-char GATT service registration + thin access_cb mbuf copy
-    "ble/ota_ble.rs": 44,  # 4 KB-window BLE OTA: otatok NVS read, esp_fill_random, esp_ota_* FFI, esp_restart
+    # 44 -> 46 (Task 7b): `report_rollback`, the last-invalid-slot lookup and
+    # its subtype read, so a rolled-back update is reported over BLE.
+    "ble/ota_ble.rs": 46,  # 4 KB-window BLE OTA: otatok NVS read, esp_fill_random, esp_ota_* FFI, esp_restart
     "ble/central.rs": 233,  # WP-G: on_advert merges names across packets (+1)
     "net/hrm.rs": 65,
     # AI coach & voice surface (offboarded to companion app): zero outbound HTTP

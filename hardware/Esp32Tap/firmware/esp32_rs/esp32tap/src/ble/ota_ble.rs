@@ -409,6 +409,29 @@ fn running_partition_info() -> (u8, bool) {
     (slot_id, pending)
 }
 
+/// Say, once per boot, which OTA slot (if any) the bootloader last rolled
+/// back: an image that reset before it confirmed. Without this a rolled-back
+/// update is visible only as the slot it did not boot from. Logged, so it
+/// reaches a BLE client through LogJson.
+fn report_rollback() {
+    // SAFETY: argument-free IDF lookup; null when no slot was ever rolled back.
+    let invalid = unsafe { sys::esp_ota_get_last_invalid_partition() };
+    if invalid.is_null() {
+        return;
+    }
+    // SAFETY: non-null, so a live entry of IDF's static partition table.
+    let subtype = unsafe { (*invalid).subtype };
+    match subtype {
+        sys::esp_partition_subtype_t_ESP_PARTITION_SUBTYPE_APP_OTA_0 => {
+            logw!("ota_ble: the image in ota_0 was rolled back")
+        }
+        sys::esp_partition_subtype_t_ESP_PARTITION_SUBTYPE_APP_OTA_1 => {
+            logw!("ota_ble: the image in ota_1 was rolled back")
+        }
+        _ => logw!("ota_ble: an image was rolled back (subtype {})", subtype),
+    }
+}
+
 fn confirm_boot_now() {
     let (slot, pending) = running_partition_info();
     RUNNING_SLOT_ID.store(slot, Ordering::Relaxed);
@@ -778,6 +801,7 @@ pub fn run(_ctx: &'static FirmwareContext) -> ! {
     if !pending {
         BOOT_CONFIRMED.store(1, Ordering::Relaxed);
     }
+    report_rollback();
     {
         let mut st = lock(&OTA_STATE);
         if !st.key_loaded {

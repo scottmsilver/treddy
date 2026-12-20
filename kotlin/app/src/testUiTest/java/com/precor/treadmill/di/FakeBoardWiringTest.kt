@@ -2,7 +2,7 @@ package com.precor.treadmill.di
 
 import com.precor.treadmill.ble.AndroidBleGattPort
 import com.precor.treadmill.ble.BridgeGattPort
-import com.precor.treadmill.ble.FakeBoardGattPort
+import com.precor.treadmill.fakeboard.FakeBoardGattPort
 import com.precor.treadmill.ble.GattPort
 import com.precor.treadmill.ble.SmartGattPort
 import com.precor.treadmill.ble.TreddyBleProtocol

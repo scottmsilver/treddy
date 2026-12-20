@@ -12,6 +12,8 @@ import signal
 import socket
 import subprocess
 import sys
+import shutil
+import tempfile
 import time
 import zipfile
 from contextlib import ExitStack, contextmanager
@@ -19,8 +21,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 AVD = "treddy_local_test"
-PACKAGE = "com.precor.treadmill"
-TEST_RUNNER = "com.precor.treadmill.test/androidx.test.runner.AndroidJUnitRunner"
+# The uiTest build's own identity (applicationIdSuffix ".uitest"): never the real-capable app.
+PACKAGE = "com.precor.treadmill.uitest"
+TEST_PACKAGE = f"{PACKAGE}.test"
+TEST_RUNNER = f"{TEST_PACKAGE}/androidx.test.runner.AndroidJUnitRunner"
+MAIN_ACTIVITY = f"{PACKAGE}/com.precor.treadmill.MainActivity"
 CACHE = Path.home() / ".cache" / "treddy-android"
 TIMEOUT = 90.0
 PROFILES = {"fast": ("1280x800", "160"), "full": ("2560x1600", "320")}
@@ -227,26 +232,110 @@ def set_preferences(adb_executable: str | Path, port: int, payload: bytes, timeo
         raise RuntimeError("DataStore preferences readback did not match bytes written")
 
 
-def require_fake_board(app: Path) -> None:
-    """Refuse an app APK that is not the uiTest build: anything else may reach a real treadmill."""
+@dataclass(frozen=True)
+class Manifest:
+    package: str
+    instrumentation_targets: tuple[str, ...]
+
+
+_ATTRIBUTE = re.compile(r'^A: (?:\S*:)?(\w+)(?:\(0x[0-9a-fA-F]+\))?="([^"]*)"')
+
+
+def parse_manifest_dump(text: str) -> Manifest:
+    """Read `aapt2 dump xmltree` output for the manifest's package and instrumentation targets."""
+    stack: list[tuple[int, str]] = []
+    package = None
+    targets = []
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        indent = len(line) - len(stripped)
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        if stripped.startswith("E: "):
+            stack.append((indent, stripped[3:].split(" ", 1)[0]))
+            continue
+        match = _ATTRIBUTE.match(stripped)
+        if not match or not stack:
+            continue
+        path = [name for _, name in stack]
+        if path == ["manifest"] and match.group(1) == "package":
+            package = match.group(2)
+        elif path == ["manifest", "instrumentation"] and match.group(1) == "targetPackage":
+            targets.append(match.group(2))
+    if package is None:
+        raise RuntimeError("manifest has no package")
+    return Manifest(package, tuple(targets))
+
+
+def aapt2_path(adb_executable: str | Path) -> Path:
+    # adb_path() is <sdk>/platform-tools/adb; do not resolve symlinks out of the SDK.
+    build_tools = Path(adb_executable).absolute().parents[1] / "build-tools"
+    found = sorted((p for p in build_tools.glob("*/aapt2") if p.is_file()),
+                   key=lambda p: [int(x) if x.isdigit() else 0 for x in p.parent.name.split(".")])
+    if not found:
+        raise FileNotFoundError(f"aapt2 not found under {build_tools}")
+    return found[-1]
+
+
+def read_manifest(apk: Path, adb_executable: str | Path) -> Manifest:
     try:
-        with zipfile.ZipFile(app) as apk:
-            if FAKE_BOARD_MARKER in apk.namelist():
-                return
+        result = run([str(aapt2_path(adb_executable)), "dump", "xmltree", "--file", "AndroidManifest.xml", str(apk)],
+                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"refusing {apk.name}: aapt2 could not read its manifest") from error
+    return parse_manifest_dump(result.stdout.decode(errors="replace"))
+
+
+def has_fake_board_marker(apk: Path) -> bool:
+    try:
+        with zipfile.ZipFile(apk) as archive:
+            return FAKE_BOARD_MARKER in archive.namelist()
     except (OSError, zipfile.BadZipFile):
-        pass
-    raise RuntimeError(f"refusing {app}: not a uiTest build with the fake board ({FAKE_BOARD_MARKER} missing)")
+        return False
+
+
+def validate_app(apk: Path, adb_executable: str | Path) -> None:
+    """The app slot takes only the uiTest build: its identity, its fake-board marker, no instrumentation."""
+    if not has_fake_board_marker(apk):
+        raise RuntimeError(f"refusing app APK: not a uiTest build with the fake board ({FAKE_BOARD_MARKER} missing)")
+    manifest = read_manifest(apk, adb_executable)
+    if manifest.package != PACKAGE or manifest.instrumentation_targets:
+        raise RuntimeError(f"refusing app APK: {manifest.package!r} is not the uiTest app {PACKAGE!r}")
+
+
+def validate_test(apk: Path, adb_executable: str | Path) -> None:
+    """The test slot takes only the uiTest instrumentation APK, which targets the uiTest app."""
+    manifest = read_manifest(apk, adb_executable)
+    if (manifest.package != TEST_PACKAGE or not manifest.instrumentation_targets
+            or any(target != PACKAGE for target in manifest.instrumentation_targets)
+            or has_fake_board_marker(apk)):
+        raise RuntimeError(f"refusing test APK: {manifest.package!r} targeting {list(manifest.instrumentation_targets)} "
+                           f"is not the instrumentation APK {TEST_PACKAGE!r} for {PACKAGE!r}")
 
 
 def install_and_prepare(adb_executable: str | Path, port: int, app: Path, test: Path | None,
                         timeout: float) -> None:
+    """Copy both APKs somewhere private, validate the copies, and install exactly those copies.
+
+    Nothing is installed unless every APK passes, and a file swapped at its original path after
+    validation is never the one installed.
+    """
     for apk in (app, test):
         if apk is not None and not apk.is_file():
             raise FileNotFoundError(f"APK not found: {apk}")
-    require_fake_board(app)
-    for apk in (app, test):
-        if apk is not None:
-            adb(adb_executable, port, "install", "-r", str(apk), timeout=timeout)
+    with tempfile.TemporaryDirectory(prefix="treddy-apk-") as stage:  # mode 0700
+        staged_app = Path(stage) / "app.apk"
+        shutil.copyfile(app, staged_app)
+        staged_test = None
+        if test is not None:
+            staged_test = Path(stage) / "test.apk"
+            shutil.copyfile(test, staged_test)
+        validate_app(staged_app, adb_executable)
+        if staged_test is not None:
+            validate_test(staged_test, adb_executable)
+        for apk in (staged_app, staged_test):
+            if apk is not None:
+                adb(adb_executable, port, "install", "-r", str(apk), timeout=timeout)
     adb(adb_executable, port, "shell", "am", "force-stop", PACKAGE, timeout=timeout)
     set_preferences(adb_executable, port, preferences_bytes(), timeout)
 
@@ -310,7 +399,7 @@ def execute_view(config: Config, app: Path, timeout: float) -> None:
         verify_device(adb_executable, config.port, timeout)
         try:
             install_and_prepare(adb_executable, config.port, app, None, timeout)
-            adb(adb_executable, config.port, "shell", "am", "start", "-n", f"{PACKAGE}/.MainActivity", timeout=timeout)
+            adb(adb_executable, config.port, "shell", "am", "start", "-n", MAIN_ACTIVITY, timeout=timeout)
             print(f"view ready: {serial(config.port)} backend=fake board (uiTest build)")
             while True:
                 adb(adb_executable, config.port, "get-state", timeout=min(10, timeout))

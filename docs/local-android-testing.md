@@ -106,23 +106,34 @@ agent while a job owns the device. Do not restart adb or kill other emulators.
 
 The emulator has no treadmill, and must never reach the real one: the Pi BLE
 bridge drives the real belt. So the `uiTest` build talks to a fake board instead
-(`kotlin/app/src/uiTest/.../ble/FakeBoardGattPort.kt`). It speaks the board's
+(`kotlin/app/src/uiTest/.../fakeboard/FakeBoardGattPort.kt`). It speaks the board's
 TRDY-GATT protocol with the app's own encoders, runs programs on its own clock,
 reports the belt at the commanded speed, and safety-pauses when keep-alives stop
-for 4 s, as the board does. Its Koin module (`src/uiTest/.../di/GattPortModule.kt`)
-puts it in place of both the direct BLE port and the bridge port, whatever
-transport mode is saved. The real ports and the bridge's WebSocket client are
-bound only in `src/realBoard`, which is compiled into debug and release but not
-uiTest, so a uiTest build cannot construct them.
+for 4 s, as the board does. While paused, only Resume moves the belt again.
+Its Koin module (`src/uiTest/.../di/GattPortModule.kt`) puts it in place of both
+the direct BLE port and the bridge port, whatever transport mode is saved. The
+real ports and the bridge's WebSocket client are bound only in `src/realBoard`,
+which is compiled into debug and release but not uiTest, so a uiTest build
+cannot construct them. The uiTest build also has its own application id,
+`com.precor.treadmill.uitest` (test APK `com.precor.treadmill.uitest.test`), so it
+installs beside, never over, the real-capable app.
 
-Two checks hold that line:
+Three checks hold that line:
 
-- `./gradlew :app:verifyFakeBoardRelease` (and `...Debug`) fail the build if any
-  compiled class names `FakeBoard`; `verifyFakeBoardUiTest` fails if the fake is
-  missing from uiTest. `assemble<Variant>` and `check` depend on them.
-- The runner refuses to install an app APK that lacks the uiTest-only asset
-  `assets/fake_board.txt`, so `--app-apk` cannot point it at a debug or release
-  build.
+- `./gradlew :app:verifyFakeBoardRelease` (and `...Debug`) read every compiled
+  class header and fail if any class implements `GattPort` other than the three
+  real ports (so a renamed or moved copy of the fake fails), or if any class lives
+  in the uiTest-only package `com.precor.treadmill.fakeboard`.
+  `verifyFakeBoardUiTest` fails unless a `GattPort` implementation exists in that
+  package. `assemble<Variant>` and `check` depend on them.
+- The runner copies both APKs to a private staging directory, validates the
+  copies, and installs exactly those copies. Nothing is installed unless both
+  pass. The app must be `com.precor.treadmill.uitest` with no instrumentation and
+  must carry the uiTest-only asset `assets/fake_board.txt`. The test APK must be
+  `com.precor.treadmill.uitest.test` with instrumentation targeting only the
+  uiTest app. Manifests are read with the SDK's `aapt2`.
+- Package names are fixed in the runner, so `--app-apk`/`--test-apk` cannot point
+  it at a debug or release build.
 
 The runner writes only two preferences (voice off, microphone already asked),
 verifies their readback, and force-stops the app when the job ends. There is no

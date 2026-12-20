@@ -1,4 +1,11 @@
-package com.precor.treadmill.ble
+package com.precor.treadmill.fakeboard
+
+import com.precor.treadmill.ble.GattException
+import com.precor.treadmill.ble.GattNotification
+import com.precor.treadmill.ble.GattPort
+import com.precor.treadmill.ble.GattPriority
+import com.precor.treadmill.ble.GattWriteType
+import com.precor.treadmill.ble.TreddyBleProtocol
 
 import com.precor.treadmill.ble.TreddyBleProtocol.AttError
 import com.precor.treadmill.ble.TreddyBleProtocol.ControlOp
@@ -44,6 +51,8 @@ class FakeBoardGattPort(
 
     companion object {
         const val TRANSPORT_LABEL = "fake_board"
+        /** uiTest-only package: verifyFakeBoard fails debug and release if any class lives in it. */
+        const val NAMESPACE = "com.precor.treadmill.fakeboard"
         const val LEASE_SECONDS = 4
         private const val MAX_INTERVALS = 24
         private const val BULK_CHUNK_BYTES = 200
@@ -188,7 +197,9 @@ class FakeBoardGattPort(
             when (op) {
                 ControlOp.HEARTBEAT -> renewLease()
                 ControlOp.SET_SPEED -> {
-                    if (inhibited) reject(AttError.INHIBITED)
+                    // Only Resume moves a paused belt, as on the board.
+                    if (inhibited) reject(AttError.INHIBITED, "safety-paused; resume first")
+                    if (running && paused) reject(AttError.REFUSED, "paused; resume first")
                     speedTenths = (body.short.toInt() and 0xFFFF).coerceIn(0, 120)
                     mode = if (speedTenths > 0 || running) TreddyBleProtocol.MODE_EMULATE else mode
                     renewLease()
@@ -305,8 +316,9 @@ class FakeBoardGattPort(
         totalElapsed = 0
     }
 
-    /** The belt takes the current interval's speed and incline. */
+    /** A running, unpaused program's belt takes the current interval's speed and incline. */
     private fun driveInterval() {
+        if (!running || paused) return
         val iv = program?.intervals?.getOrNull(curIv) ?: return
         mode = TreddyBleProtocol.MODE_EMULATE
         speedTenths = iv.speedTenths.coerceIn(0, 120)

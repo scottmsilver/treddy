@@ -1,4 +1,8 @@
-package com.precor.treadmill.ble
+package com.precor.treadmill.fakeboard
+
+import com.precor.treadmill.ble.GattException
+import com.precor.treadmill.ble.GattPriority
+import com.precor.treadmill.ble.TreddyBleProtocol
 
 import com.precor.treadmill.ble.TreddyBleProtocol.StateNotifyFrame
 import kotlinx.coroutines.CoroutineScope
@@ -295,5 +299,67 @@ class FakeBoardGattPortTest {
         assertTrue(frame.paused)
         assertTrue(frame.inhibited)
         assertEquals(0, frame.emuSpeedTenths)
+    }
+
+    @Test
+    fun `the fake lives in the uiTest-only namespace the release check scans for`() {
+        assertEquals(FakeBoardGattPort.NAMESPACE, FakeBoardGattPort::class.java.packageName)
+        assertEquals("com.precor.treadmill.fakeboard", FakeBoardGattPort.NAMESPACE)
+    }
+
+    /** Skip, Prev and SetSpeed while paused must leave the belt still; only Resume moves it. */
+    private suspend fun assertHeldStill(inhibited: Boolean) {
+        val refusal = if (inhibited) TreddyBleProtocol.AttError.INHIBITED else TreddyBleProtocol.AttError.REFUSED
+        try {
+            control(TreddyBleProtocol.encodeSetSpeed(seq++, 40))
+            fail("set speed accepted while paused")
+        } catch (e: GattException) {
+            assertEquals(refusal, e.attError)
+        }
+        assertEquals(0, readFrame().emuSpeedTenths)
+
+        control(TreddyBleProtocol.encodeIntervalOp(seq++, TreddyBleProtocol.IntervalSubOp.SKIP))
+        val skipped = readFrame()
+        assertEquals("skip moved on", 1, skipped.curIv)
+        assertTrue(skipped.paused)
+        assertEquals("skip restored motion while paused", 0, skipped.emuSpeedTenths)
+        assertEquals(0, skipped.busSpeedTenths)
+
+        control(TreddyBleProtocol.encodeIntervalOp(seq++, TreddyBleProtocol.IntervalSubOp.PREV))
+        val back = readFrame()
+        assertEquals(0, back.curIv)
+        assertTrue(back.paused)
+        assertEquals("prev restored motion while paused", 0, back.emuSpeedTenths)
+
+        // Still held a board second later: nothing queued motion behind the pause.
+        delay(2 * SECOND_MS)
+        assertEquals(0, readFrame().emuSpeedTenths)
+
+        stopPause(TreddyBleProtocol.StopOp.RESUME)
+        val resumed = readFrame()
+        assertFalse(resumed.paused)
+        assertFalse(resumed.inhibited)
+        assertEquals("resume drives the current interval", 25, resumed.emuSpeedTenths)
+    }
+
+    private suspend fun readFrame(): StateNotifyFrame =
+        TreddyBleProtocol.decodeStateNotify(board.read(TreddyBleProtocol.CHAR_ID_STATE_NOTIFY))!!
+
+    @Test
+    fun `a user-paused program stays still through skip, prev and set speed until resume`() = runBlocking<Unit> {
+        startKeepAlive()
+        pushProgram(twoIntervals.map { it.copy(durationSec = 60) })
+        awaitFrame("RUNNING") { it.running && it.emuSpeedTenths > 0 }
+        stopPause(TreddyBleProtocol.StopOp.PAUSE)
+        assertFalse(readFrame().inhibited)
+        assertHeldStill(inhibited = false)
+    }
+
+    @Test
+    fun `a safety-paused program stays still through skip, prev and set speed until resume`() = runBlocking<Unit> {
+        pushProgram(twoIntervals.map { it.copy(durationSec = 60) })
+        awaitFrame("safety-paused") { it.paused && it.inhibited }
+        startKeepAlive()
+        assertHeldStill(inhibited = true)
     }
 }

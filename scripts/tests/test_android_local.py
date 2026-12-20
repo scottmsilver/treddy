@@ -72,34 +72,99 @@ class AndroidLocalTests(unittest.TestCase):
             self.assertFalse(hasattr(runner, gone), gone)
         self.assertNotIn(b"server_url", runner.preferences_bytes())
 
-    def test_app_apk_without_the_fake_board_is_refused_before_install(self):
-        with tempfile.TemporaryDirectory() as directory:
-            real = Path(directory) / "app-debug.apk"
-            with zipfile.ZipFile(real, "w") as apk:
-                apk.writestr("classes.dex", b"dex")
-            with mock.patch.object(runner, "adb") as adb:
-                with self.assertRaisesRegex(RuntimeError, "fake board"):
-                    runner.install_and_prepare("adb", 5582, real, None, 1)
-            adb.assert_not_called()
+    def test_manifest_dump_of_the_uitest_app_and_its_test_apk(self):
+        app = runner.parse_manifest_dump(APP_DUMP)
+        self.assertEqual(app, runner.Manifest("com.precor.treadmill.uitest", ()))
+        test = runner.parse_manifest_dump(TEST_DUMP)
+        self.assertEqual(test, runner.Manifest("com.precor.treadmill.uitest.test", ("com.precor.treadmill.uitest",)))
+        self.assertEqual(runner.parse_manifest_dump(dump("com.precor.treadmill")).package, "com.precor.treadmill")
+
+    def test_identities_are_the_uitest_build(self):
+        self.assertEqual(runner.PACKAGE, "com.precor.treadmill.uitest")
+        self.assertEqual(runner.TEST_PACKAGE, "com.precor.treadmill.uitest.test")
+        self.assertTrue(runner.TEST_RUNNER.startswith("com.precor.treadmill.uitest.test/"))
+
+    def test_debug_app_in_the_test_slot_is_refused_with_no_install(self):
+        """A valid uiTest app plus a real-capable app as the "test" APK must install nothing."""
+        self.assert_refused(app=("com.precor.treadmill.uitest", (), True),
+                            test=("com.precor.treadmill", (), False), why="test APK")
+
+    def test_the_uitest_app_in_the_test_slot_is_refused(self):
+        self.assert_refused(app=("com.precor.treadmill.uitest", (), True),
+                            test=("com.precor.treadmill.uitest", (), True), why="test APK")
+
+    def test_test_apk_targeting_another_package_is_refused(self):
+        self.assert_refused(app=("com.precor.treadmill.uitest", (), True),
+                            test=("com.precor.treadmill.uitest.test", ("com.precor.treadmill",), False), why="test APK")
+
+    def test_wrongly_identified_app_carrying_the_marker_is_refused(self):
+        self.assert_refused(app=("com.precor.treadmill", (), True), test=None, why="not the uiTest app")
+
+    def test_uitest_identity_without_the_marker_is_refused(self):
+        self.assert_refused(app=("com.precor.treadmill.uitest", (), False), test=None, why="fake board")
+
+    def test_app_with_instrumentation_is_refused(self):
+        self.assert_refused(app=("com.precor.treadmill.uitest", ("com.precor.treadmill.uitest",), True), test=None,
+                            why="not the uiTest app")
 
     def test_a_file_that_is_not_an_apk_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             junk = Path(directory) / "app.apk"
             junk.write_bytes(b"not a zip")
-            with mock.patch.object(runner, "adb") as adb:
+            with mock.patch.object(runner, "read_manifest", return_value=runner.Manifest(runner.PACKAGE, ())), \
+                    mock.patch.object(runner, "adb") as adb:
                 with self.assertRaisesRegex(RuntimeError, "fake board"):
                     runner.install_and_prepare("adb", 5582, junk, None, 1)
             adb.assert_not_called()
 
-    def test_fake_board_apk_installs_then_sets_preferences(self):
+    def test_validated_private_copies_are_what_gets_installed(self):
         with tempfile.TemporaryDirectory() as directory:
-            app, test = fake_board_apk(Path(directory)), Path(directory) / "test.apk"
-            test.touch()
-            with mock.patch.object(runner, "adb") as adb, mock.patch.object(runner, "set_preferences") as prefs:
+            base = Path(directory)
+            app = make_apk(base / "app.apk", marker=True)
+            test = make_apk(base / "test.apk", marker=False)
+            manifests = {app.read_bytes(): runner.Manifest(runner.PACKAGE, ()),
+                         test.read_bytes(): runner.Manifest(runner.TEST_PACKAGE, (runner.PACKAGE,))}
+            read, installed = [], []
+            def reader(path, _adb):
+                read.append(Path(path))
+                return manifests[Path(path).read_bytes()]
+            def fake_adb(_adb, _port, *args, **_kwargs):
+                if args[0] == "install":
+                    staged = Path(args[2])
+                    installed.append((staged, staged.read_bytes(), oct(staged.parent.stat().st_mode & 0o777)))
+                    app.write_bytes(b"swapped after validation")  # a later swap of the original is ignored
+                return mock.Mock(stdout=b"")
+            with mock.patch.object(runner, "read_manifest", side_effect=reader), \
+                    mock.patch.object(runner, "adb", side_effect=fake_adb), \
+                    mock.patch.object(runner, "set_preferences") as prefs:
                 runner.install_and_prepare("adb", 5582, app, test, 1)
-        installs = [call.args[2:] for call in adb.call_args_list if call.args[2] == "install"]
-        self.assertEqual(installs, [("install", "-r", str(app)), ("install", "-r", str(test))])
+        self.assertEqual([p for p, _, _ in installed], read)
+        self.assertTrue(all(p not in (app, test) for p, _, _ in installed))
+        self.assertEqual([b for _, b, _ in installed], [manifests_key for manifests_key in manifests])
+        self.assertTrue(all(mode == "0o700" for _, _, mode in installed))
         self.assertEqual(prefs.call_args.args[2], runner.preferences_bytes())
+        self.assertFalse(any(p.exists() for p, _, _ in installed), "staging directory left behind")
+
+    def assert_refused(self, app, test, why):
+        """app/test: (manifest package, instrumentation targets, carries the marker), or None for no test APK."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            specs = {}
+            app_path = make_apk(base / "app.apk", marker=app[2], tag=b"app")
+            specs[b"app"] = runner.Manifest(app[0], app[1])
+            test_path = None
+            if test is not None:
+                test_path = make_apk(base / "test.apk", marker=test[2], tag=b"test")
+                specs[b"test"] = runner.Manifest(test[0], test[1])
+            def reader(path, _adb):
+                with zipfile.ZipFile(path) as apk:
+                    return specs[apk.read("tag")]
+            with mock.patch.object(runner, "read_manifest", side_effect=reader), \
+                    mock.patch.object(runner, "adb") as adb, mock.patch.object(runner, "set_preferences") as prefs:
+                with self.assertRaisesRegex(RuntimeError, why):
+                    runner.install_and_prepare("adb", 5582, app_path, test_path, 1)
+            self.assertEqual(adb.call_count, 0, "an adb command ran before validation finished")
+            prefs.assert_not_called()
 
     def test_preferences_are_independently_decodable(self):
         encoded = runner.preferences_bytes()
@@ -257,7 +322,7 @@ class AndroidLocalTests(unittest.TestCase):
         write = adb.call_args_list[0].args
         self.assertEqual(write[2], "shell")
         self.assertEqual(len(write[3:]), 1)
-        self.assertIn("run-as com.precor.treadmill sh -c", write[3])
+        self.assertIn("run-as com.precor.treadmill.uitest sh -c", write[3])
         self.assertIn("cat > files/datastore/server_prefs.preferences_pb", write[3])
 
     def test_preferences_readback_mismatch_is_rejected(self):
@@ -315,12 +380,51 @@ class AndroidLocalTests(unittest.TestCase):
                 runner.apply_display_profile("adb", runner.Config(Path("/sdk"), Path("/vgl"), 5582, "fast"), 1)
 
 
-def fake_board_apk(directory):
-    apk_path = directory / "app-uiTest.apk"
-    with zipfile.ZipFile(apk_path, "w") as apk:
-        apk.writestr("classes.dex", b"dex")
-        apk.writestr(runner.FAKE_BOARD_MARKER, b"fake board")
-    return apk_path
+def make_apk(path, marker, tag=b""):
+    with zipfile.ZipFile(path, "w") as apk:
+        apk.writestr("classes.dex", b"dex" + tag)
+        apk.writestr("tag", tag)
+        if marker:
+            apk.writestr(runner.FAKE_BOARD_MARKER, b"fake board")
+    return path
+
+
+def dump(package, targets=()):
+    lines = ["N: android=http://schemas.android.com/apk/res/android (line=2)", "  E: manifest (line=2)",
+             f'    A: package="{package}" (Raw: "{package}")', "      E: application (line=9)"]
+    for target in targets:
+        lines += ["      E: instrumentation (line=9)",
+                  "        A: http://schemas.android.com/apk/res/android:targetPackage(0x01010021)="
+                  f'"{target}" (Raw: "{target}")']
+    return "\n".join(lines) + "\n"
+
+
+# Real `aapt2 dump xmltree --file AndroidManifest.xml` output (trimmed) for the two uiTest APKs.
+APP_DUMP = """N: android=http://schemas.android.com/apk/res/android (line=2)
+  E: manifest (line=2)
+    A: http://schemas.android.com/apk/res/android:versionCode(0x0101021b)=1
+    A: http://schemas.android.com/apk/res/android:versionName(0x0101021c)="1.0" (Raw: "1.0")
+    A: package="com.precor.treadmill.uitest" (Raw: "com.precor.treadmill.uitest")
+    A: platformBuildVersionCode=35
+      E: uses-sdk (line=7)
+        A: http://schemas.android.com/apk/res/android:minSdkVersion(0x0101020c)=28
+      E: application (line=40)
+        A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.precor.treadmill.TreadmillApp" (Raw: "com.precor.treadmill.TreadmillApp")
+"""
+TEST_DUMP = """N: android=http://schemas.android.com/apk/res/android (line=2)
+  E: manifest (line=2)
+    A: package="com.precor.treadmill.uitest.test" (Raw: "com.precor.treadmill.uitest.test")
+    A: platformBuildVersionCode=35
+      E: uses-sdk (line=5)
+        A: http://schemas.android.com/apk/res/android:minSdkVersion(0x0101020c)=28
+      E: instrumentation (line=9)
+        A: http://schemas.android.com/apk/res/android:label(0x01010001)="Tests for com.precor.treadmill.uitest" (Raw: "Tests for com.precor.treadmill.uitest")
+        A: http://schemas.android.com/apk/res/android:name(0x01010003)="androidx.test.runner.AndroidJUnitRunner" (Raw: "androidx.test.runner.AndroidJUnitRunner")
+        A: http://schemas.android.com/apk/res/android:targetPackage(0x01010021)="com.precor.treadmill.uitest" (Raw: "com.precor.treadmill.uitest")
+      E: application (line=24)
+          E: activity (line=27)
+            A: http://schemas.android.com/apk/res/android:name(0x01010003)="androidx.test.core.app.InstrumentationActivityInvoker$BootstrapActivity" (Raw: "androidx.test.core.app.InstrumentationActivityInvoker$BootstrapActivity")
+"""
 
 
 def read_varint(data, index):

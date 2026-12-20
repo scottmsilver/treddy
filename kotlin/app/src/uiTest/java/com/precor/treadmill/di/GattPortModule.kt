@@ -1,7 +1,7 @@
 package com.precor.treadmill.di
 
 import android.util.Log
-import com.precor.treadmill.ble.FakeBoardGattPort
+import com.precor.treadmill.fakeboard.FakeBoardGattPort
 import com.precor.treadmill.ble.GattPort
 import com.precor.treadmill.ble.SmartGattPort
 import com.precor.treadmill.data.preferences.ServerPreferences

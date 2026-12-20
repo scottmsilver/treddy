@@ -59,13 +59,15 @@ class BleTreadmillApi(
 
     override suspend fun loadProgram(program: Program): ProgramMessage {
         val user = store.getUser()
-        store.recordProgramLoaded(program)
-        return engine.pushAndCommitProgram(
+        // Commit first: a board refusal throws here, before any local history is touched.
+        val loaded = engine.pushAndCommitProgram(
             program = program,
             action = TreddyBleProtocol.ProgCommitAction.LOAD,
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
+        store.recordProgramLoaded(program)
+        return loaded
     }
 
     override suspend fun startProgram(): ProgramMessage = engine.startLoadedProgram()
@@ -171,18 +173,20 @@ class BleTreadmillApi(
         store.deleteWorkout(id)
 
     override suspend fun loadWorkout(id: String): LoadHistoryResponse {
-        val workout = store.markWorkoutUsed(id)
+        val workout = store.getWorkouts().firstOrNull { it.id == id }
             ?: return LoadHistoryResponse(ok = false, error = "Workout not found")
         val prog = workout.program
             ?: return LoadHistoryResponse(ok = false, error = "Workout has no program")
         val user = store.getUser()
-        store.recordProgramLoaded(prog, prompt = workout.prompt.ifBlank { null })
+        // Commit first; usage stats and history change only once the board accepted the load.
         engine.pushAndCommitProgram(
             program = prog,
             action = TreddyBleProtocol.ProgCommitAction.LOAD,
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
+        store.markWorkoutUsed(id)
+        store.recordProgramLoaded(prog, prompt = workout.prompt.ifBlank { null })
         return LoadHistoryResponse(ok = true, program = prog)
     }
 
@@ -194,16 +198,14 @@ class BleTreadmillApi(
         val prog = parsed.getOrElse { err ->
             return GpxUploadResponse(ok = false, error = err.message ?: "Invalid GPX")
         }
-        store.recordProgramLoaded(prog)
         val user = store.getUser()
-        runCatching {
-            engine.pushAndCommitProgram(
-                program = prog,
-                action = TreddyBleProtocol.ProgCommitAction.LOAD,
-                weightLbs = user.weightLbs,
-                vestLbs = user.vestLbs,
-            )
-        }
+        engine.pushAndCommitProgram(
+            program = prog,
+            action = TreddyBleProtocol.ProgCommitAction.LOAD,
+            weightLbs = user.weightLbs,
+            vestLbs = user.vestLbs,
+        )
+        store.recordProgramLoaded(prog)
         return GpxUploadResponse(ok = true, program = prog)
     }
 

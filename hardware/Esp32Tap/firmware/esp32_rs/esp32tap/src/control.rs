@@ -1257,6 +1257,8 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
 /// changes nothing). `stop_belt` zeroes only a belt that the executor or the
 /// HTTP surface owns, so the motion it leaves is motion outside Proxy that
 /// nobody owns or that someone else owns. Mirrors `stop_belt`'s return value.
+/// Its one caller is the Treddy load, so it exists only where `ble` does.
+#[cfg(feature = "ble")]
 pub fn stop_belt_would_leave_motion(g: &Guarded) -> bool {
     if g.controller.mode() == SafeMode::Proxy || g.controller.speed_tenths() == SpeedTenths::ZERO {
         return false;

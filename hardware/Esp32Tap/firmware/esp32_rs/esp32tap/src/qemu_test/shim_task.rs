@@ -1069,25 +1069,29 @@ fn stop_race(ctx: &'static FirmwareContext, verb: &str, args: &str, treddy: bool
             mid_exit_refused = exiting
                 && manual(&mut g, three, InclineHalfPct::ZERO, now)
                     == Err(control::Reject::ExitInProgress);
-            let entry = if treddy {
-                control::command_program_entry_treddy(
-                    &mut g,
-                    CONN,
-                    three,
-                    InclineHalfPct::ZERO,
-                    now,
-                    control::LeaseKind::AppDeadman,
-                )
-            } else {
-                control::command_program_entry(
-                    &mut g,
-                    three,
-                    InclineHalfPct::ZERO,
-                    now,
-                    control::LeaseKind::NoDeadline,
-                )
-            };
-            mid_exit_entry_refused = exiting && entry == Err(control::Reject::ExitInProgress);
+            // Only inside the exit: a failed setup must never issue an entry
+            // (it would take the executor lease and command the belt).
+            if exiting {
+                let entry = if treddy {
+                    control::command_program_entry_treddy(
+                        &mut g,
+                        CONN,
+                        three,
+                        InclineHalfPct::ZERO,
+                        now,
+                        control::LeaseKind::AppDeadman,
+                    )
+                } else {
+                    control::command_program_entry(
+                        &mut g,
+                        three,
+                        InclineHalfPct::ZERO,
+                        now,
+                        control::LeaseKind::NoDeadline,
+                    )
+                };
+                mid_exit_entry_refused = entry == Err(control::Reject::ExitInProgress);
+            }
             // Whatever that answered, put motion on the still-owning identity
             // at the CONTROLLER (test-only), so the Stop below is proven to
             // zero both axes in an exit phase even if some path lets one in.

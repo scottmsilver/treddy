@@ -133,10 +133,28 @@ def leave(s, how: str) -> int:
     """The app goes away; returns the guest time of its last evidence."""
     t0 = guest_us(s)
     if how == "link_drop":
+        n0 = s.line_count()
         s.cmd_ok(f"QT ble_gatt_disc {CONN}")
+        # The disconnect handler itself acted (`control::treddy_link_lost`).
+        s.wait_log(rf"Treddy BLE peer \(handle {CONN}\) gone", timeout=10, since_line=n0)
     else:
         assert how == "beats_stop", how
     return t0
+
+
+#: What ends the run when the Treddy link drops: `control::treddy_link_lost`
+#: disconnects the run's identity at once (`hold_zero:owner_disconnect`), not
+#: a deadman that ran out later (`hold_zero:lease_expired`).
+LINK_DROP_HOLD = "hold_zero:owner_disconnect"
+
+
+def assert_hold_for(how: str, hold: str) -> None:
+    """`link_drop` must end the run through the disconnect itself; with
+    `beats_stop` either deadman text is the deadman (see HOLDS)."""
+    if how == "link_drop":
+        assert hold == LINK_DROP_HOLD, f"the link drop did not end the run itself: {hold}"
+    else:
+        assert hold in HOLDS, hold
 
 
 def wait_hold(s, since: int, t0_us: int, timeout: float = 60.0, each=None) -> tuple[str, int]:
@@ -236,6 +254,7 @@ def test_the_deadman_survives_a_split_and_fires_when_the_treddy_leaves(qemu, how
     t0 = leave(s, how)
     hold, dt = wait_hold(s, idx0, t0)
     print(f"\nafter split, treddy gone ({how}): {hold} {dt} us")
+    assert_hold_for(how, hold)
     assert dt <= DEADMAN_BOUND_US, f"the split run outlived the treddy by {dt} us"
     assert_held_and_paused(s)
     s.stop_pacer()
@@ -319,9 +338,9 @@ def test_quick_start_has_the_deadman_and_resume_restores_it(qemu):
     # An explicit Resume re-mints the run WITH its deadman: the program's
     # lease kind survives the pause, so it stops again with no treddy.
     idx1 = next_audit(s)
+    tx0 = len(s.tx_bytes())
     assert stop_op(s, CONN, OP_RESUME) == 0
     assert not frame(s, CONN)["flags"] & FLAG_PAUSED
-    tx0 = len(s.tx_bytes())
     s.wait_tx_contains(WIRE_3, timeout=60, offset=tx0)
     hold, dt = wait_hold(s, idx1, guest_us(s))
     assert dt <= DEADMAN_BOUND_US, f"the resumed run outlived the treddy by {dt} us"
@@ -330,8 +349,8 @@ def test_quick_start_has_the_deadman_and_resume_restores_it(qemu):
 
 def test_a_manual_program_posted_to_start_keeps_the_deadman(qemu):
     """codex H1: a MANUAL program answers to the treddy however it is entered.
-    Re-posting a manual run (a saved Quick Start, say) through the Treddy
-    Start must not turn it into one that outlives the treddy."""
+    Re-posting a manual run (a saved Quick Start, say) through
+    `/api/program/start` must not turn it into one that outlives the treddy."""
     s = armed(qemu)
     idx0 = next_audit(s)
     assert stage_program(s, CONN, b"Saved Manual", [(1800, 30, 0, b"Seg 1")], manual=True) == 0
@@ -346,10 +365,10 @@ def test_a_manual_program_posted_to_start_keeps_the_deadman(qemu):
 
 @pytest.mark.parametrize("how", LEAVE)
 def test_a_structured_workout_also_stops_on_the_deadman_when_treddy_drops(qemu, how):
-    """Owner rule: ALL workouts (structured AND manual) require a live Treddy
+    """Owner rule: ALL workouts (structured AND manual) require a live `/ws`
     tablet connection so the user can always stop from both treadmill and tablet.
-    - While the Treddy stays connected, a structured workout runs past 10 s cleanly.
-    - Once the Treddy drops, the belt holds at 0 mph and the workout safety-pauses
+    - While `/ws` stays connected, a structured workout runs past 10 s cleanly.
+    - Once `/ws` drops, the belt holds at 0 mph and the workout safety-pauses
       within `DEADMAN_BOUND_US` (<= 6 s)."""
     s = armed(qemu)
     beat(s, CONN)
@@ -370,6 +389,7 @@ def test_a_structured_workout_also_stops_on_the_deadman_when_treddy_drops(qemu, 
     t0 = leave(s, how)
     hold, dt = wait_hold(s, idx0, t0)
     print(f"\nstructured workout, treddy dropped ({how}): {hold} {dt} us")
+    assert_hold_for(how, hold)
     assert dt <= DEADMAN_BOUND_US, f"structured workout outlived the treddy by {dt} us"
     assert_held_and_paused(s)
     stop_op(s, CONN, OP_STOP)
@@ -417,6 +437,7 @@ def test_a_run_the_deadman_ends_is_recorded_as_a_disconnect(qemu, how):
     # The treddy is gone.
     t0 = leave(s, how)
     hold, _ = wait_hold(s, idx0, t0)
+    assert_hold_for(how, hold)
     assert_held_and_paused(s)
     # The person presses Stop later; the run still ended because the treddy left.
     assert stop_op(s, CONN, OP_STOP) == 0
@@ -454,6 +475,7 @@ def test_a_deadman_after_an_executor_boundary_is_still_a_disconnect(qemu):
         [(10, 30, 0, b"Seg 1"), (1800, 30, 2, b"Seg 2")],  # Seg 2 at 1.0 %
         manual=True,
     ) == 0
+    assert frame(s, CONN)["flags"] & FLAG_RUNNING
     # Leave 1-3 s before the 10 s boundary: inside the 4 s deadman.
     st = heartbeat_until(s, CONN, lambda st: st["total_elapsed_s"] >= 8, timeout=120)
     te = st["total_elapsed_s"]

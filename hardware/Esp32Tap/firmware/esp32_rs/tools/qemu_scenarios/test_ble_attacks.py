@@ -189,6 +189,9 @@ def test_a_manual_speed_survives_ten_seconds_while_the_treddy_is_connected(qemu)
     assert after["mode"] == MODE_EMULATE, after
     assert after["emu_speed_tenths"] == 30, after
     assert after["flags"] & FLAG_RELAY, after
+    # The device Stop still succeeds after the sustained renewal (the merged
+    # test_stop_and_lease.py positive control ends with POST /api/program/stop).
+    assert stop_op(s, CONN, OP_STOP) == 0
     s.stop_pacer()
 
 

@@ -59,6 +59,7 @@ from conftest import *  # noqa: F401,F403,E402
 from blec import (  # noqa: E402
     ATT_ERR_BAD_FORMAT,
     ATT_ERR_EXITING,
+    ATT_ERR_NOT_OWNER,
     ATT_ERR_REFUSED,
     FLAG_FAULT,
     FLAG_INHIBITED,
@@ -866,8 +867,13 @@ def test_set_emulate_on_is_refused_while_a_program_owns_the_belt(qemu):
     s = armed(qemu)
     stage_and_start_program(s, CONN, *ONE_INTERVAL)
     wait_driving(s, CONN, 30, "the program at 3.0 mph")
+    before = frame(s, CONN)
+    assert before["flags"] & FLAG_RUNNING, f"precondition: the program is not running: {before!r}"
+    assert "owns=1" in s.cmd_ok("QT program_owner"), "precondition: the program does not own the belt"
+    # The occupied lease's refusal, `Reject::NotOwner`, and nothing else: a
+    # malformed write or an auth failure is a different code.
     st = set_emulate(s, CONN, b"\x01")
-    assert st != 0, "SetEmulate(on) was accepted over a running program"
+    assert st == ATT_ERR_NOT_OWNER, f"SetEmulate(on) over a running program: ATT {st:#x}, want 0x81"
     f, _ = assert_driving_now(s, CONN, 30, "the program after the refused SetEmulate")
     assert f["flags"] & FLAG_RUNNING, f
     assert stop_op(s, CONN, OP_STOP) == 0

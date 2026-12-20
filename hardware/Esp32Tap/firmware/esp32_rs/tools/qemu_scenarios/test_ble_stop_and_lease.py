@@ -929,8 +929,9 @@ def test_a_refused_load_over_a_running_program_changes_nothing(qemu):
     still reads running and owns nothing: the moving-foreign-owner state
     the review found. The
     load that is then refused must leave the old program loaded and running,
-    the user's weight and vest as they were, and the foreign lease's speed
-    on the wire."""
+    the user's weight and vest as they were, and the foreign lease's 3.0 mph
+    on the wire. The staged program survives too: once the foreign belt is
+    at zero, a bare Commit (no new Begin or Chunk) loads it."""
     s = armed(qemu)
     s.cmd_ok("QT executor_hold 1")
     stage_and_start_program(s, CONN, *ONE_INTERVAL)
@@ -958,7 +959,6 @@ def test_a_refused_load_over_a_running_program_changes_nothing(qemu):
     f = frame(s, CONN)
     hold_guest(s, CONN, 1.5)
     wire = s.tx_bytes()[tx0:]
-    s.cmd_ok("QT executor_hold 0")
 
     problems = []
     if status != ATT_ERR_REFUSED:
@@ -969,9 +969,28 @@ def test_a_refused_load_over_a_running_program_changes_nothing(qemu):
         problems.append(f"the refused load applied its weight and vest: {metrics0!r} -> {metrics1!r}")
     if not f["flags"] & FLAG_RUNNING or f["emu_speed_tenths"] != 30:
         problems.append(f"the refused load stopped the program or the belt: {f!r}")
+    # Positive evidence: the foreign lease's 3.0 mph is on the wire through
+    # the refusal, and nothing else is (an empty capture proves nothing).
+    if WIRE_3 not in wire or set(nonzero_speed_frames(wire)) != {b"12C"}:
+        problems.append(f"no steady 3.0 mph on the wire through the refusal: {set(nonzero_speed_frames(wire))}")
     if b"[hmph:0]" in wire:
         problems.append("the refused load put a zero on the wire")
     assert not problems, "\n".join(problems)
+
+    # The staging survived the refusal: once the foreign owner brings its belt
+    # to zero, the SAME staged program commits with no new Begin or Chunk, and
+    # it is the replacement that gets loaded.
+    assert "ok=1" in s.cmd_ok("QT motion 0 0")
+    heartbeat_until(s, CONN, lambda fr: fr["emu_speed_tenths"] == 0, timeout=30)
+    assert control_write(s, CONN, OP_PROG_COMMIT, bytes([PROG_COMMIT_LOAD_ONLY])) == 0
+    loaded = read_prog(s, CONN, 43)
+    assert loaded["program"]["name"] == OTHER[0].decode() and loaded["running"] is False, loaded
+    assert [(i["duration"], i["speed"]) for i in loaded["program"]["intervals"]] == [
+        (d, spd / 10) for d, spd, _, _ in OTHER[1]
+    ], loaded
+    m = qt_fields(s.cmd_ok("QT ble_user_metrics"))
+    assert (int(m["weight"]), int(m["vest"])) == (250, 20), m  # the staged weight lands with its commit
+    s.cmd_ok("QT executor_hold 0")
     s.stop_pacer()
 
 

@@ -3,7 +3,7 @@
 private compute fleet (local workers, or a temporary Hetzner Cloud worker),
 optionally as several shards in parallel, wait, and print one summary.
 
-    tools/fleet_gates_dispatch.py --ref HEAD --gates test_ws.py,test_records.py --kind cloud
+    tools/fleet_gates_dispatch.py --ref HEAD --gates test_ble_program.py,test_ble_attacks.py --kind cloud
     tools/fleet_gates_dispatch.py --ref main --gates sweep --lanes fleet,here   # 2 shards in parallel
 
 It commits nothing and never touches the source checkout. A job receives only

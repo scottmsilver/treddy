@@ -102,7 +102,7 @@
       ]
     },
     {
-      "name": "httpentry",
+      "name": "teardown",
       "argv": [
         "env",
         "-C",
@@ -110,12 +110,12 @@
         "python3",
         "-m",
         "pytest",
-        "test_http_entry.py",
+        "test_conftest_teardown.py",
         "-q"
       ]
     },
     {
-      "name": "routetable",
+      "name": "bleprogram",
       "argv": [
         "env",
         "-C",
@@ -123,29 +123,14 @@
         "python3",
         "-m",
         "pytest",
-        "test_route_table.py",
-        "-q",
-        "-n",
-        "2"
-      ]
-    },
-    {
-      "name": "profiles",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_profiles.py",
+        "test_ble_program.py",
         "-q",
         "-n",
         "4"
       ]
     },
     {
-      "name": "program",
+      "name": "blemotion",
       "argv": [
         "env",
         "-C",
@@ -153,29 +138,14 @@
         "python3",
         "-m",
         "pytest",
-        "test_program.py",
-        "-q",
-        "-n",
-        "4"
-      ]
-    },
-    {
-      "name": "progmotion",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_program_motion.py",
+        "test_ble_program_motion.py",
         "-q",
         "-n",
         "3"
       ]
     },
     {
-      "name": "deadman",
+      "name": "bledeadman",
       "argv": [
         "env",
         "-C",
@@ -183,14 +153,14 @@
         "python3",
         "-m",
         "pytest",
-        "test_deadman.py",
+        "test_ble_deadman.py",
         "-q",
         "-n",
         "3"
       ]
     },
     {
-      "name": "reviewer",
+      "name": "bleattacks",
       "argv": [
         "env",
         "-C",
@@ -198,14 +168,14 @@
         "python3",
         "-m",
         "pytest",
-        "test_reviewer_attacks.py",
+        "test_ble_attacks.py",
         "-q",
         "-n",
         "3"
       ]
     },
     {
-      "name": "stoplease",
+      "name": "blestop",
       "argv": [
         "env",
         "-C",
@@ -213,14 +183,14 @@
         "python3",
         "-m",
         "pytest",
-        "test_stop_and_lease.py",
+        "test_ble_stop_and_lease.py",
         "-q",
         "-n",
         "3"
       ]
     },
     {
-      "name": "handback",
+      "name": "blehandbk",
       "argv": [
         "env",
         "-C",
@@ -228,14 +198,14 @@
         "python3",
         "-m",
         "pytest",
-        "test_handback_hold.py",
+        "test_ble_handback.py",
         "-q",
         "-n",
         "2"
       ]
     },
     {
-      "name": "sockreap",
+      "name": "blesession",
       "argv": [
         "env",
         "-C",
@@ -243,85 +213,25 @@
         "python3",
         "-m",
         "pytest",
-        "test_socket_reaping.py",
+        "test_ble_session.py",
+        "-q",
+        "-n",
+        "3"
+      ]
+    },
+    {
+      "name": "blebus",
+      "argv": [
+        "env",
+        "-C",
+        "tools/qemu_scenarios",
+        "python3",
+        "-m",
+        "pytest",
+        "test_ble_bus.py",
         "-q",
         "-n",
         "2"
-      ]
-    },
-    {
-      "name": "sesslife",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_session_lifecycle.py",
-        "-q",
-        "-n",
-        "3"
-      ]
-    },
-    {
-      "name": "debugsurf",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_debug_surface.py",
-        "-q",
-        "-n",
-        "3"
-      ]
-    },
-    {
-      "name": "busobs",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_bus_observe.py",
-        "-q",
-        "-n",
-        "2"
-      ]
-    },
-    {
-      "name": "voice",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_voice.py",
-        "-q",
-        "-n",
-        "3"
-      ]
-    },
-    {
-      "name": "gpx",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_gpx.py",
-        "-q",
-        "-n",
-        "3"
       ]
     },
     {
@@ -340,7 +250,7 @@
       ]
     },
     {
-      "name": "recparity",
+      "name": "blesuper",
       "argv": [
         "env",
         "-C",
@@ -348,44 +258,14 @@
         "python3",
         "-m",
         "pytest",
-        "test_records_parity.py",
-        "-q",
-        "-n",
-        "3"
-      ]
-    },
-    {
-      "name": "profmulti",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_profiles_multi.py",
-        "-q",
-        "-n",
-        "3"
-      ]
-    },
-    {
-      "name": "supervisor",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_supervisor.py",
+        "test_ble_supervisor.py",
         "-q",
         "-n",
         "2"
       ]
     },
     {
-      "name": "sockbudget",
+      "name": "bleadvers",
       "argv": [
         "env",
         "-C",
@@ -393,40 +273,14 @@
         "python3",
         "-m",
         "pytest",
-        "test_socket_budget.py",
-        "-q"
-      ]
-    },
-    {
-      "name": "freshprobe",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_fresh_probes.py",
-        "-q"
-      ]
-    },
-    {
-      "name": "slowhs",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_slow_handshake.py",
+        "test_ble_adversarial.py",
         "-q",
         "-n",
         "3"
       ]
     },
     {
-      "name": "records",
+      "name": "blehrm",
       "argv": [
         "env",
         "-C",
@@ -434,87 +288,14 @@
         "python3",
         "-m",
         "pytest",
-        "test_records.py",
-        "-q",
-        "-n",
-        "4"
-      ]
-    },
-    {
-      "name": "storepers",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_store_persistence.py",
-        "-q"
-      ]
-    },
-    {
-      "name": "storetorn",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_store_power_loss.py",
-        "-q",
-        "-n",
-        "4"
-      ]
-    },
-    {
-      "name": "otabackup",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_ota_backup.py",
-        "-q",
-        "-n",
-        "4"
-      ]
-    },
-    {
-      "name": "wspush",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_ws.py",
-        "-q",
-        "-n",
-        "3"
-      ]
-    },
-    {
-      "name": "wslive",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_ws_liveness.py",
+        "test_ble_hrm.py",
         "-q",
         "-n",
         "2"
       ]
     },
     {
-      "name": "wsslowack",
+      "name": "bletreddy",
       "argv": [
         "env",
         "-C",
@@ -522,81 +303,10 @@
         "python3",
         "-m",
         "pytest",
-        "test_ws_slow_ack.py",
-        "-q"
-      ]
-    },
-    {
-      "name": "memreview",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_mem_review.py",
-        "-q",
-        "-n",
-        "4",
-        "-k",
-        "not storm and not rejected"
-      ]
-    },
-    {
-      "name": "coach",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_coach.py",
-        "-q",
-        "-n",
-        "4"
-      ]
-    },
-    {
-      "name": "coachrev",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_coach_review.py",
+        "test_ble_treddy.py",
         "-q",
         "-n",
         "2"
-      ]
-    },
-    {
-      "name": "tls",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_tls.py",
-        "-q"
-      ]
-    },
-    {
-      "name": "tlspersist",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_tls_persistence.py",
-        "-q"
       ]
     },
     {
@@ -621,7 +331,7 @@
         "python3",
         "-m",
         "pytest",
-        "test_ble_degraded.py",
+        "test_ble_degraded_safety.py",
         "-q",
         "-n",
         "3"
@@ -665,39 +375,8 @@
       ]
     }
   ],
-  "deep": [
-    {
-      "name": "adversar",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_adversarial.py",
-        "-q"
-      ]
-    },
-    {
-      "name": "memheap",
-      "argv": [
-        "env",
-        "-C",
-        "tools/qemu_scenarios",
-        "python3",
-        "-m",
-        "pytest",
-        "test_mem_review.py",
-        "-q",
-        "-n",
-        "2",
-        "-k",
-        "storm or rejected"
-      ]
-    }
-  ],
+  "deep": [],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "52a3536952d0f316ad2c1fadda537eadef6379057a7405bd99c77036dd0ad30b"
+  "sweep_sha256": "a36aa580a2b8bf86216f2fd1e61c715c1865f405a3ef91a1848400cbfd5d8052"
 }

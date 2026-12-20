@@ -4,7 +4,7 @@ Docker host (a fleet worker, a Hetzner overflow worker, or this machine) and
 write machine-readable results.
 
     python3 hardware/Esp32Tap/firmware/esp32_rs/tools/fleet_gates.py \
-        --gates host,test_ws.py,test_records.py
+        --gates host,test_ble_program.py,test_ble_attacks.py
 
 It runs the same gate commands as tools/sweep.sh, selected by name:
 
@@ -117,7 +117,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     # directory is the PCB/enclosure suite (KiCad pcbnew, trimesh): "boardall".
     Gate("boardtests", "host", BOARD, ["{py}", "-m", "pytest", "-q", "tests/test_firmware_pins.py",
          "tests/test_firmware_safety_model.py", "tests/test_flash_pace.py", "tests/test_ble_beacon_contract.py",
-         "tests/test_provision_wifi.py", "tests/test_bringup.py", "tests/test_ota_tools.py"], pytest=True,
+         "tests/test_bringup.py", "tests/test_ota_tools.py"], pytest=True,
          weight=15, env={"PYTHONPATH": str(REPO)}),
     Gate("boardall", "host", BOARD, ["{py}", "-m", "pytest", "-q", "tests"], pytest=True, weight=120,
          env={"PYTHONPATH": str(REPO)}),
@@ -125,54 +125,31 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     Gate("smoke", "docker", ESP, ["bash", "tools/qemu_smoke.sh"], needs=("prod",), weight=30, base_qemu=True),
     _scenario("harness", "test_scenarios.py", 4, weight=240, cwd=HERE / "qemu_harness", needs=("prod", "qemu")),
     _scenario("normalexit", "test_normal_exit.py", weight=60),
-    _scenario("httpentry", "test_http_entry.py", weight=40),
-    _scenario("routetable", "test_route_table.py", 2, weight=30),
-    _scenario("profiles", "test_profiles.py", 4, weight=60),
-    _scenario("program", "test_program.py", 4, weight=150),
-    _scenario("reviewer", "test_reviewer_attacks.py", 3, weight=200),
-    _scenario("stoplease", "test_stop_and_lease.py", 3, weight=120),
-    _scenario("handback", "test_handback_hold.py", 2, weight=60),
-    _scenario("sockreap", "test_socket_reaping.py", 2, weight=90),
-    _scenario("sesslife", "test_session_lifecycle.py", 3, weight=90),
-    _scenario("debugsurf", "test_debug_surface.py", 3, weight=90),
-    _scenario("busobs", "test_bus_observe.py", 2, weight=40),
-    _scenario("voice", "test_voice.py", 3, weight=90),
-    _scenario("gpx", "test_gpx.py", 3, weight=60),
+    _scenario("teardown", "test_conftest_teardown.py", weight=30),
+    _scenario("bleprogram", "test_ble_program.py", 4, weight=150),
+    _scenario("blemotion", "test_ble_program_motion.py", 3, weight=90),
+    _scenario("bledeadman", "test_ble_deadman.py", 3, weight=120),
+    _scenario("bleattacks", "test_ble_attacks.py", 3, weight=200),
+    _scenario("blestop", "test_ble_stop_and_lease.py", 3, weight=120),
+    _scenario("blehandbk", "test_ble_handback.py", 2, weight=60),
+    _scenario("blesession", "test_ble_session.py", 3, weight=90),
+    _scenario("blebus", "test_ble_bus.py", 2, weight=40),
     _scenario("bleident", "test_ble_identity.py", 3, weight=90),
-    _scenario("recparity", "test_records_parity.py", 3, weight=90),
-    _scenario("profmulti", "test_profiles_multi.py", 3, weight=90),
-    _scenario("supervisor", "test_supervisor.py", 2, weight=90),
-    _scenario("sockbudget", "test_socket_budget.py", weight=90),
-    _scenario("freshprobe", "test_fresh_probes.py", weight=90),
-    _scenario("slowhs", "test_slow_handshake.py", 3, weight=40),
-    _scenario("progmotion", "test_program_motion.py", 3, weight=90),
-    _scenario("deadman", "test_deadman.py", 3, weight=120),
-    _scenario("records", "test_records.py", 4, weight=150),
-    _scenario("storepers", "test_store_persistence.py", weight=40),
-    _scenario("storetorn", "test_store_power_loss.py", 4, weight=90),
-    _scenario("otabackup", "test_ota_backup.py", 4, weight=240),
-    _scenario("wspush", "test_ws.py", 3, weight=90),
-    _scenario("wslive", "test_ws_liveness.py", 2, weight=150),
-    _scenario("wsslowack", "test_ws_slow_ack.py", weight=60),
-    _scenario("memreview", "test_mem_review.py", 4, k="not storm and not rejected", weight=150),
-    _scenario("coach", "test_coach.py", 4, weight=180),
-    _scenario("coachrev", "test_coach_review.py", 2, weight=60),
-    _scenario("tls", "test_tls.py", weight=60),
-    _scenario("tlspersist", "test_tls_persistence.py", weight=40),
-    _scenario("blebeacon", "test_ble_beacon.py", weight=60),
-    _scenario("bledegrade", "test_ble_degraded.py", 3, weight=90),
+    _scenario("blesuper", "test_ble_supervisor.py", 2, weight=90),
+    _scenario("bleadvers", "test_ble_adversarial.py", 3, weight=150),
+    _scenario("blehrm", "test_ble_hrm.py", 2, weight=60),
+    _scenario("bletreddy", "test_ble_treddy.py", 2, weight=60),
+    _scenario("blebeacon", "test_ble_beacon.py", weight=90),
+    _scenario("bledegrade", "test_ble_degraded_safety.py", 3, weight=90),
     _scenario("blecp", "test_ble_control_point.py", 4, weight=120),
-    # DEEP=1 extras in sweep.sh.
-    _scenario("adversar", "test_adversarial.py", weight=300),
-    _scenario("memheap", "test_mem_review.py", 2, k="storm or rejected", weight=300),
 ]}
 
 HOST = ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "logring", "difftest", "cpphost", "boardtests"]
-QEMU = ["logcontr", "normalexit", "httpentry", "routetable", "profiles", "program", "progmotion", "deadman",
-        "reviewer", "stoplease", "handback", "sockreap", "sesslife", "debugsurf", "busobs", "voice", "gpx", "bleident",
-        "recparity", "profmulti", "supervisor", "sockbudget", "freshprobe", "slowhs", "records", "storepers", "storetorn", "otabackup", "wspush", "wslive", "wsslowack",
-        "memreview", "coach", "coachrev", "tls", "tlspersist", "blebeacon", "bledegrade", "blecp", "smoke", "harness"]
-DEEP = ["adversar", "memheap"]
+QEMU = ["logcontr", "normalexit", "teardown", "bleprogram", "blemotion", "bledeadman", "bleattacks", "blestop",
+        "blehandbk", "blesession", "blebus", "bleident", "blesuper", "bleadvers", "blehrm", "bletreddy", "blebeacon",
+        "bledegrade", "blecp", "smoke", "harness"]
+# sweep.sh's DEEP=1 block is empty: the HTTP soaks went with the network tier.
+DEEP: list[str] = []
 GROUPS = {
     "host": HOST,
     "qemu": QEMU,
@@ -183,7 +160,7 @@ GROUPS = {
     "none": [],  # build only (with --images)
 }
 # A scenario FILE name selects its per-commit gate.
-FILE_ALIASES = {"test_mem_review.py": "memreview", "test_scenarios.py": "harness"}
+FILE_ALIASES = {"test_scenarios.py": "harness"}
 for _g in GATES.values():
     if _g.pytest and _g.argv[3].startswith("test_"):
         FILE_ALIASES.setdefault(_g.argv[3], _g.name)

@@ -28,7 +28,7 @@ EXACT_BROAD_COMMAND = (
     "python3",
     "-m",
     "pytest",
-    "test_reviewer_attacks.py",
+    "test_ble_attacks.py",
     "-q",
     "-n",
     "3",

@@ -109,9 +109,9 @@ _POLICIES = {
         "program-control",
         (_PROGRAM_HOST, _SAFETY_HOST, _DIFFTEST_HOST),
         (
-            _qemu("test_program.py", "-q", "-n", "4"),
+            _qemu("test_ble_program.py", "-q", "-n", "4"),
             _qemu(
-                "test_reviewer_attacks.py",
+                "test_ble_attacks.py",
                 "-q",
                 "-n",
                 "3",
@@ -122,30 +122,21 @@ _POLICIES = {
         ("qemu",),
         4,
     ),
+    # No image carries the network tier (the QEMU test image is BLE-only), so
+    # a change under net/ or reqbudget/ has only the host crate to run.
     "request-api": Policy(
         "request-api",
         (_cargo("reqbudget"),),
-        (
-            _qemu("test_http_entry.py", "-q"),
-            _qemu("test_route_table.py", "-q", "-n", "2"),
-            _qemu(
-                "test_reviewer_attacks.py",
-                "-q",
-                "-n",
-                "3",
-                "-k",
-                "body_policy or unread_declared_body",
-            ),
-        ),
-        ("qemu",),
-        3,
+        (),
+        (),
+        0,
     ),
     "safety": Policy(
         "safety",
         (_SAFETY_HOST, _DIFFTEST_HOST),
         (
             _qemu("test_normal_exit.py", "-q"),
-            _qemu("test_reviewer_attacks.py", "-q", "-n", "3"),
+            _qemu("test_ble_attacks.py", "-q", "-n", "3"),
         ),
         ("qemu",),
         3,
@@ -154,33 +145,20 @@ _POLICIES = {
         "ble",
         (_cargo("ble_core"),),
         (
-            _qemu("test_ble_degraded.py", "-q", "-n", "3"),
+            _qemu("test_ble_degraded_safety.py", "-q", "-n", "3"),
             _qemu("test_ble_control_point.py", "-q", "-n", "4"),
         ),
         ("qemu",),
         4,
     ),
+    # net/coach.rs is in no image (the QEMU test image is BLE-only): the
+    # coach's host crate is all there is to run.
     "coach": Policy(
         "coach",
         (_cargo("coach_core"),),
-        (
-            _qemu("test_coach.py", "-q", "-n", "4"),
-            # The voice surface lives in net/coach.rs too (Pi-parity WP-F).
-            _qemu("test_voice.py", "-q", "-n", "3"),
-        ),
-        ("qemu",),
-        4,
-    ),
-    "storage": Policy(
-        "storage",
         (),
-        (
-            _qemu("test_records.py", "-q", "-n", "4"),
-            _qemu("test_store_persistence.py", "-q"),
-            _qemu("test_store_power_loss.py", "-q", "-n", "4"),
-        ),
-        ("qemu",),
-        4,
+        (),
+        0,
     ),
     "docs": Policy(
         "docs",
@@ -212,7 +190,6 @@ _POLICY_ORDER = (
     "safety",
     "ble",
     "coach",
-    "storage",
     "docs",
 )
 _PROGRAM_CONTROL = frozenset(
@@ -223,12 +200,6 @@ _PROGRAM_CONTROL = frozenset(
     }
 )
 _COACH_EXACT = f"{RS}/esp32tap/src/net/coach.rs"
-_STORAGE_EXACT = frozenset(
-    {
-        f"{RS}/esp32tap/src/net/records.rs",
-        f"{RS}/esp32tap/src/net/store.rs",
-    }
-)
 
 
 def _under(path: PurePosixPath, prefix: PurePosixPath) -> bool:
@@ -267,8 +238,6 @@ def classify_path(value: str) -> tuple[str, str | None]:
         return "program-control", None
     if relative == _COACH_EXACT:
         return "coach", None
-    if relative in _STORAGE_EXACT:
-        return "storage", None
     if _under(path, _RS_PATH / "program_core"):
         return "program-host", None
     if _under(path, _RS_PATH / "safety_core"):

@@ -339,10 +339,10 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
             "program-control",
             (PROGRAM_HOST, SAFETY_HOST, DIFFTEST_HOST),
             (
-                QEMU + ("test_program.py", "-q", "-n", "4"),
+                QEMU + ("test_ble_program.py", "-q", "-n", "4"),
                 QEMU
                 + (
-                    "test_reviewer_attacks.py",
+                    "test_ble_attacks.py",
                     "-q",
                     "-n",
                     "3",
@@ -357,21 +357,9 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
             f"{RS}/esp32tap/src/net/http.rs",
             "request-api",
             (REQBUDGET_HOST,),
-            (
-                QEMU + ("test_http_entry.py", "-q"),
-                QEMU + ("test_route_table.py", "-q", "-n", "2"),
-                QEMU
-                + (
-                    "test_reviewer_attacks.py",
-                    "-q",
-                    "-n",
-                    "3",
-                    "-k",
-                    "body_policy or unread_declared_body",
-                ),
-            ),
-            ("qemu",),
-            {"host": 1, "qemu": 3},
+            (),
+            (),
+            {"host": 1, "qemu": 0},
         ),
         (
             f"{RS}/safety_core/src/lib.rs",
@@ -379,7 +367,7 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
             (SAFETY_HOST, DIFFTEST_HOST),
             (
                 QEMU + ("test_normal_exit.py", "-q"),
-                QEMU + ("test_reviewer_attacks.py", "-q", "-n", "3"),
+                QEMU + ("test_ble_attacks.py", "-q", "-n", "3"),
             ),
             ("qemu",),
             {"host": 1, "qemu": 3},
@@ -389,7 +377,7 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
             "ble",
             (BLE_HOST,),
             (
-                QEMU + ("test_ble_degraded.py", "-q", "-n", "3"),
+                QEMU + ("test_ble_degraded_safety.py", "-q", "-n", "3"),
                 QEMU + ("test_ble_control_point.py", "-q", "-n", "4"),
             ),
             ("qemu",),
@@ -399,24 +387,17 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
             f"{RS}/esp32tap/src/net/coach.rs",
             "coach",
             (COACH_HOST,),
-            (
-                QEMU + ("test_coach.py", "-q", "-n", "4"),
-                QEMU + ("test_voice.py", "-q", "-n", "3"),
-            ),
-            ("qemu",),
-            {"host": 1, "qemu": 4},
+            (),
+            (),
+            {"host": 1, "qemu": 0},
         ),
         (
             f"{RS}/esp32tap/src/net/records.rs",
-            "storage",
+            "request-api",
+            (REQBUDGET_HOST,),
             (),
-            (
-                QEMU + ("test_records.py", "-q", "-n", "4"),
-                QEMU + ("test_store_persistence.py", "-q"),
-                QEMU + ("test_store_power_loss.py", "-q", "-n", "4"),
-            ),
-            ("qemu",),
-            {"host": 0, "qemu": 4},
+            (),
+            {"host": 1, "qemu": 0},
         ),
         (
             "docs/firmware.md",
@@ -815,7 +796,6 @@ def test_every_tracked_real_repository_path_has_a_named_or_broad_policy() -> Non
             "safety",
             "ble",
             "coach",
-            "storage",
             "docs",
             "broad",
         }, path

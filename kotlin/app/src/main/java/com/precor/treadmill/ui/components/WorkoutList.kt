@@ -63,7 +63,8 @@ fun WorkoutList(
                     timelineState.clear()
                     onAfterLoad()
                 }
-            }.onFailure {
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Toast.makeText(context, "Failed to load workout", Toast.LENGTH_SHORT).show()
             }
         }

@@ -74,7 +74,8 @@ fun HistoryList(
                     timelineState.clear()
                     onAfterLoad()
                 }
-            }.onFailure {
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Toast.makeText(context, "Failed to load program", Toast.LENGTH_SHORT).show()
             }
         }
@@ -85,7 +86,8 @@ fun HistoryList(
             runCatching {
                 api.resumeFromHistory(id)
                 onAfterLoad()
-            }.onFailure {
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Toast.makeText(context, "Failed to resume program", Toast.LENGTH_SHORT).show()
             }
         }

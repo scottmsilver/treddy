@@ -2,6 +2,7 @@ package com.precor.treadmill.data.remote
 
 import com.precor.treadmill.data.remote.models.ExtendRequest
 import com.precor.treadmill.data.remote.models.InclineRequest
+import com.precor.treadmill.data.remote.models.LoadHistoryResponse
 import com.precor.treadmill.data.remote.models.Interval
 import com.precor.treadmill.data.remote.models.Program
 import com.precor.treadmill.data.remote.models.ProgramMessage
@@ -903,22 +904,66 @@ class TreadmillToolExecutor(
         return current
     }
 
-    /** A board refusal (HTTP 409) of a load is reported as a failure; cancellation always propagates. */
-    private suspend fun handleLoadWorkout(
-        args: Map<String, JsonElement>,
-        isStale: () -> Boolean,
-    ): ToolExecutionResult = try {
-        handleLoadWorkoutUnguarded(args, isStale)
+    private class LoadRejected(val reason: String) : Exception(reason)
+
+    private class LoadedWorkout(val name: String, val program: Program?)
+
+    /** One lookup step: not-found (404) falls through as null; any other failure, and cancellation, propagates. */
+    private suspend fun <T : Any> lookupOrNull(block: suspend () -> T): T? = try {
+        block()
     } catch (t: Throwable) {
         val unwrapped = PauseResumeController.unwrapProxyThrowable(t)
         if (unwrapped is CancellationException) throw unwrapped
-        if (unwrapped !is HttpException) throw unwrapped
-        val reason = PauseResumeController.extractJsonError(PauseResumeController.readErrorBody(unwrapped))
-            .ifBlank { "HTTP ${unwrapped.code()}" }
-        ToolExecutionResult("Failed to load workout: $reason", succeeded = false)
+        if (unwrapped is HttpException && unwrapped.code() == 404) null else throw unwrapped
     }
 
-    private suspend fun handleLoadWorkoutUnguarded(
+    /** `ok=false` is not-found unless the response names another reason ("Workout has no program"). */
+    private fun acceptedOrNull(res: LoadHistoryResponse): LoadHistoryResponse? {
+        if (res.ok) return res
+        val err = res.error?.takeIf { it.isNotBlank() }
+        if (err == null || err.contains("not found", ignoreCase = true)) return null
+        throw LoadRejected(err)
+    }
+
+    private suspend fun <T> listOrEmpty(block: suspend () -> List<T>): List<T> = try {
+        block()
+    } catch (t: Throwable) {
+        val unwrapped = PauseResumeController.unwrapProxyThrowable(t)
+        if (unwrapped is CancellationException) throw unwrapped
+        emptyList()
+    }
+
+    /** Loads by saved-workout id, history id, then by name. Null when nothing matched. */
+    private suspend fun loadByIdOrName(idOrName: String): LoadedWorkout? {
+        lookupOrNull { api.loadWorkout(idOrName) }?.let(::acceptedOrNull)?.let {
+            return LoadedWorkout(it.program?.name ?: idOrName, it.program)
+        }
+        lookupOrNull { api.loadFromHistory(idOrName) }?.let(::acceptedOrNull)?.let {
+            return LoadedWorkout(it.program?.name ?: idOrName, it.program)
+        }
+        val matchedSaved = listOrEmpty { api.getWorkouts() }.firstOrNull {
+            it.name.equals(idOrName, ignoreCase = true) ||
+                it.program?.name?.equals(idOrName, ignoreCase = true) == true
+        }
+        if (matchedSaved != null) {
+            lookupOrNull { api.loadWorkout(matchedSaved.id) }?.let(::acceptedOrNull)?.let {
+                val program = it.program ?: matchedSaved.program
+                return LoadedWorkout(program?.name ?: matchedSaved.name, program)
+            }
+        }
+        val matchedHistory = listOrEmpty { api.getHistory() }.firstOrNull {
+            it.program?.name?.equals(idOrName, ignoreCase = true) == true
+        }
+        if (matchedHistory != null) {
+            lookupOrNull { api.loadFromHistory(matchedHistory.id) }?.let(::acceptedOrNull)?.let {
+                val program = it.program ?: matchedHistory.program
+                return LoadedWorkout(program?.name ?: idOrName, program)
+            }
+        }
+        return null
+    }
+
+    private suspend fun handleLoadWorkout(
         args: Map<String, JsonElement>,
         isStale: () -> Boolean,
     ): ToolExecutionResult {
@@ -933,56 +978,29 @@ class TreadmillToolExecutor(
             el is JsonPrimitive && !el.isString && el.booleanOrNull == true
         }
 
-        var loadedName: String? = null
-        var loadedProgram: Program? = null
-        val savedAttempt = api.loadWorkout(idOrName)
-        if (savedAttempt?.ok == true) {
-            loadedProgram = savedAttempt.program
-            loadedName = savedAttempt.program?.name ?: idOrName
+        // A board refusal (HTTP 409) or a rejected load is reported as a failure; cancellation propagates.
+        val loaded = try {
+            loadByIdOrName(idOrName)
+        } catch (e: LoadRejected) {
+            return ToolExecutionResult("Failed to load workout: ${e.reason}", succeeded = false)
+        } catch (e: HttpException) {
+            val reason = PauseResumeController.extractJsonError(PauseResumeController.readErrorBody(e))
+                .ifBlank { "HTTP ${e.code()}" }
+            return ToolExecutionResult("Failed to load workout: $reason", succeeded = false)
         }
-
-        if (loadedName == null) {
-            val histAttempt = api.loadFromHistory(idOrName)
-            if (histAttempt?.ok == true) {
-                loadedProgram = histAttempt.program
-                loadedName = histAttempt.program?.name ?: idOrName
-            }
-        }
-
-        if (loadedName == null) {
-            val saved = runCatching { api.getWorkouts() }.getOrDefault(emptyList())
-            val matchedSaved = saved.firstOrNull {
-                it.name.equals(idOrName, ignoreCase = true) ||
-                    it.program?.name?.equals(idOrName, ignoreCase = true) == true
-            }
-            if (matchedSaved != null) {
-                val res = api.loadWorkout(matchedSaved.id)
-                if (res.ok) {
-                    loadedProgram = res.program ?: matchedSaved.program
-                    loadedName = loadedProgram?.name ?: matchedSaved.name
-                }
-            }
-        }
-
-        if (loadedName == null) {
-            val history = runCatching { api.getHistory() }.getOrDefault(emptyList())
-            val matchedHistory = history.firstOrNull {
-                it.program?.name?.equals(idOrName, ignoreCase = true) == true
-            }
-            if (matchedHistory != null) {
-                val res = api.loadFromHistory(matchedHistory.id)
-                if (res.ok) {
-                    loadedProgram = res.program ?: matchedHistory.program
-                    loadedName = loadedProgram?.name ?: idOrName
-                }
-            }
-        }
-
-        if (loadedName == null) return ToolExecutionResult("Workout '$idOrName' not found", succeeded = false)
+        if (loaded == null) return ToolExecutionResult("Workout '$idOrName' not found", succeeded = false)
+        val loadedName = loaded.name
+        val loadedProgram = loaded.program
         timelineState?.clear()
         if (start) {
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
-            val state = api.startProgram()
+            val state = try {
+                api.startProgram()
+            } catch (e: HttpException) {
+                val reason = PauseResumeController.extractJsonError(PauseResumeController.readErrorBody(e))
+                    .ifBlank { "treadmill refused start" }
+                return ToolExecutionResult("Loaded '$loadedName', but failed to start: $reason", succeeded = false)
+            }
             if (!state.running) {
                 val reason = state.error?.takeIf { it.isNotBlank() } ?: "treadmill refused start"
                 return ToolExecutionResult("Loaded '$loadedName', but failed to start: $reason", succeeded = false)

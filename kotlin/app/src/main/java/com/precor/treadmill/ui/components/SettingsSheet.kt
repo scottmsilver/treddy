@@ -115,6 +115,7 @@ fun SettingsSheet(
                     onToast("GPX upload failed: ${res.error ?: "unknown error"}")
                 }
             }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 val refusal = (e as? retrofit2.HttpException)?.let {
                     com.precor.treadmill.data.remote.PauseResumeController.extractJsonError(
                         com.precor.treadmill.data.remote.PauseResumeController.readErrorBody(it),

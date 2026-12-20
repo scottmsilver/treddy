@@ -173,6 +173,23 @@ class ActiveRunTimelineState {
         lastProjected = previous.lastProjected
     }
 
+    /** [installSplice], unless the timeline was mutated (Stop, Quick Start, another load) since [revision]. */
+    fun installSpliceIfRevision(
+        revision: Long,
+        prefix: List<Interval>,
+        futureProgram: Program,
+        nowMs: Long,
+        paused: Boolean = false,
+    ): ProgramMessage? = synchronized(lock) {
+        if (mutationRevision.get() != revision) return@synchronized null
+        installSplice(prefix, futureProgram, nowMs, paused)
+    }
+
+    /** [clear], unless the timeline was mutated since [revision]. */
+    fun clearIfRevision(revision: Long) = synchronized(lock) {
+        if (mutationRevision.get() == revision) clear()
+    }
+
     fun notifyProgramModified(projected: ProgramMessage) {
         _programModified.tryEmit(projected)
     }

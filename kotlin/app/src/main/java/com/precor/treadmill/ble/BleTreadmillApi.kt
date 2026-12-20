@@ -140,32 +140,27 @@ class BleTreadmillApi(
         val slice = store.buildResumeSlice(id)
             ?: throw IllegalStateException("History entry not resumable: $id")
         val user = store.getUser()
-        // Install the walked-prefix splice optimistically so incoming frames project onto it, but
-        // announce it (and keep it) only once the board accepted the program; a refusal restores it.
-        val revision = timelineState.beginMutation()
-        val prevSnapshot = timelineState.snapshot()
-        val projected = if (slice.walkedPrefix.isNotEmpty()) {
-            timelineState.installSplice(
+        // Nothing touches the timeline until the board accepts the program, so a refusal leaves it
+        // exactly as it was. The post-commit install is fenced by the revision seen before the
+        // commit: a Stop, Quick Start or another load that cleared the timeline meanwhile wins.
+        val revision = timelineState.currentRevision()
+        val started = engine.pushAndCommitProgram(
+            program = slice.remainingProgram,
+            action = TreddyBleProtocol.ProgCommitAction.START,
+            weightLbs = user.weightLbs,
+            vestLbs = user.vestLbs,
+        )
+        if (slice.walkedPrefix.isNotEmpty()) {
+            timelineState.installSpliceIfRevision(
+                revision = revision,
                 prefix = slice.walkedPrefix,
                 futureProgram = slice.remainingProgram,
                 nowMs = nowMs(),
                 paused = false,
-            )
+            )?.let { timelineState.notifyProgramModified(it) }
         } else {
-            null
+            timelineState.clearIfRevision(revision)
         }
-        val started = try {
-            engine.pushAndCommitProgram(
-                program = slice.remainingProgram,
-                action = TreddyBleProtocol.ProgCommitAction.START,
-                weightLbs = user.weightLbs,
-                vestLbs = user.vestLbs,
-            )
-        } catch (e: Throwable) {
-            timelineState.rollbackIfRevision(revision, prevSnapshot)
-            throw e
-        }
-        if (projected != null) timelineState.notifyProgramModified(projected) else timelineState.clear()
         afterCommit { store.markHistoryActive(slice.entry.id, walkedSec = slice.walkedPrefix.sumOf { it.duration }) }
         return started
     }
@@ -306,7 +301,8 @@ class BleTreadmillApi(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            runCatching { android.util.Log.w("BleTreadmillApi", "history bookkeeping failed after board commit", e) }
+            // No app-wide non-blocking error channel reaches this layer (toasts live in TreadmillViewModel), so log only.
+            runCatching { android.util.Log.w("BleTreadmillApi", "Couldn't save this workout to history; the board accepted it", e) }
         }
     }
 }

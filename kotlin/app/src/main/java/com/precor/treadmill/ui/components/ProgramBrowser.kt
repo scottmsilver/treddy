@@ -127,7 +127,8 @@ fun rememberProgramLibrary(
                     timelineState.clear()
                     currentOnAfterLoad()
                 }
-            }.onFailure {
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Toast.makeText(context, "Failed to load workout", Toast.LENGTH_SHORT).show()
             }
         }
@@ -157,7 +158,8 @@ fun rememberProgramLibrary(
                     timelineState.clear()
                     currentOnAfterLoad()
                 }
-            }.onFailure {
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Toast.makeText(context, "Failed to load program", Toast.LENGTH_SHORT).show()
             }
         }
@@ -168,7 +170,8 @@ fun rememberProgramLibrary(
             runCatching {
                 api.resumeFromHistory(id)
                 currentOnAfterLoad()
-            }.onFailure {
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Toast.makeText(context, "Failed to resume program", Toast.LENGTH_SHORT).show()
             }
         }

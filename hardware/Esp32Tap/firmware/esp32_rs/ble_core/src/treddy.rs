@@ -1374,6 +1374,12 @@ pub const STATE_FLAG_MANUAL: u16 = 1 << 9;
 pub const STATE_FLAG_AUTH_REQUIRED: u16 = 1 << 10;
 pub const STATE_FLAG_AUTH_OK: u16 = 1 << 11;
 pub const STATE_FLAG_FTMS_OVERRIDE: u16 = 1 << 12;
+/// The safety controller's own console-freshness rule (`console_is_fresh`,
+/// the one that refuses emulate entry `console_not_fresh`) says the console is
+/// fresh. The app shows "treadmill connected" only with both this and
+/// [`STATE_FLAG_TREAD_OK`] (owner decision bd precor-9_3x-2bxg). Reported
+/// only: it changes nothing the controller allows.
+pub const STATE_FLAG_CONSOLE_FRESH: u16 = 1 << 13;
 
 /// Fixed 44-byte little-endian `STATE_NOTIFY` telemetry frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

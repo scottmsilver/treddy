@@ -952,7 +952,12 @@ impl SafetyController {
     }
 
     /// `0 <= now - ts < CONSOLE_FRESH_US`. A frame at EXACTLY 1.5 s is stale.
-    fn console_is_fresh(&self, now: Micros) -> bool {
+    ///
+    /// Public read-only so STATE_NOTIFY's `STATE_FLAG_CONSOLE_FRESH` reports
+    /// this exact rule (bd precor-9_3x-2bxg). A caller must sample `now` under
+    /// the lock that holds the controller: an earlier reading can be older than
+    /// a frame stamped meanwhile, and that negative age reads as stale.
+    pub fn console_is_fresh(&self, now: Micros) -> bool {
         let Some(ts) = self.last_frame_at else {
             return false;
         };

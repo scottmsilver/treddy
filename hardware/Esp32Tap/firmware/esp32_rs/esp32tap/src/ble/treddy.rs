@@ -34,7 +34,8 @@ use ble_core::treddy::{
     INTERVAL_OP_PREV, INTERVAL_OP_SKIP, INTERVAL_OP_START_LOADED, MODE_EMULATE, MODE_EXITING,
     MODE_FAULT, MODE_PROXY, PROG_COMMIT_LOAD_AND_START, PROG_COMMIT_LOAD_ONLY,
     PROG_COMMIT_REPLACE_ACTIVE, SERVICE_UUID_LE, STATE_FLAG_AUTH_OK, STATE_FLAG_AUTH_REQUIRED,
-    STATE_FLAG_COMPLETED, STATE_FLAG_FAULT, STATE_FLAG_FTMS_OVERRIDE, STATE_FLAG_HRM_CONNECTED,
+    STATE_FLAG_COMPLETED, STATE_FLAG_CONSOLE_FRESH, STATE_FLAG_FAULT, STATE_FLAG_FTMS_OVERRIDE,
+    STATE_FLAG_HRM_CONNECTED,
     STATE_FLAG_INHIBITED, STATE_FLAG_LAST_RUN_PENDING, STATE_FLAG_MANUAL, STATE_FLAG_PAUSED,
     STATE_FLAG_RELAY, STATE_FLAG_RUNNING, STATE_FLAG_TREAD_OK, STATE_FRAME_LEN,
 };
@@ -1132,13 +1133,24 @@ pub(crate) fn build_state_frame(conn_handle: u16) -> StateFrame {
         fault,
         inhibited,
         tread_ok,
+        console_fresh,
         emu_speed,
         emu_incline,
     ) = {
         let p = lock(&crate::CTX.program);
         let now = crate::CTX.clock.now();
         let (iv_el, tot_el) = p.live_elapsed(now);
+        // Not `lock_program_guarded_at`: its window records the program-lock
+        // reading a Start/Resume test compares against, and a frame read
+        // must not overwrite it. Same window, same rule otherwise.
+        #[cfg(feature = "qemu-test")]
+        crate::qemu_test::treddy_race_window(now, false);
         let g = lock(&crate::CTX.guarded);
+        // Console freshness is read with a clock sampled UNDER `guarded`
+        // (precor-9_3x-7cw9): `now` above can be older than a console frame
+        // stamped while this waited for the lock, and that negative age
+        // would flicker a live console to "disconnected" in the app.
+        let safety_now = crate::CTX.clock.now();
         (
             p.running(),
             p.paused(),
@@ -1154,6 +1166,7 @@ pub(crate) fn build_state_frame(conn_handle: u16) -> StateFrame {
             g.controller.fault_latched(),
             g.executor_inhibited,
             g.controller.tread_ok().get(),
+            g.controller.console_is_fresh(safety_now),
             g.controller.speed_tenths().get().clamp(0, u16::MAX as i32) as u16,
             g.controller
                 .incline_half_percent()
@@ -1186,6 +1199,9 @@ pub(crate) fn build_state_frame(conn_handle: u16) -> StateFrame {
     }
     if tread_ok {
         flags |= STATE_FLAG_TREAD_OK;
+    }
+    if console_fresh {
+        flags |= STATE_FLAG_CONSOLE_FRESH;
     }
     if running {
         flags |= STATE_FLAG_RUNNING;

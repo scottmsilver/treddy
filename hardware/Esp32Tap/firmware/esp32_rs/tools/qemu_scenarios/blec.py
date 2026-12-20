@@ -172,6 +172,23 @@ def nonzero_speed_frames(wire: bytes) -> list[bytes]:
     return [t for t in re.findall(rb"\[hmph:([0-9A-F]+)\]", wire) if int(t, 16) != 0]
 
 
+def assert_wire_zeroed_since(s, tx0: int, what: str, guest_us: int = 1_000_000, min_zero_frames: int = 3) -> None:
+    """After a Stop: the motor wire from `tx0` on, over `guest_us` more of
+    guest time, must carry POSITIVE evidence that the belt was zeroed: at
+    least `min_zero_frames` `[hmph:0]` frames, and no nonzero speed after the
+    first of them (frames already in flight when the Stop landed may precede
+    it). An empty capture, or one with no zero frame, fails: it proves
+    nothing about the belt."""
+    wait_guest_time_delta(s, guest_us, timeout=120)
+    wire = s.tx_bytes()[tx0:]
+    first_zero = wire.find(b"[hmph:0]")
+    assert first_zero >= 0, f"{what}: no zero speed frame on the motor wire after the Stop ({len(wire)} bytes): {wire[-200:]!r}"
+    after = wire[first_zero:]
+    zeros = after.count(b"[hmph:0]")
+    assert zeros >= min_zero_frames, f"{what}: only {zeros} zero frames after the Stop: {after[-200:]!r}"
+    assert not nonzero_speed_frames(after), f"{what}: motion after the first zero: {nonzero_speed_frames(after)}"
+
+
 def texts_since(s, idx: int) -> list[str]:
     """Audit texts at ring index >= `idx`, console frames left out."""
     return [t for i, t in s.audit_events() if i >= idx and t != "complete_console_frame"]

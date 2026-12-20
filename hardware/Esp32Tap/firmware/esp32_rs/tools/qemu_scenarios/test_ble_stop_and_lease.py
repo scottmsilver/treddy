@@ -79,6 +79,7 @@ from blec import (  # noqa: E402
     RESULT_INVALID_PARAM,
     RESULT_SUCCESS,
     assert_driving_now,
+    assert_wire_zeroed_since,
     beat,
     ble_cp,
     boot,
@@ -594,14 +595,16 @@ def test_a_treddy_stop_stops_an_ftms_owned_belt(qemu):
     s = armed(qemu)
     _ftms_drives_at_3(s)
     idx1, line1 = next_audit(s), s.line_count()
+    tx_stop = len(s.tx_bytes())
     assert stop_op(s, CONN, OP_STOP) == 0
     s.wait_audit("hold_zero:owner_disconnect", since=idx1, timeout=30)
     stopped = frame(s, CONN)
     assert stopped["emu_speed_tenths"] == 0 and not stopped["flags"] & FLAG_RUNNING, stopped
     assert s.state()["speed"] == 0
-    tx1 = len(s.tx_bytes())
-    wait_guest_time_delta(s, 1_000_000, timeout=60)
-    assert not nonzero_speed_frames(s.tx_bytes()[tx1:]), nonzero_speed_frames(s.tx_bytes()[tx1:])
+    # The motor wire itself: fresh zero frames after the Stop, nothing moving
+    # after the first of them (an empty capture fails).
+    assert_wire_zeroed_since(s, tx_stop, "a Treddy Stop of an FTMS-owned belt")
+    assert read_prog(s, CONN, 44)["running"] is False, "a program is running after the Stop"
     events = texts_since(s, idx1)
     print("\nTreddy Stop of an FTMS-owned belt:", events[:30])
     assert not [e for e in events if e.startswith("lease_acquired:")], events[:30]

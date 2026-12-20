@@ -107,6 +107,7 @@ from blec import (  # noqa: E402,F401
     RESULT_NOT_SUPPORTED,
     RESULT_SUCCESS,
     assert_driving_now,
+    assert_wire_zeroed_since,
     assert_emulate_entry_completed,
     beat,
     ble_cp,
@@ -242,6 +243,7 @@ def test_stop_zeroes_the_belt_while_a_program_owns_the_lease(qemu):
     assert "owns=1" in s.cmd_ok("QT program_owner")
 
     # THE ASSERTION. `08 01` = StopOrPause(stop).
+    tx_stop = len(s.tx_bytes())
     op, result = ble_cp(s, FTMS, OP_STOP_OR_PAUSE, 0x01)
     assert op == OP_STOP_OR_PAUSE
     assert result == RESULT_SUCCESS, (
@@ -250,9 +252,12 @@ def test_stop_zeroes_the_belt_while_a_program_owns_the_lease(qemu):
         "has no other way to stop it."
     )
 
-    # The belt is ACTUALLY stopped, not merely answered SUCCESS...
+    # The belt is ACTUALLY stopped, not merely answered SUCCESS: the device
+    # reports zero, and the MOTOR WIRE carries fresh zero frames with nothing
+    # moving after them (the deleted HTTP twin read the wire too)...
     driving(s, 0, "the belt at zero after a BLE stop")
     assert s.state()["speed"] == 0
+    assert_wire_zeroed_since(s, tx_stop, "an FTMS Stop of a Treddy program")
     # ...and the program is over, the way the Treddy Stop leaves it.
     p = prog(s)
     assert p["running"] is False, p

@@ -50,6 +50,19 @@ ATT_ERR_REFUSED = 0x83  # 131
 
 PROG_COMMIT_LOAD_AND_START = 1
 
+# FTMS result codes (spec Table 4.24), as `ble_core::ftms` defines them.
+RESULT_SUCCESS = 1
+RESULT_NOT_SUPPORTED = 2
+RESULT_INVALID_PARAM = 3
+RESULT_FAILED = 4  # also `result_for_reject(NotOwner)`: a program owns the belt
+
+# FTMS Control Point opcodes.
+OP_REQUEST_CONTROL = 0x00
+OP_SET_TARGET_SPEED = 0x02
+OP_SET_TARGET_INCLINATION = 0x03
+OP_START_OR_RESUME = 0x07
+OP_STOP_OR_PAUSE = 0x08
+
 # STATE_NOTIFY flags
 FLAG_RELAY = 1 << 0
 FLAG_INHIBITED = 1 << 2

@@ -36,17 +36,19 @@ import httpc  # noqa: E402
 import synth  # noqa: E402
 import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
-from blec import ble_cp  # noqa: E402
+from blec import (  # noqa: E402
+    OP_SET_TARGET_INCLINATION,
+    OP_SET_TARGET_SPEED,
+    OP_STOP_OR_PAUSE,
+    RESULT_FAILED,
+    RESULT_INVALID_PARAM,
+    RESULT_SUCCESS,
+    ble_cp,
+)
 
 PACER_INTERVAL = 0.10
 WIRE_3 = b"[hmph:12C]"  # 3.00 mph
 
-OP_SET_TARGET_SPEED = 0x02
-OP_SET_TARGET_INCLINATION = 0x03
-OP_STOP_OR_PAUSE = 0x08
-RESULT_SUCCESS = 1
-RESULT_INVALID_PARAM = 3
-RESULT_FAILED = 4  # ble_core result_for_reject(NotOwner): a program owns the belt
 WIRE_4 = b"[hmph:190]"  # 4.00 mph
 KMH_3 = (0xE3, 0x01)  # 4.83 km/h, decodes to exactly 3.0 mph (see test_ble_control_point)
 

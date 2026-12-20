@@ -70,22 +70,20 @@ import httpc  # noqa: E402
 import synth  # noqa: E402
 import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
-from blec import ble_cp  # noqa: E402
+from blec import (  # noqa: E402,F401
+    OP_REQUEST_CONTROL,
+    OP_SET_TARGET_INCLINATION,
+    OP_SET_TARGET_SPEED,
+    OP_START_OR_RESUME,
+    OP_STOP_OR_PAUSE,
+    RESULT_FAILED,
+    RESULT_INVALID_PARAM,
+    RESULT_NOT_SUPPORTED,
+    RESULT_SUCCESS,
+    ble_cp,
+)
 
 PACER_INTERVAL = 0.10
-
-# FTMS result codes (spec Table 4.24), as `ble_core::ftms` defines them.
-RESULT_SUCCESS = 1
-RESULT_NOT_SUPPORTED = 2
-RESULT_INVALID_PARAM = 3
-RESULT_FAILED = 4
-
-# Control Point opcodes.
-OP_REQUEST_CONTROL = 0x00
-OP_SET_TARGET_SPEED = 0x02
-OP_SET_TARGET_INCLINATION = 0x03
-OP_START_OR_RESUME = 0x07
-OP_STOP_OR_PAUSE = 0x08
 
 # Set-Target-Speed parameters (km/h x 100, LE) that decode to an exact mph.
 #

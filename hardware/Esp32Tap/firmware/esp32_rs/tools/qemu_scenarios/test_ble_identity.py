@@ -35,15 +35,17 @@ sys.path.insert(0, str(HERE.parent / "qemu_harness"))
 import synth  # noqa: E402
 import wsc  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
-from blec import ble_cp  # noqa: E402
-from test_ble_control_point import (  # noqa: E402
-    KMH,
+from blec import (  # noqa: E402
     OP_SET_TARGET_INCLINATION,
     OP_SET_TARGET_SPEED,
     OP_START_OR_RESUME,
     OP_STOP_OR_PAUSE,
     RESULT_FAILED,
     RESULT_SUCCESS,
+    ble_cp,
+)
+from test_ble_control_point import (  # noqa: E402
+    KMH,
     armed,
     http,
     status,

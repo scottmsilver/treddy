@@ -44,17 +44,39 @@ INNER_CONFTEST = textwrap.dedent(
             return self.rc
 
 
+    # The real class, before it is swapped out: its debug_dump is the pinned
+    # layout a test can apply to the stand-in.
+    RealSession = outer.QemuSession
+
+
     class FakeSession:
         # Guest boot lines only: no crash banner is ever printed.
-        LINES = ["esp32tap phase-1 safety core started", "Returned from app_main()"]
+        RAW = b"esp32tap phase-1 safety core started\\nReturned from app_main()\\n"
+        TX = b""
 
         def __init__(self, *args, **kwargs):
             self.proc = FakeProc()
             self._reader_error = None
+            self._pacer_error = None
+            self._pacer_sent = 0
             self._closed = False
 
+        def raw0(self):
+            return self.RAW
+
         def lines(self):
-            return list(self.LINES)
+            # As QemuSession._reader0: split on b"\\n", UTF-8 with
+            # replacement, trailing CR stripped.
+            return [ln.decode("utf-8", errors="replace").rstrip("\\r") for ln in self.RAW.split(b"\\n")[:-1]]
+
+        def tx_bytes(self):
+            return self.TX
+
+        def audit_events(self):
+            return []
+
+        def real_dump(self):
+            return RealSession.debug_dump(self)
 
         def debug_dump(self):
             return "fake debug dump"
@@ -155,12 +177,57 @@ def test_an_in_checkout_crash_log_dir_stops_the_run(pytester, monkeypatch):
 #: A stand-in secret: distinctive, so a surviving copy cannot be a coincidence.
 SECRET = bytes(range(0xA0, 0xC0))
 
+#: A secret whose raw bytes are partly valid UTF-8: ASCII runs, a two-byte and
+#: a three-byte character, bytes that can never start a character (0xFF,
+#: 0xFE), a lone lead byte (0xC3 before ASCII), and a newline, which the UART
+#: reader splits lines on. Decoded naively it would leave readable pieces.
+RAW_SECRET = b"K3y-M@t" + b"\xff\xfe" + "\u00fcn\u20ac".encode() + b"\xc3Q7z" + b"\n" + b"w1Xr-9k" + b"\x80\xbf" + b"Zq"
 
-def test_a_registered_secret_is_blanked_from_every_diagnostic(pytester, monkeypatch, tmp_path):
+
+def _survivors(secret: bytes) -> list[str]:
+    """What a naive decode would leave readable of `secret`: every run of
+    3+ characters between the reader's newline split and its U+FFFD."""
+    text = secret.decode("utf-8", errors="replace")
+    runs = [r for piece in text.split("\n") for r in piece.split("\ufffd")]
+    return [r for r in runs if len(r) >= 3]
+
+
+def _assert_nothing_recoverable(texts: list[str], secret: bytes) -> None:
+    for text in texts:
+        flat = text.lower().replace(" ", "").replace(":", "")
+        if secret.hex() in flat or secret.decode("latin-1") in text:
+            pytest.fail("a registered secret survived redaction", pytrace=False)
+        if any(run in text for run in _survivors(secret)):
+            pytest.fail("a readable piece of a registered secret survived redaction", pytrace=False)
+        if repr(secret)[2:-1] in text:
+            pytest.fail("a registered secret's bytes repr survived redaction", pytrace=False)
+
+
+def _run_inner(pytester, monkeypatch, tmp_path, body: str):
     monkeypatch.setenv("ESP32TAP_CRASH_LOG_DIR", str(tmp_path / "crashes"))
     pytester.makeconftest(INNER_CONFTEST)
-    pytester.makepyfile(
-        test_inner=f"""
+    pytester.makepyfile(test_inner=body)
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-rA", "--tb=long")
+    result.assert_outcomes(failed=1, errors=1)
+    logs = list((tmp_path / "crashes").glob("*.log"))
+    assert logs, "the crashed session's UART log was not saved"
+    out = result.stdout.str() + result.stderr.str()
+    return [out] + [log.read_text() for log in logs]
+
+
+def _assert_redacted(texts: list[str], secret: bytes) -> None:
+    """Nothing recoverable first (the claim), then that the redaction marker
+    stands where the secret was, in the output and in every crash log."""
+    _assert_nothing_recoverable(texts, secret)
+    assert all("<redacted secret>" in text for text in texts)
+
+
+def test_a_registered_secret_is_blanked_from_every_diagnostic(pytester, monkeypatch, tmp_path):
+    texts = _run_inner(
+        pytester,
+        monkeypatch,
+        tmp_path,
+        f"""
         from conftest import outer
 
 
@@ -168,24 +235,47 @@ def test_a_registered_secret_is_blanked_from_every_diagnostic(pytester, monkeypa
             s = qemu()
             secret = bytes.fromhex({SECRET.hex()!r})
             outer.register_secret(s, secret)
-            # The guest printed it (one line also a crash banner, so the
-            # crash path runs), the dump carries it in the TX capture's
-            # spaced form, the body prints it and fails on it.
-            s.LINES = s.LINES + ["leak " + secret.hex().upper(), "Guru Meditation Error " + secret.hex(":")]
-            s.debug_dump = lambda: "dump " + secret.hex(" ")
+            # The guest printed it as hex (one line also a crash banner, so
+            # the crash path runs), the motor wire carried it raw (the dump
+            # shows TX as spaced hex), the body prints it and fails on its
+            # bytes repr.
+            s.RAW = s.RAW + b"leak " + secret.hex().upper().encode() + b"\\n"
+            s.RAW = s.RAW + b"Guru Meditation Error " + secret.hex(":").encode() + b"\\n"
+            s.TX = b"[hmph:0]" + secret
+            s.debug_dump = s.real_dump
             print("stdout " + secret.hex())
-            assert secret.hex() == "", secret.hex()
-        """
+            assert secret == b"", secret
+        """,
     )
-    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-rA", "--tb=long")
-    result.assert_outcomes(failed=1, errors=1)
-    logs = list((tmp_path / "crashes").glob("*.log"))
-    assert logs, "the crashed session's UART log was not saved"
-    out = result.stdout.str() + result.stderr.str()
-    texts = [out] + [log.read_text() for log in logs]
-    for text in texts:
-        flat = text.lower().replace(" ", "").replace(":", "")
-        if SECRET.hex() in flat or SECRET.decode("latin-1") in text:
-            pytest.fail("a registered secret survived redaction", pytrace=False)
-    assert "<redacted secret>" in out
-    assert all("<redacted secret>" in log.read_text() for log in logs)
+    _assert_redacted(texts, SECRET)
+
+
+def test_raw_secret_bytes_that_are_not_utf8_leave_nothing_readable(pytester, monkeypatch, tmp_path):
+    """The guest prints the key's RAW bytes. The UART reader decodes them as
+    UTF-8 with replacement and splits at the newline byte, which would leave
+    readable runs; the dump and the crash log are rebuilt from the raw bytes
+    with the secret blanked first, so none survives."""
+    texts = _run_inner(
+        pytester,
+        monkeypatch,
+        tmp_path,
+        f"""
+        from conftest import outer
+
+
+        def test_raw_key_bytes_on_the_console(qemu):
+            s = qemu()
+            secret = bytes.fromhex({RAW_SECRET.hex()!r})
+            outer.register_secret(s, secret)
+            s.RAW = s.RAW + b"key " + secret + b" end\\n" + b"Guru Meditation Error " + secret + b"\\n"
+            s.debug_dump = s.real_dump
+            # A naive decode really would leave readable pieces in the dump
+            # (computed here, not spelled out: a literal would itself show
+            # in the failure's source excerpt).
+            naive = "\\n".join(s.lines())
+            pieces = secret.decode("utf-8", errors="replace").replace("\\n", "\\ufffd").split("\\ufffd")
+            assert any(len(pc) >= 3 and pc in naive for pc in pieces)
+            assert False, "fail, so the dump is printed"
+        """,
+    )
+    _assert_redacted(texts, RAW_SECRET)

@@ -80,7 +80,7 @@ def qemu(request, _verified_test_bundle):
     for n, s in enumerate(sessions):
         try:
             if failed is not None and failed.failed:
-                print(redact(s, s.debug_dump()))
+                print(safe_dump(s))
             found = _crash_lines(s)
             crashes += found
             died = _qemu_died(s)
@@ -181,11 +181,11 @@ def _save_crash_log(nodeid: str, n: int, session, crash_lines: list[str], died: 
             "",
         ]
         try:
-            parts.append(redact(session, session.debug_dump()))
+            parts.append(safe_dump(session))
         except Exception as e:  # noqa: BLE001
             parts.append(f"(debug_dump failed: {e!r})")
         try:
-            parts += ["", "=== full UART0 log ===", *session.lines()]
+            parts += ["", "=== full UART0 log ===", *safe_lines(session)]
         except Exception as e:  # noqa: BLE001
             parts.append(f"(UART0 lines unreadable: {e!r})")
         path.write_text(redact(session, "\n".join(parts)) + "\n", errors="replace")
@@ -197,7 +197,7 @@ def _save_crash_log(nodeid: str, n: int, session, crash_lines: list[str], died: 
 
 def _crash_lines(session) -> list[str]:
     try:
-        lines = session.lines()
+        lines = safe_lines(session)
     except Exception:  # noqa: BLE001 — a session that cannot be read is the
         return []  # close() path's problem, not this check's
     return [redact(session, ln.strip()) for ln in lines if any(m in ln for m in _CRASH_MARKERS)]
@@ -237,30 +237,127 @@ def _redact_report(item, rep) -> None:
 #
 # Kept here, not in qemu_harness/qemu_session.py: that file is a pinned copy
 # of the C++ harness (tools/verify_harness_copy.py) and may not grow.
+#
+# Two layers, because the session's text is DECODED: `QemuSession._reader0`
+# splits UART0 on b"\n" and decodes each line as UTF-8 with replacement, so a
+# secret's raw bytes can come out split across lines, partly replaced, partly
+# intact. Whatever the dump and the crash log show of the UART is therefore
+# rebuilt here from the raw bytes with every secret blanked BEFORE that
+# decode (`safe_lines`, `safe_dump`). Text that only exists as text (the
+# failure report, captured output, the dump's TX hex and audit tail) is
+# redacted for every form a secret takes there (`redact`).
+
+REDACTED = "<redacted secret>"
+#: `QemuSession.debug_dump`'s layout (pinned bytes, so this cannot drift
+#: silently): its first section is the UART0 tail, up to the stimulus line.
+_DUMP_HEAD = "=== QemuSession dump: last UART0 lines ==="
+_DUMP_AFTER_LINES = "\n=== stimulus ==="
+_DUMP_TAIL_LINES = 200
 
 
 def register_secret(session, secret: bytes) -> None:
     """Bytes no diagnostic of `session` may show: a provisioned OTA token, the
     key derived from it. Register BEFORE handing them to the guest. The
     teardown dump, the crash log and crash lines, and the failure report and
-    captured output pytest prints are all passed through `redact`."""
+    captured output pytest prints are all passed through the redaction."""
     held = session.__dict__.setdefault("_scenario_secrets", [])
     if secret and bytes(secret) not in held:
         held.append(bytes(secret))
 
 
-def secret_patterns(session) -> list[re.Pattern[str]]:
-    """Each secret `session` registered as hex in either case, its bytes
-    optionally separated by one space or colon (`bytes.hex(" ")`, the TX
-    dump's form), plus its raw bytes as latin-1 text."""
+def _secrets(session) -> list[bytes]:
+    return list(getattr(session, "_scenario_secrets", ()))
+
+
+def secret_byte_patterns(session) -> list[re.Pattern[bytes]]:
+    """Each secret as it can appear in RAW output: its bytes, and its hex in
+    either case with the bytes optionally separated by one space or colon."""
     pats = []
-    for sec in getattr(session, "_scenario_secrets", ()):
-        pats.append(re.compile("[ :]?".join(f"{b:02x}" for b in sec), re.IGNORECASE))
-        pats.append(re.compile(re.escape(sec.decode("latin-1"))))
+    for sec in _secrets(session):
+        pats.append(re.compile("[ :]?".join(f"{b:02x}" for b in sec).encode(), re.IGNORECASE))
+        pats.append(re.compile(re.escape(sec)))
     return pats
 
 
+def _bytes_repr_regex(sec: bytes) -> str:
+    """`sec` as Python renders bytes (`b'\\xa0A\\n...'`): one fragment per
+    byte, the quote escaped or not, the escapes' hex in either case."""
+    parts = []
+    for b in sec:
+        alts = {repr(bytes([b]))[2:-1]}
+        if b == 0x27:
+            alts.add("\\'")
+        parts.append("(?:" + "|".join(re.escape(a) for a in sorted(alts)) + ")")
+    return "".join(parts)
+
+
+def _decoded_forms(sec: bytes) -> set[str]:
+    """`sec` as the text a diagnostic may hold: Latin-1, and UTF-8 with
+    replacement the way the UART reader decodes it (up to 3 bytes off either
+    end, which a neighbouring byte can fold into its own character), each
+    piece between newline bytes on its own (the reader splits lines there),
+    each also as Python's `repr` renders that text."""
+    forms = set()
+    texts = {sec.decode("latin-1")}
+    pieces = [sec] + [pc.rstrip(b"\r") for pc in sec.split(b"\n")]
+    for pc in pieces:
+        n = len(pc)
+        for k in range(4):
+            for m in range(4):
+                texts.add(pc[k : n - m].decode("utf-8", errors="replace"))
+    for text in texts:
+        forms.add(text)
+        forms.add(repr(text)[1:-1])
+    return {f for f in forms if len(f) >= 8}
+
+
+def secret_text_patterns(session) -> list[re.Pattern[str]]:
+    """Each secret in every form `redact` blanks from text: hex (either case,
+    optionally separated), the Python bytes repr, Latin-1 and UTF-8 decodings
+    and their reprs. Longest first, so a form is never half-replaced by a
+    shorter one."""
+    pats = []
+    for sec in _secrets(session):
+        pats.append(re.compile("[ :]?".join(f"{b:02x}" for b in sec), re.IGNORECASE))
+        pats.append(re.compile(_bytes_repr_regex(sec), re.IGNORECASE))
+        for form in sorted(_decoded_forms(sec), key=len, reverse=True):
+            pats.append(re.compile(re.escape(form)))
+    return pats
+
+
+def redact_bytes(session, raw: bytes) -> bytes:
+    for pat in secret_byte_patterns(session):
+        raw = pat.sub(REDACTED.encode(), raw)
+    return raw
+
+
 def redact(session, text: str) -> str:
-    for pat in secret_patterns(session):
-        text = pat.sub("<redacted secret>", text)
+    for pat in secret_text_patterns(session):
+        text = pat.sub(REDACTED, text)
     return text
+
+
+def safe_lines(session) -> list[str]:
+    """`session.lines()`; with secrets registered, rebuilt from the raw UART0
+    bytes (`raw0`) with every secret blanked first, then split and decoded
+    exactly as `QemuSession._reader0` does (b"\n", UTF-8 with replacement,
+    trailing CR stripped; an unterminated tail is not a line yet)."""
+    if not _secrets(session):
+        return session.lines()
+    raw = redact_bytes(session, session.raw0())
+    lines = [ln.decode("utf-8", errors="replace").rstrip("\r") for ln in raw.split(b"\n")[:-1]]
+    return [redact(session, ln) for ln in lines]
+
+
+def safe_dump(session) -> str:
+    """`session.debug_dump()`; with secrets registered, its UART0 section is
+    replaced by `safe_lines` and the rest (stimulus, TX hex, audit tail) is
+    redacted as text. A dump not in the pinned layout is withheld whole
+    rather than guessed at."""
+    if not _secrets(session):
+        return session.debug_dump()
+    dump = session.debug_dump()
+    cut = dump.find(_DUMP_AFTER_LINES)
+    if not dump.startswith(_DUMP_HEAD) or cut < 0:
+        return "=== QemuSession dump withheld: secrets are registered and the dump is not in the pinned layout ==="
+    return "\n".join([_DUMP_HEAD, *safe_lines(session)[-_DUMP_TAIL_LINES:]]) + redact(session, dump[cut:])

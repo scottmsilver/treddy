@@ -23,7 +23,7 @@
 //! of those facts — FreeRTOS enforces the ladder it is GIVEN, and cannot know
 //! the ladder was written down differently.
 //!
-//! (The AI coach runs on the companion app, not on-chip.)
+//! (The AI coach runs on the companion app, not on-chip; there is no network tier.)
 //!
 //! THE BLE TIER IS EXEMPT TOO, AND THAT IS A DECISION RATHER THAN A
 //! HOLE. `ble::run` (prio 3 — the lowest in the system) deliberately does NOT
@@ -42,7 +42,7 @@
 //! console are unaffected, because nothing above them waits on the radio (see
 //! the spawn ordering in `main`). The supervisor
 //! restarts the device once the radio's 1 s tick has been missing for 180 s,
-//! under the same idle-belt rule as the coach.
+//! under the same idle-belt rule it once applied to the (deleted) coach.
 //!
 //! THE SUPERVISOR IS EXEMPT TOO, because its only action is a reboot and its
 //! one rule is "never with the belt moving". Subscribing it would add a reboot

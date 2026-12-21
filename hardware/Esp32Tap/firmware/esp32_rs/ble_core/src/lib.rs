@@ -44,8 +44,8 @@
  * **It does not touch the belt, and it does not clamp.** [`ftms::CpEffect`] is
  * a description of what the peer asked for, in belt units. Turning that into
  * motion is `esp32tap/src/control.rs`'s job — THE ONE PATH TO THE BELT — which
- * owns the lease, the clamps and the auto-emulate policy that HTTP already
- * goes through. A clamp here would be a SECOND opinion about what is safe, and
+ * owns the lease, the clamps and the auto-emulate policy that every
+ * surface goes through. A clamp here would be a SECOND opinion about what is safe, and
  * two opinions that agree today are the thing `control.rs`'s own header
  * warns about. The Pi daemon clamps in `handle_control_command`
  * (`.clamp(0.0, 12.0)`) because on that side there was no shared choke point;
@@ -58,8 +58,7 @@
  * **It does not advertise, connect, pair, or notify.** None of that is
  * verifiable without a radio, and QEMU has none. Bead precor-9_3x-l0h names
  * every item that stays unproven until a board exists — including whether
- * NimBLE's heap cost leaves room for TLS and the app tier, which is
- * unmeasured.
+ * NimBLE's runtime heap cost fits, which is unmeasured.
  */
 
 #![cfg_attr(not(test), no_std)]

@@ -135,9 +135,8 @@ impl<'a> Scanner<'a> {
                             // the `other` arm intact — but the iOS client,
                             // curl, and several JS serializers escape by
                             // default, and for them a non-ASCII name is
-                            // ANNIHILATED rather than shortened. Stated in
-                            // `net::records`' module header too, where a
-                            // client author would look.
+                            // ANNIHILATED rather than shortened. (The deleted
+                            // `net::records` module header said so too.)
                             for _ in 0..4 {
                                 let h = self.bump().ok_or(ParseError::Malformed)?;
                                 if !h.is_ascii_hexdigit() {

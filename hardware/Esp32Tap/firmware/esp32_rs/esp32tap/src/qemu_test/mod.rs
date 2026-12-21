@@ -185,8 +185,8 @@ pub fn program_epoch(
 /// (`esp_log_write` -> `vprintf`), so a shim line and a log line from another
 /// task can never land inside each other (bd dwbn). It used `esp_rom_printf`,
 /// which writes UART0 byte by byte with no lock: on two cores the bytes
-/// interleaved ("QTAUDIT 664 compleW (34558) httpd_ws: ...", "E (10083)
-/// opencoQTAUDIT 181 res.emac: ..."), so the harness lost whole lines — a
+/// interleaved ("QTAUDIT 664 compleW (34558) <task>: ...", "E (10083)
+/// opencoQTAUDIT 181 <task>: ..."), so the harness lost whole lines — a
 /// QTSTATE reply that no longer parsed, a refusal line wait_log never matched.
 ///
 /// No `ESP_LOG` framing either way: the harness's `QTAUDIT (\d+) (.*)$`

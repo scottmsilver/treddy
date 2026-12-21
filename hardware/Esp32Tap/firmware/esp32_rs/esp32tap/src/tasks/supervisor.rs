@@ -1,5 +1,7 @@
-//! The field supervisor: restart a device whose coach, radio or httpd tier
-//! has wedged, but ONLY while the belt is idle.
+//! The field supervisor: restart a device whose radio has wedged, but ONLY
+//! while the belt is idle. (It was written for the coach, radio and httpd
+//! tiers; the coach and httpd tiers were deleted, so only the radio is
+//! supervised today. The text below keeps their reasoning as history.)
 //!
 //! # Why it exists
 //!

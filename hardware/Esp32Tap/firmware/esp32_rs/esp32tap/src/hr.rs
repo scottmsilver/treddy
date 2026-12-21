@@ -2,16 +2,17 @@
  * Heart rate, as the app sees it.
  *
  * ONE fixed-size record behind one lock. The BLE central
- * (`crate::ble::central`) is the only writer; `/api/hrm*`, the `/ws` `hr`
- * frame and `/api/status` are the readers.
+ * (`crate::ble::central`) is the only writer; the Treddy service
+ * (`crate::ble::treddy`) is the reader, and it also posts the app's HRM
+ * scan/connect/forget commands here ([`post`]).
  *
  * # Why this is compiled in EVERY build, radio or no radio
  *
- * The Android app calls `GET /api/hrm` whether or not this device has a strap,
- * and the Pi answers it whether or not `hrm-daemon` is running — "graceful
- * degradation: if hrm-daemon isn't running, server.py continues without HR"
- * (CLAUDE.md). A missing route is not the same as "no heart rate": to a client
- * it looks like much older firmware. So the state lives here, outside the `ble`
+ * The Pi answers its `/api/hrm` whether or not `hrm-daemon` is running —
+ * "graceful degradation: if hrm-daemon isn't running, server.py continues
+ * without HR" (CLAUDE.md). The same holds here: a missing HR state is not the
+ * same as "no heart rate", so the Treddy service must always have something to
+ * report (the `/api/hrm` route this once served went with the network tier). So the state lives here, outside the `ble`
  * feature, and reads as disconnected when nothing is filling it.
  *
  * # Memory
@@ -51,8 +52,8 @@ pub struct State {
     /// The bounded scan list (and the names parked for devices that have not
     /// yet offered Heart Rate). `scan.found` entries of `scan.devices` are live.
     pub scan: ScanList,
-    /// A scan finished since the last `/ws` push: the `scan_result` frame the
-    /// app's picker waits for is owed. Cleared by [`take_scan_pending`].
+    /// A scan finished since the last report to the app: the `scan_result`
+    /// the app's picker waits for is owed. Cleared by [`take_scan_pending`].
     pub scan_pending: bool,
     /// The strap the user picked, remembered across disconnects so the central
     /// re-connects without asking again. Cleared by `forget`.
@@ -178,7 +179,7 @@ pub fn take() -> Option<Command> {
 }
 
 // ---------------------------------------------------------------------------
-// Rendering — one place, so `/api/hrm`, `/ws` and `/api/status` cannot diverge
+// Rendering — one place, so the reports to the app cannot diverge
 // ---------------------------------------------------------------------------
 
 /// A snapshot copied out under the lock, so rendering never holds it.

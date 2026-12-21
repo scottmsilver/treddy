@@ -52,9 +52,10 @@ CONFIG_ESP_BROWNOUT_DET=y
 # --- Main task stack. Raised from the C++ core's 8192: Rust std formatting
 # frames are fatter and main builds the UART drivers on this stack.
 #
-# Raised again 12288 -> 16384 for Slice 3. `mbedtls_x509write_crt_pem` parks a
-# 4 KB DER buffer on ITS CALLER'S stack (and `mbedtls_pk_write_key_pem` a
-# smaller one), and the TLS identity is generated from `main`. This is measured
+# Raised again 12288 -> 16384 for the (since deleted) TLS tier.
+# `mbedtls_x509write_crt_pem` parked a 4 KB DER buffer on ITS CALLER'S stack
+# (and `mbedtls_pk_write_key_pem` a smaller one), and the TLS identity was
+# generated from `main`. The value is kept. This was measured
 # headroom, not superstition: without it the keygen overruns the main task and
 # the failure appears as a boot-path stack canary, which looks like anything
 # but "the certificate writer needed 4 KB".
@@ -128,10 +129,10 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="/project/hardware/Esp32Tap/firmware/esp3
 # the `pio` builder and not the `native` one this port uses.
 #
 # NO `extra_components` AND NO `bindings_header` ARE NEEDED, and that is not an
-# oversight — it is the mDNS lesson applied in reverse. mDNS needed
+# oversight — it is the (retired) mDNS lesson applied in reverse. mDNS needed
 # `extra_components` because it is a MANAGED (remote) component outside base
 # ESP-IDF. `bt` is a BASE component, compiled by the native builder's own CMake
-# tree and gated purely by Kconfig, exactly like `esp_https_server` above:
+# tree and gated purely by Kconfig, as `esp_https_server` was:
 # turning the symbol on is sufficient to make `nimble_port_*`, `ble_hs_*`,
 # `ble_gap_*`, `ble_gatts_*` and `ble_gattc_*` appear in the generated bindings.
 CONFIG_BT_ENABLED=y
@@ -165,9 +166,9 @@ CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=128
 #
 # Every other task in this tree has its arithmetic written down (see the
 # normative matrix in tasks/mod.rs: serial_engine 8192, emulate_cycle 6144,
-# interval_exec 16384, session 12288). That discipline exists BECAUSE the httpd
-# task already overflowed its stack on POST /history/{id}/resume and silently
-# rebooted (commit a055117) — and a reboot drops the relay mid-run.
+# interval_exec 16384, session 12288). That discipline exists BECAUSE the (now
+# deleted) httpd task overflowed its stack on POST /history/{id}/resume and
+# silently rebooted (commit a055117) — and a reboot drops the relay mid-run.
 #
 # THE ARITHMETIC, worst case, one Control Point write:
 #   NimBLE host internals (HCI event dispatch, L2CAP, ATT/GATT,

@@ -31,7 +31,7 @@
 //!
 //! `program` then `guarded`, and both are held across a tick. That is
 //! deliberate: the decision and the command must be atomic, or a concurrent
-//! `POST /api/program/stop` can land between them and leave the belt running
+//! program Stop can land between them and leave the belt running
 //! after the program has stopped. See `context.rs` for why the order is
 //! sufficient.
 //!
@@ -50,7 +50,7 @@ use safety_core::units::Micros;
 /// afterwards.
 ///
 /// THE ONE PLACE the executor's decisions become motion, called both by the
-/// tick below and by the HTTP program endpoints (which already hold the
+/// tick below and by the Treddy program handlers (which already hold the
 /// program lock, so they pass `g` in and the documented lock order is
 /// preserved by the caller rather than re-established here).
 ///
@@ -79,7 +79,7 @@ pub fn apply_plan(
         // lease so a manual command can take the belt again; the belt is held
         // at zero in emulate until a console press hands it back (see
         // `control::release`). Without this the executor's `NoDeadline` lease
-        // is held forever and no HTTP request could ever command the belt
+        // is held forever and no app command could ever command the belt
         // after one workout.
         control::release(g, Surface::Executor, now);
     }
@@ -217,7 +217,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         // ONE tick, decided and commanded atomically under both locks.
         //
         // `tick` reads the clock rather than counting ticks, so a late wake-up
-        // (a starved task, a long serial burst, a slow TLS handshake on the
+        // (a starved task, a long serial burst, a slow BLE operation on the
         // other core) costs nothing: the program still finishes on time. That
         // is the 59:18 fix from the Python, and it matters more here than it
         // did there.
@@ -332,7 +332,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
 
             // WHAT THE PROGRAM WANTS RIGHT NOW, read from the program itself
             // rather than remembered from the last plan — because a program
-            // can be started by HTTP, quick-start, or coach. A copy would be a
+            // can be started by a Treddy start or quick-start. A copy would be a
             // second fact that can disagree with the first.
             //
             // Paused is excluded: a paused program wants ZERO, which is what
@@ -350,9 +350,8 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             false
         };
 
-        // The network notification is deliberately outside BOTH locks. The
-        // queued work renders and writes on the HTTP task, so the executor
-        // never blocks on a client and the non-network build never names net.
+        // Any notification is deliberately outside BOTH locks, so the executor
+        // never blocks on a client.
         drop(g);
         drop(p);
         if let Some((current, elapsed, accepted, commands)) = interval_log {

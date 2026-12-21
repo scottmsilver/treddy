@@ -844,7 +844,7 @@ fn commit_in(
             // old speed until the executor's next tick sees the ended edge,
             // and a tick that never saw the program run sees no edge at all;
             // the Treddy heartbeat then renews that lease indefinitely. A
-            // stop that leaves motion commanded refuses the load, as the HTTP
+            // stop that leaves motion commanded refuses the load, as the retired HTTP
             // load did; `commit_staged_in` refuses that case before anything
             // changes, so this check is the backstop. With nothing running
             // the belt is not touched, so an FTMS peer's manual run keeps

@@ -45,7 +45,8 @@ use safety_core::safety::controller::{ConnectionIdentity, SafeMode, Transport};
 use safety_core::safety::MANUAL_LEASE_US;
 use safety_core::units::{InclineHalfPct, Micros, SpeedTenths};
 
-/// Identifies the HTTP tier as an owner.
+/// Identifies the shared manual-lease slot as an owner. Named for the deleted
+/// HTTP tier; the Treddy and FTMS surfaces now share this slot.
 pub const HTTP_HANDLE: i32 = 0x48_54_54_50; // "HTTP"
 
 /// Identifies the interval executor as an owner.
@@ -60,6 +61,8 @@ pub const EXECUTOR_HANDLE: i32 = 2;
 /// itself would need a second mutable borrow of `Guarded`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Surface {
+    /// The manual-lease slot shared by the app (Treddy) and FTMS peers. The
+    /// name predates the deleted HTTP tier.
     Http,
     Executor,
 }
@@ -110,7 +113,8 @@ pub struct Owner {
 /// latest accepted command.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Via {
-    /// The app, over HTTP or the coach. Renewed by a connected `/ws` client.
+    /// No command has been accepted on the slot yet (its initial value); the
+    /// HTTP/`/ws` app and the on-device coach that once set it are gone.
     App,
     /// The companion app over the Treddy GATT service, keyed by `conn_handle`.
     Treddy(u16),
@@ -151,13 +155,14 @@ pub const PROXY_ONLY: bool = cfg!(feature = "proxy-only");
 
 /// Whether a workout may start: false in the proxy-only build, where the
 /// timer would run while the console drives the belt. Every start path asks:
-/// program start and quick-start, history resume, and the coach.
+/// program start and quick-start (Treddy).
 pub const fn may_start_program() -> bool {
     !PROXY_ONLY
 }
 
-/// Why a command could not be issued. Maps onto an HTTP status so a handler
-/// cannot invent a different outcome.
+/// Why a command could not be issued. Each surface maps it to its own result
+/// code (an ATT status, an FTMS result) so a handler cannot invent a different
+/// outcome.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reject {
     /// A safety ownership loss suspended the background executor. Only a
@@ -184,8 +189,9 @@ pub enum Reject {
 /// The STOP EPOCH: what a DEFERRED command is checked against before it may
 /// move the belt (safety sweep M2/L2).
 ///
-/// A coach turn is accepted by `POST /api/chat` and applied seconds later, up
-/// to its 45 s budget, on another task. Whatever the user did in between — a
+/// (The coach that needed this is gone; the epoch still guards any deferred
+/// command.) A coach turn was accepted by `POST /api/chat` and applied seconds
+/// later, up to its 45 s budget, on another task. Whatever the user did in between — a
 /// Stop, a reset, a console takeover — is more recent and more authoritative
 /// than the request. Without this the reply's `set_speed` minted a fresh HTTP
 /// lease and auto-entered emulate after the Stop, and its `resume_program`

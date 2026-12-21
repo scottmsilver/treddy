@@ -42,11 +42,12 @@ embuild = "0.33"
 
 # --- LittleFS: a MANAGED component that ALSO needs a bindings header -------
 #
-# This is the mDNS entry above with ONE extra field, and that field is the
-# whole difference between "the component builds" and "the component is
-# callable". mDNS needs no `bindings_header` because esp-idf-sys's own
-# src/include/esp-idf/bindings.h already carries an `#include "mdns.h"` behind
-# `ESP_IDF_COMP_ESPRESSIF__MDNS_ENABLED`. joltwallet/littlefs is not in that
+# A managed component needs a `bindings_header` ONLY when esp-idf-sys's own
+# src/include/esp-idf/bindings.h does not already include its header (the
+# retired espressif/mdns entry did not need one: the stock header carried an
+# `#include "mdns.h"` behind `ESP_IDF_COMP_ESPRESSIF__MDNS_ENABLED`).
+# That one field is the whole difference between "the component builds" and
+# "the component is callable". joltwallet/littlefs is not in that
 # file at all, so without a header of our own the component compiles into the
 # image and bindgen emits nothing — a build that succeeds and a crate that
 # cannot name a single symbol.

@@ -17,8 +17,8 @@ use safety_core::FixedStr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
-// The pure ring (no FFI, host-testable): `GET /api/log` reads what every line
-// below also leaves behind.
+// The pure ring (no FFI, host-testable): the Treddy LogJson read returns what
+// every line below also leaves behind.
 #[path = "logring.rs"]
 mod ring;
 pub use ring::Cursor as LogCursor;
@@ -183,7 +183,7 @@ pub const LEVEL_WARN: u32 = esp_idf_sys::esp_log_level_t_ESP_LOG_WARN;
 pub const LEVEL_INFO: u32 = esp_idf_sys::esp_log_level_t_ESP_LOG_INFO;
 
 /// Lines that are useful on UART0 (e.g., QEMU liveness checks) but would flood
-/// the 2.5 KB `/api/log` ring buffer every few minutes and evict real events.
+/// the 2.5 KB log ring buffer every few minutes and evict real events.
 fn skip_ring(line: &str) -> bool {
     line.starts_with("heartbeat uptime=") || line == "ble: scanning for a heart-rate strap"
 }

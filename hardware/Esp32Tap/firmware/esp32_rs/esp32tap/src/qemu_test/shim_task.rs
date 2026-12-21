@@ -452,7 +452,7 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
         // absence of a reboot. `largest` is reported alongside `free` because
         // fragmentation, not exhaustion, is what actually kills a long-running
         // allocator: a heap with 100 KB free in 1 KB pieces cannot serve a
-        // 40 KB TLS session.
+        // 40 KB allocation (TLS-sized, from when the firmware had TLS).
         "heap" => {
             // SAFETY: three IDF accessors that take no arguments, return
             // integers by value, and touch no Rust memory.

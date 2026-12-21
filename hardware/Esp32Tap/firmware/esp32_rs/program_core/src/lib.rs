@@ -88,8 +88,8 @@ pub use state::{Encouragement, LeaseKind, Plan, ProgramState};
 /// The largest request body a program submission may occupy, in bytes.
 ///
 /// This is not a wish: it is the size of ONE `reqbudget` slot, and the
-/// firmware asserts the equality at compile time
-/// (`net/program.rs`). [`model::max_program_json_bytes`] proves that the
+/// firmware asserted the equality at compile time
+/// (`net/program.rs`, since deleted). [`model::max_program_json_bytes`] proves that the
 /// worst-case program — every interval present, every name at maximum length,
 /// every number at its widest — serialises inside it, so the bound and the
 /// storage limits cannot drift apart silently.

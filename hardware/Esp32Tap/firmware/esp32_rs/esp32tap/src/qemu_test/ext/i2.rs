@@ -54,7 +54,7 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             // SAFETY: argument-free / integer-argument IDF accessors returning
             // integers by value. DMA-capable is reported apart: RTC fast RAM is
             // INTERNAL|8BIT heap but not DMA-capable, and a TLS record's AES
-            // needs one DMA-capable block (dn53).
+            // needed one DMA-capable block (dn53; TLS is gone, the probe stays).
             #[rustfmt::skip]
             let (free, dma_free, dma_largest) = unsafe { (sys::esp_get_free_heap_size(), sys::heap_caps_get_free_size(dma), sys::heap_caps_get_largest_free_block(dma)) };
             qt!(
@@ -67,9 +67,8 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             true
         }
         // `QT heap_block <bytes>`: ONE contiguous block, held with the ballast
-        // (bead rjlb). It stands in for what the coach's HTTPS call to Google
-        // holds while a reply streams in (a 16 KB record buffer), which the
-        // plain-HTTP stub a scenario points the coach at cannot make it hold.
+        // (bead rjlb). It stood in for what the retired coach's HTTPS call held
+        // while a reply streamed in (a 16 KB record buffer); the coach is gone.
         "heap_block" => {
             let want: usize = args.trim().parse().unwrap_or(0);
             let mut held = crate::context::lock(&BALLAST);

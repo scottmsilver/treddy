@@ -3,7 +3,7 @@
 //! Motor bytes are injected exactly as the harness already does it (anything
 //! written to UART0 RX that is not a `QT ` line is motor-tap data), so there
 //! is no injection verb: these only READ what the observation path decoded,
-//! which `/api/status` and the debug surface do not expose until WP-D lands.
+//! which no surface exposes until WP-D lands.
 //!
 //!  * `QT bus_state`: `QTOK bus_state speed=<tenths|none> incline=<half|none>
 //!    dropped=N rejected=N contended=N pending=N`

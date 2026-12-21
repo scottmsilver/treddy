@@ -155,7 +155,7 @@ impl Guarded {
     ///
     /// Also the one place every task passes through after changing the
     /// controller's mode, so it withdraws the relay liveness pulses the moment
-    /// the mode stops wanting them (an emergency stop from the HTTP task, a
+    /// the mode stops wanting them (an emergency stop from another task, a
     /// deadline firing inside `tick`). Renewal is NOT done here: only the
     /// supervised serial engine may renew, because renewal is the liveness
     /// signal.
@@ -227,9 +227,9 @@ pub struct FirmwareContext {
     ///
     /// ITS OWN LOCK, and there is a MANDATORY ORDER: `program` is taken
     /// BEFORE `guarded`, never the other way round. Two holders exist — the
-    /// interval executor task and the HTTP program endpoints — and both need
+    /// interval executor task and the Treddy program handlers — and both need
     /// the tick decision and the resulting belt command to be one atomic act,
-    /// or a `POST /api/program/stop` can land between "the tick decided to
+    /// or a program Stop can land between "the tick decided to
     /// start interval 3" and "the belt was told", leaving the belt running
     /// after a stop.
     ///

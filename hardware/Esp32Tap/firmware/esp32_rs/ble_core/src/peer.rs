@@ -3,8 +3,8 @@
 //! Everything in this module handles bytes that came off the air from a device
 //! nobody in this project controls: a chest strap's advertised name, a scan
 //! result's address, the address string an app sends back in
-//! `POST /api/hrm/select`. That is untrusted input in the strict sense, and it
-//! ends up inside a JSON string in `/api/hrm` and in the `/ws` `hr` frame.
+//! an HRM select command (the Pi's `POST /api/hrm/select`). That is untrusted input in the strict sense, and it
+//! ends up inside a JSON string reported to the app.
 //!
 //! It lives HERE rather than in the firmware crate for one reason: it is pure,
 //! and pure code about untrusted input is exactly the code that has to be
@@ -17,7 +17,7 @@
 //! escaping has to happen once, at INGEST, or every renderer has to remember.
 
 /// Longest peer name retained. Bounded because it is rendered into
-/// `/api/status`, whose buffer is a fixed-size stack array.
+/// a report to the app, whose buffer is a fixed-size stack array.
 pub const MAX_NAME: usize = 24;
 
 /// `"AA:BB:CC:DD:EE:FF"` — 17 bytes.

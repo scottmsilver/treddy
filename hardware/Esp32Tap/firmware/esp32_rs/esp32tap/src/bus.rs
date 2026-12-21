@@ -1,7 +1,7 @@
 //! Bus observation: what the motor and console are actually saying.
 //!
 //! WP-C (Pi-parity plan v2). The serial engine hands every parsed `key=value`
-//! it hears on either tap to [`note_pair`]; the API, `/ws` and BLE tiers read
+//! it hears on either tap to [`note_pair`]; the BLE tier reads
 //! the result through [`observed`], [`observed_parts`], [`write_motor_map`]
 //! and [`write_kv_frames`].
 //!
@@ -17,7 +17,7 @@
 //!  * `CELL`, the latest decoded speed and incline: a lock-free seqlock the
 //!    serial task writes and anyone reads. Always updated.
 //!  * `RING`, the last value per key with a pending flag, behind a `Mutex`.
-//!    The serial task only ever `try_lock`s it, so a slow `/ws` render can cost
+//!    The serial task only ever `try_lock`s it, so a slow reader can cost
 //!    the Debug feed one pair (counted in `CONTENDED`) and can never delay the
 //!    5 ms serial loop. Everything else takes the lock for a few microseconds.
 //!

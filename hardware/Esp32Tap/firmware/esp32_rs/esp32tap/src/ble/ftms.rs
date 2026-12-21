@@ -11,7 +11,7 @@
  * A peer's write is parsed by `ble_core::ftms::parse_control_point` (total
  * over every byte string), turned into a `CpEffect` carrying `SpeedTenths` /
  * `InclineHalfPct`, and handed to [`crate::control::command_ftms`] — the SAME
- * path `POST /api/speed` and the interval executor take, plus a note that BLE
+ * path the Treddy service and the interval executor take, plus a note that BLE
  * commanded last (which decides the lease's liveness). One lease, one set of
  * clamps, one auto-emulate policy, one `apply_outputs()`.
  *
@@ -577,7 +577,7 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// for the lease. A THIRD surface would be a third lease holder, and
 /// `SafetyController::connect` emergency-stops when a new generation
 /// supersedes a lease-holding one — so a phone on Bluetooth and the same phone
-/// on HTTP would take the belt from each other, relay-cycling the treadmill
+/// on the other link would take the belt from each other, relay-cycling the treadmill
 /// mid-stride every time the user touched the other control.
 ///
 /// They are the same person commanding the same machine from the same room,
@@ -588,7 +588,7 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// ONE LEASE, BUT NOT ONE LIVENESS. A write that reaches
 /// `control::command_ftms` records that BLE commanded last. From then
 /// on the BLE link keeps the lease alive ([`tick`]) and losing the link stops
-/// the belt ([`peer_disconnected`]); the app's `/ws` renews it again only once
+/// the belt ([`peer_disconnected`]); a Treddy command renews it again only once
 /// the app commands (safety sweep M4).
 #[inline(never)]
 pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
@@ -768,7 +768,7 @@ const CP_LOG_EVERY: u32 = 64;
 /// `CpEffect::Stop` — the one Control Point opcode whose failure mode is
 /// safety-shaped, and the only stop control a BLE-only peer has.
 ///
-/// EXACTLY what `POST /api/program/stop` does, through the same function:
+/// EXACTLY what the app's program Stop does, through the same function:
 /// `ProgramState::stop` under the program lock, then
 /// `interval_executor::stop_program_and_belt` — the program's stop plan
 /// (zero and hand back the executor's lease) and then `control::stop_belt`
@@ -951,6 +951,12 @@ pub fn tick() {
 // ---------------------------------------------------------------------------
 
 /// Current LAN endpoint advertised in the BLE Scan Response (`0xFF` mfg data).
+///
+/// VESTIGIAL: the LAN endpoint belonged to the deleted network tier. Nothing
+/// stores to `ENDPOINT_IP` any more, so [`current_endpoint_mfg_data`] is always
+/// `None` and the scan response carries only the Treddy service UUID
+/// ([`scan_rsp_fields`] ignores `mfg`). The statics are kept for the QEMU
+/// `QT` verb that reads them.
 ///
 /// `ENDPOINT_IP` holds `u32::from_be_bytes(ipv4)` or `0` when unjoined/cleared
 /// (so the scan response omits Manufacturer Specific Data and apps never see a

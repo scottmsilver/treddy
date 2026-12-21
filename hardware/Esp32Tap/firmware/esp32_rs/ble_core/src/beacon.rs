@@ -2,8 +2,10 @@
 //!
 //! Broadcast inside the BLE Scan Response of `"Treddy"` (keeping the
 //! primary FTMS `0x1826` advertisement untouched) so the Android companion app
-//! discovers the device's LAN HTTPS endpoint with zero pairing, zero GATT
-//! connect, and zero mDNS multicast on the ESP32.
+//! discovered the device's LAN HTTPS endpoint with zero pairing, zero GATT
+//! connect, and zero mDNS multicast on the ESP32. HISTORICAL: the firmware has no
+//! LAN endpoint any more (see `esp32tap::ble::ftms`), so it never fills this in;
+//! the codec stays host-tested.
 //!
 //! Wire layout (14 bytes passed as NimBLE `mfg_data` for AD type `0xFF`;
 //! total AD structure = 1 len + 1 type + 14 data = 16 bytes <= 31-byte scan

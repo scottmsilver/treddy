@@ -316,13 +316,20 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # without it). The Wi-Fi DRIVER is never linked (the build's no-wifi check).
 # CONFIG_ESP_COEX_SW_COEXIST_ENABLE is not set
 #
-# TLS left with the retired HTTPS server and coach client. The crypto
-# primitives the firmware does use are untouched: SHA-256 for the BLE OTA image
-# digest and its HMAC key (mbedtls_sha256 on the SHA engine,
-# CONFIG_MBEDTLS_HARDWARE_SHA), and NimBLE's pairing crypto, which is
-# tinycrypt, not mbedTLS (CONFIG_BT_NIMBLE_CRYPTO_STACK_MBEDTLS is not set).
-# `tools/check_sdkconfig.py --ble-only` keeps both of these off in the
-# generated sdkconfig of every image.
+# TLS left with the retired HTTPS server and coach client. No crypto the
+# firmware uses depends on it:
+#  * BLE OTA's own crypto (K_ota derivation, the begin HMAC, the whole-image
+#    digest) is pure Rust in ble_core::treddy (`Sha256`, `HmacSha256`), not
+#    mbedTLS.
+#  * mbedTLS SHA-256 is still linked, for ESP-IDF itself: `esp_ota_end` ->
+#    `esp_image_verify` and `esp_image_get_metadata` (both called by
+#    ble::ota_ble) hash the image through bootloader_sha256 ->
+#    mbedtls_sha256, on the SHA engine (CONFIG_MBEDTLS_HARDWARE_SHA, IDF
+#    default, unchanged).
+#  * NimBLE's SMP crypto is TinyCrypt (CONFIG_BT_SMP_CRYPTO_STACK_TINYCRYPT;
+#    CONFIG_BT_NIMBLE_CRYPTO_STACK_MBEDTLS is not set).
+# `tools/check_sdkconfig.py --ble-only` keeps TLS and Wi-Fi coexistence off in
+# the generated sdkconfig of every image.
 CONFIG_MBEDTLS_TLS_DISABLED=y
 # Choosing TLS_DISABLED is not enough on its own: the Wi-Fi Enterprise
 # (WPA2-EAP) TLS client, CONFIG_ESP_WIFI_MBEDTLS_TLS_CLIENT, `select`s

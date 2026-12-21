@@ -5,7 +5,11 @@
  *
  *  * **FTMS peripheral** ([`ftms`]) — the treadmill as a Fitness Machine, so
  *    Zwift/QZ/Garmin/an Apple Watch see it. Control Point writes reach the belt
- *    through `crate::control::command_ftms` and nowhere else.
+ *    only through `control`, by one of three routes chosen in
+ *    `ftms::apply_for`: a Stop through `interval_executor::stop_program_and_belt`,
+ *    a speed/incline write during a running program through
+ *    `control::command_program_motion`, and any other write through
+ *    `control::command_ftms`.
  *  * **HRM central** ([`central`]) — scans for a heart-rate strap, subscribes
  *    to its measurement notifications, and publishes the reading into
  *    [`crate::hr`], which is what `/api/hrm` and the `/ws` `hr` frame read.

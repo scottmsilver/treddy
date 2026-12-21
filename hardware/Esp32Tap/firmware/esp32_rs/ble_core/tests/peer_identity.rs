@@ -155,7 +155,8 @@ fn a_malformed_address_is_rejected_whole_never_partially_parsed() {
 
 #[test]
 fn parse_never_panics_over_a_wide_byte_domain() {
-    // The address string arrives in an HTTP body from anyone on the LAN.
+    // The address string arrives from an untrusted peer (originally an HTTP body
+    // from anyone on the LAN; today a Treddy HRM select write).
     for b in 0u16..=255 {
         for len in 0..20usize {
             let buf = vec![b as u8; len];

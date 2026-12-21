@@ -125,7 +125,7 @@ Split, each crate gets its own `.cargo/config.toml` and its own `Cargo.lock`.
 
 ```bash
 # Host — no Docker, no espup, plain stable rustc. The ported safety cases.
-cd safety_core && cargo test
+cargo test --manifest-path safety_core/Cargo.toml
 
 # Host — the interval executor. Sub-second; this is the fast inner
 # loop when working on program logic.
@@ -137,7 +137,7 @@ cargo test --manifest-path program_core/Cargo.toml
 cargo test --manifest-path ble_core/Cargo.toml
 
 # Host — differential against the COMMITTED, UNMODIFIED C++ core.
-cd difftest && cargo test
+cargo test --manifest-path difftest/Cargo.toml
 
 # Language-agnostic gates. All four are REQUIRED and run automatically at the
 # top of tools/build.sh, before the container starts.
@@ -174,22 +174,23 @@ tools/fast.sh
 tools/fast.sh --base main
 tools/fast.sh --range main..HEAD
 
-# Release gates. The normal and DEEP command lists remain the established,
-# fingerprinted sweeps; fast.sh does not replace either one.
-tools/sweep.sh
-DEEP=1 tools/sweep.sh
+# Release gate: the full sweep (about 21 minutes). `DEEP=1` adds no gates any
+# more (the HTTP soak went with the network tier). The sweep runs `python3 -m
+# pytest` itself, so the interpreter on PATH needs pytest, pytest-xdist and
+# pytest-timeout; `uv run` supplies them without touching the system Python:
+uv run -q --no-project --with pytest --with pytest-xdist --with pytest-timeout bash tools/sweep.sh
 
 # The UNMODIFIED equivalence gates, against the RUST image.
 IDF_IMAGE=esp32tap-rust:build tools/qemu_smoke.sh
 tools/run_harness.sh            # tools/qemu_scenarios (BLE tier) + the committed harness (-m "not net")
 
-# Mandatory normal-sweep Pi-parity reviewer gate (attacks A-G).
-env -C tools/qemu_scenarios python3 -m pytest test_reviewer_attacks.py -q -n 3
-
-# The BLE-tier scenarios alone. They live OUTSIDE the committed harness (which
-# stays byte-identical to HEAD) and import it as a library; tools/sweep.sh runs
-# them file by file as separate gates.
-cd tools/qemu_scenarios && python3 -m pytest . -v
+# One gate on its own, e.g. the mandatory adversarial gate (sweep gate
+# `bleattacks`, attacks A-G over Treddy and FTMS). `env -C` keeps the
+# directory change to that one command. The scenarios live OUTSIDE the
+# committed harness (which stays byte-identical to HEAD) and import it as a
+# library; tools/sweep.sh runs them file by file as separate gates.
+uv run -q --no-project --with pytest --with pytest-xdist --with pytest-timeout \
+  env -C tools/qemu_scenarios python3 -m pytest test_ble_attacks.py -q -n 3
 
 # The C++ gates must still pass, untouched.
 make -C ../esp32/host test
@@ -445,8 +446,9 @@ written against `python/tests/test_program_engine.py` as its specification: the
 adjust-duration and completion. It is host-tested (`cargo test --manifest-path
 program_core/Cargo.toml`). Every deliberate divergence is enumerated in that
 crate's `lib.rs` header; the load-bearing ones are **bounded storage** (24
-intervals, 20-byte names, durations capped at 24 h), **no encouragement
-engine** (a coaching-tier concern with no on-device consumer), and **pause
+intervals, 20-byte names, durations capped at 24 h), **the
+encouragement text is a rotating cheer** (the Pi picks one at random; the
+on-device tick has no random source), and **pause
 zeroing the belt**, which merges `server.py::_apply_pause_toggle` into
 `toggle_pause`, because there is no layer above this one to forget to do it.
 
@@ -466,7 +468,10 @@ Not proven, and not claimed:
   decision, not an omission: a reboot drops the relay and ends the run, so
   silently resuming a workout on the next boot would be wrong without an
   explicit human gesture. The executor writes no flash.
-* **`_check_encouragement` is not ported at all** — see the divergence list.
+* **`_check_encouragement` is ported** (`ProgramState::check_encouragement`,
+  called from the tick) as program logic, with the cheer rotating instead of
+  random. What is gone is the AI coach that once consumed it on the device; the
+  companion app now shows it.
 * **Real hardware.** Everything above is QEMU. The executor has never driven a
   physical treadmill.
 
@@ -507,12 +512,14 @@ NimBLE host task); one that resets first is rolled back by the bootloader.
 
 **One-time migration of a board flashed before OTA** (bootloader, table and
 token all have to arrive over USB; the bootloader is never updated over the
-air). Build the hardware bundle, then:
+air). Run these from the repository root; the operator scripts live in
+`hardware/Esp32Tap/tools/` and the bundle in this directory's `build_hw/`:
 
 ```bash
-ONLY=hw tools/build.sh
-uv run hardware/Esp32Tap/tools/migrate_partitions.py plan    --port /dev/ttyACM0 --bundle build_hw
-uv run hardware/Esp32Tap/tools/migrate_partitions.py migrate --port /dev/ttyACM0 --bundle build_hw
+ESP32_RS=hardware/Esp32Tap/firmware/esp32_rs
+ONLY=hw $ESP32_RS/tools/build.sh
+uv run hardware/Esp32Tap/tools/migrate_partitions.py plan    --port /dev/ttyACM0 --bundle $ESP32_RS/build_hw
+uv run hardware/Esp32Tap/tools/migrate_partitions.py migrate --port /dev/ttyACM0 --bundle $ESP32_RS/build_hw
 ```
 
 `migrate` refuses unless the board carries exactly the pre-OTA table, copies
@@ -520,33 +527,47 @@ nvs and storage to `~/esp32tap-backups` first, writes the app into factory,
 erases otadata, writes the token into otatok, then the table, then the
 bootloader (the board is bootable after each step), and requires nvs and
 storage to read back byte-identical. The token (32 random bytes) is kept in
-`~/.config/esp32tap/ota_token`, mode 0600, and never printed. `token
---port ...` (re)provisions only the token partition. **This tool has not been
-run against a real board.**
+`~/.config/esp32tap/ota_token`, mode 0600, and is never printed or documented
+here. `token --port ...` (re)provisions only the token partition. **This tool
+has not been run against a real board.**
 
-**Updates.** Over BLE directly, or through the Pi bridge:
+**Updates.** Over BLE directly, or through the Pi bridge, again from the
+repository root:
 
 ```bash
+ESP32_RS=hardware/Esp32Tap/firmware/esp32_rs
 uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --address <BLE address> status
-uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --address <BLE address> deploy build_hw/esp32tap.bin
-uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --bridge <ws url> deploy build_hw/esp32tap.bin
+uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --address <BLE address> deploy $ESP32_RS/build_hw/esp32tap.bin
+uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --bridge <ws url> deploy $ESP32_RS/build_hw/esp32tap.bin
 ```
 
-`deploy` checks the belt is stopped, authenticates with an HMAC derived from
-the token (`K_ota = SHA256("treddy-ble-ota-v1" || token)`), streams 4 KB
-windows (240-byte `OTA_DATA` packets, then a `SYNC_WINDOW` with a CRC-32 that
-the device acknowledges), commits, and waits for the device to reconnect with
-the new image confirmed. `--name` selects the scan name (default `Treddy`) and
+**Release the relay first.** `deploy` reads the device state before BEGIN and
+refuses to go on if the belt moves, a program runs, or the relay is engaged
+(`check_safe_to_deploy` in `ble_ota_deploy.py`). A Stop of a manual run leaves
+the belt held at zero in emulate with the relay engaged, so stop everything,
+then hand the belt back with a Treddy Stop/Pause **ProxyHandback** (op `0x05`,
+`STOP_OP_PROXY_HANDBACK` in `treddy_ble_proto.py`; the app sends it) or press a
+console button, and only then run `deploy`.
+
+`deploy` authenticates with an HMAC derived from the token
+(`K_ota = SHA256("treddy-ble-ota-v1" || token)`), streams 4 KB windows
+(240-byte `OTA_DATA` packets, then a `SYNC_WINDOW` with a CRC-32 that the
+device acknowledges), commits, and waits for the device to reconnect with the
+new image confirmed. `--name` selects the scan name (default `Treddy`) and
 `--token-file` the token.
 
 **Device rules.** `OTA_DATA` writes land in a static 4096-byte window buffer
 without blocking the NimBLE host task; HMAC, SHA-256, CRC-32 and flash writes
-all run on the separate `ota_worker` task (priority 2, not WDT-supervised).
-Begin is refused without a valid MAC under the `otatok` key (and everything is
-refused when no token is provisioned), with a lockout after a bad MAC (`AUTH_LOCKOUT_US`). The
-belt refusals: begin, an upload in progress, and a commit that would restart
-are refused while the belt moves or a program runs, and the restart also needs
-the relay released. A QEMU test image is refused by any non-test image.
+all run on the separate `ota_worker` task (priority 2, exempt from the task
+watchdog). BEGIN is the authenticated step: it needs a valid MAC derived from
+the `otatok` token and is refused with `AUTH_REQUIRED` when no token is
+provisioned. Three bad MACs start a 5 s lockout (`AUTH_MAX_FAILS`,
+`AUTH_LOCKOUT_US` in `ota_ble.rs`). With no token the status read still works
+and an idle ABORT is acknowledged OK as a no-op; every other request (sync
+window, commit, data) finds no session and answers `NOT_OWNER`. The belt
+refusals: BEGIN, an upload in progress, and a COMMIT that would restart are
+refused while the belt moves or a program runs, and the restart also needs the
+relay released. A QEMU test image is refused by any non-test image.
 
 **USB flashing after an update.** Once a board has booted an OTA slot,
 otadata points at it, and a plain USB flash of factory is NOT what boots.
@@ -555,9 +576,9 @@ Erase otadata as part of any USB flash: `esptool.py erase_region 0x310000
 
 **What QEMU proves** (`tools/qemu_scenarios/test_ble_ota.py`, sweep gate
 `bleota`, through the real `ota_ble` handlers and the real IDF update path):
-BEGIN refused without a MAC under the `otatok` key (and everything refused with
-no token), the bad-MAC lockout, the belt refusals (BEGIN, the
-dropped upload, a COMMIT that would restart, with the relay engaged too),
+BEGIN refused with `AUTH_REQUIRED` when no token is provisioned and when the
+MAC is wrong, the bad-MAC lockout, the belt refusals (BEGIN, the dropped
+upload, a COMMIT that would restart, with the relay engaged too),
 window CRC and whole-image digest refusals, an image that applies, boots from
 `ota_0`, is confirmed and reports the new build id (driven through
 `ble_ota_deploy.py` itself), an image that never confirms and is rolled back
@@ -619,25 +640,39 @@ subscribes to its notifications; `ble/mod.rs` owns the NimBLE port lifecycle.
 
 **A Control Point write reaches the belt through `control` and nowhere else**,
 by one of three routes chosen in `ble/ftms.rs::apply_for`: Stop goes to
-`interval_executor::stop_program_and_belt`; while a program runs, a speed of
-zero also stops the program and belt and a nonzero-speed or incline write
-overrides through `control::command_program_motion`; every other write goes
-through `control::command_ftms`. Acks and rejected writes return without
-commanding motion. Same lease and clamps as the Treddy surface and the
-interval executor: the BLE surface shares `Surface::Http` (the name predates the
-deleted HTTP tier) deliberately, because a second surface would be a second
-lease holder and one phone on two links would emergency-stop itself every time
-the user touched the other.
+`interval_executor::stop_program_and_belt`; while a program runs,
+`program_motion_ble_only` judges the write (a speed of zero stops the program
+and belt, a nonzero-speed or incline write overrides through
+`control::command_program_motion`); every other write goes through
+`control::command_ftms`. Acks and rejected writes return without commanding
+motion. The BLE surface shares the `Surface::Http` lease slot (the name
+predates the deleted HTTP tier) with the Treddy surface and the interval
+executor, deliberately: a second slot would be a second lease holder, and one
+phone on two links would emergency-stop itself every time the user touched the
+other.
 
-**Stop is the exception, and it is not deniable.** Routing it like every other
-effect meant that while the interval executor held the lease it came back
-`Reject::NotOwner`, so a user running a program at 6 mph who pressed stop in
-Zwift was answered `RESULT_FAILED` with the belt still running. `CpEffect::Stop`
-now calls `ProgramState::stop` and then `stop_program_and_belt`, which issues
-the zero under the lease the executor already holds and cannot be refused.
-(Driving the plan and then commanding zero again as a separate step is WRONG,
-and a QEMU scenario caught it: `control::release` starts a gap-safe exit and
-holds the lease until it completes, so the follow-up hit `NotOwner` too.)
+**A running program is not freely overridable from FTMS.** While a
+Treddy-owned program runs, an FTMS speed or incline write is refused
+(`RESULT_FAILED`, belt unchanged) unless the app has turned the override on
+with its own op (`OP_SET_USER_METRICS`, `session_runtime::ftms_override_allowed`,
+default off); with it on, the write goes into the program under the program's
+lease and the program keeps running. Executor inhibition, a paused program and
+an out-of-range target refuse it too (`test_ble_control_point.py`,
+`test_an_ftms_speed_write_during_a_treddy_program_is_routed_into_it`).
+
+**Stop skips those ownership checks, but is not guaranteed to succeed.**
+Routing it like every other effect meant that while the interval executor held
+the lease it came back `Reject::NotOwner`, so a user running a program at 6 mph
+who pressed stop in Zwift was answered `RESULT_FAILED` with the belt still
+running. `CpEffect::Stop` now calls `ProgramState::stop` and then
+`stop_program_and_belt`, which commands the zero under the lease the executor
+already holds. `stop_the_belt` answers SUCCESS only if the device commands no
+motion afterwards (which includes "nothing was running") and FAILED otherwise.
+Driving the plan and then commanding zero again as a separate step is wrong:
+that follow-up came back `NotOwner` in QEMU. A Stop of a BLE-commanded manual
+run holds the belt at zero in emulate with the relay still engaged and frees the
+lease (`test_ble_stop_and_lease.py`); it does not hand the belt back to the
+console, and `ProxyHandback` is a separate Treddy op for that.
 
 **Enabling NimBLE is two Kconfig keys and nothing else** — `CONFIG_BT_ENABLED=y`
 plus `CONFIG_BT_NIMBLE_ENABLED=y`. They came from reading esp-idf-sys 0.37.2's
@@ -675,13 +710,18 @@ advertise a valid address — rather than an "am I an emulator?" sniff, which is
 a check that lies on any hardware it has not met. QEMU reports
 `00:00:00:00:00:02`, which is why a bare all-zero test was not enough.
 
-The BLE task is also spawned **last**, at the lowest priority in the system,
-after the belt is already controllable, and
-it is deliberately **not** WDT-supervised: the watchdog's remedy is a reboot,
-and trading a working treadmill for a stalled radio is the wrong trade. That
-exemption is written into the normative matrix in `tasks/mod.rs` with its cost
-stated (a wedged NimBLE host is not detected or recovered; Bluetooth goes
-quiet and nothing else changes).
+The BLE task is also spawned **last**, at priority 3 (below every
+WDT-supervised task; only the OTA worker, 2, is lower), after the belt is
+already controllable, and it is deliberately **exempt from the task
+watchdog**: the watchdog's remedy is a reboot, and trading a working treadmill
+for a stalled radio is the wrong trade. That exemption is written into the
+normative matrix in `tasks/mod.rs`. It is not unsupervised, though: the field
+supervisor (`tasks/supervisor.rs`) watches the radio's 1 s tick and the NimBLE
+host, and restarts the device once either has been silent for 180 s, but only
+with the belt idle and the controller in Proxy (`test_ble_supervisor.py`).
+Until then a wedged host just means Bluetooth goes quiet while the belt and
+console are unaffected. A radio that never came up is never stamped, so it is
+never restarted.
 
 #### Memory — measured, and one number honestly missing
 
@@ -749,7 +789,11 @@ REAL defects were, until it, establishable only by reading:
   to 0.0% and answered SUCCESS, so a route-simulating app on a descent left the
   belt on the previous uphill grade for the whole downhill.
 
-Not proven, and not claimed — **QEMU has no BLE radio and there is no board**:
+Not proven by QEMU, and not claimed — **QEMU has no BLE radio**. The list
+below dates from the original 2026-07 write-up, when no board had run this
+tier; later bench work on Rev E board 1 (see the notes in `ble/mod.rs` and
+`program_core/src/cadence.rs`) has since exercised some of it on hardware, and
+this README does not record which items are now closed:
 
 * No advertising, connection, pairing, bonding, MTU negotiation, notification
   or indication has ever run. Every line in `ble/ftms.rs` and `ble/central.rs`
@@ -768,8 +812,8 @@ Not proven, and not claimed — **QEMU has no BLE radio and there is no board**:
 * The persisted strap (`ble/strap.rs`, NVS key `hrm_strap`) has only been
   exercised under QEMU, where there is no radio to connect to it.
 
-That work is tracked in **precor-9_3x-l0h**, which names each unproven item;
-it needs a physical board, which does not exist yet.
+That work is tracked in **precor-9_3x-l0h**, which names each unproven item
+and is the place to look for what a physical board has since closed.
 
 ---
 

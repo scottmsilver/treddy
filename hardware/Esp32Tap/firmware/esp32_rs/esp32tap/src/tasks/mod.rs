@@ -26,7 +26,7 @@
 //! (The AI coach runs on the companion app, not on-chip; there is no network tier.)
 //!
 //! THE BLE TIER IS EXEMPT TOO, AND THAT IS A DECISION RATHER THAN A
-//! HOLE. `ble::run` (prio 3 — the lowest in the system) deliberately does NOT
+//! HOLE. `ble::run` (prio 3; only `ota_worker`, 2, is lower) deliberately does NOT
 //! subscribe to the task watchdog. The watchdog's action here is
 //! `panic -> silent reboot`, and a reboot DROPS THE RELAY MID-RUN. Trading a
 //! working treadmill for a stalled radio is the wrong trade every time:
@@ -40,9 +40,12 @@
 //! What that costs, stated plainly: the watchdog does not catch a wedged
 //! NimBLE host, whose symptom is Bluetooth going quiet; the belt and the
 //! console are unaffected, because nothing above them waits on the radio (see
-//! the spawn ordering in `main`). The supervisor
-//! restarts the device once the radio's 1 s tick has been missing for 180 s,
-//! under the same idle-belt rule it once applied to the (deleted) coach.
+//! the spawn ordering in `main`). The watchdog exemption is not the end of
+//! the story: the supervisor (`tasks/supervisor.rs`) stamps both the radio's
+//! 1 s tick and the NimBLE host, and restarts the device once either has been
+//! missing for 180 s, but only with the belt idle and the controller in Proxy
+//! (`test_ble_supervisor.py` covers `ble_hs`). A radio that never came up is
+//! never stamped and so never restarted.
 //!
 //! THE SUPERVISOR IS EXEMPT TOO, because its only action is a reboot and its
 //! one rule is "never with the belt moving". Subscribing it would add a reboot

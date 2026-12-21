@@ -206,8 +206,8 @@ pub struct ProgramState {
     /// tick has no random source, so they rotate in order.
     cheer_count: u8,
     /// `_pending_encouragement`, alive for ONE tick. The Pi drains it after a
-    /// broadcast; here the push and the HTTP replies run on other tasks, so it
-    /// is cleared by the next tick instead. A frame that repeats it is
+    /// broadcast; here readers (the Treddy state notifications) run on other
+    /// tasks, so it is cleared by the next tick instead. A frame that repeats it is
     /// harmless: the app keeps it in a `StateFlow`, which ignores an equal
     /// value.
     encouragement: Option<Encouragement>,
@@ -273,7 +273,7 @@ impl ProgramState {
     ///
     /// Stopped, paused, and completed programs stay frozen at their stored
     /// counters. While running and unpaused, reads `elapsed_at(now)` so a
-    /// `/ws` push or `GET /api/program` never emits a stale duplicate second
+    /// state report (formerly a `/ws` push or `GET /api/program`) never emits a stale duplicate second
     /// if it lands slightly before `interval_executor`'s tick, clamping
     /// `interval_elapsed` to `[self.interval_elapsed, current_duration]` so
     /// the rendered fields stay monotonic and self-consistent right up to an

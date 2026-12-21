@@ -7,8 +7,8 @@
 //!  * `QT hrm_scan_begin` / `QT hrm_scan <addr> <rssi> <hr|nohr> [name]` /
 //!    `QT hrm_scan_done` — a scan, packet by packet, into `hr::on_scan_result`
 //!    (what `central::on_advert` calls) and `hr::set_scanning` (what the scan
-//!    start and DISC_COMPLETE call). `hr` is the source of the HRM
-//!    state and `scan_result` reports.
+//!    start and DISC_COMPLETE call). `hr` is the source of the `HrmJson`
+//!    the app polls (`scanning`, the scan list).
 //!  * `QT hrm_cmd` — takes the pending HRM command and runs
 //!    `central::note_command`, the half of `central::tick` that remembers and
 //!    PERSISTS the user's choice. The radio half (connect, scan) is not run.

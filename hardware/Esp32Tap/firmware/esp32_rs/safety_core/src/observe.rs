@@ -1,6 +1,6 @@
 //! Passive bus observation: the motor's own `hmph`/`inc` reports decoded into
 //! the speed and incline the belt is actually at, plus a coalescing ring of
-//! the KV traffic for the `kv` `/ws` frames and the status `motor` map
+//! the KV traffic for the Debug KV feed (formerly the `kv` `/ws` frames) and the status `motor` map
 //! (Pi-parity plan v2, WP-C).
 //!
 //! THIS IS DISPLAY DATA, NEVER A SAFETY INPUT. Nothing in this module takes,

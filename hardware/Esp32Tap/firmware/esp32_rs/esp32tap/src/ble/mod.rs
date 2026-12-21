@@ -11,7 +11,10 @@
  *    `stop_program_and_belt` and a nonzero-speed or incline override through
  *    `control::command_program_motion`; and any other write through
  *    `control::command_ftms`. Acks and rejected writes return without
- *    commanding motion.
+ *    commanding motion, and during a program the write can be refused (a
+ *    Treddy-owned program rejects FTMS overrides unless the app enabled them;
+ *    see `ftms::apply_for`). Stop skips the ownership checks but reports
+ *    FAILED if motion remains commanded.
  *  * **HRM central** ([`central`]) — scans for a heart-rate strap, subscribes
  *    to its measurement notifications, and publishes the reading into
  *    [`crate::hr`], which the Treddy service (`ble/treddy.rs`) reports to the app.
@@ -30,10 +33,11 @@
  * harmless. A treadmill whose Bluetooth failed must still boot and still
  * move the belt from the physical console. So:
  *
- *  * Bring-up happens on its OWN task, spawned LAST, at the lowest priority in
- *    the system, after the belt is already controllable. Nothing waits on
+ *  * Bring-up happens on its OWN task, spawned LAST, at priority 3 (below
+ *    every WDT-supervised task; only the OTA worker, 2, is lower), after the
+ *    belt is already controllable. Nothing waits on
  *    it. A hang here cannot delay the belt reaching a safe state.
- *  * That task is DELIBERATELY NOT WDT-SUPERVISED, and that is a safety
+ *  * That task is DELIBERATELY EXEMPT FROM THE TASK WATCHDOG, and that is a safety
  *    decision rather than an omission. The task watchdog's action is
  *    `panic -> silent reboot`, and a reboot DROPS THE RELAY MID-RUN. Trading a
  *    working treadmill for a stalled radio is the wrong trade every time:
@@ -433,8 +437,9 @@ unsafe extern "C" fn on_reset(reason: core::ffi::c_int) {
 /// parse buffers.
 pub const STACK_BYTES: usize = 4096;
 
-/// Priority. The LOWEST in the system, below the session recorder's 4: a radio
-/// must never preempt the belt, the serial engine, or a flash write.
+/// Priority 3: below the session recorder's and the supervisor's 4 and above
+/// only the OTA worker's 2, so a radio must never preempt the belt, the serial
+/// engine or the supervisor.
 pub const PRIORITY: u8 = 3;
 
 /// Housekeeping cadence. The FTMS Treadmill Data characteristic notifies at
@@ -456,7 +461,7 @@ pub fn run(_ctx: &'static crate::context::FirmwareContext) -> ! {
         }
         Err(e) => {
             STATUS.store(e, Ordering::Relaxed);
-            // EXACT STRING — test_ble_degraded.py waits on it, and the whole
+            // EXACT STRING — test_ble_degraded_safety.py (via `blec.BLE_UNAVAILABLE`) waits on it, and the whole
             // claim of this tier is that the line below is the ONLY
             // consequence. There is no radio in QEMU, so this is the branch
             // every gate in the tree exercises.

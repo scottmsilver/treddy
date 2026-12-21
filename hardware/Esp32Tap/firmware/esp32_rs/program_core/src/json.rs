@@ -557,7 +557,7 @@ pub fn write_state_with_lead<W: Write>(w: &mut W, s: &ProgramState, lead: &str) 
 }
 
 /// As [`write_state_with_lead`], rendering live elapsed seconds at `now`
-/// ([`ProgramState::live_elapsed`]) so `/ws` pushes and HTTP reads never
+/// ([`ProgramState::live_elapsed`]) so state reports (formerly `/ws` pushes and HTTP reads) never
 /// repeat a stale second between `interval_executor` ticks.
 pub fn write_state_at_with_lead<W: Write>(
     w: &mut W,

@@ -226,17 +226,16 @@ pub struct FirmwareContext {
     /// The loaded workout and where it has got to.
     ///
     /// ITS OWN LOCK, and there is a MANDATORY ORDER: `program` is taken
-    /// BEFORE `guarded`, never the other way round. Two holders exist — the
-    /// interval executor task and the Treddy program handlers — and both need
-    /// the tick decision and the resulting belt command to be one atomic act,
-    /// or a program Stop can land between "the tick decided to
-    /// start interval 3" and "the belt was told", leaving the belt running
-    /// after a stop.
+    /// BEFORE `guarded`, never the other way round, by every task that takes
+    /// both (the interval executor, the Treddy and FTMS handlers, BLE OTA).
+    /// Where a decision and its belt command must be one atomic act (the
+    /// executor's tick, a program Stop), both are made under the program lock,
+    /// or a Stop can land between "the tick decided to start interval 3" and
+    /// "the belt was told", leaving the belt running after a stop.
     ///
     /// Nothing takes `guarded` and then wants `program`, which is what makes
     /// the order sufficient rather than merely stated: the serial engine, the
-    /// emulate cycle, the QEMU shim and the motion endpoints never touch a
-    /// program at all.
+    /// emulate cycle and the QEMU shim never take `program` at all.
     ///
     /// NOT inside `Guarded`: a ~1 KB program and the 1 s tick have no business
     /// widening the critical section that the 5 ms serial loop contends for.

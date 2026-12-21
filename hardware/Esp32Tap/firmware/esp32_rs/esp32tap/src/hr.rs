@@ -52,8 +52,11 @@ pub struct State {
     /// The bounded scan list (and the names parked for devices that have not
     /// yet offered Heart Rate). `scan.found` entries of `scan.devices` are live.
     pub scan: ScanList,
-    /// A scan finished since the last report to the app: the `scan_result`
-    /// the app's picker waits for is owed. Cleared by [`take_scan_pending`].
+    /// LEGACY: a scan finished and nobody has collected it. It fed the
+    /// retired `/ws` `scan_result` frame and has no BLE consumer today (no
+    /// `take_scan_pending` exists). A Treddy app instead polls `HrmJson` and
+    /// reads `scanning`: `false` means the list is a finished scan, `true` a
+    /// partial one (`test_ble_hrm.py`).
     pub scan_pending: bool,
     /// The strap the user picked, remembered across disconnects so the central
     /// re-connects without asking again. Cleared by `forget`.
@@ -137,8 +140,9 @@ pub fn on_scan_result(addr: Addr, name: &[u8], rssi: i8, offers_hr: bool) {
     with(|s| s.scan.observe(addr, name, rssi, offers_hr));
 }
 
-/// A scan started (clearing the previous results) or finished. A finish owes
-/// the app a `scan_result` frame (see [`take_scan_pending`]).
+/// A scan started (clearing the previous results) or finished. A finish sets
+/// the legacy `scan_pending` flag; the app learns the scan is done by polling
+/// `HrmJson` for `scanning == false`.
 pub fn set_scanning(on: bool) {
     with(|s| {
         if on {

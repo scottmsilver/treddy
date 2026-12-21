@@ -13,7 +13,14 @@
  * `InclineHalfPct`, and handed to [`crate::control::command_ftms`] — the SAME
  * path the Treddy service and the interval executor take, plus a note that BLE
  * commanded last (which decides the lease's liveness). One lease, one set of
- * clamps, one auto-emulate policy, one `apply_outputs()`.
+ * clamps, one auto-emulate policy, one `apply_outputs()`. That is the route
+ * for a write with no program running. While a program runs the write is
+ * judged by `program_motion_ble_only` instead: a Treddy-owned program refuses
+ * an FTMS speed/incline override unless the app has enabled it
+ * (`session_runtime::ftms_override_allowed`, default off), and executor
+ * inhibition, a paused program or an out-of-range target refuse it too. Stop
+ * skips those ownership checks, but it still answers FAILED if motion remains
+ * commanded afterwards (`stop_the_belt`).
  *
  * There is deliberately NO clamp here. The Pi daemon clamps in
  * `handle_control_command` because on that side each caller reaches
@@ -569,7 +576,12 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// on a speed of zero and otherwise overrides through
 /// `control::command_program_motion`; with no program running, the effect goes
 /// to `control::command_ftms`, which decides. An ack or a rejected write
-/// returns its result code without commanding motion.
+/// returns its result code without commanding motion. During a running program
+/// a write can be refused: a Treddy-owned program rejects FTMS overrides unless
+/// `ftms_override_allowed()` (default off), and executor inhibition, a paused
+/// program or an out-of-range target also refuse it. Stop is attempted
+/// regardless of ownership but answers SUCCESS only if no motion remains
+/// commanded.
 ///
 /// # Why the BLE surface is `Surface::Http`, and why that is not a shortcut
 ///

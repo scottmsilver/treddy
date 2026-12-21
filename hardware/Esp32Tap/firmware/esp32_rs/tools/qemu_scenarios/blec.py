@@ -134,7 +134,7 @@ _stop_seq = [200]
 #: has no radio). Matched as a whole so a future edit that quietly drops the
 #: "unaffected" promise from the message has to come through the tests.
 BLE_UNAVAILABLE = (
-    r"ble: unavailable \(err -?\d+\) — HTTPS, /ws, the belt and the console are unaffected"
+    r"ble: unavailable \(err -?\d+\) — the belt and the console are unaffected"
 )
 
 #: The guest fact that boot finished (`app_main` returned), on a NIC-less image.

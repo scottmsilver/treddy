@@ -17,7 +17,6 @@ separately.
 
 from __future__ import annotations
 
-import codecs
 import os
 import re
 import sys
@@ -40,7 +39,7 @@ HARNESS = ESP32_RS / "tools" / "qemu_harness"
 sys.path.insert(0, str(HARNESS))
 
 from artifact_provenance import shared_bundle  # noqa: E402
-from qemu_session import QemuSession, _verify_current  # noqa: E402
+from qemu_session import _QTAUDIT_RE, QemuSession, _verify_current  # noqa: E402
 
 ESP32_DIR = ESP32_RS
 TEST_BUILD = "build_qemu_test"
@@ -197,11 +196,24 @@ def _save_crash_log(nodeid: str, n: int, session, crash_lines: list[str], died: 
 
 
 def _crash_lines(session) -> list[str]:
+    """The guest's crash banner lines. DETECTION reads the session's own,
+    unredacted lines, exactly as it did before redaction existed: a registered
+    secret can share characters with a banner, and blanking them must never
+    hide a crash. Only what is SHOWN of a detected line is redacted: it is the
+    same line taken from `safe_lines` (index for index). If that cannot be
+    produced the line is withheld, and still counted."""
     try:
-        lines = safe_lines(session)
+        lines = session.lines()
     except Exception:  # noqa: BLE001 — a session that cannot be read is the
         return []  # close() path's problem, not this check's
-    return [redact(session, ln.strip()) for ln in lines if any(m in ln for m in _CRASH_MARKERS)]
+    hits = [i for i, ln in enumerate(lines) if any(m in ln for m in _CRASH_MARKERS)]
+    if not hits or not _secrets(session):
+        return [lines[i].strip() for i in hits]
+    try:
+        safe = safe_lines(session)
+        return [safe[i].strip() for i in hits]
+    except Exception as e:  # noqa: BLE001
+        return [f"(crash line withheld: it could not be redacted: {type(e).__name__})" for _ in hits]
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -239,31 +251,42 @@ def _redact_report(item, rep) -> None:
 # Kept here, not in qemu_harness/qemu_session.py: that file is a pinned copy
 # of the C++ harness (tools/verify_harness_copy.py) and may not grow.
 #
-# The rule: no run of SECRET_RUN or more consecutive bytes of a secret
-# survives, in any form, in any diagnostic. Every form is therefore blanked
-# window by window: each SECRET_RUN-byte window of the secret, as raw bytes,
-# as hex (either case, optionally separated), as a Python bytes repr, as
-# Latin-1 text and as UTF-8 text (and those texts' reprs). Scanning left to
-# right replaces a longer run window after window, so what is left of any run
-# is shorter than SECRET_RUN bytes.
+# The rule: no run of SECRET_RUN or more consecutive bytes of a registered
+# secret survives, in any form, in any diagnostic. Over-blanking is fine.
 #
-# Two layers, because the session's text is DECODED: `QemuSession._reader0`
-# splits UART0 on b"\n" and decodes each line as UTF-8 with replacement, so a
-# secret's raw bytes can come out split across lines, partly replaced, partly
-# intact. Whatever the dump and the crash log show of the UART is therefore
-# rebuilt here from the raw bytes with the windows blanked BEFORE that decode
-# (`safe_lines`, `safe_dump`). Text that only exists as text (the failure
-# report, captured output, the dump's TX hex and audit tail) is blanked as
-# text (`redact`).
+# 1. BYTES FIRST. Everything the session captured is bytes (UART0 in `raw0`,
+#    the motor wire in `tx_bytes`), and the session's own text (`lines`,
+#    `audit_events`) is only a decoded copy of `raw0`. So with a secret
+#    registered, the diagnostics are rebuilt from the bytes: every
+#    SECRET_RUN-byte window of every secret is blanked in the raw bytes
+#    (`redact_bytes`), and only then are they split into lines and decoded,
+#    the way `QemuSession._reader0` does. No decoder ever sees a run, so no
+#    decoding of one (replaced, split at a newline, folded into a neighbour's
+#    character) has to be predicted. Matching left to right leaves less than
+#    SECRET_RUN bytes of any longer run.
+# 2. THEN THE TEXT FORMS, on the final string (`redact`): hex in either case
+#    (plain, or with `0x`, `\x`, spaces, commas, colons, `_`, `-` between the
+#    bytes), and each byte, or each UTF-8 character of the run, as itself or
+#    as a Python escape (so a bytes repr, a str repr, or a mix).
+#
+# Text that exists ONLY as text (pytest's failure report and captured
+# output, an exception's repr) gets `redact` alone: it is encoded to UTF-8
+# and run through step 1, then step 2. That removes every run still intact in
+# the text: bytes that some decoder already replaced with U+FFFD are gone
+# from it, and what remains between them is there byte for byte. It does NOT
+# cover an encoding nobody listed (base64, decimal, a UTF-16 dump), or a run
+# that a text transformation broke up (wrapped lines, a stripped CR).
+#
+# The marker is punctuation on purpose: a secret that shared SECRET_RUN bytes
+# with it would be "found" in the marker itself.
+#
+# Crash detection never reads redacted text (`_crash_lines`).
 
-REDACTED = "<redacted secret>"
+REDACTED = "<####>"
 #: The shortest run of a secret's bytes that counts as a leak.
 SECRET_RUN = 4
-#: `QemuSession.debug_dump`'s layout (pinned bytes, so this cannot drift
-#: silently): its first section is the UART0 tail, up to the stimulus line.
-_DUMP_HEAD = "=== QemuSession dump: last UART0 lines ==="
-_DUMP_AFTER_LINES = "\n=== stimulus ==="
-_DUMP_TAIL_LINES = 200
+#: `QemuSession.debug_dump`'s tails.
+_DUMP_TAIL_LINES, _DUMP_TAIL_TX, _DUMP_TAIL_AUDIT = 200, 2048, 40
 
 
 def register_secret(session, secret: bytes) -> None:
@@ -292,148 +315,136 @@ def secret_byte_patterns(session) -> list[re.Pattern[bytes]]:
     return pats
 
 
-def _windows(sec: bytes) -> list[bytes]:
-    return [sec[i : i + SECRET_RUN] for i in range(len(sec) - SECRET_RUN + 1)]
-
-
-def _hex_regex(w: bytes) -> str:
-    return "[ :]?".join(f"{b:02x}" for b in w)
-
-
-def _bytes_repr_regex(w: bytes) -> str:
-    """`w` as Python renders bytes (`b'\\xa0A\\n...'`): one fragment per byte,
-    the quote escaped or not."""
-    parts = []
-    for b in w:
-        alts = {repr(bytes([b]))[2:-1]}
-        if b == 0x27:
-            alts.add("\\'")
-        parts.append("(?:" + "|".join(re.escape(a) for a in sorted(alts)) + ")")
-    return "".join(parts)
-
-
-def _utf8_windows(raw: bytes) -> set[str]:
-    """Every shortest run of characters that `raw` decodes to (UTF-8 with
-    replacement, as the UART reader decodes) and that stands for at least
-    SECRET_RUN of its bytes, unless it is only U+FFFD (which keeps nothing
-    of the bytes it replaced). A character is charged with every byte the
-    decoder consumed to emit it, so the count errs towards more blanking."""
-    dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    chars: list[tuple[str, int, int]] = []
-    start = 0
-    for i in range(len(raw) + 1):
-        out = dec.decode(raw[i : i + 1], final=i == len(raw))
-        end = min(i + 1, len(raw))
-        chars += [(ch, start, end) for ch in out]
-        if out:
-            start = end
-    found = set()
-    for a in range(len(chars)):
-        for b in range(a + 1, len(chars) + 1):
-            if chars[b - 1][2] - chars[a][1] >= SECRET_RUN:
-                text = "".join(ch for ch, _, _ in chars[a:b])
-                if text.strip("\ufffd"):
-                    found.add(text)
-                break
-    return found
-
-
-def _decoded_windows(sec: bytes) -> set[str]:
-    """Every window of `sec` as text a diagnostic may hold: Latin-1, and
-    UTF-8 with replacement (also with up to 3 bytes off either end, which a
-    neighbouring byte can fold into its own character, and per piece between
-    newline bytes, where the reader splits lines), each also as Python's
-    `repr` renders it."""
-    texts = {w.decode("latin-1") for w in _windows(sec)}
-    for pc in [sec] + [pc.rstrip(b"\r") for pc in sec.split(b"\n")]:
-        n = len(pc)
-        for k in range(4):
-            for m in range(4):
-                texts |= _utf8_windows(pc[k : n - m])
-    return texts | {repr(text)[1:-1] for text in texts}
-
-
-def _trie_regex(words) -> str:
-    """One regex matching any of `words`, longest first at each position (a
-    trie, so a few hundred literals cost a few character tests per
-    position)."""
+def _trie(words, atom) -> str:
+    """One regex matching any of `words`, each element rendered by `atom`. A
+    trie, so a scan costs a few tests per position however many words there
+    are. A word that starts with another is dropped: the shorter one already
+    blanks it."""
     trie: dict = {}
     for w in words:
         node = trie
-        for ch in w:
-            node = node.setdefault(ch, {})
-        node[""] = {}
+        for el in w:
+            node = node.setdefault(el, {})
+        node[None] = {}
 
     def emit(node: dict) -> str:
-        alts = [re.escape(ch) + emit(child) for ch, child in sorted(node.items()) if ch != ""]
-        if not alts:
+        if None in node:
             return ""
-        body = alts[0] if len(alts) == 1 else "(?:" + "|".join(alts) + ")"
-        return "(?:" + body + ")?" if "" in node else body
+        return "(?:" + "|".join(atom(el) + emit(child) for el, child in sorted(node.items())) + ")"
 
     return emit(trie)
 
 
-def _redactors(session) -> tuple[list[re.Pattern[bytes]], list[re.Pattern[str]]]:
-    """(byte patterns, text patterns) over every window of every secret,
-    compiled once per session."""
-    cached = session.__dict__.get("_scenario_redactors")
-    if cached is not None:
-        return cached
-    secs = _secrets(session)
-    windows = [w for sec in secs for w in _windows(sec)]
-    texts = set().union(*(_decoded_windows(sec) for sec in secs)) if secs else set()
-    byte_pats: list[re.Pattern[bytes]] = []
-    text_pats: list[re.Pattern[str]] = []
-    if windows:  # a pattern from no words would match everywhere
-        hexes = "|".join(sorted({_hex_regex(w) for w in windows}))
-        reprs = "|".join(sorted({_bytes_repr_regex(w) for w in windows}))
-        raw = _trie_regex({w.decode("latin-1") for w in windows}).encode("latin-1")
-        byte_pats = [re.compile(hexes.encode(), re.IGNORECASE), re.compile(raw)]
-        text_pats = [re.compile(hexes, re.IGNORECASE), re.compile(reprs, re.IGNORECASE)]
-    if texts:
-        text_pats.append(re.compile(_trie_regex(texts)))
-    session.__dict__["_scenario_redactors"] = (byte_pats, text_pats)
-    return byte_pats, text_pats
+def _raw_atom(b: int) -> str:
+    return f"\\x{b:02x}"
+
+
+def _hex_atom(b: int) -> str:
+    # The separators FOLLOW the digits, so the pattern starts on a literal.
+    return rf"{b:02x}(?:[ \t,:_-]|0x|\\x)*"
+
+
+def _text_atom(ch: str) -> str:
+    """One character as text: itself, or as Python escapes it in a repr."""
+    o = ord(ch)
+    alts = {re.escape(ch), re.escape(repr(ch)[1:-1]), rf"\\U(?i:{o:08x})"}
+    if o <= 0xFFFF:
+        alts.add(rf"\\u(?i:{o:04x})")
+    if o <= 0xFF:
+        alts |= {rf"\\x(?i:{o:02x})", re.escape(repr(bytes([o]))[2:-1])}
+    if ch in "'\"":
+        alts.add(re.escape("\\" + ch))
+    return "(?:" + "|".join(sorted(alts)) + ")"
+
+
+def _text_windows(sec: bytes) -> set[str]:
+    """The characters a run of `sec` can be shown as: each window's bytes as
+    Latin-1 (one character a byte, which is also the bytes repr), and every
+    shortest stretch of whole UTF-8 characters holding SECRET_RUN or more
+    bytes (strict decoding only; no character is longer than 4 bytes)."""
+    found = {sec[i : i + SECRET_RUN].decode("latin-1") for i in range(len(sec) - SECRET_RUN + 1)}
+    for i in range(len(sec)):
+        for j in range(i + SECRET_RUN, min(i + SECRET_RUN + 3, len(sec)) + 1):
+            try:
+                found.add(sec[i:j].decode("utf-8"))
+                break
+            except UnicodeDecodeError:
+                pass
+    return found
+
+
+def _redactors(session) -> tuple[re.Pattern[bytes], re.Pattern[str]] | None:
+    """(the raw-bytes pattern, the text-forms pattern) over every window of
+    every secret, compiled once per session. None: nothing to redact."""
+    if "_scenario_redactors" not in session.__dict__:
+        secs = _secrets(session)
+        windows = {sec[i : i + SECRET_RUN] for sec in secs for i in range(len(sec) - SECRET_RUN + 1)}
+        texts = set().union(*map(_text_windows, secs))
+        session.__dict__["_scenario_redactors"] = windows and (
+            re.compile(_trie(windows, _raw_atom).encode()),
+            re.compile(f"(?i:{_trie(windows, _hex_atom)})|{_trie(texts, _text_atom)}"),
+        )
+    return session.__dict__["_scenario_redactors"] or None
+
+
+def _blank(m: re.Match):
+    """The marker in place of a match. A newline inside the match stays, so
+    blanked output keeps the line structure of what it was made from."""
+    nl, mark = ("\n", REDACTED) if isinstance(m.group(), str) else (b"\n", REDACTED.encode())
+    return nl.join([mark] * (m.group().count(nl) + 1))
 
 
 def redact_bytes(session, raw: bytes) -> bytes:
-    if not _secrets(session):
-        return raw
-    for pat in _redactors(session)[0]:
-        raw = pat.sub(REDACTED.encode(), raw)
-    return raw
+    """`raw` with every run of SECRET_RUN or more secret bytes blanked."""
+    pats = _redactors(session)
+    return pats[0].sub(_blank, raw) if pats else raw
 
 
 def redact(session, text: str) -> str:
-    if not _secrets(session):
+    """`text` with every run blanked: the runs intact in its UTF-8 encoding,
+    then the text forms (hex, Latin-1 characters, Python escapes)."""
+    pats = _redactors(session)
+    if not pats:
         return text
-    for pat in _redactors(session)[1]:
-        text = pat.sub(REDACTED, text)
-    return text
+    raw = text.encode("utf-8", errors="surrogatepass")
+    clean = pats[0].sub(_blank, raw)
+    if clean != raw:
+        text = clean.decode("utf-8", errors="replace")
+    return pats[1].sub(_blank, text)
 
 
 def safe_lines(session) -> list[str]:
     """`session.lines()`; with secrets registered, rebuilt from the raw UART0
-    bytes (`raw0`) with every secret blanked first, then split and decoded
-    exactly as `QemuSession._reader0` does (b"\n", UTF-8 with replacement,
-    trailing CR stripped; an unterminated tail is not a line yet)."""
-    if not _secrets(session):
+    bytes with every run blanked BEFORE the split and the decode, which are
+    `QemuSession._reader0`'s (b"\n", UTF-8 with replacement, trailing CR
+    stripped; an unterminated tail is not a line yet). Blanking keeps
+    newlines, so line N here is line N of `session.lines()`."""
+    if not _redactors(session):
         return session.lines()
     raw = redact_bytes(session, session.raw0())
     lines = [ln.decode("utf-8", errors="replace").rstrip("\r") for ln in raw.split(b"\n")[:-1]]
-    return [redact(session, ln) for ln in lines]
+    return redact(session, "\n".join(lines)).split("\n") if lines else []
 
 
 def safe_dump(session) -> str:
-    """`session.debug_dump()`; with secrets registered, its UART0 section is
-    replaced by `safe_lines` and the rest (stimulus, TX hex, audit tail) is
-    redacted as text. A dump not in the pinned layout is withheld whole
-    rather than guessed at."""
-    if not _secrets(session):
+    """`session.debug_dump()`; with secrets registered, the same dump built
+    from the redacted bytes instead. The audit tail is re-read from the safe
+    lines (the session's own is a decoded copy of the same UART bytes), so an
+    audit line whose `QTAUDIT <n> ` prefix was blanked shows only among the
+    UART lines. The stimulus line holds exception reprs: text only."""
+    pats = _redactors(session)
+    if not pats:
         return session.debug_dump()
-    dump = session.debug_dump()
-    cut = dump.find(_DUMP_AFTER_LINES)
-    if not dump.startswith(_DUMP_HEAD) or cut < 0:
-        return "=== QemuSession dump withheld: secrets are registered and the dump is not in the pinned layout ==="
-    return "\n".join([_DUMP_HEAD, *safe_lines(session)[-_DUMP_TAIL_LINES:]]) + redact(session, dump[cut:])
+    lines = safe_lines(session)
+    tx = session.tx_bytes()
+    audit = [f"{int(m.group(1))} {m.group(2)}" for ln in lines if (m := _QTAUDIT_RE.search(ln))]
+    out = ["=== QemuSession dump: last UART0 lines ===", *lines[-_DUMP_TAIL_LINES:]]
+    out.append(
+        f"=== stimulus === pacer payloads sent={session._pacer_sent} "
+        f"pacer_error={session._pacer_error!r} reader_error={session._reader_error!r}"
+    )
+    out.append(f"=== UART1 TX capture ({len(tx)} bytes, last {_DUMP_TAIL_TX}) ===")
+    out.append(REDACTED.join(piece.hex(" ") for piece in pats[0].split(tx[-_DUMP_TAIL_TX:])))
+    out.append("=== audit tail ===")
+    out += audit[-_DUMP_TAIL_AUDIT:]
+    return redact(session, "\n".join(out))

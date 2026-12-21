@@ -6,7 +6,11 @@ swapped for a stand-in, so no emulator is booted. What is pinned:
   * a test body that PASSES, followed by the host QEMU dying with no guest
     crash banner, is reported as a FAILURE (a teardown error), not a pass;
   * a session the test closed on purpose is not a death;
-  * a crash-log directory inside the checkout is refused.
+  * a crash-log directory inside the checkout is refused;
+  * a secret a test registered (`register_secret`, the BLE OTA token and its
+    key) is blanked from every diagnostic the fixture and the report hook
+    produce: the failure report, captured output, the teardown dump, the
+    crash lines and the saved crash log.
 """
 
 from __future__ import annotations
@@ -146,3 +150,42 @@ def test_an_in_checkout_crash_log_dir_stops_the_run(pytester, monkeypatch):
     assert result.ret != 0
     assert "test_never_runs PASSED" not in result.stdout.str()
     assert "inside the checkout" in result.stdout.str() + result.stderr.str()
+
+
+#: A stand-in secret: distinctive, so a surviving copy cannot be a coincidence.
+SECRET = bytes(range(0xA0, 0xC0))
+
+
+def test_a_registered_secret_is_blanked_from_every_diagnostic(pytester, monkeypatch, tmp_path):
+    monkeypatch.setenv("ESP32TAP_CRASH_LOG_DIR", str(tmp_path / "crashes"))
+    pytester.makeconftest(INNER_CONFTEST)
+    pytester.makepyfile(
+        test_inner=f"""
+        from conftest import outer
+
+
+        def test_a_secret_reaches_every_diagnostic(qemu):
+            s = qemu()
+            secret = bytes.fromhex({SECRET.hex()!r})
+            outer.register_secret(s, secret)
+            # The guest printed it (one line also a crash banner, so the
+            # crash path runs), the dump carries it in the TX capture's
+            # spaced form, the body prints it and fails on it.
+            s.LINES = s.LINES + ["leak " + secret.hex().upper(), "Guru Meditation Error " + secret.hex(":")]
+            s.debug_dump = lambda: "dump " + secret.hex(" ")
+            print("stdout " + secret.hex())
+            assert secret.hex() == "", secret.hex()
+        """
+    )
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-rA", "--tb=long")
+    result.assert_outcomes(failed=1, errors=1)
+    logs = list((tmp_path / "crashes").glob("*.log"))
+    assert logs, "the crashed session's UART log was not saved"
+    out = result.stdout.str() + result.stderr.str()
+    texts = [out] + [log.read_text() for log in logs]
+    for text in texts:
+        flat = text.lower().replace(" ", "").replace(":", "")
+        if SECRET.hex() in flat or SECRET.decode("latin-1") in text:
+            pytest.fail("a registered secret survived redaction", pytrace=False)
+    assert "<redacted secret>" in out
+    assert all("<redacted secret>" in log.read_text() for log in logs)

@@ -41,8 +41,8 @@ BLE-specific (QEMU has no radio; qemu_test/ext/ota.rs):
   to `factory`) is the real IDF path.
 * The token is provisioned with `QT ota_token` into the `otatok` partition,
   as the USB tool writes it, and read back by the production boot path after
-  a reset. The token and K_ota are registered with the session first, so the
-  harness's dumps, crash logs and failure reports blank them.
+  a reset. The token and K_ota are registered first (conftest.register_secret),
+  so the teardown dump, crash logs and failure reports blank them.
 * The lockout is timed by the guest clock reading each BEGIN was decided
   with (`QTOTAAUTH`, printed by `handle_begin` in the test image only).
 
@@ -65,6 +65,7 @@ sys.path.insert(0, str(HERE))
 import blec  # noqa: E402
 from blec import proto  # noqa: E402
 from conftest import *  # noqa: F401,F403,E402
+from conftest import register_secret, secret_patterns  # noqa: E402
 
 CONN = 1
 WIRE_3 = b"[hmph:12C]"  # 3.00 mph on the motor line
@@ -96,8 +97,8 @@ def provision(s) -> tuple[bytes, bytes]:
     first, so no diagnostic of it can show them. Returns (token, K_ota)."""
     token = secrets.token_bytes(32)
     key = proto.derive_ota_key(token)
-    s.register_secret(token)
-    s.register_secret(key)
+    register_secret(s, token)
+    register_secret(s, key)
     s.cmd_ok(f"QT ota_token {token.hex()}")
     mark = s.line_count()
     s.cmd("QT reboot")
@@ -113,7 +114,7 @@ def assert_secrets_never_printed(s) -> None:
     console. A plain `pytest.fail` with a constant message: an assertion
     would have pytest render its operands, the secret among them."""
     text = s.raw0().decode("latin-1")
-    if any(p.search(text) for p in s.secret_patterns()):
+    if any(p.search(text) for p in secret_patterns(s)):
         pytest.fail("an OTA secret (the token or K_ota) reached the guest console", pytrace=False)
 
 

@@ -241,7 +241,6 @@ class QemuSession:
         self._bundle_path: Path | None = None
         self._close_lock = threading.Lock()
         self._closed = False
-        self._secrets: list[bytes] = []
         self.proc: subprocess.Popen | None = None
         self.sock0: socket.socket | None = None
         self.sock1: socket.socket | None = None
@@ -790,29 +789,4 @@ class QemuSession:
         out.append(tx[-2048:].hex(" "))
         out.append("=== audit tail ===")
         out += [f"{i} {t}" for i, t in self.audit_events()[-40:]]
-        return self.redact("\n".join(out))
-
-    # --- secrets ---------------------------------------------------------
-
-    def register_secret(self, secret: bytes) -> None:
-        """Bytes no diagnostic of this session may show: a provisioned OTA
-        token, the key derived from it. Register BEFORE handing them to the
-        guest. `debug_dump` and every caller of `redact` (the scenario
-        conftest's teardown print, crash log and failure report) blank them."""
-        if secret and bytes(secret) not in self._secrets:
-            self._secrets.append(bytes(secret))
-
-    def secret_patterns(self) -> list[re.Pattern[str]]:
-        """Each secret as hex in either case, its bytes optionally separated
-        by one space or colon (`bytes.hex(" ")`, the TX dump's form), plus
-        its raw bytes as latin-1 text."""
-        pats = []
-        for sec in self._secrets:
-            pats.append(re.compile("[ :]?".join(f"{b:02x}" for b in sec), re.IGNORECASE))
-            pats.append(re.compile(re.escape(sec.decode("latin-1"))))
-        return pats
-
-    def redact(self, text: str) -> str:
-        for pat in self.secret_patterns():
-            text = pat.sub("<redacted secret>", text)
-        return text
+        return "\n".join(out)

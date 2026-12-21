@@ -69,7 +69,7 @@ def qemu(request, _verified_test_bundle):
         return s
 
     # For pytest_runtest_makereport: a failure report is redacted with the
-    # secrets these sessions registered (QemuSession.register_secret).
+    # secrets these sessions registered (register_secret).
     factory.sessions = sessions
     yield factory
 
@@ -80,7 +80,7 @@ def qemu(request, _verified_test_bundle):
     for n, s in enumerate(sessions):
         try:
             if failed is not None and failed.failed:
-                print(s.debug_dump())
+                print(redact(s, s.debug_dump()))
             found = _crash_lines(s)
             crashes += found
             died = _qemu_died(s)
@@ -181,14 +181,14 @@ def _save_crash_log(nodeid: str, n: int, session, crash_lines: list[str], died: 
             "",
         ]
         try:
-            parts.append(session.debug_dump())
+            parts.append(redact(session, session.debug_dump()))
         except Exception as e:  # noqa: BLE001
             parts.append(f"(debug_dump failed: {e!r})")
         try:
             parts += ["", "=== full UART0 log ===", *session.lines()]
         except Exception as e:  # noqa: BLE001
             parts.append(f"(UART0 lines unreadable: {e!r})")
-        path.write_text(session.redact("\n".join(parts)) + "\n", errors="replace")
+        path.write_text(redact(session, "\n".join(parts)) + "\n", errors="replace")
         print(f"\nsaved the crashed session's UART log: {path}")
         return str(path)
     except Exception as e:  # noqa: BLE001
@@ -200,7 +200,7 @@ def _crash_lines(session) -> list[str]:
         lines = session.lines()
     except Exception:  # noqa: BLE001 — a session that cannot be read is the
         return []  # close() path's problem, not this check's
-    return [session.redact(ln.strip()) for ln in lines if any(m in ln for m in _CRASH_MARKERS)]
+    return [redact(session, ln.strip()) for ln in lines if any(m in ln for m in _CRASH_MARKERS)]
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -220,14 +220,47 @@ def _redact_report(item, rep) -> None:
     if not sessions:
         return
 
-    def redact(text: str) -> str:
+    def redact_all(text: str) -> str:
         for s in sessions:
-            text = s.redact(text)
+            text = redact(s, text)
         return text
 
     if rep.longrepr is not None:
         text = str(rep.longrepr)
-        clean = redact(text)
+        clean = redact_all(text)
         if clean != text:
             rep.longrepr = clean
-    rep.sections = [(name, redact(body)) for name, body in rep.sections]
+    rep.sections = [(name, redact_all(body)) for name, body in rep.sections]
+
+
+# --- secrets ---------------------------------------------------------------
+#
+# Kept here, not in qemu_harness/qemu_session.py: that file is a pinned copy
+# of the C++ harness (tools/verify_harness_copy.py) and may not grow.
+
+
+def register_secret(session, secret: bytes) -> None:
+    """Bytes no diagnostic of `session` may show: a provisioned OTA token, the
+    key derived from it. Register BEFORE handing them to the guest. The
+    teardown dump, the crash log and crash lines, and the failure report and
+    captured output pytest prints are all passed through `redact`."""
+    held = session.__dict__.setdefault("_scenario_secrets", [])
+    if secret and bytes(secret) not in held:
+        held.append(bytes(secret))
+
+
+def secret_patterns(session) -> list[re.Pattern[str]]:
+    """Each secret `session` registered as hex in either case, its bytes
+    optionally separated by one space or colon (`bytes.hex(" ")`, the TX
+    dump's form), plus its raw bytes as latin-1 text."""
+    pats = []
+    for sec in getattr(session, "_scenario_secrets", ()):
+        pats.append(re.compile("[ :]?".join(f"{b:02x}" for b in sec), re.IGNORECASE))
+        pats.append(re.compile(re.escape(sec.decode("latin-1"))))
+    return pats
+
+
+def redact(session, text: str) -> str:
+    for pat in secret_patterns(session):
+        text = pat.sub("<redacted secret>", text)
+    return text

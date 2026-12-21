@@ -42,9 +42,11 @@
 //! console are unaffected, because nothing above them waits on the radio (see
 //! the spawn ordering in `main`). The watchdog exemption is not the end of
 //! the story: the supervisor (`tasks/supervisor.rs`) stamps both the radio's
-//! 1 s tick and the NimBLE host, and restarts the device once either has been
-//! missing for 180 s, but only with the belt idle and the controller in Proxy
-//! (`test_ble_supervisor.py` covers `ble_hs`). A radio that never came up is
+//! 1 s tick and the NimBLE host. A tier is wedged once it has been silent for
+//! more than 180 s; the device then restarts only after the belt has been idle
+//! at every 1 s check for 10 s (Proxy, nothing moving, no running program) and
+//! a fresh staleness check still holds (`test_ble_supervisor.py` covers
+//! `ble_hs`). A radio that never came up is
 //! never stamped and so never restarted.
 //!
 //! THE SUPERVISOR IS EXEMPT TOO, because its only action is a reboot and its

@@ -227,7 +227,8 @@ pub struct FirmwareContext {
     ///
     /// ITS OWN LOCK, and there is a MANDATORY ORDER: `program` is taken
     /// BEFORE `guarded`, never the other way round, by every task that takes
-    /// both (the interval executor, the Treddy and FTMS handlers, BLE OTA).
+    /// both (for example the interval executor, the Treddy and FTMS handlers,
+    /// BLE OTA, the supervisor and the QEMU shim).
     /// Where a decision and its belt command must be one atomic act (the
     /// executor's tick, a program Stop), both are made under the program lock,
     /// or a Stop can land between "the tick decided to start interval 3" and
@@ -235,7 +236,7 @@ pub struct FirmwareContext {
     ///
     /// Nothing takes `guarded` and then wants `program`, which is what makes
     /// the order sufficient rather than merely stated: the serial engine, the
-    /// emulate cycle and the QEMU shim never take `program` at all.
+    /// emulate cycle never take `program` at all.
     ///
     /// NOT inside `Guarded`: a ~1 KB program and the 1 s tick have no business
     /// widening the critical section that the 5 ms serial loop contends for.

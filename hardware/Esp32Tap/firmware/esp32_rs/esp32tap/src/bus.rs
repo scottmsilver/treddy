@@ -1,9 +1,10 @@
 //! Bus observation: what the motor and console are actually saying.
 //!
 //! WP-C (Pi-parity plan v2). The serial engine hands every parsed `key=value`
-//! it hears on either tap to [`note_pair`]; the BLE tier reads
-//! the result through [`observed`], [`observed_parts`], [`write_motor_map`]
-//! and [`write_kv_frames`].
+//! it hears on either tap to [`note_pair`]; the rest of the firmware reads the
+//! decoded speed and incline through [`observed`] and [`observed_parts`].
+//! [`write_motor_map`] is read only by the QEMU `bus_state`/`bus_map` verbs;
+//! the `write_kv_frames` the Debug feed once used no longer exists.
 //!
 //! PASSIVE, BY CONSTRUCTION. Nothing here receives the safety controller or the
 //! `Guarded` struct, so a motor reading cannot move the mode, the relay, a

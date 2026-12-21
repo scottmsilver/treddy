@@ -12,8 +12,8 @@
  *    `control::command_program_motion`; and any other write through
  *    `control::command_ftms`. Acks and rejected writes return without
  *    commanding motion, and during a program the write can be refused (a
- *    Treddy-owned program rejects FTMS overrides unless the app enabled them;
- *    see `ftms::apply_for`). Stop skips the ownership checks but reports
+ *    Treddy-owned program rejects nonzero-speed and incline overrides unless
+ *    the app enabled them, and other checks apply; see `ftms::apply_for`). Stop skips the ownership checks but reports
  *    FAILED if motion remains commanded.
  *  * **HRM central** ([`central`]) — scans for a heart-rate strap, subscribes
  *    to its measurement notifications, and publishes the reading into

@@ -423,7 +423,7 @@ pub fn command_ftms(
 /// answers SUCCESS, and a Zwift/Kinomap grade above 15% is a normal terrain
 /// value. The clamp lives HERE, in the command path, and not in `ble_core`
 /// (which converts faithfully and stays clamp-free), so it is the same
-/// `INCLINE_APP_MAX` the HTTP surface is refused at. SPEED is NOT clamped: an
+/// `INCLINE_APP_MAX` the retired HTTP surface was refused at. SPEED is NOT clamped: an
 /// out-of-range speed stays refused (INVALID_PARAM).
 ///
 /// The ONE clamp for both FTMS motion paths: a BLE-owned belt

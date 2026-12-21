@@ -4,7 +4,8 @@ What has to be true, each shown on a real guest:
 
 * an update is refused without the device's token: a BEGIN whose HMAC is
   not made with the key derived from the `otatok` token is refused, and a
-  device with no token refuses everything;
+  device with no token refuses BEGIN (its status read still works, other
+  requests find no session, and an idle ABORT is acknowledged);
 * nothing is written while the belt moves or a program runs: BEGIN is
   refused (a program paused at zero speed included), an upload in flight is
   DROPPED by the next window, and a COMMIT that would restart is refused; the

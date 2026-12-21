@@ -470,8 +470,9 @@ Not proven, and not claimed:
   explicit human gesture. The executor writes no flash.
 * **`_check_encouragement` is ported** (`ProgramState::check_encouragement`,
   called from the tick) as program logic, with the cheer rotating instead of
-  random. What is gone is the AI coach that once consumed it on the device; the
-  companion app now shows it.
+  random. What is gone is the AI coach that once consumed it on the device. It is
+  not part of the 44-byte state frame; a requested program (ProgJson) rendering
+  includes it only while it is pending (one tick).
 * **Real hardware.** Everything above is QEMU. The executor has never driven a
   physical treadmill.
 
@@ -545,9 +546,12 @@ uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --bridge <ws url> deploy $ESP32
 refuses to go on if the belt moves, a program runs, or the relay is engaged
 (`check_safe_to_deploy` in `ble_ota_deploy.py`). A Stop of a manual run leaves
 the belt held at zero in emulate with the relay engaged, so stop everything,
-then hand the belt back with a Treddy Stop/Pause **ProxyHandback** (op `0x05`,
-`STOP_OP_PROXY_HANDBACK` in `treddy_ble_proto.py`; the app sends it) or press a
-console button, and only then run `deploy`.
+then release the relay with a Treddy Stop/Pause **ProxyHandback** (op `0x05`,
+`STOP_OP_PROXY_HANDBACK` in `treddy_ble_proto.py`; the app sends it). Run
+`ble_ota_deploy.py ... status` and confirm the relay is no longer engaged
+(`relay=false`) before running `deploy`. (A console button press is not a
+reliable substitute: console takeover only happens when a previously nonempty
+`hmph` or `inc` value changes.)
 
 `deploy` authenticates with an HMAC derived from the token
 (`K_ota = SHA256("treddy-ble-ota-v1" || token)`), streams 4 KB windows
@@ -563,7 +567,9 @@ watchdog). BEGIN is the authenticated step: it needs a valid MAC derived from
 the `otatok` token and is refused with `AUTH_REQUIRED` when no token is
 provisioned. Three bad MACs start a 5 s lockout (`AUTH_MAX_FAILS`,
 `AUTH_LOCKOUT_US` in `ota_ble.rs`). With no token the status read still works
-and an idle ABORT is acknowledged OK as a no-op; every other request (sync
+and an idle ABORT is acknowledged OK; it leaves the update and boot state
+unchanged, but it refreshes the nonce and clears the refusal code. Every other
+request (sync
 window, commit, data) finds no session and answers `NOT_OWNER`. The belt
 refusals: BEGIN, an upload in progress, and a COMMIT that would restart are
 refused while the belt moves or a program runs, and the restart also needs the
@@ -645,20 +651,26 @@ by one of three routes chosen in `ble/ftms.rs::apply_for`: Stop goes to
 and belt, a nonzero-speed or incline write overrides through
 `control::command_program_motion`); every other write goes through
 `control::command_ftms`. Acks and rejected writes return without commanding
-motion. The BLE surface shares the `Surface::Http` lease slot (the name
-predates the deleted HTTP tier) with the Treddy surface and the interval
-executor, deliberately: a second slot would be a second lease holder, and one
-phone on two links would emergency-stop itself every time the user touched the
-other.
+motion. Manual FTMS and Treddy commands share the `Surface::Http` lease slot
+(the name predates the deleted HTTP tier), deliberately: a second slot would be
+a second lease holder, and one phone on two links would emergency-stop itself
+every time the user touched the other. Program motion uses the separate
+`Surface::Executor` slot.
 
-**A running program is not freely overridable from FTMS.** While a
-Treddy-owned program runs, an FTMS speed or incline write is refused
-(`RESULT_FAILED`, belt unchanged) unless the app has turned the override on
-with its own op (`OP_SET_USER_METRICS`, `session_runtime::ftms_override_allowed`,
-default off); with it on, the write goes into the program under the program's
-lease and the program keeps running. Executor inhibition, a paused program and
-an out-of-range target refuse it too (`test_ble_control_point.py`,
-`test_an_ftms_speed_write_during_a_treddy_program_is_routed_into_it`).
+**A running program is not freely overridable from FTMS.** While a program
+runs, `program_motion_ble_only` checks in this order: an inhibited executor
+refuses; a speed of zero then stops the program and belt (before any ownership
+or pause check, and answers FAILED if motion remains commanded); for a nonzero
+speed or an incline write, a Treddy-owned program refuses (`RESULT_FAILED`,
+belt unchanged) unless the app has turned the override on with its own op
+(`OP_SET_USER_METRICS`, `session_runtime::ftms_override_allowed`, default off);
+a paused program refuses; and a target outside the program range is refused.
+Before that range check, a positive speed below 0.5 mph is raised to 0.5 mph
+and an incline above 15% is clamped to 15% (and succeeds: `test_ble_control_point.py`
+proves a 40% request lands at 15%); a speed above the maximum is refused. With
+the override on and every check passed, the write goes into the program under
+the program's lease and the program keeps running
+(`test_an_ftms_speed_write_during_a_treddy_program_is_routed_into_it`).
 
 **Stop skips those ownership checks, but is not guaranteed to succeed.**
 Routing it like every other effect meant that while the interval executor held
@@ -717,8 +729,12 @@ watchdog**: the watchdog's remedy is a reboot, and trading a working treadmill
 for a stalled radio is the wrong trade. That exemption is written into the
 normative matrix in `tasks/mod.rs`. It is not unsupervised, though: the field
 supervisor (`tasks/supervisor.rs`) watches the radio's 1 s tick and the NimBLE
-host, and restarts the device once either has been silent for 180 s, but only
-with the belt idle and the controller in Proxy (`test_ble_supervisor.py`).
+host. A tier counts as wedged once it has been silent for more than 180 s.
+The device then restarts only after the belt has been idle at every
+one-second check for 10 consecutive seconds (controller in Proxy, nothing
+commanded or observed moving, no running program, a paused one included),
+followed by a fresh staleness check (`tasks/supervisor.rs`;
+`test_ble_supervisor.py`).
 Until then a wedged host just means Bluetooth goes quiet while the belt and
 console are unaffected. A radio that never came up is never stamped, so it is
 never restarted.

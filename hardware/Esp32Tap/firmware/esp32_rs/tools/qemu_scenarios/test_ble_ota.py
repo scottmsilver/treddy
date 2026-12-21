@@ -5,9 +5,10 @@ What has to be true, each shown on a real guest:
 * an update is refused without the device's token: a BEGIN whose HMAC is
   not made with the key derived from the `otatok` token is refused, and a
   device with no token refuses everything;
-* nothing is written while the belt moves: BEGIN is refused, an upload in
-  flight is DROPPED by the next window, and a COMMIT that would restart is
-  refused;
+* nothing is written while the belt moves or a program runs: BEGIN is
+  refused (a program paused at zero speed included), an upload in flight is
+  DROPPED by the next window, and a COMMIT that would restart is refused; the
+  belt is checked on the motor wire after each refusal, not before it;
 * an uploaded image is verified, booted, CONFIRMED, and reported by its build
   id (the ELF SHA-256 in its app descriptor), driven end to end by the real
   tool, hardware/Esp32Tap/tools/ble_ota_deploy.py;
@@ -40,7 +41,10 @@ BLE-specific (QEMU has no radio; qemu_test/ext/ota.rs):
   to `factory`) is the real IDF path.
 * The token is provisioned with `QT ota_token` into the `otatok` partition,
   as the USB tool writes it, and read back by the production boot path after
-  a reset.
+  a reset. The token and K_ota are registered with the session first, so the
+  harness's dumps, crash logs and failure reports blank them.
+* The lockout is timed by the guest clock reading each BEGIN was decided
+  with (`QTOTAAUTH`, printed by `handle_begin` in the test image only).
 
 repro: env -C tools/qemu_scenarios python3 -m pytest test_ble_ota.py -q -n 4
 """
@@ -49,6 +53,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import secrets
 import sys
 from pathlib import Path
@@ -81,19 +86,35 @@ def provisioned(qemu):
     The guest is NOT armed: a reset with the console stream running hangs it
     (blec.boot), so a scenario that drives the belt arms it afterwards."""
     s = blec.boot(qemu, armed=False)
+    token, key = provision(s)
+    return s, key, token
+
+
+def provision(s) -> tuple[bytes, bytes]:
+    """Write a fresh random token into `otatok` and reset, so the production
+    boot path reads it back. Both secrets are registered with the session
+    first, so no diagnostic of it can show them. Returns (token, K_ota)."""
     token = secrets.token_bytes(32)
+    key = proto.derive_ota_key(token)
+    s.register_secret(token)
+    s.register_secret(key)
     s.cmd_ok(f"QT ota_token {token.hex()}")
     mark = s.line_count()
     s.cmd("QT reboot")
     restarted(s, mark)
     s.wait_log(r"ota_ble: K_ota derived from otatok", timeout=30, since_line=mark)
-    assert_token_never_printed(s, token)
-    return s, proto.derive_ota_key(token), token
+    assert_secrets_never_printed(s)
+    return token, key
 
 
-def assert_token_never_printed(s, token: bytes) -> None:
-    raw = s.raw0()
-    assert token.hex().encode() not in raw.lower() and token not in raw, "the token reached the console"
+def assert_secrets_never_printed(s) -> None:
+    """Neither the token nor K_ota, in any form the session knows to look for
+    (hex either case, spaced hex, raw bytes), is anywhere on the guest
+    console. A plain `pytest.fail` with a constant message: an assertion
+    would have pytest render its operands, the secret among them."""
+    text = s.raw0().decode("latin-1")
+    if any(p.search(text) for p in s.secret_patterns()):
+        pytest.fail("an OTA secret (the token or K_ota) reached the guest console", pytrace=False)
 
 
 def running_image(bundle: Path) -> bytes:
@@ -131,60 +152,121 @@ def test_every_route_refuses_without_the_token(qemu, _verified_test_bundle):
         assert blec.ota_ctrl(s, CONN, payload) == (blec.ATT_ERR_NOT_OWNER, None), payload.hex()
     assert blec.gatt_write(s, CONN, blec.CHAR_OTA_DATA, b"\x00\x00" + window[:64]) == blec.ATT_ERR_NOT_OWNER
 
-    # Provisioned (and read back by the next boot through the production path).
-    token = secrets.token_bytes(32)
-    s.cmd_ok(f"QT ota_token {token.hex()}")
+    # ABORT is the one request the firmware takes without a session: with no
+    # owner, `write_ctrl` queues it for any peer and `handle_abort` acks it
+    # OK (`ota_ble.rs`: `if st.owner_conn.is_some() && st.owner_conn !=
+    # Some(conn_handle) { return ATT_ERR_NOT_OWNER; }`). On an idle board
+    # with no token it is a no-op: no session, nothing written, no slot
+    # selected, no restart, BEGIN still refused. Its only effects are the
+    # ones `abort_handle` always has: the refusal code reads 0 again and the
+    # nonce is re-rolled.
+    before = blec.ota_status(s, CONN)
+    idf = blec.ota_state(s)
+    boots = blec.boots(s)
     mark = s.line_count()
-    s.cmd("QT reboot")
-    restarted(s, mark)
-    s.wait_log(r"ota_ble: K_ota derived from otatok", timeout=30, since_line=mark)
-    key = proto.derive_ota_key(token)
+    att, ack = blec.ota_ctrl(s, CONN, proto.encode_ota_abort())
+    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_ABORT_ACK, 0, 0), ack
+    st = blec.ota_status(s, CONN)
+    assert (st.state, st.received, st.slot, st.confirmed) == (
+        blec.OTA_STATE_IDLE,
+        0,
+        before.slot,
+        before.confirmed,
+    ), (before, st)
+    assert st.refusal == 0, st
+    assert blec.ota_state(s) == idf
+    assert blec.boots(s) == boots
+    for payload in (proto.encode_ota_sync_window(0, proto.crc32_ieee(window)), proto.encode_ota_commit()):
+        assert blec.ota_ctrl(s, CONN, payload) == (blec.ATT_ERR_NOT_OWNER, None), payload.hex()
+    assert blec.gatt_write(s, CONN, blec.CHAR_OTA_DATA, b"\x00\x00" + window[:64]) == blec.ATT_ERR_NOT_OWNER
+    att, ack = blec.ota_begin(s, CONN, bytes(32), len(image), digest)
+    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_AUTH_REQUIRED, 0), ack
+    s.wait_log(r"ota_ble: BEGIN refused — no otatok provisioned", timeout=10, since_line=mark)
+    assert blec.log_line_since(s, r"ota_ble: (BEGIN accepted|boot partition selected)", mark) is None
+
+    # Provisioned (and read back by the next boot through the production path).
+    token, key = provision(s)
 
     # Wrong MACs: another token's key, the right key over a nonce the board
     # has already re-rolled, and the right key binding a different size from
-    # the one BEGIN carries. Each refusal re-rolls the nonce.
-    stale = None  # the nonce the first refusal re-rolled
+    # the one BEGIN carries. Each refusal re-rolls the nonce, and the nonce
+    # each refusal leaves is the one the next attempt is made over.
     other = proto.derive_ota_key(secrets.token_bytes(32))
+    nonce = blec.ota_status(s, CONN).nonce
+    stale = nonce  # re-rolled by the first refusal
     bad = (
         ("another token", lambda n: proto.ota_begin_hmac(other, n, len(image), digest)),
         ("a stale nonce", lambda n: proto.ota_begin_hmac(key, stale, len(image), digest)),
         ("another size", lambda n: proto.ota_begin_hmac(key, n, len(image) + 1, digest)),
     )
     assert len(bad) == AUTH_MAX_FAILS
-    t_first_lock = None
-    for i, (what, mac_of) in enumerate(bad):
-        nonce = blec.ota_status(s, CONN).nonce
-        if i == len(bad) - 1:
-            t_first_lock = s.state()["t_us"]
-        mark = s.line_count()
+    first = s.line_count()
+    for what, mac_of in bad:
+        lock_mark = s.line_count()
         att, ack = blec.ota_ctrl(s, CONN, proto.encode_ota_begin(len(image), digest, mac_of(nonce)))
         assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_AUTH_REQUIRED, 0), (what, ack)
         st = blec.ota_status(s, CONN)
         assert (st.state, st.refusal) == (blec.OTA_STATE_IDLE, blec.ATT_ERR_AUTH_REQUIRED), (what, st)
         assert st.nonce != nonce, f"{what}: the refusal did not re-roll the nonce"
-        s.wait_log(r"ota_ble: BEGIN refused — bad HMAC", timeout=10, since_line=mark)
-        if i == 0:
-            stale = nonce
+        nonce = st.nonce
 
-    # Three failures lock BEGIN out: even the right MAC is refused within
-    # AUTH_LOCKOUT_US (on the guest clock, both sides of the attempt) ...
-    att, ack = blec.ota_begin(s, CONN, key, len(image), digest)
-    t_locked = s.state()["t_us"]
-    assert t_locked - t_first_lock < AUTH_LOCKOUT_US, f"attempt landed {t_locked - t_first_lock} us after the lock"
-    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_AUTH_REQUIRED, 0), ack
-    assert blec.ota_status(s, CONN).state == blec.OTA_STATE_IDLE
-    # ... and accepted once the lockout has passed.
-    blec.wait_guest_time_delta(s, AUTH_LOCKOUT_US + 500_000, timeout=120)
+    # Three failures lock BEGIN out for AUTH_LOCKOUT_US from the third
+    # decision: `lockout_until_us = now_us + AUTH_LOCKOUT_US`, `now_us` being
+    # the guest clock the decision printed (QTOTAAUTH). The right MAC, over
+    # the nonce the third refusal left, goes straight out: no log wait and no
+    # read between, and the interval checked is the one the firmware compared.
     mark = s.line_count()
-    att, ack = blec.ota_begin(s, CONN, key, len(image), digest)
+    att, ack = blec.ota_begin(s, CONN, key, len(image), digest, nonce=nonce)
+    t_lock = blec.ota_auth_times(s, CONN, lock_mark)[0]  # the third failure's
+    [t_try] = blec.ota_auth_times(s, CONN, mark)
+    assert 0 <= t_try - t_lock < AUTH_LOCKOUT_US, (
+        f"the harness delivered the attempt {t_try - t_lock} us after the lock (guest clock), "
+        "so it cannot show the lockout"
+    )
+    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_AUTH_REQUIRED, 0), ack
+    st = blec.ota_status(s, CONN)
+    assert (st.state, st.refusal, st.nonce) == (blec.OTA_STATE_IDLE, blec.ATT_ERR_AUTH_REQUIRED, nonce), st
+    refusals = [ln for ln in s.lines()[first:] if "ota_ble: BEGIN refused — bad HMAC" in ln]
+    assert len(refusals) == AUTH_MAX_FAILS, refusals
+    # ...and the very same MAC is accepted once the guest clock has passed it.
+    blec.wait_guest_time_delta(s, max(0, t_lock + AUTH_LOCKOUT_US - s.state()["t_us"]) + 200_000, timeout=120)
+    mark = s.line_count()
+    att, ack = blec.ota_begin(s, CONN, key, len(image), digest, nonce=nonce)
+    [t_after] = blec.ota_auth_times(s, CONN, mark)
+    assert t_after - t_lock >= AUTH_LOCKOUT_US, (t_lock, t_after)
     assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, 0, 0), ack
     st = blec.ota_status(s, CONN)
     assert (st.state, st.refusal, st.received) == (blec.OTA_STATE_RECEIVING, 0, 0), st
     s.wait_log(rf"ota_ble: BEGIN accepted \({len(image)} B\)", timeout=10, since_line=mark)
+    # Another peer cannot abort an upload it does not own.
+    assert blec.ota_ctrl(s, CONN + 1, proto.encode_ota_abort()) == (blec.ATT_ERR_NOT_OWNER, None)
+    assert blec.ota_status(s, CONN).state == blec.OTA_STATE_RECEIVING
     att, ack = blec.ota_ctrl(s, CONN, proto.encode_ota_abort())
     assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_ABORT_ACK, 0, 0), ack
     assert blec.ota_status(s, CONN).state == blec.OTA_STATE_IDLE
-    assert_token_never_printed(s, token)
+    assert_secrets_never_printed(s)
+
+
+def hmph_tokens(wire: bytes) -> list[bytes]:
+    """Every `[hmph:...]` value on `wire`, in order."""
+    return re.findall(rb"\[hmph:([0-9A-F]+)\]", wire)
+
+
+def assert_belt_held(s, what: str, speed_tenths: int, mode: str = "EMULATING", relay: int = 1) -> None:
+    """After a refusal, with a FRESH motor-wire offset taken once the refusal
+    had been answered: at least two speed frames sent after it, every one of
+    them commanding `speed_tenths`, and the relay, mode and commanded speed
+    read after them. Nothing the wire carried while the request was pending
+    counts."""
+    want = f"{speed_tenths * 10:X}".encode()  # hmph = mph x 100, in hex
+    needle = b"[hmph:" + want + b"]"
+    tx = len(s.tx_bytes())
+    blec.wire_wait(s, CONN, needle, offset=tx)
+    blec.wire_wait(s, CONN, needle, offset=s.tx_bytes().index(needle, tx) + len(needle))
+    sent = hmph_tokens(s.tx_bytes()[tx:])
+    assert len(sent) >= 2 and set(sent) == {want}, f"{what}: the motor wire after the refusal: {sent}"
+    hw = s.state()
+    assert (hw["mode"], hw["relay"], hw["speed"]) == (mode, relay, speed_tenths), (what, hw)
 
 
 def test_belt_refusals(qemu, _verified_test_bundle):
@@ -212,30 +294,26 @@ def test_belt_refusals(qemu, _verified_test_bundle):
 
     # ...is dropped by the first window that arrives with the belt moving.
     mark = s.line_count()
-    tx1 = len(s.tx_bytes())
     att, ack = blec.ota_send_window(s, CONN, factory, image, proto.OTA_WINDOW_SIZE)
     assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_SYNC_ACK, blec.ATT_ERR_BUSY, 0), ack
     st = blec.ota_status(s, CONN)
     assert (st.state, st.refusal, st.received) == (blec.OTA_STATE_IDLE, blec.ATT_ERR_BUSY, 0), st
     s.wait_log(r"ota_ble: upload aborted — belt/program became active", timeout=10, since_line=mark)
+    # The refusal left the belt as it was.
+    assert_belt_held(s, "after the dropped upload", 30)
     assert_nothing_committed(s, boots)
     # The session is gone: the next window has nothing to land in.
     assert blec.gatt_write(s, CONN, blec.CHAR_OTA_DATA, b"\x00\x00" + image[:64]) == blec.ATT_ERR_NOT_OWNER
-    # The refusal left the belt as it was.
-    blec.wire_wait(s, CONN, WIRE_3, offset=tx1)
-    hw = s.state()
-    assert (hw["mode"], hw["relay"], hw["speed"]) == ("EMULATING", 1, 30), hw
 
     # BEGIN is refused while the belt moves, past a valid MAC.
-    tx2 = len(s.tx_bytes())
     blec.beat(s, CONN)
     att, ack = blec.ota_begin(s, CONN, key, len(image), digest)
     assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_BUSY, 0), ack
     st = blec.ota_status(s, CONN)
     assert (st.state, st.refusal) == (blec.OTA_STATE_IDLE, blec.ATT_ERR_BUSY), st
+    assert_belt_held(s, "after the refused BEGIN", 30)
     # ... and there is no session for a COMMIT.
     assert blec.ota_ctrl(s, CONN, proto.encode_ota_commit()) == (blec.ATT_ERR_NOT_OWNER, None)
-    blec.wire_wait(s, CONN, WIRE_3, offset=tx2)
     assert_nothing_committed(s, boots)
 
     # A whole image uploaded with the belt handed back...
@@ -256,13 +334,12 @@ def test_belt_refusals(qemu, _verified_test_bundle):
     blec.beat(s, CONN)
     hw = s.state()
     assert (hw["mode"], hw["relay"], hw["speed"]) == ("EMULATING", 1, 30), hw
-    tx4 = len(s.tx_bytes())
     att, ack = blec.ota_ctrl(s, CONN, proto.encode_ota_commit())
     assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_COMMIT_ACK, blec.ATT_ERR_BUSY, len(image)), ack
     st = blec.ota_status(s, CONN)
     assert (st.state, st.refusal) == (blec.OTA_STATE_RECEIVING, blec.ATT_ERR_BUSY), st
+    assert_belt_held(s, "after the refused moving COMMIT", 30)
     assert_nothing_committed(s, boots)
-    blec.wire_wait(s, CONN, WIRE_3, offset=tx4)
 
     # ...nor at zero speed while the relay still holds the belt: the image
     # verifies, and the restart it would need is refused.
@@ -275,6 +352,7 @@ def test_belt_refusals(qemu, _verified_test_bundle):
     assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_COMMIT_ACK, blec.ATT_ERR_BUSY, len(image)), ack
     st = blec.ota_status(s, CONN)
     assert (st.state, st.refusal) == (blec.OTA_STATE_VERIFYING, blec.ATT_ERR_BUSY), st
+    assert_belt_held(s, "after the refused relay-held COMMIT", 0)
     blec.beat(s, CONN)
     blec.wait_guest_time_delta(s, 1_000_000, timeout=60)
     assert_nothing_committed(s, boots)
@@ -285,6 +363,60 @@ def test_belt_refusals(qemu, _verified_test_bundle):
     assert blec.stop_op(s, CONN, blec.OP_PROXY_HANDBACK) == 0
     att, ack = blec.ota_ctrl(s, CONN, proto.encode_ota_abort())
     assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_ABORT_ACK, 0, 0), ack
+
+
+def test_a_paused_program_refuses_begin_at_zero_speed(qemu, _verified_test_bundle):
+    """`busy_locked`'s program predicate on its own. A paused program is
+    still running (`ProgramState::running`) but holds the belt at zero, so
+    neither speed predicate holds; BEGIN must be refused all the same, and
+    accepted once the program has stopped, nothing else changed."""
+    s, key, _ = provisioned(qemu)
+    blec.arm(s)
+    image = running_image(_verified_test_bundle)
+    digest = hashlib.sha256(image).digest()
+    boots = blec.boots(s)
+
+    blec.beat(s, CONN)
+    blec.stage_and_start_program(s, CONN, b"OtaGuard", [(600, 20, 0, b"Walk")])
+    blec.wait_driving(s, CONN, 20, "the program driving 2.0 mph")
+    assert blec.stop_op(s, CONN, blec.OP_PAUSE) == 0
+    blec.wait_driving(s, CONN, 0, "the paused program held at zero")
+
+    # The precondition, from what the controller and the program say, not
+    # from ota_ble: running and paused, nothing commanded, nothing observed
+    # on the bus, and only zero-speed frames on the motor wire.
+    f = blec.frame(s, CONN)
+    want = blec.FLAG_RUNNING | blec.FLAG_PAUSED
+    assert f["flags"] & want == want, f
+    # `bus_speed_tenths` -1: `bus::observed()` is None (no motor reply heard),
+    # so `busy_locked`'s bus predicate cannot hold; 0 would do as well.
+    assert f["emu_speed_tenths"] == 0 and f["bus_speed_tenths"] in (-1, 0), f
+    p = blec.read_prog(s, CONN, 1)
+    assert p["running"] is True and p["paused"] is True, p
+    assert_belt_held(s, "the paused program", 0)
+
+    att, ack = blec.ota_begin(s, CONN, key, len(image), digest)
+    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_BUSY, 0), ack
+    st = blec.ota_status(s, CONN)
+    assert (st.state, st.refusal, st.received) == (blec.OTA_STATE_IDLE, blec.ATT_ERR_BUSY, 0), st
+    assert_belt_held(s, "after the BEGIN refused for the program", 0)
+    f = blec.frame(s, CONN)
+    assert f["flags"] & want == want, f
+    assert blec.ota_ctrl(s, CONN, proto.encode_ota_commit()) == (blec.ATT_ERR_NOT_OWNER, None)
+    assert_nothing_committed(s, boots)
+
+    # The control: the program stopped, everything else as it was (zero
+    # speed, nothing on the bus), the same BEGIN is accepted.
+    assert blec.stop_op(s, CONN, blec.OP_STOP) == 0
+    blec.wait_beating(s, CONN, lambda: not blec.frame(s, CONN)["flags"] & blec.FLAG_RUNNING, "the program stopped")
+    f = blec.frame(s, CONN)
+    assert f["emu_speed_tenths"] == 0 and f["bus_speed_tenths"] in (-1, 0), f
+    assert s.state()["speed"] == 0
+    att, ack = blec.ota_begin(s, CONN, key, len(image), digest)
+    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, 0, 0), ack
+    att, ack = blec.ota_ctrl(s, CONN, proto.encode_ota_abort())
+    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_ABORT_ACK, 0, 0), ack
+    assert_nothing_committed(s, boots)
 
 
 def test_an_image_applies_and_the_build_id_changes(qemu, _verified_test_bundle):
@@ -338,7 +470,7 @@ def test_an_image_applies_and_the_build_id_changes(qemu, _verified_test_bundle):
     s.wait_log(rf"ota_ble: BEGIN accepted \({len(image.data)} B\)", timeout=10, since_line=mark)
     s.wait_log(r"ota_ble: boot partition selected; restarting", timeout=10, since_line=mark)
     s.wait_log(r"ota_ble: confirmed running slot 0", timeout=10, since_line=mark)
-    assert_token_never_printed(s, token)
+    assert_secrets_never_printed(s)
 
 
 def ota_deploy_image(factory: bytes):
@@ -406,4 +538,4 @@ def test_an_image_that_never_confirms_is_rolled_back(qemu, _verified_test_bundle
     assert (st.state, st.slot) == (blec.OTA_STATE_IDLE, blec.OTA_SLOT_FACTORY), st
     blec.wait_guest_time_delta(s, 1_000_000, timeout=60)
     assert_nothing_committed(s, boots)
-    assert_token_never_printed(s, token)
+    assert_secrets_never_printed(s)

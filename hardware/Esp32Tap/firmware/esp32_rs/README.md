@@ -658,8 +658,10 @@ every time the user touched the other. Program motion uses the separate
 `Surface::Executor` slot.
 
 **A running program is not freely overridable from FTMS.** While a program
-runs, `program_motion_ble_only` checks in this order: an inhibited executor
-refuses; a speed of zero then stops the program and belt (before any ownership
+runs, `program_motion_ble_only` checks in this order: a write is refused only
+when `executor_inhibited` is set and `executor_inhibited_at` is `Some` (the
+console-takeover stamp; an inhibit set without the stamp, as after a lease
+loss, does not refuse here); a speed of zero then stops the program and belt (before any ownership
 or pause check, and answers FAILED if motion remains commanded); for a nonzero
 speed or an incline write, a Treddy-owned program refuses (`RESULT_FAILED`,
 belt unchanged) unless the app has turned the override on with its own op

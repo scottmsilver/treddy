@@ -3,7 +3,8 @@
 //! WP-C (Pi-parity plan v2). The serial engine hands every parsed `key=value`
 //! it hears on either tap to [`note_pair`]; the rest of the firmware reads the
 //! decoded speed and incline through [`observed`] and [`observed_parts`].
-//! [`write_motor_map`] is read only by the QEMU `bus_state`/`bus_map` verbs;
+//! [`write_motor_map`] is read only by the QEMU `bus_map` verb (`bus_state`
+//! reads [`observed_parts`] and [`counters`]);
 //! the `write_kv_frames` the Debug feed once used no longer exists.
 //!
 //! PASSIVE, BY CONSTRUCTION. Nothing here receives the safety controller or the
@@ -19,7 +20,7 @@
 //!    serial task writes and anyone reads. Always updated.
 //!  * `RING`, the last value per key with a pending flag, behind a `Mutex`.
 //!    The serial task only ever `try_lock`s it, so a slow reader can cost
-//!    the Debug feed one pair (counted in `CONTENDED`) and can never delay the
+//!    the reader (the QEMU verbs today) one pair (counted in `CONTENDED`) and can never delay the
 //!    5 ms serial loop. Everything else takes the lock for a few microseconds.
 //!
 //! No FFI, and compiler-enforced: like `context.rs` and `control.rs`, the
@@ -87,17 +88,17 @@ pub fn observed() -> Option<(SpeedTenths, InclineHalfPct)> {
     observed_parts().both()
 }
 
-/// Append the decoded motor KV map to a status body as ONE complete JSON
-/// object, `{"hmph":"78","inc":"A"}`, or `{}` if nothing was heard (the Pi's
-/// status `motor` field). The caller writes the `"motor":` key.
-#[allow(dead_code)] // Only the QEMU `bus_state` verb reads it.
+/// Append the decoded motor KV map as ONE complete JSON
+/// object, `{"hmph":"78","inc":"A"}`, or `{}` if nothing was heard (the shape of the Pi's
+/// status `motor` field, whose HTTP status body no longer exists here).
+#[allow(dead_code)] // Only the QEMU `bus_map` verb reads it.
 pub fn write_motor_map<W: core::fmt::Write>(out: &mut W) -> core::fmt::Result {
     lock_ring().write_latest_json(Source::Motor, out)
 }
 
 /// Counters for the debug surface: (dropped new keys, rejected pairs, pairs
 /// skipped because a reader held the ring, entries pending).
-#[allow(dead_code)] // QEMU `bus_state` verb and WP-D's debug surface.
+#[allow(dead_code)] // Read by the QEMU `bus_state` verb (WP-D's debug surface is not built).
 pub fn counters() -> (u32, u32, u32, usize) {
     let r = lock_ring();
     (

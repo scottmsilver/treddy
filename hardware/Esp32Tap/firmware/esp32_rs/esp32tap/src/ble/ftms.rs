@@ -15,8 +15,10 @@
  * commanded last (which decides the lease's liveness). One lease, one set of
  * clamps, one auto-emulate policy, one `apply_outputs()`. That is the route
  * for a write with no program running. While a program runs the write is
- * judged by `program_motion_ble_only` instead. In order: an inhibited
- * executor refuses; speed zero stops the program and belt (before the
+ * judged by `program_motion_ble_only` instead. In order: a write is refused
+ * only if `executor_inhibited` is set AND `executor_inhibited_at` is `Some`
+ * (the console-takeover stamp; an inhibit without the stamp does not refuse
+ * here); speed zero stops the program and belt (before the
  * ownership and pause checks); then a Treddy-owned program refuses a nonzero
  * speed or incline write unless the app has enabled the override
  * (`session_runtime::ftms_override_allowed`, default off); a paused program
@@ -25,7 +27,9 @@
  * the range is refused. Stop skips the ownership checks, but it still answers
  * FAILED if motion remains commanded afterwards (`stop_the_belt`).
  *
- * There is deliberately NO clamp here. The Pi daemon clamps in
+ * There is deliberately NO clamp on SPEED here (the two small exceptions are
+ * above: a positive speed under 0.5 mph is raised to 0.5 during a program, and
+ * `control::ftms_incline` clamps INCLINE to 15%). The Pi daemon clamps in
  * `handle_control_command` because on that side each caller reaches
  * `treadmill_io` through its own socket write and there is no shared choke
  * point. Here there is, so a peer that asks for 40 mph is REFUSED and told
@@ -580,7 +584,8 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// `control::command_program_motion`; with no program running, the effect goes
 /// to `control::command_ftms`, which decides. An ack or a rejected write
 /// returns its result code without commanding motion. During a running program
-/// a write can be refused: an inhibited executor refuses; a Treddy-owned
+/// a write can be refused: when `executor_inhibited` is set AND
+/// `executor_inhibited_at` is `Some` (not on the flag alone); a Treddy-owned
 /// program rejects a nonzero speed or incline override unless
 /// `ftms_override_allowed()` (default off); a paused program refuses; and a
 /// target outside the range is refused after a speed under 0.5 mph is raised to

@@ -1131,7 +1131,7 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
 /// Would [`stop_belt`] leave motion commanded? Read only, for a caller that
 /// must refuse BEFORE it changes anything (porting lesson 25: a refusal
 /// changes nothing). `stop_belt` zeroes only a belt that the executor or the
-/// HTTP surface owns, so the motion it leaves is motion outside Proxy that
+/// shared manual-lease slot (`Surface::Http`) owns, so the motion it leaves is motion outside Proxy that
 /// nobody owns or that someone else owns. Mirrors `stop_belt`'s return value.
 /// Its one caller is the Treddy load, so it exists only where `ble` does.
 #[cfg(feature = "ble")]

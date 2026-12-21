@@ -37,6 +37,9 @@
 //!    acknowledgement here before NimBLE (which drops it: no peer). It prints
 //!    `QTOTAACK conn=<c> hex=<6 B>`, which is how a scenario receives the
 //!    notification the host tool waits on.
+//!  * [`tap_auth`]: `ota_ble::handle_begin` hands it the guest clock reading
+//!    it decides each BEGIN with (`QTOTAAUTH conn=<c> t_us=<now>`), so the
+//!    lockout scenario measures the interval the firmware compared.
 
 use crate::qt;
 use core::ffi::CStr;
@@ -59,6 +62,14 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
         _ => return false,
     }
     true
+}
+
+/// `QTOTAAUTH conn=<c> t_us=<now>`: the guest clock reading `handle_begin`
+/// decides a BEGIN with, lockout included (`now_us < lockout_until_us`, and a
+/// third failure sets `lockout_until_us = now_us + AUTH_LOCKOUT_US`). Lets a
+/// scenario measure the interval the firmware compared, not the host's.
+pub fn tap_auth(conn_handle: u16, now_us: i64) {
+    qt!("QTOTAAUTH conn={} t_us={}", conn_handle, now_us);
 }
 
 /// `QTOTAACK conn=<c> hex=<ack>` for one `OTA_CTRL` notification.

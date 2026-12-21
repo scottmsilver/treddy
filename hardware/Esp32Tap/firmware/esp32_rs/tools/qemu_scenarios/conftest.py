@@ -68,6 +68,9 @@ def qemu(request, _verified_test_bundle):
         sessions.append(s)
         return s
 
+    # For pytest_runtest_makereport: a failure report is redacted with the
+    # secrets these sessions registered (QemuSession.register_secret).
+    factory.sessions = sessions
     yield factory
 
     failed = getattr(request.node, "rep_call", None)
@@ -185,7 +188,7 @@ def _save_crash_log(nodeid: str, n: int, session, crash_lines: list[str], died: 
             parts += ["", "=== full UART0 log ===", *session.lines()]
         except Exception as e:  # noqa: BLE001
             parts.append(f"(UART0 lines unreadable: {e!r})")
-        path.write_text("\n".join(parts) + "\n", errors="replace")
+        path.write_text(session.redact("\n".join(parts)) + "\n", errors="replace")
         print(f"\nsaved the crashed session's UART log: {path}")
         return str(path)
     except Exception as e:  # noqa: BLE001
@@ -197,7 +200,7 @@ def _crash_lines(session) -> list[str]:
         lines = session.lines()
     except Exception:  # noqa: BLE001 — a session that cannot be read is the
         return []  # close() path's problem, not this check's
-    return [ln.strip() for ln in lines if any(m in ln for m in _CRASH_MARKERS)]
+    return [session.redact(ln.strip()) for ln in lines if any(m in ln for m in _CRASH_MARKERS)]
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -205,3 +208,26 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     rep = outcome.get_result()
     setattr(item, f"rep_{rep.when}", rep)
+    _redact_report(item, rep)
+
+
+def _redact_report(item, rep) -> None:
+    """Blank every secret a session of this test registered from the
+    failure text and the captured output before pytest prints or ships them
+    (an assertion's operands, a guest line quoted in a message)."""
+    factory = (getattr(item, "funcargs", None) or {}).get("qemu")
+    sessions = getattr(factory, "sessions", None)
+    if not sessions:
+        return
+
+    def redact(text: str) -> str:
+        for s in sessions:
+            text = s.redact(text)
+        return text
+
+    if rep.longrepr is not None:
+        text = str(rep.longrepr)
+        clean = redact(text)
+        if clean != text:
+            rep.longrepr = clean
+    rep.sections = [(name, redact(body)) for name, body in rep.sections]

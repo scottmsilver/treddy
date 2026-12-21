@@ -492,6 +492,8 @@ fn handle_begin(
     hmac: [u8; 32],
 ) {
     let now_us = crate::CTX.clock.now().get();
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::ext::ota::tap_auth(conn_handle, now_us);
     let mut st = lock(&OTA_STATE);
     if now_us < st.lockout_until_us {
         st.refusal = ATT_ERR_AUTH_REQUIRED;

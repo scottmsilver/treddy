@@ -772,6 +772,7 @@ OTA_SLOT_FACTORY = 2
 
 _OTA_ACK_RE = re.compile(r"QTOTAACK conn=(\d+) hex=([0-9a-f]{12})$")
 _OTA_FEED_RE = re.compile(r"QTOK ota_feed packets=(\d+) fed=(\d+) status=(\d+)")
+_OTA_AUTH_RE = re.compile(r"QTOTAAUTH conn=(\d+) t_us=(-?\d+)$")
 #: Data bytes one `QT ble_gatt_w <conn> 6 <hex>` line can carry: the line is
 #: at most QT_CMD_MAX, the hex doubles, and the packet's first 2 bytes are its
 #: window offset.
@@ -823,6 +824,17 @@ def ota_ctrl(s, conn: int, payload: bytes, timeout: float = 30.0):
         assert not ota_acks_since(s, n0), "a refused OTA_CTRL write was acknowledged"
         return att, None
     return att, wait_ota_ack(s, n0, timeout)[1]
+
+
+def ota_auth_times(s, conn: int, since_line: int) -> list[int]:
+    """The guest clock readings (`QTOTAAUTH`) `handle_begin` decided each of
+    `conn`'s BEGINs with, at or after UART line `since_line`, in order."""
+    out = []
+    for ln in s.lines()[since_line:]:
+        m = _OTA_AUTH_RE.search(ln)
+        if m and int(m.group(1)) == conn:
+            out.append(int(m.group(2)))
+    return out
 
 
 def ota_begin(s, conn: int, k_ota: bytes, total_size: int, image_sha256: bytes, nonce: bytes | None = None):

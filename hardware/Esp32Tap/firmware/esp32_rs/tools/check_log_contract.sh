@@ -38,8 +38,9 @@ TEST_ONLY_STRINGS=(
     "qemu_test"
     "esp32tap QEMU-TEST build (never flash to hardware)"
     # The BLE OTA test verbs (qemu_test/ext/ota.rs): the ack tap and the
-    # token writer must never reach a shipped image.
+    # token writer must never reach a shipped image, nor the BEGIN clock tap.
     "QTOTAACK"
+    "QTOTAAUTH"
     "QTOK ota_token"
 )
 

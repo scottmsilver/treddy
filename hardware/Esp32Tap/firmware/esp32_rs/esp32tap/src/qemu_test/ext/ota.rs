@@ -35,8 +35,9 @@
 //!    the BLE-visible `OTA_CTRL` read is checked against. Read only.
 //!  * [`tap_ack`]: `ble::treddy::notify_ota_ctrl` hands every `OTA_CTRL`
 //!    acknowledgement here before NimBLE (which drops it: no peer). It prints
-//!    `QTOTAACK conn=<c> hex=<6 B>`, which is how a scenario receives the
-//!    notification the host tool waits on.
+//!    `QTOTAACK conn=<c> hex=<6 B> nonce=<16 B>`, which is how a scenario
+//!    receives the notification the host tool waits on (and the nonce the
+//!    handler left, so a refusal can be answered with no read between).
 //!  * [`tap_auth`]: `ota_ble::handle_begin` hands it the guest clock reading
 //!    it decides each BEGIN with (`QTOTAAUTH conn=<c> t_us=<now>`), so the
 //!    lockout scenario measures the interval the firmware compared.
@@ -72,10 +73,21 @@ pub fn tap_auth(conn_handle: u16, now_us: i64) {
     qt!("QTOTAAUTH conn={} t_us={}", conn_handle, now_us);
 }
 
-/// `QTOTAACK conn=<c> hex=<ack>` for one `OTA_CTRL` notification.
+/// `QTOTAACK conn=<c> hex=<ack> nonce=<16 B>` for one `OTA_CTRL`
+/// notification, with the challenge nonce as the handler left it (every
+/// `send_ack` runs after `OTA_STATE` is released). The nonce is public (the
+/// `OTA_CTRL` read returns it to any peer); carrying it on the ack lets a
+/// scenario answer a refusal with no read in between.
 pub fn tap_ack(conn_handle: u16, data: &[u8]) {
     let mut hex = [0u8; 32];
-    qt!("QTOTAACK conn={} hex={}", conn_handle, hex_of(data, &mut hex));
+    let mut nonce_hex = [0u8; 32];
+    let nonce = crate::ble::ota_ble::current_nonce();
+    qt!(
+        "QTOTAACK conn={} hex={} nonce={}",
+        conn_handle,
+        hex_of(data, &mut hex),
+        hex_of(&nonce, &mut nonce_hex)
+    );
 }
 
 fn hex_of<'a>(raw: &[u8], out: &'a mut [u8]) -> &'a str {

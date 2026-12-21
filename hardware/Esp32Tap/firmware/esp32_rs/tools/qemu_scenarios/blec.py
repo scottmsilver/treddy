@@ -770,7 +770,7 @@ OTA_STATE_VERIFYING = 2
 # `OtaCtrlRead.slot`: 0 = ota_0, 1 = ota_1, 2 = anything else (factory).
 OTA_SLOT_FACTORY = 2
 
-_OTA_ACK_RE = re.compile(r"QTOTAACK conn=(\d+) hex=([0-9a-f]{12})$")
+_OTA_ACK_RE = re.compile(r"QTOTAACK conn=(\d+) hex=([0-9a-f]{12}) nonce=([0-9a-f]{32})$")
 _OTA_FEED_RE = re.compile(r"QTOK ota_feed packets=(\d+) fed=(\d+) status=(\d+)")
 _OTA_AUTH_RE = re.compile(r"QTOTAAUTH conn=(\d+) t_us=(-?\d+)$")
 #: Data bytes one `QT ble_gatt_w <conn> 6 <hex>` line can carry: the line is
@@ -800,6 +800,17 @@ def ota_acks_since(s, line: int) -> list[tuple[int, "proto.OtaSyncAck"]]:
         if m:
             out.append((i, proto.decode_ota_ack(bytes.fromhex(m.group(2)))))
     return out
+
+
+def ota_ack_nonce(s, since_line: int) -> bytes:
+    """The challenge nonce the first OTA_CTRL notification at or after
+    `since_line` carried (`QTOTAACK ... nonce=`): what the handler left, read
+    with no request of its own."""
+    for ln in s.lines()[since_line:]:
+        m = _OTA_ACK_RE.search(ln)
+        if m:
+            return bytes.fromhex(m.group(3))
+    raise AssertionError(f"no OTA_CTRL notification since line {since_line}")
 
 
 def wait_ota_ack(s, since_line: int, timeout: float = 30.0) -> tuple[int, "proto.OtaSyncAck"]:

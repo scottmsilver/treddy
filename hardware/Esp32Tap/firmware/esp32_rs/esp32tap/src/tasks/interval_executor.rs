@@ -22,10 +22,10 @@
 //!
 //! # It has no private route to the belt
 //!
-//! Every speed and incline it commands goes through [`crate::control::command`],
-//! which is the same function `POST /api/speed` calls: same clamps (the
-//! controller's), same lease, same auto-emulate attempt, same
-//! `apply_outputs()`. There is no `command_motion` call anywhere in this file.
+//! Every speed and incline it commands goes through
+//! [`crate::control::command_executor`], which shares `command_via` with the
+//! Treddy and FTMS command paths: same clamps (the controller's), same lease
+//! rules, same auto-emulate attempt, same `apply_outputs()`. There is no `command_motion` call anywhere in this file.
 //!
 //! # Lock order
 //!
@@ -99,11 +99,12 @@ pub fn apply_plan(
 /// now commanding no motion.
 ///
 /// The plan is driven ONLY while the executor still owns the lease. Its zero
-/// goes through `control::command`, which MINTS when ownership was lost (a
-/// TREAD_OK drop or other safety stop the next tick has not yet noticed); from
-/// Proxy that would take the lease and start an emulate entry just so the Stop
-/// could abort it again. Without the lease the executor is not driving the
-/// belt, and `stop_belt` deals with whoever is.
+/// goes through `control::command_executor`, which never mints: a lease lost
+/// to a TREAD_OK drop or other safety stop the next tick has not yet noticed
+/// is refused by `hold_lease` (`ExecutorInhibited`). The ownership check here
+/// is defence in depth on top of that, so a Stop can never take the lease and
+/// start an emulate entry from Proxy only to abort it again. Without the lease
+/// the executor is not driving the belt, and `stop_belt` deals with whoever is.
 pub fn stop_program_and_belt(g: &mut Guarded, plan: Plan, now: Micros) -> bool {
     let executor_owns = control::owner(g, Surface::Executor)
         .identity()

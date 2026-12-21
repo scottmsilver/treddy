@@ -1098,13 +1098,13 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
         }
         let mode = g.controller.mode();
         let exiting = matches!(mode, SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback);
-        // ZERO IN EVERY MODE BUT PROXY, through `command_as` (never `command`,
-        // which could mint). Proxy is excluded because `command_as` ATTEMPTS
+        // ZERO IN EVERY MODE BUT PROXY, through `command_as` (never
+        // `command_via`, which could mint). Proxy is excluded because `command_as` ATTEMPTS
         // auto-emulate there, and a STOP must never START A RELAY TRANSFER for
         // a belt the console is driving; `release` zeroes that case itself
         // (`disconnect`). Outside Proxy `command_as` never enters emulate.
         // During an exit both axes are zeroed, as the exit itself does;
-        // `command` refuses motion there, so this is defence in depth.
+        // `command_via` refuses motion there, so this is defence in depth.
         if mode != SafeMode::Proxy {
             let inc = if exiting {
                 InclineHalfPct::ZERO

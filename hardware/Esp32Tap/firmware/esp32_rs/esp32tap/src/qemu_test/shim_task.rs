@@ -478,7 +478,7 @@ fn execute_command(ctx: &'static FirmwareContext, line: &str, owner: &mut Owner)
         // `QT ble_cp <conn> [<hex> ...]` feeds bytes to the exact functions a
         // Control Point write reaches after `access_cb` has copied them out of
         // the mbuf: `ble::ftms::plan` -> `effect_of` -> `ble::ftms::apply_for` ->
-        // `control::command`, the lease, the clamps, the auto-emulate policy
+        // `control::command_ftms`, the lease, the clamps, the auto-emulate policy
         // and the FTMS result mapping. NONE of that contains FFI or radio —
         // only the mbuf copy above it does — so the whole belt edge of the BLE
         // tier runs under the existing QEMU harness on a machine with no
@@ -661,7 +661,7 @@ fn ble_link(args: &str) {
 ///
 /// Feeds bytes to the exact functions a Control Point write reaches after
 /// `access_cb` has copied them out of the mbuf: `ble::ftms::plan` ->
-/// `effect_of` -> `ble::ftms::apply_for` -> `control::command`, the lease, the
+/// `effect_of` -> `ble::ftms::apply_for` -> `control::command_ftms`, the lease, the
 /// clamps, the auto-emulate policy and the FTMS result mapping. NONE of that
 /// contains FFI or radio — only the mbuf copy above it does — so the whole
 /// belt edge of the BLE tier runs under the existing QEMU harness on a machine

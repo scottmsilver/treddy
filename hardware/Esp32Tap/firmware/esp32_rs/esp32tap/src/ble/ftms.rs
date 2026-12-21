@@ -564,7 +564,7 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// Turn a Control Point effect into belt motion, through THE ONE PATH.
 ///
 /// Returns the FTMS result code for the indication. No clamping, no
-/// pre-validation: `control::command` decides, and this function reports what
+/// pre-validation: `control::command_ftms` decides, and this function reports what
 /// it decided.
 ///
 /// # Why the BLE surface is `Surface::Http`, and why that is not a shortcut
@@ -773,7 +773,7 @@ const CP_LOG_EVERY: u32 = 64;
 ///
 /// # Why there is no second command any more (safety sweep M1)
 ///
-/// The previous version commanded zero through `control::command` whenever
+/// The previous version commanded zero through the generic command path whenever
 /// there had been no program to stop. From Proxy that took the lease and
 /// ATTEMPTED AUTO-EMULATE, so a Stop pressed on an idle treadmill started a
 /// relay transfer, and the lease it took expired 4 s later; on a manual BLE

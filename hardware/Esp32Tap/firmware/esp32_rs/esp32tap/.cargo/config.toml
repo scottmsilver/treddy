@@ -4,7 +4,14 @@ target = "xtensa-esp32s3-espidf"
 [target.xtensa-esp32s3-espidf]
 linker = "ldproxy"
 runner = "espflash flash --monitor"
-rustflags = ["--cfg", "espidf_time64"]
+# `-u vsnprintf`: esp-idf-sys emits esp_phy's trailing link group
+# (`-lphy -lbtbb libesp_phy.a`) AFTER `-lc`, so esp_phy's lib_printf.o, which
+# the BT PHY blobs pull in, cannot reach libc's vsnprintf. Software Wi-Fi/BT
+# coexistence used to hide this: esp_coex's own lib_printf.o sits before `-lc`
+# and pulled vsnprintf in first. With coexistence off (BLE-only,
+# sdkconfig.defaults) the link fails with "undefined reference to
+# `vsnprintf'". `-u` is position-independent, so libc supplies it as before.
+rustflags = ["--cfg", "espidf_time64", "-C", "link-arg=-Wl,-u,vsnprintf"]
 
 [unstable]
 build-std = ["std", "panic_abort"]

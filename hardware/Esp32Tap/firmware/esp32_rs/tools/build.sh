@@ -742,6 +742,15 @@ if [ "$ARTIFACT_KIND" != devkit-bringup ]; then
         exit 1
     fi
     echo "no-mdns: zero espressif/mdns symbols in image"
+    # The firmware is BLE-only. CONFIG_ESP_WIFI_ENABLED has no prompt and
+    # stays y on an S3, so the sdkconfig cannot prove the Wi-Fi driver is
+    # gone: check the linked image. (The PHY power-domain helpers named
+    # esp_wifi_bt_* / wifi_bt_common_* are shared with BT and stay.)
+    if grep -qE ' (esp_wifi_init|esp_wifi_start|esp_netif_init)$' <<<"$mdns_symbols"; then
+        echo "FATAL: Wi-Fi driver / netif symbols found in $ARTIFACT_KIND image (the firmware is BLE-only)" >&2
+        exit 1
+    fi
+    echo "no-wifi: no Wi-Fi driver or netif symbols in image"
 fi
 if [ "$ARTIFACT_KIND" = hardware ] || [ "$ARTIFACT_KIND" = hardware-proxy ]; then
     # No PSRAM on the N8 module: a static is heap the radio and TLS never get.
@@ -794,8 +803,10 @@ if [ "$ARTIFACT_KIND" != devkit-bringup ]; then
     grep -q "CONFIG_FREERTOS_HZ=1000" "$sdk"
     qemu_flag=()
     if [ "$ARTIFACT_KIND" = qemu-test ]; then qemu_flag=(--allow-qemu); fi
+    # --ble-only: Wi-Fi coexistence, TLS and httpd must be off in the
+    # GENERATED config, not merely requested by a defaults file.
     python3 "$RS_DIR/tools/check_sdkconfig.py" "$sdk" \
-        --label "$ARTIFACT_KIND" "${qemu_flag[@]}"
+        --label "$ARTIFACT_KIND" --ble-only "${qemu_flag[@]}"
 fi
 cp -f "$sdk" /output/sdkconfig
 

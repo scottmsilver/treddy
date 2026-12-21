@@ -492,17 +492,19 @@ fn handle_begin(
     hmac: [u8; 32],
 ) {
     let now_us = crate::CTX.clock.now().get();
-    #[cfg(feature = "qemu-test")]
-    crate::qemu_test::ext::ota::tap_auth(conn_handle, now_us);
     let mut st = lock(&OTA_STATE);
     if now_us < st.lockout_until_us {
         st.refusal = ATT_ERR_AUTH_REQUIRED;
+        #[cfg(feature = "qemu-test")]
+        crate::qemu_test::ext::ota::tap_auth(conn_handle, now_us, st.lockout_until_us, "lockout");
         drop(st);
         send_ack(conn_handle, OTA_ACK_BEGIN, ATT_ERR_AUTH_REQUIRED, 0);
         return;
     }
     let Some(k_ota) = st.k_ota else {
         st.refusal = ATT_ERR_AUTH_REQUIRED;
+        #[cfg(feature = "qemu-test")]
+        crate::qemu_test::ext::ota::tap_auth(conn_handle, now_us, st.lockout_until_us, "no_token");
         drop(st);
         logw!("ota_ble: BEGIN refused — no otatok provisioned");
         send_ack(conn_handle, OTA_ACK_BEGIN, ATT_ERR_AUTH_REQUIRED, 0);
@@ -517,6 +519,8 @@ fn handle_begin(
         }
         fill_random(&mut st.nonce);
         st.refusal = ATT_ERR_AUTH_REQUIRED;
+        #[cfg(feature = "qemu-test")]
+        crate::qemu_test::ext::ota::tap_auth(conn_handle, now_us, st.lockout_until_us, "bad_mac");
         drop(st);
         logw!("ota_ble: BEGIN refused — bad HMAC");
         send_ack(conn_handle, OTA_ACK_BEGIN, ATT_ERR_AUTH_REQUIRED, 0);
@@ -524,6 +528,8 @@ fn handle_begin(
     }
     st.fail_count = 0;
     fill_random(&mut st.nonce);
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::ext::ota::tap_auth(conn_handle, now_us, st.lockout_until_us, "authenticated");
 
     if is_busy() {
         st.refusal = ATT_ERR_BUSY;
@@ -590,6 +596,36 @@ fn handle_begin(
     drop(st);
     logi!("ota_ble: BEGIN accepted ({} B)", total_size);
     send_ack(conn_handle, OTA_ACK_BEGIN, ATT_OK, 0);
+}
+
+/// Test image only: write `OTA_CTRL` BEGIN for (`total_size`,
+/// `image_sha256`) from `conn_handle`, its MAC computed here from the
+/// provisioned K_ota over the CURRENT nonce, through the GATT dispatcher
+/// (`treddy::dispatch_write` -> `write_ctrl`). Lets a scenario follow a
+/// refusal with a valid BEGIN inside the guest, no host round trip between.
+/// The MAC and the payload are wiped; neither is printed. `None` when no
+/// otatok is provisioned; otherwise the write's ATT status.
+#[cfg(feature = "qemu-test")]
+pub(crate) fn qemu_write_valid_begin(
+    conn_handle: u16,
+    total_size: u32,
+    image_sha256: &[u8; 32],
+) -> Option<u8> {
+    use ble_core::treddy::{CHAR_ID_OTA_CTRL, OTA_OP_BEGIN};
+    let mut payload = [0u8; 69];
+    {
+        let st = lock(&OTA_STATE);
+        let k_ota = st.k_ota.as_ref()?;
+        let mut mac = ota_begin_hmac(k_ota, &st.nonce, total_size, image_sha256);
+        payload[0] = OTA_OP_BEGIN;
+        payload[1..5].copy_from_slice(&total_size.to_le_bytes());
+        payload[5..37].copy_from_slice(image_sha256);
+        payload[37..69].copy_from_slice(&mac);
+        wipe(&mut mac);
+    }
+    let att = crate::ble::treddy::dispatch_write(conn_handle, CHAR_ID_OTA_CTRL, &payload);
+    wipe(&mut payload);
+    Some(att)
 }
 
 fn handle_sync_window(conn_handle: u16, offset: u32, win_len: u16, win_crc32: u32) {

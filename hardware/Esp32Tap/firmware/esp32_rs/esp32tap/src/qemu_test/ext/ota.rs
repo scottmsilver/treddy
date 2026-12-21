@@ -38,12 +38,15 @@
 //!    `QTOTAACK conn=<c> hex=<6 B> nonce=<16 B>`, which is how a scenario
 //!    receives the notification the host tool waits on (and the nonce the
 //!    handler left, so a refusal can be answered with no read between).
-//!  * [`tap_auth`]: `ota_ble::handle_begin` hands it the guest clock reading
-//!    it decides each BEGIN with (`QTOTAAUTH conn=<c> t_us=<now>`), so the
-//!    lockout scenario measures the interval the firmware compared.
+//!  * [`tap_auth`]: `ota_ble::handle_begin` reports which branch decided
+//!    each BEGIN, with the guest clock it decided with and the lockout
+//!    deadline (`QTOTAAUTH conn=<c> t_us=<now> until=<us> verdict=<v>`).
+//!  * `QT ota_lockout_seq` runs a lockout sequence inside the guest, through
+//!    the real dispatcher, with no host round trip between its writes.
 
 use crate::qt;
 use core::ffi::CStr;
+use core::sync::atomic::{AtomicU32, Ordering};
 use esp_idf_sys as sys;
 
 const TOKEN_PART: &CStr = c"otatok";
@@ -60,17 +63,25 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
         }
         "ota_state" => ota_state(),
         "ota_feed" => ota_feed(args),
+        "ota_lockout_seq" => ota_lockout_seq(args),
         _ => return false,
     }
     true
 }
 
-/// `QTOTAAUTH conn=<c> t_us=<now>`: the guest clock reading `handle_begin`
-/// decides a BEGIN with, lockout included (`now_us < lockout_until_us`, and a
-/// third failure sets `lockout_until_us = now_us + AUTH_LOCKOUT_US`). Lets a
-/// scenario measure the interval the firmware compared, not the host's.
-pub fn tap_auth(conn_handle: u16, now_us: i64) {
-    qt!("QTOTAAUTH conn={} t_us={}", conn_handle, now_us);
+/// `QTOTAAUTH conn=<c> t_us=<now> until=<lockout_until> verdict=<v>`: which
+/// branch of `handle_begin`'s authentication decided a BEGIN (`lockout`,
+/// `no_token`, `bad_mac`, or `authenticated`, after which the belt checks
+/// still apply), the guest clock it decided with, and the lockout deadline
+/// as that branch left it. Observation only.
+pub fn tap_auth(conn_handle: u16, now_us: i64, lockout_until_us: i64, verdict: &str) {
+    qt!(
+        "QTOTAAUTH conn={} t_us={} until={} verdict={}",
+        conn_handle,
+        now_us,
+        lockout_until_us,
+        verdict
+    );
 }
 
 /// `QTOTAACK conn=<c> hex=<ack> nonce=<16 B>` for one `OTA_CTRL`
@@ -87,6 +98,114 @@ pub fn tap_ack(conn_handle: u16, data: &[u8]) {
         conn_handle,
         hex_of(data, &mut hex),
         hex_of(&nonce, &mut nonce_hex)
+    );
+    ACKS.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Every `OTA_CTRL` acknowledgement so far: how `ota_lockout_seq` knows
+/// `ota_worker` has decided one request before it writes the next.
+static ACKS: AtomicU32 = AtomicU32::new(0);
+/// How long `ota_lockout_seq` waits for one acknowledgement.
+const SEQ_ACK_WAIT_MS: u32 = 2_000;
+/// `ota_lockout_seq`'s report for a step it never reached.
+const SEQ_NOT_RUN: u8 = 0xFF;
+
+/// One `OTA_CTRL` write of the in-guest sequence, then the wait for
+/// `ota_worker`'s acknowledgement. `Some(att)`: the write's ATT status (a
+/// refused write has no acknowledgement to wait for). `None`: no
+/// acknowledgement arrived in time.
+fn seq_step(write: impl FnOnce() -> u8) -> Option<u8> {
+    let before = ACKS.load(Ordering::Acquire);
+    let att = write();
+    if att != 0 {
+        return Some(att);
+    }
+    for _ in 0..SEQ_ACK_WAIT_MS {
+        if ACKS.load(Ordering::Acquire) != before {
+            return Some(att);
+        }
+        crate::tasks::delay_ms(1);
+    }
+    None
+}
+
+/// `QT ota_lockout_seq <conn> <abort_conn|-> <total_size> <sha256 hex>
+/// <bad mac hex>` -> `QTOK ota_lockout_seq atts=<a>,<b>,<c>,<d>`.
+///
+/// Inside the guest, back to back, each through the GATT dispatcher
+/// (`treddy::dispatch_write` -> `ota_ble::write_ctrl`) and each only after
+/// `ota_worker` acknowledged the one before: (a) BEGIN with `bad mac` from
+/// `conn`, (b) the same again, (c) ABORT from `abort_conn` unless `-`,
+/// (d) BEGIN from `conn` whose MAC is right for the nonce at that moment,
+/// made from the provisioned K_ota (`ota_ble::qemu_write_valid_begin`, which
+/// never prints it). So a lockout scenario does not race the host clock.
+/// The ATT status of each write is reported (255: not reached); what each
+/// BEGIN was decided by is in its `QTOTAAUTH` line. Touches no motion path.
+#[inline(never)]
+fn ota_lockout_seq(args: &str) {
+    use ble_core::treddy::{CHAR_ID_OTA_CTRL, OTA_OP_ABORT, OTA_OP_BEGIN};
+
+    let mut it = args.split_whitespace();
+    let conn = it.next().and_then(|s| s.parse::<u16>().ok());
+    let abort_conn = match it.next() {
+        Some("-") => Some(None),
+        Some(s) => s.parse::<u16>().ok().map(Some),
+        None => None,
+    };
+    let size = it.next().and_then(|s| s.parse::<u32>().ok());
+    let mut sha = [0u8; 32];
+    let mut bad = [0u8; 32];
+    let sha_ok = it.next().is_some_and(|s| unhex(s, &mut sha));
+    let bad_ok = it.next().is_some_and(|s| unhex(s, &mut bad));
+    let (Some(conn), Some(abort_conn), Some(size), true, true, None) =
+        (conn, abort_conn, size, sha_ok, bad_ok, it.next())
+    else {
+        qt!("QTERR ota_lockout_seq_args");
+        return;
+    };
+    let mut begin = [0u8; 69];
+    begin[0] = OTA_OP_BEGIN;
+    begin[1..5].copy_from_slice(&size.to_le_bytes());
+    begin[5..37].copy_from_slice(&sha);
+    begin[37..69].copy_from_slice(&bad);
+
+    let mut atts = [SEQ_NOT_RUN; 4];
+    'seq: {
+        for slot in atts.iter_mut().take(2) {
+            match seq_step(|| crate::ble::treddy::dispatch_write(conn, CHAR_ID_OTA_CTRL, &begin)) {
+                Some(att) => *slot = att,
+                None => break 'seq,
+            }
+        }
+        if let Some(other) = abort_conn {
+            match seq_step(|| {
+                crate::ble::treddy::dispatch_write(other, CHAR_ID_OTA_CTRL, &[OTA_OP_ABORT])
+            }) {
+                Some(att) => atts[2] = att,
+                None => break 'seq,
+            }
+        }
+        let mut no_key = false;
+        let got = seq_step(|| {
+            crate::ble::ota_ble::qemu_write_valid_begin(conn, size, &sha).unwrap_or_else(|| {
+                no_key = true;
+                SEQ_NOT_RUN
+            })
+        });
+        if no_key {
+            qt!("QTERR ota_lockout_seq no_otatok");
+            return;
+        }
+        if let Some(att) = got {
+            atts[3] = att;
+        }
+    }
+    qt!(
+        "QTOK ota_lockout_seq atts={},{},{},{}",
+        atts[0],
+        atts[1],
+        atts[2],
+        atts[3]
     );
 }
 

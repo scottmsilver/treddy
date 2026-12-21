@@ -17,6 +17,7 @@ separately.
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 import sys
@@ -238,16 +239,26 @@ def _redact_report(item, rep) -> None:
 # Kept here, not in qemu_harness/qemu_session.py: that file is a pinned copy
 # of the C++ harness (tools/verify_harness_copy.py) and may not grow.
 #
+# The rule: no run of SECRET_RUN or more consecutive bytes of a secret
+# survives, in any form, in any diagnostic. Every form is therefore blanked
+# window by window: each SECRET_RUN-byte window of the secret, as raw bytes,
+# as hex (either case, optionally separated), as a Python bytes repr, as
+# Latin-1 text and as UTF-8 text (and those texts' reprs). Scanning left to
+# right replaces a longer run window after window, so what is left of any run
+# is shorter than SECRET_RUN bytes.
+#
 # Two layers, because the session's text is DECODED: `QemuSession._reader0`
 # splits UART0 on b"\n" and decodes each line as UTF-8 with replacement, so a
 # secret's raw bytes can come out split across lines, partly replaced, partly
 # intact. Whatever the dump and the crash log show of the UART is therefore
-# rebuilt here from the raw bytes with every secret blanked BEFORE that
-# decode (`safe_lines`, `safe_dump`). Text that only exists as text (the
-# failure report, captured output, the dump's TX hex and audit tail) is
-# redacted for every form a secret takes there (`redact`).
+# rebuilt here from the raw bytes with the windows blanked BEFORE that decode
+# (`safe_lines`, `safe_dump`). Text that only exists as text (the failure
+# report, captured output, the dump's TX hex and audit tail) is blanked as
+# text (`redact`).
 
 REDACTED = "<redacted secret>"
+#: The shortest run of a secret's bytes that counts as a leak.
+SECRET_RUN = 4
 #: `QemuSession.debug_dump`'s layout (pinned bytes, so this cannot drift
 #: silently): its first section is the UART0 tail, up to the stimulus line.
 _DUMP_HEAD = "=== QemuSession dump: last UART0 lines ==="
@@ -263,6 +274,7 @@ def register_secret(session, secret: bytes) -> None:
     held = session.__dict__.setdefault("_scenario_secrets", [])
     if secret and bytes(secret) not in held:
         held.append(bytes(secret))
+        session.__dict__.pop("_scenario_redactors", None)
 
 
 def _secrets(session) -> list[bytes]:
@@ -270,8 +282,9 @@ def _secrets(session) -> list[bytes]:
 
 
 def secret_byte_patterns(session) -> list[re.Pattern[bytes]]:
-    """Each secret as it can appear in RAW output: its bytes, and its hex in
-    either case with the bytes optionally separated by one space or colon."""
+    """Each WHOLE secret as it can appear in raw output: its bytes, and its
+    hex in either case, optionally separated. For asserting that the guest
+    never printed one; redaction works on windows (`_redactors`)."""
     pats = []
     for sec in _secrets(session):
         pats.append(re.compile("[ :]?".join(f"{b:02x}" for b in sec).encode(), re.IGNORECASE))
@@ -279,11 +292,19 @@ def secret_byte_patterns(session) -> list[re.Pattern[bytes]]:
     return pats
 
 
-def _bytes_repr_regex(sec: bytes) -> str:
-    """`sec` as Python renders bytes (`b'\\xa0A\\n...'`): one fragment per
-    byte, the quote escaped or not, the escapes' hex in either case."""
+def _windows(sec: bytes) -> list[bytes]:
+    return [sec[i : i + SECRET_RUN] for i in range(len(sec) - SECRET_RUN + 1)]
+
+
+def _hex_regex(w: bytes) -> str:
+    return "[ :]?".join(f"{b:02x}" for b in w)
+
+
+def _bytes_repr_regex(w: bytes) -> str:
+    """`w` as Python renders bytes (`b'\\xa0A\\n...'`): one fragment per byte,
+    the quote escaped or not."""
     parts = []
-    for b in sec:
+    for b in w:
         alts = {repr(bytes([b]))[2:-1]}
         if b == 0x27:
             alts.add("\\'")
@@ -291,48 +312,103 @@ def _bytes_repr_regex(sec: bytes) -> str:
     return "".join(parts)
 
 
-def _decoded_forms(sec: bytes) -> set[str]:
-    """`sec` as the text a diagnostic may hold: Latin-1, and UTF-8 with
-    replacement the way the UART reader decodes it (up to 3 bytes off either
-    end, which a neighbouring byte can fold into its own character), each
-    piece between newline bytes on its own (the reader splits lines there),
-    each also as Python's `repr` renders that text."""
-    forms = set()
-    texts = {sec.decode("latin-1")}
-    pieces = [sec] + [pc.rstrip(b"\r") for pc in sec.split(b"\n")]
-    for pc in pieces:
+def _utf8_windows(raw: bytes) -> set[str]:
+    """Every shortest run of characters that `raw` decodes to (UTF-8 with
+    replacement, as the UART reader decodes) and that stands for at least
+    SECRET_RUN of its bytes, unless it is only U+FFFD (which keeps nothing
+    of the bytes it replaced). A character is charged with every byte the
+    decoder consumed to emit it, so the count errs towards more blanking."""
+    dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    chars: list[tuple[str, int, int]] = []
+    start = 0
+    for i in range(len(raw) + 1):
+        out = dec.decode(raw[i : i + 1], final=i == len(raw))
+        end = min(i + 1, len(raw))
+        chars += [(ch, start, end) for ch in out]
+        if out:
+            start = end
+    found = set()
+    for a in range(len(chars)):
+        for b in range(a + 1, len(chars) + 1):
+            if chars[b - 1][2] - chars[a][1] >= SECRET_RUN:
+                text = "".join(ch for ch, _, _ in chars[a:b])
+                if text.strip("\ufffd"):
+                    found.add(text)
+                break
+    return found
+
+
+def _decoded_windows(sec: bytes) -> set[str]:
+    """Every window of `sec` as text a diagnostic may hold: Latin-1, and
+    UTF-8 with replacement (also with up to 3 bytes off either end, which a
+    neighbouring byte can fold into its own character, and per piece between
+    newline bytes, where the reader splits lines), each also as Python's
+    `repr` renders it."""
+    texts = {w.decode("latin-1") for w in _windows(sec)}
+    for pc in [sec] + [pc.rstrip(b"\r") for pc in sec.split(b"\n")]:
         n = len(pc)
         for k in range(4):
             for m in range(4):
-                texts.add(pc[k : n - m].decode("utf-8", errors="replace"))
-    for text in texts:
-        forms.add(text)
-        forms.add(repr(text)[1:-1])
-    return {f for f in forms if len(f) >= 8}
+                texts |= _utf8_windows(pc[k : n - m])
+    return texts | {repr(text)[1:-1] for text in texts}
 
 
-def secret_text_patterns(session) -> list[re.Pattern[str]]:
-    """Each secret in every form `redact` blanks from text: hex (either case,
-    optionally separated), the Python bytes repr, Latin-1 and UTF-8 decodings
-    and their reprs. Longest first, so a form is never half-replaced by a
-    shorter one."""
-    pats = []
-    for sec in _secrets(session):
-        pats.append(re.compile("[ :]?".join(f"{b:02x}" for b in sec), re.IGNORECASE))
-        pats.append(re.compile(_bytes_repr_regex(sec), re.IGNORECASE))
-        for form in sorted(_decoded_forms(sec), key=len, reverse=True):
-            pats.append(re.compile(re.escape(form)))
-    return pats
+def _trie_regex(words) -> str:
+    """One regex matching any of `words`, longest first at each position (a
+    trie, so a few hundred literals cost a few character tests per
+    position)."""
+    trie: dict = {}
+    for w in words:
+        node = trie
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node[""] = {}
+
+    def emit(node: dict) -> str:
+        alts = [re.escape(ch) + emit(child) for ch, child in sorted(node.items()) if ch != ""]
+        if not alts:
+            return ""
+        body = alts[0] if len(alts) == 1 else "(?:" + "|".join(alts) + ")"
+        return "(?:" + body + ")?" if "" in node else body
+
+    return emit(trie)
+
+
+def _redactors(session) -> tuple[list[re.Pattern[bytes]], list[re.Pattern[str]]]:
+    """(byte patterns, text patterns) over every window of every secret,
+    compiled once per session."""
+    cached = session.__dict__.get("_scenario_redactors")
+    if cached is not None:
+        return cached
+    secs = _secrets(session)
+    windows = [w for sec in secs for w in _windows(sec)]
+    texts = set().union(*(_decoded_windows(sec) for sec in secs)) if secs else set()
+    byte_pats: list[re.Pattern[bytes]] = []
+    text_pats: list[re.Pattern[str]] = []
+    if windows:  # a pattern from no words would match everywhere
+        hexes = "|".join(sorted({_hex_regex(w) for w in windows}))
+        reprs = "|".join(sorted({_bytes_repr_regex(w) for w in windows}))
+        raw = _trie_regex({w.decode("latin-1") for w in windows}).encode("latin-1")
+        byte_pats = [re.compile(hexes.encode(), re.IGNORECASE), re.compile(raw)]
+        text_pats = [re.compile(hexes, re.IGNORECASE), re.compile(reprs, re.IGNORECASE)]
+    if texts:
+        text_pats.append(re.compile(_trie_regex(texts)))
+    session.__dict__["_scenario_redactors"] = (byte_pats, text_pats)
+    return byte_pats, text_pats
 
 
 def redact_bytes(session, raw: bytes) -> bytes:
-    for pat in secret_byte_patterns(session):
+    if not _secrets(session):
+        return raw
+    for pat in _redactors(session)[0]:
         raw = pat.sub(REDACTED.encode(), raw)
     return raw
 
 
 def redact(session, text: str) -> str:
-    for pat in secret_text_patterns(session):
+    if not _secrets(session):
+        return text
+    for pat in _redactors(session)[1]:
         text = pat.sub(REDACTED, text)
     return text
 

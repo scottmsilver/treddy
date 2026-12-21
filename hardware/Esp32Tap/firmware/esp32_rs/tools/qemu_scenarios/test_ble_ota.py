@@ -43,8 +43,12 @@ BLE-specific (QEMU has no radio; qemu_test/ext/ota.rs):
   as the USB tool writes it, and read back by the production boot path after
   a reset. The token and K_ota are registered first (conftest.register_secret),
   so the teardown dump, crash logs and failure reports blank them.
-* The lockout is timed by the guest clock reading each BEGIN was decided
-  with (`QTOTAAUTH`, printed by `handle_begin` in the test image only).
+* The lockout is shown without racing the host: `QT ota_lockout_seq` makes
+  the third wrong BEGIN, a wrong one inside the lockout, optionally an
+  ABORT, and a BEGIN with a MAC the guest computes from its own K_ota, back
+  to back inside the guest through the GATT dispatcher. Which branch
+  decided each BEGIN, with the guest clock and the deadline, is the test
+  image's `QTOTAAUTH` line from `handle_begin`.
 
 repro: env -C tools/qemu_scenarios python3 -m pytest test_ble_ota.py -q -n 4
 """
@@ -146,6 +150,7 @@ def test_every_route_refuses_without_the_token(qemu, _verified_test_bundle, reco
         assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_AUTH_REQUIRED, 0), ack
         st = blec.ota_status(s, CONN)
         assert (st.state, st.refusal, st.received) == (blec.OTA_STATE_IDLE, blec.ATT_ERR_AUTH_REQUIRED, 0), st
+        assert [d["verdict"] for d in blec.ota_auth_decisions(s, CONN, mark)] == ["no_token"]
         s.wait_log(r"ota_ble: BEGIN refused — no otatok provisioned", timeout=10, since_line=mark)
     # ...and every other request finds no session to act on.
     window = image[: proto.OTA_WINDOW_SIZE]
@@ -188,91 +193,102 @@ def test_every_route_refuses_without_the_token(qemu, _verified_test_bundle, reco
     # Provisioned (and read back by the next boot through the production path).
     token, key = provision(s)
 
-    # Wrong MACs: another token's key, the right key over a nonce the board
-    # has already re-rolled, and the right key binding a different size from
-    # the one BEGIN carries. Each refusal re-rolls the nonce; the nonce it
-    # left rides on its acknowledgement (QTOTAACK), so the next attempt is
-    # made over it with no read in between.
     other = proto.derive_ota_key(secrets.token_bytes(32))
-    nonce = blec.ota_status(s, CONN).nonce
-    stale = nonce  # re-rolled by the first refusal
-    bad = (
-        ("another token", lambda n: proto.ota_begin_hmac(other, n, len(image), digest)),
-        ("a stale nonce", lambda n: proto.ota_begin_hmac(key, stale, len(image), digest)),
-        ("another size", lambda n: proto.ota_begin_hmac(key, n, len(image) + 1, digest)),
-    )
-    assert len(bad) == AUTH_MAX_FAILS
     first = s.line_count()
-    for what, mac_of in bad:
-        lock_mark = s.line_count()
-        att, ack = blec.ota_ctrl(s, CONN, proto.encode_ota_begin(len(image), digest, mac_of(nonce)))
-        assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_AUTH_REQUIRED, 0), (what, ack)
-        rerolled = blec.ota_ack_nonce(s, lock_mark)
-        assert rerolled != nonce, f"{what}: the refusal did not re-roll the nonce"
-        nonce = rerolled
-
-    # Three failures lock BEGIN out until `lockout_until_us = now_us +
-    # AUTH_LOCKOUT_US`, `now_us` being the guest clock the third decision
-    # printed (QTOTAAUTH). The oracle is that clock: a BEGIN decided before
-    # `lockout_until` is refused, one decided after it is accepted, and a
-    # case meant to land inside the lockout that did not FAILS (it would
-    # prove nothing). The right MAC, over the nonce the third refusal's
-    # acknowledgement carried, goes out the moment that acknowledgement
-    # arrives: no read, no log wait, nothing else in between.
-    mark = s.line_count()
-    att, ack = blec.ota_begin(s, CONN, key, len(image), digest, nonce=nonce)
-    lockout_until = blec.ota_auth_times(s, CONN, lock_mark)[0] + AUTH_LOCKOUT_US
-    [t_try] = blec.ota_auth_times(s, CONN, mark)
-    assert t_try < lockout_until, (
-        f"the in-lockout case was not exercised: the BEGIN was decided {t_try - lockout_until} us "
-        "after the lockout ended (guest clock)"
-    )
-    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_AUTH_REQUIRED, 0), ack
-    assert blec.ota_ack_nonce(s, mark) == nonce, "a lockout refusal re-rolled the nonce"
-
-    # An unauthenticated ABORT during the lockout (no session exists, so any
-    # peer's is accepted, as a no-op) re-rolls the nonce but must not lift
-    # the lockout: a BEGIN that is right for the FRESH nonce is still refused
-    # while the guest clock is before `lockout_until`.
-    mark = s.line_count()
-    att, ack = blec.ota_ctrl(s, CONN + 1, proto.encode_ota_abort())
-    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_ABORT_ACK, 0, 0), ack
-    fresh = blec.ota_ack_nonce(s, mark)
-    assert fresh != nonce, "the ABORT did not re-roll the nonce"
-    nonce = fresh
-    mark = s.line_count()
-    att, ack = blec.ota_begin(s, CONN, key, len(image), digest, nonce=nonce)
-    [t_abort_try] = blec.ota_auth_times(s, CONN, mark)
-    assert t_abort_try < lockout_until, (
-        f"the ABORT-in-lockout case was not exercised: the BEGIN was decided {t_abort_try - lockout_until} us "
-        "after the lockout ended (guest clock)"
-    )
-    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_AUTH_REQUIRED, 0), ack
-    assert blec.ota_ack_nonce(s, mark) == nonce, "a lockout refusal re-rolled the nonce"
-    st = blec.ota_status(s, CONN)
-    assert (st.state, st.refusal, st.nonce) == (blec.OTA_STATE_IDLE, blec.ATT_ERR_AUTH_REQUIRED, nonce), st
+    until = lockout_cycle(s, key, other, image, digest, abort_conn=None)
+    # Three refusals, all three logged; the in-lockout ones are not.
     refusals = [ln for ln in s.lines()[first:] if "ota_ble: BEGIN refused — bad HMAC" in ln]
     assert len(refusals) == AUTH_MAX_FAILS, refusals
-    record_property("lockout_margin_us", lockout_until - t_try)
-    record_property("lockout_margin_after_abort_us", lockout_until - t_abort_try)
-
-    # ...and the very same MAC is accepted once a decision falls after it.
-    blec.wait_guest_time_delta(s, max(0, lockout_until - s.state()["t_us"]) + 200_000, timeout=120)
-    mark = s.line_count()
-    att, ack = blec.ota_begin(s, CONN, key, len(image), digest, nonce=nonce)
-    [t_after] = blec.ota_auth_times(s, CONN, mark)
-    assert t_after >= lockout_until, (lockout_until, t_after)
-    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, 0, 0), ack
-    st = blec.ota_status(s, CONN)
-    assert (st.state, st.refusal, st.received) == (blec.OTA_STATE_RECEIVING, 0, 0), st
-    s.wait_log(rf"ota_ble: BEGIN accepted \({len(image)} B\)", timeout=10, since_line=mark)
+    # Once the guest clock is past the deadline, a valid BEGIN is accepted
+    # (no race on this side: the test simply waits past it).
+    accept_after(s, key, image, digest, until, record_property, "")
     # Another peer cannot abort an upload it does not own.
     assert blec.ota_ctrl(s, CONN + 1, proto.encode_ota_abort()) == (blec.ATT_ERR_NOT_OWNER, None)
     assert blec.ota_status(s, CONN).state == blec.OTA_STATE_RECEIVING
     att, ack = blec.ota_ctrl(s, CONN, proto.encode_ota_abort())
     assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_ABORT_ACK, 0, 0), ack
     assert blec.ota_status(s, CONN).state == blec.OTA_STATE_IDLE
+
+    # An unauthenticated ABORT during a lockout (no session exists, so any
+    # peer's is accepted, as a no-op) re-rolls the nonce and must not lift
+    # the lockout: a BEGIN right for the FRESH nonce is still refused.
+    until = lockout_cycle(s, key, other, image, digest, abort_conn=CONN + 1)
+    accept_after(s, key, image, digest, until, record_property, "_after_abort_cycle")
+    att, ack = blec.ota_ctrl(s, CONN, proto.encode_ota_abort())
+    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_ABORT_ACK, 0, 0), ack
     assert_secrets_never_printed(s)
+
+
+def lockout_cycle(s, key: bytes, other: bytes, image: bytes, digest: bytes, abort_conn: int | None) -> int:
+    """Lock BEGIN out and show the lockout holds, without racing the host.
+
+    Two wrong MACs from the host (another token's key; the right key over a
+    nonce the board already re-rolled), each refused, its OTA_CTRL state and
+    refusal read back, its nonce re-rolled. Then, inside the guest
+    (`QT ota_lockout_seq`), back to back: (a) the third wrong MAC (the right
+    key binding another size), which sets the lockout; (b) the same wrong
+    MAC again, which the lockout branch must decide BEFORE any MAC check
+    (no oracle, no nonce re-roll, no new failure); (c) when `abort_conn` is
+    given, that peer's ABORT, which re-rolls the nonce; (d) a BEGIN whose MAC
+    the guest makes from its own K_ota over the nonce of that moment, which
+    the lockout branch must refuse. Which branch decided each BEGIN is the
+    test image's QTOTAAUTH. Returns the lockout deadline (guest clock)."""
+    nonce = blec.ota_status(s, CONN).nonce
+    stale = nonce  # re-rolled by the first refusal
+    for what, mac_of in (
+        ("another token", lambda n: proto.ota_begin_hmac(other, n, len(image), digest)),
+        ("a stale nonce", lambda n: proto.ota_begin_hmac(key, stale, len(image), digest)),
+    ):
+        mark = s.line_count()
+        att, ack = blec.ota_ctrl(s, CONN, proto.encode_ota_begin(len(image), digest, mac_of(nonce)))
+        assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_AUTH_REQUIRED, 0), (what, ack)
+        st = blec.ota_status(s, CONN)
+        assert (st.state, st.refusal) == (blec.OTA_STATE_IDLE, blec.ATT_ERR_AUTH_REQUIRED), (what, st)
+        assert st.nonce != nonce, f"{what}: the refusal did not re-roll the nonce"
+        assert [d["verdict"] for d in blec.ota_auth_decisions(s, CONN, mark)] == ["bad_mac"], what
+        nonce = st.nonce
+
+    mark = s.line_count()
+    another_size = proto.ota_begin_hmac(key, nonce, len(image) + 1, digest)
+    atts = blec.ota_lockout_seq(s, CONN, abort_conn, len(image), digest, another_size)
+    assert atts == [0, 0, 0 if abort_conn is not None else 255, 0], atts
+    decided = blec.ota_auth_decisions(s, CONN, mark)
+    assert [d["verdict"] for d in decided] == ["bad_mac", "lockout", "lockout"], decided
+    lock, in_lock, valid = decided
+    until = lock["t_us"] + AUTH_LOCKOUT_US
+    assert lock["until"] == until, lock
+    for d in (in_lock, valid):
+        assert d["until"] == until and d["t_us"] < until, d
+    acks = blec.ota_acks_since(s, mark)
+    want = [(proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_AUTH_REQUIRED, 0)] * 2
+    if abort_conn is not None:
+        want.append((proto.OTA_NOTIFY_ABORT_ACK, 0, 0))
+    want.append((proto.OTA_NOTIFY_BEGIN_ACK, blec.ATT_ERR_AUTH_REQUIRED, 0))
+    assert [ack_of(a) for _, a in acks] == want, acks
+    nonces = [blec.ota_ack_nonce(s, i) for i, _ in acks]
+    assert nonces[0] != nonce, "the third refusal did not re-roll the nonce"
+    assert nonces[1] == nonces[0], "a lockout refusal re-rolled the nonce"
+    if abort_conn is not None:
+        assert nonces[2] != nonces[1], "the ABORT did not re-roll the nonce"
+    assert nonces[-1] == nonces[-2], "a lockout refusal re-rolled the nonce"
+    st = blec.ota_status(s, CONN)
+    assert (st.state, st.refusal, st.nonce) == (blec.OTA_STATE_IDLE, blec.ATT_ERR_AUTH_REQUIRED, nonces[-1]), st
+    return until
+
+
+def accept_after(s, key: bytes, image: bytes, digest: bytes, until: int, record_property, tag: str) -> None:
+    """Wait (guest clock) past `until`, then a valid BEGIN is decided after
+    it, authenticated and accepted."""
+    blec.wait_guest_time_delta(s, max(0, until - s.state()["t_us"]) + 200_000, timeout=120)
+    mark = s.line_count()
+    att, ack = blec.ota_begin(s, CONN, key, len(image), digest)
+    [d] = blec.ota_auth_decisions(s, CONN, mark)
+    assert d["verdict"] == "authenticated" and d["t_us"] >= until, d
+    record_property(f"accepted_after_deadline_us{tag}", d["t_us"] - until)
+    assert att == 0 and ack_of(ack) == (proto.OTA_NOTIFY_BEGIN_ACK, 0, 0), ack
+    st = blec.ota_status(s, CONN)
+    assert (st.state, st.refusal, st.received) == (blec.OTA_STATE_RECEIVING, 0, 0), st
+    s.wait_log(rf"ota_ble: BEGIN accepted \({len(image)} B\)", timeout=10, since_line=mark)
 
 
 def hmph_tokens(wire: bytes) -> list[bytes]:

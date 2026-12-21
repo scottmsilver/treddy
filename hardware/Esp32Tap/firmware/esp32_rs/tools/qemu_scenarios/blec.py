@@ -772,7 +772,8 @@ OTA_SLOT_FACTORY = 2
 
 _OTA_ACK_RE = re.compile(r"QTOTAACK conn=(\d+) hex=([0-9a-f]{12}) nonce=([0-9a-f]{32})$")
 _OTA_FEED_RE = re.compile(r"QTOK ota_feed packets=(\d+) fed=(\d+) status=(\d+)")
-_OTA_AUTH_RE = re.compile(r"QTOTAAUTH conn=(\d+) t_us=(-?\d+)$")
+_OTA_AUTH_RE = re.compile(r"QTOTAAUTH conn=(\d+) t_us=(-?\d+) until=(-?\d+) verdict=(\w+)$")
+_OTA_SEQ_RE = re.compile(r"QTOK ota_lockout_seq atts=(\d+),(\d+),(\d+),(\d+)")
 #: Data bytes one `QT ble_gatt_w <conn> 6 <hex>` line can carry: the line is
 #: at most QT_CMD_MAX, the hex doubles, and the packet's first 2 bytes are its
 #: window offset.
@@ -837,15 +838,35 @@ def ota_ctrl(s, conn: int, payload: bytes, timeout: float = 30.0):
     return att, wait_ota_ack(s, n0, timeout)[1]
 
 
-def ota_auth_times(s, conn: int, since_line: int) -> list[int]:
-    """The guest clock readings (`QTOTAAUTH`) `handle_begin` decided each of
-    `conn`'s BEGINs with, at or after UART line `since_line`, in order."""
+def ota_auth_decisions(s, conn: int, since_line: int) -> list[dict]:
+    """How `handle_begin` decided each of `conn`'s BEGINs at or after UART
+    line `since_line` (`QTOTAAUTH`, test image only), in order: `verdict`
+    (lockout / no_token / bad_mac / authenticated), `t_us` (the guest clock
+    it decided with) and `until` (the lockout deadline as that branch left
+    it)."""
     out = []
     for ln in s.lines()[since_line:]:
         m = _OTA_AUTH_RE.search(ln)
         if m and int(m.group(1)) == conn:
-            out.append(int(m.group(2)))
+            out.append({"t_us": int(m.group(2)), "until": int(m.group(3)), "verdict": m.group(4)})
     return out
+
+
+def ota_lockout_seq(
+    s, conn: int, abort_conn: int | None, total_size: int, image_sha256: bytes, bad_mac: bytes
+) -> list[int]:
+    """`QT ota_lockout_seq`: inside the guest, back to back, each written
+    only once `ota_worker` acknowledged the one before: BEGIN(`bad_mac`)
+    twice from `conn`, ABORT from `abort_conn` (if given), then a BEGIN from
+    `conn` whose MAC the guest makes from its own K_ota over the nonce of that
+    moment. Returns the four writes' ATT statuses (255: not reached)."""
+    other = "-" if abort_conn is None else str(abort_conn)
+    line = s.cmd_ok(
+        f"QT ota_lockout_seq {conn} {other} {total_size} {image_sha256.hex()} {bad_mac.hex()}", timeout=60
+    )
+    m = _OTA_SEQ_RE.search(line)
+    assert m, f"unexpected ota_lockout_seq reply: {line!r}"
+    return [int(g) for g in m.groups()]
 
 
 def ota_begin(s, conn: int, k_ota: bytes, total_size: int, image_sha256: bytes, nonce: bytes | None = None):

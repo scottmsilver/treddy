@@ -321,11 +321,12 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 #  * BLE OTA's own crypto (K_ota derivation, the begin HMAC, the whole-image
 #    digest) is pure Rust in ble_core::treddy (`Sha256`, `HmacSha256`), not
 #    mbedTLS.
-#  * mbedTLS SHA-256 is still linked, for ESP-IDF itself: `esp_ota_end` ->
-#    `esp_image_verify` and `esp_image_get_metadata` (both called by
-#    ble::ota_ble) hash the image through bootloader_sha256 ->
-#    mbedtls_sha256, on the SHA engine (CONFIG_MBEDTLS_HARDWARE_SHA, IDF
-#    default, unchanged).
+#  * mbedTLS SHA-256 is still linked, for ESP-IDF itself: `esp_ota_end`
+#    (called by ble::ota_ble) verifies the image via `esp_image_verify`, which
+#    hashes it through bootloader_sha256 -> mbedtls_sha256, on the SHA engine
+#    (CONFIG_MBEDTLS_HARDWARE_SHA, IDF default, unchanged).
+#    `esp_image_get_metadata` does not hash the image (ESP-IDF 5.5.4 passes
+#    null SHA handles there).
 #  * NimBLE's SMP crypto is TinyCrypt (CONFIG_BT_SMP_CRYPTO_STACK_TINYCRYPT;
 #    CONFIG_BT_NIMBLE_CRYPTO_STACK_MBEDTLS is not set).
 # `tools/check_sdkconfig.py --ble-only` keeps TLS and Wi-Fi coexistence off in

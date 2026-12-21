@@ -561,11 +561,15 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
     indicate(conn_handle, cp_handle, &completion.response);
 }
 
-/// Turn a Control Point effect into belt motion, through THE ONE PATH.
+/// Turn a Control Point effect into belt motion, through `control`.
 ///
-/// Returns the FTMS result code for the indication. No clamping, no
-/// pre-validation: `control::command_ftms` decides, and this function reports what
-/// it decided.
+/// Returns the FTMS result code for the indication. There are three routes:
+/// Stop goes to `interval_executor::stop_program_and_belt` (`stop_the_belt`);
+/// while a program runs, `program_motion_ble_only` stops the program and belt
+/// on a speed of zero and otherwise overrides through
+/// `control::command_program_motion`; with no program running, the effect goes
+/// to `control::command_ftms`, which decides. An ack or a rejected write
+/// returns its result code without commanding motion.
 ///
 /// # Why the BLE surface is `Surface::Http`, and why that is not a shortcut
 ///
@@ -581,8 +585,8 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// existing arbitration untouched: a running program still refuses BOTH, and
 /// `Reject::NotOwner` still means what it meant.
 ///
-/// ONE LEASE, BUT NOT ONE LIVENESS. The write goes through
-/// `control::command_ftms`, which records that BLE commanded last. From then
+/// ONE LEASE, BUT NOT ONE LIVENESS. A write that reaches
+/// `control::command_ftms` records that BLE commanded last. From then
 /// on the BLE link keeps the lease alive ([`tick`]) and losing the link stops
 /// the belt ([`peer_disconnected`]); the app's `/ws` renews it again only once
 /// the app commands (safety sweep M4).

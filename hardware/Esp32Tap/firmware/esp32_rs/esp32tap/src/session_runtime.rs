@@ -1,40 +1,34 @@
 //! RAM-only session metrics runtime, user weight, FTMS override policy, and
 //! `LastCompletedRun` latch.
 //!
-//! Decoupled from `feature = "net"` and LittleFS so BLE-only hardware builds
-//! retain live session metrics (`elapsed_s`, `distance_mm`, `vert_tenths_ft`,
-//! `calories`), `ftms_metrics()`, and `LastCompletedRun` history recovery
-//! without pulling in networking or flash persistence.
-//!
-//! When `feature = "net"` is enabled, `net::session` runs the full task (with
-//! LittleFS checkpoints and `/ws` pushes) and syncs its live snapshot and
-//! completed-run latch into this module. When `all(feature = "ble", not(feature
-//! = "net"))` is active, `main.rs` spawns [`run`] directly as a lightweight
-//! WDT-supervised 1 Hz RAM-only task.
+//! RAM only, with no flash persistence: live session metrics (`elapsed_s`,
+//! `distance_mm`, `vert_tenths_ft`, `calories`), `ftms_metrics()`, and
+//! `LastCompletedRun` history recovery. With `feature = "ble"`, `main.rs`
+//! spawns [`run`] as a lightweight WDT-supervised 1 Hz task.
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(any(feature = "net", feature = "ble")), allow(dead_code))]
+#![cfg_attr(not(feature = "ble"), allow(dead_code))]
 
 use crate::context::lock;
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 use crate::context::FirmwareContext;
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 use crate::hal::wdt;
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 use crate::tasks::delay_ms;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 use program_core::cadence;
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 use program_core::metrics;
 use program_core::metrics::Metrics;
 use program_core::record::EndReason;
 use program_core::Program;
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 use safety_core::units::Micros;
 use std::sync::Mutex;
 
-/// Default body weight in pounds (matches `DEFAULT_WEIGHT_LBS` in `net/profile.rs`).
+/// Default body weight in pounds (the Pi server's default profile weight).
 pub const DEFAULT_WEIGHT_LBS: u16 = 154;
 /// Default weighted-vest mass in pounds.
 pub const DEFAULT_VEST_LBS: u16 = 0;
@@ -46,22 +40,22 @@ pub const STACK_BYTES: usize = 4096;
 #[allow(dead_code)]
 pub const PRIORITY: u8 = 4;
 
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 const TICK_MS: u32 = 1000;
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 const TICK_PERIOD_US: i64 = TICK_MS as i64 * 1000;
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 const WDT_SLEEP_SLICE_MS: u32 = 500;
 /// Phase offset after `interval_executor` (which ticks at phase 0 on the
 /// shared 1 Hz monotonic grid).
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 const SESSION_PHASE_OFFSET_US: i64 = 50_000;
 
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 const _: () = assert!(WDT_SLEEP_SLICE_MS > 0 && WDT_SLEEP_SLICE_MS <= TICK_MS / 2);
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 const _: () = assert!(crate::tasks::ms_to_ticks(WDT_SLEEP_SLICE_MS) > 0);
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 const _: () = assert!(SESSION_PHASE_OFFSET_US > 0 && SESSION_PHASE_OFFSET_US < TICK_PERIOD_US);
 
 const FRAME_BYTES: usize =
@@ -293,13 +287,12 @@ pub fn ack_run(seq: u32) -> bool {
     }
 }
 
-/// Lightweight RAM-only 1 Hz session tick task for BLE-only builds
-/// (`all(feature = "ble", not(feature = "net"))`).
+/// Lightweight RAM-only 1 Hz session tick task (`feature = "ble"`).
 ///
-/// Subscribes to the task WDT (same contract as `net::session::run`) and
+/// Subscribes to the task WDT and
 /// maintains live [`SessionSnapshot`] and [`LastCompletedRun`] in RAM with
 /// zero flash writes or networking dependencies.
-#[cfg(all(feature = "ble", not(feature = "net")))]
+#[cfg(feature = "ble")]
 pub fn run(ctx: &'static FirmwareContext) -> ! {
     if !wdt::subscribe_current_task() {
         wdt::abort(c"session_runtime: task WDT subscribe failed");

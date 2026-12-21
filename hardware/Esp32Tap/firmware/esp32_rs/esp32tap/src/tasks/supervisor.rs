@@ -17,17 +17,16 @@
 //!
 //! Each tier calls [`stamp`] from its own loop: the coach once per mailbox
 //! poll (100 ms idle, and before each turn), the radio once per 1 s tick, and
-//! httpd from `net::ws::push_work`, the work item the session recorder queues
-//! every second. A tier that has never stamped is NOT supervised, so a radio
+//! httpd from the retired `net` tier's `/ws` push (that tier and the on-device
+//! coach are gone; only the radio stamps today). A tier that has never stamped is NOT supervised, so a radio
 //! that never came up (QEMU, a dead controller: `ble::run` parks without
 //! stamping) or a server that never started costs nothing.
 //!
 //! A tier is STALE after [`STALE`] without a stamp. The bound is set by the
 //! slowest legitimate gap: a coach turn is bounded by its 45 s `TURN_BUDGET`,
 //! checked at every socket step that is itself bounded by a 15 s timeout
-//! (`net/coach.rs`), so a healthy coach can go ~60 s without polling. Every
-//! httpd phase is bounded at 3 s (`reqbudget::conn`), and the radio ticks every
-//! second. 180 s is three times the worst healthy gap. One gap is NOT bounded
+//! (in the retired coach), so a healthy coach could go ~60 s without polling.
+//! Every httpd phase was bounded at 3 s, and the radio ticks every second. 180 s is three times the worst healthy gap. One gap is NOT bounded
 //! by the coach: `esp_http_client_fetch_headers` applies its 15 s timeout per
 //! read, so a server dribbling header bytes can hold a turn past 180 s. The
 //! supervisor treats that as wedged, which from the user's side it is (every
@@ -73,9 +72,9 @@
 //! Its priority (4) is above the coach and the radio (3), so a tier spinning
 //! at its own priority cannot starve the task that watches it.
 
-// The tiers that stamp are behind `net` / `ble`; the safety-only image has
-// none of them and does not spawn this task.
-#![cfg_attr(not(any(feature = "net", feature = "ble")), allow(dead_code))]
+// The tiers that stamp are behind `ble`; the safety-only image has none of
+// them and does not spawn this task.
+#![cfg_attr(not(feature = "ble"), allow(dead_code))]
 
 use crate::context::{lock, FirmwareContext};
 #[cfg(feature = "qemu-test")]
@@ -90,7 +89,8 @@ use std::sync::Mutex;
 pub enum Tier {
     /// `ble::run`, once per 1 s tick.
     Ble,
-    /// `net::ws::push_work`, once per queued `/ws` push (the httpd task).
+    /// The retired `net` tier's `/ws` push (httpd). Nothing stamps it now, so
+    /// it is never supervised; `QT sup_wedge httpd` answers `tier_absent`.
     WsPush,
     /// NimBLE host task (`ble_hs`, prio 21), via its 1 s `ble_npl_callout`
     /// calling [`note_ble_host_alive`]. Tracked via an atomic uptime stamp
@@ -272,8 +272,6 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
     loop {
         crate::tasks::delay_ms(CHECK_MS);
         let now = ctx.clock.now();
-        #[cfg(feature = "net")]
-        crate::net::heap::idle_tick((now.get() / 1_000_000) as u32);
         let Some((tier, quiet)) = stale(now) else {
             idle_since = None;
             refused = None;

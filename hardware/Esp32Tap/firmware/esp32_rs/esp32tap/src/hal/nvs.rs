@@ -1,9 +1,7 @@
 //! Shared NVS boundary (`esp32tap` namespace).
 //!
-//! Extracted from `net::tls` so BLE-only builds (`feature = "ble"` without
-//! `feature = "net"`) can initialise NVS at boot and persist the chosen
-//! heart-rate strap (`ble::strap`), auth flags, and NimBLE store without
-//! depending on the networking stack.
+//! Initialises NVS at boot and persists the chosen heart-rate strap
+//! (`ble::strap`), auth flags, and NimBLE store (`feature = "ble"`).
 //!
 //! One `unsafe` per C call, each with the invariant it depends on.
 //!
@@ -15,14 +13,14 @@
 //!
 //! | Key          | Owner                  | Holds                          |
 //! |--------------|------------------------|--------------------------------|
-//! | `tls_cert`   | `net::tls`             | device certificate (PEM)       |
-//! | `tls_key`    | `net::tls`             | device private key (PEM)       |
-//! | `profile`    | `net::profile`         | the local user profile         |
-//! | `coach_key`  | retired (`net::coach`) | purged on boot (offboarded)    |
-//! | `coach_url`  | retired (`net::coach`) | purged on boot (offboarded)    |
+//! | `tls_cert`   | retired (`net` tier)   | reserved: may linger on boards |
+//! | `tls_key`    | retired (`net` tier)   | reserved: may linger on boards |
+//! | `profile`    | retired (`net` tier)   | reserved: may linger on boards |
+//! | `coach_key`  | retired (`net` tier)   | reserved: may linger on boards |
+//! | `coach_url`  | retired (`net` tier)   | reserved: may linger on boards |
 //! | `hrm_strap`  | `ble::strap` (WP-G)    | the chosen HR strap (9 B)      |
-//! | `ota_token`  | `net::ota` (WP-I1)     | NOT HERE: separate `otatok`    |
-//! | `time_*`     | `net::time` (WP-E)     | reserved: wall-clock state     |
+//! | `ota_token`  | `ble::ota_ble`         | NOT HERE: separate `otatok`    |
+//! | `time_*`     | retired (`net` tier)   | reserved                       |
 
 use esp_idf_sys as sys;
 
@@ -89,12 +87,6 @@ pub(crate) fn write(h: sys::nvs_handle_t, key: &core::ffi::CStr, data: &[u8]) ->
             data.len(),
         )
     }
-}
-
-#[cfg_attr(not(feature = "net"), allow(dead_code))]
-pub(crate) fn erase(h: sys::nvs_handle_t, key: &core::ffi::CStr) -> sys::esp_err_t {
-    // SAFETY: `h` is a live handle and `key` is a NUL-terminated CStr read for the call.
-    unsafe { sys::nvs_erase_key(h, key.as_ptr()) }
 }
 
 pub(crate) fn commit(h: sys::nvs_handle_t) -> sys::esp_err_t {

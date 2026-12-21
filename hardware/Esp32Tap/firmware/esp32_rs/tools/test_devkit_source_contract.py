@@ -57,7 +57,6 @@ FORBIDDEN_TEXT = {
     "safety_core",
     "program_core",
     "ble_core",
-    "coach_core",
 }
 FORBIDDEN_LINKED_SYMBOLS = tuple(
     symbol.encode()
@@ -74,7 +73,6 @@ FORBIDDEN_LINKED_SYMBOLS = tuple(
         "safety_core",
         "program_core",
         "ble_core",
-        "coach_core",
     )
 )
 FAILURE_CODES = {

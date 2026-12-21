@@ -318,11 +318,11 @@ def test_each_axis_survives_a_write_to_the_other(qemu):
     window that narrow from the harness would need a test that is
     timing-dependent by construction, and a test that only sometimes catches a
     bug is worse than one that never does — it costs an investigation every
-    time it fires. The window was closed the way `net::api`'s motion handler
-    already had it closed, by building `BeltNow` inside the same `lock()` hold
+    time it fires. The window was closed the way the retired HTTP motion
+    handler had it closed, by building `BeltNow` inside the same `lock()` hold
     that commands: there is no window left to race. Verified by reading
-    `ble::ftms::apply` against `net::api`'s handler, and stated here rather
-    than implied by a green test that would pass either way.
+    `ble::ftms::apply`, and stated here rather than implied by a green test
+    that would pass either way.
     """
     # BLE: the two alternating surfaces are the Treddy (CONN) and the FTMS
     # Control Point (FTMS). Both reach `ble::ftms::apply_for` /
@@ -502,11 +502,8 @@ def test_an_ftms_speed_write_during_a_treddy_program_is_routed_into_it(qemu):
     it, the program keeps running and keeps the lease); with it off the same
     write is refused FAILED and changes nothing. The toggle is the app's own
     op, OP_SET_USER_METRICS (`session_runtime::set_ftms_override_allowed`)."""
-    # Until Task 7 this image still has `net`, so the write takes the
-    # `cfg(feature = "net")` branch of `ble/ftms.rs` (`program_motion` ->
-    # `net::program::route_motion_in`); after Task 7 it takes the shipping
-    # `program_motion_ble_only`. Both check the same toggle and route the same
-    # way, and everything below is observed at the belt, not in either branch.
+    # The write takes `program_motion_ble_only` in `ble/ftms.rs`; everything
+    # below is observed at the belt, not in the branch.
     s = armed(qemu)
     start_program(s, b"FTMS Routing", [(1800, 30, 0, b"Steady")])
     wire_wait(s, CONN, b"[hmph:12C]", timeout=60)  # 3.00 mph

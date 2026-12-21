@@ -32,32 +32,12 @@
       ]
     },
     {
-      "name": "reqbudget",
-      "argv": [
-        "cargo",
-        "test",
-        "--manifest-path",
-        "reqbudget/Cargo.toml",
-        "-q"
-      ]
-    },
-    {
       "name": "progcore",
       "argv": [
         "cargo",
         "test",
         "--manifest-path",
         "program_core/Cargo.toml",
-        "-q"
-      ]
-    },
-    {
-      "name": "coachcore",
-      "argv": [
-        "cargo",
-        "test",
-        "--manifest-path",
-        "coach_core/Cargo.toml",
         "-q"
       ]
     },
@@ -393,5 +373,5 @@
   "deep": [],
   "aggregates_failures": true,
   "aggregate_contract_sha256": "d9c425aa86f6e827eaa84bba136639cc50b8789c0123537fd053279b44667002",
-  "sweep_sha256": "e6b74da8eb5beb4bb84be17b8e2eb143740106561f02f654550d13b7e2e8545e"
+  "sweep_sha256": "f1c5f15f6d573849c7738ab8485687d5e221df33fbfd091cae15235d8e826438"
 }

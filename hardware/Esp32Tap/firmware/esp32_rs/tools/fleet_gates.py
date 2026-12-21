@@ -106,9 +106,7 @@ def _scenario(name: str, file: str, n: int = 1, k: str | None = None, weight: in
 GATES: dict[str, Gate] = {g.name: g for g in [
     Gate("harnesslock", "host", ESP, [sys.executable, "tools/verify_harness_copy.py"], weight=2),
     _cargo("safety", "safety_core", 40),
-    _cargo("reqbudget", "reqbudget", 20),
     _cargo("progcore", "program_core", 30),
-    _cargo("coachcore", "coach_core", 30),
     _cargo("blecore", "ble_core", 30),
     Gate("logring", "host", ESP, ["bash", "tools/logring_host_test.sh"], weight=5),
     _cargo("difftest", "difftest", 60),
@@ -145,7 +143,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     _scenario("bleota", "test_ble_ota.py", 4, weight=300),
 ]}
 
-HOST = ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "logring", "difftest", "cpphost", "boardtests"]
+HOST = ["harnesslock", "safety", "progcore", "blecore", "logring", "difftest", "cpphost", "boardtests"]
 QEMU = ["logcontr", "normalexit", "teardown", "bleprogram", "blemotion", "bledeadman", "bleattacks", "blestop",
         "blehandbk", "blesession", "blebus", "bleident", "blesuper", "bleadvers", "blehrm", "bletreddy", "blebeacon",
         "bledegrade", "blecp", "bleota", "smoke", "harness"]
@@ -155,7 +153,7 @@ GROUPS = {
     "host": HOST,
     "qemu": QEMU,
     # Exactly tools/sweep.sh's per-commit set (it has no cpphost/boardtests).
-    "sweep": ["harnesslock", "safety", "reqbudget", "progcore", "coachcore", "blecore", "logring", "difftest"] + QEMU,
+    "sweep": ["harnesslock", "safety", "progcore", "blecore", "logring", "difftest"] + QEMU,
     "deep": DEEP,
     "all": HOST + QEMU + DEEP,
     "none": [],  # build only (with --images)

@@ -152,11 +152,6 @@ pub fn set_scanning(on: bool) {
     });
 }
 
-/// Is a `scan_result` frame owed? Clears the flag.
-pub fn take_scan_pending() -> bool {
-    with(|s| core::mem::replace(&mut s.scan_pending, false))
-}
-
 // ---------------------------------------------------------------------------
 // Command mailbox — the app asks, the central acts
 // ---------------------------------------------------------------------------

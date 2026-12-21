@@ -5,12 +5,11 @@
 //! | serial_engine  | 0    | 10   | 8192  | subscribe, ABORT on fail  | 5 ms    | tasks/serial_engine |
 //! | emulate_cycle  | 0    | 9    | 6144  | subscribe, ABORT on fail  | 100 ms  | tasks/emulate_cycle |
 //! | interval_exec  | 0    | 5    | 16384 | subscribe, ABORT on fail  | 1 s     | tasks/interval_executor |
-//! | session        | 0    | 4    | 12288 | subscribe, ABORT on fail  | 1 s     | net/session (feature `net`) |
-//! | session_runtime| 0    | 4    | 4096  | subscribe, ABORT on fail  | 1 s     | session_runtime (feature `ble` without `net`) |
+//! | session_runtime| 0    | 4    | 4096  | subscribe, ABORT on fail  | 1 s     | session_runtime (feature `ble`) |
 //! | shim_task      | 0    | 4    | 14336 | subscribe, ABORT on fail  | 100 ms  | qemu_test/shim_task (feature `qemu-test`, NEVER flashed) |
 //! | ble            | 0    | 3    | 4096  | EXEMPT, argued below      | 1 s     | ble (feature `ble`) |
 //! | ota_worker     | 0    | 2    | 6144  | EXEMPT, argued below      | event   | ble/ota_ble (feature `ble`) |
-//! | supervisor     | 0    | 4    | 4096  | EXEMPT, argued below      | 1 s     | tasks/supervisor (feature `net` or `ble`) |
+//! | supervisor     | 0    | 4    | 4096  | EXEMPT, argued below      | 1 s     | tasks/supervisor (feature `ble`) |
 //!
 //! THE TABLE IS THE ONLY SOURCE OF THESE NUMBERS, and it is CHECKED.
 //! `tools/check_wdt_chain.py` reads every `spawn_pinned` call site in `main.rs`
@@ -24,9 +23,7 @@
 //! of those facts — FreeRTOS enforces the ladder it is GIVEN, and cannot know
 //! the ladder was written down differently.
 //!
-//! (The AI coach runs on the companion app, not on-chip — `net::coach` serves
-//! only local `/api/config`, local `/api/tool`, and 501 offboarded stubs on
-//! `httpd`, with no background task or outbound TLS.)
+//! (The AI coach runs on the companion app, not on-chip.)
 //!
 //! THE BLE TIER IS EXEMPT TOO, AND THAT IS A DECISION RATHER THAN A
 //! HOLE. `ble::run` (prio 3 — the lowest in the system) deliberately does NOT
@@ -41,9 +38,9 @@
 //! findable, and so the next person does not "fix" it.
 //!
 //! What that costs, stated plainly: the watchdog does not catch a wedged
-//! NimBLE host, whose symptom is Bluetooth going quiet; the belt, the console,
-//! the HTTPS server and `/ws` are all unaffected, because nothing above them
-//! waits on the radio (see the spawn ordering in `main`). The supervisor
+//! NimBLE host, whose symptom is Bluetooth going quiet; the belt and the
+//! console are unaffected, because nothing above them waits on the radio (see
+//! the spawn ordering in `main`). The supervisor
 //! restarts the device once the radio's 1 s tick has been missing for 180 s,
 //! under the same idle-belt rule as the coach.
 //!
@@ -52,13 +49,10 @@
 //! path (a starved supervisor panicking) that skips that rule. The argument is
 //! in `tasks/supervisor.rs`.
 //!
-//! THE SESSION RECORDER IS IN THE MATRIX EVEN THOUGH IT LIVES IN `net`. It was
-//! absent from this table for a whole slice while being a fourth
-//! WDT-supervised task — and the only one that touches flash, which is the
-//! slowest thing this firmware does on purpose. A matrix that does not name
-//! every supervised task is not a matrix; `tools/check_wdt_chain.py` now
-//! DISCOVERS the subscribers instead of hard-coding three of them, and fails if
-//! the set drifts from this table.
+//! A matrix that does not name every supervised task is not a matrix: the
+//! retired `net` session recorder was once absent from this table while being
+//! WDT-supervised, so `tools/check_wdt_chain.py` DISCOVERS the subscribers
+//! instead of hard-coding them, and fails if the set drifts from this table.
 //!
 //! A stall in any of them panics -> silent reboot -> GPIO21 Hi-Z -> R23
 //! pull-down -> relay released. The hardware completes the guarantee; there is

@@ -11,20 +11,19 @@ contract. `clear_fault` is the ONE fault-recovery path (reached only by
 settle deadline, an unbroken bypass run begun after the release and seen by a
 later sample to hold for the 1 ms stable interval, and emulate entry's own
 health (TREAD_OK, a fresh console, an idle-low TX line). It never enters
-emulate. The 4 s manual lease is unchanged; the application tier renews the
-HTTP owner's lease while a `/ws` client is connected (`control::keep_http_lease`).
+emulate. The 4 s manual lease is unchanged; a BLE peer renews its own lease
+(`control::keep_treddy_leases`, `control::keep_ftms_lease`).
 
 There are several build products, and they must not be confused:
 
 * `build/` is the production/default **safety-controller image**. It is built
-  without the Cargo features `net` and `ble`, so it contains no HTTPS server,
-  `/api/*`, `/ws`, mDNS, FTMS peripheral, or HRM central.
-* `build_qemu_test/` enables `qemu-test,net,ble`. It exercises the application
+  without the Cargo feature `ble`, so it contains no FTMS peripheral, Treddy
+  GATT service or HRM central.
+* `build_qemu_test/` enables `qemu-test,ble`. It exercises the application
   tier under esp-QEMU, but it also contains the test shim and prints
   `never flash to hardware`.
-* `build_hw/` (`ONLY=hw`) is the hardware image: `net,ble` without the shim,
-  joining Wi-Fi through `components/wifi_sta` (credentials come from NVS via
-  `tools/provision_wifi.py`). `build_hw_proxy/` (`ONLY=hwproxy`) is the same
+* `build_hw/` (`ONLY=hw`) is the hardware image: `ble` without the shim, with
+  no Wi-Fi. `build_hw_proxy/` (`ONLY=hwproxy`) is the same
   with the feature `proxy-only`, which compiles relay energisation out for
   first treadmill contact; the build fails if its ELF still contains the
   RELAY_PULSE tick.
@@ -50,7 +49,6 @@ esp32_rs/
 ├── safety_core/    CRATE 1 — portable, no_std, ZERO dependencies, host-tested
 ├── esp32tap/       CRATE 2 — the ESP32-S3 binary (esp-idf-hal + esp-idf-sys)
 ├── difftest/       CRATE 3 — host-only differential harness vs the C++ core
-├── reqbudget/      CRATE 4 — fixed per-request memory, no_std, zero deps
 ├── program_core/   CRATE 5 — the interval executor (port of ProgramState) and
 │                             the stored-record codec, no_std, forbid(unsafe),
 │                             depends only on safety_core
@@ -118,22 +116,14 @@ Split, each crate gets its own `.cargo/config.toml` and its own `Cargo.lock`.
 # Host — no Docker, no espup, plain stable rustc. The 159 ported cases.
 cd safety_core && cargo test
 
-# Host — the interval executor (86 cases) and the request budget. Sub-second;
-# this is the fast inner loop when working on program logic.
+# Host — the interval executor (86 cases). Sub-second; this is the fast inner
+# loop when working on program logic.
 cargo test --manifest-path program_core/Cargo.toml
-cargo test --manifest-path reqbudget/Cargo.toml
 
 # Host — the BLE protocol tier (92 cases, ~1 s). Every vector is the Pi
 # daemon's, ported byte for byte. This is where nearly all the real BLE
 # behaviour is verifiable; the radio is not (see "BLE" below).
 cargo test --manifest-path ble_core/Cargo.toml
-
-# Host — the AI coach's judgement (49 cases, ~0 s): the bounded streaming reply
-# extractor, the clamps applied to a model's tool call, the truncation salvage.
-# The fixtures are the shapes that BREAK things (a reply delivered one byte at a
-# time, one cut off mid-argument, one 100x the buffer, an HTTP error envelope, an
-# HTML 502 page), because the live endpoint is deliberately not a gate.
-cargo test --manifest-path coach_core/Cargo.toml
 
 # Host — differential against the COMMITTED, UNMODIFIED C++ core.
 cd difftest && cargo test
@@ -343,8 +333,7 @@ zero-init-then-assign.
     unsafe-bearing files, the allowlist of `allow(unsafe_code)` sites, a
     `// SAFETY:` comment on every unsafe block, and the exact line budget
     (76 production lines across `hal/` + `log.rs`; 346 more in code the
-    flashed image does not contain — `qemu_test/` behind `feature = "qemu-test"`
-    and `net/` behind `feature = "net"`). Its counting rule is stated in the
+    flashed image does not contain — `qemu_test/` behind `feature = "qemu-test"`). Its counting rule is stated in the
     script, so the number is reproducible rather than asserted.
 * **`no_std` + never naming `alloc`** in `safety_core`, so a heap allocation in
   the serial read path or the emulate cycle is a compile error. The C++ relies
@@ -1090,8 +1079,8 @@ it needs a physical board, which does not exist yet.
 ## Dependencies
 
 **Device runtime:** Espressif's `esp-idf-hal` 0.46.2 and `esp-idf-sys` 0.37.2,
-plus the five local crates `safety_core`, `reqbudget`, `program_core`,
-`ble_core`, and `coach_core`. Build-dep `embuild` 0.33.
+plus the three local crates `safety_core`, `program_core` and `ble_core`.
+Build-dep `embuild` 0.33.
 
 **`esp-idf-svc` is deliberately excluded** — it drags in `serde`,
 `embedded-svc` and their tails, and its latest release pins `esp-idf-hal` ^0.45

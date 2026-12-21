@@ -90,10 +90,9 @@ pub fn apply_plan(
 /// stop plan (zero and hand back the executor's lease), then the belt itself
 /// for whichever surface still holds it ([`control::stop_belt`]).
 ///
-/// Every Stop path calls this and nothing else: `POST /api/program/stop`,
-/// `POST /api/reset`, the coach's `stop_treadmill` (all via
-/// `net::program::drive_stop`) and the FTMS Control Point Stop. Two copies of
-/// "stop" is how one of them came to start a relay transfer instead.
+/// Every Stop path calls this and nothing else: the Treddy GATT stop and the
+/// FTMS Control Point Stop. Two copies of "stop" is how one of them came to
+/// start a relay transfer instead.
 ///
 /// The caller holds the program lock (it produced `plan`), so the mandatory
 /// `program` -> `guarded` order is the caller's. Returns whether the device is
@@ -115,37 +114,14 @@ pub fn stop_program_and_belt(g: &mut Guarded, plan: Plan, now: Micros) -> bool {
     control::stop_belt(g, now)
 }
 
-/// Apply a prepared Start/Resume plan as one safety transaction.
+/// Apply a prepared Start/Resume plan from a Treddy GATT peer as one safety
+/// transaction, binding the executor's `AppDeadman` to
+/// `Via::Treddy(conn_handle)`.
 ///
 /// The first refusal aborts the plan, zeros/releases any executor ownership
-/// created by the attempt, and is returned verbatim to the API tier. The
-/// caller still holds the program lock and therefore commits lifecycle state
-/// only after this returns `Ok`.
-pub fn apply_program_entry(
-    g: &mut Guarded,
-    plan: Plan,
-    now: Micros,
-    kind: control::LeaseKind,
-) -> Result<usize, control::Reject> {
-    let mut accepted = 0usize;
-    for (speed, incline) in plan.commands() {
-        if let Err(reject) = control::command_program_entry(g, *speed, *incline, now, kind) {
-            // ExitInProgress is a read-only preflight refusal. Disconnecting
-            // its still-owning executor identity here would turn the required
-            // gap-safe normal exit into an emergency stop. Every other error
-            // may follow partial acquisition and must still be rolled back.
-            if reject != control::Reject::ExitInProgress {
-                control::rollback_program_entry(g, now);
-            }
-            return Err(reject);
-        }
-        accepted += 1;
-    }
-    Ok(accepted)
-}
-
-/// Treddy GATT variant of [`apply_program_entry`], binding the executor's
-/// `AppDeadman` to `Via::Treddy(conn_handle)`.
+/// created by the attempt, and is returned verbatim to the caller. The caller
+/// still holds the program lock and therefore commits lifecycle state only
+/// after this returns `Ok`.
 #[cfg(feature = "ble")]
 pub fn apply_program_entry_treddy(
     g: &mut Guarded,
@@ -159,6 +135,10 @@ pub fn apply_program_entry_treddy(
         if let Err(reject) =
             control::command_program_entry_treddy(g, conn_handle, *speed, *incline, now, kind)
         {
+            // ExitInProgress is a read-only preflight refusal. Disconnecting
+            // its still-owning executor identity here would turn the required
+            // gap-safe normal exit into an emergency stop. Every other error
+            // may follow partial acquisition and must still be rolled back.
             if reject != control::Reject::ExitInProgress {
                 control::rollback_program_entry(g, now);
             }
@@ -177,7 +157,7 @@ pub fn apply_program_entry_treddy(
 /// — on Board 1, `interval_exec` hit `task_wdt` 1,999 ms after its prior feed.
 /// Tracking a fixed 1.000 Hz monotonic grid (`program_core::cadence`, phase 0)
 /// while slicing each wait to `<= 500 ms` and feeding the WDT before each
-/// slice AND again right after the wait completes (matching `net/session.rs`)
+/// slice AND again right after the wait completes (as `session_runtime` does)
 /// eliminates cumulative relative-sleep drift (`+1.6 ms/tick` measured on
 /// Board 1) while preserving the exact 2 s stall-detection bound and giving
 /// both wake scheduling (>= 1,500 ms) and post-wake tick work (2,000 ms) real
@@ -218,7 +198,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             wdt::feed();
             delay_ms(slice_ms);
         }
-        // FED AGAIN AFTER THE DELAY, matching `net/session.rs`: the full 2 s
+        // FED AGAIN AFTER THE DELAY, as `session_runtime` does: the full 2 s
         // watchdog budget belongs to tick work (`ctx.program`, `ctx.guarded`,
         // and the 5 s heartbeat log), not to the sleep that precedes it.
         wdt::feed();
@@ -310,11 +290,14 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             .is_some_and(|id| g.controller.owner() == Some(id));
         let safety_blocked = p.running() && (g.executor_inhibited || !executor_owns);
         let mut safety_pause_log: Option<(usize, i64)> = None;
+        // Read only by the BLE push below; the safety-only image has no tier
+        // to tell.
+        #[cfg_attr(not(feature = "ble"), allow(unused_variables))]
         let newly_paused = if safety_blocked {
             g.executor_inhibited = true;
             let changed = !p.paused();
             // READ, not taken: the stamp also says WHY the run is paused (a
-            // console takeover, `net::program::route_motion`), and stays
+            // console takeover or a lease loss), and stays
             // until an accepted Start/Resume clears it with the inhibit. A
             // paused run never re-reads it as a pause instant (`changed`).
             let pause_at = g.executor_inhibited_at.unwrap_or(program_now);
@@ -389,10 +372,6 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
                 elapsed_s: elapsed.clamp(0, u16::MAX as i64) as u16,
             });
             crate::logw!("pgm:spause iv={} t={}s", iv, elapsed);
-        }
-        if newly_paused {
-            #[cfg(feature = "net")]
-            crate::net::ws::request_push();
         }
         #[cfg(feature = "ble")]
         if newly_paused || interval_log.is_some() || ended_log {

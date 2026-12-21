@@ -1228,7 +1228,7 @@ def test_executor_feeds_wdt_across_sliced_tick_delay():
     `delay_ms(EXECUTOR_TICK_MS)` (1000 ms) spends half the watchdog budget
     before the tick even wakes (precor-9_3x-1syw). The executor must slice the
     1 s wait to <= 500 ms with `wdt::feed()` before each slice AND feed again
-    after the delay before acquiring `ctx.program` (matching `net/session.rs`).
+    after the delay before acquiring `ctx.program` (as `session_runtime` does).
     """
     import re
 

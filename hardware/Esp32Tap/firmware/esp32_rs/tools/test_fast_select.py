@@ -33,25 +33,11 @@ DIFFTEST_HOST = (
     f"{RS}/difftest/Cargo.toml",
     "-q",
 )
-REQBUDGET_HOST = (
-    "cargo",
-    "test",
-    "--manifest-path",
-    f"{RS}/reqbudget/Cargo.toml",
-    "-q",
-)
 BLE_HOST = (
     "cargo",
     "test",
     "--manifest-path",
     f"{RS}/ble_core/Cargo.toml",
-    "-q",
-)
-COACH_HOST = (
-    "cargo",
-    "test",
-    "--manifest-path",
-    f"{RS}/coach_core/Cargo.toml",
     "-q",
 )
 DOCS_HOST = (
@@ -335,7 +321,7 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
             {"host": 1, "qemu": 0},
         ),
         (
-            f"{RS}/esp32tap/src/net/program.rs",
+            f"{RS}/esp32tap/src/control.rs",
             "program-control",
             (PROGRAM_HOST, SAFETY_HOST, DIFFTEST_HOST),
             (
@@ -352,14 +338,6 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
             ),
             ("qemu",),
             {"host": 1, "qemu": 4},
-        ),
-        (
-            f"{RS}/esp32tap/src/net/http.rs",
-            "request-api",
-            (REQBUDGET_HOST,),
-            (),
-            (),
-            {"host": 1, "qemu": 0},
         ),
         (
             f"{RS}/safety_core/src/lib.rs",
@@ -382,22 +360,6 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
             ),
             ("qemu",),
             {"host": 1, "qemu": 4},
-        ),
-        (
-            f"{RS}/esp32tap/src/net/coach.rs",
-            "coach",
-            (COACH_HOST,),
-            (),
-            (),
-            {"host": 1, "qemu": 0},
-        ),
-        (
-            f"{RS}/esp32tap/src/net/records.rs",
-            "request-api",
-            (REQBUDGET_HOST,),
-            (),
-            (),
-            {"host": 1, "qemu": 0},
         ),
         (
             "docs/firmware.md",
@@ -483,7 +445,7 @@ def test_route_registration_changed_hunk_forces_broad(
 ) -> None:
     path = write(
         repo,
-        f"{RS}/esp32tap/src/net/program.rs",
+        f"{RS}/esp32tap/src/control.rs",
         "fn focused() {}\n",
     )
     commit_all(repo)
@@ -504,7 +466,7 @@ def test_route_registration_changed_hunk_forces_broad(
 def test_unchanged_route_symbol_outside_changed_hunk_remains_focused(repo: Path) -> None:
     path = write(
         repo,
-        f"{RS}/esp32tap/src/net/program.rs",
+        f"{RS}/esp32tap/src/control.rs",
         "fn routes() { httpd_uri_t(); }\nfn focused() {}\n",
     )
     commit_all(repo)
@@ -519,7 +481,7 @@ def test_unchanged_route_symbol_outside_changed_hunk_remains_focused(repo: Path)
 def test_untracked_source_with_route_registration_forces_broad(repo: Path) -> None:
     write(
         repo,
-        f"{RS}/esp32tap/src/net/new.rs",
+        f"{RS}/esp32tap/src/ble/new.rs",
         "fn new_route() { register_new_handlers(); }\n",
     )
 
@@ -792,10 +754,8 @@ def test_every_tracked_real_repository_path_has_a_named_or_broad_policy() -> Non
         assert policy in {
             "program-host",
             "program-control",
-            "request-api",
             "safety",
             "ble",
-            "coach",
             "docs",
             "broad",
         }, path

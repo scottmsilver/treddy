@@ -27,8 +27,8 @@
 //!    all run unchanged on `ota_worker`, and they check these bytes against
 //!    what the host intended. Bytes the host wants that differ from `factory`
 //!    go through `QT ble_gatt_w` as ordinary writes. Flash is read with
-//!    `esp_partition_read` (SPI1, which stalls the other CPU), never mmap (see
-//!    `net::ota::on_cpu0` for what a mapping change does under QEMU).
+//!    `esp_partition_read` (SPI1, which stalls the other CPU), never mmap (a
+//!    mapping change under QEMU needs the S3 cache freeze it does not model).
 //!  * `QT ota_state` reports what IDF itself says (running, boot and next
 //!    update slots, each OTA slot's otadata state, the slot the bootloader
 //!    last rolled back, the running image's ELF SHA-256): the ground truth

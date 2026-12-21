@@ -230,10 +230,8 @@ SWEEP_QEMU_PREFIX = ["env", "-C", "tools/qemu_scenarios", "python3", "-m", "pyte
 FAST_QEMU_SUBSETS = {
     "program-host": set(),
     "program-control": {"test_ble_program.py", "test_ble_attacks.py"},
-    "request-api": set(),
     "safety": {"test_normal_exit.py", "test_ble_attacks.py"},
     "ble": {"test_ble_degraded_safety.py", "test_ble_control_point.py"},
-    "coach": set(),
     "docs": set(),
     "broad": set(),
 }

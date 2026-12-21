@@ -800,7 +800,7 @@ fn handle_commit(conn_handle: u16) {
     crate::tasks::delay_ms(RESTART_DRAIN_MS);
 
     // Final atomic check holding `program -> guarded` across boot-slot select
-    // and `esp_restart()`, matching `net::ota::restart_into`.
+    // and `esp_restart()`.
     let p = lock(&crate::CTX.program);
     let g = lock(&crate::CTX.guarded);
     if !restart_blocked(&p, &g) {

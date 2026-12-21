@@ -225,14 +225,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "coach_core"
-version = "0.0.0"
-dependencies = [
- "program_core",
- "safety_core",
-]
-
-[[package]]
 name = "const_format"
 version = "0.2.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -540,12 +532,10 @@ name = "esp32tap"
 version = "0.0.0"
 dependencies = [
  "ble_core",
- "coach_core",
  "embuild",
  "esp-idf-hal",
  "esp-idf-sys",
  "program_core",
- "reqbudget",
  "safety_core",
 ]
 
@@ -989,10 +979,6 @@ dependencies = [
  "normpath",
  "windows-sys 0.59.0",
 ]
-
-[[package]]
-name = "reqbudget"
-version = "0.0.0"
 
 [[package]]
 name = "rustc-hash"

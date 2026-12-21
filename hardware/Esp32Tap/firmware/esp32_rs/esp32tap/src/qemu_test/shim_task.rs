@@ -901,7 +901,7 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
     };
     // exit_* only: whether the manual command path refused the mid-exit
     // write, and whether a program entry was refused ExitInProgress
-    // (`control::command_program_entry`'s guard; since the hand-back hold no
+    // (`control::command_program_entry_via`'s guard; since the hand-back hold no
     // app path starts a normal exit, so only this pins it).
     let mut mid_exit_refused = false;
     let mut mid_exit_entry_refused = false;

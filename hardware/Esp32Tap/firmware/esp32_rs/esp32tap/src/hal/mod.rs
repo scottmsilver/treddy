@@ -32,7 +32,7 @@
 pub mod clock;
 pub mod delay;
 pub mod gpio;
-#[cfg(any(feature = "net", feature = "ble"))]
+#[cfg(feature = "ble")]
 pub mod nvs;
 pub mod pulse;
 pub mod uart;

@@ -6,7 +6,7 @@
 """One-time USB migration of an Esp32Tap to the OTA partition table, and the
 update-token provisioning that goes with it.
 
-WHY A USB STEP AT ALL. Over-the-air updates (net/ota.rs) need three things a
+WHY A USB STEP AT ALL. Over-the-air updates (ble/ota_ble.rs) need three things a
 board flashed before them does not have: the `otadata`, `ota_0`/`ota_1` and
 `otatok` partitions (partitions_esp32tap.csv), a second-stage bootloader built
 with CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE (the bootloader is never updated

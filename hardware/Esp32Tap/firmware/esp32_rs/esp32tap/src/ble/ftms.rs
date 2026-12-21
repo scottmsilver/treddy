@@ -599,9 +599,6 @@ pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
         let crate::context::ProgramGuarded { mut p, mut g, program_now, now } =
             crate::context::lock_program_guarded_at();
         if p.running() {
-            #[cfg(feature = "net")]
-            return program_motion(effect, &mut p, &mut g, program_now, now);
-            #[cfg(not(feature = "net"))]
             return program_motion_ble_only(effect, &mut p, &mut g, program_now, now);
         }
         let now_belt = proto::BeltNow {
@@ -669,72 +666,11 @@ pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
     }
 }
 
-/// A Control Point motion while a program runs, through
-/// `net::program::route_motion_in` ([`MotionOrigin::Ble`]): SetTargetSpeed
-/// and SetTargetInclination are the program's override (a manual run is
-/// split), under the executor's lease. A Start is not a Resume: only the
-/// app's pause toggle or the coach resumes a program, so it is refused and
-/// touches no lease. Stop never comes here ([`stop_the_belt`]).
-///
-/// [`MotionOrigin::Ble`]: crate::net::program::MotionOrigin::Ble
-#[cfg(feature = "net")]
-fn program_motion(
-    effect: proto::CpEffect,
-    p: &mut program_core::ProgramState,
-    g: &mut crate::context::Guarded,
-    program_now: safety_core::units::Micros,
-    now: safety_core::units::Micros,
-) -> u8 {
-    use crate::net::program::{route_motion_in, MotionOrigin, MotionReject};
-    let (speed, incline) = match effect {
-        // The advertised Speed Range minimum (0.80 km/h) decodes to 0.4 mph,
-        // below the 0.5 mph a program interval holds: a positive target
-        // under it runs at the program's minimum rather than being refused
-        // (codex). Zero stays zero, the Stop.
-        proto::CpEffect::SetSpeed(s) => {
-            use program_core::model::MIN_SPEED_TENTHS;
-            let s = if s.get() > 0 && s.get() < MIN_SPEED_TENTHS {
-                safety_core::units::SpeedTenths::new(MIN_SPEED_TENTHS)
-            } else {
-                s
-            };
-            (Some(s), None)
-        }
-        proto::CpEffect::SetIncline(i) => (None, Some(control::ftms_incline(i))),
-        proto::CpEffect::AckOnly => return proto::RESULT_SUCCESS,
-        proto::CpEffect::Start | proto::CpEffect::Stop { .. } => {
-            return proto::result_for_reject(proto::CpReject::NotOwner);
-        }
-    };
-    let loud = cp_log_due();
-    match route_motion_in(MotionOrigin::Ble, p, g, speed, incline, None, program_now, now) {
-        Ok(()) => {
-            if loud {
-                logi!("ble: control point applied to the running program");
-            }
-            proto::RESULT_SUCCESS
-        }
-        Err(why) => {
-            if loud {
-                logw!("ble: control point refused by the running program ({:?})", why);
-            }
-            match why {
-                MotionReject::Control(control::Reject::Refused) => {
-                    proto::result_for_reject(proto::CpReject::Refused)
-                }
-                MotionReject::Control(control::Reject::ExitInProgress) => {
-                    proto::result_for_reject(proto::CpReject::ExitInProgress)
-                }
-                MotionReject::Control(control::Reject::NotOwner) => {
-                    proto::result_for_reject(proto::CpReject::NotOwner)
-                }
-                _ => proto::result_for_reject(proto::CpReject::Other),
-            }
-        }
-    }
-}
-
-#[cfg(not(feature = "net"))]
+/// A Control Point motion while a program runs: SetTargetSpeed and
+/// SetTargetInclination are the program's override (a manual run is split),
+/// under the executor's lease; speed 0 stops the program and the belt. A
+/// Start is not a Resume, so it is refused and touches no lease. Stop never
+/// comes here ([`stop_the_belt`]).
 fn program_motion_ble_only(
     effect: proto::CpEffect,
     p: &mut program_core::ProgramState,
@@ -1038,38 +974,11 @@ pub fn current_endpoint_mfg_data() -> Option<[u8; MFG_DATA_LEN]> {
     beacon::encode_endpoint_mfg_data(ip.to_be_bytes(), port, https)
 }
 
-/// Update the LAN endpoint advertised in the BLE Scan Response.
-///
-/// Invalid/unjoined inputs (`0.0.0.0`, broadcast, multicast, or port 0) clear
-/// the scan response so clients never observe a bogus URL. Safe to call from
-/// `main` or the IDF system event loop (lock-free, zero heap, no FFI on the
-/// caller's stack); [`start_advertising`] and [`tick`] push the payload to
-/// NimBLE via `ble_gap_adv_rsp_set_fields`.
-pub fn set_endpoint(ipv4: [u8; 4], port: u16, https: bool) {
-    if beacon::encode_endpoint_mfg_data(ipv4, port, https).is_none() {
-        clear_endpoint();
-        return;
-    }
-    let pf = (port as u32) | (u32::from(https) << 16);
-    ENDPOINT_PORT_FLAGS.store(pf, Ordering::Release);
-    ENDPOINT_IP.store(u32::from_be_bytes(ipv4), Ordering::Release);
-    ENDPOINT_SEQ.fetch_add(1, Ordering::AcqRel);
-    ENDPOINT_DIRTY.store(true, Ordering::Release);
-}
-
-/// Clear the LAN endpoint from the BLE Scan Response (e.g. on `LOST_IP`).
-pub fn clear_endpoint() {
-    ENDPOINT_IP.store(0, Ordering::Release);
-    ENDPOINT_SEQ.fetch_add(1, Ordering::AcqRel);
-    ENDPOINT_DIRTY.store(true, Ordering::Release);
-}
-
 #[cfg(feature = "qemu-test")]
 pub(crate) fn is_endpoint_dirty() -> bool {
     ENDPOINT_DIRTY.load(Ordering::Acquire)
 }
 
-#[cfg(not(feature = "net"))]
 static TREDDY_SVC_UUID: sys::ble_uuid128_t = sys::ble_uuid128_t {
     u: sys::ble_uuid_t {
         type_: sys::BLE_UUID_TYPE_128 as u8,
@@ -1077,25 +986,16 @@ static TREDDY_SVC_UUID: sys::ble_uuid128_t = sys::ble_uuid128_t {
     value: ble_core::treddy::SERVICE_UUID_LE,
 };
 
-/// The scan response. BLE-only builds carry the complete 128-bit Treddy
-/// Service UUID (a `'static`), so a scanner finds the app's service with no IP
-/// endpoint; net builds carry the optional 14-byte `"TRDY"` Manufacturer
-/// Specific Data payload, whose pointer borrows `mfg`. `Default` is bindgen's
-/// all-zero value, "field absent" for every field.
+/// The scan response: the complete 128-bit Treddy Service UUID (a
+/// `'static`), so a scanner finds the app's service with no IP endpoint.
+/// `mfg` is ignored. `Default` is bindgen's all-zero value, "field absent"
+/// for every field.
 fn scan_rsp_fields(mfg: Option<&[u8; MFG_DATA_LEN]>) -> sys::ble_hs_adv_fields {
     let mut rsp = sys::ble_hs_adv_fields::default();
-    #[cfg(not(feature = "net"))]
-    {
-        let _ = mfg;
-        rsp.uuids128 = core::ptr::addr_of!(TREDDY_SVC_UUID);
-        rsp.num_uuids128 = 1;
-        rsp.set_uuids128_is_complete(1);
-    }
-    #[cfg(feature = "net")]
-    if let Some(m) = mfg {
-        rsp.mfg_data = m.as_ptr();
-        rsp.mfg_data_len = m.len() as u8;
-    }
+    let _ = mfg;
+    rsp.uuids128 = core::ptr::addr_of!(TREDDY_SVC_UUID);
+    rsp.num_uuids128 = 1;
+    rsp.set_uuids128_is_complete(1);
     rsp
 }
 

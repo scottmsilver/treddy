@@ -28,9 +28,6 @@ mod control;
 #[allow(unsafe_code)] // THE ONLY unsafe in the firmware — see hal/mod.rs.
 mod hal;
 mod hr;
-#[cfg(feature = "net")]
-#[allow(unsafe_code)] // esp_netif/esp_eth FFI only — see net/mod.rs.
-mod net;
 #[allow(unsafe_code)] // esp_log_write FFI only.
 mod log;
 mod pins;
@@ -181,28 +178,16 @@ fn main() {
 
     logi!("esp32tap phase-1 safety core started (Proxy)");
 
-    // Slice 1: network foundation. AFTER the safety banner and after the
-    // supervised tasks exist, so a link failure can never delay the belt
-    // reaching its safe state — the treadmill must be controllable from the
-    // physical console whether or not any network ever comes up.
-    // Whether the radio was already started while the network was still
-    // waiting for an address (see the lease loop below).
+    // NVS backs the BLE tier (remembered HR strap, NimBLE store). Initialised
+    // AFTER the safety banner and the supervised tasks, so a flash problem can
+    // never delay the belt reaching its safe state.
     #[cfg(feature = "ble")]
-    #[allow(unused_mut)]
-    let mut ble_started = false;
-
-    // NVS is required by both the network tier (TLS identity, profile) and
-    // the BLE tier (remembered HR strap, NimBLE store). Initialised before
-    // either tier spawns so BLE-only builds work without `feature = "net"`.
-    #[cfg(feature = "net")]
-    net::heap::mark("safety tasks");
-    #[cfg(any(feature = "net", feature = "ble"))]
     let _ = hal::nvs::init();
 
     // The field supervisor: restarts the device when the radio (`ble::run` or
-    // `ble_hs`) or httpd has wedged, and only with the belt idle and the
-    // controller in Proxy. NOT WDT-supervised; see tasks/supervisor.rs.
-    #[cfg(any(feature = "net", feature = "ble"))]
+    // `ble_hs`) has wedged, and only with the belt idle and the controller in
+    // Proxy. NOT WDT-supervised; see tasks/supervisor.rs.
+    #[cfg(feature = "ble")]
     spawn_pinned(
         c"supervisor",
         tasks::supervisor::STACK_BYTES,
@@ -210,8 +195,8 @@ fn main() {
         tasks::supervisor::run,
     );
 
-    // BLE-only lightweight RAM-only session metrics & LastCompletedRun latch.
-    #[cfg(all(feature = "ble", not(feature = "net")))]
+    // Lightweight RAM-only session metrics & LastCompletedRun latch.
+    #[cfg(feature = "ble")]
     spawn_pinned(
         c"session_runtime",
         session_runtime::STACK_BYTES,
@@ -230,225 +215,9 @@ fn main() {
         ble::ota_ble::run,
     );
 
-    #[cfg(feature = "net")]
-    {
-        #[allow(unused_mut, unused_variables)]
-        let mut waited = false;
-        // The persistence tier comes up BEFORE the link, and independently of
-        // it: a run must be recorded whether or not a network ever appears.
-        net::profile::load();
-        net::coach::purge_legacy_nvs();
-        if net::store::mount_once() {
-            logi!(
-                "store: mounted, {} bytes to mount",
-                net::store::Stores::mount_cost_bytes()
-            );
-        } else {
-            logw!("store: no usable storage partition — nothing will persist");
-        }
-        net::heap::mark("nvs and storage");
-        // Lower priority than the interval executor: it must never delay a
-        // tick, and a 4 KB sector erase is the slowest thing this firmware
-        // does on purpose.
-        //
-        // 12288 BYTES, MEASURED RATHER THAN CHOSEN. At 6144 this task
-        // overflowed and rebooted the device ("A stack overflow in task
-        // session has been detected"), which drops the relay mid-run. The
-        // frame is dominated by ONE read-modify-write of a stored entry:
-        // decoding it materialises a `Program` (a `[Interval; 24]` array,
-        // ~900 B) and the `Entry` around it, and the value passes through
-        // several temporaries on its way out of the store. Level-1 interrupts
-        // also run on the interrupted task's stack, so the headroom above that
-        // is reserved, not spare.
-        spawn_pinned(c"session", net::session::STACK_BYTES, 4, net::session::run);
-        net::heap::mark("network tasks");
-
-        match net::bring_up() {
-            Ok(()) => {
-                net::heap::mark("link driver");
-                // WAIT AS LONG AS IT TAKES. This used to give up after 15 s
-                // and stay headless until the next power cycle, so a slow
-                // DHCP server (Rev E board 1 met one that kept offering an
-                // address another host held) made the device unreachable for
-                // the whole run. The radio does not depend on the network:
-                // past the first 15 s it starts below, as it would have, and
-                // this task goes on waiting for the lease.
-                let addr = loop {
-                    match net::wait_for_ip(15_000) {
-                        Ok(addr) => break addr,
-                        Err(e) => {
-                            #[cfg(feature = "ble")]
-                            if !ble_started {
-                                ble_started = true;
-                                spawn_pinned(c"ble", ble::STACK_BYTES, ble::PRIORITY, ble::run);
-                            }
-                            if !waited {
-                                logi!("net: no DHCP lease yet (err {}), still waiting", e);
-                                waited = true;
-                            }
-                        }
-                    }
-                };
-                {
-                    let o = addr.to_le_bytes();
-                    logi!("net: link up, ip {}.{}.{}.{}", o[0], o[1], o[2], o[3]);
-                    net::heap::mark("dhcp");
-                    // The identity comes FIRST and the server does not start
-                    // without it: there is no plaintext fallback, because the
-                    // advertised record says `scheme=https` and a client that
-                    // trusted it would be wrong.
-                    match net::tls::identity() {
-                        Ok((id, origin)) => {
-                            logi!(
-                                "tls: identity {} ({} byte cert)",
-                                match origin {
-                                    net::tls::Origin::Nvs => "loaded from NVS",
-                                    net::tls::Origin::Generated => "generated this boot",
-                                },
-                                id.cert().len()
-                            );
-                            net::heap::mark("tls identity");
-                            match net::http::start(id) {
-                                Ok(h) => {
-                                    // Published BEFORE the routes: `/ws` is
-                                    // registered inside `http::start`, so a
-                                    // client can connect the moment it
-                                    // returns, and a socket the pusher does
-                                    // not know about is a screen that never
-                                    // updates.
-                                    net::ws::set_server(h);
-                                    match net::api::register(h) {
-                                        Ok(()) => logi!("api routes registered"),
-                                        Err(e) => logi!("net: api register failed ({})", e),
-                                    }
-                                    // The program endpoints are what let a
-                                    // workout be put on the device. They are
-                                    // registered separately so a failure here
-                                    // is distinguishable in the log from a
-                                    // control-path failure.
-                                    match net::program::register(h) {
-                                        Ok(()) => logi!("program routes registered"),
-                                        Err(e) => logi!("net: program register failed ({})", e),
-                                    }
-                                    // The persistence tier. Registered even if
-                                    // the store failed to mount: the list
-                                    // endpoints answer with an empty array in
-                                    // that case, which the app handles, and a
-                                    // missing route would look like a much
-                                    // older firmware.
-                                    match net::records::register(h) {
-                                        Ok(()) => logi!("record routes registered"),
-                                        Err(e) => logi!("net: record register failed ({})", e),
-                                    }
-                                    match net::profile::register(h) {
-                                        Ok(()) => logi!("profile routes registered"),
-                                        Err(e) => logi!("net: profile register failed ({})", e),
-                                    }
-                                    // The heart-rate routes. Registered
-                                    // WHETHER OR NOT this build has a radio:
-                                    // the app calls all four, and a device
-                                    // without Bluetooth must answer
-                                    // "not connected" rather than 404, which
-                                    // to a client looks like much older
-                                    // firmware. Same contract as the Pi with
-                                    // hrm-daemon stopped.
-                                    match net::hrm::register(h) {
-                                        Ok(()) => logi!("hrm routes registered"),
-                                        Err(e) => logi!("net: hrm register failed ({})", e),
-                                    }
-                                    // The coach routes. Registered whether or
-                                    // not a key is configured, for the same
-                                    // reason the HRM routes are registered
-                                    // without a radio: the app calls them, and
-                                    // a 404 reads as much older firmware where
-                                    // an honest "not set up yet" reads as the
-                                    // truth.
-                                    match net::coach::register(h) {
-                                        Ok(()) => logi!("coach routes registered"),
-                                        Err(e) => logi!("net: coach register failed ({})", e),
-                                    }
-                                    // The Pi-parity tiers (plan v2, WP0 hook
-                                    // H3). Each module registers nothing until
-                                    // its package fills it in; the calls and
-                                    // the table room exist now so no package
-                                    // has to edit this block.
-                                    match net::session::register(h) {
-                                        Ok(()) => logi!("session routes registered"),
-                                        Err(e) => logi!("net: session register failed ({})", e),
-                                    }
-                                    match net::debug::register(h) {
-                                        Ok(()) => logi!("debug routes registered"),
-                                        Err(e) => logi!("net: debug register failed ({})", e),
-                                    }
-                                    match net::gpx::register(h) {
-                                        Ok(()) => logi!("gpx routes registered"),
-                                        Err(e) => logi!("net: gpx register failed ({})", e),
-                                    }
-                                    match net::time::register(h) {
-                                        Ok(()) => logi!("time routes registered"),
-                                        Err(e) => logi!("net: time register failed ({})", e),
-                                    }
-                                    match net::backup::register(h) {
-                                        Ok(()) => logi!("backup routes registered"),
-                                        Err(e) => logi!("net: backup register failed ({})", e),
-                                    }
-                                    match net::ota::register(h) {
-                                        Ok(()) => logi!("ota routes registered"),
-                                        Err(e) => logi!("net: ota register failed ({})", e),
-                                    }
-                                    // After the LAST registration: how full the
-                                    // route table is (test_route_table.py).
-                                    net::http::log_route_table();
-                                    net::heap::mark("https server");
-                                    // EXACT STRING: the net scenarios wait on
-                                    // this before issuing their first request.
-                                    logi!("https server up on :{}", net::http::port());
-                                    // OTA boot confirmation (WP-I1 decides the
-                                    // exact point). A no-op today.
-                                    net::ota::confirm_boot();
-                                    // Advertised LAST, and only once HTTPS is
-                                    // actually listening: subscribe to IP
-                                    // events FIRST so no lease change/loss
-                                    // during TLS/HTTP startup can be missed,
-                                    // then snapshot the live IPv4 into the
-                                    // BLE Scan Response beacon.
-                                    let watch_res = net::watch_ip_events();
-                                    let current = net::ipv4();
-                                    let co = current.to_le_bytes();
-                                    #[cfg(feature = "ble")]
-                                    ble::ftms::set_endpoint(
-                                        co,
-                                        net::http::port(),
-                                        true,
-                                    );
-                                    match watch_res {
-                                        Ok(()) => logi!(
-                                            "discovery: BLE beacon active for {}.{}.{}.{}:{}",
-                                            co[0],
-                                            co[1],
-                                            co[2],
-                                            co[3],
-                                            net::http::port()
-                                        ),
-                                        Err(e) => logi!("discovery: IP event watch failed (err {})", e),
-                                    }
-                                    net::heap::mark("discovery");
-                                }
-                                Err(e) => logi!("net: https start failed (err {})", e),
-                            }
-                        }
-                        Err(e) => logi!("net: tls identity failed (err {}) — no server", e),
-                    }
-                }
-            }
-            Err(e) => logi!("net: bring-up failed (err {}) — continuing headless", e),
-        }
-    }
-
     // (7) The radio. DEAD LAST, and that ordering is the whole safe-degradation
-    // argument in one line: the belt is already controllable, the server is
-    // already answering, and `/ws` is already pushing before NimBLE is asked
-    // to exist. Nothing above this point waits on anything below it, so a
+    // argument in one line: the belt is already controllable before NimBLE is
+    // asked to exist. Nothing above this point waits on anything below it, so a
     // controller that is absent (QEMU), broken, or simply slow to come up
     // costs a log line and nothing else.
     //
@@ -456,9 +225,7 @@ fn main() {
     // so even a HANG inside it leaves `main` free to return and every other
     // task running.
     #[cfg(feature = "ble")]
-    if !ble_started {
-        spawn_pinned(c"ble", ble::STACK_BYTES, ble::PRIORITY, ble::run);
-    }
+    spawn_pinned(c"ble", ble::STACK_BYTES, ble::PRIORITY, ble::run);
 
     // app_main returns into the IDF main task, which then idles. The
     // supervised tasks own the machine from here.

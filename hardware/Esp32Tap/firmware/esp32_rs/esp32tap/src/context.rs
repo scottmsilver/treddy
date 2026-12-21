@@ -97,8 +97,7 @@ pub struct Guarded {
     /// for the executor to read on its next tick. It is kept, and cleared
     /// only with `executor_inhibited` by an accepted Start/Resume, because it
     /// is also the program's PAUSE CAUSE: while it is set the console has the
-    /// belt, and no app, coach or BLE motion may resume the run
-    /// (`net::program::route_motion`).
+    /// belt, and no app, coach or BLE motion may resume the run.
     pub executor_inhibited_at: Option<Micros>,
     /// Stops, resets and belt hand-backs since boot: one half of the STOP
     /// EPOCH a deferred command is checked against (`control::stop_epoch`).
@@ -107,16 +106,18 @@ pub struct Guarded {
     pub stop_events: u64,
     /// App deadmans that ran out since boot (`control::expire_app_deadman`).
     /// The controller records that hold as `hold_zero:owner_disconnect`, the
-    /// same text an owner's own Stop records, so the session recorder reads
-    /// THIS to know the app went away (`net::session`, end reason
-    /// `disconnect`). Only `control` writes it.
+    /// same text an owner's own Stop records, so a session recorder reads
+    /// THIS to know the app went away (end reason `disconnect`). Only
+    /// `control` writes it.
     pub app_deadman_expiries: u32,
-    /// The epoch the NEXT program entry must still be in, armed by a deferred
-    /// Start/Resume (the coach) and checked inside the entry's own guarded
-    /// hold (`control::command_program_entry`). Only `control` writes it.
+    /// The epoch the NEXT program entry must still be in, checked inside the
+    /// entry's own guarded hold (`control::command_program_entry_via`). Its
+    /// only arming caller (the on-device coach's deferred Start/Resume) left
+    /// with the `net` tier, so it is never armed today. Only `control`
+    /// writes it.
     pub program_entry_fence: Option<crate::control::StopEpoch>,
-    /// Set when that fence refused the entry; read and cleared by
-    /// `control::clear_program_entry_fence`.
+    /// Set when that fence refused the entry. Its reader left with the `net`
+    /// tier.
     pub program_entry_fence_tripped: bool,
 }
 

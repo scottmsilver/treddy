@@ -122,15 +122,6 @@ _POLICIES = {
         ("qemu",),
         4,
     ),
-    # No image carries the network tier (the QEMU test image is BLE-only), so
-    # a change under net/ or reqbudget/ has only the host crate to run.
-    "request-api": Policy(
-        "request-api",
-        (_cargo("reqbudget"),),
-        (),
-        (),
-        0,
-    ),
     "safety": Policy(
         "safety",
         (_SAFETY_HOST, _DIFFTEST_HOST),
@@ -150,15 +141,6 @@ _POLICIES = {
         ),
         ("qemu",),
         4,
-    ),
-    # net/coach.rs is in no image (the QEMU test image is BLE-only): the
-    # coach's host crate is all there is to run.
-    "coach": Policy(
-        "coach",
-        (_cargo("coach_core"),),
-        (),
-        (),
-        0,
     ),
     "docs": Policy(
         "docs",
@@ -186,20 +168,16 @@ _POLICIES = {
 _POLICY_ORDER = (
     "program-host",
     "program-control",
-    "request-api",
     "safety",
     "ble",
-    "coach",
     "docs",
 )
 _PROGRAM_CONTROL = frozenset(
     {
-        f"{RS}/esp32tap/src/net/program.rs",
         f"{RS}/esp32tap/src/tasks/interval_executor.rs",
         f"{RS}/esp32tap/src/control.rs",
     }
 )
-_COACH_EXACT = f"{RS}/esp32tap/src/net/coach.rs"
 
 
 def _under(path: PurePosixPath, prefix: PurePosixPath) -> bool:
@@ -236,8 +214,6 @@ def classify_path(value: str) -> tuple[str, str | None]:
 
     if relative in _PROGRAM_CONTROL:
         return "program-control", None
-    if relative == _COACH_EXACT:
-        return "coach", None
     if _under(path, _RS_PATH / "program_core"):
         return "program-host", None
     if _under(path, _RS_PATH / "safety_core"):
@@ -246,12 +222,6 @@ def classify_path(value: str) -> tuple[str, str | None]:
         path, _RS_PATH / "esp32tap/src/ble"
     ):
         return "ble", None
-    if _under(path, _RS_PATH / "coach_core"):
-        return "coach", None
-    if _under(path, _RS_PATH / "reqbudget") or _under(
-        path, _RS_PATH / "esp32tap/src/net"
-    ):
-        return "request-api", None
 
     if _under(path, PurePosixPath("docs")) or (
         path.suffix.lower() == ".md" and not _under(path, _RS_PATH)

@@ -93,25 +93,6 @@ static STATUS: AtomicI32 = AtomicI32::new(NOT_STARTED);
 /// Heap consumed by the NimBLE stack at init, in bytes. 0 until measured.
 static HEAP_COST: AtomicI32 = AtomicI32::new(0);
 
-/// What happened to the radio.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Status {
-    /// Bring-up has not been attempted (or the `ble` feature is off).
-    NotStarted,
-    /// The NimBLE host is running.
-    Up,
-    /// Bring-up failed with this `esp_err_t`. The device is otherwise healthy.
-    Failed(sys::esp_err_t),
-}
-
-pub fn status() -> Status {
-    match STATUS.load(Ordering::Relaxed) {
-        NOT_STARTED => Status::NotStarted,
-        0 => Status::Up,
-        e => Status::Failed(e),
-    }
-}
-
 /// Bytes of heap the BLE stack cost at init, as measured on this boot.
 pub fn heap_cost_bytes() -> i32 {
     HEAP_COST.load(Ordering::Relaxed)

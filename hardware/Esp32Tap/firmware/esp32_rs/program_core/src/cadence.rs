@@ -2,7 +2,7 @@
 //!
 //! Pure arithmetic, `#![no_std]`, `#![forbid(unsafe_code)]`, host-tested.
 //!
-//! Both `tasks::interval_executor` and `net::session` run 1 Hz loops under a
+//! `tasks::interval_executor` (and the deleted `net::session`, whose measurement is quoted below) run 1 Hz loops under a
 //! 2 s task watchdog (`CONFIG_ESP_TASK_WDT_TIMEOUT_S = 2`). Relative
 //! `delay_ms(1000)` after tick work drifts longer on every tick (measured on
 //! Board 1: `+1.6 ms/tick` in `interval_executor`, `+18.4 ms/tick` in `session`,

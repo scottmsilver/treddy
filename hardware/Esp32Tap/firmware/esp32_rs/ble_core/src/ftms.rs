@@ -580,10 +580,11 @@ pub fn kmh_hundredths_to_speed_tenths(kmh_hundredths: u16) -> SpeedTenths {
 ///
 /// This is the whole of this crate's contact with the belt, and it is a
 /// DESCRIPTION, not an action: nothing in `ble_core` can command motion.
-/// The BLE surface feeds a `CpEffect` to `esp32tap::control::command` — THE
-/// ONE PATH TO THE BELT — which applies the lease, the controller's clamps and
-/// the auto-emulate policy that the HTTP surface already goes through. There
-/// is deliberately no second path and no second set of clamps.
+/// The BLE surface feeds a `CpEffect` to `esp32tap::ble::ftms::apply_for`, which
+/// reaches the belt only through `esp32tap::control` (`command_ftms`,
+/// `command_program_motion`, or the executor's stop), so the lease, the
+/// controller's clamps and the auto-emulate policy all apply. There is
+/// deliberately no second set of clamps.
 ///
 /// ## Why this does not clamp, when the Pi daemon does
 ///

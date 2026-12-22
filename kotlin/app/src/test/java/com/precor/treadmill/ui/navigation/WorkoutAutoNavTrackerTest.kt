@@ -393,8 +393,8 @@ class WorkoutAutoNavTrackerTest {
             lobbySource.contains("Return to Workout"),
         )
         assertTrue(
-            "LobbyScreen must apply widthIn(max = ...) BEFORE fillMaxWidth() so tablet cap takes effect",
-            lobbySource.contains(".widthIn(max = if (tablet) 760.dp else Dp.Unspecified)\n                    .fillMaxWidth()"),
+            "LobbyScreen's live card must carry the run screen's Stop row so the belt can be stopped from Home",
+            lobbySource.contains("controls = {\n                        BottomBar(viewModel = viewModel"),
         )
         assertTrue(
             "MiniStatusCard must guard Resume against physicalBeltMoving",

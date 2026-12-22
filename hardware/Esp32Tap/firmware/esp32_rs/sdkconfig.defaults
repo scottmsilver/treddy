@@ -1,6 +1,6 @@
 # Esp32Tap Rust safety core — the PLAN.md NORMATIVE phase-1 key set, carried
-# over from firmware/esp32/sdkconfig.defaults. Network-tier keys (wifi / lwip
-# / httpd / mbedtls) are omitted: this image is the safety core only.
+# over from firmware/esp32/sdkconfig.defaults. The firmware is BLE-only: Wi-Fi
+# coexistence and TLS are switched off below.
 #
 # Every key here must survive into the esp-idf-sys-generated sdkconfig; the
 # flashed artifact is gated by `grep CONFIG_ESP_TASK_WDT_PANIC=y sdkconfig`
@@ -52,9 +52,10 @@ CONFIG_ESP_BROWNOUT_DET=y
 # --- Main task stack. Raised from the C++ core's 8192: Rust std formatting
 # frames are fatter and main builds the UART drivers on this stack.
 #
-# Raised again 12288 -> 16384 for Slice 3. `mbedtls_x509write_crt_pem` parks a
-# 4 KB DER buffer on ITS CALLER'S stack (and `mbedtls_pk_write_key_pem` a
-# smaller one), and the TLS identity is generated from `main`. This is measured
+# Raised again 12288 -> 16384 for the (since deleted) TLS tier.
+# `mbedtls_x509write_crt_pem` parked a 4 KB DER buffer on ITS CALLER'S stack
+# (and `mbedtls_pk_write_key_pem` a smaller one), and the TLS identity was
+# generated from `main`. The value is kept. This was measured
 # headroom, not superstition: without it the keygen overruns the main task and
 # the failure appears as a boot-path stack canary, which looks like anything
 # but "the certificate writer needed 4 KB".
@@ -101,41 +102,6 @@ CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 # CONFIG_APP_REPRODUCIBLE_BUILD=y turns both off.
 CONFIG_APP_REPRODUCIBLE_BUILD=y
 
-# Slice 1: /ws is part of the app-facing contract (status stream), so the
-# WebSocket support in esp_http_server is a production feature, not test-only.
-CONFIG_HTTPD_WS_SUPPORT=y
-# The socket table behind net::http::MAX_SESSIONS (8, sized for two apps and
-# one more client): httpd needs max_open_sockets + 3 (listener, control, and
-# its work-queue sender) and the coach's client needs one more. The default 10
-# would refuse httpd_start at 8. Each lwIP socket slot is a few dozen bytes.
-CONFIG_LWIP_MAX_SOCKETS=12
-
-# --- Slice 3: TLS. THIS ONE KEY IS THE WHOLE "httpd_ssl_* is uncallable" BUG.
-#
-# The recorded blocker said esp_https_server was "absent from the bindings" and
-# guessed the fix was a component whitelist. It was neither: the component was
-# being BUILT the whole time (the generated build had
-# `esp_idf_comp_esp_https_server_enabled`), and esp-idf-sys's stock
-# src/include/esp-idf/bindings.h already carries
-#
-#     #ifdef CONFIG_ESP_HTTPS_SERVER_ENABLE
-#     #include "esp_https_server.h"
-#     #endif
-#
-# — gated on the KCONFIG SYMBOL, not on the component. The generated sdkconfig
-# read `# CONFIG_ESP_HTTPS_SERVER_ENABLE is not set`, so bindgen never saw the
-# header and emitted zero `httpd_ssl_*` symbols. One Kconfig line fixes it.
-#
-# Its Kconfig dependency (`depends on ESP_TLS_USING_MBEDTLS && MBEDTLS_TLS_SERVER`)
-# is already satisfied by the defaults, so this key takes effect as written.
-CONFIG_ESP_HTTPS_SERVER_ENABLE=y
-
-# --- Discovery: passive BLE Scan Response beacon (no mDNS) ---
-# Esp32Tap does NOT link espressif/mdns and never joins 224.0.0.251 (silicon
-# drops 100% of LAN mDNS multicast storms). Instead, the BLE Scan Response on
-# "Treddy" carries a 14-byte Manufacturer Specific Data ("TRDY") beacon
-# with the board's current IPv4 + HTTPS port (ble_core::beacon, ble/ftms.rs).
-
 # --- 8 MB layout with a data partition (added 2026-07-28) ---
 #
 # The note above said the 8 MB N8 table comes back "if the port ever grows a
@@ -163,10 +129,10 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="/project/hardware/Esp32Tap/firmware/esp3
 # the `pio` builder and not the `native` one this port uses.
 #
 # NO `extra_components` AND NO `bindings_header` ARE NEEDED, and that is not an
-# oversight — it is the mDNS lesson applied in reverse. mDNS needed
+# oversight — it is the (retired) mDNS lesson applied in reverse. mDNS needed
 # `extra_components` because it is a MANAGED (remote) component outside base
 # ESP-IDF. `bt` is a BASE component, compiled by the native builder's own CMake
-# tree and gated purely by Kconfig, exactly like `esp_https_server` above:
+# tree and gated purely by Kconfig, as `esp_https_server` was:
 # turning the symbol on is sufficient to make `nimble_port_*`, `ble_hs_*`,
 # `ble_gap_*`, `ble_gatts_*` and `ble_gattc_*` appear in the generated bindings.
 CONFIG_BT_ENABLED=y
@@ -200,9 +166,9 @@ CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=128
 #
 # Every other task in this tree has its arithmetic written down (see the
 # normative matrix in tasks/mod.rs: serial_engine 8192, emulate_cycle 6144,
-# interval_exec 16384, session 12288). That discipline exists BECAUSE the httpd
-# task already overflowed its stack on POST /history/{id}/resume and silently
-# rebooted (commit a055117) — and a reboot drops the relay mid-run.
+# interval_exec 16384, session 12288). That discipline exists BECAUSE the (now
+# deleted) httpd task overflowed its stack on POST /history/{id}/resume and
+# silently rebooted (commit a055117) — and a reboot drops the relay mid-run.
 #
 # THE ARITHMETIC, worst case, one Control Point write:
 #   NimBLE host internals (HCI event dispatch, L2CAP, ATT/GATT,
@@ -227,6 +193,11 @@ CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=128
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=8192
 
 # --- Persistence: LittleFS over the `storage` partition ---------------------
+#
+# ITS ONLY USER, the `net` tier's store (`net/store.rs`, `net/session.rs`), WAS
+# DELETED with Wi-Fi. Nothing mounts the partition today; these keys and the
+# joltwallet/littlefs component stay until that component is removed. The
+# rationale below describes the retired store.
 #
 # THE SIZES ARE STATED HERE BECAUSE THEY ARE RESIDENT MEMORY, not tuning. Every
 # one of these is a buffer littlefs holds for the life of the mount, and the
@@ -312,31 +283,19 @@ CONFIG_LITTLEFS_BLOCK_CYCLES=512
 # thing this tier does on purpose is one 4 KB sector erase (~30 ms).
 # CONFIG_LITTLEFS_WDT_RESET is not set
 
-# --- TLS buffers allocated per record, not reserved per session -------------
-# (bd precor-9_3x-0fj) With the fixed defaults every HTTPS session reserves a
-# 16 KB receive and a 4 KB send buffer up front. On Rev E board 1 (N8, no
-# PSRAM) with Wi-Fi and NimBLE up, free heap was 13 KB and every handshake
-# failed in mbedtls_ssl_setup with -0x7F00 (alloc failed). Dynamic buffers
-# size each record as it arrives and free the handshake's configuration and
-# CA data once it is done. Shared with the QEMU image so its TLS scenarios
-# exercise exactly this.
-CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
-CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
-CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
-
-# --- Over-the-air update with rollback (Pi-parity WP-I1, net/ota.rs) --------
+# --- Over-the-air update with rollback (Pi-parity WP-I1; now BLE OTA) -------
 #
 # THIS IS A BOOTLOADER KEY, which is why an existing board needs one USB flash
 # before its first update (hardware/Esp32Tap/tools/migrate_partitions.py): the
 # rollback decision is made by the second-stage bootloader, and the bootloader
 # is never written over the air.
 #
-# What it buys: an image written by `POST /api/ota` boots ONCE in the
-# PENDING_VERIFY state. `net::ota::confirm_boot` marks it valid only after the
-# safety tasks are running and the HTTPS server is up (the call site in
-# main.rs). An image that resets before that point, for any reason (a panic, a
-# watchdog, a stack overflow, or simply never reaching the network), is marked
-# ABORTED by the bootloader on the next boot and the previous image runs again.
+# What it buys: an image written over BLE OTA (`ble::ota_ble`) boots ONCE in
+# the PENDING_VERIFY state, and `ota_worker` marks it valid
+# (`confirm_boot_now`) only once NimBLE has synced and is advertising. An image
+# that resets before that point, for any reason (a panic, a watchdog, a stack
+# overflow, or a radio that never comes up), is marked ABORTED by the
+# bootloader on the next boot and the previous image runs again.
 # Without this key a bad update is a board that needs a USB cable.
 #
 # The partition table (partitions_esp32tap.csv) carries the otadata partition
@@ -344,55 +303,42 @@ CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
 # burned, which is irreversible and out of scope for this package.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
-# --- TLS heap per handshake and per write (bead rjlb) -----------------------
-# Board 1 has no PSRAM, and heap, not the session table, is what refuses a Stop
-# on a new connection. Three keys, each cutting a transient that a handshake
-# or a write pays; none changes what a session holds at rest.
+# --- No Wi-Fi coexistence, no TLS (the firmware is BLE-only) ----------------
+# CONFIG_ESP_WIFI_ENABLED cannot be turned off here: it has no prompt
+# (`default y if SOC_WIFI_SUPPORTED`, esp_wifi/Kconfig), so Kconfig ignores
+# any defaults line for it. What it drags in through Kconfig is software
+# Wi-Fi/BT coexistence (`default y` when Wi-Fi and BT are both enabled), which
+# links the coex library and makes the BT controller call coex_init /
+# coex_enable / coex_disable around every radio session (bt/controller/esp32c3/
+# bt.c, `#if CONFIG_SW_COEXIST_ENABLE`). With no Wi-Fi there is nothing to
+# arbitrate, and IDF itself recommends turning it off when only Bluetooth is
+# used. NimBLE does not depend on it: no BT/NimBLE Kconfig symbol requires it
+# (only the optional BT_CTRL_COEX_PHY_CODED_TX_RX_TLIM choice, which is moot
+# without it). The Wi-Fi DRIVER is never linked (the build's no-wifi check).
+# CONFIG_ESP_COEX_SW_COEXIST_ENABLE is not set
 #
-# OUT 4096 -> 2048. Under DYNAMIC_BUFFER every mbedtls_ssl_write and every
-# server handshake flight allocates a whole OUT buffer (content + 341 B), so
-# this is 2,048 B off each: the "alloc(4437 bytes) failed" board 1 and QEMU hit
-# becomes 2,389. Nothing this device sends needs a larger record: its own
-# Certificate message is one 510 B cert, the coach's ClientHello is a few
-# hundred bytes, and esp_mbedtls_write splits a large body into OUT-sized
-# records itself (a 50 KB list is 25 records instead of 13, ~29 B overhead
-# each). IN stays 16384: OkHttp/Conscrypt never negotiate a max fragment
-# length, and Google's records to the coach are full-size.
-CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=2048
+# TLS left with the retired HTTPS server and coach client. No crypto the
+# firmware uses depends on it:
+#  * BLE OTA's own crypto (K_ota derivation, the begin HMAC, the whole-image
+#    digest) is pure Rust in ble_core::treddy (`Sha256`, `HmacSha256`), not
+#    mbedTLS.
+#  * mbedTLS SHA-256 is still linked, for ESP-IDF itself: `esp_ota_end`
+#    (called by ble::ota_ble) verifies the image via `esp_image_verify`, which
+#    hashes it through bootloader_sha256 -> mbedtls_sha256, on the SHA engine
+#    (CONFIG_MBEDTLS_HARDWARE_SHA, IDF default, unchanged).
+#    `esp_image_get_metadata` does not hash the image (ESP-IDF 5.5.4 passes
+#    null SHA handles there).
+#  * NimBLE's SMP crypto is TinyCrypt (CONFIG_BT_SMP_CRYPTO_STACK_TINYCRYPT;
+#    CONFIG_BT_NIMBLE_CRYPTO_STACK_MBEDTLS is not set).
+# `tools/check_sdkconfig.py --ble-only` keeps TLS and Wi-Fi coexistence off in
+# the generated sdkconfig of every image.
+CONFIG_MBEDTLS_TLS_DISABLED=y
+# Choosing TLS_DISABLED is not enough on its own: the Wi-Fi Enterprise
+# (WPA2-EAP) TLS client, CONFIG_ESP_WIFI_MBEDTLS_TLS_CLIENT, `select`s
+# MBEDTLS_TLS_ENABLED back on (esp_wifi/Kconfig) and depends on this. There is
+# no Wi-Fi driver in the image, so Enterprise support has nothing to serve.
+# CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT is not set
 #
-# SOFTWARE AES (bd dn53). With hardware AES every record is encrypted by the
-# S3's AES DMA engine, and the OUT buffer above comes from INTERNAL|8BIT heap,
-# which includes RTC fast RAM (heap/port/esp32s3/memory_layout.c: lowest
-# priority, no MALLOC_CAP_DMA). Short of DRAM the buffer lands there and
-# esp-aes copies each record through a same-size bounce that must be ONE
-# DMA-capable block (esp_aes_process_dma_ext_ram, "Failed to allocate
-# memory"); without it the send fails and the session (an app's /ws, a Stop's
-# answer) is doomed. QEMU sockbudget A3 held at ~14 KB "free": dma_free ~6.2
-# KB, dma_largest 1.1-3.2 KB, both apps' /ws lost in 9 of 12 runs. Software
-# AES has no DMA and no bounce; the AES tables are ROM tables in flash
-# (MBEDTLS_AES_ROM_TABLES), so no RAM, and IDF notes the engine is no faster
-# than software at 240 MHz. Our records are a few KB/s.
-# CONFIG_MBEDTLS_HARDWARE_AES is not set
-#
-# Keep only a digest of the peer certificate once the handshake has verified
-# it (IDF: "about 4kB of heap"). Only the coach's client session has a peer
-# chain, and nothing reads it after the handshake: esp-tls checks
-# mbedtls_ssl_get_verify_result, and the firmware never calls get_peer_cert.
-# One cost (codex review): when the coach's handshake is REJECTED, esp-tls
-# skips its verify-flags log line, which it gates on the peer cert. The
-# rejection itself is unchanged.
-# CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE is not set
-#
-# Fixed-point ECP tables in FLASH. Off, every multiplication by the P-256
-# generator (the ECDHE key share and the ECDSA signature, both in every server
-# handshake) builds a ~2 KB comb table on the heap and frees it; on, the table
-# is a const in flash and those two steps run 3-4x faster, so a Stop on a new
-# connection is admitted sooner too. Costs flash (IDF: up to 29 KB with every
-# curve).
-CONFIG_MBEDTLS_ECP_FIXED_POINT_OPTIM=y
-#
-# Gemini coach runs on the companion app, not on the ESP32. This device only
-# serves LAN HTTPS (self-signed server cert) and makes zero outbound TLS
-# connections, so the ~65 KB Mozilla root CA certificate bundle is unused.
+# The ~65 KB Mozilla root CA bundle has no user (no outbound TLS).
 # CONFIG_MBEDTLS_CERTIFICATE_BUNDLE is not set
 

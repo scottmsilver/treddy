@@ -277,7 +277,7 @@ internal object RunBackgroundCache {
  * [AdvicePrior] still yields a legible-by-construction result via APCA.
  */
 @Composable
-private fun rememberRunReadability(bgRes: Int): RunReadability {
+internal fun rememberRunReadability(bgRes: Int): RunReadability {
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val density = LocalDensity.current
@@ -301,7 +301,6 @@ fun RunningScreen(
     val pgm by viewModel.derivedProgram.collectAsState()
     val status by viewModel.status.collectAsState()
     val encouragement by viewModel.encouragement.collectAsState()
-    val overrideBanner by viewModel.scheduleOverrideBanner.collectAsState()
     val context = LocalContext.current
 
     // Auto-clear encouragement after 4 seconds
@@ -591,17 +590,6 @@ fun RunningScreen(
                     }
                 }
             }
-            AnimatedScheduleHoldChip(
-                visible = overrideBanner != null,
-                holdSummary = overrideBanner?.holdSummary.orEmpty(),
-                onKeepStages = {
-                    viewModel.keepUpcomingStages()
-                    haptic(context, 20)
-                },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 8.dp),
-            )
         }
 
         // ROW 3: Bottom bar (wraps content, no internal padding) — mic at the row's right

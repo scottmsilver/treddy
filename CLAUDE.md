@@ -209,8 +209,8 @@ A Rust daemon (`rust/hrm/`) that acts as a BLE GATT client, scanning for and con
 The running screen draws a full-bleed background photo; all text/widgets over it are made legible by an adaptive system rather than hand-tuned opacities. Design: [`docs/superpowers/specs/2026-06-03-adaptive-text-readability-design.md`](docs/superpowers/specs/2026-06-03-adaptive-text-readability-design.md).
 
 - **Pure engine** — APCA Lc contrast + a minimized "beauty cost" pick one coherent screen `Theme` (photo-derived tint + ivory/charcoal text + blur) plus per-region scrim. The single implementation is `kotlin/.../ui/theme/readability/` (Kotlin), asserting against the canonical spec vectors in `docs/bg-lab/golden.json` (**load-bearing**: `GoldenSyncTest` hard-codes that path and fails the Kotlin build if it drifts — do not move or delete it). APCA is the on-device guarantee. (A TS twin in `web/src/bglab/` and its `/bg-lab` tuning bench were retired with the web UI.)
-- **Compose bridge** (`kotlin/.../ui/theme/GlassTheme.kt`) — `LegibleGlassPanel` darkens each panel just enough for its accents to clear APCA over the real pixels behind it (`PhotoSampler`); `LegibleText` solves text color (photo-aware: passthrough off-photo, e.g. the Lobby); buttons solve their brand-color opacity *as a scrim* with the same math (`OpacityGroup` keeps a row uniform); the hero timer solves its own polarity (`solveFreeText`) and sits below a display cutout.
-- **Structural guard** — `OverlayLegibilityGuardTest` scans `screens/running/` and **fails the build** on raw `Text(`/`BasicText(`/`ClickableText(`/`drawText(` not routed through the system (or marked `// legible-exempt: why`), so on-photo text can't be added without the guarantee.
+- **Compose bridge** (`kotlin/.../ui/theme/GlassTheme.kt`) — `LegibleGlassPanel` darkens each panel just enough for its accents to clear APCA over the real pixels behind it (`PhotoSampler`); `LegibleText` solves text color (photo-aware: passthrough off-photo); `LegibleFreeText` does the same for panel-less text on the photo (the lobby greeting), solving polarity plus a feathered shade via `solveFreeText`; `PhotoBackdrop` (screens/running) gives the lobby the run screen's cached photo and sampler, so both screens sit on the same photo; buttons solve their brand-color opacity *as a scrim* with the same math (`OpacityGroup` keeps a row uniform); the hero timer solves its own polarity (`solveFreeText`) and sits below a display cutout.
+- **Structural guard** — `OverlayLegibilityGuardTest` scans `screens/running/` and `screens/lobby/` and **fails the build** on raw `Text(`/`BasicText(`/`ClickableText(`/`drawText(` not routed through the system (or marked `// legible-exempt: why`), so on-photo text can't be added without the guarantee.
 - **Server advisor** — `POST /api/background/advise` returns a cached Gemini "prior" (palette hue / polarity / mood) that only *nudges* the engine; it is **non-authoritative** (APCA still decides).
 
 ### AI Coach — Gemini Integration
@@ -259,9 +259,13 @@ Workouts" section in the Kotlin/Android UI.
 The app is multi-user. Each profile owns its runs, saved workouts, program history, coach
 messages, and an optional avatar image (stored as a BLOB). A **guest mode** lets someone
 run without creating a profile; guest data can be converted into a real profile afterwards.
-Profile switching is blocked mid-session. The Android app opens on a profile picker, so the
+Profile switching is blocked mid-session. The Android app opens on a profile picker on every launch (even when the server
+remembers the last profile), so the
 `/api/profiles*` and `/api/profile/*` endpoints are required for the app to get past its
 first screen.
+A paused or finished run screen left untouched for 5 minutes returns the app to the picker
+(`ui/navigation/IdleReturn.kt`; never while the belt moves). It ends nothing: tapping the
+active profile carries on with the paused workout, and anyone else is asked before it ends.
 
 ### Auto Proxy/Emulate Mode
 
@@ -320,6 +324,14 @@ Other unit-tested modules not named above: `test_db.py` (SQLite persistence),
 `test_background_advice.py`, `test_extract_intent.py`. The voice suite
 (`test_voice_commands.py` + `voice_test_cases.py` + `generate_voice_audio.py`) needs a live
 Gemini API key and is nondeterministic — exclude it with `-m "not hardware and not voice"`.
+
+**On-tablet link stress test (debug builds only).** Debug Console → TORTURE, or
+`adb shell am start --activity-single-top -n com.precor.treadmill/.MainActivity -a com.precor.treadmill.TORTURE --es suite quick`
+(`quick` never moves the belt; `belt`, `soak` [`--ei soak_min N`] and `walkaway` move an EMPTY belt at
+≤2.0 mph and wait for an on-screen "Belt is clear" tap). It drives the app's real link code against the
+board on direct BLE and the bridge, then restores the owner's link mode. Reports:
+`adb shell run-as com.precor.treadmill ls files/torture`. Design:
+`docs/superpowers/specs/2026-12-19-tablet-torture-test-design.md`.
 
 Note: `make test` automatically stops the `treadmill-io` service before running (to free the socket) and restarts it after, even if tests fail.
 

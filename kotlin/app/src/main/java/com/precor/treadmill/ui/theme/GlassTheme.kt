@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.currentCompositeKeyHash
 import androidx.compose.runtime.remember
@@ -44,6 +45,12 @@ import androidx.compose.ui.geometry.Size
 import com.precor.treadmill.ui.theme.readability.legibleTreatment
 import com.precor.treadmill.ui.theme.readability.surfaceScrimAlpha
 import com.precor.treadmill.ui.theme.readability.GLASS_SURFACE_LC
+import com.precor.treadmill.ui.theme.readability.solveFreeText
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalDensity
 
 /**
  * Glass panel parameters derived from background image brightness.
@@ -216,6 +223,34 @@ class PhotoSampler internal constructor(
 }
 
 /**
+ * The raw photo color behind the element [Modifier] is attached to (null until measured), and
+ * that modifier. Re-measures when the photo changes, not only when the element moves:
+ * `onGloballyPositioned` alone never re-fires for an element that stays put while the
+ * background is swapped under it (the lobby, sitting beneath the Settings sheet).
+ */
+@Composable
+private fun rememberPhotoBg(sampler: PhotoSampler?): Pair<Color?, Modifier> {
+    val slotKey = currentCompositeKeyHash
+    var rawBg by remember(sampler, slotKey) { mutableStateOf(sampler?.cachedSlotBg(slotKey)) }
+    val lastCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    LaunchedEffect(sampler) {
+        val s = sampler ?: return@LaunchedEffect
+        lastCoords[0]?.let { s.bgAt(it) }?.let { sampled ->
+            s.cacheSlotBg(slotKey, sampled)
+            rawBg = sampled
+        }
+    }
+    val measure = Modifier.onGloballyPositioned { c ->
+        lastCoords[0] = c
+        sampler?.bgAt(c)?.let { sampled ->
+            sampler.cacheSlotBg(slotKey, sampled)
+            if (sampled != rawBg) rawBg = sampled
+        }
+    }
+    return rawBg to measure
+}
+
+/**
  * A glass panel that darkens itself UNIFORMLY (one scrim value, consistent across its whole
  * area) just enough to make its [accents] clear [targetLc] APCA over the actual photo behind
  * it — measured at the panel's real bounds via [LocalPhotoSampler]. Provides the resulting
@@ -242,8 +277,7 @@ fun LegibleGlassPanel(
 ) {
     val sampler = LocalPhotoSampler.current
     val base = LocalGlassParams.current
-    val slotKey = currentCompositeKeyHash
-    var rawBg by remember(sampler, slotKey) { mutableStateOf(sampler?.cachedSlotBg(slotKey)) }
+    val (rawBg, measure) = rememberPhotoBg(sampler)
     val ownAlpha: Float = remember(rawBg, accents, scrimColor, targetLc, surfaceLc, maxOpacity, base.panelOpacity) {
         val b = rawBg ?: return@remember base.panelOpacity.coerceAtMost(maxOpacity) // pre-measure fallback
         val scrimRgb = scrimColor.toReadRgb()
@@ -267,12 +301,7 @@ fun LegibleGlassPanel(
         composite((rawBg ?: base.panelBg).toReadRgb(), scrimColor.toReadRgb(), alpha.toDouble()).toComposeColor()
     }
     var m = modifier
-        .onGloballyPositioned { c ->
-            sampler?.bgAt(c)?.let { sampled ->
-                sampler.cacheSlotBg(slotKey, sampled)
-                if (sampled != rawBg) rawBg = sampled
-            }
-        }
+        .then(measure)
         .background(scrimColor.copy(alpha = alpha), shape)
         .border(1.dp, Color.White.copy(alpha = base.borderOpacity), shape)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && base.blur.value > 0f) m = m.blur(base.blur)
@@ -320,20 +349,82 @@ fun LegibleText(
     modifier: Modifier = Modifier,
     targetLc: Double = 60.0,
     style: TextStyle = LocalTextStyle.current,
+    maxLines: Int = Int.MAX_VALUE,
 ) {
-    // Off the photo (no PhotoSampler in scope — e.g. the lobby's solid background) the given
+    // Off the photo (no PhotoSampler in scope — e.g. the profile picker's solid background) the given
     // color is a deliberate hierarchy choice (faint labels, exact alpha) and is left untouched.
     // Over the photo we solve it: background darkening is applied UNIFORMLY by the enclosing
     // LegibleGlassPanel (consistent in x/y), which provides the effective background here; we
     // only fall back to a per-element color nudge if that uniform panel still leaves the color
     // short — no per-element scrim, which the eye would read as patchy.
     if (LocalPhotoSampler.current == null) {
-        Text(text = text, modifier = modifier, style = style.copy(color = color))
+        Text(text = text, modifier = modifier, style = style.copy(color = color), maxLines = maxLines, overflow = TextOverflow.Ellipsis)
         return
     }
     val bg = LocalOverlayBackground.current
     val legibleColor = remember(color, bg, targetLc) { color.legibleOn(bg, targetLc) }
-    Text(text = text, modifier = modifier, style = style.copy(color = legibleColor))
+    Text(text = text, modifier = modifier, style = style.copy(color = legibleColor), maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+}
+
+private val FREE_TEXT_FEATHER = 14.dp
+
+/**
+ * Free-floating text drawn straight on the photo, with no panel behind it (a greeting, a
+ * heading). The hero timer's treatment, generalized: it measures the photo behind its own
+ * bounds and lets [solveFreeText] pick its polarity (charcoal over a bright sky, ivory
+ * otherwise) plus a soft scrim only when a mid-tone forces one. Off the photo it draws
+ * [fallbackColor] unchanged, like [LegibleText].
+ */
+@Composable
+fun LegibleFreeText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    targetLc: Double = 75.0,
+    fallbackColor: Color = Color(0xFFE8E4DF),
+    maxLines: Int = Int.MAX_VALUE,
+) {
+    val sampler = LocalPhotoSampler.current
+    if (sampler == null) {
+        Text(text = text, modifier = modifier, style = style.copy(color = fallbackColor), maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        return
+    }
+    val tint = LocalOverlayScrimTint.current
+    val (rawBg, measure) = rememberPhotoBg(sampler)
+    val solved = remember(rawBg, tint, targetLc) {
+        rawBg?.let { solveFreeText(it.toReadRgb(), tint.toReadRgb(), targetLc) }
+    }
+    val color = solved?.first?.toComposeColor() ?: fallbackColor
+    val scrimAlpha = solved?.second?.toFloat() ?: 0f
+    val featherPx = with(LocalDensity.current) { FREE_TEXT_FEATHER.toPx() }
+    val shadePaint = remember(scrimAlpha, tint, featherPx) {
+        if (scrimAlpha <= 0f) null else android.graphics.Paint().apply {
+            isAntiAlias = true
+            this.color = tint.copy(alpha = scrimAlpha).toArgb()
+            maskFilter = android.graphics.BlurMaskFilter(featherPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        }
+    }
+    Text(
+        text = text,
+        modifier = modifier
+            .then(measure)
+            .drawBehind {
+                // A feathered shade, not a box: the scrim is blurred past the text's edges so it
+                // reads as the photo darkening behind the words (the timer's soft-tint lever).
+                if (shadePaint != null) {
+                    val feather = FREE_TEXT_FEATHER.toPx()
+                    drawIntoCanvas { canvas ->
+                        canvas.nativeCanvas.drawRoundRect(
+                            -feather / 2, 0f, size.width + feather / 2, size.height,
+                            size.height / 2, size.height / 2, shadePaint,
+                        )
+                    }
+                }
+            },
+        style = style.copy(color = color),
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 /** The engine's photo-derived scrim tint as an opaque Compose color (alpha applied by the panel). */

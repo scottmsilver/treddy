@@ -17,8 +17,8 @@ use safety_core::FixedStr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
-// The pure ring (no FFI, host-testable): `GET /api/log` reads what every line
-// below also leaves behind.
+// The pure ring (no FFI, host-testable): the Treddy LogJson read returns what
+// every line below also leaves behind.
 #[path = "logring.rs"]
 mod ring;
 pub use ring::Cursor as LogCursor;
@@ -130,7 +130,7 @@ pub fn record_flight(ev: FlightEvent) {
 
 /// Snapshot `[start, end)` sequence range for the newest `max_items` flight
 /// events and the cumulative non-blocking drop counter.
-#[cfg_attr(not(feature = "net"), allow(dead_code))]
+#[cfg_attr(not(feature = "ble"), allow(dead_code))] // read by ble::treddy
 pub fn flight_range(max_items: usize) -> (u64, u64, u32) {
     seed_once();
     let f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
@@ -139,7 +139,7 @@ pub fn flight_range(max_items: usize) -> (u64, u64, u32) {
 }
 
 /// Render one binary flight-ring entry at absolute sequence `seq` into `out`.
-#[cfg_attr(not(feature = "net"), allow(dead_code))]
+#[cfg_attr(not(feature = "ble"), allow(dead_code))] // read by ble::treddy
 pub fn flight_item(seq: u64, out: &mut [u8; 48]) -> Option<usize> {
     let f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
     f.render_at(seq, out)
@@ -159,7 +159,7 @@ fn record(line: &str) {
 /// Begin reading the last `lines` lines of the ring, and how many lines were
 /// dropped on a busy lock since boot. Seeds the ring if nothing was ever
 /// logged.
-#[cfg_attr(not(feature = "net"), allow(dead_code))]
+#[cfg_attr(not(feature = "ble"), allow(dead_code))] // read by ble::treddy
 pub fn read_begin(lines: usize) -> (LogCursor, u32) {
     seed_once();
     let r = RING.lock().unwrap_or_else(|e| e.into_inner());
@@ -169,7 +169,7 @@ pub fn read_begin(lines: usize) -> (LogCursor, u32) {
 /// Render the next piece of a read begun with [`read_begin`] into `out`
 /// (JSON-string-array body, see `logring`). The lock is held for one chunk
 /// only, so a slow client cannot stall a logger.
-#[cfg_attr(not(feature = "net"), allow(dead_code))]
+#[cfg_attr(not(feature = "ble"), allow(dead_code))] // read by ble::treddy
 pub fn read_chunk(c: &mut LogCursor, out: &mut [u8]) -> usize {
     let r = RING.lock().unwrap_or_else(|e| e.into_inner());
     r.render_json(c, out)
@@ -183,7 +183,7 @@ pub const LEVEL_WARN: u32 = esp_idf_sys::esp_log_level_t_ESP_LOG_WARN;
 pub const LEVEL_INFO: u32 = esp_idf_sys::esp_log_level_t_ESP_LOG_INFO;
 
 /// Lines that are useful on UART0 (e.g., QEMU liveness checks) but would flood
-/// the 2.5 KB `/api/log` ring buffer every few minutes and evict real events.
+/// the 2.5 KB log ring buffer every few minutes and evict real events.
 fn skip_ring(line: &str) -> bool {
     line.starts_with("heartbeat uptime=") || line == "ble: scanning for a heart-rate strap"
 }

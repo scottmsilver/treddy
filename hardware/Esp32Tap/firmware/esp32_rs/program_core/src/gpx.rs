@@ -1,8 +1,9 @@
 //! GPX route -> incline interval program (Pi-parity plan v2, WP-H).
 //!
-//! The port of `server.py::_parse_gpx_to_intervals`, made safe to run on the
-//! one httpd worker against UNTRUSTED input. `esp32tap/src/net/gpx.rs` is its
-//! HTTP half; everything that decides anything lives here so it is host-tested.
+//! The port of `server.py::_parse_gpx_to_intervals`, made safe to run against
+//! UNTRUSTED input. Its HTTP half (`esp32tap/src/net/gpx.rs`) was deleted with
+//! the network tier; everything that decides anything lives here so it is
+//! host-tested.
 //!
 //! WHAT IS DIFFERENT FROM THE PI, AND WHY
 //!

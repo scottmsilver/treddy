@@ -60,13 +60,14 @@ const NOTIFY_MAX: usize = 32;
 /// How long one scan runs before it is considered finished, in ms.
 const SCAN_MS: i32 = 8_000;
 
-/// Wi-Fi/BLE coexistence scan duty cycle, in 0.625 ms BLE slots (bd wxcs).
+/// Scan duty cycle, in 0.625 ms BLE slots (bd wxcs). Written for Wi-Fi/BLE
+/// coexistence; the firmware no longer has Wi-Fi, and the duty cycle is kept
+/// because it still hears every strap and leaves the radio free for the FTMS
+/// and Treddy links.
 /// NimBLE's `itvl=0, window=0` default expands to `BLE_GAP_SCAN_FAST_INTERVAL_MIN`
 /// (30 ms) / `BLE_GAP_SCAN_FAST_WINDOW` (30 ms) — 100% continuous scanning for
-/// the full 8 s window, starving Wi-Fi on the shared 2.4 GHz radio whenever a
-/// periodic HRM scan overlaps a TLS handshake or mDNS burst. 120 ms interval /
-/// 30 ms window (25% duty, ~66 windows per 8 s scan) still hears every HR strap
-/// while leaving 75% of radio airtime to Wi-Fi.
+/// the full 8 s window. 120 ms interval / 30 ms window (25% duty, ~66 windows
+/// per 8 s scan) still hears every HR strap.
 const SCAN_ITVL_SLOTS: u16 = 192; // 120 ms (192 * 0.625 ms)
 const SCAN_WINDOW_SLOTS: u16 = 48; // 30 ms (48 * 0.625 ms)
 
@@ -192,7 +193,7 @@ unsafe extern "C" fn disc_event(
             SCANNING.store(false, Ordering::Release);
             hr::set_scanning(false);
             // Nothing chosen and nothing saved: the app decides. The results
-            // are already published for `GET /api/hrm`.
+            // are already published to `hr` for the app.
             maybe_auto_connect();
         }
         sys::BLE_GAP_EVENT_CONNECT => {
@@ -620,7 +621,7 @@ pub fn tick() {
     //
     // Consequence, stated because it is a behaviour and not an accident: once
     // a strap is remembered this device stops looking for others. That is the
-    // Pi daemon's behaviour too, and `POST /api/hrm/scan` is how the user asks
+    // Pi daemon's behaviour too, and a Treddy HRM scan command is how the user asks
     // for a fresh list.
     if conn().is_none()
         && !SCANNING.load(Ordering::Relaxed)

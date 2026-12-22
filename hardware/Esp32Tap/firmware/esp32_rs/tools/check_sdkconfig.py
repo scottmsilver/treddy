@@ -59,6 +59,29 @@ WANTED = (
     "APPTRACE_UART_SELECTORS",
 )
 
+# The network stack this firmware no longer has (it is BLE-only). Checked with
+# --ble-only, on every image that carries the radio (hw, hwproxy, qemu-test),
+# against the GENERATED sdkconfig: a defaults line Kconfig ignores is exactly
+# how Wi-Fi coexistence stayed on while sdkconfig.defaults.hw asked for Wi-Fi
+# off. `CONFIG_ESP_WIFI_ENABLED` is deliberately NOT here: it has no prompt
+# (`default y if SOC_WIFI_SUPPORTED`, esp_wifi/Kconfig), so no sdkconfig can
+# turn it off on an S3. That the Wi-Fi DRIVER is absent is asserted on the
+# linked image instead (tools/build.sh, "no-wifi").
+BLE_ONLY_FORBIDDEN = (
+    # Software Wi-Fi/BT coexistence: links the coex library and makes the BT
+    # controller call coex_init/coex_enable. Only meaningful with Wi-Fi.
+    "CONFIG_ESP_COEX_SW_COEXIST_ENABLE",
+    # TLS (the retired HTTPS server and coach client) and its session tuning.
+    "CONFIG_MBEDTLS_TLS_ENABLED",
+    "CONFIG_MBEDTLS_TLS_SERVER",
+    "CONFIG_MBEDTLS_TLS_CLIENT",
+    "CONFIG_MBEDTLS_DYNAMIC_BUFFER",
+    # The retired HTTPS server, its /ws, and the QEMU Ethernet NIC.
+    "CONFIG_ESP_HTTPS_SERVER_ENABLE",
+    "CONFIG_HTTPD_WS_SUPPORT",
+    "CONFIG_ETH_USE_OPENETH",
+)
+
 # Keys the QEMU-TEST image is allowed to differ on, and only it.
 QEMU_RELAXED_REQUIRED = ("CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT",)
 QEMU_RELAXED_FORBIDDEN = ("CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT",)
@@ -109,7 +132,7 @@ def parse_sdkconfig(path: Path) -> dict[str, str]:
     return values
 
 
-def check(path: Path, rules: dict, *, allow_qemu: bool) -> list[str]:
+def check(path: Path, rules: dict, *, allow_qemu: bool, ble_only: bool = False) -> list[str]:
     values = parse_sdkconfig(path)
     problems: list[str] = []
 
@@ -175,6 +198,10 @@ def check(path: Path, rules: dict, *, allow_qemu: bool) -> list[str]:
     # script replaces).
     if values.get("CONFIG_FREERTOS_HZ") != "1000":
         problems.append(f"require CONFIG_FREERTOS_HZ=1000 (got {values.get('CONFIG_FREERTOS_HZ')!r})")
+    if ble_only:
+        for key in BLE_ONLY_FORBIDDEN:
+            if values.get(key) == "y":
+                problems.append(f"{key}=y is forbidden in a BLE-only image")
     return problems
 
 
@@ -183,16 +210,23 @@ def main(argv=None) -> int:
     ap.add_argument("sdkconfig", type=Path)
     ap.add_argument("--label", default="")
     ap.add_argument("--allow-qemu", action="store_true")
+    ap.add_argument(
+        "--ble-only",
+        action="store_true",
+        help="also forbid the retired network stack (Wi-Fi coexistence, TLS, httpd)",
+    )
     args = ap.parse_args(argv)
 
     label = args.label or str(args.sdkconfig)
-    problems = check(args.sdkconfig, load_rules(), allow_qemu=args.allow_qemu)
+    problems = check(args.sdkconfig, load_rules(), allow_qemu=args.allow_qemu, ble_only=args.ble_only)
     if problems:
         print(f"check_sdkconfig: FAIL ({label})")
         for p in problems:
             print(f"  - unsafe sdkconfig: {p}")
         return 1
     kind = "qemu-test" if args.allow_qemu else "production"
+    if args.ble_only:
+        kind += ", BLE-only"
     print(f"check_sdkconfig: OK ({label}, {kind} rules)")
     if not args.allow_qemu:
         print(

@@ -52,7 +52,7 @@ def toolchain() -> Toolchain:
         esptool_version="esptool.py v4.9.0",
         component_lock_sha256="4" * 64,
         profile="release",
-        features=("qemu-test", "ble", "net"),
+        features=("qemu-test", "ble"),
     )
 
 

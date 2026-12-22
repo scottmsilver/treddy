@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -16,7 +15,7 @@ REPO_ROOT = ESP32_DIR.parents[3]
 sys.path.insert(0, str(HERE.parent))
 
 from artifact_provenance import shared_bundle  # noqa: E402
-from qemu_session import QemuSession, _verify_current  # noqa: E402
+from qemu_session import QemuSession, _verify_current, require_qemu_image  # noqa: E402
 
 DEFAULT_BUILD = "build"
 TEST_BUILD = "build_qemu_test"
@@ -53,14 +52,8 @@ def test_build_bin(_verified_bundles) -> Path:
 def _require_docker(_verified_bundles):
     if shutil.which("docker") is None:
         pytest.skip("docker not available")
-    rc = subprocess.run(
-        ["docker", "image", "inspect", "espressif/idf:release-v5.5"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    ).returncode
-    if rc != 0:
-        pytest.skip("pinned espressif/idf:release-v5.5 image not present")
+    # A missing QEMU image FAILS the session, naming tools/build_image.sh.
+    require_qemu_image()
 
 
 # Detect test outcome so the session fixture can dump diagnostics.

@@ -23,8 +23,8 @@
  * NO SIDE EFFECTS. Every mutating method returns a [`Plan`] — the motion the
  * caller must command — instead of invoking a callback. That is what keeps the
  * hard requirement enforceable: the executor has no way to reach the belt
- * except by feeding a `Plan` through the SAME `SafetyController` path an HTTP
- * request uses, and this crate cannot touch hardware even by mistake because
+ * except by feeding a `Plan` through the SAME `SafetyController` path every
+ * app command uses, and this crate cannot touch hardware even by mistake because
  * it cannot name it.
  *
  * ## Deliberate divergences from `ProgramState`, all stated
@@ -41,7 +41,7 @@
  *    (`state::ProgramState::encouragement`), but the cheer ROTATES rather than
  *    being `random.choice` (the tick has no random source), and the pending
  *    message is cleared by the next tick rather than drained after a
- *    broadcast (the push and the HTTP replies run on other tasks).
+ *    broadcast (the state readers run on other tasks).
  * 3. **`split_for_manual` and `add_intervals` are bounded.** A full manual
  *    program merges its two oldest completed segments instead of growing,
  *    the new segment is anchored where the old one stopped (the Pi ends it
@@ -88,8 +88,8 @@ pub use state::{Encouragement, LeaseKind, Plan, ProgramState};
 /// The largest request body a program submission may occupy, in bytes.
 ///
 /// This is not a wish: it is the size of ONE `reqbudget` slot, and the
-/// firmware asserts the equality at compile time
-/// (`net/program.rs`). [`model::max_program_json_bytes`] proves that the
+/// firmware asserted the equality at compile time
+/// (`net/program.rs`, since deleted). [`model::max_program_json_bytes`] proves that the
 /// worst-case program — every interval present, every name at maximum length,
 /// every number at its widest — serialises inside it, so the bound and the
 /// storage limits cannot drift apart silently.

@@ -3,6 +3,7 @@ package com.precor.treadmill
 import android.Manifest
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import androidx.compose.foundation.layout.fillMaxSize
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -64,6 +65,11 @@ class MainActivity : ComponentActivity() {
         const val ACTION_VOICE_TOGGLE = "com.precor.treadmill.VOICE_TOGGLE"
         const val ACTION_SET_GEMINI_KEY = "com.precor.treadmill.SET_GEMINI_KEY"
         const val ACTION_VOICE_AUDIO_FILTER = "com.precor.treadmill.VOICE_AUDIO_FILTER"
+        /** Debug builds: `--es suite quick|belt|soak|walkaway [--ei soak_min N] [--ef mph X]`. */
+        const val ACTION_TORTURE = "com.precor.treadmill.TORTURE"
+
+        /** Started copies of this screen (main thread). A new copy starts before the old one stops. */
+        private var startedCopies = 0
         private const val LOCAL_TTS_ECHO_TAIL_MS = 650L
         /** Speaker echo-tail delay on Gemini SPEAKING -> LISTENING before re-arming fast local commands. */
         private const val LIVE_SPEAKING_ECHO_TAIL_MS = 400L
@@ -73,6 +79,9 @@ class MainActivity : ComponentActivity() {
     private val voiceViewModel: VoiceViewModel by viewModel()
     private val serverPreferences: ServerPreferences by inject()
     private val stopFence: StopFence by inject()
+    private val tortureRunner: com.precor.treadmill.torture.TortureRunner by inject()
+    private val debuggable: Boolean
+        get() = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     private val blePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
@@ -103,6 +112,9 @@ class MainActivity : ComponentActivity() {
     private var lastObservedPostWake = false
     private var localTtsRearmJob: Job? = null
     private var wakeWordForeground = false
+    // "Hey Treddy" answers only once someone has picked a profile (Home and Run), never on
+    // "Who's walking?" or setup; set from AppNavigation as the screen changes.
+    private var wakeWordScreenAllowed = false
     private var wakeWordListening = false
     private var wakeWordHandoffInProgress = false
     @Volatile
@@ -142,7 +154,18 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             PrecorTreadmillTheme {
-                AppNavigation(onVoiceInputDisabled = ::disableVoiceInputImmediately)
+                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
+                    AppNavigation(
+                        onVoiceInputDisabled = ::disableVoiceInputImmediately,
+                        onWakeWordScreenAllowed = ::setWakeWordScreenAllowed,
+                    )
+                    if (debuggable) {
+                        com.precor.treadmill.ui.screens.debug.TortureStrip(
+                            runner = tortureRunner,
+                            modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopCenter),
+                        )
+                    }
+                }
             }
         }
 
@@ -151,7 +174,10 @@ class MainActivity : ComponentActivity() {
         observeActiveWorkoutBleService()
         requestBlePermissionsIfNeeded()
 
-        handleVoiceTestIntent(intent)
+        // A recreated screen gets its old intent again: a torture run must not start twice.
+        if (savedInstanceState == null || intent.action != ACTION_TORTURE) handleVoiceTestIntent(intent)
+        // A torture run that died with the app left the link mode changed: put the owner's back.
+        tortureRunner.recoverInterruptedRun { Log.i(TAG, "Restored transport mode $it after an interrupted torture run") }
     }
 
     private fun requestBlePermissionsIfNeeded() {
@@ -387,6 +413,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun setWakeWordScreenAllowed(allowed: Boolean) {
+        if (wakeWordScreenAllowed == allowed) return
+        wakeWordScreenAllowed = allowed
+        // Start the detector's flush and quiet-baseline over, so a "Hey Treddy" heard where wake
+        // is off can't carry its streak onto the next screen and fire there.
+        wakeWordDetector?.reset()
+        wakeWordActivationPolicy.onListeningStopped()
+        if (wakeWordListening) wakeWordActivationPolicy.onListeningStarted(SystemClock.elapsedRealtime())
+        // A wake heard on Home that is still listening for its command ends when Home is left.
+        if (!allowed) {
+            stopPostWakePrewarmFeed()
+            if (voiceViewModel.exitPostWakeListening()) system1Pipeline?.reset()
+        }
+    }
+
     private fun disableVoiceInputImmediately() {
         voiceInputEnabled = false
         pendingVoiceToggleIntent = false
@@ -470,6 +511,22 @@ class MainActivity : ComponentActivity() {
 
     private fun handleVoiceTestIntent(intent: Intent) {
         when (intent.action) {
+            ACTION_TORTURE -> {
+                if (!debuggable) {
+                    Log.w(TAG, "Ignoring TORTURE on non-debuggable build")
+                    return
+                }
+                val suite = runCatching {
+                    com.precor.treadmill.torture.Suite.valueOf(intent.getStringExtra("suite").orEmpty().uppercase())
+                }.getOrNull() ?: run {
+                    Log.w(TAG, "TORTURE: unknown suite ${intent.getStringExtra("suite")}")
+                    return
+                }
+                val mph = intent.getFloatExtra("mph", com.precor.treadmill.torture.BeltGuard.DEFAULT_MPH.toFloat()).toDouble()
+                val soakMin = intent.getIntExtra("soak_min", 45)
+                val started = tortureRunner.start(suite, mph, soakMin)
+                Log.i(TAG, "TORTURE $suite mph=$mph soak_min=$soakMin started=$started")
+            }
             ACTION_VOICE_TEST -> {
                 val cmd = intent.getStringExtra("cmd") ?: return
                 Log.d(TAG, "Voice test command: $cmd")
@@ -607,6 +664,7 @@ class MainActivity : ComponentActivity() {
             wakeWordDetectionJob = lifecycleScope.launch {
                 detector.scores.collect { sample ->
                     if (!wakeWordSensitivity.isEnabled) return@collect
+                    if (!wakeWordScreenAllowed) return@collect
                     if (wakeWordStage2InFlight) return@collect
                     if (!wakeWordActivationPolicy.shouldActivate(
                             score = sample.score,
@@ -658,7 +716,7 @@ class MainActivity : ComponentActivity() {
                         }
                         if (
                             !isActive || !wakeWordForeground || !voiceInputEnabled ||
-                            !wakeWordSensitivity.isEnabled ||
+                            !wakeWordSensitivity.isEnabled || !wakeWordScreenAllowed ||
                             localTtsSpeaking ||
                             !wakeWordActivationPolicy.isHandoffCurrent(handoffGeneration) ||
                             voiceViewModel.voiceState.value != VoiceState.IDLE ||
@@ -943,7 +1001,7 @@ class MainActivity : ComponentActivity() {
             system1PrewarmJob?.cancel()
             system1PrewarmJob = lifecycleScope.launch {
                 sys1.prewarmEvents.collect {
-                    if (voiceInputEnabled && wakeWordForeground && voiceViewModel.isPostWakeListening) {
+                    if (voiceInputEnabled && wakeWordForeground && wakeWordScreenAllowed && voiceViewModel.isPostWakeListening) {
                         voiceViewModel.prewarmSystem2()
                     }
                 }
@@ -962,7 +1020,7 @@ class MainActivity : ComponentActivity() {
                     if (result.postWakeWord) {
                         // Drop stale buffered post-wake results if the user already cancelled via orb tap / pause.
                         if (!inPostWakeUi) return@collect
-                        if (!wakeWordSensitivity.isEnabled) {
+                        if (!wakeWordSensitivity.isEnabled || !wakeWordScreenAllowed) {
                             voiceViewModel.exitPostWakeListening()
                             return@collect
                         }
@@ -1287,6 +1345,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        startedCopies++
         treadmillViewModel.onActivityStarted(System.identityHashCode(this))
     }
 
@@ -1298,6 +1357,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // A torture run needs the app in front; leaving ends it, and the belt guard stops the belt.
+        // Another copy of this screen coming to the front is not leaving.
+        startedCopies--
+        if (startedCopies <= 0 && !isChangingConfigurations && tortureRunner.isActive()) tortureRunner.cancel()
         treadmillViewModel.onActivityStopped(System.identityHashCode(this))
         super.onStop()
     }

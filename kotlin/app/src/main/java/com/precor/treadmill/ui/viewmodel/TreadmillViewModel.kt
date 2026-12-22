@@ -25,6 +25,7 @@ import com.precor.treadmill.data.remote.models.*
 import com.precor.treadmill.data.remote.models.Profile
 import com.precor.treadmill.discovery.BleDhcpRecoveryGate
 import com.precor.treadmill.discovery.BleTreadmillDiscovery
+import com.precor.treadmill.discovery.dhcpRecoveryApplies
 import com.precor.treadmill.discovery.selectRecoveredServerUrl
 import com.precor.treadmill.voice.GeminiDefaults
 import okhttp3.MediaType.Companion.toMediaType
@@ -220,10 +221,6 @@ private const val TAG = "TreadmillVM"
 private const val TIMER_BLEND = 0.15       // 15% correction per server update (~1Hz)
 private const val TIMER_SNAP_MS = 2000L    // snap if drift > 2s (unpause, initial state)
 
-data class ScheduleOverrideBanner(
-    val holdSummary: String,
-)
-
 class TreadmillViewModel(
     private val api: TreadmillApi,
     private val webSocket: TreadmillWebSocket,
@@ -339,12 +336,6 @@ class TreadmillViewModel(
     private val _workoutStarted = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val workoutStarted: SharedFlow<Unit> = _workoutStarted.asSharedFlow()
 
-    // --- 2B Screen-override hold banner ("Holding ... · Keep stages") ---
-    private val _scheduleOverrideBanner = MutableStateFlow<ScheduleOverrideBanner?>(null)
-    val scheduleOverrideBanner: StateFlow<ScheduleOverrideBanner?> = _scheduleOverrideBanner.asStateFlow()
-    private var overrideBannerJob: Job? = null
-    private var keepUpcomingStagesJob: Job? = null
-
     // --- Safety stop fence shared across UI Stop, Direct Coach, and Voice ---
     private val stopGeneration: AtomicLong = stopFence.counter
     private val sessionTransitions = SessionTransitionTracker()
@@ -363,6 +354,7 @@ class TreadmillViewModel(
             },
             onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
             onStopTripped = { tripStopAndCancelDebounces() },
+            onOwnerStop = { stopFence.noteOwnerStop() },
             isProgramRunningUnpaused = { val p = _program.value; p.running && !p.paused },
             isProgramPausedAtRest = {
                 val p = _program.value
@@ -383,7 +375,6 @@ class TreadmillViewModel(
             },
             onProgramModified = { projected ->
                 applyProjectedProgramState(projected)
-                clearScheduleOverrideBanner()
             },
             pauseCommandGate = pauseCommandGate,
             flightRecorder = flightRecorder,
@@ -488,90 +479,10 @@ class TreadmillViewModel(
         }
     }
 
-    private fun liveSpeedIncline(): Pair<Double, Double> {
-        val s = _status.value
-        val mph = if (s.emulate) s.emuSpeed / 10.0 else (s.speed ?: 0.0)
-        val inc = if (s.emulate) s.emuIncline else (s.incline ?: 0.0)
-        return mph to inc
-    }
-
-    private val debouncedScreenProgramHold = TrailingDebounce<Long>(600, viewModelScope) { gen ->
-        if (stopFence.isStale(gen)) return@TrailingDebounce
-        val cur = _program.value
-        val curProg = cur.program ?: return@TrailingDebounce
-        if (!cur.running || cur.paused || curProg.manual == true || curProg.intervals.isEmpty()) return@TrailingDebounce
-
-        val (liveMph, liveInc) = liveSpeedIncline()
-        if (liveMph < 0.5) return@TrailingDebounce
-        val targetMph = (liveMph.coerceIn(0.5, 12.0) * 10.0).roundToInt() / 10.0
-        val targetInc = (liveInc.coerceIn(0.0, 15.0) * 2.0).roundToInt() / 2.0
-        val curMsg = currentProjectedProgramMessage() ?: return@TrailingDebounce
-        val split = ActiveRunTimelineState.splitAtNow(curMsg)
-        // Never extend a final stage with < 10s left by clamping up to 10s.
-        if (!split.hadUpcomingStages && split.rawRemainingSec < ActiveRunTimelineState.MIN_FUTURE_INTERVAL_SEC) {
-            return@TrailingDebounce
-        }
-
-        val futureProgram = Program(
-            name = curProg.name.trim().ifEmpty { "Workout" }.take(40),
-            manual = false,
-            intervals = listOf(
-                Interval(
-                    name = ActiveRunTimelineState.holdIntervalName(targetMph, targetInc),
-                    duration = split.remainingProgramSec.toDouble(),
-                    speed = targetMph,
-                    incline = targetInc,
-                ),
-            ),
-        )
-        val revision = timelineState.beginMutation()
-        val prevSnapshot = timelineState.snapshot()
-        val prevProgramState = _program.value
-        val nowMs = SystemClock.elapsedRealtime()
-        val optimistic = timelineState.installSplice(
-            prefix = split.walkedPrefix,
-            futureProgram = futureProgram,
-            nowMs = nowMs,
-            paused = false,
-        )
-        applyProjectedProgramState(optimistic)
-        try {
-            val boardState = replaceRunningProgramAtomically(api, futureProgram) { stopFence.isStale(gen) }
-            if (boardState == null || !boardState.running || stopFence.isStale(gen)) {
-                timelineState.rollbackIfRevision(revision, prevSnapshot)
-                if (timelineState.currentRevision() == revision && _program.value.running && !_program.value.paused) {
-                    _program.value = prevProgramState
-                }
-                return@TrailingDebounce
-            }
-            applyProjectedProgramState(timelineState.project(boardState, SystemClock.elapsedRealtime()))
-            if (timelineState.hasActiveBackup(SystemClock.elapsedRealtime())) {
-                showScheduleOverrideBanner(
-                    "Holding ${"%.1f".format(targetMph)} mph · ${"%.1f".format(targetInc)}%",
-                )
-            }
-        } catch (e: CancellationException) {
-            timelineState.rollbackIfRevision(revision, prevSnapshot)
-            if (timelineState.currentRevision() == revision && _program.value.running && !_program.value.paused) {
-                _program.value = prevProgramState
-            }
-            throw e
-        } catch (e: Exception) {
-            timelineState.rollbackIfRevision(revision, prevSnapshot)
-            if (timelineState.currentRevision() == revision && _program.value.running && !_program.value.paused) {
-                _program.value = prevProgramState
-            }
-            Log.e(TAG, "Failed to flatten program on screen override", e)
-        }
-    }
-
     private fun tripStopAndCancelDebounces() {
-        stopGeneration.incrementAndGet()
+        stopFence.trip()
         debouncedSetSpeed.cancel()
         debouncedSetIncline.cancel()
-        debouncedScreenProgramHold.cancel()
-        keepUpcomingStagesJob?.cancel()
-        keepUpcomingStagesJob = null
     }
 
     // --- Leading guards ---
@@ -629,12 +540,9 @@ class TreadmillViewModel(
             dirtySpeed = SystemClock.elapsedRealtime()
             _status.update { it.copy(emuSpeed = 0) }
             timelineState.beginMutation()
-            timelineState.clearBackup()
-            clearScheduleOverrideBanner()
         },
         onClearTimelineForHardStop = {
             timelineState.clear()
-            clearScheduleOverrideBanner()
         },
         onProgramUpdated = { msg -> handleProgramUpdate(msg) },
         onStatusUpdated = { msg -> handleStatusUpdate(msg) },
@@ -755,7 +663,6 @@ class TreadmillViewModel(
                         directGeminiCoach?.clearHistory()
                         workoutSessionNotes.clear()
                         timelineState.clear()
-                        clearScheduleOverrideBanner()
                         sessionTransitions.reset()
                         _session.value = SessionState()
                         _encouragement.value = null
@@ -780,7 +687,6 @@ class TreadmillViewModel(
         viewModelScope.launch {
             timelineState.programModified.collect { projected ->
                 applyProjectedProgramState(projected)
-                clearScheduleOverrideBanner()
             }
         }
 
@@ -838,10 +744,15 @@ class TreadmillViewModel(
                     webSocket.connected,
                     prefs.serverUrl,
                     _foregroundActive,
-                ) { connected, url, foreground -> Triple(connected, url, foreground) }
+                    prefs.transportMode,
+                ) { connected, url, foreground, mode ->
+                    Triple(connected, url, foreground && dhcpRecoveryApplies(bleEngine != null, mode))
+                }
                     .distinctUntilChanged()
-                    .collectLatest { (connected, savedUrl, foreground) ->
-                        if (!foreground || connected || savedUrl.isBlank()) return@collectLatest
+                    .collectLatest { (connected, savedUrl, wanted) ->
+                        // In a BLE mode the Wi-Fi socket is never opened, so "disconnected" is
+                        // permanent there and this scan would repeat for as long as the app is open.
+                        if (!wanted || connected || savedUrl.isBlank()) return@collectLatest
                         delay(6_000L)
                         while (_foregroundActive.value && !webSocket.connected.value) {
                             if (dhcpRecoveryGate.shouldScanNow(SystemClock.elapsedRealtime(), connected = false, savedUrl = savedUrl)) {
@@ -975,7 +886,6 @@ class TreadmillViewModel(
         if (transition.sessionEnded) {
             stopGeneration.incrementAndGet()
             workoutSessionNotes.clear()
-            clearScheduleOverrideBanner()
             transition.toastMessage?.let { _toast.tryEmit(it) }
         }
     }
@@ -996,10 +906,6 @@ class TreadmillViewModel(
             }
         }
         applyProjectedProgramState(msg)
-        if (!msg.running || msg.paused) {
-            timelineState.clearBackup()
-            clearScheduleOverrideBanner()
-        }
         if (!msg.running) {
             sessionTransitions.onProgramUpdate(msg)
             _encouragement.value = null
@@ -1036,103 +942,6 @@ class TreadmillViewModel(
             totalElapsed = p.totalElapsed,
             totalDuration = p.totalDuration,
         )
-    }
-
-    private fun showScheduleOverrideBanner(summary: String) {
-        overrideBannerJob?.cancel()
-        _scheduleOverrideBanner.value = ScheduleOverrideBanner(summary)
-        overrideBannerJob = viewModelScope.launch {
-            delay(ActiveRunTimelineState.DEFAULT_BANNER_TTL_MS)
-            _scheduleOverrideBanner.value = null
-        }
-    }
-
-    private fun clearScheduleOverrideBanner() {
-        overrideBannerJob?.cancel()
-        overrideBannerJob = null
-        _scheduleOverrideBanner.value = null
-    }
-
-    fun dismissScheduleOverrideBanner() {
-        timelineState.clearBackup()
-        clearScheduleOverrideBanner()
-    }
-
-    fun keepUpcomingStages() {
-        flightRecorder?.recordUi("keep_upcoming_stages")
-        debouncedScreenProgramHold.cancel()
-        keepUpcomingStagesJob?.cancel()
-        keepUpcomingStagesJob = null
-        clearScheduleOverrideBanner()
-        val curMsg = currentProjectedProgramMessage() ?: return
-        if (!curMsg.running || curMsg.paused) {
-            timelineState.clearBackup()
-            return
-        }
-        val (liveMph, liveInc) = liveSpeedIncline()
-        if (liveMph < 0.5) {
-            timelineState.clearBackup()
-            return
-        }
-        val mph = (liveMph.coerceIn(0.5, 12.0) * 10.0).roundToInt() / 10.0
-        val inc = (liveInc.coerceIn(0.0, 15.0) * 2.0).roundToInt() / 2.0
-        val nowMs = SystemClock.elapsedRealtime()
-        val plan = timelineState.consumeBackupForKeepStages(curMsg, mph, inc, nowMs) ?: return
-        val gen = stopFence.current()
-        val revision = timelineState.beginMutation()
-        val prevSnapshot = timelineState.snapshot()
-        val prevProgramState = _program.value
-        val optimistic = timelineState.installSplice(
-            prefix = plan.walkedPrefix,
-            futureProgram = plan.futureProgram,
-            nowMs = nowMs,
-            paused = false,
-        )
-        applyProjectedProgramState(optimistic)
-        keepUpcomingStagesJob = viewModelScope.launch {
-            if (stopFence.isStale(gen)) {
-                timelineState.rollbackIfRevision(revision, prevSnapshot)
-                if (timelineState.currentRevision() == revision && _program.value.running && !_program.value.paused) {
-                    _program.value = prevProgramState
-                }
-                return@launch
-            }
-            try {
-                val boardState = replaceRunningProgramAtomically(api, plan.futureProgram) { stopFence.isStale(gen) }
-                if (boardState == null || !boardState.running || stopFence.isStale(gen)) {
-                    timelineState.rollbackIfRevision(revision, prevSnapshot)
-                    if (timelineState.currentRevision() == revision && _program.value.running && !_program.value.paused) {
-                        _program.value = prevProgramState
-                    }
-                    return@launch
-                }
-                applyProjectedProgramState(timelineState.project(boardState, SystemClock.elapsedRealtime()))
-            } catch (e: CancellationException) {
-                timelineState.rollbackIfRevision(revision, prevSnapshot)
-                if (timelineState.currentRevision() == revision && _program.value.running && !_program.value.paused) {
-                    _program.value = prevProgramState
-                }
-                throw e
-            } catch (e: Exception) {
-                timelineState.rollbackIfRevision(revision, prevSnapshot)
-                if (timelineState.currentRevision() == revision && _program.value.running && !_program.value.paused) {
-                    _program.value = prevProgramState
-                }
-                Log.e(TAG, "Failed to restore upcoming stages", e)
-                _toast.tryEmit("Failed to restore upcoming stages")
-            }
-        }
-    }
-
-    private fun scheduleScreenProgramHoldIfNeeded(gen: Long) {
-        val cur = _program.value
-        val prog = cur.program ?: return
-        if (!cur.running || cur.paused || prog.manual == true || prog.intervals.isEmpty()) return
-        val (liveMph, _) = liveSpeedIncline()
-        if (liveMph < 0.5) return
-        val curMsg = currentProjectedProgramMessage() ?: return
-        timelineState.captureBackupIfNeeded(curMsg, SystemClock.elapsedRealtime())
-        debouncedScreenProgramHold.invoke(gen)
     }
 
     private fun handleConnectionUpdate(msg: ConnectionMessage) {
@@ -1177,7 +986,6 @@ class TreadmillViewModel(
         directGeminiCoach?.clearHistory()
         workoutSessionNotes.clear()
         timelineState.clear()
-        clearScheduleOverrideBanner()
         _profileChanged.tryEmit(Unit)
     }
 
@@ -1188,9 +996,9 @@ class TreadmillViewModel(
         flightRecorder?.recordUi("set_speed", mapOf("mph" to clamped / 10.0))
         dirtySpeed = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuSpeed = clamped) }
+        if (clamped == 0) stopFence.noteOwnerStop()
         val gen = stopFence.current()
         debouncedSetSpeed.invoke(mph to gen)
-        if (clamped > 0) scheduleScreenProgramHoldIfNeeded(gen)
     }
 
     fun setIncline(value: Double) {
@@ -1201,7 +1009,6 @@ class TreadmillViewModel(
         _status.update { it.copy(emuIncline = clamped) }
         val gen = stopFence.current()
         debouncedSetIncline.invoke(clamped to gen)
-        scheduleScreenProgramHoldIfNeeded(gen)
     }
 
     fun adjustSpeed(deltaTenths: Int) {
@@ -1210,9 +1017,9 @@ class TreadmillViewModel(
         flightRecorder?.recordUi("adjust_speed", mapOf("delta" to deltaTenths, "target_mph" to newSpeed / 10.0))
         dirtySpeed = SystemClock.elapsedRealtime()
         _status.update { it.copy(emuSpeed = newSpeed) }
+        if (newSpeed == 0) stopFence.noteOwnerStop()
         val gen = stopFence.current()
         debouncedSetSpeed.invoke((newSpeed / 10.0) to gen)
-        if (newSpeed > 0) scheduleScreenProgramHoldIfNeeded(gen)
     }
 
     fun adjustIncline(delta: Double) {
@@ -1224,7 +1031,6 @@ class TreadmillViewModel(
         _status.update { it.copy(emuIncline = newInc) }
         val gen = stopFence.current()
         debouncedSetIncline.invoke(newInc to gen)
-        scheduleScreenProgramHoldIfNeeded(gen)
     }
 
     /** Emergency stop — never debounced, fires all three API calls simultaneously. */
@@ -1233,7 +1039,6 @@ class TreadmillViewModel(
         pauseResumeController.invalidatePendingTransactions("emergency_stop")
         tripStopAndCancelDebounces()
         timelineState.clear()
-        clearScheduleOverrideBanner()
         _status.update { it.copy(emuSpeed = 0, emuIncline = 0.0) }
         dirtySpeed = SystemClock.elapsedRealtime()
         dirtyIncline = SystemClock.elapsedRealtime()
@@ -1264,7 +1069,6 @@ class TreadmillViewModel(
         tripStopAndCancelDebounces()
         timelineState.clear()
         workoutSessionNotes.clear()
-        clearScheduleOverrideBanner()
         viewModelScope.launch {
             resetGuard.tryExecuteSuspend {
                 _status.update { it.copy(emuSpeed = 0, emuIncline = 0.0) }
@@ -1295,7 +1099,6 @@ class TreadmillViewModel(
         pauseResumeController.invalidatePendingTransactions("stop_program")
         tripStopAndCancelDebounces()
         timelineState.clear()
-        clearScheduleOverrideBanner()
         viewModelScope.launch {
             stopGuard.tryExecuteSuspend {
                 runCatching { api.stopProgram() }
@@ -1372,6 +1175,8 @@ class TreadmillViewModel(
     }
 
     fun setMode(mode: String) {
+        // Handing back to the console stops the program: the person's stop, even if debounced below.
+        if (mode != "emulate") stopFence.noteOwnerStop()
         viewModelScope.launch {
             modeGuard.tryExecuteSuspend {
                 if (mode == "emulate") {
@@ -1396,7 +1201,6 @@ class TreadmillViewModel(
         flightRecorder?.recordUi("quick_start", mapOf("speed" to speed, "incline" to incline, "mins" to durationMinutes))
         pauseResumeController.invalidatePendingTransactions("quick_start")
         timelineState.clear()
-        clearScheduleOverrideBanner()
         viewModelScope.launch {
             startGuard.tryExecuteSuspend {
                 runCatching { api.quickStart(QuickStartRequest(speed, incline, durationMinutes)) }
@@ -1456,7 +1260,6 @@ class TreadmillViewModel(
         tripStopAndCancelDebounces()
         timelineState.clear()
         workoutSessionNotes.clear()
-        clearScheduleOverrideBanner()
         viewModelScope.launch {
             runCatching { api.stopProgram() }
             runCatching { api.reset() }

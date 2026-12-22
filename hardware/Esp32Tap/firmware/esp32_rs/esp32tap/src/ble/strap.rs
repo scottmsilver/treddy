@@ -2,7 +2,7 @@
 //!
 //! The Pi persists the user's pick to `hrm_config.json` and reconnects to it
 //! on boot. This is the same, in the shared `esp32tap` NVS namespace, under
-//! the key `hrm_strap` (registered in the `net::tls` key table, plan H15).
+//! the key `hrm_strap` (registered in the `hal::nvs` key table, plan H15).
 //!
 //! WRITTEN ONLY WHEN THE USER CHOOSES. [`persist`] is called from
 //! `central::note_command` for `select` and `forget` and from nowhere else: a

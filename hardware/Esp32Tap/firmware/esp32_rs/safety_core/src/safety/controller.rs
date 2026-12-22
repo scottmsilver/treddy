@@ -952,7 +952,12 @@ impl SafetyController {
     }
 
     /// `0 <= now - ts < CONSOLE_FRESH_US`. A frame at EXACTLY 1.5 s is stale.
-    fn console_is_fresh(&self, now: Micros) -> bool {
+    ///
+    /// Public read-only so STATE_NOTIFY's `STATE_FLAG_CONSOLE_FRESH` reports
+    /// this exact rule (bd precor-9_3x-2bxg). A caller must sample `now` under
+    /// the lock that holds the controller: an earlier reading can be older than
+    /// a frame stamped meanwhile, and that negative age reads as stale.
+    pub fn console_is_fresh(&self, now: Micros) -> bool {
         let Some(ts) = self.last_frame_at else {
             return false;
         };
@@ -1394,6 +1399,75 @@ impl SafetyController {
         self.push_event("console_parse_resync");
     }
 
+    /// FORK EXTENSION (no `safety_model.py` counterpart). A DELIBERATE
+    /// hand-over of the lease by its owner, so another surface can take the
+    /// belt (bd precor-9_3x-6qs4: the tablet takes over from an FTMS app).
+    /// [`disconnect`](Self::disconnect) records every release as an owner
+    /// LOSS, and in Proxy that is `emergency:owner_disconnect`: an intended
+    /// takeover would read as a safety incident. This records it as what it
+    /// is, and is otherwise exactly the state `disconnect` leaves:
+    ///
+    /// * EMULATING: the hand-back hold (`lose_owner`): zero motion, K1 stays
+    ///   closed, lease released, `hold_zero:<reason>`. The next owner commands
+    ///   the held belt directly.
+    /// * PROXY with K1 and TX already released (an idle lease, e.g. one a
+    ///   refused command minted): zero motion, lease released SILENTLY,
+    ///   `lease_handover:<reason>`. Nothing physical changes, so it is not a
+    ///   critical record. What `emergency_stop` would add here (relay off,
+    ///   TX off, phase Proxy) is already true.
+    /// * Any TRANSFER phase (entry or exit in flight): refused, nothing
+    ///   changes. An entry is moving K1, and only the safety path
+    ///   (`disconnect`) may abort it; a normal exit must finish.
+    ///
+    /// Like every timed operation it advances due safety first: a deadline
+    /// that fires wins, and there is nothing left to hand over. Returns
+    /// whether the lease was handed over; false changes nothing beyond what a
+    /// due deadline did.
+    pub fn hand_over_lease(
+        &mut self,
+        connection: &ConnectionIdentity,
+        reason: &str,
+        now: Micros,
+    ) -> bool {
+        if self.enforce_due_safety(now) {
+            return false;
+        }
+        if !self.is_owner(connection) {
+            return false;
+        }
+        match self.phase {
+            Phase::Emulating => {
+                self.retain_active(|a| a != connection);
+                self.lose_owner(reason, now);
+                true
+            }
+            Phase::Proxy if !self.relay_cmd.get() && !self.tx_enable.get() => {
+                self.retain_active(|a| a != connection);
+                self.speed_tenths = SpeedTenths::ZERO;
+                self.incline_half_percent = InclineHalfPct::ZERO;
+                self.exit_zero_frame_owed = false;
+                self.exit_zero_frame_in_flight = false;
+                self.release_lease(false);
+                self.push_event2("lease_handover:", reason);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// FORK EXTENSION (no `safety_model.py` counterpart). Record a takeover
+    /// and its outcome as `takeover:<what>:<outcome>` (bd precor-9_3x-6qs4).
+    /// Observable ONLY as an audit line: it changes no motion, mode, relay,
+    /// lease or fault state, and the `takeover:` prefix is never critical.
+    pub fn note_takeover(&mut self, what: &str, outcome: &str) {
+        let mut buf = EventText::new();
+        buf.push_str("takeover:");
+        buf.push_str(what);
+        buf.push_str(":");
+        buf.push_str(outcome);
+        self.push_event_owned(buf);
+    }
+
     /// TREAD_OK loss is HARDWARE permission loss: immediate, never waits for a
     /// gap (N20).
     pub fn set_tread_ok(&mut self, value: TreadOk, now: Micros) {
@@ -1622,3 +1696,193 @@ impl SafetyTimeoutFired {
 /// [`SafetyController::take_exit_zero_frame`], and only once per exit request.
 #[derive(Debug)]
 pub struct ExitZeroFrameOwed(());
+
+/// FORK EXTENSION regression (bd precor-9_3x-6qs4; codex 6b re-review,
+/// check A). [`SafetyController::hand_over_lease`] must leave the controller
+/// EXACTLY where the owner-loss path it stands in for (`disconnect` of the
+/// owner) leaves it, audit trail aside: the hand-over is a different RECORD
+/// (`lease_handover:` / `hold_zero:<reason>` and the wrapper's
+/// `takeover:<what>:<outcome>` from [`SafetyController::note_takeover`],
+/// instead of `emergency:` / `hold_zero:owner_disconnect`), never a different
+/// state. Compared field by field over the whole struct, from identical
+/// starting states, for both takeover outcomes.
+///
+/// In-crate because the comparison must reach private fields; neither method
+/// has a C++ twin for `difftest` to diff against.
+#[cfg(test)]
+mod hand_over_equivalence {
+    use super::*;
+
+    /// EVERY field of the controller except the audit trail (`events`,
+    /// `event_total`, `critical_*`). The destructure names each field and has
+    /// no `..`, so a field added later fails to compile here until it is
+    /// classified.
+    fn non_audit_state(c: &SafetyController) -> String {
+        let SafetyController {
+            phase,
+            speed_tenths,
+            incline_half_percent,
+            tread_ok,
+            feedback,
+            fault_latched,
+            relay_cmd,
+            tx_enable,
+            usb_pullup_enabled,
+            last_frame_at,
+            relay_released_at,
+            feedback_observed_at,
+            bypass_since,
+            bypass_qualified,
+            lease,
+            active,
+            active_count,
+            generations,
+            generation_count,
+            candidate,
+            candidate_len,
+            events: _,
+            event_total: _,
+            critical_idx: _,
+            critical_txt: _,
+            critical_total: _,
+            exit_zero_frame_owed,
+            exit_zero_frame_in_flight,
+            emulate_session,
+        } = c;
+        let generations: Vec<_> = generations
+            .iter()
+            .map(|g| g.map(|e| (e.transport, e.handle, e.highest)))
+            .collect();
+        format!(
+            "phase={phase:?}\nspeed_tenths={speed_tenths:?}\n\
+incline_half_percent={incline_half_percent:?}\ntread_ok={tread_ok:?}\nfeedback={feedback:?}\n\
+fault_latched={fault_latched}\nrelay_cmd={relay_cmd:?}\ntx_enable={tx_enable:?}\n\
+usb_pullup_enabled={usb_pullup_enabled}\nlast_frame_at={last_frame_at:?}\n\
+relay_released_at={relay_released_at:?}\nfeedback_observed_at={feedback_observed_at:?}\n\
+bypass_since={bypass_since:?}\nbypass_qualified={bypass_qualified}\nlease={lease:?}\n\
+active={active:?}\nactive_count={active_count}\ngenerations={generations:?}\n\
+generation_count={generation_count}\ncandidate={candidate:?}\ncandidate_len={candidate_len}\n\
+exit_zero_frame_owed={exit_zero_frame_owed}\nexit_zero_frame_in_flight={exit_zero_frame_in_flight}\n\
+emulate_session={emulate_session:?}"
+        )
+    }
+
+    fn id(handle: i32) -> ConnectionIdentity {
+        ConnectionIdentity::new(Transport::Wss, handle, 1).unwrap()
+    }
+
+    fn t(us: i64) -> Micros {
+        Micros::new(us)
+    }
+
+    /// `owner` holds the manual lease in Proxy, relay open; a bystander is
+    /// connected too, so the active list has something to keep.
+    fn idle_proxy(owner: &ConnectionIdentity) -> SafetyController {
+        let mut c = SafetyController::new();
+        c.observe_relay_feedback(NcHigh(false), NoHigh(true), Micros::ZERO); // BYPASS
+        assert!(c.connect(&id(7)));
+        assert!(c.connect(owner));
+        assert!(c.acquire(owner, Micros::ZERO));
+        c.observe_console_bytes(b"[hmph:0000]", t(1_000));
+        c
+    }
+
+    /// The same lease with a nonzero command waiting on it in Proxy.
+    fn proxy_with_motion(owner: &ConnectionIdentity) -> SafetyController {
+        let mut c = idle_proxy(owner);
+        assert!(c.command_motion(owner, SpeedTenths::new(30), InclineHalfPct::new(4), t(2_000)));
+        c
+    }
+
+    /// An idle Proxy lease taken after an earlier session ended in a relay
+    /// release: the settle window, the bypass run and the emulate session
+    /// counter all carry history.
+    fn proxy_after_a_session(owner: &ConnectionIdentity) -> SafetyController {
+        let first = id(3);
+        let mut c = moving_belt(&first);
+        assert!(c.console_takeover(t(160_000)));
+        assert_eq!(c.mode(), SafeMode::Proxy);
+        c.observe_relay_feedback(NcHigh(false), NoHigh(true), t(170_000));
+        c.observe_relay_feedback(NcHigh(false), NoHigh(true), t(190_000));
+        assert!(c.connect(owner));
+        assert!(c.acquire(owner, t(200_000)));
+        c.observe_console_bytes(b"[hmph:0000]", t(201_000));
+        c
+    }
+
+    /// `owner` driving the belt in Emulating, through the full gap-safe entry.
+    fn moving_belt(owner: &ConnectionIdentity) -> SafetyController {
+        let mut c = idle_proxy(owner);
+        assert!(c.request_emulate(owner, t(2_000), true));
+        assert!(c.observe_interframe_gap(t(100_000)));
+        c.observe_relay_feedback(NcHigh(true), NoHigh(false), t(105_000));
+        c.observe_relay_feedback(NcHigh(true), NoHigh(false), t(106_000));
+        assert_eq!(c.mode(), SafeMode::Emulating);
+        c.observe_console_bytes(b"[hmph:0000]", t(150_000));
+        assert!(c.command_motion(owner, SpeedTenths::new(30), InclineHalfPct::new(4), t(150_000)));
+        c
+    }
+
+    /// The takeover outcomes the BLE wrapper records after a hand-over
+    /// (`control::treddy_takeover`): accepted, and refused with its reason.
+    const OUTCOMES: [&str; 2] = ["accepted", "refused:not_owner"];
+
+    /// For each takeover outcome: hand over on one copy and record the
+    /// takeover (`note_takeover`), as the BLE wrapper does; disconnect the
+    /// owner on an identical other; compare. Then drive both on identically
+    /// and compare again.
+    fn assert_equivalent(start: fn(&ConnectionIdentity) -> SafetyController, now: Micros) {
+        for outcome in OUTCOMES {
+            let owner = id(0x4854_5450);
+            let mut handed = start(&owner);
+            let mut lost = start(&owner);
+            assert_eq!(non_audit_state(&handed), non_audit_state(&lost), "the two starts differ");
+            assert!(handed.hand_over_lease(&owner, "treddy_takeover", now));
+            handed.note_takeover("treddy_from_ftms", outcome);
+            assert!(lost.disconnect(&owner, now));
+            assert_eq!(
+                non_audit_state(&handed),
+                non_audit_state(&lost),
+                "hand_over_lease + note_takeover({outcome}) left a state the owner-loss path does not"
+            );
+            // And they behave alike after: the next owner takes the lease and
+            // commands motion on both.
+            let next = id(2);
+            for c in [&mut handed, &mut lost] {
+                assert!(c.connect(&next) && c.acquire(&next, now));
+                c.observe_console_bytes(b"[hmph:0000]", now + t(1_000));
+                assert!(c.command_motion(
+                    &next,
+                    SpeedTenths::new(40),
+                    InclineHalfPct::ZERO,
+                    now + t(1_000)
+                ));
+            }
+            assert_eq!(
+                non_audit_state(&handed),
+                non_audit_state(&lost),
+                "they diverged afterwards ({outcome})"
+            );
+        }
+    }
+
+    #[test]
+    fn an_idle_proxy_hand_over_is_state_equivalent_to_owner_loss() {
+        assert_equivalent(idle_proxy, t(200_000));
+    }
+
+    #[test]
+    fn a_proxy_hand_over_with_a_waiting_command_is_state_equivalent_to_owner_loss() {
+        assert_equivalent(proxy_with_motion, t(200_000));
+    }
+
+    #[test]
+    fn a_proxy_hand_over_after_a_relay_release_is_state_equivalent_to_owner_loss() {
+        assert_equivalent(proxy_after_a_session, t(400_000));
+    }
+
+    #[test]
+    fn a_moving_belt_hand_over_is_state_equivalent_to_owner_loss() {
+        assert_equivalent(moving_belt, t(200_000));
+    }
+}

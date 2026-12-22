@@ -4,10 +4,11 @@
 # app on a 2 MB-configured flash) was a config bug (see PLAN.md dated
 # note). The native server tier needs ~2 MB of app (wifi + lwip +
 # mbedtls + httpd + mdns) plus a dedicated LittleFS data partition
-# (`storage`, net/store.rs) for program/run/workout history and the
-# per-device TLS cert.
+# (`storage`) for program/run/workout history and the per-device TLS cert.
+# That tier (`net/`) was deleted with Wi-Fi; `storage` keeps its offset and
+# size so an existing board's layout is unchanged, and nothing mounts it.
 #
-# OVER-THE-AIR UPDATE (Pi-parity WP-I1, net/ota.rs). Everything up to the end
+# OVER-THE-AIR UPDATE (Pi-parity WP-I1; now over BLE, ble/ota_ble.rs). Everything up to the end
 # of `storage` (0x310000) is EXACTLY the pre-OTA table: nvs, phy_init, factory
 # and storage keep their offsets and sizes, so a board migrating to this table
 # keeps its Wi-Fi credentials, TLS identity, profile and every stored record

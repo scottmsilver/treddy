@@ -276,7 +276,7 @@ if attestation["target"] != "xtensa-esp32s3-espidf":
 if kind in ("production", "devkit-bringup"):
     features = []
 elif kind == "qemu-test":
-    features = ["ble", "net", "qemu-test"]
+    features = ["ble", "qemu-test"]
 elif kind == "hardware":
     features = ["ble"]
 elif kind == "hardware-proxy":

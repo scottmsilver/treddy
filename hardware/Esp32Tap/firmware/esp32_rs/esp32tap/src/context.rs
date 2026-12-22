@@ -97,8 +97,7 @@ pub struct Guarded {
     /// for the executor to read on its next tick. It is kept, and cleared
     /// only with `executor_inhibited` by an accepted Start/Resume, because it
     /// is also the program's PAUSE CAUSE: while it is set the console has the
-    /// belt, and no app, coach or BLE motion may resume the run
-    /// (`net::program::route_motion`).
+    /// belt, and no app, coach or BLE motion may resume the run.
     pub executor_inhibited_at: Option<Micros>,
     /// Stops, resets and belt hand-backs since boot: one half of the STOP
     /// EPOCH a deferred command is checked against (`control::stop_epoch`).
@@ -107,16 +106,18 @@ pub struct Guarded {
     pub stop_events: u64,
     /// App deadmans that ran out since boot (`control::expire_app_deadman`).
     /// The controller records that hold as `hold_zero:owner_disconnect`, the
-    /// same text an owner's own Stop records, so the session recorder reads
-    /// THIS to know the app went away (`net::session`, end reason
-    /// `disconnect`). Only `control` writes it.
+    /// same text an owner's own Stop records, so a session recorder reads
+    /// THIS to know the app went away (end reason `disconnect`). Only
+    /// `control` writes it.
     pub app_deadman_expiries: u32,
-    /// The epoch the NEXT program entry must still be in, armed by a deferred
-    /// Start/Resume (the coach) and checked inside the entry's own guarded
-    /// hold (`control::command_program_entry`). Only `control` writes it.
+    /// The epoch the NEXT program entry must still be in, checked inside the
+    /// entry's own guarded hold (`control::command_program_entry_via`). Its
+    /// only arming caller (the on-device coach's deferred Start/Resume) left
+    /// with the `net` tier, so it is never armed today. Only `control`
+    /// writes it.
     pub program_entry_fence: Option<crate::control::StopEpoch>,
-    /// Set when that fence refused the entry; read and cleared by
-    /// `control::clear_program_entry_fence`.
+    /// Set when that fence refused the entry. Its reader left with the `net`
+    /// tier.
     pub program_entry_fence_tripped: bool,
 }
 
@@ -154,7 +155,7 @@ impl Guarded {
     ///
     /// Also the one place every task passes through after changing the
     /// controller's mode, so it withdraws the relay liveness pulses the moment
-    /// the mode stops wanting them (an emergency stop from the HTTP task, a
+    /// the mode stops wanting them (an emergency stop from another task, a
     /// deadline firing inside `tick`). Renewal is NOT done here: only the
     /// supervised serial engine may renew, because renewal is the liveness
     /// signal.
@@ -225,17 +226,17 @@ pub struct FirmwareContext {
     /// The loaded workout and where it has got to.
     ///
     /// ITS OWN LOCK, and there is a MANDATORY ORDER: `program` is taken
-    /// BEFORE `guarded`, never the other way round. Two holders exist — the
-    /// interval executor task and the HTTP program endpoints — and both need
-    /// the tick decision and the resulting belt command to be one atomic act,
-    /// or a `POST /api/program/stop` can land between "the tick decided to
-    /// start interval 3" and "the belt was told", leaving the belt running
-    /// after a stop.
+    /// BEFORE `guarded`, never the other way round, by every task that takes
+    /// both (for example the interval executor, the Treddy and FTMS handlers,
+    /// BLE OTA, the supervisor and the QEMU shim).
+    /// Where a decision and its belt command must be one atomic act (the
+    /// executor's tick, a program Stop), both are made under the program lock,
+    /// or a Stop can land between "the tick decided to start interval 3" and
+    /// "the belt was told", leaving the belt running after a stop.
     ///
     /// Nothing takes `guarded` and then wants `program`, which is what makes
     /// the order sufficient rather than merely stated: the serial engine, the
-    /// emulate cycle, the QEMU shim and the motion endpoints never touch a
-    /// program at all.
+    /// emulate cycle never take `program` at all.
     ///
     /// NOT inside `Guarded`: a ~1 KB program and the 1 s tick have no business
     /// widening the critical section that the 5 ms serial loop contends for.
@@ -266,4 +267,53 @@ impl Default for FirmwareContext {
 /// unwrap that would look like a real failure mode.
 pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Take `guarded` and sample the DECISION TIME under it.
+///
+/// Every Treddy and FTMS site that decides with a clock reading goes through
+/// here (or [`lock_program_guarded_at`]). A reading taken BEFORE the lock can
+/// be older than a console frame the serial engine stamps while the caller
+/// waits for the lock; `console_is_fresh` rejects that negative age, so a live
+/// console would refuse a Start/Resume/ResetFault (precor-9_3x-7cw9). Sampling
+/// under the lock makes the decision time never older than the state it reads.
+pub fn lock_guarded_at() -> (std::sync::MutexGuard<'static, Guarded>, safety_core::units::Micros) {
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::treddy_race_window(crate::CTX.clock.now(), false);
+    let g = lock(&crate::CTX.guarded);
+    let now = crate::CTX.clock.now();
+    (g, now)
+}
+
+/// The two holds of [`lock_program_guarded_at`] and the two clock readings
+/// taken under them. Named fields, so the two `Micros` cannot be swapped.
+pub struct ProgramGuarded {
+    pub p: std::sync::MutexGuard<'static, program_core::ProgramState>,
+    pub g: std::sync::MutexGuard<'static, Guarded>,
+    /// PROGRAM-LIFECYCLE TIME, read once `program` is held and BEFORE waiting
+    /// for `guarded`. Everything the program clock commits takes this one:
+    /// `prepare_start` (`loop_start`), `prepare_resume` and `commit_pause`
+    /// (the recorded pause), `skip`, `prev`, `split_for_manual`. The wait for
+    /// the safety lock is not program time: a Start that took the later
+    /// reading would start the workout late by that wait, and a Resume would
+    /// record it as pause (precor-9_3x-7cw9 R4-1).
+    pub program_now: safety_core::units::Micros,
+    /// SAFETY-DECISION TIME, read once `guarded` is held: every controller
+    /// input (entry, motion, stop, lease) takes this one, so it is never
+    /// older than a console frame stamped while the caller waited for the
+    /// lock (see [`lock_guarded_at`]).
+    pub now: safety_core::units::Micros,
+}
+
+/// [`lock_guarded_at`] for a caller that also needs the program, in the
+/// mandatory order (`program` before `guarded`), with each clock reading
+/// taken under the lock that governs it ([`ProgramGuarded`]).
+pub fn lock_program_guarded_at() -> ProgramGuarded {
+    let p = lock(&crate::CTX.program);
+    let program_now = crate::CTX.clock.now();
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::treddy_race_window(program_now, true);
+    let g = lock(&crate::CTX.guarded);
+    let now = crate::CTX.clock.now();
+    ProgramGuarded { p, g, program_now, now }
 }

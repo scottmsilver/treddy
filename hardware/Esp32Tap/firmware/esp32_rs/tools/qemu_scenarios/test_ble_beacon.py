@@ -1,53 +1,96 @@
-"""Passive BLE Scan Response discovery beacon & zero-mDNS proof.
+"""BLE advertising with no IP endpoint (Review focus 5 of the Wi-Fi removal).
 
-Esp32Tap replaces mDNS (`espressif/mdns`) with a 14-byte Manufacturer Specific
-Data entry (`0xFFFF` + `"TRDY"` + v1 + flags + IPv4 + port) in the BLE Scan
-Response of `"Treddy"`.
+The board used to advertise its LAN endpoint: a 14-byte Manufacturer Specific
+Data entry (`0xFFFF` + `"TRDY"` + v1 + flags + IPv4 + port) in the Scan
+Response of `"Treddy"`, kept in step with the DHCP lease. The BLE-only board
+has no IP, so a scanner must still find it by name and service, with no
+endpoint field, and the advertising path must not fall into an error loop over
+a field that no longer exists.
 
-Two properties proven on the real guest:
-1. After DHCP (`10.0.2.15`) + HTTPS `:8000` come up, the BLE beacon holds the
-   exact wire bytes `ffff5452445901010a00020f1f40`, clears to `none` on
-   `IP_EVENT_ETH_LOST_IP` (`QT lost_ip`), updates to a new lease on
-   `IP_EVENT_ETH_GOT_IP` (`QT got_ip 192.168.1.194` ->
-   `ffff545244590101c0a801c21f40`), and clears its dirty flag when advertising
-   applies the scan response (`QT ble_adv_sim 0 0` + `QT ble_adv_start`).
-2. Zero mDNS frames (`224.0.0.251`, UDP/5353) and zero IGMP joins for
-   `224.0.0.251` (`01:00:5e:00:00:fb`) ever leave the guest's NIC.
+Three properties, on the BLE-only image:
+1. The advertisement carries the flags, the complete name `"Treddy"` and the
+   FTMS 16-bit Service UUID (0x1826).
+2. The Scan Response carries the complete 128-bit Treddy Service UUID
+   (`ble_core::treddy::SERVICE_UUID_STR`, what the app scans for) and no
+   Manufacturer Specific Data: no endpoint field.
+3. Advertising, once started, stays started: over 60 s of the 1 Hz BLE tick
+   nothing is retried, nothing is left pending, and the log carries no retry
+   line.
+
+QEMU has no radio, so nothing here goes on air. `QT ble_adv_payload` returns
+both payloads as NimBLE's own encoder (`ble_hs_adv_set_fields`, which
+`ble_gap_adv_set_fields` and `ble_gap_adv_rsp_set_fields` call) builds them
+from the production field builders, against the 31-byte legacy limit. A
+payload over that limit is the one way these fields could fail on the board
+every time they are applied. `QT ble_adv_sim 0 0` stands in for a controller
+that accepts the advertising start, as `test_ble_degraded_safety.py` uses it.
 """
 
 from __future__ import annotations
 
 import re
-import struct
 import sys
+import time
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE.parents[3] / "tools"))
 
-import ble_beacon  # noqa: E402
-import mdnsq  # noqa: E402
-import pytest  # noqa: E402
+from conftest import *  # noqa: F401,F403,E402
+from blec import BLE_UNAVAILABLE, boot  # noqa: E402
 
-ESP32_RS = HERE.parents[1]
-MDNS_MULTICAST_MAC_V4 = b"\x01\x00\x5e\x00\x00\xfb"  # 224.0.0.251
-MDNS_MULTICAST_MAC_V6 = b"\x33\x33\x00\x00\x00\xfb"  # ff02::fb
+DEVICE_NAME = b"Treddy"
+# `ble_core::ftms` / `proto::SERVICE_FTMS`.
+FTMS_SERVICE_UUID16 = 0x1826
+# `ble_core::treddy::SERVICE_UUID_STR`, sent little-endian on air.
+TREDDY_SERVICE_UUID = uuid.UUID("74726564-6479-4001-8000-00805f9b34fb")
+
+# AD types (Bluetooth Core Supplement, Part A, 1.x).
+AD_FLAGS = 0x01
+AD_UUID16_COMPLETE = 0x03
+AD_UUID128_COMPLETE = 0x07
+AD_NAME_COMPLETE = 0x09
+AD_MFG_DATA = 0xFF
+# LE General Discoverable, BR/EDR not supported.
+FLAGS_GEN_DISC_NO_BREDR = 0x06
+
+LEGACY_ADV_MAX = 31
+
+_PAYLOAD_RE = re.compile(
+    r"QTOK ble_adv_payload adv_rc=(-?\d+) adv=([0-9a-f]+|-) rsp_rc=(-?\d+) rsp=([0-9a-f]+|-)"
+)
+# Any line the advertising or scan-response paths print when they will try
+# again (`ble::ftms::start_advertising`, `apply_scan_response`).
+_RETRY_RE = re.compile(r"retrying|advertising failed|scan response update failed|payload rejected")
 
 
-@pytest.fixture
-def net_capture():
-    """Boot the net image with a pcap filter on the emulated NIC."""
-    sessions = []
+def ad_structures(raw: bytes) -> list[tuple[int, bytes]]:
+    """Split an advertising payload into (AD type, data), failing on any
+    malformed length byte."""
+    out = []
+    off = 0
+    while off < len(raw):
+        n = raw[off]
+        assert n > 0, f"zero-length AD structure at {off} in {raw.hex()}"
+        assert off + 1 + n <= len(raw), f"AD structure at {off} overruns {raw.hex()}"
+        out.append((raw[off + 1], raw[off + 2 : off + 1 + n]))
+        off += 1 + n
+    return out
 
-    def factory(**kw):
-        s = mdnsq.MdnsCaptureSession(ESP32_RS, "build_qemu_test", net=True, **kw)
-        sessions.append(s)
-        return s
 
-    yield factory
-    for s in sessions:
-        s.close()
+def adv_payload(s) -> tuple[int, bytes, int, bytes]:
+    line = s.cmd_ok("QT ble_adv_payload")
+    m = _PAYLOAD_RE.search(line)
+    assert m, f"unexpected ble_adv_payload output: {line!r}"
+    adv = b"" if m.group(2) == "-" else bytes.fromhex(m.group(2))
+    rsp = b"" if m.group(4) == "-" else bytes.fromhex(m.group(4))
+    return int(m.group(1)), adv, int(m.group(3)), rsp
+
+
+def adv_state(s) -> dict[str, int]:
+    line = s.cmd_ok("QT ble_adv_state")
+    return {k: int(v) for tok in line.split() if "=" in tok for k, v in [tok.split("=", 1)]}
 
 
 def read_beacon(s) -> tuple[str, int]:
@@ -57,79 +100,51 @@ def read_beacon(s) -> tuple[str, int]:
     return m.group(1), int(m.group(2))
 
 
-def _pcap_frames(pcap: bytes) -> list[bytes]:
-    if len(pcap) < 24:
-        raise ValueError("truncated pcap")
-    magic = struct.unpack("<I", pcap[:4])[0]
-    if magic == 0xA1B2C3D4:
-        endian = "<"
-    elif magic == 0xD4C3B2A1:
-        endian = ">"
-    else:
-        raise ValueError(f"not a pcap file (magic {magic:#x})")
-    if struct.unpack(endian + "I", pcap[20:24])[0] != 1:
-        raise ValueError("unexpected pcap linktype")
-    frames: list[bytes] = []
-    off = 24
-    while off + 16 <= len(pcap):
-        _ts, _us, caplen, _origlen = struct.unpack(endian + "IIII", pcap[off : off + 16])
-        off += 16
-        frames.append(pcap[off : off + caplen])
-        off += caplen
-    return frames
+def test_ble_advertises_name_and_treddy_service_with_no_endpoint_and_no_retry_loop(qemu):
+    s = boot(qemu, armed=False)
+    # The radio task has parked (QEMU has no controller), so nothing but this
+    # test drives the advertising path.
+    s.wait_log(BLE_UNAVAILABLE, timeout=60)
 
+    # 1. The advertisement: flags, complete name, FTMS UUID. Nothing else.
+    adv_rc, adv, rsp_rc, rsp = adv_payload(s)
+    assert adv_rc == 0, f"NimBLE refused to encode the advertisement: rc={adv_rc}"
+    assert 0 < len(adv) <= LEGACY_ADV_MAX, adv.hex()
+    assert ad_structures(adv) == [
+        (AD_FLAGS, bytes([FLAGS_GEN_DISC_NO_BREDR])),
+        (AD_UUID16_COMPLETE, FTMS_SERVICE_UUID16.to_bytes(2, "little")),
+        (AD_NAME_COMPLETE, DEVICE_NAME),
+    ], adv.hex()
 
-def test_ble_beacon_tracks_dhcp_lease_and_emits_zero_mdns(net_capture):
-    s = net_capture()
-    s.wait_log(r"discovery: BLE beacon active for 10\.0\.2\.15:8000", timeout=180)
+    # 2. The scan response: the Treddy service UUID, and no endpoint field.
+    assert rsp_rc == 0, f"NimBLE refused to encode the scan response: rc={rsp_rc}"
+    assert 0 < len(rsp) <= LEGACY_ADV_MAX, rsp.hex()
+    assert ad_structures(rsp) == [
+        (AD_UUID128_COMPLETE, TREDDY_SERVICE_UUID.bytes[::-1]),
+    ], rsp.hex()
+    assert all(t != AD_MFG_DATA for t, _ in ad_structures(adv) + ad_structures(rsp))
+    mfg, _ = read_beacon(s)
+    assert mfg == "none", f"an endpoint is still stored for the scan response: {mfg}"
 
-    # 1. Boot lease (10.0.2.15:8000, https=True) encodes byte-for-byte.
-    mfg, dirty = read_beacon(s)
-    assert mfg == "ffff5452445901010a00020f1f40", (mfg, dirty)
-    raw = bytes.fromhex(mfg)
-    assert raw[:2] == b"\xff\xff"
-    assert ble_beacon.decode_ble_beacon(raw[2:]) == (True, "10.0.2.15", 8000)
-
-    # Applying advertising clears the dirty flag via the simulated BLE path.
-    s.cmd_ok("QT ble_adv_sim 0 0", timeout=20)
-    s.cmd_ok("QT ble_adv_start", timeout=20)
-    mfg_after, dirty_after = read_beacon(s)
-    assert mfg_after == mfg and dirty_after == 0, (mfg_after, dirty_after)
-
-    # 2. Lost IP clears the scan response to empty so apps never see 0.0.0.0.
+    # 3. Advertising starts once and stays started for 60 s of BLE ticks.
+    s.cmd_ok("QT ble_adv_sim 0 0")
     mark = s.line_count()
-    s.cmd_ok("QT lost_ip", timeout=20)
-    s.wait_log(r"discovery: BLE beacon endpoint cleared on lost IP", timeout=30, since_line=mark)
-    mfg_lost, dirty_lost = read_beacon(s)
-    assert mfg_lost == "none" and dirty_lost == 1, (mfg_lost, dirty_lost)
+    s.cmd_ok("QT ble_adv_start")
+    started = {"attempts": 1, "ok": 1, "pending": 0, "failures": 0}
+    assert adv_state(s) == started
+    s.wait_log(r'ble: advertising FTMS\+Treddy as "Treddy"', timeout=10, since_line=mark)
+    assert read_beacon(s)[1] == 0, "the scan response was left pending after the start"
 
-    # 3. New DHCP lease (192.168.1.194) updates the scan response immediately.
-    mark = s.line_count()
-    s.cmd_ok("QT got_ip 192.168.1.194", timeout=20)
-    s.wait_log(r"discovery: BLE beacon endpoint updated on new lease", timeout=30, since_line=mark)
-    mfg_new, dirty_new = read_beacon(s)
-    assert mfg_new == "ffff545244590101c0a801c21f40" and dirty_new == 1, (mfg_new, dirty_new)
-    raw_new = bytes.fromhex(mfg_new)
-    assert ble_beacon.decode_ble_beacon(raw_new[2:]) == (True, "192.168.1.194", 8000)
-
-    # 3b. Explicit 0.0.0.0 lease event clears the beacon (never falls back to stale ipv4()).
-    mark = s.line_count()
-    s.cmd_ok("QT got_ip 0.0.0.0", timeout=20)
-    s.wait_log(r"discovery: BLE beacon endpoint updated on new lease", timeout=30, since_line=mark)
-    mfg_zero, dirty_zero = read_beacon(s)
-    assert mfg_zero == "none" and dirty_zero == 1, (mfg_zero, dirty_zero)
-
-    # 4. Wait one heartbeat and prove zero IPv4/IPv6 mDNS traffic on the wire.
-    mark = s.line_count()
-    s.wait_log(r"heartbeat uptime=\d+s", timeout=180, since_line=mark)
-    pcap = s.flush_capture()
-    frames = _pcap_frames(pcap)
-    assert frames, "pcap captured zero Ethernet frames; capture filter broken"
-    assert mdnsq.mdns_payloads(pcap) == [], "device transmitted mDNS UDP/5353 frames"
-    assert "224.0.0.251" not in mdnsq.multicast_destinations(pcap)
-    mdns_mac_frames = [
-        f
-        for f in frames
-        if len(f) >= 6 and f[:6] in (MDNS_MULTICAST_MAC_V4, MDNS_MULTICAST_MAC_V6)
-    ]
-    assert not mdns_mac_frames, f"device sent {len(mdns_mac_frames)} frame(s) to mDNS multicast MAC"
+    t0 = time.monotonic()
+    for i in range(60):
+        s.cmd_ok("QT ble_tick")
+        # One tick a second, as `ble::run` ticks, so the window is 60 s of
+        # wall time as well as 60 ticks.
+        time.sleep(max(0.0, t0 + i + 1 - time.monotonic()))
+    assert time.monotonic() - t0 >= 60.0
+    assert adv_state(s) == started, "advertising was retried after it started"
+    assert read_beacon(s) == ("none", 0), "the scan response went pending again"
+    # The payloads are what they were before the ticks.
+    assert adv_payload(s) == (0, adv, 0, rsp)
+    retries = [ln for ln in s.lines()[mark:] if _RETRY_RE.search(ln)]
+    assert not retries, f"retry lines in the log over 60 s: {retries}"

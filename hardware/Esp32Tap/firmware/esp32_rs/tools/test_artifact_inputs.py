@@ -611,14 +611,14 @@ def test_hardware_target_caches_are_separate_and_their_outputs_ignored(
 ) -> None:
     write(repo, RS / "esp32tap/src/main.rs")
     write(repo, RS / "sdkconfig.defaults.hw", "CONFIG_ESP_WIFI_RX_BA_WIN=4\n")
-    write(repo, RS / "components/wifi_sta/wifi_sta.c", "int x;\n")
+    write(repo, RS / "components/flash_pace/flash_pace.c", "int x;\n")
     write(repo, RS / "tools/check_flash_pace.py", "print()\n")
     commit_all(repo)
     original = working_digest(repo)
     declared = declared_inputs(repo)
     for required in (
         RS / "sdkconfig.defaults.hw",
-        RS / "components/wifi_sta/wifi_sta.c",
+        RS / "components/flash_pace/flash_pace.c",
         RS / "tools/check_flash_pace.py",
     ):
         assert required.as_posix() in declared

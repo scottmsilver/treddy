@@ -59,6 +59,7 @@ fun AppNavigation(
     navController: NavHostController = rememberNavController(),
     serverPreferences: ServerPreferences = koinInject(),
     onVoiceInputDisabled: () -> Unit = {},
+    onWakeWordScreenAllowed: (Boolean) -> Unit = {},
 ) {
     val colors = LocalPrecorColors.current
     val context = LocalContext.current
@@ -240,7 +241,8 @@ fun AppNavigation(
         }
     }
 
-    // On app restart, check if server already has an active profile — skip picker if so
+    // Fetch the server's last profile so the picker can mark it ("Last here") and send it
+    // straight to Home when tapped. It never skips the picker: see startDestinationFor.
     var checkedActiveProfile by remember { mutableStateOf(false) }
     LaunchedEffect(url) {
         if (url.isNotBlank() && !checkedActiveProfile) {
@@ -251,11 +253,9 @@ fun AppNavigation(
         }
     }
 
-    val startDestination = when {
-        url.isBlank() -> Routes.SETUP
-        activeProfile != null || guestMode -> Routes.LOBBY
-        else -> Routes.PROFILES
-    }
+    // Fixed at first composition: a later change (setup saving the URL) would rebuild the graph
+    // under the setup screen's own navigate and leave a duplicate picker on the back stack.
+    val startDestination = remember { startDestinationFor(url) }
 
     // Current route for tab bar highlighting
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -350,6 +350,26 @@ fun AppNavigation(
     // Orientation detection
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
+    val latestWakeGate by rememberUpdatedState(onWakeWordScreenAllowed)
+    LaunchedEffect(currentRoute) { latestWakeGate(wakeWordAllowedOn(currentRoute)) }
+
+    // Back to the start screen with nothing under it. The idle return ends nothing: the picker
+    // sends the same profile straight back to Home.
+    val goToPicker: () -> Unit = {
+        navController.navigate(Routes.PROFILES) {
+            popUpTo(navController.graph.id) { inclusive = true }
+            launchSingleTop = true
+        }
+    }
+
+    // Log out ends everything: any voice conversation, the belt and the workout (saved like any
+    // stopped workout). The start screen comes up at once; the stop finishes behind it.
+    val logOut: () -> Unit = {
+        voiceViewModel.dismissVoiceSession()
+        viewModel.stopAndReset {}
+        goToPicker()
+    }
+
     // Navigation callbacks shared between NavRail and content
     val navigateTo: (String) -> Unit = { route ->
         if (route != currentRoute) {
@@ -395,6 +415,15 @@ fun AppNavigation(
                     },
                     viewModel = viewModel,
                     isVisible = currentRoute == Routes.LOBBY,
+                    voiceState = voiceStateEnum,
+                    voiceInputEnabled = voiceInputEnabled,
+                    onVoiceToggle = handleVoiceToggle,
+                    onOpenSettings = {
+                        showSettings = true
+                        scope.launch { settingsSheetState.show() }
+                    },
+                    onManageProfiles = { navigateTo(Routes.PROFILES) },
+                    onSwitchProfile = logOut,
                 )
     }
 
@@ -450,10 +479,30 @@ fun AppNavigation(
 
     val showChrome = currentRoute != Routes.SETUP && currentRoute != Routes.PROFILES
 
+    // Home or a paused or finished run left alone for five minutes hands the treadmill back to the
+    // profile picker for whoever walks up next. Nothing is ended here: the owner can pick
+    // themselves and carry on; anyone else is asked before the paused workout ends.
+    val activityClock = rememberActivityClock()
+    // A system Back gesture changes screens without a touch reaching the app.
+    LaunchedEffect(currentRoute) { activityClock.touch() }
+    val beltMoving = (treadmillStatus.emulate && treadmillStatus.emuSpeed > 0) || (treadmillStatus.speed ?: 0.0) > 0.0
+    IdleReturnEffect(
+        eligible = idleReturnEligible(
+            route = currentRoute,
+            beltMoving = beltMoving,
+            programRunning = programState.running,
+            programPaused = programState.paused,
+            voiceActive = voiceStateEnum != VoiceState.IDLE,
+            sheetOpen = showSettings || showChat,
+        ),
+        clock = activityClock,
+    ) { goToPicker() }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.bg),
+            .background(colors.bg)
+            .recordActivity(activityClock),
     ) {
         if (isLandscape) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -470,7 +519,8 @@ fun AppNavigation(
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             Row(modifier = Modifier.fillMaxSize()) {
-                                navRail()
+                                // Home carries its own header (Ask Treddy, profile menu with Settings).
+                                if (currentRoute != Routes.LOBBY) navRail()
                                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                     navHostContent()
                                     if (lobbyVisited) {
@@ -529,7 +579,7 @@ fun AppNavigation(
                         }
                     }
                 }
-                if (showChrome) navRail()
+                if (showChrome && currentRoute != Routes.LOBBY) navRail()
             }
         }
 

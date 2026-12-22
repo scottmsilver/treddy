@@ -1,6 +1,6 @@
 //! The stored program: fixed size, fixed count, clamped on the way in.
 //!
-//! WHY THE BOUNDS ARE HERE AND NOT AT THE HTTP EDGE. A bound checked by a
+//! WHY THE BOUNDS ARE HERE AND NOT AT A REQUEST EDGE. A bound checked by a
 //! handler is a bound one new handler can forget. A `Program` is a value that
 //! CANNOT hold more than [`MAX_INTERVALS`] intervals — the array is that long
 //! — so no caller, present or future, can produce an oversized one. The only

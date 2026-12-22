@@ -1,18 +1,13 @@
 # Hardware image only (tools/build.sh ONLY=hw / hwproxy), applied after sdkconfig.defaults.
 #
-# Pure BLE-Only Hardware Runtime (v2): Wi-Fi, HTTPS server, mbedTLS, and lwIP
-# are disabled on hardware images, reclaiming ~70-85 KB internal SRAM on the
-# PSRAM-less ESP32-S3-WROOM-1-N8 while funding upgraded NimBLE buffers for
-# concurrent Treddy GATT + FTMS + HRM central.
+# BLE-only hardware runtime: NimBLE buffers sized for concurrent Treddy GATT +
+# FTMS + HRM central on the PSRAM-less ESP32-S3-WROOM-1-N8. Wi-Fi coexistence
+# and TLS are off for every image (sdkconfig.defaults).
 #
 # Mirror logs to USB Serial/JTAG (absent in esp-QEMU, primary field console on
 # Rev E hardware). UART0 stays the primary console.
 # CONFIG_ESP_CONSOLE_SECONDARY_NONE is not set
 CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
-
-# --- Pure BLE-Only: disable Wi-Fi and HTTPS server --------------------------
-# CONFIG_ESP_WIFI_ENABLED is not set
-# CONFIG_ESP_HTTPS_SERVER_ENABLE is not set
 
 # --- NimBLE multi-peer & 247-byte MTU / 4 KB-window BLE OTA budgets ---------
 # 3 connections: 1 HRM central + 2 peripherals (Treddy Tablet + Zwift/Watch).

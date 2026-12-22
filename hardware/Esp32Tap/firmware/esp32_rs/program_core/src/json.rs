@@ -135,9 +135,8 @@ impl<'a> Scanner<'a> {
                             // the `other` arm intact — but the iOS client,
                             // curl, and several JS serializers escape by
                             // default, and for them a non-ASCII name is
-                            // ANNIHILATED rather than shortened. Stated in
-                            // `net::records`' module header too, where a
-                            // client author would look.
+                            // ANNIHILATED rather than shortened. (The deleted
+                            // `net::records` module header said so too.)
                             for _ in 0..4 {
                                 let h = self.bump().ok_or(ParseError::Malformed)?;
                                 if !h.is_ascii_hexdigit() {
@@ -558,7 +557,7 @@ pub fn write_state_with_lead<W: Write>(w: &mut W, s: &ProgramState, lead: &str) 
 }
 
 /// As [`write_state_with_lead`], rendering live elapsed seconds at `now`
-/// ([`ProgramState::live_elapsed`]) so `/ws` pushes and HTTP reads never
+/// ([`ProgramState::live_elapsed`]) so state reports (formerly `/ws` pushes and HTTP reads) never
 /// repeat a stale second between `interval_executor` ticks.
 pub fn write_state_at_with_lead<W: Write>(
     w: &mut W,

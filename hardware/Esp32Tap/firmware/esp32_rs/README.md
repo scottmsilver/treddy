@@ -6,25 +6,35 @@ application tier.
 One deliberate, owner-approved exception (bead `precor-9_3x-3yk`): the relay
 release settle window and `clear_fault` were added to the C++ core, the Rust
 port and `safety_model.py` in lockstep, because they change the compared
-contract. `clear_fault` is the ONE fault-recovery path (reached only by
-`POST /api/reset`): it needs Proxy, a bypass sample taken after the 50 ms
-settle deadline, an unbroken bypass run begun after the release and seen by a
-later sample to hold for the 1 ms stable interval, and emulate entry's own
-health (TREAD_OK, a fresh console, an idle-low TX line). It never enters
-emulate. The 4 s manual lease is unchanged; the application tier renews the
-HTTP owner's lease while a `/ws` client is connected (`control::keep_http_lease`).
+contract. `clear_fault` is the safety controller's fault-recovery step. The
+firmware reaches it from one place: a Treddy Stop/Pause `ResetFault` write
+(`ble/treddy.rs`, which calls `control::clear_fault`; a refusal comes back as
+`ATT_ERR_FAULT_LATCHED`). The HTTP reset endpoint went with the network tier.
+`clear_fault` needs Proxy, a bypass sample taken after the 50 ms settle
+deadline, an unbroken bypass run begun after the release and seen by a later
+sample to hold for the 1 ms stable interval, and emulate entry's own health
+(TREAD_OK, a fresh console, an idle-low TX line). It never enters emulate. The
+4 s manual lease is unchanged; a BLE peer renews its own lease
+(`control::keep_treddy_leases`, `control::keep_ftms_lease`).
+
+The firmware is **BLE-only**. The Wi-Fi/HTTP/TLS/mDNS network tier (`net/`,
+the coach and its `coach_core`, the record store, the HTTP OTA routes) was
+deleted; the board is reached over Bluetooth by the Treddy GATT service, FTMS
+and BLE OTA. Wi-Fi coexistence and TLS are off in every generated sdkconfig
+(`tools/check_sdkconfig.py --ble-only`). The Wi-Fi driver symbols cannot be
+turned off by Kconfig on the S3, so `tools/build.sh` instead asserts that the
+linked image carries none (its `no-wifi` check).
 
 There are several build products, and they must not be confused:
 
 * `build/` is the production/default **safety-controller image**. It is built
-  without the Cargo features `net` and `ble`, so it contains no HTTPS server,
-  `/api/*`, `/ws`, mDNS, FTMS peripheral, or HRM central.
-* `build_qemu_test/` enables `qemu-test,net,ble`. It exercises the application
+  without the Cargo feature `ble`, so it contains no FTMS peripheral, Treddy
+  GATT service or HRM central.
+* `build_qemu_test/` enables `qemu-test,ble`. It exercises the application
   tier under esp-QEMU, but it also contains the test shim and prints
   `never flash to hardware`.
-* `build_hw/` (`ONLY=hw`) is the hardware image: `net,ble` without the shim,
-  joining Wi-Fi through `components/wifi_sta` (credentials come from NVS via
-  `tools/provision_wifi.py`). `build_hw_proxy/` (`ONLY=hwproxy`) is the same
+* `build_hw/` (`ONLY=hw`) is the hardware image: `ble` without the shim, with
+  no Wi-Fi driver, TLS or httpd. `build_hw_proxy/` (`ONLY=hwproxy`) is the same
   with the feature `proxy-only`, which compiles relay energisation out for
   first treadmill contact; the build fails if its ELF still contains the
   RELAY_PULSE tick.
@@ -50,7 +60,6 @@ esp32_rs/
 ├── safety_core/    CRATE 1 — portable, no_std, ZERO dependencies, host-tested
 ├── esp32tap/       CRATE 2 — the ESP32-S3 binary (esp-idf-hal + esp-idf-sys)
 ├── difftest/       CRATE 3 — host-only differential harness vs the C++ core
-├── reqbudget/      CRATE 4 — fixed per-request memory, no_std, zero deps
 ├── program_core/   CRATE 5 — the interval executor (port of ProgramState) and
 │                             the stored-record codec, no_std, forbid(unsafe),
 │                             depends only on safety_core
@@ -115,28 +124,20 @@ Split, each crate gets its own `.cargo/config.toml` and its own `Cargo.lock`.
 ## Commands
 
 ```bash
-# Host — no Docker, no espup, plain stable rustc. The 159 ported cases.
-cd safety_core && cargo test
+# Host — no Docker, no espup, plain stable rustc. The ported safety cases.
+cargo test --manifest-path safety_core/Cargo.toml
 
-# Host — the interval executor (86 cases) and the request budget. Sub-second;
-# this is the fast inner loop when working on program logic.
+# Host — the interval executor. Sub-second; this is the fast inner
+# loop when working on program logic.
 cargo test --manifest-path program_core/Cargo.toml
-cargo test --manifest-path reqbudget/Cargo.toml
 
-# Host — the BLE protocol tier (92 cases, ~1 s). Every vector is the Pi
+# Host — the BLE protocol tier (~1 s). Every vector is the Pi
 # daemon's, ported byte for byte. This is where nearly all the real BLE
 # behaviour is verifiable; the radio is not (see "BLE" below).
 cargo test --manifest-path ble_core/Cargo.toml
 
-# Host — the AI coach's judgement (49 cases, ~0 s): the bounded streaming reply
-# extractor, the clamps applied to a model's tool call, the truncation salvage.
-# The fixtures are the shapes that BREAK things (a reply delivered one byte at a
-# time, one cut off mid-argument, one 100x the buffer, an HTTP error envelope, an
-# HTML 502 page), because the live endpoint is deliberately not a gate.
-cargo test --manifest-path coach_core/Cargo.toml
-
 # Host — differential against the COMMITTED, UNMODIFIED C++ core.
-cd difftest && cargo test
+cargo test --manifest-path difftest/Cargo.toml
 
 # Language-agnostic gates. All four are REQUIRED and run automatically at the
 # top of tools/build.sh, before the container starts.
@@ -147,13 +148,17 @@ python3 tools/check_wdt_chain.py       # every checkable link of the WDT chain
 
 # Generated-sdkconfig gate (also run inside tools/build.sh, which FAILS on it).
 python3 tools/check_sdkconfig.py build/sdkconfig --label prod
-python3 tools/check_sdkconfig.py build_qemu_test/sdkconfig --allow-qemu
+python3 tools/check_sdkconfig.py build_qemu_test/sdkconfig --allow-qemu --ble-only
+# --ble-only additionally forbids Wi-Fi coexistence, TLS and httpd; build.sh
+# applies it to every image that carries the radio (hw, hwproxy, qemu-test).
+python3 tools/check_sdkconfig.py build_hw/sdkconfig --label hw --ble-only
 
 # Device images (pinned, recipe- and toolchain-attested container).
 tools/build_image.sh              # build and label the pinned image
 tools/build_image.sh --check --kind production
 tools/build_image.sh --check --kind qemu-test
-tools/build.sh                 # -> build/ and build_qemu_test/
+tools/build.sh                 # -> build/, build_qemu_test/, build_hw/, build_hw_proxy/
+ONLY=hw tools/build.sh         # one image: prod, qemu, hw, hwproxy, devkit, both or all
 # Reproducible: three from-scratch builds (cargo target dirs wiped between
 # each) are byte-identical. This is a PLAN requirement, not hygiene —
 # `bundle_sha256` is how a bench log names the artifact it measured, so
@@ -169,21 +174,23 @@ tools/fast.sh
 tools/fast.sh --base main
 tools/fast.sh --range main..HEAD
 
-# Release gates. The normal and DEEP command lists remain the established,
-# fingerprinted sweeps; fast.sh does not replace either one.
-tools/sweep.sh
-DEEP=1 tools/sweep.sh
+# Release gate: the full sweep (about 21 minutes). `DEEP=1` adds no gates any
+# more (the HTTP soak went with the network tier). The sweep runs `python3 -m
+# pytest` itself, so the interpreter on PATH needs pytest, pytest-xdist and
+# pytest-timeout; `uv run` supplies them without touching the system Python:
+uv run -q --no-project --with pytest --with pytest-xdist --with pytest-timeout bash tools/sweep.sh
 
 # The UNMODIFIED equivalence gates, against the RUST image.
 IDF_IMAGE=esp32tap-rust:build tools/qemu_smoke.sh
-tools/run_harness.sh            # S8 (below) + -m "not net": S1-S7 + S6 x2 + encoders = 15
+tools/run_harness.sh            # tools/qemu_scenarios (BLE tier) + the committed harness (-m "not net")
 
-# Mandatory normal-sweep Pi-parity reviewer gate (attacks A-G).
-env -C tools/qemu_scenarios python3 -m pytest test_reviewer_attacks.py -q -n 3
-
-# S8 alone — PLAN normal exit, on target. Lives OUTSIDE the committed harness
-# (which stays byte-identical to HEAD) and imports it as a library.
-cd tools/qemu_scenarios && python3 -m pytest . -v
+# One gate on its own, e.g. the mandatory adversarial gate (sweep gate
+# `bleattacks`, attacks A-G over Treddy and FTMS). `env -C` keeps the
+# directory change to that one command. The scenarios live OUTSIDE the
+# committed harness (which stays byte-identical to HEAD) and import it as a
+# library; tools/sweep.sh runs them file by file as separate gates.
+uv run -q --no-project --with pytest --with pytest-xdist --with pytest-timeout \
+  env -C tools/qemu_scenarios python3 -m pytest test_ble_attacks.py -q -n 3
 
 # The C++ gates must still pass, untouched.
 make -C ../esp32/host test
@@ -213,7 +220,7 @@ it.
 requires the current recipe label, the creation-time toolchain attestation,
 and an immutable `sha256:…` image ID, then emits the complete canonical
 toolchain record for either the production feature set (empty) or QEMU-test
-(`ble,net,qemu-test`). Both are release-profile builds. Keep the two identities
+(`qemu-test,ble`). Both are release-profile builds. Keep the two identities
 straight: the recipe SHA-256 is not the Docker image ID. A changed recipe or
 component lock intentionally rejects the old image with a command to rebuild
 it; changing ordinary firmware source invalidates the artifact input digest,
@@ -343,8 +350,7 @@ zero-init-then-assign.
     unsafe-bearing files, the allowlist of `allow(unsafe_code)` sites, a
     `// SAFETY:` comment on every unsafe block, and the exact line budget
     (76 production lines across `hal/` + `log.rs`; 346 more in code the
-    flashed image does not contain — `qemu_test/` behind `feature = "qemu-test"`
-    and `net/` behind `feature = "net"`). Its counting rule is stated in the
+    flashed image does not contain — `qemu_test/` behind `feature = "qemu-test"`). Its counting rule is stated in the
     script, so the number is reproducible rather than asserted.
 * **`no_std` + never naming `alloc`** in `safety_core`, so a heap allocation in
   the serial read path or the emulate cycle is a compile error. The C++ relies
@@ -394,35 +400,6 @@ the harness: relay entry/exit ordering, fail-closed on unknown feedback,
 exact-deadline-loses rule, the 1.5 s console freshness, the 4 s lease, the
 0–120 / 0–30 / 0–198 clamps, and the 3-hour timeout.
 
-**The AI coach's live endpoint is not a gate, on purpose.** `net/coach.rs` +
-`coach_core/` are proven against a local stub the test controls
-(`tools/qemu_scenarios/test_coach.py`, 18 scenarios), and that stub is strictly
-better than the real API at everything except two things it cannot do: confirm
-that the request body Gemini ACCEPTS is the one we build, and confirm that the
-embedded CA bundle validates the real chain. Those need a live per-device key and
-are the opt-in `test_coach_live.py` (`COACH_LIVE_KEY=…`), tracked by bead
-`precor-9_3x-zt8`. Wiring a real call into the sweep would buy those two facts and
-pay for them with an intermittent — a live secret, nondeterministic words, and
-somebody else's uptime.
-
-**The voice surface follows the same rule.** `GET /api/config` answers at once
-with the tool declarations, the coach's prompt and an ephemeral Gemini Live
-token the coach task minted beforehand (`""` plus `token_pending:true` when none
-is fresh; the device key never leaves). `POST /api/tool` runs one tool call
-through the coach's own gate and apply path (same clamps, `route_motion` with the
-epoch fence, the one stop path). `POST /api/voice/extract-intent` and
-`POST /api/program/generate` are queued and answered `202` with a `turn`, like a
-chat message. `tools/qemu_scenarios/test_voice.py` is the gate.
-
-**The Android app does not yet show a coach answer**, and that follows from the
-shape of the call rather than from an oversight. `POST /api/chat` answers `202`
-immediately and delivers the reply on a `/ws` `coach` frame (and at
-`GET /api/chat`), because IDF runs ONE httpd worker and holding it for a
-multi-second model round trip is a Stop-button outage with the belt moving. The
-app decodes the 202 without complaint and renders nothing; bead
-`precor-9_3x-lsx` is the one-place change in `TreadmillViewModel.handleMessage`,
-and it is a no-op against the Pi.
-
 Two verification gaps that are **not Rust's fault** and must not be papered over:
 
 * **The task-WDT panic path has never been validated in either language.** A
@@ -461,364 +438,89 @@ Two verification gaps that are **not Rust's fault** and must not be papered over
   emulator-tuned; the sub-millisecond feedback window needs a real relay on a
   real board regardless of language.
 
-### Slice 3 (TLS + mDNS) — what is proven, and what is not
-
-Proven in QEMU, deterministically, by `tools/qemu_scenarios/`:
-
-* a real TLS handshake against a certificate the DEVICE generated for itself,
-  and the app-facing banner served over it (`test_tls.py`);
-* that there is **no plaintext listener** on :8000 to fall back to, which is
-  what makes the advertised `scheme=https` honest;
-* that the identity **survives a real SoC reset** — the certificate is
-  byte-identical across a `QT reboot`, and the second boot logs
-  `tls: identity loaded from NVS` (`test_tls_persistence.py`);
-* that the DNS-SD announcement is genuinely **on the wire**: the frames the NIC
-  transmits are captured with QEMU `filter-dump` and the PTR/SRV/TXT/A records
-  decoded from the pcap, then compared field-by-field against the Pi's
-  `deploy/treadmill.avahi-service` (`test_mdns.py`).
-
-Not proven, and not claimed:
-
-* **The private key is stored in NVS in the clear.** Flash encryption is not
-  enabled on this part, so anyone with physical access to the flash has the key
-  — the same exposure as `key.pem` on the Pi's SD card. Trust-on-first-use is
-  only as strong as that.
-* **No certificate rotation, revocation or expiry handling.** The validity
-  window is a fixed 2024–2044 because the device has no wall clock at boot.
-* **Cross-power-cycle persistence on real hardware.** The reboot proof resets
-  the SoC inside one QEMU process; the flash file survives because it is a file.
-  A physical power cycle, and flash wear/corruption, need a board.
-* **An mDNS QUERY cannot be answered through the QEMU harness**, and this is an
-  emulator limit rather than a device one: slirp does not translate the source
-  address of a `hostfwd`-ed packet, so a query arrives claiming to come from
-  127.0.0.1, and `espressif/mdns` drops any packet whose source is outside the
-  interface's subnet before parsing it. The capture proves the announcement;
-  the query/response path needs a real L2 network.
-* **At `e50b31a`, a clean rebuild produced a QEMU-test image of 1,299,008
-  bytes in the 2 MiB factory partition (61%).**
-  TLS (mbedtls X.509 write + PEM + ECDSA) and mDNS are what moved it and the
-  headroom is not comfortable. `tools/build.sh` parses the generated partition
-  table and fails the build if the image does not fit. The custom 8 MB flash
-  layout has a 2 MiB factory partition plus a 1 MiB storage partition. The
-  **production image rebuilt at 473,520 bytes (22%)** and contains neither
-  feature: `net` and `ble` are off there, and
-  `xtensa-esp32s3-elf-nm` on the two ELFs finds `httpd_ssl_start`, `mdns_init`
-  and `mdns_service_add` in the qemu-test binary and **none of them** in the
-  production one — `--gc-sections` drops them.
-
-### Slice 4 (the interval executor) — what is proven, and what is not
+### The interval executor — what is proven, and what is not
 
 `program_core/` is a port of `python/program_engine.py`'s `ProgramState`,
 written against `python/tests/test_program_engine.py` as its specification: the
 1 s tick loop, interval advance, pause/resume, skip, prev, extend,
-adjust-duration and completion. 67 host cases, 0.00 s. Every deliberate
-divergence is enumerated in that crate's `lib.rs` header; the load-bearing ones
-are **bounded storage** (24 intervals, 20-byte names, durations capped at 24 h,
-all derived from one `reqbudget` slot and asserted by a test), **no
-encouragement engine** (a coaching-tier concern with no on-device consumer), and
-**pause zeroing the belt** — which merges `server.py::_apply_pause_toggle` into
+adjust-duration and completion. It is host-tested (`cargo test --manifest-path
+program_core/Cargo.toml`). Every deliberate divergence is enumerated in that
+crate's `lib.rs` header; the load-bearing ones are **bounded storage** (24
+intervals, 20-byte names, durations capped at 24 h), **the
+encouragement text is a rotating cheer** (the Pi picks one at random; the
+on-device tick has no random source), and **pause
+zeroing the belt**, which merges `server.py::_apply_pause_toggle` into
 `toggle_pause`, because there is no layer above this one to forget to do it.
 
-Proven in QEMU, deterministically, by `tools/qemu_scenarios/test_program.py`
-(10 scenarios, no wall-clock sleeps — every wait is on a guest-observed fact):
-
-* a program POSTed over HTTPS is stored, echoed back in the Pi's exact
-  `to_dict()` shape, and **runs**: intervals advance on the GUEST clock with no
-  request in flight, and the new interval's speed reaches the motor wire;
-* starting one drives a **real relay transfer** and the first `[hmph:...]` on
-  the wire after that transfer is `[hmph:0]` — PLAN entry step 6 — even though
-  interval 0 commands a nonzero speed;
-* a pause holds the program clock across 6 s of guest time AND zeroes the belt;
-  a resume restores it; a skip advances immediately and the belt follows;
-* a stop runs PLAN's polite exit and **hands the lease back**, so a manual
-  command works again afterwards — without `control::release` the executor's
-  `NoDeadline` lease would make the device unusable after one workout;
-* an oversized program is refused at ADMISSION (413, before a byte is parsed)
-  and a malformed one by the parser (400), neither disturbing what is loaded.
-
-**Two real defects were found and fixed on the way**, both latent on the
-existing HTTP path and both invisible to a test that issues one request:
-
-1. `net/api.rs` minted a NEW connection generation per request, and
-   `SafetyController::connect` emergency-stops when a fresh generation
-   supersedes a lease-holding one. The **second** `POST /api/speed` would have
-   dropped the relay and re-entered emulate, mid-stride.
-   `test_repeated_manual_commands_do_not_cycle_the_relay` asserts it directly.
-2. `request_emulate` zeroes commanded motion (PLAN "enter at zero", correct),
-   which **discarded the motion accepted in the same call**. A single
-   `POST /api/speed 3.0` from PROXY entered emulate and left the belt at zero;
-   only a second request moved it. `control::command` now re-asserts the intent
-   after a successful entry. The zero-frame guarantee is unaffected — it is
-   enforced by the emulate cycle's session-edge gate, not by `speed_tenths`.
-
-Both fixes live in `esp32tap/src/control.rs`, which is now **the one path to
-the belt**: HTTP and the executor call the same function, so there is one
-lease, one set of clamps, one auto-emulate policy and one `apply_outputs()`.
-The refactor moved that logic out of an `unsafe extern "C"` handler body into a
-`#![forbid(unsafe_code)]` module, which is why ten new endpoints cost only
-+37 unsafe-attributed lines.
+Programs reach the device over the Treddy GATT service, and
+`tools/qemu_scenarios/test_ble_program.py` (sweep gate `bleprogram`) and
+`test_ble_program_motion.py` (`blemotion`) prove them in QEMU on guest time:
+start at zero, rollback, pause/resume/skip/prev, stop, completion and the
+last-run latch, and that a program owns app motion (a Treddy speed starts or
+splits a manual program, a speed of zero ends it as a user stop).
+`control.rs` is the one path to the belt: the executor and the BLE surface call
+the same lease, clamp and auto-emulate logic, and the executor hands its lease
+back on stop so a manual command works again afterwards.
 
 Not proven, and not claimed:
 
 * **A loaded program does not survive a reboot.** It lives in RAM. That is a
   decision, not an omission: a reboot drops the relay and ends the run, so
   silently resuming a workout on the next boot would be wrong without an
-  explicit human gesture. Slice 5 persists the program to history and offers
-  `/{id}/resume` as exactly that gesture; the executor itself still writes no
-  flash, which is what keeps it off any path that can block.
-* **A manual speed change DURING a program is refused (409), not merged.** The
-  executor owns the lease while a program runs, and taking it away would
-  emergency-stop — relay open, belt dead. The Pi's answer is
-  `ProgramState.split_for_manual`, which rewrites the running manual program at
-  the new speed; that behaviour needs its own slice and is not faked here.
-* **`_check_encouragement` is not ported at all** — see the divergence list.
+  explicit human gesture. The executor writes no flash.
+* **`_check_encouragement` is ported** (`ProgramState::check_encouragement`,
+  called from the tick) as program logic, with the cheer rotating instead of
+  random. What is gone is the AI coach that once consumed it on the device. It is
+  not part of the 44-byte state frame; a requested program (ProgJson) rendering
+  includes it only while it is pending (one tick).
 * **Real hardware.** Everything above is QEMU. The executor has never driven a
   physical treadmill.
 
 ---
 
-### Slice 5 (the persistence tier) — what is proven, and what is not
+### Persistence — there is none
 
-The device keeps its own data: program history, saved workouts, run records
-and the profile. `/api/programs/history` (+ `/{id}/load`, `/{id}/resume`),
-`/api/workouts` (list, save, rename, delete, load), `/api/runs` and
-`PUT /api/profiles/{id}` are served straight out of flash — three sets of
-LittleFS record files on the `storage` partition (20 history, 20 workouts,
-4 runs) plus one NVS blob for the profile.
+The record store (program history, saved workouts, run records, the profile)
+went with the network tier, and nothing on the device replaces it. Live session
+metrics and the last completed run are RAM only (`session_runtime.rs`); a
+reboot loses them. The `storage` partition and the `joltwallet/littlefs`
+component declaration in `esp32tap/Cargo.toml` are still present, but no
+firmware code mounts it. At runtime the firmware writes flash only for OTA
+(the slots and `otadata`) and for the chosen heart-rate strap, which
+`ble/strap.rs` keeps in NVS under `hrm_strap` and writes only when the user
+selects or forgets one. The OTA token (`otatok`) is provisioned from the host.
+The flash-erase pacer
+(`components/flash_pace`, checked by `tools/check_flash_pace.py`) still paces
+every erase, because a burst of them drops the relay.
 
-**It is LittleFS, and the hand-rolled store that was here is deleted.** The
-`recstore` crate — fixed-size slots in raw flash with a magic, a sequence, a
-length and a CRC — produced two real defects within an hour of being written
-(a 4 KB NOR sector erase destroying the fifteen slots packed beside the one
-being rewritten; a torn header leaving the erased `0xFFFFFFFF` sequence
-sorting as the *newest* record, behind an unchecked `seq + 1` that reboots a
-`panic = abort` build and drops the relay). LittleFS has neither by
-construction. The recorded blocker was never a design argument, only plumbing:
-esp-idf-sys generates no symbols for a third-party component without a
-`bindings_header`, and `bindings_header` is a field on an
-`[[…extra_components]]` **entry**, not a key on the
-`[package.metadata.esp-idf-sys]` **table** — which is why the first attempt
-"parsed but was absent at build time". See `esp32tap/bindings/littlefs.h`.
+### Over-the-air update (BLE) — how to use it, and what is proven
 
-Every write stages into a temp file, is **synced**, and is then **renamed** over
-its destination; `lfs_rename` is one atomic metadata commit, so a power cut
-leaves a record at its previous content — never half-written, never missing,
-never duplicated. That is strictly safer than what it replaced, whose update
-path erased first and documented the resulting loss window as acceptable. What
-this tier still owns is a 4-byte sequence number per record, because a
-filesystem has no notion of "the third-newest record" and every list endpoint is
-built on one.
-
-Two conditions that claim depends on, both of them now explicit rather than
-implied. It is ONE commit only because the temp file and every slot are entries
-in the **mount root** — a cross-directory rename in littlefs is a create plus a
-pending delete, still crash-safe but a different mechanism — so `same_dir` pins
-that as a compile-time assert on the temp name and a `debug_assert` on every
-destination. And the **sync result is not discarded**: `write_all` returning `Ok`
-only reaches littlefs's 128-byte file cache, the size and block pointers commit
-at `lfs_file_sync`, and `File`'s `Drop` throws `close`'s error away — so without
-an explicit `sync_all()` a failed commit would have renamed a short-or-empty file
-over a good record, which is the very class the swap was performed to eliminate,
-surviving on the error path.
-
-**And it is measured at the mount, not argued from littlefs's design.**
-`tools/qemu_scenarios/test_store_power_loss.py` (gate `storetorn`, 8 s) resets
-the SoC *inside* `write_slot` through a test-image-only `QT store_tear` verb —
-mid-staging at four byte offsets, after the sync and before the rename, and just
-after the rename — and asserts the slot reads as **exactly** the old record or
-**exactly** the new one, that the count never moves, that the store still mounts,
-and that the next write still lands. `esp_restart` is the right instrument
-because it is a soft reset and QEMU's flash image outlives it, so the next boot
-re-mounts the littlefs a real cut would leave. This is `recstore`'s torn-write
-test translated to the new backend: deleting that store deleted the two tests
-that had caught both of its original defects, and adopting a filesystem is a
-reason to *believe* the atomicity claim, not a reason to stop testing it. Three
-interruption points rather than N byte offsets, because the only in-place
-mutation of a slot is the single rename commit — `recstore` needed a byte sweep
-because it wrote records in place.
-
-**Memory is the design, not a consideration**, and there are three mechanisms:
-
-* The sequence indexes keep `SLOTS*4+8` bytes each and nothing else — **200
-  bytes** for all three sets, independent of what is stored, exactly as the
-  deleted rings did. A filesystem is not free on top of that: littlefs holds a
-  read cache, a program cache and a lookahead bitmap for the life of the mount
-  (sized explicitly in `sdkconfig.defaults` at 128/128/32 bytes rather than
-  defaulted at 512/512/128), plus `lfs_t` and the esp_littlefs wrapper. That
-  part is **measured, not estimated**: `net::store::register_fs` samples the
-  free heap either side of `esp_vfs_littlefs_register` and latches the
-  difference, so the figure `QT store_stat` reports is this device's.
-  **Measured total: 992 bytes** — 200 of index plus **792** of mount, against
-  the 200 bytes the rings cost. That is the whole price of the swap, it is
-  paid once at boot, and it does not move with stored volume, record size or
-  request count (this tier opens one file at a time and closes it before it
-  returns, so littlefs's per-open-file buffer is transient and its four-entry
-  descriptor cache never has to grow).
-
-  Be precise about what that number proves, because it is easy to over-read.
-  Both of its terms are latched, so `Stores::mount_cost_bytes` — it was called
-  `resident_bytes`, which invited exactly this mistake — **cannot move after
-  boot**, and an assertion that it does not move is true by construction. It is
-  the mount's price tag, not a leak detector. The anti-growth property is
-  carried by the **free heap**, which `QT store_stat` reports beside it
-  (`heap=`) and which can see the two things the latched figure cannot:
-  `esp_littlefs` mallocs per open file and grows an fd-cache array it never
-  shrinks, both after the sample window.
-* A record is read into a `reqbudget` slot, decoded, used and forgotten.
-  Records are a **binary** format (`program_core::record`) rather than the JSON
-  they are served as, precisely so the worst case is ~936 bytes and fits one
-  2048-byte slot; the served JSON of the same record would not. Nothing parsed
-  outlives the request.
-* List responses are **chunked** through a fixed 512-byte buffer, so a
-  20-entry, ~50 KB history body has no relationship to memory at all.
-
-That is the property whose absence let ~15 unauthenticated requests exhaust the
-C++ tier's heap and reboot it mid-run, dropping the relay.
-`test_records.py::test_resident_memory_does_not_grow_with_writes_or_with_requests`
-drives 240 writes and 10 full list reads and asserts the residency figure and
-the free heap — and of those two it is the **free heap** that carries the
-property, for the reason above. Both that test and `test_store_persistence.py`
-passed the LittleFS swap **completely unmodified**, which is what makes the swap
-a proof rather than a claim.
-
-Proven in QEMU by `tools/qemu_scenarios/test_records.py` (11 scenarios):
-a saved workout survives a **reboot**, read back through the same endpoint;
-history dedups by name and holds its cap of 20, losing the oldest;
-rename rewrites the stored program too and delete un-marks the history entry
-that claimed it; a run record is **created** once a session passes 5 s,
-**checkpointed in the same slot** past 30 s (appending would empty the 4-slot
-ring in two minutes) and **finalised** with the real reason — `user_stop` when
-the program is stopped, `program_complete` when it finishes; and a profile
-rename survives a reboot, which is what makes offering rename honest.
-
-**Three defects were found by building it**, all of them stack, all of them a
-reboot — and a reboot drops the relay:
-
-1. The history write ran inside `net::program::post_impl`, already the largest
-   frame in the image, and its lookup decoded a whole ~1 KB `Entry` per slot to
-   compare a name. Fixed by `record::peek_entry`, an ~80-byte `Head` that every
-   by-id and by-name scan uses instead, and by counting the write in
-   `POST_FRAME_BYTES` so the compiler asserts it.
-2. `HTTPD_STACK_BYTES` 10240 fitted the result by ~450 bytes, which is not a
-   margin when level-1 interrupts run on the interrupted task's stack. Raised
-   to 14336, with the arithmetic written down.
-3. The session recorder overflowed a 6144-byte stack on one read-modify-write
-   of a stored entry. Raised to 12288, measured rather than chosen.
-
-**An adversarial review then found five more**, four of which are reachable by
-any client on the LAN:
-
-* **The store lock was held across a network write.** A list response chunked
-  to the socket under the store lock, and a chunk flush blocks for up to
-  `send_wait_timeout` (1 s). A client that stopped reading mid-list parked the
-  WDT-supervised session recorder behind the httpd worker — 2 s watchdog,
-  reboot, relay dropped. Each record is now read under a short hold and the
-  lock is released before anything is written to the socket. The resume reply
-  had the same shape with the PROGRAM lock, and now renders through
-  `net::program::respond_state`, which buffers and releases before sending.
-* **The action in the path was not matched.** `POST .../history/{id}/delete`
-  loaded a program and `DELETE /api/workouts/{id}/load` deleted a workout,
-  because a wildcard route hands the handler everything under its prefix and
-  "not `resume`" was treated as "load". Every action is now matched exactly and
-  anything else is 404. `PUT /api/profiles/{id}` did not check the id at all.
-* **The history id and the loaded program were set separately**, so a 30 s
-  checkpoint landing between them wrote one program's progress into the other's
-  entry. Both are now published under the program lock, and the recorder reads
-  them in one hold.
-* **`hundredths * 2 / 100` wrapped.** `{"value":21474836.47}` parses to
-  `i32::MAX`; doubling it is a negative incline in release and a panic in
-  debug. It is `/ 50` now — identical for every representable value, and total.
-* **A failed flash write reported success**, and a failed finalisation was
-  never retried, so a finished run could read `in_progress` forever. Writes are
-  checked, the checkpoint clock only advances on a write that landed, and a
-  finalisation retries every tick until it does.
-
-`tools/check_unsafe_budget.py` also grew a real fix: its lexer did not
-understand Rust raw strings or char literals, so `br#"{"ok":false}"#` leaked
-braces into "code" and two `unsafe extern "C"` functions in `net/api.rs` were
-never counted at all. The published figure was 89 lines short of what the
-stated rule measures. The rule now measures what it says (`470` at the previous
-commit, `528` here).
-
-**Writing the power-loss gate found three more**, and the first is the same
-class as the last one above — a failed write reporting success:
-
-* **`write_slot` discarded the close result** (see the sync paragraph earlier).
-  A metadata commit that failed at close was invisible, and the rename installed
-  a short-or-empty file over a good record. `sync_all()` now gates the rename.
-* **`erase_nth` cleared the index on a *failed* unlink**, justified by a comment
-  that asserted the opposite of what happens. A failed unlink means the file is
-  still there, so the next boot read its sequence back and **resurrected the
-  deleted record** — while the client had been told NOT_FOUND for a record that
-  had already vanished from the list. It now finishes the delete by zeroing the
-  slot's sequence header through the same atomic rename, and if that fails too it
-  leaves the index alone so RAM and flash still agree.
-* **The "one atomic commit" claim was silently conditional** on the temp file and
-  the slots sharing the mount root; `same_dir` pins it. A move to per-tag
-  subdirectories would have compiled, passed every test, and quietly lost it.
-
-`CONFIG_LITTLEFS_BLOCK_CYCLES` is also stated explicitly now (512, the component
-default) with the erase budget the checkpoint cadence actually spends — ~360
-rewrites per 3-hour session, ~1.6 erases per block per session across the
-partition's 256 blocks — rather than left defaulted inside a block that claims to
-state every cost.
-
-`tools/sweep.sh` gained `records`, `storepers`, `storetorn`, and the mandatory
-`reviewer` gate.
-`test_store_persistence.py`
-was committed, passing, and invoked by NOTHING — the same hole
-`verify_harness_copy.py` was in — and it is the only gate that proves a record
-reaches real flash and survives a real SoC reset.
-`test_reviewer_attacks.py` is also a normal, mandatory sweep gate. Its seven
-Pi-parity attacks cover persistent manual motion, Stop, bounded request-body
-handling, sticky physical-console takeover plus explicit resume, health-gated
-latched-fault recovery and rejection, and total incline conversion. The body
-gate uses a real timeout-refreshing peer (one byte every 400 ms) and proves that
-Stop remains reachable while profile, program-action, stored-load, and HRM
-POST routes share the sole HTTP worker.
-
-Not proven, and not claimed:
-
-* **No timestamps.** There is no RTC and no SNTP, so `created_at` is `""` and
-  `last_used`/`started_at`/`ended_at` are `null`. Both are shapes the Kotlin
-  models already accept, and the app renders `usage_text`/`last_run_text`
-  rather than raw dates — but a device that showed you when you ran would need
-  a clock it does not have.
-* **`last_run`/`last_run_text` are always `null`/`""`.** The Pi links runs to
-  programs by fingerprint; this device does not.
-* **`end_reason: "disconnect"` is never written.** The Pi produces it when the
-  client's WebSocket drops; nothing about a run here depends on a client being
-  present, so inventing that dependency to produce the value would be worse
-  than not producing it.
-* **Smaller than the Pi, deliberately.** 4 runs against its 200, 20 workouts
-  against its unlimited. It is a notebook, not an archive.
-* **Still one profile, still no avatars.** `POST /api/profiles` and
-  `DELETE /api/profiles/{id}` are not implemented; `has_avatar` is `false` and
-  says so.
-* **Real hardware.** Everything above is QEMU.
-
-### Over-the-air update and backup (WP-I1) — how to use it, and what is proven
-
-`esp32tap/src/net/ota.rs` and `net/backup.rs`; the operator tools are
-`hardware/Esp32Tap/tools/ota_deploy.py` and `migrate_partitions.py`.
+The device handlers are `esp32tap/src/ble/ota_ble.rs`; the pure protocol and
+crypto (`derive_ota_key`, `ota_begin_hmac`, `Sha256`) are in
+`ble_core/src/treddy.rs`. The operator tools are
+`hardware/Esp32Tap/tools/ble_ota_deploy.py` and `migrate_partitions.py`. There
+is no HTTP update path and no backup/restore: the record store they served is
+gone.
 
 **The flash layout.** `partitions_esp32tap.csv` keeps nvs, phy_init, factory
-and storage exactly where they were and appends `otadata` (0x310000),
-`otatok` (0x312000, a 3-page NVS partition holding only the update token),
-`ota_0` (0x320000) and `ota_1` (0x520000), each slot the size of factory.
-`factory` stays as the USB image and the bootloader's last resort.
-`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`: a new image boots once as
-PENDING_VERIFY and `ota::confirm_boot` (called in `main` after the HTTPS server
-is up) marks it valid; one that resets first is rolled back.
+and storage and adds `otadata` (0x310000), `otatok` (0x312000, a 3-page NVS
+partition holding only the update token), `ota_0` (0x320000) and `ota_1`
+(0x520000), each slot the size of factory. `factory` stays as the USB image and
+the bootloader's last resort. `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`: a new
+image boots once as PENDING_VERIFY and is marked valid by `confirm_boot_now`,
+which `ota_worker` runs after the BLE advertising edge (it never runs on the
+NimBLE host task); one that resets first is rolled back by the bootloader.
 
 **One-time migration of a board flashed before OTA** (bootloader, table and
 token all have to arrive over USB; the bootloader is never updated over the
-air). Build the hardware bundle, then:
+air). Run these from the repository root; the operator scripts live in
+`hardware/Esp32Tap/tools/` and the bundle in this directory's `build_hw/`:
 
 ```bash
-ONLY=hw tools/build.sh
-uv run hardware/Esp32Tap/tools/migrate_partitions.py plan    --port /dev/ttyACM0 --bundle build_hw
-uv run hardware/Esp32Tap/tools/migrate_partitions.py migrate --port /dev/ttyACM0 --bundle build_hw
+ESP32_RS=hardware/Esp32Tap/firmware/esp32_rs
+ONLY=hw $ESP32_RS/tools/build.sh
+uv run hardware/Esp32Tap/tools/migrate_partitions.py plan    --port /dev/ttyACM0 --bundle $ESP32_RS/build_hw
+uv run hardware/Esp32Tap/tools/migrate_partitions.py migrate --port /dev/ttyACM0 --bundle $ESP32_RS/build_hw
 ```
 
 `migrate` refuses unless the board carries exactly the pre-OTA table, copies
@@ -826,52 +528,72 @@ nvs and storage to `~/esp32tap-backups` first, writes the app into factory,
 erases otadata, writes the token into otatok, then the table, then the
 bootloader (the board is bootable after each step), and requires nvs and
 storage to read back byte-identical. The token (32 random bytes) is kept in
-`~/.config/esp32tap/ota_token`, mode 0600, and never printed. `token
---port ...` (re)provisions only the token partition. **This tool has not been
-run against a real board.**
+`~/.config/esp32tap/ota_token`, mode 0600, and is never printed or documented
+here. `token --port ...` (re)provisions only the token partition. **This tool
+has not been run against a real board.**
 
-**Updates.**
+**Updates.** Over BLE directly, or through the Pi bridge, again from the
+repository root:
 
 ```bash
-uv run hardware/Esp32Tap/tools/ota_deploy.py --host <device> deploy build_hw/esp32tap.bin
-uv run hardware/Esp32Tap/tools/ota_deploy.py --host <device> backup -o records.json
-uv run hardware/Esp32Tap/tools/ota_deploy.py --host <device> restore records.json
+ESP32_RS=hardware/Esp32Tap/firmware/esp32_rs
+uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --address <BLE address> status
+uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --address <BLE address> deploy $ESP32_RS/build_hw/esp32tap.bin
+uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --bridge <ws url> deploy $ESP32_RS/build_hw/esp32tap.bin
 ```
 
-`deploy` refuses while the belt moves or a program runs, takes a backup,
-uploads in chunks of at most 2 KB (one request each, so the single httpd worker
-is free for Stop between chunks), commits, and polls `GET /api/ota` until the
-new build id (the ELF SHA-256 in the app descriptor) is running and confirmed.
-The device's certificate is pinned on first use.
+**Release the relay first.** `deploy` reads the device state before BEGIN and
+refuses to go on if the belt moves, a program runs, or the relay is engaged
+(`check_safe_to_deploy` in `ble_ota_deploy.py`). A Stop of a manual run leaves
+the belt held at zero in emulate with the relay engaged, so stop everything,
+then release the relay with a Treddy Stop/Pause **ProxyHandback** (op `0x05`,
+`STOP_OP_PROXY_HANDBACK` in `treddy_ble_proto.py`; the app sends it). Run
+`ble_ota_deploy.py ... status` and confirm the relay is no longer engaged
+(`relay=false`) before running `deploy`. (A console button press is not a
+reliable substitute: console takeover only happens when a previously nonempty
+`hmph` or `inc` value changes.)
 
-**Device rules.** Every OTA/backup/restore request needs `Authorization:
-Bearer <token>`, checked before any body is read (401; 403 when no token is
-provisioned). `begin`, each chunk, `commit`, backup and restore answer 409
-while the belt moves (commanded speed, or the motor's own report) or a program
-runs; a chunk refused that way drops the upload (it is checked again before
-every flash write). The restart also needs the relay released, so the console
-and not this device is in the belt path; that check runs under the program and
-safety locks, and the boot selection and `esp_restart` happen inside the same
-hold, so a refusal leaves otadata untouched. The verified image must lie
-inside the uploaded bytes. A QEMU test image is refused by any non-test image.
-The token is read once at boot, before any route exists.
-Restore takes one record per request (`POST /api/restore?set=...`, raw
-codec bytes), re-mints ids and skips records already present, so replaying a
-backup twice adds nothing.
+`deploy` authenticates with an HMAC derived from the token
+(`K_ota = SHA256("treddy-ble-ota-v1" || token)`), streams 4 KB windows
+(240-byte `OTA_DATA` packets, then a `SYNC_WINDOW` with a CRC-32 that the
+device acknowledges), commits, and waits for the device to reconnect with the
+new image confirmed. `--name` selects the scan name (default `Treddy`) and
+`--token-file` the token.
+
+**Device rules.** `OTA_DATA` writes land in a static 4096-byte window buffer
+without blocking the NimBLE host task; HMAC, SHA-256, CRC-32 and flash writes
+all run on the separate `ota_worker` task (priority 2, exempt from the task
+watchdog). BEGIN is the authenticated step: it needs a valid MAC derived from
+the `otatok` token and is refused with `AUTH_REQUIRED` when no token is
+provisioned. Three bad MACs start a 5 s lockout (`AUTH_MAX_FAILS`,
+`AUTH_LOCKOUT_US` in `ota_ble.rs`). With no token the status read still works
+and an idle ABORT is acknowledged OK; it leaves the update and boot state
+unchanged, but it refreshes the nonce and clears the refusal code. Every other
+request (sync
+window, commit, data) finds no session and answers `NOT_OWNER`. The belt
+refusals: BEGIN, an upload in progress, and a COMMIT that would restart are
+refused while the belt moves or a program runs, and the restart also needs the
+relay released. A QEMU test image is refused by any non-test image.
 
 **USB flashing after an update.** Once a board has booted an OTA slot,
 otadata points at it, and a plain USB flash of factory is NOT what boots.
 Erase otadata as part of any USB flash: `esptool.py erase_region 0x310000
 0x2000`.
 
-**What QEMU proves** (`tools/qemu_scenarios/test_ota_backup.py`): token
-refusals on every route (and that a refusal does not wait for a declared
-body), the belt refusals and the dropped upload, an image that applies and
-reports the new build id (driven through `ota_deploy.py` itself), an image that
-never confirms and is rolled back by the real bootloader, and a backup that
-restores idempotently. **What it does not**: Wi-Fi throughput and heap
-pressure with BLE up (QEMU has neither), flash timing on the real part, and the
-migration itself.
+**What QEMU proves** (`tools/qemu_scenarios/test_ble_ota.py`, sweep gate
+`bleota`, through the real `ota_ble` handlers and the real IDF update path):
+BEGIN refused with `AUTH_REQUIRED` when no token is provisioned and when the
+MAC is wrong, the bad-MAC lockout, the belt refusals (BEGIN, the dropped
+upload, a COMMIT that would restart, with the relay engaged too),
+window CRC and whole-image digest refusals, an image that applies, boots from
+`ota_0`, is confirmed and reports the new build id (driven through
+`ble_ota_deploy.py` itself), an image that never confirms and is rolled back
+by the real bootloader (and reported in the log), and a head-only upload that
+does not verify against the stale bytes after it. **What it does not**: the
+radio (QEMU has none: the data arrives through `QT ota_feed`, and the
+advertising edge that confirms a boot is `QT ota_confirm_request`), BLE
+throughput and heap pressure, flash timing on the real part, and the migration
+itself.
 
 ### BLE (`ble_core`) — what is proven, and what is not
 
@@ -918,36 +640,60 @@ Proven, on the host, in about a second (92 cases):
 `ble_core` is bytes; this is the radio. `ble/ftms.rs` registers the FTMS GATT
 service and advertises; `ble/central.rs` scans for a heart-rate strap and
 subscribes to its notifications; `ble/mod.rs` owns the NimBLE port lifecycle.
-`src/hr.rs` holds the reading (fixed-size, `#![forbid(unsafe_code)]`) and
-`net/hrm.rs` serves it on `/api/hrm*`, the `/ws` `hr` frame and `/api/status`.
+`src/hr.rs` holds the reading (fixed-size, `#![forbid(unsafe_code)]`);
+`ble/treddy.rs` posts the app's HRM scan/connect/forget commands to it and
+`ble/strap.rs` persists the chosen strap.
 
-**A Control Point write reaches the belt through `control::command` and nowhere
-else** — the same function `POST /api/speed` and the interval executor use, so
-one lease, one set of clamps, one auto-emulate policy. The BLE surface shares
-`Surface::Http` deliberately: a third surface would be a third lease holder,
-and a phone on Bluetooth would emergency-stop the same phone on HTTP every time
-the user touched the other control.
+**A Control Point write reaches the belt through `control` and nowhere else**,
+by one of three routes chosen in `ble/ftms.rs::apply_for`: Stop goes to
+`interval_executor::stop_program_and_belt`; while a program runs,
+`program_motion_ble_only` judges the write (a speed of zero stops the program
+and belt, a nonzero-speed or incline write overrides through
+`control::command_program_motion`); every other write goes through
+`control::command_ftms`. Acks and rejected writes return without commanding
+motion. Manual FTMS and Treddy commands share the `Surface::Http` lease slot
+(the name predates the deleted HTTP tier), deliberately: a second slot would be
+a second lease holder, and one phone on two links would emergency-stop itself
+every time the user touched the other. Program motion uses the separate
+`Surface::Executor` slot.
 
-**Stop is the exception, and it is not deniable.** Routing it like every other
-effect meant that while the interval executor held the lease it came back
-`Reject::NotOwner` — so a user running a program at 6 mph who pressed stop in
-Zwift was answered `RESULT_FAILED` with the belt still running, and a BLE-only
-peer cannot call `POST /api/program/stop`. `CpEffect::Stop` now takes the route
-the app's stop button takes: `ProgramState::stop`, then `apply_plan` with
-`release_belt = true`, so the zero is issued through `control::command` under
-the lease the executor already holds and cannot be refused. Still one path to
-the belt. (The obvious version of that fix — drive the plan, then command zero
-again as `Surface::Http` — is WRONG and the QEMU scenario caught it:
-`control::release` starts a gap-safe exit and holds the lease until it
-completes, so the follow-up hit `NotOwner` too. `net/program.rs` had already
-written that rule down for Quick Start.)
+**A running program is not freely overridable from FTMS.** While a program
+runs, `program_motion_ble_only` checks in this order: a write is refused only
+when `executor_inhibited` is set and `executor_inhibited_at` is `Some` (the
+console-takeover stamp; an inhibit set without the stamp, as after a lease
+loss, does not refuse here); a speed of zero then stops the program and belt (before any ownership
+or pause check, and answers FAILED if motion remains commanded); for a nonzero
+speed or an incline write, a Treddy-owned program refuses (`RESULT_FAILED`,
+belt unchanged) unless the app has turned the override on with its own op
+(`OP_SET_USER_METRICS`, `session_runtime::ftms_override_allowed`, default off);
+a paused program refuses; and a target outside the program range is refused.
+Before that range check, a positive speed below 0.5 mph is raised to 0.5 mph
+and an incline above 15% is clamped to 15% (and succeeds: `test_ble_control_point.py`
+proves a 40% request lands at 15%); a speed above the maximum is refused. With
+the override on and every check passed, the write goes into the program under
+the program's lease and the program keeps running
+(`test_an_ftms_speed_write_during_a_treddy_program_is_routed_into_it`).
+
+**Stop skips those ownership checks, but is not guaranteed to succeed.**
+Routing it like every other effect meant that while the interval executor held
+the lease it came back `Reject::NotOwner`, so a user running a program at 6 mph
+who pressed stop in Zwift was answered `RESULT_FAILED` with the belt still
+running. `CpEffect::Stop` now calls `ProgramState::stop` and then
+`stop_program_and_belt`, which commands the zero under the lease the executor
+already holds. `stop_the_belt` answers SUCCESS only if the device commands no
+motion afterwards (which includes "nothing was running") and FAILED otherwise.
+Driving the plan and then commanding zero again as a separate step is wrong:
+that follow-up came back `NotOwner` in QEMU. A Stop of a BLE-commanded manual
+run holds the belt at zero in emulate with the relay still engaged and frees the
+lease (`test_ble_stop_and_lease.py`); it does not hand the belt back to the
+console, and `ProxyHandback` is a separate Treddy op for that.
 
 **Enabling NimBLE is two Kconfig keys and nothing else** — `CONFIG_BT_ENABLED=y`
 plus `CONFIG_BT_NIMBLE_ENABLED=y`. They came from reading esp-idf-sys 0.37.2's
 own `src/include/esp-idf/bindings.h:603-688`, which gates the NimBLE headers on
 exactly those two symbols (BUILD-OPTIONS.md does not document them; it points
 at a `menuconfig` flow that applies to the `pio` builder, not the `native` one
-this port uses). `bt` is a BASE ESP-IDF component, so — unlike mDNS — no
+this port uses). `bt` is a BASE ESP-IDF component, so no
 `extra_components` and no `bindings_header` are involved.
 
 #### THE FIRST BLE-ENABLED IMAGE REBOOT-LOOPED, and that is the design constraint
@@ -966,7 +712,7 @@ Rebooting...
 An `assert()` inside the closed-source BT blob is a panic; under this
 firmware's PLAN-normative `CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT` a panic is an
 immediate reset; **and a reset drops the relay mid-run**. The device booted,
-served HTTPS for a moment, and died, every ~1.8 s, forever.
+came up for a moment, and died, every ~1.8 s, forever.
 
 So "a failing radio is survivable" could not be written as a `match` on a
 return code — by the time that call returns there is nothing left to handle. It
@@ -978,17 +724,28 @@ advertise a valid address — rather than an "am I an emulator?" sniff, which is
 a check that lies on any hardware it has not met. QEMU reports
 `00:00:00:00:00:02`, which is why a bare all-zero test was not enough.
 
-The BLE task is also spawned **last**, at the lowest priority in the system,
-after the belt is already controllable and the server is already answering, and
-it is deliberately **not** WDT-supervised: the watchdog's remedy is a reboot,
-and trading a working treadmill for a stalled radio is the wrong trade. That
-exemption is written into the normative matrix in `tasks/mod.rs` with its cost
-stated (a wedged NimBLE host is not detected or recovered; Bluetooth goes
-quiet and nothing else changes).
+The BLE task is also spawned **last**, at priority 3 (below every
+WDT-supervised task; only the OTA worker, 2, is lower), after the belt is
+already controllable, and it is deliberately **exempt from the task
+watchdog**: the watchdog's remedy is a reboot, and trading a working treadmill
+for a stalled radio is the wrong trade. That exemption is written into the
+normative matrix in `tasks/mod.rs`. It is not unsupervised, though: the field
+supervisor (`tasks/supervisor.rs`) watches the radio's 1 s tick and the NimBLE
+host. A tier counts as wedged once it has been silent for more than 180 s.
+The device then restarts only after the belt has been idle at every
+one-second check for 10 consecutive seconds (controller in Proxy, nothing
+commanded or observed moving, no running program, a paused one included),
+followed by a fresh staleness check (`tasks/supervisor.rs`;
+`test_ble_supervisor.py`).
+Until then a wedged host just means Bluetooth goes quiet while the belt and
+console are unaffected. A radio that never came up is never stamped, so it is
+never restarted.
 
 #### Memory — measured, and one number honestly missing
 
-Same image, same sdkconfig, `--features qemu-test,net` with and without `ble`:
+Same image, same sdkconfig, `--features qemu-test` with and without `ble`. These two images were measured
+while the network tier still existed, so they are historical: the no-BLE column
+carries code that has since been deleted.
 
 | | no BLE | with BLE | delta |
 |---|---|---|---|
@@ -1006,29 +763,24 @@ without a radio: the controller aborts before `nimble_port_init` returns. The
 firmware carries the instrument for it — `bring_up` samples the free heap
 either side of that call and logs `ble: heap cost N bytes (free X -> Y)` — so
 the figure comes off the first real board rather than out of a blog post.
-Whether the stack fits alongside TLS and the app tier is therefore **an open
-question**, and it is the first thing to check on hardware.
+Whether the stack fits is therefore **an open question**, and it is the first
+thing to check on hardware. (TLS is gone, which only helps.)
 
 #### What QEMU DOES prove: the device survives a dead radio
 
-`tools/qemu_scenarios/test_ble_degraded.py` (sweep gate `bledegrade`, 7 cases,
-~36 s) asserts, on a device whose radio was refused:
+`tools/qemu_scenarios/test_ble_degraded_safety.py` (sweep gate `bledegrade`)
+asserts, on a device whose radio was refused:
 
 * one boot, no `Rebooting...`, no `assert failed:`, no Guru Meditation — and it
   fails loudly if NimBLE ever *does* come up under QEMU, because then the suite
   would be vacuous;
-* HTTPS still serves the banner and a complete `/api/status` over a real TLS
-  handshake;
-* `/ws` still pushes `status`, `session` and `hr`;
-* `POST /api/speed` still reaches the belt;
-* `/api/hrm`, `/api/hrm/select`, `/api/hrm/forget`, `/api/hrm/scan` all answer
-  rather than 404 — the Pi's contract with `hrm-daemon` stopped — and a
-  malformed address is rejected without wedging the surface;
+* the belt is still commandable and stoppable through the same belt edge the
+  Control Point uses, with no radio;
 * the heap does not drift while the parked BLE task ticks.
 
-The whole qemu-test image is built `--features qemu-test,net,ble`, so **every**
+The whole qemu-test image is built `--features qemu-test,ble`, so **every**
 scenario in the tree already runs against a device whose radio failed to come
-up. That file states the property; the other twenty would go red with it.
+up. That file states the property; the others would go red with it.
 
 #### What QEMU ALSO proves: the whole belt edge, with no radio
 
@@ -1038,8 +790,7 @@ needs Bluetooth; everything below it — `plan` -> `effect_of` -> `apply` ->
 result mapping — is ordinary Rust operating on the real safety controller and
 the real relay. So the qemu-test-only shim verb **`QT ble_cp <hex>`** feeds
 bytes to exactly those calls, in the same order `on_control_point` makes them,
-and `tools/qemu_scenarios/test_ble_control_point.py` (sweep gate `blecp`, 9
-cases, ~20 s) drives the belt edge end to end on a machine with no Bluetooth
+and `tools/qemu_scenarios/test_ble_control_point.py` (sweep gate `blecp`) drives the belt edge end to end on a machine with no Bluetooth
 adapter in it.
 
 It is not a simulated radio and it is not a second path to the belt; it is the
@@ -1047,17 +798,20 @@ same two function calls in a build that is never flashed. It exists because two
 REAL defects were, until it, establishable only by reading:
 
 * **FTMS Stop was denied by the lease exactly when it mattered.** Every effect
-  went to `control::command(Surface::Http, ..)`, so while the interval executor
-  owned the belt a Stop came back `Reject::NotOwner` and the peer was answered
-  `RESULT_FAILED` with the belt still running at the program's speed. A
-  BLE-only peer cannot call `POST /api/program/stop`, so there was no working
-  stop at all during a program. Stop now takes the route the app's stop button
-  takes. **Both Stop cases were run RED against the pre-fix image.**
+  went through the one command function, so while the interval executor owned
+  the belt a Stop came back `Reject::NotOwner` and the peer was answered
+  `RESULT_FAILED` with the belt still running at the program's speed, with no
+  other stop available to an FTMS-only peer. Stop now takes the route the app's
+  stop button takes. **Both Stop cases were run RED against the pre-fix image.**
 * **A negative Set-Target-Inclination was refused** where the Pi daemon clamped
   to 0.0% and answered SUCCESS, so a route-simulating app on a descent left the
   belt on the previous uphill grade for the whole downhill.
 
-Not proven, and not claimed — **QEMU has no BLE radio and there is no board**:
+Not proven by QEMU, and not claimed — **QEMU has no BLE radio**. The list
+below dates from the original 2026-07 write-up, when no board had run this
+tier; later bench work on Rev E board 1 (see the notes in `ble/mod.rs` and
+`program_core/src/cadence.rs`) has since exercised some of it on hardware, and
+this README does not record which items are now closed:
 
 * No advertising, connection, pairing, bonding, MTU negotiation, notification
   or indication has ever run. Every line in `ble/ftms.rs` and `ble/central.rs`
@@ -1069,57 +823,48 @@ Not proven, and not claimed — **QEMU has no BLE radio and there is no board**:
   into `sdkconfig.defaults`, and `uxTaskGetStackHighWaterMark` is sampled after
   every Control Point write — but the high-water mark has never been READ,
   because nothing has ever written a Control Point over a radio.
-* NimBLE's runtime heap cost alongside TLS and the app tier is unmeasured (see
-  above), and unmeasured is the state in which a device reboots on a real board.
+* NimBLE's runtime heap cost is unmeasured (see above), and unmeasured is the
+  state in which a device reboots on a real board.
 * No real client (Zwift, QZ, Kinomap, Apple Watch, Garmin, a chest strap) has
   connected to this device.
-* The HRM strap address is kept in RAM only, not NVS — a known difference from
-  the Pi's `hrm_config.json`, so a strap must be re-picked after a power cycle.
+* The persisted strap (`ble/strap.rs`, NVS key `hrm_strap`) has only been
+  exercised under QEMU, where there is no radio to connect to it.
 
-That work is tracked in **precor-9_3x-l0h**, which names each unproven item;
-it needs a physical board, which does not exist yet.
+That work is tracked in **precor-9_3x-l0h**, which names each unproven item
+and is the place to look for what a physical board has since closed.
 
 ---
 
 ## Dependencies
 
 **Device runtime:** Espressif's `esp-idf-hal` 0.46.2 and `esp-idf-sys` 0.37.2,
-plus the five local crates `safety_core`, `reqbudget`, `program_core`,
-`ble_core`, and `coach_core`. Build-dep `embuild` 0.33.
+plus the three local crates `safety_core`, `program_core` and `ble_core`.
+Build-dep `embuild` 0.33.
 
 **`esp-idf-svc` is deliberately excluded** — it drags in `serde`,
 `embedded-svc` and their tails, and its latest release pins `esp-idf-hal` ^0.45
 -> `esp-idf-sys` ^0.36, a generation behind the 0.46/0.37 pair this port uses
 (only one crate may link `esp_idf_hal`). Verified absent from the target graph.
-NVS, TLS and mDNS are all called directly through `esp-idf-sys`.
+NVS is called directly through `esp-idf-sys`.
 
-**Two managed (remote) ESP-IDF components:** `espressif/mdns` ~1.8.0 and
-`joltwallet/littlefs` ^1.14, each declared as an
-`[[package.metadata.esp-idf-sys.extra_components]] remote_component` in
-`esp32tap/Cargo.toml`. The generated `components_esp32s3.lock` currently pins
-them to 1.8.2 and 1.22.3 respectively.
+**One managed (remote) ESP-IDF component:** `joltwallet/littlefs` ^1.14,
+declared as an `[[package.metadata.esp-idf-sys.extra_components]]
+remote_component` in `esp32tap/Cargo.toml` (the generated
+`components_esp32s3.lock` pins it). Nothing in the firmware mounts it any
+more (see "Persistence"). `espressif/mdns` is gone.
 
 ### How the bindings decide what exists (read this before "the symbol is missing")
 
-Two features were blocked for a while on the belief that `esp-idf-sys` was
-missing headers. It was not, and both causes are worth stating because the same
-mistake is cheap to repeat:
+A feature was once blocked for a while on the belief that `esp-idf-sys` was
+missing headers. It was not, and the cause is worth stating because the same
+mistake is cheap to repeat: a Kconfig symbol that gates an `#include` in
+esp-idf-sys's stock `src/include/esp-idf/bindings.h` was unset, so bindgen saw
+no declarations (`httpd_ssl_*` was the case; that server is gone).
 
-* **`httpd_ssl_*` generated zero symbols** not because `esp_https_server` was
-  absent from the build — it was being compiled all along — but because
-  esp-idf-sys's stock `src/include/esp-idf/bindings.h` guards its
-  `#include "esp_https_server.h"` with `#ifdef CONFIG_ESP_HTTPS_SERVER_ENABLE`,
-  a **Kconfig symbol**. The generated sdkconfig said `is not set`. One
-  `sdkconfig.defaults` line fixed it.
-* **`mdns_*` generated zero symbols** because the component was not in the build
-  at all. The same stock header already has
-  `#if defined(ESP_IDF_COMP_ESPRESSIF__MDNS_ENABLED) / #include "mdns.h"`, and
-  `-DESP_IDF_COMP_<NAME>_ENABLED` is emitted for every component that was
-  actually compiled — so pulling the component in is sufficient and **no custom
-  `bindings_header` is needed**.
-
-`[package.metadata.esp-idf-sys] esp_idf_components` is the WRONG lever for
-either: it is an exclusive whitelist that *trims* the build, so naming a few
+Components that the stock header does not name need a `bindings_header` on their
+`[[…extra_components]]` entry (see the LittleFS entry and `bindings/littlefs.h`).
+`[package.metadata.esp-idf-sys] esp_idf_components` is the WRONG lever to add a
+component: it is an exclusive whitelist that *trims* the build, so naming a few
 components drops all the others and CMake fails. All of this is documented in
 `BUILD-OPTIONS.md` inside the `esp-idf-sys` crate source.
 

@@ -66,14 +66,17 @@ IGNORE_NAMES = {"__pycache__", ".pytest_cache"}
 # small harness edit" cannot ride along unnoticed.
 ALLOWED_STRENGTHENING: dict[str, tuple[str, str]] = {
     "conftest.py": (
-        "2424ac204e21d954e59b3298a9d0390efd28783351cd8c563b2e520026eecf99",
+        "5511e717e790517b90b34ab04004e09b7e3520f62c555fe96024a9409a22054e",
         "ARTIFACT PROVENANCE: both production and qemu-test bundles are "
         "mandatory session fixtures, verified while shared locks remain "
         "held through every S6 read; Docker availability is checked only "
-        "after artifact rejection. No scenario assertion or bound changes.",
+        "after artifact rejection. PINNED QEMU IMAGE: a missing QEMU image "
+        "FAILS the session (qemu_session.require_qemu_image, naming "
+        "tools/build_image.sh) instead of skipping on the floating base tag "
+        "(l012). No scenario assertion or bound changes.",
     ),
     "qemu_session.py": (
-        "0847de505627f89b2359f6964510796b8f52f16a543722fa10b30f0976afffee",
+        "fe63643608c44da60ff8afd60b2e061de45fd1105ace6b596fa95d5a19649816",
         "(a) the emulated flash is padded to the size the image header "
         "declares (read from the build's own flash_args) instead of a "
         "hard-coded 2MB; a header that claims more flash than the emulated "
@@ -84,9 +87,9 @@ ALLOWED_STRENGTHENING: dict[str, tuple[str, str]] = {
         "two sessions cannot boot from an image the other is still "
         "rewriting and nothing a guest commits to NVS outlives its "
         "session. "
-        "(b) `net=True` attaches the emulated openeth NIC and forwards a host "
-        "port to the guest's :8000 — purely ADDITIVE: it is off by default "
-        "and no existing scenario passes it. (c) PORT LEASING: ports come "
+        "(b) NO NIC: the C++ harness's `net=True` openeth NIC and its :8000 "
+        "port forward are removed, because the Rust test image is BLE-only and "
+        "has no network tier to reach; no scenario passed it. (c) PORT LEASING: ports come "
         "from a flock'd lease file rather than bind-port-0-and-close, which "
         "was a TOCTOU that handed two concurrent runs the same port and cost "
         "a 120 s phantom 'guest never booted'. (d) WRITES ARE WHOLE: "
@@ -111,7 +114,13 @@ ALLOWED_STRENGTHENING: dict[str, tuple[str, str]] = {
         "hang for the next build. "
         "(f) ARTIFACT PROVENANCE is verified before port allocation and its "
         "shared lease is held through flash assembly and teardown, including "
-        "every constructor-failure path. None of (a)-(f) touches an assertion, "
+        "every constructor-failure path. "
+        "(g) PINNED QEMU IMAGE: IDF_IMAGE defaults to esp32tap-rust:build, "
+        "whose Dockerfile pins a QEMU release, not the floating "
+        "espressif/idf:release-v5.5 whose QEMU flushed one vCPU's TLB from "
+        "another vCPU's thread and crashed the host (bd precor-9_3x-l012); "
+        "a missing image is a HarnessError naming tools/build_image.sh, never "
+        "a fallback. None of (a)-(g) touches an assertion, "
         "a bound, a comparison or a control flow of any scenario.",
     ),
     "run.sh": (

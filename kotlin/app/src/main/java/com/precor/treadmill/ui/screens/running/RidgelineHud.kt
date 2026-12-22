@@ -153,7 +153,6 @@ fun RidgelineHud(
     val status by viewModel.status.collectAsState()
     val pgm by viewModel.derivedProgram.collectAsState()
     val sess by viewModel.derivedSession.collectAsState()
-    val overrideBanner by viewModel.scheduleOverrideBanner.collectAsState()
     var timerMode by remember { mutableStateOf(TimerMode.COUNT_DOWN) }
     var timerProgramRunning by remember { mutableStateOf(false) }
     LaunchedEffect(pgm.running) {
@@ -611,23 +610,6 @@ fun RidgelineHud(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 16.dp, end = 64.dp),
-                )
-
-                // 2B screen-override pill: after flattening upcoming stages on a manual +/- tap,
-                // offer a 1-tap escape hatch to restore upcoming stages while keeping the current tweak.
-                AnimatedScheduleHoldChip(
-                    visible = overrideBanner != null && !overlayVisible,
-                    holdSummary = overrideBanner?.holdSummary.orEmpty(),
-                    onKeepStages = {
-                        viewModel.keepUpcomingStages()
-                        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(
-                            top = if (scrollState.isInspecting && !overlayVisible) 58.dp else 16.dp,
-                            end = 64.dp,
-                        ),
                 )
 
                 // Double-tap skip feedback flashes (left / right halves).
@@ -1090,50 +1072,6 @@ private fun ExitHomeChip(onClick: () -> Unit, modifier: Modifier = Modifier) {
                 platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
             ),
         )
-    }
-}
-
-@Composable
-internal fun AnimatedScheduleHoldChip(
-    visible: Boolean,
-    holdSummary: String,
-    onKeepStages: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn() + scaleIn(initialScale = 0.92f),
-        exit = fadeOut() + scaleOut(targetScale = 0.92f),
-        modifier = modifier,
-    ) {
-        val shape = RoundedCornerShape(18.dp)
-        Row(
-            modifier = Modifier
-                .height(38.dp)
-                .clip(shape)
-                .background(Color(0xD90A0F12))
-                .border(1.dp, RidgelineTheme.accent.copy(alpha = 0.55f), shape)
-                .clickable(onClickLabel = "Keep upcoming stages", onClick = onKeepStages)
-                .padding(horizontal = 14.dp)
-                .semantics { contentDescription = "$holdSummary. Tap to keep upcoming stages." },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text( // legible-exempt: high-contrast ivory on dedicated dark chip scrim
-                text = holdSummary,
-                color = RidgelineTheme.fg.copy(alpha = 0.94f),
-                fontFamily = RidgelineLabelFamily,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            Text( // legible-exempt: high-contrast accent on dedicated dark chip scrim
-                text = "Keep stages",
-                color = RidgelineTheme.accent,
-                fontFamily = RidgelineLabelFamily,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
     }
 }
 

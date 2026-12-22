@@ -194,3 +194,106 @@ def test_aggregation_rejects_early_exit_before_deep_block() -> None:
 
     assert mutated != source
     assert not matches_base_sweep_contract(mutated)
+
+
+def test_the_logring_host_tests_are_a_sweep_and_fleet_gate() -> None:
+    """logring.rs's own tests (bounded eviction, tail limit, escaping) are
+    the only tests of LogJson's retention bound, and they live in a crate
+    that builds only for the ESP32. A test nothing runs is not a test: the
+    sweep and the fleet's sweep group both run the same script."""
+    import sys
+
+    sys.path.insert(0, str(TOOLS_DIR))
+    import fleet_gates
+
+    normal, _ = parse_contract(read_sweep_source())
+    want = ["bash", "tools/logring_host_test.sh"]
+    assert {"name": "logring", "argv": want} in normal
+    gate = fleet_gates.GATES["logring"]
+    assert gate.argv == want and gate.cwd == fleet_gates.ESP
+    assert "logring" in fleet_gates.GROUPS["sweep"] and "logring" in fleet_gates.GROUPS["host"]
+
+
+# ---------------------------------------------------------------------------
+# SCENARIO MEMBERSHIP (Task 7 review #7). The frozen fixture above pins what
+# sweep.sh runs today. It cannot notice a scenario file that NOTHING runs:
+# when the HTTP scenarios were deleted, most BLE scenario files turned out
+# to be in no gate at all. These tests derive membership from the directory.
+# ---------------------------------------------------------------------------
+
+QEMU_SCENARIOS = TOOLS_DIR / "qemu_scenarios"
+SWEEP_QEMU_PREFIX = ["env", "-C", "tools/qemu_scenarios", "python3", "-m", "pytest"]
+
+#: The fast selector's per-policy QEMU subsets, deliberately SMALLER than the
+#: sweep: a change in one area runs that area's scenarios, not all of them.
+#: Changing a subset is a decision, so it is spelled out here.
+FAST_QEMU_SUBSETS = {
+    "program-host": set(),
+    "program-control": {"test_ble_program.py", "test_ble_attacks.py"},
+    "safety": {"test_normal_exit.py", "test_ble_attacks.py"},
+    "ble": {"test_ble_degraded_safety.py", "test_ble_control_point.py"},
+    "docs": set(),
+    "broad": set(),
+}
+
+
+def discovered_scenarios() -> set[str]:
+    return {p.name for p in QEMU_SCENARIOS.glob("test_*.py")}
+
+
+def sweep_scenarios() -> dict[str, dict[str, object]]:
+    normal, deep = parse_contract(read_sweep_source())
+    out: dict[str, dict[str, object]] = {}
+    for entry in normal + deep:
+        argv = entry["argv"]
+        if argv[: len(SWEEP_QEMU_PREFIX)] == SWEEP_QEMU_PREFIX:
+            file = argv[len(SWEEP_QEMU_PREFIX)]
+            assert file not in out, f"{file} is run twice by sweep.sh"
+            out[file] = entry
+    return out
+
+
+def test_every_scenario_file_is_a_sweep_gate() -> None:
+    found = discovered_scenarios()
+    assert any(name.startswith("test_ble_") for name in found)
+    swept = set(sweep_scenarios())
+    assert found - swept == set(), f"scenario files no sweep gate runs: {sorted(found - swept)}"
+    assert swept - found == set(), f"sweep.sh names missing scenario files: {sorted(swept - found)}"
+
+
+def test_fleet_gates_run_the_same_scenarios_as_the_sweep() -> None:
+    import fleet_gates
+
+    swept = sweep_scenarios()
+    fleet = {
+        g.argv[3]: g
+        for g in fleet_gates.GATES.values()
+        if g.pytest and Path(g.cwd) == QEMU_SCENARIOS
+    }
+    assert set(fleet) == set(swept), (
+        f"fleet-only: {sorted(set(fleet) - set(swept))}, sweep-only: {sorted(set(swept) - set(fleet))}"
+    )
+    for file, gate in fleet.items():
+        entry = swept[file]
+        assert gate.name == entry["name"], (file, gate.name, entry["name"])
+        # The same file, -q, -n and -k (fleet_gates: "keep the two in step").
+        assert gate.argv[3:] == entry["argv"][len(SWEEP_QEMU_PREFIX):], (file, gate.argv, entry["argv"])
+        assert gate.name in fleet_gates.GROUPS["qemu"], gate.name
+        assert gate.name in fleet_gates.GROUPS["sweep"], gate.name
+
+
+def test_fast_selector_targets_exist_and_are_the_explicit_subsets() -> None:
+    import fast_select
+
+    swept = set(sweep_scenarios())
+    assert set(fast_select._POLICIES) == set(FAST_QEMU_SUBSETS)
+    for name, policy in fast_select._POLICIES.items():
+        files = set()
+        for argv in policy.qemu_argv:
+            assert argv[:3] == ("env", "-C", f"{fast_select.RS}/tools/qemu_scenarios"), argv
+            file = argv[6]
+            assert (QEMU_SCENARIOS / file).is_file(), f"{name}: {file} does not exist"
+            assert file in swept, f"{name}: {file} is in no sweep gate"
+            files.add(file)
+        assert files == FAST_QEMU_SUBSETS[name], (name, sorted(files))
+        assert len(files) < len(swept), f"{name} is not a subset of the sweep"

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -73,8 +74,14 @@ class ChaosGattPortTest {
             onPreempt = { preemptEvents += it },
         )
 
-        fun emitNotification(charId: Int, payload: ByteArray) {
-            _notifications.tryEmit(GattNotification(charId, payload))
+        /**
+         * Delivers a notification once the engine is listening. The flow has no replay, so one
+         * sent before the engine's collector subscribes is dropped, and under load that lost the
+         * seeded state frame.
+         */
+        suspend fun emitNotification(charId: Int, payload: ByteArray) {
+            _notifications.subscriptionCount.first { it > 0 }
+            _notifications.emit(GattNotification(charId, payload))
         }
 
         fun setConnected(up: Boolean) {
@@ -223,7 +230,8 @@ class ChaosGattPortTest {
                 progCrc16 = 0,
             )
             port.emitNotification(TreddyBleProtocol.CHAR_ID_STATE_NOTIFY, TreddyBleProtocol.encodeStateNotify(atRestFrame))
-            delay(50L)
+            // Wait for the engine to apply the frame; a fixed sleep lost this race under load.
+            withTimeout(5_000L) { while (!engine.currentProgram().paused) delay(10L) }
 
             val updatedPgm = CompletableDeferred<ProgramMessage>()
             val ctrl = PauseResumeController(

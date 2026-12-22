@@ -692,7 +692,7 @@ def test_check_emits_kind_specific_qemu_toolchain(
     assert completed.returncode == 0, completed.stderr
     value = json.loads(completed.stdout)
     assert value["profile"] == "release"
-    assert value["features"] == ["ble", "net", "qemu-test"]
+    assert value["features"] == ["ble", "qemu-test"]
     assert docker_calls(fake_docker[1]) == [["image", "inspect", IMAGE_TAG]]
 
 

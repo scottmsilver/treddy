@@ -31,7 +31,7 @@ impl Backoff {
         }
     }
 
-    /// The user asked (`POST /api/hrm/scan`, a select) or a strap connected:
+    /// The user asked (an HRM scan or select command) or a strap connected:
     /// the next [`poll`](Self::poll) fires immediately and the ladder restarts.
     pub fn reset(&mut self) {
         *self = Backoff::new();

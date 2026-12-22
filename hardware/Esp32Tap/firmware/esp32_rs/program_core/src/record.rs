@@ -3,7 +3,7 @@
 //!
 //! # Why this is here and not in the storage tier
 //!
-//! `esp32tap::net::store` is bytes: files, sequences, a filesystem, no
+//! The (deleted) `esp32tap::net::store` was bytes: files, sequences, a filesystem, no
 //! knowledge of what it holds. A stored entry is *a `Program` plus the handful
 //! of fields the app shows next to it*, so it can only live somewhere that
 //! already knows what a `Program` is. Putting it here gets this codec into the

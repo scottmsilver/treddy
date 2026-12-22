@@ -54,6 +54,7 @@ class BleTreadmillEngine(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val heartbeatIntervalMs: Long = DEFAULT_HEARTBEAT_MS,
     private val bulkTimeoutMs: Long = DEFAULT_BULK_TIMEOUT_MS,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     companion object {
         private const val TAG = "BleTreadmillEngine"
@@ -90,12 +91,23 @@ class BleTreadmillEngine(
     private val _messages = MutableSharedFlow<ServerMessage>(extraBufferCapacity = 128)
     val messages: SharedFlow<ServerMessage> = _messages.asSharedFlow()
 
+    private val _keepAlives = MutableSharedFlow<KeepAliveSample>(extraBufferCapacity = 256)
+    /** Torture test: runs the board finishes are acknowledged but not added to history. */
+    @Volatile var keepRunsOutOfHistory: Boolean = false
+
+    /** Torture test's last resort: send no keep-alives, so the board's own lease stops the belt. */
+    @Volatile var holdKeepAlivesForTest: Boolean = false
+
+    /** Every keep-alive write, ok or failed, for anyone timing them (the torture test). */
+    val keepAlives: SharedFlow<KeepAliveSample> = _keepAlives.asSharedFlow()
+
     private val cmdSeq = AtomicInteger(1)
     private val bulkReqSeq = AtomicInteger(1)
     private var heartbeatJob: Job? = null
 
     private val stateLock = Any()
     private var lastFrame: TreddyBleProtocol.StateNotifyFrame? = null
+    private var lastFrameAtMs = 0L
     private var lastStatus: StatusMessage = StatusMessage(
         proxy = true,
         emulate = false,
@@ -151,6 +163,8 @@ class BleTreadmillEngine(
     fun currentStatus(): StatusMessage = synchronized(stateLock) { lastStatus }
 
     fun currentProgram(): ProgramMessage = synchronized(stateLock) { lastProgramMsg }
+
+    fun latestFrame(): TimedFrame? = synchronized(stateLock) { lastFrame?.let { TimedFrame(it, lastFrameAtMs) } }
 
     /** Seed the cached program locally (e.g., right after pushing a program to the board). */
     fun cacheProgram(program: Program, crc16: Int) {
@@ -230,6 +244,24 @@ class BleTreadmillEngine(
             lastStatus = lastStatus.copy(proxy = true, emulate = false, emuSpeed = 0, emuSpeedMph = 0.0)
             lastStatus
         }
+    }
+
+    /**
+     * Whether the board has a relay fault latched right now: a fresh read of its state, since the
+     * last notification can be missing (just connected) or out of date. Falls back to the last
+     * notification only when the read fails.
+     */
+    suspend fun readFaultLatched(): Boolean {
+        val fresh = try {
+            TreddyBleProtocol.decodeStateNotify(
+                port.read(TreddyBleProtocol.CHAR_ID_STATE_NOTIFY, GattPriority.P1_MOTION_CONTROL),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        return fresh?.fault ?: synchronized(stateLock) { lastFrame?.fault == true }
     }
 
     suspend fun resetFault(): GenericOkResponse = mapAttErrors {
@@ -525,6 +557,7 @@ class BleTreadmillEngine(
 
         synchronized(stateLock) {
             lastFrame = frame
+            lastFrameAtMs = clockMs()
             treadChanged = lastTreadOk != frame.treadOk
             lastTreadOk = frame.treadOk
 
@@ -671,13 +704,16 @@ class BleTreadmillEngine(
             programName = lr.programName ?: prog?.name,
             programCompleted = lr.programCompleted || lr.endReason == "completed",
             isManual = lr.isManual,
+            transport = transportLabel,
         )
-        localStore.recordCompletedRun(
-            run = runRecord,
-            program = prog,
-            lastInterval = lr.curIv,
-            lastElapsedSec = elapsedS.toDouble(),
-        )
+        if (!keepRunsOutOfHistory) {
+            localStore.recordCompletedRun(
+                run = runRecord,
+                program = prog,
+                lastInterval = lr.curIv,
+                lastElapsedSec = elapsedS.toDouble(),
+            )
+        }
         val ack = TreddyBleProtocol.encodeAckRun(nextSeq(), lr.runSeq)
         port.write(
             charId = TreddyBleProtocol.CHAR_ID_CMD_CONTROL,
@@ -685,7 +721,7 @@ class BleTreadmillEngine(
             writeType = GattWriteType.WITH_RESPONSE,
             priority = GattPriority.P1_MOTION_CONTROL,
         )
-        flightRecorder?.recordBle("ack_run", mapOf("run_seq" to lr.runSeq, "reason" to lr.endReason))
+        flightRecorder?.recordBle("ack_run", mapOf("run_seq" to lr.runSeq, "reason" to lr.endReason, "tr" to transportLabel))
     }
 
     private fun handleBulkChunk(payload: ByteArray) {
@@ -706,7 +742,11 @@ class BleTreadmillEngine(
     private fun startHeartbeatLoop() {
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
+            val watch = KeepAliveWatch()
             while (isActive && port.connected.value) {
+                if (holdKeepAlivesForTest) { delay(heartbeatIntervalMs); continue }
+                val sentAt = clockMs()
+                var error: String? = null
                 try {
                     val hb = TreddyBleProtocol.encodeHeartbeat(nextSeq())
                     port.write(
@@ -718,8 +758,17 @@ class BleTreadmillEngine(
                     )
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
                     // Link drop or transient busy; loop retries while connected
+                    error = t.message ?: t.javaClass.simpleName
+                }
+                // Never let the record of a keep-alive stop the keep-alives.
+                runCatching {
+                    val doneAt = clockMs()
+                    _keepAlives.tryEmit(KeepAliveSample(sentAt, doneAt, transportLabel, error))
+                    for (ev in watch.onWrite(sentAt, doneAt, error)) {
+                        flightRecorder?.recordBle(ev.name, ev.details + ("tr" to transportLabel))
+                    }
                 }
                 delay(heartbeatIntervalMs)
             }

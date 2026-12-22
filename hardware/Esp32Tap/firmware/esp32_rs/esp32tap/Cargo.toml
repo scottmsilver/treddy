@@ -22,30 +22,18 @@ debug = true
 [dependencies]
 # Our own safety core — zero dependencies of its own.
 safety_core = { path = "../safety_core" }
-# Host-testable request budget (see reqbudget/src/lib.rs).
-reqbudget = { path = "../reqbudget" }
 # The interval executor's decisions: portable, allocation-free, host-tested.
 program_core = { path = "../program_core" }
 # The BLE wire bytes: FTMS encoding + HR Measurement parsing, ported from the
 # working Pi daemons and host-tested against their vectors. Taken
 # UNCONDITIONALLY, not behind `feature = "ble"`, because `src/hr.rs` uses its
-# `HrReading`/`peer` types to answer `/api/hrm` on a build with no radio.
+# `HrReading`/`peer` types on a build with no radio.
 ble_core = { path = "../ble_core" }
-# The AI coach's judgement: the bounded reply scanner, the clamps applied to a
-# model's tool call, the request builder and the truncation salvage. Taken
-# UNCONDITIONALLY, not behind `feature = "net"`, for the same reason `ble_core`
-# is: it is a pure host-tested crate with no IDF surface, and gating it would
-# mean the safety build could not even typecheck the tier it declines to run.
-coach_core = { path = "../coach_core" }
 
-# Espressif-provided. NOTE ON esp-idf-svc: it would be the natural home for
-# the HTTP/TLS server and mDNS wrappers, but its latest release (0.51) pins
+# Espressif-provided. esp-idf-svc is not used: its latest release (0.51) pins
 # esp-idf-hal ^0.45 -> esp-idf-sys ^0.36, a full generation behind the 0.46/
 # 0.37 pair this port is built on, and only one crate may link `esp_idf_hal`.
-# Downgrading the whole stack broke the toolchain probe. We therefore call the
-# same ESP-IDF services directly through esp-idf-sys (see net/mod.rs) — not a
-# reimplementation of the service, just no intermediary crate forcing a
-# downgrade. Revisit when esp-idf-svc catches up to hal 0.46.
+# The IDF services this firmware needs are called through esp-idf-sys.
 esp-idf-hal = "0.46.2"
 esp-idf-sys = "0.37.2"
 
@@ -54,11 +42,12 @@ embuild = "0.33"
 
 # --- LittleFS: a MANAGED component that ALSO needs a bindings header -------
 #
-# This is the mDNS entry above with ONE extra field, and that field is the
-# whole difference between "the component builds" and "the component is
-# callable". mDNS needs no `bindings_header` because esp-idf-sys's own
-# src/include/esp-idf/bindings.h already carries an `#include "mdns.h"` behind
-# `ESP_IDF_COMP_ESPRESSIF__MDNS_ENABLED`. joltwallet/littlefs is not in that
+# A managed component needs a `bindings_header` ONLY when esp-idf-sys's own
+# src/include/esp-idf/bindings.h does not already include its header (the
+# retired espressif/mdns entry did not need one: the stock header carried an
+# `#include "mdns.h"` behind `ESP_IDF_COMP_ESPRESSIF__MDNS_ENABLED`).
+# That one field is the whole difference between "the component builds" and
+# "the component is callable". joltwallet/littlefs is not in that
 # file at all, so without a header of our own the component compiles into the
 # image and bindgen emits nothing — a build that succeeds and a crate that
 # cannot name a single symbol.
@@ -98,17 +87,6 @@ component_dirs = ["../components/flash_pace"]
 bindings_header = "../components/flash_pace/include/flash_pace.h"
 bindings_module = "flash_pace"
 
-# --- Wi-Fi station: a LOCAL component with ONE bound function --------------
-#
-# The hardware image (features net,ble without qemu-test) joins Wi-Fi through
-# components/wifi_sta, which expands IDF's own WIFI_INIT_CONFIG_DEFAULT()
-# against the real sdkconfig instead of transcribing 25 Kconfig fields into
-# Rust. The QEMU image keeps the emulated Ethernet and never calls it.
-[[package.metadata.esp-idf-sys.extra_components]]
-component_dirs = ["../components/wifi_sta"]
-bindings_header = "../components/wifi_sta/include/wifi_sta.h"
-bindings_module = "wifi_sta"
-
 [features]
 default = []
 # Compile-time gate for the QEMU behavioral-harness shim. A cfg'd-out module
@@ -117,18 +95,13 @@ default = []
 # The QEMU-test image also turns on safety_core's exit-ordering audit fact so
 # the harness can decide PLAN step1-before-step3 in-guest. Production does not.
 qemu-test = ["safety_core/exit-ordering-audit"]
-# Slice 1 network foundation (openeth/WiFi netif + server tier).
-# Gated while it is developed so the safety image and its gates are
-# unaffected until the stack is proven.
-net = []
 # The BLE tier: FTMS peripheral + HRM central over NimBLE.
 #
-# GATED FOR THE SAME REASON `net` IS, and with the same honesty about what is
-# proven: QEMU has no BLE radio, so nothing about advertising, connecting,
-# pairing or notifying can be tested here. What CAN be tested — and is, by
-# every QEMU gate in the tree, because the test image carries this feature —
-# is that a device whose radio does not come up still boots, still serves
-# HTTPS, still pushes `/ws`, and still moves the belt. See bead
+# Gated so the safety-only image never references libbt. QEMU has no BLE
+# radio, so nothing about advertising, connecting, pairing or notifying can be
+# tested there. What CAN be tested — and is, by every QEMU gate in the tree,
+# because the test image carries this feature — is that a device whose radio
+# does not come up still boots and still moves the belt. See bead
 # precor-9_3x-l0h for what stays unproven until a board exists.
 #
 # The Kconfig side (`CONFIG_BT_ENABLED`, `CONFIG_BT_NIMBLE_ENABLED`) lives in

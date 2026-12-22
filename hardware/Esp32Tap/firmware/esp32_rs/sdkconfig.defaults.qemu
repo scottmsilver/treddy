@@ -21,23 +21,21 @@
 # was generated, and the whole network tier stopped compiling
 # (`esp_eth_mac_new_openeth` not found) — with `mbedtls` interrupt MPI and
 # silent-reboot panics silently restored at the same time, which would have
-# taken TLS and every harness dump with them.
+# taken the harness dumps with them.
 #
 # A dangling symlink that changes the build without failing it is exactly the
 # silent failure mode CLAUDE.md calls the worst one. It is a checked-in file
 # now, so it cannot resolve to nothing.
 #
-# 1. openeth: the esp32s3 QEMU machine exposes the OpenCores ethernet MAC
-#    (-nic user,model=open_eth). Production attaches WiFi STA instead;
-#    everything from esp_netif/lwIP up is identical.
-CONFIG_ETH_USE_OPENETH=y
+# (The OpenCores ethernet NIC, `CONFIG_ETH_USE_OPENETH`, left with the retired
+# `net` tier: nothing in the test image uses a network interface.)
 #
-# 2. Interrupt-driven hardware MPI Guru-Meditates under this QEMU
+# 1. Interrupt-driven hardware MPI Guru-Meditates under this QEMU
 #    (esp_mpi_isr_initialise). Polled hardware MPI works. QEMU-only override;
 #    production keeps the IDF default.
 # CONFIG_MBEDTLS_MPI_USE_INTERRUPT is not set
 #
-# 3. Diagnostic-only: print the panic before rebooting so a harness dump shows
+# 2. Diagnostic-only: print the panic before rebooting so a harness dump shows
 #    WHY a guest died. Production keeps SILENT_REBOOT (PLAN normative); the
 #    reboot behaviour itself is identical. `tools/check_sdkconfig.py`
 #    --allow-qemu relaxes exactly these two keys and nothing else.

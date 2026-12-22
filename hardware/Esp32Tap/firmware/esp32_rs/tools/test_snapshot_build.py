@@ -113,7 +113,7 @@ def test_container_uses_only_snapshot_source_and_stable_mounts() -> None:
 def test_release_kinds_and_exact_members_are_fixed() -> None:
     text = source()
     assert '"PROFILE=release"' in text
-    assert '("qemu-test", "net", "ble")' in text
+    assert '("qemu-test", "ble")' in text
     assert "BUNDLE_MEMBERS" in text
     assert "ONLY=both" in text
 
@@ -320,7 +320,7 @@ def publish_generation_atomic(*args, **kwargs):
             "value['features'] = {'production': [], 'devkit-bringup': [], "
             "'hardware': ['ble'], "
             "'hardware-proxy': ['ble','proxy-only']}.get("
-            "kind, ['ble','net','qemu-test'])\n"
+            "kind, ['ble','qemu-test'])\n"
             "print(json.dumps(value, sort_keys=True, separators=(',',':')))\n"
         ),
         executable=True,
@@ -964,7 +964,7 @@ def test_gate_and_container_failure_preserve_generation_and_both_publish(
     qemu_manifest = json.loads(
         (rs / "build_qemu_test" / "artifact-manifest.json").read_text()
     )
-    assert qemu_manifest["toolchain"]["features"] == ["ble", "net", "qemu-test"]
+    assert qemu_manifest["toolchain"]["features"] == ["ble", "qemu-test"]
 
 
 def test_all_publishes_every_treadmill_image_with_its_features(
@@ -977,7 +977,7 @@ def test_all_publishes_every_treadmill_image_with_its_features(
     rs = root / "hardware/Esp32Tap/firmware/esp32_rs"
     expected = {
         "build": ("production", []),
-        "build_qemu_test": ("qemu-test", ["ble", "net", "qemu-test"]),
+        "build_qemu_test": ("qemu-test", ["ble", "qemu-test"]),
         "build_hw": ("hardware", ["ble"]),
         "build_hw_proxy": ("hardware-proxy", ["ble", "proxy-only"]),
     }
@@ -997,7 +997,7 @@ def test_all_publishes_every_treadmill_image_with_its_features(
             built.append((settings["ARTIFACT_KIND"], settings["BUILD_FEATURES"]))
     assert built == [
         ("production", ""),
-        ("qemu-test", "qemu-test,net,ble"),
+        ("qemu-test", "qemu-test,ble"),
         ("hardware", "ble"),
         ("hardware-proxy", "ble,proxy-only"),
     ]

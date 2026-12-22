@@ -22,16 +22,16 @@
 //!
 //! # It has no private route to the belt
 //!
-//! Every speed and incline it commands goes through [`crate::control::command`],
-//! which is the same function `POST /api/speed` calls: same clamps (the
-//! controller's), same lease, same auto-emulate attempt, same
-//! `apply_outputs()`. There is no `command_motion` call anywhere in this file.
+//! Every speed and incline it commands goes through
+//! [`crate::control::command_executor`], which shares `command_via` with the
+//! Treddy and FTMS command paths: same clamps (the controller's), same lease
+//! rules, same auto-emulate attempt, same `apply_outputs()`. There is no `command_motion` call anywhere in this file.
 //!
 //! # Lock order
 //!
 //! `program` then `guarded`, and both are held across a tick. That is
 //! deliberate: the decision and the command must be atomic, or a concurrent
-//! `POST /api/program/stop` can land between them and leave the belt running
+//! program Stop can land between them and leave the belt running
 //! after the program has stopped. See `context.rs` for why the order is
 //! sufficient.
 //!
@@ -50,7 +50,7 @@ use safety_core::units::Micros;
 /// afterwards.
 ///
 /// THE ONE PLACE the executor's decisions become motion, called both by the
-/// tick below and by the HTTP program endpoints (which already hold the
+/// tick below and by the Treddy program handlers (which already hold the
 /// program lock, so they pass `g` in and the documented lock order is
 /// preserved by the caller rather than re-established here).
 ///
@@ -71,7 +71,7 @@ pub fn apply_plan(
 ) -> Result<usize, control::Reject> {
     let mut accepted = 0usize;
     for (speed, incline) in plan.commands() {
-        control::command(g, Surface::Executor, *speed, *incline, now)?;
+        control::command_executor(g, *speed, *incline, now)?;
         accepted += 1;
     }
     if release_belt {
@@ -79,7 +79,7 @@ pub fn apply_plan(
         // lease so a manual command can take the belt again; the belt is held
         // at zero in emulate until a console press hands it back (see
         // `control::release`). Without this the executor's `NoDeadline` lease
-        // is held forever and no HTTP request could ever command the belt
+        // is held forever and no app command could ever command the belt
         // after one workout.
         control::release(g, Surface::Executor, now);
     }
@@ -90,21 +90,21 @@ pub fn apply_plan(
 /// stop plan (zero and hand back the executor's lease), then the belt itself
 /// for whichever surface still holds it ([`control::stop_belt`]).
 ///
-/// Every Stop path calls this and nothing else: `POST /api/program/stop`,
-/// `POST /api/reset`, the coach's `stop_treadmill` (all via
-/// `net::program::drive_stop`) and the FTMS Control Point Stop. Two copies of
-/// "stop" is how one of them came to start a relay transfer instead.
+/// Every Stop path calls this and nothing else: the Treddy GATT stop and the
+/// FTMS Control Point Stop. Two copies of "stop" is how one of them came to
+/// start a relay transfer instead.
 ///
 /// The caller holds the program lock (it produced `plan`), so the mandatory
 /// `program` -> `guarded` order is the caller's. Returns whether the device is
 /// now commanding no motion.
 ///
 /// The plan is driven ONLY while the executor still owns the lease. Its zero
-/// goes through `control::command`, which MINTS when ownership was lost (a
-/// TREAD_OK drop or other safety stop the next tick has not yet noticed); from
-/// Proxy that would take the lease and start an emulate entry just so the Stop
-/// could abort it again. Without the lease the executor is not driving the
-/// belt, and `stop_belt` deals with whoever is.
+/// goes through `control::command_executor`, which never mints: a lease lost
+/// to a TREAD_OK drop or other safety stop the next tick has not yet noticed
+/// is refused by `hold_lease` (`ExecutorInhibited`). The ownership check here
+/// is defence in depth on top of that, so a Stop can never take the lease and
+/// start an emulate entry from Proxy only to abort it again. Without the lease
+/// the executor is not driving the belt, and `stop_belt` deals with whoever is.
 pub fn stop_program_and_belt(g: &mut Guarded, plan: Plan, now: Micros) -> bool {
     let executor_owns = control::owner(g, Surface::Executor)
         .identity()
@@ -115,37 +115,14 @@ pub fn stop_program_and_belt(g: &mut Guarded, plan: Plan, now: Micros) -> bool {
     control::stop_belt(g, now)
 }
 
-/// Apply a prepared Start/Resume plan as one safety transaction.
+/// Apply a prepared Start/Resume plan from a Treddy GATT peer as one safety
+/// transaction, binding the executor's `AppDeadman` to
+/// `Via::Treddy(conn_handle)`.
 ///
 /// The first refusal aborts the plan, zeros/releases any executor ownership
-/// created by the attempt, and is returned verbatim to the API tier. The
-/// caller still holds the program lock and therefore commits lifecycle state
-/// only after this returns `Ok`.
-pub fn apply_program_entry(
-    g: &mut Guarded,
-    plan: Plan,
-    now: Micros,
-    kind: control::LeaseKind,
-) -> Result<usize, control::Reject> {
-    let mut accepted = 0usize;
-    for (speed, incline) in plan.commands() {
-        if let Err(reject) = control::command_program_entry(g, *speed, *incline, now, kind) {
-            // ExitInProgress is a read-only preflight refusal. Disconnecting
-            // its still-owning executor identity here would turn the required
-            // gap-safe normal exit into an emergency stop. Every other error
-            // may follow partial acquisition and must still be rolled back.
-            if reject != control::Reject::ExitInProgress {
-                control::rollback_program_entry(g, now);
-            }
-            return Err(reject);
-        }
-        accepted += 1;
-    }
-    Ok(accepted)
-}
-
-/// Treddy GATT variant of [`apply_program_entry`], binding the executor's
-/// `AppDeadman` to `Via::Treddy(conn_handle)`.
+/// created by the attempt, and is returned verbatim to the caller. The caller
+/// still holds the program lock and therefore commits lifecycle state only
+/// after this returns `Ok`.
 #[cfg(feature = "ble")]
 pub fn apply_program_entry_treddy(
     g: &mut Guarded,
@@ -159,6 +136,10 @@ pub fn apply_program_entry_treddy(
         if let Err(reject) =
             control::command_program_entry_treddy(g, conn_handle, *speed, *incline, now, kind)
         {
+            // ExitInProgress is a read-only preflight refusal. Disconnecting
+            // its still-owning executor identity here would turn the required
+            // gap-safe normal exit into an emergency stop. Every other error
+            // may follow partial acquisition and must still be rolled back.
             if reject != control::Reject::ExitInProgress {
                 control::rollback_program_entry(g, now);
             }
@@ -177,7 +158,7 @@ pub fn apply_program_entry_treddy(
 /// — on Board 1, `interval_exec` hit `task_wdt` 1,999 ms after its prior feed.
 /// Tracking a fixed 1.000 Hz monotonic grid (`program_core::cadence`, phase 0)
 /// while slicing each wait to `<= 500 ms` and feeding the WDT before each
-/// slice AND again right after the wait completes (matching `net/session.rs`)
+/// slice AND again right after the wait completes (as `session_runtime` does)
 /// eliminates cumulative relative-sleep drift (`+1.6 ms/tick` measured on
 /// Board 1) while preserving the exact 2 s stall-detection bound and giving
 /// both wake scheduling (>= 1,500 ms) and post-wake tick work (2,000 ms) real
@@ -195,6 +176,8 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         wdt::abort(c"interval_exec: task WDT subscribe failed");
     }
     logi!("interval_executor task started (WDT-supervised)");
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::register_executor_thread();
 
     let mut seconds: u32 = 0;
     // EDGE, not level: the belt is handed back on the tick where the program
@@ -216,7 +199,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             wdt::feed();
             delay_ms(slice_ms);
         }
-        // FED AGAIN AFTER THE DELAY, matching `net/session.rs`: the full 2 s
+        // FED AGAIN AFTER THE DELAY, as `session_runtime` does: the full 2 s
         // watchdog budget belongs to tick work (`ctx.program`, `ctx.guarded`,
         // and the 5 s heartbeat log), not to the sleep that precedes it.
         wdt::feed();
@@ -234,14 +217,23 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         // ONE tick, decided and commanded atomically under both locks.
         //
         // `tick` reads the clock rather than counting ticks, so a late wake-up
-        // (a starved task, a long serial burst, a slow TLS handshake on the
+        // (a starved task, a long serial burst, a slow BLE operation on the
         // other core) costs nothing: the program still finishes on time. That
         // is the 59:18 fix from the Python, and it matters more here than it
         // did there.
-        let now = ctx.clock.now();
+        //
+        // TWO READINGS, each taken under the lock that governs it, exactly as
+        // `context::ProgramGuarded`: the program clock advances on the one
+        // read once `program` is held, and every safety input (deadman,
+        // ownership, plan, re-assert) decides on the one read once `guarded`
+        // is held. A single reading from before the locks is older than a
+        // console frame the serial task stamps while this tick waits for
+        // them; its negative age is `console_stale`, an emergency stop of a
+        // live belt (precor-9_3x-7cw9 R4-2).
         let mut interval_log = None;
         let mut ended_log = false;
         let mut p = lock(&ctx.program);
+        let program_now = ctx.clock.now();
 
         // Test-shim barrier: a tick may have passed the cheap check above and
         // then blocked behind the shim while it acquired this lock and set
@@ -265,6 +257,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             drop(p);
             if ended {
                 let mut g = lock(&ctx.guarded);
+                let now = ctx.clock.now();
                 control::release(&mut g, Surface::Executor, now);
                 logi!("program: ended, belt released");
             }
@@ -274,7 +267,10 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             continue;
         }
 
+        #[cfg(feature = "qemu-test")]
+        crate::qemu_test::treddy_race_window(program_now, true);
         let mut g = lock(&ctx.guarded);
+        let now = ctx.clock.now();
 
         // THE APP DEADMAN of an app-started manual run (`control::LeaseKind::
         // AppDeadman`). Checked here, every tick, because this task's own
@@ -295,14 +291,17 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             .is_some_and(|id| g.controller.owner() == Some(id));
         let safety_blocked = p.running() && (g.executor_inhibited || !executor_owns);
         let mut safety_pause_log: Option<(usize, i64)> = None;
+        // Read only by the BLE push below; the safety-only image has no tier
+        // to tell.
+        #[cfg_attr(not(feature = "ble"), allow(unused_variables))]
         let newly_paused = if safety_blocked {
             g.executor_inhibited = true;
             let changed = !p.paused();
             // READ, not taken: the stamp also says WHY the run is paused (a
-            // console takeover, `net::program::route_motion`), and stays
+            // console takeover or a lease loss), and stays
             // until an accepted Start/Resume clears it with the inhibit. A
             // paused run never re-reads it as a pause instant (`changed`).
-            let pause_at = g.executor_inhibited_at.unwrap_or(now);
+            let pause_at = g.executor_inhibited_at.unwrap_or(program_now);
             if changed {
                 // Advance the wall-clock state to the exact takeover instant
                 // before freezing it. Any boundary plan is intentionally
@@ -317,7 +316,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             }
             changed
         } else {
-            let plan = p.tick(now);
+            let plan = p.tick(program_now);
             let running = p.running();
             let ended = was_running && !running;
             was_running = running;
@@ -333,7 +332,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
 
             // WHAT THE PROGRAM WANTS RIGHT NOW, read from the program itself
             // rather than remembered from the last plan — because a program
-            // can be started by HTTP, quick-start, or coach. A copy would be a
+            // can be started by a Treddy start or quick-start. A copy would be a
             // second fact that can disagree with the first.
             //
             // Paused is excluded: a paused program wants ZERO, which is what
@@ -351,9 +350,8 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             false
         };
 
-        // The network notification is deliberately outside BOTH locks. The
-        // queued work renders and writes on the HTTP task, so the executor
-        // never blocks on a client and the non-network build never names net.
+        // Any notification is deliberately outside BOTH locks, so the executor
+        // never blocks on a client.
         drop(g);
         drop(p);
         if let Some((current, elapsed, accepted, commands)) = interval_log {
@@ -374,10 +372,6 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
                 elapsed_s: elapsed.clamp(0, u16::MAX as i64) as u16,
             });
             crate::logw!("pgm:spause iv={} t={}s", iv, elapsed);
-        }
-        if newly_paused {
-            #[cfg(feature = "net")]
-            crate::net::ws::request_push();
         }
         #[cfg(feature = "ble")]
         if newly_paused || interval_log.is_some() || ended_log {

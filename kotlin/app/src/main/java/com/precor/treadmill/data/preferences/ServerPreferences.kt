@@ -34,6 +34,7 @@ class ServerPreferences internal constructor(
         private val KEY_GEMINI_LIVE_MODEL = stringPreferencesKey("gemini_live_model")
         private val KEY_GEMINI_CHAT_MODEL = stringPreferencesKey("gemini_chat_model")
         private val KEY_TRANSPORT_MODE = stringPreferencesKey("transport_mode")
+        private val KEY_TORTURE_SAVED_MODE = stringPreferencesKey("torture_saved_mode")
         private val KEY_BLE_BRIDGE_URL = stringPreferencesKey("ble_bridge_url")
 
         const val DEFAULT_TRANSPORT_MODE = "ble_auto"
@@ -174,6 +175,15 @@ class ServerPreferences internal constructor(
         dataStore.edit { prefs ->
             if (trimmed.isEmpty()) prefs.remove(KEY_GEMINI_CHAT_MODEL)
             else prefs[KEY_GEMINI_CHAT_MODEL] = trimmed
+        }
+    }
+
+    /** The owner's transport mode while a torture test runs; null when none is running. */
+    val tortureSavedMode: Flow<String?> = dataStore.data.map { prefs -> prefs[KEY_TORTURE_SAVED_MODE] }
+
+    suspend fun setTortureSavedMode(mode: String?) {
+        dataStore.edit { prefs ->
+            if (mode == null) prefs.remove(KEY_TORTURE_SAVED_MODE) else prefs[KEY_TORTURE_SAVED_MODE] = mode
         }
     }
 

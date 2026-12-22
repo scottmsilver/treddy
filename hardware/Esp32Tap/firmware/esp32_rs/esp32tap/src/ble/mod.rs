@@ -5,10 +5,19 @@
  *
  *  * **FTMS peripheral** ([`ftms`]) — the treadmill as a Fitness Machine, so
  *    Zwift/QZ/Garmin/an Apple Watch see it. Control Point writes reach the belt
- *    through `crate::control::command` and nowhere else.
+ *    only through `control`, by one of three routes chosen in
+ *    `ftms::apply_for`: a Stop through `interval_executor::stop_program_and_belt`;
+ *    during a running program, a speed-zero write also through
+ *    `stop_program_and_belt` and a nonzero-speed or incline override through
+ *    `control::command_program_motion`; and any other write through
+ *    `control::command_ftms`. Acks and rejected writes return without
+ *    commanding motion, and during a program the write can be refused (a
+ *    Treddy-owned program rejects nonzero-speed and incline overrides unless
+ *    the app enabled them, and other checks apply; see `ftms::apply_for`). Stop skips the ownership checks but reports
+ *    FAILED if motion remains commanded.
  *  * **HRM central** ([`central`]) — scans for a heart-rate strap, subscribes
  *    to its measurement notifications, and publishes the reading into
- *    [`crate::hr`], which is what `/api/hrm` and the `/ws` `hr` frame read.
+ *    [`crate::hr`], which the Treddy service (`ble/treddy.rs`) reports to the app.
  *
  * The wire bytes are NOT here. They are in `ble_core` — pure, host-tested,
  * `forbid(unsafe_code)`, and a byte-for-byte port of the working Pi daemons.
@@ -20,15 +29,15 @@
  * QEMU HAS NO BLE RADIO. `nimble_port_init` initialises a controller that does
  * not exist there, so on the emulator this tier does not come up — which is
  * exactly the condition every QEMU gate in the tree now runs under, and
- * exactly what `tools/qemu_scenarios/test_ble_degraded.py` asserts is
- * harmless. A treadmill whose Bluetooth failed must still boot, still serve
- * HTTPS, still push `/ws`, and still move the belt from the app and from the
- * physical console. So:
+ * exactly what `tools/qemu_scenarios/test_ble_degraded_safety.py` asserts is
+ * harmless. A treadmill whose Bluetooth failed must still boot and still
+ * move the belt from the physical console. So:
  *
- *  * Bring-up happens on its OWN task, spawned LAST, at the lowest priority in
- *    the system, after the network tier is already serving. Nothing waits on
+ *  * Bring-up happens on its OWN task, spawned LAST, at priority 3 (below
+ *    every WDT-supervised task; only the OTA worker, 2, is lower), after the
+ *    belt is already controllable. Nothing waits on
  *    it. A hang here cannot delay the belt reaching a safe state.
- *  * That task is DELIBERATELY NOT WDT-SUPERVISED, and that is a safety
+ *  * That task is DELIBERATELY EXEMPT FROM THE TASK WATCHDOG, and that is a safety
  *    decision rather than an omission. The task watchdog's action is
  *    `panic -> silent reboot`, and a reboot DROPS THE RELAY MID-RUN. Trading a
  *    working treadmill for a stalled radio is the wrong trade every time:
@@ -52,7 +61,7 @@
  * `nimble_port_init` and logs the delta as `ble: heap cost N bytes`, but the
  * controller aborts before that call returns under QEMU — there is no radio —
  * so the instrument has never produced a reading. Whether the stack FITS
- * alongside TLS and the app tier is therefore an OPEN QUESTION and the first
+ * is therefore an OPEN QUESTION (TLS is gone, which only helps) and the first
  * thing to check on real hardware; bead precor-9_3x-l0h item 2.
  *
  * This header used to claim the runtime cost was measured "rather than
@@ -93,25 +102,6 @@ static STATUS: AtomicI32 = AtomicI32::new(NOT_STARTED);
 /// Heap consumed by the NimBLE stack at init, in bytes. 0 until measured.
 static HEAP_COST: AtomicI32 = AtomicI32::new(0);
 
-/// What happened to the radio.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Status {
-    /// Bring-up has not been attempted (or the `ble` feature is off).
-    NotStarted,
-    /// The NimBLE host is running.
-    Up,
-    /// Bring-up failed with this `esp_err_t`. The device is otherwise healthy.
-    Failed(sys::esp_err_t),
-}
-
-pub fn status() -> Status {
-    match STATUS.load(Ordering::Relaxed) {
-        NOT_STARTED => Status::NotStarted,
-        0 => Status::Up,
-        e => Status::Failed(e),
-    }
-}
-
 /// Bytes of heap the BLE stack cost at init, as measured on this boot.
 pub fn heap_cost_bytes() -> i32 {
     HEAP_COST.load(Ordering::Relaxed)
@@ -126,12 +116,11 @@ fn free_heap() -> u32 {
 
 /// Internal heap that must still be FREE once the radio is advertising.
 ///
-/// What has to fit after it: the app's two TLS sessions (REST and `/ws`) and
-/// one more handshake on top (a reconnect, or a probe), plus the radio's own
-/// re-advertise and GATT traffic. Under `CONFIG_MBEDTLS_DYNAMIC_BUFFER` a
-/// session at rest is its context and transform, ~3 KB; a handshake adds the
-/// 4,437 B record buffer board 1 once failed to allocate plus the P-256 key
-/// exchange, ~12 KB. 2 x 3 + 12 + 6 of slack for fragmentation = 24 KB.
+/// The figure was sized for the retired network tier: the app's two TLS
+/// sessions (REST and `/ws`) and one more handshake on top, plus the radio's own
+/// re-advertise and GATT traffic (2 x 3 + 12 + 6 of slack for fragmentation =
+/// 24 KB). TLS has been removed from the firmware, so this is now a
+/// conservative floor for the radio alone.
 ///
 /// ESTIMATED from that configuration, NOT MEASURED: the lowest figure
 /// [`report_heap`] logs on board 1 under the app and `ship_check --nobelt` is
@@ -283,7 +272,7 @@ fn bring_up() -> Result<(), sys::esp_err_t> {
     let cost = before.saturating_sub(after);
     HEAP_COST.store(cost as i32, Ordering::Relaxed);
     // THE INSTRUMENT FOR THE ONE NUMBER NOBODY HAS. NimBLE's runtime heap cost
-    // alongside TLS and the app tier is UNMEASURED and no figure is quoted for
+    // is UNMEASURED and no figure is quoted for
     // it anywhere in this tree — the controller aborts before this call returns
     // under QEMU, so it cannot be measured here. Nothing greps this line yet,
     // and that is the honest state: it exists so the figure comes off the first
@@ -356,7 +345,7 @@ unsafe extern "C" fn host_task(_param: *mut core::ffi::c_void) {
 /// The tick loop in [`run`] waits on it. Without it the first tick could call
 /// `central::start_scan` before sync, and `ble_hs_id_infer_auto` read the
 /// still-empty identity table: a LoadProhibited panic at address 0xb on Rev E
-/// board 1, once Wi-Fi and TLS starting alongside slowed the sync past the
+/// board 1, when Wi-Fi and TLS (since removed) starting alongside slowed the sync past the
 /// first one-second tick.
 static SYNCED: AtomicBool = AtomicBool::new(false);
 
@@ -448,8 +437,9 @@ unsafe extern "C" fn on_reset(reason: core::ffi::c_int) {
 /// parse buffers.
 pub const STACK_BYTES: usize = 4096;
 
-/// Priority. The LOWEST in the system, below the session recorder's 4: a radio
-/// must never preempt the belt, the serial engine, or a flash write.
+/// Priority 3: below the session recorder's and the supervisor's 4 and above
+/// only the OTA worker's 2, so a radio must never preempt the belt, the serial
+/// engine or the supervisor.
 pub const PRIORITY: u8 = 3;
 
 /// Housekeeping cadence. The FTMS Treadmill Data characteristic notifies at
@@ -471,12 +461,12 @@ pub fn run(_ctx: &'static crate::context::FirmwareContext) -> ! {
         }
         Err(e) => {
             STATUS.store(e, Ordering::Relaxed);
-            // EXACT STRING — test_ble_degraded.py waits on it, and the whole
+            // EXACT STRING — test_ble_degraded_safety.py (via `blec.BLE_UNAVAILABLE`) waits on it, and the whole
             // claim of this tier is that the line below is the ONLY
             // consequence. There is no radio in QEMU, so this is the branch
             // every gate in the tree exercises.
             logw!(
-                "ble: unavailable (err {}) — HTTPS, /ws, the belt and the console are unaffected",
+                "ble: unavailable (err {}) — the belt and the console are unaffected",
                 e
             );
             // Park. Re-trying an absent controller in a loop would burn CPU

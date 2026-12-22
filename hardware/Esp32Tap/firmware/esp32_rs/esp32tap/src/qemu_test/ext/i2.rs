@@ -1,11 +1,11 @@
-//! Field-resilience verbs (WP-I2): the supervisor, DHCP lease events, and heap probes.
+//! Field-resilience verbs (WP-I2): the supervisor and heap probes.
 //!
-//! * `QT sup_wedge <ble|httpd>`: the tier stops counting as alive, as
+//! * `QT sup_wedge <ble|ble_hs|httpd>`: the tier stops counting as alive, as
 //!   if it had stopped stamping `tasks::supervisor::STALE` ago
 //!   (`supervisor::wedge`). The supervisor's decision is then the real one.
-//! * `QT got_ip [a.b.c.d]`: post the `IP_EVENT_ETH_GOT_IP` the DHCP client posts
-//!   on a new lease, carrying either the netif's current address or the given
-//!   IPv4 override. `QT lost_ip` posts `IP_EVENT_ETH_LOST_IP`.
+//!   `httpd` (the retired `/ws` push tier) is never started, so it is refused
+//!   (`QTERR sup_wedge tier_absent`) rather than wedge a task that does not
+//!   exist and restart an idle device for it.
 //! * `QT heap_leave <bytes>` / `QT heap_release`: hold heap as ballast until
 //!   only <bytes> are free, so QEMU's ~130 KB can stand in for the ~30 KB
 //!   board 1 has after BLE. `QT heap_block <bytes>` holds one contiguous
@@ -19,36 +19,14 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
     match verb {
         "sup_wedge" => {
             match crate::tasks::supervisor::tier_named(args.trim()) {
+                Some(crate::tasks::supervisor::Tier::WsPush) => {
+                    qt!("QTERR sup_wedge tier_absent tier={}", args.trim());
+                }
                 Some(t) => {
                     crate::tasks::supervisor::wedge(t);
                     qt!("QTOK sup_wedge tier={}", args.trim());
                 }
                 None => qt!("QTERR sup_wedge unknown_tier"),
-            }
-            true
-        }
-        #[cfg(feature = "net")]
-        "got_ip" => {
-            let override_ip = parse_ipv4(args.trim());
-            if !args.trim().is_empty() && override_ip.is_none() {
-                qt!("QTERR got_ip bad_ip");
-                return true;
-            }
-            let rc = post_got_ip(override_ip);
-            if rc == sys::ESP_OK {
-                qt!("QTOK got_ip rc=0");
-            } else {
-                qt!("QTERR got_ip rc={}", rc);
-            }
-            true
-        }
-        #[cfg(feature = "net")]
-        "lost_ip" => {
-            let rc = post_lost_ip();
-            if rc == sys::ESP_OK {
-                qt!("QTOK lost_ip rc=0");
-            } else {
-                qt!("QTERR lost_ip rc={}", rc);
             }
             true
         }
@@ -76,7 +54,7 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             // SAFETY: argument-free / integer-argument IDF accessors returning
             // integers by value. DMA-capable is reported apart: RTC fast RAM is
             // INTERNAL|8BIT heap but not DMA-capable, and a TLS record's AES
-            // needs one DMA-capable block (dn53).
+            // needed one DMA-capable block (dn53; TLS is gone, the probe stays).
             #[rustfmt::skip]
             let (free, dma_free, dma_largest) = unsafe { (sys::esp_get_free_heap_size(), sys::heap_caps_get_free_size(dma), sys::heap_caps_get_largest_free_block(dma)) };
             qt!(
@@ -89,9 +67,8 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             true
         }
         // `QT heap_block <bytes>`: ONE contiguous block, held with the ballast
-        // (bead rjlb). It stands in for what the coach's HTTPS call to Google
-        // holds while a reply streams in (a 16 KB record buffer), which the
-        // plain-HTTP stub a scenario points the coach at cannot make it hold.
+        // (bead rjlb). It stood in for what the retired coach's HTTPS call held
+        // while a reply streamed in (a 16 KB record buffer); the coach is gone.
         "heap_block" => {
             let want: usize = args.trim().parse().unwrap_or(0);
             let mut held = crate::context::lock(&BALLAST);
@@ -144,58 +121,3 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
 
 /// `QT heap_leave`'s ballast. Test image only.
 static BALLAST: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
-
-#[cfg(feature = "net")]
-fn parse_ipv4(text: &str) -> Option<[u8; 4]> {
-    let mut parts = text.split('.');
-    let a: u8 = parts.next()?.parse().ok()?;
-    let b: u8 = parts.next()?.parse().ok()?;
-    let c: u8 = parts.next()?.parse().ok()?;
-    let d: u8 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some([a, b, c, d])
-}
-
-#[cfg(feature = "net")]
-fn post_got_ip(override_ip: Option<[u8; 4]>) -> sys::esp_err_t {
-    let netif = crate::net::netif();
-    if netif.is_null() {
-        return sys::ESP_ERR_INVALID_STATE;
-    }
-    // SAFETY: `ev` is a bindgen POD (a pointer, three u32 addresses, a bool)
-    // for which all-zero is valid; every field a handler reads is set. `netif`
-    // is the live IDF-owned handle, `ip_info` is written by the callee on
-    // ESP_OK, and `esp_event_post` COPIES `size_of` bytes of `ev` into its
-    // queue before returning, so the stack value need not outlive the call.
-    // `IP_EVENT` is an immutable base-name pointer read by value.
-    unsafe {
-        let mut ev: sys::ip_event_got_ip_t = core::mem::zeroed();
-        ev.esp_netif = netif;
-        let rc = sys::esp_netif_get_ip_info(netif, &mut ev.ip_info);
-        if rc != sys::ESP_OK {
-            return rc;
-        }
-        if let Some(octets) = override_ip {
-            ev.ip_info.ip.addr = u32::from_le_bytes(octets);
-        }
-        sys::esp_event_post(
-            sys::IP_EVENT,
-            sys::ip_event_t_IP_EVENT_ETH_GOT_IP as i32,
-            &ev as *const sys::ip_event_got_ip_t as *const core::ffi::c_void,
-            core::mem::size_of::<sys::ip_event_got_ip_t>(),
-            crate::tasks::ms_to_ticks(1000),
-        )
-    }
-}
-
-#[cfg(feature = "net")]
-fn post_lost_ip() -> sys::esp_err_t {
-    let ticks = crate::tasks::ms_to_ticks(1000);
-    // SAFETY: `IP_EVENT` is an immutable IDF base-name pointer read by value;
-    // `IP_EVENT_ETH_LOST_IP` carries no event payload (null pointer, 0 bytes).
-    #[rustfmt::skip]
-    let rc = unsafe { sys::esp_event_post(sys::IP_EVENT, sys::ip_event_t_IP_EVENT_ETH_LOST_IP as i32, core::ptr::null(), 0, ticks) };
-    rc
-}

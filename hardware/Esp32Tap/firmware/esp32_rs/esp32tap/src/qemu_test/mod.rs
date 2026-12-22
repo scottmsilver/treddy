@@ -60,6 +60,124 @@ pub fn entry_gap_held() -> bool {
     ENTRY_GAP_HELD.load(Ordering::Acquire)
 }
 
+/// Event-synchronized race window for the paths that take `guarded` to decide
+/// with a clock reading. While armed for a thread, that thread stops right
+/// BEFORE it takes `guarded` (after `program`, when it holds one) and waits
+/// (bounded) until the serial engine has stamped a complete console frame
+/// newer than the reading it passes in, then counts it. A decision time
+/// sampled before `guarded` would therefore be older than the frame, and the
+/// test can assert the interleaving really happened (`raced`).
+///
+/// Two arming points: the shim's own thread (its Treddy/FTMS writes), or the
+/// interval executor's thread (its tick, precor-9_3x-7cw9 R4-2). Only the
+/// armed thread is affected. Test image only.
+static RACE_THREAD: std::sync::Mutex<Option<std::thread::ThreadId>> = std::sync::Mutex::new(None);
+static EXECUTOR_THREAD: std::sync::Mutex<Option<std::thread::ThreadId>> = std::sync::Mutex::new(None);
+static RACED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The program-lock reading of the most recent armed window that held the
+/// program lock (`None` since arming). A test compares the program's clock
+/// against it. A mutex, not an atomic: the Xtensa target has no 64-bit ones.
+static RACE_PROGRAM_AT: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
+/// Bound on one window. Every armed caller is a WDT-supervised task (the shim
+/// and the executor, `CONFIG_ESP_TASK_WDT_TIMEOUT_S = 2`), and the window
+/// feeds the watchdog while it polls, so a frame that never arrives ends as
+/// `raced` not counting, never as a watchdog panic. The bound also stays
+/// under half the 2 s budget, so the caller's work after the window keeps
+/// its own share even where a feed would not register.
+const RACE_WAIT_MS: u32 = 1000;
+const RACE_POLL_MS: u32 = 5;
+const _: () = assert!(RACE_WAIT_MS <= 2000 / 2);
+
+/// Which thread a `QT treddy_race` arms.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RaceTarget {
+    Off,
+    /// The calling thread (the shim).
+    Caller,
+    /// The interval executor's thread.
+    Executor,
+}
+
+/// The executor records its thread once at start so the shim can arm it.
+pub fn register_executor_thread() {
+    *crate::context::lock(&EXECUTOR_THREAD) = Some(std::thread::current().id());
+}
+
+/// Arm or disarm. Returns the windows in which a newer frame was observed
+/// since the previous call, and the last program-lock reading recorded.
+pub fn set_treddy_race(target: RaceTarget) -> (u32, Option<i64>) {
+    let mut slot = crate::context::lock(&RACE_THREAD);
+    let raced = RACED.swap(0, Ordering::AcqRel);
+    let at = crate::context::lock(&RACE_PROGRAM_AT).take();
+    *slot = match target {
+        RaceTarget::Off => None,
+        RaceTarget::Caller => Some(std::thread::current().id()),
+        RaceTarget::Executor => *crate::context::lock(&EXECUTOR_THREAD),
+    };
+    (raced, at)
+}
+
+/// Called right before the caller takes `guarded`. `t0` is the latest clock
+/// reading the caller already holds: its program-lock reading when
+/// `program_at`, otherwise one taken just before this call.
+pub fn treddy_race_window(t0: safety_core::units::Micros, program_at: bool) {
+    let armed = *crate::context::lock(&RACE_THREAD) == Some(std::thread::current().id());
+    if !armed {
+        return;
+    }
+    if program_at {
+        *crate::context::lock(&RACE_PROGRAM_AT) = Some(t0.get());
+    }
+    let mut waited = 0;
+    while waited < RACE_WAIT_MS {
+        let newer = {
+            let g = crate::context::lock(&crate::CTX.guarded);
+            g.controller
+                .last_complete_console_frame_at()
+                .is_some_and(|ts| ts > t0)
+        };
+        if newer {
+            RACED.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        crate::hal::wdt::feed();
+        crate::tasks::delay_ms(RACE_POLL_MS);
+        waited += RACE_POLL_MS;
+    }
+}
+
+/// The instant the running program's clock read zero (`loop_start` plus the
+/// accumulated pause), found exactly from the public `live_elapsed`: the
+/// first instant it reads `k` seconds is `epoch + k s`. `None` unless the
+/// program is running and unpaused, or if the current interval would clamp
+/// the search. The caller holds the program lock.
+pub fn program_epoch(
+    p: &program_core::ProgramState,
+    now: safety_core::units::Micros,
+) -> Option<i64> {
+    use safety_core::units::Micros;
+    const SEC: i64 = 1_000_000;
+    if !p.running() || p.paused() {
+        return None;
+    }
+    let k = p.live_elapsed(now).1 + 1;
+    let reaches = |t: i64| p.live_elapsed(Micros::new(t)).1 >= k;
+    let (mut lo, mut hi) = (now.get(), now.get() + 2 * SEC);
+    if reaches(lo) || !reaches(hi) {
+        return None;
+    }
+    // Invariant: !reaches(lo) && reaches(hi).
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if reaches(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Some(hi - k * SEC)
+}
+
 /// Raw console print with NO `ESP_LOG` decoration — the exact equivalent of
 /// the C++ shim's `std::printf`.
 ///
@@ -67,8 +185,8 @@ pub fn entry_gap_held() -> bool {
 /// (`esp_log_write` -> `vprintf`), so a shim line and a log line from another
 /// task can never land inside each other (bd dwbn). It used `esp_rom_printf`,
 /// which writes UART0 byte by byte with no lock: on two cores the bytes
-/// interleaved ("QTAUDIT 664 compleW (34558) httpd_ws: ...", "E (10083)
-/// opencoQTAUDIT 181 res.emac: ..."), so the harness lost whole lines — a
+/// interleaved ("QTAUDIT 664 compleW (34558) <task>: ...", "E (10083)
+/// opencoQTAUDIT 181 <task>: ..."), so the harness lost whole lines — a
 /// QTSTATE reply that no longer parsed, a refusal line wait_log never matched.
 ///
 /// No `ESP_LOG` framing either way: the harness's `QTAUDIT (\d+) (.*)$`

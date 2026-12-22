@@ -90,6 +90,7 @@ class BleSafetyDiagnosticRunner(
     private val stateWaitTimeoutMs: Long = DEFAULT_STATE_WAIT_TIMEOUT_MS,
     private val stageDwellMs: Long = DEFAULT_STAGE_DWELL_MS,
     private val rawSeqStart: Int = 200,
+    private val windDownTimeoutMs: Long = BELT_WIND_DOWN_TIMEOUT_MS,
 ) {
     companion object {
         const val DEFAULT_STOP_BENCHMARK_ITERATIONS = 30
@@ -97,6 +98,27 @@ class BleSafetyDiagnosticRunner(
         const val DEFAULT_STAGE_DWELL_MS = 400L
         const val MAX_BELT_TEST_SPEED_MPH = 1.5
         const val BELT_REST_SPEED_EPSILON_MPH = 0.05
+        /** A belt reads zero several seconds after a stop from walking speed (3.6 s seen on the 9.31). */
+        const val BELT_WIND_DOWN_TIMEOUT_MS = 10_000L
+
+        private val BOARD_MODE_CODE = Regex(""":m:[a-z]+>[a-z]+""")
+
+        /**
+         * Whether the board's flight ring shows a mode change. The board writes compact codes,
+         * `8#1040:m:em>px:0` (mode emulate to proxy); older words ("mode", "->") still count.
+         */
+        /** Commanded zero and the belt measured at rest. An unknown speed (null) is not rest. */
+        fun StatusMessage.beltAtRest(): Boolean {
+            val measured = speed ?: return false
+            return emuSpeed == 0 && measured <= BELT_REST_SPEED_EPSILON_MPH
+        }
+
+        fun flightShowsModeChange(entries: List<String>): Boolean = entries.any { entry ->
+            val lower = entry.lowercase()
+            BOARD_MODE_CODE.containsMatchIn(lower) ||
+                lower.contains("mode") || lower.contains("emu") || lower.contains("proxy") ||
+                lower.contains("pause") || lower.contains("stop") || lower.contains("->")
+        }
         const val OUT_OF_CLAMP_SPEED_TENTHS = 250 // 25.0 mph (> 12.0 mph clamp)
         private const val FLIGHT_TAIL_LIMIT = 12
     }
@@ -379,7 +401,7 @@ class BleSafetyDiagnosticRunner(
      * Runs the low-speed (`<= 1.5 mph`) belt safety diagnostic suite.
      *
      * Hard-refuses if [confirmedBeltClear] is `false`.
-     * Unconditionally calls `engine.emergencyStop()` and confirms `emuSpeed == 0 && (speed ?: 0.0) <= 0.05`
+     * Unconditionally calls `engine.emergencyStop()` and confirms `emuSpeed == 0` and a measured speed <= 0.05 (unknown is not rest)
      * in a `finally` block regardless of success, failure, or cancellation.
      */
     suspend fun runBeltSafetySuite(confirmedBeltClear: Boolean): SafetySuiteUiState {
@@ -643,13 +665,19 @@ class BleSafetyDiagnosticRunner(
             updateStep("Testing Emergency Stop under bulk read...")
             val estopResult = measureEmergencyStopUnderBulk()
             estopUnderBulkMs = estopResult.durationMs
-            val stoppedStatus = waitForStatus { it.emuSpeed == 0 && (it.speed ?: 0.0) <= BELT_REST_SPEED_EPSILON_MPH }
-            val estopOk = estopResult.passed && stoppedStatus != null
+            // Two things, two limits: the board must command zero promptly; the belt then winds
+            // down, which takes seconds from walking speed and is reported, not raced.
+            val windT0 = clockMs()
+            val commanded = waitForStatus { it.emuSpeed == 0 }
+            val atRest = withTimeoutOrNull(windDownTimeoutMs) { waitForStatusUntil(fresh = true) { it.beltAtRest() } }
+            val windDownMs = elapsedSince(windT0)
+            val estopOk = estopResult.passed && commanded != null && atRest != null
             checks += SafetyCheckResult(
                 id = "estop_under_bulk",
                 name = "Emergency Stop Under Bulk Read",
                 passed = estopOk,
-                detail = "${estopResult.detail}; at_rest=${stoppedStatus != null}",
+                detail = "${estopResult.detail}; commanded_zero=${commanded != null}; at_rest=${atRest != null}" +
+                    (if (atRest != null) "; wind_down_ms=$windDownMs (from the end of the E-stop timing)" else ""),
                 durationMs = estopResult.durationMs,
             )
             publishProgress(checks, buildBeltLatency(startToEmulateMs, pauseAttMs, pauseNotifyMs, estopUnderBulkMs), serverSafety, flightTail)
@@ -662,15 +690,7 @@ class BleSafetyDiagnosticRunner(
             serverSafety = formatSafetyMap(postLog)
             flightTail = postLog.flight.takeLast(FLIGHT_TAIL_LIMIT)
             val postFault = extractBool(postLog, "fault") ?: false
-            val hasModeTransitions = postLog.flight.any { entry ->
-                val lower = entry.lowercase()
-                lower.contains("mode") ||
-                    lower.contains("emu") ||
-                    lower.contains("proxy") ||
-                    lower.contains("pause") ||
-                    lower.contains("stop") ||
-                    lower.contains("->")
-            }
+            val hasModeTransitions = flightShowsModeChange(postLog.flight)
             checks += SafetyCheckResult(
                 id = "flight_ring_crosscheck",
                 name = "Server FlightRing & Fault Check",
@@ -695,17 +715,15 @@ class BleSafetyDiagnosticRunner(
                         delay(50L)
                         estopSent = runCatching { engine.emergencyStop() }.isSuccess
                     }
-                    val restStatus = waitForStatus {
-                        it.emuSpeed == 0 && (it.speed ?: 0.0) <= BELT_REST_SPEED_EPSILON_MPH
-                    } ?: engine.currentStatus()
-                    val atRest = restStatus.emuSpeed == 0 &&
-                        (restStatus.speed ?: 0.0) <= BELT_REST_SPEED_EPSILON_MPH
+                    val restStatus = withTimeoutOrNull(windDownTimeoutMs) { waitForStatusUntil(fresh = true) { it.beltAtRest() } }
+                        ?: engine.currentStatus()
+                    val atRest = restStatus.beltAtRest()
                     val stopDur = elapsedSince(stopStart)
                     checks += SafetyCheckResult(
                         id = "finally_estop",
                         name = "Final Emergency Stop & Rest Check",
                         passed = estopSent && atRest,
-                        detail = "estop_sent=$estopSent, emu_spd=${restStatus.emuSpeed}, bus_spd=${restStatus.speed ?: 0.0}",
+                        detail = "estop_sent=$estopSent, emu_spd=${restStatus.emuSpeed}, bus_spd=${restStatus.speed ?: "unknown"}",
                         durationMs = stopDur,
                     )
                 }
@@ -787,6 +805,18 @@ class BleSafetyDiagnosticRunner(
                 msg is StatusMessage && predicate(msg)
             } as StatusMessage
         } ?: engine.currentStatus().takeIf(predicate)
+    }
+
+    /**
+     * Like [waitForStatus], without its own time limit: the caller bounds it. [fresh]: only a
+     * report that arrives from now on counts, never the cached (possibly optimistic) status.
+     */
+    private suspend fun waitForStatusUntil(fresh: Boolean = false, predicate: (StatusMessage) -> Boolean): StatusMessage = coroutineScope {
+        // Listen before looking, so a status that lands in between is not missed.
+        val next = async(start = CoroutineStart.UNDISPATCHED) {
+            engine.messages.first { msg -> msg is StatusMessage && predicate(msg) } as StatusMessage
+        }
+        (if (fresh) null else engine.currentStatus().takeIf(predicate))?.also { next.cancel() } ?: next.await()
     }
 
     private suspend fun waitForProgram(predicate: (ProgramMessage) -> Boolean): ProgramMessage? {

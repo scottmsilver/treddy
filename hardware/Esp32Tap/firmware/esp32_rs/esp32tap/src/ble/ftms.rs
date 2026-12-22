@@ -10,12 +10,26 @@
  *
  * A peer's write is parsed by `ble_core::ftms::parse_control_point` (total
  * over every byte string), turned into a `CpEffect` carrying `SpeedTenths` /
- * `InclineHalfPct`, and handed to [`crate::control::command_ble`] — the SAME
- * path `POST /api/speed` and the interval executor take, plus a note that BLE
+ * `InclineHalfPct`, and handed to [`crate::control::command_ftms`] — the SAME
+ * path the Treddy service and the interval executor take, plus a note that BLE
  * commanded last (which decides the lease's liveness). One lease, one set of
- * clamps, one auto-emulate policy, one `apply_outputs()`.
+ * clamps, one auto-emulate policy, one `apply_outputs()`. That is the route
+ * for a write with no program running. While a program runs the write is
+ * judged by `program_motion_ble_only` instead. In order: a write is refused
+ * only if `executor_inhibited` is set AND `executor_inhibited_at` is `Some`
+ * (the console-takeover stamp; an inhibit without the stamp does not refuse
+ * here); speed zero stops the program and belt (before the
+ * ownership and pause checks); then a Treddy-owned program refuses a nonzero
+ * speed or incline write unless the app has enabled the override
+ * (`session_runtime::ftms_override_allowed`, default off); a paused program
+ * refuses. A positive speed under 0.5 mph is raised to 0.5 and an incline
+ * above 15% is clamped to 15% before the range check; a target still outside
+ * the range is refused. Stop skips the ownership checks, but it still answers
+ * FAILED if motion remains commanded afterwards (`stop_the_belt`).
  *
- * There is deliberately NO clamp here. The Pi daemon clamps in
+ * There is deliberately NO clamp on SPEED here (the two small exceptions are
+ * above: a positive speed under 0.5 mph is raised to 0.5 during a program, and
+ * `control::ftms_incline` clamps INCLINE to 15%). The Pi daemon clamps in
  * `handle_control_command` because on that side each caller reaches
  * `treadmill_io` through its own socket write and there is no shared choke
  * point. Here there is, so a peer that asks for 40 mph is REFUSED and told
@@ -561,11 +575,23 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
     indicate(conn_handle, cp_handle, &completion.response);
 }
 
-/// Turn a Control Point effect into belt motion, through THE ONE PATH.
+/// Turn a Control Point effect into belt motion, through `control`.
 ///
-/// Returns the FTMS result code for the indication. No clamping, no
-/// pre-validation: `control::command` decides, and this function reports what
-/// it decided.
+/// Returns the FTMS result code for the indication. There are three routes:
+/// Stop goes to `interval_executor::stop_program_and_belt` (`stop_the_belt`);
+/// while a program runs, `program_motion_ble_only` stops the program and belt
+/// on a speed of zero and otherwise overrides through
+/// `control::command_program_motion`; with no program running, the effect goes
+/// to `control::command_ftms`, which decides. An ack or a rejected write
+/// returns its result code without commanding motion. During a running program
+/// a write can be refused: when `executor_inhibited` is set AND
+/// `executor_inhibited_at` is `Some` (not on the flag alone); a Treddy-owned
+/// program rejects a nonzero speed or incline override unless
+/// `ftms_override_allowed()` (default off); a paused program refuses; and a
+/// target outside the range is refused after a speed under 0.5 mph is raised to
+/// 0.5 and an incline above 15% is clamped. Speed zero stops the program and
+/// belt before the ownership and pause checks. Stop is attempted regardless of
+/// ownership but answers SUCCESS only if no motion remains commanded.
 ///
 /// # Why the BLE surface is `Surface::Http`, and why that is not a shortcut
 ///
@@ -573,7 +599,7 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// for the lease. A THIRD surface would be a third lease holder, and
 /// `SafetyController::connect` emergency-stops when a new generation
 /// supersedes a lease-holding one — so a phone on Bluetooth and the same phone
-/// on HTTP would take the belt from each other, relay-cycling the treadmill
+/// on the other link would take the belt from each other, relay-cycling the treadmill
 /// mid-stride every time the user touched the other control.
 ///
 /// They are the same person commanding the same machine from the same room,
@@ -581,16 +607,11 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// existing arbitration untouched: a running program still refuses BOTH, and
 /// `Reject::NotOwner` still means what it meant.
 ///
-/// ONE LEASE, BUT NOT ONE LIVENESS. The write goes through
-/// `control::command_ble`, which records that BLE commanded last. From then
+/// ONE LEASE, BUT NOT ONE LIVENESS. A write that reaches
+/// `control::command_ftms` records that BLE commanded last. From then
 /// on the BLE link keeps the lease alive ([`tick`]) and losing the link stops
-/// the belt ([`peer_disconnected`]); the app's `/ws` renews it again only once
+/// the belt ([`peer_disconnected`]); a Treddy command renews it again only once
 /// the app commands (safety sweep M4).
-#[inline(never)]
-pub(crate) fn apply(effect: proto::CpEffect) -> u8 {
-    apply_for(control::LEGACY_FTMS_HANDLE, effect)
-}
-
 #[inline(never)]
 pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
     if let proto::CpEffect::Stop { .. } = effect {
@@ -601,14 +622,10 @@ pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
         // PROGRAM FIRST (lock order program -> guarded, `context.rs`), held
         // through the command, so "no program is running" and the BLE lease
         // command below are one decision against a concurrent Start.
-        let mut p = crate::context::lock(&crate::CTX.program);
-        let mut g = crate::context::lock(&crate::CTX.guarded);
+        let crate::context::ProgramGuarded { mut p, mut g, program_now, now } =
+            crate::context::lock_program_guarded_at();
         if p.running() {
-            let now = crate::CTX.clock.now();
-            #[cfg(feature = "net")]
-            return program_motion(effect, &mut p, &mut g, now);
-            #[cfg(not(feature = "net"))]
-            return program_motion_ble_only(effect, &mut p, &mut g, now);
+            return program_motion_ble_only(effect, &mut p, &mut g, program_now, now);
         }
         let now_belt = proto::BeltNow {
             speed: g.controller.speed_tenths(),
@@ -625,7 +642,6 @@ pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
                 return proto::result_for_reject(reject);
             }
         };
-        let now = crate::CTX.clock.now();
         (
             control::command_ftms(&mut g, conn_handle, speed, incline, now),
             speed,
@@ -676,75 +692,16 @@ pub(crate) fn apply_for(conn_handle: u16, effect: proto::CpEffect) -> u8 {
     }
 }
 
-/// A Control Point motion while a program runs, through
-/// `net::program::route_motion_in` ([`MotionOrigin::Ble`]): SetTargetSpeed
-/// and SetTargetInclination are the program's override (a manual run is
-/// split), under the executor's lease. A Start is not a Resume: only the
-/// app's pause toggle or the coach resumes a program, so it is refused and
-/// touches no lease. Stop never comes here ([`stop_the_belt`]).
-///
-/// [`MotionOrigin::Ble`]: crate::net::program::MotionOrigin::Ble
-#[cfg(feature = "net")]
-fn program_motion(
-    effect: proto::CpEffect,
-    p: &mut program_core::ProgramState,
-    g: &mut crate::context::Guarded,
-    now: safety_core::units::Micros,
-) -> u8 {
-    use crate::net::program::{route_motion_in, MotionOrigin, MotionReject};
-    let (speed, incline) = match effect {
-        // The advertised Speed Range minimum (0.80 km/h) decodes to 0.4 mph,
-        // below the 0.5 mph a program interval holds: a positive target
-        // under it runs at the program's minimum rather than being refused
-        // (codex). Zero stays zero, the Stop.
-        proto::CpEffect::SetSpeed(s) => {
-            use program_core::model::MIN_SPEED_TENTHS;
-            let s = if s.get() > 0 && s.get() < MIN_SPEED_TENTHS {
-                safety_core::units::SpeedTenths::new(MIN_SPEED_TENTHS)
-            } else {
-                s
-            };
-            (Some(s), None)
-        }
-        proto::CpEffect::SetIncline(i) => (None, Some(control::ftms_incline(i))),
-        proto::CpEffect::AckOnly => return proto::RESULT_SUCCESS,
-        proto::CpEffect::Start | proto::CpEffect::Stop { .. } => {
-            return proto::result_for_reject(proto::CpReject::NotOwner);
-        }
-    };
-    let loud = cp_log_due();
-    match route_motion_in(MotionOrigin::Ble, p, g, speed, incline, None, now) {
-        Ok(()) => {
-            if loud {
-                logi!("ble: control point applied to the running program");
-            }
-            proto::RESULT_SUCCESS
-        }
-        Err(why) => {
-            if loud {
-                logw!("ble: control point refused by the running program ({:?})", why);
-            }
-            match why {
-                MotionReject::Control(control::Reject::Refused) => {
-                    proto::result_for_reject(proto::CpReject::Refused)
-                }
-                MotionReject::Control(control::Reject::ExitInProgress) => {
-                    proto::result_for_reject(proto::CpReject::ExitInProgress)
-                }
-                MotionReject::Control(control::Reject::NotOwner) => {
-                    proto::result_for_reject(proto::CpReject::NotOwner)
-                }
-                _ => proto::result_for_reject(proto::CpReject::Other),
-            }
-        }
-    }
-}
-
-#[cfg(not(feature = "net"))]
+/// A Control Point motion while a program runs: SetTargetSpeed and
+/// SetTargetInclination are the program's override (a manual run is split),
+/// under the executor's lease; speed 0 stops the program and the belt. A
+/// Start is not a Resume, so it is refused and touches no lease. Stop never
+/// comes here ([`stop_the_belt`]).
 fn program_motion_ble_only(
     effect: proto::CpEffect,
     p: &mut program_core::ProgramState,
     g: &mut crate::context::Guarded,
+    program_now: safety_core::units::Micros,
     now: safety_core::units::Micros,
 ) -> u8 {
     use program_core::model::{MAX_INCLINE_HALF, MAX_SPEED_TENTHS, MIN_SPEED_TENTHS};
@@ -796,7 +753,7 @@ fn program_motion_ble_only(
     }
     match control::command_program_motion(g, target_s, target_i, now, false) {
         Ok(()) => {
-            if !p.split_for_manual(now, target_s, target_i) {
+            if !p.split_for_manual(program_now, target_s, target_i) {
                 let _ = p.set_override(target_s, target_i);
             }
             proto::RESULT_SUCCESS
@@ -833,7 +790,7 @@ const CP_LOG_EVERY: u32 = 64;
 /// `CpEffect::Stop` — the one Control Point opcode whose failure mode is
 /// safety-shaped, and the only stop control a BLE-only peer has.
 ///
-/// EXACTLY what `POST /api/program/stop` does, through the same function:
+/// EXACTLY what the app's program Stop does, through the same function:
 /// `ProgramState::stop` under the program lock, then
 /// `interval_executor::stop_program_and_belt` — the program's stop plan
 /// (zero and hand back the executor's lease) and then `control::stop_belt`
@@ -842,7 +799,7 @@ const CP_LOG_EVERY: u32 = 64;
 ///
 /// # Why there is no second command any more (safety sweep M1)
 ///
-/// The previous version commanded zero through `control::command` whenever
+/// The previous version commanded zero through the generic command path whenever
 /// there had been no program to stop. From Proxy that took the lease and
 /// ATTEMPTED AUTO-EMULATE, so a Stop pressed on an idle treadmill started a
 /// relay transfer, and the lease it took expired 4 s later; on a manual BLE
@@ -854,10 +811,9 @@ const CP_LOG_EVERY: u32 = 64;
 #[inline(never)]
 fn stop_the_belt() -> u8 {
     let stopped = {
-        let mut p = crate::context::lock(&crate::CTX.program);
+        let crate::context::ProgramGuarded { mut p, mut g, now, .. } =
+            crate::context::lock_program_guarded_at();
         let plan = p.stop();
-        let now = crate::CTX.clock.now();
-        let mut g = crate::context::lock(&crate::CTX.guarded);
         crate::tasks::interval_executor::stop_program_and_belt(&mut g, plan, now)
     };
     if stopped {
@@ -981,7 +937,7 @@ fn indicate(conn_handle: u16, attr_handle: u16, data: &[u8]) {
 /// no peer is connected, so an unattended treadmill costs no radio time.
 ///
 /// THE LINK IS BLE'S LIVENESS. While a peer is connected and BLE commanded the
-/// belt last, this renews the 4 s manual lease (`control::keep_ble_lease`).
+/// belt last, this renews the 4 s manual lease (`control::keep_ftms_lease`).
 /// A peer that goes silent is dropped by link supervision and the drop stops
 /// the belt ([`peer_disconnected`]); a stalled BLE task stops renewing and the
 /// lease stops it.
@@ -1002,8 +958,7 @@ pub fn tick() {
     let h_td = H_TREADMILL_DATA.load(Ordering::Relaxed);
     for slot in snapshot.into_iter().flatten() {
         {
-            let mut g = crate::context::lock(&crate::CTX.guarded);
-            let now = crate::CTX.clock.now();
+            let (mut g, now) = crate::context::lock_guarded_at();
             control::keep_ftms_lease(&mut g, slot.handle, now);
         }
         if (slot.subscribed & SUB_TREADMILL_DATA) != 0 {
@@ -1018,6 +973,12 @@ pub fn tick() {
 // ---------------------------------------------------------------------------
 
 /// Current LAN endpoint advertised in the BLE Scan Response (`0xFF` mfg data).
+///
+/// VESTIGIAL: the LAN endpoint belonged to the deleted network tier. Nothing
+/// stores to `ENDPOINT_IP` any more, so [`current_endpoint_mfg_data`] is always
+/// `None` and the scan response carries only the Treddy service UUID
+/// ([`scan_rsp_fields`] ignores `mfg`). The statics are kept for the QEMU
+/// `QT` verb that reads them.
 ///
 /// `ENDPOINT_IP` holds `u32::from_be_bytes(ipv4)` or `0` when unjoined/cleared
 /// (so the scan response omits Manufacturer Specific Data and apps never see a
@@ -1045,38 +1006,11 @@ pub fn current_endpoint_mfg_data() -> Option<[u8; MFG_DATA_LEN]> {
     beacon::encode_endpoint_mfg_data(ip.to_be_bytes(), port, https)
 }
 
-/// Update the LAN endpoint advertised in the BLE Scan Response.
-///
-/// Invalid/unjoined inputs (`0.0.0.0`, broadcast, multicast, or port 0) clear
-/// the scan response so clients never observe a bogus URL. Safe to call from
-/// `main` or the IDF system event loop (lock-free, zero heap, no FFI on the
-/// caller's stack); [`start_advertising`] and [`tick`] push the payload to
-/// NimBLE via `ble_gap_adv_rsp_set_fields`.
-pub fn set_endpoint(ipv4: [u8; 4], port: u16, https: bool) {
-    if beacon::encode_endpoint_mfg_data(ipv4, port, https).is_none() {
-        clear_endpoint();
-        return;
-    }
-    let pf = (port as u32) | (u32::from(https) << 16);
-    ENDPOINT_PORT_FLAGS.store(pf, Ordering::Release);
-    ENDPOINT_IP.store(u32::from_be_bytes(ipv4), Ordering::Release);
-    ENDPOINT_SEQ.fetch_add(1, Ordering::AcqRel);
-    ENDPOINT_DIRTY.store(true, Ordering::Release);
-}
-
-/// Clear the LAN endpoint from the BLE Scan Response (e.g. on `LOST_IP`).
-pub fn clear_endpoint() {
-    ENDPOINT_IP.store(0, Ordering::Release);
-    ENDPOINT_SEQ.fetch_add(1, Ordering::AcqRel);
-    ENDPOINT_DIRTY.store(true, Ordering::Release);
-}
-
 #[cfg(feature = "qemu-test")]
 pub(crate) fn is_endpoint_dirty() -> bool {
     ENDPOINT_DIRTY.load(Ordering::Acquire)
 }
 
-#[cfg(not(feature = "net"))]
 static TREDDY_SVC_UUID: sys::ble_uuid128_t = sys::ble_uuid128_t {
     u: sys::ble_uuid_t {
         type_: sys::BLE_UUID_TYPE_128 as u8,
@@ -1084,31 +1018,67 @@ static TREDDY_SVC_UUID: sys::ble_uuid128_t = sys::ble_uuid128_t {
     value: ble_core::treddy::SERVICE_UUID_LE,
 };
 
+/// The scan response: the complete 128-bit Treddy Service UUID (a
+/// `'static`), so a scanner finds the app's service with no IP endpoint.
+/// `mfg` is ignored. `Default` is bindgen's all-zero value, "field absent"
+/// for every field.
+fn scan_rsp_fields(mfg: Option<&[u8; MFG_DATA_LEN]>) -> sys::ble_hs_adv_fields {
+    let mut rsp = sys::ble_hs_adv_fields::default();
+    let _ = mfg;
+    rsp.uuids128 = core::ptr::addr_of!(TREDDY_SVC_UUID);
+    rsp.num_uuids128 = 1;
+    rsp.set_uuids128_is_complete(1);
+    rsp
+}
+
+/// The advertisement: general-discoverable flags, the complete device name and
+/// the FTMS 16-bit Service UUID. `DEVICE_NAME` and `SVC_UUID` are `'static`, so
+/// the pointers outlive any call that reads them.
+fn adv_fields() -> sys::ble_hs_adv_fields {
+    let name = super::DEVICE_NAME.to_bytes();
+    let mut fields = sys::ble_hs_adv_fields::default();
+    fields.flags = (sys::BLE_HS_ADV_F_DISC_GEN | sys::BLE_HS_ADV_F_BREDR_UNSUP) as u8;
+    fields.name = name.as_ptr();
+    fields.name_len = name.len() as u8;
+    fields.set_name_is_complete(1);
+    fields.uuids16 = core::ptr::addr_of!(SVC_UUID);
+    fields.num_uuids16 = 1;
+    fields.set_uuids16_is_complete(1);
+    fields
+}
+
+/// TEST IMAGE ONLY (`QT ble_adv_payload`): the advertisement and the scan
+/// response exactly as [`start_advertising`] hands them to NimBLE, encoded by
+/// NimBLE's own `ble_hs_adv_set_fields` (the encoder `ble_gap_adv_set_fields`
+/// and `ble_gap_adv_rsp_set_fields` run) against the 31-byte legacy limit.
+/// QEMU has no radio, so this is how a scenario reads what a scanner would.
+/// Each entry is `(rc, bytes, len)`: advertisement first, then scan response.
+#[cfg(feature = "qemu-test")]
+pub(crate) fn test_adv_payloads() -> [(core::ffi::c_int, [u8; 31], u8); 2] {
+    let mfg = current_endpoint_mfg_data();
+    let encode = |f: &sys::ble_hs_adv_fields| {
+        let mut buf = [0u8; 31];
+        let mut len = 0u8;
+        // SAFETY: `f` holds only `'static` pointers or pointers into `mfg`,
+        // which outlives this call; `buf` is 31 writable bytes and `max_len`
+        // says so; `len` is a valid out-parameter. The encoder is pure: it
+        // writes AD structures into `buf` and touches no host state.
+        let rc = unsafe { sys::ble_hs_adv_set_fields(f, buf.as_mut_ptr(), &mut len, 31) };
+        (rc, buf, len)
+    };
+    [encode(&adv_fields()), encode(&scan_rsp_fields(mfg.as_ref()))]
+}
+
 fn set_scan_response_raw(mfg: Option<&[u8; MFG_DATA_LEN]>) -> core::ffi::c_int {
     #[cfg(feature = "qemu-test")]
     if test_adv_sim_active() {
         return 0;
     }
-    // SAFETY: `ble_hs_adv_fields` is a zero-initialised bindgen POD; in BLE-only
-    // builds it carries the `'static` 128-bit Treddy Service UUID, and in net
-    // builds it carries the optional 14-byte `"TRDY"` Manufacturer Specific Data
-    // payload. NimBLE copies the bytes into the controller before returning.
-    unsafe {
-        let mut rsp: sys::ble_hs_adv_fields = core::mem::zeroed();
-        #[cfg(not(feature = "net"))]
-        {
-            let _ = mfg;
-            rsp.uuids128 = core::ptr::addr_of!(TREDDY_SVC_UUID);
-            rsp.num_uuids128 = 1;
-            rsp.set_uuids128_is_complete(1);
-        }
-        #[cfg(feature = "net")]
-        if let Some(m) = mfg {
-            rsp.mfg_data = m.as_ptr();
-            rsp.mfg_data_len = m.len() as u8;
-        }
-        sys::ble_gap_adv_rsp_set_fields(&rsp)
-    }
+    let rsp = scan_rsp_fields(mfg);
+    // SAFETY: `rsp` holds only `'static` pointers or pointers into `mfg`,
+    // which outlives this call. NimBLE copies the bytes into the controller
+    // before returning.
+    unsafe { sys::ble_gap_adv_rsp_set_fields(&rsp) }
 }
 
 fn apply_scan_response() -> bool {
@@ -1264,25 +1234,17 @@ fn start_advertising_raw() -> Result<(), (&'static str, core::ffi::c_int)> {
         }
     }
 
-    // SAFETY: `ble_hs_adv_fields` and `ble_gap_adv_params` are bindgen PODs
-    // with bitfields; zero is the documented "field absent" value for all
-    // of them, and every field this advertisement uses is set explicitly.
-    // `NAME` and `SVC_UUID` are `'static`, so the pointers stored into
-    // `fields` outlive the call that reads them (NimBLE copies the payload
-    // into the controller). `ble_gap_adv_active` takes no arguments.
-    let name = super::DEVICE_NAME.to_bytes();
+    let fields = adv_fields();
+    // SAFETY: `ble_gap_adv_params` is a bindgen POD with bitfields; zero is
+    // the documented "field absent" value, and every field this advertisement
+    // uses is set explicitly. `fields` holds only `'static` pointers
+    // ([`adv_fields`]), so they outlive the call that reads them (NimBLE
+    // copies the payload into the controller). `ble_gap_adv_active` takes no
+    // arguments.
     unsafe {
         if sys::ble_gap_adv_active() != 0 {
             Err(("already advertising", sys::BLE_HS_EALREADY as core::ffi::c_int))
         } else {
-            let mut fields: sys::ble_hs_adv_fields = core::mem::zeroed();
-            fields.flags = (sys::BLE_HS_ADV_F_DISC_GEN | sys::BLE_HS_ADV_F_BREDR_UNSUP) as u8;
-            fields.name = name.as_ptr();
-            fields.name_len = name.len() as u8;
-            fields.set_name_is_complete(1);
-            fields.uuids16 = core::ptr::addr_of!(SVC_UUID);
-            fields.num_uuids16 = 1;
-            fields.set_uuids16_is_complete(1);
             let rc = sys::ble_gap_adv_set_fields(&fields);
             if rc != 0 {
                 Err(("advertisement payload rejected", rc))
@@ -1433,14 +1395,13 @@ pub(crate) fn peer_disconnected_handle(handle: u16) {
     CP_WRITES.store(0, Ordering::Relaxed);
     adv_retry_clear();
     {
-        let mut g = crate::context::lock(&crate::CTX.guarded);
-        let now = crate::CTX.clock.now();
+        let (mut g, now) = crate::context::lock_guarded_at();
         control::ftms_link_lost(&mut g, handle, now);
     }
     super::treddy::on_disconnect(handle);
 }
 
-/// All peripheral peers disconnected (host reset or legacy `QT ble_link down`).
+/// All peripheral peers disconnected (host reset or `QT ble_link down`).
 pub(crate) fn peer_disconnected() {
     let handles: [Option<u16>; MAX_PERIPHERALS] = {
         let mut peers = crate::context::lock(&PEERS);
@@ -1452,20 +1413,12 @@ pub(crate) fn peer_disconnected() {
     };
     CP_WRITES.store(0, Ordering::Relaxed);
     adv_retry_clear();
-    let mut any = false;
     for h in handles.into_iter().flatten() {
-        any = true;
         {
-            let mut g = crate::context::lock(&crate::CTX.guarded);
-            let now = crate::CTX.clock.now();
+            let (mut g, now) = crate::context::lock_guarded_at();
             control::ftms_link_lost(&mut g, h, now);
         }
         super::treddy::on_disconnect(h);
-    }
-    if !any {
-        let mut g = crate::context::lock(&crate::CTX.guarded);
-        let now = crate::CTX.clock.now();
-        control::ble_link_lost(&mut g, now);
     }
 }
 

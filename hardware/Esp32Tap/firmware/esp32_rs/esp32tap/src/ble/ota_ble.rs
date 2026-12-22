@@ -409,6 +409,29 @@ fn running_partition_info() -> (u8, bool) {
     (slot_id, pending)
 }
 
+/// Say, once per boot, which OTA slot (if any) the bootloader last rolled
+/// back: an image that reset before it confirmed. Without this a rolled-back
+/// update is visible only as the slot it did not boot from. Logged, so it
+/// reaches a BLE client through LogJson.
+fn report_rollback() {
+    // SAFETY: argument-free IDF lookup; null when no slot was ever rolled back.
+    let invalid = unsafe { sys::esp_ota_get_last_invalid_partition() };
+    if invalid.is_null() {
+        return;
+    }
+    // SAFETY: non-null, so a live entry of IDF's static partition table.
+    let subtype = unsafe { (*invalid).subtype };
+    match subtype {
+        sys::esp_partition_subtype_t_ESP_PARTITION_SUBTYPE_APP_OTA_0 => {
+            logw!("ota_ble: the image in ota_0 was rolled back")
+        }
+        sys::esp_partition_subtype_t_ESP_PARTITION_SUBTYPE_APP_OTA_1 => {
+            logw!("ota_ble: the image in ota_1 was rolled back")
+        }
+        _ => logw!("ota_ble: an image was rolled back (subtype {})", subtype),
+    }
+}
+
 fn confirm_boot_now() {
     let (slot, pending) = running_partition_info();
     RUNNING_SLOT_ID.store(slot, Ordering::Relaxed);
@@ -472,12 +495,16 @@ fn handle_begin(
     let mut st = lock(&OTA_STATE);
     if now_us < st.lockout_until_us {
         st.refusal = ATT_ERR_AUTH_REQUIRED;
+        #[cfg(feature = "qemu-test")]
+        crate::qemu_test::ext::ota::tap_auth(conn_handle, now_us, st.lockout_until_us, "lockout");
         drop(st);
         send_ack(conn_handle, OTA_ACK_BEGIN, ATT_ERR_AUTH_REQUIRED, 0);
         return;
     }
     let Some(k_ota) = st.k_ota else {
         st.refusal = ATT_ERR_AUTH_REQUIRED;
+        #[cfg(feature = "qemu-test")]
+        crate::qemu_test::ext::ota::tap_auth(conn_handle, now_us, st.lockout_until_us, "no_token");
         drop(st);
         logw!("ota_ble: BEGIN refused — no otatok provisioned");
         send_ack(conn_handle, OTA_ACK_BEGIN, ATT_ERR_AUTH_REQUIRED, 0);
@@ -492,6 +519,8 @@ fn handle_begin(
         }
         fill_random(&mut st.nonce);
         st.refusal = ATT_ERR_AUTH_REQUIRED;
+        #[cfg(feature = "qemu-test")]
+        crate::qemu_test::ext::ota::tap_auth(conn_handle, now_us, st.lockout_until_us, "bad_mac");
         drop(st);
         logw!("ota_ble: BEGIN refused — bad HMAC");
         send_ack(conn_handle, OTA_ACK_BEGIN, ATT_ERR_AUTH_REQUIRED, 0);
@@ -499,6 +528,8 @@ fn handle_begin(
     }
     st.fail_count = 0;
     fill_random(&mut st.nonce);
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::ext::ota::tap_auth(conn_handle, now_us, st.lockout_until_us, "authenticated");
 
     if is_busy() {
         st.refusal = ATT_ERR_BUSY;
@@ -565,6 +596,36 @@ fn handle_begin(
     drop(st);
     logi!("ota_ble: BEGIN accepted ({} B)", total_size);
     send_ack(conn_handle, OTA_ACK_BEGIN, ATT_OK, 0);
+}
+
+/// Test image only: write `OTA_CTRL` BEGIN for (`total_size`,
+/// `image_sha256`) from `conn_handle`, its MAC computed here from the
+/// provisioned K_ota over the CURRENT nonce, through the GATT dispatcher
+/// (`treddy::dispatch_write` -> `write_ctrl`). Lets a scenario follow a
+/// refusal with a valid BEGIN inside the guest, no host round trip between.
+/// The MAC and the payload are wiped; neither is printed. `None` when no
+/// otatok is provisioned; otherwise the write's ATT status.
+#[cfg(feature = "qemu-test")]
+pub(crate) fn qemu_write_valid_begin(
+    conn_handle: u16,
+    total_size: u32,
+    image_sha256: &[u8; 32],
+) -> Option<u8> {
+    use ble_core::treddy::{CHAR_ID_OTA_CTRL, OTA_OP_BEGIN};
+    let mut payload = [0u8; 69];
+    {
+        let st = lock(&OTA_STATE);
+        let k_ota = st.k_ota.as_ref()?;
+        let mut mac = ota_begin_hmac(k_ota, &st.nonce, total_size, image_sha256);
+        payload[0] = OTA_OP_BEGIN;
+        payload[1..5].copy_from_slice(&total_size.to_le_bytes());
+        payload[5..37].copy_from_slice(image_sha256);
+        payload[37..69].copy_from_slice(&mac);
+        wipe(&mut mac);
+    }
+    let att = crate::ble::treddy::dispatch_write(conn_handle, CHAR_ID_OTA_CTRL, &payload);
+    wipe(&mut payload);
+    Some(att)
 }
 
 fn handle_sync_window(conn_handle: u16, offset: u32, win_len: u16, win_crc32: u32) {
@@ -739,7 +800,7 @@ fn handle_commit(conn_handle: u16) {
     crate::tasks::delay_ms(RESTART_DRAIN_MS);
 
     // Final atomic check holding `program -> guarded` across boot-slot select
-    // and `esp_restart()`, matching `net::ota::restart_into`.
+    // and `esp_restart()`.
     let p = lock(&crate::CTX.program);
     let g = lock(&crate::CTX.guarded);
     if !restart_blocked(&p, &g) {
@@ -778,6 +839,7 @@ pub fn run(_ctx: &'static FirmwareContext) -> ! {
     if !pending {
         BOOT_CONFIRMED.store(1, Ordering::Relaxed);
     }
+    report_rollback();
     {
         let mut st = lock(&OTA_STATE);
         if !st.key_loaded {

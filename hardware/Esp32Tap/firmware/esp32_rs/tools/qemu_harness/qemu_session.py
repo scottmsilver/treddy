@@ -45,7 +45,13 @@ from artifact_provenance import (  # noqa: E402
     verify_locked,
 )
 
-IDF_IMAGE = os.environ.get("IDF_IMAGE", "espressif/idf:release-v5.5")
+# The image whose qemu-system-xtensa runs every session: the Rust toolchain
+# image, which pins a QEMU release (Dockerfile step 5). Never the base
+# espressif/idf:release-v5.5 tag: it floats, and the QEMU it carried flushed
+# one vCPU's TLB from another vCPU's thread and crashed the host process
+# intermittently (bd precor-9_3x-l012). A missing image is a hard error that
+# names the build command, not a silent fallback.
+IDF_IMAGE = os.environ.get("IDF_IMAGE", "esp32tap-rust:build")
 
 _QTAUDIT_RE = re.compile(r"QTAUDIT (\d+) (.*)$")
 _QTSTATE_RE = re.compile(
@@ -140,6 +146,30 @@ class HarnessError(AssertionError):
     pass
 
 
+_image_present = False
+
+
+def require_qemu_image() -> None:
+    """Raise HarnessError, naming the build command, unless IDF_IMAGE exists."""
+    global _image_present
+    if _image_present:
+        return
+    rc = subprocess.run(
+        ["docker", "image", "inspect", IDF_IMAGE],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode
+    if rc != 0:
+        raise HarnessError(
+            f"QEMU image {IDF_IMAGE!r} is not present. Build it with "
+            "hardware/Esp32Tap/firmware/esp32_rs/tools/build_image.sh "
+            "(it pins the QEMU release these sessions require); the floating "
+            "espressif/idf:release-v5.5 image is not a substitute."
+        )
+    _image_present = True
+
+
 def _lease_port() -> tuple[int, "object"]:
     """Reserve a port for the caller's lifetime. Returns (port, lease_file).
 
@@ -177,16 +207,11 @@ class QemuSession:
     image, with both serial chardevs connected over TCP."""
 
     def __init__(
-        self, esp32_dir: Path, build_dir: str, boot_timeout: float = 120.0, expect_shim: bool = True, net: bool = False
+        self, esp32_dir: Path, build_dir: str, boot_timeout: float = 120.0, expect_shim: bool = True
     ):
         self.esp32_dir = Path(esp32_dir)
         self.build_dir = build_dir
         self.expect_shim = expect_shim
-        # `net` attaches QEMU's emulated openeth NIC and forwards a host
-        # port to the guest's :8000, so a scenario can drive the device
-        # over real HTTP instead of only through the QT serial shim.
-        self.net = net
-        self.http_port = None
         # qemu_smoke.sh convention: repo root is 4 parents up from esp32/.
         self.repo_root = self.esp32_dir.parents[3]
         self.rel = self.esp32_dir.relative_to(self.repo_root)
@@ -262,15 +287,12 @@ class QemuSession:
             # Artifact provenance is the first external operation. The shared
             # lease remains held through flash assembly and complete teardown.
             self._acquire_verified_bundle()
+            require_qemu_image()
             # Leases are held (flock) until close(), so QEMU's own bind on these
             # ports cannot race any other harness process.
             p0, p1 = self._lease(), self._lease()
             # Retain the legacy build lock too while C++ builders still share it.
             self._leases.append(_lease_build_shared())
-            nic = ""
-            if self.net:
-                self.http_port = self._lease()
-                nic = " -nic user,model=open_eth,hostfwd=tcp::%d-:8000" % self.http_port
             assert self._bundle_path is not None
             # The repository is mounted at /project in the container, so the
             # leased host path is reached there by its validated public name.
@@ -313,8 +335,7 @@ class QemuSession:
                 "-drive file=" + flash_img + ",if=mtd,format=raw "
                 "-serial tcp:127.0.0.1:%d,server=on,wait=on "
                 "-serial tcp:127.0.0.1:%d,server=on,wait=on"
-                "%s"
-            ) % (bdir, p0, p1, nic)
+            ) % (bdir, p0, p1)
             self.proc = subprocess.Popen(
                 [
                     "docker",

@@ -37,6 +37,14 @@ TEST_ONLY_STRINGS=(
     "QTSTATE"
     "qemu_test"
     "esp32tap QEMU-TEST build (never flash to hardware)"
+    # The BLE OTA test verbs (qemu_test/ext/ota.rs): the ack tap and the
+    # token writer must never reach a shipped image, nor the BEGIN decision
+    # tap, nor the in-guest lockout sequence.
+    "QTOTAACK"
+    "QTOTAAUTH"
+    "QTOK ota_token"
+    "QTOK ota_lockout_seq"
+    "ota_lockout_seq_args"
 )
 
 # Materialise once. `strings ... | grep -q` under `set -o pipefail` fails with

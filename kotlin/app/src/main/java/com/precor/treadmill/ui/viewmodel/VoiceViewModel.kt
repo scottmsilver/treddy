@@ -129,6 +129,7 @@ class VoiceViewModel(
             api = api,
             onWorkoutStarted = { _workoutStarted.tryEmit(Unit) },
             onStopTripped = { stopFence.trip() },
+            onOwnerStop = { stopFence.noteOwnerStop() },
             isProgramRunningUnpaused = { val c = _liveWorkoutContext.value; c.programRunning && !c.programPaused },
             isProgramPausedAtRest = ::isLiveProgramPausedAtRest,
             liveProgramProvider = { latestProgramMessage },
@@ -1215,6 +1216,7 @@ class VoiceViewModel(
                 speculativeWorkoutCache.cancelAll()
                 stopFence.trip()
             },
+            onOwnerStop = { stopFence.noteOwnerStop() },
             onCloseMic = { dismissVoiceSession() },
             onWorkoutGenerated = { source, elapsedMs ->
                 activeLatencyTrace?.let { trace ->

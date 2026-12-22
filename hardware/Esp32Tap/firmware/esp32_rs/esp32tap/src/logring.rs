@@ -1,4 +1,4 @@
-//! A fixed-size ring of recent log lines, for `GET /api/log`.
+//! A fixed-size ring of recent log lines, for the Treddy LogJson read (formerly `GET /api/log`).
 //!
 //! PURE: no allocation, no FFI, no `std`. `log.rs` owns the one static
 //! instance and the lock around it; everything here is deterministic on its

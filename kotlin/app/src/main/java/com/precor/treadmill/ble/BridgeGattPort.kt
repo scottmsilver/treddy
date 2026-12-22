@@ -158,6 +158,12 @@ class BridgeGattPort(
         oldWs?.close(1000, "reconnect")
     }
 
+    override fun dropLinkForTest() {
+        // An abrupt socket loss, as when Wi-Fi drops: no close handshake. The listener's failure
+        // path and the reconnect logic take it from there.
+        synchronized(stateLock) { webSocket }?.cancel()
+    }
+
     override fun disconnect() {
         val oldWs: WebSocket?
         synchronized(stateLock) {

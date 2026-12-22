@@ -421,6 +421,61 @@ async def test_bridge_never_synthesizes_heartbeat_and_trips_deadman_on_disconnec
         await bridge.stop()
 
 
+def test_keepalive_log_records_gaps_delays_refusals_and_a_minute_summary(caplog):
+    t = [100.0]
+    ka = bridge_mod.KeepAliveLog(clock=lambda: t[0])
+    caplog.set_level("INFO", logger="ble_wifi_bridge")
+
+    ka.arrived(7)
+    t[0] += 1.0
+    ka.arrived(7)
+    ka.delivered(7, queued_s=0.01, write_s=0.05, status=proto.ATT_OK, queue_depth=0)
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+    t[0] += 4.2  # 2026-12-17: the board's deadman ran out about here
+    ka.arrived(7)
+    ka.delivered(7, queued_s=1.3, write_s=0.2, status=proto.ATT_OK, queue_depth=3)
+    ka.delivered(7, queued_s=0.0, write_s=0.02, status=0x83, queue_depth=0)
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings == [
+        "client #7 keep-alive gap 4.2s: nothing arrived from the client",
+        "client #7 keep-alive took 1500ms to reach the board (queued 1300ms with 3 ops waiting, BLE write 200ms)",
+        "client #7 keep-alive refused by the board: status 0x83",
+    ]
+
+    t[0] += 60.0
+    ka.arrived(7)
+    infos = [r.getMessage() for r in caplog.records if r.levelname == "INFO"]
+    assert infos == [
+        "client #7 keep-alive last 65s: 4 arrived, max gap 60.0s, max delay to board 1500ms, 1 refused"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_bridge_logs_keepalive_gap_and_slow_delivery(caplog):
+    backend = bridge_mod.MockBleBackend(char_delays={proto.CHAR_CMD_CONTROL: 0.08})
+    bridge = bridge_mod.BleWifiBridge(backend=backend, bind="127.0.0.1", port=0)
+    bridge.keepalive = bridge_mod.KeepAliveLog(gap_warn_s=0.15, slow_warn_s=0.05)
+    caplog.set_level("INFO", logger="ble_wifi_bridge")
+    await bridge.start()
+    try:
+        async with websockets.connect(f"ws://127.0.0.1:{bridge.bound_port}/treddy-ble-bridge") as ws:
+            await asyncio.wait_for(ws.recv(), timeout=2.0)
+            await ws.send(proto.encode_bridge_write_rsp(1, proto.CHAR_CMD_CONTROL, proto.encode_ctrl_heartbeat(1)))
+            await recv_until_type(ws, proto.BRIDGE_RSP_WRITE_RSP)
+            await asyncio.sleep(0.2)
+            await ws.send(proto.encode_bridge_write_rsp(2, proto.CHAR_CMD_CONTROL, proto.encode_ctrl_heartbeat(2)))
+            await recv_until_type(ws, proto.BRIDGE_RSP_WRITE_RSP)
+            # Speed changes are not keep-alives and are not timed as one.
+            await ws.send(proto.encode_bridge_write_rsp(3, proto.CHAR_CMD_CONTROL, proto.encode_ctrl_set_speed(3, 20)))
+            await recv_until_type(ws, proto.BRIDGE_RSP_WRITE_RSP)
+    finally:
+        await bridge.stop()
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert sum("keep-alive gap" in w for w in warnings) == 1
+    assert sum("to reach the board" in w for w in warnings) == 2
+
+
 # ---------------------------------------------------------------------------
 # 3. BLE OTA Deploy End-to-End Tests (4 KB Windows + HMAC Rejection)
 # ---------------------------------------------------------------------------
@@ -532,3 +587,74 @@ async def test_ble_ota_deploy_refuses_active_belt_program_or_relay(state_kwargs,
             await transport.close()
     finally:
         await bridge.stop()
+
+
+
+@pytest.mark.asyncio
+async def test_bleak_backend_forwards_each_notify_once_after_a_board_side_drop(monkeypatch):
+    """A board-side drop leaves bleak's client with is_connected False but its
+    private D-Bus connection open, and BlueZ keeps that connection's notify
+    subscription until disconnect() releases it. After a quick reconnect BlueZ
+    fed both the stale and the new subscription, so every notify reached the
+    WebSocket twice. The fake below keeps a subscription live until
+    disconnect(), as BlueZ does, and drives the real reconnect loop."""
+    import types
+
+    live: list = []  # (client, handler) pairs BlueZ would still feed
+    clients: list = []
+
+    class FakeClient:
+        def __init__(self, target, disconnected_callback):
+            self._on_drop = disconnected_callback
+            self.is_connected = False
+            clients.append(self)
+
+        async def connect(self):
+            self.is_connected = True
+
+        async def start_notify(self, uuid, handler):
+            live.append((self, handler))
+
+        async def disconnect(self):
+            self.is_connected = False
+            live[:] = [(c, h) for c, h in live if c is not self]
+
+        def board_drops_link(self):
+            self.is_connected = False
+            self._on_drop(self)
+
+    class FakeScanner:
+        @staticmethod
+        async def find_device_by_address(address, timeout):
+            return address
+
+    monkeypatch.setitem(
+        sys.modules, "bleak", types.SimpleNamespace(BleakClient=FakeClient, BleakScanner=FakeScanner)
+    )
+
+    got: list = []
+    backend = bridge_mod.BleakBleBackend(
+        address="D8:BF:C0:69:17:32", reconnect_base=0.01, reconnect_max=0.01
+    )
+    backend.set_notify_callback(lambda cid, data: got.append((cid, data)))
+
+    async def until(cond):
+        for _ in range(500):
+            if cond():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("timed out")
+
+    await backend.start()
+    try:
+        await until(lambda: backend.is_connected)
+        clients[0].board_drops_link()
+        await until(lambda: len(clients) == 2 and backend.is_connected)
+
+        abort_ack = bytes.fromhex("840000000000")
+        for _client, handler in list(live):
+            handler(None, bytearray(abort_ack))
+        ota_notifies = [d for cid, d in got if cid == proto.CHAR_OTA_CTRL]
+        assert ota_notifies == [abort_ack]
+    finally:
+        await backend.stop()

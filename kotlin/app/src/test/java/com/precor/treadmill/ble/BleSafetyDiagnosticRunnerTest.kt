@@ -43,6 +43,12 @@ class BleSafetyDiagnosticRunnerTest {
         private val notifyDelayMs: Long = 5L,
         private val injectFailOnControlOp: Int? = null,
         private val injectFailOnIntervalSubOp: Int? = null,
+        /** Write flight entries as the real board does ("8#1040:m:em>px:0"), not as words. */
+        private val realBoardFlightCodes: Boolean = false,
+        /** After Stop/E-stop the belt still reads 0.1 mph this long, as a real belt winds down. */
+        private val spinDownMs: Long = 0L,
+        /** After an E-stop the motor stops reporting its speed (the board sends -1). */
+        private val busSpeedUnknownAfterEstop: Boolean = false,
     ) : GattPort {
         override val transportLabel: String = "fake_ble"
 
@@ -126,6 +132,24 @@ class BleSafetyDiagnosticRunnerTest {
             )
         }
 
+        private fun flight(words: String) {
+            if (!realBoardFlightCodes) { flightRing += words; return }
+            val code = when {
+                words.startsWith("mode:proxy(") -> "m:em>px:0"
+                words == "mode:proxy->emulate" -> "m:eg>em:10"
+                words.startsWith("pgm:pause") -> "sp:1:15"
+                else -> "dm:1"
+            }
+            flightRing += "${flightRing.size}#${flightRing.size * 100}:$code"
+        }
+
+        /** Speed zero commanded; the belt itself reads zero once it has wound down. */
+        private fun beltWindsDown() {
+            if (spinDownMs <= 0L) { busSpeedTenths = 0; return }
+            busSpeedTenths = 1
+            scope.launch { delay(spinDownMs); busSpeedTenths = 0; emitCurrentState() }
+        }
+
         private fun scheduleStateNotify() {
             scope.launch {
                 if (notifyDelayMs > 0L) delay(notifyDelayMs)
@@ -150,8 +174,8 @@ class BleSafetyDiagnosticRunnerTest {
                     running = false
                     paused = false
                     emuSpeedTenths = 0
-                    busSpeedTenths = 0
-                    flightRing += "mode:proxy(stop)"
+                    beltWindsDown()
+                    flight("mode:proxy(stop)")
                     scheduleStateNotify()
                 }
                 TreddyBleProtocol.StopOp.EMERGENCY_STOP.code -> {
@@ -159,8 +183,8 @@ class BleSafetyDiagnosticRunnerTest {
                     running = false
                     paused = false
                     emuSpeedTenths = 0
-                    busSpeedTenths = 0
-                    flightRing += "mode:proxy(estop)"
+                    if (busSpeedUnknownAfterEstop) busSpeedTenths = -1 else beltWindsDown()
+                    flight("mode:proxy(estop)")
                     scheduleStateNotify()
                 }
                 TreddyBleProtocol.StopOp.PAUSE.code -> {
@@ -168,7 +192,7 @@ class BleSafetyDiagnosticRunnerTest {
                         paused = true
                         emuSpeedTenths = 0
                         busSpeedTenths = 0
-                        flightRing += "pgm:pause"
+                        flight("pgm:pause")
                         scheduleStateNotify()
                     }
                 }
@@ -180,7 +204,7 @@ class BleSafetyDiagnosticRunnerTest {
                     mode = TreddyBleProtocol.MODE_EMULATE
                     emuSpeedTenths = stagedSpeeds.getOrElse(curIv) { 10 }
                     busSpeedTenths = emuSpeedTenths
-                    flightRing += "pgm:resume->emu"
+                    flight("pgm:resume->emu")
                     scheduleStateNotify()
                 }
             }
@@ -234,7 +258,7 @@ class BleSafetyDiagnosticRunnerTest {
                         paused = false
                         emuSpeedTenths = stagedSpeeds.firstOrNull() ?: 10
                         busSpeedTenths = emuSpeedTenths
-                        flightRing += "mode:proxy->emulate"
+                        flight("mode:proxy->emulate")
                     }
                     scheduleStateNotify()
                 }
@@ -250,17 +274,17 @@ class BleSafetyDiagnosticRunnerTest {
                             curIv = (curIv + 1).coerceAtMost((stagedSpeeds.size - 1).coerceAtLeast(0))
                             emuSpeedTenths = stagedSpeeds.getOrElse(curIv) { emuSpeedTenths }
                             busSpeedTenths = emuSpeedTenths
-                            flightRing += "iv:skip->$curIv"
+                            flight("iv:skip->$curIv")
                         }
                         TreddyBleProtocol.IntervalSubOp.PREV.code -> {
                             curIv = (curIv - 1).coerceAtLeast(0)
                             emuSpeedTenths = stagedSpeeds.getOrElse(curIv) { emuSpeedTenths }
                             busSpeedTenths = emuSpeedTenths
-                            flightRing += "iv:prev->$curIv"
+                            flight("iv:prev->$curIv")
                         }
                         TreddyBleProtocol.IntervalSubOp.EXTEND.code -> {
                             totalDurSec += delta.toLong()
-                            flightRing += "iv:extend+$delta"
+                            flight("iv:extend+$delta")
                         }
                     }
                     scheduleStateNotify()
@@ -380,7 +404,13 @@ class BleSafetyDiagnosticRunnerTest {
 
             assertEquals(SafetySuiteStatus.FAILED, result.status)
             assertEquals(SafetySuiteKind.BELT, result.suiteKind)
-            assertTrue("Must perform zero GATT writes when refused", port.writes.isEmpty())
+            // The engine sends its own heartbeat as soon as the port is up, on another thread, so
+            // it can land at any moment; only the runner's writes count (precor-9_3x-0v0p).
+            val runnerWrites = port.writes.filterNot { (charId, payload) ->
+                charId == TreddyBleProtocol.CHAR_ID_CMD_CONTROL &&
+                    payload.getOrNull(1)?.toInt() == TreddyBleProtocol.ControlOp.HEARTBEAT.code
+            }
+            assertTrue("Must perform zero GATT writes when refused, got ${runnerWrites.size}", runnerWrites.isEmpty())
             assertEquals(0, port.emuSpeedTenths)
         } finally {
             scope.cancel()
@@ -547,5 +577,50 @@ class BleSafetyDiagnosticRunnerTest {
         assertEquals("Wi-Fi", wifiOffline.activeTransportLabel)
         assertEquals("Offline", wifiOffline.badgeText)
         assertFalse(wifiOffline.connected)
+    }
+
+    /** The real board writes compact flight codes and its belt takes seconds to read zero after a stop. */
+    @Test
+    fun beltSafetySuite_passesAgainstARealBoardsFlightCodesAndWindDown() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = LocalTreadmillStore(tmpDir.newFolder("store_belt_real"))
+            val port = FakeTreadmillGattPort(scope, bulkDelayMs = 20L, notifyDelayMs = 5L, realBoardFlightCodes = true, spinDownMs = 3_000L)
+            val engine = BleTreadmillEngine(port, store, scope = scope, heartbeatIntervalMs = 60_000L)
+            delay(40L)
+            port.emitCurrentState()
+            delay(20L)
+            val runner = BleSafetyDiagnosticRunner(engine = engine, port = port, stateWaitTimeoutMs = 2_000L, stageDwellMs = 10L)
+
+            val result = runner.runBeltSafetySuite(confirmedBeltClear = true)
+
+            assertTrue("Expected all belt checks to pass: ${result.checks}", result.checks.all { it.passed })
+            val estop = result.checks.single { it.id == "estop_under_bulk" }
+            assertTrue(estop.detail, estop.detail.contains("wind_down_ms="))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** An unknown belt speed after an E-stop is not proof the belt stopped. */
+    @Test
+    fun beltSafetySuite_failsTheEstopCheckWhenTheBeltSpeedIsUnknown() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = LocalTreadmillStore(tmpDir.newFolder("store_belt_unknown"))
+            val port = FakeTreadmillGattPort(scope, bulkDelayMs = 20L, notifyDelayMs = 5L, realBoardFlightCodes = true, busSpeedUnknownAfterEstop = true)
+            val engine = BleTreadmillEngine(port, store, scope = scope, heartbeatIntervalMs = 60_000L)
+            delay(40L)
+            port.emitCurrentState()
+            delay(20L)
+            val runner = BleSafetyDiagnosticRunner(engine = engine, port = port, stateWaitTimeoutMs = 1_000L, stageDwellMs = 10L, windDownTimeoutMs = 1_500L)
+
+            val result = runner.runBeltSafetySuite(confirmedBeltClear = true)
+
+            val estop = result.checks.single { it.id == "estop_under_bulk" }
+            assertFalse(estop.detail, estop.passed)
+        } finally {
+            scope.cancel()
+        }
     }
 }

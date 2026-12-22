@@ -27,7 +27,10 @@ import com.precor.treadmill.data.remote.models.HistoryEntry
 import com.precor.treadmill.data.remote.models.SaveWorkoutRequest
 import com.precor.treadmill.data.remote.models.isResumable
 import com.precor.treadmill.data.remote.models.remainingOnResume
+import com.precor.treadmill.ui.theme.LegibleGlassPanel
 import com.precor.treadmill.ui.theme.LegibleText
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.fmtDur
 import android.widget.Toast
@@ -177,67 +180,73 @@ internal fun HistoryCard(
     val displayName = if (entry.completed) "$name \u2713" else name
 
     if (variant == "lobby") {
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .background(
-                    color = colors.card,
-                    shape = MaterialTheme.shapes.medium,
-                )
-                .clickable { onLoad(entry.id) }
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        LegibleGlassPanel(
+            accents = listOf(colors.text, colors.text2, colors.green),
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = displayName,
-                    color = colors.text,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(76.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClickLabel = "Start $name") { onLoad(entry.id) }
+                    .padding(start = 16.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WorkoutSpine(
+                    intervals = entry.program?.intervals.orEmpty(),
+                    progress = if (canResume && entry.totalDuration > 0) (entry.lastElapsed / entry.totalDuration).toFloat() else null,
+                    modifier = Modifier.width(104.dp).height(34.dp),
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "$duration \u00B7 $intervals interval${if (intervals != 1) "s" else ""}",
-                    color = colors.text3,
-                    fontSize = 12.sp,
-                )
-                if (entry.lastRunText.isNotBlank()) {
+                Spacer(Modifier.width(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    LegibleText(
+                        text = displayName,
+                        color = colors.text,
+                        style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                    )
                     Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = entry.lastRunText,
-                        color = colors.text3,
-                        fontSize = 11.sp,
+                    LegibleText(
+                        text = listOfNotNull(
+                            duration,
+                            "$intervals interval${if (intervals != 1) "s" else ""}",
+                            entry.lastRunText.takeIf { it.isNotBlank() },
+                        ).joinToString(" \u00B7 "),
+                        color = colors.text2,
+                        style = TextStyle(fontSize = 14.sp),
+                        maxLines = 1,
                     )
                 }
-            }
-            IconButton(
-                onClick = { onToggleSave(entry) },
-                modifier = Modifier.size(32.dp),
-            ) {
-                Icon(
-                    imageVector = if (entry.saved) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                    contentDescription = if (entry.saved) "Unsave workout" else "Save workout",
-                    tint = if (entry.saved) colors.pink else colors.text3,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            if (canResume) {
-                Text(
-                    text = resumeLabel ?: "",
-                    color = colors.green,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clickable { onResume(entry.id) }
-                        .background(
-                            color = colors.green.copy(alpha = 0.12f),
-                            shape = MaterialTheme.shapes.small,
+                if (canResume) {
+                    Box(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable(onClickLabel = "Resume $name") { onResume(entry.id) }
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        LegibleText(
+                            text = resumeLabel ?: "",
+                            color = colors.green,
+                            style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                            maxLines = 1,
                         )
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                )
+                    }
+                }
+                IconButton(
+                    onClick = { onToggleSave(entry) },
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = if (entry.saved) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = if (entry.saved) "Unsave $name" else "Save $name",
+                        tint = if (entry.saved) colors.pink else colors.text2,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     } else {

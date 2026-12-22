@@ -1,23 +1,19 @@
 //! THE ONE PATH TO THE BELT.
 //!
-//! Two surfaces can command motion — an HTTP request and the interval
-//! executor — and there is exactly one function that lets either of them do
-//! it: [`command`]. Same clamps (the controller's), same lease, same
-//! entry choreography, same `apply_outputs()`. Neither surface can reach
-//! `SafetyController::command_motion` without coming through here, because
-//! neither surface holds an identity of its own: the identities live in
-//! `Guarded` and are minted only by this module.
-//!
-//! WHY IT IS NOT IN `net/api.rs`. The executor runs in every build; the
-//! network tier is behind `feature = "net"`. If this logic lived in the HTTP
-//! handler, a non-net build would need a second copy of it, and a second copy
-//! is a second opinion about how the belt is commanded.
+//! Every surface that commands motion — a BLE peer (Treddy or FTMS) and the
+//! interval executor — goes through exactly one function: [`command_via`].
+//! Same clamps (the controller's), same lease, same entry choreography, same
+//! `apply_outputs()`. No surface can reach `SafetyController::command_motion`
+//! without coming through here, because no surface holds an identity of its
+//! own: the identities live in `Guarded` and are minted only by this module.
+//! The executor runs in every build, so this cannot live in a BLE handler
+//! either: a second copy would be a second opinion about how the belt is
+//! commanded.
 //!
 //! WHY IT IS NOT IN `SafetyController`. The controller is what the
 //! differential compares op-for-op against the C++ core and `safety_model.py`.
 //! Lease bookkeeping and the auto-emulate policy have no counterpart there, so
-//! putting them in would fork the compared behaviour — the same reasoning the
-//! auto-emulate comment in `net/api.rs` already gives.
+//! putting them in would fork the compared behaviour.
 //!
 //! # The lease, and why the identity is REUSED
 //!
@@ -47,13 +43,10 @@ use crate::logi;
 use safety_core::hal::SerialOut;
 use safety_core::safety::controller::{ConnectionIdentity, SafeMode, Transport};
 use safety_core::safety::MANUAL_LEASE_US;
-
-// The /ws silence window (`reqbudget::conn::APP_SILENCE_US`) is derived from
-// a mirror of this lease; the two must be one number.
-const _: () = assert!(reqbudget::conn::APP_LEASE_US == MANUAL_LEASE_US.get());
 use safety_core::units::{InclineHalfPct, Micros, SpeedTenths};
 
-/// Identifies the HTTP tier as an owner.
+/// Identifies the shared manual-lease slot as an owner. Named for the deleted
+/// HTTP tier; the Treddy and FTMS surfaces now share this slot.
 pub const HTTP_HANDLE: i32 = 0x48_54_54_50; // "HTTP"
 
 /// Identifies the interval executor as an owner.
@@ -68,6 +61,8 @@ pub const EXECUTOR_HANDLE: i32 = 2;
 /// itself would need a second mutable borrow of `Guarded`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Surface {
+    /// The manual-lease slot shared by the app (Treddy) and FTMS peers. The
+    /// name predates the deleted HTTP tier.
     Http,
     Executor,
 }
@@ -91,8 +86,8 @@ pub struct Owner {
     /// The identity currently in play, if any.
     current: Option<ConnectionIdentity>,
     /// Which transport last had a motion command accepted on this lease. Only
-    /// the HTTP slot uses it: BLE shares that lease (see `ble::ftms::apply`),
-    /// and this is what gives BLE a liveness of its own. See [`command_ble`].
+    /// the HTTP slot uses it: BLE shares that lease (see `ble::ftms::apply_for`),
+    /// and this is what gives BLE a liveness of its own. See [`command_ftms`].
     via: Via,
     /// The APP DEADMAN of an app-started manual run (executor slot only,
     /// [`LeaseKind::AppDeadman`]): the instant the run stops unless the app
@@ -105,7 +100,7 @@ pub struct Owner {
     /// therefore measures "the program commanded something recently", which
     /// a running program always has. This one moves only on evidence of the
     /// APP: the entry, an app or coach motion command ([`command_program_motion`])
-    /// and `/ws`'s renewal ([`keep_app_leases`]). Both deadlines start equal
+    /// and the peer's heartbeat ([`keep_treddy_leases`]). Both deadlines start equal
     /// and are renewed together by those three, so in the common case the
     /// controller's own expiry fires first; this one catches the case where a
     /// boundary pushed the controller's later ([`expire_app_deadman`]).
@@ -114,16 +109,12 @@ pub struct Owner {
     deadman_until: Option<Micros>,
 }
 
-/// Sentinel connection handle used by single-peer FTMS callers (`command_ble`,
-/// `keep_ble_lease`, `ble_link_lost`) before multi-slot FTMS passes real
-/// NimBLE `conn_handle`s.
-pub const LEGACY_FTMS_HANDLE: u16 = u16::MAX;
-
 /// The transport (and BLE connection handle, when over BLE) behind a lease's
 /// latest accepted command.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Via {
-    /// The app, over HTTP or the coach. Renewed by a connected `/ws` client.
+    /// No command has been accepted on the slot yet (its initial value); the
+    /// HTTP/`/ws` app and the on-device coach that once set it are gone.
     App,
     /// The companion app over the Treddy GATT service, keyed by `conn_handle`.
     Treddy(u16),
@@ -162,18 +153,16 @@ impl Default for Owner {
 /// acknowledged while the console goes on driving the belt (codex review).
 pub const PROXY_ONLY: bool = cfg!(feature = "proxy-only");
 
-/// What every surface says when [`PROXY_ONLY`] refuses it.
-pub const PROXY_ONLY_REASON: &str = "this board only listens (proxy-only build); use the treadmill console";
-
 /// Whether a workout may start: false in the proxy-only build, where the
 /// timer would run while the console drives the belt. Every start path asks:
-/// program start and quick-start, history resume, and the coach.
+/// program start and quick-start (Treddy).
 pub const fn may_start_program() -> bool {
     !PROXY_ONLY
 }
 
-/// Why a command could not be issued. Maps onto an HTTP status so a handler
-/// cannot invent a different outcome.
+/// Why a command could not be issued. Each surface maps it to its own result
+/// code (an ATT status, an FTMS result) so a handler cannot invent a different
+/// outcome.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reject {
     /// A safety ownership loss suspended the background executor. Only a
@@ -200,8 +189,9 @@ pub enum Reject {
 /// The STOP EPOCH: what a DEFERRED command is checked against before it may
 /// move the belt (safety sweep M2/L2).
 ///
-/// A coach turn is accepted by `POST /api/chat` and applied seconds later, up
-/// to its 45 s budget, on another task. Whatever the user did in between — a
+/// (The coach that needed this is gone; the epoch still guards any deferred
+/// command.) A coach turn was accepted by `POST /api/chat` and applied seconds
+/// later, up to its 45 s budget, on another task. Whatever the user did in between — a
 /// Stop, a reset, a console takeover — is more recent and more authoritative
 /// than the request. Without this the reply's `set_speed` minted a fresh HTTP
 /// lease and auto-entered emulate after the Stop, and its `resume_program`
@@ -233,11 +223,9 @@ pub struct StopEpoch {
     safety_records: u64,
 }
 
-/// A user-initiated program pause (HTTP `POST /api/program/pause`, which is
-/// the app's Stop button on a running program, or the coach's
-/// `pause_program`) is a stop for every deferred command accepted before it.
-/// Called by `net::program::pause_transaction` under the hold that zeroed the
-/// belt. The executor's own safety pause needs no call: the ownership loss
+/// A user-initiated program pause (the app's Stop button on a running
+/// program) is a stop for every deferred command accepted before it. Called
+/// under the hold that zeroed the belt. The executor's own safety pause needs no call: the ownership loss
 /// behind it is already a `safety_records` event.
 pub fn note_user_pause(g: &mut Guarded) {
     g.stop_events = g.stop_events.wrapping_add(1);
@@ -264,30 +252,6 @@ pub fn stop_epoch_after_due(g: &mut Guarded, now: Micros) -> StopEpoch {
     // controller here exactly as they do after every command.
     g.apply_outputs();
     stop_epoch(g)
-}
-
-/// Require the NEXT program entry to happen in `accepted`.
-///
-/// A deferred Start/Resume cannot hold the safety lock across
-/// `start_transaction`/`resume_transaction` (they take it themselves), so it
-/// arms this fence instead and the entry checks it inside its own guarded
-/// hold — atomic with the acquisition, with no window for a takeover between
-/// the check and the relay. The caller MUST hold the program lock from arming
-/// to [`clear_program_entry_fence`]: every program entry needs that lock, so
-/// no other entry can consume the fence.
-pub fn fence_program_entry(g: &mut Guarded, accepted: StopEpoch) {
-    g.program_entry_fence = Some(accepted);
-}
-
-/// Disarm the fence (a refusal before [`command_program_entry`] leaves it
-/// armed) and return whether IT refused the entry.
-///
-/// The fence's own verdict, not a second epoch comparison afterwards: a
-/// refused entry rolls back through `disconnect`, which records
-/// `emergency:owner_disconnect` and so moves the epoch itself.
-pub fn clear_program_entry_fence(g: &mut Guarded) -> bool {
-    g.program_entry_fence = None;
-    core::mem::take(&mut g.program_entry_fence_tripped)
 }
 
 fn owner_mut(g: &mut Guarded, surface: Surface) -> &mut Owner {
@@ -403,26 +367,29 @@ fn hold_lease(
     Ok(id)
 }
 
-/// Command speed and incline as `surface`, through the full safety path.
+/// A running program's own motion (an interval boundary, Skip, Prev, Pause,
+/// or an override routed into the program) on the executor's lease.
 ///
-/// Returns `Ok(())` only when the controller ACCEPTED the motion. The caller
-/// never pre-validates: deciding whether a motion is safe is the controller's
-/// job, and a caller that helpfully checked first would be a second opinion.
-///
-/// An HTTP-surface command through here is the APP's (an HTTP request or the
-/// coach), so an open `/ws` may keep its lease alive; a BLE Control Point uses
-/// [`command_ble`] instead.
-pub fn command(
+/// Keeps the transport that owns the run NOW, and only that transport's
+/// keep-alives renew it. `via` is set by Start/Resume
+/// ([`command_program_entry_treddy`]) and moved
+/// only by a peer's own accepted override ([`command_program_motion_treddy`]);
+/// the program's own steps never move it. Recording them as app commands
+/// moved a Treddy-started run onto `/ws` at its first interval change, so the
+/// tablet's heartbeats stopped counting and the 4 s deadman safety-paused the
+/// belt (precor-9_3x-o1u7). This never mints: a lost executor lease is
+/// refused by `hold_lease` (`ExecutorInhibited`).
+pub fn command_executor(
     g: &mut Guarded,
-    surface: Surface,
     speed: SpeedTenths,
     incline: InclineHalfPct,
     now: Micros,
 ) -> Result<(), Reject> {
-    command_via(g, surface, Via::App, speed, incline, now)
+    let via = owner(g, Surface::Executor).via;
+    command_via(g, Surface::Executor, via, speed, incline, now)
 }
 
-/// [`command`] for a Treddy GATT peer identified by `conn_handle`.
+/// [`command_via`] for a Treddy GATT peer identified by `conn_handle`.
 ///
 /// Shares the manual lease (`Surface::Http`) but records
 /// [`Via::Treddy(conn_handle)`] so only that peer's heartbeats renew it
@@ -439,7 +406,7 @@ pub fn command_treddy(
     command_via(g, Surface::Http, Via::Treddy(conn_handle), speed, incline, now)
 }
 
-/// [`command`] for an FTMS Control Point write from a specific BLE `conn_handle`.
+/// [`command_via`] for an FTMS Control Point write from a specific BLE `conn_handle`.
 pub fn command_ftms(
     g: &mut Guarded,
     conn_handle: u16,
@@ -451,32 +418,16 @@ pub fn command_ftms(
     command_via(g, Surface::Http, Via::Ftms(conn_handle), speed, incline, now)
 }
 
-/// [`command`] for an FTMS Control Point write (legacy single-peer wrapper).
-///
-/// The SAME lease as the app (`Surface::Http`; `ble::ftms::apply` says why),
-/// but an accepted write marks FTMS as the transport the belt now answers to:
-/// from then on the BLE link, not `/ws`, keeps the lease alive
-/// ([`keep_ble_lease`]), and losing the link stops the belt
-/// ([`ble_link_lost`]).
-pub fn command_ble(
-    g: &mut Guarded,
-    speed: SpeedTenths,
-    incline: InclineHalfPct,
-    now: Micros,
-) -> Result<(), Reject> {
-    command_ftms(g, LEGACY_FTMS_HANDLE, speed, incline, now)
-}
-
 /// FTMS INCLINE ABOVE THE APPLICATION RANGE CLAMPS TO IT (owner decision, Pi
 /// parity): the daemon clamps an out-of-range SetTargetInclination to 15% and
 /// answers SUCCESS, and a Zwift/Kinomap grade above 15% is a normal terrain
 /// value. The clamp lives HERE, in the command path, and not in `ble_core`
 /// (which converts faithfully and stays clamp-free), so it is the same
-/// `INCLINE_APP_MAX` the HTTP surface is refused at. SPEED is NOT clamped: an
+/// `INCLINE_APP_MAX` the retired HTTP surface was refused at. SPEED is NOT clamped: an
 /// out-of-range speed stays refused (INVALID_PARAM).
 ///
 /// The ONE clamp for both FTMS motion paths: a BLE-owned belt
-/// ([`command_ble`]) and a write through a running program
+/// ([`command_ftms`]) and a write through a running program
 /// (`ble::ftms::program_motion`, WP-A), which would otherwise be judged
 /// against the program's 0-15% range and refused.
 pub fn ftms_incline(incline: InclineHalfPct) -> InclineHalfPct {
@@ -500,7 +451,7 @@ fn command_via(
     // completes into Proxy with the motion still recorded. That is a queued
     // `POST /api/speed` or Control Point write undoing the Stop that began the
     // exit. Refused before `hold_lease`, so no owner state changes (the same
-    // rule `command_program_entry` already applies to Start/Resume).
+    // rule `command_program_entry_via` already applies to Start/Resume).
     if matches!(
         g.controller.mode(),
         SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback
@@ -534,6 +485,124 @@ fn manual_lease(g: &Guarded) -> Option<(ConnectionIdentity, Via)> {
     (g.controller.owner() == Some(id)).then_some((id, o.via))
 }
 
+/// Which transport commanded the shared manual lease last, when that lease
+/// holds the belt RIGHT NOW; `None` otherwise. Read-only.
+#[allow(dead_code)]
+pub fn manual_lease_holder(g: &Guarded) -> Option<Via> {
+    manual_lease(g).map(|(_, via)| via)
+}
+
+/// Whether a gap-safe normal exit is in flight. Nothing may start, take or
+/// command the belt then (see [`command_via`]): a caller that would change
+/// state before its entry checks this first, so a refusal changes nothing.
+#[allow(dead_code)]
+pub fn exit_in_progress(g: &Guarded) -> bool {
+    matches!(
+        g.controller.mode(),
+        SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback
+    )
+}
+
+/// THE TABLET TAKES OVER A BELT AN FTMS APP HOLDS (owner decision, bd
+/// precor-9_3x-6qs4): the Treddy twin of HTTP `take_manual_lease`. A Treddy
+/// SetSpeed with nothing running, Quick Start and Start run their program
+/// `entry` through this, in their guarded hold.
+///
+/// When an FTMS peer's command holds the shared manual lease (including the
+/// one a REFUSED FTMS write minted, which waits at zero in Proxy for its
+/// deadline), that lease is HANDED OVER first
+/// (`SafetyController::hand_over_lease`, reason `treddy_takeover`): from
+/// Emulating the hand-back hold (`hold_zero:treddy_takeover`), so the entry
+/// commands the held belt directly without a relay transfer; an idle Proxy
+/// lease is released without an emergency record
+/// (`lease_handover:treddy_takeover`). An entry still in flight under the
+/// FTMS lease is moving K1, so that one is released through the safety path
+/// ([`release`]), which aborts it and says so. Then `entry` runs, the normal
+/// path with every controller gate (console freshness, fault latch,
+/// TREAD_OK). Its outcome is recorded LAST, once known:
+/// `takeover:treddy_from_ftms:accepted` or `...:refused:<reason>`, plus a log
+/// line naming both peers. Nothing is claimed before it happened, and
+/// nothing is claimed at all when a due deadline released the lease first
+/// (the controller's own record, e.g. `hold_zero:lease_expired`, says so).
+///
+/// Nothing else is touched: a Treddy's or the app's own manual lease stays
+/// (the entry is refused NotOwner as before), a running program is the
+/// executor's, and FTMS's rights over a Treddy-owned belt are unchanged.
+///
+/// Refused `ExitInProgress` during a normal exit before anything is handed
+/// over or entered (callers check [`exit_in_progress`] earlier still, before
+/// their own state changes).
+#[allow(dead_code)]
+pub fn treddy_takeover<T>(
+    g: &mut Guarded,
+    conn_handle: u16,
+    now: Micros,
+    entry: impl FnOnce(&mut Guarded) -> Result<T, Reject>,
+) -> Result<T, Reject> {
+    if exit_in_progress(g) {
+        return Err(Reject::ExitInProgress);
+    }
+    let from = match manual_lease(g) {
+        Some((id, Via::Ftms(ftms))) => {
+            // Handing an owned belt over is a stop for every deferred command
+            // accepted before it ([`StopEpoch`]), as [`release`] counts it.
+            g.stop_events = g.stop_events.wrapping_add(1);
+            // Due safety runs first inside `hand_over_lease`. When a deadline
+            // wins (the FTMS lease's own expiry, say) the controller has
+            // already released it and recorded why; this takeover released
+            // nothing and must not claim it did.
+            let released = g.controller.hand_over_lease(&id, TAKEOVER_REASON, now)
+                || (g.controller.owner() == Some(id)
+                    && g.controller.disconnect(&id, now)
+                    && g.controller.owner() != Some(id));
+            g.apply_outputs();
+            released.then_some(ftms)
+        }
+        _ => None,
+    };
+    let outcome = entry(g);
+    if let Some(ftms) = from {
+        match &outcome {
+            Ok(_) => {
+                g.controller.note_takeover("treddy_from_ftms", "accepted");
+                logi!(
+                    "control: Treddy BLE peer (handle {}) took the belt from FTMS peer (handle {})",
+                    conn_handle,
+                    ftms
+                );
+            }
+            Err(r) => {
+                let mut refused = safety_core::FixedStr::<40>::new();
+                refused.push_str("refused:");
+                refused.push_str(reject_name(*r));
+                g.controller.note_takeover("treddy_from_ftms", refused.as_str());
+                crate::logw!(
+                    "control: Treddy BLE peer (handle {}) released FTMS peer (handle {})'s belt; its entry was refused ({})",
+                    conn_handle,
+                    ftms,
+                    reject_name(*r)
+                );
+            }
+        }
+    }
+    outcome
+}
+
+/// The controller's reason for a Treddy takeover's hand-over.
+const TAKEOVER_REASON: &str = "treddy_takeover";
+
+/// A [`Reject`] as an audit token.
+const fn reject_name(r: Reject) -> &'static str {
+    match r {
+        Reject::ExecutorInhibited => "inhibited",
+        Reject::NotOwner => "not_owner",
+        Reject::Refused => "refused",
+        Reject::ExitInProgress => "exit_in_progress",
+        Reject::GenerationExhausted => "generation_exhausted",
+        Reject::ProxyOnly => "proxy_only",
+    }
+}
+
 /// What kind of lease a program entry asks for (Pi-parity plan v2, WP-A,
 /// section 4). Owned by `program_core` because the PROGRAM carries it across
 /// a pause; re-exported here because every entry path names it.
@@ -544,30 +613,10 @@ fn manual_lease(g: &Guarded) -> Option<(ConnectionIdentity, Via)> {
 ///   Quick Start). The identity is minted on `Transport::Wss`, so the
 ///   controller grants the app's `Manual(now + 4 s)` lease, and the APP
 ///   deadman (`Owner::deadman_until`) is renewed only by the app: its motion
-///   commands ([`command_program_motion`]) and `/ws` ([`keep_app_leases`]).
+///   commands ([`command_program_motion`]) and its heartbeat ([`keep_treddy_leases`]).
 ///   The executor's own boundary commands never renew it. Losing it is the
 ///   ordinary lease loss: hold at zero, and the executor safety-pauses.
 pub use program_core::LeaseKind;
-
-/// Start/Resume-only executor command.
-///
-/// The sticky inhibit is deliberately *tested through*, not cleared first.
-/// The surrounding transaction clears it only after every plan command has
-/// been accepted. Keeping this bypass private to a Start/Resume command
-/// prevents an ordinary executor tick from reopening the acquisition window.
-///
-/// It does NOT acknowledge a latched relay fault: that is `POST /api/reset`
-/// (`SafetyController::clear_fault`) and nothing else, so a Start against a
-/// latched fault is refused like any other entry.
-pub fn command_program_entry(
-    g: &mut Guarded,
-    speed: SpeedTenths,
-    incline: InclineHalfPct,
-    now: Micros,
-    kind: LeaseKind,
-) -> Result<(), Reject> {
-    command_program_entry_via(g, Via::App, speed, incline, now, kind)
-}
 
 /// Start/Resume-only executor command initiated over the Treddy GATT service
 /// by `conn_handle`. Binds the executor's `AppDeadman` to
@@ -585,6 +634,16 @@ pub fn command_program_entry_treddy(
     command_program_entry_via(g, Via::Treddy(conn_handle), speed, incline, now, kind)
 }
 
+/// Start/Resume-only executor command.
+///
+/// The sticky inhibit is deliberately *tested through*, not cleared first.
+/// The surrounding transaction clears it only after every plan command has
+/// been accepted. Keeping this bypass private to a Start/Resume command
+/// prevents an ordinary executor tick from reopening the acquisition window.
+///
+/// It does NOT acknowledge a latched relay fault (`SafetyController::
+/// clear_fault` does that and nothing else), so a Start against a latched
+/// fault is refused like any other entry.
 fn command_program_entry_via(
     g: &mut Guarded,
     via: Via,
@@ -641,8 +700,7 @@ pub fn executor_is_treddy(g: &Guarded) -> bool {
 }
 
 /// An APP or COACH motion command for the program that owns the belt (the
-/// split of a manual run, or a structured program's override; see
-/// `net::program::route_motion`).
+/// split of a manual run, or a structured program's override).
 ///
 /// The executor's own lease, through the ordinary executor path: it never
 /// mints (`hold_lease` refuses a lost lease as `ExecutorInhibited`, the
@@ -657,7 +715,7 @@ pub fn command_program_motion(
     now: Micros,
     renew: bool,
 ) -> Result<(), Reject> {
-    command_via(g, Surface::Executor, owner(g, Surface::Executor).via, speed, incline, now)?;
+    command_executor(g, speed, incline, now)?;
     let o = owner_mut(g, Surface::Executor);
     if renew && o.deadman_until.is_some() {
         o.deadman_until = Some(now + MANUAL_LEASE_US);
@@ -786,7 +844,7 @@ pub fn program_owner_debug(g: &Guarded) -> ProgramOwnerDebug {
 /// The motion + auto-emulate choreography for an identity that ALREADY owns
 /// the lease.
 ///
-/// Split out of [`command`] so [`reassert`] can reuse it without going through
+/// Split out of [`command_via`] so [`reassert`] can reuse it without going through
 /// `hold_lease` — the difference between the two callers is exactly whether a
 /// new generation may be minted, and everything after that must stay one copy.
 fn command_as(
@@ -855,74 +913,6 @@ fn command_as(
     Ok(())
 }
 
-/// Keep the HTTP surface's lease alive while the app is connected.
-///
-/// A manual command holds the belt under `LeaseExpiry::Manual(now + 4 s)`,
-/// renewed by an accepted command or by `heartbeat()`. The app sends neither
-/// while a user walks, so on the real treadmill one `POST /api/speed` ran the
-/// belt for ~4.5 s and dropped to Proxy (bd precor-9_3x-3yk). The owner's
-/// decision: the device renews the lease itself, once a second, for as long
-/// as at least one `/ws` client is connected (net/session.rs). The app holds
-/// `/ws` open for its whole life, so the belt keeps running while it is there
-/// and stops within the 4 s lease once every app connection has closed (held
-/// at zero in emulate, see [`release`]).
-///
-/// HONEST LIMIT: "connected" is the device's view of the socket. A tablet that
-/// vanishes without closing it (power loss, out of range) keeps the socket
-/// open until a send to it times out, and until then the lease is renewed: no
-/// worse than the Pi, whose server heartbeats `treadmill_io` regardless of any
-/// app. The console, a Stop and the emulate cycle's 3-hour cap still apply.
-///
-/// WHAT IS RENEWED, exactly (safety sweep R4, M4). All three must hold:
-///
-/// * the HTTP identity holds the lease RIGHT NOW: nothing here can mint, take
-///   or extend a lease somebody else owns;
-/// * the last command under it was the APP's ([`command`]), not a BLE Control
-///   Point's ([`command_ble`]). That lease answers to the BLE link
-///   ([`keep_ble_lease`], [`ble_link_lost`]); the app's socket is no evidence
-///   a phone on Bluetooth is still in range (M4);
-/// * the controller is not in Proxy, i.e. the lease is actually driving the
-///   belt or moving it across K1. An entry refused by the controller leaves
-///   the lease in Proxy over a belt the console drives; renewing that kept it
-///   forever and refused every program start NotOwner while the app was open
-///   (L3). It now lapses on the 4 s deadline, as it did before 3yk.
-///
-/// Returns whether a lease was renewed.
-pub fn keep_http_lease(g: &mut Guarded, now: Micros) -> bool {
-    keep_manual_lease(g, Via::App, now)
-}
-
-/// Every lease the app's `/ws` keeps alive, renewed once a second by
-/// `net::session` while at least one `/ws` client is connected.
-///
-/// Two of them: the app's manual lease ([`keep_http_lease`]) and the app
-/// deadman of an app-started manual run ([`LeaseKind::AppDeadman`]), so the
-/// session task never needs to know which leases exist. The deadman is
-/// renewed under the same rules as the manual lease: the executor's identity
-/// must own the belt right now (nothing here can take or extend somebody
-/// else's), the deadman must not ALREADY have run out (a reconnecting app
-/// does not resurrect a run that stopped), and the controller must not be
-/// in Proxy. A BLE peer renews neither.
-pub fn keep_app_leases(g: &mut Guarded, now: Micros) -> bool {
-    let http = keep_http_lease(g, now);
-    if expire_app_deadman(g, now) {
-        return http;
-    }
-    let o = owner(g, Surface::Executor);
-    let (Some(id), Some(_)) = (o.identity(), o.deadman_until) else {
-        return http;
-    };
-    if o.via != Via::App || g.controller.owner() != Some(id) || g.controller.mode() == SafeMode::Proxy {
-        return http;
-    }
-    let renewed = g.controller.heartbeat(&id, now);
-    if renewed {
-        owner_mut(g, Surface::Executor).deadman_until = Some(now + MANUAL_LEASE_US);
-    }
-    g.apply_outputs();
-    http || renewed
-}
-
 /// Every lease a Treddy GATT peer (`conn_handle`) keeps alive, renewed by
 /// explicit `HEARTBEAT` writes from that peer.
 ///
@@ -959,16 +949,14 @@ pub fn keep_ftms_lease(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
     keep_manual_lease(g, Via::Ftms(conn_handle), now)
 }
 
-/// Keep a BLE-commanded lease alive while the legacy single FTMS peer is connected.
-pub fn keep_ble_lease(g: &mut Guarded, now: Micros) -> bool {
-    keep_ftms_lease(g, LEGACY_FTMS_HANDLE, now)
-}
-
 fn keep_manual_lease(g: &mut Guarded, via: Via, now: Micros) -> bool {
     let Some((id, last)) = manual_lease(g) else {
         return false;
     };
-    // Proxy: see `keep_http_lease` (L3); the same holds for a BLE lease.
+    // Proxy: an entry the controller refused leaves the lease in Proxy over a
+    // belt the console drives; renewing that kept it forever and refused every
+    // program start NotOwner while the app was open (L3). It lapses on the 4 s
+    // deadline instead.
     if last != via || g.controller.mode() == SafeMode::Proxy {
         return false;
     }
@@ -1029,7 +1017,7 @@ pub fn release(g: &mut Guarded, surface: Surface, now: Micros) -> bool {
 ///
 /// # The silence this exists to remove
 ///
-/// [`command`] ATTEMPTS auto-emulate, and `request_emulate` enforces six
+/// [`command_via`] ATTEMPTS auto-emulate, and `request_emulate` enforces six
 /// preconditions of its own; a console frame older than 1.5 s fails one of
 /// them, and a 1.5 s gap in a stimulus is not exotic. The interval executor
 /// commands only at interval BOUNDARIES, so a single refusal used to leave the
@@ -1084,7 +1072,7 @@ pub fn reassert(
 /// than in a handler because the HTTP endpoint and the coach must not be able
 /// to mean two different things by "stop".
 ///
-/// Zeroing goes through [`command`] like everything else — same clamps, same
+/// Zeroing goes through [`command_via`] like everything else — same clamps, same
 /// lease, same `apply_outputs` — and then the lease is released ([`release`]:
 /// the belt is held at zero until a console press) so the next owner does
 /// not have to wait for a deadman.
@@ -1116,13 +1104,13 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
         }
         let mode = g.controller.mode();
         let exiting = matches!(mode, SafeMode::ExitWaitGap | SafeMode::ExitWaitFeedback);
-        // ZERO IN EVERY MODE BUT PROXY, through `command_as` (never `command`,
-        // which could mint). Proxy is excluded because `command_as` ATTEMPTS
+        // ZERO IN EVERY MODE BUT PROXY, through `command_as` (never
+        // `command_via`, which could mint). Proxy is excluded because `command_as` ATTEMPTS
         // auto-emulate there, and a STOP must never START A RELAY TRANSFER for
         // a belt the console is driving; `release` zeroes that case itself
         // (`disconnect`). Outside Proxy `command_as` never enters emulate.
         // During an exit both axes are zeroed, as the exit itself does;
-        // `command` refuses motion there, so this is defence in depth.
+        // `command_via` refuses motion there, so this is defence in depth.
         if mode != SafeMode::Proxy {
             let inc = if exiting {
                 InclineHalfPct::ZERO
@@ -1138,6 +1126,25 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
         }
     }
     g.controller.mode() == SafeMode::Proxy || g.controller.speed_tenths() == SpeedTenths::ZERO
+}
+
+/// Would [`stop_belt`] leave motion commanded? Read only, for a caller that
+/// must refuse BEFORE it changes anything (porting lesson 25: a refusal
+/// changes nothing). `stop_belt` zeroes only a belt that the executor or the
+/// shared manual-lease slot (`Surface::Http`) owns, so the motion it leaves is motion outside Proxy that
+/// nobody owns or that someone else owns. Mirrors `stop_belt`'s return value.
+/// Its one caller is the Treddy load, so it exists only where `ble` does.
+#[cfg(feature = "ble")]
+pub fn stop_belt_would_leave_motion(g: &Guarded) -> bool {
+    if g.controller.mode() == SafeMode::Proxy || g.controller.speed_tenths() == SpeedTenths::ZERO {
+        return false;
+    }
+    let Some(current) = g.controller.owner() else {
+        return true;
+    };
+    ![Surface::Executor, Surface::Http]
+        .into_iter()
+        .any(|surface| owner(g, surface).identity() == Some(current))
 }
 
 /// Atomic emergency stop: zero BOTH speed and incline for whichever surface
@@ -1279,11 +1286,6 @@ pub fn ftms_link_lost(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
         }
         _ => false,
     }
-}
-
-/// Legacy single-peer FTMS link-loss wrapper (`LEGACY_FTMS_HANDLE`).
-pub fn ble_link_lost(g: &mut Guarded, now: Micros) -> bool {
-    ftms_link_lost(g, LEGACY_FTMS_HANDLE, now)
 }
 
 const fn surface_name(s: Surface) -> &'static str {

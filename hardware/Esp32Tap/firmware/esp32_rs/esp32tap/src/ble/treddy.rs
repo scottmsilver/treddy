@@ -12,7 +12,7 @@
 //! `dispatch_write` and `dispatch_read` are pure safe functions also driven by
 //! `QT ble_gatt_w` / `QT ble_gatt_r` / `QT ble_gatt_disc` in `qemu-test`.
 
-use crate::context::lock;
+use crate::context::{lock, lock_guarded_at, lock_program_guarded_at, ProgramGuarded};
 use crate::control::{self, LeaseKind, Surface};
 use crate::hr;
 use crate::session_runtime;
@@ -34,7 +34,8 @@ use ble_core::treddy::{
     INTERVAL_OP_PREV, INTERVAL_OP_SKIP, INTERVAL_OP_START_LOADED, MODE_EMULATE, MODE_EXITING,
     MODE_FAULT, MODE_PROXY, PROG_COMMIT_LOAD_AND_START, PROG_COMMIT_LOAD_ONLY,
     PROG_COMMIT_REPLACE_ACTIVE, SERVICE_UUID_LE, STATE_FLAG_AUTH_OK, STATE_FLAG_AUTH_REQUIRED,
-    STATE_FLAG_COMPLETED, STATE_FLAG_FAULT, STATE_FLAG_FTMS_OVERRIDE, STATE_FLAG_HRM_CONNECTED,
+    STATE_FLAG_COMPLETED, STATE_FLAG_CONSOLE_FRESH, STATE_FLAG_FAULT, STATE_FLAG_FTMS_OVERRIDE,
+    STATE_FLAG_HRM_CONNECTED,
     STATE_FLAG_INHIBITED, STATE_FLAG_LAST_RUN_PENDING, STATE_FLAG_MANUAL, STATE_FLAG_PAUSED,
     STATE_FLAG_RELAY, STATE_FLAG_RUNNING, STATE_FLAG_TREAD_OK, STATE_FRAME_LEN,
 };
@@ -371,9 +372,8 @@ pub(crate) fn on_disconnect(conn_handle: u16) {
         }
     }
     super::ota_ble::on_disconnect(conn_handle);
-    let now = crate::CTX.clock.now();
     let ended = {
-        let mut g = lock(&crate::CTX.guarded);
+        let (mut g, now) = lock_guarded_at();
         control::treddy_link_lost(&mut g, conn_handle, now)
     };
     if ended {
@@ -427,12 +427,10 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
     let Some(cmd) = StopPauseCmd::parse(payload) else {
         return ATT_ERR_BAD_FORMAT;
     };
-    let now = crate::CTX.clock.now();
     let status = match cmd.op {
         StopPauseOp::Stop => {
-            let mut p = lock(&crate::CTX.program);
+            let ProgramGuarded { mut p, mut g, now, .. } = lock_program_guarded_at();
             let plan = p.stop();
-            let mut g = lock(&crate::CTX.guarded);
             if stop_program_and_belt(&mut g, plan, now) {
                 ATT_OK
             } else {
@@ -440,9 +438,8 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             }
         }
         StopPauseOp::EmergencyStop => {
-            let mut p = lock(&crate::CTX.program);
+            let ProgramGuarded { mut p, mut g, now, .. } = lock_program_guarded_at();
             let _ = p.stop();
-            let mut g = lock(&crate::CTX.guarded);
             if control::emergency_stop_belt(&mut g, now) {
                 ATT_OK
             } else {
@@ -450,16 +447,23 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             }
         }
         StopPauseOp::Pause => {
-            let mut p = lock(&crate::CTX.program);
+            let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
             if !p.running() {
-                ATT_OK
+                // No program: Pause stops the belt exactly as Stop does (Pi
+                // parity: `_apply_pause_toggle` always zeroes speed). A peer's
+                // FTMS-commanded belt has no program to pause.
+                let plan = p.stop();
+                if stop_program_and_belt(&mut g, plan, now) {
+                    ATT_OK
+                } else {
+                    ATT_ERR_REFUSED
+                }
             } else {
                 let plan = p.prepare_pause();
-                let mut g = lock(&crate::CTX.guarded);
                 match apply_plan(&mut g, plan, false, now) {
                     Ok(_) => {
                         control::note_user_pause(&mut g);
-                        p.commit_pause(now);
+                        p.commit_pause(program_now);
                         ATT_OK
                     }
                     Err(reject) => {
@@ -470,7 +474,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
                             || g.controller.speed_tenths().is_zero();
                         if !executor_owns && motion_already_zero {
                             g.executor_inhibited = true;
-                            let pause_at = g.executor_inhibited_at.unwrap_or(now);
+                            let pause_at = g.executor_inhibited_at.unwrap_or(program_now);
                             if !p.paused() {
                                 let _ = p.tick(pause_at);
                             }
@@ -496,15 +500,14 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             if !control::may_start_program() {
                 return ATT_ERR_PROXY_ONLY;
             }
-            let mut p = lock(&crate::CTX.program);
+            let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
             if !p.running() || !p.paused() {
                 return ATT_ERR_NO_PAUSED_PROG;
             }
-            let prepared = p.prepare_resume(now);
+            let prepared = p.prepare_resume(program_now);
             if prepared.plan().is_empty() {
                 return ATT_ERR_REFUSED;
             }
-            let mut g = lock(&crate::CTX.guarded);
             match apply_program_entry_treddy(
                 &mut g,
                 conn_handle,
@@ -526,9 +529,8 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             }
         }
         StopPauseOp::ProxyHandback => {
-            let mut p = lock(&crate::CTX.program);
+            let ProgramGuarded { mut p, mut g, now, .. } = lock_program_guarded_at();
             let _ = p.stop();
-            let mut g = lock(&crate::CTX.guarded);
             if control::proxy_handback(&mut g, now) {
                 ATT_OK
             } else {
@@ -536,7 +538,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
             }
         }
         StopPauseOp::ResetFault => {
-            let mut g = lock(&crate::CTX.guarded);
+            let (mut g, now) = lock_guarded_at();
             if control::clear_fault(&mut g, now) {
                 ATT_OK
             } else {
@@ -581,8 +583,7 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
             return ATT_OK;
         }
         ControlCmd::Heartbeat => {
-            let now = crate::CTX.clock.now();
-            let mut g = lock(&crate::CTX.guarded);
+            let (mut g, now) = lock_guarded_at();
             control::keep_treddy_leases(&mut g, conn_handle, now);
             LAST_CMD_SEQ_ACK.store(seq, Ordering::Relaxed);
             return ATT_OK;
@@ -595,21 +596,20 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
         }
     }
 
-    let now = crate::CTX.clock.now();
     let status = match cmd {
         ControlCmd::Heartbeat | ControlCmd::AuthSession { .. } => ATT_OK,
         ControlCmd::SetSpeed { speed_tenths } => {
-            handle_set_motion(conn_handle, Some(SpeedTenths::new(speed_tenths as i32)), None, now)
+            handle_set_motion(conn_handle, Some(SpeedTenths::new(speed_tenths as i32)), None)
         }
         ControlCmd::SetIncline { incline_half } => {
-            handle_set_motion(conn_handle, None, Some(InclineHalfPct::new(incline_half as i32)), now)
+            handle_set_motion(conn_handle, None, Some(InclineHalfPct::new(incline_half as i32)))
         }
         ControlCmd::SetEmulate { enabled } => {
             if enabled {
                 if control::PROXY_ONLY {
                     ATT_ERR_PROXY_ONLY
                 } else {
-                    let mut g = lock(&crate::CTX.guarded);
+                    let (mut g, now) = lock_guarded_at();
                     match control::command_treddy(
                         &mut g,
                         conn_handle,
@@ -622,9 +622,8 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
                     }
                 }
             } else {
-                let mut p = lock(&crate::CTX.program);
+                let ProgramGuarded { mut p, mut g, now, .. } = lock_program_guarded_at();
                 let _ = p.stop();
-                let mut g = lock(&crate::CTX.guarded);
                 if control::proxy_handback(&mut g, now) {
                     ATT_OK
                 } else {
@@ -658,20 +657,21 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
             {
                 return ATT_ERR_REFUSED;
             }
-            if weight_lbs > 0 {
-                session_runtime::set_user_metrics(weight_lbs, vest_lbs);
-            }
-            let dur_s = (duration_min.clamp(1, 240) as u32) * 60;
-            let mut prog = Box::new(Program::new("Quick Start", true));
-            prog.push(Interval::new(
-                "Run",
-                dur_s,
-                SpeedTenths::new(spd),
-                InclineHalfPct::new(inc),
-            ));
-            let mut p = lock(&crate::CTX.program);
-            p.load(*prog);
-            start_loaded_treddy(conn_handle, &mut p, now)
+            let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
+            quick_start_in(
+                conn_handle,
+                &mut p,
+                &mut g,
+                program_now,
+                now,
+                QuickStartArgs {
+                    speed_tenths: spd,
+                    incline_half: inc,
+                    duration_min,
+                    weight_lbs,
+                    vest_lbs,
+                },
+            )
         }
         ControlCmd::ProgBegin {
             total_intervals,
@@ -700,9 +700,9 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
                 ATT_ERR_BAD_FORMAT
             }
         }
-        ControlCmd::ProgCommit { action } => handle_prog_commit(conn_handle, action, now),
+        ControlCmd::ProgCommit { action } => handle_prog_commit(conn_handle, action),
         ControlCmd::IntervalOp { sub_op, delta_s } => {
-            handle_interval_op(conn_handle, sub_op, delta_s, now)
+            handle_interval_op(conn_handle, sub_op, delta_s)
         }
         ControlCmd::HrmOp { sub_op, addr } => handle_hrm_op(sub_op, addr),
         ControlCmd::AckRun { run_seq } => {
@@ -717,23 +717,28 @@ fn handle_control(conn_handle: u16, payload: &[u8]) -> u8 {
     status
 }
 
-fn start_loaded_treddy(
+/// Start the loaded program. The caller holds BOTH locks and passes the two
+/// readings taken under them ([`ProgramGuarded`]): the program clock starts at
+/// `program_now`, the safety entry decides at `now`.
+pub(crate) fn start_loaded_treddy(
     conn_handle: u16,
     p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
+    program_now: Micros,
     now: Micros,
 ) -> u8 {
-    let prepared = p.prepare_start(now, 0, 0);
+    // A refusal changes nothing: checked before the inhibit can be touched.
+    if control::exit_in_progress(g) {
+        return ATT_ERR_EXITING;
+    }
+    let prepared = p.prepare_start(program_now, 0, 0);
     if prepared.plan().is_empty() {
         return ATT_ERR_REFUSED;
     }
-    let mut g = lock(&crate::CTX.guarded);
-    match apply_program_entry_treddy(
-        &mut g,
-        conn_handle,
-        prepared.plan(),
-        now,
-        LeaseKind::AppDeadman,
-    ) {
+    // The tablet takes over an FTMS-held belt (bd precor-9_3x-6qs4).
+    match control::treddy_takeover(g, conn_handle, now, |g| {
+        apply_program_entry_treddy(g, conn_handle, prepared.plan(), now, LeaseKind::AppDeadman)
+    }) {
         Ok(_) => {
             g.executor_inhibited = false;
             g.executor_inhibited_at = None;
@@ -748,72 +753,196 @@ fn start_loaded_treddy(
     }
 }
 
-fn handle_prog_commit(conn_handle: u16, action: u8, now: Micros) -> u8 {
+fn handle_prog_commit(conn_handle: u16, action: u8) -> u8 {
     if action != PROG_COMMIT_LOAD_ONLY && !control::may_start_program() {
         return ATT_ERR_PROXY_ONLY;
     }
-    // Build `Program` on heap (`Box`) rather than `ble_hs`'s stack (~1 KB).
-    let (prog, weight_lbs, vest_lbs) = {
-        let mut st = lock(&STAGED);
-        if st.verify().is_none() {
-            return ATT_ERR_BAD_FORMAT;
-        }
-        let name = core::str::from_utf8(st.name_bytes()).unwrap_or("Workout");
-        let mut prog = Box::new(Program::new(name, st.manual()));
-        for iv in st.intervals_slice() {
-            let iv_name = core::str::from_utf8(iv.name_bytes()).unwrap_or("");
-            if !prog.push(Interval::new(
-                iv_name,
-                iv.duration_s as u32,
-                SpeedTenths::new(iv.speed_tenths as i32),
-                InclineHalfPct::new(iv.incline_half as i32),
-            )) {
-                return ATT_ERR_BAD_FORMAT;
-            }
-        }
-        let w = st.weight_lbs;
-        let v = st.vest_lbs;
-        st.reset();
-        (prog, w, v)
+    let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
+    commit_staged_in(conn_handle, action, &mut p, &mut g, program_now, now)
+}
+
+/// The body of a ProgCommit, in the caller's program and guarded holds
+/// ([`ProgramGuarded`]). A Start refused for a normal exit in flight is
+/// refused FIRST, so it changes nothing: the staged program stays staged (a
+/// repeat after the exit commits it) and the staged weight and vest are not
+/// applied. Split out so the test image can land the real commit inside a
+/// pinned controller phase (`QT ble_takeover_mid_exit`).
+pub(crate) fn commit_staged_in(
+    conn_handle: u16,
+    action: u8,
+    p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
+    program_now: Micros,
+    now: Micros,
+) -> u8 {
+    if matches!(action, PROG_COMMIT_LOAD_AND_START | PROG_COMMIT_REPLACE_ACTIVE)
+        && control::exit_in_progress(g)
+    {
+        return ATT_ERR_EXITING;
+    }
+    // A load that would stop a running program whose belt the stop cannot
+    // zero is refused, and it is refused HERE, before the staging is
+    // consumed, the weight and vest applied or the old program stopped
+    // (porting lesson 25): the refused load leaves everything as it was.
+    if action == PROG_COMMIT_LOAD_ONLY && p.running() && control::stop_belt_would_leave_motion(g) {
+        return ATT_ERR_REFUSED;
+    }
+    let (prog, weight_lbs, vest_lbs) = match take_staged_program() {
+        Ok(staged) => staged,
+        Err(status) => return status,
     };
     if weight_lbs > 0 {
         session_runtime::set_user_metrics(weight_lbs, vest_lbs);
     }
-    let mut p = lock(&crate::CTX.program);
+    commit_in(conn_handle, action, prog, p, g, program_now, now)
+}
+
+/// The verified staged program, built on the heap (`Box`) rather than
+/// `ble_hs`'s stack (~1 KB), with the staged weight and vest. Consumes the
+/// staging buffer. Called in the program and guarded holds: `STAGED` (like
+/// `session_runtime`'s metrics) is a leaf lock, never held while either of
+/// those is taken.
+fn take_staged_program() -> Result<(Box<Program>, u16, u16), u8> {
+    let mut st = lock(&STAGED);
+    if st.verify().is_none() {
+        return Err(ATT_ERR_BAD_FORMAT);
+    }
+    let name = core::str::from_utf8(st.name_bytes()).unwrap_or("Workout");
+    let mut prog = Box::new(Program::new(name, st.manual()));
+    for iv in st.intervals_slice() {
+        let iv_name = core::str::from_utf8(iv.name_bytes()).unwrap_or("");
+        if !prog.push(Interval::new(
+            iv_name,
+            iv.duration_s as u32,
+            SpeedTenths::new(iv.speed_tenths as i32),
+            InclineHalfPct::new(iv.incline_half as i32),
+        )) {
+            return Err(ATT_ERR_BAD_FORMAT);
+        }
+    }
+    let w = st.weight_lbs;
+    let v = st.vest_lbs;
+    st.reset();
+    Ok((prog, w, v))
+}
+
+/// A ProgCommit with its staged program taken, in the caller's holds.
+fn commit_in(
+    conn_handle: u16,
+    action: u8,
+    prog: Box<Program>,
+    p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
+    program_now: Micros,
+    now: Micros,
+) -> u8 {
     match action {
         PROG_COMMIT_LOAD_ONLY => {
+            // LOADING OVER A RUNNING PROGRAM STOPS IT, BELT AND ALL, in this
+            // lock hold (bd precor-9_3x-y03s). `load` alone resets the program
+            // to not-running and leaves the executor's lease commanding the
+            // old speed until the executor's next tick sees the ended edge,
+            // and a tick that never saw the program run sees no edge at all;
+            // the Treddy heartbeat then renews that lease indefinitely. A
+            // stop that leaves motion commanded refuses the load, as the retired HTTP
+            // load did; `commit_staged_in` refuses that case before anything
+            // changes, so this check is the backstop. With nothing running
+            // the belt is not touched, so an FTMS peer's manual run keeps
+            // going.
+            if p.running() {
+                let stop_plan = p.stop();
+                if !stop_program_and_belt(g, stop_plan, now) {
+                    return ATT_ERR_REFUSED;
+                }
+            }
             p.load(*prog);
             ATT_OK
         }
         PROG_COMMIT_LOAD_AND_START | PROG_COMMIT_REPLACE_ACTIVE => {
+            // `commit_staged_in` refused an exit in flight before taking the
+            // staged program, so it is never here.
             if action == PROG_COMMIT_REPLACE_ACTIVE && p.running() {
                 let stop_plan = p.stop();
-                let mut g = lock(&crate::CTX.guarded);
-                let _ = stop_program_and_belt(&mut g, stop_plan, now);
+                let _ = stop_program_and_belt(g, stop_plan, now);
             }
             p.load(*prog);
-            start_loaded_treddy(conn_handle, &mut p, now)
+            start_loaded_treddy(conn_handle, p, g, program_now, now)
         }
         _ => ATT_ERR_BAD_FORMAT,
     }
+}
+
+/// A Treddy QuickStart whose speed and incline are already in range.
+pub(crate) struct QuickStartArgs {
+    pub speed_tenths: i32,
+    pub incline_half: i32,
+    pub duration_min: u16,
+    /// 0: keep the user's current metrics.
+    pub weight_lbs: u16,
+    pub vest_lbs: u16,
+}
+
+/// The body of a Treddy QuickStart, in the caller's program and guarded
+/// holds ([`ProgramGuarded`]). Split out so the test image can land the real
+/// command inside a pinned controller phase (`QT ble_takeover_mid_exit`).
+pub(crate) fn quick_start_in(
+    conn_handle: u16,
+    p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
+    program_now: Micros,
+    now: Micros,
+    args: QuickStartArgs,
+) -> u8 {
+    let QuickStartArgs { speed_tenths, incline_half, duration_min, weight_lbs, vest_lbs } = args;
+    // A refusal changes nothing: checked before the command's weight and
+    // vest are applied and before Quick Start replaces the loaded workout.
+    if control::exit_in_progress(g) {
+        return ATT_ERR_EXITING;
+    }
+    if weight_lbs > 0 {
+        session_runtime::set_user_metrics(weight_lbs, vest_lbs);
+    }
+    let dur_s = (duration_min.clamp(1, 240) as u32) * 60;
+    let mut prog = Box::new(Program::new("Quick Start", true));
+    prog.push(Interval::new(
+        "Run",
+        dur_s,
+        SpeedTenths::new(speed_tenths),
+        InclineHalfPct::new(incline_half),
+    ));
+    p.load(*prog);
+    start_loaded_treddy(conn_handle, p, g, program_now, now)
 }
 
 fn handle_set_motion(
     conn_handle: u16,
     speed: Option<SpeedTenths>,
     incline: Option<InclineHalfPct>,
-    now: Micros,
 ) -> u8 {
     if control::PROXY_ONLY {
         return ATT_ERR_PROXY_ONLY;
     }
-    let mut p = lock(&crate::CTX.program);
-    let mut g = lock(&crate::CTX.guarded);
+    let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
+    set_motion_in(conn_handle, &mut p, &mut g, program_now, now, speed, incline)
+}
 
+/// The body of a Treddy SetSpeed / SetIncline, in the caller's program and
+/// guarded holds with the two clock readings taken under them
+/// ([`ProgramGuarded`]). Split out only so the test image can land the real
+/// command inside a pinned controller phase (`QT ble_takeover_mid_exit`).
+pub(crate) fn set_motion_in(
+    conn_handle: u16,
+    p: &mut program_core::ProgramState,
+    g: &mut crate::context::Guarded,
+    program_now: Micros,
+    now: Micros,
+    speed: Option<SpeedTenths>,
+    incline: Option<InclineHalfPct>,
+) -> u8 {
     // Speed 0 is always a Stop.
     if speed == Some(SpeedTenths::ZERO) {
         let plan = p.stop();
-        return if stop_program_and_belt(&mut g, plan, now) {
+        return if stop_program_and_belt(g, plan, now) {
             ATT_OK
         } else {
             ATT_ERR_REFUSED
@@ -839,18 +968,18 @@ fn handle_set_motion(
 
         if p.paused() {
             if speed.is_some() {
-                if console_has_belt(&g) {
+                if console_has_belt(g) {
                     return ATT_ERR_CONSOLE_HAS_BELT;
                 }
                 if g.executor_inhibited {
                     return ATT_ERR_INHIBITED;
                 }
-                let prepared = p.prepare_resume(now);
+                let prepared = p.prepare_resume(program_now);
                 if prepared.plan().is_empty() {
                     return ATT_ERR_REFUSED;
                 }
                 if let Err(r) = apply_program_entry_treddy(
-                    &mut g,
+                    g,
                     conn_handle,
                     program_core::Plan::one(target_s, target_i),
                     now,
@@ -864,18 +993,18 @@ fn handle_set_motion(
                 p.commit_resume(prepared);
                 p.set_lease_kind(LeaseKind::AppDeadman);
             }
-            if !p.split_for_manual(now, target_s, target_i) {
+            if !p.split_for_manual(program_now, target_s, target_i) {
                 let _ = p.set_override(target_s, target_i);
             }
             return ATT_OK;
         }
 
         if let Err(r) =
-            control::command_program_motion_treddy(&mut g, conn_handle, target_s, target_i, now, true)
+            control::command_program_motion_treddy(g, conn_handle, target_s, target_i, now, true)
         {
             return reject_to_att(r);
         }
-        if !p.split_for_manual(now, target_s, target_i) {
+        if !p.split_for_manual(program_now, target_s, target_i) {
             let _ = p.set_override(target_s, target_i);
         }
         return ATT_OK;
@@ -887,18 +1016,21 @@ fn handle_set_motion(
         if !(MIN_SPEED_TENTHS..=MAX_SPEED_TENTHS).contains(&s.get()) {
             return ATT_ERR_REFUSED;
         }
+        // A refusal changes nothing: checked before the 60-Min Manual
+        // replaces the loaded workout and before the inhibit is touched.
+        if control::exit_in_progress(g) {
+            return ATT_ERR_EXITING;
+        }
         let inc = incline.unwrap_or(g.controller.incline_half_percent());
         let mut prog = Box::new(Program::new("60-Min Manual", true));
         prog.push(Interval::new("Manual", 3600, s, inc));
         p.load(*prog);
-        let prepared = p.prepare_start(now, 0, 0);
-        match apply_program_entry_treddy(
-            &mut g,
-            conn_handle,
-            prepared.plan(),
-            now,
-            LeaseKind::AppDeadman,
-        ) {
+        let prepared = p.prepare_start(program_now, 0, 0);
+        // `ensure_manual`: the tablet takes over an FTMS-held belt (bd
+        // precor-9_3x-6qs4).
+        match control::treddy_takeover(g, conn_handle, now, |g| {
+            apply_program_entry_treddy(g, conn_handle, prepared.plan(), now, LeaseKind::AppDeadman)
+        }) {
             Ok(_) => {
                 g.executor_inhibited = false;
                 g.executor_inhibited_at = None;
@@ -913,7 +1045,7 @@ fn handle_set_motion(
         }
     } else if let Some(inc) = incline {
         let cur_s = g.controller.speed_tenths();
-        match control::command_treddy(&mut g, conn_handle, cur_s, inc, now) {
+        match control::command_treddy(g, conn_handle, cur_s, inc, now) {
             Ok(()) => ATT_OK,
             Err(r) => reject_to_att(r),
         }
@@ -922,16 +1054,15 @@ fn handle_set_motion(
     }
 }
 
-fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32, now: Micros) -> u8 {
-    let mut p = lock(&crate::CTX.program);
+fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32) -> u8 {
+    let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
     match sub_op {
         INTERVAL_OP_SKIP => {
             if !p.running() {
                 return ATT_ERR_REFUSED;
             }
-            let plan = p.skip(now);
+            let plan = p.skip(program_now);
             let ended = !p.running();
-            let mut g = lock(&crate::CTX.guarded);
             match apply_plan(&mut g, plan, ended, now) {
                 Ok(_) => ATT_OK,
                 Err(r) => reject_to_att(r),
@@ -941,8 +1072,7 @@ fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32, now: Micros) -
             if !p.running() {
                 return ATT_ERR_REFUSED;
             }
-            let plan = p.prev(now);
-            let mut g = lock(&crate::CTX.guarded);
+            let plan = p.prev(program_now);
             match apply_plan(&mut g, plan, false, now) {
                 Ok(_) => ATT_OK,
                 Err(r) => reject_to_att(r),
@@ -966,7 +1096,7 @@ fn handle_interval_op(conn_handle: u16, sub_op: u8, delta_s: i32, now: Micros) -
             if !control::may_start_program() {
                 return ATT_ERR_PROXY_ONLY;
             }
-            start_loaded_treddy(conn_handle, &mut p, now)
+            start_loaded_treddy(conn_handle, &mut p, &mut g, program_now, now)
         }
         _ => ATT_ERR_BAD_FORMAT,
     }
@@ -1006,7 +1136,6 @@ fn handle_hrm_op(sub_op: u8, addr: &[u8]) -> u8 {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn build_state_frame(conn_handle: u16) -> StateFrame {
-    let now = crate::CTX.clock.now();
     let observed = crate::bus::observed();
     let hr_snap = hr::snapshot();
     let sess = session_runtime::snapshot();
@@ -1028,12 +1157,24 @@ pub(crate) fn build_state_frame(conn_handle: u16) -> StateFrame {
         fault,
         inhibited,
         tread_ok,
+        console_fresh,
         emu_speed,
         emu_incline,
     ) = {
         let p = lock(&crate::CTX.program);
+        let now = crate::CTX.clock.now();
         let (iv_el, tot_el) = p.live_elapsed(now);
+        // Not `lock_program_guarded_at`: its window records the program-lock
+        // reading a Start/Resume test compares against, and a frame read
+        // must not overwrite it. Same window, same rule otherwise.
+        #[cfg(feature = "qemu-test")]
+        crate::qemu_test::treddy_race_window(now, false);
         let g = lock(&crate::CTX.guarded);
+        // Console freshness is read with a clock sampled UNDER `guarded`
+        // (precor-9_3x-7cw9): `now` above can be older than a console frame
+        // stamped while this waited for the lock, and that negative age
+        // would flicker a live console to "disconnected" in the app.
+        let safety_now = crate::CTX.clock.now();
         (
             p.running(),
             p.paused(),
@@ -1049,6 +1190,7 @@ pub(crate) fn build_state_frame(conn_handle: u16) -> StateFrame {
             g.controller.fault_latched(),
             g.executor_inhibited,
             g.controller.tread_ok().get(),
+            g.controller.console_is_fresh(safety_now),
             g.controller.speed_tenths().get().clamp(0, u16::MAX as i32) as u16,
             g.controller
                 .incline_half_percent()
@@ -1081,6 +1223,9 @@ pub(crate) fn build_state_frame(conn_handle: u16) -> StateFrame {
     }
     if tread_ok {
         flags |= STATE_FLAG_TREAD_OK;
+    }
+    if console_fresh {
+        flags |= STATE_FLAG_CONSOLE_FRESH;
     }
     if running {
         flags |= STATE_FLAG_RUNNING;
@@ -1159,6 +1304,9 @@ pub(crate) fn push_state_all() {
 
 /// Send an `OTA_CTRL` notification/indication ack to `conn_handle`.
 pub(crate) fn notify_ota_ctrl(conn_handle: u16, data: &[u8]) {
+    // Test image only: QEMU has no radio, so a scenario receives the ack here.
+    #[cfg(feature = "qemu-test")]
+    crate::qemu_test::ext::ota::tap_ack(conn_handle, data);
     let h = ota_ctrl_handle();
     if h == 0 {
         return;
@@ -1323,8 +1471,8 @@ fn render_log_json(max_lines: usize) -> Vec<u8> {
 
 fn render_prog_json() -> Vec<u8> {
     let mut s = String::with_capacity(512);
-    let now = crate::CTX.clock.now();
     let p = lock(&crate::CTX.program);
+    let now = crate::CTX.clock.now();
     let _ = program_core::json::write_state_at_with_lead(&mut s, &p, now, "");
     s.into_bytes()
 }

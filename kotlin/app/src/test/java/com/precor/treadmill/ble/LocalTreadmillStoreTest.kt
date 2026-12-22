@@ -111,6 +111,97 @@ class LocalTreadmillStoreTest {
         assertEquals(300.0, slice.remainingProgram.intervals[1].duration, 0.1)
     }
 
+    private val steady40 = Program(
+        name = "40m Steady 2.7 mph @ 10.0%",
+        manual = false,
+        intervals = listOf(
+            Interval("Warm-up", 180.0, 1.9, 5.0),
+            Interval("Steady Main", 2040.0, 2.7, 10.0),
+            Interval("Cool-down", 180.0, 1.8, 0.0),
+        ),
+    )
+
+    private fun finished(name: String, elapsed: Double, completed: Boolean, manual: Boolean = false) = RunRecord(
+        endedAt = "2026-12-17T14:49:06Z",
+        elapsed = elapsed,
+        distance = 2.1,
+        calories = 455.0,
+        endReason = if (completed) "program_complete" else "user_stop",
+        programName = name,
+        programCompleted = completed,
+        isManual = manual,
+    )
+
+    // 2026-12-17: a mid-walk change replaced the board's program with one "Hold" interval
+    // under the same name, and the finished walk was saved as a new 3:41 workout.
+    @Test
+    fun finishedRunOfAReshapedWorkout_staysWithTheWorkoutThatWasStarted() {
+        val store = LocalTreadmillStore(tmpDir.newFolder("reshaped"))
+        val h = store.recordProgramLoaded(steady40)
+        val hold = steady40.copy(intervals = listOf(Interval("Hold 3.0@14%", 221.0, 3.0, 14.0)))
+
+        store.recordCompletedRun(finished(steady40.name, 2660.0, completed = true), program = hold, lastElapsedSec = 2660.0)
+
+        val history = store.getHistory()
+        assertEquals(1, history.size)
+        val entry = history[0]
+        assertEquals(h.id, entry.id)
+        assertEquals(steady40.intervals, entry.program!!.intervals)
+        assertEquals(2400.0, entry.totalDuration, 0.1)
+        assertEquals(true, entry.completed)
+        assertEquals(2660.0, entry.lastRun!!.elapsed, 0.1)
+    }
+
+    @Test
+    fun startedWorkoutIsRememberedAcrossARestart() {
+        val dir = tmpDir.newFolder("restart")
+        LocalTreadmillStore(dir).recordProgramLoaded(steady40)
+        val hold = steady40.copy(intervals = listOf(Interval("Hold 2.7@13%", 798.0, 2.7, 13.0)))
+
+        val store = LocalTreadmillStore(dir)
+        store.recordCompletedRun(finished(steady40.name, 900.0, completed = false), program = hold, lastElapsedSec = 900.0)
+
+        assertEquals(1, store.getHistory().size)
+        assertEquals(steady40.intervals, store.getHistory()[0].program!!.intervals)
+        assertEquals(900.0, store.getHistory()[0].lastElapsed, 0.1)
+    }
+
+    @Test
+    fun resumedWorkout_picksUpItsCursorFromWhereItLeftOff() {
+        val store = LocalTreadmillStore(tmpDir.newFolder("resumed"))
+        val h = store.recordProgramLoaded(steady40)
+        store.recordCompletedRun(finished(steady40.name, 600.0, completed = false), program = steady40, lastElapsedSec = 600.0)
+
+        val slice = store.buildResumeSlice(h.id)!!
+        store.markHistoryActive(h.id, walkedSec = slice.walkedPrefix.sumOf { it.duration })
+        // The board runs only the remaining slice; its clock starts again at zero.
+        store.recordCompletedRun(finished(steady40.name, 300.0, completed = false), program = slice.remainingProgram, lastElapsedSec = 300.0)
+
+        assertEquals(1, store.getHistory().size)
+        val entry = store.getHistory()[0]
+        assertEquals(steady40.intervals, entry.program!!.intervals)
+        assertEquals(900.0, entry.lastElapsed, 0.1)
+
+        // The board reports the same run twice: it lands in the same place.
+        store.recordCompletedRun(finished(steady40.name, 300.0, completed = false), program = slice.remainingProgram, lastElapsedSec = 300.0)
+        assertEquals(900.0, store.getHistory()[0].lastElapsed, 0.1)
+    }
+
+    @Test
+    fun aDifferentProgramOrAManualRunIsNotPinnedOnTheStartedWorkout() {
+        val store = LocalTreadmillStore(tmpDir.newFolder("other"))
+        store.recordProgramLoaded(steady40)
+        val other = Program("Coach Hills", intervals = listOf(Interval("Hill", 600.0, 3.0, 8.0)))
+
+        store.recordCompletedRun(finished("Coach Hills", 600.0, completed = true), program = other, lastElapsedSec = 600.0)
+        val quick = Program("Quick Start", manual = true, intervals = listOf(Interval("Walk", 3600.0, 3.0, 0.0)))
+        store.recordCompletedRun(finished("Quick Start", 60.0, completed = false, manual = true), program = quick, lastElapsedSec = 60.0)
+
+        val names = store.getHistory().map { it.program!!.name }
+        assertEquals(listOf("Coach Hills", steady40.name), names)
+        assertEquals(null, store.getHistory().first { it.program!!.name == steady40.name }.lastRun)
+    }
+
     @Test
     fun gpxParser_parsesRouteAndRejectsDoctype() {
         val gpx = """

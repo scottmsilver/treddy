@@ -49,9 +49,8 @@ CORE_SRC = ESP32_RS / "safety_core" / "src"
 DEVKIT_FW_SRC = ESP32_RS / "devkit_bringup" / "src"
 
 # Crates that are `#![forbid(unsafe_code)]` and contain no `unsafe` token at
-# all. `reqbudget` is deliberately absent: it owns the static request pool and
-# needs FFI-free `unsafe` for it.
-PURE_FORBID_CRATES = ("safety_core", "program_core", "ble_core", "coach_core")
+# all.
+PURE_FORBID_CRATES = ("safety_core", "program_core", "ble_core")
 
 # Firmware modules whose unsafe-freedom is COMPILER-enforced.
 FORBID_MODULES = (
@@ -62,8 +61,7 @@ FORBID_MODULES = (
     "hr.rs",
     "ble/strap.rs",  # WP-G: the saved-strap NVS record; no FFI of its own
     # Pi-parity WP0 stub that must stay FFI-free: bus observation decodes
-    # untrusted bytes. (`net/time.rs` was here too; it left deliberately when
-    # WP-E gave it the one SNTP start-up block, see its row below.)
+    # untrusted bytes.
     "bus.rs",
     "session_runtime.rs",  # RAM-only session metrics + LastCompletedRun latch; no FFI
 )
@@ -95,98 +93,41 @@ QEMU_UNSAFE = {
     # NVS-persistence claim can be PROVEN across a real SoC reset rather than
     # asserted from a return code. Test-image only — `feature = "qemu-test"`
     # is never enabled in the flashed build, so nothing can reboot a treadmill.
-    "qemu_test/shim_task.rs": 11,
-    # WP-I2: `QT got_ip` / `QT lost_ip` post IP_EVENT_ETH_{GOT,LOST}_IP to
-    # drive BLE beacon lease updates under slirp. Test-image only.
-    "qemu_test/ext/i2.rs": 29,  # removed QT mdns_storm/mdns_query (-12), added QT lost_ip (+4)
-    # bd q0ho: `QT fdsteal` opens a UDP socket from the server's DISCONNECTED
-    # event (a handler counted whole), binds it to an ephemeral port and
-    # checks it with fcntl + getsockname (identity), standing in
-    # for another task's socket between IDF's two closes. Test-image only.
-    "qemu_test/ext/hs.rs": 45,
-    # Slice 1 network foundation. Behind `feature = "net"`, which the
-    # production image does NOT enable, so none of this is flashed to a
-    # treadmill yet. It moves to PRODUCTION_UNSAFE when the network tier
-    # ships — deliberately, with the budget re-counted at that point.
-    "net/mod.rs": 28,  # +6: IP_EVENT watch_ip_events + thin on_ip_event callback for BLE beacon (replaced net/mdns.rs -20)
-    # +3 (bd 8hri): `ws_handler`, an `unsafe extern "C"` callback counted
-    # whole, answers PING and CLOSE itself (`httpd_ws_send_frame` on the
-    # frame it just read), because IDF v5.5.4 neither dispatches nor
-    # consumes a PONG unless the handler takes control frames.
-    # +3 (integration): the internal free-heap and largest-block reads in
-    # reap_idle (heap as capacity, bd rjlb).
-    "net/http.rs": 121,  # bd 5mue: +1 TCP_NODELAY, +2 the handshake state read for the ECC credit; bd q0ho: +4 `conn_close` (close_fn, counted whole) and its close(2)
-    "net/api.rs": 51,  # +1: respond() reads req->method to push after a state change (WP-B)
-    "net/store.rs": 7,
-    # bead rjlb: boot and idle heap marks (three IDF heap accessors) and the
-    # NimBLE msys pool walk (os_mempool_info_get_next).
-    "net/heap.rs": 9,
-    # WP-E: starting lwIP's SNTP client (one block, three IDF calls). Reading
-    # the clock is `std::time`, so there is no other FFI in the file.
-    "net/time.rs": 5,
-    # Extracted out of net/tls.rs (-29 -> +29, net 0) so BLE-only builds can
-    # initialise NVS and persist HR straps without `feature = "net"`. Gated
-    # behind `any(feature = "net", feature = "ble")` in hal/mod.rs (not in prod).
-    "hal/nvs.rs": 29,
-    "net/tls.rs": 112,  # -29 moved to hal/nvs.rs (net 0)
-    "net/program.rs": 34,
-    # The debug surface (WP-D): five thin `unsafe extern "C"` handlers plus the
-    # chunked-send, uri-read and content-type calls. The ring, the parsers and
-    # every decision are in safe code.
-    "net/debug.rs": 40,
-    # Slice 5 persistence tier. `net/session.rs` is deliberately ABSENT: the
-    # session recorder reaches flash through `net::store` and NVS through
-    # `net::profile`, so the task that runs every second on its own contains no
-    # FFI at all.
-    "net/records.rs": 48,
-    # WP-E multi-user: eleven thin `unsafe extern "C"` wrappers (was nine plus a
-    # longer body each); the multi-profile logic is all safe code behind them.
-    "net/profile.rs": 55,
-    # The `/ws` push. See net/ws.rs — the FFI is socket enumeration plus one
-    # record send; the session recorder in `net/session.rs` calls none of it.
-    # 17 -> 11 (bd wxcs): the push builds its frames itself and writes each
-    # batch with one `httpd_socket_send`, not a frame struct per
-    # `httpd_ws_send_frame_async`.
-    "net/ws.rs": 11,
-    # Slice 6 BLE tier, behind `feature = "ble"` (which, like `net`, the
-    # PRODUCTION image does not enable). `ble/mod.rs` is the NimBLE port
+    # 11 -> 10: the BLE-only test image dropped `QT store_stat`'s heap read.
+    "qemu_test/shim_task.rs": 10,
+    # WP-I2: the heap probes (`QT heap_leave`/`heap_block`/`heap_watch`).
+    # 29 -> 10: the BLE-only test image dropped `QT got_ip` / `QT lost_ip`
+    # (IP_EVENT posts for the retired IP beacon). Test-image only.
+    "qemu_test/ext/i2.rs": 10,
+    # Task 7b, BLE OTA coverage: the otatok token write (NVS partition init,
+    # open, deinit and the volatile wipe), the factory read behind `QT
+    # ota_feed`, and the read-only IDF slot/state lookups of `QT ota_state`.
+    # Test-image only.
+    "qemu_test/ext/ota.rs": 41,
+    # NVS init and blob access for the BLE tier (remembered HR strap, NimBLE
+    # store). Gated behind `feature = "ble"` in hal/mod.rs (not in prod).
+    # 29 -> 28: `erase` (`nvs_erase_key`) left with its only caller, the
+    # retired `net` tier.
+    "hal/nvs.rs": 28,
+    # Slice 6 BLE tier, behind `feature = "ble"` (which the PRODUCTION image
+    # does not enable). `ble/mod.rs` is the NimBLE port
     # lifecycle, `ble/ftms.rs` the GATT peripheral and `ble/central.rs` the
     # HRM client. All three are pure FFI: the bytes they move are produced and
     # consumed by `ble_core`, which is forbid+unsafe-free and host-tested.
     #
-    # `hr.rs` and `net/hrm.rs` are DELIBERATELY ABSENT from this list.
-    # `net/hrm.rs` contains the IDF handler callbacks and so does appear below;
-    # `hr.rs` — the shared state a peer's bytes actually land in — contains no
-    # FFI at all and is `#![forbid(unsafe_code)]`, which is why it is in
-    # FORBID_MODULES instead.
+    # `hr.rs` — the shared state a peer's bytes actually land in — is
+    # DELIBERATELY ABSENT: it contains no FFI at all and is
+    # `#![forbid(unsafe_code)]`, which is why it is in FORBID_MODULES instead.
     "ble/mod.rs": 56,  # +12: 1s ble_npl_callout heartbeat on ble_hs (host_heartbeat_cb + arm_host_heartbeat)
-    "ble/ftms.rs": 211,  # +27: 128-bit Treddy UUID scan response, configure_link (DLE/2M PHY/conn params), CONN_UPDATE
+    # 211 -> 189: the advertisement and scan response fields are built by safe
+    # `adv_fields`/`scan_rsp_fields` (bindgen `Default`, no `zeroed`), shared
+    # with the test-image `test_adv_payloads` encoder (+1 FFI call).
+    "ble/ftms.rs": 189,
     "ble/treddy.rs": 61,  # Treddy 6-char GATT service registration + thin access_cb mbuf copy
-    "ble/ota_ble.rs": 44,  # 4 KB-window BLE OTA: otatok NVS read, esp_fill_random, esp_ota_* FFI, esp_restart
+    # 44 -> 46 (Task 7b): `report_rollback`, the last-invalid-slot lookup and
+    # its subtype read, so a rolled-back update is reported over BLE.
+    "ble/ota_ble.rs": 46,  # 4 KB-window BLE OTA: otatok NVS read, esp_fill_random, esp_ota_* FFI, esp_restart
     "ble/central.rs": 233,  # WP-G: on_advert merges names across packets (+1)
-    "net/hrm.rs": 65,
-    # AI coach & voice surface (offboarded to companion app): zero outbound HTTP
-    # or TLS FFI, zero background task. The ONLY unsafe here is five thin
-    # `unsafe extern "C"` IDF handlers (/api/config, /api/coach, /api/tool, and
-    # the GET/POST 501 offboarded handlers) plus the handler type alias.
-    # Dropped 82 -> 31 when Gemini was offboarded to Android.
-    "net/coach.rs": 31,
-    # WP-H: `POST /api/gpx/upload`. One `unsafe extern "C"` handler, the
-    # Content-Type header read (two calls) and the chunked `httpd_req_recv`.
-    "net/gpx.rs": 15,
-    # Pi-parity WP-I1, update and backup, behind `feature = "net"`. `ota.rs`:
-    # esp_ota_* (begin/write/end/abort/set_boot/state/mark-valid), the token
-    # partition's NVS init/open/deinit, one mbedtls_sha256, the Authorization
-    # header and query-string reads, esp_restart, and two `unsafe extern "C"`
-    # handlers the rule attributes whole. `backup.rs`: the chunked send, the
-    # query read and the body recv, plus its two handlers. Record decoding and
-    # validation are in `program_core` (forbid + unsafe-free).
-    # 80 -> 105: `on_cpu0`, behind `feature = "qemu-test"` only (a CPU0-pinned
-    # helper task, a binary semaphore and the trampoline, ~20 lines), because
-    # Espressif's QEMU does not model the S3 cache freeze IDF maps flash under;
-    # see its doc comment. The production images compile it to `f()`.
-    "net/ota.rs": 105,
-    "net/backup.rs": 42,
 }
 UNSAFE_ALLOWLIST = set(PRODUCTION_UNSAFE) | set(QEMU_UNSAFE)
 
@@ -197,7 +138,7 @@ DEVKIT_UNSAFE_LINES = 27
 
 # Exactly where `allow(unsafe_code)` may appear: file -> the modules it grants.
 ALLOW_SITES = {
-    "main.rs": {"hal", "log", "qemu_test", "net", "ble"},
+    "main.rs": {"hal", "log", "qemu_test", "ble"},
 }
 
 # The documented budget.
@@ -468,7 +409,9 @@ PRODUCTION_UNSAFE_LINES = sum(PRODUCTION_UNSAFE.values())  # 76
 #   + net/http.rs    +2  free heap on a refused handshake and on a failed
 #                        `esp_tls_init`, which used to return silently.
 #   + net/coach.rs   +1  free heap when a job cannot borrow its buffers.
-QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())  # after WP-D, WP-F, WP-G, WP-H, the heap fix, WP-I1 and WP-I2 (+5 net/mdns.rs, +15 qemu_test/ext/i2.rs)
+# The history above counts the retired `net` tier (HTTP/TLS/Wi-Fi), deleted
+# with the drop-Wi-Fi plan; its rows left QEMU_UNSAFE with the files.
+QEMU_UNSAFE_LINES = sum(QEMU_UNSAFE.values())
 
 _UNSAFE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
 _ALLOW_UNSAFE = re.compile(r"#!?\[allow\(([^)]*)\)\]")

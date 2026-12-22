@@ -168,6 +168,8 @@ class TreadmillToolExecutor(
     private val speculativeWorkoutCache: SpeculativeWorkoutCache? = null,
     private val onWorkoutStarted: () -> Unit = {},
     private val onStopTripped: () -> Unit = {},
+    /** A person's speed-zero: counts as their stop for anyone watching (the torture test). */
+    private val onOwnerStop: () -> Unit = {},
     private val onCloseMic: () -> Unit = {},
     private val onWorkoutGenerated: (source: String, elapsedMs: Long) -> Unit = { _, _ -> },
     /** Live `/ws` state supplier so emergency stop never awaits REST_BASE_URL `getProgram()`. */
@@ -259,6 +261,7 @@ class TreadmillToolExecutor(
             return ToolExecutionResult("Speed out of safe range (0.0-12.0 mph)", succeeded = false)
         }
         val rounded = (raw * 10.0).roundToInt() / 10.0
+        if (rounded == 0.0) onOwnerStop()
         api.setSpeed(SpeedRequest(rounded))
         val hint = if (rounded > 0.0) upcomingStageOverrideHint() else null
         return if (hint != null) {
@@ -825,7 +828,6 @@ class TreadmillToolExecutor(
             }
             return ToolExecutionResult(msg, succeeded = false)
         }
-        timelineState?.clearBackup()
         val projected = timelineState?.project(boardState, clockMs()) ?: optimistic ?: boardState
         timelineState?.notifyProgramModified(projected)
         onProgramModified?.invoke(projected)

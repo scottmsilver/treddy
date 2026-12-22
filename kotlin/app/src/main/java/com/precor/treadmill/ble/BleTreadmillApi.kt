@@ -45,7 +45,17 @@ class BleTreadmillApi(
     override suspend fun setProxy(request: ProxyRequest): StatusMessage =
         if (request.enabled) engine.setProxy() else engine.setEmulate(true)
 
-    override suspend fun reset(): GenericOkResponse = engine.resetFault()
+    /**
+     * Reset over Bluetooth: end the program, paused or not, and stop the belt, then clear a latched
+     * relay fault. The board's RESET_FAULT only clears a fault and refuses when none is latched, so it
+     * is sent only when a fresh read of the board shows one, and a fault that won't clear fails the reset.
+     * Unlike the server's /api/reset, the program stays loaded: the protocol has no unload.
+     */
+    override suspend fun reset(): GenericOkResponse {
+        engine.stopProgram()
+        if (engine.readFaultLatched()) engine.resetFault()
+        return GenericOkResponse(ok = true)
+    }
 
     // --- Bucket C: Programs ---
 
@@ -87,13 +97,15 @@ class BleTreadmillApi(
 
     override suspend fun quickStart(request: QuickStartRequest): GenericOkResponse {
         val user = store.getUser()
-        return engine.quickStart(
+        val started = engine.quickStart(
             speed = request.speed,
             incline = request.incline,
             durationMinutes = request.durationMinutes,
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
+        store.clearHistoryActive()
+        return started
     }
 
     override suspend fun adjustDuration(request: AdjustDurationRequest): ProgramMessage =
@@ -128,6 +140,7 @@ class BleTreadmillApi(
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
+        store.markHistoryActive(entry.id, walkedSec = 0.0)
         return LoadHistoryResponse(ok = true, program = prog)
     }
 
@@ -144,12 +157,14 @@ class BleTreadmillApi(
             )
             timelineState.notifyProgramModified(projected)
         }
-        return engine.pushAndCommitProgram(
+        val started = engine.pushAndCommitProgram(
             program = slice.remainingProgram,
             action = TreddyBleProtocol.ProgCommitAction.START,
             weightLbs = user.weightLbs,
             vestLbs = user.vestLbs,
         )
+        store.markHistoryActive(slice.entry.id, walkedSec = slice.walkedPrefix.sumOf { it.duration })
+        return started
     }
 
     // --- Bucket B: Workouts (+ board sync) ---

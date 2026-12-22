@@ -206,10 +206,10 @@ pub struct ProgramState {
     /// tick has no random source, so they rotate in order.
     cheer_count: u8,
     /// `_pending_encouragement`, alive for ONE tick. The Pi drains it after a
-    /// broadcast; here the push and the HTTP replies run on other tasks, so it
-    /// is cleared by the next tick instead. A frame that repeats it is
-    /// harmless: the app keeps it in a `StateFlow`, which ignores an equal
-    /// value.
+    /// broadcast; here it is cleared by the next tick instead. It is not in the
+    /// 44-byte Treddy state frame: a requested program (ProgJson) rendering
+    /// includes it only while it is pending, and a repeat is harmless to a
+    /// reader that ignores an equal value.
     encouragement: Option<Encouragement>,
 }
 
@@ -273,7 +273,7 @@ impl ProgramState {
     ///
     /// Stopped, paused, and completed programs stay frozen at their stored
     /// counters. While running and unpaused, reads `elapsed_at(now)` so a
-    /// `/ws` push or `GET /api/program` never emits a stale duplicate second
+    /// state report (formerly a `/ws` push or `GET /api/program`) never emits a stale duplicate second
     /// if it lands slightly before `interval_executor`'s tick, clamping
     /// `interval_elapsed` to `[self.interval_elapsed, current_duration]` so
     /// the rendered fields stay monotonic and self-consistent right up to an
@@ -2328,8 +2328,8 @@ mod parity_tests {
         s.tick(at(4));
         assert_eq!((s.interval_elapsed(), s.total_elapsed()), (4, 4));
 
-        // A /ws push landing at 5.05 s before the executor's 5 s tick must see
-        // (5, 5), not stale (4, 4), so consecutive 1 Hz pushes never repeat a second.
+        // A state read landing at 5.05 s before the executor's 5 s tick must see
+        // (5, 5), not stale (4, 4), so consecutive 1 Hz reads never repeat a second.
         assert_eq!(s.live_elapsed(Micros::new(5_050_000)), (5, 5));
 
         // Right past an interval boundary before tick() advances current_interval,

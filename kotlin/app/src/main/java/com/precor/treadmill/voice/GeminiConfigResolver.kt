@@ -34,6 +34,12 @@ data class ResolvedGeminiVoiceConfig(
     val smartassAddendum: String? = null,
 )
 
+/**
+ * The voice config without a treadmill server: no credential of its own, so the key comes from
+ * Settings, and Android owns the models, prompt and tools.
+ */
+val LOCAL_VOICE_CONFIG = AppConfig(coachOffboarded = true)
+
 private const val GEMINI_WS_EPHEMERAL_BASE =
     "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained"
 private const val GEMINI_WS_DIRECT_BASE =

@@ -4,8 +4,8 @@ import contextlib
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -66,35 +66,312 @@ class AndroidLocalTests(unittest.TestCase):
         runner.stop_owned(child, timeout=1)
         self.assertIsNotNone(child.returncode)
 
-    def test_mock_server_reserves_socket_and_cleans_child(self):
-        created = []
+    def test_runner_has_no_mock_server_or_server_url(self):
+        for gone in ("MockServer", "mock_server", "wait_for_health"):
+            self.assertFalse(hasattr(runner, gone), gone)
+        self.assertNotIn(b"server_url", runner.preferences_bytes())
 
-        class FakeChild:
-            returncode = None
-            def poll(self): return None
-            def terminate(self): self.returncode = 0
-            def wait(self, timeout=None): return 0
+    def test_manifest_dump_of_the_uitest_app_and_its_test_apk(self):
+        app = runner.parse_manifest_dump(APP_DUMP)
+        self.assertEqual(app, runner.Manifest("com.precor.treadmill.uitest", ()))
+        test = runner.parse_manifest_dump(TEST_DUMP)
+        self.assertEqual(test, runner.Manifest("com.precor.treadmill.uitest.test", ("com.precor.treadmill.uitest",)))
+        self.assertEqual(runner.parse_manifest_dump(dump("com.precor.treadmill")).package, "com.precor.treadmill")
 
-        def fake_popen(argv, **kwargs):
-            created.append((argv, kwargs))
-            return FakeChild()
+    def test_codex_example_with_a_namespaced_package_and_two_instrumentations_is_refused(self):
+        """Reproduces the review's case: a namespaced package attribute plus the real one, and two
+        instrumentation declarations, one of them not a quoted string. The old parser returned
+        Manifest('example.metadata', ('example.app',))."""
+        text = MANIFEST_HEAD + (
+            '    A: http://example.com/meta:package="example.metadata" (Raw: "example.metadata")\n'
+            '    A: package="example.actual" (Raw: "example.actual")\n'
+            '      E: instrumentation (line=9)\n'
+            f'        A: {ANDROID}:targetPackage(0x01010021)="example.app" (Raw: "example.app")\n'
+            '      E: instrumentation (line=12)\n'
+            f'        A: {ANDROID}:targetPackage(0x01010021)=@0x7f010000\n')
+        with self.assertRaisesRegex(RuntimeError, "package"):
+            runner.parse_manifest_dump(text)
+        # Each half on its own is refused too.
+        without_namespaced = text.replace(
+            '    A: http://example.com/meta:package="example.metadata" (Raw: "example.metadata")\n', "")
+        with self.assertRaisesRegex(RuntimeError, "instrumentation"):
+            runner.parse_manifest_dump(without_namespaced)
 
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(runner.subprocess, "Popen", fake_popen), \
-                mock.patch.object(runner, "wait_for_health"):
-            with runner.mock_server(Path(directory), timeout=1) as server:
-                self.assertEqual(server.host, "127.0.0.1")
-            self.assertTrue(server.database.is_absolute())
-            self.assertTrue(created[0][1]["pass_fds"])
-            self.assertIn("--fd", created[0][0])
-            self.assertNotEqual(Path(created[0][1]["cwd"]).parent, Path(directory))
-            self.assertEqual(created[0][1]["stderr"], subprocess.STDOUT)
-            self.assertEqual(created[0][1]["env"]["TREADMILL_MOCK"], "1")
-            self.assertEqual(created[0][1]["env"]["GEMINI_API_KEY"], "local-test-disabled")
+    def test_exactly_one_package_attribute_of_any_form_is_allowed(self):
+        plain = MANIFEST_HEAD + '    A: package="example.actual" (Raw: "example.actual")\n'
+        self.assertEqual(runner.parse_manifest_dump(plain).package, "example.actual")
+        extras = {
+            "namespaced beside plain": '    A: http://example.com/meta:package="example.metadata"\n',
+            "resource id beside plain": '    A: package(0x7f010000)="example.other"\n',
+            "android namespace beside plain": f'    A: {ANDROID}:package(0x01010000)="example.other"\n',
+        }
+        for label, extra in extras.items():
+            for text in (plain + extra, MANIFEST_HEAD + extra + plain[len(MANIFEST_HEAD):]):
+                with self.subTest(label), self.assertRaisesRegex(RuntimeError, "package"):
+                    runner.parse_manifest_dump(text)
+        for label, only in {"namespaced only": '    A: http://example.com/meta:package="example.metadata"\n',
+                            "resource id only": '    A: package(0x7f010000)="example.other"\n',
+                            "nested": '      E: application (line=3)\n        A: package="example.nested"\n'}.items():
+            with self.subTest(label), self.assertRaisesRegex(RuntimeError, "package"):
+                runner.parse_manifest_dump(MANIFEST_HEAD + only)
+
+    def test_codex_round4_namespace_uris_with_equals_and_colons_are_counted(self):
+        """Review case: a namespace URI containing '=' (and ':') hid an extra declaration."""
+        uris = ("https://example.org/ns?v=1", "urn:x:y=z:a=b", "https://e.org/p?a=1&b=c:d")
+        plain_pkg = '    A: package="example.actual" (Raw: "example.actual")\n'
+        target = f'        A: {ANDROID}:targetPackage(0x01010021)="a.app" (Raw: "a.app")\n'
+        for uri in uris:
+            for rid in ("", "(0x7f010000)"):
+                extra_pkg = f'    A: {uri}:package{rid}="example.other"\n'
+                for text in (MANIFEST_HEAD + plain_pkg + extra_pkg, MANIFEST_HEAD + extra_pkg + plain_pkg):
+                    with self.subTest(uri=uri, rid=rid, attr="package"), \
+                            self.assertRaisesRegex(RuntimeError, "package"):
+                        runner.parse_manifest_dump(text)
+                extra_target = f'        A: {uri}:targetPackage{rid}="example.other"\n'
+                for body in (target + extra_target, extra_target + target):
+                    text = MANIFEST_HEAD + '    A: package="a.test"\n      E: instrumentation (line=9)\n' + body
+                    with self.subTest(uri=uri, rid=rid, attr="targetPackage"), \
+                            self.assertRaisesRegex(RuntimeError, "instrumentation"):
+                        runner.parse_manifest_dump(text)
+
+    def test_attribute_line_without_a_value_is_refused(self):
+        for text in (MANIFEST_HEAD + '    A: package="a.test"\n    A: garbled\n',
+                     MANIFEST_HEAD + '    A: package="a.test"\n      E: instrumentation (line=9)\n'
+                     f'        A: {ANDROID}:targetPackage(0x01010021)="a.app"\n        A: garbled\n'):
+            with self.subTest(text=text), self.assertRaisesRegex(RuntimeError, "attribute"):
+                runner.parse_manifest_dump(text)
+
+    def test_codex_round3_extra_resource_id_package_is_refused(self):
+        """Review case: an extra unqualified package(0x7f010000)="example.other" beside a valid one."""
+        text = (MANIFEST_HEAD + '    A: package="example.actual" (Raw: "example.actual")\n'
+                '    A: package(0x7f010000)="example.other" (Raw: "example.other")\n')
+        with self.assertRaisesRegex(RuntimeError, "package"):
+            runner.parse_manifest_dump(text)
+
+    def test_codex_round3_conflicting_raw_target_is_refused(self):
+        """Review case: decoded targetPackage and its raw value differ."""
+        text = (MANIFEST_HEAD + '    A: package="a.test"\n      E: instrumentation (line=9)\n'
+                f'        A: {ANDROID}:targetPackage(0x01010021)="a.app" (Raw: "b.app")\n')
+        with self.assertRaisesRegex(RuntimeError, "raw"):
+            runner.parse_manifest_dump(text)
+
+    def test_conflicting_raw_package_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, "raw"):
+            runner.parse_manifest_dump(MANIFEST_HEAD + '    A: package="a.one" (Raw: "a.two")\n')
+
+    def test_duplicate_or_unparsed_package_is_refused(self):
+        for attrs in ('    A: package="a.one"\n    A: package="a.two"\n',
+                      '    A: package="a.one"\n    A: package="a.one"\n',
+                      '    A: package=@0x7f010000\n'):
+            with self.subTest(attrs=attrs), self.assertRaisesRegex(RuntimeError, "package"):
+                runner.parse_manifest_dump(MANIFEST_HEAD + attrs)
+
+    def test_a_second_manifest_element_is_refused(self):
+        text = MANIFEST_HEAD + '    A: package="a.one"\n  E: manifest (line=40)\n    A: package="a.two"\n'
+        with self.assertRaisesRegex(RuntimeError, "manifest"):
+            runner.parse_manifest_dump(text)
+
+    def test_instrumentation_target_is_only_androids_target_package(self):
+        cases = {
+            "no target": '      E: instrumentation (line=9)\n',
+            "foreign namespace only": '      E: instrumentation (line=9)\n'
+                                      '        A: http://example.com/meta:targetPackage="a.app"\n',
+            "unqualified only": '      E: instrumentation (line=9)\n        A: targetPackage="a.app"\n',
+            "unquoted": f'      E: instrumentation (line=9)\n        A: {ANDROID}:targetPackage(0x01010021)=@0x7f010000\n',
+            "two targets": f'      E: instrumentation (line=9)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app"\n'
+                           f'        A: {ANDROID}:targetPackage(0x01010021)="b.app"\n',
+            "differing instrumentations": f'      E: instrumentation (line=9)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app"\n'
+                                          f'      E: instrumentation (line=12)\n        A: {ANDROID}:targetPackage(0x01010021)="b.app"\n',
+            "nested instrumentation": '      E: application (line=3)\n        E: instrumentation (line=4)\n'
+                                      f'          A: {ANDROID}:targetPackage(0x01010021)="a.app"\n',
+        }
+        for label, body in cases.items():
+            with self.subTest(label), self.assertRaisesRegex(RuntimeError, "instrumentation"):
+                runner.parse_manifest_dump(MANIFEST_HEAD + '    A: package="a.test"\n' + body)
+
+    def test_matching_instrumentations_are_accepted(self):
+        body = (f'      E: instrumentation (line=9)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app" (Raw: "a.app")\n'
+                f'      E: instrumentation (line=12)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app"\n')
+        self.assertEqual(runner.parse_manifest_dump(MANIFEST_HEAD + '    A: package="a.test"\n' + body),
+                         runner.Manifest("a.test", ("a.app",)))
+
+    def test_any_extra_target_package_attribute_is_refused(self):
+        for extra in ('        A: http://example.com/meta:targetPackage="a.app"\n',
+                      '        A: targetPackage="a.app"\n'):
+            body = (f'      E: instrumentation (line=9)\n        A: {ANDROID}:targetPackage(0x01010021)="a.app"\n'
+                    + extra)
+            with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, "instrumentation"):
+                runner.parse_manifest_dump(MANIFEST_HEAD + '    A: package="a.test"\n' + body)
+
+    def test_badging_gives_exactly_one_package(self):
+        self.assertEqual(runner.parse_badging_package(BADGING), "com.precor.treadmill.uitest")
+        for bad in ("", "package: name='a.one' versionCode='1'\npackage: name='a.two'\n", "package: versionCode='1'\n"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "package"):
+                runner.parse_badging_package(bad)
+
+    def test_badging_and_manifest_must_agree(self):
+        def fake_run(argv, **_kwargs):
+            out = BADGING if "badging" in argv else APP_DUMP.replace("com.precor.treadmill.uitest", "com.precor.treadmill")
+            return mock.Mock(stdout=out.encode())
+        with mock.patch.object(runner, "aapt2_path", return_value=Path("/sdk/aapt2")), \
+                mock.patch.object(runner, "run", side_effect=fake_run):
+            with self.assertRaisesRegex(RuntimeError, "disagree"):
+                runner.read_manifest(Path("app.apk"), "adb")
+
+    def test_read_manifest_uses_both_dumps(self):
+        def fake_run(argv, **_kwargs):
+            return mock.Mock(stdout=(BADGING if "badging" in argv else APP_DUMP).encode())
+        with mock.patch.object(runner, "aapt2_path", return_value=Path("/sdk/aapt2")), \
+                mock.patch.object(runner, "run", side_effect=fake_run) as run:
+            self.assertEqual(runner.read_manifest(Path("app.apk"), "adb"), runner.Manifest(runner.PACKAGE, ()))
+        self.assertEqual(sorted(call.args[0][1] for call in run.call_args_list), ["dump", "dump"])
+        self.assertEqual(sorted(call.args[0][2] for call in run.call_args_list), ["badging", "xmltree"])
+
+    def test_identities_are_the_uitest_build(self):
+        self.assertEqual(runner.PACKAGE, "com.precor.treadmill.uitest")
+        self.assertEqual(runner.TEST_PACKAGE, "com.precor.treadmill.uitest.test")
+        self.assertTrue(runner.TEST_RUNNER.startswith("com.precor.treadmill.uitest.test/"))
+
+    def test_debug_app_in_the_test_slot_is_refused_with_no_install(self):
+        """A valid uiTest app plus a real-capable app as the "test" APK must install nothing."""
+        self.assert_refused(app=("com.precor.treadmill.uitest", (), True),
+                            test=("com.precor.treadmill", (), False), why="test APK")
+
+    def test_the_uitest_app_in_the_test_slot_is_refused(self):
+        self.assert_refused(app=("com.precor.treadmill.uitest", (), True),
+                            test=("com.precor.treadmill.uitest", (), True), why="test APK")
+
+    def test_test_apk_targeting_another_package_is_refused(self):
+        self.assert_refused(app=("com.precor.treadmill.uitest", (), True),
+                            test=("com.precor.treadmill.uitest.test", ("com.precor.treadmill",), False), why="test APK")
+
+    def test_wrongly_identified_app_carrying_the_marker_is_refused(self):
+        self.assert_refused(app=("com.precor.treadmill", (), True), test=None, why="not the uiTest app")
+
+    def test_uitest_identity_without_the_marker_is_refused(self):
+        self.assert_refused(app=("com.precor.treadmill.uitest", (), False), test=None, why="fake board")
+
+    def test_app_with_instrumentation_is_refused(self):
+        self.assert_refused(app=("com.precor.treadmill.uitest", ("com.precor.treadmill.uitest",), True), test=None,
+                            why="not the uiTest app")
+
+    def test_a_file_that_is_not_an_apk_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            junk = Path(directory) / "app.apk"
+            junk.write_bytes(b"not a zip")
+            with mock.patch.object(runner, "read_manifest", return_value=runner.Manifest(runner.PACKAGE, ())), \
+                    mock.patch.object(runner, "adb") as adb:
+                with self.assertRaisesRegex(RuntimeError, "fake board"):
+                    runner.install_and_prepare("adb", 5582, junk, None, 1)
+            adb.assert_not_called()
+
+    def test_validated_private_copies_are_what_gets_installed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            app = make_apk(base / "app.apk", marker=True)
+            test = make_apk(base / "test.apk", marker=False)
+            manifests = {app.read_bytes(): runner.Manifest(runner.PACKAGE, ()),
+                         test.read_bytes(): runner.Manifest(runner.TEST_PACKAGE, (runner.PACKAGE,))}
+            read, installed = [], []
+            def reader(path, _adb):
+                read.append(Path(path))
+                return manifests[Path(path).read_bytes()]
+            def fake_adb(_adb, _port, *args, **_kwargs):
+                if args[0] == "install":
+                    staged = Path(args[2])
+                    installed.append((staged, staged.read_bytes(), oct(staged.parent.stat().st_mode & 0o777)))
+                    app.write_bytes(b"swapped after validation")  # a later swap of the original is ignored
+                return mock.Mock(stdout=b"")
+            with mock.patch.object(runner, "read_manifest", side_effect=reader), \
+                    mock.patch.object(runner, "adb", side_effect=fake_adb), \
+                    mock.patch.object(runner, "remove_real_capable_packages"), \
+                    mock.patch.object(runner, "set_preferences") as prefs:
+                runner.install_and_prepare("adb", 5582, app, test, 1)
+        self.assertEqual([p for p, _, _ in installed], read)
+        self.assertTrue(all(p not in (app, test) for p, _, _ in installed))
+        self.assertEqual([b for _, b, _ in installed], [manifests_key for manifests_key in manifests])
+        self.assertTrue(all(mode == "0o700" for _, _, mode in installed))
+        self.assertEqual(prefs.call_args.args[2], runner.preferences_bytes())
+        self.assertFalse(any(p.exists() for p, _, _ in installed), "staging directory left behind")
+
+    def test_old_real_capable_packages_are_removed_on_the_test_avd(self):
+        calls = []
+        def fake_adb(_adb, port, *args, **_kwargs):
+            calls.append((runner.serial(port), args))
+            if args[:3] == ("emu", "avd", "name"):
+                return mock.Mock(stdout=b"treddy_local_test\nOK\n")
+            if args[:3] == ("shell", "pm", "list"):
+                return mock.Mock(stdout=b"package:com.precor.treadmill\npackage:com.precor.treadmill.uitest\n"
+                                        b"package:com.precor.treadmill.test\n")
+            return mock.Mock(stdout=b"Success\n")
+        with mock.patch.object(runner, "adb", side_effect=fake_adb):
+            removed = runner.remove_real_capable_packages("adb", 5582, 1)
+        self.assertEqual(removed, ["com.precor.treadmill", "com.precor.treadmill.test"])
+        uninstalls = [(dev, args) for dev, args in calls if args[0] == "uninstall"]
+        self.assertEqual(uninstalls, [("emulator-5582", ("uninstall", "com.precor.treadmill")),
+                                      ("emulator-5582", ("uninstall", "com.precor.treadmill.test"))])
+        self.assertTrue(all(dev == "emulator-5582" for dev, _ in calls))
+
+    def test_nothing_to_remove_issues_no_uninstall(self):
+        def fake_adb(_adb, _port, *args, **_kwargs):
+            if args[:3] == ("emu", "avd", "name"):
+                return mock.Mock(stdout=b"treddy_local_test\nOK\n")
+            return mock.Mock(stdout=b"package:com.precor.treadmill.uitest\npackage:com.precor.treadmill.uitest.test\n")
+        with mock.patch.object(runner, "adb", side_effect=fake_adb) as adb:
+            self.assertEqual(runner.remove_real_capable_packages("adb", 5582, 1), [])
+        self.assertFalse(any(call.args[2] == "uninstall" for call in adb.call_args_list))
+
+    def test_removal_is_refused_on_any_other_device(self):
+        def fake_adb(_adb, _port, *args, **_kwargs):
+            if args[:3] == ("emu", "avd", "name"):
+                return mock.Mock(stdout=b"someone_else\nOK\n")
+            return mock.Mock(stdout=b"package:com.precor.treadmill\n")
+        with mock.patch.object(runner, "adb", side_effect=fake_adb) as adb:
+            with self.assertRaisesRegex(RuntimeError, "expected AVD"):
+                runner.remove_real_capable_packages("adb", 5584, 1)
+        self.assertEqual([call.args[2:5] for call in adb.call_args_list], [("emu", "avd", "name")])
+
+    def test_removal_is_refused_when_the_device_does_not_answer_as_an_emulator(self):
+        with mock.patch.object(runner, "adb", side_effect=subprocess.CalledProcessError(1, "adb")) as adb:
+            with self.assertRaises((RuntimeError, subprocess.CalledProcessError)):
+                runner.remove_real_capable_packages("adb", 5582, 1)
+        self.assertEqual(adb.call_count, 1)
+
+    def test_install_removes_old_packages_after_validation_and_before_installing(self):
+        order = []
+        with tempfile.TemporaryDirectory() as directory:
+            app = make_apk(Path(directory) / "app.apk", marker=True)
+            with mock.patch.object(runner, "read_manifest", return_value=runner.Manifest(runner.PACKAGE, ())), \
+                    mock.patch.object(runner, "remove_real_capable_packages", side_effect=lambda *a: order.append("remove")), \
+                    mock.patch.object(runner, "adb", side_effect=lambda _a, _p, *args, **_k: order.append(args[0]) or mock.Mock(stdout=b"")), \
+                    mock.patch.object(runner, "set_preferences"):
+                runner.install_and_prepare("adb", 5582, app, None, 1)
+        self.assertEqual(order[:2], ["remove", "install"])
+
+    def assert_refused(self, app, test, why):
+        """app/test: (manifest package, instrumentation targets, carries the marker), or None for no test APK."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            specs = {}
+            app_path = make_apk(base / "app.apk", marker=app[2], tag=b"app")
+            specs[b"app"] = runner.Manifest(app[0], app[1])
+            test_path = None
+            if test is not None:
+                test_path = make_apk(base / "test.apk", marker=test[2], tag=b"test")
+                specs[b"test"] = runner.Manifest(test[0], test[1])
+            def reader(path, _adb):
+                with zipfile.ZipFile(path) as apk:
+                    return specs[apk.read("tag")]
+            with mock.patch.object(runner, "read_manifest", side_effect=reader), \
+                    mock.patch.object(runner, "adb") as adb, mock.patch.object(runner, "set_preferences") as prefs:
+                with self.assertRaisesRegex(RuntimeError, why):
+                    runner.install_and_prepare("adb", 5582, app_path, test_path, 1)
+            self.assertEqual(adb.call_count, 0, "an adb command ran before validation finished")
+            prefs.assert_not_called()
 
     def test_preferences_are_independently_decodable(self):
-        encoded = runner.preferences_bytes("http://10.0.2.2:4567")
+        encoded = runner.preferences_bytes()
         self.assertEqual(decode_preferences(encoded), {
-            "server_url": "http://10.0.2.2:4567",
             "voice_input_enabled": False,
             "microphone_permission_requested": True,
         })
@@ -177,17 +454,8 @@ class AndroidLocalTests(unittest.TestCase):
                 mock.patch.object(runner.time, "sleep", side_effect=warm_sleep):
             runner.execute_start(config, 1)
 
-    def test_successful_test_still_force_stops_and_reaps_mock_server(self):
-        server = mock.Mock()
-        server.url = "http://10.0.2.2:1234"
-        server.child = mock.Mock()
+    def test_successful_test_still_force_stops(self):
         result = mock.Mock(stdout=b"OK (2 tests)\nINSTRUMENTATION_CODE: -1\n")
-        @contextlib.contextmanager
-        def owned_server(*_args):
-            try:
-                yield server
-            finally:
-                runner.stop_owned(server.child)
         with tempfile.TemporaryDirectory() as directory:
             app, test = Path(directory) / "app.apk", Path(directory) / "test.apk"
             app.touch()
@@ -195,25 +463,15 @@ class AndroidLocalTests(unittest.TestCase):
             with mock.patch.object(runner, "file_lock", return_value=contextlib.nullcontext()), \
                     mock.patch.object(runner, "require_lifecycle_owner"), \
                     mock.patch.object(runner, "verify_device"), \
-                    mock.patch.object(runner, "mock_server", side_effect=owned_server), \
-                    mock.patch.object(runner, "install_and_prepare"), \
-                    mock.patch.object(runner, "adb", return_value=result) as adb, \
-                    mock.patch.object(runner, "stop_owned") as stop:
+                    mock.patch.object(runner, "install_and_prepare") as install, \
+                    mock.patch.object(runner, "adb", return_value=result) as adb:
                 count = runner.execute_test(runner.Config(Path("/sdk"), Path("/vgl"), 5582), app, test, None, 1)
         self.assertEqual(count, 2)
-        self.assertTrue(stop.called)
-        self.assertTrue(any(call.args[2:5] == ("shell", "am", "force-stop") for call in adb.call_args_list))
+        self.assertEqual(install.call_args.args[2:4], (app, test))
+        self.assertEqual(adb.call_args_list[-1].args[2:5], ("shell", "am", "force-stop"))
 
-    def test_test_timeout_force_stops_before_owned_server_context_reaps(self):
+    def test_test_timeout_still_force_stops(self):
         events = []
-        server = mock.Mock(url="http://10.0.2.2:1234")
-        server.child = mock.Mock()
-        @contextlib.contextmanager
-        def owned_server(*_args):
-            try:
-                yield server
-            finally:
-                events.append("reap-server")
         def fake_adb(_adb, _port, *args, **_kwargs):
             if args[:3] == ("shell", "am", "force-stop"):
                 events.append("force-stop")
@@ -225,24 +483,14 @@ class AndroidLocalTests(unittest.TestCase):
             with mock.patch.object(runner, "file_lock", return_value=contextlib.nullcontext()), \
                     mock.patch.object(runner, "require_lifecycle_owner"), \
                     mock.patch.object(runner, "verify_device"), \
-                    mock.patch.object(runner, "mock_server", side_effect=owned_server), \
                     mock.patch.object(runner, "install_and_prepare"), \
                     mock.patch.object(runner, "adb", side_effect=fake_adb):
                 with self.assertRaisesRegex(TimeoutError, "instrumentation"):
                     runner.execute_test(runner.Config(Path("/sdk"), Path("/vgl"), 5582), app, test, None, 1)
-        self.assertEqual(events, ["force-stop", "reap-server"])
+        self.assertEqual(events, ["force-stop"])
 
-    def test_view_device_timeout_force_stops_before_owned_server_context_reaps(self):
+    def test_view_device_timeout_still_force_stops(self):
         events = []
-        server = mock.Mock(url="http://10.0.2.2:1234")
-        server.child.poll.return_value = None
-        server.log.name = "/tmp/uvicorn.log"
-        @contextlib.contextmanager
-        def owned_server(*_args):
-            try:
-                yield server
-            finally:
-                events.append("reap-server")
         def fake_adb(_adb, _port, *args, **_kwargs):
             if args[:3] == ("shell", "am", "force-stop"):
                 events.append("force-stop")
@@ -255,12 +503,12 @@ class AndroidLocalTests(unittest.TestCase):
             with mock.patch.object(runner, "file_lock", return_value=contextlib.nullcontext()), \
                     mock.patch.object(runner, "require_lifecycle_owner"), \
                     mock.patch.object(runner, "verify_device"), \
-                    mock.patch.object(runner, "mock_server", side_effect=owned_server), \
-                    mock.patch.object(runner, "install_and_prepare"), \
+                    mock.patch.object(runner, "install_and_prepare") as install, \
                     mock.patch.object(runner, "adb", side_effect=fake_adb):
                 with self.assertRaisesRegex(TimeoutError, "device died"):
                     runner.execute_view(runner.Config(Path("/sdk"), Path("/vgl"), 5582), app, 1)
-        self.assertEqual(events, ["force-stop", "reap-server"])
+        self.assertEqual(install.call_args.args[2:4], (app, None))
+        self.assertEqual(events, ["force-stop"])
 
     def test_avd_protocol_trailer_is_not_part_of_the_avd_name(self):
         self.assertEqual(runner.avd_name_from_output(b"treddy_local_test\nOK\r\n"), "treddy_local_test")
@@ -277,7 +525,7 @@ class AndroidLocalTests(unittest.TestCase):
         write = adb.call_args_list[0].args
         self.assertEqual(write[2], "shell")
         self.assertEqual(len(write[3:]), 1)
-        self.assertIn("run-as com.precor.treadmill sh -c", write[3])
+        self.assertIn("run-as com.precor.treadmill.uitest sh -c", write[3])
         self.assertIn("cat > files/datastore/server_prefs.preferences_pb", write[3])
 
     def test_preferences_readback_mismatch_is_rejected(self):
@@ -333,6 +581,59 @@ class AndroidLocalTests(unittest.TestCase):
         with mock.patch.object(runner, "adb", side_effect=responses):
             with self.assertRaisesRegex(RuntimeError, "display profile"):
                 runner.apply_display_profile("adb", runner.Config(Path("/sdk"), Path("/vgl"), 5582, "fast"), 1)
+
+
+def make_apk(path, marker, tag=b""):
+    with zipfile.ZipFile(path, "w") as apk:
+        apk.writestr("classes.dex", b"dex" + tag)
+        apk.writestr("tag", tag)
+        if marker:
+            apk.writestr(runner.FAKE_BOARD_MARKER, b"fake board")
+    return path
+
+
+def dump(package, targets=()):
+    lines = ["N: android=http://schemas.android.com/apk/res/android (line=2)", "  E: manifest (line=2)",
+             f'    A: package="{package}" (Raw: "{package}")', "      E: application (line=9)"]
+    for target in targets:
+        lines += ["      E: instrumentation (line=9)",
+                  "        A: http://schemas.android.com/apk/res/android:targetPackage(0x01010021)="
+                  f'"{target}" (Raw: "{target}")']
+    return "\n".join(lines) + "\n"
+
+
+ANDROID = "http://schemas.android.com/apk/res/android"
+MANIFEST_HEAD = "N: android=http://schemas.android.com/apk/res/android (line=2)\n  E: manifest (line=2)\n"
+BADGING = ("package: name='com.precor.treadmill.uitest' versionCode='1' versionName='1.0' "
+           "platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35'\n"
+           "minSdkVersion:'28'\ntargetSdkVersion:'35'\n")
+
+# Real `aapt2 dump xmltree --file AndroidManifest.xml` output (trimmed) for the two uiTest APKs.
+APP_DUMP = """N: android=http://schemas.android.com/apk/res/android (line=2)
+  E: manifest (line=2)
+    A: http://schemas.android.com/apk/res/android:versionCode(0x0101021b)=1
+    A: http://schemas.android.com/apk/res/android:versionName(0x0101021c)="1.0" (Raw: "1.0")
+    A: package="com.precor.treadmill.uitest" (Raw: "com.precor.treadmill.uitest")
+    A: platformBuildVersionCode=35
+      E: uses-sdk (line=7)
+        A: http://schemas.android.com/apk/res/android:minSdkVersion(0x0101020c)=28
+      E: application (line=40)
+        A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.precor.treadmill.TreadmillApp" (Raw: "com.precor.treadmill.TreadmillApp")
+"""
+TEST_DUMP = """N: android=http://schemas.android.com/apk/res/android (line=2)
+  E: manifest (line=2)
+    A: package="com.precor.treadmill.uitest.test" (Raw: "com.precor.treadmill.uitest.test")
+    A: platformBuildVersionCode=35
+      E: uses-sdk (line=5)
+        A: http://schemas.android.com/apk/res/android:minSdkVersion(0x0101020c)=28
+      E: instrumentation (line=9)
+        A: http://schemas.android.com/apk/res/android:label(0x01010001)="Tests for com.precor.treadmill.uitest" (Raw: "Tests for com.precor.treadmill.uitest")
+        A: http://schemas.android.com/apk/res/android:name(0x01010003)="androidx.test.runner.AndroidJUnitRunner" (Raw: "androidx.test.runner.AndroidJUnitRunner")
+        A: http://schemas.android.com/apk/res/android:targetPackage(0x01010021)="com.precor.treadmill.uitest" (Raw: "com.precor.treadmill.uitest")
+      E: application (line=24)
+          E: activity (line=27)
+            A: http://schemas.android.com/apk/res/android:name(0x01010003)="androidx.test.core.app.InstrumentationActivityInvoker$BootstrapActivity" (Raw: "androidx.test.core.app.InstrumentationActivityInvoker$BootstrapActivity")
+"""
 
 
 def read_varint(data, index):

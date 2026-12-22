@@ -21,7 +21,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
-import com.precor.treadmill.ble.SmartGattPort
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.service.WorkoutBleService
 import com.precor.treadmill.ui.navigation.AppNavigation
@@ -208,11 +207,7 @@ class MainActivity : ComponentActivity() {
 
     private fun observeActiveWorkoutBleService() {
         lifecycleScope.launch {
-            combine(
-                treadmillViewModel.activeWorkoutKeepAlive,
-                treadmillViewModel.transportMode,
-            ) { keepAlive, mode -> keepAlive && mode != SmartGattPort.MODE_WIFI_LEGACY }
-                .distinctUntilChanged()
+            treadmillViewModel.activeWorkoutKeepAlive
                 .collect { shouldRunFgs ->
                     if (shouldRunFgs) {
                         WorkoutBleService.start(applicationContext)

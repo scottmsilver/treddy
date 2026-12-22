@@ -6,8 +6,6 @@ import com.precor.treadmill.ble.BleTreadmillEngine
 import com.precor.treadmill.ble.SmartGattPort
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.ActiveRunTimelineState
-import com.precor.treadmill.data.remote.CoachChat
-import com.precor.treadmill.data.remote.DeviceConnectionActivityTracker
 import com.precor.treadmill.data.remote.DirectGeminiCoach
 import com.precor.treadmill.data.remote.FlightRecorder
 import com.precor.treadmill.data.remote.GeminiDirectClient
@@ -18,15 +16,10 @@ import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.WorkoutSessionNotes
 import com.precor.treadmill.data.remote.replaceRunningProgramAtomically
+import com.precor.treadmill.data.remote.CoachOutcome
 import com.precor.treadmill.data.remote.toastText
-import com.precor.treadmill.di.AppJson
-import com.precor.treadmill.data.remote.TreadmillWebSocket
 import com.precor.treadmill.data.remote.models.*
 import com.precor.treadmill.data.remote.models.Profile
-import com.precor.treadmill.discovery.BleDhcpRecoveryGate
-import com.precor.treadmill.discovery.BleTreadmillDiscovery
-import com.precor.treadmill.discovery.dhcpRecoveryApplies
-import com.precor.treadmill.discovery.selectRecoveredServerUrl
 import com.precor.treadmill.voice.GeminiDefaults
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -103,14 +96,6 @@ internal fun formatConnectionUiStatus(
     bridgeUrl: String,
 ): ConnectionUiStatus {
     val cleanBridge = bridgeUrl.trim().ifEmpty { ServerPreferences.DEFAULT_BLE_BRIDGE_URL }
-    if (selectedMode == SmartGattPort.MODE_WIFI_LEGACY) {
-        return ConnectionUiStatus(
-            connected = connected,
-            activeTransportLabel = "Wi-Fi",
-            detailText = if (connected) "Connected over Wi-Fi" else "Disconnected",
-            badgeText = if (connected) "Connected" else "Offline",
-        )
-    }
     if (resolvedTransport == SmartGattPort.TRANSPORT_PROBING && !connected) {
         return ConnectionUiStatus(
             connected = false,
@@ -223,14 +208,11 @@ private const val TIMER_SNAP_MS = 2000L    // snap if drift > 2s (unpause, initi
 
 class TreadmillViewModel(
     private val api: TreadmillApi,
-    private val webSocket: TreadmillWebSocket,
     private val prefs: ServerPreferences,
     private val geminiDirectClient: GeminiDirectClient? = null,
-    private val bleDiscovery: BleTreadmillDiscovery? = null,
     private val stopFence: StopFence = StopFence(),
     private val timelineState: ActiveRunTimelineState = ActiveRunTimelineState(),
     private val workoutSessionNotes: WorkoutSessionNotes = WorkoutSessionNotes(),
-    private val connectionActivityTracker: DeviceConnectionActivityTracker = DeviceConnectionActivityTracker(),
     private val pauseCommandGate: PauseCommandGate = PauseCommandGate(),
     private val flightRecorder: FlightRecorder? = null,
     private val bleEngine: BleTreadmillEngine? = null,
@@ -257,15 +239,9 @@ class TreadmillViewModel(
         pgm.running || pgm.paused || stat.emuSpeed > 0
     }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    val wsConnected: StateFlow<Boolean> = if (bleEngine != null) {
-        combine(_transportMode, bleEngine.connected, webSocket.connected) { mode, bleConn, wsConn ->
-            if (mode == SmartGattPort.MODE_WIFI_LEGACY) wsConn else bleConn
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
-    } else {
-        webSocket.connected
-    }
+    val wsConnected: StateFlow<Boolean> = bleEngine?.connected ?: MutableStateFlow(false)
 
-    private val fallbackTransportFlow = MutableStateFlow(SmartGattPort.MODE_WIFI_LEGACY)
+    private val fallbackTransportFlow = MutableStateFlow(SmartGattPort.TRANSPORT_IDLE)
     val connectionUiStatus: StateFlow<ConnectionUiStatus> = combine(
         _transportMode,
         bleEngine?.activeTransport ?: fallbackTransportFlow,
@@ -339,7 +315,6 @@ class TreadmillViewModel(
     // --- Safety stop fence shared across UI Stop, Direct Coach, and Voice ---
     private val stopGeneration: AtomicLong = stopFence.counter
     private val sessionTransitions = SessionTransitionTracker()
-    private val dhcpRecoveryGate = BleDhcpRecoveryGate()
 
     // --- AI coach chat ---
     private val directGeminiCoach: DirectGeminiCoach? = geminiDirectClient?.let { client ->
@@ -391,12 +366,6 @@ class TreadmillViewModel(
         )
     }
 
-    private val coachChat = CoachChat(
-        api = api,
-        json = AppJson,
-        directCoach = directGeminiCoach?.let { coach -> coach::send },
-    )
-
     private fun buildCoachStateContext(): String {
         val stat = _status.value
         val pgm = _program.value
@@ -424,8 +393,9 @@ class TreadmillViewModel(
         return lines.joinToString("\n")
     }
 
-    /** Send [message] to the coach; returns what to show now. A deferred (ESP32) answer is toasted when its /ws frame lands. */
-    suspend fun sendChat(message: String): String = coachChat.send(message).toastText()
+    /** Send [message] to the coach (Gemini, straight from the tablet); returns what to show. */
+    suspend fun sendChat(message: String): String =
+        (directGeminiCoach?.send(message) ?: CoachOutcome.Failed).toastText()
 
     // --- Encouragement (bounce animation in timer area) ---
     private val _encouragement = MutableStateFlow<String?>(null)
@@ -625,8 +595,8 @@ class TreadmillViewModel(
                     Triple(mode, bridgeUrl, fg || keepAlive)
                 }
                     .distinctUntilChanged()
-                    .collect { (mode, _, shouldBeUp) ->
-                        if (mode == SmartGattPort.MODE_WIFI_LEGACY || !shouldBeUp) {
+                    .collect { (_, _, shouldBeUp) ->
+                        if (!shouldBeUp) {
                             ble.disconnect()
                         } else {
                             ble.disconnect()
@@ -635,146 +605,13 @@ class TreadmillViewModel(
                     }
             }
             viewModelScope.launch {
-                ble.messages.collect { msg ->
-                    if (_transportMode.value != SmartGattPort.MODE_WIFI_LEGACY) {
-                        handleMessage(msg)
-                    }
-                }
-            }
-        }
-
-        // Connect legacy Wi-Fi WebSocket when in wifi_legacy mode (or when bleEngine is null in legacy tests).
-        viewModelScope.launch {
-            var lastAppliedUrl: String? = null
-            combine(
-                prefs.serverUrl.distinctUntilChanged(),
-                prefs.transportMode.distinctUntilChanged(),
-                _foregroundActive,
-            ) { url, mode, foreground -> Triple(url, mode, foreground) }
-                .distinctUntilChanged()
-                .collect { (url, mode, foreground) ->
-                    val useWifi = bleEngine == null || mode == SmartGattPort.MODE_WIFI_LEGACY
-                    if (url != lastAppliedUrl) {
-                        lastAppliedUrl = url
-                        stopGeneration.incrementAndGet()
-                        pauseResumeController.invalidatePendingTransactions("server_url_changed")
-                        connectionActivityTracker.reset()
-                        coachChat.resetServerMode()
-                        directGeminiCoach?.clearHistory()
-                        workoutSessionNotes.clear()
-                        timelineState.clear()
-                        sessionTransitions.reset()
-                        _session.value = SessionState()
-                        _encouragement.value = null
-                    }
-                    if (!useWifi || !foreground || url.isBlank()) {
-                        webSocket.disconnect()
-                        if (!foreground) bleDiscovery?.stop(clearResults = false)
-                    } else {
-                        webSocket.connect(url)
-                    }
-                }
-        }
-
-        viewModelScope.launch {
-            webSocket.messages.collect { msg ->
-                if (bleEngine == null || _transportMode.value == SmartGattPort.MODE_WIFI_LEGACY) {
-                    handleMessage(msg)
-                }
+                ble.messages.collect { msg -> handleMessage(msg) }
             }
         }
 
         viewModelScope.launch {
             timelineState.programModified.collect { projected ->
                 applyProjectedProgramState(projected)
-            }
-        }
-
-        // Keep the single pooled HTTPS socket warm while the belt is moving so Pause/Stop never
-        // pays a cold 1-4.5s ESP32 TLS handshake after 30s of walking without button presses.
-        // Uses lock-free GET / on REST_BASE_URL only when no HTTP call is in flight and idle >= 18s.
-        viewModelScope.launch {
-            combine(
-                webSocket.connected,
-                _foregroundActive,
-                _status,
-                _program,
-            ) { wsConn, fg, stat, pgm ->
-                fg && wsConn && stat.emulate && (stat.emuSpeed > 0 || (pgm.running && !pgm.paused))
-            }
-                .distinctUntilChanged()
-                .collectLatest { activeRun ->
-                    if (!activeRun) return@collectLatest
-                    while (true) {
-                        if (connectionActivityTracker.shouldWarmNow(DeviceConnectionActivityTracker.DEFAULT_WARM_IDLE_MS)) {
-                            try {
-                                api.pingBanner()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Throwable) {
-                                // Best-effort warmer; real commands handle errors on their own lane.
-                            }
-                        }
-                        delay(5_000L)
-                    }
-                }
-        }
-
-        // Fetch initial program state on connect
-        viewModelScope.launch {
-            webSocket.connected.collect { connected ->
-                if (connected) {
-                    dhcpRecoveryGate.onConnected()
-                    runCatching {
-                        val pgm = api.getProgram()
-                        if (pgm.program != null) {
-                            handleProgramUpdate(pgm)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Silent DHCP-change auto-recovery: if /ws stays disconnected >= 6s with a saved
-        // serverUrl while foregrounded and BLE scan permission is already granted, run a bounded
-        // 5s passive BLE scan (rate-limited to >= 30s) and switch automatically on an unambiguous match.
-        bleDiscovery?.let { ble ->
-            viewModelScope.launch {
-                combine(
-                    webSocket.connected,
-                    prefs.serverUrl,
-                    _foregroundActive,
-                    prefs.transportMode,
-                ) { connected, url, foreground, mode ->
-                    Triple(connected, url, foreground && dhcpRecoveryApplies(bleEngine != null, mode))
-                }
-                    .distinctUntilChanged()
-                    .collectLatest { (connected, savedUrl, wanted) ->
-                        // In a BLE mode the Wi-Fi socket is never opened, so "disconnected" is
-                        // permanent there and this scan would repeat for as long as the app is open.
-                        if (!wanted || connected || savedUrl.isBlank()) return@collectLatest
-                        delay(6_000L)
-                        while (_foregroundActive.value && !webSocket.connected.value) {
-                            if (dhcpRecoveryGate.shouldScanNow(SystemClock.elapsedRealtime(), connected = false, savedUrl = savedUrl)) {
-                                val found = try {
-                                    ble.scanOnce(durationMs = 5_000L)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Exception) {
-                                    emptyList()
-                                }
-                                val recovered = selectRecoveredServerUrl(savedUrl, found)
-                                if (_foregroundActive.value) {
-                                    if (!webSocket.connected.value && recovered != null) {
-                                        Log.i(TAG, "Recovered treadmill URL via passive BLE beacon: $recovered")
-                                        prefs.setServerUrl(recovered)
-                                        return@collectLatest
-                                    }
-                                }
-                            }
-                            delay(30_000L)
-                        }
-                    }
             }
         }
     }
@@ -791,8 +628,7 @@ class TreadmillViewModel(
             is HRMessage -> handleHRUpdate(msg)
             is ScanResultMessage -> handleScanResult(msg)
             is ProfileChangedMessage -> handleProfileChanged(msg)
-            is CoachMessage -> coachChat.onFrame(msg)?.let { _toast.tryEmit(it.toastText()) }
-            is UnknownMessage -> {} // ignored
+            is CoachMessage, is UnknownMessage -> {} // coach frames came only on the retired /ws
         }
     }
 
@@ -1044,7 +880,7 @@ class TreadmillViewModel(
         dirtyIncline = SystemClock.elapsedRealtime()
         viewModelScope.launch {
             val ble = bleEngine
-            if (ble != null && _transportMode.value != SmartGattPort.MODE_WIFI_LEGACY) {
+            if (ble != null) {
                 runCatching { ble.emergencyStop() }
                     .onFailure {
                         Log.e(TAG, "Failed BLE atomic emergencyStop; falling back", it)
@@ -1443,7 +1279,6 @@ class TreadmillViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        webSocket.disconnect()
         bleEngine?.disconnect()
     }
 

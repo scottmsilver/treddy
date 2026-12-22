@@ -54,7 +54,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.koin.compose.koinInject
 import org.koin.androidx.compose.koinViewModel
 import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
 import java.net.URL
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -116,7 +115,13 @@ fun SettingsSheet(
                     onToast("GPX upload failed: ${res.error ?: "unknown error"}")
                 }
             }.onFailure { e ->
-                onToast("GPX upload failed: ${e.message ?: "unknown error"}")
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                val refusal = (e as? retrofit2.HttpException)?.let {
+                    com.precor.treadmill.data.remote.PauseResumeController.extractJsonError(
+                        com.precor.treadmill.data.remote.PauseResumeController.readErrorBody(it),
+                    )
+                }
+                onToast("GPX upload failed: ${refusal?.takeIf { it.isNotBlank() } ?: e.message ?: "unknown error"}")
             }
         }
     }
@@ -768,7 +773,6 @@ fun SettingsSheet(
                     SmartGattPort.MODE_BLE_AUTO to "BLE Auto",
                     SmartGattPort.MODE_BLE_DIRECT to "Direct BLE",
                     SmartGattPort.MODE_BLE_BRIDGE to "Pi Bridge",
-                    SmartGattPort.MODE_WIFI_LEGACY to "Wi-Fi",
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1127,14 +1131,10 @@ private fun ProfileSection(
     val scope = rememberCoroutineScope()
     val activeProfile by viewModel.activeProfile.collectAsState()
     val guestMode by viewModel.guestMode.collectAsState()
-    val serverPreferences: ServerPreferences = koinInject()
-    val serverUrl by serverPreferences.serverUrl.collectAsState(initial = "")
 
     var editingName by remember { mutableStateOf(false) }
     var nameText by remember { mutableStateOf("") }
     var confirmingDelete by remember { mutableStateOf(false) }
-    // Bump this to force avatar reload after upload/delete
-    var avatarVersion by remember { mutableStateOf(0) }
 
     LaunchedEffect(Unit) {
         viewModel.fetchActiveProfile()
@@ -1154,7 +1154,6 @@ private fun ProfileSection(
                     id = profile.id,
                     imageBytes = bytes,
                     onSuccess = {
-                        avatarVersion++
                         onToast("Avatar updated")
                         haptic(context, 25)
                     },
@@ -1181,7 +1180,6 @@ private fun ProfileSection(
                     id = profile.id,
                     imageBytes = bytes,
                     onSuccess = {
-                        avatarVersion++
                         onToast("Avatar updated")
                         haptic(context, 25)
                     },
@@ -1209,10 +1207,10 @@ private fun ProfileSection(
     }
 
     if (profile != null) {
-        val avatarUrl = if (profile.hasAvatar && serverUrl.isNotBlank()) {
-            "${serverUrl.trimEnd('/')}/api/profiles/${profile.id}/avatar?v=$avatarVersion"
-        } else null
-        val avatarBitmap = rememberAvatarBitmap(avatarUrl)
+        val avatarBitmap = rememberAvatarBitmap(
+            profileId = profile.takeIf { it.hasAvatar }?.id,
+            version = profile.avatarVersion,
+        )
 
         // Avatar + editable name row
         Row(
@@ -1419,8 +1417,7 @@ private fun ProfileSection(
                         viewModel.deleteAvatar(
                             id = profile.id,
                             onSuccess = {
-                                avatarVersion++
-                                onToast("Photo removed")
+                                        onToast("Photo removed")
                             },
                             onError = { err -> onToast("Failed: $err") },
                         )

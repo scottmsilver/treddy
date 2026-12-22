@@ -86,13 +86,12 @@ fun IdleReturnEffect(eligible: Boolean, clock: ActivityClock, onIdle: () -> Unit
 fun rememberActivityClock(): ActivityClock = remember { ActivityClock() }
 
 /**
- * Where the app opens: setup with no server, otherwise "Who's walking?". The server always
+ * Where the app opens: always "Who's walking?" (no server URL to set up). The server always
  * remembers the last profile, so skipping the picker on that meant nobody else was ever asked,
  * and the lobby's auto-jump to Run fired on the first state the app received.
  */
-internal fun startDestinationFor(serverUrl: String): String =
-    if (serverUrl.isBlank()) Routes.SETUP else Routes.PROFILES
+internal fun startDestination(): String = Routes.PROFILES
 
-/** "Hey Treddy" listens only after a profile is picked: Home and Run, not the picker or setup. */
+/** "Hey Treddy" listens only after a profile is picked: Home and Run, not the picker. */
 internal fun wakeWordAllowedOn(route: String?): Boolean =
     route == Routes.LOBBY || route == Routes.RUNNING

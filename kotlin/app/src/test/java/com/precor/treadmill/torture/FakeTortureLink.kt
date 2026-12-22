@@ -91,7 +91,7 @@ class FakeTortureLink(
     override fun latestFrame(): TimedFrame? {
         onFrameRead?.let { onFrameRead = null; it() }
         if (!connected.value) return null
-        val flags = TreddyBleProtocol.FLAG_TREAD_OK or (if (running) TreddyBleProtocol.FLAG_RUNNING else 0) or
+        val flags = TreddyBleProtocol.FLAG_TREAD_OK or TreddyBleProtocol.FLAG_CONSOLE_FRESH or (if (running) TreddyBleProtocol.FLAG_RUNNING else 0) or
             (if (lastRunPending) TreddyBleProtocol.FLAG_LAST_RUN_PENDING else 0)
         val f = TreddyBleProtocol.StateNotifyFrame(
             version = 1, mode = TreddyBleProtocol.MODE_EMULATE, flags = flags, stateSeq = 1,

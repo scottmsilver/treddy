@@ -349,4 +349,18 @@ class LocalTreadmillStoreTest {
         str(programName)
         return out.toByteArray().joinToString("") { "%02x".format(it) }
     }
+
+    @Test
+    fun finishedRunWithAnotherWorkoutsName_isNotFiledUnderTheSameShapedEntry() {
+        val store = LocalTreadmillStore(tmpDir.newFolder("samefp"))
+        store.recordProgramLoaded(steady40)
+        store.clearHistoryActive()
+        val twin = steady40.copy(name = "Coach Twin")
+
+        store.recordCompletedRun(finished("Coach Twin", 900.0, completed = false), program = twin, lastElapsedSec = 900.0)
+
+        val original = store.getHistory().first { it.program!!.name == steady40.name }
+        assertEquals(0.0, original.lastElapsed, 0.01)
+        assertEquals(2, store.getHistory().size)
+    }
 }

@@ -14,7 +14,6 @@ class WakeWordScreenGateTest {
     @Test
     fun ignoredBeforeAProfileIsPicked() {
         assertFalse(wakeWordAllowedOn(Routes.PROFILES))
-        assertFalse(wakeWordAllowedOn(Routes.SETUP))
         assertFalse(wakeWordAllowedOn(null))
     }
 }

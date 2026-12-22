@@ -12,19 +12,28 @@ import signal
 import socket
 import subprocess
 import sys
+import shutil
 import tempfile
 import time
-import urllib.request
+import zipfile
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 AVD = "treddy_local_test"
-PACKAGE = "com.precor.treadmill"
-TEST_RUNNER = "com.precor.treadmill.test/androidx.test.runner.AndroidJUnitRunner"
+# The uiTest build's own identity (applicationIdSuffix ".uitest"): never the real-capable app.
+PACKAGE = "com.precor.treadmill.uitest"
+TEST_PACKAGE = f"{PACKAGE}.test"
+TEST_RUNNER = f"{TEST_PACKAGE}/androidx.test.runner.AndroidJUnitRunner"
+# Earlier runs installed the real-capable app under its own id; it can reach the Pi bridge.
+REAL_CAPABLE_PACKAGES = ("com.precor.treadmill", "com.precor.treadmill.test")
+MAIN_ACTIVITY = f"{PACKAGE}/com.precor.treadmill.MainActivity"
 CACHE = Path.home() / ".cache" / "treddy-android"
 TIMEOUT = 90.0
 PROFILES = {"fast": ("1280x800", "160"), "full": ("2560x1600", "320")}
+# Only the uiTest build carries this asset, and only the uiTest build binds the fake board in
+# place of the real BLE and Pi-bridge ports. An app APK without it could drive a real belt.
+FAKE_BOARD_MARKER = "assets/fake_board.txt"
 
 
 @dataclass(frozen=True)
@@ -33,21 +42,6 @@ class Config:
     vgl_root: Path
     port: int
     profile: str = "fast"
-
-
-@dataclass
-class MockServer:
-    host: str
-    port: int
-    database: Path
-    child: subprocess.Popen
-    tempdir: tempfile.TemporaryDirectory
-    listener: socket.socket
-    log: object
-
-    @property
-    def url(self):
-        return f"http://10.0.2.2:{self.port}"
 
 
 def config_from_env(port: int, profile: str = "fast") -> Config:
@@ -162,6 +156,11 @@ def avd_name_from_output(output: bytes) -> str:
     return "\n".join(line for line in lines if line != "OK")
 
 
+def require_avd_name(port: int, name: str) -> None:
+    if name != AVD:
+        raise RuntimeError(f"refusing {serial(port)}: expected AVD {AVD!r}, got {name!r}")
+
+
 def verify_device(adb_executable: str | Path, port: int, timeout: float = TIMEOUT,
                   owner: subprocess.Popen | None = None) -> None:
     deadline = time.monotonic() + timeout
@@ -176,8 +175,7 @@ def verify_device(adb_executable: str | Path, port: int, timeout: float = TIMEOU
             if time.monotonic() >= deadline:
                 raise TimeoutError("adb did not become ready before deadline")
             time.sleep(.5)
-    if name != AVD:
-        raise RuntimeError(f"refusing {serial(port)}: expected AVD {AVD!r}, got {name!r}")
+    require_avd_name(port, name)
     while True:
         if owner is not None and owner.poll() is not None:
             raise RuntimeError("owned emulator exited before boot completed")
@@ -206,50 +204,6 @@ def require_lifecycle_owner(port: int) -> None:
     raise RuntimeError("no managed start process owns this emulator; refusing external device")
 
 
-def wait_for_health(server: MockServer, timeout: float) -> None:
-    deadline = time.monotonic() + timeout
-    url = f"http://{server.host}:{server.port}/api/status"
-    while time.monotonic() < deadline:
-        if server.child.poll() is not None:
-            raise RuntimeError("mock server exited before health check")
-        try:
-            with urllib.request.urlopen(url, timeout=1) as response:
-                if response.status == 200:
-                    return
-        except OSError:
-            time.sleep(.1)
-    raise TimeoutError("mock server health check timed out")
-
-
-@contextmanager
-def mock_server(root: Path, timeout: float = TIMEOUT):
-    temporary = tempfile.TemporaryDirectory(prefix="treddy-android-")
-    workdir = Path(temporary.name)
-    database = (workdir / "mock.sqlite3").resolve()
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(16)
-    port = listener.getsockname()[1]
-    env = os.environ.copy()
-    env.update({"TREADMILL_MOCK": "1", "TREADMILL_DB": str(database),
-                "GEMINI_API_KEY": "local-test-disabled"})
-    argv = [sys.executable, "-m", "uvicorn", "server:app", "--fd", str(listener.fileno()),
-            "--app-dir", str((root / "python").resolve())]
-    log = (workdir / "uvicorn.log").open("wb")
-    child = subprocess.Popen(argv, cwd=workdir, env=env, pass_fds=(listener.fileno(),),
-                             stdout=log, stderr=subprocess.STDOUT)
-    server = MockServer("127.0.0.1", port, database, child, temporary, listener, log)
-    try:
-        wait_for_health(server, timeout)
-        yield server
-    finally:
-        stop_owned(child)
-        listener.close()
-        log.close()
-        temporary.cleanup()
-
-
 def varint(value: int) -> bytes:
     result = bytearray()
     while value > 127:
@@ -269,9 +223,8 @@ def preference_entry(key: str, value: str | bool) -> bytes:
     return field(10, key_bytes) + field(18, encoded_value)
 
 
-def preferences_bytes(server_url: str) -> bytes:
-    values = (("server_url", server_url), ("voice_input_enabled", False),
-              ("microphone_permission_requested", True))
+def preferences_bytes() -> bytes:
+    values = (("voice_input_enabled", False), ("microphone_permission_requested", True))
     return b"".join(field(10, preference_entry(key, value)) for key, value in values)
 
 
@@ -285,15 +238,195 @@ def set_preferences(adb_executable: str | Path, port: int, payload: bytes, timeo
         raise RuntimeError("DataStore preferences readback did not match bytes written")
 
 
+@dataclass(frozen=True)
+class Manifest:
+    package: str
+    instrumentation_targets: tuple[str, ...]
+
+
+_ANDROID_NS = "http://schemas.android.com/apk/res/android"
+_PACKAGE_NAME = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*"
+# A line declares an attribute if the name, an optional resource id and '=' appear anywhere
+# in it. Namespace URIs may contain ':' and '=', so the line is not split; over-counting
+# can only refuse an APK, never accept one.
+_DECLARES_PACKAGE = re.compile(r"package(?:\(0x[0-9a-fA-F]+\))?=")
+_DECLARES_TARGET_PACKAGE = re.compile(r"targetPackage(?:\(0x[0-9a-fA-F]+\))?=")
+_STRING_VALUE = rf'="({_PACKAGE_NAME})"(?: \(Raw: "([^"]*)"\))?$'
+_MANIFEST_PACKAGE = re.compile(r"^A: package" + _STRING_VALUE)
+_TARGET_PACKAGE = re.compile(rf"^A: {re.escape(_ANDROID_NS)}:targetPackage\(0x01010021\)" + _STRING_VALUE)
+_BADGING_PACKAGE = re.compile(rf"^package: name='({_PACKAGE_NAME})'(?: |$)")
+
+
+def _single_string(pattern: re.Pattern, line: str, what: str) -> str:
+    """The value of the one allowed form of an attribute; its raw value, if shown, must match."""
+    match = pattern.match(line)
+    if not match:
+        raise RuntimeError(f"{what} is not in its one allowed form: {line!r}")
+    if match.group(2) is not None and match.group(2) != match.group(1):
+        raise RuntimeError(f"{what} decoded and raw values differ: {line!r}")
+    return match.group(1)
+
+
+def parse_manifest_dump(text: str) -> Manifest:
+    """Read `aapt2 dump xmltree` output strictly; anything ambiguous or unparsed is refused.
+
+    The single root <manifest> must carry exactly one line declaring `package` (any
+    namespace text or resource id counts), and it must be the plain unqualified one.
+    Each <instrumentation>, directly under <manifest>, must carry exactly one line
+    declaring `targetPackage`, and it must be android:targetPackage. Shown raw values must
+    equal decoded ones, and all instrumentations must name the same target."""
+    stack: list[tuple[int, str]] = []
+    packages: list[str] = []
+    manifests = 0
+    instrumentations: list[list[str]] = []
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        indent = len(line) - len(stripped)
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        if stripped.startswith("E: "):
+            name = stripped[3:].split(" ", 1)[0]
+            stack.append((indent, name))
+            path = [n for _, n in stack]
+            if name == "manifest":
+                manifests += 1
+                if manifests > 1 or path != ["manifest"]:
+                    raise RuntimeError("manifest dump has more than one <manifest> element")
+            elif name == "instrumentation":
+                if path != ["manifest", "instrumentation"]:
+                    raise RuntimeError("instrumentation declared outside the root <manifest>")
+                instrumentations.append([])
+            continue
+        if not stripped.startswith("A: ") or not stack:
+            continue
+        path = [n for _, n in stack]
+        if path not in (["manifest"], ["manifest", "instrumentation"]):
+            continue
+        if "=" not in stripped:
+            raise RuntimeError(f"attribute line could not be read: {stripped!r}")
+        if path == ["manifest"] and _DECLARES_PACKAGE.search(stripped):
+            packages.append(_single_string(_MANIFEST_PACKAGE, stripped, "manifest package"))
+        elif path == ["manifest", "instrumentation"] and _DECLARES_TARGET_PACKAGE.search(stripped):
+            instrumentations[-1].append(_single_string(_TARGET_PACKAGE, stripped, "instrumentation targetPackage"))
+    if manifests != 1:
+        raise RuntimeError("manifest dump has no <manifest> element")
+    if len(packages) != 1:
+        raise RuntimeError(f"manifest must declare exactly one package attribute, found {len(packages)}")
+    for declared in instrumentations:
+        if len(declared) != 1:
+            raise RuntimeError(f"instrumentation must declare exactly one targetPackage, found {len(declared)}")
+    targets = tuple(sorted({declared[0] for declared in instrumentations}))
+    if len(targets) > 1:
+        raise RuntimeError(f"instrumentation declarations disagree on their target: {', '.join(targets)}")
+    return Manifest(packages[0], targets)
+
+
+def parse_badging_package(text: str) -> str:
+    """The package from `aapt2 dump badging` (`package: name='...'`): exactly one, or refuse."""
+    lines = [line for line in text.splitlines() if line.startswith("package:")]
+    if len(lines) != 1:
+        raise RuntimeError(f"badging must have exactly one package line, found {len(lines)}")
+    match = _BADGING_PACKAGE.match(lines[0])
+    if not match:
+        raise RuntimeError(f"badging package line could not be parsed: {lines[0]!r}")
+    return match.group(1)
+
+
+def aapt2_path(adb_executable: str | Path) -> Path:
+    # adb_path() is <sdk>/platform-tools/adb; do not resolve symlinks out of the SDK.
+    build_tools = Path(adb_executable).absolute().parents[1] / "build-tools"
+    found = sorted((p for p in build_tools.glob("*/aapt2") if p.is_file()),
+                   key=lambda p: [int(x) if x.isdigit() else 0 for x in p.parent.name.split(".")])
+    if not found:
+        raise FileNotFoundError(f"aapt2 not found under {build_tools}")
+    return found[-1]
+
+
+def read_manifest(apk: Path, adb_executable: str | Path) -> Manifest:
+    """Package from badging and from the manifest tree must agree; targets from the tree."""
+    aapt2 = str(aapt2_path(adb_executable))
+    try:
+        badging = run([aapt2, "dump", "badging", str(apk)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        tree = run([aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", str(apk)],
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"refusing {apk.name}: aapt2 could not read its manifest") from error
+    try:
+        package = parse_badging_package(badging.stdout.decode(errors="replace"))
+        manifest = parse_manifest_dump(tree.stdout.decode(errors="replace"))
+    except RuntimeError as error:
+        raise RuntimeError(f"refusing {apk.name}: {error}") from error
+    if manifest.package != package:
+        raise RuntimeError(f"refusing {apk.name}: badging package {package} and manifest package "
+                           f"{manifest.package} disagree")
+    return manifest
+
+
+def has_fake_board_marker(apk: Path) -> bool:
+    try:
+        with zipfile.ZipFile(apk) as archive:
+            return FAKE_BOARD_MARKER in archive.namelist()
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def validate_app(apk: Path, adb_executable: str | Path) -> None:
+    """The app slot takes only the uiTest build: its identity, its fake-board marker, no instrumentation."""
+    if not has_fake_board_marker(apk):
+        raise RuntimeError(f"refusing app APK: not a uiTest build with the fake board ({FAKE_BOARD_MARKER} missing)")
+    manifest = read_manifest(apk, adb_executable)
+    if manifest.package != PACKAGE or manifest.instrumentation_targets:
+        raise RuntimeError(f"refusing app APK: {manifest.package!r} is not the uiTest app {PACKAGE!r}")
+
+
+def validate_test(apk: Path, adb_executable: str | Path) -> None:
+    """The test slot takes only the uiTest instrumentation APK, which targets the uiTest app."""
+    manifest = read_manifest(apk, adb_executable)
+    if (manifest.package != TEST_PACKAGE or not manifest.instrumentation_targets
+            or any(target != PACKAGE for target in manifest.instrumentation_targets)
+            or has_fake_board_marker(apk)):
+        raise RuntimeError(f"refusing test APK: {manifest.package!r} targeting {list(manifest.instrumentation_targets)} "
+                           f"is not the instrumentation APK {TEST_PACKAGE!r} for {PACKAGE!r}")
+
+
+def remove_real_capable_packages(adb_executable: str | Path, port: int, timeout: float) -> list[str]:
+    """Uninstall the real-capable app and its tests from the dedicated test AVD, and only from it."""
+    name = avd_name_from_output(adb(adb_executable, port, "emu", "avd", "name", timeout=timeout).stdout)
+    require_avd_name(port, name)
+    listed = adb(adb_executable, port, "shell", "pm", "list", "packages", timeout=timeout).stdout.decode(errors="replace")
+    installed = {line.strip().removeprefix("package:") for line in listed.splitlines()}
+    removed = [package for package in REAL_CAPABLE_PACKAGES if package in installed]
+    for package in removed:
+        adb(adb_executable, port, "uninstall", package, timeout=timeout)
+    return removed
+
+
 def install_and_prepare(adb_executable: str | Path, port: int, app: Path, test: Path | None,
-                        server: MockServer, timeout: float) -> None:
+                        timeout: float) -> None:
+    """Copy both APKs somewhere private, validate the copies, and install exactly those copies.
+
+    Nothing is installed unless every APK passes, and a file swapped at its original path after
+    validation is never the one installed.
+    """
     for apk in (app, test):
-        if apk is not None:
-            if not apk.is_file():
-                raise FileNotFoundError(f"APK not found: {apk}")
-            adb(adb_executable, port, "install", "-r", str(apk), timeout=timeout)
+        if apk is not None and not apk.is_file():
+            raise FileNotFoundError(f"APK not found: {apk}")
+    with tempfile.TemporaryDirectory(prefix="treddy-apk-") as stage:  # mode 0700
+        staged_app = Path(stage) / "app.apk"
+        shutil.copyfile(app, staged_app)
+        staged_test = None
+        if test is not None:
+            staged_test = Path(stage) / "test.apk"
+            shutil.copyfile(test, staged_test)
+        validate_app(staged_app, adb_executable)
+        if staged_test is not None:
+            validate_test(staged_test, adb_executable)
+        remove_real_capable_packages(adb_executable, port, timeout)
+        for apk in (staged_app, staged_test):
+            if apk is not None:
+                adb(adb_executable, port, "install", "-r", str(apk), timeout=timeout)
     adb(adb_executable, port, "shell", "am", "force-stop", PACKAGE, timeout=timeout)
-    set_preferences(adb_executable, port, preferences_bytes(server.url), timeout)
+    set_preferences(adb_executable, port, preferences_bytes(), timeout)
 
 
 def parse_instrumentation(output: str) -> int:
@@ -335,18 +468,17 @@ def execute_test(config: Config, app: Path, test: Path, test_class: str | None, 
     with file_lock(job_lock(), timeout):
         require_lifecycle_owner(config.port)
         verify_device(adb_executable, config.port, timeout)
-        with mock_server(repo_root(), timeout) as server:
-            try:
-                install_and_prepare(adb_executable, config.port, app, test, server, timeout)
-                command = ["shell", "am", "instrument", "-w", "-r"]
-                if test_class:
-                    command += ["-e", "class", test_class]
-                result = adb(adb_executable, config.port, *command, TEST_RUNNER, timeout=timeout)
-                output = result.stdout.decode(errors="replace")
-                print(output, end="" if output.endswith("\n") else "\n")
-                return parse_instrumentation(output)
-            finally:
-                force_stop(adb_executable, config.port, timeout)
+        try:
+            install_and_prepare(adb_executable, config.port, app, test, timeout)
+            command = ["shell", "am", "instrument", "-w", "-r"]
+            if test_class:
+                command += ["-e", "class", test_class]
+            result = adb(adb_executable, config.port, *command, TEST_RUNNER, timeout=timeout)
+            output = result.stdout.decode(errors="replace")
+            print(output, end="" if output.endswith("\n") else "\n")
+            return parse_instrumentation(output)
+        finally:
+            force_stop(adb_executable, config.port, timeout)
 
 
 def execute_view(config: Config, app: Path, timeout: float) -> None:
@@ -354,18 +486,15 @@ def execute_view(config: Config, app: Path, timeout: float) -> None:
     with file_lock(job_lock(), timeout):
         require_lifecycle_owner(config.port)
         verify_device(adb_executable, config.port, timeout)
-        with mock_server(repo_root(), timeout) as server:
-            try:
-                install_and_prepare(adb_executable, config.port, app, None, server, timeout)
-                adb(adb_executable, config.port, "shell", "am", "start", "-n", f"{PACKAGE}/.MainActivity", timeout=timeout)
-                print(f"view ready: {serial(config.port)} mock={server.url} log={server.log.name}")
-                while True:
-                    if server.child.poll() is not None:
-                        raise RuntimeError("owned mock server exited while view was active")
-                    adb(adb_executable, config.port, "get-state", timeout=min(10, timeout))
-                    time.sleep(1)
-            finally:
-                force_stop(adb_executable, config.port, timeout)
+        try:
+            install_and_prepare(adb_executable, config.port, app, None, timeout)
+            adb(adb_executable, config.port, "shell", "am", "start", "-n", MAIN_ACTIVITY, timeout=timeout)
+            print(f"view ready: {serial(config.port)} backend=fake board (uiTest build)")
+            while True:
+                adb(adb_executable, config.port, "get-state", timeout=min(10, timeout))
+                time.sleep(1)
+        finally:
+            force_stop(adb_executable, config.port, timeout)
 
 
 def execute_start(config: Config, timeout: float) -> None:

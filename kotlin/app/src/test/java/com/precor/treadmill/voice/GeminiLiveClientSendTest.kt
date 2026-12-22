@@ -137,9 +137,7 @@ class GeminiLiveClientSendTest {
             model = "gemini-4-live",
             stopFence = sharedStopFence,
             functionBridge = FunctionBridge(
-                api = api,
-                directExecutor = executor,
-                preferDirect = true,
+                executor = executor,
                 stopGenerationProvider = { sharedStopFence.current() },
             ),
         )
@@ -212,9 +210,7 @@ class GeminiLiveClientSendTest {
             model = "gemini-4-live",
             stopFence = sharedStopFence,
             functionBridge = FunctionBridge(
-                api = api,
-                directExecutor = executor,
-                preferDirect = true,
+                executor = executor,
                 stopGenerationProvider = { sharedStopFence.current() },
             ),
         )
@@ -355,7 +351,7 @@ class GeminiLiveClientSendTest {
             },
         )
         val harness = Harness(
-            functionBridge = FunctionBridge(api = api, directExecutor = executor, preferDirect = true),
+            functionBridge = FunctionBridge(executor = executor),
         )
         val connection = harness.connectAndReady()
 
@@ -403,9 +399,7 @@ class GeminiLiveClientSendTest {
         )
         val harness = Harness(
             functionBridge = FunctionBridge(
-                api = api,
-                directExecutor = executor,
-                preferDirect = true,
+                executor = executor,
                 stopGenerationProvider = { stopFence.current() },
             ),
             stopFence = stopFence,
@@ -479,9 +473,7 @@ class GeminiLiveClientSendTest {
         val executor = TreadmillToolExecutor(api = api)
         val harness = Harness(
             functionBridge = FunctionBridge(
-                api = api,
-                directExecutor = executor,
-                preferDirect = true,
+                executor = executor,
                 stopGenerationProvider = { stopFence.current() },
             ),
             stopFence = stopFence,
@@ -531,9 +523,7 @@ class GeminiLiveClientSendTest {
         )
         val harness = Harness(
             functionBridge = FunctionBridge(
-                api = api,
-                directExecutor = executor,
-                preferDirect = true,
+                executor = executor,
                 stopGenerationProvider = { stopFence.current() },
             ),
             stopFence = stopFence,
@@ -595,9 +585,7 @@ class GeminiLiveClientSendTest {
             voice = "Kore",
             callbacks = callbacks,
             functionBridge = FunctionBridge(
-                api = api,
-                directExecutor = executor,
-                preferDirect = true,
+                executor = executor,
                 stopGenerationProvider = { stopFence.current() },
             ),
             webSocketFactory = { _, request, listener ->
@@ -674,9 +662,7 @@ class GeminiLiveClientSendTest {
         )
         val harness = Harness(
             functionBridge = FunctionBridge(
-                api = api,
-                directExecutor = executor,
-                preferDirect = true,
+                executor = executor,
                 stopGenerationProvider = { sharedStopFence.current() },
             ),
             stopFence = sharedStopFence,
@@ -706,7 +692,7 @@ class GeminiLiveClientSendTest {
     private class Harness(
         model: String = "gemini-3.1-flash-live-preview",
         terminalCallbackDispatch: ((() -> Unit) -> Unit) = { callback -> callback() },
-        functionBridge: FunctionBridge = FunctionBridge(fakeApi()),
+        functionBridge: FunctionBridge = FunctionBridge(TreadmillToolExecutor(api = fakeApi())),
         stopFence: StopFence = StopFence(),
         onEmergencyStop: () -> Unit = {},
         serverTools: kotlinx.serialization.json.JsonArray? = null,
@@ -973,7 +959,7 @@ class GeminiLiveClientSendTest {
         )
         val harness = Harness(
             stopFence = stopFence,
-            functionBridge = FunctionBridge(api = api, directExecutor = executor, preferDirect = true),
+            functionBridge = FunctionBridge(executor = executor),
         )
         val connection = harness.connectAndReady()
 
@@ -1023,7 +1009,7 @@ class GeminiLiveClientSendTest {
         )
         val harness = Harness(
             stopFence = stopFence,
-            functionBridge = FunctionBridge(api = stopApi, directExecutor = executor, preferDirect = true),
+            functionBridge = FunctionBridge(executor = executor),
         )
         val connection = harness.connectAndReady()
 
@@ -1085,9 +1071,7 @@ class GeminiLiveClientSendTest {
             model = "gemini-4-live",
             stopFence = sharedStopFence,
             functionBridge = FunctionBridge(
-                api = api,
-                directExecutor = executor,
-                preferDirect = true,
+                executor = executor,
                 stopGenerationProvider = { sharedStopFence.current() },
             ),
         )
@@ -1216,9 +1200,7 @@ class GeminiLiveClientSendTest {
             model = "gemini-4-live",
             stopFence = sharedStopFence,
             functionBridge = FunctionBridge(
-                api = api,
-                directExecutor = executor,
-                preferDirect = true,
+                executor = executor,
                 stopGenerationProvider = { sharedStopFence.current() },
             ),
         )

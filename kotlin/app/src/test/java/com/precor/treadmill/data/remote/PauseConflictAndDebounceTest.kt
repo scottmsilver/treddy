@@ -590,29 +590,6 @@ class PauseConflictAndDebounceTest {
                 scope = scope,
             )
             recorder.recordUi("pause_button", mapOf("running" to true, "paused" to false))
-            recorder.recordHttp(
-                lane = "STOP",
-                method = "POST",
-                path = "/api/program/pause",
-                query = "action=pause",
-                code = 409,
-                totalMs = 4479L,
-                connReused = false,
-                connectMs = 210L,
-                tlsMs = 3980L,
-                errorSnippet = """{"ok":false,"error":"program executor is safety-paused"}""",
-            )
-            recorder.recordHttp(
-                lane = "REST",
-                method = "POST",
-                path = "/api/speed",
-                query = null,
-                code = 200,
-                totalMs = 18L,
-                connReused = true,
-                connectMs = 0L,
-                tlsMs = 0L,
-            )
             recorder.recordBoardSnapshot(
                 trigger = "pause_409",
                 safety = mapOf("mode" to JsonPrimitive("proxy")),
@@ -651,16 +628,6 @@ class PauseConflictAndDebounceTest {
             val headers = parsed.filter { it["v"]?.jsonPrimitive?.content == "2" }
             assertTrue("Each rotated file must start with a v2 anchor header", headers.size >= 3)
             assertTrue(parsed.any { it["c"]?.jsonPrimitive?.content == "u" && it["e"]?.jsonPrimitive?.content == "pause_button" })
-            assertTrue(
-                parsed.any {
-                    it["c"]?.jsonPrimitive?.content == "h" &&
-                        it["e"]?.jsonPrimitive?.content == "POST program/pause?action=pause" &&
-                        it["st"]?.jsonPrimitive?.content == "409"
-                },
-            )
-            // Reused HTTP line should be ultra-compact (< 80 bytes) and omit connect/tls ms
-            val reusedHttpLine = allLines.first { it.contains("POST speed") }
-            assertTrue("Reused HTTP line should be < 80 bytes, got ${reusedHttpLine.length}: $reusedHttpLine", reusedHttpLine.length < 80)
             assertTrue(
                 parsed.any {
                     it["c"]?.jsonPrimitive?.content == "b" &&
@@ -745,27 +712,6 @@ class PauseConflictAndDebounceTest {
         clock.addAndGet(250L)
         assertTrue("LeadingGuard must allow next call after cooldown", guard.tryExecuteSuspend { executions.incrementAndGet() })
         assertEquals(2, executions.get())
-    }
-
-    @Test
-    fun deviceConnectionActivityTracker_tracksInFlightAndIdleTime() {
-        val clock = AtomicLong(5_000L)
-        val tracker = DeviceConnectionActivityTracker(clockMs = { clock.get() })
-
-        assertEquals(0, tracker.inFlightCount())
-        assertTrue(tracker.shouldWarmNow(minIdleMs = 18_000L))
-
-        tracker.onCallStart()
-        assertEquals(1, tracker.inFlightCount())
-        clock.addAndGet(25_000L)
-        assertFalse("Never ping while a real HTTP call is in flight", tracker.shouldWarmNow(18_000L))
-
-        tracker.onCallEnd()
-        assertEquals(0, tracker.inFlightCount())
-        assertFalse("Just finished a call — socket is fresh", tracker.shouldWarmNow(18_000L))
-
-        clock.addAndGet(18_000L)
-        assertTrue("Idle >= 18s with no in-flight calls — warm the pooled socket", tracker.shouldWarmNow(18_000L))
     }
 
     @Test

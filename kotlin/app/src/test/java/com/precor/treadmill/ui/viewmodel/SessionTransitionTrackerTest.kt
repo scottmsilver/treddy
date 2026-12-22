@@ -134,12 +134,6 @@ class SessionTransitionTrackerTest {
             "TreadmillViewModel must hold a SessionTransitionTracker",
             vmSource.contains("private val sessionTransitions = SessionTransitionTracker()"),
         )
-        val serverUrlCollector = vmSource
-            .substringAfter("prefs.serverUrl")
-            .substringBefore("webSocket.messages.collect")
-        assertTrue("serverUrl switch must reset sessionTransitions", serverUrlCollector.contains("sessionTransitions.reset()"))
-        assertTrue("serverUrl switch must clear stale _encouragement", serverUrlCollector.contains("_encouragement.value = null"))
-
         val sessionHandler = vmSource
             .substringAfter("private fun handleSessionUpdate(")
             .substringBefore("private fun handleProgramUpdate(")

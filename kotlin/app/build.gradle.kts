@@ -1,5 +1,7 @@
 import java.net.URI
 import java.security.MessageDigest
+import java.io.DataInputStream
+import java.util.zip.ZipFile
 
 plugins {
     alias(libs.plugins.android.application)
@@ -111,6 +113,8 @@ android {
         }
         create("uiTest") {
             initWith(getByName("debug"))
+            // Its own identity, so the emulator runner can tell it from a real-capable build.
+            applicationIdSuffix = ".uitest"
             isMinifyEnabled = false
             matchingFallbacks += listOf("debug")
         }
@@ -140,6 +144,10 @@ android {
         getByName("main") {
             assets.srcDir(generatedSttAssetsDir)
         }
+        // The real BLE and Pi-bridge ports are bound only in builds that may reach a treadmill.
+        // uiTest binds a fake board from src/uiTest instead (see verifyNoFakeBoard below).
+        getByName("debug") { java.srcDir("src/realBoard/java") }
+        getByName("release") { java.srcDir("src/realBoard/java") }
     }
 
     packaging {
@@ -153,6 +161,138 @@ android {
 
 tasks.named("preBuild").configure {
     dependsOn(downloadSttAssets)
+}
+
+/**
+ * Keeps the uiTest fake board out of every build that may reach a real treadmill, by structure
+ * rather than by name. It reads each compiled class file's header (name, superclass, interfaces):
+ *
+ * - debug/release: every class that implements GattPort, directly or through a superclass, must
+ *   be one of [REAL_GATT_PORTS], and no class may live in the uiTest-only package
+ *   [FAKE_BOARD_PACKAGE]. A renamed or moved copy of the fake is still a GattPort, so it fails.
+ * - uiTest: a GattPort implementation must exist in [FAKE_BOARD_PACKAGE]. This proves the scan
+ *   sees the fake's code, not just some string that names it.
+ */
+abstract class VerifyFakeBoardTask : DefaultTask() {
+    companion object {
+        const val GATT_PORT = "com/precor/treadmill/ble/GattPort"
+        const val FAKE_BOARD_PACKAGE = "com/precor/treadmill/fakeboard/"
+        val REAL_GATT_PORTS = setOf(
+            "com/precor/treadmill/ble/AndroidBleGattPort",
+            "com/precor/treadmill/ble/BridgeGattPort",
+            "com/precor/treadmill/ble/SmartGattPort",
+        )
+    }
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val allJars: ListProperty<RegularFile>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val allDirectories: ListProperty<Directory>
+
+    @get:Input
+    abstract val expectFakeBoard: Property<Boolean>
+
+    @get:OutputFile
+    abstract val report: RegularFileProperty
+
+    private class Header(val name: String, val superName: String?, val interfaces: List<String>)
+
+    /** The class file's own name, superclass and interfaces (JVMS 4.1); null if it is not a class file. */
+    private fun header(bytes: ByteArray): Header? {
+        val input = DataInputStream(bytes.inputStream())
+        if (input.readInt() != 0xCAFEBABE.toInt()) return null
+        input.readUnsignedShort(); input.readUnsignedShort() // minor, major
+        val count = input.readUnsignedShort()
+        val utf8 = arrayOfNulls<String>(count)
+        val classIndex = IntArray(count)
+        var i = 1
+        while (i < count) {
+            when (val tag = input.readUnsignedByte()) {
+                1 -> utf8[i] = input.readUTF()
+                7 -> classIndex[i] = input.readUnsignedShort()
+                8, 16, 19, 20 -> input.skipBytes(2)
+                15 -> input.skipBytes(3)
+                3, 4, 9, 10, 11, 12, 17, 18 -> input.skipBytes(4)
+                5, 6 -> { input.skipBytes(8); i++ }
+                else -> throw GradleException("unknown constant pool tag $tag")
+            }
+            i++
+        }
+        fun className(index: Int): String? = if (index == 0) null else utf8[classIndex[index]]
+        input.readUnsignedShort() // access flags
+        val name = className(input.readUnsignedShort()) ?: return null
+        val superName = className(input.readUnsignedShort())
+        val interfaces = List(input.readUnsignedShort()) { className(input.readUnsignedShort())!! }
+        return Header(name, superName, interfaces)
+    }
+
+    @TaskAction
+    fun verify() {
+        val headers = mutableMapOf<String, Header>()
+        fun add(bytes: ByteArray) { header(bytes)?.let { headers[it.name] = it } }
+        for (dir in allDirectories.get()) {
+            dir.asFile.walkTopDown().filter { it.isFile && it.name.endsWith(".class") }.forEach { add(it.readBytes()) }
+        }
+        for (jar in allJars.get()) {
+            ZipFile(jar.asFile).use { zip ->
+                for (entry in zip.entries()) {
+                    if (!entry.isDirectory && entry.name.endsWith(".class")) add(zip.getInputStream(entry).use { it.readBytes() })
+                }
+            }
+        }
+        if (headers.isEmpty()) throw GradleException("$name: no classes to scan")
+
+        // Interfaces extending GattPort count too; classes outside the project (libraries) never do.
+        val memo = mutableMapOf<String, Boolean>()
+        fun isGattPort(type: String?): Boolean {
+            if (type == null) return false
+            if (type == GATT_PORT) return true
+            memo[type]?.let { return it }
+            memo[type] = false
+            val h = headers[type] ?: return false
+            return (isGattPort(h.superName) || h.interfaces.any { isGattPort(it) }).also { memo[type] = it }
+        }
+        val ports = headers.keys.filter { it != GATT_PORT && isGattPort(it) }.sorted()
+        val inFakePackage = headers.keys.filter { it.startsWith(FAKE_BOARD_PACKAGE) }.sorted()
+        val fakePorts = ports.filter { it.startsWith(FAKE_BOARD_PACKAGE) }
+        val unknownPorts = ports.filter { it !in REAL_GATT_PORTS && !it.startsWith(FAKE_BOARD_PACKAGE) }
+
+        val problems = mutableListOf<String>()
+        if (expectFakeBoard.get()) {
+            if (fakePorts.isEmpty()) problems += "no GattPort implementation in $FAKE_BOARD_PACKAGE: the fake board is missing"
+            if (unknownPorts.isNotEmpty()) problems += "GattPort implementations outside the allowlist and the fake package: $unknownPorts"
+        } else {
+            if (inFakePackage.isNotEmpty()) problems += "classes from the uiTest-only package $FAKE_BOARD_PACKAGE: $inFakePackage"
+            if (unknownPorts.isNotEmpty()) problems += "GattPort implementations that are not the real ports $REAL_GATT_PORTS: $unknownPorts"
+        }
+        if (problems.isNotEmpty()) throw GradleException("$name: " + problems.joinToString("\n"))
+        val summary = "scanned=${headers.size} gattPorts=$ports fakePackageClasses=${inFakePackage.size}"
+        report.get().asFile.writeText(summary + "\n")
+        logger.lifecycle("$name: $summary")
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val cap = variant.name.replaceFirstChar { it.uppercase() }
+        val verify = tasks.register<VerifyFakeBoardTask>("verifyFakeBoard$cap") {
+            group = "verification"
+            description = "Checks the uiTest fake board is ${if (variant.buildType == "uiTest") "in" else "absent from"} the ${variant.name} classes."
+            expectFakeBoard.set(variant.buildType == "uiTest")
+            report.set(layout.buildDirectory.file("reports/verifyFakeBoard/${variant.name}.txt"))
+        }
+        variant.artifacts.forScope(com.android.build.api.variant.ScopedArtifacts.Scope.PROJECT)
+            .use(verify)
+            .toGet(
+                com.android.build.api.artifact.ScopedArtifact.CLASSES,
+                VerifyFakeBoardTask::allJars,
+                VerifyFakeBoardTask::allDirectories,
+            )
+        tasks.matching { it.name == "assemble$cap" || it.name == "check" }.configureEach { dependsOn(verify) }
+    }
 }
 
 val trainVoiceModelsWithTheta by tasks.registering(Exec::class) {
@@ -196,7 +336,6 @@ dependencies {
     // Networking
     implementation(libs.okhttp)
     implementation(libs.retrofit)
-    implementation(libs.retrofit.serialization)
 
     // Serialization
     implementation(libs.kotlinx.serialization.json)

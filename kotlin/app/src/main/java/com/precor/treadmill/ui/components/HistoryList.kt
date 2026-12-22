@@ -69,10 +69,13 @@ fun HistoryList(
     val handleLoad: (String) -> Unit = { id ->
         scope.launch {
             runCatching {
-                timelineState.clear()
                 val res = api.loadFromHistory(id)
-                if (res.ok) onAfterLoad()
-            }.onFailure {
+                if (res.ok) {
+                    timelineState.clear()
+                    onAfterLoad()
+                }
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Toast.makeText(context, "Failed to load program", Toast.LENGTH_SHORT).show()
             }
         }
@@ -81,10 +84,10 @@ fun HistoryList(
     val handleResume: (String) -> Unit = { id ->
         scope.launch {
             runCatching {
-                timelineState.clear()
                 api.resumeFromHistory(id)
                 onAfterLoad()
-            }.onFailure {
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Toast.makeText(context, "Failed to resume program", Toast.LENGTH_SHORT).show()
             }
         }

@@ -584,7 +584,7 @@ class Sys2LatencyOptimizationTest {
                 override fun onInterrupted() {}
                 override fun onError(msg: String) {}
             },
-            functionBridge = FunctionBridge(api = fakeApi),
+            functionBridge = FunctionBridge(TreadmillToolExecutor(api = fakeApi)),
             authMode = GeminiLiveAuthMode.DIRECT_API_KEY,
             webSocketFactory = { _, _, listener ->
                 capturedListener = listener
@@ -729,7 +729,7 @@ class Sys2LatencyOptimizationTest {
                 override fun onInterrupted() {}
                 override fun onError(msg: String) {}
             },
-            functionBridge = FunctionBridge(api = fakeApi),
+            functionBridge = FunctionBridge(TreadmillToolExecutor(api = fakeApi)),
             stateContext = "Speed: 0.0 mph\nIncline: 0.0%",
             authMode = GeminiLiveAuthMode.DIRECT_API_KEY,
             webSocketFactory = { _, _, listener ->
@@ -860,7 +860,7 @@ class Sys2LatencyOptimizationTest {
                     silentTurnLatch.countDown()
                 }
             },
-            functionBridge = FunctionBridge(api = fakeApi),
+            functionBridge = FunctionBridge(TreadmillToolExecutor(api = fakeApi)),
             authMode = GeminiLiveAuthMode.DIRECT_API_KEY,
             webSocketFactory = { _, _, listener ->
                 capturedListener = listener
@@ -1059,9 +1059,7 @@ class Sys2LatencyOptimizationTest {
                 override fun onToolCallEnd() { toolResponseSentLatch.countDown() }
             },
             functionBridge = FunctionBridge(
-                api = fakeApi,
-                directExecutor = TreadmillToolExecutor(api = fakeApi),
-                preferDirect = true,
+                executor = TreadmillToolExecutor(api = fakeApi),
             ),
             stateContext = "Speed: 0.0 mph\nIncline: 0.0%",
             serverTools = legacyServerTools,
@@ -1262,9 +1260,7 @@ class Sys2LatencyOptimizationTest {
                 override fun onToolCallEnd() { toolResponseDone.countDown() }
             },
             functionBridge = FunctionBridge(
-                api = fakeApi,
-                directExecutor = TreadmillToolExecutor(api = fakeApi),
-                preferDirect = true,
+                executor = TreadmillToolExecutor(api = fakeApi),
             ),
             stateContext = "Speed: 0.0 mph",
             authMode = GeminiLiveAuthMode.DIRECT_API_KEY,

@@ -14,10 +14,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
-/**
- * On-Android direct AI text coach used when the connected treadmill server
- * has offboarded AI coaching (e.g., Esp32Tap returning HTTP 501 on `/api/chat`).
- */
+/** The AI text coach: Gemini, called straight from the tablet with the key in Settings. */
 class DirectGeminiCoach(
     private val geminiClient: GeminiDirectClient,
     private val toolExecutor: TreadmillToolExecutor,

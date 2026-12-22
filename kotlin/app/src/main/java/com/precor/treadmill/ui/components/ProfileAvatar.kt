@@ -11,11 +11,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.precor.treadmill.data.local.LocalTreadmillStore
+import java.io.File
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,37 +27,37 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
-import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.models.Profile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.koin.compose.koinInject
-import java.net.HttpURLConnection
-import java.net.URL
+
+/** `<filesDir>/local_store/avatars/<id>.jpg`; the same layout [LocalTreadmillStore] writes. */
+fun avatarFile(filesDir: File, profileId: String): File {
+    require(profileId.isNotEmpty() && '/' !in profileId && '\\' !in profileId && ".." !in profileId) {
+        "invalid profile id"
+    }
+    return File(File(File(filesDir, LocalTreadmillStore.STORE_DIR_NAME), LocalTreadmillStore.AVATARS_DIR), "$profileId.jpg")
+}
+
+/** Decodes the stored avatar, or null if it is missing, empty, unreadable or the id is invalid. */
+internal fun decodeAvatar(filesDir: File, profileId: String): Bitmap? = try {
+    val f = avatarFile(filesDir, profileId)
+    if (!f.isFile || f.length() == 0L) null else BitmapFactory.decodeFile(f.path)
+} catch (_: Exception) {
+    null
+}
 
 /**
- * Loads a bitmap from a URL on a background thread.
- * Returns null on failure.
+ * Loads a profile's avatar from the tablet's own files on a background thread.
+ * [version] changes whenever the avatar is replaced, forcing a reload.
  */
 @Composable
-fun rememberAvatarBitmap(avatarUrl: String?): Bitmap? {
-    var bitmap by remember(avatarUrl) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(avatarUrl) {
-        if (avatarUrl.isNullOrBlank()) {
-            bitmap = null
-            return@LaunchedEffect
-        }
-        bitmap = withContext(Dispatchers.IO) {
-            try {
-                val conn = URL(avatarUrl).openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                conn.useCaches = true
-                conn.inputStream.use { BitmapFactory.decodeStream(it) }
-            } catch (_: Exception) {
-                null
-            }
-        }
+fun rememberAvatarBitmap(profileId: String?, version: Long): Bitmap? {
+    val filesDir = LocalContext.current.filesDir
+    var bitmap by remember(profileId, version) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(profileId, version) {
+        bitmap = if (profileId.isNullOrBlank()) null
+        else withContext(Dispatchers.IO) { decodeAvatar(filesDir, profileId) }
     }
     return bitmap
 }
@@ -76,14 +78,10 @@ fun ProfileAvatarCircle(
     size: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val serverPreferences: ServerPreferences = koinInject()
-    val serverUrl by serverPreferences.serverUrl.collectAsState(initial = "")
-    val avatarUrl = if (profile != null && profile.hasAvatar && serverUrl.isNotBlank()) {
-        "${serverUrl.trimEnd('/')}/api/profiles/${profile.id}/avatar"
-    } else {
-        null
-    }
-    val bitmap = rememberAvatarBitmap(avatarUrl)
+    val bitmap = rememberAvatarBitmap(
+        profileId = profile?.takeIf { it.hasAvatar }?.id,
+        version = profile?.avatarVersion ?: 0L,
+    )
     Box(
         modifier = modifier
             .size(size)

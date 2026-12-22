@@ -56,9 +56,9 @@ class TortureRunnerTest {
         override fun busy() = false
     }
 
-    private fun runner(link: FakeTortureLink, beltConfirm: Boolean = true, confirmWaitMs: Long = 500, linkWaitMs: Long = 2_000, pace: Pace = this.pace, safety: SafetySuites? = null, only: String? = null) = TortureRunner(
+    private fun runner(link: FakeTortureLink, beltConfirm: Boolean = true, confirmWaitMs: Long = 500, linkWaitMs: Long = 2_000, pace: Pace = this.pace, safety: SafetySuites? = null, only: String? = null, modes: ModeRestore = ModeRestore(storeOf(link))) = TortureRunner(
         link = link, belt = BeltGuard(link, lapseMs = 300).also { g -> if (beltConfirm) scope.launch { while (isActive) { if (g.awaitingConfirm.value) g.confirmClear(); delay(5) } } },
-        modes = ModeRestore(storeOf(link)), safety = safety, scope = scope, build = "test",
+        modes = modes, safety = safety, scope = scope, build = "test",
         writeReport = { "mem" }, stepsFor = { suite -> stepsFor(suite, pace).filter { only == null || it.id == "q1" || it.id == only } },
         confirmWaitMs = confirmWaitMs, linkWaitMs = linkWaitMs,
     )
@@ -89,11 +89,14 @@ class TortureRunnerTest {
     }
 
     @Test
-    fun wiFiModeRunsNothing() = runBlocking {
-        val link = FakeTortureLink(scope).also { it.currentMode = "wifi_legacy" }
-        val r = runner(link).run(Suite.BELT, 1.5, 45)
-        assertTrue(r.steps.all { it.state == StepState.SKIP })
-        assertFalse(link.calls.any { it.startsWith("start") || it.startsWith("mode:") })
+    fun aSavedWifiModeIsRestoredAsBleAuto() = runBlocking {
+        // A run that died while the owner was in the retired Wi-Fi mode left "wifi_legacy" saved.
+        val store = Store(current = "ble_direct", kept = "wifi_legacy")
+        val restored = kotlinx.coroutines.CompletableDeferred<String>()
+        runner(FakeTortureLink(scope), modes = ModeRestore(store)).recoverInterruptedRun { restored.complete(it) }
+        assertEquals("ble_auto", withTimeout(5_000) { restored.await() })
+        assertEquals("ble_auto", store.current)
+        assertEquals(null, store.kept)
     }
 
     @Test

@@ -81,7 +81,7 @@ scripts/setup-worktree.sh        # creates worktree.env with random free ports
 ./scripts/dev.sh                 # connects to real Pi
 TREADMILL_MOCK=1 ./scripts/dev.sh  # mock mode, no Pi needed
 
-# The server URL is printed on startup.
+# The server URL is printed on startup (for the iOS app and tools; the Android app does not use it).
 # Ports are dynamic (from worktree.env). Do NOT hardcode port numbers.
 ```
 
@@ -89,11 +89,13 @@ TREADMILL_MOCK=1 ./scripts/dev.sh  # mock mode, no Pi needed
 
 **Fast local Android tests:** Follow [the warm-emulator workflow](docs/local-android-testing.md).
 Builds may run in parallel; emulator jobs must use `scripts/android_local.py`
-(`start`, `test`, `view`) for exclusive access to the dedicated test AVD and
-mock-only backend. Do not bypass an active job's lock with raw adb commands.
+(`start`, `test`, `view`) for exclusive access to the dedicated test AVD. It
+installs only the `uiTest` build, whose fake board (`src/uiTest`) replaces both
+the direct BLE and the Pi-bridge ports, so the emulator cannot reach a real belt.
+Do not bypass an active job's lock with raw adb commands.
 This workflow never deploys to the physical tablet or real treadmill.
 
-**Verifying UI changes:** The UI is the Android app (`kotlin/`). Build and install it on the emulator or tablet (see Kotlin/Android notes) and point it at the dev server or the Pi.
+**Verifying UI changes:** The UI is the Android app (`kotlin/`). Build and install it on the emulator (the `uiTest` build with its fake board, see `docs/local-android-testing.md`) or on the tablet (real board over BLE). The app has no server URL; it reaches the treadmill only over BLE.
 
 ## Issue Closure Evidence
 
@@ -121,9 +123,9 @@ An issue is ready to close only after the implementation is landed and delivered
 The Pi advertises one DNS-SD service via a static Avahi file
 (`/etc/avahi/services/treadmill.service`, installed from
 `deploy/treadmill.avahi-service` through the manifest): type
-`_treadmill._tcp`, port 8000, TXT `scheme=https`, `path=/`. Native apps
-(Android `NsdManager`, iOS `NWBrowser`) discover it and either auto-connect
-(single result) or show a picker (multiple), with manual entry as the
+`_treadmill._tcp`, port 8000, TXT `scheme=https`, `path=/`. The iOS app
+(`NWBrowser`) discovers it and either auto-connects
+(single result) or shows a picker (multiple), with manual entry as the
 zero-result fallback. The `scheme=https` contract depends on the
 per-device self-signed cert work (`precor-9_3x-41a`).
 
@@ -202,7 +204,7 @@ A Rust daemon (`rust/hrm/`) that acts as a BLE GATT client, scanning for and con
 
 ### Server (API + WebSocket)
 
-`python/server.py` is an API + WebSocket backend only — there is no web UI. `GET /` returns a small JSON banner (`{"service": "precor-treadmill", "api": "/api", "ws": "/ws"}`); clients (Android app, iOS app) discover the server via mDNS and talk to `/api/*` and `/ws`. Runs as a systemd service (`treadmill-server.service`).
+`python/server.py` is an API + WebSocket backend only — there is no web UI. `GET /` returns a small JSON banner (`{"service": "precor-treadmill", "api": "/api", "ws": "/ws"}`); the iOS app discovers the server via mDNS and talks to `/api/*` and `/ws`. The Android app does not use this server: it talks to the treadmill over BLE only (direct, the Pi bridge, or Auto). Runs as a systemd service (`treadmill-server.service`).
 
 ### Adaptive Text Readability (on-photo legibility)
 
@@ -211,11 +213,12 @@ The running screen draws a full-bleed background photo; all text/widgets over it
 - **Pure engine** — APCA Lc contrast + a minimized "beauty cost" pick one coherent screen `Theme` (photo-derived tint + ivory/charcoal text + blur) plus per-region scrim. The single implementation is `kotlin/.../ui/theme/readability/` (Kotlin), asserting against the canonical spec vectors in `docs/bg-lab/golden.json` (**load-bearing**: `GoldenSyncTest` hard-codes that path and fails the Kotlin build if it drifts — do not move or delete it). APCA is the on-device guarantee. (A TS twin in `web/src/bglab/` and its `/bg-lab` tuning bench were retired with the web UI.)
 - **Compose bridge** (`kotlin/.../ui/theme/GlassTheme.kt`) — `LegibleGlassPanel` darkens each panel just enough for its accents to clear APCA over the real pixels behind it (`PhotoSampler`); `LegibleText` solves text color (photo-aware: passthrough off-photo); `LegibleFreeText` does the same for panel-less text on the photo (the lobby greeting), solving polarity plus a feathered shade via `solveFreeText`; `PhotoBackdrop` (screens/running) gives the lobby the run screen's cached photo and sampler, so both screens sit on the same photo; buttons solve their brand-color opacity *as a scrim* with the same math (`OpacityGroup` keeps a row uniform); the hero timer solves its own polarity (`solveFreeText`) and sits below a display cutout.
 - **Structural guard** — `OverlayLegibilityGuardTest` scans `screens/running/` and `screens/lobby/` and **fails the build** on raw `Text(`/`BasicText(`/`ClickableText(`/`drawText(` not routed through the system (or marked `// legible-exempt: why`), so on-photo text can't be added without the guarantee.
-- **Server advisor** — `POST /api/background/advise` returns a cached Gemini "prior" (palette hue / polarity / mood) that only *nudges* the engine; it is **non-authoritative** (APCA still decides).
+- **Server advisor** — `POST /api/background/advise` returns a cached Gemini "prior" (palette hue / polarity / mood) that only *nudges* the engine; it is **non-authoritative** (APCA still decides). Pi-server feature for HTTP clients; the Android app does not call it.
 
 ### AI Coach — Gemini Integration
 
-`python/program_engine.py` handles Gemini API calls and interval program execution:
+`python/program_engine.py` handles Gemini API calls and interval program execution on the Pi server (iOS/HTTP clients). The Android app does not use it: it reaches Gemini directly (`GeminiDirectClient` for typed chat, `GeminiLiveClient` for voice).
+
 - **Gemini model**: `gemini-2.5-flash` via REST API with function calling
 - **Tools**: `set_speed`, `set_incline`, `start_workout`, `stop_treadmill`, `pause/resume/skip`, `extend_interval`, `add_time`, `load_workout`, `query_workout_data`
 - **Workout query**: `query_workout_data` gives Gemini a read-only SQL interface to an in-memory SQLite DB (`python/workout_db.py`) populated from workout history, saved workouts, run records, and the live active program. Gemini writes its own SQL to query interval structures, compare past runs, and give contextual coaching. Engine-level read-only enforcement via `set_authorizer()`.
@@ -225,12 +228,14 @@ The running screen draws a full-bleed background photo; all text/widgets over it
 
 ### Persistence (SQLite)
 
-All user data lives in a SQLite DB (`treadmill.db`, override with `TREADMILL_DB`) owned by
+On the Pi server, all user data lives in a SQLite DB (`treadmill.db`, override with `TREADMILL_DB`) owned by
 `python/db.py` (`TreadmillDB`). Tables: `profiles`, `runs`, `saved_workouts`,
 `program_history`, `coach_messages`, `app_state`. **Everything is scoped per profile** —
 the app is multi-user (see Profiles below). Legacy flat files (`program_history.json`,
 `run_history.json`, `saved_workouts.json`, `user_profile.json`) are imported once on first
 boot and renamed `*.migrated`; they are never written again.
+
+The Android app does not use this DB. It keeps profiles, runs, saved workouts, program history and avatars on the tablet in `LocalTreadmillStore` (`files/local_store`, atomic JSON files).
 
 ### Program History
 
@@ -251,18 +256,17 @@ server crashes. Records include `program_fingerprint` for matching runs to worko
 
 Users can save favorite programs from history to the `saved_workouts` table (uncapped) for
 permanent access. Saved workouts persist independently of the rolling history window and
-track usage stats (times used, last used). Accessible via REST API and shown in a "My
-Workouts" section in the Kotlin/Android UI.
+track usage stats (times used, last used). Accessible via the Pi's REST API; the Android
+app shows its own tablet-local saved workouts in a "My Workouts" section.
 
 ### Profiles
 
 The app is multi-user. Each profile owns its runs, saved workouts, program history, coach
 messages, and an optional avatar image (stored as a BLOB). A **guest mode** lets someone
 run without creating a profile; guest data can be converted into a real profile afterwards.
-Profile switching is blocked mid-session. The Android app opens on a profile picker on every launch (even when the server
-remembers the last profile), so the
-`/api/profiles*` and `/api/profile/*` endpoints are required for the app to get past its
-first screen.
+Profile switching is blocked mid-session. The Android app opens on a profile picker on every launch. The
+`/api/profiles*` and `/api/profile/*` endpoints serve the iOS app and other HTTP clients;
+Android does not call them.
 A paused or finished run screen left untouched for 5 minutes returns the app to the picker
 (`ui/navigation/IdleReturn.kt`; never while the belt moves). It ends nothing: tapping the
 active profile carries on with the paused workout, and anyone else is asked before it ends.
@@ -381,7 +385,7 @@ Note: `make test` automatically stops the `treadmill-io` service before running 
 | `/api/workouts/{id}/load` | POST | Load a saved workout into the program engine |
 
 ### Profiles
-The Android app opens on a profile picker — these endpoints are required for it to reach the Lobby.
+These endpoints serve the iOS app and other HTTP clients. The Android app does not call them.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -421,7 +425,7 @@ The Android app opens on a profile picker — these endpoints are required for i
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/config` | GET | Client config: ephemeral Gemini Live token, tool declarations |
-| `/api/device-log` | POST | Accept debug logs from iOS/Android clients |
+| `/api/device-log` | POST | Accept debug logs from iOS clients |
 | `/api/log` | GET | Tail the `treadmill_io` log |
 
 ### WebSocket
@@ -436,10 +440,10 @@ When reviewing or writing code in this project, enforce these principles:
 ### Postel's Law (Robustness Principle)
 **Be conservative in what you send, be liberal in what you accept.**
 
-Clients (Android, iOS) must tolerate unexpected data from the server: unknown fields, null where a value was expected, missing optional fields, extra fields added later. The server evolves faster than clients update, so clients that crash on unfamiliar input are bugs.
+Clients (Android, iOS) must tolerate unexpected data from the server (Android: from the Pi bridge or board over BLE): unknown fields, null where a value was expected, missing optional fields, extra fields added later. The server evolves faster than clients update, so clients that crash on unfamiliar input are bugs.
 
 In practice:
-- **Kotlin**: kotlinx.serialization uses `ignoreUnknownKeys`, `coerceInputValues` (null → default), `isLenient`, `explicitNulls = false`. All model fields that could ever be null from the server must be nullable with a default. See `AppModule.kt` Json config.
+- **Kotlin**: kotlinx.serialization uses `ignoreUnknownKeys`, `coerceInputValues` (null → default), `isLenient`, `explicitNulls = false`. All model fields that could ever be null in external or persisted payloads (board over BLE, Gemini, local JSON) must be nullable with a default. See `AppModule.kt` Json config.
 - **Swift (iOS)**: Don't assert response shapes. Optional properties with defaults; decode leniently. If a field might not exist, handle it.
 - **Python (server)**: Validate at system boundaries (user input, API requests). Trust internal data structures. Send clean, well-typed JSON.
 
@@ -513,10 +517,11 @@ All C++ code in `cpp/` must follow these rules. The environment is resource-cons
 - State management (speed, incline, mode, program)
 - Endpoint validation and clamping
 - Coordinating between program engine and treadmill client
-- Multiple clients (Android app, FTMS daemon, future CLI, future watch app) all connect through the same socket — logic must not leak into any single client.
+- Multiple clients (the iOS app, future CLI, future watch app) use its HTTP/WebSocket API; the FTMS daemon and the server itself connect to `treadmill_io` over its Unix socket. Business logic must not leak into any single client.
+- The Android app does not call this server (BLE to the board, Gemini direct, tablet-local storage).
 
-**UI** (`kotlin/` — Android is the primary UI; `ios/` Treddy exists but is secondary): Display layer only. Principles:
-- **No business logic.** All decisions happen server-side. The UI calls API endpoints and renders what comes back.
+**UI** (`kotlin/` — Android is the primary UI; `ios/` Treddy exists but is secondary): Principles:
+- **Thin screens.** Compose screens hold no business logic; they render state from the app's on-tablet layer (BLE link, `LocalTreadmillStore`, direct Gemini clients). iOS screens defer to the Pi server.
 - **Safety first.** Stop button always visible when belt is moving. Emergency stop is one tap.
 - **Minimal by default.** Show only what's needed right now. Debug info (mode badge, raw state) hidden behind triple-tap.
 - **Beautiful and peaceful.** Warm muted palette, subtle texture, organic curves. No neon, no visual noise.

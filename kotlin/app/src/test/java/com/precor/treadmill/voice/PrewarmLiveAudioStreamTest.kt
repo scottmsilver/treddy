@@ -1078,20 +1078,15 @@ class PrewarmLiveAudioStreamTest {
     }
 
     @Test
-    fun `StopFence during awaitPromotion blocks both direct and remote motion calls, cross-frame stop wins, and stale TextFallback drops`() = runBlocking {
-        // 1. FunctionBridge remote (preferDirect=false) & direct (preferDirect=true) re-check StopFence after awaitPromotion
+    fun `StopFence during awaitPromotion blocks motion calls, cross-frame stop wins, and stale TextFallback drops`() = runBlocking {
+        // 1. FunctionBridge re-checks StopFence after awaitPromotion
         val fence = StopFence()
-        val remoteInvoked = AtomicInteger(0)
         val directInvoked = AtomicInteger(0)
         val fakeApi = Proxy.newProxyInstance(
             TreadmillApi::class.java.classLoader,
             arrayOf(TreadmillApi::class.java),
         ) { _, method, _ ->
             when (method.name) {
-                "execMotionToolCall", "execToolCall", "execStopToolCall" -> {
-                    remoteInvoked.incrementAndGet()
-                    error("Remote API must not be invoked when StopFence tripped during awaitPromotion")
-                }
                 "setSpeed" -> {
                     directInvoked.incrementAndGet()
                     error("Direct API must not be invoked when StopFence tripped during awaitPromotion")
@@ -1100,29 +1095,9 @@ class PrewarmLiveAudioStreamTest {
             }
         } as TreadmillApi
 
-        val remoteGate = CompletableDeferred<Boolean>()
-        val remoteBridge = FunctionBridge(
-            api = fakeApi,
-            directExecutor = null,
-            preferDirect = false,
-            stopGenerationProvider = { fence.current() },
-            awaitPromotion = { remoteGate.await() },
-        )
-        val remoteDeferred = async(Dispatchers.Default) {
-            remoteBridge.execute("set_speed", mapOf("mph" to JsonPrimitive(6.0)))
-        }
-        Thread.sleep(50L)
-        fence.trip()
-        remoteGate.complete(true)
-        val remoteRes = remoteDeferred.await()
-        assertEquals(TreadmillToolExecutor.STALE_STOP_REFUSAL, remoteRes.response)
-        assertEquals("Remote /api/tool motion call must be refused after StopFence trip during awaitPromotion", 0, remoteInvoked.get())
-
         val directGate = CompletableDeferred<Boolean>()
         val directBridge = FunctionBridge(
-            api = fakeApi,
-            directExecutor = TreadmillToolExecutor(api = fakeApi),
-            preferDirect = true,
+            executor = TreadmillToolExecutor(api = fakeApi),
             stopGenerationProvider = { fence.current() },
             awaitPromotion = { directGate.await() },
         )

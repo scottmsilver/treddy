@@ -126,85 +126,9 @@ class BleTreadmillBeaconTest {
     }
 
     @Test
-    fun `DHCP recovery selects unambiguous new URL, rejects downgrades and ambiguity, and rate-limits scans`() {
-        // Unambiguous DHCP IP change (HTTPS -> HTTPS)
-        assertEquals(
-            "https://192.168.1.201:8000",
-            selectRecoveredServerUrl(
-                currentServerUrl = "https://192.168.1.194:8000/",
-                discovered = listOf(DiscoveredTreadmill("Precor 9.31", "https://192.168.1.201:8000")),
-            ),
-        )
-
-        // Same URL -> no change
-        assertNull(
-            selectRecoveredServerUrl(
-                currentServerUrl = "https://192.168.1.194:8000",
-                discovered = listOf(DiscoveredTreadmill("Precor 9.31", "https://192.168.1.194:8000/")),
-            ),
-        )
-
-        // Zero or multiple distinct treadmills -> refuse to guess
-        assertNull(selectRecoveredServerUrl("https://192.168.1.194:8000", emptyList()))
-        assertNull(
-            selectRecoveredServerUrl(
-                currentServerUrl = "https://192.168.1.194:8000",
-                discovered = listOf(
-                    DiscoveredTreadmill("Board A", "https://192.168.1.201:8000"),
-                    DiscoveredTreadmill("Board B", "https://192.168.1.202:8000"),
-                ),
-            ),
-        )
-
-        // Security: never silently downgrade https:// to http:// via unauthenticated BLE beacon
-        assertNull(
-            selectRecoveredServerUrl(
-                currentServerUrl = "https://192.168.1.194:8000",
-                discovered = listOf(DiscoveredTreadmill("Rogue", "http://192.168.1.201:8000")),
-            ),
-        )
-
-        // Security: never silently redirect to a public/non-LAN IPv4 address
-        assertNull(
-            selectRecoveredServerUrl(
-                currentServerUrl = "https://192.168.1.194:8000",
-                discovered = listOf(DiscoveredTreadmill("External", "https://198.51.100.10:8000")),
-            ),
-        )
-        assertNull(
-            selectRecoveredServerUrl(
-                currentServerUrl = "https://192.168.1.194:8000",
-                discovered = listOf(DiscoveredTreadmill("Public", "https://8.8.8.8:8000")),
-            ),
-        )
-
-        // HTTP -> HTTPS upgrade is permitted
-        assertEquals(
-            "https://192.168.1.201:8000",
-            selectRecoveredServerUrl(
-                currentServerUrl = "http://192.168.1.194:8000",
-                discovered = listOf(DiscoveredTreadmill("Precor 9.31", "https://192.168.1.201:8000")),
-            ),
-        )
-
-        // Rate-limit gate
-        val gate = BleDhcpRecoveryGate(minScanIntervalMs = 30_000L)
-        assertFalse("Never scan when connected", gate.shouldScanNow(10_000L, connected = true, savedUrl = "https://192.168.1.194:8000"))
-        assertFalse("Never scan with blank URL", gate.shouldScanNow(10_000L, connected = false, savedUrl = ""))
-        assertTrue("First disconnected scan allowed", gate.shouldScanNow(10_000L, connected = false, savedUrl = "https://192.168.1.194:8000"))
-        assertFalse("Rate-limited within 30s", gate.shouldScanNow(25_000L, connected = false, savedUrl = "https://192.168.1.194:8000"))
-        assertTrue("Allowed after 30s", gate.shouldScanNow(40_000L, connected = false, savedUrl = "https://192.168.1.194:8000"))
-        gate.onConnected()
-        assertTrue("Reset on connect allows immediate recovery after next disconnect", gate.shouldScanNow(45_000L, connected = false, savedUrl = "https://192.168.1.194:8000"))
-    }
-
-    @Test
-    fun `manifest, scanner, SetupScreen, and TreadmillViewModel obey BLE safety and lifecycle invariants`() {
+    fun `manifest and scanner obey BLE safety and lifecycle invariants`() {
         val manifest = File("src/main/AndroidManifest.xml").readText()
         val scanner = File("src/main/java/com/precor/treadmill/discovery/BleTreadmillDiscovery.kt").readText()
-        val mdns = File("src/main/java/com/precor/treadmill/discovery/TreadmillDiscovery.kt").readText()
-        val setup = File("src/main/java/com/precor/treadmill/ui/screens/setup/SetupScreen.kt").readText()
-        val vm = File("src/main/java/com/precor/treadmill/ui/viewmodel/TreadmillViewModel.kt").readText()
 
         assertTrue("Manifest must declare BLUETOOTH_SCAN", manifest.contains("android.permission.BLUETOOTH_SCAN"))
         assertTrue("BLUETOOTH_SCAN must specify neverForLocation", manifest.contains("neverForLocation"))
@@ -217,35 +141,10 @@ class BleTreadmillBeaconTest {
         assertTrue("scanOnce must dispatch Binder scan ops onto Dispatchers.IO", scanner.contains("Dispatchers.IO"))
         assertTrue("scanOnce must cap grace delay to remaining durationMs", scanner.contains("minOf(MULTI_BEACON_GRACE_MS"))
         assertTrue("BleTreadmillDiscovery.stop must support clearResults = false", scanner.contains("fun stop(clearResults: Boolean = true)") && scanner.contains("if (clearResults)"))
-        assertTrue("TreadmillDiscovery.stop must support clearResults = false", mdns.contains("fun stop(clearResults: Boolean = true)") && mdns.contains("if (clearResults)"))
-
-        assertTrue("SetupScreen must merge BLE and mDNS discovery", setup.contains("mergeDiscoveredTreadmills("))
-        assertTrue("SetupScreen must wait for BLE permission resolution before auto-connecting", setup.contains("blePermissionResolved"))
-        assertTrue("SetupScreen must not auto-connect while user is editing manual URL or connecting", setup.contains("!userEditedUrl") && setup.contains("!connecting"))
-        assertTrue("SetupScreen timeout must preserve discovered picker results", setup.contains("bleDiscovery.stop(clearResults = false)") && setup.contains("mdnsDiscovery.stop(clearResults = false)"))
-
-        // Finding #1: serverUrl switch bumps stopGeneration; DHCP recovery rethrows CancellationException & re-checks connected
-        val urlCollector = vm.substringAfter("prefs.serverUrl").substringBefore("webSocket.messages.collect")
-        assertTrue("serverUrl switch must bump stopGeneration", urlCollector.contains("stopGeneration.incrementAndGet()"))
-        val recoveryBlock = vm.substringAfter("bleDiscovery?.let").substringBefore("// --- Message handling ---")
-        assertTrue("DHCP recovery must rethrow CancellationException", recoveryBlock.contains("catch (e: CancellationException)") && recoveryBlock.contains("throw e"))
-        assertTrue("DHCP recovery must re-check !webSocket.connected.value before setServerUrl", recoveryBlock.contains("if (!webSocket.connected.value && recovered != null)"))
 
         // Branding guard (#162): user-facing labels use Treddy (never Precor trademark), package ID preserved
         val stringsXml = File("src/main/res/values/strings.xml").readText()
         assertTrue("strings.xml app_name must be Treddy", stringsXml.contains("<string name=\"app_name\">Treddy</string>"))
         assertFalse("Manifest must not hardcode Precor label", manifest.contains("Precor Treadmill"))
-        assertFalse("SetupScreen must not display Precor brand name", setup.contains("Precor Treadmill") || setup.contains("Precor 9.31"))
-        assertTrue("SetupScreen headline must display Treddy", setup.contains("text = \"Treddy\""))
-    }
-
-    @Test
-    fun recoveryScanRunsOnlyWhenTheWiFiLinkIsTheOneInUse() {
-        // 2026-12-18: 6,148 five-second scans on the tablet, all in a BLE mode, all for nothing.
-        for (mode in listOf("ble_auto", "ble_direct", "ble_bridge")) {
-            assertFalse(mode, dhcpRecoveryApplies(hasBleTransport = true, transportMode = mode))
-        }
-        assertTrue(dhcpRecoveryApplies(hasBleTransport = true, transportMode = "wifi_legacy"))
-        assertTrue(dhcpRecoveryApplies(hasBleTransport = false, transportMode = "ble_auto"))
     }
 }

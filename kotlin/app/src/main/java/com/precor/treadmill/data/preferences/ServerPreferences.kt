@@ -20,7 +20,6 @@ class ServerPreferences internal constructor(
     constructor(context: Context) : this(context.dataStore)
 
     companion object {
-        private val KEY_SERVER_URL = stringPreferencesKey("server_url")
         private val KEY_SMARTASS_MODE = booleanPreferencesKey("smartass_mode")
         private val KEY_VOICE_INPUT_ENABLED = booleanPreferencesKey("voice_input_enabled")
         private val KEY_WAKE_WORD_SENSITIVITY = stringPreferencesKey("wake_word_sensitivity")
@@ -39,10 +38,15 @@ class ServerPreferences internal constructor(
 
         const val DEFAULT_TRANSPORT_MODE = "ble_auto"
         const val DEFAULT_BLE_BRIDGE_URL = "192.168.1.155:8765"
-    }
 
-    val serverUrl: Flow<String> = dataStore.data.map { prefs ->
-        prefs[KEY_SERVER_URL] ?: ""
+        private val TRANSPORT_MODES = setOf("ble_auto", "ble_direct", "ble_bridge")
+
+        /**
+         * One of the Bluetooth modes; anything else, including the retired `wifi_legacy`, is
+         * [DEFAULT_TRANSPORT_MODE].
+         */
+        fun normalizeTransportMode(mode: String?): String =
+            mode?.trim()?.lowercase()?.takeIf { it in TRANSPORT_MODES } ?: DEFAULT_TRANSPORT_MODE
     }
 
     val smartassMode: Flow<Boolean> = dataStore.data.map { prefs ->
@@ -91,9 +95,9 @@ class ServerPreferences internal constructor(
         prefs[KEY_GEMINI_CHAT_MODEL] ?: ""
     }
 
-    /** Active transport mode: `ble_auto` (default), `ble_direct`, `ble_bridge`, or `wifi_legacy`. */
+    /** Active transport mode: `ble_auto` (default), `ble_direct` or `ble_bridge`. */
     val transportMode: Flow<String> = dataStore.data.map { prefs ->
-        prefs[KEY_TRANSPORT_MODE] ?: DEFAULT_TRANSPORT_MODE
+        normalizeTransportMode(prefs[KEY_TRANSPORT_MODE])
     }
 
     /** Raspberry Pi Wi-Fi-to-BLE bridge host:port (default `192.168.1.155:8765`). */
@@ -111,12 +115,6 @@ class ServerPreferences internal constructor(
         val normalized = TrailThicknessPreset.fromKey(key).key
         dataStore.edit { prefs ->
             prefs[KEY_TRAIL_THICKNESS] = normalized
-        }
-    }
-
-    suspend fun setServerUrl(url: String) {
-        dataStore.edit { prefs ->
-            prefs[KEY_SERVER_URL] = url
         }
     }
 
@@ -188,10 +186,7 @@ class ServerPreferences internal constructor(
     }
 
     suspend fun setTransportMode(mode: String) {
-        val normalized = when (mode.trim().lowercase()) {
-            "ble_auto", "ble_direct", "ble_bridge", "wifi_legacy" -> mode.trim().lowercase()
-            else -> DEFAULT_TRANSPORT_MODE
-        }
+        val normalized = normalizeTransportMode(mode)
         dataStore.edit { prefs ->
             prefs[KEY_TRANSPORT_MODE] = normalized
         }

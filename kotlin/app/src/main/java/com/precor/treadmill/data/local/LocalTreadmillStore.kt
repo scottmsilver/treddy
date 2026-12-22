@@ -163,16 +163,18 @@ class LocalTreadmillStore(
             lastUsed = null,
             totalDuration = totalDur,
         )
-        workoutsDoc = workoutsDoc.copy(workouts = listOf(workout) + workoutsDoc.workouts)
-        writeAtomic(workoutsFile, workoutsDoc)
+        val nextWorkoutsDoc = workoutsDoc.copy(workouts = listOf(workout) + workoutsDoc.workouts)
+        writeAtomic(workoutsFile, nextWorkoutsDoc)
+        workoutsDoc = nextWorkoutsDoc
 
         // Link matching history entry if saved from history
         if (fromHistory != null) {
             val updatedHistory = historyDoc.history.map { h ->
                 if (h.id == fromHistory.id) h.copy(saved = true, savedWorkoutId = workout.id) else h
             }
-            historyDoc = historyDoc.copy(history = updatedHistory)
-            writeAtomic(historyFile, historyDoc)
+            val nextHistoryDoc = historyDoc.copy(history = updatedHistory)
+            writeAtomic(historyFile, nextHistoryDoc)
+            historyDoc = nextHistoryDoc
         }
 
         SaveWorkoutResponse(ok = true, workout = enrichWorkout(workout))
@@ -189,8 +191,9 @@ class LocalTreadmillStore(
             name = trimmed,
             program = cur.program?.copy(name = trimmed),
         )
-        workoutsDoc = workoutsDoc.copy(workouts = updated)
-        writeAtomic(workoutsFile, workoutsDoc)
+        val nextWorkoutsDoc = workoutsDoc.copy(workouts = updated)
+        writeAtomic(workoutsFile, nextWorkoutsDoc)
+        workoutsDoc = nextWorkoutsDoc
         GenericOkResponse(ok = true)
     }
 
@@ -198,15 +201,17 @@ class LocalTreadmillStore(
         val before = workoutsDoc.workouts.size
         val remaining = workoutsDoc.workouts.filterNot { it.id == id }
         if (remaining.size == before) return GenericOkResponse(ok = false, error = "Workout not found")
-        workoutsDoc = workoutsDoc.copy(workouts = remaining)
-        writeAtomic(workoutsFile, workoutsDoc)
+        val nextWorkoutsDoc = workoutsDoc.copy(workouts = remaining)
+        writeAtomic(workoutsFile, nextWorkoutsDoc)
+        workoutsDoc = nextWorkoutsDoc
 
         // Unlink any history entries referencing this workout
         val updatedHistory = historyDoc.history.map { h ->
             if (h.savedWorkoutId == id) h.copy(saved = false, savedWorkoutId = null) else h
         }
-        historyDoc = historyDoc.copy(history = updatedHistory)
-        writeAtomic(historyFile, historyDoc)
+        val nextHistoryDoc = historyDoc.copy(history = updatedHistory)
+        writeAtomic(historyFile, nextHistoryDoc)
+        historyDoc = nextHistoryDoc
         GenericOkResponse(ok = true)
     }
 
@@ -222,7 +227,7 @@ class LocalTreadmillStore(
         list.removeAt(idx)
         list.add(0, updatedItem)
         workoutsDoc = workoutsDoc.copy(workouts = list)
-        writeAtomic(workoutsFile, workoutsDoc)
+        persistBestEffort(workoutsFile, workoutsDoc)
         enrichWorkout(updatedItem)
     }
 
@@ -274,7 +279,7 @@ class LocalTreadmillStore(
         if (existingIdx >= 0) list.removeAt(existingIdx)
         list.add(0, entry)
         historyDoc = historyDoc.copy(history = list.take(MAX_HISTORY), activeHistoryId = entry.id, activeWalkedSec = 0.0)
-        writeAtomic(historyFile, historyDoc)
+        persistBestEffort(historyFile, historyDoc)
         enrichHistory(entry)
     }
 
@@ -284,14 +289,26 @@ class LocalTreadmillStore(
      */
     fun markHistoryActive(historyId: String, walkedSec: Double) = synchronized(lock) {
         historyDoc = historyDoc.copy(activeHistoryId = historyId, activeWalkedSec = walkedSec.coerceAtLeast(0.0))
-        writeAtomic(historyFile, historyDoc)
+        persistBestEffort(historyFile, historyDoc)
+    }
+
+    /**
+     * Memory follows the board; disk is best-effort. A failed write is logged and the in-memory doc
+     * kept, so the next successful write (each rewrites the whole doc) persists everything.
+     */
+    private inline fun <reified T> persistBestEffort(file: File, doc: T) {
+        try {
+            writeAtomic(file, doc)
+        } catch (e: Exception) {
+            runCatching { android.util.Log.w("LocalTreadmillStore", "Couldn't save ${file.name}; keeping it in memory", e) }
+        }
     }
 
     /** The board's program no longer comes from history (Quick Start replaced it). */
     fun clearHistoryActive() = synchronized(lock) {
         if (historyDoc.activeHistoryId == null) return@synchronized
         historyDoc = historyDoc.copy(activeHistoryId = null, activeWalkedSec = 0.0)
-        writeAtomic(historyFile, historyDoc)
+        persistBestEffort(historyFile, historyDoc)
     }
 
     /**
@@ -339,7 +356,7 @@ class LocalTreadmillStore(
         } else if (program != null && program.intervals.isNotEmpty()) {
             val fp = programFingerprint(program)
             val idx = nextHistory.indexOfFirst { h ->
-                h.program != null && programFingerprint(h.program) == fp
+                h.program != null && programFingerprint(h.program) == fp && h.program.name == program.name
             }
             val totalDur = program.intervals.sumOf { it.duration }
             val completed = runWithId.programCompleted || (totalDur > 0 && lastElapsedSec >= totalDur - 1.0)
@@ -378,7 +395,7 @@ class LocalTreadmillStore(
             }
         }
         historyDoc = historyDoc.copy(history = nextHistory.take(MAX_HISTORY), runs = nextRuns)
-        writeAtomic(historyFile, historyDoc)
+        persistBestEffort(historyFile, historyDoc)
     }
 
     /**
@@ -460,8 +477,9 @@ class LocalTreadmillStore(
             vestLbs = req.vestLbs?.toDouble() ?: active.vestLbs,
         )
         val nextList = profilesDoc.profiles.map { if (it.id == updated.id) updated else it }
-        profilesDoc = profilesDoc.copy(profiles = nextList)
-        writeAtomic(profilesFile, profilesDoc)
+        val nextProfilesDoc = profilesDoc.copy(profiles = nextList)
+        writeAtomic(profilesFile, nextProfilesDoc)
+        profilesDoc = nextProfilesDoc
         UserProfile(
             id = updated.id,
             weightLbs = updated.weightLbs.roundToInt(),
@@ -493,8 +511,9 @@ class LocalTreadmillStore(
             vestLbs = 0.0,
             hasAvatar = false,
         )
-        profilesDoc = profilesDoc.copy(profiles = profilesDoc.profiles + profile)
-        writeAtomic(profilesFile, profilesDoc)
+        val nextProfilesDoc = profilesDoc.copy(profiles = profilesDoc.profiles + profile)
+        writeAtomic(profilesFile, nextProfilesDoc)
+        profilesDoc = nextProfilesDoc
         profile
     }
 
@@ -502,14 +521,16 @@ class LocalTreadmillStore(
         if (profilesDoc.profiles.none { it.id == id }) {
             return GenericOkResponse(ok = false, error = "Profile not found")
         }
-        profilesDoc = profilesDoc.copy(activeProfileId = id, guestMode = false)
-        writeAtomic(profilesFile, profilesDoc)
+        val nextProfilesDoc = profilesDoc.copy(activeProfileId = id, guestMode = false)
+        writeAtomic(profilesFile, nextProfilesDoc)
+        profilesDoc = nextProfilesDoc
         GenericOkResponse(ok = true)
     }
 
     fun startGuest(): GenericOkResponse = synchronized(lock) {
-        profilesDoc = profilesDoc.copy(guestMode = true)
-        writeAtomic(profilesFile, profilesDoc)
+        val nextProfilesDoc = profilesDoc.copy(guestMode = true)
+        writeAtomic(profilesFile, nextProfilesDoc)
+        profilesDoc = nextProfilesDoc
         GenericOkResponse(ok = true)
     }
 
@@ -523,8 +544,9 @@ class LocalTreadmillStore(
             weightLbs = req.weightLbs?.toDouble() ?: cur.weightLbs,
             vestLbs = req.vestLbs?.toDouble() ?: cur.vestLbs,
         )
-        profilesDoc = profilesDoc.copy(profiles = profilesDoc.profiles.map { if (it.id == id) updated else it })
-        writeAtomic(profilesFile, profilesDoc)
+        val nextProfilesDoc = profilesDoc.copy(profiles = profilesDoc.profiles.map { if (it.id == id) updated else it })
+        writeAtomic(profilesFile, nextProfilesDoc)
+        profilesDoc = nextProfilesDoc
         updated
     }
 
@@ -538,8 +560,9 @@ class LocalTreadmillStore(
         }
         avatarFile(id).delete()
         val nextActive = if (profilesDoc.activeProfileId == id) remaining.first().id else profilesDoc.activeProfileId
-        profilesDoc = profilesDoc.copy(profiles = remaining, activeProfileId = nextActive)
-        writeAtomic(profilesFile, profilesDoc)
+        val nextProfilesDoc = profilesDoc.copy(profiles = remaining, activeProfileId = nextActive)
+        writeAtomic(profilesFile, nextProfilesDoc)
+        profilesDoc = nextProfilesDoc
         GenericOkResponse(ok = true)
     }
 
@@ -552,8 +575,9 @@ class LocalTreadmillStore(
                 weightLbs = req.weightLbs,
             ),
         )
-        profilesDoc = profilesDoc.copy(activeProfileId = created.id, guestMode = false)
-        writeAtomic(profilesFile, profilesDoc)
+        val nextProfilesDoc = profilesDoc.copy(activeProfileId = created.id, guestMode = false)
+        writeAtomic(profilesFile, nextProfilesDoc)
+        profilesDoc = nextProfilesDoc
         created
     }
 
@@ -568,10 +592,11 @@ class LocalTreadmillStore(
             tmp.copyTo(target, overwrite = true)
             tmp.delete()
         }
-        profilesDoc = profilesDoc.copy(
-            profiles = profilesDoc.profiles.map { if (it.id == id) cur.copy(hasAvatar = true) else it },
+        val nextProfilesDoc = profilesDoc.copy(
+            profiles = profilesDoc.profiles.map { if (it.id == id) cur.copy(hasAvatar = true, avatarVersion = System.currentTimeMillis()) else it },
         )
-        writeAtomic(profilesFile, profilesDoc)
+        writeAtomic(profilesFile, nextProfilesDoc)
+        profilesDoc = nextProfilesDoc
         GenericOkResponse(ok = true)
     }
 
@@ -579,10 +604,11 @@ class LocalTreadmillStore(
         val cur = profilesDoc.profiles.firstOrNull { it.id == id }
             ?: return GenericOkResponse(ok = false, error = "Profile not found")
         avatarFile(id).delete()
-        profilesDoc = profilesDoc.copy(
-            profiles = profilesDoc.profiles.map { if (it.id == id) cur.copy(hasAvatar = false) else it },
+        val nextProfilesDoc = profilesDoc.copy(
+            profiles = profilesDoc.profiles.map { if (it.id == id) cur.copy(hasAvatar = false, avatarVersion = System.currentTimeMillis()) else it },
         )
-        writeAtomic(profilesFile, profilesDoc)
+        writeAtomic(profilesFile, nextProfilesDoc)
+        profilesDoc = nextProfilesDoc
         GenericOkResponse(ok = true)
     }
 
@@ -652,15 +678,17 @@ class LocalTreadmillStore(
         }
 
         if (wCount > 0) {
-            workoutsDoc = WorkoutsDoc(workouts = workoutsList)
-            writeAtomic(workoutsFile, workoutsDoc)
+            val nextWorkoutsDoc = WorkoutsDoc(workouts = workoutsList)
+            writeAtomic(workoutsFile, nextWorkoutsDoc)
+            workoutsDoc = nextWorkoutsDoc
         }
         if (hCount > 0 || rCount > 0) {
-            historyDoc = historyDoc.copy(
+            val nextHistoryDoc = historyDoc.copy(
                 history = historyList.take(MAX_HISTORY),
                 runs = runsList.take(MAX_RUNS),
             )
-            writeAtomic(historyFile, historyDoc)
+            writeAtomic(historyFile, nextHistoryDoc)
+            historyDoc = nextHistoryDoc
         }
         ImportResult(workoutsImported = wCount, historyImported = hCount, runsImported = rCount)
     }

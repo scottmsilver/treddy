@@ -1,0 +1,203 @@
+{
+  "probed_at_utc": "2026-12-01T16:43:32Z",
+  "qty": 5,
+  "quotes": {
+    "qfn_s3_ssr_flush_W21.5_L66.0": {
+      "id": "qfn_s3_ssr_flush_W21.5_L66.0",
+      "variant": "qfn_s3_ssr_flush",
+      "pcba_type_requested": "Economic",
+      "side": "Top Side",
+      "qty": 5,
+      "warnings": [],
+      "cart_badge_start": "0",
+      "bare_board_charges": {
+        "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.00\nDeburring/Edge rounding\n$0.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.10\nWeb Price\nFrom $11.10 \nDesktop Price\nSAVE TO CART\nShipping Estimate\nWeight \n0.15kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$8.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.00",
+          "Deburring/Edge rounding": "$0.10",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$13.10"
+        }
+      },
+      "pcba_type_selected": "Economic",
+      "assembly_side_selected": "Top Side",
+      "assembly_page_charges": {
+        "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.00\nDeburring/Edge rounding\n$0.10\nEconomic PCBA Price\nComponents\n-\nExtended components fee \n-\nSMT Assembly \n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.10\nWeb Price\nFrom $11.10 \nDesktop Price\nNEXT\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.15kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$8.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$5.00",
+          "Deburring/Edge rounding": "$0.10",
+          "3-4 days": "$0.00",
+          "3 days PCBA Only": "$0.00",
+          "2-3 days": "$66.20",
+          "Additional charges may apply for special cases": "$13.10",
+          "Shipping Estimate": "$25.51"
+        }
+      },
+      "order_url": "https://cart.jlcpcb.com/smt-order/",
+      "selected_by_lcsc": [],
+      "parts_detected": 43,
+      "parts_confirmed": 43,
+      "charges": {
+        "PCB Price": 13.0,
+        "Via Covering": 0.0,
+        "Special Offer": 8.0,
+        "Surface Finish": 5.0,
+        "Economic PCBA Price": 119.25,
+        "Setup Fee": 8.24,
+        "Stencil": 1.55,
+        "Panel": 0.0,
+        "Large Size": 0.0,
+        "Components(43 items)": 56.61,
+        "Extended components fee": 49.44,
+        "SMT Assembly": 2.5,
+        "Nitrogen reflow soldering": 0.91,
+        "3 days": 0.0,
+        "3 - 4 days": 0.0,
+        "Total Price": 132.25
+      },
+      "price_drawer": {
+        "text": "Charge Details\nPCB Price\n$13.00 \nVia Covering:\n$0.00\nSpecial Offer:\n$8.00\nSurface Finish:\n$5.00\nEconomic PCBA Price\n$119.25 \nSetup Fee:\n$8.24\nStencil:\n$1.55\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(43 items):\n$56.61\nExtended components fee: \n$49.44\nSMT Assembly \n$2.50\nNitrogen reflow soldering:\n$0.91\nBuild Time: \nPCB:\n3 days\n$0.00\nAssembly:\n 3 - 4 days\n$0.00\nTotal Price:\n$132.25\nWeight \n438.90g\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\n",
+        "pairs": {
+          "PCB Price": "$13.00",
+          "Via Covering:": "$0.00",
+          "Special Offer:": "$8.00",
+          "Surface Finish:": "$5.00",
+          "Economic PCBA Price": "$119.25",
+          "Setup Fee:": "$8.24",
+          "Stencil:": "$1.55",
+          "Panel:": "$0.00",
+          "Large Size:": "$0.00",
+          "Components(43 items):": "$56.61",
+          "Extended components fee:": "$49.44",
+          "SMT Assembly": "$2.50",
+          "Nitrogen reflow soldering:": "$0.91",
+          "3 days": "$0.00",
+          "3 - 4 days": "$0.00",
+          "Total Price:": "$132.25"
+        }
+      },
+      "cart_badge_end": "0",
+      "model_estimate_qty5_usd": 135.69,
+      "model_bare_pcb_usd": 13.1,
+      "model_pcba_total_usd": 122.59,
+      "live_total_usd": 132.25,
+      "delta_live_minus_model_usd": -3.44,
+      "panelization_note": "Single PCB (no panel surcharge)"
+    },
+    "qfn_s3_ssr_6l_W16.2_L42.0": {
+      "id": "qfn_s3_ssr_6l_W16.2_L42.0",
+      "variant": "qfn_s3_ssr_6l",
+      "pcba_type_requested": "Standard",
+      "side": "Both Sides",
+      "qty": 5,
+      "warnings": [],
+      "cart_badge_start": "0",
+      "bare_board_charges": {
+        "text": "Charge Details\nSpecial Offer\n$32.00\nVia Covering\n$0.00\nSurface Finish\n$16.70\nMaterial Type\n$3.33\nDeburring/Edge rounding\n$0.10\nENIG Area Surcharge \n$0.05\nMin via hole size/diameter\n$16.63\n4-Wire Kelvin Test\n$16.59\nPCB Build Time \n 7-8 days\n$0.00\n 3-4 days\n$132.40\n 2-3 days\n$198.50\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$85.40\nWeb Price\nFrom $83.40 \nDesktop Price\nSAVE TO CART\nShipping Estimate\nWeight \n0.14kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$32.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$16.70",
+          "Material Type": "$3.33",
+          "Deburring/Edge rounding": "$0.10",
+          "ENIG Area Surcharge": "$0.05",
+          "Min via hole size/diameter": "$16.63",
+          "4-Wire Kelvin Test": "$16.59",
+          "7-8 days": "$0.00",
+          "3-4 days": "$132.40",
+          "2-3 days": "$198.50",
+          "Additional charges may apply for special cases": "$85.40"
+        }
+      },
+      "pcba_type_selected": "Standard",
+      "assembly_side_selected": "Both Sides",
+      "assembly_page_charges": {
+        "text": "Charge Details\nSpecial Offer\n$32.00\nVia Covering\n$0.00\nSurface Finish\n$17.20\nMaterial Type\n$3.43\nENIG Area Surcharge \n$0.36\nMin via hole size/diameter\n$17.15\n4-Wire Kelvin Test\n$16.87\nStandard PCBA Price\nComponents\n-\nFeeders Loading fee \n-\nSMT Assembly\n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 7-8 days\n$0.00\n 3-4 days\n$132.40\n 2-3 days\n$198.50\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$87.01\nWeb Price\nFrom $85.01 \nDesktop Price\nNEXT\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.19kg\nCoupons \nSave $30.00Save $20.00 \n",
+        "pairs": {
+          "Special Offer": "$32.00",
+          "Via Covering": "$0.00",
+          "Surface Finish": "$17.20",
+          "Material Type": "$3.43",
+          "ENIG Area Surcharge": "$0.36",
+          "Min via hole size/diameter": "$17.15",
+          "4-Wire Kelvin Test": "$16.87",
+          "7-8 days": "$0.00",
+          "3-4 days": "$132.40",
+          "2-3 days": "$198.50",
+          "Additional charges may apply for special cases": "$87.01",
+          "Shipping Estimate": "$25.51"
+        }
+      },
+      "order_url": "https://cart.jlcpcb.com/smt-order/",
+      "selected_by_lcsc": [],
+      "parts_detected": 43,
+      "parts_confirmed": 43,
+      "charges": {
+        "PCB Price": 87.01,
+        "Via Covering": 0.0,
+        "Special Offer": 32.0,
+        "Surface Finish": 17.2,
+        "Material Type": 3.43,
+        "ENIG Area Surcharge": 0.36,
+        "4-Wire Kelvin Test": 16.87,
+        "Min via hole size/diameter": 17.15,
+        "Standard PCBA Price": 198.66,
+        "Setup Fee": 51.5,
+        "Stencil": 16.54,
+        "Panel": 0.0,
+        "Large Size": 0.0,
+        "Components(43 items)": 59.83,
+        "Feeders Loading fee": 66.65,
+        "SMT Assembly": 3.64,
+        "Packaging fee": 0.5,
+        "7-8 days": 0.0,
+        "3 - 4 days": 0.0,
+        "2 - 3 days": 49.63,
+        "Total Price": 285.67
+      },
+      "price_drawer": {
+        "text": "Charge Details\nPCB Price\n$87.01 \nVia Covering:\n$0.00\nSpecial Offer:\n$32.00\nSurface Finish:\n$17.20\nMaterial Type:\n$3.43\nENIG Area Surcharge  :\n$0.36\n4-Wire Kelvin Test:\n$16.87\nMin via hole size/diameter:\n$17.15\nStandard PCBA Price\n$198.66 \nSetup Fee:\n$51.50\nStencil:\n$16.54\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(43 items):\n$59.83\nFeeders Loading fee: \n$66.65\nSMT Assembly \n$3.64\nPackaging fee:\n$0.50\nBuild Time: \nPCB:\n7-8 days\n$0.00\nAssembly:\n 3 - 4 days\n$0.00\n 2 - 3 days\n$49.63\nTotal Price:\n$285.67\nWeight \n615.30g\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\n",
+        "pairs": {
+          "PCB Price": "$87.01",
+          "Via Covering:": "$0.00",
+          "Special Offer:": "$32.00",
+          "Surface Finish:": "$17.20",
+          "Material Type:": "$3.43",
+          "ENIG Area Surcharge  :": "$0.36",
+          "4-Wire Kelvin Test:": "$16.87",
+          "Min via hole size/diameter:": "$17.15",
+          "Standard PCBA Price": "$198.66",
+          "Setup Fee:": "$51.50",
+          "Stencil:": "$16.54",
+          "Panel:": "$0.00",
+          "Large Size:": "$0.00",
+          "Components(43 items):": "$59.83",
+          "Feeders Loading fee:": "$66.65",
+          "SMT Assembly": "$3.64",
+          "Packaging fee:": "$0.50",
+          "7-8 days": "$0.00",
+          "3 - 4 days": "$0.00",
+          "2 - 3 days": "$49.63",
+          "Total Price:": "$285.67"
+        }
+      },
+      "cart_badge_end": "0",
+      "model_estimate_qty5_usd": 313.5,
+      "model_bare_pcb_usd": 106.54,
+      "model_pcba_total_usd": 206.96,
+      "live_total_usd": 285.67,
+      "delta_live_minus_model_usd": -27.83,
+      "panelization_note": "REQUIRED: Standard PCBA expands 16.2mm->70.2mm with 5mm rails, colliding with 1.4mm flush overhangs; must order 2x3 customer panel (min 2 panels=12 assembled, 30 bare)"
+    }
+  },
+  "safety": {
+    "cart_always_zero": true,
+    "blocked_requests_total": 0
+  }
+}

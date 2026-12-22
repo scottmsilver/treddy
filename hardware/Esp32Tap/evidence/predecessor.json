@@ -5,23 +5,23 @@
   "owner_authorization_revision": "e4f8ae6294d58cedf0572d123c3a8c88f64cc8f8",
   "artifacts": [
     {
-      "path": "docs/superpowers/specs/2026-07-24-esp32tap-rev-c-turnkey-compact-design.md",
+      "path": "hardware/Esp32Tap/evidence/predecessor/2026-07-24-esp32tap-rev-c-turnkey-compact-design.md",
       "sha256": "096624694b66003fdd37de42f01f48b6ca4f9fbf476ceb4366560cb405a2250e"
     },
     {
-      "path": "hardware/PiZeroHat/README.md",
+      "path": "hardware/Esp32Tap/evidence/predecessor/PiZeroHat-README.md",
       "sha256": "2a27c38153ea1c30c4d428423cefc3eb0261f6927ced2253702c05341e4ec87f"
     },
     {
-      "path": "hardware/PiZeroHat/kicad/PiZeroHat.kicad_pcb",
+      "path": "hardware/Esp32Tap/evidence/predecessor/PiZeroHat.kicad_pcb",
       "sha256": "121264ead80bcea009798fed1b17e449ab4cd8a89abd14e9b5937779a7282709"
     },
     {
-      "path": "hardware/PiZeroHat/kicad/PiZeroHat.kicad_sch",
+      "path": "hardware/Esp32Tap/evidence/predecessor/PiZeroHat.kicad_sch",
       "sha256": "5f9215e9a8becf99ab6e9cd0827a73de582fe68fcb7c7bbf8e625728149ec7a9"
     },
     {
-      "path": "hardware/PiZeroHat/kicad/WIRING.md",
+      "path": "hardware/Esp32Tap/evidence/predecessor/PiZeroHat-WIRING.md",
       "sha256": "7330fa8acadb0b213628712519662774bba5740f9152b6b73c076713b352b937"
     }
   ],

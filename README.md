@@ -2,119 +2,59 @@
 
 > A 2005 treadmill that listens when you talk to it.
 
-A Raspberry Pi sits between the console and motor controller of a Precor 9.31 treadmill, intercepting the serial bus. It runs an AI coach (Gemini), voice control, a tablet UI, and a Bluetooth daemon that makes Zwift think it's a modern smart treadmill.
+A small ESP32-S3 board sits between the console and motor controller of a Precor 9.31 treadmill. An Android tablet on the console drives it over Bluetooth, with an AI coach (Gemini), voice control and workouts drawn as mountain trails. Zwift and fitness watches see it as a modern smart treadmill.
 
 <img src="docs/screenshots/ridgeline-hud.jpg" width="820" alt="The Ridgeline HUD: the workout's route switchbacks up a real mountain photo, with floating glass instruments">
 
-*The Ridgeline HUD — your workout drawn as a trail up a real mountain. The route's switchbacks tighten with the grade, the strip on the right shows what's coming and when, and every panel is adaptive glass floating on the photo.*
+*The Ridgeline HUD: your workout drawn as a trail up a real mountain. The switchbacks tighten with the grade, and the strip on the right shows what's coming and when.*
 
----
-
-## Voice + AI Coach
+## What it does
 
 <img src="docs/screenshots/ridgeline-trail-detail.jpg" width="700" alt="Detail: the interval route climbing the ridgeline, with grade/speed chips at each transition">
 
-- "Set speed to 5" or "give me a 20-minute hill workout" — Gemini controls the belt directly
-- Voice works mid-run via Gemini Live (real-time, no wake word)
-- Says "this is the hardest interval" or "you're faster than last time" because it can query your run history
-
-## Apps
+- **Voice and AI coach.** Say "Hey Treddy", then "set speed to 5" or "give me a 20-minute hill workout".
+- **Workouts, run history and profiles**, stored on the tablet.
+- **Bluetooth fitness apps** can read and set speed and incline (FTMS).
+- **Heart rate** from a Bluetooth strap.
 
 <img src="docs/screenshots/android-lobby.png" width="700" alt="Lobby screen on Android tablet">
 
-- **Android** (Kotlin + Compose): runs on a tablet mounted on the treadmill console
-- Workout library, run history, live elevation profile, calorie tracking
+> **Status:** a personal project under test. The board design is on HOLD for new builds; see its [README](hardware/Esp32Tap/README.md).
 
-## Bluetooth
-
-- Rust daemon makes the treadmill show up in Zwift, Peloton, QZ Fitness, and Apple Watch as a standard FTMS device
-- Fitness apps can read speed/incline and write speed/incline commands back
-
-## Heart Rate
-
-- Connects to any Bluetooth heart rate strap
-- HR shows in the UI and feeds into calorie calculations
-
----
-
-## Architecture
+## How it fits together
 
 ```
- Android (Kotlin + Compose)         iOS app, tools
- on-tablet store, Gemini direct          │
-        │                                │ REST / WebSocket
-        │ BLE: direct to the board       ▼
-        │ or via the Pi bridge   ┌─────────────────────────────┐
-        │                        │  server.py (FastAPI)        │
-        │                        │  Sessions, programs, AI chat│
-        │                        └──────────────┬──────────────┘
-        ▼                                       ▼
-┌───────────────────────────────────────────────────────┐
-│  treadmill_io    │  ftms-daemon │  hrm-daemon         │
-│  C++20, GPIO     │  Rust, BLE   │  Rust, BLE          │
-│  serial, safety  │  FTMS        │  heart rate         │
-└──────────────────┴──────────────┴─────────────────────┘
-                         │
-                    Precor 9.31
-                  RS-485 serial bus
+Console ──> Esp32Tap board ──> Motor controller
+                 │ Bluetooth
+                 ├── Android tablet (direct, or over Wi-Fi to a Raspberry Pi BLE bridge)
+                 └── Zwift, watches
 ```
 
-- **C++ binary** — reads/writes the serial bus, enforces safety (3-hour timeout, physical buttons always override software)
-- **Python server** — FastAPI. Gemini AI, workouts, sessions, run history for the iOS app and tools
-- **FTMS daemon** — Rust. Bluetooth for fitness apps
-- **HRM daemon** — Rust. Connects to heart rate straps
-- **Android** — reaches the treadmill over BLE only (direct, the Pi bridge, or Auto) and does not call `server.py`. It keeps profiles, runs and workouts on the tablet and talks to Gemini directly.
+A relay passes the console straight through until the board takes over. Belt safety runs on the board, so it doesn't depend on the tablet. The treadmill's own safety key always stays in charge.
 
-Details: [CLAUDE.md](CLAUDE.md)
+## What's in the repo
 
----
+| Path | What |
+|---|---|
+| [`hardware/Esp32Tap/`](hardware/Esp32Tap/README.md) | The current board (Rev E) |
+| [`hardware/Esp32Tap/firmware/esp32_rs/`](hardware/Esp32Tap/firmware/esp32_rs/README.md) | Its firmware (Rust, Bluetooth-only) |
+| [`kotlin/`](kotlin/) | The Android app |
+| [`tools/`](tools/) | Training and evaluation for the on-device voice models |
+| [`hardware/TreddyI/`](hardware/TreddyI/README.md), `TreddyH`, `CouplerTap*`, [`pareto`](hardware/pareto/PARETO.md) | In progress: a much smaller next board |
+| [`ARCHIVE.md`](ARCHIVE.md) | Where the older Raspberry Pi version, iOS app and hat went |
 
-## The Hardware Story
+The serial protocol turned out to be plain text with its polarity flipped. [How it was decoded](hardware/Esp32Tap/firmware/captures/RS485_DISCOVERY.md).
 
-> The serial protocol turned out to be plain ASCII text. We just had the polarity wrong and spent days decoding "binary" that was actually `[key:value]` pairs with every bit flipped.
-
-[Full reverse engineering writeup →](HARDWARE.md)
-
-**Custom hardware:** the breadboard tap was productized into a custom Pi
-Zero 2 W hat — dual RJ45 (`From Console` / `To Motor`), a Pololu D24V10F5
-buck so the treadmill's `+8V` rail powers the Pi, full 2×20 header. KiCad
-sources, gerbers, and wiring guides are in
-[`hardware/PiZeroHat/`](hardware/PiZeroHat/README.md) (adapted from the
-[vasya-zh/PiZeroHat](https://github.com/vasya-zh/PiZeroHat) pogo-pin base).
-
----
-
-## Quick Start
-
-You need: a Raspberry Pi (any aarch64 model — Zero 2 W or 4), the treadmill
-serial tap (the custom hat in [`hardware/PiZeroHat/`](hardware/PiZeroHat/README.md),
-or a breadboard tap wired per [HARDWARE.md](HARDWARE.md)), Docker on your dev
-machine (for the cross toolchain), and a Gemini API key.
-
-**1. Build the OS image for your Pi.** The Pi runs a stock Debian-based Pi
-OS; you flash a reproducible image built for your hardware. See
-[`provisioning/`](provisioning/dietpi/README.md) for the image builder
-(DietPi is the reference implementation — adapt the regulatory/board
-settings for yours). Flash it, boot, confirm SSH.
-
-**2. Deploy the software.** Compiled code is **cross-built off-Pi** in one
-Docker toolchain — nothing is compiled on the Pi. The OS runtime
-prerequisites (`python3`, `libpigpio1`) are **installed automatically** by
-the deploy; you do not apt-install anything by hand.
+## Build
 
 ```bash
-make deploy        # cross-build → rsync → restart all 4 services
-make deploy-key    # one-time per device: push your ./.gemini_key (a secret;
-                   #   never rsync'd by a normal deploy)
-make image         # OR: bake a flashable .img with everything pre-installed
+make test        # firmware host tests
+make board-test  # board design tests
+make app-test    # Android unit tests
+make firmware    # hardware firmware image (Docker)
 ```
 
-**Local dev (no Pi needed):**
-```bash
-TREADMILL_MOCK=1 ./scripts/dev.sh    # server.py in mock mode
-```
-
-API reference, deploy details, tests: [CLAUDE.md](CLAUDE.md)
+Read the board's [status and safety holds](hardware/Esp32Tap/README.md) before building or connecting one. More for contributors: [CLAUDE.md](CLAUDE.md)
 
 ## License
 

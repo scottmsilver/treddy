@@ -161,30 +161,30 @@ RELEASE_ALIASES = {
     "physical_promotion": "physical_promotion",
 }
 PREDECESSOR_PATHS = {
-    "hardware/PiZeroHat/README.md",
-    "hardware/PiZeroHat/kicad/WIRING.md",
-    "hardware/PiZeroHat/kicad/PiZeroHat.kicad_sch",
-    "hardware/PiZeroHat/kicad/PiZeroHat.kicad_pcb",
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat-README.md",
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat-WIRING.md",
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat.kicad_sch",
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat.kicad_pcb",
     (
-        "docs/superpowers/specs/"
+        "hardware/Esp32Tap/evidence/predecessor/"
         "2026-07-24-esp32tap-rev-c-turnkey-compact-design.md"
     ),
 }
 PREDECESSOR_SHA256 = {
-    "hardware/PiZeroHat/README.md": (
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat-README.md": (
         "2a27c38153ea1c30c4d428423cefc3eb0261f6927ced2253702c05341e4ec87f"
     ),
-    "hardware/PiZeroHat/kicad/WIRING.md": (
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat-WIRING.md": (
         "7330fa8acadb0b213628712519662774bba5740f9152b6b73c076713b352b937"
     ),
-    "hardware/PiZeroHat/kicad/PiZeroHat.kicad_sch": (
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat.kicad_sch": (
         "5f9215e9a8becf99ab6e9cd0827a73de582fe68fcb7c7bbf8e625728149ec7a9"
     ),
-    "hardware/PiZeroHat/kicad/PiZeroHat.kicad_pcb": (
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat.kicad_pcb": (
         "121264ead80bcea009798fed1b17e449ab4cd8a89abd14e9b5937779a7282709"
     ),
     (
-        "docs/superpowers/specs/"
+        "hardware/Esp32Tap/evidence/predecessor/"
         "2026-07-24-esp32tap-rev-c-turnkey-compact-design.md"
     ): "096624694b66003fdd37de42f01f48b6ca4f9fbf476ceb4366560cb405a2250e",
 }

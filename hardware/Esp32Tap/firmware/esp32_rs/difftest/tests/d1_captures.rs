@@ -1,7 +1,7 @@
 //! D1 — the two KV parsers over REAL captured wire data.
 //!
 //! Fixtures in `difftest/fixtures/` are decoded byte streams from
-//! `cpp/captures/try*.csv` — genuine pin-6 (console) and pin-3 (motor) traffic
+//! `firmware/captures/try*.csv` — genuine pin-6 (console) and pin-3 (motor) traffic
 //! from a real Precor 9.31, dumped via the committed harness helper
 //! `capture_streams.py` (regenerate with `tools/dump_capture_fixtures.py`).
 //!

@@ -39,7 +39,7 @@ production, and S6 asserts the production binary contains none of
   UART0 RX.
 * Chardev bytes are **LOGICAL**: `uart_set_line_inverse` is a no-op on
   this path in both directions; 0xFF passes clean. Inject/expect the KV
-  text exactly as decoded in `cpp/captures/`.
+  text exactly as decoded in `firmware/captures/`.
 * **No baud pacing**: bytes arrive in immediate chunks; the harness paces
   bursts in wall time itself (console pacer at 150 ms, replay gaps
   floored at 30 ms).
@@ -131,7 +131,7 @@ generously; S3's wall-clock mean-gap check stays advisory (warn-only).
 
 ## Capture fixtures
 
-`capture_streams.py` converts `cpp/captures/try*.csv` (read-only import
+`capture_streams.py` converts `firmware/captures/try*.csv` (read-only import
 of the proven `decode_inverted.py` / `analyze_logic.py` decoders — ch5 =
 console pin 6, ch2 = motor pin 3, stop_ok bytes only, 3 ms burst
 grouping) into timed-burst JSONL cached under

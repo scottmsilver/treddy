@@ -17,14 +17,14 @@ Repeatable 12-command end-to-end latency & quality evaluation against live Googl
 
 ## Stage-by-Stage Breakdown & Measured Gains
 
-### 1. PCM Replay vs `realtimeInput.text` Live Probe (`python/tests/voice_audio/`)
+### 1. PCM Replay vs `realtimeInput.text` Live Probe (`tools/voice_audio/`)
 Measured directly over live `gemini-4-live` WebSockets:
 - `workout_hill.pcm`: PCM replay **`1,572.4 ms`** vs `realtimeInput.text` **`572.2 ms`** → **`-1,000.2 ms` saved**
 - `query_greeting.pcm`: PCM replay **`1,100.1 ms`** vs `realtimeInput.text` **`523.7 ms`** → **`-576.4 ms` saved**
 - Average PCM + server-VAD overhead eliminated: **`788.3 ms`**
 
 ### 2. Sherpa-ONNX `zipformer-en-20M` Transcription Quality Discovery & Fix
-Testing the cached `streaming-zipformer-en-20M-2023-02-17` int8 transducer on `python/tests/voice_audio/` uncovered a major cold-stream clipping bug in `SherpaOnnxStreamingStt.kt`:
+Testing the cached `streaming-zipformer-en-20M-2023-02-17` int8 transducer on `tools/voice_audio/` uncovered a major cold-stream clipping bug in `SherpaOnnxStreamingStt.kt`:
 - **Before (fresh `createStream()` per utterance):** Cold encoder `left_context_len=64` clipped the opening `0.5–1.3 s` of commands (`workout_hiit` → `'T SPRINT INTERVAL SESSION'`, `workout_5k` → `'VE K TRAINING RUN'`, `query_time_left` → `''`).
 - **After (persistent warm `OnlineStream` + `recognizer.reset(stream)`):** Every fixture decoded cleanly (`workout_hiit` → `'CREATE A FIFTEEN MINUTE HIT SPRINT INTERVAL SESSION'`, `workout_5k` → `'GIVE ME A FIVE K TRAINING RUN'`, `workout_beginner` → `'I WANT A BEGINNER THIRTY MINUTE WALK WITH SOME HILLS'`, `query_speed` → `'HOW FAST AM I GOING'`, `query_program` → `'WHAT INTERVAL AM I ON'`, `query_time_left` → `'HOW MUCH TIME IS LEFT'`).
 - **Safety fallback:** `System1UtteranceEngine.shouldUseFastTextEscalation()` still guards against empty, single-word, timeout/error, or clipped leading-fragment transcripts and automatically falls back to buffered PCM replay.
@@ -40,7 +40,7 @@ Testing the cached `streaming-zipformer-en-20M-2023-02-17` int8 transducer on `p
 ## Reproducing
 
 ```bash
-/home/ssilver/development/precor-9.3x/.venv/bin/python tools/voice_latency/bench_sys2.py --mode iter0
-/home/ssilver/development/precor-9.3x/.venv/bin/python tools/voice_latency/bench_sys2.py --mode iter1
-/home/ssilver/development/precor-9.3x/.venv/bin/python tools/voice_latency/bench_sys2.py --mode iter2
+.venv/bin/python tools/voice_latency/bench_sys2.py --mode iter0
+.venv/bin/python tools/voice_latency/bench_sys2.py --mode iter1
+.venv/bin/python tools/voice_latency/bench_sys2.py --mode iter2
 ```

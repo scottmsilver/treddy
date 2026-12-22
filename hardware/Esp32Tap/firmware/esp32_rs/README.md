@@ -1,7 +1,10 @@
 # Esp32Tap — Rust firmware
 
-Rust port of the Esp32Tap ESP32-S3 safety core plus an in-progress standalone
-application tier.
+Rust port of the Esp32Tap ESP32-S3 safety core plus the Bluetooth application
+tier. This is the firmware the board runs.
+
+Paths under `python/`, `rust/` and `cpp/`, and mentions of "the Pi", mean the
+archived Raspberry Pi version at the tag `legacy-2026-12-22`.
 
 One deliberate, owner-approved exception (bead `precor-9_3x-3yk`): the relay
 release settle window and `clear_fault` were added to the C++ core, the Rust
@@ -60,6 +63,8 @@ esp32_rs/
 ├── safety_core/    CRATE 1 — portable, no_std, ZERO dependencies, host-tested
 ├── esp32tap/       CRATE 2 — the ESP32-S3 binary (esp-idf-hal + esp-idf-sys)
 ├── difftest/       CRATE 3 — host-only differential harness vs the C++ core
+├── bringup_core/   host-tested logic for the devkit bring-up image
+├── devkit_bringup/ bring-up image for a bare ESP32-S3 devkit
 ├── program_core/   CRATE 5 — the interval executor (port of ProgramState) and
 │                             the stored-record codec, no_std, forbid(unsafe),
 │                             depends only on safety_core
@@ -69,6 +74,8 @@ esp32_rs/
 │                             their bluer transport is Linux-only and stayed
 │                             behind. NO RADIO CODE — see "BLE" below
 │
+├── experiments/board_bringup/     bench instrument firmware for a new board
+├── experiments/pulse_bench/       relay-pulse timing under radio load
 ├── experiments/wdt_qemu_control/  plain-C control proving the task-WDT panic
 │                                  path is unreachable under esp-QEMU
 └── tools/
@@ -90,10 +97,7 @@ current image: every consumer verifies the complete member set, source digest,
 toolchain identity, and symlink generation while holding the physical-worktree
 artifact lock.
 
-For clarity, the earlier migration note that “`build_qemu_test/` remains a
-tracked legacy bundle until the clean-build proof succeeds” is historical; the
-clean-build proof and untracking are complete, so that sentence no longer
-describes the checkout.
+
 
 **Independent crates, no virtual workspace.** A workspace containing both
 a `build-std` xtensa member and host members forces a default target on every
@@ -110,7 +114,7 @@ Split, each crate gets its own `.cargo/config.toml` and its own `Cargo.lock`.
 | IO5 | `K1_NO_FB` | input | K1 feedback pole, normally open |
 | IO6 | `TREAD_OK_MCU` | input only | via R32; never drive |
 | IO7 | `VBUS_PRESENT_N` | input | LOW = VBUS present |
-| IO8 | `RELAY_PULSE` | output | liveness toggle, 1 kHz square wave: a 500 us `esp_timer` callback, enabled only while the supervised serial engine renews its permission (`K_RELAY_PULSE = 8` in `pins.rs`, `esp32tap/src/hal/pulse.rs`, policy in `safety_core/src/liveness.rs`); implemented, unproven on hardware (see `../PLAN.md`). `tests/test_firmware_pins.py` checks `pins.rs` against `design.py`; `tools/check_pins.py` only reads the legacy C++ `pins.hpp` |
+| IO8 | `RELAY_PULSE` | output | liveness toggle, 1 kHz square wave: a 500 us `esp_timer` callback, enabled only while the supervised serial engine renews its permission (`K_RELAY_PULSE = 8` in `pins.rs`, `esp32tap/src/hal/pulse.rs`, policy in `safety_core/src/liveness.rs`); works on Board 1 (see `../PLAN.md`). `tests/test_firmware_pins.py` checks `pins.rs` against `design.py`; `tools/check_pins.py` only reads the legacy C++ `pins.hpp` |
 | IO15 | `TX_ENABLE` | output | |
 | IO16 | `PIN3_RX` | input | |
 | IO17 | `ESP_TX` | output | |
@@ -294,13 +298,13 @@ was skipped counts as a failure.
 
 ```bash
 tools/fleet_gates.py --list                          # gates (sweep.sh's names) and groups
-tools/fleet_gates.py --gates host,test_ws.py,records # run here, now
+tools/fleet_gates.py --gates host,blecp,test_ble_ota.py # run here, now
 # On the fleet, for a COMMITTED ref (prints a merged summary and artifact paths):
-tools/fleet_gates_dispatch.py --ref HEAD --gates host,test_ws.py,test_records.py --kind cloud
+tools/fleet_gates_dispatch.py --ref HEAD --gates host,blecp,test_ble_ota.py --kind cloud
 tools/fleet_gates_dispatch.py --ref HEAD --gates sweep --lanes fleet,here   # 2 shards: cloud + this machine
 ```
 
-Selections accept gate names (`wspush`), scenario files (`test_ws.py`) and
+Selections accept gate names (`blecp`), scenario files (`test_ble_ota.py`) and
 groups: `host` (cargo crates, C++ host tests, the firmware part of
 `hardware/Esp32Tap/tests`), `qemu`, `sweep` (exactly `tools/sweep.sh`), `deep`,
 `all`. `--shard K/N` gives the same duration-balanced split on every worker.
@@ -349,8 +353,8 @@ zero-init-then-assign.
     required gate in `tools/build.sh`: it asserts the allowlist of
     unsafe-bearing files, the allowlist of `allow(unsafe_code)` sites, a
     `// SAFETY:` comment on every unsafe block, and the exact line budget
-    (76 production lines across `hal/` + `log.rs`; 346 more in code the
-    flashed image does not contain — `qemu_test/` behind `feature = "qemu-test"`). Its counting rule is stated in the
+    (77 production lines; 693 more in code
+    the default image does not contain). Its counting rule is stated in the
     script, so the number is reproducible rather than asserted.
 * **`no_std` + never naming `alloc`** in `safety_core`, so a heap allocation in
   the serial read path or the emulate cycle is a compile error. The C++ relies
@@ -473,8 +477,9 @@ Not proven, and not claimed:
   random. What is gone is the AI coach that once consumed it on the device. It is
   not part of the 44-byte state frame; a requested program (ProgJson) rendering
   includes it only while it is pending (one tick).
-* **Real hardware.** Everything above is QEMU. The executor has never driven a
-  physical treadmill.
+* **Real hardware.** Everything above is QEMU. On Board 1 the executor has run
+  a program on the treadmill at 1.0 mph; a console takeover in the middle of a
+  program is not yet proven there (bd `precor-9_3x-d03`).
 
 ---
 
@@ -529,8 +534,9 @@ erases otadata, writes the token into otatok, then the table, then the
 bootloader (the board is bootable after each step), and requires nvs and
 storage to read back byte-identical. The token (32 random bytes) is kept in
 `~/.config/esp32tap/ota_token`, mode 0600, and is never printed or documented
-here. `token --port ...` (re)provisions only the token partition. **This tool
-has not been run against a real board.**
+here. `token --port ...` (re)provisions only the token partition. **There is no
+record here of this tool being run on a board**, though Board 1 does use this
+layout.
 
 **Updates.** Over BLE directly, or through the Pi bridge, again from the
 repository root:
@@ -757,14 +763,11 @@ IRAM carve-out, which on the S3 comes out of the same SRAM (from the link map:
 ~1.5 KB DRAM and ~18 KB IRAM attributable to `libbt.a`/`libbtdm_app.a`). It is
 paid before `app_main` whether or not the radio ever starts.
 
-**The runtime heap cost of a NimBLE host that actually initialises is
-UNMEASURED, and no number is quoted for it here.** It cannot be measured
-without a radio: the controller aborts before `nimble_port_init` returns. The
-firmware carries the instrument for it — `bring_up` samples the free heap
-either side of that call and logs `ble: heap cost N bytes (free X -> Y)` — so
-the figure comes off the first real board rather than out of a blog post.
-Whether the stack fits is therefore **an open question**, and it is the first
-thing to check on hardware. (TLS is gone, which only helps.)
+The runtime heap cost of a running NimBLE host was **49,252 B on Board 1**, and
+the stack fits. QEMU cannot measure it, because the controller aborts before
+`nimble_port_init` returns; `bring_up` samples the free heap either side of that
+call and logs `ble: heap cost N bytes (free X -> Y)`. That figure predates
+removing the network tier.
 
 #### What QEMU DOES prove: the device survives a dead radio
 
@@ -807,31 +810,23 @@ REAL defects were, until it, establishable only by reading:
   to 0.0% and answered SUCCESS, so a route-simulating app on a descent left the
   belt on the previous uphill grade for the whole downhill.
 
-Not proven by QEMU, and not claimed — **QEMU has no BLE radio**. The list
-below dates from the original 2026-07 write-up, when no board had run this
-tier; later bench work on Rev E board 1 (see the notes in `ble/mod.rs` and
-`program_core/src/cadence.rs`) has since exercised some of it on hardware, and
-this README does not record which items are now closed:
+#### On hardware
 
-* No advertising, connection, pairing, bonding, MTU negotiation, notification
-  or indication has ever run. Every line in `ble/ftms.rs` and `ble/central.rs`
-  past the identity guard — and the mbuf copy in `access_cb` above the tested
-  belt edge — is UNEXECUTED code.
-* The NimBLE host task's stack was **unsized** until 2026-07-29 (the Kconfig key
-  was absent, so the build took the IDF default of 4096 B) on the one task with
-  the deepest untrusted call chain. It is now 8192 with the arithmetic written
-  into `sdkconfig.defaults`, and `uxTaskGetStackHighWaterMark` is sampled after
-  every Control Point write — but the high-water mark has never been READ,
-  because nothing has ever written a Control Point over a radio.
-* NimBLE's runtime heap cost is unmeasured (see above), and unmeasured is the
-  state in which a device reboots on a real board.
-* No real client (Zwift, QZ, Kinomap, Apple Watch, Garmin, a chest strap) has
-  connected to this device.
-* The persisted strap (`ble/strap.rs`, NVS key `hrm_strap`) has only been
-  exercised under QEMU, where there is no radio to connect to it.
+QEMU has no BLE radio, so the radio path is proven only on Board 1. Measured
+there with the earlier Wi-Fi-era firmware (bd `precor-9_3x-l0h`):
 
-That work is tracked in **precor-9_3x-l0h**, which names each unproven item
-and is the place to look for what a physical board has since closed.
+* Advertising, connecting, all 7 FTMS characteristics and 1 Hz notifications,
+  and 50 of 50 connect/disconnect cycles.
+* Control Point writes that moved the real belt: 1.0 mph, 2.0% incline, Stop.
+  `Start` was refused while the console was driving.
+* NimBLE host stack low-water mark 4,164 B of 8,192 B.
+
+Not proven, or not recorded:
+
+* A real chest strap: pairing, live heart rate and reconnecting. The saved strap
+  (`ble/strap.rs`, NVS key `hrm_strap`) has only run under QEMU.
+* Repeating the measurements above on the Bluetooth-only image.
+* Owner sign-off on FTMS writes being unauthenticated.
 
 ---
 

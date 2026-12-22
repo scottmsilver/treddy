@@ -9,7 +9,7 @@ noise-floor expander at 16 kHz mono PCM16:
      scaled to RMS ~3800 matching real Galaxy Tab SM-X115 VOICE_COMMUNICATION logs):
      measures RMS reduction (dB), false `RMS >= 800` chunk rate, and `silero_vad.onnx`
      max speech probability.
-  2. All `python/tests/voice_audio/*.pcm` commands clean and mixed with running-belt
+  2. All `tools/voice_audio/*.pcm` commands clean and mixed with running-belt
      noise at +10 dB, +5 dB, and 0 dB SNR: measures `silero_vad.onnx` speech-onset
      recall and `sherpa_onnx` (`zipformer-en-20M`) non-blank rate & token recall
      against clean baseline transcripts.
@@ -34,7 +34,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from tools.wake_word.acoustics import SAMPLE_RATE, generate_treadmill_noise, rms_energy
 
 SILERO_VAD_PATH = REPO_ROOT / "kotlin/app/src/main/assets/vad/silero_vad.onnx"
-VOICE_AUDIO_DIR = REPO_ROOT / "python/tests/voice_audio"
+VOICE_AUDIO_DIR = REPO_ROOT / "tools/voice_audio"
 DEFAULT_STT_DIR = Path.home() / ".cache/precor-treadmill/stt/streaming-zipformer-en-20M-2023-02-17"
 
 MODES = ("off", "hpf_85", "hpf_110", "hpf_135_gate")

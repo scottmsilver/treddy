@@ -1,5 +1,7 @@
 # Drop Wi-Fi from the Android app: implementation plan
 
+> **Done** (landed 2026-12-22). Kept for the reasoning.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** the app reaches the treadmill only over BLE (direct, bridge or Auto). It has no HTTP or `/ws` client to the treadmill, no `wifi_legacy` mode, no mDNS and no server URL.

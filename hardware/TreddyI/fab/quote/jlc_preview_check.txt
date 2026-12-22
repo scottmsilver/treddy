@@ -1,0 +1,23 @@
+D1    top    OK        JLC minus in the direction of pad 1 (+1 deg)  *pending
+D3    top    OK        JLC minus in the direction of pad 1 (+2 deg)  *pending
+D8    top    OK        JLC dot in the direction of pad 1 (-7 deg)
+J1    top    OK        JLC dot in the direction of pad 1 (+19 deg)
+J2    top    OK        JLC dot in the direction of pad 1 (-5 deg)
+J3    top    UNCHECKED no JLC mark  *pending
+K1    top    OK        JLC dot in the direction of pad 1 (-8 deg)  *pending
+LED1  top    OK        JLC minus in the direction of pad 1 (+1 deg)  *pending
+LED2  top    OK        JLC minus in the direction of pad 1 (+8 deg)  *pending
+Q1    top    OK        JLC dot in the direction of pad 1 (-8 deg)  *pending
+Q2    top    OK        JLC dot in the direction of pad 1 (-8 deg)  *pending
+Q3    top    OK        JLC dot in the direction of pad 1 (-8 deg)  *pending
+U1    top    OK        JLC dot in the direction of pad 1 (-3 deg)  *pending
+U2    top    OK        JLC dot in the direction of pad 1 (+1 deg)  *pending
+U3    top    OK        JLC dot in the direction of pad 1 (-6 deg)  *pending
+U4    top    OK        JLC dot in the direction of pad 1 (-11 deg)  *pending
+U5    top    OK        JLC dot in the direction of pad 1 (-5 deg)  *pending
+U6    top    OK        JLC dot in the direction of pad 1 (-1 deg)
+U7    top    MISSING   no JLC mark found for a part JLC marks
+bottom SKIPPED   0 placed components in CPL.csv
+check by eye (JLC draws no readable mark): J3 LED1 LED2; measure J1, J2 and J3 against their pads
+*pending: D1 D3 J3 K1 LED1 LED2 Q1 Q2 Q3 U1 U2 U3 U4 U5
+FAIL: 1 checklist parts not OK

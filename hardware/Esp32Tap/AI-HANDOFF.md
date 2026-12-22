@@ -47,12 +47,13 @@ and physical evidence. A passing model is not an assembled-treadmill result.
   hold. `RELAY_GATE` (U6 output to U5 enable and Q1 base via R9) is unchanged.
   This closes two review findings: a single stuck U6 output could hold K1 on,
   and a hung MCU holding static pins could keep the board driving the motor
-  line. Calculated, NOT measured: gate about 2.55 V at 1 kHz (2.33 V at 500 Hz; the AO3400A on-resistance is specified at 2.5 V); one stray edge
+  line. Calculated: gate about 2.55 V at 1 kHz (2.33 V at 500 Hz; the AO3400A on-resistance is specified at 2.5 V); one stray edge
   moves the gate about 0.27 V (below the 0.65 V minimum threshold); release
   roughly 50-150 ms after toggling stops (R34 x C23 = 100 ms time constant; not a guaranteed deadline). The
   `sim/` models agree in order of magnitude and are also not measurements.
-  **Firmware: implemented, unproven on hardware (bd `precor-9_3x-4uv` stays
-  open until bench proof).** Policy is `safety_core/src/liveness.rs` (12 host
+  **Firmware: implemented and working on Board 1 (see the
+  [bench results](README.md#bench-results-board-1); bd `precor-9_3x-4uv`
+  stays open for the scope check).** Policy is `safety_core/src/liveness.rs` (12 host
   tests in `safety_core/tests/liveness.rs`); pin and timer are
   `esp32tap/src/hal/pulse.rs` (`K_RELAY_PULSE = 8` in `pins.rs`); wiring is in
   `tasks/serial_engine.rs` and `context.rs`. A 500 us `esp_timer` callback
@@ -65,9 +66,9 @@ and physical evidence. A passing model is not an assembled-treadmill result.
   `Guarded::apply_outputs` cancels them at once, so in Proxy a stuck
   `RELAY_GATE` still cannot energize K1. Entry gap qualification waits for 60
   uninterrupted emitted edges (30 ms); the 1 s transfer deadline and the
-  differential-tested controller are unchanged. NOT proven: nothing has run on
-  hardware; QEMU cannot see the charge pump (its relay model follows `RELAY_CMD`
-  alone); edge timing under flash/network/BLE load needs a scope; the
+  differential-tested controller are unchanged. Board 1 releases 88.5 ms after
+  steady pulsing stops. QEMU cannot see the charge pump (its relay model follows
+  `RELAY_CMD` alone); edge timing under flash and BLE load still needs a scope; the
   `esp_timer` task (priority 22, IDF-owned) is a new dependency outside the
   supervised-task matrix, failing in the direction "pulses stop". The liveness
   switch is not single-fault tolerant on its own: a C22 short, R34 open, C23
@@ -76,10 +77,10 @@ and physical evidence. A passing model is not an assembled-treadmill result.
   stop with `RELAY_GATE` high (BC817 reverse VBE limit is 5 V).
 - **Other Rev E changes (2026-11-11, owner-approved after a design review):**
   SW1/SW2 pad numbering corrected to rows (the old column numbering would
-  have shorted EN and IO0 to GND; not yet proven on hardware); D5-D7 are
+  have shorted EN and IO0 to GND; Board 1 boots and flashes); D5-D7 are
   Nexperia PESD5V0S1BA,115 (C19224) 5 V standoff because the serial line
-  voltage was never measured; R33 1 MΩ adds about 0.45 V of undervoltage
-  hysteresis (nominal UV about 6.31 V falling, 6.85 V rising, calculated); U3
+  voltage was never measured; R33 1 MΩ adds about 0.5 V of undervoltage
+  hysteresis (Board 1 measured 5.97 V falling, 6.5 V rising); U3
   pin 5 is unconnected (tied to the VBUS sense net it let the ESP32 D+ pull-up
   assert `VBUS_PRESENT_N` with no cable); J3 shell stakes have paste
   apertures and thermal spokes; fiducials FID1-FID3 added; stock footprints
@@ -88,8 +89,7 @@ and physical evidence. A passing model is not an assembled-treadmill result.
   closure, LED1 hole at (93.0, 13.0), 0.4 mm/side lid lip clearance, MJF
   nylon PA12; the owner supplies 2 nylon M3x10 countersunk, 2 steel M3x10
   countersunk, 3 steel M2.5x5 pan head (`enclosure/DIMENSIONS.md`).
-  `firmware/esp32_rs/partitions_esp32tap.csv` now exists and is not yet
-  verified against a real build.
+  `firmware/esp32_rs/partitions_esp32tap.csv` is in use on Board 1.
 
 `tools/design.py` is the electrical source of truth. Change generated hardware
 only through its generators; never hand-edit PCB nets, BOM/CPL rows, or

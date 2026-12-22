@@ -1,0 +1,49 @@
+{
+  "id": "rev_i_maxbasic_W21.5_L90.0",
+  "variant": "rev_i_maxbasic",
+  "title": "Rev I Max-Basic (4L 1-Side MINI-1U + Basic Swaps, Recessed)",
+  "layers": 4,
+  "sides": "F",
+  "pofv": false,
+  "width": 21.5,
+  "pack_min": 78.0,
+  "min_pass_length": 90.0,
+  "area_mm2": 1935.0,
+  "status": "PASS",
+  "drc_violations": 0,
+  "drc_unconnected": 0,
+  "thermal_raw_c": 2.37,
+  "thermal_gnd_c": 1.25,
+  "thermal_via_1a_c": 2.2,
+  "thermal_via_2a_c": 10.61,
+  "utilization": 0.719,
+  "stage_times_s": {},
+  "board_path": "/home/ssilver/development/precor-9.3x-coupler/hardware/pareto/results/rev_i_maxbasic_W21.5_L90.0/board.kicad_pcb",
+  "cliff": {
+    "board_l": 88.0,
+    "status": "FAIL_ROUTE",
+    "fail_reason": "unrouted: BST, Q1_B, TREAD_OK, TREAD_OK_MCU"
+  },
+  "cost": {
+    "pcba_tier": "Standard",
+    "extended_count": 15,
+    "qty_5": {
+      "total_usd": 188.94,
+      "per_board_usd": 37.79,
+      "bare_pcb_usd": 13.2,
+      "pcba_total_usd": 175.74,
+      "bom_parts_usd": 62.57,
+      "feeder_loading_fee_usd": 66.65
+    },
+    "qty_20": {
+      "total_usd": 368.39,
+      "per_board_usd": 18.42,
+      "bare_pcb_usd": 35.04,
+      "pcba_total_usd": 333.35,
+      "bom_parts_usd": 208.47,
+      "feeder_loading_fee_usd": 66.65
+    }
+  },
+  "evals": 0,
+  "elapsed_s": 70.17
+}

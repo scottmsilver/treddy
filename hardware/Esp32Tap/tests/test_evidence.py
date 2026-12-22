@@ -51,11 +51,11 @@ PHYSICAL_VALUES = {
     ),
 }
 PREDECESSOR_PATHS = {
-    "hardware/PiZeroHat/README.md",
-    "hardware/PiZeroHat/kicad/WIRING.md",
-    "hardware/PiZeroHat/kicad/PiZeroHat.kicad_sch",
-    "hardware/PiZeroHat/kicad/PiZeroHat.kicad_pcb",
-    ("docs/superpowers/specs/" "2026-07-24-esp32tap-rev-c-turnkey-compact-design.md"),
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat-README.md",
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat-WIRING.md",
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat.kicad_sch",
+    "hardware/Esp32Tap/evidence/predecessor/PiZeroHat.kicad_pcb",
+    ("hardware/Esp32Tap/evidence/predecessor/" "2026-07-24-esp32tap-rev-c-turnkey-compact-design.md"),
 }
 PREDECESSOR_ALLOWED_ACTIONS = {
     "connector_selection",

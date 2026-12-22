@@ -1,0 +1,64 @@
+Layer Stackup
+
+Layers: 6
+
+Thickness: 1.2
+
+Outer Copper Weight: 1
+
+Inner Copper Weight: 1
+
+No requirement
+JLC061211-7628
+JLC061211-2116
+JLC061211-1080B
+JLC061211-1080E
+JLC061211-1080A
+JLC061211-2116A
+JLC061211-2116B
+JLC061211-1080C
+JLC061211-7628A
+JLC061211-3313
+Layer
+Material Type
+Thickness
+Top Layer
+Copper
+0.035mm
+Prepreg
+7628*1
+0.203mm
+Inner Layer L2
+Core
+Inner Layer L3
+Copper
+Core
+Copper
+0.03mm
+0.1mm
+0.03mm
+0.10mm 1/1OZ without copper
+Prepreg
+7628*1
+0.203mm
+Prepreg
+7628*1
+0.203mm
+Inner Layer L4
+Core
+Inner Layer L5
+Copper
+Core
+Copper
+0.03mm
+0.1mm
+0.03mm
+0.10mm 1/1OZ without copper
+Prepreg
+7628*1
+0.203mm
+Bottom Layer
+Copper
+0.035mm
+Close
+Confirm

@@ -4,7 +4,7 @@ Status: design for owner review. Builds on the requirements doc
 (`2026-12-20-cloud-sync-requirements.md`). Where they disagree, the owner decisions recorded on
 2026-12-20 and repeated in section 3 take precedence.
 
-Code references point at the `feat/ble-only-app` worktree (`precor-9.3x-bleapp`). Kotlin paths
+Code references are to the BLE-only app, now on `main`. Kotlin paths
 are under `kotlin/app/src/main/java/com/precor/treadmill/`.
 
 ## 1. Intent
@@ -89,7 +89,7 @@ Owner answers, 2026-12-21:
 
 | Option | For | Against | Verdict |
 |---|---|---|---|
-| **Rust service** (axum + SQLite) | One static binary with a small memory footprint on a 5.5 GiB Celeron VM. The repo already has Rust daemons (`rust/ftms`, `rust/hrm`) and cross-build tooling. Strong typing on the trust boundary. The binary needs no outbound network. | More code than a BaaS. Templating and auth glue are written by hand. | **Chosen by the owner.** |
+| **Rust service** (axum + SQLite) | One static binary with a small memory footprint on a 5.5 GiB Celeron VM. The repo had Rust daemons (`rust/ftms`, `rust/hrm`, now archived) and cross-build tooling. Strong typing on the trust boundary. The binary needs no outbound network. | More code than a BaaS. Templating and auth glue are written by hand. | **Chosen by the owner.** |
 | Python service (FastAPI + SQLite) | Closest to the retired `python/server.py` and `python/db.py`, and fast to write. | Adds a Python runtime and its dependency/CVE surface to the cluster. The owner prefers Rust for new always-on services. | Rejected. Reuse `db.py`'s per-profile schema as prior art only. |
 | PocketBase (Go BaaS) | Accounts, an admin UI, SQLite and a REST/realtime API with no code. | Its auth model (password or OAuth2 providers) doesn't fit the broker-handoff JWT or QR device pairing, and per-field LWW plus tombstones would be custom hooks anyway. It would put a second admin surface on the public internet. | Rejected. |
 | Off-the-shelf sync engines (CouchDB/Couchbase Sync Gateway, PowerSync, ElectricSQL) | Proven replication. | Heavy runtimes, their own auth, and Postgres or Couchbase to operate. The part we would hand-write here is small: LWW over five record kinds plus append-only runs. | Rejected. |

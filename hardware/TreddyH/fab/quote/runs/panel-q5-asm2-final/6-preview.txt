@@ -1,0 +1,285 @@
+https://cart.jlcpcb.com/smt-order/?pcbFileNo=d367e61f63914c59b0457665138d8180
+
+24-hour PCB production. Fast Delivery to United States.
+ Coupons
+ Download APP
+USD 
+JLCPCB
+Services
+Capabilities
+Support 
+About Us 
+0
+Order Now
+My Account 
+Treddy-panel-gerbers 
+Automatically saved, last updated on 30 November, 16:41
+PCB
+Bill of Materials
+Component Placements
+Quote & Order
+°
+3D
+2D
+3D
+Simplify Model
+TopBottom
+Select all top parts
+Select all bottom parts
+Top Designator	JLCPCB Part #	Comment	Footprint
+C15_0,C15_1,C15_2,C15_3,C15_4,C15_5,C23_0,C23_1,C23_2,C23_3,C23_4,C23_5
+	
+C52923
+	
+1uF/25VX5R0402
+	
+C_0402_1005Metric
+
+
+C16_0,C16_1,C16_2,C16_3,C16_4,C16_5
+	
+C69335
+	
+4.7uF/25VX5R0603
+	
+C_0603_1608Metric
+
+
+C20_0,C20_1,C20_2,C20_3,C20_4,C20_5,C21_0,C21_1,C21_2,C21_3,C21_4,C21_5,C22_0,C22_1,C22_2,C22_3,C22_4,C22_5
+	
+C307331
+	
+100nF
+	
+C_0402_1005Metric
+
+
+D4_0,D4_1,D4_2,D4_3,D4_4,D4_5
+	
+C118264
+	
+SD05C-01FTG
+	
+D_SOD-323
+
+
+D5_0,D5_1,D5_2,D5_3,D5_4,D5_5,D6_0,D6_1,D6_2,D6_3,D6_4,D6_5,D7_0,D7_1,D7_2,D7_3,D7_4,D7_5
+	
+C97640
+	
+PESD5V0S1BB,115
+	
+D_SOD-523
+
+
+D8_0,D8_1,D8_2,D8_3,D8_4,D8_5
+	
+C78606
+	
+BAT54SW,115
+	
+SOT-323_SC-70
+
+
+J1_0,J1_1,J1_2,J1_3,J1_4,J1_5,J2_0,J2_1,J2_2,J2_3,J2_4,J2_5
+	
+C501473
+	
+MJ56881-B011-HLRN1-C
+	
+RJ45-SMD_MJ56881-B011
+
+
+K1_0,K1_1,K1_2,K1_3,K1_4,K1_5
+	
+C47190
+	
+G6K-2F-Y-TRDC5
+	
+Relay_DPDT_Omron_G6K-2F-Y
+
+
+LED1_0,LED1_1,LED1_2,LED1_3,LED1_4,LED1_5
+	
+C965793
+	
+XL-1005UGC
+	
+LED_0402_1005Metric
+
+
+LED2_0,LED2_1,LED2_2,LED2_3,LED2_4,LED2_5
+	
+C25503345
+	
+XL-1005SURC
+	
+LED_0402_1005Metric
+
+
+Q1_0,Q1_1,Q1_2,Q1_3,Q1_4,Q1_5
+	
+C75565
+	
+BC817-40W,115
+	
+SOT-323_SC-70
+
+
+Q3_0,Q3_1,Q3_2,Q3_3,Q3_4,Q3_5
+	
+C20917
+	
+AO3400A
+	
+SOT-23
+
+
+R10_0,R10_1,R10_2,R10_3,R10_4,R10_5,R21_0,R21_1,R21_2,R21_3,R21_4,R21_5,R23_0,R23_1,R23_2,R23_3,R23_4,R23_5,R24_0,R24_1,R24_2,R24_3,R24_4,R24_5,R25_0,R25_1,R25_2,R25_3,R25_4,R25_5,R26_0,R26_1,R26_2,R26_3,R26_4,R26_5,R27_0,R27_1,R27_2,R27_3,R27_4,R27_5,R28_0,R28_1,R28_2,R28_3,R28_4,R28_5
+	
+C25744
+	
+10k
+	
+R_0402_1005Metric
+
+
+R11_0,R11_1,R11_2,R11_3,R11_4,R11_5
+	
+C25104
+	
+330R
+	
+R_0402_1005Metric
+
+
+R12_0,R12_1,R12_2,R12_3,R12_4,R12_5
+	
+C11702
+	
+1k
+	
+R_0402_1005Metric
+
+
+R22_0,R22_1,R22_2,R22_3,R22_4,R22_5,R34_0,R34_1,R34_2,R34_3,R34_4,R34_5
+	
+C25741
+	
+100k
+	
+R_0402_1005Metric
+
+
+R32_0,R32_1,R32_2,R32_3,R32_4,R32_5
+	
+C25900
+	
+4.7k
+	
+R_0402_1005Metric
+
+
+R35_0,R35_1,R35_2,R35_3,R35_4,R35_5,R9_0,R9_1,R9_2,R9_3,R9_4,R9_5
+	
+C25126
+	
+560R
+	
+R_0402_1005Metric
+
+
+R6_0,R6_1,R6_2,R6_3,R6_4,R6_5
+	
+C25076
+	
+100R
+	
+R_0402_1005Metric
+
+
+U5_0,U5_1,U5_2,U5_3,U5_4,U5_5
+	
+C96028
+	
+TPS70950DBVR
+	
+SOT-23-5
+
+
+U6_0,U6_1,U6_2,U6_3,U6_4,U6_5
+	
+C456135
+	
+74LVC2G08DC,125
+	
+VSSOP-8_2.3x2mm_P0.5mm
+
+
+U7_0,U7_1,U7_2,U7_3,U7_4,U7_5
+	
+C88039
+	
+SN74LVC1G126DCKR
+	
+SOT-353_SC-70-5
+NEXT
+Online Chat >
+Chat with our live agent for fast reply.
+Mon-Fri: 24 hours, Sat: 9am-6pm, GMT+8
+Email Us >
+Contact us at supportjlcpcb.com
+Typically reply within hours.
+Help Center >
+Get instant answers.
+24/7 Available.
+PCB Service
+FR-4 PCBs
+Flexible PCBs
+Metal Core PCBs
+High-Frequency PCBs
+PCBA Service
+PCB Layout
+SMT Stencil
+Flex Heater
+Support
+Help Center
+Contact Us
+Community
+Shipping Guide
+Payment Methods
+How to Order
+How to Track
+After-Sales Service
+Blog
+Company
+About Us
+Quality Assurance
+How We Work
+Certifications
+Security
+Environment
+JLCAPI
+News
+Cooperation
+Electronics
+EasyEDA
+JLCPCB
+JLCDFM
+LCSC
+OSHWLAB
+Mechanical
+JLC3DP
+JLCCNC
+JLCMC
+Order on JLCONE Desktop, Save $1–$20 Every Time
+Windows
+MAC
+Android
+IOS
+CONNECT WITH US
+© 2026 JLCPCB.COM All Rights Reserved.
+Privacy Policy
+Terms & Conditions
+Cookies Policy
+Do Not Sell or Share My Personal Information

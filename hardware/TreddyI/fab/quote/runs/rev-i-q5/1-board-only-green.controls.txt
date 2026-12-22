@@ -1,0 +1,266 @@
+A |  | mr-24 |  |  | 20,7 159x35
+I |  | iconfont icon-more hover:text-primary text-[24px] |  |  | 203,13 25x24
+A |  | no-underline |  |  | 1143,20 24x17
+I |  | iconfont icon-shopping text-24 text-222222 |  |  | 1143,13 24x24
+I |  | iconfont icon-down text-12 |  |  | 1250,19 12x13
+I |  | iconfont icon-down text-12 ml-2 sm:hidden |  |  | 1368,19 12x13
+I |  | iconfont icon-gougou absolute bottom-[-4px] right-0 |  |  | 222,-363 16x23
+DIV |  | swiper-button-box swiper-button-box-right | Next slide |  | 1320,-433 60x100
+I |  | iconfont icon-down rotate-right leading-[24px] |  |  | 1340,-391 24x16
+A |  | no-underline jumpText | Re-Upload |  | 764,-281 91x17
+I |  | iconfont icon-shangchuan |  |  | 764,-281 16x16
+I |  | iconfont icon-look |  |  | 874,-281 16x16
+LABEL |  |  | Base Material |  | 40,26 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,30 16x23
+BUTTON |  | material-btn btn btnlg btn-s cur | FR-4 |  | 250,15 94x52
+BUTTON |  | btn btnlg btn-s material-btn mr10 | Flex |  | 354,15 94x52
+BUTTON |  | btn btnlg btn-s material-btn | Aluminum |  | 458,15 94x52
+BUTTON |  | btn btnlg btn-s material-btn | Copper Core |  | 562,15 94x52
+BUTTON |  | btn btnlg btn-s material-btn | Rogers |  | 666,15 94x52
+BUTTON |  | btn btnlg btn-s material-btn | PTFE Teflon |  | 770,15 94x52
+BUTTON |  | btn btnlg btn-s material-btn | HDI |  | 874,15 94x52
+LABEL |  | pcb-layers-label | Layers |  | 40,89 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,93 16x23
+BUTTON |  | btn btnlg w46 min-w-[46px] | 1 |  | 250,89 46x30
+BUTTON |  | btn btnlg w46 min-w-[46px] | 2 |  | 306,89 46x30
+BUTTON |  | btn btnlg w46 min-w-[46px] cur | 4 |  | 362,89 46x30
+BUTTON |  | btn btnlg w46 min-w-[46px] border-none | 6 |  | 571,90 46x28
+BUTTON |  | btn btnlg w46 min-w-[46px] border-none | 8 |  | 627,90 46x28
+BUTTON |  | btn btnlg w46 min-w-[46px] border-none | 10 |  | 683,90 46x28
+BUTTON |  | btn btnlg w46 min-w-[46px] border-none | 12 |  | 739,90 46x28
+BUTTON |  | btn btnlg w46 min-w-[46px] border-none | 14 |  | 795,90 46x28
+BUTTON |  | btn btnlg w46 min-w-[46px] border-none | 16 |  | 851,90 46x28
+INPUT |  | el-input__inner | More |  | 907,89 80x30
+I |  | el-select__caret el-input__icon el-icon-arrow-up |  |  | 957,89 25x32
+LABEL |  |  | Dimensions |  | 40,141 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,145 16x23
+INPUT |  | el-input__inner | 90 |  | 250,141 80x30
+INPUT |  | el-input__inner | 18.2 |  | 374,141 80x30
+INPUT |  | el-input__inner | mm | disabled | 467,141 80x30
+I |  | el-select__caret el-input__icon el-icon-arrow-up |  |  | 517,139 25x32
+LABEL |  |  | PCB Qty |  | 40,189 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,193 16x23
+LABEL |  |  | Product Type |  | 40,237 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,241 16x23
+BUTTON |  | btn btnlg cur | Industrial/Consumer electronics |  | 250,237 237x30
+BUTTON |  | btn btnlg | Aerospace |  | 497,237 97x30
+BUTTON |  | btn btnlg | Medical |  | 604,237 78x30
+I |  | iconfont icon-down arrow-downUp arrow-rotate |  |  | 965,287 16x34
+LABEL |  |  | Deburring/Edge rounding |  | 40,339 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,343 16x23
+BUTTON |  | btn btnlg w80 | No |  | 250,339 80x30
+BUTTON |  | btn btnlg w80 cur | Yes |  | 343,339 80x30
+LABEL |  |  | Different Design |  | 40,387 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,391 16x23
+BUTTON |  | btn btnlg w60 cur | 1 |  | 250,387 60x30
+BUTTON |  | btn btnlg w60 | 2 |  | 323,387 60x30
+BUTTON |  | btn btnlg w60 | 3 |  | 393,387 60x30
+BUTTON |  | btn btnlg w60 | 4 |  | 463,387 60x30
+INPUT |  | el-input__inner |  |  | 537,387 80x30
+LABEL |  |  | Delivery Format |  | 40,435 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,439 16x23
+BUTTON |  | btn btnlg cur el-popover__reference | Single PCB |  | 250,435 99x30
+BUTTON |  | btn btnlg | Panel by Customer |  | 362,435 151x30
+BUTTON |  | btn btnlg | Panel by JLCPCB |  | 527,435 141x30
+LABEL |  | mt-20 | PCB Thickness |  | 40,485 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,489 16x23
+BUTTON |  | btn btnlg mt-20 | 0.4mm | disabled | 250,485 72x30
+BUTTON |  | btn btnlg mt-20 | 0.6mm |  | 332,485 71x30
+BUTTON |  | btn btnlg mt-20 | 0.8mm |  | 413,485 71x30
+BUTTON |  | btn btnlg mt-20 | 1.0mm |  | 495,485 69x30
+BUTTON |  | btn btnlg mt-20 | 1.2mm |  | 574,485 69x30
+BUTTON |  | btn btnlg mt-20 cur | 1.6mm |  | 652,485 69x30
+BUTTON |  | btn btnlg mt-20 | 2.0mm |  | 731,485 72x30
+LABEL |  |  | PCB Color |  | 40,533 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,537 16x23
+BUTTON |  | green1 btn btnlg relative cur | Green |  | 250,533 87x30
+BUTTON |  | purple btn btnlg relative | Purple |  | 350,533 87x30
+BUTTON |  | red1 btn btnlg relative | Red |  | 451,533 87x30
+BUTTON |  | yellow btn btnlg relative | Yellow |  | 551,533 87x30
+BUTTON |  | blue1 btn btnlg relative | Blue |  | 652,533 87x30
+BUTTON |  | white btn btnlg relative | White |  | 752,533 87x30
+BUTTON |  | black btn btnlg relative | Black |  | 852,533 87x30
+LABEL |  |  | Silkscreen |  | 40,581 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,585 16x23
+BUTTON |  | white btn btnlg relative cur | White |  | 250,581 87x30
+LABEL |  | mt20 | Material Type |  | 40,631 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,635 16x23
+BUTTON |  | btn btnlg mt20 cur | FR4 TG135 |  | 250,631 98x30
+BUTTON |  | btn btnlg mt20 | FR4 TG155 |  | 358,631 98x30
+BUTTON |  | btn btnlg mt20 | Nan Ya NP-140F |  | 466,631 134x30
+BUTTON |  | btn btnlg mt20 | KB6164 - TG135 |  | 610,631 133x30
+BUTTON |  | btn btnlg mt20 | Nan Ya NP-155F |  | 752,631 133x30
+BUTTON |  | btn btnlg mt20 | KB-6165 - TG155 |  | 250,681 138x30
+LABEL |  |  | Surface Finish |  | 40,729 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,733 16x23
+BUTTON |  | btn btnlg w130 osp-btn | OSP New |  | 250,729 60x30
+BUTTON |  | btn btnlg | HASL(with lead) |  | 323,729 133x30
+BUTTON |  | btn btnlg cur | LeadFree HASL |  | 470,729 129x30
+BUTTON |  | btn btnlg w130 color-btn-box relative | ENIG |  | 612,729 60x30
+I |  | iconfont icon-down arrow-downUp arrow-rotate |  |  | 965,779 16x34
+LABEL |  |  | Outer Copper Weight |  | 40,831 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,835 16x23
+BUTTON |  | btn btnlg w80 cur el-popover__reference | 1 oz |  | 250,831 80x30
+BUTTON |  | btn btnlg w80 el-popover__reference | 2 oz |  | 340,831 80x30
+LABEL |  |  | Inner Copper Weight |  | 40,879 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,883 16x23
+BUTTON |  | btn btnlg w80 cur el-popover__reference | 0.5 oz |  | 250,879 80x30
+BUTTON |  | btn btnlg w80 el-popover__reference | 1 oz |  | 340,879 80x30
+BUTTON |  | btn btnlg w80 el-popover__reference | 2 oz |  | 430,879 80x30
+LABEL |  |  | Specify Layer Sequence |  | 40,927 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,931 16x23
+BUTTON |  | btn btnlg cur | No |  | 250,927 60x30
+BUTTON |  | btn btnlg | Yes |  | 323,927 60x30
+LABEL |  |  | Specify Stackup |  | 40,978 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,981 16x23
+BUTTON |  | btn btnlg cur | No |  | 250,980 60x30
+BUTTON |  | btn btnlg | Yes |  | 323,980 60x30
+A |  | inline blue font14 mt8 | Impedance calculator > |  | 397,983 156x20
+LABEL |  |  | Via Covering |  | 40,1027 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1031 16x23
+BUTTON |  | btn btnlg relative cur el-popover__reference | Plugged |  | 250,1028 81x30
+BUTTON |  | btn btnlg relative el-popover__reference | Untented |  | 341,1028 87x30
+BUTTON |  | btn btnlg relative el-popover__reference | Epoxy Filled & Capped |  | 437,1028 175x30
+BUTTON |  | btn btnlg relative el-popover__reference | Copper paste Filled & Capped |  | 622,1028 224x30
+BUTTON |  | btn btnlg relative el-popover__reference | Tented | disabled | 855,1028 72x30
+LABEL |  | relative | Via Plating Method |  | 40,1076 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1080 16x23
+BUTTON |  | btn btnlg cur | Not Specified |  | 250,1076 116x30
+BUTTON |  | btn btnlg | Conductive Adhesive |  | 376,1076 167x30
+BUTTON |  | btn btnlg | Horizontal Electroless Copper Plating |  | 553,1076 272x30
+LABEL |  | mt18 | Min via hole size/diameter |  | 40,1124 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1128 16x23
+BUTTON |  | btn btnlg mt18 cur el-popover__reference | 0.3mm/(0.4/0.45mm) |  | 250,1124 168x30
+BUTTON |  | btn btnlg mt18 el-popover__reference | 0.25mm/(0.35/0.4mm) |  | 428,1124 175x30
+BUTTON |  | btn btnlg mt18 el-popover__reference | 0.2mm/(0.3/0.35mm) |  | 613,1124 166x30
+BUTTON |  | btn btnlg mt18 el-popover__reference | 0.15mm/(0.25/0.3mm) |  | 789,1124 171x30
+BUTTON |  | btn btnlg mt18 el-popover__reference | 0.1mm/(0.2/0.25mm) | disabled | 250,1172 163x30
+LABEL |  |  | Board Outline Tolerance |  | 40,1220 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1224 16x23
+BUTTON |  | btn btnlg cur | ±0.2mm(Regular) |  | 250,1220 141x30
+BUTTON |  | btn btnlg | ±0.1mm(Precision) | disabled | 401,1220 148x30
+LABEL |  | relative | Confirm Production file |  | 40,1268 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1272 16x23
+BUTTON |  | btn btnlg cur | No |  | 250,1268 60x30
+BUTTON |  | btn btnlg | Yes |  | 320,1268 60x30
+LABEL |  |  | Mark on PCB |  | 40,1316 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1320 16x23
+BUTTON |  | btn btnlg px-[10px] cur | Remove Mark |  | 250,1316 113x30
+BUTTON |  | btn btnlg px-[10px] | 2D barcode (Serial Number) |  | 373,1316 208x30
+LABEL |  |  | Electrical Test |  | 40,1364 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1368 16x23
+BUTTON |  | btn btnlg cur | Flying Probe Fully Test |  | 250,1364 176x30
+LABEL |  |  | Gold Fingers |  | 40,1412 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1416 16x23
+BUTTON |  | btn btnlg cur | No |  | 250,1412 60x30
+BUTTON |  | btn btnlg el-popover__reference | Yes |  | 323,1412 60x30
+LABEL |  |  | Castellated Holes |  | 40,1460 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1464 16x23
+BUTTON |  | btn btnlg cur | No |  | 250,1460 60x30
+BUTTON |  | btn btnlg | Yes |  | 323,1460 60x30
+LABEL |  | mt18 | Press-Fit Hole |  | 40,1508 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1512 16x23
+BUTTON |  | btn btnlg cur | No |  | 250,1508 60x30
+BUTTON |  | btn btnlg | Yes (Tolerance +/-0.05mm) | disabled | 320,1508 208x30
+LABEL |  | relative | Edge Plating |  | 40,1556 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1560 16x23
+BUTTON |  | btn btnlg cur | No |  | 250,1556 60x30
+BUTTON |  | btn btnlg | Yes | disabled | 320,1556 60x30
+LABEL |  | relative | Blind Slots |  | 40,1604 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1608 16x23
+BUTTON |  | btn btnlg cur | No |  | 250,1604 60x30
+BUTTON |  | btn btnlg | Yes |  | 320,1604 60x30
+LABEL |  | relative | UL Marking |  | 40,1652 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1656 16x23
+BUTTON |  | btn btnlg cur | No |  | 250,1652 60x30
+BUTTON |  | btn btnlg | Yes (Any Position) | disabled | 320,1652 146x30
+BUTTON |  | btn btnlg | Yes (Specify Position) | disabled | 476,1652 171x30
+LABEL |  | relative | Backdrill |  | 40,1700 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1704 16x23
+BUTTON |  | btn btnlg cur | No |  | 250,1700 60x30
+BUTTON |  | btn btnlg | Yes | disabled | 320,1700 60x30
+LABEL |  | relative | Humidity Indicator Card |  | 40,1748 195x30
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 219,1752 16x23
+BUTTON |  | btn btnlg cur | No |  | 250,1748 60x30
+BUTTON |  | btn btnlg | Yes |  | 320,1748 60x30
+I |  | iconfont icon-down arrow-downUp |  |  | 965,1798 16x34
+A |  | noticeTxt no-underline | Assembly cost starting from $0 with coupon> |  | 542,1924 376x70
+A |  | noticeTxt no-underline jumpText | Stencil Order Guide> |  | 780,2014 138x70
+I |  | iconfont icon-down pull-right arrow-downUp |  |  | 1355,70 16x20
+I |  | iconfont icon-question_mark cursor-pointer question-mark-ico |  |  | 1144,243 16x16
+I |  | choose-active-date-icon ver on |  |  | 1031,279 16x16
+I |  | choose-active-date-icon ver |  |  | 1031,311 16x16
+I |  | choose-active-date-icon ver |  |  | 1031,343 16x16
+A |  | color9 underline href | special cases |  | 1221,406 77x15
+I |  | iconfont icon-gougou compare-check web-gougou |  |  | 1178,466 16x23
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 1327,443 16x16
+BUTTON | savetocart | el-button el-button--primary is-round saveCart blue-main-btn | SAVE TO CART |  | 1041,506 320x50
+I |  | iconfont icon-down pull-left leading-20 |  |  | 1031,636 16x20
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 1086,669 16x16
+I |  | iconfont icon-question_mark question-mark-iconfont cursor-po |  |  | 1099,731 16x16
+I |  | iconfont icon-down leading-20 rotate-90 |  |  | 1353,731 20x16
+I |  | iconfont text-20 mr-4 icon-chat |  |  | 20,2214 20x29
+A |  | no-underline flex | Email Us > |  | 609,2214 232x34
+I |  | iconfont text-24 mr-4 icon-messagenv |  |  | 609,2214 24x34
+I |  | iconfont icon-email mx-[-1px] select-none |  |  | 752,2264 16x16
+A |  | no-underline flex | Help Center > |  | 1152,2214 228x34
+I |  | iconfont text-24 mr-4 icon-a-Group265 |  |  | 1152,2214 24x34
+A |  | text-white no-underline hover:underline cursor-pointer opaci | FR-4 PCBs |  | 20,2422 72x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Flexible PCBs |  | 20,2456 90x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Metal Core PCBs |  | 20,2490 112x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | High-Frequency PCBs |  | 20,2524 147x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | PCBA Service |  | 20,2558 92x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | PCB Layout |  | 20,2592 77x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | SMT Stencil |  | 20,2626 79x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Flex Heater |  | 20,2660 76x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Help Center |  | 283,2422 79x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Contact Us |  | 283,2456 74x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Community |  | 283,2490 76x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Shipping Guide |  | 283,2524 101x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Payment Methods |  | 283,2558 120x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | How to Order |  | 283,2592 88x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | How to Track |  | 283,2626 88x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | After-Sales Service |  | 283,2660 128x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Blog |  | 283,2694 30x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | About Us |  | 527,2422 61x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Quality Assurance |  | 527,2456 121x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | How We Work |  | 527,2490 94x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Certifications |  | 527,2524 88x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Security |  | 527,2558 55x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Environment |  | 527,2592 83x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCAPI |  | 527,2626 48x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | News |  | 527,2660 37x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | Cooperation |  | 527,2694 82x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | EasyEDA |  | 764,2422 59x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCPCB |  | 764,2456 54x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCDFM |  | 764,2490 57x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | LCSC |  | 764,2524 37x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | OSHWLAB |  | 764,2558 71x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLC3DP |  | 956,2422 53x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCCNC |  | 956,2456 57x17
+A |  | text-white no-underline hover:underline cursor-pointer opaci | JLCMC |  | 956,2490 49x17
+I |  | iconfont text-white text-[35px] icon-logo |  |  | 1152,2383 159x36
+A |  | no-underline flex w-[108px] mr-20 | Windows |  | 1152,2498 108x33
+I |  | text-16 iconfont icon-Windows |  |  | 1163,2503 16x23
+A |  | no-underline flex w-80 | MAC |  | 1280,2498 80x33
+I |  | text-16 iconfont icon-MAC |  |  | 1291,2503 16x23
+A |  | no-underline flex w-[108px] mr-20 | Android |  | 1152,2547 108x33
+I |  | text-16 iconfont icon-android |  |  | 1163,2552 16x23
+A |  | no-underline flex w-80 | IOS |  | 1280,2547 80x33
+I |  | text-16 iconfont icon-ios |  |  | 1291,2552 16x23
+A |  | no-underline |  |  | 1152,2655 28x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1152,2644 28x29
+A |  | no-underline |  |  | 1180,2655 40x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1192,2644 28x29
+A |  | no-underline |  |  | 1220,2655 40x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1232,2644 28x29
+A |  | no-underline |  |  | 1260,2655 40x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1272,2644 28x29
+A |  | no-underline |  |  | 1300,2655 40x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1312,2644 28x29
+A |  | no-underline |  |  | 1340,2655 40x17
+I |  | iconfont cursor-pointer text-[28px] text-[#a8a9ab] hover:tex |  |  | 1352,2644 28x29
+A |  | text-999999 no-underline hover:underline | Privacy Policy |  | 526,2777 79x17
+A |  | text-999999 no-underline hover:underline | Terms & Conditions |  | 635,2777 111x17
+A |  | text-999999 no-underline hover:underline | Cookies Policy |  | 776,2777 83x17
+A |  | text-999999 no-underline hover:underline | Do Not Sell or Share My Personal Information |  | 889,2777 256x17

@@ -2,7 +2,8 @@
 
 Every file below is a FORK of the Pi firmware (`cpp/`, read-only) taken at
 the origin sha256 recorded here. Rule: a `diff` of each fork vs its origin
-must show ONLY lines this table justifies. `cpp/` is never edited.
+must show ONLY lines this table justifies. `cpp/` is now archived at the tag
+`legacy-2026-12-22` (`git show legacy-2026-12-22:cpp/<path>`).
 
 | Destination | Origin (repo path) | Origin sha256 at fork time | Diff rationale |
 |---|---|---|---|

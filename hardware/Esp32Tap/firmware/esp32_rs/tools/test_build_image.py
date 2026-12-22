@@ -1866,7 +1866,7 @@ def test_readme_documents_tracked_partition_and_attested_image_workflow() -> Non
     assert "partitions_esp32tap.csv       tracked partition-table source" in text
     assert "partitions_esp32tap.csv    ->" not in text
     assert (
-        "`build_qemu_test/` remains a tracked legacy bundle until the clean-build"
+        "`build/` and `build_qemu_test/` are generated, untracked symlinks into"
         in prose
     )
     assert (

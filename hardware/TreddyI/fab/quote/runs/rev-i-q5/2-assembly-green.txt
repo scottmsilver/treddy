@@ -1,0 +1,264 @@
+https://cart.jlcpcb.com/quote
+
+0
+USD 
+My Account 
+
+Select Product
+
+Standard PCB/PCBA
+
+Advanced PCB/PCBA
+
+SMT Stencil
+
+Flex Heater
+
+Mechatronic Parts
+
+3D Printing
+
+CNC Machining
+
+PCB Layout
+
+Sheet Metal
+
+Online PCB Quote
+ Re-Upload
+ Gerber Viewer
+Detected 4 layer board of 18.2x90mm(0.717x3.543 inches).
+Base Material
+FR-4
+Flex
+Aluminum
+Copper Core
+Rogers
+PTFE Teflon
+HDI
+Layers
+124
+High Precision PCB
+6 
+8
+10
+12
+14
+16
+Dimensions
+ *  
+PCB Qty
+5
+Product Type
+Industrial/Consumer electronicsAerospaceMedical
+PCB Specifications
+Deburring/Edge rounding
+No Yes
+Different Design
+1 234 
+Delivery Format
+Single PCB Panel by Customer Panel by JLCPCB
+PCB Thickness
+0.4mm0.6mm0.8mm1.0mm1.2mm1.6mm2.0mm
+PCB Color
+Green
+ 
+Purple
+ 
+Red
+ 
+Yellow
+ 
+Blue
+ 
+White
+ 
+Black
+Silkscreen
+White
+Material Type
+FR4 TG135FR4 TG155Nan Ya NP-140FKB6164 - TG135Nan Ya NP-155FKB-6165 - TG155
+Surface Finish
+OSP
+New
+ HASL(with lead) LeadFree HASL ENIG
+High-spec Options
+Outer Copper Weight
+1 oz2 oz
+Inner Copper Weight
+0.5 oz1 oz2 oz
+Specify Layer Sequence
+No Yes
+Specify Stackup
+No Yes Impedance calculator >
+Via Covering
+PluggedUntentedEpoxy Filled & CappedCopper paste Filled & CappedTented
+Via Plating Method
+Not SpecifiedConductive AdhesiveHorizontal Electroless Copper Plating
+Min via hole size/diameter
+0.3mm/(0.4/0.45mm)0.25mm/(0.35/0.4mm)0.2mm/(0.3/0.35mm)0.15mm/(0.25/0.3mm)0.1mm/(0.2/0.25mm)
+Board Outline Tolerance
+±0.2mm(Regular)±0.1mm(Precision)
+Confirm Production file
+NoYes
+Mark on PCB
+Remove Mark2D barcode (Serial Number)
+Electrical Test
+Flying Probe Fully Test
+Gold Fingers
+No Yes
+Castellated Holes
+No Yes
+Press-Fit Hole
+NoYes (Tolerance +/-0.05mm)
+Edge Plating
+NoYes
+Blind Slots
+NoYes
+UL Marking
+NoYes (Any Position)Yes (Specify Position)
+Backdrill
+NoYes
+Humidity Indicator Card
+NoYes
+Advanced Options
+PCB Remark 
+PCB Assembly
+ Assembly cost starting from $0 with coupon>
+ Assemble top side
+ Assemble bottom side
+PCBA Type
+Economic Standard What's the difference?
+Assembly Side
+Top Side Bottom Side Both Sides
+PCBA Qty
+5 2
+Tooling holes
+Added by JLCPCB Added by Customer
+Confirm Parts Placement
+No Yes
+Stencil Storage
+No Yes
+Fixture Storage
+No Yes
+Parts Selection
+By Customer (Self-Service) By JLCPCB (Manual Match)
+Advanced Options
+Bake Components
+Photo Confirmation
+Board Cleaning
+Conformal Coating (cleaning included)
+Packaging
+Special stencil
+Depanel boards & edge rail before delivery
+Solder Paste
+Flying Probe Test
+Nitrogen reflow soldering
+Function test
+Assembly remark
+
+I agree to the Terms and Conditions of JLCPCB assembly Service .
+
+Stencil
+Stencil Order Guide>
+Order together with PCB
+Charge Details
+Special Offer
+$8.00
+Via Covering
+$0.00
+Surface Finish
+$5.10
+Deburring/Edge rounding
+$0.10
+Economic PCBA Price
+Components
+-
+Extended components fee 
+-
+SMT Assembly 
+-
+Hand-soldering labor fee
+-
+Manual Assembly 
+-
+PCB Build Time 
+ 3-4 days
+$0.00
+ 3 days PCBA Only
+$0.00
+ 2-3 days
+$66.20
+Calculated Price
+
+Additional charges may apply for special cases
+
+$13.20
+Web Price
+From $11.20 
+Desktop Price
+NEXT
+Shipping Estimate
+Weight 
+0.15kg
+Coupons 
+Save $30.00Save $20.00 
+Online Chat >
+Chat with our live agent for fast reply.
+Mon-Fri: 24 hours, Sat: 9am-6pm, GMT+8
+Email Us >
+Contact us at supportjlcpcb.com
+Typically reply within hours.
+Help Center >
+Get instant answers.
+24/7 Available.
+PCB Service
+FR-4 PCBs
+Flexible PCBs
+Metal Core PCBs
+High-Frequency PCBs
+PCBA Service
+PCB Layout
+SMT Stencil
+Flex Heater
+Support
+Help Center
+Contact Us
+Community
+Shipping Guide
+Payment Methods
+How to Order
+How to Track
+After-Sales Service
+Blog
+Company
+About Us
+Quality Assurance
+How We Work
+Certifications
+Security
+Environment
+JLCAPI
+News
+Cooperation
+Electronics
+EasyEDA
+JLCPCB
+JLCDFM
+LCSC
+OSHWLAB
+Mechanical
+JLC3DP
+JLCCNC
+JLCMC
+Order on JLCONE Desktop, Save $1–$20 Every Time
+Windows
+MAC
+Android
+IOS
+CONNECT WITH US
+© 2026 JLCPCB.COM All Rights Reserved.
+Privacy Policy
+Terms & Conditions
+Cookies Policy
+Do Not Sell or Share My Personal Information

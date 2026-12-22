@@ -1,0 +1,15 @@
+{
+ "kind": "ESTIMATE (not a JLC quote)",
+ "reason": "needs: python tools/jlc_quote.py login (saved JLC session redirects to passport.jlcpcb.com login, checked 2026-11-28)",
+ "captured_live": {"pcb_enig_single_with_jlc_rails_70.4x71": {"5": 25.20, "10": 31.70}, "shipping_ups_pcb_weight_only": 25.51, "source": "../quote-early/QUOTE.md"},
+ "assumptions": {
+  "components": "catalog tier prices from bom/JLC-STOCK-SNAPSHOT.json at 5x/10x qty (68.70 / 122.85) plus 15 / 18 USD allowance for reel/MOQ rounding, calibrated on Rev E (real 76.50 vs catalog)",
+  "feeder_fee": "27 unique Extended parts x 2.74 (Rev E: 71.30 / 26)",
+  "setup_stencil": "doubled vs Rev E (25.75 / 8.27) for two-sided assembly; single-side lower bound is 25.75 / 8.27",
+  "smt": "81 placements x ~0.0093 USD x boards", "packaging": "0.51 / 1.00"},
+ "quantities": {
+  "5":  {"pcb": 25.20, "assembly": 146.30, "parts": 83.70, "total": 255.20},
+  "10": {"pcb": 31.70, "assembly": 150.54, "parts": 140.85, "total": 323.09}},
+ "loose_parts": {"antenna": "LCSC C454912 TX2400-FPC-5015 2.4GHz FPC IPEX/u.FL 50mm, 0.4084 (1-9) / 0.3189 (10-29), stock 260; alt C496566 stock 1641", "enclosure": "not yet designed"},
+ "rotation_check": "not run: no placement preview captured (needs sign-in)"
+}

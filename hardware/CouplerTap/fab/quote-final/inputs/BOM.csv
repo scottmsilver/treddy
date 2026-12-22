@@ -1,0 +1,82 @@
+Comment,Designator,Footprint,LCSC Part #,JLC class,Qty,Unit cost (USD),Ext cost (USD),Description
+441440003,J1,RJ45-SMD_441440003,C585890,Extended,1,1.2582,1.2582,Molex 441440003 unshielded right-angle SMD 8P8C RJ45 jack — console interface; edge-mounted with the mating opening facing off the board edge so a standard RJ45 plug reaches through the enclosure wall aperture; pads 9/10 are mechanical-only (NC).
+441440003,J2,RJ45-SMD_441440003,C585890,Extended,1,1.2582,1.2582,Molex 441440003 unshielded right-angle SMD 8P8C RJ45 jack — motor interface; edge-mounted with the mating opening facing off the board edge so a standard RJ45 plug reaches through the enclosure wall aperture; pads 9/10 are mechanical-only (NC).
+USB-C_HRO_TYPE-C-31-M-12,J3,USB_C_Receptacle_HRO_TYPE-C-31-M-12,C165948,Extended,1,0.1874,0.1874,"USB-C receptacle, 16-pin, USB2.0 — native USB flash/JTAG/console"
+ESP32-S3-MINI-1U-N8,U1,ESP32-S3-MINI-1U,C2980299,Extended,1,4.2551,4.2551,"ESP32-S3 module, 8MB flash, 15.4 x 15.4 mm, external-antenna connector (3rd-generation: W.FL / MHF III compatible, not U.FL) to a wall-mounted antenna; no antenna keepout. Same ESP32-S3 die and GPIO numbers as Rev E's WROOM-1-N8"
+TPS54202DDCR,U2,SOT-23-6,C191884,Extended,1,0.1704,0.1704,"Buck converter 4.5-28V in, 2A, 500kHz — 8V rail to 3.3V"
+USBLC6-2P6,U3,SOT-666,C15999,Extended,1,0.2820,0.2820,USB ESD protection array
+TPS3700DDCR,U4,SOT-23-6,C33002,Extended,1,1.2680,1.2680,Window voltage supervisor with open-drain outputs
+TPS70950DBVR,U5,SOT-23-5,C96028,Extended,1,0.4938,0.4938,5V 150mA LDO with enable for relay-coil supply
+"74LVC2G08DC,125",U6,VSSOP-8_2.3x2mm_P0.5mm,C456135,Extended,1,0.3839,0.3839,"Dual two-input AND gate with partial-power-down (Ioff) support. Nexperia 74LVC2G08DC (VSSOP-8, same pinout as TI DCT/DCU): TI SN74LVC2G08DCUR (C91875) had zero JLC stock on 2026-11-28"
+SN74LVC1G126DCKR,U7,SOT-353_SC-70-5,C88039,Extended,1,0.0783,0.0783,Single tri-state buffer with partial-power-down support
+G6K-2F-Y-TR DC5,K1,Relay_DPDT_Omron_G6K-2F-Y,C47190,Extended,1,0.8514,0.8514,"DPDT signal relay, 5VDC coil, SMD — pole A provides fail-safe serial bypass and pole B provides dry-contact armature feedback"
+"BC817-40W,115",Q1,SOT-323_SC-70,C75565,Extended,1,0.0437,0.0437,45V NPN relay coil driver
+AO3400A,Q3,SOT-23,C20917,Basic,1,0.0780,0.0780,"30V logic-level N-MOSFET (Vgs(th) 0.65-1.45V) in series with Q1's emitter: the relay liveness switch. Its gate is fed only by the RELAY_PULSE charge pump, so the coil return path exists only while firmware keeps toggling that pin (1 kHz square wave or faster: the gate then sits near 2.5 V, the AO3400A's specified drive level)"
+2N7002W,Q2,SOT-323_SC-70,C190607,Extended,1,0.0292,0.0292,"N-channel MOSFET, active-low VBUS-present detector"
+DSK34,D1,D_SOD-123F,C41029,Extended,1,0.0376,0.0376,"Series Schottky (3A 40V, SOD-123FL; Rev E SS34 rating) providing reverse-polarity protection for local VIN"
+SMF10A,D3,D_SOD-123F,C207254,Extended,1,0.1567,0.1567,"TVS, Littelfuse SMF10A (10V standoff, 200W 10/1000us; Rev E SMBJ10A was 600W) — protected-VIN transient clamp; hotplug_ringing.cir must be re-run"
+SD05C-01FTG,D4,D_SOD-323,C118264,Extended,1,0.1697,0.1697,Bidirectional TVS directly across the relay coil for fast release (SOD-323: 5V standoff / 6V breakdown min; Rev E SMAJ6.0CA had 6V standoff)
+"PESD5V0S1BB,115",D5,D_SOD-523,C97640,Extended,1,0.1118,0.1118,"Bidirectional ESD clamp to GND (NOT rail-referenced), console pin-6 line. 5V standoff: the treadmill bus level has never been measured, and this clamp sits on the console-to-motor path even in unpowered bypass, so it must stay inert on a 5V bus as well as a 3.3V one (Nexperia PESD5V0S1BB, SOD-523 twin of Rev E's PESD5V0S1BA, 35pF)"
+"PESD5V0S1BB,115",D6,D_SOD-523,C97640,Extended,1,0.1118,0.1118,"Bidirectional 5V-standoff ESD clamp, motor pin-6 line"
+"PESD5V0S1BB,115",D7,D_SOD-523,C97640,Extended,1,0.1118,0.1118,"Bidirectional 5V-standoff ESD clamp, pin-3 tap line"
+"BAT54SW,115",D8,SOT-323_SC-70,C78606,Extended,1,0.0601,0.0601,"Series Schottky pair: relay liveness charge-pump rectifier (pin 1 anode to GND, pin 3 common to the pump capacitor, pin 2 cathode to the Q3 gate)"
+XL-1005UGC,LED1,LED_0402_1005Metric,C965793,Extended,1,0.0076,0.0076,"Status LED green (GPIO38; XINGLIGHT XL-1005UGC, 0402 twin of Rev E's XL-1608UGC-04)"
+XL-1005SURC,LED2,LED_0402_1005Metric,C25503345,Extended,1,0.0084,0.0084,3V3 power LED
+1206L075THYR,F1,Fuse_1206_3216Metric,C99563,Extended,1,0.0539,0.0539,"Resettable fuse on the local 8V branch, 0.75A hold, 16V maximum (Rev E 1812 part was 24V)"
+10uH FTC303020D100MBCA,L1,L_Changjiang_FTC303020D,C7423323,Extended,1,0.2679,0.2679,"Buck inductor, 3x3x2mm molded, 10uH, DCR 135 mOhm, Irms 2.5A, Isat 3.8A typ / 3.3A min (30% L drop) — at or above the TPS54202 high-side limit (3.2A typ); Rev E 4x4mm SWPA4030S100MT had Isat 2.4A"
+100k,R1,R_0402_1005Metric,C25741,Basic,1,0.0009,0.0009,Buck FB divider top (VFB 0.596V -> 3.30V with 22k)
+22k,R2,R_0402_1005Metric,C25768,Basic,1,0.0010,0.0010,Buck FB divider bottom
+100k,R3,R_0402_1005Metric,C25741,Basic,1,0.0009,0.0009,Buck EN divider top from protected VIN (with R14 47k bottom: EN remains above the enable threshold at the approved VIN window and below the TPS54202 7V EN absolute maximum)
+47k,R14,R_0402_1005Metric,C25792,Basic,1,0.0019,0.0019,Buck EN divider bottom — keeps EN below the 7V abs-max at treadmill VIN (a bare pull-up would float EN to ~7.6V)
+5.1k,R4,R_0402_1005Metric,C25905,Basic,1,0.0008,0.0008,USB-C CC1 sink resistor
+5.1k,R5,R_0402_1005Metric,C25905,Basic,1,0.0008,0.0008,USB-C CC2 sink resistor
+100R,R6,R_0402_1005Metric,C25076,Basic,1,0.0011,0.0011,"Motor-pin6 TX series resistor (drive path; isolated by relay when unpowered, so 100R is safe here)"
+10k,R7,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,Console-pin6 RX tap series resistor — limits unpowered GPIO-clamp back-feed
+10k,R8,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,Pin-3 tap series resistor — limits unpowered GPIO-clamp back-feed
+560R,R9,R_0402_1005Metric,C25126,Extended,1,0.0019,0.0019,Relay driver base resistor (forced beta <= 10 at conservative drive)
+10k,R10,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,Relay driver base pull-down (relay stays off during boot/reset)
+330R,R11,R_0402_1005Metric,C25104,Basic,1,0.0011,0.0011,Status LED resistor (330R: 1.51mA typ through LED1 — validation fix F1; 1k gave a sub-visible 0.6mA) — computed for Rev E's XL-1608UGC-04; re-check with XL-1005UGC
+1k,R12,R_0402_1005Metric,C11702,Basic,1,0.0011,0.0011,Power LED resistor (1k for a clearly visible power light; was 2k at 0.78mA)
+10k,R13,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,EN (reset) pull-up
+22R,R15,R_0402_1005Metric,C25092,Basic,1,0.0010,0.0010,USB D- series termination
+22R,R16,R_0402_1005Metric,C25092,Basic,1,0.0010,0.0010,USB D+ series termination
+150k,R17,R_0402_1005Metric,C25755,Extended,1,0.0011,0.0011,"Undervoltage-sense divider top, 1%"
+10k,R18,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,"Undervoltage-sense divider bottom, 1%"
+255k,R19,R_0402_1005Metric,C270623,Extended,1,0.0013,0.0013,"Overvoltage-sense divider top, 1%"
+10k,R20,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,"Overvoltage-sense divider bottom, 1%"
+10k,R21,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,TREAD_OK pull-up
+100k,R22,R_0402_1005Metric,C25741,Basic,1,0.0009,0.0009,TREAD_OK power-off pull-down
+10k,R23,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,RELAY_CMD pull-down
+10k,R24,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,RELAY_GATE pull-down at U5 enable
+10k,R25,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,Relay normally-closed feedback pull-up
+10k,R26,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,Relay normally-open feedback pull-up
+10k,R27,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,TX_ENABLE pull-down
+10k,R28,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,TX_GATE pull-down at U7 output enable
+10k,R29,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,USB VBUS discharge
+10k,R30,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,VBUS_PRESENT_N pull-up
+10k,R31,R_0402_1005Metric,C25744,Basic,1,0.0009,0.0009,GPIO0 boot pull-up
+4.7k,R32,R_0402_1005Metric,C25900,Basic,1,0.0016,0.0016,TREAD_OK→IO6 series isolation: keeps a misconfigured GPIO from overriding the U4 window or contending with its open-drain (review finding B2)
+1M,R33,R_0402_1005Metric,C26083,Basic,1,0.0010,0.0010,Undervoltage hysteresis: positive feedback from TREAD_OK to UV_SENSE adds about 0.45V of VIN-referred hysteresis so load bursts near the UV threshold cannot chatter the relay
+100k,R34,R_0402_1005Metric,C25741,Basic,1,0.0009,0.0009,"Q3 gate bleed: holds the liveness switch off at boot/reset and opens it roughly 50-150 ms after RELAY_PULSE stops toggling (100 ms time constant with C23; calculated, not measured)"
+560R,R35,R_0402_1005Metric,C25126,Extended,1,0.0019,0.0019,Relay liveness charge-pump series resistor (limits the RELAY_PULSE pin edge current into C22)
+22uF/25V X5R 1206,C1,C_1206_3216Metric,C12891,Basic,1,0.0768,0.0768,"Input bulk cap (Samsung CL31A226KAHNNNE ceramic, non-polarized); check DC-bias derating at 8V"
+10uF/25V X5R 0805,C2,C_0805_2012Metric,C15850,Basic,1,0.0306,0.0306,Input ceramic
+10uF/25V X5R 0805,C3,C_0805_2012Metric,C15850,Basic,1,0.0306,0.0306,Buck VIN ceramic (at pin)
+100nF,C4,C_0402_1005Metric,C307331,Basic,1,0.0076,0.0076,Buck VIN HF bypass
+100nF,C5,C_0402_1005Metric,C307331,Basic,1,0.0076,0.0076,Buck BOOT cap
+47uF/10V X5R 1206,C6,C_1206_3216Metric,C96123,Basic,1,0.0965,0.0965,Buck output bulk cap (Samsung CL31A476MPHNNNE; Rev E 22uF/25V X7R 1210 — value doubled so the derated COUT stays >= 40uF)
+47uF/10V X5R 1206,C7,C_1206_3216Metric,C96123,Basic,1,0.0965,0.0965,Buck output
+10uF/25V X5R 0603,C8,C_0603_1608Metric,C96446,Basic,1,0.0327,0.0327,ESP32 3V3 bulk
+100nF,C9,C_0402_1005Metric,C307331,Basic,1,0.0076,0.0076,ESP32 3V3 HF bypass
+1uF,C10,C_0402_1005Metric,C52923,Basic,1,0.0046,0.0046,EN reset RC
+100nF,C11,C_0402_1005Metric,C307331,Basic,1,0.0076,0.0076,VBUS bypass
+56pF C0G 0402,C12,C_0402_1005Metric,C107007,Extended,1,0.0025,0.0025,Buck feed-forward capacitor directly across R1
+1uF/25V X5R 0402,C15,C_0402_1005Metric,C52923,Basic,1,0.0046,0.0046,U5 input bypass
+4.7uF/25V X5R 0603,C16,C_0603_1608Metric,C69335,Extended,1,0.0429,0.0429,U5 relay-supply output capacitor
+100nF,C17,C_0402_1005Metric,C307331,Basic,1,0.0076,0.0076,U4 VIN decoupling
+1nF/50V C0G 0402,C18,C_0402_1005Metric,C113780,Extended,1,0.0149,0.0149,Undervoltage-sense filter
+1nF/50V C0G 0402,C19,C_0402_1005Metric,C113780,Extended,1,0.0149,0.0149,Overvoltage-sense filter
+100nF,C20,C_0402_1005Metric,C307331,Basic,1,0.0076,0.0076,U6 logic-supply decoupling
+100nF,C21,C_0402_1005Metric,C307331,Basic,1,0.0076,0.0076,U7 buffer-supply decoupling
+100nF,C22,C_0402_1005Metric,C307331,Basic,1,0.0076,0.0076,"Relay liveness charge-pump coupling capacitor (blocks DC, so a stuck-high or stuck-low RELAY_PULSE pin cannot hold Q3 on)"
+1uF,C23,C_0402_1005Metric,C52923,Basic,1,0.0046,0.0046,"Q3 gate hold capacitor (10x C22, so one stray edge moves the gate only about 0.27V, below the 0.65V minimum threshold)"

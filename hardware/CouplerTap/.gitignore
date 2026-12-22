@@ -1,0 +1,7 @@
+# The root .gitignore drops *.csv; the JLC BOM and placement files are deliverables.
+!fab/*.csv
+!fab/panel/*.csv
+# Autorouter scratch and KiCad per-user state
+kicad/.route/
+*.kicad_prl
+fp-info-cache

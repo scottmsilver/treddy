@@ -1,0 +1,285 @@
+https://cart.jlcpcb.com/quote
+
+0
+USD 
+My Account 
+
+Select Product
+
+Standard PCB/PCBA
+
+Advanced PCB/PCBA
+
+SMT Stencil
+
+Flex Heater
+
+Mechatronic Parts
+
+3D Printing
+
+CNC Machining
+
+PCB Layout
+
+Sheet Metal
+
+Online PCB Quote
+
+| Support POFV
+
+ Re-Upload
+ Gerber Viewer
+Detected 6 layer board of 76.6x125mm(3.016x4.921 inches).
+Base Material
+FR-4
+Flex
+Aluminum
+Copper Core
+Rogers
+PTFE Teflon
+HDI
+Layers
+124
+High Precision PCB
+6 
+8
+10
+12
+14
+16
+Dimensions
+ *  
+Panel Qty
+5
+Product Type
+Industrial/Consumer electronicsAerospaceMedical
+PCB Specifications
+Different Design
+1 234 
+Delivery Format
+Single PCB Panel by Customer Panel by JLCPCB
+Panel Format
+Column :  Row : 
+
+You supply the panel data. If need us to panelize your board, pls select "Panel by JLCPCB" option.
+
+PCB Thickness
+0.4mm0.6mm0.8mm1.0mm1.2mm1.6mm2.0mm
+PCB Color
+Green
+ 
+Purple
+ 
+Red
+ 
+Yellow
+ 
+Blue
+ 
+White
+ 
+Black
+Silkscreen
+White
+Material Type
+FR4 TG135FR4 TG155Nan Ya NP-140FNan Ya NP-155FKB-6165 - TG155Shengyi S1000-2M - TG170
+Surface Finish
+OSP
+New
+ ENIG HASL(with lead) LeadFree HASL
+Gold Thickness
+1 U"2 U"
+High-spec Options
+Outer Copper Weight
+1 oz2 oz
+Inner Copper Weight
+0.5 oz1 oz2 oz
+Specify Layer Sequence
+No Yes
+Specify Stackup
+No Yes Impedance calculator >
+Layer Stackup
+No requirementJLC061211-7628JLC061211-2116JLC061211-1080BJLC061211-1080EJLC061211-1080AJLC061211-2116AJLC061211-2116BJLC061211-1080CJLC061211-7628AJLC061211-3313 
+View Stackup
+Impedance Control
+No requirement±10% (±5Ω if value≤50Ω)
+Via Covering
+TentedEpoxy Filled & UntentedPluggedEpoxy Filled & CappedCopper paste Filled & Capped
+Min via hole size/diameter
+0.3mm/(0.4/0.45mm)0.25mm/(0.35/0.4mm)0.2mm/(0.3/0.35mm)0.15mm/(0.25/0.3mm)0.1mm/(0.2/0.25mm)
+High-precision PCBs with 0.2mm/(0.3/0.35mm) Via are much more difficult to produce. To ensure the board quality, "4-Wire Kelvin Test" and "FR4 Tg155" options are automatically selected.
+Board Outline Tolerance
+±0.2mm(Regular)±0.1mm(Precision)
+Confirm Production file
+NoYes
+Mark on PCB
+Remove Mark2D barcode (Serial Number)
+Electrical Test
+Flying Probe Fully Test
+Gold Fingers
+No Yes
+Castellated Holes
+No Yes
+Press-Fit Hole
+NoYes (Tolerance +/-0.05mm)
+Edge Plating
+NoYes
+Blind Slots
+NoYes
+UL Marking
+NoYes (Any Position)Yes (Specify Position)
+Backdrill
+NoYes
+Humidity Indicator Card
+NoYes
+Advanced Options
+PCB Remark 
+PCB Assembly
+ Assembly cost starting from $0 with coupon>
+ Assemble top side
+ Assemble bottom side
+PCBA Type
+Economic Standard What's the difference?
+Assembly Side
+Top Side Bottom Side Both Sides
+PCBA Qty
+5  Qty from 2 to 5
+Edge Rails/Fiducials
+Added by JLCPCB Added by Customer
+Confirm Parts Placement
+No Yes
+Stencil Storage
+No Yes
+Fixture Storage
+No Yes
+Parts Selection
+By Customer (Self-Service) By JLCPCB (Manual Match)
+Advanced Options
+Bake Components
+Photo Confirmation
+Board Cleaning
+Conformal Coating (cleaning included)
+Packaging
+Special stencil
+Depanel boards & edge rail before delivery
+Solder Paste
+Flying Probe Test
+Nitrogen reflow soldering
+Function test
+Assembly remark
+
+I agree to the Terms and Conditions of JLCPCB assembly Service .
+
+Stencil
+Stencil Order Guide>
+Order together with PCB
+Charge Details
+Engineering fee
+$33.00
+Via Covering
+$0.00
+Surface Finish
+$17.70
+Material Type
+$3.55
+Color
+$33.10
+Inner Copper Weight
+$16.94
+Board
+$6.20
+Min via hole size/diameter
+$17.73
+4-Wire Kelvin Test
+$17.18
+Standard PCBA Price
+Components
+-
+Feeders Loading fee 
+-
+SMT Assembly
+-
+Hand-soldering labor fee
+-
+Manual Assembly 
+-
+PCB Build Time 
+ 7-8 days
+$0.00
+Calculated Price
+
+Additional charges may apply for special cases
+
+$145.40
+Web Price
+From $140.40 
+Desktop Price
+NEXT
+Shipping Estimate
+$25.51
+UPS Express Saver(DDP)
+2-4 business days
+Weight 
+0.24kg
+Coupons 
+Save $30.00Save $20.00 
+Online Chat >
+Chat with our live agent for fast reply.
+Mon-Fri: 24 hours, Sat: 9am-6pm, GMT+8
+Email Us >
+Contact us at supportjlcpcb.com
+Typically reply within hours.
+Help Center >
+Get instant answers.
+24/7 Available.
+PCB Service
+FR-4 PCBs
+Flexible PCBs
+Metal Core PCBs
+High-Frequency PCBs
+PCBA Service
+PCB Layout
+SMT Stencil
+Flex Heater
+Support
+Help Center
+Contact Us
+Community
+Shipping Guide
+Payment Methods
+How to Order
+How to Track
+After-Sales Service
+Blog
+Company
+About Us
+Quality Assurance
+How We Work
+Certifications
+Security
+Environment
+JLCAPI
+News
+Cooperation
+Electronics
+EasyEDA
+JLCPCB
+JLCDFM
+LCSC
+OSHWLAB
+Mechanical
+JLC3DP
+JLCCNC
+JLCMC
+Order on JLCONE Desktop, Save $1–$20 Every Time
+Windows
+MAC
+Android
+IOS
+CONNECT WITH US
+© 2026 JLCPCB.COM All Rights Reserved.
+Privacy Policy
+Terms & Conditions
+Cookies Policy
+Do Not Sell or Share My Personal Information

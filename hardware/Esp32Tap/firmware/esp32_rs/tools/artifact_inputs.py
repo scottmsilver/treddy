@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 _ESP32_RS = PurePosixPath("hardware/Esp32Tap/firmware/esp32_rs")
 _SNAPSHOT_MARKER = ".esp32tap-snapshot-v1"
 _ESP32_REFERENCE = PurePosixPath("hardware/Esp32Tap/firmware/esp32")
-_CAPTURE_FIXTURES = PurePosixPath("cpp/captures")
+_CAPTURE_FIXTURES = PurePosixPath("hardware/Esp32Tap/firmware/captures")
 _TRACKED_INPUT_PREFIXES = (_ESP32_RS, _ESP32_REFERENCE, _CAPTURE_FIXTURES)
 _TRACKED_INPUT_FILES = frozenset(
     {
@@ -31,7 +31,6 @@ _TRACKED_INPUT_FILES = frozenset(
         PurePosixPath("hardware/Esp32Tap/firmware/safety_model.py"),
         PurePosixPath("hardware/Esp32Tap/firmware/safety_manifest.schema.json"),
         PurePosixPath("hardware/Esp32Tap/firmware/build_safety_manifest.py"),
-        PurePosixPath("deploy/treadmill.avahi-service"),
     }
 )
 _GENERATED_PREFIXES = (

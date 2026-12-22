@@ -526,8 +526,7 @@ def test_tracked_inputs_are_limited_to_explicit_build_scope(repo: Path) -> None:
         Path("hardware/Esp32Tap/firmware/safety_model.py"),
         Path("hardware/Esp32Tap/firmware/safety_manifest.schema.json"),
         Path("hardware/Esp32Tap/firmware/build_safety_manifest.py"),
-        Path("cpp/captures/try3.csv"),
-        Path("deploy/treadmill.avahi-service"),
+        Path("hardware/Esp32Tap/firmware/captures/try3.csv"),
     )
     unrelated = (
         Path("README.md"),

@@ -2,6 +2,9 @@
 
 **Decision (owner, 2026-12-19):** remove every Wi-Fi path to the treadmill, from the board firmware, its tests and the Android app. Port the belt-safety tests to BLE first, then delete.
 
+**Status:** done, landed 2026-12-22. The Pi stack listed under non-goals has since been archived too
+(see [`ARCHIVE.md`](../../../ARCHIVE.md)).
+
 ## Why
 
 The treadmill board ships as a BLE-only image, and the app already runs entirely over BLE in its BLE modes. The Wi-Fi tier is 13,400 lines of firmware, about 230 QEMU tests and a second app transport that nothing on the treadmill uses. It costs build time and review time, and it hides bugs. Today's interval-change pause (precor-9_3x-o1u7) came from one function doing double duty for both tiers.

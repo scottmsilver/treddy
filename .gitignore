@@ -12,11 +12,13 @@ venv/
 *.jsonl
 *.log
 
-# CSVs except logic-analyzer captures (cpp/captures/ — tracked for analysis)
+# CSVs except logic-analyzer captures (firmware/captures/ — tracked for analysis)
 # and fab order files (BOM/CPL are the deliverable, not data exhaust)
 *.csv
-!cpp/captures/*.csv
+!hardware/Esp32Tap/firmware/captures/*.csv
 !hardware/Esp32Tap/bom/*.csv
+!hardware/**/fab/**/BOM.csv
+!hardware/**/fab/**/CPL.csv
 !hardware/Esp32Tap/firmware/**/partitions*.csv
 
 # Editor backups
@@ -55,7 +57,6 @@ treadmill.db-wal
 *.gcda
 *.gcno
 *.gcov
-cpp/tests/test_*_cov
 
 # Build staging directory (matches build/ at any depth, incl. kotlin/app/build)
 build/
@@ -86,10 +87,6 @@ kotlin/local.properties
 *.apk
 *.aab
 
-# iOS build artifacts
-ios/Treddy.xcodeproj/xcuserdata/
-ios/DerivedData/
-
 # KiCad (track the design: .kicad_pro/_sch/_pcb; ignore per-user + autosave)
 *.kicad_prl
 *-backups/
@@ -112,11 +109,9 @@ worktree.env
 # log rule above would otherwise swallow it.
 !.beads/*.jsonl
 
-# Provisioning secrets (operator-supplied + prepare-sd.sh output, never commit)
+# Secrets left on disk by the archived Pi image builder. Old checkouts still have them.
 provisioning/dietpi/secrets.env*
-!provisioning/dietpi/secrets.env.example
 provisioning/dietpi/dietpi-wifi.txt*
-!provisioning/dietpi/dietpi-wifi.txt.example
 
 # Beads / Dolt files (added by bd init)
 .dolt/
@@ -133,7 +128,6 @@ provisioning/dietpi/dietpi-wifi.txt*
 # Per-session QEMU flash images now live inside the container (/tmp);
 # the old shared one is obsolete and build outputs are not source.
 hardware/Esp32Tap/firmware/esp32_rs/build*/qemu_flash*.bin
-hardware/Esp32Tap/firmware/esp32/build_prof/
 
 # The hardware images (tools/build.sh ONLY=hw / ONLY=hwproxy): build outputs,
 # like build/. No trailing slash: like build/ and build_qemu_test, they are

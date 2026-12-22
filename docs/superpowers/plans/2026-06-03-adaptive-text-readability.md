@@ -1,5 +1,9 @@
 # Adaptive Text Readability Implementation Plan
 
+> **Implemented; kept for history.** It predates the BLE-only app, so its `web/`, `python/` and
+> `server.py` parts are archived (see [`ARCHIVE.md`](../../../ARCHIVE.md)). The current engine is described in
+> [`CLAUDE.md`](../../../CLAUDE.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make text legible on dynamic photographic backgrounds by deriving one coherent, photo-colored, APCA-verified treatment per image — driven on-device, tuned in a web lab.

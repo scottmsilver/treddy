@@ -33,7 +33,7 @@ on these safety-critical facts:
 - U5, Q1 and Q3 are series coil controls; U7 is the independent TX output-enable.
 - Q3 conducts only while firmware keeps toggling `RELAY_PULSE` (IO8) through
   the C22/D8 charge pump, so K1 needs `TREAD_OK`, `RELAY_CMD` and the pulse.
-  The pulse firmware is implemented but unproven on hardware; nothing has run on a board.
+  The pulse firmware works on Board 1 (see the [bench results](README.md#bench-results-board-1)).
 - K1 pole A transfers MOT6 between CONS6 and TX_DRV.
 - K1 pole B reports normally closed/normally open armature state.
 - R7/R8 are passive 10 kΩ receive taps and do not interrupt the through bus.
@@ -97,7 +97,7 @@ Tracks and vias are excluded on every copper layer beneath the module antenna
 track/via copper; only the front layer allows the U1 pad fan-out stubs), and the enclosure adds a 15 mm axial void beyond the
 antenna edge. Keep the antenna end away from the metal motor hood and do not
 select metal-filled or conductively coated material. These precautions do not
-predict BLE/Wi-Fi range; perform an installed RSSI and coexistence survey.
+predict Bluetooth range; perform an installed RSSI survey.
 
 ## What must happen next
 

@@ -3,10 +3,12 @@
 **Status: SUPERSEDED IN PART, STILL HOLD FOR UNATTENDED TREADMILL USE.** The
 platform and ON-MCU/OFF-DEVICE split below describe the earlier C++ design. The
 active implementation is Rust under `esp32_rs/`. The production/default build
-is the safety controller without `net` or `ble`; the full application tier
-runs in the QEMU-test build and in the hardware images (`build_hw`, and
-`build_hw_proxy` with relay energisation compiled out for first treadmill
-contact). The safety envelope, relay ordering, watchdog requirements, and
+is the safety controller without `ble`; the application tier runs in the
+QEMU-test build and in the hardware images (`build_hw`, and `build_hw_proxy`
+with relay energisation compiled out for first treadmill contact). The firmware
+is now **Bluetooth-only**: every Wi-Fi, HTTP, WSS, TLS, mDNS and `server.py`
+item below is history, and the code is at the tag `legacy-2026-12-22`, as are
+the `cpp/`, `rust/` and `python/` paths. The safety envelope, relay ordering, watchdog requirements, and
 bench-evidence requirements in this document remain normative.
 
 No repository test substitutes for contact-measured bench evidence. Do not
@@ -96,8 +98,8 @@ needs a second fault to matter. Open bench item: scope the Q1 base, emitter and
 collector when the pulses stop with `RELAY_GATE` high (BC817 reverse VBE limit
 is 5 V).
 
-Firmware status: **implemented, unproven on hardware** (bd issue
-`precor-9_3x-4uv` stays open until bench proof).
+Firmware status: **implemented and working on Board 1** (see the bench results in
+`../README.md`; bd issue `precor-9_3x-4uv` stays open for the scope check).
 
 * Code: policy in `esp32_rs/safety_core/src/liveness.rs` (no unsafe; 12 host
   tests in `safety_core/tests/liveness.rs`); pin and timer in
@@ -130,14 +132,13 @@ Firmware status: **implemented, unproven on hardware** (bd issue
   went 69 to 76 lines. `tests/test_firmware_pins.py` checks `pins.rs` against
   `design.py`; the firmware build's own `check_pins.py` reads only the legacy
   C++ `pins.hpp`.
-* **Not proven:** nothing has run on hardware; QEMU cannot observe the charge
-  pump and its relay model follows `RELAY_CMD` alone; edge timing on the real
-  pin under flash, network and BLE load needs a scope; the `esp_timer` task
+* **Not proven:** QEMU cannot observe the charge pump and its relay model
+  follows `RELAY_CMD` alone; edge timing on the real pin under flash and BLE
+  load needs a scope; the `esp_timer` task
   (priority 22, IDF-owned) is a new dependency outside the supervised-task
   matrix, with failure direction "pulses stop".
-* Still required on the bench before any Emulate use: pickup time, release
-  time, and a deliberately stalled safety task, with a scope on the K1
-  contacts.
+* Measured on Board 1: pickup 5.9 ms, release 88.5 ms. Still required on the
+  bench: a deliberately stalled safety task, with a scope on the K1 contacts.
 
 ## Task layout / core pinning (explicit sdkconfig — NOT the IDF defaults)
 
@@ -553,7 +554,8 @@ grep CONFIG_ESP_TASK_WDT_PANIC=y sdkconfig
 
 The partition table is `firmware/esp32_rs/partitions_esp32tap.csv`: `nvs` 24 KB
 at 0x9000, `phy_init` 4 KB at 0xf000, `factory` 2 MB at 0x10000, and `storage`
-(LittleFS) 1 MB at 0x210000. It has not been verified against a real build;
+(LittleFS) 1 MB at 0x210000, then `otadata`, `otatok` and two 2 MB OTA slots.
+It is in use on Board 1;
 the manifest builder hashes whichever table the production build emits.
 
 Every bench log, scope/logic-analyzer capture, and contact-timing record names

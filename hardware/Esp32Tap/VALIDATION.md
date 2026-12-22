@@ -28,7 +28,7 @@ offline Docker ngspice 39, and three repetitions of every simulation deck.
 | Power | PASS under model | Exact 2 A trace-union solve plus conservative independent GND-via envelope |
 | Assembly | PASS | Design↔schematic↔PCB↔BOM↔CPL identity and placement parity |
 | Fabrication | PASS | Exact deterministic 13-member package |
-| Simulations | PASS under models | Eight decks × three runs on host 42 and Docker 39; includes the behavioral Q3 liveness model; `harness_supply_drop` is a retired historical deck |
+| Simulations | PASS under models | Twelve decks × three runs on host 42 and Docker 39; includes the behavioral Q3 liveness model; `harness_supply_drop` is a retired historical deck |
 | Firmware | Host reference only | Safety state-machine and manifest policy tests |
 
 ## Board geometry and routing
@@ -145,8 +145,9 @@ presented as review of these bytes.
   level (about 2.55 V at 1 kHz) and stray-edge immunity, a scope of Q1
   base/emitter/collector when pulses stop with `RELAY_GATE` high (BC817 reverse
   VBE limit 5 V), the fact that the switch is not single-fault tolerant alone, and real-pin IO8 edge timing under
-  flash/network/BLE load (`RELAY_PULSE` is implemented but unproven on hardware;
-  bd `precor-9_3x-4uv`);
+  flash and BLE load (Board 1 has measured pickup, release and stray-edge
+  figures, see the [bench results](README.md#bench-results-board-1); the scope
+  work is bd `precor-9_3x-4uv`);
 - treadmill serial line level and +8 V under load (bd `precor-9_3x-3pb`);
 - RJ45 footprint pad 1 = Molex circuit 1: verified by eye against SD-44144-001
   rev H9 sheet 2 (bd `precor-9_3x-192` closed); supply polarity and the

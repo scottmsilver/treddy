@@ -1,5 +1,12 @@
 # Esp32Tap Rev E Board 1 — Closeout Acceptance Specification
 
+> **Historical record, 2026-12-22.** This was written for the Wi-Fi/HTTP firmware, which has
+> since been removed. Its measurements of Board 1 still stand, but the HTTPS, `/ws`, mDNS and
+> iOS procedures no longer apply, some gates and scripts it names are gone, and the
+> Bluetooth-only firmware has no equivalent signed-off scoreboard yet. For current gates see the
+> [firmware README](../firmware/esp32_rs/README.md); the old code is at the tag
+> `legacy-2026-12-22`.
+
 **Baseline:** commit `7fdfaeb` (`main`, Board 1 build `6eb7e186` on `ota_0`) + `chore/post-soak-scoreboard-and-memreview` (`5565dce`, `test_mem_review.py` fix) · **Target Hardware:** Rev E Board 1 (`ESP32-S3-WROOM-1-N8`, QFN56 rev v0.2, 8 MB flash, confirmed **no PSRAM** via `esptool flash-id`) · **Test Host:** Pi 4 (`192.168.1.155`, USB `/dev/ttyACM0`, BLE in range) · **Primary Client:** Android Galaxy Tab SM-X115 (`kotlin/`, wireless ADB paired to `sukkot` on `192.168.1.171:<port>`, fresh `main` APK SHA256 `6064947f...`).
 
 ---

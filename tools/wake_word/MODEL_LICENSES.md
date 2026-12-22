@@ -62,7 +62,7 @@ independent PyTorch/ONNX classifier weights trained from them.
 |---|---|---|
 | **LibriSpeech ASR Corpus** (`openslr/librispeech_asr`, OpenSLR SLR12) | **Train (~255+ h across Clean, Treadmill-Noisy, and Far-Field TV):** `clean/validation`, `other/validation`, `clean/train.100` (all 14 shards `0000–0013`), `clean/train.360` (shards `0000–0007`), `other/train.500` (shards `0000–0007`). **Strictly held-out FA/hr Eval (~33.6 h):** `clean/test` + `other/test` (~11.2 h clean + ~11.2 h treadmill-noisy + ~11.2 h far-field TV). | **CC BY 4.0** (<https://creativecommons.org/licenses/by/4.0/>) — V. Panayotov, G. Chen, D. Povey, and S. Khudanpur, "Librispeech: An ASR corpus based on public domain audio books," ICASSP 2015. |
 | **Google Speech Commands v0.02** (`pollen-robotics/speech-commands-v0.02`) | **Train:** `validation` split (crowdsourced consumer microphone recordings). | **CC BY 4.0** (<https://creativecommons.org/licenses/by/4.0/>) — P. Warden, "Speech Commands: A Dataset for Limited-Vocabulary Speech Recognition," arXiv:1804.03209, 2018. |
-| **Repository Gemini-TTS Command Fixtures** (`python/tests/voice_audio/*.pcm`) | **Strictly held-out Eval ONLY** (36 Gemini-TTS 24 kHz -> 16 kHz non-wake command fixtures; NEVER used in training). | Repository-owned test fixtures (`python/tests/generate_voice_audio.py`). |
+| **Repository Gemini-TTS Command Fixtures** (`tools/voice_audio/*.pcm`) | **Strictly held-out Eval ONLY** (36 Gemini-TTS 24 kHz -> 16 kHz non-wake command fixtures; NEVER used in training). | Repository-owned test fixtures (`python/tests/generate_voice_audio.py` at tag `legacy-2026-12-22`). |
 
 ### 4. Acoustic Augmentation & Noise Generation
 

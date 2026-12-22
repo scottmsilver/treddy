@@ -1,7 +1,9 @@
 # "Hey Treddy" Wake Word — Design
 
 **Date:** 2026-07-26
-**Status:** Approved (brainstorm), pending implementation plan
+**Status:** Implemented, with a different engine: a self-trained openWakeWord model (`hey_treddy.onnx`,
+`OnnxWakeWordDetector.kt`) instead of Porcupine, so there is no Picovoice key and no server config.
+Current pipeline: [`tools/wake_word/README.md`](../../../tools/wake_word/README.md)
 **Scope:** Android tablet app (`kotlin/`) + one small server config addition
 
 ## Goal

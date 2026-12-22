@@ -19,7 +19,8 @@ advance. It does not authorize an order or payment.
 | Recent exact-page part identity/stock | PASS at snapshot time | BOM-bound sanitized snapshot, refreshed 2026-11-12: all 46 distinct parts listed in stock; C585890 (the RJ45 jack, 2 per board) is the thinnest at 64 units |
 
 These rows mean the repository artifacts are mutually consistent. They do not
-mean a physical board has passed.
+mean a physical board has passed. For that, see the
+[bench results](README.md#bench-results-board-1).
 
 ## Open vendor gates
 
@@ -32,33 +33,32 @@ mean a physical board has passed.
 | Standard PCBA rails / panel to 70 mm | OPEN | The board is 58 mm on one axis; JLC Standard PCBA needs at least 70 x 70 mm with rails and fiducials. Needs JLC-added rails wide enough to reach 70 mm, or a 2-up panel, with routed tabs kept away from C2, C7, F1, D1, D3 and R5 near the bottom edge. Those parts were not moved |
 | SMT-only reflow confirmation | OPEN | J1, J2 and J3 placed by standard top-side reflow, confirmed by JLC; no wave, manual solder or pigtail line item |
 | BOM/CPL placement | OPEN | Exact-part resolution and visual placement review |
-| Placement rotation preview | OPEN | CPL rotations are raw KiCad angles with no JLC correction table. Check every polarized or multi-pin part in JLC's placement preview before paying (see `ORDERING.md`) |
+| Placement rotation preview | OPEN | CPL rotations now carry a JLC correction per part (`JLC_ROTATION_OFFSET_DEG`). Check every polarized or multi-pin part in JLC's placement preview before paying (see `ORDERING.md`) |
 | Substitutions | OPEN | None, or a new engineering review |
 | Enclosure material/mesh DFM | OPEN | JLC3DP acceptance without scaling or geometry changes; owner supplies the screws listed in `enclosure/DIMENSIONS.md` |
 | Current quote | OPEN | Fresh quote tied to artifact hashes |
 
 The operator-recorded online DFM result in `vendor/JLC-DFM-REVIEW.json` is not
 a vendor-signed result, is not independent proof of upload provenance, and is
-bound to a superseded archive, not the current one. No design was added to a
-cart, no order was submitted, no production files were authorized, and no
-payment was made.
+bound to a superseded archive, not the current one. That review placed no order.
+Five boards were ordered separately on 2026-11-12. The gates here apply to any
+further order.
 
 ## Open firmware gates
 
 - Production ESP-IDF application implementing `firmware/PLAN.md`.
 - `RELAY_PULSE` (IO8) liveness toggle, bd issue `precor-9_3x-4uv`: implemented
-  in `firmware/esp32_rs` (500 us `esp_timer` toggle, permission renewed by the
-  WDT-supervised serial engine, expiry 20 ms, not LEDC/RMT/PWM), unproven on
-  hardware. The issue stays open until bench proof: edge timing on the real pin
-  under load, the charge pump and K1 release, and the `esp_timer` task as a
+  in `firmware/esp32_rs` and working on Board 1 (500 us `esp_timer` toggle, permission renewed by the
+  WDT-supervised serial engine, expiry 20 ms, not LEDC/RMT/PWM). The
+  issue stays open for edge timing on the real pin under load, the Q1 scope
+  check, and the `esp_timer` task as a
   dependency outside the supervised-task matrix.
 - Active-low VBUS attach strategy reviewed against ROM/reset behavior.
 - Exact sdkconfig, application, bootloader, partition table
-  (`firmware/esp32_rs/partitions_esp32tap.csv`, not yet verified against a real
-  build), and `bundle_sha256`.
+  (`firmware/esp32_rs/partitions_esp32tap.csv`, in use on Board 1), and `bundle_sha256`.
 - 2 s task watchdog with immediate silent reset and no debug/halt path.
 - Brownout threshold selected below the measured production minimum +3V3.
-- WSS/BLE/executor ownership, deadlines, radio coexistence, and security
+- BLE/executor ownership, deadlines, and security
   implemented on the target.
 
 The host model is a contract, not a firmware deliverable.
@@ -84,14 +84,13 @@ The host model is a contract, not a firmware deliverable.
   sheet 2 (circuit 1 is the leftmost contact land in the component-side layout,
   matching footprint pad 1 at x = -4.45); bd `precor-9_3x-192` closed. A built
   board still has to confirm supply polarity and the pin-3/pin-6 taps.
-- SW1/SW2 pad numbering (corrected to rows; an earlier column numbering would
-  have held the module in reset) confirmed on a built board.
-- R33 undervoltage hysteresis (calculated about 6.31 V falling, 6.85 V rising).
+- SW1/SW2 pad numbering (corrected to rows; an earlier column numbering would have held the module in reset): Board 1 boots and flashes.
+- R33 undervoltage hysteresis: Board 1 measured 5.97 V falling, 6.5 V rising.
 - Native USB attach, reset, enumeration, hot-unplug, and signal integrity,
   including no false `VBUS_PRESENT_N` with the cable absent (U3 pin 5 is now
   unconnected).
 - 1,000 contact-observed transitions with no MOT6 byte/frame splice.
-- Three-hour load/thermal and Wi-Fi/BLE coexistence runs.
+- Three-hour load/thermal run with Bluetooth active.
 - Enclosure connector, screw, mounting, resin, clearance, and RF checks.
 - Proxy-only first treadmill contact and separately authorized Emulate test.
 

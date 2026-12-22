@@ -8,7 +8,7 @@ All metrics below were measured apples-to-apples using the exact openWakeWord st
 1. **Held-Out Unseen-Speaker Positives (`Hey Treddy` standalone + same-breath commands):** `346` clips per acoustic condition (6 unseen Kokoro voices + 24 unseen VCTK speakers + 4 unseen ARU speakers + unseen from-scratch `en_US-norman-medium`) at Clean, `+10 dB`, `+5 dB`, and `0 dB` treadmill + room RIR.
 2. **Held-Out Unseen-Speaker Adversarial Phonetic Near-Misses:** `707` clips, Clean & `+8 dB` noisy.
 3. **Held-Out Unseen-Speaker TV/Podcast Confuser Phrases:** `428` clips (including `"expenses are entirely covered by my dividends"`, `"flying private everywhere"`, `"are they ready"`, `"eight thirty"`, `"already"`, `"entirely"`, `"hey ready"`, `"hate reading"`, `"trade"`, `"treadmill"`, etc.), Clean & Far-Field TV (`-24 dBFS` RIR + `250–4200 Hz` bandpass).
-4. **Gemini-TTS Treadmill Command Fixtures (`python/tests/voice_audio/*.pcm`, 24 kHz -> 16 kHz):** `36` resampled non-wake command fixtures.
+4. **Gemini-TTS Treadmill Command Fixtures (`tools/voice_audio/*.pcm`, 24 kHz -> 16 kHz):** `36` resampled non-wake command fixtures.
 5. **Multi-Hour Real Human Speech Negative Streams (`LibriSpeech test-clean + test-other`, CC BY 4.0):** **`11.21 h`** Clean + **`11.21 h`** Treadmill-Noisy + **`11.21 h`** Far-Field TV (`-24 dBFS` RIR `RT60=0.35–0.75 s` + `250–4200 Hz` bandpass) = **`33.62 hours`** total (73 unseen speakers, zero cross-chunk windows).
 
 ## Mandatory Acceptance Gates at `BALANCED` (`0.82f / 2 / 0.92f / 0.38f`, Beat-1 instant `>= 0.982f`)

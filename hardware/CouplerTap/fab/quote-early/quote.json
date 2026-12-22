@@ -1,0 +1,670 @@
+{
+ "status": "PARTIAL: board-page prices only. JLC session expired (saved profile redirects to passport.jlcpcb.com login), so BOM/CPL upload, assembly price, part matching and placement preview were not reached.",
+ "captured_at_utc": "2026-11-29",
+ "read_only": true,
+ "cart_badge_observed": "0 on every page read",
+ "inputs": {
+  "CouplerTap-gerbers.zip": {
+   "path": "inputs/CouplerTap-gerbers.zip",
+   "sha256": "d13aa06babb66365e789f559e8216ba9eb04210541616c1633beb63b0a253811"
+  },
+  "BOM.csv": {
+   "path": "inputs/BOM.csv",
+   "sha256": "3467d94238d9063e9ab82d017c191a5450db5e1c2a1623e6613220325fb23c84"
+  },
+  "CPL.csv": {
+   "path": "inputs/CPL.csv",
+   "sha256": "9dc7effcaec84136eb4e4518e0c1b4a4110251c54c1e20956e4d15e139eceb91"
+  }
+ },
+ "jlc_detected": "Detected 4 layer board of 25x38.4mm",
+ "board_options": {
+  "layers": 4,
+  "thickness_mm": 1.6,
+  "material": "FR4 TG135 (default)",
+  "outer_cu": "1 oz",
+  "inner_cu": "0.5 oz",
+  "via_covering": "Plugged (page default; 'Tented' is greyed out for this board)",
+  "min_via": "0.3mm/(0.4/0.45mm) (default)",
+  "stackup": "Specify Stackup = No (JLC default; JLC04161H-7628 not explicitly selected)",
+  "build_time": "3-4 days / '3 days PCBA only'",
+  "shipping": "UPS Express Saver (DDP), page default"
+ },
+ "runs": {
+  "p2x2-enig-q5-asm2-b": {
+   "config": {
+    "panel": [
+     2,
+     2
+    ],
+    "rails": "On top and bottom sides",
+    "rail_width": 10.0,
+    "finish": "ENIG",
+    "pcb_qty": 5,
+    "pcba_qty": 2,
+    "bare_only": false,
+    "preview": false,
+    "stop_before_next": true,
+    "bottom_selector": null
+   },
+   "error": null,
+   "detected": "Detected 4 layer board of 25x38.4mm(0.984x1.512 inches).",
+   "panel_tool_inputs": [
+    "38.4",
+    "25",
+    "2",
+    "2",
+    "0",
+    "0",
+    "10",
+    "76.8",
+    "70"
+   ],
+   "dimensions_after_assembly": [
+    "More",
+    "38.4",
+    "25",
+    "mm"
+   ],
+   "bare_pcb": {
+    "charges": {
+     "Engineering fee": "$25.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$16.70",
+     "Deburring/Edge rounding": "$0.10",
+     "Board": "$0.60",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$42.40"
+    },
+    "calculated_web": null,
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.14kg"
+    }
+   },
+   "with_assembly_selected": {
+    "charges": {
+     "Engineering fee": "$25.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$17.20",
+     "Board": "$3.40",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$45.60",
+     "Shipping Estimate": "$25.51"
+    },
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.21kg"
+    },
+    "form": "PCBA Type\nEconomic Standard What's the difference?\nAssembly Side\nTop Side Bottom Side Both Sides\nPCBA Qty\n5  Qty from 2 to 5\nEdge Rails/Fiducials\nAdded by JLCPCB Added by Customer\n"
+   },
+   "warnings": []
+  },
+  "p2x2-hasl-q5-asm2-b": {
+   "config": {
+    "panel": [
+     2,
+     2
+    ],
+    "rails": "On top and bottom sides",
+    "rail_width": 10.0,
+    "finish": "LeadFree HASL",
+    "pcb_qty": 5,
+    "pcba_qty": 2,
+    "bare_only": false,
+    "preview": false,
+    "stop_before_next": true,
+    "bottom_selector": null
+   },
+   "error": null,
+   "detected": "Detected 4 layer board of 25x38.4mm(0.984x1.512 inches).",
+   "panel_tool_inputs": [
+    "38.4",
+    "25",
+    "2",
+    "2",
+    "0",
+    "0",
+    "10",
+    "76.8",
+    "70"
+   ],
+   "dimensions_after_assembly": [
+    "More",
+    "38.4",
+    "25",
+    "mm"
+   ],
+   "bare_pcb": {
+    "charges": {
+     "Engineering fee": "$25.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$5.10",
+     "Board": "$3.40",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$33.50"
+    },
+    "calculated_web": null,
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.21kg"
+    }
+   },
+   "with_assembly_selected": {
+    "charges": {
+     "Engineering fee": "$25.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$5.10",
+     "Board": "$3.40",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$33.50"
+    },
+    "shipping": null,
+    "form": "PCBA Type\nEconomic Standard What's the difference?\nAssembly Side\nTop Side Bottom Side Both Sides\nPCBA Qty\n5  Qty from 2 to 5\nEdge Rails/Fiducials\nAdded by JLCPCB Added by Customer\n"
+   },
+   "warnings": []
+  },
+  "p2x2-hasl-q5-asm3-b": {
+   "config": {
+    "panel": [
+     2,
+     2
+    ],
+    "rails": "On top and bottom sides",
+    "rail_width": 10.0,
+    "finish": "LeadFree HASL",
+    "pcb_qty": 5,
+    "pcba_qty": 3,
+    "bare_only": false,
+    "preview": false,
+    "stop_before_next": true,
+    "bottom_selector": null
+   },
+   "error": null,
+   "detected": "Detected 4 layer board of 25x38.4mm(0.984x1.512 inches).",
+   "panel_tool_inputs": [
+    "38.4",
+    "25",
+    "2",
+    "2",
+    "0",
+    "0",
+    "10",
+    "76.8",
+    "70"
+   ],
+   "dimensions_after_assembly": [
+    "More",
+    "38.4",
+    "25",
+    "mm"
+   ],
+   "bare_pcb": {
+    "charges": {
+     "Engineering fee": "$25.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$5.00",
+     "Deburring/Edge rounding": "$0.10",
+     "Board": "$0.60",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$30.70"
+    },
+    "calculated_web": null,
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.14kg"
+    }
+   },
+   "with_assembly_selected": {
+    "charges": {
+     "Engineering fee": "$25.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$5.10",
+     "Board": "$3.40",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$33.50",
+     "Shipping Estimate": "$25.51"
+    },
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.21kg"
+    },
+    "form": "PCBA Type\nEconomic Standard What's the difference?\nAssembly Side\nTop Side Bottom Side Both Sides\nPCBA Qty\n5  Qty from 2 to 5\nEdge Rails/Fiducials\nAdded by JLCPCB Added by Customer\n"
+   },
+   "warnings": []
+  },
+  "p2x3-enig-q5-asm-b": {
+   "config": {
+    "panel": [
+     2,
+     3
+    ],
+    "rails": "On top and bottom sides",
+    "rail_width": null,
+    "finish": "ENIG",
+    "pcb_qty": 5,
+    "pcba_qty": 2,
+    "bare_only": false,
+    "preview": false,
+    "stop_before_next": true,
+    "bottom_selector": null
+   },
+   "error": null,
+   "detected": "Detected 4 layer board of 25x38.4mm(0.984x1.512 inches).",
+   "panel_tool_inputs": [
+    "38.4",
+    "25",
+    "2",
+    "3",
+    "0",
+    "0",
+    "5",
+    "76.8",
+    "85"
+   ],
+   "dimensions_after_assembly": [
+    "More",
+    "38.4",
+    "25",
+    "mm"
+   ],
+   "bare_pcb": {
+    "charges": {
+     "Engineering fee": "$25.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$17.30",
+     "Board": "$4.10",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$46.40"
+    },
+    "calculated_web": null,
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.23kg"
+    }
+   },
+   "with_assembly_selected": {
+    "charges": {
+     "Engineering fee": "$25.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$17.30",
+     "Board": "$4.10",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$46.40",
+     "Shipping Estimate": "$25.51"
+    },
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.23kg"
+    },
+    "form": "PCBA Type\nEconomic Standard What's the difference?\nAssembly Side\nTop Side Bottom Side Both Sides\nPCBA Qty\n5  Qty from 2 to 5\nEdge Rails/Fiducials\nAdded by JLCPCB Added by Customer\n"
+   },
+   "warnings": []
+  },
+  "p2x3-hasl-q5-asm-b": {
+   "config": {
+    "panel": [
+     2,
+     3
+    ],
+    "rails": "On top and bottom sides",
+    "rail_width": null,
+    "finish": "LeadFree HASL",
+    "pcb_qty": 5,
+    "pcba_qty": 2,
+    "bare_only": false,
+    "preview": false,
+    "stop_before_next": true,
+    "bottom_selector": null
+   },
+   "error": null,
+   "detected": "Detected 4 layer board of 25x38.4mm(0.984x1.512 inches).",
+   "panel_tool_inputs": [
+    "38.4",
+    "25",
+    "2",
+    "3",
+    "0",
+    "0",
+    "5",
+    "76.8",
+    "85"
+   ],
+   "dimensions_after_assembly": [
+    "More",
+    "38.4",
+    "25",
+    "mm"
+   ],
+   "bare_pcb": {
+    "charges": {
+     "Engineering fee": "$25.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$5.00",
+     "Deburring/Edge rounding": "$0.10",
+     "Board": "$0.60",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$30.70"
+    },
+    "calculated_web": null,
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.14kg"
+    }
+   },
+   "with_assembly_selected": {
+    "charges": {
+     "Engineering fee": "$25.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$5.20",
+     "Board": "$4.10",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$34.30",
+     "Shipping Estimate": "$25.51"
+    },
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.23kg"
+    },
+    "form": "PCBA Type\nEconomic Standard What's the difference?\nAssembly Side\nTop Side Bottom Side Both Sides\nPCBA Qty\n5  Qty from 2 to 5\nEdge Rails/Fiducials\nAdded by JLCPCB Added by Customer\n"
+   },
+   "warnings": []
+  },
+  "single-enig-q10-asm-b": {
+   "config": {
+    "panel": null,
+    "rails": "On top and bottom sides",
+    "rail_width": null,
+    "finish": "ENIG",
+    "pcb_qty": 10,
+    "pcba_qty": 10,
+    "bare_only": false,
+    "preview": false,
+    "stop_before_next": true,
+    "bottom_selector": null
+   },
+   "error": null,
+   "detected": "Detected 4 layer board of 25x38.4mm(0.984x1.512 inches).",
+   "panel_tool_inputs": null,
+   "dimensions_after_assembly": [
+    "More",
+    "70.4",
+    "71",
+    "mm"
+   ],
+   "bare_pcb": {
+    "charges": {
+     "Special Offer": "$8.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$16.80",
+     "Deburring/Edge rounding": "$0.20",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$25.00"
+    },
+    "calculated_web": null,
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.16kg"
+    }
+   },
+   "with_assembly_selected": {
+    "charges": {
+     "Special Offer": "$14.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$17.70",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$31.70",
+     "Shipping Estimate": "$25.51"
+    },
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.29kg"
+    },
+    "form": "PCBA Type\nEconomic Standard What's the difference?\nAssembly Side\nTop Side Bottom Side Both Sides\nPCBA Qty\n10  Qty from 2 to 10\nEdge Rails/Fiducials\nAdded by JLCPCB Added by Customer\nThe board size is modified to be 70.4mm*71mm as for Standard PCBA each side should be longer than 70mm and the edge rails should be added. Learn More>\nAvoid manual work:\nSelect Depaneling Service to remove edge rails.\n"
+   },
+   "warnings": []
+  },
+  "single-enig-q5-asm": {
+   "config": {
+    "panel": null,
+    "rails": "On top and bottom sides",
+    "finish": "ENIG",
+    "pcb_qty": 5,
+    "pcba_qty": 5,
+    "bare_only": false,
+    "preview": false,
+    "stop_before_next": true,
+    "bottom_selector": null
+   },
+   "error": null,
+   "detected": "Detected 4 layer board of 25x38.4mm(0.984x1.512 inches).",
+   "panel_tool_inputs": null,
+   "dimensions_after_assembly": [
+    "More",
+    "70.4",
+    "71",
+    "mm"
+   ],
+   "bare_pcb": {
+    "charges": {
+     "Special Offer": "$8.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$16.70",
+     "Deburring/Edge rounding": "$0.10",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$24.80",
+     "Web Price": "$18.80"
+    },
+    "calculated_web": null,
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.14kg"
+    }
+   },
+   "with_assembly_selected": {
+    "charges": {
+     "Special Offer": "$8.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$17.20",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$25.20",
+     "Shipping Estimate": "$25.51"
+    },
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.21kg"
+    },
+    "form": "PCBA Type\nEconomic Standard What's the difference?\nAssembly Side\nTop Side Bottom Side Both Sides\nPCBA Qty\n5  Qty from 2 to 5\nEdge Rails/Fiducials\nAdded by JLCPCB Added by Customer\nThe board size is modified to be 70.4mm*71mm as for Standard PCBA each side should be longer than 70mm and the edge rails should be added. Learn More>\nAvoid manual work:\nSelect Depaneling Service to remove edge rails.\n"
+   },
+   "warnings": []
+  },
+  "single-hasl-q10-asm-b": {
+   "config": {
+    "panel": null,
+    "rails": "On top and bottom sides",
+    "rail_width": null,
+    "finish": "LeadFree HASL",
+    "pcb_qty": 10,
+    "pcba_qty": 10,
+    "bare_only": false,
+    "preview": false,
+    "stop_before_next": true,
+    "bottom_selector": null
+   },
+   "error": null,
+   "detected": "Detected 4 layer board of 25x38.4mm(0.984x1.512 inches).",
+   "panel_tool_inputs": null,
+   "dimensions_after_assembly": [
+    "More",
+    "70.4",
+    "71",
+    "mm"
+   ],
+   "bare_pcb": {
+    "charges": {
+     "Special Offer": "$8.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$5.10",
+     "Deburring/Edge rounding": "$0.20",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$13.30"
+    },
+    "calculated_web": null,
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.16kg"
+    }
+   },
+   "with_assembly_selected": {
+    "charges": {
+     "Special Offer": "$14.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$5.30",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$19.30",
+     "Shipping Estimate": "$25.51"
+    },
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.29kg"
+    },
+    "form": "PCBA Type\nEconomic Standard What's the difference?\nAssembly Side\nTop Side Bottom Side Both Sides\nPCBA Qty\n10  Qty from 2 to 10\nEdge Rails/Fiducials\nAdded by JLCPCB Added by Customer\nThe board size is modified to be 70.4mm*71mm as for Standard PCBA each side should be longer than 70mm and the edge rails should be added. Learn More>\nAvoid manual work:\nSelect Depaneling Service to remove edge rails.\n"
+   },
+   "warnings": []
+  },
+  "single-hasl-q5-asm": {
+   "config": {
+    "panel": null,
+    "rails": "On top and bottom sides",
+    "finish": "LeadFree HASL",
+    "pcb_qty": 5,
+    "pcba_qty": 5,
+    "bare_only": false,
+    "preview": false,
+    "stop_before_next": true,
+    "bottom_selector": null
+   },
+   "error": null,
+   "detected": "Detected 4 layer board of 25x38.4mm(0.984x1.512 inches).",
+   "panel_tool_inputs": null,
+   "dimensions_after_assembly": [
+    "More",
+    "70.4",
+    "71",
+    "mm"
+   ],
+   "bare_pcb": {
+    "charges": {
+     "Special Offer": "$8.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$5.00",
+     "Deburring/Edge rounding": "$0.10",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$13.10",
+     "Web Price": "$7.10"
+    },
+    "calculated_web": null,
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.14kg"
+    }
+   },
+   "with_assembly_selected": {
+    "charges": {
+     "Special Offer": "$8.00",
+     "Via Covering": "$0.00",
+     "Surface Finish": "$5.10",
+     "3-4 days": "$0.00",
+     "3 days PCBA Only": "$0.00",
+     "2-3 days": "$66.20",
+     "Additional charges may apply for special cases": "$13.10",
+     "Shipping Estimate": "$25.51"
+    },
+    "shipping": {
+     "price": "$25.51",
+     "method": "UPS Express Saver(DDP)",
+     "days": "2-4 business days",
+     "weight": "0.21kg"
+    },
+    "form": "PCBA Type\nEconomic Standard What's the difference?\nAssembly Side\nTop Side Bottom Side Both Sides\nPCBA Qty\n5  Qty from 2 to 5\nEdge Rails/Fiducials\nAdded by JLCPCB Added by Customer\nThe board size is modified to be 70.4mm*71mm as for Standard PCBA each side should be longer than 70mm and the edge rails should be added. Learn More>\nAvoid manual work:\nSelect Depaneling Service to remove edge rails.\n"
+   },
+   "warnings": []
+  }
+ },
+ "not_obtained": [
+  "assembly setup/stencil/feeder/extended-part fees",
+  "component cost",
+  "double-side fee",
+  "JLC total with assembly",
+  "part matching / stock / consignment flags",
+  "DFM warnings from the SMT order flow",
+  "placement preview (top/bottom)",
+  "jlc_preview_check verdicts"
+ ]
+}

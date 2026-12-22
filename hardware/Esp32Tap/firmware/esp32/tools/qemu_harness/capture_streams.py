@@ -1,12 +1,12 @@
-"""Convert logic-analyzer capture CSVs (cpp/captures/) into replayable
+"""Convert logic-analyzer capture CSVs (firmware/captures/) into replayable
 timed-burst JSONL streams.
 
 Read-only reuse of the proven decoders — decode_uart() from
-cpp/captures/decode_inverted.py (inverted polarity, binary-search edge
-decode) and group_by_idle_gap() from cpp/captures/analyze_logic.py — via
-sys.path insertion; nothing in cpp/ is copied or modified.
+firmware/captures/decode_inverted.py (inverted polarity, binary-search edge
+decode) and group_by_idle_gap() from firmware/captures/analyze_logic.py — via
+sys.path insertion; nothing in captures/ is copied or modified.
 
-Channel map (cpp/captures/RS485_DISCOVERY.md): ch5 = pin 6
+Channel map (firmware/captures/RS485_DISCOVERY.md): ch5 = pin 6
 (console -> motor), ch2 = pin 3 (motor -> console). Only stop_ok bytes are
 kept (a False stop bit is a decode artifact, never real wire data). Bursts
 are grouped at a 3 ms idle gap. Output: one JSONL file per channel,
@@ -23,7 +23,7 @@ from pathlib import Path
 _HERE = Path(__file__).resolve()
 ESP32_DIR = _HERE.parents[2]
 REPO_ROOT = ESP32_DIR.parents[3]
-CAPTURES_DIR = REPO_ROOT / "cpp" / "captures"
+CAPTURES_DIR = ESP32_DIR.parent / "captures"
 CACHE_DIR = Path("/tmp/esp32tap_qemu_harness_cache")
 
 sys.path.insert(0, str(CAPTURES_DIR))

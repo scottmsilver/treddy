@@ -546,8 +546,8 @@ def downsample_24k_to_16k_pcm16(pcm24_bytes: bytes) -> bytes:
 async def measure_pcm_vs_text_delta(api_key: str, live_model: str) -> dict[str, Any]:
     """Directly compares PCM replay vs realtimeInput.text on cached workout_hill + query_greeting."""
     fixtures = [
-        ("workout_hill", "python/tests/voice_audio/workout_hill.pcm", "Start a 20 minute hill workout"),
-        ("query_greeting", "python/tests/voice_audio/query_greeting.pcm", "Hey, how's it going?"),
+        ("workout_hill", "tools/voice_audio/workout_hill.pcm", "Start a 20 minute hill workout"),
+        ("query_greeting", "tools/voice_audio/query_greeting.pcm", "Hey, how's it going?"),
     ]
     results = []
     for fid, rel_path, text_prompt in fixtures:

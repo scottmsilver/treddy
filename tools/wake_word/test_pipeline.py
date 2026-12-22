@@ -126,7 +126,7 @@ def test_positive_wake_word_activation() -> None:
 
 
 def test_36_command_fixtures_zero_fp() -> None:
-    files = sorted(glob.glob("python/tests/voice_audio/*.pcm"))
+    files = sorted(glob.glob("tools/voice_audio/*.pcm"))
     assert len(files) == 36, f"Expected 36 voice_audio fixtures, found {len(files)}"
     ext = StreamingFeatureExtractor(assets_dir=ASSETS_DIR, use_cuda=False)
     scorer = WakeWordScorer(MODEL_PATH, extractor=ext, intra_threads=2)

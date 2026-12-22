@@ -1,5 +1,7 @@
 # Drop Wi-Fi from the board firmware: implementation plan
 
+> **Done** (landed 2026-12-22). Kept for the reasoning.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** the Esp32Tap firmware has no `net` feature, and its QEMU tests drive the board only over BLE and run the same code the board ships.

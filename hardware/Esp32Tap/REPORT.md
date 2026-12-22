@@ -48,26 +48,27 @@ and the D8 charge pump from `RELAY_PULSE` (U1 IO8, via R35), with R34 and C23
 as the hold. K1 therefore needs three things: `TREAD_OK`, `RELAY_CMD` static
 high, and `RELAY_PULSE` toggling. This closes two review findings: a single
 stuck U6 output could hold K1 on, and a hung MCU holding static pins could
-keep the board driving the motor line. Calculated, not measured: gate about
+keep the board driving the motor line. Calculated: gate about
 2.55 V at a 1 kHz square wave (2.33 V at 500 Hz); one stray edge moves the gate about 0.27 V,
 below the 0.65 V minimum threshold; release roughly 50-150 ms after toggling
-stops (not a guaranteed deadline). The switch alone is not single-fault tolerant:
+stops (Board 1 measured 88.5 ms; not a guaranteed deadline). The switch alone is not single-fault tolerant:
 a C22 short, R34 open, C23 open or Q3 drain-source short each defeats it, and
 each needs a second fault to matter. Bench: scope Q1 base/emitter/collector when
 pulses stop with `RELAY_GATE` high (BC817 reverse VBE limit 5 V). The pulse firmware is
-implemented in `firmware/esp32_rs` but unproven on hardware (bd
-`precor-9_3x-4uv` stays open until bench proof): a 500 us `esp_timer` callback
+in `firmware/esp32_rs` and works on Board 1 (see the
+[bench results](README.md#bench-results-board-1); bd `precor-9_3x-4uv` stays
+open for the scope check): a 500 us `esp_timer` callback
 toggles IO8 at 1 kHz only while the supervised serial engine keeps renewing a
 permission that expires 20 ms after the last renewal; it is not LEDC/RMT/PWM.
-Nothing has run on a board, and QEMU cannot observe the charge pump.
+QEMU cannot observe the charge pump.
 
 R33 (1 MΩ, `TREAD_OK` to `UV_SENSE`) adds about 0.5 V of undervoltage
 hysteresis; nominal UV is about 5.9 V falling and 6.4 V rising (calculated and
 simulated; an earlier 6.31/6.85 V figure in this report was wrong).
 D5-D7 are 5 V standoff Nexperia PESD5V0S1BA,115 parts because the serial line
 voltage has never been measured. SW1/SW2 pad numbering was corrected to rows
-(the old numbering would have shorted EN and IO0 to GND); not yet proven on
-hardware.
+(the old numbering would have shorted EN and IO0 to GND); Board 1 boots and
+flashes with it.
 
 USB VBUS ends in protection, bypass, discharge, and presence detection. It has
 no local-power path. U3 pin 5 is unconnected: tied to the VBUS sense net it let

@@ -1,0 +1,1900 @@
+{
+ "build_boards": 5,
+ "checked_at_utc": "2026-12-01T05:34:10Z",
+ "parts": {
+  "C113780": {
+   "brand": "YAGEO",
+   "can_presale_number": 180825,
+   "description": "1nF 50V NP0 ±5% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "CC0402JRNPO9BN102",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     499,
+     0.0135
+    ],
+    [
+     500,
+     1499,
+     0.0105
+    ],
+    [
+     1500,
+     9999,
+     0.0089
+    ],
+    [
+     10000,
+     19999,
+     0.0078
+    ],
+    [
+     20000,
+     49999,
+     0.007
+    ],
+    [
+     50000,
+     -1,
+     0.0065
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C113780",
+   "stock": 190777
+  },
+  "C118264": {
+   "brand": "Littelfuse",
+   "can_presale_number": 9605,
+   "description": "18V 1uA 200pF 30A@8/20us 450W 5V 6V Bidirectional IEC 61000-4-2、IEC 61000-4-5 TVS SOD-323 ESD and Surge Protection (TVS/ESD) ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "SD05C-01FTG",
+   "package": "SOD-323",
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1698
+    ],
+    [
+     50,
+     149,
+     0.1356
+    ],
+    [
+     150,
+     499,
+     0.1185
+    ],
+    [
+     500,
+     2999,
+     0.1057
+    ],
+    [
+     3000,
+     5999,
+     0.0813
+    ],
+    [
+     6000,
+     -1,
+     0.0762
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C118264",
+   "stock": 9947
+  },
+  "C12891": {
+   "brand": "Samsung Electro-Mechanics",
+   "can_presale_number": 2993308,
+   "description": "22uF 25V X5R ±10% 1206 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "CL31A226KAHNNNE",
+   "package": "1206",
+   "price_tiers": [
+    [
+     1,
+     199,
+     0.077
+    ],
+    [
+     200,
+     599,
+     0.0619
+    ],
+    [
+     600,
+     1999,
+     0.0542
+    ],
+    [
+     2000,
+     9999,
+     0.0478
+    ],
+    [
+     10000,
+     19999,
+     0.0457
+    ],
+    [
+     20000,
+     -1,
+     0.0442
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C12891",
+   "stock": 3403049
+  },
+  "C1523": {
+   "brand": "FH (Guangdong Fenghua Advanced Tech)",
+   "can_presale_number": 2551688,
+   "description": "1nF 50V X7R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402B102K500NT",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0017
+    ],
+    [
+     1000,
+     2999,
+     0.0013
+    ],
+    [
+     3000,
+     9999,
+     0.0011
+    ],
+    [
+     10000,
+     49999,
+     0.001
+    ],
+    [
+     50000,
+     50199,
+     0.0009
+    ],
+    [
+     50200,
+     -1,
+     0.0009
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C1523",
+   "stock": 3353105
+  },
+  "C1532": {
+   "brand": "FH (Guangdong Fenghua Advanced Tech)",
+   "can_presale_number": 352996,
+   "description": "22nF 50V X7R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402B223K500NT",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.004
+    ],
+    [
+     1000,
+     2999,
+     0.003
+    ],
+    [
+     3000,
+     9999,
+     0.0024
+    ],
+    [
+     10000,
+     49999,
+     0.0022
+    ],
+    [
+     50000,
+     50199,
+     0.0019
+    ],
+    [
+     50200,
+     -1,
+     0.0019
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C1532",
+   "stock": 468630
+  },
+  "C15850": {
+   "brand": "Samsung Electro-Mechanics",
+   "can_presale_number": 7544513,
+   "description": "10uF 25V X5R ±10% 0805 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "CL21A106KAYNNNE",
+   "package": "0805",
+   "price_tiers": [
+    [
+     1,
+     199,
+     0.0302
+    ],
+    [
+     200,
+     599,
+     0.0225
+    ],
+    [
+     600,
+     1999,
+     0.0193
+    ],
+    [
+     2000,
+     9999,
+     0.0166
+    ],
+    [
+     10000,
+     19999,
+     0.0156
+    ],
+    [
+     20000,
+     -1,
+     0.0149
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C15850",
+   "stock": 9543673
+  },
+  "C15999": {
+   "brand": "STMicroelectronics",
+   "can_presale_number": 53673,
+   "description": "-40℃~+125℃ 150nA 17V 2 3.5pF 5.25V 5A@8/20us 6V ESD IEC 61000-4-2 Unidirectional SOT-666-6 ESD and Surge Protection (TVS/ESD) ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "USBLC6-2P6",
+   "package": "SOT-666-6",
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.2822
+    ],
+    [
+     50,
+     149,
+     0.2103
+    ],
+    [
+     150,
+     499,
+     0.1752
+    ],
+    [
+     500,
+     2999,
+     0.1438
+    ],
+    [
+     3000,
+     5999,
+     0.1284
+    ],
+    [
+     6000,
+     -1,
+     0.1231
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C15999",
+   "stock": 54548
+  },
+  "C20526": {
+   "brand": "Jiangsu Changjing Electronics Technology Co., Ltd.",
+   "can_presale_number": 3768684,
+   "description": "-55℃~+150℃ 1 NPN 100 100nA 200mA 200mW 300MHz 300mV 40V 6V NPN SOT-23 Bipolar (BJT) ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "MMBT3904(RANGE:100-300)",
+   "package": "SOT-23",
+   "price_tiers": [
+    [
+     1,
+     499,
+     0.0104
+    ],
+    [
+     500,
+     2999,
+     0.008
+    ],
+    [
+     3000,
+     5999,
+     0.0069
+    ],
+    [
+     6000,
+     23999,
+     0.0061
+    ],
+    [
+     24000,
+     50999,
+     0.0058
+    ],
+    [
+     51000,
+     -1,
+     0.0056
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C20526",
+   "stock": 3899583
+  },
+  "C207254": {
+   "brand": "Littelfuse",
+   "can_presale_number": 3622,
+   "description": "-65℃~+150℃ 10V 11.8A 12.3V 17V 2.5uA 200W@10/1000us IEC 61000-4-2、IEC 61000-4-4 TVS SOD-123FL ESD and Surge Protection (TVS/ESD) ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "SMF10A",
+   "package": "SOD-123FL",
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1568
+    ],
+    [
+     50,
+     149,
+     0.1304
+    ],
+    [
+     150,
+     499,
+     0.1171
+    ],
+    [
+     500,
+     2999,
+     0.1072
+    ],
+    [
+     3000,
+     5999,
+     0.0993
+    ],
+    [
+     6000,
+     -1,
+     0.0952
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C207254",
+   "stock": 3662
+  },
+  "C20917": {
+   "brand": "Alpha & Omega Semicon",
+   "can_presale_number": 1015873,
+   "description": "-55℃~+150℃ 1 N-channel 1.45V 1.4W 30V 48mΩ@2.5V 5.7A 50pF 630pF 75pF 7nC@10V N-Channel SOT-23 MOSFETs ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "AO3400A",
+   "package": "SOT-23",
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.078
+    ],
+    [
+     50,
+     149,
+     0.0614
+    ],
+    [
+     150,
+     499,
+     0.0529
+    ],
+    [
+     500,
+     2999,
+     0.046
+    ],
+    [
+     3000,
+     5999,
+     0.0435
+    ],
+    [
+     6000,
+     -1,
+     0.0419
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C20917",
+   "stock": 1177884
+  },
+  "C22807": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 592433,
+   "description": "-55℃~+155℃ 100mW 150kΩ 75V Thick Film Resistor ±1% ±100ppm/℃ 0603 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0603WAF1503T5E",
+   "package": "0603",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0016
+    ],
+    [
+     1000,
+     4999,
+     0.0013
+    ],
+    [
+     5000,
+     9999,
+     0.0011
+    ],
+    [
+     10000,
+     49999,
+     0.0009
+    ],
+    [
+     50000,
+     50199,
+     0.0008
+    ],
+    [
+     50200,
+     -1,
+     0.0008
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C22807",
+   "stock": 721566
+  },
+  "C2286": {
+   "brand": "Hubei KENTO Elec",
+   "can_presale_number": 7479701,
+   "description": "-40℃~+85℃ 1.6mm x 0.8mm square LED 1.8V~2.4V 120° 20mA 300mcd 40mW 615nm~630nm 645nm Discrete Diode Red Water Clear 0603 LED Indication - Discrete ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "KT-0603R",
+   "package": "0603",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0077
+    ],
+    [
+     1000,
+     3999,
+     0.0059
+    ],
+    [
+     4000,
+     7999,
+     0.0046
+    ],
+    [
+     8000,
+     47999,
+     0.004
+    ],
+    [
+     48000,
+     99999,
+     0.0038
+    ],
+    [
+     100000,
+     -1,
+     0.0036
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C2286",
+   "stock": 8205063
+  },
+  "C2290": {
+   "brand": "Hubei KENTO Elec",
+   "can_presale_number": 1947408,
+   "description": "-40℃~+85℃ 100mW 120° 2.6V~3.1V 360mcd 5mA Discrete Diode Top-mount White Yellow Lens 0603 LED Indication - Discrete ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "KT-0603W",
+   "package": "0603",
+   "price_tiers": [
+    [
+     1,
+     499,
+     0.0123
+    ],
+    [
+     500,
+     1499,
+     0.0095
+    ],
+    [
+     1500,
+     3999,
+     0.0083
+    ],
+    [
+     4000,
+     23999,
+     0.0066
+    ],
+    [
+     24000,
+     47999,
+     0.0062
+    ],
+    [
+     48000,
+     -1,
+     0.006
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C2290",
+   "stock": 2161276
+  },
+  "C231329": {
+   "brand": "Omron Electronics",
+   "can_presale_number": 27078,
+   "description": "-25℃~+70℃ 1.53N 1.6mm 12V 2.5mm 3mm 50mA Round Button SMD(SMT) Tab SPST Surface Mount,Vertical SMD,3x2.5mm Tactile Switches ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "B3U-1000P",
+   "package": "SMD,3x2.5mm",
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1628
+    ],
+    [
+     50,
+     149,
+     0.1223
+    ],
+    [
+     150,
+     499,
+     0.1026
+    ],
+    [
+     500,
+     3499,
+     0.0849
+    ],
+    [
+     3500,
+     6999,
+     0.0801
+    ],
+    [
+     7000,
+     -1,
+     0.0772
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C231329",
+   "stock": 31544
+  },
+  "C25076": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 7402657,
+   "description": "-55℃~+155℃ 100Ω 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402WGF1000TCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0011
+    ],
+    [
+     1000,
+     2999,
+     0.0008
+    ],
+    [
+     3000,
+     9999,
+     0.0007
+    ],
+    [
+     10000,
+     49999,
+     0.0006
+    ],
+    [
+     50000,
+     50199,
+     0.0006
+    ],
+    [
+     50200,
+     -1,
+     0.0006
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C25076",
+   "stock": 8731017
+  },
+  "C25092": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 4876567,
+   "description": "-55℃~+155℃ 22Ω 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402WGF220JTCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.001
+    ],
+    [
+     1000,
+     2999,
+     0.0008
+    ],
+    [
+     3000,
+     9999,
+     0.0007
+    ],
+    [
+     10000,
+     49999,
+     0.0006
+    ],
+    [
+     50000,
+     50199,
+     0.0005
+    ],
+    [
+     50200,
+     -1,
+     0.0005
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C25092",
+   "stock": 6111238
+  },
+  "C25123": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 1545426,
+   "description": "-55℃~+155℃ 50V 510Ω 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402WGF5100TCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0011
+    ],
+    [
+     1000,
+     2999,
+     0.0009
+    ],
+    [
+     3000,
+     9999,
+     0.0007
+    ],
+    [
+     10000,
+     49999,
+     0.0007
+    ],
+    [
+     50000,
+     50199,
+     0.0006
+    ],
+    [
+     50200,
+     -1,
+     0.0006
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C25123",
+   "stock": 1904970
+  },
+  "C25126": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 884692,
+   "description": "-55℃~+155℃ 50V 560Ω 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "0402WGF5600TCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0018
+    ],
+    [
+     1000,
+     2999,
+     0.0015
+    ],
+    [
+     3000,
+     9999,
+     0.0013
+    ],
+    [
+     10000,
+     49999,
+     0.0012
+    ],
+    [
+     50000,
+     50199,
+     0.0009
+    ],
+    [
+     50200,
+     -1,
+     0.0009
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C25126",
+   "stock": 935951
+  },
+  "C25741": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 8303096,
+   "description": "-55℃~+155℃ 100kΩ 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402WGF1003TCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0013
+    ],
+    [
+     1000,
+     2999,
+     0.001
+    ],
+    [
+     3000,
+     9999,
+     0.0009
+    ],
+    [
+     10000,
+     49999,
+     0.0008
+    ],
+    [
+     50000,
+     50199,
+     0.0007
+    ],
+    [
+     50200,
+     -1,
+     0.0007
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C25741",
+   "stock": 10511836
+  },
+  "C25744": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 23462119,
+   "description": "-55℃~+155℃ 10kΩ 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402WGF1002TCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.001
+    ],
+    [
+     1000,
+     2999,
+     0.0007
+    ],
+    [
+     3000,
+     9999,
+     0.0006
+    ],
+    [
+     10000,
+     49999,
+     0.0005
+    ],
+    [
+     50000,
+     50199,
+     0.0005
+    ],
+    [
+     50200,
+     -1,
+     0.0005
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C25744",
+   "stock": 29527048
+  },
+  "C25756": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 1535997,
+   "description": "-55℃~+155℃ 15kΩ 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402WGF1502TCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0011
+    ],
+    [
+     1000,
+     2999,
+     0.0009
+    ],
+    [
+     3000,
+     9999,
+     0.0007
+    ],
+    [
+     10000,
+     49999,
+     0.0007
+    ],
+    [
+     50000,
+     50199,
+     0.0006
+    ],
+    [
+     50200,
+     -1,
+     0.0006
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C25756",
+   "stock": 1772807
+  },
+  "C25792": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 4051799,
+   "description": "-55℃~+155℃ 47kΩ 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402WGF4702TCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0019
+    ],
+    [
+     1000,
+     2999,
+     0.0014
+    ],
+    [
+     3000,
+     9999,
+     0.0012
+    ],
+    [
+     10000,
+     49999,
+     0.0011
+    ],
+    [
+     50000,
+     50199,
+     0.0009
+    ],
+    [
+     50200,
+     -1,
+     0.0009
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C25792",
+   "stock": 4618546
+  },
+  "C25900": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 9182454,
+   "description": "-55℃~+155℃ 4.7kΩ 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402WGF4701TCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0016
+    ],
+    [
+     1000,
+     2999,
+     0.0012
+    ],
+    [
+     3000,
+     9999,
+     0.001
+    ],
+    [
+     10000,
+     49999,
+     0.0009
+    ],
+    [
+     50000,
+     50199,
+     0.0008
+    ],
+    [
+     50200,
+     -1,
+     0.0008
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C25900",
+   "stock": 11390106
+  },
+  "C25905": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 3945223,
+   "description": "-55℃~+155℃ 5.1kΩ 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402WGF5101TCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0008
+    ],
+    [
+     1000,
+     2999,
+     0.0006
+    ],
+    [
+     3000,
+     9999,
+     0.0005
+    ],
+    [
+     10000,
+     49999,
+     0.0005
+    ],
+    [
+     50000,
+     50199,
+     0.0004
+    ],
+    [
+     50200,
+     -1,
+     0.0004
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C25905",
+   "stock": 4824843
+  },
+  "C26083": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 2377318,
+   "description": "-55℃~+155℃ 1MΩ 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "0402WGF1004TCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0011
+    ],
+    [
+     1000,
+     2999,
+     0.0008
+    ],
+    [
+     3000,
+     9999,
+     0.0007
+    ],
+    [
+     10000,
+     49999,
+     0.0006
+    ],
+    [
+     50000,
+     50199,
+     0.0005
+    ],
+    [
+     50200,
+     -1,
+     0.0005
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C26083",
+   "stock": 2914408
+  },
+  "C270623": {
+   "brand": "UNI-ROYAL(Uniroyal Elec)",
+   "can_presale_number": 2846,
+   "description": "-55℃~+155℃ 255kΩ 50V 62.5mW Thick Film Resistor ±1% ±100ppm/℃ 0402 Chip Resistor - Surface Mount ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "0402WGF2553TCE",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0013
+    ],
+    [
+     1000,
+     2999,
+     0.001
+    ],
+    [
+     3000,
+     9999,
+     0.0009
+    ],
+    [
+     10000,
+     49999,
+     0.0008
+    ],
+    [
+     50000,
+     50199,
+     0.0007
+    ],
+    [
+     50200,
+     -1,
+     0.0007
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C270623",
+   "stock": 3013
+  },
+  "C2980299": {
+   "brand": "Espressif Systems",
+   "can_presale_number": 2150,
+   "description": "-40℃~+105℃ -98.4dBm 1.8V~3.6V、3V~3.6V 2.4GHz 21dBm 340mA 88mA Bluetooth5.0 ESP32-S3 UART、SDIO、SPI、I2C、I2S、JTAG、USB VFQFN-56-EP WiFi Modules ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "ESP32-S3-MINI-1U-N8",
+   "package": "VFQFN-56-EP",
+   "price_tiers": [
+    [
+     1,
+     9,
+     4.7511
+    ],
+    [
+     10,
+     29,
+     4.2571
+    ],
+    [
+     30,
+     99,
+     3.9617
+    ],
+    [
+     100,
+     649,
+     3.5859
+    ],
+    [
+     650,
+     1299,
+     3.4218
+    ],
+    [
+     1300,
+     -1,
+     3.3463
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C2980299",
+   "stock": 2307
+  },
+  "C307331": {
+   "brand": "Samsung Electro-Mechanics",
+   "can_presale_number": 15013774,
+   "description": "100nF 50V X7R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "CL05B104KB54PNC",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0078
+    ],
+    [
+     1000,
+     2999,
+     0.0058
+    ],
+    [
+     3000,
+     9999,
+     0.0049
+    ],
+    [
+     10000,
+     49999,
+     0.0042
+    ],
+    [
+     50000,
+     99999,
+     0.004
+    ],
+    [
+     100000,
+     -1,
+     0.0038
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C307331",
+   "stock": 20020633
+  },
+  "C3200405": {
+   "brand": "Texas Instruments",
+   "can_presale_number": 32744,
+   "description": "-40℃~+150℃@(TJ) 1 12uA 2.2MHz 3.8V~30V 3A 800mV~22V Adjustable Buck Buck Built-in Yes SOT-583 DC-DC Converters ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "TPS62933DRLR",
+   "package": "SOT-583",
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.4711
+    ],
+    [
+     10,
+     29,
+     0.3595
+    ],
+    [
+     30,
+     99,
+     0.3053
+    ],
+    [
+     100,
+     499,
+     0.2561
+    ],
+    [
+     500,
+     999,
+     0.2446
+    ],
+    [
+     1000,
+     -1,
+     0.238
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C3200405",
+   "stock": 33964
+  },
+  "C33002": {
+   "brand": "Texas Instruments",
+   "can_presale_number": 8727,
+   "description": "-40℃~+125℃ 1.8V~18V 11uA 1nA 2 2.2us 29us 5.5mV Open-drain SOT-23-6 Comparators ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "TPS3700DDCR",
+   "package": "SOT-23-6",
+   "price_tiers": [
+    [
+     1,
+     9,
+     1.5378
+    ],
+    [
+     10,
+     29,
+     1.2883
+    ],
+    [
+     30,
+     99,
+     1.1521
+    ],
+    [
+     100,
+     499,
+     0.9979
+    ],
+    [
+     500,
+     999,
+     0.9289
+    ],
+    [
+     1000,
+     -1,
+     0.8977
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C33002",
+   "stock": 9042
+  },
+  "C456135": {
+   "brand": "Nexperia",
+   "can_presale_number": 5721,
+   "description": "-40℃~+125℃ 1.65V~5.5V 2 2 3.8V 3.8ns@5V,50pF 32mA 32mA 4uA 550mV 700mV~800mV 74LVC Series 950mV~3.4V AND Gate Overvoltage-tolerant input、Local shutdown mode Schmitt trigger VSSOP-8 Logic Gates ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "74LVC2G08DC,125",
+   "package": "VSSOP-8",
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.3841
+    ],
+    [
+     50,
+     149,
+     0.3004
+    ],
+    [
+     150,
+     499,
+     0.2659
+    ],
+    [
+     500,
+     2499,
+     0.2216
+    ],
+    [
+     2500,
+     4999,
+     0.2019
+    ],
+    [
+     5000,
+     -1,
+     0.1904
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C456135",
+   "stock": 5774
+  },
+  "C47190": {
+   "brand": "Omron Electronics",
+   "can_presale_number": 90141,
+   "description": "-40℃~+70℃ 100mW 100mΩ 1A 237Ω 300mA@125VAC、1A@30VDC 3ms 3ms 5V 60V@DC、125V@AC Silver + Gold Plated Two groups of conversions: 2C(Double-pole double-throw conversion) SMD,10x6.5mm Signal Relays ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "G6K-2F-Y-TR DC5",
+   "package": "SMD,10x6.5mm",
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.9782
+    ],
+    [
+     10,
+     29,
+     0.8518
+    ],
+    [
+     30,
+     99,
+     0.7336
+    ],
+    [
+     100,
+     499,
+     0.6467
+    ],
+    [
+     500,
+     899,
+     0.6089
+    ],
+    [
+     900,
+     -1,
+     0.5925
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C47190",
+   "stock": 94520
+  },
+  "C501473": {
+   "brand": "Heling",
+   "can_presale_number": 3140,
+   "description": "-40℃~+80℃ 1 Gold Non-LED Non-PoE Phosphor bronze RJ45 Jack Surface Mount, Right Angle Unshielded SMD Ethernet Connectors / Modular Connectors (RJ45 RJ11) ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "MJ56881-B011-HLRN1-C",
+   "package": "SMD",
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.5761
+    ],
+    [
+     10,
+     29,
+     0.4596
+    ],
+    [
+     30,
+     99,
+     0.4087
+    ],
+    [
+     100,
+     499,
+     0.3463
+    ],
+    [
+     500,
+     999,
+     0.3069
+    ],
+    [
+     1000,
+     -1,
+     0.2905
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C501473",
+   "stock": 3246
+  },
+  "C52923": {
+   "brand": "Samsung Electro-Mechanics",
+   "can_presale_number": 7998188,
+   "description": "1uF 25V X5R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "CL05A105KA5NQNC",
+   "package": "0402",
+   "price_tiers": [
+    [
+     1,
+     999,
+     0.0047
+    ],
+    [
+     1000,
+     2999,
+     0.0035
+    ],
+    [
+     3000,
+     9999,
+     0.003
+    ],
+    [
+     10000,
+     49999,
+     0.0026
+    ],
+    [
+     50000,
+     99999,
+     0.0025
+    ],
+    [
+     100000,
+     -1,
+     0.0023
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C52923",
+   "stock": 10426011
+  },
+  "C530612": {
+   "brand": "Korean Hroparts Elec",
+   "can_presale_number": 1383,
+   "description": "-30℃~+85℃ 1 10,000 cycles 100V 16P 5A 7.68mm Black Female Surface Mount, Right Angle Type-C SMD USB Connectors ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "TYPE-C-31-M-22",
+   "package": "SMD",
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.4563
+    ],
+    [
+     10,
+     29,
+     0.3611
+    ],
+    [
+     30,
+     99,
+     0.3201
+    ],
+    [
+     100,
+     499,
+     0.2692
+    ],
+    [
+     500,
+     999,
+     0.2462
+    ],
+    [
+     1000,
+     -1,
+     0.2331
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C530612",
+   "stock": 1471
+  },
+  "C7423318": {
+   "brand": "cjiang (Changjiang Microelectronics Tech)",
+   "can_presale_number": 13166,
+   "description": "2.2uH 37mΩ 4.7A 6A Consumer grade ±20% SMD,3x3mm Molding Power Inductors ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "FTC303020D2R2MBCA",
+   "package": "SMD,3x3mm",
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.2634
+    ],
+    [
+     50,
+     149,
+     0.2088
+    ],
+    [
+     150,
+     499,
+     0.1853
+    ],
+    [
+     500,
+     2999,
+     0.1561
+    ],
+    [
+     3000,
+     5999,
+     0.1384
+    ],
+    [
+     6000,
+     -1,
+     0.1305
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C7423318",
+   "stock": 13375
+  },
+  "C78606": {
+   "brand": "Nexperia",
+   "can_presale_number": 3137,
+   "description": "1 Pair Series Connection 200mA 2uA@25V 30V 600mA 800mV@100mA SC-70 Schottky Diodes ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "BAT54SW,115",
+   "package": "SC-70",
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.0601
+    ],
+    [
+     100,
+     299,
+     0.0478
+    ],
+    [
+     300,
+     2999,
+     0.0417
+    ],
+    [
+     3000,
+     5999,
+     0.036
+    ],
+    [
+     6000,
+     8999,
+     0.0324
+    ],
+    [
+     9000,
+     -1,
+     0.0304
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C78606",
+   "stock": 3367
+  },
+  "C8678": {
+   "brand": "MDD(Microdiode Semiconductor)",
+   "can_presale_number": 1830718,
+   "description": "-55℃~+125℃ 3A 40V 500uA@40V 550mV@3A Independent SMA(DO-214AC) Schottky Diodes ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "SS34",
+   "package": "SMA(DO-214AC)",
+   "price_tiers": [
+    [
+     1,
+     199,
+     0.0345
+    ],
+    [
+     200,
+     599,
+     0.0275
+    ],
+    [
+     600,
+     4999,
+     0.0245
+    ],
+    [
+     5000,
+     9999,
+     0.0163
+    ],
+    [
+     10000,
+     19999,
+     0.0154
+    ],
+    [
+     20000,
+     -1,
+     0.0148
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C8678",
+   "stock": 2077245
+  },
+  "C88039": {
+   "brand": "Texas Instruments",
+   "can_presale_number": 31379,
+   "description": "-40℃~+125℃ 1 1 1.65V~5.5V 10uA 3.7ns@3.3V,15pF 32mA 32mA 74LVC Tri-State Unidirectional SC-70-5 Buffers, Drivers, Receivers, Transceivers ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "SN74LVC1G126DCKR",
+   "package": "SC-70-5",
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.0783
+    ],
+    [
+     100,
+     299,
+     0.0632
+    ],
+    [
+     300,
+     2999,
+     0.0557
+    ],
+    [
+     3000,
+     5999,
+     0.0472
+    ],
+    [
+     6000,
+     8999,
+     0.0426
+    ],
+    [
+     9000,
+     -1,
+     0.0403
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C88039",
+   "stock": 31741
+  },
+  "C96028": {
+   "brand": "Texas Instruments",
+   "can_presale_number": 7693,
+   "description": "-40℃~+125℃@(Tj) 1 1.4uA 150mA 190uVrms 245mV@(50mA) 30V 5V 80dB@(10Hz) Fixed Positive Under Voltage Lockout、Over Current Protection、Over Temperature Protection、Enable SOT-23-5 Voltage Regulators - Linear, Low Drop Out (LDO) Regulators ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "TPS70950DBVR",
+   "package": "SOT-23-5",
+   "price_tiers": [
+    [
+     1,
+     9,
+     0.6138
+    ],
+    [
+     10,
+     29,
+     0.494
+    ],
+    [
+     30,
+     99,
+     0.4349
+    ],
+    [
+     100,
+     499,
+     0.3759
+    ],
+    [
+     500,
+     999,
+     0.3414
+    ],
+    [
+     1000,
+     -1,
+     0.3234
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C96028",
+   "stock": 8005
+  },
+  "C96123": {
+   "brand": "Samsung Electro-Mechanics",
+   "can_presale_number": 382581,
+   "description": "10V 47uF X5R ±20% 1206 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "CL31A476MPHNNNE",
+   "package": "1206",
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.0961
+    ],
+    [
+     50,
+     149,
+     0.0767
+    ],
+    [
+     150,
+     499,
+     0.0667
+    ],
+    [
+     500,
+     1999,
+     0.0585
+    ],
+    [
+     2000,
+     3999,
+     0.0485
+    ],
+    [
+     4000,
+     -1,
+     0.0465
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C96123",
+   "stock": 502156
+  },
+  "C96446": {
+   "brand": "Samsung Electro-Mechanics",
+   "can_presale_number": 3331231,
+   "description": "10uF 25V X5R ±20% 0603 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+   "jlc_class": "Basic",
+   "library_type": "base",
+   "model": "CL10A106MA8NRNC",
+   "package": "0603",
+   "price_tiers": [
+    [
+     1,
+     199,
+     0.0409
+    ],
+    [
+     200,
+     599,
+     0.0321
+    ],
+    [
+     600,
+     3999,
+     0.0275
+    ],
+    [
+     4000,
+     7999,
+     0.0238
+    ],
+    [
+     8000,
+     19999,
+     0.0225
+    ],
+    [
+     20000,
+     -1,
+     0.0215
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C96446",
+   "stock": 4581914
+  },
+  "C97640": {
+   "brand": "Nexperia",
+   "can_presale_number": 4724,
+   "description": "-55℃~+150℃ 12A@8/20us 130W@8/20us 14V 35pF 5.5V 5V 5nA Bidirectional ESD IEC 61000-4-2、IEC 61000-4-5 Single-channel SC-79 ESD and Surge Protection (TVS/ESD) ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "PESD5V0S1BB,115",
+   "package": "SC-79",
+   "price_tiers": [
+    [
+     1,
+     49,
+     0.1118
+    ],
+    [
+     50,
+     149,
+     0.0885
+    ],
+    [
+     150,
+     499,
+     0.0769
+    ],
+    [
+     500,
+     2999,
+     0.0682
+    ],
+    [
+     3000,
+     5999,
+     0.0613
+    ],
+    [
+     6000,
+     -1,
+     0.0577
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C97640",
+   "stock": 5237
+  },
+  "C99563": {
+   "brand": "Littelfuse",
+   "can_presale_number": 8692,
+   "description": "-40℃~+85℃ 1.5A 100A 16V 200ms 290mΩ 600mW 750mA 90mΩ 1206 Resettable Fuses ROHS",
+   "jlc_class": "Extended",
+   "library_type": "expand",
+   "model": "1206L075THYR",
+   "package": "1206",
+   "price_tiers": [
+    [
+     1,
+     99,
+     0.0539
+    ],
+    [
+     100,
+     299,
+     0.0432
+    ],
+    [
+     300,
+     999,
+     0.0378
+    ],
+    [
+     1000,
+     3999,
+     0.0339
+    ],
+    [
+     4000,
+     7999,
+     0.0306
+    ],
+    [
+     8000,
+     -1,
+     0.0289
+    ]
+   ],
+   "source_url": "https://jlcpcb.com/partdetail/C99563",
+   "stock": 8796
+  }
+ },
+ "schema_version": 1,
+ "source": "official JLCPCB part-detail pages (identity, class, stock) + JLC parts search (price, brand)"
+}

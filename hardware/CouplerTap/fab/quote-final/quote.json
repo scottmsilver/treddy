@@ -1,0 +1,1535 @@
+{
+  "generated_from": {},
+  "runs": {
+    "panel-q5-asm2": {
+      "config": {
+        "inputs": "panel",
+        "stackup": "JLC04161H-7628",
+        "pcb_qty": "5",
+        "pcba_qty": "2",
+        "edge_rails": "Added by Customer",
+        "unselected": "confirm-bom-lcsc",
+        "preview": "False",
+        "stop_after": "None"
+      },
+      "uploads": {
+        "gerbers": {
+          "path": "inputs/panel/CouplerTap-panel-gerbers.zip",
+          "sha256": "bbea42b10330e1da5d5b323a7e152f595f46774cb5ba9e30de100235a610ce03"
+        },
+        "bom": {
+          "path": "inputs/panel/BOM.csv",
+          "sha256": "48df681712dea2611e2481463fbebbc5d65c14e4cde5d7af80396b2eee25cd72"
+        },
+        "cpl": {
+          "path": "inputs/panel/CPL.csv",
+          "sha256": "bb7ae0f8b352d2241deed453648f9bdf12640636c8bc71939e0a06aeca97d119"
+        }
+      },
+      "error": null,
+      "detected": "Detected 4 layer board of 103x97.8mm(4.055x3.85 inches).",
+      "page_defaults": {
+        "Layers": "4",
+        "Delivery Format": "Single PCB",
+        "PCB Thickness": "1.6mm",
+        "Material Type": "FR4 TG135",
+        "Surface Finish": "HASL(with lead)",
+        "Outer Copper Weight": "1 oz",
+        "Inner Copper Weight": "0.5 oz",
+        "Specify Stackup": "No",
+        "Layer Stackup": null,
+        "Impedance Control": null,
+        "Via Covering": "Plugged",
+        "Via Plating Method": "Not Specified",
+        "Min via hole size/diameter": "0.3mm/(0.4/0.45mm)",
+        "Board Outline Tolerance": "±0.2mm(Regular)",
+        "Confirm Production file": "No",
+        "Mark on PCB": "Remove Mark",
+        "Electrical Test": "Flying Probe Fully Test",
+        "PCBA Type": null,
+        "Assembly Side": null,
+        "Edge Rails/Fiducials": null,
+        "Confirm Parts Placement": null,
+        "Parts Selection": null
+      },
+      "board_options_used": {
+        "Layers": "4",
+        "Delivery Format": "Panel by Customer",
+        "PCB Thickness": "1.6mm",
+        "Material Type": "FR4 TG135",
+        "Surface Finish": "ENIG",
+        "Outer Copper Weight": "1 oz",
+        "Inner Copper Weight": "0.5 oz",
+        "Specify Stackup": "Yes",
+        "Layer Stackup": "JLC04161H-7628",
+        "Impedance Control": "No requirement",
+        "Via Covering": "Plugged",
+        "Via Plating Method": "Not Specified",
+        "Min via hole size/diameter": "0.3mm/(0.4/0.45mm)",
+        "Board Outline Tolerance": "±0.2mm(Regular)",
+        "Confirm Production file": "No",
+        "Mark on PCB": "Remove Mark",
+        "Electrical Test": "Flying Probe Fully Test",
+        "PCBA Type": "Standard",
+        "Assembly Side": "Both Sides",
+        "Edge Rails/Fiducials": "Added by Customer",
+        "Confirm Parts Placement": "No",
+        "Parts Selection": "By Customer (Self-Service)"
+      },
+      "pcba_qty_field": "5  Qty from 2 to 5",
+      "file_provided_as": [
+        [
+          "Single Piece, pls help me repeat the data",
+          "el-button jlc-wm-button el-button--default"
+        ],
+        [
+          "Complete File, just proceed with my own files",
+          "el-button jlc-wm-button el-button--default border-primary bg-[#f7fbff] text-primary"
+        ]
+      ],
+      "bare_pcb": {
+        "hasl": {
+          "text": "Charge Details\nEngineering fee\n$25.00\nVia Covering\n$0.00\nSurface Finish\n$5.30\nBoard\n$6.30\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$36.60\nWeb Price\nFrom $34.60 \nDesktop Price\nSAVE TO CART\nShipping Estimate\nWeight \n0.29kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Engineering fee": "$25.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$5.30",
+            "Board": "$6.30",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$36.60"
+          },
+          "shipping": null
+        },
+        "enig": {
+          "text": "Charge Details\nEngineering fee\n$25.00\nVia Covering\n$0.00\nSurface Finish\n$17.80\nBoard\n$6.30\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$49.10\nWeb Price\nFrom $47.10 \nDesktop Price\nSAVE TO CART\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.29kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Engineering fee": "$25.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$17.80",
+            "Board": "$6.30",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$49.10",
+            "Shipping Estimate": "$25.51"
+          },
+          "shipping": {
+            "price": "$25.51",
+            "method": "UPS Express Saver(DDP)",
+            "days": "2-4 business days",
+            "weight": "0.29kg"
+          }
+        }
+      },
+      "board_page_with_assembly": {
+        "hasl": {
+          "text": "Charge Details\nEngineering fee\n$25.00\nVia Covering\n$0.00\nSurface Finish\n$5.30\nBoard\n$6.30\nStandard PCBA Price\nComponents\n-\nFeeders Loading fee \n-\nSMT Assembly\n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$36.60\nWeb Price\nFrom $34.60 \nDesktop Price\nNEXT\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.29kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Engineering fee": "$25.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$5.30",
+            "Board": "$6.30",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$36.60",
+            "Shipping Estimate": "$25.51"
+          },
+          "shipping": {
+            "price": "$25.51",
+            "method": "UPS Express Saver(DDP)",
+            "days": "2-4 business days",
+            "weight": "0.29kg"
+          }
+        },
+        "enig": {
+          "text": "Charge Details\nEngineering fee\n$25.00\nVia Covering\n$0.00\nSurface Finish\n$17.80\nBoard\n$6.30\nStandard PCBA Price\nComponents\n-\nFeeders Loading fee \n-\nSMT Assembly\n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$49.10\nWeb Price\nFrom $47.10 \nDesktop Price\nNEXT\nShipping Estimate\nWeight \n0.29kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Engineering fee": "$25.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$17.80",
+            "Board": "$6.30",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$49.10"
+          },
+          "shipping": null
+        },
+        "jlc_rails_default": {
+          "text": "Charge Details\nEngineering fee\n$25.00\nVia Covering\n$0.00\nSurface Finish\n$17.90\nBoard\n$6.90\nStandard PCBA Price\nComponents\n-\nFeeders Loading fee \n-\nSMT Assembly\n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$49.80\nWeb Price\nFrom $47.80 \nDesktop Price\nNEXT\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.32kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Engineering fee": "$25.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$17.90",
+            "Board": "$6.90",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$49.80",
+            "Shipping Estimate": "$25.51"
+          },
+          "shipping": {
+            "price": "$25.51",
+            "method": "UPS Express Saver(DDP)",
+            "days": "2-4 business days",
+            "weight": "0.32kg"
+          }
+        }
+      },
+      "price_page_charges": {
+        "PCB Price": 49.1,
+        "Engineering fee": 25.0,
+        "Via Covering": 0.0,
+        "Surface Finish": 17.8,
+        "Board": 6.3,
+        "Standard PCBA Price": 308.72,
+        "Setup Fee": 51.5,
+        "Stencil": 16.54,
+        "Panel": 0.0,
+        "Large Size": 0.0,
+        "Components(45 items)": 153.24,
+        "Feeders Loading fee": 69.75,
+        "SMT Assembly": 7.23,
+        "X-Ray Inspection": 9.96,
+        "Packaging fee": 0.5,
+        "3 days": 0.0,
+        "3 - 4 days": 0.0,
+        "2 - 3 days": 49.63,
+        "Total Price": 357.82
+      },
+      "assembled_weight": "1.44kg",
+      "boards_assembled": 12,
+      "u1_jlc_qty": 12,
+      "total_enig": 357.82,
+      "per_board_enig": 29.82,
+      "pcb_enig_minus_hasl": 12.5,
+      "total_hasl_derived": 345.32,
+      "shipping_estimate_board_page": null,
+      "parts_detected": 81,
+      "parts_confirmed": 81,
+      "selected_by_lcsc": [
+        {
+          "reference": "J1_0",
+          "lcsc": "C585890",
+          "jlc_row": "441440003 C585890 Extended -40℃~+70℃ 1 Gold Non-LED Phosphor bronze RJ45 Jack Surface Mount, Right Angle Unshielded SMD Ethernet Connectors / Modular Connectors (RJ45 RJ11) ROHS 965 1 JLCPCB: 0 Other: 0 150+ $0.8662 1+ $1.4928 Show More Select"
+        },
+        {
+          "reference": "J2_0",
+          "lcsc": "C585890",
+          "jlc_row": "441440003 C585890 Extended -40℃~+70℃ 1 Gold Non-LED Phosphor bronze RJ45 Jack Surface Mount, Right Angle Unshielded SMD Ethernet Connectors / Modular Connectors (RJ45 RJ11) ROHS 965 1 JLCPCB: 0 Other: 0 150+ $0.8662 1+ $1.4928 Show More Select"
+        }
+      ],
+      "unticked_rows": [
+        {
+          "designators": "C10_0,C10_1,C10_2,C10_3,C10_4,C10_5",
+          "lcsc": "C52923",
+          "cells": [
+            "",
+            "C10_0,C10_1,C10_2,C10_3,C10_4,C10_5",
+            "1uF",
+            "C_0402_1005Metric",
+            "CL05A105KA5NQNC C52923 1uF 25V X5R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+            "0",
+            "JLCPCB",
+            "Basic",
+            "",
+            ""
+          ],
+          "tooltip": "Multiple lines in the BOM have been matched to the same part. Please check if the matching is correct."
+        },
+        {
+          "designators": "C15_0,C15_1,C15_2,C15_3,C15_4,C15_5",
+          "lcsc": "C52923",
+          "cells": [
+            "",
+            "C15_0,C15_1,C15_2,C15_3,C15_4,C15_5",
+            "1uF/25VX5R0402",
+            "C_0402_1005Metric",
+            "CL05A105KA5NQNC C52923 1uF 25V X5R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+            ""
+          ],
+          "tooltip": "Multiple lines in the BOM have been matched to the same part. Please check if the matching is correct."
+        },
+        {
+          "designators": "C23_0,C23_1,C23_2,C23_3,C23_4,C23_5",
+          "lcsc": "C52923",
+          "cells": [
+            "",
+            "C23_0,C23_1,C23_2,C23_3,C23_4,C23_5",
+            "1uF",
+            "C_0402_1005Metric",
+            "CL05A105KA5NQNC C52923 1uF 25V X5R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+            ""
+          ],
+          "tooltip": "Multiple lines in the BOM have been matched to the same part. Please check if the matching is correct."
+        }
+      ],
+      "ticked_after_bom_check": [
+        {
+          "designators": "C10_0,C10_1,C10_2,C10_3,C10_4,C10_5",
+          "lcsc": "C52923"
+        },
+        {
+          "designators": "C15_0,C15_1,C15_2,C15_3,C15_4,C15_5",
+          "lcsc": "C52923"
+        },
+        {
+          "designators": "C23_0,C23_1,C23_2,C23_3,C23_4,C23_5",
+          "lcsc": "C52923"
+        }
+      ],
+      "extended_parts": [
+        {
+          "lcsc": "C107007",
+          "comment": "56pFC0G0402",
+          "jlc_buy_qty": 22,
+          "cost": 0.055
+        },
+        {
+          "lcsc": "C69335",
+          "comment": "4.7uF/25VX5R0603",
+          "jlc_buy_qty": 20,
+          "cost": 0.858
+        },
+        {
+          "lcsc": "C113780",
+          "comment": "1nF/50VC0G0402",
+          "jlc_buy_qty": 36,
+          "cost": 0.5364
+        },
+        {
+          "lcsc": "C41029",
+          "comment": "DSK34",
+          "jlc_buy_qty": 15,
+          "cost": 0.564
+        },
+        {
+          "lcsc": "C207254",
+          "comment": "SMF10A",
+          "jlc_buy_qty": 14,
+          "cost": 2.1938
+        },
+        {
+          "lcsc": "C118264",
+          "comment": "SD05C-01FTG",
+          "jlc_buy_qty": 14,
+          "cost": 2.3758
+        },
+        {
+          "lcsc": "C97640",
+          "comment": "PESD5V0S1BB,115",
+          "jlc_buy_qty": 42,
+          "cost": 4.6956
+        },
+        {
+          "lcsc": "C78606",
+          "comment": "BAT54SW,115",
+          "jlc_buy_qty": 17,
+          "cost": 1.0217
+        },
+        {
+          "lcsc": "C99563",
+          "comment": "1206L075THYR",
+          "jlc_buy_qty": 16,
+          "cost": 0.8624
+        },
+        {
+          "lcsc": "C585890",
+          "comment": "441440003",
+          "jlc_buy_qty": 24,
+          "cost": 30.1968
+        },
+        {
+          "lcsc": "C165948",
+          "comment": "USB-C_HRO_TYPE-C-31-M-12",
+          "jlc_buy_qty": 12,
+          "cost": 2.2488
+        },
+        {
+          "lcsc": "C47190",
+          "comment": "G6K-2F-Y-TRDC5",
+          "jlc_buy_qty": 12,
+          "cost": 10.2168
+        },
+        {
+          "lcsc": "C7423323",
+          "comment": "10uHFTC303020D100MBCA",
+          "jlc_buy_qty": 12,
+          "cost": 3.2148
+        },
+        {
+          "lcsc": "C965793",
+          "comment": "XL-1005UGC",
+          "jlc_buy_qty": 28,
+          "cost": 0.2128
+        },
+        {
+          "lcsc": "C25503345",
+          "comment": "XL-1005SURC",
+          "jlc_buy_qty": 30,
+          "cost": 0.252
+        },
+        {
+          "lcsc": "C75565",
+          "comment": "BC817-40W,115",
+          "jlc_buy_qty": 17,
+          "cost": 0.7429
+        },
+        {
+          "lcsc": "C190607",
+          "comment": "2N7002W",
+          "jlc_buy_qty": 17,
+          "cost": 0.4964
+        },
+        {
+          "lcsc": "C25755",
+          "comment": "150k",
+          "jlc_buy_qty": 22,
+          "cost": 0.0242
+        },
+        {
+          "lcsc": "C270623",
+          "comment": "255k",
+          "jlc_buy_qty": 22,
+          "cost": 0.0286
+        },
+        {
+          "lcsc": "C25126",
+          "comment": "560R",
+          "jlc_buy_qty": 34,
+          "cost": 0.0646
+        },
+        {
+          "lcsc": "C2980299",
+          "comment": "ESP32-S3-MINI-1U-N8",
+          "jlc_buy_qty": 12,
+          "cost": 51.0612
+        },
+        {
+          "lcsc": "C191884",
+          "comment": "TPS54202DDCR",
+          "jlc_buy_qty": 13,
+          "cost": 2.2152
+        },
+        {
+          "lcsc": "C15999",
+          "comment": "USBLC6-2P6",
+          "jlc_buy_qty": 13,
+          "cost": 3.666
+        },
+        {
+          "lcsc": "C33002",
+          "comment": "TPS3700DDCR",
+          "jlc_buy_qty": 12,
+          "cost": 15.216
+        },
+        {
+          "lcsc": "C96028",
+          "comment": "TPS70950DBVR",
+          "jlc_buy_qty": 12,
+          "cost": 5.9256
+        },
+        {
+          "lcsc": "C456135",
+          "comment": "74LVC2G08DC,125",
+          "jlc_buy_qty": 12,
+          "cost": 4.6068
+        },
+        {
+          "lcsc": "C88039",
+          "comment": "SN74LVC1G126DCKR",
+          "jlc_buy_qty": 16,
+          "cost": 1.2528
+        }
+      ],
+      "warnings": [],
+      "blocked_requests": null,
+      "next_clicks": [
+        {
+          "step": "board",
+          "url": "https://cart.jlcpcb.com/quote",
+          "id": "savetocart",
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        },
+        {
+          "step": "smt",
+          "url": "https://cart.jlcpcb.com/smt-order/",
+          "id": null,
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        },
+        {
+          "step": "smt",
+          "url": "https://cart.jlcpcb.com/smt-order/",
+          "id": null,
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        },
+        {
+          "step": "smt",
+          "url": "https://cart.jlcpcb.com/smt-order/",
+          "id": null,
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        }
+      ],
+      "cart_badge_at_price_page": "0",
+      "cart_badge_end": "0"
+    },
+    "single-q5-asm5": {
+      "config": {
+        "inputs": "single",
+        "stackup": "JLC04161H-7628",
+        "pcb_qty": "5",
+        "pcba_qty": "5",
+        "edge_rails": "None",
+        "unselected": "confirm-bom-lcsc",
+        "preview": "True",
+        "stop_after": "None"
+      },
+      "uploads": {
+        "gerbers": {
+          "path": "inputs/CouplerTap-gerbers.zip",
+          "sha256": "388fd199e98a38664f2c0da62b62b39882092510c50874c62a6a4b6e8e04239e"
+        },
+        "bom": {
+          "path": "inputs/BOM.csv",
+          "sha256": "1e63b4f2f5886974989a30fdb7bd3a9e5d6973083959398bec193a4d5c7cf9f4"
+        },
+        "cpl": {
+          "path": "inputs/CPL.csv",
+          "sha256": "0853de1b1933fe0dff4f130347d06f491ca1c9a8dc7f1f06fcafbf990d9178ca"
+        }
+      },
+      "error": null,
+      "detected": "Detected 4 layer board of 25x38.4mm(0.984x1.512 inches).",
+      "page_defaults": {
+        "Layers": "4",
+        "Delivery Format": "Single PCB",
+        "PCB Thickness": "1.6mm",
+        "Material Type": "FR4 TG135",
+        "Surface Finish": "HASL(with lead)",
+        "Outer Copper Weight": "1 oz",
+        "Inner Copper Weight": "0.5 oz",
+        "Specify Stackup": "No",
+        "Layer Stackup": null,
+        "Impedance Control": null,
+        "Via Covering": "Plugged",
+        "Via Plating Method": "Not Specified",
+        "Min via hole size/diameter": "0.3mm/(0.4/0.45mm)",
+        "Board Outline Tolerance": "±0.2mm(Regular)",
+        "Confirm Production file": "No",
+        "Mark on PCB": "Remove Mark",
+        "Electrical Test": "Flying Probe Fully Test",
+        "PCBA Type": null,
+        "Assembly Side": null,
+        "Edge Rails/Fiducials": null,
+        "Confirm Parts Placement": null,
+        "Parts Selection": null
+      },
+      "board_options_used": {
+        "Layers": "4",
+        "Delivery Format": "Single PCB",
+        "PCB Thickness": "1.6mm",
+        "Material Type": "FR4 TG135",
+        "Surface Finish": "ENIG",
+        "Outer Copper Weight": "1 oz",
+        "Inner Copper Weight": "0.5 oz",
+        "Specify Stackup": "Yes",
+        "Layer Stackup": "JLC04161H-7628",
+        "Impedance Control": "No requirement",
+        "Via Covering": "Plugged",
+        "Via Plating Method": "Not Specified",
+        "Min via hole size/diameter": "0.3mm/(0.4/0.45mm)",
+        "Board Outline Tolerance": "±0.2mm(Regular)",
+        "Confirm Production file": "No",
+        "Mark on PCB": "Remove Mark",
+        "Electrical Test": "Flying Probe Fully Test",
+        "PCBA Type": "Standard",
+        "Assembly Side": "Both Sides",
+        "Edge Rails/Fiducials": "Added by JLCPCB",
+        "Confirm Parts Placement": "No",
+        "Parts Selection": "By Customer (Self-Service)"
+      },
+      "pcba_qty_field": "5  Qty from 2 to 5",
+      "file_provided_as": "not offered (single PCB)",
+      "bare_pcb": {
+        "hasl": {
+          "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.00\nDeburring/Edge rounding\n$0.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.10\nWeb Price\n$7.10\nDesktop Price\nSAVE TO CART\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.14kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Special Offer": "$8.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$5.00",
+            "Deburring/Edge rounding": "$0.10",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$13.10",
+            "Web Price": "$7.10",
+            "Shipping Estimate": "$25.51"
+          },
+          "shipping": {
+            "price": "$25.51",
+            "method": "UPS Express Saver(DDP)",
+            "days": "2-4 business days",
+            "weight": "0.14kg"
+          }
+        },
+        "enig": {
+          "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$16.70\nDeburring/Edge rounding\n$0.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$24.80\nWeb Price\n$18.80\nDesktop Price\nSAVE TO CART\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.14kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Special Offer": "$8.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$16.70",
+            "Deburring/Edge rounding": "$0.10",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$24.80",
+            "Web Price": "$18.80",
+            "Shipping Estimate": "$25.51"
+          },
+          "shipping": {
+            "price": "$25.51",
+            "method": "UPS Express Saver(DDP)",
+            "days": "2-4 business days",
+            "weight": "0.14kg"
+          }
+        }
+      },
+      "board_page_with_assembly": {
+        "hasl": {
+          "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.10\nStandard PCBA Price\nComponents\n-\nFeeders Loading fee \n-\nSMT Assembly\n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.10\nWeb Price\nFrom $11.10 \nDesktop Price\nNEXT\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.21kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Special Offer": "$8.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$5.10",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$13.10",
+            "Shipping Estimate": "$25.51"
+          },
+          "shipping": {
+            "price": "$25.51",
+            "method": "UPS Express Saver(DDP)",
+            "days": "2-4 business days",
+            "weight": "0.21kg"
+          }
+        },
+        "enig": {
+          "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$17.20\nStandard PCBA Price\nComponents\n-\nFeeders Loading fee \n-\nSMT Assembly\n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$25.20\nWeb Price\nFrom $23.20 \nDesktop Price\nNEXT\nShipping Estimate\nWeight \n0.21kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Special Offer": "$8.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$17.20",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$25.20"
+          },
+          "shipping": null
+        },
+        "jlc_rails_default": null
+      },
+      "price_page_charges": {
+        "PCB Price": 25.2,
+        "Via Covering": 0.0,
+        "Special Offer": 8.0,
+        "Surface Finish": 17.2,
+        "Standard PCBA Price": 223.17,
+        "Setup Fee": 51.5,
+        "Stencil": 16.54,
+        "Panel": 0.0,
+        "Large Size": 0.0,
+        "Components(45 items)": 72.76,
+        "Feeders Loading fee": 69.75,
+        "SMT Assembly": 3.87,
+        "X-Ray Inspection": 8.25,
+        "Packaging fee": 0.5,
+        "3 days": 0.0,
+        "3 - 4 days": 0.0,
+        "2 - 3 days": 49.63,
+        "Total Price": 248.37
+      },
+      "assembled_weight": "732.90g",
+      "boards_assembled": 5,
+      "u1_jlc_qty": 5,
+      "total_enig": 248.37,
+      "per_board_enig": 49.67,
+      "pcb_enig_minus_hasl": 12.1,
+      "total_hasl_derived": 236.27,
+      "shipping_estimate_board_page": null,
+      "parts_detected": 81,
+      "parts_confirmed": 81,
+      "selected_by_lcsc": [
+        {
+          "reference": "J1",
+          "lcsc": "C585890",
+          "jlc_row": "441440003 C585890 Extended -40℃~+70℃ 1 Gold Non-LED Phosphor bronze RJ45 Jack Surface Mount, Right Angle Unshielded SMD Ethernet Connectors / Modular Connectors (RJ45 RJ11) ROHS 965 1 JLCPCB: 0 Other: 0 150+ $0.8662 1+ $1.4928 Show More Select"
+        },
+        {
+          "reference": "J2",
+          "lcsc": "C585890",
+          "jlc_row": "441440003 C585890 Extended -40℃~+70℃ 1 Gold Non-LED Phosphor bronze RJ45 Jack Surface Mount, Right Angle Unshielded SMD Ethernet Connectors / Modular Connectors (RJ45 RJ11) ROHS 965 1 JLCPCB: 0 Other: 0 150+ $0.8662 1+ $1.4928 Show More Select"
+        }
+      ],
+      "unticked_rows": [
+        {
+          "designators": "C10",
+          "lcsc": "C52923",
+          "cells": [
+            "",
+            "C10",
+            "1uF",
+            "C_0402_1005Metric",
+            "CL05A105KA5NQNC C52923 1uF 25V X5R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+            "0",
+            "JLCPCB",
+            "Basic",
+            "",
+            ""
+          ],
+          "tooltip": "Multiple lines in the BOM have been matched to the same part. Please check if the matching is correct."
+        },
+        {
+          "designators": "C15",
+          "lcsc": "C52923",
+          "cells": [
+            "",
+            "C15",
+            "1uF/25VX5R0402",
+            "C_0402_1005Metric",
+            "CL05A105KA5NQNC C52923 1uF 25V X5R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+            ""
+          ],
+          "tooltip": "Multiple lines in the BOM have been matched to the same part. Please check if the matching is correct."
+        },
+        {
+          "designators": "C23",
+          "lcsc": "C52923",
+          "cells": [
+            "",
+            "C23",
+            "1uF",
+            "C_0402_1005Metric",
+            "CL05A105KA5NQNC C52923 1uF 25V X5R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+            ""
+          ],
+          "tooltip": "Multiple lines in the BOM have been matched to the same part. Please check if the matching is correct."
+        }
+      ],
+      "ticked_after_bom_check": [
+        {
+          "designators": "C10",
+          "lcsc": "C52923"
+        },
+        {
+          "designators": "C15",
+          "lcsc": "C52923"
+        },
+        {
+          "designators": "C23",
+          "lcsc": "C52923"
+        }
+      ],
+      "extended_parts": [
+        {
+          "lcsc": "C107007",
+          "comment": "56pFC0G0402",
+          "jlc_buy_qty": 20,
+          "cost": 0.05
+        },
+        {
+          "lcsc": "C69335",
+          "comment": "4.7uF/25VX5R0603",
+          "jlc_buy_qty": 20,
+          "cost": 0.858
+        },
+        {
+          "lcsc": "C113780",
+          "comment": "1nF/50VC0G0402",
+          "jlc_buy_qty": 22,
+          "cost": 0.3278
+        },
+        {
+          "lcsc": "C41029",
+          "comment": "DSK34",
+          "jlc_buy_qty": 8,
+          "cost": 0.3008
+        },
+        {
+          "lcsc": "C207254",
+          "comment": "SMF10A",
+          "jlc_buy_qty": 7,
+          "cost": 1.0969
+        },
+        {
+          "lcsc": "C118264",
+          "comment": "SD05C-01FTG",
+          "jlc_buy_qty": 7,
+          "cost": 1.1879
+        },
+        {
+          "lcsc": "C97640",
+          "comment": "PESD5V0S1BB,115",
+          "jlc_buy_qty": 21,
+          "cost": 2.3478
+        },
+        {
+          "lcsc": "C78606",
+          "comment": "BAT54SW,115",
+          "jlc_buy_qty": 10,
+          "cost": 0.601
+        },
+        {
+          "lcsc": "C99563",
+          "comment": "1206L075THYR",
+          "jlc_buy_qty": 9,
+          "cost": 0.4851
+        },
+        {
+          "lcsc": "C585890",
+          "comment": "441440003",
+          "jlc_buy_qty": 10,
+          "cost": 12.582
+        },
+        {
+          "lcsc": "C165948",
+          "comment": "USB-C_HRO_TYPE-C-31-M-12",
+          "jlc_buy_qty": 5,
+          "cost": 0.937
+        },
+        {
+          "lcsc": "C47190",
+          "comment": "G6K-2F-Y-TRDC5",
+          "jlc_buy_qty": 5,
+          "cost": 4.8885
+        },
+        {
+          "lcsc": "C7423323",
+          "comment": "10uHFTC303020D100MBCA",
+          "jlc_buy_qty": 5,
+          "cost": 1.3395
+        },
+        {
+          "lcsc": "C965793",
+          "comment": "XL-1005UGC",
+          "jlc_buy_qty": 21,
+          "cost": 0.1596
+        },
+        {
+          "lcsc": "C25503345",
+          "comment": "XL-1005SURC",
+          "jlc_buy_qty": 23,
+          "cost": 0.1932
+        },
+        {
+          "lcsc": "C75565",
+          "comment": "BC817-40W,115",
+          "jlc_buy_qty": 10,
+          "cost": 0.437
+        },
+        {
+          "lcsc": "C190607",
+          "comment": "2N7002W",
+          "jlc_buy_qty": 10,
+          "cost": 0.292
+        },
+        {
+          "lcsc": "C25126",
+          "comment": "560R",
+          "jlc_buy_qty": 20,
+          "cost": 0.038
+        },
+        {
+          "lcsc": "C25755",
+          "comment": "150k",
+          "jlc_buy_qty": 20,
+          "cost": 0.022
+        },
+        {
+          "lcsc": "C270623",
+          "comment": "255k",
+          "jlc_buy_qty": 20,
+          "cost": 0.026
+        },
+        {
+          "lcsc": "C2980299",
+          "comment": "ESP32-S3-MINI-1U-N8",
+          "jlc_buy_qty": 5,
+          "cost": 23.7445
+        },
+        {
+          "lcsc": "C191884",
+          "comment": "TPS54202DDCR",
+          "jlc_buy_qty": 6,
+          "cost": 1.0224
+        },
+        {
+          "lcsc": "C15999",
+          "comment": "USBLC6-2P6",
+          "jlc_buy_qty": 6,
+          "cost": 1.692
+        },
+        {
+          "lcsc": "C33002",
+          "comment": "TPS3700DDCR",
+          "jlc_buy_qty": 5,
+          "cost": 7.5705
+        },
+        {
+          "lcsc": "C96028",
+          "comment": "TPS70950DBVR",
+          "jlc_buy_qty": 5,
+          "cost": 3.0675
+        },
+        {
+          "lcsc": "C456135",
+          "comment": "74LVC2G08DC,125",
+          "jlc_buy_qty": 5,
+          "cost": 1.9195
+        },
+        {
+          "lcsc": "C88039",
+          "comment": "SN74LVC1G126DCKR",
+          "jlc_buy_qty": 9,
+          "cost": 0.7047
+        }
+      ],
+      "warnings": [],
+      "blocked_requests": null,
+      "next_clicks": [
+        {
+          "step": "board",
+          "url": "https://cart.jlcpcb.com/quote",
+          "id": "savetocart",
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        },
+        {
+          "step": "smt",
+          "url": "https://cart.jlcpcb.com/smt-order/",
+          "id": null,
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        },
+        {
+          "step": "smt",
+          "url": "https://cart.jlcpcb.com/smt-order/",
+          "id": null,
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        },
+        {
+          "step": "smt",
+          "url": "https://cart.jlcpcb.com/smt-order/",
+          "id": null,
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        }
+      ],
+      "cart_badge_at_price_page": "0",
+      "cart_badge_end": "0"
+    },
+    "single-q10-asm10": {
+      "config": {
+        "inputs": "single",
+        "stackup": "JLC04161H-7628",
+        "pcb_qty": "10",
+        "pcba_qty": "10",
+        "edge_rails": "None",
+        "unselected": "confirm-bom-lcsc",
+        "preview": "False",
+        "stop_after": "None"
+      },
+      "uploads": {
+        "gerbers": {
+          "path": "inputs/CouplerTap-gerbers.zip",
+          "sha256": "388fd199e98a38664f2c0da62b62b39882092510c50874c62a6a4b6e8e04239e"
+        },
+        "bom": {
+          "path": "inputs/BOM.csv",
+          "sha256": "1e63b4f2f5886974989a30fdb7bd3a9e5d6973083959398bec193a4d5c7cf9f4"
+        },
+        "cpl": {
+          "path": "inputs/CPL.csv",
+          "sha256": "0853de1b1933fe0dff4f130347d06f491ca1c9a8dc7f1f06fcafbf990d9178ca"
+        }
+      },
+      "error": null,
+      "detected": "Detected 4 layer board of 25x38.4mm(0.984x1.512 inches).",
+      "page_defaults": {
+        "Layers": "4",
+        "Delivery Format": "Single PCB",
+        "PCB Thickness": "1.6mm",
+        "Material Type": "FR4 TG135",
+        "Surface Finish": "HASL(with lead)",
+        "Outer Copper Weight": "1 oz",
+        "Inner Copper Weight": "0.5 oz",
+        "Specify Stackup": "No",
+        "Layer Stackup": null,
+        "Impedance Control": null,
+        "Via Covering": "Plugged",
+        "Via Plating Method": "Not Specified",
+        "Min via hole size/diameter": "0.3mm/(0.4/0.45mm)",
+        "Board Outline Tolerance": "±0.2mm(Regular)",
+        "Confirm Production file": "No",
+        "Mark on PCB": "Remove Mark",
+        "Electrical Test": "Flying Probe Fully Test",
+        "PCBA Type": null,
+        "Assembly Side": null,
+        "Edge Rails/Fiducials": null,
+        "Confirm Parts Placement": null,
+        "Parts Selection": null
+      },
+      "board_options_used": {
+        "Layers": "4",
+        "Delivery Format": "Single PCB",
+        "PCB Thickness": "1.6mm",
+        "Material Type": "FR4 TG135",
+        "Surface Finish": "ENIG",
+        "Outer Copper Weight": "1 oz",
+        "Inner Copper Weight": "0.5 oz",
+        "Specify Stackup": "Yes",
+        "Layer Stackup": "JLC04161H-7628",
+        "Impedance Control": "No requirement",
+        "Via Covering": "Plugged",
+        "Via Plating Method": "Not Specified",
+        "Min via hole size/diameter": "0.3mm/(0.4/0.45mm)",
+        "Board Outline Tolerance": "±0.2mm(Regular)",
+        "Confirm Production file": "No",
+        "Mark on PCB": "Remove Mark",
+        "Electrical Test": "Flying Probe Fully Test",
+        "PCBA Type": "Standard",
+        "Assembly Side": "Both Sides",
+        "Edge Rails/Fiducials": "Added by JLCPCB",
+        "Confirm Parts Placement": "No",
+        "Parts Selection": "By Customer (Self-Service)"
+      },
+      "pcba_qty_field": "10  Qty from 2 to 10",
+      "file_provided_as": "not offered (single PCB)",
+      "bare_pcb": {
+        "hasl": {
+          "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$5.10\nDeburring/Edge rounding\n$0.20\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$13.30\nWeb Price\nFrom $11.30 \nDesktop Price\nSAVE TO CART\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.16kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Special Offer": "$8.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$5.10",
+            "Deburring/Edge rounding": "$0.20",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$13.30",
+            "Shipping Estimate": "$25.51"
+          },
+          "shipping": {
+            "price": "$25.51",
+            "method": "UPS Express Saver(DDP)",
+            "days": "2-4 business days",
+            "weight": "0.16kg"
+          }
+        },
+        "enig": {
+          "text": "Charge Details\nSpecial Offer\n$8.00\nVia Covering\n$0.00\nSurface Finish\n$16.80\nDeburring/Edge rounding\n$0.20\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$25.00\nWeb Price\nFrom $23.00 \nDesktop Price\nSAVE TO CART\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.16kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Special Offer": "$8.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$16.80",
+            "Deburring/Edge rounding": "$0.20",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$25.00",
+            "Shipping Estimate": "$25.51"
+          },
+          "shipping": {
+            "price": "$25.51",
+            "method": "UPS Express Saver(DDP)",
+            "days": "2-4 business days",
+            "weight": "0.16kg"
+          }
+        }
+      },
+      "board_page_with_assembly": {
+        "hasl": {
+          "text": "Charge Details\nSpecial Offer\n$14.00\nVia Covering\n$0.00\nSurface Finish\n$5.30\nStandard PCBA Price\nComponents\n-\nFeeders Loading fee \n-\nSMT Assembly\n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$19.30\nWeb Price\nFrom $17.30 \nDesktop Price\nNEXT\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.29kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Special Offer": "$14.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$5.30",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$19.30",
+            "Shipping Estimate": "$25.51"
+          },
+          "shipping": {
+            "price": "$25.51",
+            "method": "UPS Express Saver(DDP)",
+            "days": "2-4 business days",
+            "weight": "0.29kg"
+          }
+        },
+        "enig": {
+          "text": "Charge Details\nSpecial Offer\n$14.00\nVia Covering\n$0.00\nSurface Finish\n$17.70\nStandard PCBA Price\nComponents\n-\nFeeders Loading fee \n-\nSMT Assembly\n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n\nAdditional charges may apply for special cases\n\n$31.70\nWeb Price\nFrom $29.70 \nDesktop Price\nNEXT\nShipping Estimate\n$25.51\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.29kg\nCoupons \nSave $30.00Save $20.00 \n",
+          "pairs": {
+            "Special Offer": "$14.00",
+            "Via Covering": "$0.00",
+            "Surface Finish": "$17.70",
+            "3-4 days": "$0.00",
+            "3 days PCBA Only": "$0.00",
+            "2-3 days": "$66.20",
+            "Additional charges may apply for special cases": "$31.70",
+            "Shipping Estimate": "$25.51"
+          },
+          "shipping": {
+            "price": "$25.51",
+            "method": "UPS Express Saver(DDP)",
+            "days": "2-4 business days",
+            "weight": "0.29kg"
+          }
+        },
+        "jlc_rails_default": null
+      },
+      "price_page_charges": {
+        "PCB Price": 31.7,
+        "Via Covering": 0.0,
+        "Special Offer": 14.0,
+        "Surface Finish": 17.7,
+        "Standard PCBA Price": 289.85,
+        "Setup Fee": 51.5,
+        "Stencil": 16.54,
+        "Panel": 0.0,
+        "Large Size": 0.0,
+        "Components(45 items)": 128.82,
+        "Feeders Loading fee": 69.75,
+        "SMT Assembly": 6.23,
+        "X-Ray Inspection": 16.5,
+        "Packaging fee": 0.51,
+        "3 days": 0.0,
+        "3 - 4 days": 0.0,
+        "2 - 3 days": 49.63,
+        "Total Price": 321.55
+      },
+      "assembled_weight": "1.29kg",
+      "boards_assembled": 10,
+      "u1_jlc_qty": 10,
+      "total_enig": 321.55,
+      "per_board_enig": 32.16,
+      "pcb_enig_minus_hasl": 12.4,
+      "total_hasl_derived": 309.15,
+      "shipping_estimate_board_page": {
+        "price": "$25.51",
+        "method": "UPS Express Saver(DDP)",
+        "days": "2-4 business days",
+        "weight": "0.29kg"
+      },
+      "parts_detected": 81,
+      "parts_confirmed": 81,
+      "selected_by_lcsc": [
+        {
+          "reference": "J1",
+          "lcsc": "C585890",
+          "jlc_row": "441440003 C585890 Extended -40℃~+70℃ 1 Gold Non-LED Phosphor bronze RJ45 Jack Surface Mount, Right Angle Unshielded SMD Ethernet Connectors / Modular Connectors (RJ45 RJ11) ROHS 965 1 JLCPCB: 0 Other: 0 150+ $0.8662 1+ $1.4928 Show More Select"
+        },
+        {
+          "reference": "J2",
+          "lcsc": "C585890",
+          "jlc_row": "441440003 C585890 Extended -40℃~+70℃ 1 Gold Non-LED Phosphor bronze RJ45 Jack Surface Mount, Right Angle Unshielded SMD Ethernet Connectors / Modular Connectors (RJ45 RJ11) ROHS 965 1 JLCPCB: 0 Other: 0 150+ $0.8662 1+ $1.4928 Show More Select"
+        }
+      ],
+      "unticked_rows": [
+        {
+          "designators": "C10",
+          "lcsc": "C52923",
+          "cells": [
+            "",
+            "C10",
+            "1uF",
+            "C_0402_1005Metric",
+            "CL05A105KA5NQNC C52923 1uF 25V X5R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+            "0",
+            "JLCPCB",
+            "Basic",
+            "",
+            ""
+          ],
+          "tooltip": "Multiple lines in the BOM have been matched to the same part. Please check if the matching is correct."
+        },
+        {
+          "designators": "C15",
+          "lcsc": "C52923",
+          "cells": [
+            "",
+            "C15",
+            "1uF/25VX5R0402",
+            "C_0402_1005Metric",
+            "CL05A105KA5NQNC C52923 1uF 25V X5R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+            ""
+          ],
+          "tooltip": "Multiple lines in the BOM have been matched to the same part. Please check if the matching is correct."
+        },
+        {
+          "designators": "C23",
+          "lcsc": "C52923",
+          "cells": [
+            "",
+            "C23",
+            "1uF",
+            "C_0402_1005Metric",
+            "CL05A105KA5NQNC C52923 1uF 25V X5R ±10% 0402 Multilayer Ceramic Capacitors MLCC - SMD/SMT ROHS",
+            ""
+          ],
+          "tooltip": "Multiple lines in the BOM have been matched to the same part. Please check if the matching is correct."
+        }
+      ],
+      "ticked_after_bom_check": [
+        {
+          "designators": "C10",
+          "lcsc": "C52923"
+        },
+        {
+          "designators": "C15",
+          "lcsc": "C52923"
+        },
+        {
+          "designators": "C23",
+          "lcsc": "C52923"
+        }
+      ],
+      "extended_parts": [
+        {
+          "lcsc": "C107007",
+          "comment": "56pFC0G0402",
+          "jlc_buy_qty": 20,
+          "cost": 0.05
+        },
+        {
+          "lcsc": "C69335",
+          "comment": "4.7uF/25VX5R0603",
+          "jlc_buy_qty": 20,
+          "cost": 0.858
+        },
+        {
+          "lcsc": "C113780",
+          "comment": "1nF/50VC0G0402",
+          "jlc_buy_qty": 32,
+          "cost": 0.4768
+        },
+        {
+          "lcsc": "C41029",
+          "comment": "DSK34",
+          "jlc_buy_qty": 13,
+          "cost": 0.4888
+        },
+        {
+          "lcsc": "C207254",
+          "comment": "SMF10A",
+          "jlc_buy_qty": 12,
+          "cost": 1.8804
+        },
+        {
+          "lcsc": "C118264",
+          "comment": "SD05C-01FTG",
+          "jlc_buy_qty": 12,
+          "cost": 2.0364
+        },
+        {
+          "lcsc": "C97640",
+          "comment": "PESD5V0S1BB,115",
+          "jlc_buy_qty": 36,
+          "cost": 4.0248
+        },
+        {
+          "lcsc": "C78606",
+          "comment": "BAT54SW,115",
+          "jlc_buy_qty": 15,
+          "cost": 0.9015
+        },
+        {
+          "lcsc": "C99563",
+          "comment": "1206L075THYR",
+          "jlc_buy_qty": 14,
+          "cost": 0.7546
+        },
+        {
+          "lcsc": "C585890",
+          "comment": "441440003",
+          "jlc_buy_qty": 20,
+          "cost": 25.164
+        },
+        {
+          "lcsc": "C165948",
+          "comment": "USB-C_HRO_TYPE-C-31-M-12",
+          "jlc_buy_qty": 10,
+          "cost": 1.874
+        },
+        {
+          "lcsc": "C47190",
+          "comment": "G6K-2F-Y-TRDC5",
+          "jlc_buy_qty": 10,
+          "cost": 8.514
+        },
+        {
+          "lcsc": "C7423323",
+          "comment": "10uHFTC303020D100MBCA",
+          "jlc_buy_qty": 10,
+          "cost": 2.679
+        },
+        {
+          "lcsc": "C965793",
+          "comment": "XL-1005UGC",
+          "jlc_buy_qty": 26,
+          "cost": 0.1976
+        },
+        {
+          "lcsc": "C25503345",
+          "comment": "XL-1005SURC",
+          "jlc_buy_qty": 28,
+          "cost": 0.2352
+        },
+        {
+          "lcsc": "C75565",
+          "comment": "BC817-40W,115",
+          "jlc_buy_qty": 15,
+          "cost": 0.6555
+        },
+        {
+          "lcsc": "C190607",
+          "comment": "2N7002W",
+          "jlc_buy_qty": 15,
+          "cost": 0.438
+        },
+        {
+          "lcsc": "C25126",
+          "comment": "560R",
+          "jlc_buy_qty": 30,
+          "cost": 0.057
+        },
+        {
+          "lcsc": "C25755",
+          "comment": "150k",
+          "jlc_buy_qty": 20,
+          "cost": 0.022
+        },
+        {
+          "lcsc": "C270623",
+          "comment": "255k",
+          "jlc_buy_qty": 20,
+          "cost": 0.026
+        },
+        {
+          "lcsc": "C2980299",
+          "comment": "ESP32-S3-MINI-1U-N8",
+          "jlc_buy_qty": 10,
+          "cost": 42.551
+        },
+        {
+          "lcsc": "C191884",
+          "comment": "TPS54202DDCR",
+          "jlc_buy_qty": 11,
+          "cost": 1.8744
+        },
+        {
+          "lcsc": "C15999",
+          "comment": "USBLC6-2P6",
+          "jlc_buy_qty": 11,
+          "cost": 3.102
+        },
+        {
+          "lcsc": "C33002",
+          "comment": "TPS3700DDCR",
+          "jlc_buy_qty": 10,
+          "cost": 12.68
+        },
+        {
+          "lcsc": "C96028",
+          "comment": "TPS70950DBVR",
+          "jlc_buy_qty": 10,
+          "cost": 4.938
+        },
+        {
+          "lcsc": "C456135",
+          "comment": "74LVC2G08DC,125",
+          "jlc_buy_qty": 10,
+          "cost": 3.839
+        },
+        {
+          "lcsc": "C88039",
+          "comment": "SN74LVC1G126DCKR",
+          "jlc_buy_qty": 14,
+          "cost": 1.0962
+        }
+      ],
+      "warnings": [],
+      "blocked_requests": null,
+      "next_clicks": [
+        {
+          "step": "board",
+          "url": "https://cart.jlcpcb.com/quote",
+          "id": "savetocart",
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        },
+        {
+          "step": "smt",
+          "url": "https://cart.jlcpcb.com/smt-order/",
+          "id": null,
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        },
+        {
+          "step": "smt",
+          "url": "https://cart.jlcpcb.com/smt-order/",
+          "id": null,
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        },
+        {
+          "step": "smt",
+          "url": "https://cart.jlcpcb.com/smt-order/",
+          "id": null,
+          "text": "NEXT",
+          "cart_badge_before": "0"
+        }
+      ],
+      "cart_badge_at_price_page": "0",
+      "cart_badge_end": "0"
+    }
+  },
+  "placement_preview": {
+    "capture": "runs/single-q5-asm5 (single board, top 20 tiles in preview/, bottom 20 tiles in preview/bottom/, ~81 px/mm)",
+    "checker": "/usr/bin/python3 tools/jlc_preview_check.py fab/quote-final/preview -> preview/jlc_preview_check.txt (FAIL: 6 not OK)",
+    "bottom_sign_note": "jlc_preview_check reuses Rev E's top-only 'add N' text. It measures the turn in the top-view frame, so for a BOTTOM part the JLC offset change is (360 - N) % 360. U6 (inferred 270, reads OK) confirms the export_fab convention that offsets add as seen from below.",
+    "parts": {
+      "D1": {
+        "side": "bottom",
+        "checker": "OK -1 deg",
+        "verdict": "OK",
+        "correction": null
+      },
+      "D3": {
+        "side": "bottom",
+        "checker": "OK -1 deg",
+        "verdict": "OK",
+        "correction": null
+      },
+      "D8": {
+        "side": "bottom",
+        "checker": "OK +6 deg",
+        "verdict": "OK",
+        "correction": null
+      },
+      "Q1": {
+        "side": "bottom",
+        "checker": "OK +2 deg",
+        "verdict": "OK",
+        "correction": null
+      },
+      "Q2": {
+        "side": "bottom",
+        "checker": "WRONG -82 deg (prints 'add 270', top-frame)",
+        "verdict": "WRONG: model turned 90 deg (leads top/bottom, pads left/right); needs +90 CCW as seen from below",
+        "correction": "REV_F_ROTATION_OFFSET_DEG['C190607'] 180 -> 270"
+      },
+      "Q3": {
+        "side": "bottom",
+        "checker": "OK +8 deg",
+        "verdict": "OK",
+        "correction": null
+      },
+      "U1": {
+        "side": "bottom",
+        "checker": "OK +3 deg",
+        "verdict": "OK",
+        "correction": null
+      },
+      "U2": {
+        "side": "bottom",
+        "checker": "OK +11 deg",
+        "verdict": "OK",
+        "correction": null
+      },
+      "U3": {
+        "side": "bottom",
+        "checker": "WRONG +97 deg (prints 'add 90', top-frame)",
+        "verdict": "WRONG: model turned 90 deg (leads left/right, pads top/bottom); needs -90 (CW as seen from below)",
+        "correction": "REV_F_ROTATION_OFFSET_DEG['C15999'] 270 -> 180"
+      },
+      "U4": {
+        "side": "bottom",
+        "checker": "OK +11 deg",
+        "verdict": "OK",
+        "correction": null
+      },
+      "U5": {
+        "side": "bottom",
+        "checker": "OK +3 deg",
+        "verdict": "OK",
+        "correction": null
+      },
+      "U6": {
+        "side": "bottom",
+        "checker": "OK +1 deg",
+        "verdict": "OK",
+        "correction": null
+      },
+      "U7": {
+        "side": "bottom",
+        "checker": "MISSING (dot outside the courtyard, claimed by a neighbour)",
+        "verdict": "OK by eye: 3-lead side on the pad-1 side, dot level with pin 1 about 1.8 mm from centre",
+        "correction": null
+      },
+      "J1": {
+        "side": "top",
+        "checker": "OK -4 deg",
+        "verdict": "OK; centroid OK (feet on pads, <0.1 mm across pitch, ~0.2 mm toward body along the lead)",
+        "correction": null
+      },
+      "J2": {
+        "side": "top",
+        "checker": "MISSING (dot at pad 1 claimed by D5-D7 courtyards)",
+        "verdict": "OK by eye: dot at pad 1; centroid OK as J1",
+        "correction": null
+      },
+      "J3": {
+        "side": "top",
+        "checker": "UNCHECKED (no pin-1 mark)",
+        "verdict": "Orientation OK (mouth to the Y=25 edge, shell legs on the slots in X). CENTROID WRONG: model drawn 1.47 mm toward the board edge; lead feet at y=-2.57 mm vs pad centres -4.045 mm; rear locating holes (-2.6 mm) fall outside the drawn housing. 1.46 mm = origin to pad-bounding-box centre.",
+        "correction": "JLC_POSITION_OFFSET_MM['C165948'] = (0.0, -1.46)  (footprint frame, KiCad Y down; J3 is at 0 deg)"
+      },
+      "LED1": {
+        "side": "top",
+        "checker": "WRONG -177 deg (misread)",
+        "verdict": "OK by eye: JLC '+' on the left pad, '-' (cathode) on the right pad = pad 1. The checker drops the small '-' (<25 px) and reads the '+' vertical stroke, split by the red label, as a minus.",
+        "correction": null
+      },
+      "LED2": {
+        "side": "top",
+        "checker": "WRONG -177 deg (misread)",
+        "verdict": "OK by eye, same as LED1",
+        "correction": null
+      }
+    }
+  },
+  "inputs_sha256": [
+    "b299bfed9e7e9074b6af3330fe40b9e31023c80391e8a7a9af6698e3318e351d  vendor/jlc_quote.py",
+    "f933a687e232b83b422b82488bcd5f242515c9b30c7f415832643f8099b6650f  vendor/jlc_rotation_check.py",
+    "1e63b4f2f5886974989a30fdb7bd3a9e5d6973083959398bec193a4d5c7cf9f4  inputs/BOM.csv",
+    "388fd199e98a38664f2c0da62b62b39882092510c50874c62a6a4b6e8e04239e  inputs/CouplerTap-gerbers.zip",
+    "0853de1b1933fe0dff4f130347d06f491ca1c9a8dc7f1f06fcafbf990d9178ca  inputs/CPL.csv",
+    "48df681712dea2611e2481463fbebbc5d65c14e4cde5d7af80396b2eee25cd72  inputs/panel/BOM.csv",
+    "bbea42b10330e1da5d5b323a7e152f595f46774cb5ba9e30de100235a610ce03  inputs/panel/CouplerTap-panel-gerbers.zip",
+    "bb7ae0f8b352d2241deed453648f9bdf12640636c8bc71939e0a06aeca97d119  inputs/panel/CPL.csv"
+  ],
+  "read_only_evidence": {
+    "cart_badge": "0 on every page of every run",
+    "blocked_requests": "none (no ordering request was attempted)",
+    "server_side_state": "JLC's board-page NEXT posts newShoppingCart/temp/pcbGoods/add (a temporary record for the SMT flow, not the cart) and the SMT order page shows 'Automatically saved': each run leaves an SMT project draft in the account. SAVE TO CART was never clicked; it was disabled in the page on the price step."
+  }
+}

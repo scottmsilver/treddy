@@ -3,7 +3,7 @@
 
 READ-ONLY reuse of the committed harness helper
 `esp32/tools/qemu_harness/capture_streams.py` (which itself read-only-reuses
-the decoders in `cpp/captures/`). Nothing under `cpp/` or `esp32/` is written.
+the decoders in `firmware/captures/`). Nothing under `captures/` or `esp32/` is written.
 
 The fixtures are raw decoded byte streams — exactly what came off pin 6
 (console) and pin 3 (motor) of a real treadmill — so the D1 differential runs

@@ -1,13 +1,16 @@
 # Esp32Tap firmware (phase 1: safety-critical core)
 
-**Status: HOLD.** `safety_model.py` is an executable host reference contract,
-not production ESP-IDF firmware. No Emulate-capable binary exists yet, and no
+**Status: HOLD, reference only.** The firmware that ships is the Rust one in
+[`../esp32_rs/`](../esp32_rs/README.md). This C++ core is kept because the Rust
+tests compare against it. `safety_model.py` is an executable host reference contract,
+not production ESP-IDF firmware. No
+Emulate-capable build of this tree exists, and no
 repository test substitutes for contact-measured bench evidence. Do not submit
 an order, pay, connect this board to the treadmill, or represent it as safe to
 operate on the strength of the host model.
 
 This tree is for **bench/CI only** (`firmware/PLAN.md` is normative). It is an
-ESP-IDF **fork of the Pi firmware** (`cpp/` — kv_protocol, mode_state, the
+ESP-IDF **fork of the Pi firmware** (`cpp/` at the tag `legacy-2026-12-22` — kv_protocol, mode_state, the
 emulation cycle, serial IO seams) plus a C++ port of the `safety_model.py`
 `Controller`. Nothing here has run on hardware; the UART-loopback half of M1
 and every M2/M3 bench gate remain open, and the treadmill-contact gate is not
@@ -26,7 +29,7 @@ even in sight.
   `tools/check_pins.py` against `hardware/Esp32Tap/tools/design.py`.
 - `main/` — boot sequence + three WDT-supervised tasks (serial engine,
   emulate cycle, interval-executor stub) and deferred-tier stubs
-  (FTMS/HRM/WSS/mDNS — TODO(M4/M5), not compiled in).
+  (FTMS/HRM/WSS/mDNS, never built out here and not compiled in).
 - `host/` — host test build: forked `cpp/tests` doctest suites (golden
   parity) + new safety-envelope suites against `fakes/fake_hal.h`.
 

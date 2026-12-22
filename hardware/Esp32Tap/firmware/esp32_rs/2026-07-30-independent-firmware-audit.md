@@ -1,5 +1,8 @@
 # Esp32Tap independent firmware audit — 2026-07-30
 
+> **Historical.** It audits commit `e50b31a`, before the hardware images existed and before the
+> network tier was removed. For the current state see [`README.md`](README.md).
+
 ## Scope and baseline
 
 This audit examined `origin/main` commit `e50b31a`, not the contents of an

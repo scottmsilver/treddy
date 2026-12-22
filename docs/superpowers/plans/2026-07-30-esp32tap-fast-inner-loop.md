@@ -1,5 +1,8 @@
 # Esp32Tap Provenance-Safe Fast Inner Loop Implementation Plan
 
+> **Done.** Kept because a firmware test runs a script embedded below. Its design doc and the `net/`
+> files it names are at the tag `legacy-2026-12-22`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Reject stale firmware before QEMU starts and run a conservative focused developer gate, without weakening or duplicating the normal/deep release sweeps.

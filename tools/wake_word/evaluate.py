@@ -5,7 +5,7 @@ all strictly held-out evaluation sets:
   1. Held-out unseen-speaker positives (Clean, +10 dB, +5 dB, 0 dB treadmill + room RIR)
   2. Held-out unseen-speaker adversarial phonetic near-misses (Clean & +8 dB noisy)
   3. Held-out unseen-speaker TV/podcast confuser phrases (Clean & Far-Field TV -24 dB)
-  4. All 36 python/tests/voice_audio/*.pcm Gemini-TTS treadmill command fixtures (24 kHz -> 16 kHz)
+  4. All 36 tools/voice_audio/*.pcm Gemini-TTS treadmill command fixtures (24 kHz -> 16 kHz)
   5. Multi-hour strictly held-out LibriSpeech test-clean + test-other streams (~11.21 h each):
      Clean, Treadmill-Noisy, AND Far-Field TV (-24 dBFS RIR + 250-4200 Hz bandpass)
      measuring true False Accepts per Hour (FA/hr) with zero cross-chunk 16-frame windows!
@@ -106,7 +106,7 @@ def precompute_eval_windows(work_dir: Path, assets_dir: Path) -> dict[str, Any]:
             wins_list.append(ext.embeddings_to_windows(embs, prepend_silence=True).astype(np.float16))
         suites_data[suite] = (tags, wins_list)
 
-    cmd_files = sorted(glob.glob("python/tests/voice_audio/*.pcm"))
+    cmd_files = sorted(glob.glob("tools/voice_audio/*.pcm"))
     cmd_wins: list[np.ndarray] = []
     cmd_names: list[str] = []
     for f in cmd_files:
@@ -422,7 +422,7 @@ def format_markdown_report(
     lines.append(f"1. **Held-Out Unseen-Speaker Positives (`Hey Treddy` standalone + same-breath commands):** `{v3['distributions']['pos_clean']['count']}` clips per acoustic condition (6 unseen Kokoro voices + 24 unseen VCTK speakers + 4 unseen ARU speakers + unseen from-scratch `en_US-norman-medium`) at Clean, `+10 dB`, `+5 dB`, and `0 dB` treadmill + room RIR.")
     lines.append(f"2. **Held-Out Unseen-Speaker Adversarial Phonetic Near-Misses:** `{v3['distributions']['adv_clean']['count']}` clips, Clean & `+8 dB` noisy.")
     lines.append(f"3. **Held-Out Unseen-Speaker TV/Podcast Confuser Phrases:** `{v3['distributions']['tv_clean']['count']}` clips (including `\"expenses are entirely covered by my dividends\"`, `\"flying private everywhere\"`, `\"are they ready\"`, `\"eight thirty\"`, `\"already\"`, `\"entirely\"`, `\"hey ready\"`, `\"hate reading\"`, `\"trade\"`, `\"treadmill\"`, etc.), Clean & Far-Field TV (`-24 dBFS` RIR + `250–4200 Hz` bandpass).")
-    lines.append(f"4. **Gemini-TTS Treadmill Command Fixtures (`python/tests/voice_audio/*.pcm`, 24 kHz -> 16 kHz):** `{v3['distributions']['cmd36']['count']}` resampled non-wake command fixtures.")
+    lines.append(f"4. **Gemini-TTS Treadmill Command Fixtures (`tools/voice_audio/*.pcm`, 24 kHz -> 16 kHz):** `{v3['distributions']['cmd36']['count']}` resampled non-wake command fixtures.")
     lines.append(f"5. **Multi-Hour Real Human Speech Negative Streams (`LibriSpeech test-clean + test-other`, CC BY 4.0):** **`{hours_clean:.2f} h`** Clean + **`{hours_noisy:.2f} h`** Treadmill-Noisy + **`{hours_tv:.2f} h`** Far-Field TV (`-24 dBFS` RIR `RT60=0.35–0.75 s` + `250–4200 Hz` bandpass) = **`{hours_clean + hours_noisy + hours_tv:.2f} hours`** total (73 unseen speakers, zero cross-chunk windows).")
     lines.append("")
 

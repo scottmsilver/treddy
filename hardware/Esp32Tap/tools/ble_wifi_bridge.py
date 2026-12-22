@@ -196,9 +196,13 @@ class BleakBleBackend:
         client = self._client
         self._client = None
         if client is not None:
+            # Call disconnect() even when the board already dropped the link:
+            # it is the only thing that closes bleak's per-client D-Bus
+            # connection. Left open, BlueZ keeps that client's notify
+            # subscription alive and a quick reconnect delivers every notify
+            # twice (once to the stale client, once to the new one).
             try:
-                if client.is_connected:
-                    await client.disconnect()
+                await client.disconnect()
             except Exception:
                 pass
         self._emit_link(False)

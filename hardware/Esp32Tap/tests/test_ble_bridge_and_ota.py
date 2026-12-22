@@ -587,3 +587,74 @@ async def test_ble_ota_deploy_refuses_active_belt_program_or_relay(state_kwargs,
             await transport.close()
     finally:
         await bridge.stop()
+
+
+
+@pytest.mark.asyncio
+async def test_bleak_backend_forwards_each_notify_once_after_a_board_side_drop(monkeypatch):
+    """A board-side drop leaves bleak's client with is_connected False but its
+    private D-Bus connection open, and BlueZ keeps that connection's notify
+    subscription until disconnect() releases it. After a quick reconnect BlueZ
+    fed both the stale and the new subscription, so every notify reached the
+    WebSocket twice. The fake below keeps a subscription live until
+    disconnect(), as BlueZ does, and drives the real reconnect loop."""
+    import types
+
+    live: list = []  # (client, handler) pairs BlueZ would still feed
+    clients: list = []
+
+    class FakeClient:
+        def __init__(self, target, disconnected_callback):
+            self._on_drop = disconnected_callback
+            self.is_connected = False
+            clients.append(self)
+
+        async def connect(self):
+            self.is_connected = True
+
+        async def start_notify(self, uuid, handler):
+            live.append((self, handler))
+
+        async def disconnect(self):
+            self.is_connected = False
+            live[:] = [(c, h) for c, h in live if c is not self]
+
+        def board_drops_link(self):
+            self.is_connected = False
+            self._on_drop(self)
+
+    class FakeScanner:
+        @staticmethod
+        async def find_device_by_address(address, timeout):
+            return address
+
+    monkeypatch.setitem(
+        sys.modules, "bleak", types.SimpleNamespace(BleakClient=FakeClient, BleakScanner=FakeScanner)
+    )
+
+    got: list = []
+    backend = bridge_mod.BleakBleBackend(
+        address="D8:BF:C0:69:17:32", reconnect_base=0.01, reconnect_max=0.01
+    )
+    backend.set_notify_callback(lambda cid, data: got.append((cid, data)))
+
+    async def until(cond):
+        for _ in range(500):
+            if cond():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("timed out")
+
+    await backend.start()
+    try:
+        await until(lambda: backend.is_connected)
+        clients[0].board_drops_link()
+        await until(lambda: len(clients) == 2 and backend.is_connected)
+
+        abort_ack = bytes.fromhex("840000000000")
+        for _client, handler in list(live):
+            handler(None, bytearray(abort_ack))
+        ota_notifies = [d for cid, d in got if cid == proto.CHAR_OTA_CTRL]
+        assert ota_notifies == [abort_ack]
+    finally:
+        await backend.stop()

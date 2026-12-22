@@ -56,7 +56,7 @@ esp32_rs/
 ├── Dockerfile                    pinned toolchain (IDF v5.5.4, espup v0.15.1,
 │                                 esp Rust 1.90.0.0, ldproxy 0.3.4)
 ├── sdkconfig.defaults            PLAN normative key set + Rust-specific keys
-├── sdkconfig.defaults.qemu    -> ../esp32/sdkconfig.defaults.qemu   (symlink)
+├── sdkconfig.defaults.qemu       QEMU-only overrides
 ├── partitions_esp32tap.csv       tracked partition-table source
 ├── build/  build_qemu_test/      untracked links to immutable generations
 │
@@ -196,9 +196,8 @@ tools/run_harness.sh            # tools/qemu_scenarios (BLE tier) + the committe
 uv run -q --no-project --with pytest --with pytest-xdist --with pytest-timeout \
   env -C tools/qemu_scenarios python3 -m pytest test_ble_attacks.py -q -n 3
 
-# The C++ gates must still pass, untouched.
+# The C++ reference tests must still pass.
 make -C ../esp32/host test
-bash ../esp32/tools/qemu_harness/run.sh
 ```
 
 `tools/build_image.sh --recipe` fingerprints the exact build recipe: the

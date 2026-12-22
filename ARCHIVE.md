@@ -17,7 +17,7 @@ git worktree add ../treddy-legacy legacy-2026-12-22    # the whole old tree, sid
 | Pi Zero hat, breadboard wiring, the reverse-engineering story | `hardware/PiZeroHat/`, `HARDWARE.md`, `wiring_diagram.svg` |
 | iOS app (talks to the Pi server only) | `ios/` |
 | Esp32Tap Wi-Fi/HTTP firmware tier | `hardware/Esp32Tap/firmware/esp32_rs/esp32tap/src/net/`, `coach_core/`, `reqbudget/` |
-| C++ firmware profiling tools | `hardware/Esp32Tap/firmware/esp32/tools/` |
+| C++ firmware application and its profiling tools (the C++ test reference stays) | `hardware/Esp32Tap/firmware/esp32/main/`, `components/esp_hal/`, `tools/` |
 | Finished plans and specs | `docs/superpowers/` (current ones stay on `main`; so does the fast-inner-loop plan, because a firmware test runs a script in it) |
 
 The older web UI is at the tag `last-web-ui`.

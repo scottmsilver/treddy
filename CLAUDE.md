@@ -15,7 +15,7 @@ The earlier Raspberry Pi controller stack (not the BLE bridge, which is current)
 |---|---|
 | `hardware/Esp32Tap/` | The current board, **Rev E**: design, fab files, simulation, tests ([README](hardware/Esp32Tap/README.md)) |
 | `hardware/Esp32Tap/firmware/esp32_rs/` | The current firmware, Rust, BLE-only ([README](hardware/Esp32Tap/firmware/esp32_rs/README.md)) |
-| `hardware/Esp32Tap/firmware/esp32/` | C++ reference safety core. Not shipped, but the Rust tests compare against it, so keep it |
+| `hardware/Esp32Tap/firmware/esp32/` | C++ test reference, not firmware. The Rust tests compare against it, so keep it |
 | `hardware/Esp32Tap/firmware/captures/` | Recorded bus traffic replayed by tests, and [how the bus was decoded](hardware/Esp32Tap/firmware/captures/RS485_DISCOVERY.md) |
 | `hardware/Esp32Tap/tools/` | Board generators, bring-up, BLE bridge, BLE firmware update |
 | `hardware/{CouplerTap,CouplerTapG,TreddyH,TreddyI,pareto}/` | **In progress:** the smaller next-generation coupler board (Rev F, G, H, I and the size/cost study). No firmware port yet |

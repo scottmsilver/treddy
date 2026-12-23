@@ -1,8 +1,12 @@
-//! `KeyCache` tests.
+//! `KeyCache` and `console_value_changed` tests.
 
+mod common;
+
+use common::*;
 use safety_core::key_cache::KeyCache;
-use safety_core::kv::KV_FIELD_SIZE;
-use safety_core::mode::{ModeStateMachine, TransitionResult};
+use safety_core::kv::{console_value_changed, KV_FIELD_SIZE};
+use safety_core::safety::controller::{SafeMode, SafetyController, Transport};
+use safety_core::units::{Micros, NcHigh, NoHigh, TreadOk};
 
 #[test]
 fn first_sighting_of_a_tracked_key_returns_empty_and_stores_it() {
@@ -62,26 +66,55 @@ fn oversized_values_are_truncated_to_kv_field_size_1() {
     assert_eq!(prev.as_str(), "X".repeat(KV_FIELD_SIZE - 1));
 }
 
-/// Mirrors the serial engine task's `on_kv` wiring: exchange, then feed
-/// prev/new into the mode machine. This is the NORMATIVE console-takeover
-/// path — a console button press while emulating must stop emulation.
+#[test]
+fn console_value_changed_predicate_rules() {
+    assert!(console_value_changed("hmph", "78", "96"));
+    assert!(console_value_changed("inc", "5", "7"));
+    assert!(!console_value_changed("hmph", "78", "78"));
+    assert!(!console_value_changed("hmph", "", "78"));
+    assert!(!console_value_changed("belt", "0", "1"));
+}
+
+/// Mirrors `serial_engine::drain_console`'s wiring: exchange, then feed
+/// `console_value_changed` into `SafetyController::console_takeover`.
 struct TakeoverHarness {
     cache: KeyCache,
-    mode: ModeStateMachine,
+    ctrl: SafetyController,
+    now: Micros,
 }
 
 impl TakeoverHarness {
     fn new() -> Self {
         TakeoverHarness {
             cache: KeyCache::new(),
-            mode: ModeStateMachine::new(),
+            ctrl: SafetyController::new(),
+            now: Micros::new(100_000),
         }
     }
-    fn feed(&mut self, key: &str, value: &str) -> TransitionResult {
+
+    fn enter_emulating(&mut self) {
+        let owner = identity(Transport::Executor, 1, 1);
+        self.ctrl.set_tread_ok(TreadOk(true), self.now);
+        self.ctrl
+            .observe_relay_feedback(NcHigh(false), NoHigh(true), self.now);
+        self.ctrl.observe_console_bytes(b"[hmph:0000]", self.now);
+        assert!(self.ctrl.connect(&owner));
+        assert!(self.ctrl.acquire(&owner, self.now));
+        assert!(self.ctrl.request_emulate(&owner, self.now, true));
+        self.now = self.now + Micros::new(25_000);
+        assert!(self.ctrl.observe_interframe_gap(self.now));
+        self.now = self.now + Micros::new(1_000);
+        self.ctrl
+            .observe_relay_feedback(NcHigh(true), NoHigh(false), self.now);
+        self.now = self.now + Micros::new(1_500);
+        self.ctrl
+            .observe_relay_feedback(NcHigh(true), NoHigh(false), self.now);
+        assert_eq!(self.ctrl.mode(), SafeMode::Emulating);
+    }
+
+    fn feed(&mut self, key: &str, value: &str) -> bool {
         let prev = self.cache.exchange(key, value);
-        // `prev` is owned, so it stays valid across this call by construction.
-        self.mode
-            .auto_proxy_on_console_change(key, prev.as_str(), value)
+        console_value_changed(key, prev.as_str(), value) && self.ctrl.console_takeover(self.now)
     }
 }
 
@@ -90,59 +123,48 @@ fn console_takeover_hmph_change_while_emulating_stops_emulation() {
     let mut h = TakeoverHarness::new();
 
     // Baseline value observed while still in proxy.
-    let r = h.feed("hmph", "78");
-    assert!(!r.emulate_stopped);
+    assert!(!h.feed("hmph", "78"));
 
-    h.mode.request_emulate(true);
-    assert!(h.mode.is_emulating());
+    h.enter_emulating();
 
     // Same value repeated: not a button press, stay emulating.
-    let r = h.feed("hmph", "78");
-    assert!(!r.emulate_stopped);
-    assert!(h.mode.is_emulating());
+    assert!(!h.feed("hmph", "78"));
+    assert_eq!(h.ctrl.mode(), SafeMode::Emulating);
 
     // Value change: console button press — emulation must stop.
-    let r = h.feed("hmph", "A0");
-    assert!(r.emulate_stopped);
-    assert!(!h.mode.is_emulating());
+    assert!(h.feed("hmph", "A0"));
+    assert_eq!(h.ctrl.mode(), SafeMode::Proxy);
 }
 
 #[test]
 fn console_takeover_inc_change_while_emulating_stops_emulation() {
     let mut h = TakeoverHarness::new();
-    let _ = h.feed("inc", "A");
-    h.mode.request_emulate(true);
-    assert!(h.mode.is_emulating());
+    assert!(!h.feed("inc", "A"));
+    h.enter_emulating();
 
-    let r = h.feed("inc", "B");
-    assert!(r.emulate_stopped);
-    assert!(!h.mode.is_emulating());
+    assert!(h.feed("inc", "B"));
+    assert_eq!(h.ctrl.mode(), SafeMode::Proxy);
 }
 
 #[test]
 fn console_takeover_first_ever_value_while_emulating_does_not_trigger() {
     let mut h = TakeoverHarness::new();
-    h.mode.request_emulate(true);
-    assert!(h.mode.is_emulating());
+    h.enter_emulating();
 
     // No previous value cached: an empty old_val is "first value", not a change.
-    let r = h.feed("hmph", "78");
-    assert!(!r.emulate_stopped);
-    assert!(h.mode.is_emulating());
+    assert!(!h.feed("hmph", "78"));
+    assert_eq!(h.ctrl.mode(), SafeMode::Emulating);
 
     // Untracked key changes never trigger either.
-    let r = h.feed("belt", "1");
-    assert!(!r.emulate_stopped);
-    assert!(h.mode.is_emulating());
+    assert!(!h.feed("belt", "1"));
+    assert_eq!(h.ctrl.mode(), SafeMode::Emulating);
 }
 
 // `PrevValue` must stay valid after the cache is mutated: take one, mutate the
-// cache twice more, and only then use it in the safety-relevant
-// `auto_proxy_on_console_change` call.
+// cache twice more, and only then use it in `console_value_changed`.
 #[test]
-fn key_cache_prev_value_survives_auto_proxy() {
+fn key_cache_prev_value_survives_subsequent_exchanges() {
     let mut cache = KeyCache::new();
-    let mut mode = ModeStateMachine::new();
 
     let _ = cache.exchange("hmph", "78");
     let prev = cache.exchange("hmph", "A0"); // prev == "78"
@@ -153,9 +175,5 @@ fn key_cache_prev_value_survives_auto_proxy() {
     let _ = cache.exchange("hmph", "00");
 
     assert_eq!(prev, *"78", "PrevValue is owned; later writes cannot touch it");
-
-    mode.request_emulate(true);
-    let r = mode.auto_proxy_on_console_change("hmph", prev.as_str(), "A0");
-    assert!(r.emulate_stopped);
-    assert!(!mode.is_emulating());
+    assert!(console_value_changed("hmph", prev.as_str(), "A0"));
 }

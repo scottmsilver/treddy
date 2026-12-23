@@ -208,7 +208,7 @@ stateDiagram-v2
 
 - **Hand-Back Hold vs. Console Takeover:**
   While K1 isolates the console from the motor, the console continues transmitting its own last setpoint. Dropping K1 back to copper on a Stop or 4 s lease expiry would hand that stale (often nonzero) speed to the motor. Therefore, **losing the owner while `Emulating` enters the hand-back hold**: speed and incline are zeroed, the lease is released, and K1 stays closed transmitting zero frames until either a new owner acquires the lease or the user presses a physical console button.
-  A physical console button press is detected in `serial_engine::drain_console()` when `hmph` or `inc` changes from a known previous value (`KeyCache` + `mode::console_value_changed`), invoking `controller.console_takeover(now)`—which immediately releases K1 back to copper (no latched fault) and sets `executor_inhibited` + `executor_inhibited_at`.
+  A physical console button press is detected in `serial_engine::drain_console()` when `hmph` or `inc` changes from a known previous value (`KeyCache` + `kv::console_value_changed`), invoking `controller.console_takeover(now)`—which immediately releases K1 back to copper (no latched fault) and sets `executor_inhibited` + `executor_inhibited_at`.
 
 ### Serial Parsing, Emulate Cycle & Passive Telemetry
 
@@ -216,9 +216,9 @@ stateDiagram-v2
   Console and motor taps feed 4 KB `ParseBuf<4096>` ring-like shift buffers. If a corrupted/unterminated `[` pins `consumed == 0`, `resync_if_wedged()` drops unparseable garbage and logs an audit note so the console-takeover interlock can never silently wedge.
 - **14-Key Emulate Cycle (`safety_core::cycle`, `emulate_cycle.rs`):**
   Transmits 5 bursts (`[inc, hmph]`, `[amps, err, belt]`, `[vbus, lift, lfts, lftg]`, `[part:6, ver, type]`, `[diag:0, loop:5550]`) spaced by 100 ms. Each KV message is ≤50 bytes, fitting inside the ESP32-S3's 128-byte UART TX FIFO for gap-free wire transmission.
-  - **Guaranteed Zero First Burst:** `EmulateTaskPolicy` tracks `Option<EmulateSessionId>` (not a `bool`, which could miss a fast exit+re-entry within 100 ms) and defers mirroring owner speed/incline until after the first zero burst has been transmitted.
+  - **Guaranteed Zero First Burst:** `EmulationCycle` reads directly from `SafetyController` and tracks `Option<EmulateSessionId>` (not a `bool`, which could miss a fast exit+re-entry within 100 ms), encoding `0/0` on burst 0 of every new session until `on_burst_sent()` confirms transmission.
   - **Ordered Normal Exit:** `ExitWaitGap` mints a one-shot proof token (`take_exit_zero_frame`). `serial_engine` refuses to qualify the exit gap until `emulate_cycle` transmits a complete zero frame, waits for `uart_wait_tx_done`, and discharges the proof—while the controller's 1 s exit-gap deadline still guarantees fail-safe release if the writer stalls.
-  - **3-Hour No-Change Timeout:** After 3 hours with no speed/incline change, `EmulationCycle` zeroes the mode machine and mints an unforgeable `SafetyTimeoutFired` token so `emulate_cycle` back-mirrors the zero into `SafetyController`.
+  - **3-Hour No-Change Timeout:** After 3 hours with no speed/incline change, `EmulationCycle::tick` zeroes `SafetyController` directly in the same lock hold (`pub(crate) safety_timeout_zero_motion`) before encoding the burst.
 - **Passive Motor Observation (`safety_core::observe`, `bus.rs`):**
   `drain_motor()` decodes motor `hmph` and `inc` (clearing incline on the motor's `inc:FF` bottom-of-deck sentinel) into `ObsCell` with a 5 s staleness window. The motor tap never receives `SafetyController` and cannot influence safety decisions.
 

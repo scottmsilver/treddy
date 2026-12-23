@@ -37,7 +37,7 @@ pub const SPEED_MAX_TENTHS: SpeedTenths = SpeedTenths::MAX;
 /// longer a trust boundary, so this clamp is enforced on-MCU.
 pub const INCLINE_APP_MAX_HALF: InclineHalfPct = InclineHalfPct::APP_MAX;
 /// Incline ABSOLUTE hardware guard 0..=198 half-pct (99%). Guards the emulate
-/// cycle encoder (via `ModeStateMachine`), never user commands.
+/// cycle encoder, never user commands.
 #[allow(dead_code)]
 pub const INCLINE_ABS_MAX_HALF: InclineHalfPct = InclineHalfPct::ABS_MAX;
 
@@ -60,8 +60,6 @@ pub const EMULATE_TIMEOUT_US: Micros = crate::cycle::EMU_TIMEOUT_US;
 // applies, one of these fails to compile.
 const _: () = assert!(EMULATE_TIMEOUT_US.get() == crate::cycle::EMU_TIMEOUT_US.get());
 const _: () = assert!(EMULATE_TIMEOUT_US.get() == 3 * 3600 * 1_000_000);
-const _: () = assert!(SPEED_MAX_TENTHS.get() == crate::mode::MAX_SPEED_TENTHS);
-const _: () = assert!(INCLINE_ABS_MAX_HALF.get() == crate::mode::MAX_INCLINE);
 const _: () = assert!(SPEED_MAX_TENTHS.get() == 120);
 const _: () = assert!(INCLINE_APP_MAX_HALF.get() == 30);
 const _: () = assert!(INCLINE_ABS_MAX_HALF.get() == 198);

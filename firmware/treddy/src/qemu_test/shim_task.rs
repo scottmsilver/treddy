@@ -44,10 +44,8 @@ fn print_state(ctx: &'static FirmwareContext) {
             g.controller.fault_latched() as u32,
             g.controller.speed_tenths().get(),
             g.controller.incline_half_percent().get(),
-            // cons_bytes/motor_bytes come from ModeStateMachine's counters —
-            // NOT the controller's — which is what S1 asserts against.
-            g.mode.console_bytes(),
-            g.mode.motor_bytes(),
+            g.console_bytes,
+            g.motor_bytes,
             g.io.observed_relay() as u32,
             g.io.observed_tx() as u32,
             ctx.clock.now().get(),

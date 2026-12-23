@@ -13,9 +13,7 @@ mod common;
 
 use common::*;
 use safety_core::cycle::{EmulationCycle, KvSink};
-use safety_core::emulate_policy::EmulateTaskPolicy;
 use safety_core::kv::{encode_incline_hex, encode_speed_hex};
-use safety_core::mode::ModeStateMachine;
 use safety_core::safety::constants::{EMULATE_TIMEOUT_US, FEEDBACK_POLL_US, GAP_QUALIFY_US};
 use safety_core::safety::controller::{
     ConnectionIdentity, Feedback, SafeMode, SafetyController, Transport,
@@ -199,64 +197,25 @@ fn tread_ok_loss_releases_outputs_immediately() {
 /// depend on it.
 struct EmuTaskHarness {
     b: Bridge,
-    mode: ModeStateMachine,
     cycle: EmulationCycle,
-    policy: EmulateTaskPolicy,
 }
 
 impl EmuTaskHarness {
     fn new() -> Self {
         EmuTaskHarness {
             b: Bridge::new(),
-            mode: ModeStateMachine::new(),
             cycle: EmulationCycle::new(),
-            policy: EmulateTaskPolicy::new(),
         }
     }
 
-    fn mirror(&mut self) {
-        self.mode.set_speed(self.b.controller.speed_tenths());
-        self.mode.set_incline(self.b.controller.incline_half_percent());
-    }
-
-    fn tick_and_consume(&mut self) {
+    fn iterate(&mut self) {
         let now = self.b.clock.now();
         let sent = {
             let mut w = PortWriter::new(&mut self.b.port);
-            self.cycle.tick(now, &mut self.mode, &mut w)
+            self.cycle.tick(now, &mut self.b.controller, &mut w)
         };
         if sent {
-            self.policy.on_burst_sent();
-        }
-        // The token can only come from an actual timeout — that is what makes
-        // the back-mirror impossible to invoke speculatively.
-        if let Some(proof) = self.cycle.consume_safety_timeout() {
-            self.b.controller.safety_timeout_zero_motion(proof, now);
-        }
-    }
-
-    fn iterate(&mut self, mirror_first: bool) {
-        let session = self.b.controller.emulate_session();
-        let d = self.policy.step(session, self.mode.is_emulating());
-        if d.arm {
-            self.mode.request_emulate(true);
-            self.cycle.reset(self.b.clock.now());
-        } else if d.force_proxy {
-            self.mode.watchdog_reset_to_proxy();
-        }
-        if !d.send_burst {
-            return;
-        }
-        if mirror_first {
-            if d.mirror {
-                self.mirror();
-            }
-            self.tick_and_consume();
-        } else {
-            self.tick_and_consume();
-            if d.mirror {
-                self.mirror();
-            }
+            self.cycle.on_burst_sent();
         }
     }
 
@@ -302,32 +261,28 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
-fn three_hour_timeout_zeroes_the_authoritative_controller_too_task_iteration_order() {
+fn three_hour_timeout_zeroes_the_authoritative_controller_in_one_tick() {
     let mut h = EmuTaskHarness::new();
     h.enter_emulating_at_speed();
 
-    // Normal iterations: after the entry zero burst, motion is mirrored and
-    // encoded nonzero when burst 0 comes around again (10 iterations = two
-    // full 5-burst cycles).
+    // Normal iterations: after the entry zero burst, motion is read directly
+    // from the controller and encoded nonzero when burst 0 comes around again
+    // (10 iterations = two full 5-burst cycles).
     for _ in 0..10 {
-        h.iterate(true);
+        h.iterate();
         h.b.clock.advance_ms(100);
     }
     assert_eq!(h.b.controller.speed_tenths(), tenths(50));
-    assert_eq!(h.mode.speed_tenths(), tenths(50));
     // 50 tenths = 5.0 mph -> hmph = 500 = 0x1F4
     assert!(contains(&h.b.port.all_written(), b"[hmph:1F4]"));
 
     // 3 hours of no changes.
     h.b.clock.advance_us(EMULATE_TIMEOUT_US.get());
     h.b.port.clear();
-    h.iterate(true);
+    h.iterate();
 
-    // SAME iteration: mode zeroed by the cycle engine AND the authoritative
-    // controller zeroed via the timeout token — no split-brain window into
-    // the next mirror.
-    assert_eq!(h.mode.speed_tenths(), tenths(0));
-    assert_eq!(h.mode.incline(), half(0));
+    // SAME iteration: the authoritative controller is zeroed directly before
+    // encoding the burst — no shadow mode machine, no split-brain window.
     assert_eq!(h.b.controller.speed_tenths(), tenths(0));
     assert_eq!(h.b.controller.incline_half_percent(), half(0));
     assert!(h.controller_has_event("safety_timeout_zero_motion"));
@@ -343,37 +298,10 @@ fn three_hour_timeout_zeroes_the_authoritative_controller_too_task_iteration_ord
     // The wire only ever carries zero motion from now on.
     for _ in 0..5 {
         h.b.clock.advance_ms(100);
-        h.iterate(true);
+        h.iterate();
     }
     let wire = h.b.port.all_written();
     assert!(contains(&wire, b"[inc:0]\xff"));
-    assert!(contains(&wire, b"[hmph:0]\xff"));
-    assert!(!contains(&wire, b"[hmph:1F4]"));
-}
-
-#[test]
-fn three_hour_timeout_a_reordered_mirror_cannot_resurrect_stale_motion() {
-    let mut h = EmuTaskHarness::new();
-    h.enter_emulating_at_speed();
-    for _ in 0..5 {
-        h.iterate(false);
-        h.b.clock.advance_ms(100);
-    }
-    assert_eq!(h.mode.speed_tenths(), tenths(50));
-
-    h.b.clock.advance_us(EMULATE_TIMEOUT_US.get());
-    h.iterate(false);
-    // The tick fired the timeout and the controller was zeroed BEFORE the
-    // (reordered) mirror ran, so the mirror writes zeros — not 50.
-    assert_eq!(h.b.controller.speed_tenths(), tenths(0));
-    assert_eq!(h.mode.speed_tenths(), tenths(0));
-
-    h.b.port.clear();
-    for _ in 0..5 {
-        h.b.clock.advance_ms(100);
-        h.iterate(false);
-    }
-    let wire = h.b.port.all_written();
     assert!(contains(&wire, b"[hmph:0]\xff"));
     assert!(!contains(&wire, b"[hmph:1F4]"));
 }
@@ -419,20 +347,20 @@ fn plan_entry_step_6_first_transmitted_burst_is_zero_despite_motion_commanded_du
     assert_eq!(h.b.controller.incline_half_percent(), half(10));
 
     // First task iteration after entry: arm + transmit the first burst.
-    h.iterate(true);
+    h.iterate();
     assert!(h.b.port.writes.len() >= 2);
     // Burst 0 = inc, hmph — the first complete frame MUST encode zero.
     assert_eq!(h.b.port.writes[0].bytes, b"[inc:0]\xff".to_vec());
     assert_eq!(h.b.port.writes[1].bytes, b"[hmph:0]\xff".to_vec());
 
-    // After the zero burst went out, owner motion is mirrored and reaches the
-    // wire when the motion burst comes around again.
+    // After the zero burst went out, owner motion reaches the wire when the
+    // motion burst comes around again.
     for _ in 0..6 {
         h.b.clock.advance_ms(100);
-        h.iterate(true);
+        h.iterate();
     }
-    assert_eq!(h.mode.speed_tenths(), tenths(50));
-    assert_eq!(h.mode.incline(), half(10));
+    assert_eq!(h.b.controller.speed_tenths(), tenths(50));
+    assert_eq!(h.b.controller.incline_half_percent(), half(10));
     let wire = h.b.port.all_written();
     assert!(contains(&wire, b"[hmph:1F4]"));
     assert!(contains(&wire, b"[inc:A]"));
@@ -446,9 +374,8 @@ fn plan_entry_step_6_first_transmitted_burst_is_zero_despite_motion_commanded_du
 // satisfied because `now - last_console_rx` is still >= GAP_QUALIFY_US, ~1.2 ms
 // entry feedback), and the console's own ~100 ms inter-burst gaps make that
 // silence normal. A policy that samples a bool reads `true, true` across the
-// whole exit+re-entry, never arms, never calls `cycle.reset()`, and mirrors the
-// owner's motion into the FIRST burst of the second session.
-// `EmulateSessionId` closes it.
+// whole exit+re-entry, never re-arms, and puts the owner's motion into the
+// FIRST burst of the second session. `EmulateSessionId` closes it.
 #[test]
 fn plan_entry_step_6_holds_for_a_re_entry_inside_one_emulate_task_period() {
     let mut h = EmuTaskHarness::new();
@@ -458,7 +385,7 @@ fn plan_entry_step_6_holds_for_a_re_entry_inside_one_emulate_task_period() {
 
     // Session 1 runs normally: the entry zero burst goes out, then motion.
     for _ in 0..6 {
-        h.iterate(true);
+        h.iterate();
         h.b.clock.advance_ms(100);
     }
     assert!(contains(&h.b.port.all_written(), b"[hmph:1F4]"));
@@ -481,10 +408,6 @@ fn plan_entry_step_6_holds_for_a_re_entry_inside_one_emulate_task_period() {
     h.b.clock.advance_us(1_000);
     h.b.sample_feedback();
     assert_eq!(h.b.controller.mode(), SafeMode::Proxy);
-
-    // The 5 ms serial engine — NOT this task — notices the controller left
-    // EMULATING and forces the cycle parameter engine back to Proxy.
-    h.mode.watchdog_reset_to_proxy();
 
     // Re-acquire and enter again, still without an emulate-task iteration.
     assert!(h.b.controller.acquire(&owner, h.b.clock.now()));
@@ -520,7 +443,7 @@ fn plan_entry_step_6_holds_for_a_re_entry_inside_one_emulate_task_period() {
 
     // ---- the next emulate-task sample.
     h.b.port.clear();
-    h.iterate(true);
+    h.iterate();
 
     // Burst 0 of the SECOND session must be the zero frame, exactly as it was
     // for the first (PLAN entry step 6).
@@ -533,9 +456,9 @@ fn plan_entry_step_6_holds_for_a_re_entry_inside_one_emulate_task_period() {
     // the same as "correct").
     for _ in 0..6 {
         h.b.clock.advance_ms(100);
-        h.iterate(true);
+        h.iterate();
     }
-    assert_eq!(h.mode.speed_tenths(), tenths(50));
+    assert_eq!(h.b.controller.speed_tenths(), tenths(50));
     let wire = h.b.port.all_written();
     assert!(wire.starts_with(b"[inc:0]\xff[hmph:0]\xff"));
     assert!(contains(&wire, b"[hmph:1F4]"));
@@ -690,24 +613,22 @@ fn gap_safe_exit_completes_at_the_real_task_cadence_5_ms_loop_sub_ms_feedback_wi
 
 #[test]
 fn three_hour_timeout_zeros_motion_via_the_emulate_cycle() {
-    let clock = FakeClock::new();
-    let mut mode = ModeStateMachine::new();
-    mode.request_emulate(true);
-    mode.set_speed(tenths(50));
-    mode.set_incline(half(10));
+    let mut h = EmuTaskHarness::new();
+    h.enter_emulating_at_speed();
 
-    let mut cycle = EmulationCycle::new();
-    let mut sink = RecordingSink::default();
-    cycle.reset(clock.now());
-    cycle.tick(clock.now(), &mut mode, &mut sink); // observes the change at t=0
-    assert_eq!(mode.speed_tenths(), tenths(50));
+    // Entry zero burst first, then first post-entry tick arms the 3 h timer.
+    h.iterate();
+    h.b.clock.advance_ms(100);
+    h.iterate();
+    assert_eq!(h.b.controller.speed_tenths(), tenths(50));
+    assert_eq!(h.b.controller.incline_half_percent(), half(10));
 
-    clock.advance_us(EMULATE_TIMEOUT_US.get() - 1);
-    cycle.tick(clock.now(), &mut mode, &mut sink);
-    assert_eq!(mode.speed_tenths(), tenths(50));
+    h.b.clock.advance_us(EMULATE_TIMEOUT_US.get() - 1);
+    h.iterate();
+    assert_eq!(h.b.controller.speed_tenths(), tenths(50));
 
-    clock.advance_us(1); // exactly 3 hours of no changes
-    cycle.tick(clock.now(), &mut mode, &mut sink);
-    assert_eq!(mode.speed_tenths(), tenths(0));
-    assert_eq!(mode.incline(), half(0));
+    h.b.clock.advance_us(1); // exactly 3 hours of no changes
+    h.iterate();
+    assert_eq!(h.b.controller.speed_tenths(), tenths(0));
+    assert_eq!(h.b.controller.incline_half_percent(), half(0));
 }

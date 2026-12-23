@@ -1488,16 +1488,13 @@ impl SafetyController {
     }
 
     /// Zeroes commanded motion WITHOUT touching mode, lease,
-    /// relay or feedback. Called when the emulate cycle's 3-hour inactivity
-    /// timeout fires, so the authoritative state can never keep reporting
-    /// stale nonzero motion after the wire has been zeroed.
+    /// relay or feedback. Called directly by [`crate::cycle::EmulationCycle`]
+    /// when the 3-hour inactivity timeout fires, so the authoritative state
+    /// and wire frames are zeroed together in one lock hold.
     ///
     /// Strictly monotonic toward safe: it only ever lowers motion to zero.
-    ///
-    /// Requires a [`SafetyTimeoutFired`] token, so it cannot be called without
-    /// having actually observed the timeout (a plain `bool` could be passed
-    /// `true` by any caller).
-    pub fn safety_timeout_zero_motion(&mut self, _proof: SafetyTimeoutFired, _now: Micros) {
+    /// `pub(crate)` so only `safety_core` itself can invoke it.
+    pub(crate) fn safety_timeout_zero_motion(&mut self, _now: Micros) {
         if self.speed_tenths.is_zero() && self.incline_half_percent.is_zero() {
             return;
         }
@@ -1574,20 +1571,6 @@ impl SafetyController {
         self.feedback_observed_at = None;
         self.break_bypass_run();
         self.usb_pullup_enabled = false;
-    }
-}
-
-/// Proof that the emulate cycle's 3-hour timeout actually fired.
-///
-/// Private constructor, not `Copy`, not `Default` — the ONLY way to obtain one
-/// is [`crate::cycle::EmulationCycle::consume_safety_timeout`], so the
-/// mode -> controller back-mirror cannot be invoked speculatively.
-#[derive(Debug)]
-pub struct SafetyTimeoutFired(());
-
-impl SafetyTimeoutFired {
-    pub(crate) fn new() -> Self {
-        SafetyTimeoutFired(())
     }
 }
 

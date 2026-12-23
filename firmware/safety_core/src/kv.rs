@@ -412,3 +412,13 @@ pub fn decode_incline_hex(hex: &str) -> Option<crate::units::InclineHalfPct> {
     }
     Some(crate::units::InclineHalfPct::new(val as i32))
 }
+
+/// Is this console KV a button press? A changed `hmph`/`inc` value against a
+/// known previous one. A first-ever value (empty `old_val`), an unchanged one,
+/// and any other key are not.
+///
+/// This is the ONE definition of a console press used by `serial_engine` to
+/// trigger `SafetyController::console_takeover`.
+pub fn console_value_changed(key: &str, old_val: &str, new_val: &str) -> bool {
+    !old_val.is_empty() && old_val != new_val && (key == "hmph" || key == "inc")
+}

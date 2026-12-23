@@ -224,9 +224,6 @@ energization compiled out.
 
 ## Superseded or legacy files (do not use as Rev E evidence)
 
-- `bom/REV-C-PART-SELECTION.json` is a Rev C part selection kept beside the Rev E
-  BOM. It lists a through-hole TE RJ45 jack and the Micro-Fit connectors.
-  It is not a Rev E input and nothing in the repository reads it.
 - `evidence/model.json` and `evidence/model/rev-c-enclosure.json` carry
   "Rev C" in the claim and file names. They are the enclosure model record and
   are pinned by `tests/test_enclosure.py` under that name, so the name was not

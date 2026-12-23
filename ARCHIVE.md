@@ -22,6 +22,7 @@ git worktree add ../treddy-legacy legacy-2026-12-22    # the whole old tree, sid
 | Wi-Fi/HTTP board tools: updater, acceptance check, app simulator, soak and storm replay | `hardware/Esp32Tap/tools/{ota_deploy,ship_check,appsim,lease_soak,storm_replay}.py` |
 | Breadboard build and audit guides, and their tests | `hardware/Esp32Tap/bringup/` |
 | Rev A pre-fabrication advice | `hardware/Esp32Tap/PREFAB-ADVICE-FOR-CLAUDE.md` |
+| Rev C part selection, JLCPCB stock-lookup client | `hardware/Esp32Tap/bom/REV-C-PART-SELECTION.json`, `hardware/Esp32Tap/tools/jlc_api.py` |
 | Finished plans and specs | `docs/superpowers/` (current ones stay on `main`; so does the fast-inner-loop plan, because a firmware test runs a script in it) |
 
 These are not at that tag. They are at `archive-coupler-g-h`:

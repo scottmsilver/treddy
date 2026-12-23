@@ -1,0 +1,3 @@
+# Copy to sync.properties (git-ignored) to turn on households.
+# The address of the sync server, e.g. https://host. Empty means off.
+syncBaseUrl=

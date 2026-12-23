@@ -1,4 +1,5 @@
 import java.net.URI
+import java.util.Properties
 import java.security.MessageDigest
 import java.io.DataInputStream
 import java.util.zip.ZipFile
@@ -18,6 +19,11 @@ val appBuildId: String = run {
     check(commit.isNotEmpty()) { "the app sources have no Git commit to name the build after" }
     if (git("status", "--porcelain", "--untracked-files=all").isEmpty()) commit else "$commit-dirty"
 }
+
+/** The sync server's address, from git-ignored sync.properties. Empty hides households and sends nothing. */
+val syncBaseUrl: String = Properties().apply {
+    rootProject.file("sync.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
+}.getProperty("syncBaseUrl", "").trim()
 
 val generatedSttAssetsDir = layout.buildDirectory.dir("generated/sttAssets")
 
@@ -92,6 +98,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0 ($appBuildId)"
+        buildConfigField("String", "SYNC_BASE_URL", "\"$syncBaseUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -125,6 +132,8 @@ android {
             // Its own identity, so the emulator runner can tell it from a real-capable build.
             applicationIdSuffix = ".uitest"
             isMinifyEnabled = false
+            // Always a server on the device or behind `adb reverse`, never a real one.
+            buildConfigField("String", "SYNC_BASE_URL", "\"http://localhost:8791\"")
             matchingFallbacks += listOf("debug")
         }
         release {
@@ -147,6 +156,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     sourceSets {
@@ -365,6 +375,7 @@ dependencies {
     testImplementation("org.json:json:20240303")
     androidTestImplementation(composeBom)
     androidTestImplementation(libs.compose.ui.test)
+    androidTestImplementation(libs.okhttp.mockwebserver)
     debugImplementation(libs.compose.ui.test.manifest)
     add("uiTestImplementation", libs.compose.ui.test.manifest)
 }

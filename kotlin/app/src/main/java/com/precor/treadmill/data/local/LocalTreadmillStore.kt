@@ -49,6 +49,9 @@ class LocalTreadmillStore(
         val runsImported: Int,
     )
 
+    /** A person and their finished runs, as sync sends them. */
+    data class PersonRuns(val id: String, val name: String, val runs: List<RunRecord>)
+
     data class ResumeSlice(
         val entry: HistoryEntry,
         val walkedPrefix: List<Interval>,
@@ -393,6 +396,14 @@ class LocalTreadmillStore(
 
     /** The active person's finished runs, newest first. */
     fun getRuns(): List<RunRecord> = synchronized(lock) { current().runs }
+
+    /** Everyone on the tablet with their runs, from memory. Never the guest. */
+    fun peopleAndRuns(): List<PersonRuns> = synchronized(lock) {
+        people.values.mapNotNull { d -> d.profile?.let { PersonRuns(it.id, it.name, d.runs) } }.sortedBy { it.id }
+    }
+
+    /** Names this install, so ids made here stay different from another tablet's. */
+    val installId: String get() = synchronized(lock) { device.installId }
 
     fun recordProgramLoaded(
         program: Program,

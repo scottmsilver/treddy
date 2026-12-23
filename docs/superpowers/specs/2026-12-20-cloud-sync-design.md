@@ -1,8 +1,11 @@
 # Cloud Sync: Design
 
-Status: design for owner review. Builds on the requirements doc
+Status: approved by the owner 2026-12-22. Builds on the requirements doc
 (`2026-12-20-cloud-sync-requirements.md`). Where they disagree, the owner decisions recorded on
 2026-12-20 and repeated in section 3 take precedence.
+
+**Revised 2026-12-22 for households** (section 3, items 18-22): people belong to a household, its
+treadmills share one list of people wherever they are, and a phone is optional.
 
 Code references are to the BLE-only app, now on `main`. Kotlin paths
 are under `kotlin/app/src/main/java/com/precor/treadmill/`.
@@ -10,7 +13,7 @@ are under `kotlin/app/src/main/java/com/precor/treadmill/`.
 ## 1. Intent
 
 A person's profile, runs, saved workouts, program history and display/voice preferences should
-be the same on every treadmill tablet they sign in to, and viewable from a phone or browser away
+be the same on every treadmill in their household, and viewable from a phone or browser away
 from the treadmill. The tablet stays fully usable with no network. The audience is the owner plus
 a handful of invited friends and family in other homes. The data lives on the owner's home
 cluster.
@@ -18,14 +21,17 @@ cluster.
 ## 2. Goals, non-goals, anti-goals
 
 Goals
-- A person signs in on any tablet by scanning a QR code with their phone. Nothing secret is
-  typed on the tablet.
-- Runs made anywhere appear everywhere the person is signed in, and on the web, with no loss
+- Someone adds a treadmill to their household once, by scanning a QR code. After that, everyone in
+  the household is on its picker, with no phone needed.
+- A person ideally links their phone (Google sign-in), but can have a profile without one, with or
+  without a password.
+- A household's treadmills can be in different places and still share its people and their data.
+- Runs made anywhere appear on every treadmill in the person's households, and on the web, with no loss
   and no duplicates.
 - Profiles, workouts, history and preferences converge across tablets edited offline.
 - Full history is kept on the tablet and in the cloud. The caps go away.
-- Per-account isolation. A person can revoke a tablet, export their data and close their
-  account.
+- Isolation between households. A household can remove a treadmill or a person. A person with a
+  linked phone can export their data and close their account.
 - Runs are attributed to the right profile on the tablet (precor-9_3x-2laz). This is phase 0 and
   ships on its own.
 
@@ -52,7 +58,7 @@ Anti-goals
 5. Sign-in: the tablet shows a QR code and the person signs in with Google on their own phone
    through `silver-oauth-broker`, limited to invited people. The tablet then gets a revocable
    credential for that device and person. An optional 4-digit PIN per profile allows quick
-   re-entry on that tablet. Guest mode stays and uploads nothing unless converted.
+   re-entry on that tablet. (Replaced by items 18-22.) Guest mode stays and uploads nothing unless converted.
 6. Conflicts: last writer wins per field for profiles, workouts and preferences. Runs are
    append-only and deduplicated by a stable id. Deletes propagate as tombstones and win only if
    they are newer.
@@ -77,13 +83,24 @@ Owner answers, 2026-12-21:
 15. The operator being able to read invitees' data is acceptable if disclosed up front. Each
     invitee sees a short note when they accept the invite. There is no client-side encryption.
 16. From `/admin`, the owner can:
-    - revoke a person's tablets;
+    - revoke a household's treadmills;
     - disable their sign-in (an account-disabled state);
     - close their account, which follows the same path as self-closure and deletes within N
       days.
 
     People can also close their own account.
 17. Cloudflare Tunnel terminating TLS is acceptable.
+
+Owner answers, 2026-12-22 (these replace item 5, and item 4 where they differ):
+
+18. People belong to a **household**. All of its treadmills share its people and their data, even
+    when the treadmills are in different physical places.
+19. Ideally a person signs in with their phone. A person can also have a profile with no phone.
+20. Any profile can have a password or not. This isn't highly sensitive data, so the password is a
+    privacy gate, not strong security.
+21. Nobody needs their phone with them to use a treadmill that is already in their household.
+22. A person with a linked phone (their Google account) owns their identity and all their runs, and
+    **brings them to a household**. The household never owns them.
 
 ## 4. Approaches considered
 
@@ -138,7 +155,7 @@ through the store's public API and never calls the BLE engine.
 | Merge test vectors | `docs/sync/merge-vectors.json` | Canonical LWW and tombstone cases. The Rust and Kotlin tests both load this file and fail if it drifts, the same pattern as `docs/bg-lab/golden.json`. |
 | Tablet store changes | `data/local/LocalTreadmillStore.kt` | Per-profile layout, sync metadata, migration (phase 0 and phase 1). |
 | Tablet sync | `data/sync/` | `SyncConfig`, `SyncApi` (Retrofit), `SyncEngine`, `SyncCodec` (the allowlist), `Hlc`, `LwwMerge`, `DeviceCredentials`. |
-| Tablet UI | `ui/screens/profiles/` | "Sign in with phone" QR screen, PIN entry, sign-out, sync status in Settings. |
+| Tablet UI | `ui/screens/profiles/` | "Add to a household" and "Link my phone" QR screens, add a person, password entry, sync status in Settings. |
 | Deployment | private `treadmill-sync-instance` repo | `render.py`, `workloads.yaml`, `images.lock.json`, `sync-secrets.sh`, `deploy.sh`, cloudflared config, manifest tests (home-development.md ยง6.2). |
 
 **Tablet config.** The base URL is one named value, `BuildConfig.SYNC_BASE_URL`, read at build
@@ -168,17 +185,25 @@ accounts   (id UUID PK, google_sub UNIQUE, email, display_name, role 'owner'|'me
             created_at, disabled_at NULL, disclosure_accepted_at)
             -- closure deletes the row, so there is no closed state
 invites    (email PK lowercase, invited_by, created_at, accepted_at)
-profiles   (id UUID PK, account_id UNIQUE FK, created_at)       -- 1:1 with account in v1
+households (id UUID PK, name, created_at)
+profiles   (id UUID PK, account_id UNIQUE NULL FK, managed_by NULL FK households, created_at)
+            -- account_id is null for a person with no linked phone; managed_by is then the
+            -- household that created them. Exactly one of the two is set.
+members    (household_id FK, profile_id FK, role 'manager'|'member', added_at,
+            accepted_at NULL,                            -- null until someone added by email accepts
+            PRIMARY KEY (household_id, profile_id))      -- a manager must have an account
 records    (profile_id, kind, id, fields_json, deleted_t, deleted_d, server_seq, updated_at,
             PRIMARY KEY (profile_id, kind, id))                -- kind: profile|workout|history|prefs
 runs       (profile_id, id, body_json, ended_at, elapsed_s, distance_mi, calories,
-            program_name, device_id, server_seq, received_at, PRIMARY KEY (profile_id, id))
+            program_name, treadmill_id, server_seq, received_at, PRIMARY KEY (profile_id, id))
 avatars    (profile_id, sha256, content_type, bytes BLOB, created_at,
             PRIMARY KEY (profile_id, sha256))   -- never shared or looked up across profiles
-devices    (id UUID PK, account_id FK, install_id, name, token_hash, pending_token_hash,
-            rotate_after, created_at, last_seen_at, revoked_at, UNIQUE(install_id, account_id))
-pairings   (id UUID PK, code_hash, poll_secret_hash, install_id, device_name, intent,
-            profile_id NULL, account_id NULL, created_at, expires_at, approved_at, consumed_at)
+treadmills (id UUID PK, household_id FK, install_id UNIQUE, name, place NULL, token_hash,
+            pending_token_hash, rotate_after, created_at, last_seen_at, revoked_at)
+            -- one row per tablet; `place` is free text such as "Beach house"
+pairings   (id UUID PK, code_hash, poll_secret_hash, install_id, device_name,
+            intent 'add_treadmill'|'link_phone'|'join', profile_id NULL, household_id NULL,
+            account_id NULL, created_at, expires_at, approved_at, consumed_at)
 web_sessions (id_hash PK, account_id, csrf, created_at, expires_at)
 used_jti   (jti PK, expires_at)
 meta       (key PK, value)                                     -- next_seq, server HLC, last_backup
@@ -207,8 +232,9 @@ Size limits:
 files/local_store/
   device.json          install_id, store_version=2, active_profile_id, guest_mode,
                        active_history_id, active_walked_sec, session_owner_profile_id, hlc
+  household.json       household id and name, treadmill name, credential ciphertext
   profiles/<uuid>/     profile.json  prefs.json  workouts.json  history.json  runs.json
-                       avatar.jpg  pin.json  sync.json (cursor, credential ciphertext, status)
+                       avatar.jpg  sync.json (cursor, status)
   guest/               same shape, never synced, cleared when a new guest session starts
 ```
 
@@ -219,7 +245,7 @@ files/local_store/
 - Derived fields are recomputed locally and never synced: `lastRun`, `lastRunText`, `usageText`,
   `saved`, `savedWorkoutId`. The store already recomputes them in `enrichHistory` and
   `enrichWorkout` (`LocalTreadmillStore.kt:914-944`).
-- Signing out deletes `profiles/<uuid>/`.
+- Removing a person from the household deletes `profiles/<uuid>/` on each of its tablets.
 - **Why keep JSON.** It keeps the existing code and JVM tests and adds no dependency. At this scale
   (about 300 B per run and about 2.5 KB per history entry), five years of one person's use is a
   few MB. Rewriting the whole file stays well under 100 ms. SQLite (the `androidx.sqlite` bundled
@@ -276,7 +302,7 @@ and a torn `.tmp` file. Each fixture is compared with the expected v2 tree.
 - **The store enforces no switching mid-session.** Today only the UI blocks it
   (`LobbyScreen.kt:287`, `switchingLocked = workoutActive`); `selectProfile` doesn't check
   (`LocalTreadmillStore.kt:520`, `BleTreadmillApi.kt:250`).
-  - `selectProfile`, `startGuest` and sign-out now return `ok = false, error = "workout active"`
+  - `selectProfile`, `startGuest` and leaving a household now return `ok = false, error = "workout active"`
     while `session_owner_profile_id` is set.
   - The owner is cleared when the run is recorded, or when the board reports idle with no
     latched run.
@@ -300,7 +326,7 @@ and a torn `.tmp` file. Each fixture is compared with the expected v2 tree.
   - Section 16 lists this change to hb15.
 - **Guest conversion.** `convertGuest` gains two targets:
   - a new local profile: move `guest/` into `profiles/<new uuid>/`;
-  - an existing profile ("this was me"): re-key and merge, gated by that profile's PIN if it
+  - an existing profile ("this was me"): re-key and merge, gated by that profile's password if it
     has one.
 
 ## 8. Sync protocol
@@ -314,13 +340,17 @@ Plain HTTPS and JSON under `/v1`. Device calls send `Authorization: Bearer tsd_โ
 |---|---|---|
 | `POST /v1/pair/start` | none, rate-limited | Begin QR pairing (section 9.1) |
 | `POST /v1/pair/poll` | pair id and poll secret | Collect the credential once the phone approves |
-| `GET /v1/changes?since=<seq>&limit=500` | device | Change feed for the caller's profile |
-| `POST /v1/push` | device | Upload dirty records and new runs, up to 200 items |
-| `PUT /v1/avatars/{sha256}` | device | Upload an avatar blob (content-addressed) |
-| `GET /v1/avatars/{sha256}` | device | Fetch an avatar blob |
-| `POST /v1/profile/claim` | device | First link of an account to a tablet's local profile id |
-| `POST /v1/device/rotate` | device | Two-phase token rotation (section 9.3) |
-| `POST /v1/device/signout` | device | Self-revoke this credential |
+| `GET /v1/household` | tablet | The household's name and its people |
+| `POST /v1/profiles` | tablet | Add a person with no phone, or bring a local profile into the household |
+| `GET /v1/changes?profile=<id>&since=<seq>&limit=500` | tablet | Change feed for one person in the household |
+| `POST /v1/push` | tablet | Upload dirty records and new runs, up to 200 items |
+| `PUT /v1/avatars/{sha256}` | tablet | Upload an avatar blob (content-addressed) |
+| `GET /v1/avatars/{sha256}` | tablet | Fetch an avatar blob |
+| `POST /v1/device/rotate` | tablet | Two-phase token rotation (section 9.3) |
+| `POST /v1/device/leave` | tablet | Take this treadmill out of the household |
+
+"Tablet" auth is the treadmill's one household credential (section 9.2). Every call that names a
+profile returns 404 unless that person is in the treadmill's household.
 
 ### 8.2 Change feed
 
@@ -328,10 +358,10 @@ Plain HTTPS and JSON under `/v1`. Device calls send `Authorization: Bearer tsd_โ
   `server_seq` inside the same transaction.
 - All writes go through one connection behind a mutex. Sequence order therefore equals commit
   order, and a reader can never pass a lower sequence that commits later.
-- `GET /v1/changes` returns rows for the caller's profile with `server_seq > since`, in order,
-  plus `next` and `more`. The tablet keeps one cursor per signed-in profile in that profile's
+- `GET /v1/changes` returns rows for the named profile with `server_seq > since`, in order,
+  plus `next` and `more`. The tablet keeps one cursor per person in that profile's
   `sync.json`.
-- A first sign-in pulls from `since = 0`, paginated. The profile is usable straight away, and
+- A person new to a tablet pulls from `since = 0`, paginated. The profile is usable straight away, and
   data fills in as it arrives.
 - A tablet receives its own writes back in the feed. That's harmless because applying them is
   idempotent, and it's how clamped stamps (section 8.4) reach the tablet.
@@ -410,9 +440,9 @@ reads through one-off suspend calls on `BleTreadmillApi`. Phase 1 adds two piece
 - A store change, debounced by 2 s, from `changes`.
 - Network regained (`ConnectivityManager` callback).
 - Every 5 minutes while the app runs.
-- On sign-in.
+- When a person or the treadmill joins the household.
 
-**Each cycle, per signed-in profile.**
+**Each cycle.** Refresh the household's people, then for each person:
 1. Upload avatar blobs.
 2. Push dirty records and runs, oldest first, in batches of up to 200.
 3. Pull until `more = false`.
@@ -422,8 +452,7 @@ reads through one-off suspend calls on `BleTreadmillApi`. Phase 1 adds two piece
 **Failures.**
 - Exponential backoff from 5 s to 15 min with jitter. `Retry-After` is honored.
 - A 401 response carries a reason:
-  - `revoked` or `account_closed`: sign the profile out (section 9.5);
-  - `account_disabled`: pause sync for that profile and keep its local data (section 9.5);
+  - `revoked`: this treadmill was removed from the household (section 9.5);
   - `token_rotated`: retry with the pending token.
 
 ### 8.6 What syncs (the allowlist)
@@ -434,11 +463,11 @@ reviewed change.
 
 | Kind | Fields |
 |---|---|
-| profile | name, color, initials, weight_lbs, vest_lbs, avatar_sha256, created_at |
+| profile | name, color, initials, weight_lbs, vest_lbs, avatar_sha256, passcode_hash, created_at |
 | prefs | background_image, trail_thickness, smartass_mode, voice_input_enabled, wake_word_sensitivity, hands_free_workout_commands (wire names) |
 | workout | name, program, source, prompt, created_at, times_used, last_used, total_duration |
 | history | prompt, program, created_at, total_duration, progress |
-| run | `RunRecord` fields plus device_id, board_id, app_version |
+| run | `RunRecord` fields plus treadmill_id, board_id, app_version |
 
 **Prefs move per profile (phase 1).** The six prefs keys move out of `ServerPreferences`
 (`ServerPreferences.kt:23-37`) into each profile's `prefs.json`. Device defaults remain for guest
@@ -462,7 +491,7 @@ updated with it.
 - the Gemini key and model names;
 - `transport_mode` and `ble_bridge_url`;
 - the torture state and the mic-permission flag;
-- the PIN, `active_history_id` and `active_walked_sec`;
+- a typed password (only its salted hash syncs), `active_history_id` and `active_walked_sec`;
 - the flight recorder, torture reports and voice audio;
 - HRM pairing and board identity, apart from `board_id` on runs.
 
@@ -473,9 +502,9 @@ A unit test asserts that nothing in `data/sync/` references `ServerPreferences`.
 - **Tablet.** Avatars are re-encoded to at most 512ร—512 JPEG at quality 85 before being stored
   locally. This also strips EXIF and GPS data and bounds today's unbounded avatar
   (`LocalTreadmillStore.kt:584`).
-- **Scoped per profile.** Blobs are keyed by `(profile_id, sha256)`, and the profile comes from
-  the caller's credential. One account can never read, confirm the existence of, or delete
-  another's blob, even with an identical image.
+- **Scoped per profile.** Blobs are keyed by `(profile_id, sha256)`, and the profile must
+  be in the calling treadmill's household. One household can never read, confirm the existence of,
+  or delete another's blob, even with an identical image.
 - **Upload.** `PUT /v1/avatars/{sha256}`:
   - the server checks the hash, the 256 KiB limit and the JPEG or PNG magic bytes;
   - it never decodes the image;
@@ -487,10 +516,48 @@ A unit test asserts that nothing in `data/sync/` references `ServerPreferences`.
 
 ## 9. Authentication and authorization
 
-### 9.1 QR pairing
+### 9.1 Households, people and phones
+
+**What someone sees**
+
+| Situation | What they do |
+|---|---|
+| New treadmill | Tap "Add to a household" and scan the QR code with a phone, once. Pick or create the household, and name the treadmill |
+| Using a treadmill in your household | Tap your name. Type your password if you set one. No phone |
+| New person with a phone | "Add profile", then scan the QR code |
+| New person without a phone | "Add profile", type a name, optionally set a password |
+| Adding a phone later | Settings, "Link my phone", scan. Runs and workouts stay |
+| Visiting another household's treadmill | "Add profile", scan, and approve joining that household. Or use Guest |
+| No internet, or no household | The treadmill works. Profiles stay on that tablet until it joins one |
+
+**Rules**
+- A person with a linked phone exists on their own, with or without a household. Joining one brings
+  their whole history, workouts and settings to its treadmills. Leaving takes them away again,
+  including runs made on that household's treadmills.
+- They can join by scanning the QR code at a treadmill, or a manager can add them by email and they
+  accept on the web, so they can arrive without a phone.
+- A person can be in more than one household. Their data follows them to all of them.
+- A household has one or more managers, who must have a linked phone. Whoever creates it is the
+  first. Managers can add and remove treadmills and people, reset a password, and make another
+  member with a linked phone a manager.
+- A person with no phone belongs to the household that created them. Its managers can see, export
+  or delete that person's data on the web. Linking a phone hands control to that person.
+- Only invited people can link a phone or create a household. People without a phone need no
+  invite, because a household treadmill vouches for them. A household holds at most 20 people.
+
+**When a tablet that already has profiles joins a household**, it goes through them one at a time:
+"Is this the same Scott who's already in Silver?" Yes merges the two (below), no adds a new person.
+It never matches people by name alone.
+
+**When someone brings an existing identity** and the tablet or household already has a copy of them
+(a local "Scott", or a no-phone profile), they're asked whether it's the same person. Yes adds those
+runs to their own history.
+
+**QR pairing** is used only to add a treadmill, link a phone, or join a household.
 
 1. **Tablet starts.** The tablet calls `POST /v1/pair/start` with `{install_id, device_name,
-   intent: signin|link|unlock, profile_id?}`. The server returns:
+   intent: add_treadmill|link_phone|join, profile_id?}`. `link_phone` and `join` need the tablet's
+   household credential. The server returns:
    - `pair_id`;
    - `poll_secret`: 32 bytes, kept on the tablet;
    - `user_code`: 8 characters of Crockford base32, shown as `XXXX-XXXX`;
@@ -524,29 +591,26 @@ A unit test asserts that nothing in `data/sync/` references `ServerPreferences`.
    - otherwise the phone sees a "not invited" page.
 
    The same check and note apply to web sign-in.
-4. **Confirm.** The phone shows "Sign in to *Kitchen tablet* as Scott? The tablet shows
-   XXXX-XXXX." Approve is a POST with a CSRF token and an `Origin` check. The confirmation step
-   blunts the attack where someone texts you a link for their own tablet.
+4. **Confirm.** The phone says exactly what will happen, such as "Add *Kitchen treadmill* to
+   *Silver*? The tablet shows XXXX-XXXX." Approve is a POST with a CSRF token and an `Origin`
+   check. This blunts the attack where someone texts you a link for their own tablet. For
+   `add_treadmill`, only a manager can choose an existing household.
 5. **Tablet collects.** The tablet polls `POST /v1/pair/poll`. After approval, the server returns
-   the following exactly once:
-   - `device_id`;
-   - `token`: `tsd_` plus 32 random bytes, base64url;
-   - `{account_id, display_name}`;
-   - the account's profile (or null).
+   the result exactly once. For `add_treadmill` that is the household and `token`: `tsd_` plus 32
+   random bytes, base64url. The server stores only SHA-256(token).
+6. **Merging two copies of a person.** This happens when a tablet's profile turns out to be someone
+   already in the cloud:
+   - re-key the local rows to the cloud profile id;
+   - a workout whose `(fingerprint, name)` matches a cloud workout adopts the cloud id;
+   - recompute history ids;
+   - the cloud's profile fields and prefs win over the local ones;
+   - local runs, workouts and history are then uploaded.
 
-   The server stores only SHA-256(token). If the same person pairs the same tablet again, the old
-   device row is replaced.
-6. **Tablet links the profile.**
-   - Account has no profile and the intent is `link` (a local profile asked to sign in): call
-     `POST /v1/profile/claim {profile_id}` to adopt the local UUID, then upload everything.
-   - Account already has a profile:
-     - from the picker (`signin`), create the local copy and pull;
-     - from a local profile (`link`), **merge**:
-       - re-key the local rows to the cloud profile id;
-       - a workout whose `(fingerprint, name)` matches a cloud workout adopts the cloud id;
-       - recompute history ids;
-       - the cloud's profile fields and prefs win over the local ones;
-       - local runs, workouts and history are then uploaded.
+   Merging into a person who has a password asks for it. If `link_phone` finds that the phone's
+   account already has a profile, the phone asks before merging, because it can't be undone.
+
+People without a phone never see the operator note on a phone, so "Add profile" on a household
+treadmill shows it instead.
 
 The broker needs one `register-app <slug> <PUBLIC_BASE_URL>/auth/callback`. The broker
 authenticates any Google account. The allowlist is enforced by this service (the `invites` table),
@@ -555,7 +619,7 @@ as the broker's consumer contract requires, so the broker itself needs no change
 ### 9.2 Device credential storage
 
 - The token is encrypted with an AES-GCM key held in Android Keystore (non-exportable). The
-  ciphertext lives in `profiles/<uuid>/sync.json`.
+  ciphertext lives in `household.json`. There is one credential per tablet, not one per person.
 - The token is never logged or shown, and it is never in DataStore.
 - It works only on `/v1/*` device routes. Cookies are rejected there, and bearer tokens are
   rejected on web routes.
@@ -568,69 +632,63 @@ as the broker's consumer contract requires, so the broker itself needs no change
   - The server stores the new hash as `pending_token_hash` and returns the token.
   - The old token stays valid until the new one is first presented, then it is dropped. A tablet
     that crashes mid-rotation still has a working token.
-- **Idle expiry.** A device not seen for 365 days is revoked.
-- **Revocation.** Any of these sets `revoked_at`:
-  - the person's own Devices page;
-  - the owner's `/admin`, which can revoke any device;
-  - account closure;
-  - the tablet's own sign-out.
+- **Idle expiry.** A treadmill not seen for 365 days is revoked.
+- **Revocation.** A household manager, the owner's `/admin`, or the tablet itself ("Leave
+  household") sets `revoked_at`. The next call from that tablet gets 401 `revoked`.
+- **Disable (owner only, reversible).** Setting `accounts.disabled_at` blocks that person's web
+  sign-in and pairing and ends their web sessions. It doesn't stop a household's treadmills. To do
+  that, the owner revokes them.
 
-  The next call from that tablet gets 401 `revoked`.
-- **Disable (owner only, reversible).** Setting `accounts.disabled_at` blocks web sign-in and
-  pairing, ends the account's web sessions, and makes every device call return 401
-  `account_disabled`. Device rows are left intact, so re-enabling restores sync without
-  re-pairing.
+### 9.4 Password (optional)
 
-### 9.4 PIN
-
-- **Storage and scope.** The PIN is optional and set per profile on each tablet. It is stored in
-  `pin.json` as PBKDF2-HMAC-SHA256 (random salt, 100k iterations). It never syncs.
-- **Signed-in profiles only.** A PIN can be set only on a profile signed in to a cloud account,
-  so the phone unlock path always exists. Local-only profiles and guest have no PIN.
-- **When it is asked.** The PIN is asked every time a profile with a PIN is opened from the
-  picker. The profile re-locks whenever the app returns to the picker:
+- **What it is.** Any profile can have one: 4 or more characters, and digits alone are fine. With
+  none set, tapping the name opens the profile. Guest has none.
+- **Works on every treadmill in the household, offline too.** It is stored as PBKDF2-HMAC-SHA256
+  (random salt, 100k iterations) in the profile's `passcode_hash` field, which syncs like any
+  other. The tablet checks it.
+- **When it is asked.** Every time the profile is opened from the picker. The profile re-locks
+  whenever the app returns to the picker:
   - after 5 minutes of inactivity once a workout is paused or finished (`IDLE_RETURN_MS`,
     `ui/navigation/IdleReturn.kt:15`, wired at `AppNavigation.kt:459`);
   - on manual exit or logout.
 
-  The privacy guarantee in section 9.6 depends on this return-to-picker behavior. A change that
-  weakens it, such as a longer timeout or skipping the picker, weakens the PIN, so it needs a
-  test: after idle return, opening the profile asks for the PIN.
-- **Attempts.** After 5 wrong PINs there is a 30 s lockout, doubling each time. After 10 wrong in
-  a row the profile is **locked**: its data and credential are kept, but it can be opened only by
-  "Use my phone", which repeats the QR flow with `intent=unlock`, rotates the credential and
-  resets the PIN.
-- **Forgot PIN.** Same path.
-- **What it protects.** The PIN is a household privacy gate, not cryptographic protection
-  (section 9.6).
+  This needs a test: after idle return, opening the profile asks for the password.
+- **Wrong tries.** After 5 there is a 30 s wait, doubling each time up to 15 minutes. Nothing is
+  ever wiped or permanently locked.
+- **Forgot it.** Sign in on the web with the linked phone and clear it, or a household manager
+  clears it for a person with no phone.
+- **Before a tablet joins a household** there is no way to recover a forgotten password, so one
+  can't be set until it has.
+- **What it protects.** It keeps people out of each other's profiles. It is not strong security: a
+  short password can be guessed from its hash by someone who has broken into a tablet. The owner
+  accepted this (section 3, item 20).
 
-### 9.5 Sign-out and remote revocation
+### 9.5 Removing people and treadmills
 
-- **Sign-out on the tablet.** It is behind the PIN if one is set.
-  1. Flush the queue, with a 10 s timeout.
-  2. If anything is still unsynced, ask: "2 runs haven't uploaded. Sign out anyway, or stay
-     signed in?"
-  3. Then `POST /v1/device/signout`, delete the credential and delete `profiles/<uuid>/`.
-- **Revoked remotely** (401 `revoked` or `account_closed`): the tablet deletes that profile's
-  local data, including anything unsynced. Revocation is the kill switch for a lost or shared
-  tablet, and losing unsynced data is the stated price.
-- **Disabled** (401 `account_disabled`): the profile stays usable offline on the tablet, and sync
-  pauses. Settings shows "Sync disabled by the server owner". The tablet retries hourly and
-  resumes when the account is re-enabled. If the owner closes the account or revokes the
-  tablet, the rule above applies.
-- **Local-only profiles** (never signed in) work exactly as today. Deleting one stays local.
-  Deleting a signed-in profile on the tablet only signs it out of that tablet. Cloud deletion
-  happens only through account closure on the web.
+- **Done for now.** "Switch person" goes back to the picker. Nothing is deleted.
+- **Remove a person from a household** (a manager, or the person themselves on the web). They
+  disappear from its treadmills, which delete their local copy after uploading anything pending.
+  Someone with a linked phone keeps their data and any other households. For someone with no phone,
+  this deletes their data, and the page says so first.
+- **Take a treadmill out of the household.**
+  - From the tablet: upload what's pending (10 s limit), warn if anything isn't uploaded, then
+    delete the credential and the household's profiles from the tablet.
+  - From the web (401 `revoked`): the tablet deletes the household's profiles, including anything
+    not uploaded. This is the kill switch for a lost tablet, and losing unsynced runs is the
+    stated price.
+- **Close an account.** The person's profile is deleted from every household. If they were the only
+  manager, they must first make someone else a manager or delete the household.
+- **Tablets with no household** work exactly as today.
 
 ### 9.6 What an attacker gets
 
 | Attacker | Gets | Doesn't get |
 |---|---|---|
-| Someone at the tablet, no PIN set on a profile | That person's full history and workouts. The tablet pulls them for offline use anyway. They can add or delete workouts and history (tombstones sync). | Account closure, other tablets, the token itself, or any other account's data. |
-| Someone at the tablet, PIN set | Nothing from that profile without the PIN, short of rooting the device. This holds only because the app returns to the picker after 5 min idle or on exit (section 9.4). A profile left open mid-workout is open. | |
-| Root on a stolen tablet | Every signed-in profile's local data. Can use the Keystore key as the app's uid to recover tokens. | Anything once the owner or person revokes the device on the web. Tokens rotate every 30 days. |
+| Someone at a household treadmill | The data of anyone with no password. They can also add people with no phone. | A profile with a password, unless it was left open. Managing the household, or the credential itself. |
+| Root on a stolen tablet | The local data of everyone in the household, passwords or not, and the tablet's credential. | Anything new once a manager removes the treadmill. Other households. |
 | Internet, no invite | Pairing spam, which is rate-limited and expires in 10 min. | Approval needs an invited Google account. Tokens are 256-bit. The app pod has no egress. |
-| An invited user | Their own profile only. Every query is scoped by the caller's account and profile id. Size and rate limits apply. | Other accounts' data. Admin pages require `role = owner`. |
+| A household manager | Everything belonging to people with no phone in that household. Can add or remove its people and treadmills. | The web view of members who linked their own phone. Other households. |
+| An invited user | Their own profile, and any household they create. Size and rate limits apply. | Other people's data. Admin pages require `role = owner`. |
 | The operator (owner) | Can read everyone's data in the database and backups. Can revoke, disable or close any account from `/admin`. | Nothing hidden. This is accepted, and each invitee is shown it before their account is created (section 9.1). |
 | Cloudflare | Plaintext of all traffic in transit, because the tunnel terminates TLS at Cloudflare's edge: tokens, handoff JWTs, runs, avatars, web pages. | Data at rest, which stays on home-k3s. This is accepted (section 3, item 17). |
 
@@ -653,12 +711,12 @@ app, not a new theme. Units match the app (miles).
 | Page | Content |
 |---|---|
 | `/` | Sign-in, then the dashboard: last 10 runs and 12 weeks of distance, time and run counts as SVG bars |
-| `/runs`, `/runs/{id}` | Full run list (paginated, newest first) and run detail |
+| `/runs`, `/runs/{id}` | Full run list (paginated, newest first) and run detail, including which treadmill it was on |
 | `/workouts`, `/workouts/{id}` | Saved workouts with an SVG speed/incline profile of the intervals |
 | `/history` | Program history with completion and resume position |
-| `/devices` | Tablets signed in as you (name, last seen), with rename and revoke |
+| `/household` | Its treadmills (name, place, last seen) and its people. Managers can rename and remove both, clear a password, open or export a no-phone person's runs, and delete the household. Shows one household at a time if you're in several |
 | `/account` | Export everything as JSON (avatars base64), and close the account (type your email to confirm) |
-| `/admin` (owner only) | Invites (add or remove an email) and status (section 12). For each account: its devices with **revoke**, **disable/enable sign-in**, and **close account**, which uses the same code path as self-closure, confirmed by typing the person's email. Admin pages show account and device metadata only, never runs or workouts. |
+| `/admin` (owner only) | Invites (add or remove an email) and status (section 12). For each household: its treadmills, with **revoke**. For each account: **disable/enable sign-in** and **close account**, which uses the same code path as self-closure, confirmed by typing the person's email. Admin pages show household, account and treadmill metadata only, never runs or workouts. |
 
 Bootstrapping: on first start, `OWNER_EMAIL` seeds an owner invite. `treadmill-sync admin invite
 <email>` is the CLI equivalent, run with `kubectl exec`.
@@ -735,9 +793,8 @@ Bootstrapping: on first start, `OWNER_EMAIL` seeds an owner invite. `treadmill-s
   and autostart off, per `kubernetes-operations.md:99`) must pass.
 
 **Deletion and retention.**
-- Account closure deletes every row for the account in one transaction: profile, records,
-  tombstones, runs, avatars, devices, sessions, pairings and the invite. It also revokes all
-  devices.
+- Account closure deletes every row for the person in one transaction: profile, memberships,
+  records, tombstones, runs, avatars, sessions, pairings and the invite. Household treadmills stay.
 - Deleting a workout or history entry drops its body immediately and keeps a bare tombstone.
 - Deleted data then survives only in backups:
   - up to 3 days in app snapshots;
@@ -745,8 +802,8 @@ Bootstrapping: on first start, `OWNER_EMAIL` seeds an owner invite. `treadmill-s
 - **N = 7 days**, the number the web app states. Backups exist only on sukkot, with no off-site
   copy (owner, section 3 item 14).
 - Closure applies equally whether the person or the owner triggers it.
-- The 7-day promise covers the server and its backups only. A tablet signed in to the account
-  deletes its local copy the next time it contacts the server (401 `account_closed`). A tablet
+- The 7-day promise covers the server and its backups only. A household
+  tablet deletes its local copy the next time it contacts the server. A tablet
   that never reconnects keeps its copy, and the closure page says so.
 - Single-site backups are a stated limit: losing sukkot and home-k3s together loses the server
   data. Signed-in tablets still hold their profiles' full history, and re-pairing them to a
@@ -771,7 +828,7 @@ Bootstrapping: on first start, `OWNER_EMAIL` seeds an owner invite. `treadmill-s
   - rejected items;
   - clamp events (tablets with skewed clocks).
 - **Tablet.**
-  - Settings shows, per signed-in profile: last synced, items pending, last error and next retry.
+  - Settings shows, per person: last synced, items pending, last error and next retry.
   - The flight recorder logs sync cycle start and end, counts and HTTP status, with no payloads.
 
 ## 13. Testing
@@ -786,7 +843,7 @@ Two tiers, as CLAUDE.md requires.
 - handoff JWT verification (bad `aud`, `iss`, `exp`, nonce, replayed `jti`, unverified email);
 - allowlist and invite binding;
 - token hashing and two-phase rotation;
-- per-account scoping, with one test per route that another account's token gets 404;
+- household scoping, with one test per route that another household's treadmill gets 404;
 - size limits;
 - migrations from every prior `user_version`;
 - the prefs allowlist.
@@ -797,7 +854,13 @@ Two tiers, as CLAUDE.md requires.
 - push and pull;
 - two simulated tablets editing offline and converging (same field, delete versus edit, revival);
 - revocation mid-sync;
-- owner disable: 401 `account_disabled` stops sync, sign-in is blocked, and re-enabling resumes without re-pairing;
+- owner disable: web sign-in and pairing are blocked, and the household's treadmills keep syncing;
+- a household with two treadmills: a person added on one appears on the other and opens there with
+  no phone, with and without a password;
+- a person in two households sees the same data in both, and neither household sees the other's
+  people;
+- linking a phone to a no-phone person keeps their runs and removes the managers' web view;
+- removing a treadmill cuts off that tablet only;
 - an invite is accepted only after the disclosure note is accepted;
 - owner-triggered closure leaves no rows for the account;
 - rotation with a crash between issue and first use;
@@ -844,10 +907,10 @@ Each phase can be shipped on its own and leaves the app working offline.
 |---|---|---|
 | **0 (2laz)** | Per-profile layout and migration (7.4), UUID profile ids, removal of the implicit default profile `"1"`, session-owner attribution with a store-enforced switch lock, deterministic run and history ids, durable run before ack, caps lifted, guest bucket and conversion targets. No network. | Fixes the multi-user bug today. |
 | 1 | Sync envelope (stamps, rev, tombstones), HLC, per-profile prefs moved out of DataStore (wire names in section 8.6), avatar re-encode, `merge-vectors.json` with the Kotlin merge, the store `changes` flow and ViewModel refresh (section 8.5). Still no network. | Per-person display and voice prefs. Lists refresh on change. |
-| 2 | `rust/sync` skeleton: schema, web sign-in via the broker, invites, admin page. Instance repo, tunnel, NetworkPolicy, backups, `restore-check`, restore drill. | Owner signs in to an empty, backed-up service. |
-| 3 | QR pairing, device credentials, revocation (Devices page and owner `/admin`), `push` for runs only, change feed for runs, web runs and dashboard. | Runs viewable away from home. |
-| 4 | Full two-way sync of profile, prefs, workouts and history (LWW and tombstones), avatars, link and merge, PIN, sign-out, sync status UI, multi-tablet convergence tests. | Profiles portable across tablets. |
-| 5 | Export, account closure (self and owner), owner disable/enable, invite disclosure note, token rotation and idle expiry, workouts and history pages, Loki enrollment. Then invite friends. | Ready for people outside the house. |
+| 2 | `rust/sync` skeleton: schema with households, web sign-in via the broker, invites, admin page. Instance repo, tunnel, NetworkPolicy, backups, `restore-check`, restore drill. | Owner signs in to an empty, backed-up service. |
+| 3 | Create a household and add treadmills by QR, tablet credentials and removal, people with and without a phone, `push` for runs only, web runs and dashboard. | Runs viewable away from home. |
+| 4 | Full two-way sync of profile, prefs, workouts and history (LWW and tombstones), avatars, merge, optional password, shared people across the household's treadmills, sync status UI, multi-tablet convergence tests. | Everyone's profile on every household treadmill. |
+| 5 | Export, account closure (self and owner), owner disable/enable, invite disclosure note, several households per person, token rotation and idle expiry, workouts and history pages, Loki enrollment. Then invite friends. | Ready for people outside the house. |
 
 ## 15. Open items for the builder
 
@@ -865,8 +928,8 @@ Each phase can be shipped on its own and leaves the app working offline.
 
 ## 16. Calls I made (please check)
 
-1. **One account, one profile.** The schema keeps them separate, so one account with many
-   profiles can come later.
+1. **One phone, one profile.** A profile can exist without a phone. One phone can't own several
+   profiles; a child without a phone is a no-phone profile in the household.
 2. **Migration attribution.** Existing shared runs and history go to the profile that was `"1"`
    (otherwise the active one). Saved workouts are copied to every profile.
 3. **The tablet store stays JSON**, split per profile, with SQLite as the measured escape hatch,
@@ -882,8 +945,8 @@ Each phase can be shipped on its own and leaves the app working offline.
 8. **`times_used` and `last_used` are LWW**, so a concurrent increment may be lost.
 9. **QR rendered from a server-supplied bit matrix.** No new Android dependency. WorkManager isn't
    used. The token is stored with Keystore AES-GCM.
-10. **Remote revocation deletes unsynced local data.** A locally triggered sign-out warns first.
-    Ten wrong PINs lock the profile rather than wiping it.
+10. **Removing a treadmill from the web deletes its unsynced data.** Removing it at the tablet
+    warns first. Wrong passwords only add waiting time.
 11. **The allowlist lives in this service** (the `invites` table). The broker is unchanged apart
     from `register-app`.
 12. **Cloudflare Tunnel** with a dedicated `cloudflared` in the namespace, copying
@@ -902,10 +965,13 @@ Each phase can be shipped on its own and leaves the app working offline.
 19. **Pref wire names carry no `_v2` suffix.** An incompatible change gets a new wire name.
 20. **`cloudflared` runs non-root**, with an `fsGroup`-readable Secret (mode 0440) and an
     explicit egress allow to the app pod.
-21. **PIN timing (the team lead's call).** The PIN is asked on every open from the picker, and the
-    existing 5-minute idle return and exit re-lock the profile. Section 9.6 depends on that.
-22. **PINs only on cloud-signed-in profiles (the team lead's call).** The phone unlock always
-    exists, and local-only profiles have no PIN.
+21. **The password is asked on every open from the picker**, and the existing 5-minute idle return
+    re-locks the profile.
+22. **One credential per tablet**, for the whole household, instead of one per person per tablet.
+    It is simpler, and it is what makes phone-free use on a second treadmill possible.
+23. **Household managers control no-phone people's data**, until that person links a phone.
+24. **Removing a no-phone person from their household deletes them**, since no one else could reach
+    the data.
 
 ## 17. Questions only the owner can answer
 

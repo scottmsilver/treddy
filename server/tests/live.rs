@@ -1464,3 +1464,170 @@ fn an_oversized_upload_is_refused_and_the_next_call_works() {
         assert_eq!(send(200 * 1024), 200);
     }
 }
+
+// --- Linking a phone ---
+
+/// The tablet asks to link this person's phone.
+fn ask_to_link(s: &Server, key: &str, local_id: &str) -> Answer {
+    let ask = json!({"kind": "phone", "local_id": local_id});
+    api(s, key, "POST /v1/pairings", ask)
+}
+
+fn add_runs(s: &Server, name: &str, count: i64) {
+    for i in 0..count {
+        s.db()
+            .execute(
+                "INSERT INTO runs SELECT id, ?2, NULL, '{}', 0, '2026-01-01', 60, 1, 1, NULL, 0
+                 FROM profiles WHERE name = ?1",
+                (name, format!("{name}-{i}")),
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn linking_keeps_runs_and_hides_them_from_the_manager() {
+    let s = Server::start();
+    let mut scott = s.owner();
+    let key = treadmill(&s, &mut scott, &["Joy", "Kid"]);
+    add_runs(&s, "Joy", 12);
+    let pairing = ask_to_link(&s, &key, "joy");
+    assert_eq!(pairing.status, 201);
+    assert!(pairing.json.get("key").is_none());
+    let path = link(&pairing);
+
+    let mut joy = s.member();
+    let page = joy.get(&path);
+    for shown in [
+        "Joy",
+        "12 runs",
+        "Kitchen treadmill",
+        "undone",
+        pairing.text("code"),
+    ] {
+        assert!(page.body.contains(shown), "{shown}");
+    }
+    assert_eq!(state(&s, &key, &pairing), "waiting");
+    assert_eq!(approve(&mut joy, &path, &[]).location, path);
+    assert!(joy.get(&path).body.contains("Your phone is linked"));
+    assert_eq!(state(&s, &key, &pairing), "done");
+    assert_eq!(
+        states(&send_people(&s, &key, &["Joy", "Kid"])),
+        ["linked", "member"]
+    );
+    let hers: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM runs r JOIN profiles p ON p.id = r.profile_id
+             JOIN accounts a ON a.id = p.account_id WHERE a.email = 'joy@example.com'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(hers, 12);
+    // She is no longer someone the manager can decide about.
+    let garage = scott.get(&link(&start(&s, "Garage", &["Joy"]))).body;
+    assert!(garage.contains("Same as Kid") && !garage.contains("Same as Joy"));
+}
+
+#[test]
+fn a_person_already_linked_cannot_be_linked_again() {
+    let s = Server::start();
+    let mut scott = s.owner();
+    let key = treadmill(&s, &mut scott, &["Joy"]);
+    let (first, second) = (ask_to_link(&s, &key, "joy"), ask_to_link(&s, &key, "joy"));
+    let mut joy = s.member();
+    let csrf = scott.get(&link(&second)).csrf();
+    approve(&mut joy, &link(&first), &[]);
+    let again = ask_to_link(&s, &key, "joy");
+    assert_eq!((again.status, again.text("error")), (409, "already_linked"));
+    // Another code from before is spent too, whoever still has its page open.
+    assert_eq!(state(&s, &key, &second), "done");
+    scott.post(&link(&second), &[("csrf", &csrf)]);
+    assert_eq!(states(&send_people(&s, &key, &["Joy"])), ["linked"]);
+    assert_eq!(s.count("profiles"), 2);
+    assert!(joy.get(&link(&second)).body.contains("linked"));
+
+    // And one that was somehow left waiting says why it won't do.
+    s.db()
+        .execute(
+            "UPDATE pairings SET done_at = NULL WHERE local_id = 'joy'",
+            [],
+        )
+        .unwrap();
+    let page = scott.get(&link(&second));
+    assert_eq!(page.status, 409);
+    assert!(!page.body.contains("<form"));
+    assert_eq!(scott.post(&link(&second), &[("csrf", &csrf)]).status, 409);
+}
+
+#[test]
+fn someone_in_another_household_is_told_that_is_not_possible_yet() {
+    let s = Server::start();
+    let key = treadmill(&s, &mut s.owner(), &["Joy"]);
+    let mut joy = s.member();
+    treadmill(&s, &mut joy, &[]);
+    let path = link(&ask_to_link(&s, &key, "joy"));
+    let page = joy.get(&path);
+    assert_eq!(page.status, 409);
+    assert!(page.body.contains("possible yet"));
+    let csrf = joy.get("/account").csrf();
+    assert_eq!(joy.post(&path, &[("csrf", &csrf)]).status, 409);
+    assert_eq!(states(&send_people(&s, &key, &["Joy"])), ["member"]);
+}
+
+#[test]
+fn another_treadmills_person_cannot_be_named() {
+    let s = Server::start();
+    let key = treadmill(&s, &mut s.owner(), &["Joy", "Kid"]);
+    let other = treadmill(&s, &mut s.member(), &["Alex"]);
+    for unknown in ["alex", "nobody"] {
+        let a = ask_to_link(&s, &key, unknown);
+        assert_eq!((a.status, a.text("error")), (404, "unknown"));
+    }
+    assert_eq!(ask_to_link(&s, &other, "alex").status, 201);
+    s.db()
+        .execute(
+            "UPDATE treadmill_people SET profile_id = NULL WHERE local_id = 'kid'",
+            [],
+        )
+        .unwrap();
+    let gone = ask_to_link(&s, &key, "kid");
+    assert_eq!((gone.status, gone.text("error")), (403, "person_removed"));
+}
+
+#[test]
+fn linking_twice_with_the_same_phone_is_harmless() {
+    let s = Server::start();
+    let mut scott = s.owner();
+    let key = treadmill(&s, &mut scott, &["Scott"]);
+    add_runs(&s, "Scott", 3);
+    let path = link(&ask_to_link(&s, &key, "scott"));
+    let csrf = scott.get(&path).csrf();
+    for _ in 0..2 {
+        assert_eq!(scott.post(&path, &[("csrf", &csrf)]).location, path);
+    }
+    assert_eq!(
+        (s.count("runs"), s.count("profiles"), s.count("members")),
+        (3, 1, 1)
+    );
+    // Still the one who runs it.
+    assert_eq!(scott.get(&link(&start(&s, "Garage", &[]))).status, 200);
+}
+
+#[test]
+fn a_code_from_a_treadmill_since_removed_is_worth_nothing() {
+    let s = Server::start();
+    let key = treadmill(&s, &mut s.owner(), &["Joy"]);
+    let path = link(&ask_to_link(&s, &key, "joy"));
+    let mut joy = s.member();
+    let csrf = joy.get(&path).csrf();
+    assert_eq!(
+        api(&s, &key, "DELETE /v1/treadmill", json!(null)).status,
+        204
+    );
+    assert_eq!(joy.post(&path, &[("csrf", &csrf)]).status, 404);
+    let after = send_people(&s, &key, &["Joy"]);
+    assert_eq!((after.status, after.text("error")), (401, "removed"));
+    assert_eq!(s.count("profiles"), 3);
+}

@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Admin · Treddy{% endblock %}
+{% block nav %}{% include "nav.html" %}{% endblock %}
+{% block main %}
+<section class="panel">
+<h1>Invite someone</h1>
+<form method="post" action="/admin/invites">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="email">Their Google email</label>
+<input id="email" name="email" type="text" inputmode="email" autocapitalize="none" value="{{ typed }}" required{% if !error.is_empty() %} aria-invalid="true" aria-describedby="email-error"{% endif %}>
+{% if !error.is_empty() %}<p class="error" id="email-error">{{ error }}</p>{% endif %}
+<button>Invite</button>
+</form>
+<p class="quiet">No email is sent. Tell them to open this site and sign in.</p>
+{% if !waiting.is_empty() %}
+<h2>Waiting to join</h2>
+<ul class="rows">
+{% for email in waiting %}
+<li><span>{{ email }}</span>
+<form method="post" action="/admin/invites/remove">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="email" value="{{ email }}">
+<button class="plain" aria-label="Remove {{ email }}">Remove</button>
+</form></li>
+{% endfor %}
+</ul>
+{% endif %}
+</section>
+<section class="panel">
+<h2>People</h2>
+<ul class="rows">
+{% for a in accounts %}
+<li><span><b>{{ a.display_name }}</b>{% if a.owner %} (owner){% endif %}<br>{{ a.email }}</span></li>
+{% endfor %}
+</ul>
+</section>
+<section class="panel">
+<h2>Server</h2>
+<dl>
+<dt>Version</dt><dd>{{ version }}</dd>
+<dt>Database</dt><dd>{{ db_size }}</dd>
+<dt>Last backup</dt>
+<dd>{% if let Some(at) = backup.good_at %}{{ self::date(at) }}, {{ self::size(backup.good_bytes) }}{% else %}None yet{% endif %}</dd>
+</dl>
+{% if let Some(error) = backup.error %}
+<p class="error"><b>Backup failed{% if let Some(at) = backup.tried_at %} {{ self::date(at) }}{% endif %}.</b> {{ error }}. It tries again every hour.</p>
+{% endif %}
+</section>
+{% endblock %}

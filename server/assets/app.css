@@ -1,0 +1,190 @@
+/* --app-* are the tablet app's own colors (Color.kt). A test keeps them equal. */
+:root {
+  --app-bg: #121210;
+  --app-elevated: #2a2925;
+  --app-tertiary: #36342f;
+  --app-text: #e8e4df;
+  --app-text2: #e8e4df99;
+  --app-green: #6bc89b;
+  --app-yellow: #b8a87a;
+  color-scheme: dark;
+}
+@font-face {
+  font-family: Quicksand;
+  font-weight: 500;
+  font-display: swap;
+  src: url(/assets/quicksand-medium.ttf);
+}
+@font-face {
+  font-family: Quicksand;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/assets/quicksand-bold.ttf);
+}
+* {
+  box-sizing: border-box;
+}
+html {
+  min-height: 100%;
+  background: var(--app-bg);
+}
+body {
+  min-height: 100vh;
+  min-height: 100svh;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  color: var(--app-text);
+  font: 500 17px/1.5 Quicksand, system-ui, sans-serif;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: url(/assets/lake.jpg) center 60% / cover;
+}
+nav {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 4px max(12px, calc(50% - 296px));
+  background: rgb(18 18 16 / 0.88);
+}
+nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 12px;
+  color: var(--app-text);
+  text-decoration: none;
+}
+nav a:hover {
+  text-decoration: underline;
+}
+nav .brand {
+  margin-right: auto;
+  font-size: 20px;
+  font-weight: 700;
+}
+main {
+  width: min(100%, 592px);
+  margin: auto;
+  padding: 20px 16px 32px;
+  display: grid;
+  gap: 16px;
+}
+.panel {
+  padding: 24px;
+  border-radius: 20px;
+  background: rgb(18 18 16 / 0.88);
+  overflow-wrap: anywhere;
+}
+h1 {
+  margin: 0 0 8px;
+  font-size: 32px;
+  line-height: 1.15;
+}
+h2 {
+  margin: 28px 0 4px;
+  font-size: 20px;
+}
+.panel > h2:first-child {
+  margin-top: 0;
+}
+p {
+  margin: 8px 0;
+}
+.quiet {
+  color: #bdb8b1;
+  font-size: 15px;
+}
+.error {
+  color: #f0a59d;
+}
+form {
+  margin: 0;
+}
+form + form {
+  margin-top: 12px;
+}
+label {
+  display: block;
+  margin-top: 16px;
+  font-weight: 700;
+}
+input:not([type="hidden"]) {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 6px;
+  padding: 0 14px;
+  border: 1px solid #8d877d;
+  border-radius: 12px;
+  background: var(--app-elevated);
+  color: inherit;
+  font: inherit;
+}
+input[aria-invalid] {
+  border-color: #f0a59d;
+}
+button,
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  margin-top: 16px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 24px;
+  background: var(--app-green);
+  color: var(--app-bg);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+.plain {
+  margin-top: 0;
+  background: var(--app-tertiary);
+  color: var(--app-text);
+}
+:focus-visible {
+  outline: 3px solid var(--app-yellow);
+  outline-offset: 2px;
+}
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rows li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  padding: 6px 0;
+}
+.rows li + li {
+  border-top: 1px solid var(--app-tertiary);
+}
+.rows span {
+  min-width: 0;
+}
+.rows button {
+  flex: none;
+}
+dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 20px;
+  margin: 8px 0 0;
+}
+dt {
+  color: #bdb8b1;
+}
+dd {
+  margin: 0;
+}

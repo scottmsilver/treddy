@@ -3,7 +3,7 @@ VOICE_VENV ?= $(if $(wildcard /tmp/hey-treddy-venv/bin/python),/tmp/hey-treddy-v
 VOICE_PY ?= $(VOICE_VENV)/bin/python
 CRATES = safety_core program_core ble_core
 
-.PHONY: test board-test tools-test app-test firmware \
+.PHONY: test board-test tools-test app-test server-test firmware \
         voice-venv voice-datasets voice-lape voice-train-theta \
         voice-rebuild-all voice-eval voice-test
 
@@ -21,6 +21,10 @@ tools-test:
 
 app-test:
 	cd kotlin && ./gradlew :app:testDebugUnitTest
+
+# Sync server: formatting, lints, unit tests and live tests of the real binary.
+server-test:
+	cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 
 # Hardware firmware image, built in the pinned Docker toolchain.
 firmware:

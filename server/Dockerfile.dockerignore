@@ -1,0 +1,9 @@
+*
+!server/Cargo.toml
+!server/Cargo.lock
+!server/src
+!server/migrations
+!server/templates
+!server/assets
+!kotlin/app/src/main/res/font/quicksand_medium.ttf
+!kotlin/app/src/main/res/font/quicksand_bold.ttf

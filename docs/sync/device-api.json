@@ -1,0 +1,112 @@
+{
+  "about": "One example of every message between a tablet and the sync server. The Rust and Kotlin tests both load this file.",
+  "start_treadmill": {
+    "call": "POST /v1/pairings",
+    "send": {
+      "kind": "treadmill",
+      "name": "Kitchen treadmill",
+      "people": [
+        { "local_id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "name": "Sam" },
+        { "local_id": "9f0e6c1a-3d3b-4f0f-8c56-2a1f0c7e5d21", "name": "Alex" }
+      ]
+    },
+    "status": 201,
+    "get": {
+      "id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "key": "tsd_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "code": "7K3M-Q9XZ",
+      "url": "https://sync.example/link/7K3MQ9XZ",
+      "qr": ["101", "010", "101"],
+      "expires_in": 600,
+      "poll_every": 3
+    }
+  },
+  "start_phone": {
+    "call": "POST /v1/pairings",
+    "send": { "kind": "phone", "local_id": "9f0e6c1a-3d3b-4f0f-8c56-2a1f0c7e5d21" },
+    "status": 201,
+    "get": {
+      "id": "6ba7b810-9dad-41d1-80b4-00c04fd430c8",
+      "code": "2C4E-6G8J",
+      "url": "https://sync.example/link/2C4E6G8J",
+      "qr": ["101", "010", "101"],
+      "expires_in": 600,
+      "poll_every": 3
+    }
+  },
+  "poll": {
+    "call": "GET /v1/pairings/{id}",
+    "status": 200,
+    "get": { "state": "waiting" },
+    "states": ["waiting", "done", "expired"]
+  },
+  "people": {
+    "call": "PUT /v1/people",
+    "send": {
+      "people": [
+        { "local_id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "name": "Sam" },
+        { "local_id": "9f0e6c1a-3d3b-4f0f-8c56-2a1f0c7e5d21", "name": "Alex" }
+      ]
+    },
+    "status": 200,
+    "get": {
+      "household": "Home",
+      "treadmill": "Kitchen treadmill",
+      "people": [
+        { "local_id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "state": "linked", "runs": 12 },
+        { "local_id": "9f0e6c1a-3d3b-4f0f-8c56-2a1f0c7e5d21", "state": "member", "runs": 0 }
+      ]
+    },
+    "states": ["member", "linked", "removed", "full"]
+  },
+  "runs": {
+    "call": "POST /v1/runs",
+    "send": {
+      "local_id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed",
+      "runs": [
+        {
+          "id": "0c7e3f7a-52a4-5b0e-8f5d-1f6f7d1b2c3d",
+          "started_at": "2026-12-23T07:05:00Z",
+          "ended_at": "2026-12-23T07:30:00.614Z",
+          "utc_offset_min": -480,
+          "elapsed": 1500.0,
+          "distance": 0.75,
+          "vert_feet": 39.6,
+          "calories": 92.0,
+          "end_reason": "program_complete",
+          "program_name": "Easy walk",
+          "program_completed": true,
+          "is_manual": false
+        },
+        {
+          "id": "5d1f0a9e-7a43-4c1b-b6de-0a3b4c5d6e7f",
+          "started_at": null,
+          "ended_at": "2026-12-22T18:00:00Z",
+          "utc_offset_min": -480,
+          "elapsed": 42.0,
+          "distance": 0.01,
+          "vert_feet": 0.0,
+          "calories": 1.0,
+          "end_reason": "",
+          "program_name": null,
+          "program_completed": false,
+          "is_manual": true
+        }
+      ]
+    },
+    "status": 200,
+    "get": {
+      "saved": ["0c7e3f7a-52a4-5b0e-8f5d-1f6f7d1b2c3d"],
+      "refused": [{ "id": "5d1f0a9e-7a43-4c1b-b6de-0a3b4c5d6e7f", "reason": "distance" }]
+    }
+  },
+  "leave": { "call": "DELETE /v1/treadmill", "status": 204 },
+  "errors": [
+    { "status": 401, "get": { "error": "removed" } },
+    { "status": 403, "get": { "error": "person_removed" } },
+    { "status": 404, "get": { "error": "unknown" } },
+    { "status": 409, "get": { "error": "already_linked" } },
+    { "status": 422, "get": { "error": "invalid" } },
+    { "status": 429, "get": { "error": "slow_down" } }
+  ]
+}

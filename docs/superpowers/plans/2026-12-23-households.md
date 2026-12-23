@@ -50,13 +50,13 @@
 | `POST /v1/pairings` (no key) | `{"kind":"treadmill","name","people":[{"local_id","name"}]}` | 201 `{"id","key","code":"ABCD-EFGH","url","qr":["1011…",…],"expires_in":600,"poll_every":3}` |
 | `POST /v1/pairings` (treadmill's key) | `{"kind":"phone","local_id"}` | The same, without `key` |
 | `GET /v1/pairings/{id}` (its key) | | `{"state":"waiting"\|"done"\|"expired"}` |
-| `PUT /v1/people` | `{"people":[{"local_id","name"}]}`, everyone on the tablet except the guest | `{"household","treadmill","people":[{"local_id","state":"member"\|"linked"\|"removed","runs":<this treadmill's runs held for them>}]}` |
+| `PUT /v1/people` | `{"people":[{"local_id","name"}]}`, everyone on the tablet except the guest | `{"household","treadmill","people":[{"local_id","state":"member"\|"linked"\|"removed"\|"full","runs":<this treadmill's runs held for them>}]}` |
 | `POST /v1/runs` | `{"local_id","runs":[Run]}` | `{"saved":[ids],"refused":[{"id","reason"}]}`; a run already there counts as saved |
 | `DELETE /v1/treadmill` | | 204 |
 
 `Run` = `{"id": <uuid>, "started_at", "ended_at", "utc_offset_min", "elapsed", "distance", "vert_feet", "calories", "end_reason", "program_name", "program_completed", "is_manual"}`. Seconds, miles, UTC times.
 
-Errors are `{"error": "<word>"}`: 401 `removed` (key unknown or taken back), 403 `person_removed`, 409 `household_full`, 422 `invalid`, 429 `slow_down` with `Retry-After`. The tablet treats a 401 without the word `removed` as a passing fault.
+Errors are `{"error": "<word>"}`: 401 `removed` (key unknown or taken back), 403 `person_removed`, 404 `unknown`, 409 `already_linked`, 422 `invalid`, 429 `slow_down` with `Retry-After`. The tablet treats a 401 without the word `removed` as a passing fault.
 
 ## File Structure
 
@@ -135,7 +135,7 @@ The page: "Add **Kitchen treadmill** to your household? The tablet shows **ABCD-
   - `a_member_who_is_not_a_manager_cannot_add_a_treadmill`.
   - `a_tablet_polling_does_not_use_up_the_sign_in_limit`; `the_eleventh_pairing_in_an_hour_is_slowed_down`.
   - `logs_never_contain_a_code_key_or_name`, extending the existing log test.
-  - `a_person_the_phone_did_not_know_about_is_added_on_the_next_send`; the 21st person gets 409.
+  - `a_person_the_phone_did_not_know_about_is_added_on_the_next_send`; the 21st person gets the state `full`.
 - [ ] Codex rates `qrcode` for reputation, upkeep, license and attack surface. Run `cargo audit`.
 - [ ] Decode a served matrix with OpenCV's QR reader in a test script and compare it to `url`. Commit.
 

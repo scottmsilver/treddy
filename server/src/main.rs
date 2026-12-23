@@ -4,6 +4,8 @@ mod config;
 mod cookies;
 mod db;
 mod handoff;
+#[allow(dead_code)] // the pages and calls that use it come next
+mod households;
 mod web;
 
 use std::net::SocketAddr;

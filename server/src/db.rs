@@ -34,7 +34,10 @@ impl From<std::io::Error> for Error {
     }
 }
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/001_accounts.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/001_accounts.sql"),
+    include_str!("../migrations/002_households.sql"),
+];
 
 pub fn table_names(c: &Connection) -> Result<Vec<String>> {
     let mut names = c.prepare(
@@ -170,6 +173,32 @@ mod tests {
         let db = open(&dir);
         assert_eq!(version(&db), MIGRATIONS.len() as i64);
         assert_eq!(db.read(|c| get_meta(c, "k")).unwrap().as_deref(), Some("v"));
+    }
+
+    #[test]
+    fn accounts_from_before_households_get_a_profile_and_stay_signed_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Connection::open(dir.path().join("t.db")).unwrap();
+        old.execute_batch(MIGRATIONS[0]).unwrap();
+        old.execute_batch(
+            "INSERT INTO accounts VALUES ('a', 'g', 'a@b.c', 'A', 'owner', 7, NULL),
+                                         ('b', 'h', 'b@b.c', 'B', 'member', 8, 8);
+             INSERT INTO web_sessions VALUES (x'00', 'a', 'c', 0, 9);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(old);
+        let db = open(&dir);
+        db.read(|c| {
+            let id = crate::households::profile_of(c, "a")?;
+            assert_eq!(uuid::Uuid::parse_str(&id).unwrap().get_version_num(), 4);
+            assert_ne!(id, crate::households::profile_of(c, "b")?);
+            let sessions: i64 =
+                c.query_row("SELECT count(*) FROM web_sessions", [], |r| r.get(0))?;
+            assert_eq!(sessions, 1);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

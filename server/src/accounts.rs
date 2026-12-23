@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::db::Result;
 use crate::handoff::Identity;
+use crate::households;
 
 const DAY_S: i64 = 86_400;
 const SESSION_S: i64 = 30 * DAY_S;
@@ -210,6 +211,7 @@ pub fn accept_invite(
             (!is_owner).then_some(now),
         ],
     )?;
+    households::add_profile_for_account(t, &account.id, now)?;
     t.execute(
         "UPDATE invites SET accepted_at = ?1 WHERE email = ?2",
         params![now, email],

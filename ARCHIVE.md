@@ -45,6 +45,8 @@ These came out in the second pass, on 2026-12-22. They are at `archive-pre-deadc
 | Wi-Fi-era acceptance record, firmware audit, fast-loop plan and benchmark | `hardware/Esp32Tap/docs/ACCEPTANCE_CLOSEOUT.md`, `esp32_rs/2026-07-30-*.md`, `docs/superpowers/plans/2026-07-30-*.md`, `esp32_rs/tools/benchmark_fast.py` |
 | Bench experiments the real board made obsolete | `esp32_rs/experiments/{pulse_bench,wdt_qemu_control}/` |
 | Unused app code left from the Pi server | `kotlin/` |
+| Pi hat files, the Rev C spec and the Rev C release checker | `hardware/Esp32Tap/evidence/{predecessor/,schemas.py}`, `hardware/Esp32Tap/tests/test_evidence.py` |
+| Voice speed experiments and their reports | `tools/voice_latency/` |
 
 The older web UI is at the tag `last-web-ui`.
 
@@ -54,7 +56,6 @@ The older web UI is at the tag `last-web-ui`.
 |---|---|---|
 | `cpp/captures/` | `hardware/Esp32Tap/firmware/captures/` | Firmware tests replay these recordings |
 | `python/tests/voice_audio/` | `tools/voice_audio/` | Voice model evaluation clips |
-| `hardware/PiZeroHat/README.md`, `kicad/WIRING.md`, `kicad/PiZeroHat.kicad_{sch,pcb}`, and the 2026-07-24 Rev C spec | `hardware/Esp32Tap/evidence/predecessor/` | The fabrication gate checks them by hash |
 | `hardware/TreddyH/{bom/JLC-STOCK-SNAPSHOT.json,fab/BOM.csv}` | `hardware/pareto/treddy_h/` | The cost study is calibrated against Rev H's real quote |
 
 Code comments that cite `python/...`, `cpp/...` or `rust/...` mean the file at the tag.

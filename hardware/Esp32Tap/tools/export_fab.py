@@ -152,25 +152,6 @@ class FabExportError(RuntimeError):
 # global fiducials for the assembler's camera.  None is a BOM or CPL row.
 BOARD_ONLY_REFERENCES = ("MH1", "MH2", "MH3", "FID1", "FID2", "FID3")
 
-def _require_rev_c_release(
-    action: str,
-    basis: str | None,
-) -> None:
-    """Load the optional Rev C evidence gate only when explicitly requested."""
-    sys.path.insert(0, str(ROOT))
-    try:
-        from evidence.schemas import EvidenceError, load_all, require_release
-    except ImportError as error:
-        raise FabExportError(f"Rev C evidence gate is unavailable: {error}") from error
-    try:
-        require_release(
-            load_all(ROOT / "evidence"),
-            action,
-            basis=basis,
-        )
-    except (EvidenceError, OSError, json.JSONDecodeError) as error:
-        raise FabExportError(str(error)) from error
-
 
 def _exact_reference_set(
     label: str,
@@ -1414,19 +1395,6 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="validate the checked-in Gerber directory and deterministic ZIP",
     )
-    parser.add_argument(
-        "--require-rev-c-release",
-        action="store_true",
-        help="also require the shared fail-closed Rev C fabrication gate",
-    )
-    parser.add_argument(
-        "--rev-c-action",
-        choices=("fabrication_release", "verification_fabrication"),
-    )
-    parser.add_argument(
-        "--basis",
-        choices=("conservative-predecessor",),
-    )
     return parser
 
 
@@ -1449,14 +1417,7 @@ def _validate_checked_in(
 def main(arguments: Iterable[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(arguments)
-    if args.rev_c_action and not args.require_rev_c_release:
-        parser.error("--rev-c-action requires --require-rev-c-release")
-    if args.basis and not args.require_rev_c_release:
-        parser.error("--basis requires --require-rev-c-release")
     try:
-        if args.require_rev_c_release:
-            action = args.rev_c_action or "fabrication_release"
-            _require_rev_c_release(action, args.basis)
         if args.audit_only:
             _validate_checked_in(
                 args.output_dir,

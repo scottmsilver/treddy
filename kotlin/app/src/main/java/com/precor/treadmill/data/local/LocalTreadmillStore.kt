@@ -5,6 +5,7 @@ import com.precor.treadmill.di.AppJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -18,7 +19,7 @@ import kotlin.math.roundToInt
 /**
  * The tablet's own data, one directory per person:
  * - `files/local_store/device.json`: who is active, and whose workout is on the board
- * - `files/local_store/profiles/<uuid>/{profile,workouts,history,runs}.json` and `avatar.jpg`
+ * - `files/local_store/profiles/<uuid>/{profile,workouts,history,runs,prefs}.json` and `avatar.jpg`
  * - `files/local_store/guest/`: the same, for the current guest
  *
  * Reads and edits apply to whoever is active. A finished run goes to whoever started the session,
@@ -81,8 +82,25 @@ class LocalTreadmillStore(
     /** The board is connected and a workout is running or paused on it. */
     val sessionLive: StateFlow<Boolean> = _sessionLive.asStateFlow()
 
+    private val _prefs = MutableStateFlow(PersonPrefs())
+
+    /** The settings of whoever is active, or the guest's. */
+    val prefs: StateFlow<PersonPrefs> = _prefs.asStateFlow()
+
+    private val _revision = MutableStateFlow(0)
+
+    /** Moves whenever people, their data or who is active changes, so screens know to reload. */
+    val revision: StateFlow<Int> = _revision.asStateFlow()
+    private var published: List<Any?> = emptyList()
+
+    private val _walker = MutableStateFlow(0)
+
+    /** Moves when someone else steps up, but not when a guest becomes a person. Moves before [revision]. */
+    val walker: StateFlow<Int> = _walker.asStateFlow()
+    private var walkerId: String? = null
+
     init {
-        synchronized(lock) {
+        change {
             val plan = migration.plan()
             if (plan == null) {
                 load()
@@ -94,6 +112,24 @@ class LocalTreadmillStore(
                 bestEffort("migrate") { commitMigration() }
             }
             autoImportBoardBackupIfPresent()
+        }
+    }
+
+    /** Runs [block] under the lock, then tells screens once, so they never see it half done. */
+    private inline fun <T> change(block: () -> T): T = synchronized(lock) {
+        try {
+            block()
+        } finally {
+            if (currentId() != walkerId) {
+                if (walkerId != null) _walker.value++
+                walkerId = currentId()
+            }
+            _prefs.value = current().prefs
+            val now = listOf(currentId(), device.guestMode, people.toMap(), guest, guestUser)
+            if (now != published) {
+                published = now
+                _revision.value++
+            }
         }
     }
 
@@ -126,6 +162,7 @@ class LocalTreadmillStore(
         workouts = read(paths.workouts(id), WorkoutsDoc()).workouts,
         history = read(paths.history(id), HistoryDoc()).history,
         runs = read(paths.runs(id), RunsDoc()).runs,
+        prefs = PersonPrefs.from(read(paths.prefs(id), JsonObject(emptyMap()))),
     )
 
     private inline fun <reified T> read(file: File, default: T): T = when (val r = files.read<T>(file)) {
@@ -279,7 +316,7 @@ class LocalTreadmillStore(
         d.workouts.firstOrNull { it.id == id }?.let { enrichWorkout(it, lastRunsByName(d)) }
     }
 
-    fun saveWorkout(request: SaveWorkoutRequest): SaveWorkoutResponse = synchronized(lock) {
+    fun saveWorkout(request: SaveWorkoutRequest): SaveWorkoutResponse = change {
         val me = currentId()
         val d = data(me)
         val fromHistory = request.historyId?.let { hid -> d.history.firstOrNull { it.id == hid } }
@@ -308,7 +345,7 @@ class LocalTreadmillStore(
         SaveWorkoutResponse(ok = true, workout = enrichWorkout(workout, lastRunsByName(d)))
     }
 
-    fun renameWorkout(id: String, name: String): GenericOkResponse = synchronized(lock) {
+    fun renameWorkout(id: String, name: String): GenericOkResponse = change {
         val trimmed = name.trim().take(40)
         if (trimmed.isEmpty()) return GenericOkResponse(ok = false, error = "Name cannot be empty")
         val me = currentId()
@@ -321,7 +358,7 @@ class LocalTreadmillStore(
         GenericOkResponse(ok = true)
     }
 
-    fun deleteWorkout(id: String): GenericOkResponse = synchronized(lock) {
+    fun deleteWorkout(id: String): GenericOkResponse = change {
         val me = currentId()
         val workouts = data(me).workouts
         if (workouts.none { it.id == id }) return GenericOkResponse(ok = false, error = "Workout not found")
@@ -329,7 +366,7 @@ class LocalTreadmillStore(
         GenericOkResponse(ok = true)
     }
 
-    fun markWorkoutUsed(id: String): SavedWorkout? = synchronized(lock) {
+    fun markWorkoutUsed(id: String): SavedWorkout? = change {
         val me = currentId()
         val d = data(me)
         val cur = d.workouts.firstOrNull { it.id == id } ?: return null
@@ -360,7 +397,7 @@ class LocalTreadmillStore(
     fun recordProgramLoaded(
         program: Program,
         prompt: String? = null,
-    ): HistoryEntry = synchronized(lock) {
+    ): HistoryEntry = change {
         val me = currentId()
         val d = data(me)
         val totalDur = program.intervals.sumOf { it.duration }
@@ -401,7 +438,7 @@ class LocalTreadmillStore(
         program: Program? = null,
         lastInterval: Int = 0,
         lastElapsedSec: Double = run.elapsed,
-    ): Boolean = synchronized(lock) {
+    ): Boolean = change {
         val walker = device.runOwnerProfileId ?: device.sessionOwnerProfileId
         // Sent again, perhaps after someone else was picked: it stays with whoever has it.
         val holder = run.id.takeIf { it.isNotBlank() }
@@ -561,12 +598,22 @@ class LocalTreadmillStore(
         )
     }
 
+    // --- Settings ---
+
+    /** The change applies even if it can't be saved; the next one saves both. */
+    fun updatePrefs(edit: (PersonPrefs) -> PersonPrefs) = change {
+        val me = currentId()
+        val next = edit(data(me).prefs)
+        update(me) { it.copy(prefs = next) }
+        bestEffort("save settings") { write(paths.prefs(me), next) }
+    }
+
     // --- User & Profiles ---
 
     /** The active person's weight and vest; the defaults, with a blank id, for a guest. */
     fun getUser(): UserProfile = synchronized(lock) { activeProfile()?.let(::userOf) ?: guestUser }
 
-    fun updateUser(req: UpdateUserRequest): UserProfile = synchronized(lock) {
+    fun updateUser(req: UpdateUserRequest): UserProfile = change {
         val active = activeProfile()
         if (active == null) {
             guestUser = guestUser.copy(
@@ -595,7 +642,7 @@ class LocalTreadmillStore(
         ActiveProfileResponse(profile = activeProfile(), guestMode = device.guestMode)
     }
 
-    fun createProfile(req: CreateProfileRequest): Profile = synchronized(lock) {
+    fun createProfile(req: CreateProfileRequest): Profile = change {
         val profile = newProfile(req.name, req.color, req.initials, req.weightLbs)
         addPerson(ProfileData(profile))
         profile
@@ -620,11 +667,12 @@ class LocalTreadmillStore(
         if (d.runs.isNotEmpty()) write(paths.runs(profile.id), RunsDoc(d.runs))
         if (d.history.isNotEmpty()) write(paths.history(profile.id), HistoryDoc(d.history))
         if (d.workouts.isNotEmpty()) write(paths.workouts(profile.id), WorkoutsDoc(d.workouts))
+        if (d.prefs != PersonPrefs()) write(paths.prefs(profile.id), d.prefs)
         write(paths.profile(profile.id), profile)
         people[profile.id] = d
     }
 
-    fun selectProfile(id: String): GenericOkResponse = synchronized(lock) {
+    fun selectProfile(id: String): GenericOkResponse = change {
         if (id !in people) return GenericOkResponse(ok = false, error = "Profile not found")
         if (id != currentId()) {
             if (_sessionLive.value) return GenericOkResponse(ok = false, error = WORKOUT_ACTIVE)
@@ -634,7 +682,7 @@ class LocalTreadmillStore(
     }
 
     /** Starts with nothing saved, unless a guest is already here. */
-    fun startGuest(): GenericOkResponse = synchronized(lock) {
+    fun startGuest(): GenericOkResponse = change {
         if (device.guestMode) return GenericOkResponse(ok = true)
         if (_sessionLive.value) return GenericOkResponse(ok = false, error = WORKOUT_ACTIVE)
         // With nobody chosen yet, what is there already belongs to whoever is choosing now.
@@ -673,7 +721,7 @@ class LocalTreadmillStore(
         unreadable.removeAll { it.parentFile == paths.guest }
     }
 
-    fun updateProfile(id: String, req: UpdateProfileRequest): Profile = synchronized(lock) {
+    fun updateProfile(id: String, req: UpdateProfileRequest): Profile = change {
         val cur = profile(id) ?: throw IllegalArgumentException("Profile not found: $id")
         val next = cur.copy(
             name = req.name?.trim()?.take(32)?.ifEmpty { cur.name } ?: cur.name,
@@ -688,7 +736,7 @@ class LocalTreadmillStore(
     private fun profile(id: String): Profile? = people[id]?.profile
 
     /** Deletes a person along with their runs, history and workouts. */
-    fun deleteProfile(id: String): GenericOkResponse = synchronized(lock) {
+    fun deleteProfile(id: String): GenericOkResponse = change {
         if (id !in people) return GenericOkResponse(ok = false, error = "Profile not found")
         if (people.size <= 1) return GenericOkResponse(ok = false, error = "Cannot delete the last profile")
         // Their run may still be on the board.
@@ -704,15 +752,16 @@ class LocalTreadmillStore(
     }
 
     /** Gives what the guest did to a new person, or to [ConvertGuestRequest.intoProfileId]. */
-    fun convertGuest(req: ConvertGuestRequest): Profile = synchronized(lock) {
+    fun convertGuest(req: ConvertGuestRequest): Profile = change {
         val fromGuest = currentId() == GUEST_ID
         check(fromGuest || !_sessionLive.value) { WORKOUT_ACTIVE }
         val into = req.intoProfileId?.let { id ->
             people[id] ?: throw IllegalArgumentException("Profile not found: $id")
         }
-        val base = into ?: ProfileData(newProfile(req.name, req.color, req.initials, req.weightLbs))
-        val profile = requireNotNull(base.profile)
         val moved = if (fromGuest) guest else ProfileData(profile = null)
+        val base = into
+            ?: ProfileData(newProfile(req.name, req.color, req.initials, req.weightLbs), prefs = moved.prefs)
+        val profile = requireNotNull(base.profile)
 
         // History ids carry their owner's id, so the guest's entries get new ones.
         val newHistoryIds = moved.history.associate { h ->
@@ -725,13 +774,14 @@ class LocalTreadmillStore(
                 .distinctBy { w -> w.program?.let { StoreIds.programFingerprint(it) to w.name } ?: w.id },
             history = (movedHistory + base.history).distinctBy { it.id },
             runs = (moved.runs + base.runs).distinctBy { it.id },
+            prefs = base.prefs,
         )
         fun newOwner(owner: String?) = if (fromGuest && owner == GUEST_ID) profile.id else owner
         // Safe to repeat after a crash: the guest's files go only once the copy is complete.
         try {
             if (into == null) {
                 addPerson(merged)
-            } else if (moved != ProfileData(profile = null)) {
+            } else if (moved.copy(prefs = PersonPrefs()) != ProfileData(profile = null)) {
                 writeRuns(profile.id, merged.runs)
                 writeHistory(profile.id, merged.history)
                 writeWorkouts(profile.id, merged.workouts)
@@ -745,6 +795,7 @@ class LocalTreadmillStore(
                     runOwnerProfileId = newOwner(device.runOwnerProfileId),
                 ),
             )
+            if (fromGuest) walkerId = profile.id
         } catch (e: IOException) {
             // The guest still has everything; don't leave a second copy with someone else.
             if (into == null) {
@@ -764,7 +815,7 @@ class LocalTreadmillStore(
         profile
     }
 
-    fun saveAvatar(id: String, bytes: ByteArray): GenericOkResponse = synchronized(lock) {
+    fun saveAvatar(id: String, bytes: ByteArray): GenericOkResponse = change {
         val cur = profile(id) ?: return GenericOkResponse(ok = false, error = "Profile not found")
         commitMigration()
         files.writeBytes(paths.avatar(id), bytes)
@@ -772,7 +823,7 @@ class LocalTreadmillStore(
         GenericOkResponse(ok = true)
     }
 
-    fun deleteAvatar(id: String): GenericOkResponse = synchronized(lock) {
+    fun deleteAvatar(id: String): GenericOkResponse = change {
         val cur = profile(id) ?: return GenericOkResponse(ok = false, error = "Profile not found")
         writeProfile(cur.copy(hasAvatar = false, avatarVersion = System.currentTimeMillis()))
         paths.avatar(id).delete()
@@ -787,7 +838,7 @@ class LocalTreadmillStore(
      * Adds what an `esp32tap-backup` JSON document holds (`workouts`, `history` and `runs`) to the
      * active person. Importing the same file again adds nothing.
      */
-    fun importBoardBackupJson(rawJson: String): ImportResult = synchronized(lock) { importInto(currentId(), rawJson) }
+    fun importBoardBackupJson(rawJson: String): ImportResult = change { importInto(currentId(), rawJson) }
 
     private fun importInto(id: String, rawJson: String): ImportResult {
         val root = json.parseToJsonElement(rawJson).jsonObject

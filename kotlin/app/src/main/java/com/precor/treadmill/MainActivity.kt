@@ -21,6 +21,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.precor.treadmill.data.local.LocalTreadmillStore
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.service.WorkoutBleService
 import com.precor.treadmill.ui.navigation.AppNavigation
@@ -49,6 +50,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,6 +79,7 @@ class MainActivity : ComponentActivity() {
     private val treadmillViewModel: TreadmillViewModel by viewModel()
     private val voiceViewModel: VoiceViewModel by viewModel()
     private val serverPreferences: ServerPreferences by inject()
+    private val store: LocalTreadmillStore by inject()
     private val stopFence: StopFence by inject()
     private val tortureRunner: com.precor.treadmill.torture.TortureRunner by inject()
     private val debuggable: Boolean
@@ -117,12 +121,9 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var wakeWordStage2InFlight = false
     private var voiceInputEnabled = false
-    private var voiceInputPreferenceLoaded = false
     @Volatile
     private var wakeWordSensitivity = WakeWordSensitivity.DEFAULT
-    private var wakeWordSensitivityLoaded = false
     private var handsFreeWorkoutCommands = false
-    private var pendingVoiceToggleIntent = false
     private val wakeWordActivationPolicy = WakeWordActivationPolicy()
     private val preRollBuffer = PreRollAudioBuffer()
     private val postWakeFeedLock = Any()
@@ -221,11 +222,22 @@ class MainActivity : ComponentActivity() {
 
     private fun observeVoiceInputPreference() {
         lifecycleScope.launch {
-            serverPreferences.voiceInputEnabled.collect { enabled ->
+            store.walker.drop(1).collect {
+                // A conversation, or a "Hey Treddy" still being checked, belongs to the last person.
+                wakeWordHandoffJob?.cancel()
+                wakeWordHandoffJob = null
+                wakeWordStage2Job?.cancel()
+                wakeWordStage2Job = null
+                wakeWordStage2InFlight = false
+                wakeWordHandoffInProgress = false
+                wakeWordActivationPolicy.invalidatePendingHandoffs()
+                voiceViewModel.dismissVoiceSession()
+                if (voiceInputEnabled && wakeWordForeground) startWakeWordPrototype()
+            }
+        }
+        lifecycleScope.launch {
+            store.prefs.map { it.voiceInputEnabled }.distinctUntilChanged().collect { enabled ->
                 voiceInputEnabled = enabled
-                voiceInputPreferenceLoaded = true
-                val activatePendingVoice = pendingVoiceToggleIntent
-                pendingVoiceToggleIntent = false
                 voiceViewModel.setVoiceInputEnabled(enabled)
                 if (!enabled) {
                     wakeWordHandoffJob?.cancel()
@@ -240,18 +252,16 @@ class MainActivity : ComponentActivity() {
                     wakeWordActivationPolicy.invalidatePendingHandoffs()
                     wakeWordActivationPolicy.onListeningStopped()
                     stopWakeWordCapture(releaseMicIfIdle = true)
-                } else {
-                    if (activatePendingVoice) voiceViewModel.toggle()
-                    if (wakeWordForeground) startWakeWordPrototype()
+                } else if (wakeWordForeground) {
+                    startWakeWordPrototype()
                 }
             }
         }
         lifecycleScope.launch {
-            serverPreferences.wakeWordSensitivity.distinctUntilChanged().collect { key ->
+            store.prefs.map { it.wakeWordSensitivity }.distinctUntilChanged().collect { key ->
                 val wasEnabled = wakeWordSensitivity.isEnabled
                 val sensitivity = WakeWordSensitivity.fromKey(key)
                 wakeWordSensitivity = sensitivity
-                wakeWordSensitivityLoaded = true
                 wakeWordActivationPolicy.setSensitivity(sensitivity)
                 if (!sensitivity.isEnabled) {
                     val exitedPostWake = voiceViewModel.exitPostWakeListening()
@@ -290,7 +300,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            serverPreferences.handsFreeWorkoutCommands.collect { enabled ->
+            store.prefs.map { it.handsFreeWorkoutCommands }.distinctUntilChanged().collect { enabled ->
                 handsFreeWorkoutCommands = enabled
                 syncSystem1RuntimeContext()
                 if (!needsAudioTap) {
@@ -320,7 +330,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private val needsAudioTap: Boolean
-        get() = wakeWordSensitivity.isEnabled || handsFreeWorkoutCommands || voiceViewModel.liveWorkoutContext.value.beltMoving
+        // Straight from the store: on a switch, one setting's collector may run before the others'.
+        get() = store.prefs.value.let {
+            WakeWordSensitivity.fromKey(it.wakeWordSensitivity).isEnabled || it.handsFreeWorkoutCommands
+        } || voiceViewModel.liveWorkoutContext.value.beltMoving
 
     private fun syncSystem1RuntimeContext() {
         val ctx = voiceViewModel.liveWorkoutContext.value
@@ -413,7 +426,6 @@ class MainActivity : ComponentActivity() {
 
     private fun disableVoiceInputImmediately() {
         voiceInputEnabled = false
-        pendingVoiceToggleIntent = false
         wakeWordHandoffJob?.cancel()
         wakeWordHandoffJob = null
         wakeWordStage2Job?.cancel()
@@ -464,8 +476,7 @@ class MainActivity : ComponentActivity() {
             }
             ACTION_VOICE_TOGGLE -> {
                 Log.d(TAG, "Voice toggle (mic mode)")
-                if (!voiceInputPreferenceLoaded) pendingVoiceToggleIntent = true
-                else if (voiceInputEnabled) voiceViewModel.toggle()
+                if (voiceInputEnabled) voiceViewModel.toggle()
             }
             ACTION_SET_GEMINI_KEY -> {
                 // Safe debug-only ADB provisioning helper: never active in release builds, never logs key value.
@@ -537,7 +548,7 @@ class MainActivity : ComponentActivity() {
      * in the background and attaches it live to the shared audio fan-out.
      */
     private fun startWakeWordPrototype() {
-        if (!voiceInputEnabled || !wakeWordSensitivityLoaded || !needsAudioTap) return
+        if (!voiceInputEnabled || !needsAudioTap) return
         wakeWordDetector?.let { detector ->
             if (voiceViewModel.voiceState.value == VoiceState.IDLE && wakeWordRearmJob?.isActive != true) {
                 startWakeWordListening(detector)

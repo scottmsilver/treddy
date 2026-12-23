@@ -399,6 +399,8 @@ profile returns 404 unless that person is in the treadmill's household.
 
 ### 8.4 Clocks (HLC) and LWW per field
 
+Built in phase 4: until then nobody exists on two tablets, so there is never a second copy.
+
 - **Stamp format.** A stamp is `(t, d)`:
   - `t` is a 64-bit hybrid logical clock value: `unix_ms << 16 | counter`;
   - `d` is the writer's `install_id`.
@@ -441,19 +443,12 @@ profile returns 404 unless that person is in the treadmill's household.
 WorkManager isn't needed because the app is in the foreground on a dedicated tablet, and dirty
 state lives on disk, so a killed process loses nothing.
 
-**Change notifications (new work in phase 1).** Today the store has no change flow, and the UI
-reads through one-off suspend calls on `BleTreadmillApi`. Phase 1 adds two pieces:
-- `LocalTreadmillStore.changes: SharedFlow<StoreChange>`, where `StoreChange` carries
-  `(profileId, kind)`. Every mutating method emits after its write. It uses
-  `tryEmit` on a buffered flow and never suspends under the store lock.
-- A UI refresh path. `TreadmillViewModel` collects `changes` and re-fetches the affected lists
-  (profiles, workouts, history, runs) through the existing `BleTreadmillApi` calls, so records
-  pulled by sync show up without navigation. Phase 1 lands it with local writes as the only
-  source, so it is testable before any network exists. Phase 4 is the first phase where
-  sync-applied records drive it.
+**Change notifications (phase 1).** `LocalTreadmillStore.revision` is a `StateFlow<Int>` that moves
+once per change people can see. `TreadmillViewModel` and the program lists reload when it does, so
+records pulled by sync will show up without navigation. A counter can't lose or queue up events.
 
 **Triggers.**
-- A store change, debounced by 2 s, from `changes`.
+- A store change, debounced by 2 s, from `revision`.
 - Network regained (`ConnectivityManager` callback).
 - Every 5 minutes while the app runs.
 - When a person or the treadmill joins the household.
@@ -485,23 +480,13 @@ reviewed change.
 | history | prompt, program, created_at, total_duration, progress |
 | run | `RunRecord` fields plus treadmill_id, board_id, app_version |
 
-**Prefs move per profile (phase 1).** The six prefs keys move out of `ServerPreferences`
-(`ServerPreferences.kt:23-37`) into each profile's `prefs.json`. Device defaults remain for guest
-and for new profiles. The server stores only the allowlisted prefs keys and logs any others.
+**Prefs are per profile (phase 1).** The six live in each profile's `prefs.json` (`PersonPrefs`). New
+profiles and guests start with the standard settings. The server stores only the allowlisted prefs
+keys and logs any others.
 
-**Wire names are unversioned.** Wire names are the semantic names in the table above.
-DataStore key suffixes are a local storage detail and stay off the wire:
-
-| DataStore key | Wire and `prefs.json` name |
-|---|---|
-| `trail_thickness_v2` | `trail_thickness` |
-| `hands_free_workout_commands_v2` | `hands_free_workout_commands` |
-| `background_image` | `background_image` |
-
-The other keys keep their names. Phase 1 reads the current DataStore keys once, to seed the
-active profile's `prefs.json`. If a pref's meaning ever changes incompatibly, the wire gets a new
-name, such as `trail_thickness_2`, as an explicit schema change, and the server allowlist is
-updated with it.
+**Wire names are unversioned** and are also the names in `prefs.json`. If a pref's meaning ever
+changes incompatibly, the wire gets a new name, such as `trail_thickness_2`, as an explicit schema
+change, and the server allowlist is updated with it.
 
 **Never synced**, and the sync package has no access to them:
 - the Gemini key and model names;
@@ -922,10 +907,10 @@ Each phase can be shipped on its own and leaves the app working offline.
 | Phase | Scope | Ships value |
 |---|---|---|
 | **0 (2laz)** | Per-profile layout and migration (7.4), UUID profile ids, removal of the implicit default profile `"1"`, session-owner attribution with a store-enforced switch lock, deterministic run and history ids, durable run before ack, caps lifted, guest bucket and conversion targets. No network. | Fixes the multi-user bug today. |
-| 1 | Sync envelope (stamps, rev, tombstones), HLC, per-profile prefs moved out of DataStore (wire names in section 8.6), avatar re-encode, `merge-vectors.json` with the Kotlin merge, the store `changes` flow and ViewModel refresh (section 8.5). Still no network. | Per-person display and voice prefs. Lists refresh on change. |
+| 1 | Per-profile prefs moved out of DataStore (section 8.6), avatar re-encode, the store `revision` and the refresh that follows it (section 8.5). No network. | Per-person display and voice prefs. Lists refresh on change. |
 | 2 | `rust/sync` skeleton: schema with households, web sign-in via the broker, invites, admin page. Instance repo, tunnel, NetworkPolicy, backups, `restore-check`, restore drill. | Owner signs in to an empty, backed-up service. |
 | 3 | Create a household and add treadmills by QR, tablet credentials and removal, people with and without a phone, `push` for runs only, web runs and dashboard. | Runs viewable away from home. |
-| 4 | Full two-way sync of profile, prefs, workouts and history (LWW and tombstones), avatars, merge, optional password, shared people across the household's treadmills, sync status UI, multi-tablet convergence tests. | Everyone's profile on every household treadmill. |
+| 4 | Sync envelope (stamps, rev, tombstones), HLC, `merge-vectors.json` with the Kotlin merge, re-encoding of avatars added before phase 1. Full two-way sync of profile, prefs, workouts and history (LWW and tombstones), avatars, merge, optional password, shared people across the household's treadmills, sync status UI, multi-tablet convergence tests. | Everyone's profile on every household treadmill. |
 | 5 | Export, account closure (self and owner), owner disable/enable, invite disclosure note, several households per person, token rotation and idle expiry, workouts and history pages, Loki enrollment. Then invite friends. | Ready for people outside the house. |
 
 ## 15. Open items for the builder

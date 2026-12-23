@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.precor.treadmill.ble.BleTreadmillEngine
 import com.precor.treadmill.ble.SmartGattPort
+import com.precor.treadmill.data.local.PersonPrefs
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.DirectGeminiCoach
@@ -36,6 +37,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Mutex
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.*
 
@@ -209,6 +212,7 @@ class TreadmillViewModel(
     private val workoutSessionNotes: WorkoutSessionNotes = WorkoutSessionNotes(),
     private val pauseCommandGate: PauseCommandGate = PauseCommandGate(),
     private val flightRecorder: FlightRecorder? = null,
+    private val personPrefs: StateFlow<PersonPrefs> = MutableStateFlow(PersonPrefs()),
     private val bleEngine: BleTreadmillEngine? = null,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) : ViewModel(scope) {
@@ -345,7 +349,7 @@ class TreadmillViewModel(
             toolExecutor = executor,
             apiKeyProvider = { prefs.geminiApiKey.first() },
             chatModelProvider = resolveChatModel,
-            smartassProvider = { prefs.smartassMode.first() },
+            smartassProvider = { personPrefs.value.smartassMode },
             stateContextProvider = ::buildCoachStateContext,
             stopGenerationProvider = { stopGeneration.get() },
             workoutSessionNotes = workoutSessionNotes,
@@ -561,7 +565,11 @@ class TreadmillViewModel(
         computeDerivedProgram(pgm)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), computeDerivedProgram(ProgramState()))
 
+    private val peopleRefresh = Mutex()
+    private var shownWalker = api.walker.value
+
     init {
+        viewModelScope.launch { api.revision.collect { refreshPeople() } }
         viewModelScope.launch {
             prefs.transportMode.distinctUntilChanged().collect { mode ->
                 _transportMode.value = mode
@@ -1027,23 +1035,23 @@ class TreadmillViewModel(
 
     // --- Profile actions ---
 
-    fun fetchProfiles() {
-        viewModelScope.launch {
-            runCatching { api.getProfiles() }
-                .onSuccess { _profiles.value = it }
-                .onFailure { Log.e(TAG, "Failed to fetch profiles", it) }
+    /** One at a time, so a slow earlier read can't put the last person's name back. */
+    private suspend fun refreshPeople() = peopleRefresh.withLock {
+        val walker = api.walker.value
+        if (walker != shownWalker) {
+            forgetLastPerson() // before the next person's name shows
+            shownWalker = walker
         }
-    }
-
-    fun fetchActiveProfile() {
-        viewModelScope.launch {
-            runCatching { api.getActiveProfile() }
-                .onSuccess {
-                    _activeProfile.value = it.profile
-                    _guestMode.value = it.guestMode
-                }
-                .onFailure { Log.e(TAG, "Failed to fetch active profile", it) }
-        }
+        runCatching { api.getProfiles() }
+            .onSuccess { _profiles.value = it }
+            .onFailure { Log.e(TAG, "Failed to load profiles", it) }
+        runCatching { api.getActiveProfile() }
+            .onSuccess {
+                _activeProfile.value = it.profile
+                _guestMode.value = it.guestMode
+            }
+            .onFailure { Log.e(TAG, "Failed to load the active profile", it) }
+        Unit
     }
 
     fun stopAndReset(onDone: () -> Unit) {
@@ -1072,13 +1080,10 @@ class TreadmillViewModel(
 
     fun selectProfile(id: String, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         viewModelScope.launch {
-            // Picking yourself again mid-workout must not lose your own notes.
-            val same = runCatching { api.getActiveProfile().profile?.id == id }.getOrDefault(false)
             runCatching { api.selectProfile(SelectProfileRequest(id)) }
                 .onSuccess {
                     if (it.ok) {
-                        if (!same) forgetLastPerson()
-                        fetchActiveProfile()
+                        refreshPeople() // before the lobby opens
                         onSuccess()
                     } else {
                         onError(it.error ?: "Failed to select profile")
@@ -1093,13 +1098,10 @@ class TreadmillViewModel(
 
     fun startGuest(onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         viewModelScope.launch {
-            val same = runCatching { api.getActiveProfile().guestMode }.getOrDefault(false)
             runCatching { api.startGuest() }
                 .onSuccess {
                     if (it.ok) {
-                        if (!same) forgetLastPerson()
-                        _guestMode.value = true
-                        _activeProfile.value = null
+                        refreshPeople()
                         onSuccess()
                     } else {
                         onError(it.error ?: "Failed to start guest mode")
@@ -1123,7 +1125,6 @@ class TreadmillViewModel(
         viewModelScope.launch {
             runCatching { api.createProfile(CreateProfileRequest(name, color, initials, weightLbs)) }
                 .onSuccess {
-                    fetchProfiles()
                     onSuccess(it)
                 }
                 .onFailure {
@@ -1137,7 +1138,6 @@ class TreadmillViewModel(
         viewModelScope.launch {
             runCatching { api.updateProfile(id, UpdateProfileRequest(name = name)) }
                 .onSuccess {
-                    fetchActiveProfile()
                     onSuccess()
                 }
                 .onFailure {
@@ -1149,13 +1149,10 @@ class TreadmillViewModel(
 
     fun deleteProfile(id: String, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         viewModelScope.launch {
-            val wasActive = runCatching { api.getActiveProfile().profile?.id == id }.getOrDefault(true)
             runCatching { api.deleteProfile(id) }
                 .onSuccess {
                     if (it.ok) {
-                        if (wasActive) forgetLastPerson()
-                        fetchProfiles()
-                        fetchActiveProfile()
+                        refreshPeople()
                         onSuccess()
                     } else {
                         onError(it.error ?: "Cannot delete profile")
@@ -1177,8 +1174,6 @@ class TreadmillViewModel(
             }
                 .onSuccess {
                     if (it.ok) {
-                        fetchActiveProfile()
-                        fetchProfiles()
                         onSuccess()
                     } else {
                         onError(it.error ?: "Upload failed")
@@ -1196,8 +1191,6 @@ class TreadmillViewModel(
             runCatching { api.deleteAvatar(id) }
                 .onSuccess {
                     if (it.ok) {
-                        fetchActiveProfile()
-                        fetchProfiles()
                         onSuccess()
                     } else {
                         onError(it.error ?: "Failed to remove avatar")
@@ -1214,8 +1207,6 @@ class TreadmillViewModel(
         viewModelScope.launch {
             runCatching { api.updateProfile(id, UpdateProfileRequest(color = color)) }
                 .onSuccess {
-                    fetchActiveProfile()
-                    fetchProfiles()
                     onSuccess()
                 }
                 .onFailure {
@@ -1240,9 +1231,7 @@ class TreadmillViewModel(
                 .onSuccess {
                     // The same person, perhaps mid-workout: their notes and program stay.
                     directGeminiCoach?.clearHistory()
-                    _activeProfile.value = it
-                    _guestMode.value = false
-                    fetchProfiles()
+                    refreshPeople()
                     onSuccess(it)
                 }
                 .onFailure {

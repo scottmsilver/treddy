@@ -1,14 +1,7 @@
 package com.precor.treadmill.voice.system1
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.local.PersonPrefs
 import com.precor.treadmill.voice.PreRollAudioBuffer
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,7 +10,6 @@ import org.junit.Test
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.io.path.createTempDirectory
 import kotlin.math.abs
 
 class System1RouterTest {
@@ -277,22 +269,9 @@ class System1RouterTest {
     }
 
     @Test
-    fun preferencesUiCopyLicensesAndLifecycleGuardsStayClean() = runBlocking {
-        // 1. ServerPreferences persists hands_free_workout_commands_v2 (default false)
-        val dir = createTempDirectory("sys1_pref_test").toFile()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val ds = PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "prefs.preferences_pb") })
-            val prefs = ServerPreferences(ds)
-            assertFalse("handsFreeWorkoutCommands must default to false", prefs.handsFreeWorkoutCommands.first())
-            prefs.setHandsFreeWorkoutCommands(true)
-            assertTrue(prefs.handsFreeWorkoutCommands.first())
-            prefs.setHandsFreeWorkoutCommands(false)
-            assertFalse(prefs.handsFreeWorkoutCommands.first())
-        } finally {
-            scope.cancel()
-            dir.deleteRecursively()
-        }
+    fun preferencesUiCopyLicensesAndLifecycleGuardsStayClean() {
+        // 1. Off until someone turns it on (PersonPrefsTest covers keeping it)
+        assertFalse("handsFreeWorkoutCommands must default to false", PersonPrefs().handsFreeWorkoutCommands)
 
         // 2. SettingsSheet exposes clean human-centered toggle with ZERO internal model/codename leaks
         val settings = File("src/main/java/com/precor/treadmill/ui/components/SettingsSheet.kt").readText()

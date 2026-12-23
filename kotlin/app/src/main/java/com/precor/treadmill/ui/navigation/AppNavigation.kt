@@ -30,6 +30,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.precor.treadmill.data.local.LocalTreadmillStore
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.ui.components.*
 import com.precor.treadmill.ui.screens.debug.DebugScreen
@@ -56,6 +57,7 @@ object Routes {
 fun AppNavigation(
     navController: NavHostController = rememberNavController(),
     serverPreferences: ServerPreferences = koinInject(),
+    store: LocalTreadmillStore = koinInject(),
     onVoiceInputDisabled: () -> Unit = {},
     onWakeWordScreenAllowed: (Boolean) -> Unit = {},
 ) {
@@ -65,18 +67,12 @@ fun AppNavigation(
     val voiceViewModel: VoiceViewModel = koinViewModel()
     val wsConnected by viewModel.wsConnected.collectAsState()
     val scope = rememberCoroutineScope()
-    val voiceInputPreference by produceState<Boolean?>(initialValue = null, serverPreferences) {
-        serverPreferences.voiceInputEnabled.collect { value = it }
-    }
-    val voiceInputEnabled = voiceInputPreference == true
+    val personPrefs by store.prefs.collectAsState()
+    val voiceInputEnabled = personPrefs.voiceInputEnabled
     val persistedMicrophonePermissionRequested by
         serverPreferences.microphonePermissionRequested.collectAsState(initial = false)
 
-    LaunchedEffect(voiceInputPreference) {
-        voiceInputPreference?.let { enabled ->
-            voiceViewModel.setVoiceInputEnabled(enabled)
-        }
-    }
+    LaunchedEffect(voiceInputEnabled) { voiceViewModel.setVoiceInputEnabled(voiceInputEnabled) }
 
     // Runtime mic permission handling
     var pendingVoicePrompt by remember { mutableStateOf<String?>(null) }
@@ -217,22 +213,14 @@ fun AppNavigation(
         )
     }
 
-    // Wait for DataStore to load before deciding start destination
-    if (voiceInputPreference == null) return
-
     // Prewarm the active running-screen background photo + integral sampler off the UI thread
     // while on Lobby/Profiles so the first Home -> Run swap incurs zero JPEG decode jank.
-    val bgKey by serverPreferences.backgroundImage.collectAsState(initial = "ridge")
-    LaunchedEffect(bgKey) {
-        val bgRes = com.precor.treadmill.ui.theme.Backgrounds.resFor(bgKey)
+    LaunchedEffect(personPrefs.backgroundImage) {
+        val bgRes = com.precor.treadmill.ui.theme.Backgrounds.resFor(personPrefs.backgroundImage)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             com.precor.treadmill.ui.screens.running.RunBackgroundCache.prewarm(context.resources, bgRes)
         }
     }
-
-    // Read the last profile so the picker can mark it ("Last here") and send it straight to
-    // Home when tapped. It never skips the picker: see startDestination.
-    LaunchedEffect(Unit) { viewModel.fetchActiveProfile() }
 
     val startDestination = remember { startDestination() }
 
@@ -566,7 +554,7 @@ fun AppNavigation(
             onVoiceInputEnabledChange = { enabled ->
                 if (!enabled) onVoiceInputDisabled()
                 voiceViewModel.setVoiceInputEnabled(enabled)
-                scope.launch { serverPreferences.setVoiceInputEnabled(enabled) }
+                store.updatePrefs { it.copy(voiceInputEnabled = enabled) }
                 if (enabled && !microphonePermissionGranted) {
                     requestMicrophonePermission(false, null)
                 }

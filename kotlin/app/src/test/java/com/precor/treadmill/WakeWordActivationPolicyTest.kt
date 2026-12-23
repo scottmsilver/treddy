@@ -1,19 +1,12 @@
 package com.precor.treadmill
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import com.precor.treadmill.data.preferences.ServerPreferences
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import kotlin.io.path.createTempDirectory
 
 class WakeWordActivationPolicyTest {
 
@@ -330,29 +323,11 @@ class WakeWordActivationPolicyTest {
     }
 
     @Test
-    fun serverPreferencesPersistsWakeWordSensitivityAndNormalizesUnknownKeys() = runBlocking<Unit> {
-        val dir = createTempDirectory("wake_pref_test").toFile()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val dataStore = PreferenceDataStoreFactory.create(
-                scope = scope,
-                produceFile = { File(dir, "server_prefs.preferences_pb") },
-            )
-            val prefs = ServerPreferences(dataStore)
-
-            assertEquals(WakeWordSensitivity.DEFAULT.key, prefs.wakeWordSensitivity.first())
-            prefs.setWakeWordSensitivity("low")
-            assertEquals("low", prefs.wakeWordSensitivity.first())
-            prefs.setWakeWordSensitivity("off")
-            assertEquals("off", prefs.wakeWordSensitivity.first())
-            prefs.setWakeWordSensitivity("HIGH")
-            assertEquals("high", prefs.wakeWordSensitivity.first())
-            prefs.setWakeWordSensitivity("bogus-value")
-            assertEquals(WakeWordSensitivity.DEFAULT.key, prefs.wakeWordSensitivity.first())
-        } finally {
-            scope.cancel()
-            dir.deleteRecursively()
-        }
+    fun sensitivityKeysAreReadLeniently() {
+        assertEquals(WakeWordSensitivity.LOW, WakeWordSensitivity.fromKey("low"))
+        assertEquals(WakeWordSensitivity.OFF, WakeWordSensitivity.fromKey("off"))
+        assertEquals(WakeWordSensitivity.HIGH, WakeWordSensitivity.fromKey("HIGH"))
+        assertEquals(WakeWordSensitivity.DEFAULT, WakeWordSensitivity.fromKey("bogus-value"))
     }
 
     @Test
@@ -437,7 +412,6 @@ class WakeWordActivationPolicyTest {
     fun mainActivityAndSettingsWireScoreStreamFlushCooldownAndCleanUiCopy() {
         val activity = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
         val settings = File("src/main/java/com/precor/treadmill/ui/components/SettingsSheet.kt").readText()
-        val prefs = File("src/main/java/com/precor/treadmill/data/preferences/ServerPreferences.kt").readText()
 
         assertTrue(
             "MainActivity must collect per-frame detector.scores (not single-frame detections)",
@@ -445,7 +419,7 @@ class WakeWordActivationPolicyTest {
         )
         assertTrue(
             "MainActivity must observe persisted wakeWordSensitivity with distinctUntilChanged",
-            activity.contains("serverPreferences.wakeWordSensitivity.distinctUntilChanged().collect"),
+            activity.contains("store.prefs.map { it.wakeWordSensitivity }.distinctUntilChanged().collect"),
         )
         assertTrue(
             "MainActivity must notify policy when a voice session ends (TTS echo cooldown)",
@@ -464,11 +438,6 @@ class WakeWordActivationPolicyTest {
             "MainActivity voiceState non-IDLE branch must invalidate pending wake handoffs",
             stateElseBranch.contains("wakeWordHandoffJob?.cancel()") &&
                 stateElseBranch.contains("wakeWordActivationPolicy.invalidatePendingHandoffs()"),
-        )
-
-        assertTrue(
-            "ServerPreferences must persist wake_word_sensitivity",
-            prefs.contains("stringPreferencesKey(\"wake_word_sensitivity\")"),
         )
 
         assertTrue(

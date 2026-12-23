@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.precor.treadmill.data.local.PersonPrefs
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.FlightRecorder
@@ -34,6 +35,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -84,6 +86,7 @@ class VoiceViewModel(
     private val workoutSessionNotes: WorkoutSessionNotes = WorkoutSessionNotes(),
     private val pauseCommandGate: PauseCommandGate? = null,
     private val flightRecorder: FlightRecorder? = null,
+    private val personPrefs: StateFlow<PersonPrefs> = MutableStateFlow(PersonPrefs()),
 ) : ViewModel() {
 
     private val vmScope: CoroutineScope
@@ -893,7 +896,7 @@ class VoiceViewModel(
                     ?: readPrefOrDefault("") { prefs?.geminiApiKey?.first().orEmpty() }
                 val localLiveModel = localLiveModelOverrideForTest ?: readPrefOrDefault("") { prefs?.geminiLiveModel?.first().orEmpty() }
                 val localChatModel = readPrefOrDefault("") { prefs?.geminiChatModel?.first().orEmpty() }
-                val smartass = readPrefOrDefault(false) { prefs?.smartassMode?.first() ?: false }
+                val smartass = personPrefs.value.smartassMode
 
                 val resolved = resolveGeminiVoiceConfig(
                     localApiKey = localApiKey,
@@ -1416,7 +1419,9 @@ class VoiceViewModel(
                 ?: runCatching { prefs?.geminiApiKey?.first().orEmpty() }.getOrDefault("")
             val localLiveModel = localLiveModelOverrideForTest ?: runCatching { prefs?.geminiLiveModel?.first().orEmpty() }.getOrDefault("")
             val localChatModel = runCatching { prefs?.geminiChatModel?.first().orEmpty() }.getOrDefault("")
-            val smartass = runCatching { prefs?.smartassMode?.first() ?: false }.getOrDefault(false)
+            // runCatching above swallows a cancellation; a cancelled connection must not touch the mic.
+            ensureActive()
+            val smartass = personPrefs.value.smartassMode
 
             val resolved = resolveGeminiVoiceConfig(
                 localApiKey = localApiKey,

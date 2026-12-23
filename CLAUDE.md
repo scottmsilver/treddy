@@ -39,8 +39,9 @@ Console ──> Treddy board (ESP32-S3) ──> Motor
   so they work even if the app dies. The board is not a certified safety
   controller; the treadmill's safety key stays authoritative.
 - **App.** Reaches the board over BLE directly, through the bridge, or Auto. Each
-  person's runs, history and workouts live on the tablet in their own directory
-  (`LocalTreadmillStore`). A finished run goes to whoever started it, and the board is told to
+  person's runs, history, workouts and display/voice settings (`PersonPrefs`) live on the tablet
+  in their own directory (`LocalTreadmillStore`); `ServerPreferences` holds only the tablet's own
+  settings. Screens reload when the store's `revision` moves. A finished run goes to whoever started it, and the board is told to
   forget it only once it is on disk. It calls Gemini directly for chat and voice. It has no server.
 - **Bridge.** `firmware/tools/ble_wifi_bridge.py` on a Pi near the treadmill
   forwards BLE frames. It never makes up a heartbeat.

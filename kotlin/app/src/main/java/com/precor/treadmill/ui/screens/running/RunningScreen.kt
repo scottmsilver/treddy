@@ -42,10 +42,12 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.res.ResourcesCompat
 import com.precor.treadmill.R
-import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.local.LocalTreadmillStore
 import com.precor.treadmill.ui.theme.Backgrounds
 import org.koin.compose.koinInject
-import com.precor.treadmill.ui.components.ProgramBrowser
+import com.precor.treadmill.ui.components.HistoryRow
+import com.precor.treadmill.ui.components.libraryOwner
+import com.precor.treadmill.ui.components.rememberProgramLibrary
 import com.precor.treadmill.ui.theme.GlassParams
 import com.precor.treadmill.ui.theme.LocalGlassParams
 import com.precor.treadmill.ui.theme.LocalOverlayBackground
@@ -351,9 +353,9 @@ fun RunningScreen(
         (glyphAbove + glyphBelow + 2 * edgePadPx).toDp()
     }
 
-    val bgPrefs: ServerPreferences = koinInject()
-    val bgKey by bgPrefs.backgroundImage.collectAsState(initial = "ridge")
-    val bgRes = Backgrounds.resFor(bgKey)
+    val store: LocalTreadmillStore = koinInject()
+    val prefs by store.prefs.collectAsState()
+    val bgRes = Backgrounds.resFor(prefs.backgroundImage)
     val readability = rememberRunReadability(bgRes)
     val theme = readability.theme
     // The free-floating hero timer carries no panel, so paint the engine's computed
@@ -561,14 +563,15 @@ fun RunningScreen(
                 when (state) {
                     "hud" -> ProgramHUD(viewModel = viewModel, modifier = Modifier.fillMaxSize())
                     "complete" -> {
+                        val activeProfile by viewModel.activeProfile.collectAsState()
                         Column(modifier = Modifier.fillMaxSize()) {
                             ProgramComplete(
                                 viewModel = viewModel,
                                 onVoice = { haptic(context, 20); onVoiceToggle(null) },
                                 modifier = Modifier.weight(1f),
                             )
-                            ProgramBrowser(
-                                variant = "compact",
+                            HistoryRow(
+                                rememberProgramLibrary(onAfterLoad = {}, owner = libraryOwner(activeProfile)),
                             )
                         }
                     }
@@ -619,9 +622,9 @@ private fun RunningScreenLandscape(
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        val bgPrefs: ServerPreferences = koinInject()
-        val bgKey by bgPrefs.backgroundImage.collectAsState(initial = "ridge")
-        val bgRes = Backgrounds.resFor(bgKey)
+        val store: LocalTreadmillStore = koinInject()
+        val prefs by store.prefs.collectAsState()
+        val bgRes = Backgrounds.resFor(prefs.backgroundImage)
         val readability = rememberRunReadability(bgRes)
         val theme = readability.theme
         val timerScrimColor = theme.composeTintColor().copy(alpha = readability.freeScrimAlpha.toFloat())

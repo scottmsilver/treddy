@@ -1,7 +1,11 @@
 package com.precor.treadmill.data.remote
 
 import com.precor.treadmill.data.remote.models.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import okhttp3.MultipartBody
+
+private val UNCHANGING: StateFlow<Int> = MutableStateFlow(0)
 
 /**
  * Everything the app asks of the treadmill. [com.precor.treadmill.ble.BleTreadmillApi] is the one
@@ -9,6 +13,12 @@ import okhttp3.MultipartBody
  * and workouts live on the tablet.
  */
 interface TreadmillApi {
+
+    /** Moves whenever profiles, history or workouts change, or someone else becomes active. */
+    val revision: StateFlow<Int> get() = UNCHANGING
+
+    /** Moves when someone else steps up, before [revision] does. */
+    val walker: StateFlow<Int> get() = UNCHANGING
 
     // --- Status & Control ---
 

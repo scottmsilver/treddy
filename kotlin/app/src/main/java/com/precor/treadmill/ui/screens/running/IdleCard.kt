@@ -1,9 +1,7 @@
 package com.precor.treadmill.ui.screens.running
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -13,7 +11,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.precor.treadmill.ui.components.ProgramBrowser
+import com.precor.treadmill.ui.components.ProgramLibraryList
+import com.precor.treadmill.ui.components.libraryOwner
+import com.precor.treadmill.ui.components.rememberProgramLibrary
 import com.precor.treadmill.ui.theme.LegibleGlassPanel
 import com.precor.treadmill.ui.theme.LegibleText
 import com.precor.treadmill.ui.theme.LocalPrecorColors
@@ -43,6 +43,7 @@ fun IdleCard(
 ) {
     val colors = LocalPrecorColors.current
     val context = LocalContext.current
+    val activeProfile by viewModel.activeProfile.collectAsState()
     val motivation = remember { motivations.random() }
 
     LegibleGlassPanel(
@@ -86,21 +87,16 @@ fun IdleCard(
                 )
             }
 
-            // History — scrollable
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 8.dp),
-            ) {
-                ProgramBrowser(
-                    variant = "lobby",
+            ProgramLibraryList(
+                rememberProgramLibrary(
                     onAfterLoad = {
                         viewModel.startProgram()
                         haptic(context, longArrayOf(25, 30, 25))
                     },
-                )
-            }
+                    owner = libraryOwner(activeProfile),
+                ),
+                Modifier.weight(1f),
+            )
         }
     }
 }

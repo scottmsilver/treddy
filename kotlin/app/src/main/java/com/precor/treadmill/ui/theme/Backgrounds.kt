@@ -4,7 +4,7 @@ import com.precor.treadmill.R
 
 /**
  * Running-screen background photos, selectable in Settings and persisted via
- * ServerPreferences.backgroundImage. The adaptive readability system re-tunes
+ * PersonPrefs.backgroundImage. The adaptive readability system re-tunes
  * every panel to whichever photo is active — backgrounds are interchangeable.
  */
 object Backgrounds {

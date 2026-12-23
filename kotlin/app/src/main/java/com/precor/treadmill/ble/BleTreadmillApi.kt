@@ -27,6 +27,9 @@ class BleTreadmillApi(
         const val SESSION_END_POLL_MS = 50L
     }
 
+    override val revision = store.revision
+    override val walker = store.walker
+
     // --- Bucket C: Status & Control ---
 
     override suspend fun getStatus(): StatusMessage = engine.currentStatus()

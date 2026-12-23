@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Household · Treddy{% endblock %}
+{% block nav %}{% include "nav.html" %}{% endblock %}
+{% block main %}
+{% if let Some(household) = household %}
+<section class="panel">
+<h1>{{ household.name }}</h1>
+<h2>Treadmills</h2>
+{% if treadmills.is_empty() %}<p>None. To add one, open Settings on its tablet, tap <b>Add to a household</b> and scan the code.</p>{% endif %}
+<ul class="rows">
+{% for t in treadmills %}
+<li><span><b>{{ t.name }}</b><br>{{ self::heard_from(t.last_seen_at) }}</span>
+{% if household.manager %}<a class="button plain" href="{{ self::TREADMILLS }}?treadmill={{ t.id }}" aria-label="Take out {{ t.name }}">Take out</a>{% endif %}</li>
+{% endfor %}
+</ul>
+</section>
+<section class="panel">
+<h2>People</h2>
+<ul class="rows">
+{% for p in people %}
+<li><span><b>{{ p.person.name }}</b>{% if p.me %} (you){% endif %}<br>
+{% if p.me %}{% else if p.person.phone %}Has a phone. Only they see their runs.{% else if household.manager %}<a class="more" href="/?person={{ p.person.id }}">See their runs</a>{% else %}No phone{% endif %}</span>
+{% if p.can_remove %}<a class="button plain" href="{{ self::PEOPLE }}?person={{ p.person.id }}" aria-label="{% if p.me %}Leave {{ household.name }}{% else %}Take out {{ p.person.name }}{% endif %}">{% if p.me %}Leave{% else %}Take out{% endif %}</a>{% endif %}</li>
+{% endfor %}
+</ul>
+<p class="quiet">New people are added on the tablet.</p>
+</section>
+{% else %}
+<section class="panel">
+<h1>Household</h1>
+<p>You're not in a household yet.</p>
+<p>On the treadmill's tablet, open Settings, tap <b>Add to a household</b> and scan the code with your phone. After that, everyone's runs show up here by themselves.</p>
+</section>
+{% endif %}
+{% endblock %}

@@ -79,5 +79,5 @@ CREATE TABLE runs (
   received_at INTEGER NOT NULL,
   PRIMARY KEY (profile_id, id)
 ) STRICT;
-CREATE INDEX runs_newest ON runs (profile_id, ended_at DESC, id);
+CREATE INDEX runs_newest ON runs (profile_id, ended_at, id);
 CREATE INDEX runs_by_treadmill ON runs (treadmill_id, profile_id);

@@ -1111,6 +1111,7 @@ fn an_unapproved_key_opens_nothing() {
     let key = pairing.text("key");
     for (what, body) in [
         ("PUT /v1/people", json!({"people": []})),
+        ("POST /v1/runs", json!({"local_id": "joy", "runs": []})),
         ("DELETE /v1/treadmill", json!(null)),
         (
             "POST /v1/pairings",
@@ -1630,4 +1631,497 @@ fn a_code_from_a_treadmill_since_removed_is_worth_nothing() {
     let after = send_people(&s, &key, &["Joy"]);
     assert_eq!((after.status, after.text("error")), (401, "removed"));
     assert_eq!(s.count("profiles"), 3);
+}
+
+// --- Runs ---
+
+const CONTRACT: &str = include_str!("../../docs/sync/device-api.json");
+
+fn run_id(n: u32) -> String {
+    format!("0c7e3f7a-52a4-5b0e-8f5d-{n:012}")
+}
+
+fn run(n: u32, ended_at: &str, seconds: f64, miles: f64) -> Value {
+    json!({
+        "id": run_id(n), "started_at": null, "ended_at": ended_at, "utc_offset_min": -480,
+        "elapsed": seconds, "distance": miles, "vert_feet": 10.0, "calories": 50.0,
+        "end_reason": "user_stop", "program_name": "Easy walk", "program_completed": false,
+        "is_manual": false,
+    })
+}
+
+/// `days` ago, as the tablet writes it.
+fn ago(days: i64) -> String {
+    let format = &time::format_description::well_known::Rfc3339;
+    let then = time::OffsetDateTime::now_utc() - time::Duration::days(days);
+    then.replace_nanosecond(0).unwrap().format(format).unwrap()
+}
+
+fn send_runs(s: &Server, key: &str, local_id: &str, runs: Value) -> Answer {
+    api(
+        s,
+        key,
+        "POST /v1/runs",
+        json!({"local_id": local_id, "runs": runs}),
+    )
+}
+
+fn profile(s: &Server, name: &str) -> String {
+    s.db()
+        .query_row("SELECT id FROM profiles WHERE name = ?1", [name], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+#[test]
+fn sending_the_same_runs_twice_changes_nothing() {
+    let s = Server::start();
+    let key = treadmill(&s, &mut s.owner(), &["Joy"]);
+    let runs = json!([run(1, &ago(1), 600.0, 1.0), run(2, &ago(0), 600.0, 1.0)]);
+    let all = |s: &Server| -> Vec<(String, String, i64)> {
+        let db = s.db();
+        let mut q = db
+            .prepare("SELECT id, body_json, received_at FROM runs ORDER BY id")
+            .unwrap();
+        let rows = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let first = send_runs(&s, &key, "joy", runs.clone());
+    assert_eq!(
+        (first.status, &first.json),
+        (
+            200,
+            &json!({"saved": [run_id(1), run_id(2)], "refused": []})
+        )
+    );
+    s.db()
+        .execute("UPDATE runs SET received_at = 5", [])
+        .unwrap();
+    let before = all(&s);
+    assert_eq!(send_runs(&s, &key, "joy", runs).json, first.json);
+    assert_eq!(all(&s), before);
+    assert_eq!(send_people(&s, &key, &["Joy"]).json["people"][0]["runs"], 2);
+}
+
+/// Else a tablet that was removed and added again would be told its runs are missing, for ever.
+#[test]
+fn a_treadmill_added_again_gets_credit_for_the_runs_it_sent_before() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let key = treadmill(&s, &mut b, &["Joy"]);
+    let runs = json!([run(1, &ago(1), 600.0, 1.0)]);
+    send_runs(&s, &key, "joy", runs.clone());
+    api(&s, &key, "DELETE /v1/treadmill", json!(null));
+    let pairing = start(&s, "Kitchen treadmill", &["Joy"]);
+    let joy = profile(&s, "Joy");
+    approve(&mut b, &link(&pairing), &[("person0", &joy)]);
+    let key = pairing.text("key");
+    send_runs(&s, key, "joy", runs);
+    assert_eq!(s.count("runs"), 1);
+    assert_eq!(send_people(&s, key, &["Joy"]).json["people"][0]["runs"], 1);
+}
+
+#[test]
+fn one_bad_run_does_not_block_the_rest() {
+    let s = Server::start();
+    let key = treadmill(&s, &mut s.owner(), &["Joy"]);
+    let with = |n: u32, field: &str, value: Value| {
+        let mut run = run(n, &ago(1), 600.0, 1.0);
+        run[field] = value;
+        run
+    };
+    let mut runs = vec![run(1, &ago(1), 600.0, 1.0)];
+    let bad = [
+        ("elapsed", json!(-1.0)),
+        ("elapsed", json!(86_401.0)),
+        ("distance", json!(200.5)),
+        ("distance", json!(-0.1)),
+        ("vert_feet", json!(-1)),
+        ("calories", json!(1e12)),
+        ("ended_at", json!("yesterday")),
+        ("utc_offset_min", json!(5000)),
+        ("elapsed", json!("long")),
+        ("program_name", json!("x".repeat(9000))),
+    ];
+    for (n, (field, value)) in (2..).zip(&bad) {
+        runs.push(with(n, field, value.clone()));
+    }
+    runs.push(with(50, "id", json!("7")));
+    runs.push(run(51, &ago(1), 600.0, 1.0));
+    // A number too big for any computer is one bad run, not a bad upload.
+    let body = json!({"local_id": "joy", "runs": runs}).to_string();
+    let body = body.replace("200.5", "1e999");
+    let a = call(&s, "192.0.2.1", Some(&key), "POST /v1/runs", &body);
+    assert_eq!(a.status, 200);
+    assert_eq!(a.json["saved"], json!([run_id(1), run_id(51)]));
+    let refused = a.json["refused"].as_array().unwrap();
+    let reasons: Vec<_> = refused
+        .iter()
+        .map(|r| r["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "elapsed",
+            "elapsed",
+            "unreadable",
+            "distance",
+            "vert_feet",
+            "calories",
+            "ended_at",
+            "utc_offset_min",
+            "unreadable",
+            "too_big",
+            "id"
+        ]
+    );
+    assert_eq!(refused[2]["id"], run_id(4));
+    assert_eq!(s.count("runs"), 2);
+
+    let many: Vec<_> = (0..101).map(|n| run(n, &ago(1), 1.0, 0.0)).collect();
+    assert_eq!(send_runs(&s, &key, "joy", json!(many)).status, 422);
+}
+
+#[test]
+fn a_removed_person_gets_403() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let key = treadmill(&s, &mut b, &["Joy", "Kid"]);
+    let runs = json!([run(1, &ago(1), 600.0, 1.0)]);
+    send_runs(&s, &key, "joy", runs.clone());
+    let joy = profile(&s, "Joy");
+    let path = format!("/household/people/remove?person={joy}");
+    let page = b.get(&path);
+    assert!(
+        page.body.contains("Joy") && page.body.contains("1 run") && page.body.contains("undone")
+    );
+    assert_eq!(
+        s.count("runs"),
+        1,
+        "nothing goes before the button is pressed"
+    );
+    let form = [("csrf", &*page.csrf()), ("person", &joy)];
+    assert_eq!(
+        b.post("/household/people/remove", &form).location,
+        "/household"
+    );
+    let a = send_runs(&s, &key, "joy", runs.clone());
+    assert_eq!((a.status, a.text("error")), (403, "person_removed"));
+    let a = send_runs(&s, &key, "nobody", runs);
+    assert_eq!((a.status, a.text("error")), (404, "unknown"));
+    assert_eq!(
+        states(&send_people(&s, &key, &["Joy", "Kid"])),
+        ["removed", "member"]
+    );
+    assert_eq!(s.count("runs"), 0);
+}
+
+#[test]
+fn a_removed_treadmill_gets_401_removed() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let key = treadmill(&s, &mut b, &["Joy"]);
+    send_runs(&s, &key, "joy", json!([run(1, &ago(1), 600.0, 1.0)]));
+    let id: String = s
+        .db()
+        .query_row("SELECT id FROM treadmills", [], |r| r.get(0))
+        .unwrap();
+    let page = b.get(&format!("/household/treadmills/remove?treadmill={id}"));
+    assert!(page.body.contains("Kitchen treadmill") && page.body.contains("stay"));
+    let form = [("csrf", &*page.csrf()), ("treadmill", &id)];
+    assert_eq!(
+        b.post("/household/treadmills/remove", &form).location,
+        "/household"
+    );
+    for what in ["PUT /v1/people", "POST /v1/runs", "DELETE /v1/treadmill"] {
+        let a = api(&s, &key, what, json!({}));
+        assert_eq!((a.status, a.text("error")), (401, "removed"), "{what}");
+    }
+    assert!(!b.get("/household").body.contains("Kitchen treadmill"));
+    let run = format!("/runs/{}?person={}", run_id(1), profile(&s, "Joy"));
+    assert!(b.get(&run).body.contains("Kitchen treadmill"));
+}
+
+#[test]
+fn unknown_fields_are_ignored() {
+    let s = Server::start();
+    let key = treadmill(&s, &mut s.owner(), &["Joy"]);
+    let mut extra = run(1, &ago(1), 600.0, 1.0);
+    extra["shoes"] = json!({"left": 1});
+    let nulls = json!({"id": run_id(2), "ended_at": null, "elapsed": null, "program_name": null});
+    let body = json!({"local_id": "joy", "runs": [extra, nulls], "later": [1]});
+    let a = api(&s, &key, "POST /v1/runs", body);
+    assert_eq!(
+        a.json,
+        json!({"saved": [run_id(1), run_id(2)], "refused": []})
+    );
+    let recent: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM runs WHERE ended_at > unixepoch() - 60",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(recent, 1, "a missing end is the moment it arrived");
+}
+
+#[test]
+fn an_evening_run_lands_on_the_walkers_day() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let key = treadmill(&s, &mut b, &["Joy"]);
+    // 23:30 on Tuesday the 22nd at -480 minutes.
+    send_runs(
+        &s,
+        &key,
+        "joy",
+        json!([run(1, "2026-12-23T07:30:00.614Z", 600.0, 1.0)]),
+    );
+    let day: String = s
+        .db()
+        .query_row("SELECT local_day FROM runs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(day, "2026-12-22");
+    let person = profile(&s, "Joy");
+    assert!(
+        b.get(&format!("/runs?person={person}"))
+            .body
+            .contains("Tue, Dec 22")
+    );
+    let page = b.get(&format!("/runs/{}?person={person}", run_id(1))).body;
+    assert!(page.contains("11:30 pm"), "{page}");
+}
+
+#[test]
+fn short_runs_are_folded_but_counted() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let pairing = start(&s, "T", &["Scott"]);
+    approve(
+        &mut b,
+        &link(&pairing),
+        &[("household", "Home"), ("person0", "me")],
+    );
+    let key = pairing.text("key");
+    assert!(b.get("/").body.contains("No runs yet"));
+    let mut runs: Vec<_> = (0..30).map(|n| run(n, &ago(1), 1200.0, 1.0)).collect();
+    runs.extend((30..42).map(|n| run(n, &ago(2), 59.0, 0.25)));
+    assert_eq!(send_runs(&s, key, "scott", json!(runs)).status, 200);
+
+    let shown = |page: &str| page.matches("href=\"/runs/").count();
+    let home = b.get("/").body;
+    assert_eq!(shown(&home), 10);
+    assert!(home.contains("Show 12 short runs"));
+    assert!(
+        home.contains("33.00 mi") && home.contains("<b>42</b>"),
+        "{home}"
+    );
+
+    // Page by page, every run once.
+    for (query, want) in [("", 30), ("?short=1", 42)] {
+        let mut path = format!("/runs{query}");
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..5 {
+            let page = b.get(&path).body;
+            for piece in page.split("href=\"/runs/").skip(1) {
+                assert!(seen.insert(piece[..36].to_owned()), "twice");
+            }
+            let Some((before, _)) = page.split_once("\">Older runs") else {
+                break;
+            };
+            path = before.rsplit('"').next().unwrap().replace("&#38;", "&");
+        }
+        assert_eq!(seen.len(), want, "{query}");
+    }
+    assert!(b.get("/runs?short=1").body.contains("Hide short runs"));
+    assert_eq!(b.get("/runs?before=nonsense").status, 200);
+}
+
+#[test]
+fn another_households_account_sees_nothing() {
+    let s = Server::start();
+    let mut scott = s.owner();
+    let key = treadmill(&s, &mut scott, &["Kid"]);
+    send_runs(&s, &key, "kid", json!([run(1, &ago(1), 600.0, 1.0)]));
+    let kid = profile(&s, "Kid");
+    let treadmill_id: String = s
+        .db()
+        .query_row("SELECT id FROM treadmills", [], |r| r.get(0))
+        .unwrap();
+    let pages = [
+        format!("/?person={kid}"),
+        format!("/runs?person={kid}"),
+        format!("/runs/{}?person={kid}", run_id(1)),
+        format!("/household/people/remove?person={kid}"),
+        format!("/household/treadmills/remove?treadmill={treadmill_id}"),
+    ];
+    for path in &pages {
+        assert_eq!(scott.get(path).status, 200, "{path}");
+        assert_ne!(s.browser().get(path).status, 404, "{path}");
+        assert!(!s.browser().get(path).body.contains("Kid"), "{path}");
+    }
+    let mut joy = s.member();
+    // First with no household, then running their own, then as an ordinary member of this one.
+    for step in 0..3 {
+        if step == 1 {
+            treadmill(&s, &mut joy, &["Hers"]);
+        }
+        if step == 2 {
+            s.db().execute("DELETE FROM households WHERE id NOT IN (SELECT managed_by FROM profiles WHERE name = 'Kid')", []).unwrap();
+            add_member(&s, "joy@example.com");
+        }
+        for path in &pages {
+            assert_eq!(joy.get(path).status, 404, "{step} {path}");
+        }
+        assert_eq!(joy.get(&format!("/runs/{}", run_id(1))).status, 404);
+        assert_eq!(joy.get("/household").body.contains("Kid"), step == 2);
+        assert!(!joy.get("/").body.contains("Kid"));
+        let csrf = joy.get("/account").csrf();
+        let form = [
+            ("csrf", &*csrf),
+            ("person", &kid),
+            ("treadmill", &treadmill_id),
+        ];
+        for path in ["/household/people/remove", "/household/treadmills/remove"] {
+            assert_eq!(joy.post(path, &form).status, 404, "{step} {path}");
+        }
+    }
+    assert_eq!(states(&send_people(&s, &key, &["Kid"])), ["member"]);
+}
+
+#[test]
+fn another_households_key_reaches_nobody_here() {
+    let s = Server::start();
+    let key = treadmill(&s, &mut s.owner(), &["Kid"]);
+    let theirs = treadmill(&s, &mut s.member(), &["Hers"]);
+    send_runs(&s, &key, "kid", json!([run(1, &ago(1), 600.0, 1.0)]));
+    let a = send_runs(&s, &theirs, "kid", json!([run(2, &ago(1), 600.0, 1.0)]));
+    assert_eq!((a.status, a.text("error")), (404, "unknown"));
+    // The same name and id there is another person.
+    let sent = send_people(&s, &theirs, &["Kid"]);
+    assert_eq!(
+        (states(&sent), &sent.json["people"][0]["runs"]),
+        (vec!["member"], &json!(0))
+    );
+    api(&s, &theirs, "DELETE /v1/treadmill", json!(null));
+    assert_eq!(send_people(&s, &key, &["Kid"]).json["people"][0]["runs"], 1);
+}
+
+#[test]
+fn someone_can_leave_a_household_but_the_one_who_runs_it_cannot() {
+    let s = Server::start();
+    let mut scott = s.owner();
+    let key = treadmill(&s, &mut scott, &["Joy"]);
+    let mut joy = s.member();
+    approve(&mut joy, &link(&ask_to_link(&s, &key, "joy")), &[]);
+    send_runs(&s, &key, "joy", json!([run(1, &ago(1), 600.0, 1.0)]));
+    let id = |email: &str| -> String {
+        let sql =
+            "SELECT p.id FROM profiles p JOIN accounts a ON a.id = p.account_id WHERE email = ?1";
+        s.db().query_row(sql, [email], |r| r.get(0)).unwrap()
+    };
+    let (me, her) = (id(OWNER), id("joy@example.com"));
+    // Her runs are hers alone, though he runs the household.
+    for path in ["/", "/runs", &format!("/runs/{}", run_id(1))] {
+        assert_eq!(
+            scott.get(&format!("{path}?person={her}")).status,
+            404,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        scott
+            .get(&format!("/household/people/remove?person={me}"))
+            .status,
+        404
+    );
+    let csrf = scott.get("/account").csrf();
+    let form = [("csrf", &*csrf), ("person", &me)];
+    assert_eq!(scott.post("/household/people/remove", &form).status, 404);
+    let page = joy.get(&format!("/household/people/remove?person={her}"));
+    assert!(page.body.contains("keep your runs"));
+    let form = [("csrf", &*page.csrf()), ("person", &her)];
+    assert_eq!(joy.post("/household/people/remove", &form).status, 303);
+    assert!(joy.get("/household").body.contains("not in a household"));
+    assert_eq!(states(&send_people(&s, &key, &["Joy"])), ["removed"]);
+    assert_eq!(joy.get(&format!("/runs/{}", run_id(1))).status, 200);
+}
+
+#[test]
+fn names_from_a_tablet_are_escaped() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let evil = "<script>x</script>";
+    let pairing = start(&s, evil, &[evil]);
+    let path = link(&pairing);
+    let mut pages = vec![b.get(&path).body];
+    approve(&mut b, &path, &[("household", evil), ("person0", "new")]);
+    let mut odd = run(1, &ago(1), 600.0, 1.0);
+    odd["program_name"] = json!(evil);
+    odd["end_reason"] = json!(evil);
+    send_runs(&s, pairing.text("key"), &evil.to_lowercase(), json!([odd]));
+    let person = profile(&s, evil);
+    let ask = ask_to_link(&s, pairing.text("key"), evil);
+    for path in [
+        path,
+        link(&ask),
+        "/household".into(),
+        format!("/?person={person}"),
+        format!("/runs?person={person}"),
+        format!("/runs/{}?person={person}", run_id(1)),
+        format!("/household/people/remove?person={person}"),
+    ] {
+        pages.push(b.get(&path).body);
+    }
+    for page in pages {
+        assert!(!page.contains("<script"), "{page}");
+        assert!(page.contains("&#60;script&#62;"), "{page}");
+    }
+}
+
+/// The shape of a value: field names, and one example of what lists hold.
+fn shape(v: &Value) -> Value {
+    match v {
+        Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), shape(v))).collect(),
+        Value::Array(a) => a.first().map_or(json!([]), |v| json!([shape(v)])),
+        Value::String(_) => json!("text"),
+        Value::Number(_) => json!("number"),
+        other => json!(other.is_boolean()),
+    }
+}
+
+#[test]
+fn every_contract_example_is_accepted() {
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    let s = Server::start();
+    let mut b = s.owner();
+    let ask = |name: &str, key: Option<&str>, path_id: &str| {
+        let example = &contract[name];
+        let what = example["call"].as_str().unwrap().replace("{id}", path_id);
+        let a = call(&s, "192.0.2.1", key, &what, &example["send"].to_string());
+        assert_eq!(json!(a.status), example["status"], "{name}: {}", a.json);
+        // An empty list has no example inside it to compare.
+        if name != "runs" {
+            assert_eq!(shape(&a.json), shape(&example["get"]), "{name}");
+        }
+        a
+    };
+    let pairing = ask("start_treadmill", None, "");
+    let key = Some(pairing.text("key"));
+    assert_eq!(
+        ask("poll", key, pairing.text("id")).json,
+        contract["poll"]["get"]
+    );
+    let form = [("household", "Home"), ("person0", "me"), ("person1", "new")];
+    approve(&mut b, &link(&pairing), &form);
+    ask("people", key, "");
+    let runs = ask("runs", key, "");
+    assert_eq!(runs.json["saved"].as_array().unwrap().len(), 2);
+    assert_eq!(runs.json["refused"], json!([]));
+    ask("start_phone", key, "");
+    ask("leave", key, "");
 }

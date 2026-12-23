@@ -2,7 +2,44 @@
 {% block nav %}{% include "nav.html" %}{% endblock %}
 {% block main %}
 <section class="panel">
-<h1>Hi {{ name }}</h1>
+<h1>{% if me %}Hi {{ name }}{% else %}{{ name }}{% endif %}</h1>
+{% if !people.is_empty() %}
+<ul class="people" aria-label="Whose runs to show">
+{% for p in people %}
+<li><a href="{{ p.href }}"{% if p.current %} aria-current="page"{% endif %}>{{ p.name }}</a></li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if any %}
+<h2>Last 12 weeks</h2>
+<dl class="totals">
+<div><dt>Distance</dt><dd><b>{{ self::miles(total.miles) }}</b></dd></div>
+<div><dt>Time</dt><dd><b>{{ self::duration(total.seconds) }}</b></dd></div>
+<div><dt>Runs</dt><dd><b>{{ total.runs }}</b></dd></div>
+</dl>
+<h2 id="weeks">Distance each week</h2>
+<ul class="weeks" aria-labelledby="weeks">
+{% for w in weeks %}
+<li><span>{{ w.label }}</span>
+<svg aria-hidden="true">{% if w.percent > 0.0 %}<rect width="{{ w.percent }}%" height="100%" rx="4"/>{% endif %}</svg>
+<span>{{ w.miles }}</span></li>
+{% endfor %}
+</ul>
+<p class="quiet">Weeks start on Monday.</p>
+{% else %}
 <p>No runs yet. They'll show up here once a treadmill is connected.</p>
+<p><a class="button plain" href="/household">Household</a></p>
+{% endif %}
 </section>
+{% if any %}
+<section class="panel">
+<h2>Latest runs</h2>
+{% if lines.is_empty() %}<p>None longer than a minute yet.</p>{% endif %}
+{% include "runs_list.html" %}
+{% if let Some(short) = short %}
+<p><a class="more" href="{{ short.href }}">Show {{ short.count }} short run{{ short.count|pluralize }}</a></p>
+{% endif %}
+<p><a class="button plain" href="{{ all }}">All runs</a></p>
+</section>
+{% endif %}
 {% endblock %}

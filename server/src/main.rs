@@ -6,6 +6,7 @@ mod db;
 mod handoff;
 mod households;
 mod pairing;
+mod runs;
 mod web;
 
 use std::net::SocketAddr;

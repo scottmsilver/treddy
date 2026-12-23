@@ -2,8 +2,10 @@ mod admin;
 mod auth;
 mod device;
 mod guard;
+mod household;
 mod link;
 mod pages;
+mod runs;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,6 +71,17 @@ pub fn router(state: AppState) -> Router {
         .layer(from_fn_with_state(state.clone(), guard::owner_only));
     let pages = Router::new()
         .route("/", get(pages::home))
+        .route("/runs", get(runs::list))
+        .route("/runs/{id}", get(runs::show))
+        .route("/household", get(household::show))
+        .route(
+            "/household/people/remove",
+            get(household::confirm_person).post(household::remove_person),
+        )
+        .route(
+            "/household/treadmills/remove",
+            get(household::confirm_treadmill).post(household::remove_treadmill),
+        )
         .route("/account", get(pages::account).post(pages::rename))
         .route("/auth/sign-out", post(auth::sign_out))
         .route("/link/{code}", get(link::show).post(link::approve))

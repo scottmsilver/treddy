@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ day }} · Treddy{% endblock %}
+{% block nav %}{% include "nav.html" %}{% endblock %}
+{% block main %}
+<section class="panel">
+<h1>{{ day }}</h1>
+{% if !me %}<p>{{ name }}'s run</p>{% endif %}
+<dl>
+{% for (what, value) in facts %}
+<dt>{{ what }}</dt><dd>{{ value }}</dd>
+{% endfor %}
+</dl>
+<p><a class="button plain" href="{{ back }}">All runs</a></p>
+</section>
+{% endblock %}

@@ -72,6 +72,27 @@ pub fn people(c: &Connection, household_id: &str) -> Result<Vec<Person>> {
     Ok(people.collect::<rusqlite::Result<_>>()?)
 }
 
+pub struct Treadmill {
+    pub id: String,
+    pub name: String,
+    pub last_seen_at: Option<i64>,
+}
+
+pub fn treadmills(c: &Connection, household_id: &str) -> Result<Vec<Treadmill>> {
+    let mut q = c.prepare(
+        "SELECT id, name, last_seen_at FROM treadmills
+         WHERE household_id = ?1 AND removed_at IS NULL ORDER BY created_at, id",
+    )?;
+    let treadmills = q.query_map([household_id], |r| {
+        Ok(Treadmill {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            last_seen_at: r.get(2)?,
+        })
+    })?;
+    Ok(treadmills.collect::<rusqlite::Result<_>>()?)
+}
+
 pub enum OnTablet {
     /// This tablet hasn't told us about them yet.
     Unknown,
@@ -185,7 +206,6 @@ pub fn merge_into(t: &Transaction, from: &str, to: &str) -> Result<()> {
 
 /// Without a phone, their runs are deleted too: nobody else could reach them. False if they aren't
 /// in this household or are the only one running it.
-#[allow(dead_code)] // until the household page
 pub fn remove_person(t: &Transaction, household_id: &str, profile_id: &str) -> Result<bool> {
     let member = t
         .query_row(

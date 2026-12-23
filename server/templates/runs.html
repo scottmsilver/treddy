@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Runs · Treddy{% endblock %}
+{% block nav %}{% include "nav.html" %}{% endblock %}
+{% block main %}
+<section class="panel">
+<h1>{% if me %}Your runs{% else %}{{ name }}'s runs{% endif %}</h1>
+{% if lines.is_empty() %}<p>{% if with_short %}None yet.{% else %}None longer than a minute yet.{% endif %}</p>{% endif %}
+{% include "runs_list.html" %}
+{% if with_short %}
+<p><a class="more" href="{{ newest }}">Hide short runs</a></p>
+{% else if let Some(short) = short %}
+<p><a class="more" href="{{ short.href }}">Show {{ short.count }} short run{{ short.count|pluralize }}</a></p>
+{% endif %}
+{% if older.is_some() || !first_page %}
+<p class="buttons">
+{% if let Some(older) = older %}<a class="button plain" href="{{ older }}">Older runs</a>{% endif %}
+{% if !first_page %}<a class="button plain" href="{{ newest }}">Newest runs</a>{% endif %}
+</p>
+{% endif %}
+</section>
+{% endblock %}

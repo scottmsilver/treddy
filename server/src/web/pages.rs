@@ -1,33 +1,24 @@
 use askama::Template;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use super::guard::{CsrfForm, SignedIn};
-use super::{AppError, AppState, page};
+use super::{AppError, AppState, page, runs};
 use crate::accounts;
 
 #[derive(Template)]
 #[template(path = "signed_out.html")]
 struct SignedOutPage;
 
-#[derive(Template)]
-#[template(path = "dashboard.html")]
-struct Dashboard {
-    name: String,
-    owner: bool,
-}
-
-pub async fn home(signed_in: Result<SignedIn, AppError>) -> Result<Response, AppError> {
+pub async fn home(
+    State(app): State<AppState>,
+    signed_in: Result<SignedIn, AppError>,
+    Query(asked): Query<runs::Asked>,
+) -> Result<Response, AppError> {
     match signed_in {
-        Ok(SignedIn { account, .. }) => Ok(page(
-            StatusCode::OK,
-            Dashboard {
-                name: account.display_name,
-                owner: account.owner,
-            },
-        )),
+        Ok(signed_in) => runs::dashboard(&app, signed_in, asked).await,
         Err(AppError::SignedOut) => Ok(page(StatusCode::OK, SignedOutPage)),
         Err(e) => Err(e),
     }

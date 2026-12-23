@@ -55,7 +55,7 @@ nav a {
   display: inline-flex;
   align-items: center;
   min-height: 48px;
-  padding: 0 12px;
+  padding: 0 clamp(4px, 2vw, 12px);
   color: var(--app-text);
   text-decoration: none;
 }
@@ -192,4 +192,95 @@ dt {
 }
 dd {
   margin: 0;
+}
+.danger {
+  background: #f0a59d;
+}
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+.buttons > * {
+  margin-top: 0;
+}
+.panel a:not(.button) {
+  color: inherit;
+}
+.more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+}
+.rows .button {
+  flex: none;
+}
+.runs a {
+  flex: 1;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  text-decoration: none;
+}
+.runs a:hover {
+  text-decoration: underline;
+}
+.end {
+  flex: none;
+  text-align: right;
+}
+.people {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.people a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 18px;
+  border: 1px solid #8d877d;
+  border-radius: 24px;
+  text-decoration: none;
+}
+.people a[aria-current] {
+  border-color: var(--app-text);
+  background: var(--app-tertiary);
+  font-weight: 700;
+}
+.totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+.totals b {
+  font-size: 22px;
+}
+.weeks {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.weeks li {
+  display: grid;
+  grid-template-columns: 5.2em minmax(0, 1fr) 5em;
+  gap: 10px;
+  align-items: center;
+  min-height: 28px;
+  font-size: 15px;
+}
+.weeks svg {
+  display: block;
+  width: 100%;
+  height: 14px;
+  fill: var(--app-green);
+}
+.weeks span:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }

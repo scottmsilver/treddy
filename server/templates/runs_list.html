@@ -1,0 +1,5 @@
+<ul class="rows runs">
+{% for l in lines %}
+<li><a href="{{ l.href }}"><span><b>{{ l.day }}</b><br>{{ l.what }}</span><span class="end"><b>{{ l.miles }}</b><br>{{ l.time }}</span></a></li>
+{% endfor %}
+</ul>

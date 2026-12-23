@@ -15,6 +15,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use serde_json::value::RawValue;
 
 use super::guard::{Limiter, Logged};
 use super::{AppError, AppState};
@@ -22,11 +23,12 @@ use crate::accounts::{self, hash};
 use crate::db::Result as DbResult;
 use crate::households::{self, MAX_PEOPLE, OnTablet};
 use crate::pairing::{self, Ask, TabletPerson};
-use crate::{db, now};
+use crate::{db, now, runs};
 
 const POLL_EVERY_S: i64 = 3;
 /// How long to wait when too many pairings are open everywhere.
 const BUSY_S: i64 = 60;
+const MAX_RUNS: usize = 100;
 const MAX_LOCAL_ID_BYTES: usize = 100;
 /// More profiles than any tablet has, but few enough to choose from on one page.
 const MAX_TABLET_PEOPLE: usize = 100;
@@ -39,6 +41,7 @@ pub fn router() -> Router<AppState> {
     let rest = Router::new()
         .route("/pairings/{id}", get(pairing_state))
         .route("/people", put(put_people))
+        .route("/runs", post(post_runs))
         .route("/treadmill", delete(leave))
         .layer(from_fn_with_state(Limiter::new(120, 60), rate_limit));
     start.merge(rest).fallback(|| async { ApiError::Unknown })
@@ -374,6 +377,55 @@ fn person_state(
         state,
         runs,
     })
+}
+
+#[derive(Deserialize)]
+struct SentRuns {
+    local_id: Option<String>,
+    /// Kept as text, so one we can't read doesn't stop the others.
+    runs: Option<Vec<Box<RawValue>>>,
+}
+
+#[derive(Serialize)]
+struct Refused {
+    id: String,
+    reason: &'static str,
+}
+
+async fn post_runs(
+    State(app): State<AppState>,
+    treadmill: Treadmill,
+    Sent(sent): Sent<SentRuns>,
+) -> Result<Response, ApiError> {
+    let local_id = local_id(sent.local_id)?;
+    let sent = sent.runs.unwrap_or_default();
+    if sent.len() > MAX_RUNS {
+        return Err(ApiError::Invalid);
+    }
+    let (saved, refused) = app
+        .with_db(move |db| {
+            db.write(|t| {
+                let person = match households::on_tablet(t, &treadmill.id, &local_id)? {
+                    OnTablet::Person { id, .. } => id,
+                    OnTablet::Unknown => return Ok(Err(ApiError::Unknown)),
+                    OnTablet::Removed => return Ok(Err(ApiError::PersonRemoved)),
+                };
+                let (mut saved, mut refused) = (vec![], vec![]);
+                for json in sent.iter().map(|run| run.get()) {
+                    let id = runs::sent_id(json).unwrap_or_default();
+                    match runs::check(json, now()) {
+                        Ok(run) => {
+                            runs::save(t, &person, &treadmill.id, &run, now())?;
+                            saved.push(id);
+                        }
+                        Err(reason) => refused.push(Refused { id, reason }),
+                    }
+                }
+                Ok(Ok((saved, refused)))
+            })
+        })
+        .await??;
+    Ok(Json(json!({"saved": saved, "refused": refused})).into_response())
 }
 
 async fn leave(State(app): State<AppState>, treadmill: Treadmill) -> Result<Response, ApiError> {

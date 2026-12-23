@@ -24,6 +24,7 @@ class LocalTreadmillStoreTest {
     fun workoutsHistoryProfiles_persistAtomicallyAcrossReload() {
         val filesDir = tmpDir.newFolder("files")
         val store1 = LocalTreadmillStore(filesDir)
+        store1.selectProfile(store1.createProfile(CreateProfileRequest(name = "Sam")).id)
 
         val prog = Program(
             name = "Morning Hills",
@@ -260,6 +261,10 @@ class LocalTreadmillStoreTest {
         // Place auto-import file in filesDir before constructing store
         val autoFile = File(filesDir, LocalTreadmillStore.AUTO_IMPORT_FILENAME)
         autoFile.writeText(backupJson)
+
+        val beforeAnyone = LocalTreadmillStore(filesDir)
+        assertTrue("With nobody to give it to, the file waits", autoFile.exists())
+        beforeAnyone.selectProfile(beforeAnyone.createProfile(CreateProfileRequest(name = "Sam")).id)
 
         val store = LocalTreadmillStore(filesDir)
         assertFalse("Auto-import file must be renamed/removed after import", autoFile.exists())

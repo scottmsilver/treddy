@@ -42,6 +42,10 @@ internal object ProgramBrowserCache {
             size > MAX_PROFILES
     }
 
+    /** Someone else is walking: the next guest shares the last one's key. */
+    @Synchronized
+    fun clear() = entries.clear()
+
     @Synchronized
     fun get(key: String): Snapshot = entries[key] ?: Snapshot()
 

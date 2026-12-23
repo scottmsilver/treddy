@@ -168,8 +168,9 @@ class GeminiConfigResolverTest {
         assertTrue("AppModule must provide dedicated standard-TLS Gemini OkHttpClient", moduleSource.contains("single(named(\"gemini\"))"))
         assertFalse("Gemini HTTP client must not use trustAllTls", moduleSource.substringAfter("single(named(\"gemini\"))").substringBefore("single { GeminiDirectClient").contains("trustAllTls"))
         // Finding #6: clear direct coach history across profile switches & guest flows
-        assertTrue("selectProfile must clear direct coach history", treadmillVmSource.substringAfter("fun selectProfile(").substringBefore("fun startGuest(").contains("directGeminiCoach?.clearHistory()"))
-        assertTrue("startGuest must clear direct coach history", treadmillVmSource.substringAfter("fun startGuest(").substringBefore("fun createProfile(").contains("directGeminiCoach?.clearHistory()"))
+        assertTrue("selectProfile must clear direct coach history", treadmillVmSource.substringAfter("fun selectProfile(").substringBefore("fun startGuest(").contains("forgetLastPerson()"))
+        assertTrue("startGuest must clear direct coach history", treadmillVmSource.substringAfter("fun startGuest(").substringBefore("fun createProfile(").contains("forgetLastPerson()"))
+        assertTrue("forgetLastPerson must clear direct coach history", treadmillVmSource.substringAfter("private fun forgetLastPerson()").substringBefore("fun selectProfile(").contains("directGeminiCoach?.clearHistory()"))
         assertTrue("convertGuest must clear direct coach history", treadmillVmSource.substringAfter("fun convertGuest(").substringBefore("override fun onCleared()").contains("directGeminiCoach?.clearHistory()"))
     }
 

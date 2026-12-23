@@ -84,6 +84,7 @@ class RouteTreadmillApi : TreadmillApi {
     override suspend fun selectProfile(request: SelectProfileRequest): GenericOkResponse = call("POST", "/api/profile/select", json(request))
     override suspend fun getActiveProfile(): ActiveProfileResponse = call("GET", "/api/profile/active")
     override suspend fun startGuest(): GenericOkResponse = call("POST", "/api/profile/guest")
+    override suspend fun awaitSessionEnd(timeoutMs: Long): Boolean = true
     override suspend fun updateProfile(id: String, request: UpdateProfileRequest): Profile = call("PUT", "/api/profiles/$id", json(request))
     override suspend fun deleteProfile(id: String): GenericOkResponse = call("DELETE", "/api/profiles/$id")
     override suspend fun convertGuest(request: ConvertGuestRequest): Profile = call("POST", "/api/profile/guest/convert", json(request))

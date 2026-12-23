@@ -1,5 +1,6 @@
 package com.precor.treadmill.ui.components
 
+import com.precor.treadmill.ui.screens.profiles.switchErrorText
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -82,6 +83,11 @@ fun SettingsSheet(
 
     LaunchedEffect(Unit) {
         smartass = serverPreferences.smartassMode.first()
+    }
+
+    // Follows the person: keeping a guest's runs changes who this is while the sheet is open.
+    val person by viewModel.activeProfile.collectAsState()
+    LaunchedEffect(person?.id) {
         runCatching {
             val user = api.getUser()
             weightText = user.weightLbs.toString()
@@ -1183,9 +1189,11 @@ private fun ProfileSection(
     var editingName by remember { mutableStateOf(false) }
     var nameText by remember { mutableStateOf("") }
     var confirmingDelete by remember { mutableStateOf(false) }
+    var keepingGuestRuns by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.fetchActiveProfile()
+        viewModel.fetchProfiles()
     }
 
     // Photo picker launcher
@@ -1488,15 +1496,16 @@ private fun ProfileSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Delete \u201c${profile.name}\u201d?",
+                    text = "Delete ${profile.name}? This also deletes their runs and workouts from this tablet.",
                     color = colors.text3,
                     fontSize = 14.sp,
+                    modifier = Modifier.weight(1f),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -1514,7 +1523,7 @@ private fun ProfileSection(
                                         confirmingDelete = false
                                     },
                                     onError = { err ->
-                                        onToast(err)
+                                        onToast(switchErrorText(err))
                                         confirmingDelete = false
                                     },
                                 )
@@ -1568,9 +1577,76 @@ private fun ProfileSection(
                 text = "Running as Guest",
                 color = colors.text3,
                 fontSize = 15.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "Keep these runs",
+                color = colors.teal,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .clickable { haptic(context, 15); keepingGuestRuns = true }
+                    .padding(horizontal = 8.dp, vertical = 12.dp),
             )
         }
     }
 
     Spacer(Modifier.height(4.dp))
+
+    if (keepingGuestRuns) KeepGuestRunsDialog(viewModel, onToast) { keepingGuestRuns = false }
+}
+
+/** Whose are the guest's runs: someone already here, or a new person. */
+@Composable
+private fun KeepGuestRunsDialog(viewModel: TreadmillViewModel, onToast: (String) -> Unit, onDismiss: () -> Unit) {
+    val colors = LocalPrecorColors.current
+    val profiles by viewModel.profiles.collectAsState()
+    var addingPerson by remember { mutableStateOf(false) }
+    val onKept: (Profile) -> Unit = { onToast("Runs saved to ${it.name}") }
+    val onFailed: (String) -> Unit = { onToast("Couldn't save these runs: ${switchErrorText(it)}") }
+
+    if (addingPerson) {
+        AddProfileDialog(
+            onDismiss = onDismiss,
+            onCreateProfile = { name, color ->
+                onDismiss()
+                viewModel.convertGuest(name = name, color = color, onSuccess = onKept, onError = onFailed)
+            },
+        )
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        titleContentColor = colors.text,
+        textContentColor = colors.text2,
+        title = { Text("Whose runs are these?", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                profiles.filter { it.id.isNotBlank() }.forEach { p ->
+                    KeepRunsRow(p.name) {
+                        onDismiss()
+                        viewModel.convertGuest(intoProfileId = p.id, onSuccess = onKept, onError = onFailed)
+                    }
+                }
+                KeepRunsRow("New person") { addingPerson = true }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = colors.text3) } },
+    )
+}
+
+@Composable
+private fun KeepRunsRow(label: String, onClick: () -> Unit) {
+    Text(
+        text = label,
+        color = LocalPrecorColors.current.text,
+        fontSize = 16.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp),
+    )
 }

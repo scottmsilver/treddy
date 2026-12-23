@@ -293,6 +293,22 @@ and a torn `.tmp` file. Each fixture is compared with the expected v2 tree.
 
 ### 7.5 Run attribution and durability (phase 0)
 
+Built, with these differences from the text below:
+- Switching is refused only while the board is connected and a workout is live. With the link
+  down anyone can be picked, because the owner recorded at the start still gets the run.
+- The board stops first and latches the run up to a second later. The owner is therefore cleared
+  only once the run is stored, or after the board has been idle for 2.5 s with no run latched.
+- Who is walking (`session_owner_profile_id`) and whose ended workout still owes a run
+  (`run_owner_profile_id`) are separate, because the next workout can start first. The run's owner is
+  kept until the board confirms the acknowledgement.
+- The board counts runs from 1 at every power-up, so its own numbers can repeat. A run id is
+  therefore made from the board's numbers and a random token on the tablet, replaced with each
+  acknowledgement, instead of the board's id. Two tablets
+  that both read one unacknowledged run therefore give it different ids, which sync must allow for.
+- A guest's run that arrives after another guest has taken over is dropped, like the rest of the
+  first guest's data.
+- The board answers a repeated fetch with `run_seq` 0. That is ignored, not stored as a run.
+
 - The store records `session_owner_profile_id` when a session starts. The engine already observes
   the belt-start transition, and it calls `store.noteSessionStarted()`, a local store call.
   `recordCompletedRun` attributes the run to that owner, falling back to the active profile.

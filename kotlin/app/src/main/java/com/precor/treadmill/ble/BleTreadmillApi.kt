@@ -1,5 +1,7 @@
 package com.precor.treadmill.ble
 
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
 import android.os.SystemClock
 import com.precor.treadmill.data.local.GpxParser
 import com.precor.treadmill.data.local.LocalTreadmillStore
@@ -21,6 +23,9 @@ class BleTreadmillApi(
     private val timelineState: ActiveRunTimelineState = ActiveRunTimelineState(),
     private val nowMs: () -> Long = { runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.nanoTime() / 1_000_000L } },
 ) : TreadmillApi {
+    private companion object {
+        const val SESSION_END_POLL_MS = 50L
+    }
 
     // --- Bucket C: Status & Control ---
 
@@ -247,16 +252,31 @@ class BleTreadmillApi(
 
     override suspend fun selectProfile(request: SelectProfileRequest): GenericOkResponse {
         val res = store.selectProfile(request.id)
-        if (res.ok && engine.connected.value) {
-            val user = store.getUser()
-            runCatching { engine.setUserMetrics(user.weightLbs, user.vestLbs) }
-        }
+        if (res.ok) sendActiveMetrics()
         return res
     }
 
     override suspend fun getActiveProfile(): ActiveProfileResponse = store.getActiveProfile()
 
-    override suspend fun startGuest(): GenericOkResponse = store.startGuest()
+    /** The board counts calories from the active person's weight and vest. */
+    private suspend fun sendActiveMetrics() {
+        if (!engine.connected.value) return
+        val user = store.getUser()
+        runCatching { engine.setUserMetrics(user.weightLbs, user.vestLbs) }
+    }
+
+    override suspend fun startGuest(): GenericOkResponse {
+        val res = store.startGuest()
+        if (res.ok) sendActiveMetrics()
+        return res
+    }
+
+    override suspend fun awaitSessionEnd(timeoutMs: Long): Boolean {
+        withTimeoutOrNull(timeoutMs) {
+            while (store.sessionUnfinished && engine.connected.value) delay(SESSION_END_POLL_MS)
+        }
+        return !store.sessionLive.value
+    }
 
     override suspend fun updateProfile(id: String, request: UpdateProfileRequest): Profile {
         val updated = store.updateProfile(id, request)
@@ -269,10 +289,15 @@ class BleTreadmillApi(
         return updated
     }
 
-    override suspend fun deleteProfile(id: String): GenericOkResponse = store.deleteProfile(id)
+    override suspend fun deleteProfile(id: String): GenericOkResponse {
+        val wasActive = store.getActiveProfile().profile?.id == id
+        val res = store.deleteProfile(id)
+        if (res.ok && wasActive) sendActiveMetrics()
+        return res
+    }
 
     override suspend fun convertGuest(request: ConvertGuestRequest): Profile =
-        store.convertGuest(request)
+        store.convertGuest(request).also { sendActiveMetrics() }
 
     override suspend fun uploadAvatar(id: String, file: MultipartBody.Part): GenericOkResponse =
         store.saveAvatar(id, readPartBytes(file))

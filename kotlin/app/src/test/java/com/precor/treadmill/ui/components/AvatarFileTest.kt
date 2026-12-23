@@ -11,9 +11,9 @@ import java.io.File
 class AvatarFileTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    @Test fun resolvesUnderLocalStoreAvatars() {
+    @Test fun resolvesUnderTheProfilesDirectory() {
         val dir = tmp.newFolder()
-        assertEquals(File(dir, "local_store/avatars/abc123.jpg"), avatarFile(dir, "abc123"))
+        assertEquals(File(dir, "local_store/profiles/abc123/avatar.jpg"), avatarFile(dir, "abc123"))
     }
 
     @Test fun refusesTraversalIds() {

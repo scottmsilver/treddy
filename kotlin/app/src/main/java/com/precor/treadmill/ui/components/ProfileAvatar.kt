@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.precor.treadmill.data.local.LocalTreadmillStore
+import com.precor.treadmill.data.local.StorePaths
 import java.io.File
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,12 +32,12 @@ import com.precor.treadmill.data.remote.models.Profile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** `<filesDir>/local_store/avatars/<id>.jpg`; the same layout [LocalTreadmillStore] writes. */
+/** Where [LocalTreadmillStore] keeps this person's picture. */
 fun avatarFile(filesDir: File, profileId: String): File {
     require(profileId.isNotEmpty() && '/' !in profileId && '\\' !in profileId && ".." !in profileId) {
         "invalid profile id"
     }
-    return File(File(File(filesDir, LocalTreadmillStore.STORE_DIR_NAME), LocalTreadmillStore.AVATARS_DIR), "$profileId.jpg")
+    return StorePaths(filesDir).avatar(profileId)
 }
 
 /** Decodes the stored avatar, or null if it is missing, empty, unreadable or the id is invalid. */

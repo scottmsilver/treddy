@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.precor.treadmill.data.local.LocalTreadmillStore
 import com.precor.treadmill.data.remote.models.Profile
 import com.precor.treadmill.ui.components.AddProfileDialog
 import com.precor.treadmill.ui.components.ProfileAvatarCircle
@@ -116,7 +117,7 @@ fun ProfilePickerScreen(
     // A switch the store refuses mid-workout asks first, then ends the workout and retries.
     val onSwitchError: (String, () -> Unit) -> Unit = { err, retry ->
         loading = false
-        if (err.contains("active session", ignoreCase = true) || err.contains("409", ignoreCase = true)) {
+        if (endingWorkoutAllows(err)) {
             pendingSwitch = {
                 loading = true
                 viewModel.stopAndReset { retry() }
@@ -135,7 +136,7 @@ fun ProfilePickerScreen(
             viewModel.selectProfile(
                 id = profile.id,
                 onSuccess = { loading = false; onProfileSelected() },
-                onError = { loading = false; errorMsg = it },
+                onError = { loading = false; errorMsg = switchErrorText(it) },
             )
         }
         viewModel.selectProfile(
@@ -171,7 +172,7 @@ fun ProfilePickerScreen(
             val start: () -> Unit = {
                 viewModel.startGuest(
                     onSuccess = { loading = false; onProfileSelected() },
-                    onError = { loading = false; errorMsg = it },
+                    onError = { loading = false; errorMsg = switchErrorText(it) },
                 )
             }
             viewModel.startGuest(
@@ -361,6 +362,13 @@ fun ProfilePickerScreen(
         )
     }
 }
+
+/** The store refused the change only because someone is mid-workout. */
+internal fun endingWorkoutAllows(error: String): Boolean = error == LocalTreadmillStore.WORKOUT_ACTIVE
+
+/** What to show for a refused change of person. */
+internal fun switchErrorText(error: String): String =
+    if (error == LocalTreadmillStore.WORKOUT_ACTIVE) "A workout is still open. End it first." else error
 
 /** "Tuesday, December 15 · 7:42 AM", ticking on the minute. */
 @Composable

@@ -1,5 +1,9 @@
 package com.precor.treadmill.ui.viewmodel
 
+import com.precor.treadmill.ui.components.ProgramBrowserCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineScope
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.precor.treadmill.ble.BleTreadmillEngine
@@ -206,7 +210,8 @@ class TreadmillViewModel(
     private val pauseCommandGate: PauseCommandGate = PauseCommandGate(),
     private val flightRecorder: FlightRecorder? = null,
     private val bleEngine: BleTreadmillEngine? = null,
-) : ViewModel() {
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+) : ViewModel(scope) {
 
     // --- Core state ---
     private val _status = MutableStateFlow(TreadmillStatus())
@@ -280,6 +285,10 @@ class TreadmillViewModel(
     private val _profiles = MutableStateFlow<List<Profile>>(emptyList())
     val profiles: StateFlow<List<Profile>> = _profiles.asStateFlow()
 
+
+    /** What the last person left loaded on the board. Home doesn't offer it to the next one. */
+    private val _leftLoaded = MutableStateFlow<Program?>(null)
+    val leftLoaded: StateFlow<Program?> = _leftLoaded.asStateFlow()
 
     // --- Toast ---
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -693,6 +702,7 @@ class TreadmillViewModel(
             )
         }
         val transition = sessionTransitions.onSessionUpdate(msg)
+        if (msg.active) _leftLoaded.value = null
         if (transition.sessionEnded) {
             stopGeneration.incrementAndGet()
             workoutSessionNotes.clear()
@@ -1045,16 +1055,29 @@ class TreadmillViewModel(
         viewModelScope.launch {
             runCatching { api.stopProgram() }
             runCatching { api.reset() }
+            // The next person can't be picked until the board has let the workout go.
+            runCatching { api.awaitSessionEnd() }
             onDone()
         }
     }
 
+    /** Nothing said or loaded by one person may reach the next. */
+    private fun forgetLastPerson() {
+        directGeminiCoach?.clearHistory()
+        workoutSessionNotes.clear()
+        timelineState.clear()
+        ProgramBrowserCache.clear()
+        _leftLoaded.value = _program.value.program
+    }
+
     fun selectProfile(id: String, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         viewModelScope.launch {
+            // Picking yourself again mid-workout must not lose your own notes.
+            val same = runCatching { api.getActiveProfile().profile?.id == id }.getOrDefault(false)
             runCatching { api.selectProfile(SelectProfileRequest(id)) }
                 .onSuccess {
                     if (it.ok) {
-                        directGeminiCoach?.clearHistory()
+                        if (!same) forgetLastPerson()
                         fetchActiveProfile()
                         onSuccess()
                     } else {
@@ -1070,10 +1093,11 @@ class TreadmillViewModel(
 
     fun startGuest(onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         viewModelScope.launch {
+            val same = runCatching { api.getActiveProfile().guestMode }.getOrDefault(false)
             runCatching { api.startGuest() }
                 .onSuccess {
                     if (it.ok) {
-                        directGeminiCoach?.clearHistory()
+                        if (!same) forgetLastPerson()
                         _guestMode.value = true
                         _activeProfile.value = null
                         onSuccess()
@@ -1125,9 +1149,11 @@ class TreadmillViewModel(
 
     fun deleteProfile(id: String, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         viewModelScope.launch {
+            val wasActive = runCatching { api.getActiveProfile().profile?.id == id }.getOrDefault(true)
             runCatching { api.deleteProfile(id) }
                 .onSuccess {
                     if (it.ok) {
+                        if (wasActive) forgetLastPerson()
                         fetchProfiles()
                         fetchActiveProfile()
                         onSuccess()
@@ -1199,17 +1225,20 @@ class TreadmillViewModel(
         }
     }
 
+    /** The guest keeps their runs, as a new person or as [intoProfileId]. */
     fun convertGuest(
-        name: String,
+        name: String = "",
         color: String? = null,
         initials: String? = null,
         weightLbs: Double? = null,
+        intoProfileId: String? = null,
         onSuccess: (Profile) -> Unit = {},
         onError: (String) -> Unit = {},
     ) {
         viewModelScope.launch {
-            runCatching { api.convertGuest(ConvertGuestRequest(name, color, initials, weightLbs)) }
+            runCatching { api.convertGuest(ConvertGuestRequest(name, color, initials, weightLbs, intoProfileId)) }
                 .onSuccess {
+                    // The same person, perhaps mid-workout: their notes and program stay.
                     directGeminiCoach?.clearHistory()
                     _activeProfile.value = it
                     _guestMode.value = false

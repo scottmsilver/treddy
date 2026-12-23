@@ -2,34 +2,30 @@ package com.precor.treadmill.data.local
 
 import com.precor.treadmill.data.remote.models.*
 import com.precor.treadmill.di.AppJson
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Tablet-local atomic JSON persistence store replacing ESP32 LittleFS storage for Bucket B routes:
- * - `files/local_store/workouts.json`
- * - `files/local_store/history.json`
- * - `files/local_store/profiles.json`
- * - `files/local_store/avatars/<id>.jpg`
+ * The tablet's own data, one directory per person:
+ * - `files/local_store/device.json`: who is active, and whose workout is on the board
+ * - `files/local_store/profiles/<uuid>/{profile,workouts,history,runs}.json` and `avatar.jpg`
+ * - `files/local_store/guest/`: the same, for the current guest
  *
- * Every mutation writes to `<file>.tmp` and atomically renames over `<file>`.
- * Also supports idempotent import of Board 1 `esp32tap-backup` JSON files (both binary hex
- * records from `program_core::record` and plain JSON records) and auto-imports
- * `files/board1_backup_import.json` on startup if present.
+ * Reads and edits apply to whoever is active. A finished run goes to whoever started the session,
+ * even if someone else is active by the time the board hands it over.
+ *
+ * Every write replaces its file in one step. [StoreMigration] converts the older layout, one set
+ * of files shared by everyone, on the first start.
  */
 class LocalTreadmillStore(
     private val filesDir: File,
@@ -38,51 +34,13 @@ class LocalTreadmillStore(
 ) {
     companion object {
         const val STORE_DIR_NAME = "local_store"
-        const val WORKOUTS_FILE = "workouts.json"
-        const val HISTORY_FILE = "history.json"
-        const val PROFILES_FILE = "profiles.json"
-        const val AVATARS_DIR = "avatars"
         const val AUTO_IMPORT_FILENAME = "board1_backup_import.json"
-        const val MAX_HISTORY = 50
-        const val MAX_RUNS = 200
-        private const val DEFAULT_PROFILE_ID = "1"
-
-        private fun defaultProfile(): Profile = Profile(
-            id = DEFAULT_PROFILE_ID,
-            name = "Scott",
-            color = "#d4c4a8",
-            initials = "S",
-            weightLbs = 154.0,
-            vestLbs = 0.0,
-            hasAvatar = false,
-        )
+        /** Why switching people was refused. */
+        const val WORKOUT_ACTIVE = "workout active"
+        private const val TAG = "LocalTreadmillStore"
+        private const val DELETED_PREFIX = ".deleted-"
+        private const val UNREADABLE_MARK = ".unreadable-"
     }
-
-    @Serializable
-    private data class WorkoutsDoc(
-        val workouts: List<SavedWorkout> = emptyList(),
-    )
-
-    @Serializable
-    private data class HistoryDoc(
-        val history: List<HistoryEntry> = emptyList(),
-        val runs: List<RunRecord> = emptyList(),
-        /** The history entry the workout on the board was started from. */
-        val activeHistoryId: String? = null,
-        /**
-         * How much of that entry comes before the board's program: non-zero after a resume,
-         * which loads only the rest. Kept while that program stays loaded, so starting it over
-         * or a repeated run report lands at the same place.
-         */
-        val activeWalkedSec: Double = 0.0,
-    )
-
-    @Serializable
-    private data class ProfilesDoc(
-        val profiles: List<Profile> = listOf(defaultProfile()),
-        val activeProfileId: String = DEFAULT_PROFILE_ID,
-        val guestMode: Boolean = false,
-    )
 
     data class ImportResult(
         val workoutsImported: Int,
@@ -97,190 +55,327 @@ class LocalTreadmillStore(
     )
 
     private val lock = Any()
-    private val storeDir = File(filesDir, STORE_DIR_NAME)
-    private val avatarsDir = File(storeDir, AVATARS_DIR)
-    private val workoutsFile = File(storeDir, WORKOUTS_FILE)
-    private val historyFile = File(storeDir, HISTORY_FILE)
-    private val profilesFile = File(storeDir, PROFILES_FILE)
+    private val paths = StorePaths(filesDir)
+    private val files = StoreFiles(json)
+    private val migration = StoreMigration(filesDir, files)
 
-    private var workoutsDoc: WorkoutsDoc = WorkoutsDoc()
-    private var historyDoc: HistoryDoc = HistoryDoc()
-    private var profilesDoc: ProfilesDoc = ProfilesDoc()
+    private var device = DeviceDoc()
+    private val people = mutableMapOf<String, ProfileData>()
+    private var guest = ProfileData(profile = null)
+    private var guestUser = UserProfile()
+
+    /** A migration that couldn't be written yet. Its data is in memory; every write tries it first. */
+    private var pendingMigration: MigrationPlan? = null
+
+    /** `device.json` on disk is behind [device]. */
+    @Volatile private var deviceUnsaved = false
+
+    /** Whose run was stored, or dropped, last; the board hasn't confirmed letting it go. */
+    @Volatile private var recordedFor: String? = null
+
+    /** Files that couldn't be read. Each is copied aside before anything replaces it. */
+    private val unreadable = mutableSetOf<File>()
+
+    private val _sessionLive = MutableStateFlow(false)
+
+    /** The board is connected and a workout is running or paused on it. */
+    val sessionLive: StateFlow<Boolean> = _sessionLive.asStateFlow()
 
     init {
         synchronized(lock) {
-            storeDir.mkdirs()
-            avatarsDir.mkdirs()
-            workoutsDoc = readJsonOrDefault(workoutsFile) { WorkoutsDoc() }
-            historyDoc = readJsonOrDefault(historyFile) { HistoryDoc() }
-            profilesDoc = readJsonOrDefault(profilesFile) { ProfilesDoc() }
-            if (profilesDoc.profiles.isEmpty()) {
-                profilesDoc = ProfilesDoc()
-                writeAtomic(profilesFile, profilesDoc)
+            val plan = migration.plan()
+            if (plan == null) {
+                load()
+                bestEffort("clean up after the migration") { migration.cleanUp(device) }
+            } else {
+                device = plan.device
+                plan.profiles.forEach { data -> data.profile?.let { people[it.id] = data } }
+                pendingMigration = plan
+                bestEffort("migrate") { commitMigration() }
             }
-            autoImportBoardBackupIfPresentLocked()
+            autoImportBoardBackupIfPresent()
         }
     }
+
+    // --- Loading and saving ---
+
+    private fun load() {
+        for (dir in paths.profiles.listFiles().orEmpty()) {
+            val id = dir.name
+            if (id.startsWith(DELETED_PREFIX)) dir.deleteRecursively()
+            if (!dir.isDirectory || !StoreIds.isUuid(id)) continue
+            // profile.json is written last, so a directory without one was never finished.
+            if (!paths.profile(id).exists()) continue
+            val profile = read(paths.profile(id), Profile(name = "Runner")).copy(id = id)
+            people[id] = readData(id, profile)
+        }
+        guest = readData(GUEST_ID, null)
+        val doc = read(paths.device, DeviceDoc())
+        device = doc.copy(
+            storeVersion = STORE_VERSION,
+            installId = doc.installId.ifBlank { UUID.randomUUID().toString() },
+            runToken = doc.runToken.ifBlank { UUID.randomUUID().toString() },
+            // Only a lost device.json leaves this empty while there is no doubt whose tablet it is.
+            activeProfileId = doc.activeProfileId?.takeIf { it in people } ?: people.keys.singleOrNull(),
+        )
+        if (device != doc) bestEffort("save device.json") { writeDevice(device) }
+    }
+
+    private fun readData(id: String, profile: Profile?) = ProfileData(
+        profile = profile,
+        workouts = read(paths.workouts(id), WorkoutsDoc()).workouts,
+        history = read(paths.history(id), HistoryDoc()).history,
+        runs = read(paths.runs(id), RunsDoc()).runs,
+    )
+
+    private inline fun <reified T> read(file: File, default: T): T = when (val r = files.read<T>(file)) {
+        is ReadResult.Ok -> r.value
+        ReadResult.Missing -> default
+        ReadResult.Corrupt -> default.also {
+            unreadable += file
+            warn("${file.path} can't be read; it will be kept beside its replacement")
+        }
+    }
+
+    private fun commitMigration() {
+        val plan = pendingMigration ?: return
+        migration.commit(plan.copy(device = device, profiles = people.values.toList()))
+        pendingMigration = null
+    }
+
+    /** Throws, changing nothing, unless [value] is safely on disk. */
+    private inline fun <reified T> write(file: File, value: T) {
+        commitMigration()
+        if (file in unreadable) {
+            file.copyTo(File(file.parentFile, "${file.name}$UNREADABLE_MARK${System.currentTimeMillis()}"))
+            unreadable -= file
+        }
+        files.write(file, value)
+    }
+
+    private fun writeDevice(next: DeviceDoc) {
+        write(paths.device, next)
+        device = next
+        deviceUnsaved = false
+    }
+
+    private fun writeProfile(next: Profile) {
+        write(paths.profile(next.id), next)
+        update(next.id) { it.copy(profile = next) }
+    }
+
+    private fun writeWorkouts(id: String, next: List<SavedWorkout>) {
+        write(paths.workouts(id), WorkoutsDoc(next))
+        update(id) { it.copy(workouts = next) }
+    }
+
+    private fun writeHistory(id: String, next: List<HistoryEntry>) {
+        write(paths.history(id), HistoryDoc(next))
+        update(id) { it.copy(history = next) }
+    }
+
+    private fun writeRuns(id: String, next: List<RunRecord>) {
+        write(paths.runs(id), RunsDoc(next))
+        update(id) { it.copy(runs = next) }
+    }
+
+    /**
+     * For what follows the board: memory changes whatever happens to the disk, and the next
+     * successful write of the same file persists it, since each one writes the whole document.
+     */
+    private fun keepHistory(id: String, next: List<HistoryEntry>) {
+        update(id) { it.copy(history = next) }
+        bestEffort("save history") { writeHistory(id, next) }
+    }
+
+    private fun keepDevice(next: DeviceDoc) {
+        if (next == device && !deviceUnsaved) return
+        device = next
+        deviceUnsaved = true
+        bestEffort("save device.json") { writeDevice(next) }
+    }
+
+    private inline fun bestEffort(what: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Exception) {
+            warn("Couldn't $what; keeping it in memory", e)
+        }
+    }
+
+    private fun warn(message: String, e: Exception? = null) {
+        runCatching { android.util.Log.w(TAG, message, e) }
+    }
+
+    // --- Who ---
+
+    /** Whose data the screens show. With nobody chosen yet, that is the guest. */
+    private fun currentId(): String = activeProfile()?.id ?: GUEST_ID
+
+    private fun activeProfile(): Profile? =
+        if (device.guestMode) null else device.activeProfileId?.let { people[it]?.profile }
+
+    private fun data(id: String): ProfileData = if (id == GUEST_ID) guest else people[id] ?: ProfileData(profile = null)
+
+    private fun current(): ProfileData = data(currentId())
+
+    private fun update(id: String, change: (ProfileData) -> ProfileData) {
+        if (id == GUEST_ID) guest = change(guest) else people[id]?.let { people[id] = change(it) }
+    }
+
+    private fun exists(id: String) = id == GUEST_ID || id in people
+
+    // --- The session on the board ---
+
+    /** A workout is running on the board. Whoever is active now gets its run. */
+    fun noteSessionStarted() = synchronized(lock) {
+        _sessionLive.value = true
+        // Already set when the app reconnects to, or restarts during, a workout.
+        keepDevice(device.copy(sessionOwnerProfileId = device.sessionOwnerProfileId ?: currentId()))
+    }
+
+    /** The workout is over. Its run is still to come, and the next workout may start before it does. */
+    fun noteSessionEnded() = synchronized(lock) {
+        _sessionLive.value = false
+        // The board holds one run, so a workout that ends replaces an earlier one's.
+        device.sessionOwnerProfileId?.let {
+            keepDevice(device.copy(sessionOwnerProfileId = null, runOwnerProfileId = it))
+        }
+    }
+
+    /** The board is idle and has no run to hand over. */
+    fun noteNoRunComing() = synchronized(lock) {
+        _sessionLive.value = false
+        // Still set when the board let the run go without the app hearing so.
+        val token = if (device.runOwnerProfileId != null) UUID.randomUUID().toString() else device.runToken
+        recordedFor = null
+        keepDevice(device.copy(sessionOwnerProfileId = null, runOwnerProfileId = null, runToken = token))
+    }
+
+    /** Tries again if the last change to `device.json` couldn't be written. Cheap when it could. */
+    fun retryUnsaved() {
+        if (deviceUnsaved) synchronized(lock) { keepDevice(device) }
+    }
+
+    /** A workout is going on, or its run hasn't been stored yet. */
+    val sessionUnfinished: Boolean
+        get() = synchronized(lock) {
+            _sessionLive.value || device.sessionOwnerProfileId != null || device.runOwnerProfileId != null
+        }
+
+    /** The workout may be going on out of sight, so its owner stays. */
+    fun noteLinkLost() = synchronized(lock) { _sessionLive.value = false }
 
     // --- Workouts ---
 
     fun getWorkouts(): List<SavedWorkout> = synchronized(lock) {
-        workoutsDoc.workouts.map { enrichWorkout(it) }
+        val d = current()
+        val lastRuns = lastRunsByName(d)
+        d.workouts.map { enrichWorkout(it, lastRuns) }
     }
 
     fun getWorkoutById(id: String): SavedWorkout? = synchronized(lock) {
-        workoutsDoc.workouts.firstOrNull { it.id == id }?.let { enrichWorkout(it) }
+        val d = current()
+        d.workouts.firstOrNull { it.id == id }?.let { enrichWorkout(it, lastRunsByName(d)) }
     }
 
     fun saveWorkout(request: SaveWorkoutRequest): SaveWorkoutResponse = synchronized(lock) {
-        val fromHistory = request.historyId?.let { hid ->
-            historyDoc.history.firstOrNull { it.id == hid }
-        }
+        val me = currentId()
+        val d = data(me)
+        val fromHistory = request.historyId?.let { hid -> d.history.firstOrNull { it.id == hid } }
         val program = request.program ?: fromHistory?.program
             ?: return SaveWorkoutResponse(ok = false, error = "No program to save")
         if (program.intervals.isEmpty()) {
             return SaveWorkoutResponse(ok = false, error = "Program has no intervals")
         }
 
-        val fp = programFingerprint(program)
-        val existing = workoutsDoc.workouts.firstOrNull { w ->
-            w.program != null && programFingerprint(w.program) == fp && w.name == program.name
-        }
-        if (existing != null) {
-            return SaveWorkoutResponse(ok = true, workout = enrichWorkout(existing))
+        d.workouts.firstOrNull { sameProgram(it.program, program) && it.name == program.name }?.let {
+            return SaveWorkoutResponse(ok = true, workout = enrichWorkout(it, lastRunsByName(d)))
         }
 
-        val totalDur = program.intervals.sumOf { it.duration }.roundToInt()
-        val now = wallIsoNow()
         val workout = SavedWorkout(
-            id = newId("w"),
+            id = UUID.randomUUID().toString(),
             name = program.name.ifBlank { "Workout" },
             program = program,
-            createdAt = now,
+            createdAt = wallIsoNow(),
             source = request.source ?: if (fromHistory != null) "generated" else "manual",
             prompt = request.prompt ?: fromHistory?.prompt.orEmpty(),
             timesUsed = 0,
             lastUsed = null,
-            totalDuration = totalDur,
+            totalDuration = program.intervals.sumOf { it.duration }.roundToInt(),
         )
-        val nextWorkoutsDoc = workoutsDoc.copy(workouts = listOf(workout) + workoutsDoc.workouts)
-        writeAtomic(workoutsFile, nextWorkoutsDoc)
-        workoutsDoc = nextWorkoutsDoc
-
-        // Link matching history entry if saved from history
-        if (fromHistory != null) {
-            val updatedHistory = historyDoc.history.map { h ->
-                if (h.id == fromHistory.id) h.copy(saved = true, savedWorkoutId = workout.id) else h
-            }
-            val nextHistoryDoc = historyDoc.copy(history = updatedHistory)
-            writeAtomic(historyFile, nextHistoryDoc)
-            historyDoc = nextHistoryDoc
-        }
-
-        SaveWorkoutResponse(ok = true, workout = enrichWorkout(workout))
+        writeWorkouts(me, listOf(workout) + d.workouts)
+        SaveWorkoutResponse(ok = true, workout = enrichWorkout(workout, lastRunsByName(d)))
     }
 
     fun renameWorkout(id: String, name: String): GenericOkResponse = synchronized(lock) {
         val trimmed = name.trim().take(40)
         if (trimmed.isEmpty()) return GenericOkResponse(ok = false, error = "Name cannot be empty")
-        val idx = workoutsDoc.workouts.indexOfFirst { it.id == id }
-        if (idx < 0) return GenericOkResponse(ok = false, error = "Workout not found")
-        val updated = workoutsDoc.workouts.toMutableList()
-        val cur = updated[idx]
-        updated[idx] = cur.copy(
-            name = trimmed,
-            program = cur.program?.copy(name = trimmed),
+        val me = currentId()
+        val workouts = data(me).workouts
+        if (workouts.none { it.id == id }) return GenericOkResponse(ok = false, error = "Workout not found")
+        writeWorkouts(
+            me,
+            workouts.map { if (it.id == id) it.copy(name = trimmed, program = it.program?.copy(name = trimmed)) else it },
         )
-        val nextWorkoutsDoc = workoutsDoc.copy(workouts = updated)
-        writeAtomic(workoutsFile, nextWorkoutsDoc)
-        workoutsDoc = nextWorkoutsDoc
         GenericOkResponse(ok = true)
     }
 
     fun deleteWorkout(id: String): GenericOkResponse = synchronized(lock) {
-        val before = workoutsDoc.workouts.size
-        val remaining = workoutsDoc.workouts.filterNot { it.id == id }
-        if (remaining.size == before) return GenericOkResponse(ok = false, error = "Workout not found")
-        val nextWorkoutsDoc = workoutsDoc.copy(workouts = remaining)
-        writeAtomic(workoutsFile, nextWorkoutsDoc)
-        workoutsDoc = nextWorkoutsDoc
-
-        // Unlink any history entries referencing this workout
-        val updatedHistory = historyDoc.history.map { h ->
-            if (h.savedWorkoutId == id) h.copy(saved = false, savedWorkoutId = null) else h
-        }
-        val nextHistoryDoc = historyDoc.copy(history = updatedHistory)
-        writeAtomic(historyFile, nextHistoryDoc)
-        historyDoc = nextHistoryDoc
+        val me = currentId()
+        val workouts = data(me).workouts
+        if (workouts.none { it.id == id }) return GenericOkResponse(ok = false, error = "Workout not found")
+        writeWorkouts(me, workouts.filterNot { it.id == id })
         GenericOkResponse(ok = true)
     }
 
     fun markWorkoutUsed(id: String): SavedWorkout? = synchronized(lock) {
-        val idx = workoutsDoc.workouts.indexOfFirst { it.id == id }
-        if (idx < 0) return null
-        val cur = workoutsDoc.workouts[idx]
-        val updatedItem = cur.copy(
-            timesUsed = cur.timesUsed + 1,
-            lastUsed = wallIsoNow(),
-        )
-        val list = workoutsDoc.workouts.toMutableList()
-        list.removeAt(idx)
-        list.add(0, updatedItem)
-        workoutsDoc = workoutsDoc.copy(workouts = list)
-        persistBestEffort(workoutsFile, workoutsDoc)
-        enrichWorkout(updatedItem)
+        val me = currentId()
+        val d = data(me)
+        val cur = d.workouts.firstOrNull { it.id == id } ?: return null
+        val used = cur.copy(timesUsed = cur.timesUsed + 1, lastUsed = wallIsoNow())
+        val next = listOf(used) + d.workouts.filterNot { it.id == id }
+        update(me) { it.copy(workouts = next) }
+        bestEffort("save workouts") { writeWorkouts(me, next) }
+        enrichWorkout(used, lastRunsByName(d))
     }
 
     // --- History & Runs ---
 
     fun getHistory(): List<HistoryEntry> = synchronized(lock) {
-        historyDoc.history.map { enrichHistory(it) }
+        val d = current()
+        val lastRuns = lastRunsByName(d)
+        val workouts = workoutsByFingerprint(d)
+        d.history.map { enrichHistory(it, workouts, lastRuns) }
     }
 
     fun getHistoryById(id: String): HistoryEntry? = synchronized(lock) {
-        historyDoc.history.firstOrNull { it.id == id }?.let { enrichHistory(it) }
+        val d = current()
+        d.history.firstOrNull { it.id == id }?.let { enrichHistory(it, d) }
     }
+
+    /** The active person's finished runs, newest first. */
+    fun getRuns(): List<RunRecord> = synchronized(lock) { current().runs }
 
     fun recordProgramLoaded(
         program: Program,
         prompt: String? = null,
     ): HistoryEntry = synchronized(lock) {
+        val me = currentId()
+        val d = data(me)
         val totalDur = program.intervals.sumOf { it.duration }
-        val fp = programFingerprint(program)
-        val matchedWorkout = workoutsDoc.workouts.firstOrNull { w ->
-            w.program != null && programFingerprint(w.program) == fp
-        }
-        val existingIdx = historyDoc.history.indexOfFirst { h ->
-            h.program != null && programFingerprint(h.program) == fp && h.program.name == program.name
-        }
-        val entry = if (existingIdx >= 0) {
-            val prev = historyDoc.history[existingIdx]
-            prev.copy(
-                program = program,
-                totalDuration = totalDur,
-                saved = matchedWorkout != null,
-                savedWorkoutId = matchedWorkout?.id,
-            )
-        } else {
-            HistoryEntry(
-                id = newId("h"),
+        val prev = d.history.firstOrNull { isEntryFor(it, program) }
+        val entry = prev?.copy(program = program, totalDuration = totalDur)
+            ?: HistoryEntry(
+                id = StoreIds.historyId(me, program),
                 prompt = prompt,
                 program = program,
                 createdAt = wallIsoNow(),
                 totalDuration = totalDur,
-                completed = false,
-                lastInterval = 0,
-                lastElapsed = 0.0,
-                saved = matchedWorkout != null,
-                savedWorkoutId = matchedWorkout?.id,
             )
-        }
-        val list = historyDoc.history.toMutableList()
-        if (existingIdx >= 0) list.removeAt(existingIdx)
-        list.add(0, entry)
-        historyDoc = historyDoc.copy(history = list.take(MAX_HISTORY), activeHistoryId = entry.id, activeWalkedSec = 0.0)
-        persistBestEffort(historyFile, historyDoc)
-        enrichHistory(entry)
+        keepHistory(me, listOf(entry) + d.history.filterNot { it.id == entry.id })
+        keepDevice(device.copy(activeHistoryId = entry.id, activeWalkedSec = 0.0))
+        enrichHistory(entry, data(me))
     }
 
     /**
@@ -288,127 +383,133 @@ class LocalTreadmillStore(
      * of it already walked (a resume sends the board only the rest).
      */
     fun markHistoryActive(historyId: String, walkedSec: Double) = synchronized(lock) {
-        historyDoc = historyDoc.copy(activeHistoryId = historyId, activeWalkedSec = walkedSec.coerceAtLeast(0.0))
-        persistBestEffort(historyFile, historyDoc)
-    }
-
-    /**
-     * Memory follows the board; disk is best-effort. A failed write is logged and the in-memory doc
-     * kept, so the next successful write (each rewrites the whole doc) persists everything.
-     */
-    private inline fun <reified T> persistBestEffort(file: File, doc: T) {
-        try {
-            writeAtomic(file, doc)
-        } catch (e: Exception) {
-            runCatching { android.util.Log.w("LocalTreadmillStore", "Couldn't save ${file.name}; keeping it in memory", e) }
-        }
+        keepDevice(device.copy(activeHistoryId = historyId, activeWalkedSec = walkedSec.coerceAtLeast(0.0)))
     }
 
     /** The board's program no longer comes from history (Quick Start replaced it). */
     fun clearHistoryActive() = synchronized(lock) {
-        if (historyDoc.activeHistoryId == null) return@synchronized
-        historyDoc = historyDoc.copy(activeHistoryId = null, activeWalkedSec = 0.0)
-        persistBestEffort(historyFile, historyDoc)
+        keepDevice(device.copy(activeHistoryId = null, activeWalkedSec = 0.0))
     }
 
     /**
-     * Records a completed or stopped run received from board `BULK_STREAM(LastRunJson)`,
-     * updating the matching history entry's resume cursor (`lastInterval`, `lastElapsed`, `completed`).
+     * Stores a finished run for whoever started it and moves the matching history entry's resume
+     * cursor. True once the run is safely on disk, or already was: only then may the board be told
+     * to forget it. The history cursor is best-effort.
      */
     fun recordCompletedRun(
         run: RunRecord,
         program: Program? = null,
         lastInterval: Int = 0,
         lastElapsedSec: Double = run.elapsed,
-    ) = synchronized(lock) {
-        val runWithId = if (run.id.isBlank()) run.copy(id = newId("r")) else run
-        val isDup = historyDoc.runs.any { existing ->
-            existing.programName == runWithId.programName &&
-                abs(existing.elapsed - runWithId.elapsed) < 1.0 &&
-                abs(existing.distance - runWithId.distance) < 0.005 &&
-                existing.endReason == runWithId.endReason &&
-                existing.endedAt == runWithId.endedAt &&
-                runWithId.endedAt != null
+    ): Boolean = synchronized(lock) {
+        val walker = device.runOwnerProfileId ?: device.sessionOwnerProfileId
+        // Sent again, perhaps after someone else was picked: it stays with whoever has it.
+        val holder = run.id.takeIf { it.isNotBlank() }
+            ?.let { id -> (people.keys + GUEST_ID).firstOrNull { p -> data(p).runs.any { it.id == id } } }
+        if (holder == null && walker == DEPARTED_GUEST_ID) {
+            recordedFor = walker
+            return true
         }
-        val nextRuns = if (isDup) historyDoc.runs else (listOf(runWithId) + historyDoc.runs).take(MAX_RUNS)
-
-        var nextHistory = historyDoc.history.toMutableList()
-        val activeIdx = startedEntryIndex(nextHistory, runWithId, program)
-        if (activeIdx >= 0) {
-            // The run belongs to the workout that was started, however the board's copy was
-            // reshaped on the way (a resume slice, a coach change): keep that workout and move
-            // its cursor by what this run walked.
-            val cur = nextHistory.removeAt(activeIdx)
-            val intervals = cur.program?.intervals.orEmpty()
-            val totalDur = intervals.sumOf { it.duration }
-            val cursor = (historyDoc.activeWalkedSec + lastElapsedSec).coerceIn(0.0, totalDur)
-            nextHistory.add(
-                0,
-                cur.copy(
-                    totalDuration = totalDur,
-                    completed = runWithId.programCompleted || (totalDur > 0 && cursor >= totalDur - 1.0),
-                    lastInterval = intervalIndexAt(intervals, cursor),
-                    lastElapsed = cursor,
-                    lastRun = runWithId,
-                    lastRunText = formatRunText(runWithId),
-                ),
-            )
-        } else if (program != null && program.intervals.isNotEmpty()) {
-            val fp = programFingerprint(program)
-            val idx = nextHistory.indexOfFirst { h ->
-                h.program != null && programFingerprint(h.program) == fp && h.program.name == program.name
-            }
-            val totalDur = program.intervals.sumOf { it.duration }
-            val completed = runWithId.programCompleted || (totalDur > 0 && lastElapsedSec >= totalDur - 1.0)
-            if (idx >= 0) {
-                val cur = nextHistory.removeAt(idx)
-                nextHistory.add(
-                    0,
-                    cur.copy(
-                        completed = completed,
-                        lastInterval = lastInterval,
-                        lastElapsed = lastElapsedSec.coerceAtLeast(0.0),
-                        lastRun = runWithId,
-                        lastRunText = formatRunText(runWithId),
-                    ),
-                )
-            } else if (!runWithId.isManual) {
-                val matchedWorkout = workoutsDoc.workouts.firstOrNull { w ->
-                    w.program != null && programFingerprint(w.program) == fp
-                }
-                nextHistory.add(
-                    0,
-                    HistoryEntry(
-                        id = newId("h"),
-                        program = program,
-                        createdAt = runWithId.startedAt ?: wallIsoNow(),
-                        totalDuration = totalDur,
-                        completed = completed,
-                        lastInterval = lastInterval,
-                        lastElapsed = lastElapsedSec.coerceAtLeast(0.0),
-                        saved = matchedWorkout != null,
-                        savedWorkoutId = matchedWorkout?.id,
-                        lastRun = runWithId,
-                        lastRunText = formatRunText(runWithId),
-                    ),
-                )
-            }
+        val owner = holder ?: walker?.takeIf(::exists) ?: currentId()
+        val runs = data(owner).runs
+        val known = runs.indexOfFirst { isSameRun(it, run) }
+        val stored = if (known >= 0) runs[known] else run.copy(id = run.id.ifBlank { UUID.randomUUID().toString() })
+        try {
+            // A run already there still counts as unsaved while a migration is only in memory.
+            if (known < 0) writeRuns(owner, listOf(stored) + runs) else commitMigration()
+        } catch (e: Exception) {
+            warn("Couldn't save a finished run; the board keeps it", e)
+            return false
         }
-        historyDoc = historyDoc.copy(history = nextHistory.take(MAX_HISTORY), runs = nextRuns)
-        persistBestEffort(historyFile, historyDoc)
+        // An older run sent again must not move the cursor of what was walked since.
+        if (known <= 0) moveHistoryCursor(owner, stored, program, lastInterval, lastElapsedSec)
+        recordedFor = owner
+        true
     }
 
     /**
-     * Where the started workout sits in [history], or -1 when this run is not it: a manual run,
+     * The board has let go of the run last passed to [recordCompletedRun]. Until then it may send
+     * it again, so it keeps its id and its owner. A workout already going on keeps its own owner.
+     */
+    fun noteRunAcknowledged() {
+        if (recordedFor != null) synchronized(lock) { letRunGo() }
+    }
+
+    private fun letRunGo() {
+        val waiting = device.runOwnerProfileId
+        keepDevice(
+            device.copy(
+                runToken = UUID.randomUUID().toString(),
+                // Someone else's workout may have ended meanwhile; theirs is still to come.
+                runOwnerProfileId = waiting?.takeIf { it != recordedFor },
+                sessionOwnerProfileId = when {
+                    !_sessionLive.value -> null
+                    waiting != null -> device.sessionOwnerProfileId
+                    // The end of the walker's workout and the start of this one both went unseen.
+                    else -> currentId()
+                },
+            ),
+        )
+        recordedFor = null
+    }
+
+    /** Names a run from the board: the same each time it is sent, and different from any later run. */
+    internal fun runId(key: BoardRunKey): String = synchronized(lock) { StoreIds.runId(device.runToken, key) }
+
+    private fun isSameRun(a: RunRecord, b: RunRecord): Boolean =
+        if (b.id.isNotBlank()) {
+            a.id == b.id
+        } else {
+            b.endedAt != null && a.endedAt == b.endedAt && a.programName == b.programName &&
+                a.endReason == b.endReason && abs(a.elapsed - b.elapsed) < 1.0 && abs(a.distance - b.distance) < 0.005
+        }
+
+    private fun moveHistoryCursor(owner: String, run: RunRecord, program: Program?, lastInterval: Int, lastElapsedSec: Double) {
+        val history = data(owner).history
+        val started = startedEntry(history, run, program)
+        val entry = if (started != null) {
+            // The run belongs to the workout that was started, however the board's copy was
+            // reshaped on the way (a resume slice, a coach change): keep that workout and move
+            // its cursor by what this run walked.
+            val intervals = started.program?.intervals.orEmpty()
+            val totalDur = intervals.sumOf { it.duration }
+            val cursor = (device.activeWalkedSec + lastElapsedSec).coerceIn(0.0, totalDur)
+            started.copy(
+                totalDuration = totalDur,
+                completed = run.programCompleted || (totalDur > 0 && cursor >= totalDur - 1.0),
+                lastInterval = intervalIndexAt(intervals, cursor),
+                lastElapsed = cursor,
+            )
+        } else {
+            if (program == null || program.intervals.isEmpty()) return
+            val totalDur = program.intervals.sumOf { it.duration }
+            val base = history.firstOrNull { isEntryFor(it, program) }
+                ?: HistoryEntry(
+                    id = StoreIds.historyId(owner, program),
+                    program = program,
+                    createdAt = run.startedAt ?: wallIsoNow(),
+                    totalDuration = totalDur,
+                ).takeUnless { run.isManual }
+                ?: return
+            base.copy(
+                completed = run.programCompleted || (totalDur > 0 && lastElapsedSec >= totalDur - 1.0),
+                lastInterval = lastInterval,
+                lastElapsed = lastElapsedSec.coerceAtLeast(0.0),
+            )
+        }
+        val done = entry.copy(lastRun = run, lastRunText = formatRunText(run))
+        keepHistory(owner, listOf(done) + history.filterNot { it.id == done.id })
+    }
+
+    /**
+     * The entry the workout was started from, or null when this run is not it: a manual run,
      * or a program of another name (one loaded on the board by something other than this app).
      */
-    private fun startedEntryIndex(history: List<HistoryEntry>, run: RunRecord, program: Program?): Int {
-        if (run.isManual) return -1
-        val id = historyDoc.activeHistoryId ?: return -1
-        val idx = history.indexOfFirst { it.id == id }
-        if (idx < 0) return -1
-        val name = program?.name ?: run.programName ?: return -1
-        return if (history[idx].program?.name == name) idx else -1
+    private fun startedEntry(history: List<HistoryEntry>, run: RunRecord, program: Program?): HistoryEntry? {
+        if (run.isManual) return null
+        val id = device.activeHistoryId ?: return null
+        val name = program?.name ?: run.programName ?: return null
+        return history.firstOrNull { it.id == id }?.takeIf { it.program?.name == name }
     }
 
     private fun intervalIndexAt(intervals: List<Interval>, elapsedSec: Double): Int {
@@ -426,12 +527,13 @@ class LocalTreadmillStore(
      * the board via `ProgBegin/Chunk/Commit(Start)`.
      */
     fun buildResumeSlice(historyId: String): ResumeSlice? = synchronized(lock) {
-        val entry = historyDoc.history.firstOrNull { it.id == historyId } ?: return null
+        val d = current()
+        val entry = d.history.firstOrNull { it.id == historyId } ?: return null
         val prog = entry.program ?: return null
         if (prog.intervals.isEmpty()) return null
         val elapsed = entry.lastElapsed.coerceAtLeast(0.0)
         if (entry.completed || elapsed <= 0.0) {
-            return ResumeSlice(entry = enrichHistory(entry), walkedPrefix = emptyList(), remainingProgram = prog)
+            return ResumeSlice(entry = enrichHistory(entry, d), walkedPrefix = emptyList(), remainingProgram = prog)
         }
 
         val prefix = mutableListOf<Interval>()
@@ -453,7 +555,7 @@ class LocalTreadmillStore(
         }
         if (remaining.isEmpty()) return null
         ResumeSlice(
-            entry = enrichHistory(entry),
+            entry = enrichHistory(entry, d),
             walkedPrefix = prefix,
             remainingProgram = prog.copy(intervals = remaining),
         )
@@ -461,532 +563,330 @@ class LocalTreadmillStore(
 
     // --- User & Profiles ---
 
-    fun getUser(): UserProfile = synchronized(lock) {
-        val active = activeProfileLocked()
-        UserProfile(
-            id = active?.id ?: DEFAULT_PROFILE_ID,
-            weightLbs = (active?.weightLbs ?: 154.0).roundToInt(),
-            vestLbs = (active?.vestLbs ?: 0.0).roundToInt(),
-        )
-    }
+    /** The active person's weight and vest; the defaults, with a blank id, for a guest. */
+    fun getUser(): UserProfile = synchronized(lock) { activeProfile()?.let(::userOf) ?: guestUser }
 
     fun updateUser(req: UpdateUserRequest): UserProfile = synchronized(lock) {
-        val active = activeProfileLocked() ?: profilesDoc.profiles.first()
-        val updated = active.copy(
+        val active = activeProfile()
+        if (active == null) {
+            guestUser = guestUser.copy(
+                weightLbs = req.weightLbs ?: guestUser.weightLbs,
+                vestLbs = req.vestLbs ?: guestUser.vestLbs,
+            )
+            return guestUser
+        }
+        val next = active.copy(
             weightLbs = req.weightLbs?.toDouble() ?: active.weightLbs,
             vestLbs = req.vestLbs?.toDouble() ?: active.vestLbs,
         )
-        val nextList = profilesDoc.profiles.map { if (it.id == updated.id) updated else it }
-        val nextProfilesDoc = profilesDoc.copy(profiles = nextList)
-        writeAtomic(profilesFile, nextProfilesDoc)
-        profilesDoc = nextProfilesDoc
-        UserProfile(
-            id = updated.id,
-            weightLbs = updated.weightLbs.roundToInt(),
-            vestLbs = updated.vestLbs.roundToInt(),
-        )
+        writeProfile(next)
+        userOf(next)
     }
 
-    fun getProfiles(): List<Profile> = synchronized(lock) { profilesDoc.profiles }
+    private fun userOf(p: Profile) =
+        UserProfile(id = p.id, weightLbs = p.weightLbs.roundToInt(), vestLbs = p.vestLbs.roundToInt())
+
+    /** Everyone on this tablet, by name. */
+    fun getProfiles(): List<Profile> = synchronized(lock) {
+        people.values.mapNotNull { it.profile }.sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
+    }
 
     fun getActiveProfile(): ActiveProfileResponse = synchronized(lock) {
-        if (profilesDoc.guestMode) {
-            ActiveProfileResponse(profile = null, guestMode = true)
-        } else {
-            ActiveProfileResponse(profile = activeProfileLocked(), guestMode = false)
-        }
+        ActiveProfileResponse(profile = activeProfile(), guestMode = device.guestMode)
     }
 
     fun createProfile(req: CreateProfileRequest): Profile = synchronized(lock) {
-        val name = req.name.trim().ifEmpty { "Runner" }.take(32)
-        val initials = req.initials?.trim()?.take(2)?.ifEmpty { null }
-            ?: name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.first().uppercase() }
-                .ifEmpty { "?" }
-        val profile = Profile(
-            id = newId("p"),
-            name = name,
-            color = req.color?.ifBlank { null } ?: "#d4c4a8",
-            initials = initials,
-            weightLbs = req.weightLbs ?: 154.0,
-            vestLbs = 0.0,
-            hasAvatar = false,
-        )
-        val nextProfilesDoc = profilesDoc.copy(profiles = profilesDoc.profiles + profile)
-        writeAtomic(profilesFile, nextProfilesDoc)
-        profilesDoc = nextProfilesDoc
+        val profile = newProfile(req.name, req.color, req.initials, req.weightLbs)
+        addPerson(ProfileData(profile))
         profile
     }
 
+    private fun newProfile(rawName: String, color: String?, rawInitials: String?, weightLbs: Double?): Profile {
+        val name = rawName.trim().ifEmpty { "Runner" }.take(32)
+        val initials = rawInitials?.trim()?.take(2)?.ifEmpty { null }
+            ?: name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.first().uppercase() }
+        return Profile(
+            id = UUID.randomUUID().toString(),
+            name = name,
+            color = color?.ifBlank { null } ?: "#d4c4a8",
+            initials = initials,
+            weightLbs = weightLbs ?: 154.0,
+        )
+    }
+
+    /** `profile.json` goes last: without it the directory isn't a person yet. */
+    private fun addPerson(d: ProfileData) {
+        val profile = requireNotNull(d.profile)
+        if (d.runs.isNotEmpty()) write(paths.runs(profile.id), RunsDoc(d.runs))
+        if (d.history.isNotEmpty()) write(paths.history(profile.id), HistoryDoc(d.history))
+        if (d.workouts.isNotEmpty()) write(paths.workouts(profile.id), WorkoutsDoc(d.workouts))
+        write(paths.profile(profile.id), profile)
+        people[profile.id] = d
+    }
+
     fun selectProfile(id: String): GenericOkResponse = synchronized(lock) {
-        if (profilesDoc.profiles.none { it.id == id }) {
-            return GenericOkResponse(ok = false, error = "Profile not found")
+        if (id !in people) return GenericOkResponse(ok = false, error = "Profile not found")
+        if (id != currentId()) {
+            if (_sessionLive.value) return GenericOkResponse(ok = false, error = WORKOUT_ACTIVE)
+            writeDevice(device.copy(activeProfileId = id, guestMode = false))
         }
-        val nextProfilesDoc = profilesDoc.copy(activeProfileId = id, guestMode = false)
-        writeAtomic(profilesFile, nextProfilesDoc)
-        profilesDoc = nextProfilesDoc
         GenericOkResponse(ok = true)
     }
 
+    /** Starts with nothing saved, unless a guest is already here. */
     fun startGuest(): GenericOkResponse = synchronized(lock) {
-        val nextProfilesDoc = profilesDoc.copy(guestMode = true)
-        writeAtomic(profilesFile, nextProfilesDoc)
-        profilesDoc = nextProfilesDoc
+        if (device.guestMode) return GenericOkResponse(ok = true)
+        if (_sessionLive.value) return GenericOkResponse(ok = false, error = WORKOUT_ACTIVE)
+        // With nobody chosen yet, what is there already belongs to whoever is choosing now.
+        if (activeProfile() == null) {
+            writeDevice(device.copy(guestMode = true))
+        } else {
+            fun left(owner: String?) = if (owner == GUEST_ID) DEPARTED_GUEST_ID else owner
+            // Cleared first: a crash in between must not show the last guest's runs to this one.
+            clearGuest()
+            writeDevice(
+                device.copy(
+                    guestMode = true,
+                    sessionOwnerProfileId = left(device.sessionOwnerProfileId),
+                    runOwnerProfileId = left(device.runOwnerProfileId),
+                ),
+            )
+        }
         GenericOkResponse(ok = true)
+    }
+
+    /** With [keepUnreadable], files that couldn't be read are set aside rather than deleted. */
+    private fun clearGuest(keepUnreadable: Boolean = false) {
+        val doomed = File(paths.root, "$DELETED_PREFIX$GUEST_ID")
+        val keep = keepUnreadable && (
+            unreadable.any { it.parentFile == paths.guest } ||
+                paths.guest.list().orEmpty().any { UNREADABLE_MARK in it }
+            )
+        if (paths.guest.exists()) {
+            doomed.deleteRecursively()
+            val to = if (keep) File(paths.root, "$GUEST_ID$UNREADABLE_MARK${System.currentTimeMillis()}") else doomed
+            if (!paths.guest.renameTo(to)) throw IOException("Can't clear ${paths.guest}")
+            doomed.deleteRecursively()
+        }
+        guest = ProfileData(profile = null)
+        guestUser = UserProfile()
+        unreadable.removeAll { it.parentFile == paths.guest }
     }
 
     fun updateProfile(id: String, req: UpdateProfileRequest): Profile = synchronized(lock) {
-        val cur = profilesDoc.profiles.firstOrNull { it.id == id }
-            ?: throw IllegalArgumentException("Profile not found: $id")
-        val nextName = req.name?.trim()?.take(32)?.ifEmpty { cur.name } ?: cur.name
-        val updated = cur.copy(
-            name = nextName,
+        val cur = profile(id) ?: throw IllegalArgumentException("Profile not found: $id")
+        val next = cur.copy(
+            name = req.name?.trim()?.take(32)?.ifEmpty { cur.name } ?: cur.name,
             color = req.color ?: cur.color,
             weightLbs = req.weightLbs?.toDouble() ?: cur.weightLbs,
             vestLbs = req.vestLbs?.toDouble() ?: cur.vestLbs,
         )
-        val nextProfilesDoc = profilesDoc.copy(profiles = profilesDoc.profiles.map { if (it.id == id) updated else it })
-        writeAtomic(profilesFile, nextProfilesDoc)
-        profilesDoc = nextProfilesDoc
-        updated
+        writeProfile(next)
+        next
     }
 
+    private fun profile(id: String): Profile? = people[id]?.profile
+
+    /** Deletes a person along with their runs, history and workouts. */
     fun deleteProfile(id: String): GenericOkResponse = synchronized(lock) {
-        if (profilesDoc.profiles.size <= 1) {
-            return GenericOkResponse(ok = false, error = "Cannot delete the last profile")
-        }
-        val remaining = profilesDoc.profiles.filterNot { it.id == id }
-        if (remaining.size == profilesDoc.profiles.size) {
-            return GenericOkResponse(ok = false, error = "Profile not found")
-        }
-        avatarFile(id).delete()
-        val nextActive = if (profilesDoc.activeProfileId == id) remaining.first().id else profilesDoc.activeProfileId
-        val nextProfilesDoc = profilesDoc.copy(profiles = remaining, activeProfileId = nextActive)
-        writeAtomic(profilesFile, nextProfilesDoc)
-        profilesDoc = nextProfilesDoc
+        if (id !in people) return GenericOkResponse(ok = false, error = "Profile not found")
+        if (people.size <= 1) return GenericOkResponse(ok = false, error = "Cannot delete the last profile")
+        // Their run may still be on the board.
+        if (id == device.sessionOwnerProfileId || id == device.runOwnerProfileId) return GenericOkResponse(ok = false, error = WORKOUT_ACTIVE)
+        commitMigration()
+        // The rename is what deletes them; a crash later leaves only files the next start clears.
+        val doomed = File(paths.profiles, "$DELETED_PREFIX$id")
+        if (!paths.dir(id).renameTo(doomed)) throw IOException("Can't delete ${paths.dir(id)}")
+        people -= id
+        doomed.deleteRecursively()
+        if (device.activeProfileId == id) keepDevice(device.copy(activeProfileId = getProfiles().first().id))
         GenericOkResponse(ok = true)
     }
 
+    /** Gives what the guest did to a new person, or to [ConvertGuestRequest.intoProfileId]. */
     fun convertGuest(req: ConvertGuestRequest): Profile = synchronized(lock) {
-        val created = createProfile(
-            CreateProfileRequest(
-                name = req.name,
-                color = req.color,
-                initials = req.initials,
-                weightLbs = req.weightLbs,
-            ),
+        val fromGuest = currentId() == GUEST_ID
+        check(fromGuest || !_sessionLive.value) { WORKOUT_ACTIVE }
+        val into = req.intoProfileId?.let { id ->
+            people[id] ?: throw IllegalArgumentException("Profile not found: $id")
+        }
+        val base = into ?: ProfileData(newProfile(req.name, req.color, req.initials, req.weightLbs))
+        val profile = requireNotNull(base.profile)
+        val moved = if (fromGuest) guest else ProfileData(profile = null)
+
+        // History ids carry their owner's id, so the guest's entries get new ones.
+        val newHistoryIds = moved.history.associate { h ->
+            h.id to (h.program?.let { StoreIds.historyId(profile.id, it) } ?: h.id)
+        }
+        val movedHistory = moved.history.map { it.copy(id = newHistoryIds.getValue(it.id)) }
+        val merged = ProfileData(
+            profile = profile,
+            workouts = (moved.workouts + base.workouts)
+                .distinctBy { w -> w.program?.let { StoreIds.programFingerprint(it) to w.name } ?: w.id },
+            history = (movedHistory + base.history).distinctBy { it.id },
+            runs = (moved.runs + base.runs).distinctBy { it.id },
         )
-        val nextProfilesDoc = profilesDoc.copy(activeProfileId = created.id, guestMode = false)
-        writeAtomic(profilesFile, nextProfilesDoc)
-        profilesDoc = nextProfilesDoc
-        created
+        fun newOwner(owner: String?) = if (fromGuest && owner == GUEST_ID) profile.id else owner
+        // Safe to repeat after a crash: the guest's files go only once the copy is complete.
+        try {
+            if (into == null) {
+                addPerson(merged)
+            } else if (moved != ProfileData(profile = null)) {
+                writeRuns(profile.id, merged.runs)
+                writeHistory(profile.id, merged.history)
+                writeWorkouts(profile.id, merged.workouts)
+            }
+            writeDevice(
+                device.copy(
+                    activeProfileId = profile.id,
+                    guestMode = false,
+                    activeHistoryId = device.activeHistoryId?.let { newHistoryIds[it] ?: it },
+                    sessionOwnerProfileId = newOwner(device.sessionOwnerProfileId),
+                    runOwnerProfileId = newOwner(device.runOwnerProfileId),
+                ),
+            )
+        } catch (e: IOException) {
+            // The guest still has everything; don't leave a second copy with someone else.
+            if (into == null) {
+                people -= profile.id
+                paths.dir(profile.id).deleteRecursively()
+            } else {
+                bestEffort("undo the merge") {
+                    writeRuns(profile.id, base.runs)
+                    writeHistory(profile.id, base.history)
+                    writeWorkouts(profile.id, base.workouts)
+                }
+            }
+            throw e
+        }
+        // Theirs now, so failing to tidy up is no reason to say it failed.
+        if (fromGuest) bestEffort("clear the guest") { clearGuest(keepUnreadable = true) }
+        profile
     }
 
     fun saveAvatar(id: String, bytes: ByteArray): GenericOkResponse = synchronized(lock) {
-        val cur = profilesDoc.profiles.firstOrNull { it.id == id }
-            ?: return GenericOkResponse(ok = false, error = "Profile not found")
-        avatarsDir.mkdirs()
-        val target = avatarFile(id)
-        val tmp = File(avatarsDir, "$id.jpg.tmp")
-        tmp.writeBytes(bytes)
-        if (!tmp.renameTo(target)) {
-            tmp.copyTo(target, overwrite = true)
-            tmp.delete()
-        }
-        val nextProfilesDoc = profilesDoc.copy(
-            profiles = profilesDoc.profiles.map { if (it.id == id) cur.copy(hasAvatar = true, avatarVersion = System.currentTimeMillis()) else it },
-        )
-        writeAtomic(profilesFile, nextProfilesDoc)
-        profilesDoc = nextProfilesDoc
+        val cur = profile(id) ?: return GenericOkResponse(ok = false, error = "Profile not found")
+        commitMigration()
+        files.writeBytes(paths.avatar(id), bytes)
+        writeProfile(cur.copy(hasAvatar = true, avatarVersion = System.currentTimeMillis()))
         GenericOkResponse(ok = true)
     }
 
     fun deleteAvatar(id: String): GenericOkResponse = synchronized(lock) {
-        val cur = profilesDoc.profiles.firstOrNull { it.id == id }
-            ?: return GenericOkResponse(ok = false, error = "Profile not found")
-        avatarFile(id).delete()
-        val nextProfilesDoc = profilesDoc.copy(
-            profiles = profilesDoc.profiles.map { if (it.id == id) cur.copy(hasAvatar = false, avatarVersion = System.currentTimeMillis()) else it },
-        )
-        writeAtomic(profilesFile, nextProfilesDoc)
-        profilesDoc = nextProfilesDoc
+        val cur = profile(id) ?: return GenericOkResponse(ok = false, error = "Profile not found")
+        writeProfile(cur.copy(hasAvatar = false, avatarVersion = System.currentTimeMillis()))
+        paths.avatar(id).delete()
         GenericOkResponse(ok = true)
     }
 
-    fun avatarFile(id: String): File = File(avatarsDir, "$id.jpg")
+    fun avatarFile(id: String): File = paths.avatar(id)
 
     // --- Board 1 Backup Import (`esp32tap-backup` format) ---
 
     /**
-     * Idempotently imports a Board 1 `esp32tap-backup` JSON document containing `workouts`,
-     * `history`, and `runs` arrays. Each element may be either:
-     * - a hex-encoded `program_core::record` binary record (as produced by `GET /api/backup`), OR
-     * - a plain JSON object (`SavedWorkout`, `HistoryEntry`, `RunRecord`).
+     * Adds what an `esp32tap-backup` JSON document holds (`workouts`, `history` and `runs`) to the
+     * active person. Importing the same file again adds nothing.
      */
-    fun importBoardBackupJson(rawJson: String): ImportResult = synchronized(lock) {
+    fun importBoardBackupJson(rawJson: String): ImportResult = synchronized(lock) { importInto(currentId(), rawJson) }
+
+    private fun importInto(id: String, rawJson: String): ImportResult {
         val root = json.parseToJsonElement(rawJson).jsonObject
-        var wCount = 0
-        var hCount = 0
-        var rCount = 0
+        val decoder = BoardBackupDecoder(json)
+        val d = data(id)
+        val workouts = d.workouts.toMutableList()
+        val history = d.history.toMutableList()
+        val runs = d.runs.toMutableList()
 
-        val workoutsList = workoutsDoc.workouts.toMutableList()
-        val historyList = historyDoc.history.toMutableList()
-        val runsList = historyDoc.runs.toMutableList()
-
-        // 1. Workouts
-        root["workouts"]?.jsonArray?.forEach { elem ->
-            val decoded = decodeWorkoutBackupElement(elem) ?: return@forEach
-            val prog = decoded.program ?: return@forEach
-            val fp = programFingerprint(prog)
-            val exists = workoutsList.any { w ->
-                w.program != null && programFingerprint(w.program) == fp && w.name == decoded.name
+        root["workouts"]?.jsonArray?.mapNotNull(decoder::workout)?.forEach { w ->
+            val program = w.program ?: return@forEach
+            if (workouts.none { sameProgram(it.program, program) && it.name == w.name }) workouts += w
+        }
+        root["history"]?.jsonArray?.mapNotNull(decoder::history)?.forEach { h ->
+            val program = h.program ?: return@forEach
+            if (history.none { isEntryFor(it, program) }) history += h.copy(id = StoreIds.historyId(id, program))
+        }
+        root["runs"]?.jsonArray?.mapNotNull(decoder::run)?.forEach { r ->
+            val known = runs.any {
+                it.programName == r.programName &&
+                    abs(it.elapsed - r.elapsed) < 0.5 &&
+                    abs(it.distance - r.distance) < 0.002 &&
+                    abs(it.vertFeet - r.vertFeet) < 0.2 &&
+                    it.endReason == r.endReason &&
+                    it.startedAt == r.startedAt
             }
-            if (!exists) {
-                workoutsList += decoded
-                wCount++
-            }
+            if (!known) runs += if (r.id.isBlank()) r.copy(id = UUID.randomUUID().toString()) else r
         }
 
-        // 2. History
-        root["history"]?.jsonArray?.forEach { elem ->
-            val decoded = decodeHistoryBackupElement(elem) ?: return@forEach
-            val prog = decoded.program ?: return@forEach
-            val fp = programFingerprint(prog)
-            val exists = historyList.any { h ->
-                h.program != null && programFingerprint(h.program) == fp && h.program.name == prog.name
-            }
-            if (!exists) {
-                historyList += decoded
-                hCount++
-            }
-        }
-
-        // 3. Runs
-        root["runs"]?.jsonArray?.forEach { elem ->
-            val decoded = decodeRunBackupElement(elem) ?: return@forEach
-            val exists = runsList.any { r ->
-                r.programName == decoded.programName &&
-                    abs(r.elapsed - decoded.elapsed) < 0.5 &&
-                    abs(r.distance - decoded.distance) < 0.002 &&
-                    abs(r.vertFeet - decoded.vertFeet) < 0.2 &&
-                    r.endReason == decoded.endReason &&
-                    r.startedAt == decoded.startedAt
-            }
-            if (!exists) {
-                runsList += decoded
-                rCount++
-            }
-        }
-
-        if (wCount > 0) {
-            val nextWorkoutsDoc = WorkoutsDoc(workouts = workoutsList)
-            writeAtomic(workoutsFile, nextWorkoutsDoc)
-            workoutsDoc = nextWorkoutsDoc
-        }
-        if (hCount > 0 || rCount > 0) {
-            val nextHistoryDoc = historyDoc.copy(
-                history = historyList.take(MAX_HISTORY),
-                runs = runsList.take(MAX_RUNS),
-            )
-            writeAtomic(historyFile, nextHistoryDoc)
-            historyDoc = nextHistoryDoc
-        }
-        ImportResult(workoutsImported = wCount, historyImported = hCount, runsImported = rCount)
+        val result = ImportResult(workouts.size - d.workouts.size, history.size - d.history.size, runs.size - d.runs.size)
+        if (result.workoutsImported > 0) writeWorkouts(id, workouts)
+        if (result.historyImported > 0) writeHistory(id, history)
+        if (result.runsImported > 0) writeRuns(id, runs)
+        return result
     }
 
-    private fun autoImportBoardBackupIfPresentLocked() {
+    private fun autoImportBoardBackupIfPresent() {
         val importFile = File(filesDir, AUTO_IMPORT_FILENAME)
         if (!importFile.isFile) return
-        runCatching {
-            val content = importFile.readText(Charsets.UTF_8)
-            importBoardBackupJson(content)
+        // With nobody to give it to, the file waits.
+        val id = (device.migratedToProfileId ?: activeProfile()?.id)?.takeIf { it in people } ?: return
+        bestEffort("import $AUTO_IMPORT_FILENAME") {
+            importInto(id, importFile.readText(Charsets.UTF_8))
             val doneFile = File(filesDir, "$AUTO_IMPORT_FILENAME.imported")
-            if (doneFile.exists()) doneFile.delete()
-            if (!importFile.renameTo(doneFile)) {
-                importFile.delete()
-            }
+            doneFile.delete()
+            if (!importFile.renameTo(doneFile)) importFile.delete()
         }
     }
 
-    // --- Backup Binary Hex Decoders (matching `program_core::record`) ---
+    // --- Derived fields ---
 
-    private data class DecodedEntry(
-        val id: String,
-        val prompt: String,
-        val source: String,
-        val completed: Boolean,
-        val lastInterval: Int,
-        val lastElapsedSec: Int,
-        val timesUsed: Int,
-        val createdIso: String,
-        val program: Program,
-    )
+    private fun sameProgram(a: Program?, b: Program): Boolean =
+        a != null && StoreIds.programFingerprint(a) == StoreIds.programFingerprint(b)
 
-    private fun decodeWorkoutBackupElement(elem: JsonElement): SavedWorkout? {
-        return when (elem) {
-            is JsonPrimitive -> {
-                if (!elem.isString) return null
-                val bytes = hexToBytes(elem.content) ?: return null
-                val e = decodeBinaryEntry(bytes) ?: return null
-                val totalDur = e.program.intervals.sumOf { it.duration }.roundToInt()
-                SavedWorkout(
-                    id = e.id.ifBlank { newId("w") },
-                    name = e.program.name,
-                    program = e.program,
-                    createdAt = e.createdIso,
-                    source = e.source,
-                    prompt = e.prompt,
-                    timesUsed = e.timesUsed,
-                    totalDuration = totalDur,
-                )
-            }
-            is JsonObject -> runCatching { json.decodeFromJsonElement(SavedWorkout.serializer(), elem) }.getOrNull()
-            else -> null
-        }
+    private fun isEntryFor(h: HistoryEntry, program: Program): Boolean =
+        h.program?.name == program.name && sameProgram(h.program, program)
+
+    private fun lastRunsByName(d: ProfileData): Map<String, RunRecord> {
+        val newest = HashMap<String, RunRecord>()
+        for (r in d.runs) r.programName?.let { newest.putIfAbsent(it, r) }
+        return newest
     }
 
-    private fun decodeHistoryBackupElement(elem: JsonElement): HistoryEntry? {
-        return when (elem) {
-            is JsonPrimitive -> {
-                if (!elem.isString) return null
-                val bytes = hexToBytes(elem.content) ?: return null
-                val e = decodeBinaryEntry(bytes) ?: return null
-                val totalDur = e.program.intervals.sumOf { it.duration }
-                HistoryEntry(
-                    id = e.id.ifBlank { newId("h") },
-                    prompt = e.prompt.ifBlank { null },
-                    program = e.program,
-                    createdAt = e.createdIso,
-                    totalDuration = totalDur,
-                    completed = e.completed,
-                    lastInterval = e.lastInterval,
-                    lastElapsed = e.lastElapsedSec.toDouble(),
-                )
-            }
-            is JsonObject -> runCatching { json.decodeFromJsonElement(HistoryEntry.serializer(), elem) }.getOrNull()
-            else -> null
-        }
+    private fun workoutsByFingerprint(d: ProfileData): Map<String, SavedWorkout> {
+        val first = HashMap<String, SavedWorkout>()
+        for (w in d.workouts) w.program?.let { first.putIfAbsent(StoreIds.programFingerprint(it), w) }
+        return first
     }
 
-    private fun decodeRunBackupElement(elem: JsonElement): RunRecord? {
-        return when (elem) {
-            is JsonPrimitive -> {
-                if (!elem.isString) return null
-                val bytes = hexToBytes(elem.content) ?: return null
-                decodeBinaryRun(bytes)
-            }
-            is JsonObject -> runCatching { json.decodeFromJsonElement(RunRecord.serializer(), elem) }.getOrNull()
-            else -> null
-        }
-    }
-
-    private fun decodeBinaryEntry(b: ByteArray): DecodedEntry? {
-        if (b.isEmpty()) return null
-        val buf = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-        fun u8(): Int? = if (buf.remaining() >= 1) buf.get().toInt() and 0xFF else null
-        fun u32(): Long? = if (buf.remaining() >= 4) buf.int.toLong() and 0xFFFFFFFFL else null
-        fun i32(): Int? = if (buf.remaining() >= 4) buf.int else null
-        fun str(): String? {
-            val len = u8() ?: return null
-            if (buf.remaining() < len) return null
-            val bytes = ByteArray(len)
-            buf.get(bytes)
-            return bytes.toString(Charsets.UTF_8)
-        }
-
-        val ver = u8() ?: return null
-        val createdEpoch: Long = when (ver) {
-            1 -> 0L
-            2 -> {
-                u8() ?: return null // profile
-                u32() ?: return null
-            }
-            else -> return null
-        }
-        val sourceCode = u8() ?: return null
-        val source = when (sourceCode) {
-            1 -> "generated"
-            2 -> "gpx"
-            else -> "manual"
-        }
-        val completed = (u8() ?: return null) != 0
-        val lastIv = (u32() ?: return null).toInt()
-        val lastElapsed = (u32() ?: return null).toInt()
-        val timesUsed = (u32() ?: return null).toInt()
-        val id = str() ?: return null
-        val prompt = str() ?: return null
-        val manual = (u8() ?: return null) != 0
-        val count = u8() ?: return null
-        if (count <= 0 || count > 24) return null
-        val name = str() ?: return null
-        val intervals = mutableListOf<Interval>()
-        repeat(count) {
-            val ivName = str() ?: return null
-            val dur = (u32() ?: return null).toDouble()
-            val spdTenths = i32() ?: return null
-            val incHalf = i32() ?: return null
-            intervals += Interval(
-                name = ivName,
-                duration = dur,
-                speed = spdTenths / 10.0,
-                incline = incHalf / 2.0,
-            )
-        }
-        val createdIso = if (createdEpoch > 0L) Instant.ofEpochSecond(createdEpoch).toString() else ""
-        return DecodedEntry(
-            id = id,
-            prompt = prompt,
-            source = source,
-            completed = completed,
-            lastInterval = lastIv,
-            lastElapsedSec = lastElapsed,
-            timesUsed = timesUsed,
-            createdIso = createdIso,
-            program = Program(name = name, manual = manual, intervals = intervals),
-        )
-    }
-
-    private fun decodeBinaryRun(b: ByteArray): RunRecord? {
-        if (b.isEmpty()) return null
-        val buf = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-        fun u8(): Int? = if (buf.remaining() >= 1) buf.get().toInt() and 0xFF else null
-        fun u32(): Long? = if (buf.remaining() >= 4) buf.int.toLong() and 0xFFFFFFFFL else null
-        fun u64(): Long? = if (buf.remaining() >= 8) buf.long else null
-        fun str(): String? {
-            val len = u8() ?: return null
-            if (buf.remaining() < len) return null
-            val bytes = ByteArray(len)
-            buf.get(bytes)
-            return bytes.toString(Charsets.UTF_8)
-        }
-
-        val ver = u8() ?: return null
-        val startedEpoch: Long
-        val endedEpoch: Long
-        when (ver) {
-            3 -> {
-                startedEpoch = 0L
-                endedEpoch = 0L
-            }
-            4 -> {
-                u8() ?: return null // profile
-                startedEpoch = u32() ?: return null
-                endedEpoch = u32() ?: return null
-            }
-            else -> return null
-        }
-        val endReasonCode = u8() ?: return null
-        val endReason = when (endReasonCode) {
-            1 -> "user_stop"
-            2 -> "program_complete"
-            3 -> "disconnect"
-            else -> "in_progress"
-        }
-        val programCompleted = (u8() ?: return null) != 0
-        val isManual = (u8() ?: return null) != 0
-        val elapsedSec = (u32() ?: return null).toDouble()
-        val distMilli = (u32() ?: return null) / 1000.0
-        val vertTenths = (u32() ?: return null) / 10.0
-        val calsTenths = (u32() ?: return null) / 10.0
-        u64() ?: return null // fingerprint
-        val id = str() ?: return null
-        val programName = str() ?: return null
-        return RunRecord(
-            id = id.ifBlank { newId("r") },
-            startedAt = if (startedEpoch > 0L) Instant.ofEpochSecond(startedEpoch).toString() else null,
-            endedAt = if (endedEpoch > 0L) Instant.ofEpochSecond(endedEpoch).toString() else null,
-            elapsed = elapsedSec,
-            distance = distMilli,
-            vertFeet = vertTenths,
-            calories = calsTenths,
-            endReason = endReason,
-            programName = programName.ifBlank { null },
-            programCompleted = programCompleted,
-            isManual = isManual,
-        )
-    }
-
-    // --- Internal helpers ---
-
-    private fun activeProfileLocked(): Profile? =
-        profilesDoc.profiles.firstOrNull { it.id == profilesDoc.activeProfileId }
-            ?: profilesDoc.profiles.firstOrNull()
-
-    private fun enrichWorkout(w: SavedWorkout): SavedWorkout {
-        val lastRun = w.lastRun ?: findLastRunForName(w.name)
-        val usage = if (w.timesUsed > 0) "Used ${w.timesUsed}×" else ""
+    private fun enrichWorkout(w: SavedWorkout, lastRuns: Map<String, RunRecord>): SavedWorkout {
+        val lastRun = w.lastRun ?: lastRuns[w.name]
         return w.copy(
             lastRun = lastRun,
             lastRunText = lastRun?.let(::formatRunText) ?: w.lastRunText,
-            usageText = usage,
+            usageText = if (w.timesUsed > 0) "Used ${w.timesUsed}×" else "",
         )
     }
 
-    private fun enrichHistory(h: HistoryEntry): HistoryEntry {
-        val prog = h.program
-        val matchedWorkout = if (prog != null) {
-            val fp = programFingerprint(prog)
-            workoutsDoc.workouts.firstOrNull { w ->
-                w.program != null && programFingerprint(w.program) == fp
-            }
-        } else {
-            null
-        }
-        val lastRun = h.lastRun ?: prog?.name?.let(::findLastRunForName)
+    private fun enrichHistory(h: HistoryEntry, d: ProfileData) =
+        enrichHistory(h, workoutsByFingerprint(d), lastRunsByName(d))
+
+    private fun enrichHistory(
+        h: HistoryEntry,
+        workouts: Map<String, SavedWorkout>,
+        lastRuns: Map<String, RunRecord>,
+    ): HistoryEntry {
+        val workout = h.program?.let { workouts[StoreIds.programFingerprint(it)] }
+        val lastRun = h.lastRun ?: h.program?.name?.let(lastRuns::get)
         return h.copy(
-            saved = matchedWorkout != null,
-            savedWorkoutId = matchedWorkout?.id,
+            saved = workout != null,
+            savedWorkoutId = workout?.id,
             lastRun = lastRun,
             lastRunText = lastRun?.let(::formatRunText) ?: h.lastRunText,
         )
     }
 
-    private fun findLastRunForName(name: String): RunRecord? =
-        historyDoc.runs.firstOrNull { it.programName == name }
-
     private fun formatRunText(run: RunRecord): String {
         val mins = (run.elapsed / 60.0).roundToInt()
         val dist = "%.2f mi".format(run.distance)
         return "${mins}m · $dist"
-    }
-
-    private fun programFingerprint(p: Program): String =
-        p.intervals.joinToString("|") { iv ->
-            val spd = (iv.speed * 10.0).roundToInt()
-            val inc = (iv.incline * 2.0).roundToInt()
-            val dur = iv.duration.roundToInt()
-            "$spd,$inc,$dur"
-        }
-
-    private fun newId(prefix: String): String =
-        "$prefix-${UUID.randomUUID().toString().replace("-", "").take(10)}"
-
-    private fun hexToBytes(hex: String): ByteArray? {
-        val clean = hex.trim()
-        if (clean.length % 2 != 0 || clean.isEmpty()) return null
-        val out = ByteArray(clean.length / 2)
-        for (i in out.indices) {
-            val hi = Character.digit(clean[i * 2], 16)
-            val lo = Character.digit(clean[i * 2 + 1], 16)
-            if (hi < 0 || lo < 0) return null
-            out[i] = ((hi shl 4) or lo).toByte()
-        }
-        return out
-    }
-
-    private inline fun <reified T> readJsonOrDefault(file: File, defaultProvider: () -> T): T {
-        if (!file.isFile || file.length() == 0L) return defaultProvider()
-        return runCatching {
-            json.decodeFromString<T>(file.readText(Charsets.UTF_8))
-        }.getOrElse { defaultProvider() }
-    }
-
-    private inline fun <reified T> writeAtomic(file: File, value: T) {
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(json.encodeToString(value), Charsets.UTF_8)
-        if (!tmp.renameTo(file)) {
-            tmp.copyTo(file, overwrite = true)
-            tmp.delete()
-        }
     }
 }

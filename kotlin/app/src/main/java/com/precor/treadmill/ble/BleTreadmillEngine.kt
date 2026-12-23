@@ -1,6 +1,7 @@
 package com.precor.treadmill.ble
 
 import android.util.Log
+import com.precor.treadmill.data.local.BoardRunKey
 import com.precor.treadmill.data.local.LocalTreadmillStore
 import com.precor.treadmill.data.remote.FlightRecorder
 import com.precor.treadmill.data.remote.models.*
@@ -30,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * High-level BLE protocol engine bridging a [GattPort] (`AndroidBleGattPort`, `BridgeGattPort`,
@@ -60,6 +62,12 @@ class BleTreadmillEngine(
         private const val TAG = "BleTreadmillEngine"
         const val DEFAULT_HEARTBEAT_MS = 1_000L
         const val DEFAULT_BULK_TIMEOUT_MS = 3_500L
+
+        /**
+         * The board stops first and saves the run on its next one-second tick. Idle for this long
+         * with no run waiting means none is coming.
+         */
+        const val RUN_SETTLE_MS = 2_500L
         private const val METERS_PER_MILE = 1_609.344
     }
 
@@ -135,6 +143,13 @@ class BleTreadmillEngine(
 
     private val pendingBulks = ConcurrentHashMap<Int, BulkAssembly>()
 
+    private enum class SessionPhase { UNKNOWN, LIVE, ENDED, NO_RUN_COMING }
+
+    // Guarded by sessionLock.
+    private val sessionLock = Any()
+    private var sessionPhase = SessionPhase.UNKNOWN
+    private var idleSinceMs = 0L
+
     init {
         scope.launch {
             port.connected.collect { isUp ->
@@ -143,6 +158,8 @@ class BleTreadmillEngine(
                 } else {
                     stopHeartbeatLoop()
                     failPendingBulks("ble_disconnected")
+                    // Elsewhere: waiting for a slow disk here would hold up the next keep-alive.
+                    scope.launch { noteSession(null) }
                 }
             }
         }
@@ -638,6 +655,7 @@ class BleTreadmillEngine(
         _messages.tryEmit(progMsg)
         _messages.tryEmit(sessMsg)
         hrMsg?.let { _messages.tryEmit(it) }
+        noteSession(frame)
 
         if (needProgFetch && progFetchInFlight.compareAndSet(false, true)) {
             scope.launch {
@@ -682,6 +700,40 @@ class BleTreadmillEngine(
         }
     }
 
+    /**
+     * Tells the store when a workout starts and ends; null means the link is down. Only changes
+     * reach the store, which writes to disk, and nothing it throws may stop frame handling.
+     */
+    private fun noteSession(frame: TreddyBleProtocol.StateNotifyFrame?) = synchronized(sessionLock) {
+        if (frame == null && port.connected.value) return@synchronized // already back
+        // The board let go of the last run, though the app may not have heard its answer.
+        if (frame?.lastRunPending == false) runCatching { localStore.noteRunAcknowledged() }
+        // A frame handled after the link dropped must not bring the workout back.
+        val live = frame?.takeIf { port.connected.value }
+        val next = when {
+            live == null -> SessionPhase.UNKNOWN
+            live.sessionActive -> SessionPhase.LIVE
+            sessionPhase == SessionPhase.NO_RUN_COMING && !live.lastRunPending -> SessionPhase.NO_RUN_COMING
+            else -> {
+                if (sessionPhase != SessionPhase.ENDED || live.lastRunPending) idleSinceMs = clockMs()
+                if (clockMs() - idleSinceMs >= RUN_SETTLE_MS) SessionPhase.NO_RUN_COMING else SessionPhase.ENDED
+            }
+        }
+        if (next == sessionPhase) {
+            runCatching { localStore.retryUnsaved() }
+            return@synchronized
+        }
+        sessionPhase = next
+        runCatching {
+            when (next) {
+                SessionPhase.UNKNOWN -> localStore.noteLinkLost()
+                SessionPhase.LIVE -> localStore.noteSessionStarted()
+                SessionPhase.ENDED -> localStore.noteSessionEnded()
+                SessionPhase.NO_RUN_COMING -> localStore.noteNoRunComing()
+            }
+        }.onFailure { t -> runCatching { Log.w(TAG, "Couldn't note the session: ${t.message}") } }
+    }
+
     private suspend fun pullAndAckLastRun() {
         // If we haven't fetched the board's current program yet, fetch it first so
         // recordCompletedRun can link the run to the matching history entry.
@@ -692,11 +744,23 @@ class BleTreadmillEngine(
         }
         val raw = fetchBulkJson(TreddyBleProtocol.BulkKind.LAST_RUN_JSON)
         val lr = json.decodeFromString(LastRunPayload.serializer(), raw)
+        // The board has no run to give: this frame was sent before it got the last acknowledgement.
+        if (lr.runSeq == 0L && lr.elapsedSec == 0L && lr.totalElapsedSec == 0L) return
         val prog = synchronized(stateLock) { cachedProgram }
         val elapsedS = if (lr.totalElapsedSec > 0L) lr.totalElapsedSec else lr.elapsedSec
         val distMeters = if (lr.distanceMm > 0L) lr.distanceMm / 1000.0 else lr.distanceM
         val cals = lr.calories ?: (lr.caloriesTenths / 10.0)
         val runRecord = RunRecord(
+            id = localStore.runId(
+                BoardRunKey(
+                    runSeq = lr.runSeq,
+                    elapsedSec = elapsedS,
+                    distanceMm = (distMeters * 1000.0).roundToLong(),
+                    caloriesTenths = (cals * 10.0).roundToLong(),
+                    endReason = lr.endReason,
+                    programCrc16 = lr.programCrc16,
+                ),
+            ),
             endedAt = Instant.now().toString(),
             elapsed = elapsedS.toDouble(),
             distance = distMeters / METERS_PER_MILE,
@@ -709,12 +773,17 @@ class BleTreadmillEngine(
             transport = transportLabel,
         )
         if (!keepRunsOutOfHistory) {
-            localStore.recordCompletedRun(
+            val stored = localStore.recordCompletedRun(
                 run = runRecord,
                 program = prog,
                 lastInterval = lr.curIv,
                 lastElapsedSec = elapsedS.toDouble(),
             )
+            if (!stored) {
+                // The board keeps the run and offers it again in its next frame.
+                flightRecorder?.recordBle("run_not_stored", mapOf("run_seq" to lr.runSeq, "tr" to transportLabel))
+                return
+            }
         }
         val ack = TreddyBleProtocol.encodeAckRun(nextSeq(), lr.runSeq)
         port.write(
@@ -723,6 +792,7 @@ class BleTreadmillEngine(
             writeType = GattWriteType.WITH_RESPONSE,
             priority = GattPriority.P1_MOTION_CONTROL,
         )
+        runCatching { localStore.noteRunAcknowledged() }
         flightRecorder?.recordBle("ack_run", mapOf("run_seq" to lr.runSeq, "reason" to lr.endReason, "tr" to transportLabel))
     }
 

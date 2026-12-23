@@ -163,7 +163,8 @@ data class LogResponse(
 
 @Serializable
 data class UserProfile(
-    val id: String = "1",
+    /** Blank for a guest. */
+    val id: String = "",
     @SerialName("weight_lbs") val weightLbs: Int = 154,
     @SerialName("vest_lbs") val vestLbs: Int = 0,
 )
@@ -197,10 +198,12 @@ data class CreateProfileRequest(
 
 @Serializable
 data class ConvertGuestRequest(
-    val name: String,
+    val name: String = "",
     val color: String? = null,
     val initials: String? = null,
     @SerialName("weight_lbs") val weightLbs: Double? = null,
+    /** Give the guest's runs to this person instead of a new one. */
+    @SerialName("into_profile_id") val intoProfileId: String? = null,
 )
 
 @Serializable

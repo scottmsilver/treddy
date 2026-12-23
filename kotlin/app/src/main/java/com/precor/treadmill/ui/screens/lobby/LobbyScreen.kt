@@ -32,6 +32,7 @@ import com.precor.treadmill.data.remote.models.HistoryEntry
 import com.precor.treadmill.data.remote.models.Interval
 import com.precor.treadmill.data.remote.models.isResumable
 import com.precor.treadmill.data.remote.models.remainingOnResume
+import com.precor.treadmill.ui.screens.profiles.switchErrorText
 import com.precor.treadmill.ui.components.GlassActionSurface
 import com.precor.treadmill.ui.components.MiniStatusCard
 import com.precor.treadmill.ui.components.ProfileAvatarCircle
@@ -131,6 +132,7 @@ fun LobbyScreen(
     val hrmConnected by remember { derivedStateOf { statusState.value.hrmConnected } }
     val activeProfile by viewModel.activeProfile.collectAsState()
     val guestMode by viewModel.guestMode.collectAsState()
+    val leftLoaded by viewModel.leftLoaded.collectAsState()
     val profiles by viewModel.profiles.collectAsState()
     val configuration = LocalConfiguration.current
     val tablet = isTablet(configuration.screenWidthDp)
@@ -162,7 +164,7 @@ fun LobbyScreen(
     val tile = chooseFeatureTile(
         workoutActive = workoutActive,
         loadedName = program.program?.name,
-        loadedIntervals = if (program.running) emptyList() else program.program?.intervals.orEmpty(),
+        loadedIntervals = if (program.running || program.program == leftLoaded) emptyList() else program.program?.intervals.orEmpty(),
         loadedElapsed = program.totalElapsed,
         history = library.history,
     )
@@ -290,13 +292,13 @@ fun LobbyScreen(
                     viewModel.selectProfile(
                         p.id,
                         onSuccess = { menuOpen = false },
-                        onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
+                        onError = { Toast.makeText(context, switchErrorText(it), Toast.LENGTH_SHORT).show() },
                     )
                 },
                 onSelectGuest = {
                     viewModel.startGuest(
                         onSuccess = { menuOpen = false },
-                        onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
+                        onError = { Toast.makeText(context, switchErrorText(it), Toast.LENGTH_SHORT).show() },
                     )
                 },
                 onAddProfile = { menuOpen = false; onManageProfiles() },

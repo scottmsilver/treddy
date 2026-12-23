@@ -98,6 +98,12 @@ interface TreadmillApi {
 
     suspend fun startGuest(): GenericOkResponse
 
+    /**
+     * After a stop, waits until the workout is over and its run is stored. False if it is still
+     * going when the time is up.
+     */
+    suspend fun awaitSessionEnd(timeoutMs: Long = 5_000): Boolean
+
     suspend fun updateProfile(id: String, request: UpdateProfileRequest): Profile
 
     suspend fun deleteProfile(id: String): GenericOkResponse

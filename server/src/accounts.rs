@@ -104,7 +104,8 @@ pub fn ensure_owner_invite(t: &Transaction, owner_email: &str, now: i64) -> Resu
 /// False if that address is already invited or already has an account.
 pub fn add_invite(t: &Transaction, email: &str, by: Option<&str>, now: i64) -> Result<bool> {
     let added = t.execute(
-        "INSERT INTO invites (email, invited_by, created_at) VALUES (?1, ?2, ?3)
+        "INSERT INTO invites (email, invited_by, created_at) SELECT ?1, ?2, ?3
+         WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE email = ?1)
          ON CONFLICT DO NOTHING",
         params![email, by, now],
     )?;
@@ -155,6 +156,7 @@ pub fn sign_in(t: &Transaction, who: &Identity, now: i64) -> Result<SignIn> {
             "UPDATE accounts SET email = ?1 WHERE id = ?2",
             [&who.email, &account.id],
         )?;
+        remove_invite(t, &who.email)?;
         account.email.clone_from(&who.email);
         return Ok(SignIn::Known(account));
     }
@@ -165,7 +167,14 @@ pub fn sign_in(t: &Transaction, who: &Identity, now: i64) -> Result<SignIn> {
     })
 }
 
-/// `None` if the invite has gone since they signed in.
+pub enum Accepted {
+    Joined(Account),
+    /// The form was sent twice. Only a fresh sign-in may open another session.
+    AlreadyJoined,
+    /// The invite has gone since they signed in.
+    NoInvite,
+}
+
 pub fn accept_invite(
     t: &Transaction,
     sub: &str,
@@ -173,12 +182,12 @@ pub fn accept_invite(
     name: &str,
     owner_email: &str,
     now: i64,
-) -> Result<Option<Account>> {
-    if let Some(account) = find_by_sub(t, sub)? {
-        return Ok(Some(account)); // Accept was pressed twice.
+) -> Result<Accepted> {
+    if find_by_sub(t, sub)?.is_some() {
+        return Ok(Accepted::AlreadyJoined);
     }
     if !is_waiting(t, email)? {
-        return Ok(None);
+        return Ok(Accepted::NoInvite);
     }
     let is_owner = is_owner_to_be(t, email, owner_email)?;
     let account = Account {
@@ -205,7 +214,7 @@ pub fn accept_invite(
         "UPDATE invites SET accepted_at = ?1 WHERE email = ?2",
         params![now, email],
     )?;
-    Ok(Some(account))
+    Ok(Accepted::Joined(account))
 }
 
 pub fn is_owner_to_be(c: &Connection, email: &str, owner_email: &str) -> Result<bool> {
@@ -238,6 +247,19 @@ pub fn create_session(t: &Transaction, account_id: &str, now: i64) -> Result<Str
         ],
     )?;
     Ok(secret)
+}
+
+/// The browser is about to forget its old session, so the server ends it too.
+pub fn replace_session(
+    t: &Transaction,
+    old: Option<&str>,
+    account_id: &str,
+    now: i64,
+) -> Result<String> {
+    if let Some(old) = old {
+        end_session(t, old)?;
+    }
+    create_session(t, account_id, now)
 }
 
 pub struct Session {
@@ -285,10 +307,32 @@ pub fn end_session(t: &Transaction, secret: &str) -> Result<()> {
     Ok(())
 }
 
+/// For a lost phone or laptop. False if nobody has that address.
+pub fn end_all_sessions(t: &Transaction, email: &str) -> Result<bool> {
+    let known = t
+        .query_row("SELECT 1 FROM accounts WHERE email = ?1", [email], |_| {
+            Ok(())
+        })
+        .optional()?
+        .is_some();
+    t.execute(
+        "DELETE FROM web_sessions WHERE account_id IN (SELECT id FROM accounts WHERE email = ?1)",
+        [email],
+    )?;
+    Ok(known)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::Db;
+
+    fn join(t: &Transaction) -> Account {
+        match accept_invite(t, "g", "a@b.c", "A", "a@b.c", 0) {
+            Ok(Accepted::Joined(account)) => account,
+            _ => panic!("couldn't join"),
+        }
+    }
 
     #[test]
     fn sessions_expire_after_30_idle_days() {
@@ -297,8 +341,7 @@ mod tests {
         let secret = db
             .write(|t| {
                 ensure_owner_invite(t, "a@b.c", 0)?;
-                let a = accept_invite(t, "g", "a@b.c", "A", "a@b.c", 0)?.unwrap();
-                create_session(t, &a.id, 0)
+                create_session(t, &join(t).id, 0)
             })
             .unwrap();
         let at = |now| db.read(|c| session(c, &secret, now)).unwrap();
@@ -309,6 +352,29 @@ mod tests {
             .unwrap();
         assert!(at(58 * DAY_S).is_some());
         assert!(at(59 * DAY_S).is_none());
+    }
+
+    #[test]
+    fn an_address_with_an_account_is_never_also_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        db.write(|t| {
+            ensure_owner_invite(t, "a@b.c", 0)?;
+            join(t);
+            add_invite(t, "new@b.c", None, 0)?;
+            let who = Identity {
+                sub: "g".into(),
+                email: "new@b.c".into(),
+                jti: "j".into(),
+                exp: 9,
+            };
+            assert!(matches!(sign_in(t, &who, 0)?, SignIn::Known(_)));
+            assert!(waiting_invites(t)?.is_empty());
+            assert!(!add_invite(t, "new@b.c", None, 0)?);
+            assert!(waiting_invites(t)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

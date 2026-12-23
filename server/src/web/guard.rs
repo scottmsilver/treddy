@@ -176,6 +176,7 @@ pub async fn headers(request: Request, next: Next) -> Response {
     let always = [
         (header::CONTENT_SECURITY_POLICY, CSP),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"),
     ];
     for (name, value) in always {
         headers.insert(name, HeaderValue::from_static(value));

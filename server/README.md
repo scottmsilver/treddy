@@ -22,6 +22,7 @@ when it stops. The fake is an example, so no release build includes it.
 |---|---|
 | `treddy-sync` | Runs the site |
 | `treddy-sync admin invite <email>` | Invites someone, the same as the admin page |
+| `treddy-sync admin sign-out <email>` | Ends all of one person's sessions, for a lost phone or laptop |
 | `treddy-sync backup` | Backs up now |
 | `treddy-sync restore-check <file>` | Proves a backup can be restored, without changing it |
 
@@ -44,6 +45,8 @@ All from environment variables. A missing or bad one stops startup and is named.
 
 - **It must sit behind the tunnel.** It believes the `CF-Connecting-IP` header when it limits sign-in
   tries, so nothing else may be able to reach its port.
+- **The first person to accept with `OWNER_EMAIL` becomes the owner**, so sign in right after deploying.
+  If the address was ever mistyped, remove the wrong one from "Waiting to join".
 - **Backups run at 09:50 UTC**, before the nightly machine backup, and at startup if one was missed.
   A failure shows on the admin page and is retried every hour.
 - **Logs never hold emails, tokens or addresses asked for**, only the route's pattern and the account's id.

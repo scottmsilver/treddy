@@ -45,6 +45,7 @@ impl Server {
     fn start_in(dir: Arc<tempfile::TempDir>) -> Server {
         let mut child = Server::command(&dir)
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         let log = Arc::new(Mutex::new(String::new()));
@@ -59,6 +60,12 @@ impl Server {
                 let mut log = sink.lock().unwrap();
                 log.push_str(&line);
                 log.push('\n');
+            }
+        });
+        let (sink, err) = (log.clone(), child.stderr.take().unwrap());
+        std::thread::spawn(move || {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                sink.lock().unwrap().push_str(&line);
             }
         });
         let addr = rx
@@ -273,10 +280,20 @@ fn a_bad_setting_stops_startup_and_is_named() {
 }
 
 #[test]
-fn a_stop_signal_ends_it_cleanly() {
+fn a_stop_signal_ends_it_cleanly_after_the_open_request() {
+    use std::io::{Read, Write};
     let mut s = Server::start();
+    let mut c = std::net::TcpStream::connect(s.base.strip_prefix("http://").unwrap()).unwrap();
+    c.write_all(b"POST /account HTTP/1.1\r\nhost: x\r\ncontent-length: 6\r\n\r\n")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
     let pid = s.child.id().to_string();
     assert!(Command::new("kill").arg(&pid).status().unwrap().success());
+    std::thread::sleep(Duration::from_millis(100));
+    c.write_all(b"name=x").unwrap();
+    let mut answer = String::new();
+    c.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
     assert!(s.child.wait().unwrap().success());
 }
 
@@ -353,8 +370,17 @@ fn invite_matching_ignores_case_and_spaces_but_not_gmail_dots() {
 fn a_changed_email_keeps_the_same_account() {
     let s = Server::start();
     s.owner();
+    let id = |s: &Server| -> (String, String) {
+        s.db()
+            .query_row("SELECT id, display_name FROM accounts", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+    };
+    let before = id(&s);
     let mut b = s.browser();
     assert_eq!(b.sign_in("g-scott", "new@example.com").location, "/");
+    assert_eq!(id(&s), before);
     assert!(b.get("/account").body.contains("new@example.com"));
     assert_eq!(s.count("accounts"), 1);
 }
@@ -418,18 +444,51 @@ fn an_invite_removed_during_welcome_creates_nothing() {
 }
 
 #[test]
-fn accepting_twice_makes_one_account() {
+fn a_used_welcome_form_never_signs_anyone_in_again() {
     let s = Server::start();
     let mut b = s.browser();
     b.sign_in("g-scott", OWNER);
     let csrf = b.get("/welcome").csrf();
     let before = b.jar.clone();
-    for _ in 0..2 {
-        b.jar = before.clone();
-        let done = b.post("/welcome", &[("csrf", &csrf), ("name", "Scott")]);
-        assert_eq!(done.location, "/");
+    let form = [("csrf", csrf.as_str()), ("name", "Scott")];
+    assert_eq!(b.post("/welcome", &form).location, "/");
+    assert_eq!(s.count("web_sessions"), 1);
+    b.jar = before;
+    assert_eq!(b.post("/welcome", &form).location, "/");
+    assert!(b.get("/").body.contains("Sign in with Google"));
+    assert_eq!((s.count("accounts"), s.count("web_sessions")), (1, 1));
+}
+
+#[test]
+fn joining_in_a_signed_in_browser_ends_the_old_session() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let old = b.jar.clone();
+    s.invite("joy@example.com");
+    b.sign_in("g-joy", "joy@example.com");
+    b.accept("Joy");
+    assert!(b.get("/").body.contains("Hi Joy"));
+    b.jar = old;
+    assert!(b.get("/").body.contains("Sign in with Google"));
+}
+
+#[test]
+fn the_sign_out_command_ends_every_session_of_one_person() {
+    let s = Server::start();
+    let mut first = s.owner();
+    let mut second = s.browser();
+    second.sign_in("g-scott", OWNER);
+    let mut joy = s.member();
+    let run = |email: &str| {
+        let mut c = Server::command(&s.dir);
+        c.args(["admin", "sign-out", email]).output().unwrap()
+    };
+    assert!(!run("nobody@example.com").status.success());
+    assert!(run(" Scott@Example.com").status.success());
+    for b in [&mut first, &mut second] {
+        assert!(b.get("/").body.contains("Sign in with Google"));
     }
-    assert_eq!(s.count("accounts"), 1);
+    assert!(joy.get("/").body.contains("Hi Joy"));
 }
 
 #[test]
@@ -545,6 +604,15 @@ fn backups(s: &Server) -> Vec<PathBuf> {
 }
 
 #[test]
+fn the_backup_command_never_invents_a_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = Server::command(&dir).args(["backup"]).output().unwrap();
+    assert!(!run.status.success());
+    assert!(!dir.path().join("t.db").exists());
+    assert!(!dir.path().join("backups").exists());
+}
+
+#[test]
 fn a_new_server_backs_up_straight_away_and_admin_says_so() {
     let s = Server::start();
     wait_for("a backup", || backups(&s).len() == 1);
@@ -651,7 +719,9 @@ fn names_are_checked_and_escaped() {
     }
     assert_eq!(b.accept("<script>alert(1)</script>").location, "/");
     for path in ["/", "/account", "/admin"] {
-        assert!(!b.get(path).body.contains("<script>"), "{path}");
+        let body = b.get(path).body;
+        assert!(!body.contains("<script>"), "{path}");
+        assert!(body.contains("&#60;script&#62;"), "{path}: {body}");
     }
 }
 
@@ -681,6 +751,7 @@ fn every_page_has_the_security_headers() {
         assert!(!csp.contains("script-src") && !csp.contains("unsafe"));
         assert_eq!(header("x-content-type-options"), "nosniff", "{path}");
         assert_eq!(header("referrer-policy"), "same-origin", "{path}");
+        assert!(header("strict-transport-security").contains("max-age=31536000"));
         let cached = path.starts_with("/assets");
         assert_eq!(header("cache-control") == "no-store", !cached, "{path}");
     }

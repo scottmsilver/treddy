@@ -11,7 +11,7 @@ use url::Url;
 
 use super::guard::{self, CsrfForm, SignedIn, set_cookie};
 use super::{AppError, AppState, message, page};
-use crate::accounts::{self, SignIn};
+use crate::accounts::{self, Accepted, SignIn};
 use crate::cookies::{self, Purpose};
 use crate::{handoff, now};
 
@@ -93,12 +93,12 @@ async fn finish_sign_in(
             db.write(|t| {
                 let outcome = accounts::sign_in(t, &identity, now())?;
                 let session = match &outcome {
-                    SignIn::Known(account) => {
-                        if let Some(old) = old {
-                            accounts::end_session(t, &old)?;
-                        }
-                        Some(accounts::create_session(t, &account.id, now())?)
-                    }
+                    SignIn::Known(account) => Some(accounts::replace_session(
+                        t,
+                        old.as_deref(),
+                        &account.id,
+                        now(),
+                    )?),
                     _ => None,
                 };
                 Ok((outcome, session))
@@ -123,6 +123,9 @@ async fn finish_sign_in(
         SignIn::NotInvited => Redirect::to("/not-invited").into_response(),
     };
     set_cookie(&mut response, guard::STATE, "", 0);
+    if session.is_some() {
+        set_cookie(&mut response, guard::WELCOME, "", 0);
+    }
     if let Some(session) = session {
         set_cookie(
             &mut response,
@@ -255,22 +258,31 @@ pub async fn accept(
         return welcome_page(&app, pending, form.name, true).await;
     };
     let config = app.config.clone();
-    let session = app
+    let old = guard::cookie(&headers, guard::SESSION);
+    let (accepted, session) = app
         .with_db(move |db| {
             db.write(|t| {
                 let Newcomer { sub, email } = &pending.who;
-                let account =
+                let accepted =
                     accounts::accept_invite(t, sub, email, &name, &config.owner_email, now())?;
-                account
-                    .map(|a| accounts::create_session(t, &a.id, now()))
-                    .transpose()
+                let session = match &accepted {
+                    Accepted::Joined(account) => Some(accounts::replace_session(
+                        t,
+                        old.as_deref(),
+                        &account.id,
+                        now(),
+                    )?),
+                    _ => None,
+                };
+                Ok((accepted, session))
             })
         })
         .await?;
-    let mut response = match &session {
-        Some(_) => Redirect::to("/").into_response(),
-        None => Redirect::to("/not-invited").into_response(),
+    let to = match accepted {
+        Accepted::Joined(_) | Accepted::AlreadyJoined => "/",
+        Accepted::NoInvite => "/not-invited",
     };
+    let mut response = Redirect::to(to).into_response();
     set_cookie(&mut response, guard::WELCOME, "", 0);
     if let Some(session) = session {
         set_cookie(
@@ -297,5 +309,6 @@ pub async fn sign_out(
     }
     let mut response = Redirect::to("/").into_response();
     set_cookie(&mut response, guard::SESSION, "", 0);
+    set_cookie(&mut response, guard::WELCOME, "", 0);
     Ok(response)
 }

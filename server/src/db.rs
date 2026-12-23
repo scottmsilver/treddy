@@ -36,6 +36,23 @@ impl From<std::io::Error> for Error {
 
 const MIGRATIONS: &[&str] = &[include_str!("../migrations/001_accounts.sql")];
 
+pub fn table_names(c: &Connection) -> Result<Vec<String>> {
+    let mut names = c.prepare(
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+         ORDER BY name",
+    )?;
+    Ok(names
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The tables every up-to-date database has.
+pub fn expected_tables() -> Result<Vec<String>> {
+    let mut c = Connection::open_in_memory()?;
+    migrate(&mut c)?;
+    table_names(&c)
+}
+
 /// One connection writes and one reads. A single writer keeps change order equal to commit order,
 /// which the sync feed will rely on.
 pub struct Db {

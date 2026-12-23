@@ -16,8 +16,7 @@ use config::Config;
 use db::Db;
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str =
-    "usage: treddy-sync [serve | admin invite <email> | backup | restore-check <file>]";
+const USAGE: &str = "usage: treddy-sync [serve | admin invite <email> | admin sign-out <email> | backup | restore-check <file>]";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 pub fn now() -> i64 {
@@ -30,6 +29,7 @@ fn main() -> ExitCode {
     let result = match args[..] {
         [] | ["serve"] => load().and_then(serve),
         ["admin", "invite", email] => load().and_then(|c| invite(&c, email)),
+        ["admin", "sign-out", email] => load().and_then(|c| sign_out(&c, email)),
         ["backup"] => load().and_then(|c| back_up(&c)),
         ["restore-check", file] => restore_check(file),
         _ => Err(USAGE.into()),
@@ -64,8 +64,23 @@ fn invite(config: &Config, email: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn sign_out(config: &Config, email: &str) -> Result<(), String> {
+    let email =
+        accounts::normalize_email(email).ok_or("that doesn't look like an email address")?;
+    let known = open(config)?
+        .write(|t| accounts::end_all_sessions(t, &email))
+        .map_err(|e| e.to_string())?;
+    if !known {
+        return Err("nobody has that address".into());
+    }
+    println!("signed out everywhere");
+    Ok(())
+}
+
 fn back_up(config: &Config) -> Result<(), String> {
-    let db = open(config)?;
+    // Never `open`, which would set up a new database where one has gone missing.
+    std::fs::metadata(&config.db_path).map_err(|e| format!("no database to back up: {e}"))?;
+    let db = Db::open(&config.db_path).map_err(|e| e.to_string())?;
     let bytes = backup::run_and_record(&db, &config.backup_dir, config.backup_keep_days, now())
         .map_err(|e| e.to_string())?;
     println!("backed up {bytes} bytes");
@@ -81,8 +96,15 @@ fn restore_check(file: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[tokio::main]
-async fn serve(config: Config) -> Result<(), String> {
+fn serve(config: Config) -> Result<(), String> {
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    let result = runtime.block_on(run(config));
+    // A long backup can't hold up a deploy either. The next one clears what it leaves.
+    runtime.shutdown_timeout(SHUTDOWN_GRACE);
+    result
+}
+
+async fn run(config: Config) -> Result<(), String> {
     tracing_subscriber::fmt().json().init();
     // Watch for signals before saying we're up, or an early stop would skip the clean shutdown.
     let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;

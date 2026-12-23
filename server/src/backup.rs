@@ -19,6 +19,7 @@ const DAY_S: i64 = 86_400;
 const DUE_S: i64 = (9 * 60 + 50) * 60;
 const RETRY_S: i64 = 3_600;
 const POLL: Duration = Duration::from_secs(60);
+const LOCK: &str = ".lock";
 const META: &str = "last_backup";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -39,13 +40,14 @@ impl Status {
             .unwrap_or_default())
     }
 
-    /// Due when nothing good exists since the last scheduled time. That covers the daily run, a
-    /// missed one and a brand new server alike.
+    /// Due when nothing good exists since the last scheduled time, which covers the daily run, a
+    /// missed one and a brand new server alike. After a failure it is due every hour.
     fn is_due(&self, now: i64) -> bool {
+        if self.error.is_some() {
+            return self.tried_at.is_none_or(|at| now - at >= RETRY_S);
+        }
         let slot = now - (now - DUE_S).rem_euclid(DAY_S);
-        let covered = self.good_at.is_some_and(|at| at >= slot);
-        let just_tried = self.tried_at.is_some_and(|at| now - at < RETRY_S);
-        !covered && !just_tried
+        self.good_at.is_none_or(|at| at < slot)
     }
 }
 
@@ -94,31 +96,48 @@ pub fn run(db: &Path, dir: &Path, keep: usize, now: i64) -> Result<u64> {
         .ok()
         .and_then(|t| t.format(format_description!("[year]-[month]-[day]")).ok())
         .ok_or_else(|| Error::Other("impossible date".into()))?;
-    std::fs::create_dir_all(dir)?;
-    let partial = dir.join(format!("{name}.db.partial"));
-    if partial.exists() {
-        std::fs::remove_file(&partial)?;
-    }
-
     // Its own connection, so the site keeps working meanwhile. It must never create the database.
     let source = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     source.busy_timeout(Duration::from_secs(5))?;
+
+    std::fs::create_dir_all(dir)?;
+    // One backup at a time, even from another process. The lock goes when the file closes.
+    let lock = File::create(dir.join(LOCK))?;
+    lock.lock()?;
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "partial") {
+            std::fs::remove_file(path)?; // Left by a crash.
+        }
+    }
+
+    let partial = Unfinished(dir.join(format!("{name}.db.partial")));
     let target = partial
+        .0
         .to_str()
         .ok_or_else(|| Error::Other("the backup path isn't text".into()))?;
     source.execute("VACUUM INTO ?1", [target])?;
     verify(&Connection::open_with_flags(
-        &partial,
+        &partial.0,
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?)?;
 
-    let file = File::open(&partial)?;
+    let file = File::open(&partial.0)?;
     file.sync_all()?;
     let bytes = file.metadata()?.len();
-    std::fs::rename(&partial, dir.join(format!("{name}.db")))?;
+    std::fs::rename(&partial.0, dir.join(format!("{name}.db")))?;
     File::open(dir)?.sync_all()?;
     prune(dir, keep)?;
     Ok(bytes)
+}
+
+/// Removes the file unless it was renamed into place, so a failure can't eat the disk.
+struct Unfinished(PathBuf);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 fn prune(dir: &Path, keep: usize) -> Result<()> {
@@ -161,13 +180,13 @@ pub fn check(file: &Path) -> Result<Vec<(String, u64)>> {
     std::fs::copy(file, &copy)?;
     verify(&Connection::open(&copy)?)?;
     Db::open(&copy)?.read(|c| {
-        let mut names = c.prepare(
-            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
-             ORDER BY name",
-        )?;
-        let names: Vec<String> = names
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+        let names = db::table_names(c)?;
+        if let Some(missing) = db::expected_tables()?.iter().find(|t| !names.contains(t)) {
+            return Err(Error::Other(format!("it has no {missing} table")));
+        }
+        if c.prepare("PRAGMA foreign_key_check")?.exists([])? {
+            return Err(Error::Other("some rows point at missing ones".into()));
+        }
         names
             .into_iter()
             .map(|name| {
@@ -225,6 +244,7 @@ mod tests {
             let mut names: Vec<_> = std::fs::read_dir(self.backups())
                 .unwrap()
                 .map(|f| f.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name != LOCK)
                 .collect();
             names.sort();
             names
@@ -328,11 +348,51 @@ mod tests {
     }
 
     #[test]
+    fn restore_check_refuses_another_programs_database() {
+        let s = setup();
+        let file = s.dir.path().join("other.db");
+        let c = Connection::open(&file).unwrap();
+        c.execute_batch("CREATE TABLE recipes (x); PRAGMA user_version = 1;")
+            .unwrap();
+        drop(c);
+        assert!(check(&file).is_err());
+    }
+
+    #[test]
+    fn backups_at_the_same_time_take_turns() {
+        let s = setup();
+        std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..8).map(|_| scope.spawn(|| s.run(NOON))).collect();
+            for run in runs {
+                run.join().unwrap().unwrap();
+            }
+        });
+        let names = s.names();
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(check(&s.backups().join(&names[0])).is_ok());
+    }
+
+    #[test]
+    fn a_failure_leaves_no_partial_file_and_old_ones_are_cleared() {
+        let s = setup();
+        std::fs::create_dir(s.backups()).unwrap();
+        std::fs::write(s.backups().join("2026-01-01.db.partial"), "abandoned").unwrap();
+        let other = s.dir.path().join("other.db");
+        Connection::open(&other)
+            .unwrap()
+            .execute_batch("CREATE TABLE recipes (x)")
+            .unwrap();
+        assert!(run(&other, &s.backups(), 3, NOON).is_err());
+        assert!(s.names().is_empty(), "{:?}", s.names());
+    }
+
+    #[test]
     fn due_once_a_day_after_a_miss_and_hourly_after_a_failure() {
         let slot = NOON - NOON % DAY_S + DUE_S;
-        let status = |good_at, tried_at| Status {
+        let status = |good_at, tried_at: Option<i64>| Status {
             good_at,
             tried_at,
+            error: (good_at != tried_at).then(|| "full".to_owned()),
             ..Status::default()
         };
         assert!(status(None, None).is_due(NOON));
@@ -340,6 +400,11 @@ mod tests {
         assert!(!good.is_due(slot + 120));
         assert!(!good.is_due(slot + DAY_S - 1));
         assert!(good.is_due(slot + DAY_S));
+        // A good one just before the slot must not delay it past the machine backup.
+        assert!(status(Some(slot - 60), Some(slot - 60)).is_due(slot));
+        // A failure after today's good one is still retried, as the admin page promises.
+        let manual = status(Some(slot + 60), Some(slot + 7_200));
+        assert!(manual.is_due(slot + 7_200 + RETRY_S));
         let failed = status(Some(slot - DAY_S), Some(slot));
         assert!(!failed.is_due(slot + RETRY_S - 1));
         assert!(failed.is_due(slot + RETRY_S));

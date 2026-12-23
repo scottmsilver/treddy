@@ -1,8 +1,16 @@
 # Esp32Tap Rev E
 
-**Status: HOLD.** Do not submit fabrication, authorize substitutions, pay, or
-connect an Emulate-capable build to a treadmill until the applicable vendor,
-firmware, harness, and bench gates are closed.
+**Status: built and in use.** Five Rev E boards were ordered on 2026-11-12.
+Board 1 runs the owner's treadmill; the other four have no recorded bring-up.
+This is a personal project, not a certified safety device: the treadmill's own
+safety key stays in charge.
+
+- **Before ordering more boards:** redo the JLCPCB file review and placement
+  check. The review on file is for an older version of the files. See
+  [`ORDERING.md`](ORDERING.md).
+- **Not yet proven on the real treadmill:** taking over from the console in the
+  middle of a program, losing power mid-run, and how fast the relay lets go if
+  the firmware hangs. See the [bench results](#bench-results-board-1).
 
 Esp32Tap sits inline between the console and motor-controller serial cables of
 a Precor 9.31. In Proxy mode a normally closed relay preserves the passive
@@ -72,7 +80,7 @@ a certified functional-safety controller.
 | `sim/` | Twelve ngspice decks (one retired) and dual-engine assertion runner |
 | `firmware/PLAN.md` | Production firmware and bench contract |
 | `firmware/safety_model.py` | Host reference, not flashable firmware |
-| `ORDERING.md` | HOLD-state vendor review procedure |
+| `ORDERING.md` | How to review and order more boards |
 | `AI-HANDOFF.md` | Concise continuation brief |
 
 Do not repair generated hardware or assembly outputs by hand.
@@ -136,7 +144,7 @@ during a program, a real power-rail dropout, the watchdog-to-relay time
 The dated gate-by-gate record is
 [`docs/ACCEPTANCE_CLOSEOUT.md`](docs/ACCEPTANCE_CLOSEOUT.md).
 
-## Bring-up sequence
+## Bring-up sequence for a new board
 
 1. Inspect identity, polarity, soldering, shorts, NC bypass, and TX isolation.
 2. Apply current-limited +8 V at the documented RJ45 power contacts;
@@ -188,5 +196,3 @@ The exact unsupported harness claims are `RJ45_SINGLE_OPEN_2A`,
   before the OTA slots needs the one-time USB step in
   `tools/migrate_partitions.py`; there is no record here of that script being
   run on a board.
-
-The correct decision remains HOLD.

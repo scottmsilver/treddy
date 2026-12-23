@@ -1,8 +1,9 @@
 # Esp32Tap Rev E: works-and-fits assessment
 
-**Status: HOLD.** The digital artifacts agree with one another and the
-enclosure geometry fits the generated PCB model. Nothing in this document
-replaces a vendor preview or a physical verification build.
+**Status: built and in use.** The digital artifacts agree with one another and
+the enclosure geometry fits the generated PCB model. Board 1 works on the
+owner's treadmill; its measurements are in the
+[bench results](README.md#bench-results-board-1).
 
 ## Short answer
 
@@ -13,10 +14,10 @@ replaces a vendor preview or a physical verification build.
 | Does the PCB clear KiCad checks? | Yes: zero ERC findings; zero DRC violations, unconnected pads, and footprint errors under the locked policy |
 | Do the behavioral models meet their declared numeric assertions? | Yes, on host ngspice 42 and pinned Docker ngspice 39 |
 | Does the checked PCB geometry fit the checked enclosure geometry? | Yes, under mesh and functional-probe validation |
-| Is production firmware implemented and physically tested? | No |
+| Is the firmware implemented and physically tested? | Yes on Board 1, with checks still open: console takeover mid-program, power loss mid-run, and relay release after a firmware hang |
 | Was the exact current archive observed completing JLC's online PCB DFM analysis? | No. An operator-recorded analysis is retained for a superseded archive only (`vendor/JLC-DFM-REVIEW.json` is `NOT_REVIEWED_EXACT_ARCHIVE`); the current archive must be re-uploaded before its DFM state is evidence |
-| Has JLC production engineering accepted placement, stackup, rails/panel, SMT reflow of J1-J3, filled-and-capped vias, or substitutions? | No |
-| Has any assembled board been powered or connected to a treadmill? | No |
+| For the current files, has JLC production engineering accepted placement, stackup, rails/panel, SMT reflow of J1-J3, filled-and-capped vias, or substitutions? | No |
+| Has any assembled board been powered or connected to a treadmill? | Yes. Board 1 was brought up on 2026-11-28 and drives the treadmill. The other four boards have no recorded bring-up |
 
 ## Electrical coherence
 
@@ -109,10 +110,11 @@ predict Bluetooth range; perform an installed RSSI survey.
    reflow of J1-J3, Epoxy Filled & Capped via covering, and the rails/panel
    that bring the 58 mm axis to 70 mm.
 4. Obtain JLC3DP mesh/material/DFM confirmation.
-5. If the owner authorizes a verification build, perform the staged bench
-   program in `VALIDATION.md` and `firmware/PLAN.md`.
-6. Keep treadmill operation blocked until production firmware and physical
-   safety evidence are complete.
+5. If the owner orders more boards, take each through the
+   [bring-up sequence](README.md#bring-up-sequence-for-a-new-board).
+6. Close the bench checks still open on Board 1 (see the
+   [bench results](README.md#bench-results-board-1)).
 
-The accurate statement is: the repository model works and the modeled
-geometry fits; the physical product remains unproven and on HOLD.
+The accurate statement is: the repository model works, the modeled geometry
+fits, and one built board works on one treadmill. That is not proof of the
+design, and this is not a certified safety device.

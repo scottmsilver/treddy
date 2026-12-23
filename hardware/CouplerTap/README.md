@@ -1,9 +1,8 @@
 # CouplerTap (Esp32Tap Rev F)
 
-**Status: HOLD, inherited from Esp32Tap Rev E.** Do not submit fabrication,
-authorize substitutions, pay, or connect an Emulate-capable build to a
-treadmill until Rev E's vendor, firmware, harness and bench gates are closed
-and the Rev F items below are re-run.
+**Status: HOLD. Not built.** Do not submit fabrication, authorize substitutions,
+or pay until the owner approves and the [open items below](#open-before-rev-f-can-leave-hold)
+are closed. Rev E's bench results are for a different board and do not carry over.
 
 CouplerTap is the Rev E circuit and safety topology on an RJ45-coupler-sized
 board (38.4 x 25.0 mm, 4 layers; see `../Esp32Tap/study/coupler/`). Rev E's

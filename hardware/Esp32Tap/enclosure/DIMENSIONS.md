@@ -1,6 +1,6 @@
 # Esp32Tap Rev E enclosure dimensions and modeled validation
 
-**Status: HOLD.** The CAD and checked-in meshes pass deterministic model
+**Status: modeled; no fit check on a printed case is recorded.** The CAD and checked-in meshes pass deterministic model
 validation. Actual board/connector fit, delivered plug/latch/extraction
 clearance, installed bend clearance, RF performance, material acceptance,
 and enclosure supply remain physical or vendor gates.

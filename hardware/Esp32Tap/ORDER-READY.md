@@ -1,7 +1,8 @@
 # Esp32Tap Rev E release ledger
 
-**Status: HOLD.** This file intentionally answers whether the exact package may
-advance. It does not authorize an order or payment.
+**Status: built and in use.** Five boards were ordered on 2026-11-12. This file
+tracks what must be checked before ordering more. It does not authorize an
+order or payment.
 
 ## Repository-closeable gates
 
@@ -96,12 +97,9 @@ The host model is a contract, not a firmware deliverable.
 
 ## Decision
 
-The design may be described as ready for read-only vendor review and a possible
-owner-authorized verification prototype after that review. It may not be
-described as physically proven, production safe, or cleared for treadmill
-operation.
+Board 1 is built and in use, but one board does not prove the design. It may not
+be described as production safe or as a certified safety device.
 
-Keep HOLD until the owner reviews the vendor results and explicitly decides
-whether to accept the unavoidable pre-prototype physical unknowns. Regardless
-of that prototype decision, production operation remains blocked until every
-applicable firmware and bench gate is evidenced.
+Before ordering more, close the open vendor gates above and get the owner's
+approval. The open firmware and bench gates still apply to every board,
+including Board 1.

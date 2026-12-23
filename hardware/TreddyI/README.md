@@ -1,6 +1,6 @@
 # Treddy (CouplerTap Rev I)
 
-**Status: HOLD, inherited from Esp32Tap Rev E.** Do not place an order, charge a card, or connect a build to a treadmill until Esp32Tap Rev E's remaining bench, firmware, and harness gates are closed. The JLCPCB quote in [`fab/quote/QUOTE.md`](fab/quote/QUOTE.md) was read-only (`cart == 0`, 0 blocked mutating requests).
+**Status: HOLD. Not built, and there is no firmware port yet.** Do not place an order or charge a card without the owner's approval. Esp32Tap Rev E's bench results are for a different board and do not carry over. The JLCPCB quote in [`fab/quote/QUOTE.md`](fab/quote/QUOTE.md) was read-only (`cart == 0`, 0 blocked mutating requests).
 
 **Treddy Rev I** returns from Rev H's 6-layer ENIG POFV dual-sided carrier to a **4-layer, single-sided (`F.Cu`-only), recessed-connector, Green + Lead-Free HASL** design at **90.0 x 18.2 x 1.6 mm**, sized for low-cost qty-5 single-PCB JLCPCB assembly with zero panels, zero bottom-side BOM assembly, and 10 Basic / value-merge BOM swaps (**44** unique LCSC lines).
 

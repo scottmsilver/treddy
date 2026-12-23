@@ -1,7 +1,7 @@
 # Coupler-sized Esp32Tap: size study
 
-A study of how small the board can get. Nothing in the Rev E design changes;
-it stays on HOLD. `floorplan.py` packs every Rev E part (in the smaller
+A study of how small the board can get. Nothing in the Rev E design changes.
+`floorplan.py` packs every Rev E part (in the smaller
 packages below) onto a coupler-shaped board at its real KiCad courtyard size,
 and `floorplan.svg` / `floorplan.json` are its output. Nothing is routed.
 

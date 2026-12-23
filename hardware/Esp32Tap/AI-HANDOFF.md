@@ -1,8 +1,10 @@
 # Esp32Tap Rev E — handoff and advice for Claude
 
-**Status: HOLD. Do not submit an order, add the design to a production cart,
-authorize substitutions, or pay. Do not connect an Emulate-capable build to
-the treadmill.**
+**Status: built and in use.** Board 1 runs the owner's treadmill; see the
+[bench results](README.md#bench-results-board-1) for what it has and hasn't
+proven. Do not submit an order for more boards, authorize substitutions, or pay
+without the owner's approval. Do not connect a newly built board in Emulate
+until it passes bring-up.
 
 Claude: preserve the distinction between repository evidence, vendor evidence,
 and physical evidence. A passing model is not an assembled-treadmill result.
@@ -219,8 +221,8 @@ harness list is: `RJ45_SINGLE_OPEN_2A`, `MINIMUM_VIN`, `SOURCE_IMPEDANCE`,
 
 The existing operator-observed JLCDFM JSON is bound to an older exact archive.
 Preserve it as historical evidence; do not relabel it as review of Rev E's
-current bytes. First treadmill contact remains Proxy-only with relay
-energization compiled out.
+current bytes. A newly built board's first treadmill contact is Proxy-only,
+with relay energization compiled out.
 
 ## Superseded or legacy files (do not use as Rev E evidence)
 
@@ -234,7 +236,7 @@ energization compiled out.
 - The `rev_b_values` key in `sim/assertions.json` is a legacy name for the
   shared component-value block (pinned by tests).
 
-Advice in one sentence: preserve HOLD, reproduce the current artifacts, state
+Advice in one sentence: reproduce the current artifacts, state
 model limits exactly, and obtain owner approval before any action that spends
-money, changes a part, submits vendor files, or exposes a treadmill to
-Emulate-capable hardware.
+money, changes a part, submits vendor files, or connects a new board to
+a treadmill.

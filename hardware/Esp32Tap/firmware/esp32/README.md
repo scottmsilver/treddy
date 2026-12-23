@@ -1,6 +1,6 @@
 # C++ test reference (not firmware)
 
-**Status: HOLD, reference only.** Nothing here runs on the board. The firmware is
+**Status: test reference only.** Nothing here runs on the board. The firmware is
 the Rust one in [`../esp32_rs/`](../esp32_rs/README.md). This C++ copy of the
 safety core exists so the tests can run the same inputs through both versions and
 check that they agree. No test here substitutes for bench evidence.

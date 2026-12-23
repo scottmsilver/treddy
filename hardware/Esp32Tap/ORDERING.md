@@ -1,8 +1,8 @@
 # Esp32Tap Rev E vendor procedure
 
-**Status: HOLD. Do not submit, add to a production cart, authorize a
-substitution, or pay.** This is a future review procedure, not purchase
-authorization.
+**Status: built and in use.** This is how to review and order more boards. It is
+not authorization to buy: do not submit, authorize a substitution, or pay
+without the owner's approval.
 
 ## Exact review inputs
 
@@ -127,8 +127,8 @@ the cart, picks shipping and pays by hand.
 
 ## Order options to select (upload procedure)
 
-Keep HOLD: this is the procedure for a future owner-authorized review, not
-authorization to order. Do not pay on the strength of any preview.
+This is the procedure for an owner-authorized review, not authorization to
+order. Do not pay on the strength of any preview.
 
 1. **Assembly type: Standard PCBA**, top side only, lead-free. In the upload
    step, add `kicad/Esp32Tap-gerbers.zip`, then `bom/BOM.csv` and

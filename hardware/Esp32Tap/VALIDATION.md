@@ -1,7 +1,8 @@
 # Esp32Tap Rev E validation record
 
-**Status: HOLD.** Passing repository gates establish internal consistency
-under declared models, not vendor acceptance or physical treadmill behavior.
+**Status: built and in use.** This record covers the repository gates, which show
+that the design files agree under declared models. What the built board has shown
+is in the [bench results](README.md#bench-results-board-1).
 
 **Evidence date:** 2026-11-11 (documents and simulations); the stock snapshot carries its own refresh date
 
@@ -157,5 +158,5 @@ presented as review of these bytes.
 - native USB attach/enumeration/unplug/eye/ground-current tests;
 - production ESP-IDF binary, WDT/brownout, security, and safety matrix.
 
-Until those applicable gates are closed and the owner authorizes purchase, the
-correct decision remains HOLD.
+Close the vendor items before ordering more boards. The physical items are still
+unproven on Board 1 unless the bench results say otherwise.

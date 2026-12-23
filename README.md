@@ -19,7 +19,7 @@ A small ESP32-S3 board sits between the console and motor controller of a Precor
 
 <img src="docs/screenshots/android-lobby.png" width="700" alt="Lobby screen on Android tablet">
 
-> **Status:** a personal project under test. The board design is on HOLD for new builds; see its [README](hardware/Esp32Tap/README.md).
+> **Status:** a personal project, built and in use on one treadmill. It is not a certified safety device. What has and hasn't been proven is in the board's [README](hardware/Esp32Tap/README.md).
 
 ## How it fits together
 

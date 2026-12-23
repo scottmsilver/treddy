@@ -1,6 +1,6 @@
 # Esp32Tap firmware plan (historical architecture plus normative safety rules)
 
-**Status: SUPERSEDED IN PART, STILL HOLD FOR UNATTENDED TREADMILL USE.** The
+**Status: superseded in part. Not cleared for unattended treadmill use.** The
 platform and ON-MCU/OFF-DEVICE split below describe the earlier C++ design. The
 active implementation is Rust under `esp32_rs/`. The production/default build
 is the safety controller without `ble`; the application tier runs in the

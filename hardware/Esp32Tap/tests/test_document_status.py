@@ -14,6 +14,8 @@ STATUS_DOCUMENTS = (
     "ORDER-READY.md",
     "AI-HANDOFF.md",
 )
+# Five Rev E boards were ordered 2026-11-12 and Board 1 runs the treadmill.
+CURRENT_STATUS = "**Status: built and in use.**"
 FORBIDDEN_ACTIVE_CLAIMS = {
     "GO to order": re.compile(r"\bGO\s+to\s+order\b", re.IGNORECASE),
     "order-ready": re.compile(r"\border[- ]ready\b", re.IGNORECASE),
@@ -93,15 +95,18 @@ def _line_hits(
     return [(line_number, line.strip()) for line_number, line in lines if pattern.search(line)]
 
 
-def _hold_violations(filename: str, text: str) -> list[str]:
+def _status_violations(filename: str, text: str) -> list[str]:
     active_lines = _active_lines(text)
     if not active_lines:
         return [f"{filename} is a current status document and cannot be " "entirely suppressed"]
 
     active = "\n".join(line for _, line in active_lines)
+    violations = []
+    if CURRENT_STATUS not in active:
+        violations.append(f"{filename} must say {CURRENT_STATUS!r}")
     if re.search(r"\bHOLD\b", active):
-        return []
-    return [f"{filename} must state HOLD until every repository-closeable " "Rev B gate passes"]
+        violations.append(f"{filename} still says HOLD, but Rev E is built and in use")
+    return violations
 
 
 def test_historical_rev_a_is_allowed_only_when_explicitly_superseded() -> None:
@@ -143,7 +148,7 @@ The old package said GO to order.
 """
 
     assert _active_lines(sample) == []
-    assert _hold_violations("README.md", sample) == [
+    assert _status_violations("README.md", sample) == [
         "README.md is a current status document and cannot be entirely " "suppressed"
     ]
 
@@ -166,12 +171,22 @@ GO to order.
 
 
 @pytest.mark.parametrize("filename", STATUS_DOCUMENTS)
-def test_active_status_documents_remain_on_hold(
+def test_status_documents_say_the_board_is_built(
     esp32tap_dir: Path,
     filename: str,
 ) -> None:
     text = (esp32tap_dir / filename).read_text(encoding="utf-8")
-    assert not _hold_violations(filename, text)
+    assert not _status_violations(filename, text)
+
+
+def test_readme_lists_what_is_not_proven_and_what_ordering_more_needs(esp32tap_dir: Path) -> None:
+    status = (esp32tap_dir / "README.md").read_text(encoding="utf-8").split("\n## ", 1)[0]
+    for phrase in (
+        "not a certified safety device",
+        "**Before ordering more boards:**",
+        "**Not yet proven on the real treadmill:**",
+    ):
+        assert phrase in status
 
 
 def test_no_active_rev_a_or_release_ready_claims(
@@ -196,7 +211,7 @@ def test_rev_e_handoff_states_power_firmware_and_release_boundaries(
 ) -> None:
     handoff = (esp32tap_dir / "AI-HANDOFF.md").read_text(encoding="utf-8")
     required = (
-        "Status: HOLD",
+        "Status: built and in use",
         "current-limited +8 V bench power",
         "USB alone cannot power or program Rev E",
         "executable **host reference**, not production",

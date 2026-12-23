@@ -1,7 +1,8 @@
 # Esp32Tap Rev E engineering review
 
-**Status: HOLD.** This report is not authorization to fabricate, pay, deploy,
-or operate a treadmill.
+**Status: built and in use.** This is the design review. For what the built board
+has shown, see the [bench results](README.md#bench-results-board-1). It does not
+authorize an order or claim certified safety.
 
 ## Executive conclusion
 
@@ -181,9 +182,9 @@ or treadmill safety.
 
 ## Recommendation
 
-Keep HOLD. The next allowed actions are read-only/live vendor reviews of the
-current exact ZIP/BOM/CPL, 20 µm barrel plating, standard-reflow J3 stakes,
-rails/panel to 70 mm, filled-and-capped vias, placement rotations, and
-enclosure quote. Purchase requires owner authorization
-after those reviews. First treadmill contact remains Proxy-only with relay
-energization compiled out; Emulate requires a later explicit gate.
+Before ordering more boards, redo the vendor reviews for the current exact
+ZIP/BOM/CPL: 20 µm barrel plating, standard-reflow J3 stakes, rails/panel to
+70 mm, filled-and-capped vias, placement rotations, and the enclosure quote.
+Purchase requires owner authorization after those reviews. A newly built
+board's first treadmill contact is Proxy-only with relay energization compiled
+out; Emulate requires a later explicit gate.

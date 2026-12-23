@@ -21,7 +21,7 @@ The earlier Raspberry Pi controller stack (not the BLE bridge, which is current)
 | `firmware/tools/` | Firmware build and QEMU gates, the BLE bridge, BLE firmware update |
 | `hardware/{rev-i,cost-study}/` | **In progress:** the smaller next-generation coupler board, Rev I, and the size/cost study. No firmware port yet |
 | `kotlin/` | The Android app |
-| `server/` | **In progress:** the sync server (Rust, SQLite), live with sign-in and invites only so far; its deployment files are in a private repo. The app does not talk to it yet ([README](server/README.md)) |
+| `server/` | The sync server (Rust, SQLite): sign-in, households, and everyone's runs on a website. Its deployment files are in a private repo. Only runs go up so far; nothing comes back down ([README](server/README.md)) |
 | `tools/` | Training and evaluation for the on-device voice models |
 
 ## Architecture
@@ -42,7 +42,11 @@ Console ──> Treddy board (ESP32-S3) ──> Motor
   person's runs, history, workouts and display/voice settings (`PersonPrefs`) live on the tablet
   in their own directory (`LocalTreadmillStore`); `ServerPreferences` holds only the tablet's own
   settings. Screens reload when the store's `revision` moves. A finished run goes to whoever started it, and the board is told to
-  forget it only once it is on disk. It calls Gemini directly for chat and voice. It has no server.
+  forget it only once it is on disk. It calls Gemini directly for chat and voice.
+- **Sync.** `data/sync/SyncEngine` sends people and finished runs to `server/` in the background, once the treadmill was added to
+  a household by QR code. Never during a workout, and nothing on the tablet waits for it. `ble/` may not use it (`SyncBoundaryTest`).
+  Both sides' tests load the messages in `docs/sync/device-api.json`. The address is `syncBaseUrl` in the git-ignored
+  `kotlin/sync.properties`; without one, there are no household screens and no requests.
 - **Bridge.** `firmware/tools/ble_wifi_bridge.py` on a Pi near the treadmill
   forwards BLE frames. It never makes up a heartbeat.
 
@@ -77,6 +81,7 @@ make board-test        # board design, fab and enclosure tests
 make tools-test        # firmware tool, BLE bridge and update tests (no QEMU)
 make app-test          # Android unit tests
 make server-test       # sync server: lints, unit and live tests
+make sync-live-test    # the tablet's sync code against the real server, on this computer
 make voice-test        # voice model tooling tests
 make firmware          # hardware image (Docker) -> firmware/build_hw/
 ```
@@ -101,7 +106,7 @@ the direct BLE and the Pi-bridge ports, so the emulator cannot reach a real belt
 Do not bypass an active job's lock with raw adb commands.
 This workflow never deploys to the physical tablet or real treadmill.
 
-**Verifying UI changes:** The UI is the Android app (`kotlin/`). Build and install it on the emulator (the `uiTest` build with its fake board, see `docs/local-android-testing.md`) or on the tablet (real board over BLE). The app has no server URL; it reaches the board over BLE, directly or through the Pi bridge.
+**Verifying UI changes:** The UI is the Android app (`kotlin/`). Build and install it on the emulator (the `uiTest` build with its fake board, see `docs/local-android-testing.md`) or on the tablet (real board over BLE). It reaches the board over BLE, directly or through the Pi bridge.
 
 **On-tablet link stress test (debug builds only).** Debug Console → TORTURE, or
 `adb shell am start --activity-single-top -n com.precor.treadmill/.MainActivity -a com.precor.treadmill.TORTURE --es suite quick`

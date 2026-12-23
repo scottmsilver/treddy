@@ -1,11 +1,20 @@
 # Cloud Sync: Design
 
-Status: approved by the owner 2026-12-22. Phase 0 shipped and phase 2 went live on 2026-12-23. Builds on the requirements doc
+Status: approved by the owner 2026-12-22. Phases 0, 1 and 2 shipped on 2026-12-23. Builds on the requirements doc
 (`2026-12-20-cloud-sync-requirements.md`). Where they disagree, the owner decisions recorded on
 2026-12-20 and repeated in section 3 take precedence.
 
 **Revised 2026-12-22 for households** (section 3, items 18-22): people belong to a household, its
 treadmills share one list of people wherever they are, and a phone is optional.
+
+**Changed while building phase 3** ([plan](../plans/2026-12-23-households.md), approved 2026-12-23). The plan and
+`docs/sync/device-api.json` win where they differ from sections 7 to 9:
+- the calls are `/v1/pairings`, `/v1/people`, `/v1/runs` and `/v1/treadmill`;
+- the server keeps which online person each tablet profile is (`treadmill_people`), so the tablet never re-keys its files;
+- a pairing's secret becomes the treadmill's key when a phone approves it;
+- the phone, not the tablet, asks who each person is;
+- until phase 4, removing a treadmill online deletes nothing from its tablet;
+- one household per person for now.
 
 Code references are to the BLE-only app, now on `main`. Kotlin paths
 are under `kotlin/app/src/main/java/com/precor/treadmill/`.

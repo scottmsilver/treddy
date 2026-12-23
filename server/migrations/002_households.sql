@@ -72,6 +72,7 @@ CREATE TABLE runs (
   treadmill_id TEXT REFERENCES treadmills (id) ON DELETE SET NULL,
   body_json TEXT NOT NULL,
   ended_at INTEGER NOT NULL,
+  utc_offset_min INTEGER NOT NULL,
   local_day TEXT NOT NULL, -- YYYY-MM-DD where the walker was
   elapsed_s REAL NOT NULL,
   distance_mi REAL NOT NULL,

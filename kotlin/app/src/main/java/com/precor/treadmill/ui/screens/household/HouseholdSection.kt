@@ -12,7 +12,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,7 +39,7 @@ const val WHO_CAN_SEE =
 /** What to say under a new person's name; null off a household. */
 @Composable
 fun householdNote(engine: SyncEngine = koinInject()): String? {
-    val status by engine.status.collectAsState()
+    val status by engine.status.onMain()
     val member = when (val s = status) {
         is SyncStatus.UpToDate, is SyncStatus.Waiting -> true
         is SyncStatus.Pairing -> s.linking
@@ -58,11 +57,13 @@ fun HouseholdSection(
     engine: SyncEngine = koinInject(),
     store: LocalTreadmillStore = koinInject(),
 ) {
-    val status by engine.status.collectAsState()
+    val status by engine.status.onMain()
     if (status == SyncStatus.Off) return
     val colors = LocalPrecorColors.current
-    val event by engine.event.collectAsState()
-    val live by store.sessionLive.collectAsState()
+    val event by engine.event.onMain()
+    val linked by engine.linked.onMain()
+    val leftOut by engine.leftOut.onMain()
+    val live by store.sessionLive.onMain()
     var ask by remember { mutableStateOf<Ask?>(null) }
     /** The open code dialog: true when it is for linking a phone. */
     var code by remember { mutableStateOf<Boolean?>(null) }
@@ -91,7 +92,10 @@ fun HouseholdSection(
                 Line("See everyone's runs online")
                 SettingsRow("Add to a household", enabled = !live) { ask = Ask.NAME }
             }
-            is SyncStatus.UpToDate -> Member(s.household, "All runs are online")
+            is SyncStatus.UpToDate -> Member(
+                s.household,
+                if (person?.id in leftOut) "Your runs aren't sent online" else "All runs are online",
+            )
             is SyncStatus.Waiting -> Member(
                 s.household,
                 listOf(if (s.runs == 1) "1 run waiting" else "${s.runs} runs waiting", s.reason)
@@ -108,7 +112,14 @@ fun HouseholdSection(
             SyncStatus.Off -> Unit
         }
         if (status is SyncStatus.UpToDate || status is SyncStatus.Waiting) {
-            if (person != null) SettingsRow("Link my phone", enabled = !live) { link() }
+            when (person?.id) {
+                null -> Unit
+                in linked -> Line("Your phone is linked")
+                else -> {
+                    if (person?.id in leftOut) Line("To send your runs online, link your phone.")
+                    SettingsRow("Link my phone", enabled = !live) { link() }
+                }
+            }
             SettingsRow("Leave household", enabled = !live) { ask = Ask.LEAVE }
         }
         if (live) Line("Changes wait until this workout ends.")

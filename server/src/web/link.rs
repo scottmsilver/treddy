@@ -114,6 +114,13 @@ fn render(
                 "Being in two households isn't possible yet. Nothing was changed.",
             );
         }
+        Scan::Full => {
+            return say(
+                StatusCode::CONFLICT,
+                "This household is full",
+                "It already has 20 people. Nothing was changed.",
+            );
+        }
         Scan::Phone(ask) => {
             return page(
                 StatusCode::OK,
@@ -131,9 +138,18 @@ fn render(
         Scan::Treadmill(ask) => ask,
     };
 
+    // Whoever goes by the same name is probably the same person, but nobody can be two of them.
+    let mut names = ask.names.clone();
+    names.push((ME.to_owned(), account.display_name.clone()));
     let person = |(i, person): (usize, &pairing::TabletPerson)| {
         let field = pairing::field(i);
-        let chosen = form.get(&field).map_or(NEW, String::as_str);
+        let same = |(_, name): &&(String, String)| {
+            name.trim().to_lowercase() == person.name.to_lowercase()
+        };
+        let guess = names.iter().find(same).map(|(id, _)| id.clone());
+        names.retain(|(id, _)| Some(id) != guess.as_ref());
+        let guess = guess.as_deref().unwrap_or(NEW);
+        let chosen = form.get(&field).map_or(guess, String::as_str);
         let choice = |value: &str, label: String| Choice {
             value: value.to_owned(),
             label,

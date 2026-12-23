@@ -105,15 +105,15 @@ runs       (profile_id -> profiles ON DELETE CASCADE, id, treadmill_id NULL ON D
 ```
 - `households::profile_of(t, account_id) -> Result<String>`, `household_of(c, profile_id) -> Result<Option<Household>>`, `create(t, name, manager_profile, now)`, `merge_into(t, from: &str, to: &str)`, `remove_person(t, household, profile)`, `remove_treadmill(t, household, treadmill)`.
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - `every_account_gets_a_profile`: existing accounts from the migration, new ones from `accept_invite`.
   - `merging_moves_runs_and_every_tablets_link`: `from` has 2 runs, one id also in `to`; afterwards `to` holds the union, `treadmill_people` points at `to`, `from` is gone.
   - `merging_never_touches_a_person_with_a_phone`: `from` with an `account_id` is an error and changes nothing.
   - `removing_a_person_without_a_phone_deletes_their_runs`, and `removing_a_linked_person_keeps_theirs`: in both, that household's `treadmill_people` rows become NULL.
   - `the_last_manager_cannot_be_removed`.
   - The migration runs on a copy of a version 1 database with an account and a session, and both still work.
-- [ ] Implement. All of `merge_into` and `remove_person` is one transaction.
-- [ ] `make server-test`. Commit.
+- [x] Implement. All of `merge_into` and `remove_person` is one transaction.
+- [x] `make server-test`. Commit.
 
 ### Task 2: Add a treadmill by QR code
 
@@ -121,11 +121,11 @@ runs       (profile_id -> profiles ON DELETE CASCADE, id, treadmill_id NULL ON D
 
 **Consumes:** Task 1. **Produces:** `POST /v1/pairings` (treadmill), `GET /v1/pairings/{id}`, `GET|POST /link/{code}`; `device::Treadmill { id, household_id }`, an extractor that checks the key, answers 401 `removed`, and sets `last_seen_at` at most once a minute.
 
-The page: "Add **Kitchen treadmill** to your household? The tablet shows **ABCD-EFGH**." A name box for the household only if they have none ("Silver" from the account's name is not guessed; it starts empty and is required). Then a line per tablet person with a drop-down: **Me**, **Same as Joy** (each person here without a phone), **New person, no phone**, **Don't put online**. Default "New person, no phone". Below it, the "who can see your data" sentence from the welcome page. One button: **Add treadmill**.
+The page: "Add **Kitchen treadmill** to your household? The tablet shows **ABCD-EFGH**." A name box for the household only if they have none ("Silver" from the account's name is not guessed; it starts empty and is required). Then a line per tablet person with a drop-down: **Me**, **Same as Joy** (each person here without a phone), **New person, no phone**, **Don't put online**. Default "New person, no phone". (Changed after the final review: everyone here is offered, also those with a phone, and someone with the same name is chosen to begin with. Otherwise adding a treadmill again would double everyone and show a linked person's runs to the manager.) Below it, the "who can see your data" sentence from the welcome page. One button: **Add treadmill**.
 
-- [ ] `/v1` has its own router with key auth and JSON errors. `same_origin_posts` skips it, and `whole_body` allows it 256 KiB. Pairing starts, key polling and sign-in each get their own rate counter, so a tablet polling at home can't lock out the phone on the same address.
-- [ ] Signing in from a link: `/link/{code}` when signed out goes to `/auth/start?link=<code>`. The code, checked as 8 Crockford characters, rides inside the signed state cookie and then the signed welcome cookie, and the end of sign-in goes to `/link/<code>`. No other return address is possible.
-- [ ] Write failing live tests:
+- [x] `/v1` has its own router with key auth and JSON errors. `same_origin_posts` skips it, and `whole_body` allows it 256 KiB. Pairing starts, key polling and sign-in each get their own rate counter, so a tablet polling at home can't lock out the phone on the same address.
+- [x] Signing in from a link: `/link/{code}` when signed out goes to `/auth/start?link=<code>`. The code, checked as 8 Crockford characters, rides inside the signed state cookie and then the signed welcome cookie, and the end of sign-in goes to `/link/<code>`. No other return address is possible.
+- [x] Write failing live tests:
   - `a_new_household_and_treadmill_from_one_scan`: poll says `waiting`, approve, poll says `done`, `PUT /v1/people` with the same key gives the household and everyone's state.
   - `scanning_while_signed_out_comes_back_to_the_link` and `a_first_visit_comes_back_after_welcome`.
   - `an_unapproved_key_opens_nothing`: 401 on `/v1/people` and `/v1/runs`.
@@ -136,8 +136,8 @@ The page: "Add **Kitchen treadmill** to your household? The tablet shows **ABCD-
   - `a_tablet_polling_does_not_use_up_the_sign_in_limit`; `the_eleventh_pairing_in_an_hour_is_slowed_down`.
   - `logs_never_contain_a_code_key_or_name`, extending the existing log test.
   - `a_person_the_phone_did_not_know_about_is_added_on_the_next_send`; the 21st person gets the state `full`.
-- [ ] Codex rates `qrcode` for reputation, upkeep, license and attack surface. Run `cargo audit`.
-- [ ] Decode a served matrix with OpenCV's QR reader in a test script and compare it to `url`. Commit.
+- [x] Codex rates `qrcode` for reputation, upkeep, license and attack surface. Run `cargo audit`.
+- [x] Decode a served matrix with OpenCV's QR reader in a test script and compare it to `url`. Commit.
 
 ### Task 3: Link my phone
 
@@ -147,8 +147,8 @@ The page: "Add **Kitchen treadmill** to your household? The tablet shows **ABCD-
 
 Approving merges the person into the account's own profile (`merge_into`), and makes that account a member of the household if it isn't in one.
 
-- [ ] Failing live tests: `linking_keeps_runs_and_hides_them_from_the_manager`; `a_person_already_linked_cannot_be_linked_again` (409); `someone_in_another_household_is_told_that_is_not_possible_yet`; `another_treadmills_person_cannot_be_named` (404); `linking_twice_with_the_same_phone_is_harmless`.
-- [ ] Implement. `make server-test`. Commit.
+- [x] Failing live tests: `linking_keeps_runs_and_hides_them_from_the_manager`; `a_person_already_linked_cannot_be_linked_again` (409); `someone_in_another_household_is_told_that_is_not_possible_yet`; `another_treadmills_person_cannot_be_named` (404); `linking_twice_with_the_same_phone_is_harmless`.
+- [x] Implement. `make server-test`. Commit.
 
 ### Task 4: Runs arrive and can be seen
 
@@ -161,8 +161,8 @@ Approving merges the person into the account's own profile (`merge_into`), and m
 - A missing `ended_at` uses the arrival time. A run with a negative, non-finite or absurd number (over 24 h or 200 miles) is refused with a reason, and the rest of the batch is kept.
 - Every removal is confirmed on a page that says what is lost.
 
-- [ ] Failing tests: `sending_the_same_runs_twice_changes_nothing`; `one_bad_run_does_not_block_the_rest`; `a_removed_person_gets_403`; `a_removed_treadmill_gets_401_removed`; `unknown_fields_are_ignored`; `an_evening_run_lands_on_the_walkers_day` (23:30 at -480 minutes); `short_runs_are_folded_but_counted`; one test per route that another household's account and key see nothing; `every_contract_example_is_accepted`.
-- [ ] Add 59 invented runs to the try-out script. Look at every page at 390 px and 1100 px wide, light and dark, and with a keyboard only. Commit.
+- [x] Failing tests: `sending_the_same_runs_twice_changes_nothing`; `one_bad_run_does_not_block_the_rest`; `a_removed_person_gets_403`; `a_removed_treadmill_gets_401_removed`; `unknown_fields_are_ignored`; `an_evening_run_lands_on_the_walkers_day` (23:30 at -480 minutes); `short_runs_are_folded_but_counted`; one test per route that another household's account and key see nothing; `every_contract_example_is_accepted`.
+- [x] Add 59 invented runs to the try-out script. Look at every page at 390 px and 1100 px wide, light and dark, and with a keyboard only. Commit.
 
 ---
 
@@ -182,9 +182,9 @@ Depends only on the contract file from Task 1, so it can be built at the same ti
 
 A cycle: `PUT /v1/people`, then unsent runs oldest first, 100 at a time. It starts 2 s after `revision` moves, when the network returns, when a workout ends, and every 5 minutes. Failures wait 5 s, doubling to 15 minutes with jitter, or `Retry-After`. If the server reports fewer runs for a person than were sent, as after a restore, the tablet sends that person's runs again, at most once per app start.
 
-- [ ] Failing JVM tests against `MockWebServer`: `a_new_run_is_sent_once`; `a_lost_reply_sends_again_and_settles`; `nothing_is_sent_while_a_workout_is_running`; `the_guest_is_never_sent` and is sent once saved as a person; `old_short_ids_from_two_tablets_stay_different`; `only_contract_fields_leave` (exact key set from a run with every field filled); `a_plain_401_from_a_proxy_changes_nothing`; `removed_stops_sending_and_deletes_nothing`; `a_restored_server_gets_its_runs_back`; `a_killed_pairing_resumes`; `an_empty_address_makes_no_request`; `an_unreadable_key_means_add_again_not_a_crash`; `every_contract_example_is_accepted`.
-- [ ] A check that `ble/` has no import from `data/sync/`, in the style of `OverlayLegibilityGuardTest`.
-- [ ] Implement, `make app-test`. Commit.
+- [x] Failing JVM tests against `MockWebServer`: `a_new_run_is_sent_once`; `a_lost_reply_sends_again_and_settles`; `nothing_is_sent_while_a_workout_is_running`; `the_guest_is_never_sent` and is sent once saved as a person; `old_short_ids_from_two_tablets_stay_different`; `only_contract_fields_leave` (exact key set from a run with every field filled); `a_plain_401_from_a_proxy_changes_nothing`; `removed_stops_sending_and_deletes_nothing`; `a_restored_server_gets_its_runs_back`; `a_killed_pairing_resumes`; `an_empty_address_makes_no_request`; `an_unreadable_key_means_add_again_not_a_crash`; `every_contract_example_is_accepted`.
+- [x] A check that `ble/` has no import from `data/sync/`, in the style of `OverlayLegibilityGuardTest`.
+- [x] Implement, `make app-test`. Commit.
 
 ### Task 6: Household screens on the tablet
 
@@ -198,8 +198,8 @@ A cycle: `PUT /v1/people`, then unsent runs oldest first, 100 at a time. It star
 - Adding a person on a household treadmill shows the "who can see your data" line under the name.
 - Pairing can't be opened while a workout is on, and the dialog closes if one starts. Stop stays in reach.
 
-- [ ] Failing tests on the uiTest build against `scripts/server-dev.sh` through `adb reverse`: add by scripted approval, see "All runs are online"; link; leave; removal from the website shows the removed text; the dialog closes when the simulated belt starts.
-- [ ] Decode a tablet screenshot of the QR code with OpenCV. Compare the screens with the app's own look. Commit.
+- [x] Failing tests on the uiTest build against `scripts/server-dev.sh` through `adb reverse`: add by scripted approval, see "All runs are online"; link; leave; removal from the website shows the removed text; the dialog closes when the simulated belt starts.
+- [x] Decode a tablet screenshot of the QR code with OpenCV. Compare the screens with the app's own look. Commit.
 
 ---
 
@@ -207,9 +207,9 @@ A cycle: `PUT /v1/people`, then unsent runs oldest first, 100 at a time. It star
 
 ### Task 7: Review and prove it end to end
 
-- [ ] Real server, fake Google and the uiTest app together: two people walk on the simulated treadmill, runs appear on the right pages. Then stop the server mid-upload, drop a reply on the way back, change the time zone, restore an older backup: no run lost or doubled.
-- [ ] Codex reviews the pairing, key, merge and `viewable` code. A fresh reviewer reads the whole branch with the Review Focus list. Fix what they find, test first.
-- [ ] Update the spec with the changes above, `CLAUDE.md`, `server/README.md` and the README screenshots.
+- [x] Real server, fake Google and the uiTest app together: two people walk on the simulated treadmill, runs appear on the right pages. Then stop the server mid-upload, drop a reply on the way back, change the time zone, restore an older backup: no run lost or doubled.
+- [x] Codex reviews the pairing, key, merge and `viewable` code. A fresh reviewer reads the whole branch with the Review Focus list. Fix what they find, test first.
+- [x] Update the spec with the changes above, `CLAUDE.md`, `server/README.md` and the README screenshots.
 
 ### Task 8: Go live (each step needs the owner's OK)
 

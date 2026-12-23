@@ -121,6 +121,26 @@ pub fn on_tablet(c: &Connection, treadmill_id: &str, local_id: &str) -> Result<O
     })
 }
 
+/// What the household's tablets have called its people: often not what their account says.
+pub fn names_on_tablets(c: &Connection, household_id: &str) -> Result<Vec<(String, String)>> {
+    let mut q = c.prepare(
+        "SELECT DISTINCT tp.profile_id, tp.name FROM treadmill_people tp
+         JOIN treadmills t ON t.id = tp.treadmill_id
+         WHERE t.household_id = ?1 AND tp.profile_id IS NOT NULL",
+    )?;
+    let names = q.query_map([household_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(names.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What this tablet calls them.
+pub fn name_on_tablet(c: &Connection, treadmill_id: &str, local_id: &str) -> Result<String> {
+    Ok(c.query_row(
+        "SELECT name FROM treadmill_people WHERE treadmill_id = ?1 AND local_id = ?2",
+        [treadmill_id, local_id],
+        |r| r.get(0),
+    )?)
+}
+
 /// `None` means: don't send this one's runs.
 pub fn put_on_tablet(
     t: &Transaction,
@@ -264,6 +284,16 @@ pub fn remove_person(t: &Transaction, household_id: &str, profile_id: &str) -> R
     Ok(true)
 }
 
+/// For a household made by mistake: gone, with everyone in it who has no phone and their runs. Only
+/// for the person who runs it, once no treadmill sends anything there. False otherwise.
+pub fn close(t: &Transaction, household: &Household) -> Result<bool> {
+    if !household.manager || !treadmills(t, &household.id)?.is_empty() {
+        return Ok(false);
+    }
+    t.execute("DELETE FROM households WHERE id = ?1", [&household.id])?;
+    Ok(true)
+}
+
 /// Its key stops working. Its runs stay, and still say where they were made.
 pub fn remove_treadmill(
     t: &Transaction,
@@ -319,7 +349,7 @@ mod tests {
 
     fn run(t: &Transaction, profile: &str, id: &str) {
         t.execute(
-            "INSERT INTO runs VALUES (?1, ?2, NULL, '{}', 0, '2026-01-01', 1, 1, 1, NULL, 0)",
+            "INSERT INTO runs VALUES (?1, ?2, NULL, '{}', 0, 0, '2026-01-01', 1, 1, 1, NULL, 0)",
             [profile, id],
         )
         .unwrap();

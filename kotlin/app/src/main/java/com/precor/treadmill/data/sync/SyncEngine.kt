@@ -80,6 +80,16 @@ class SyncEngine(
     private val _event = MutableStateFlow<SyncEvent?>(null)
     val event: StateFlow<SyncEvent?> = _event
 
+    private val _linked = MutableStateFlow(emptySet<String>())
+
+    /** People on the tablet who already have a phone, as of the last answer. */
+    val linked: StateFlow<Set<String>> = _linked
+
+    private val _leftOut = MutableStateFlow(emptySet<String>())
+
+    /** People the household doesn't take runs for, as of the last answer. */
+    val leftOut: StateFlow<Set<String>> = _leftOut
+
     /** One cycle or request at a time. Never the store's lock: it is only asked for copies. */
     private val mutex = Mutex()
     private val poke = Channel<Unit>(Channel.CONFLATED)
@@ -92,9 +102,6 @@ class SyncEngine(
     // Until the app restarts.
     private val refused = mutableSetOf<Pair<String, String>>()
     private val resent = mutableSetOf<String>()
-
-    /** People the household doesn't take runs for, as of the last answer. */
-    private var excluded = emptySet<String>()
 
     fun start() {
         if (api == null) return
@@ -143,10 +150,13 @@ class SyncEngine(
         state.save(state.doc.copy(pairing = pending(api.startPhone(key, localId), linking = true)))
     }
 
-    fun cancelPairing(): Job = act {
-        val doc = state.doc
-        val pairing = doc.pairing ?: return@act
-        state.save(doc.copy(pairing = null, key = if (pairing.linking) doc.key else ""))
+    fun cancelPairing(): Job = act { api ->
+        val pairing = state.doc.pairing ?: return@act
+        // The phone may have just said yes. Then the treadmill is in, and dropping its key would
+        // leave a copy of it online that nothing here knows about.
+        val approved = !pairing.linking &&
+            runCatching { api.poll(checkNotNull(state.key()), pairing.id).state == "done" }.getOrDefault(false)
+        if (approved) state.save(state.doc.copy(pairing = null)) else cancel(pairing)
     }
 
     fun leave(): Job = act { api ->
@@ -239,14 +249,18 @@ class SyncEngine(
         if (store.sessionLive.value) return
         val reply = api.putPeople(key, people(everyone))
         state.save(state.doc.copy(household = reply.household, treadmill = reply.treadmill))
-        excluded = reply.people.filter { it.state == "removed" || it.state == "full" }.map { it.localId }.toSet()
+        _linked.value = reply.people.filter { it.state == "linked" }.map { it.localId }.toSet()
+        _leftOut.value = reply.people.filter { it.state == "removed" || it.state == "full" }.map { it.localId }.toSet()
         val held = reply.people.associate { it.localId to it.runs }
         for (person in everyone) {
             val id = person.id
-            if (id in excluded) continue
+            if (id in leftOut.value) continue
             var sent = state.doc.sent[id].orEmpty()
             // A server restored from a backup holds fewer than it once saved.
-            if (held[id]?.let { it < sent.size } == true && resent.add(id)) sent = emptySet()
+            if (held[id]?.let { it < sent.size } == true && resent.add(id)) {
+                sent = emptySet()
+                state.save(state.doc.copy(sent = state.doc.sent - id)) // so a failure below doesn't forget it
+            }
             val pending = person.runs
                 .sortedBy { instantOf(it.endedAt ?: it.startedAt, zone) }
                 .map { wireRun(id, it, zone, install) }
@@ -257,7 +271,7 @@ class SyncEngine(
                     api.postRuns(key, id, batch)
                 } catch (e: SyncFailure) {
                     if (e.code != 403 || e.word != "person_removed") throw e
-                    excluded = excluded + id
+                    _leftOut.value += id
                     break
                 }
                 val ids = batch.map { it.id }.toSet()
@@ -301,6 +315,7 @@ class SyncEngine(
     private fun why(e: Exception): String = when {
         e is SyncFailure && e.code == 429 -> "server busy"
         e is SyncFailure && e.word == "already_linked" -> "already linked to a phone"
+        e is SyncFailure && e.code == 404 && e.word == "unknown" -> "the household is full"
         e is SyncFailure -> "server problem"
         e is IOException -> "no internet"
         e.message == AFTER_WORKOUT -> AFTER_WORKOUT
@@ -342,7 +357,7 @@ class SyncEngine(
         var waiting = 0
         var turnedDown = 0
         for (person in store.peopleAndRuns()) {
-            if (person.id in excluded) continue
+            if (person.id in leftOut.value) continue
             val sent = doc.sent[person.id].orEmpty()
             for (run in person.runs) {
                 val id = wireRun(person.id, run, zone, install).id

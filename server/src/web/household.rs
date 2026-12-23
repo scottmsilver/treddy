@@ -13,6 +13,7 @@ use crate::{now, runs};
 
 const PEOPLE: &str = "/household/people/remove";
 const TREADMILLS: &str = "/household/treadmills/remove";
+const CLOSE: &str = "/household/close";
 
 struct PersonLine {
     person: Person,
@@ -184,6 +185,77 @@ pub async fn remove_person(
         })
         .await?;
     back(removed)
+}
+
+pub async fn confirm_close(
+    State(app): State<AppState>,
+    SignedIn { account, csrf }: SignedIn,
+) -> Result<Response, AppError> {
+    let id = account.id.clone();
+    let found = app
+        .with_db(move |db| {
+            db.read(|c| {
+                let me = households::profile_of(c, &id)?;
+                let Some(household) = households::household_of(c, &me)?.filter(|h| h.manager)
+                else {
+                    return Ok(None);
+                };
+                if !households::treadmills(c, &household.id)?.is_empty() {
+                    return Ok(None);
+                }
+                let mut lost = vec![];
+                for who in runs::all_viewable(c, &id)?.iter().filter(|p| !p.me) {
+                    let count = runs::count(c, who)?.0;
+                    let s = if count == 1 { "" } else { "s" };
+                    lost.push(format!("{} ({count} run{s})", who.name));
+                }
+                Ok(Some((household.name, lost)))
+            })
+        })
+        .await?;
+    let (household, lost) = found.ok_or(AppError::NotFound)?;
+    let mut text = "Everyone with a phone keeps their runs.".to_owned();
+    if !lost.is_empty() {
+        text += &format!(
+            " These people have no phone, so they and their online runs are deleted for good: {}. \
+             Nothing is deleted from any tablet.",
+            lost.join(", ")
+        );
+    }
+    Ok(page(
+        StatusCode::OK,
+        Confirm {
+            csrf,
+            owner: account.owner,
+            title: format!("Close {household}?"),
+            text,
+            action: CLOSE,
+            field: "close",
+            value: String::new(),
+            button: "Close household",
+        },
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct Nothing {}
+
+pub async fn close(
+    State(app): State<AppState>,
+    CsrfForm { signed_in, .. }: CsrfForm<Nothing>,
+) -> Result<Response, AppError> {
+    let closed = app
+        .with_db(move |db| {
+            db.write(|t| {
+                let me = households::profile_of(t, &signed_in.account.id)?;
+                match households::household_of(t, &me)? {
+                    Some(household) => households::close(t, &household),
+                    None => Ok(false),
+                }
+            })
+        })
+        .await?;
+    back(closed)
 }
 
 fn back(removed: bool) -> Result<Response, AppError> {

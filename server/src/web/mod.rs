@@ -82,6 +82,10 @@ pub fn router(state: AppState) -> Router {
             "/household/treadmills/remove",
             get(household::confirm_treadmill).post(household::remove_treadmill),
         )
+        .route(
+            "/household/close",
+            get(household::confirm_close).post(household::close),
+        )
         .route("/account", get(pages::account).post(pages::rename))
         .route("/auth/sign-out", post(auth::sign_out))
         .route("/link/{code}", get(link::show).post(link::approve))

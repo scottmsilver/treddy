@@ -96,6 +96,7 @@ class Tablet(
     val box: KeyBox = FakeKeyBox(),
     var clock: Long = 1_000_000,
     val baseUrl: String = server!!.web.url("/").toString(),
+    client: OkHttpClient.Builder = OkHttpClient.Builder(),
 ) {
     val store = LocalTreadmillStore(dir)
     val engine = SyncEngine(
@@ -103,7 +104,7 @@ class Tablet(
         filesDir = dir,
         keyBox = box,
         baseUrl = baseUrl,
-        client = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).build(),
+        client = client.callTimeout(5, TimeUnit.SECONDS).build(),
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         now = { clock },
         zone = { ZoneId.of("America/Los_Angeles") },

@@ -107,6 +107,8 @@ class ProfileSwitchTest {
     @Test fun pickingYourselfAgainMidWorkoutKeepsYourNotes() = test {
         val sam = add("Sam")
         store.selectProfile(sam)
+        // Until the screens have caught up with Sam, notes still belong to whoever was there before.
+        withTimeout(5_000) { viewModel.activeProfile.first { it?.id == sam } }
         store.noteSessionStarted()
         notes.recordUserNote("my left knee hurts today")
         done { ok, err -> viewModel.selectProfile(sam, ok, err) }

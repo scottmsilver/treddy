@@ -298,7 +298,7 @@ pub async fn show(
         ("Distance", miles(&run.distance_mi)),
         ("Time", duration(&run.elapsed_s)),
     ];
-    if run.elapsed_s > 0.0 {
+    if run.elapsed_s >= 1.0 {
         let mph = run.distance_mi / run.elapsed_s * 3600.0;
         facts.push(("Average speed", format!("{mph:.1} mph")));
     }

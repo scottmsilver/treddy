@@ -37,6 +37,7 @@ pub struct NewRun {
     id: String,
     body_json: String,
     ended_at: i64,
+    utc_offset_min: i32,
     local_day: String,
     elapsed_s: f64,
     distance_mi: f64,
@@ -95,6 +96,7 @@ pub fn check(json: &str, now: i64) -> std::result::Result<NewRun, &'static str> 
         id: id.to_string(),
         body_json: json.to_owned(),
         ended_at,
+        utc_offset_min: sent.utc_offset_min.unwrap_or(0),
         local_day: day_text(local.date()),
         elapsed_s,
         distance_mi,
@@ -116,9 +118,9 @@ pub fn save(
     now: i64,
 ) -> Result<()> {
     t.execute(
-        "INSERT INTO runs (profile_id, id, treadmill_id, body_json, ended_at, local_day, elapsed_s,
-                           distance_mi, calories, program_name, received_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        "INSERT INTO runs (profile_id, id, treadmill_id, body_json, ended_at, utc_offset_min,
+                           local_day, elapsed_s, distance_mi, calories, program_name, received_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT DO UPDATE SET treadmill_id = excluded.treadmill_id",
         params![
             profile_id,
@@ -126,6 +128,7 @@ pub fn save(
             treadmill_id,
             run.body_json,
             run.ended_at,
+            run.utc_offset_min,
             run.local_day,
             run.elapsed_s,
             run.distance_mi,
@@ -323,13 +326,12 @@ pub fn weeks(c: &Connection, who: &Profile, now: OffsetDateTime) -> Result<Weeks
     // Today is the walker's today, which their newest run tells us best.
     let minutes: Option<i32> = c
         .query_row(
-            "SELECT json_extract(body_json, '$.utc_offset_min') FROM runs WHERE profile_id = ?1
+            "SELECT utc_offset_min FROM runs WHERE profile_id = ?1
              ORDER BY ended_at DESC, id DESC LIMIT 1",
             [&who.id],
             |r| r.get(0),
         )
-        .optional()?
-        .flatten();
+        .optional()?;
     let today = now
         .to_offset(offset(minutes).unwrap_or(UtcOffset::UTC))
         .date();

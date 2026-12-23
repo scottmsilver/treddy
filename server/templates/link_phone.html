@@ -6,7 +6,7 @@
 <h1>Are you <b>{{ name }}</b>?</h1>
 <p>{{ treadmill }} shows <b class="code">{{ code }}</b></p>
 {% if runs == 0 %}
-<p>{{ name }} has no runs online yet. From now on their runs will be yours, and only you will see them online. This can't be undone.</p>
+<p>The runs made as {{ name }} on this treadmill will be yours, and only you will see them online. This can't be undone.</p>
 {% else %}
 <p>The <b>{{ runs }} run{{ runs|pluralize }}</b> made as {{ name }} will become yours, and only you will see them online. This can't be undone.</p>
 {% endif %}

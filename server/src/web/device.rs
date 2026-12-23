@@ -263,9 +263,9 @@ async fn start_pairing(
                 .await?;
             match who {
                 OnTablet::Unknown => return Err(ApiError::Unknown),
-                OnTablet::Removed => return Err(ApiError::PersonRemoved),
                 OnTablet::Person { phone: true, .. } => return Err(ApiError::AlreadyLinked),
-                OnTablet::Person { .. } => {}
+                // Someone who left comes back this way.
+                OnTablet::Person { .. } | OnTablet::Removed => {}
             }
             let ask = Ask::Phone {
                 treadmill_id,

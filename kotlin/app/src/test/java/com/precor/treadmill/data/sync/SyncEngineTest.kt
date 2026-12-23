@@ -53,6 +53,69 @@ class SyncEngineTest {
     }
 
     @Test
+    fun people_who_already_have_a_phone_are_known() = runBlocking {
+        val t = tablet()
+        val sam = t.person("Sam")
+        val alex = t.person("Alex")
+        server.states[sam] = "linked"
+        t.join()
+        assertEquals(setOf(sam), t.engine.linked.value)
+        server.states[alex] = "linked"
+        t.engine.cycle()
+        assertEquals(setOf(sam, alex), t.engine.linked.value)
+    }
+
+    @Test
+    fun people_left_out_are_said_to_be_and_are_told_why_a_link_failed() = runBlocking {
+        val t = tablet()
+        val sam = t.person("Sam")
+        server.states[sam] = "full"
+        t.join()
+        assertEquals(setOf(sam), t.engine.leftOut.value)
+        server.fault = { if (it.path == "/v1/pairings") MockResponse().setResponseCode(404).setBody("""{"error":"unknown"}""") else null }
+        t.engine.linkPhone(sam).join()
+        assertEquals(SyncEvent.Failed("the household is full"), t.engine.event.value)
+        server.states[sam] = "member"
+        server.fault = { null }
+        t.engine.cycle()
+        assertEquals(emptySet<String>(), t.engine.leftOut.value)
+    }
+
+    @Test
+    fun a_resend_that_fails_is_tried_again() = runBlocking {
+        val t = tablet()
+        val sam = t.person("Sam")
+        repeat(3) { t.walk() }
+        t.join()
+        server.saved[sam]!!.clear() // restored from a backup
+        server.fault = { if (it.path == "/v1/runs") MockResponse().setResponseCode(500) else null }
+        t.engine.cycle()
+        assertTrue("${t.engine.status.value}", t.engine.status.value is SyncStatus.Waiting)
+        server.fault = { null }
+        t.engine.cycle()
+        assertEquals(3, server.saved[sam]!!.size)
+    }
+
+    @Test
+    fun cancelling_just_after_the_phone_approved_keeps_the_treadmill() = runBlocking {
+        val t = tablet()
+        t.person("Sam")
+        t.engine.addTreadmill("Kitchen treadmill").join()
+        server.pairingState = "done"
+        t.engine.cancelPairing().join()
+        t.engine.cycle()
+        assertTrue("${t.engine.status.value}", t.engine.status.value is SyncStatus.UpToDate)
+
+        // Without a connection there is nobody to ask, so the code is just dropped.
+        val u = tablet()
+        server.pairingState = "waiting"
+        u.engine.addTreadmill("Garage").join()
+        server.fault = { MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START) }
+        u.engine.cancelPairing().join()
+        assertEquals(SyncStatus.NotAdded, u.engine.status.value)
+    }
+
+    @Test
     fun a_new_run_is_sent_once() = runBlocking {
         val t = tablet()
         t.person("Sam")

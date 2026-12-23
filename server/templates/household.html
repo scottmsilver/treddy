@@ -24,6 +24,7 @@
 {% endfor %}
 </ul>
 <p class="quiet">New people are added on the tablet.</p>
+{% if household.manager && treadmills.is_empty() %}<p><a class="more" href="{{ self::CLOSE }}">Close this household</a></p>{% endif %}
 </section>
 {% else %}
 <section class="panel">

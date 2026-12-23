@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -39,8 +40,17 @@ import com.precor.treadmill.data.sync.SyncEvent
 import com.precor.treadmill.data.sync.SyncStatus
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import kotlin.math.floor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import org.koin.compose.koinInject
+
+/**
+ * The app collects on the main thread anyway. Compose's test rule would do it on the engine's
+ * thread, and then a redraw is now and then lost.
+ */
+@Composable
+internal fun <T> StateFlow<T>.onMain(): State<T> = collectAsState(Dispatchers.Main.immediate)
 
 /**
  * The QR code a phone scans, to add the treadmill or to link a person ([linking]). Tapping
@@ -55,9 +65,9 @@ fun PairingDialog(
     store: LocalTreadmillStore = koinInject(),
 ) {
     val colors = LocalPrecorColors.current
-    val status by engine.status.collectAsState()
-    val event by engine.event.collectAsState()
-    val live by store.sessionLive.collectAsState()
+    val status by engine.status.onMain()
+    val event by engine.event.onMain()
+    val live by store.sessionLive.onMain()
     LaunchedEffect(live) { if (live) onClose() }
 
     val code = status as? SyncStatus.Pairing

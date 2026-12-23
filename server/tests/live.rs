@@ -1511,7 +1511,7 @@ fn add_runs(s: &Server, name: &str, count: i64) {
     for i in 0..count {
         s.db()
             .execute(
-                "INSERT INTO runs SELECT id, ?2, NULL, '{}', 0, '2026-01-01', 60, 1, 1, NULL, 0
+                "INSERT INTO runs SELECT id, ?2, NULL, '{}', 0, 0, '2026-01-01', 60, 1, 1, NULL, 0
                  FROM profiles WHERE name = ?1",
                 (name, format!("{name}-{i}")),
             )
@@ -1559,9 +1559,8 @@ fn linking_keeps_runs_and_hides_them_from_the_manager() {
         )
         .unwrap();
     assert_eq!(hers, 12);
-    // She is no longer someone the manager can decide about.
-    let garage = scott.get(&link(&start(&s, "Garage", &["Joy"]))).body;
-    assert!(garage.contains("Same as Kid") && !garage.contains("Same as Joy"));
+    let page = scott.get("/household").body;
+    assert_eq!(page.matches("See their runs").count(), 1, "only the kid's");
 }
 
 #[test]
@@ -1626,8 +1625,7 @@ fn another_treadmills_person_cannot_be_named() {
             [],
         )
         .unwrap();
-    let gone = ask_to_link(&s, &key, "kid");
-    assert_eq!((gone.status, gone.text("error")), (403, "person_removed"));
+    assert_eq!(ask_to_link(&s, &key, "kid").status, 201);
 }
 
 #[test]
@@ -2036,6 +2034,178 @@ fn short_runs_are_folded_but_counted() {
         "{older}"
     );
     assert_eq!(b.get("/runs?before=nonsense").status, 200);
+}
+
+#[test]
+fn adding_a_treadmill_again_finds_the_same_people() {
+    let s = Server::start();
+    let mut scott = s.owner();
+    let key = treadmill(&s, &mut scott, &["Joy", "Kid"]);
+    let mut joy = s.member();
+    approve(&mut joy, &link(&ask_to_link(&s, &key, "joy")), &[]);
+    api(&s, &key, "DELETE /v1/treadmill", json!(null));
+
+    let again = start(
+        &s,
+        "Kitchen treadmill",
+        &["scott", "Joy ", "Kid", "Kid ", "New"],
+    );
+    let page = scott.get(&link(&again));
+    let chosen: Vec<_> = page
+        .body
+        .split(" selected>")
+        .skip(1)
+        .map(|rest| rest.split('<').next().unwrap())
+        .collect();
+    assert_eq!(
+        chosen,
+        [
+            "Me",
+            "Same as Joy",
+            "Same as Kid",
+            "New person, no phone",
+            "New person, no phone"
+        ]
+    );
+    // Sent as it stands, her runs reach her and nobody else.
+    let values: Vec<_> = page
+        .body
+        .split("\" selected>")
+        .map(|before| before.rsplit('"').next().unwrap().to_owned())
+        .collect();
+    let names: Vec<_> = (0..5).map(|i| format!("person{i}")).collect();
+    let form: Vec<_> = names
+        .iter()
+        .map(String::as_str)
+        .zip(values.iter().map(String::as_str))
+        .collect();
+    assert_eq!(approve(&mut scott, &link(&again), &form).status, 303);
+    let a = send_runs(
+        &s,
+        again.text("key"),
+        "joy ",
+        json!([run(1, &ago(1), 1200.0, 1.0)]),
+    );
+    assert_eq!(a.status, 200, "{}", a.json);
+    assert!(joy.get("/runs").body.contains("1.00 mi"));
+    // Scott, Joy, Kid, and the second Kid and New.
+    assert_eq!(s.count("members"), 5);
+    // The manager may open the runs of those three only.
+    assert_eq!(
+        scott
+            .get("/household")
+            .body
+            .matches("See their runs")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn someone_who_left_comes_back_by_linking_again() {
+    let s = Server::start();
+    let mut scott = s.owner();
+    let key = treadmill(&s, &mut scott, &["Joy"]);
+    let mut joy = s.member();
+    approve(&mut joy, &link(&ask_to_link(&s, &key, "joy")), &[]);
+    let page = joy.get("/household").body;
+    let id = page
+        .split("remove?person=")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let csrf = joy
+        .get(&format!("/household/people/remove?person={id}"))
+        .csrf();
+    assert_eq!(
+        joy.post(
+            "/household/people/remove",
+            &[("csrf", &csrf), ("person", id)]
+        )
+        .status,
+        303
+    );
+    assert_eq!(states(&send_people(&s, &key, &["Joy"])), ["removed"]);
+
+    let back = ask_to_link(&s, &key, "joy");
+    assert_eq!(back.status, 201, "{}", back.json);
+    let page = joy.get(&link(&back)).body;
+    assert!(
+        page.contains("Joy") && page.contains("Kitchen treadmill"),
+        "{page}"
+    );
+    assert_eq!(approve(&mut joy, &link(&back), &[]).status, 303);
+    assert_eq!(state(&s, &key, &back), "done");
+    assert_eq!(states(&send_people(&s, &key, &["Joy"])), ["linked"]);
+    assert_eq!((s.count("profiles"), s.count("members")), (2, 2));
+}
+
+#[test]
+fn a_household_made_by_mistake_can_be_closed() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let key = treadmill(&s, &mut b, &["Kid"]);
+    add_runs(&s, "Kid", 3);
+    let mut joy = s.member();
+    // Not while a treadmill still sends runs there, and not by someone else.
+    assert!(!b.get("/household").body.contains("/household/close"));
+    assert_eq!(b.get("/household/close").status, 404);
+    let csrf = b.get("/account").csrf();
+    assert_eq!(b.post("/household/close", &[("csrf", &csrf)]).status, 404);
+    api(&s, &key, "DELETE /v1/treadmill", json!(null));
+    assert_eq!(joy.get("/household/close").status, 404);
+    let csrf = joy.get("/account").csrf();
+    assert_eq!(joy.post("/household/close", &[("csrf", &csrf)]).status, 404);
+
+    assert!(b.get("/household").body.contains("/household/close"));
+    let page = b.get("/household/close");
+    assert!(
+        page.body.contains("3 runs") && page.body.contains("Kid"),
+        "{}",
+        page.body
+    );
+    assert_eq!(
+        b.post("/household/close", &[("csrf", &page.csrf())])
+            .location,
+        "/household"
+    );
+    assert!(b.get("/household").body.contains("not in a household yet"));
+    assert_eq!(
+        (s.count("households"), s.count("runs"), s.count("profiles")),
+        (0, 0, 2)
+    );
+}
+
+#[test]
+fn an_odd_run_never_breaks_a_page() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let pairing = start(&s, "T", &["Scott"]);
+    approve(
+        &mut b,
+        &link(&pairing),
+        &[("household", "Home"), ("person0", "me")],
+    );
+    let deep = format!("{}{}", "[".repeat(3000), "]".repeat(3000));
+    let mut odd = run(1, &ago(0), 1e-300, 1.0).to_string();
+    odd.insert_str(1, &format!("\"extra\":{deep},"));
+    let body = format!("{{\"local_id\":\"scott\",\"runs\":[{odd}]}}");
+    let a = call(
+        &s,
+        "192.0.2.1",
+        Some(pairing.text("key")),
+        "POST /v1/runs",
+        &body,
+    );
+    assert_eq!(a.status, 200, "{}", a.json);
+    assert_eq!(b.get("/").status, 200);
+    if a.json["saved"] != json!([]) {
+        let page = b.get(&format!("/runs/{}", run_id(1)));
+        assert_eq!(page.status, 200);
+        assert!(!page.body.contains("Average speed"), "{}", page.body);
+    }
 }
 
 #[test]

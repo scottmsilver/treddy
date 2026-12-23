@@ -137,15 +137,20 @@ pub struct NewTreadmill {
     pub people: Vec<TabletPerson>,
     /// The one it would join. Without one, a new household is made.
     pub household: Option<Household>,
-    /// People already there who could be the same as someone on the tablet.
+    /// The others already there, any of whom could be the same as someone on the tablet.
     pub known: Vec<Person>,
+    /// Who goes by which name, for a first guess: a [`ME`] or an id from `known`, and a name.
+    pub names: Vec<(String, String)>,
     /// How many are in the household, with or without a phone.
     members: usize,
 }
 
 pub struct PhoneLink {
+    treadmill_id: String,
+    local_id: String,
     household_id: String,
-    profile_id: String,
+    /// `None` for someone who left or was taken out. Then there is nobody to merge.
+    profile_id: Option<String>,
     pub treadmill: String,
     pub name: String,
     pub runs: i64,
@@ -165,6 +170,7 @@ pub enum Scan {
     },
     AlreadyLinked,
     OtherHousehold,
+    Full,
     Treadmill(NewTreadmill),
     Phone(PhoneLink),
 }
@@ -222,7 +228,17 @@ pub fn scan(c: &Connection, code: &str, me: &str, now: i64) -> Result<Scan> {
             None => vec![],
         };
         let members = known.len();
-        known.retain(|p| !p.phone);
+        let mut names: Vec<_> = known
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
+        if let Some(household) = &mine {
+            names.extend(households::names_on_tablets(c, &household.id)?);
+        }
+        for (id, _) in names.iter_mut().filter(|(id, _)| id == me) {
+            *id = ME.to_owned();
+        }
+        known.retain(|p| p.id != me);
         return Ok(Scan::Treadmill(NewTreadmill {
             pairing_id,
             key_hash,
@@ -230,6 +246,7 @@ pub fn scan(c: &Connection, code: &str, me: &str, now: i64) -> Result<Scan> {
             people,
             household: mine,
             known,
+            names,
             members,
         }));
     }
@@ -265,27 +282,34 @@ pub fn scan(c: &Connection, code: &str, me: &str, now: i64) -> Result<Scan> {
         return Ok(if here { finished } else { Scan::Gone });
     }
     let local_id = local_id.unwrap_or_default();
-    let OnTablet::Person { id, phone } = households::on_tablet(c, &treadmill.id, &local_id)? else {
-        return Ok(Scan::Gone);
+    let profile_id = match households::on_tablet(c, &treadmill.id, &local_id)? {
+        OnTablet::Unknown => return Ok(Scan::Gone),
+        OnTablet::Person { id, .. } if id == me => return Ok(finished),
+        OnTablet::Person { phone: true, .. } => return Ok(Scan::AlreadyLinked),
+        OnTablet::Person { id, .. } => Some(id),
+        OnTablet::Removed => None,
     };
-    if id == me {
-        return Ok(finished);
-    }
-    if phone {
-        return Ok(Scan::AlreadyLinked);
-    }
     if mine.is_some() && !here {
         return Ok(Scan::OtherHousehold);
     }
-    let (name, runs) = c.query_row(
-        "SELECT name, (SELECT count(*) FROM runs WHERE profile_id = p.id) FROM profiles p
-         WHERE id = ?1",
-        [&id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let (name, runs) = match &profile_id {
+        Some(id) => c.query_row(
+            "SELECT name, (SELECT count(*) FROM runs WHERE profile_id = p.id) FROM profiles p
+             WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?,
+        // Nobody makes room for them here.
+        None if !here && households::people(c, &treadmill.household_id)?.len() >= MAX_PEOPLE => {
+            return Ok(Scan::Full);
+        }
+        None => (households::name_on_tablet(c, &treadmill.id, &local_id)?, 0),
+    };
     Ok(Scan::Phone(PhoneLink {
+        treadmill_id: treadmill.id,
+        local_id,
         household_id: treadmill.household_id,
-        profile_id: id,
+        profile_id,
         treadmill: treadmill.name,
         name,
         runs,
@@ -395,10 +419,20 @@ pub fn link_phone(t: &Transaction, ask: &PhoneLink, me: &str, now: i64) -> Resul
     t.execute(
         "UPDATE pairings SET done_at = ?2 WHERE done_at IS NULL AND expires_at > ?2
          AND (treadmill_id, local_id) IN (
-           SELECT treadmill_id, local_id FROM treadmill_people WHERE profile_id = ?1)",
-        params![ask.profile_id, now],
+           SELECT treadmill_id, local_id FROM treadmill_people
+           WHERE profile_id = ?1 OR (treadmill_id = ?3 AND local_id = ?4))",
+        params![ask.profile_id, now, ask.treadmill_id, ask.local_id],
     )?;
-    households::merge_into(t, &ask.profile_id, me)?;
+    match &ask.profile_id {
+        Some(from) => households::merge_into(t, from, me)?,
+        None => {
+            t.execute(
+                "UPDATE treadmill_people SET profile_id = ?3
+                 WHERE treadmill_id = ?1 AND local_id = ?2",
+                params![ask.treadmill_id, ask.local_id, me],
+            )?;
+        }
+    }
     households::join(t, &ask.household_id, me, now)
 }
 

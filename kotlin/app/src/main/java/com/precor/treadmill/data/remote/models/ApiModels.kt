@@ -236,8 +236,13 @@ data class AppConfig(
     @SerialName("smartass_addendum") val smartassAddendum: String? = null,
 )
 
+/** Which firmware the board runs. Absent from boards older than version reporting. */
+@Serializable
+data class BoardBuild(val commit: String = "", val elf: String = "")
+
 @Serializable
 data class LogResponse(
+    val build: BoardBuild? = null,
     val lines: List<String> = emptyList(),
     @Serializable(with = LenientIntSerializer::class) val dropped: Int = 0,
     val safety: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),

@@ -17,6 +17,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import hmac
 import http.client
@@ -514,6 +515,8 @@ async def test_ble_ota_deploy_4kb_windows_and_reconnect_confirm():
             assert after.slot == 1
             assert after.refusal == 0
             assert backend.committed_image == img_bytes
+            assert any("board is running" in line and image.build[:16] in line for line in logs), logs
+            assert (await ble_ota.read_build(transport))["elf"] == image.build
             # Ensure token is never leaked in progress output
             assert all(token_hex not in line for line in logs)
             # Verify multiple 4 KB SYNC_WINDOW commands were sent
@@ -524,6 +527,49 @@ async def test_ble_ota_deploy_4kb_windows_and_reconnect_confirm():
             ]
             assert len(sync_cmds) == 3
             assert [c["window_offset"] for c in sync_cmds] == [0, 4096, 8192]
+        finally:
+            await transport.close()
+    finally:
+        await bridge.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case, error",
+    [
+        ("rolled back", "rolled back"),
+        ("rolled back, old firmware", "rolled back"),
+        ("wrong image", "not the image just sent"),
+        ("another client's reply", "could not be read"),
+        ("old firmware", None),
+    ],
+)
+async def test_ble_ota_deploy_only_succeeds_when_the_new_image_is_running(case, error, monkeypatch):
+    """After a rollback the OLD slot is confirmed and idle, exactly like a success,
+    and firmware from before version reporting cannot say which image it is."""
+    image = ble_ota.parse_image(make_valid_app_image(extra_len=5000))
+    backend = bridge_mod.MockBleBackend(raw_ota_token=bytes.fromhex("11" * 32), reboot_delay_s=0.05)
+    backend.boot_committed_image = not case.startswith("rolled back")
+    if "old firmware" in case:
+        backend.build = None
+    if case == "wrong image":
+        image = dataclasses.replace(image, build="ff" * 32)
+    if case == "another client's reply":
+        monkeypatch.setattr(backend, "_build_log_json", lambda _n: b'{"heart_rate":0}')
+    bridge = bridge_mod.BleWifiBridge(backend=backend, bind="127.0.0.1", port=0)
+    await bridge.start()
+    try:
+        transport = ble_ota.BridgeOtaTransport(f"ws://127.0.0.1:{bridge.bound_port}/treddy-ble-bridge")
+        await transport.connect()
+        try:
+            logs: list[str] = []
+            deploy = ble_ota.ble_deploy(transport, image, "11" * 32, reboot_timeout=2.0, progress=logs.append)
+            if error:
+                with pytest.raises(ble_ota.DeployError, match=error):
+                    await deploy
+            else:
+                await deploy
+                assert any("was not checked" in line for line in logs), logs
         finally:
             await transport.close()
     finally:

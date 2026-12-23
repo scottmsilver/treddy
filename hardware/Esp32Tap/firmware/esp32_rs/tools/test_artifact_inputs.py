@@ -12,6 +12,7 @@ import artifact_inputs
 from artifact_inputs import (
     create_snapshot,
     declared_inputs,
+    firmware_build_id,
     remove_snapshot,
     target_cache,
     verify_gate_input_completeness,
@@ -160,6 +161,49 @@ def test_snapshot_commit_binding_rejects_every_tracked_input_difference(
 
     with pytest.raises(ValueError, match="claimed Git commit"):
         verify_snapshot_matches_commit(snapshot, repo, commit)
+
+
+def test_build_id_names_the_last_firmware_commit_and_flags_uncommitted_inputs(
+    repo: Path, tmp_path: Path
+) -> None:
+    def head() -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+        ).stdout.strip()[:10]
+
+    def build_id(name: str) -> str:
+        snapshot = create_snapshot(repo, tmp_path / name, tmp_path / "target")
+        return firmware_build_id(snapshot, repo)
+
+    source = write(repo, RS / "esp32tap/src/main.rs", "fn main() {}\n")
+    capture = write(repo, "hardware/Esp32Tap/firmware/captures/run.csv")
+    commit_all(repo)
+    firmware = head()
+    assert build_id("clean") == firmware
+
+    # A commit (or an edit) outside the firmware does not rename the build.
+    write(repo, "README.md")
+    commit_all(repo)
+    write(repo, "README.md", "edited\n")
+    assert head() != firmware
+    assert build_id("unrelated") == firmware
+
+    source.write_text("fn main() { loop {} }\n", encoding="utf-8")
+    assert build_id("edited") == f"{firmware}-dirty"
+    git(repo, "checkout", "--", str(RS))
+
+    write(repo, RS / "esp32tap/src/new.rs")
+    assert build_id("untracked") == f"{firmware}-dirty"
+    (repo / RS / "esp32tap/src/new.rs").unlink()
+
+    # An input deleted from outside the crate directory, then committed.
+    capture.unlink()
+    assert build_id("deleted") == f"{firmware}-dirty"
+    commit_all(repo)
+    assert build_id("deletion-committed") == head() != firmware
 
 
 def test_snapshot_commit_binding_accepts_exact_commit_and_excludes_ignored_generated(

@@ -358,6 +358,10 @@ class MockBleBackend:
     ota_window_buf: bytearray = field(default_factory=bytearray)
     ota_full_image: bytearray = field(default_factory=bytearray)
     committed_image: bytes | None = None
+    # LogJson's `build` (None: firmware from before it had one), and whether a
+    # COMMIT boots the new image or rolls back to the old one.
+    build: dict[str, str] | None = field(default_factory=lambda: {"commit": "mock", "elf": "00" * 32})
+    boot_committed_image: bool = True
 
     # Server diagnostics / FlightRing / program state
     log_lines: list[str] = field(default_factory=lambda: ["boot: treddy-ble ready"])
@@ -605,6 +609,7 @@ class MockBleBackend:
     def _build_log_json(self, max_lines: int) -> bytes:
         mode_name = "FAULT" if self.state.fault else ("EMULATING" if self.state.mode == 1 else "PROXY")
         doc = {
+            **({"build": self.build} if self.build is not None else {}),
             "lines": self.log_lines[-max(1, max_lines) :],
             "dropped": 0,
             "safety": {
@@ -1116,7 +1121,10 @@ class MockBleBackend:
         await asyncio.sleep(0.01)
         self._emit_link(False)
         await asyncio.sleep(self.reboot_delay_s)
-        self.ota_slot = 1 - self.ota_slot
+        if self.boot_committed_image:
+            self.ota_slot = 1 - self.ota_slot
+            if self.build is not None and self.committed_image is not None:
+                self.build = {"commit": "updated", "elf": self.committed_image[176:208].hex()}
         self.ota_confirmed = 1
         self.ota_state = proto.OTA_STATE_IDLE
         self.ota_received = 0

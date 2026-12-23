@@ -73,6 +73,7 @@ from artifact_inputs import (  # noqa: E402
     _read_input,
     _record,
     create_snapshot,
+    firmware_build_id,
     remove_snapshot,
     target_cache,
     verify_snapshot_matches_commit,
@@ -452,6 +453,7 @@ def run_docker(
     source_digest: str,
     recipe_id: str | None,
     git_commit: str | None,
+    build_id: str,
 ) -> None:
     global cancellation_deferred
     features = kind_features(kind)
@@ -854,6 +856,7 @@ PYFIT
         "-e", f"SOURCE_INPUT_DIGEST={source_digest}",
         "-e", f"ESP32TAP_RECIPE_ID={recipe_id or ''}",
         "-e", f"ESP32TAP_GIT_COMMIT={git_commit or ''}",
+        "-e", f"ESP32TAP_BUILD_ID={build_id}",
         "-w", (
             "/project/hardware/Esp32Tap/firmware/esp32_rs/devkit_bringup"
             if kind == "devkit-bringup"
@@ -1036,6 +1039,8 @@ def main() -> None:
         raise_pending_cancellation()
         print(f"== immutable source {snapshot.digest} ==")
         validate_snapshot_identity(snapshot)
+        build_id = firmware_build_id(snapshot, repo_root)
+        print(f"== build id {build_id} ==")
         if devkit_commit is not None:
             try:
                 verify_snapshot_matches_commit(snapshot, repo_root, devkit_commit)
@@ -1101,6 +1106,7 @@ def main() -> None:
                 snapshot.digest,
                 recipes[kind],
                 devkit_commit if kind == "devkit-bringup" else None,
+                build_id,
             )
             names = {entry.name for entry in os.scandir(staging)}
             if names != set(BUNDLE_MEMBERS):

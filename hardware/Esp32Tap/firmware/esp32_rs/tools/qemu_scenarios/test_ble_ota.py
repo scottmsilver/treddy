@@ -511,6 +511,7 @@ def test_an_image_applies_and_the_build_id_changes(qemu, _verified_test_bundle):
     assert blec.boots(s) == boots + 1
     st = blec.ota_state(s)
     assert st["build"] == image.build, st
+    assert blec.read_log_json(s, CONN, req_id=77)["build"]["elf"] == image.build
     assert (st["running"], st["boot"], st["ota0"]) == ("ota_0", "ota_0", "valid"), st
     s.wait_log(rf"ota_ble: BEGIN accepted \({len(image.data)} B\)", timeout=10, since_line=mark)
     s.wait_log(r"ota_ble: boot partition selected; restarting", timeout=10, since_line=mark)

@@ -352,7 +352,7 @@ zero-init-then-assign.
     required gate in `tools/build.sh`: it asserts the allowlist of
     unsafe-bearing files, the allowlist of `allow(unsafe_code)` sites, a
     `// SAFETY:` comment on every unsafe block, and the exact line budget
-    (77 production lines; 693 more in code
+    (78 production lines; 693 more in code
     the default image does not contain). Its counting rule is stated in the
     script, so the number is reproducible rather than asserted.
 * **`no_std` + never naming `alloc`** in `safety_core`, so a heap allocation in
@@ -546,6 +546,11 @@ uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --address <BLE address> status
 uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --address <BLE address> deploy $ESP32_RS/build_hw/esp32tap.bin
 uv run hardware/Esp32Tap/tools/ble_ota_deploy.py --bridge <ws url> deploy $ESP32_RS/build_hw/esp32tap.bin
 ```
+
+**Which build is running.** `status` prints `build`: the commit that last changed
+the firmware, with `-dirty` if there were uncommitted changes, and the image's
+ELF SHA-256. The app shows the same commit in Settings, under Versions. `deploy`
+fails if the board comes back on its old slot or running a different image.
 
 **Release the relay first.** `deploy` reads the device state before BEGIN and
 refuses to go on if the belt moves, a program runs, or the relay is engaged

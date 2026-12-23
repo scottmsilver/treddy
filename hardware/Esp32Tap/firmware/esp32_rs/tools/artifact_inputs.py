@@ -221,6 +221,38 @@ def verify_snapshot_matches_commit(
             )
 
 
+def firmware_build_id(snapshot: Snapshot, repo_root: Path) -> str:
+    """What the board reports as its version (esp32tap/src/log.rs BUILD_ID).
+
+    The commit that last changed a firmware input, plus `-dirty` unless the
+    sealed snapshot is exactly what HEAD holds. A commit that touches no input
+    keeps the id, so identical source still gives an identical image."""
+
+    root = _validated_repo_root(repo_root)
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(root), *args],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ).stdout.strip()
+
+    head = git("rev-parse", "--verify", "HEAD")
+    scope = [*_TRACKED_INPUT_PREFIXES, *sorted(_TRACKED_INPUT_FILES)]
+    commit = git(
+        "log", "-1", "--format=%H", head, "--", *(f":(top,literal){p}" for p in scope)
+    )
+    if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+        raise ValueError("no Git commit touches the firmware inputs")
+    try:
+        verify_snapshot_matches_commit(snapshot, root, head)
+    except ValueError:
+        return f"{commit[:10]}-dirty"
+    return commit[:10]
+
+
 def _validated_repo_root(repo_root: Path) -> Path:
     root = Path(repo_root).resolve(strict=True)
     if not root.is_dir():

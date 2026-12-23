@@ -998,6 +998,10 @@ class QemuOtaTransport:
         if status:
             raise ble_ota_deploy.BleAttStatusError(char_id, status, "write")
 
+    async def read_bulk(self, request: bytes, req_id: int, timeout: float = 15.0) -> bytes:
+        _, kind, arg = struct.unpack("<BBH", request)
+        return json.dumps(_read_bulk(self.s, self.conn, req_id, kind, arg)).encode()
+
     async def wait_ota_notify(self, timeout: float = 15.0) -> bytes:
         deadline = time.monotonic() + timeout
         while True:

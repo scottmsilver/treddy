@@ -1354,11 +1354,13 @@ fn render_log_json(max_lines: usize) -> Vec<u8> {
     let non_empty = !cursor.is_done();
 
     let mut out = Vec::with_capacity(1024);
-    out.extend_from_slice(if non_empty {
-        br#"{"lines":[""#
-    } else {
-        br#"{"lines":["#
-    });
+    let mut build = FixedStr::<160>::new();
+    let _ = write!(build, r#"{{"build":{{"commit":"{}","elf":""#, crate::log::BUILD_ID);
+    for b in crate::log::elf_sha256() {
+        let _ = write!(build, "{b:02x}");
+    }
+    let _ = write!(build, r#""}},"lines":[{}"#, if non_empty { "\"" } else { "" });
+    out.extend_from_slice(build.as_bytes());
     let mut tmp = [0u8; 256];
     while !cursor.is_done() {
         let n = crate::log::read_chunk(&mut cursor, &mut tmp);

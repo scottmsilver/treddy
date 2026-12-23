@@ -10,6 +10,15 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+/** The commit that last changed the app, `-dirty` if built from uncommitted edits. Shown in Settings. */
+val appBuildId: String = run {
+    fun git(vararg args: String): String =
+        providers.exec { commandLine("git", *args, "--", rootDir.path) }.standardOutput.asText.get().trim()
+    val commit = git("log", "-1", "--format=%H").take(10)
+    check(commit.isNotEmpty()) { "the app sources have no Git commit to name the build after" }
+    if (git("status", "--porcelain", "--untracked-files=all").isEmpty()) commit else "$commit-dirty"
+}
+
 val generatedSttAssetsDir = layout.buildDirectory.dir("generated/sttAssets")
 
 val downloadSttAssets by tasks.registering {
@@ -82,7 +91,7 @@ android {
         minSdk = 28
         targetSdk = 35
         versionCode = 1
-        versionName = "1.0"
+        versionName = "1.0 ($appBuildId)"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

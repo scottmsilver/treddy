@@ -38,6 +38,7 @@ import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.preferences.isValidApiKeyFormat
 import com.precor.treadmill.data.preferences.maskApiKey
 import com.precor.treadmill.data.remote.TreadmillApi
+import com.precor.treadmill.data.remote.models.LogResponse
 import com.precor.treadmill.data.remote.models.Profile
 import com.precor.treadmill.data.remote.models.UpdateUserRequest
 import com.precor.treadmill.ui.screens.running.TrailThicknessPreset
@@ -46,6 +47,7 @@ import com.precor.treadmill.ui.util.haptic
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -842,6 +844,8 @@ fun SettingsSheet(
                 }
             }
 
+            VersionsSection(api = api, connected = connStatus.connected)
+
             // Debug mode toggle (unlocked by triple-tap)
             if (debugUnlocked) {
                 Spacer(Modifier.height(24.dp))
@@ -892,6 +896,54 @@ fun SettingsSheet(
         }
     }
 }
+
+/** What the app and the board are running, by the commit each was built from. */
+@Composable
+private fun VersionsSection(api: TreadmillApi, connected: Boolean) {
+    val colors = LocalPrecorColors.current
+    val context = LocalContext.current
+    val app = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+    }
+    var board by remember { mutableStateOf("") }
+    LaunchedEffect(connected) {
+        board = if (!connected) {
+            "Not connected"
+        } else {
+            board = "Reading…"
+            val log = runCatching { api.getLog(1) }
+            // A slow board times out as a CancellationException; only our own cancellation ends here.
+            ensureActive()
+            boardVersionLabel(log)
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "VERSIONS",
+            color = colors.text3,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.3.sp,
+        )
+        listOf("App" to (app ?: "Unknown"), "Treadmill board" to board).forEach { (label, version) ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(text = label, color = colors.text, fontSize = 15.sp)
+                Text(text = version, color = colors.text2, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
+internal fun boardVersionLabel(log: Result<LogResponse>): String =
+    log.fold(
+        onSuccess = { it.build?.commit?.takeIf(String::isNotBlank) ?: "Too old to say" },
+        onFailure = { "Couldn't read it" },
+    )
 
 @Composable
 private fun SettingsRow(

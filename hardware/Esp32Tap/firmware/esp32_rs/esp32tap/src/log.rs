@@ -24,14 +24,24 @@ mod ring;
 pub use ring::Cursor as LogCursor;
 pub use ring::FlightEvent;
 
-/// The build id the ring is seeded with. `ESP32TAP_BUILD_ID` is read at COMPILE
-/// time if the build exports it (the image build is reproducible, so it must be
-/// a function of the source: a commit id, not a date); otherwise the crate
-/// version stands in.
+/// Which source this image was built from: the commit that last changed the
+/// firmware, with `-dirty` if it was built from uncommitted edits. `tools/build.sh`
+/// exports it at COMPILE time (the image build is reproducible, so it must be a
+/// function of the source, not a date). Reported in LogJson's `build` and seeded
+/// into the log ring.
 pub const BUILD_ID: &str = match option_env!("ESP32TAP_BUILD_ID") {
     Some(id) => id,
-    None => env!("CARGO_PKG_VERSION"),
+    None => "unstamped",
 };
+
+/// The running image's own fingerprint: the ELF SHA-256 IDF embeds in it. The
+/// updater reads the same bytes from the `.bin`, so it can tell exactly which
+/// image is running, whatever `BUILD_ID` says.
+pub fn elf_sha256() -> [u8; 32] {
+    // SAFETY: takes no arguments and returns the running image's `'static`
+    // application descriptor, never null; the array is copied out.
+    unsafe { (*esp_idf_sys::esp_app_get_description()).app_elf_sha256 }
+}
 
 static RING: Mutex<ring::LogRing> = Mutex::new(ring::LogRing::new());
 static FLIGHT: Mutex<ring::FlightRing> = Mutex::new(ring::FlightRing::new());

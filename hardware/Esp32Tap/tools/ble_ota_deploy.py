@@ -9,10 +9,11 @@ The update token comes from $ESP32TAP_OTA_TOKEN or the token file (default
 `~/.config/esp32tap/ota_token`, owner-only), and is NEVER printed.
 
 Commands:
-  status        Read OTA_CTRL (24 B) and STATE_NOTIFY (44 B)
+  status        Read the running build, OTA_CTRL (24 B) and STATE_NOTIFY (44 B)
   deploy IMAGE  Safety-check belt, authenticate with K_ota HMAC-SHA256, stream
                 4 KB windows (240 B OTA_DATA packets + SYNC_WINDOW CRC32 + 0x82 ack),
-                COMMIT, and wait for reconnect + confirmed == 1.
+                COMMIT, wait for reconnect + confirmed == 1, and check that
+                the board is running exactly that image.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import hashlib
 import itertools
 import json
 import os
+import random
 import struct
 import sys
 import time
@@ -172,9 +174,35 @@ class BleOtaTransport(Protocol):
         timeout: float = REQUEST_TIMEOUT_S,
     ) -> None: ...
 
+    async def read_bulk(self, request: bytes, req_id: int, timeout: float = REQUEST_TIMEOUT_S) -> bytes: ...
+
     async def wait_ota_notify(self, timeout: float = SYNC_ACK_TIMEOUT_S) -> bytes: ...
 
     async def wait_for_reconnect(self, timeout: float = REBOOT_TIMEOUT_S) -> None: ...
+
+
+async def collect_bulk(queue: asyncio.Queue[bytes], req_id: int, timeout: float) -> bytes:
+    """Reassemble one BULK_STREAM reply, ignoring chunks of anyone else's."""
+    out = bytearray()
+    expected = 0
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            raw = await asyncio.wait_for(queue.get(), timeout=max(0.0, deadline - time.monotonic()))
+        except asyncio.TimeoutError:
+            raise DeployError(f"timed out waiting for the board's log reply ({timeout:.1f}s)") from None
+        try:
+            chunk = proto.decode_bulk_chunk(raw)
+        except ValueError:
+            continue
+        if chunk.req_id != req_id:
+            continue
+        if chunk.chunk_idx != expected:
+            raise DeployError(f"the board's log reply skipped from chunk {expected} to {chunk.chunk_idx}")
+        out += chunk.payload
+        expected += 1
+        if chunk.eof:
+            return bytes(out)
 
 
 class BridgeOtaTransport:
@@ -186,6 +214,7 @@ class BridgeOtaTransport:
         self._req_id_gen = itertools.count(1)
         self._pending: dict[int, asyncio.Future[proto.BridgeFrame]] = {}
         self._ota_notify_q: asyncio.Queue[bytes] = asyncio.Queue()
+        self._bulk_notify_q: asyncio.Queue[bytes] = asyncio.Queue()
         self._link_events: asyncio.Queue[bool] = asyncio.Queue()
         self._ble_connected = False
         self._rx_task: asyncio.Task[None] | None = None
@@ -233,6 +262,8 @@ class BridgeOtaTransport:
                 if frame.msg_type == proto.BRIDGE_ASYNC_NOTIFY:
                     if frame.arg == proto.CHAR_OTA_CTRL and len(frame.payload) != 24:
                         await self._ota_notify_q.put(frame.payload)
+                    elif frame.arg == proto.CHAR_BULK_STREAM:
+                        await self._bulk_notify_q.put(frame.payload)
                 elif frame.msg_type == proto.BRIDGE_ASYNC_LINK:
                     self._ble_connected = bool(frame.arg)
                     await self._link_events.put(self._ble_connected)
@@ -297,6 +328,12 @@ class BridgeOtaTransport:
         if rsp.arg != proto.ATT_OK:
             raise BleAttStatusError(char_id, rsp.arg, "write")
 
+    async def read_bulk(self, request: bytes, req_id: int, timeout: float = REQUEST_TIMEOUT_S) -> bytes:
+        while not self._bulk_notify_q.empty():
+            self._bulk_notify_q.get_nowait()
+        await self.write_char(proto.CHAR_BULK_STREAM, request, response=True, timeout=timeout)
+        return await collect_bulk(self._bulk_notify_q, req_id, timeout)
+
     async def wait_ota_notify(self, timeout: float = SYNC_ACK_TIMEOUT_S) -> bytes:
         try:
             return await asyncio.wait_for(self._ota_notify_q.get(), timeout=timeout)
@@ -329,6 +366,7 @@ class DirectBleOtaTransport:
         self.device_name = device_name
         self._client: Any = None
         self._ota_notify_q: asyncio.Queue[bytes] = asyncio.Queue()
+        self._bulk_notify_q: asyncio.Queue[bytes] = asyncio.Queue()
         self._disconnected_evt = asyncio.Event()
 
     async def _find_target(self) -> Any:
@@ -372,6 +410,10 @@ class DirectBleOtaTransport:
             loop.call_soon_threadsafe(self._ota_notify_q.put_nowait, bytes(data))
 
         await client.start_notify(proto.UUID_OTA_CTRL, _on_ota_notify)
+        await client.start_notify(
+            proto.UUID_BULK_STREAM,
+            lambda _sender, data: loop.call_soon_threadsafe(self._bulk_notify_q.put_nowait, bytes(data)),
+        )
 
     async def close(self) -> None:
         client = self._client
@@ -408,6 +450,12 @@ class DirectBleOtaTransport:
             if 0x80 <= code <= 0x8F:
                 raise BleAttStatusError(char_id, code, "write") from None
             raise DeployError(f"BLE write char_id={char_id} failed: {exc}") from None
+
+    async def read_bulk(self, request: bytes, req_id: int, timeout: float = REQUEST_TIMEOUT_S) -> bytes:
+        while not self._bulk_notify_q.empty():
+            self._bulk_notify_q.get_nowait()
+        await self.write_char(proto.CHAR_BULK_STREAM, request, response=True, timeout=timeout)
+        return await collect_bulk(self._bulk_notify_q, req_id, timeout)
 
     async def wait_ota_notify(self, timeout: float = SYNC_ACK_TIMEOUT_S) -> bytes:
         try:
@@ -452,14 +500,33 @@ def check_safe_to_deploy(state: proto.StateFrame) -> str | None:
     return None
 
 
+async def read_build(transport: BleOtaTransport) -> dict[str, str] | None:
+    """The running image: {"commit", "elf"}, or None from firmware too old to say."""
+    req_id = random.randrange(1, 256)  # other bridge clients see the same notifies
+    raw = await transport.read_bulk(proto.encode_bulk_request(req_id, proto.BULK_KIND_LOG_JSON, 1), req_id)
+    try:
+        doc = json.loads(raw)
+    except ValueError as exc:
+        raise DeployError(f"the board's log reply is not JSON: {exc}") from None
+    if not isinstance(doc, dict) or "lines" not in doc:
+        raise DeployError("the reply was not the board's log (another client's read?)")
+    build = doc.get("build")
+    if not isinstance(build, dict):
+        return None
+    return {"commit": str(build.get("commit", "")), "elf": str(build.get("elf", ""))}
+
+
 async def read_status(transport: BleOtaTransport) -> tuple[proto.OtaCtrlStatus, proto.StateFrame]:
     ota_raw = await transport.read_char(proto.CHAR_OTA_CTRL)
     state_raw = await transport.read_char(proto.CHAR_STATE_NOTIFY)
     return proto.OtaCtrlStatus.decode(ota_raw), proto.StateFrame.decode(state_raw)
 
 
-def format_status_dict(ota: proto.OtaCtrlStatus, state: proto.StateFrame) -> dict[str, Any]:
+def format_status_dict(
+    ota: proto.OtaCtrlStatus, state: proto.StateFrame, build: dict[str, str] | None = None
+) -> dict[str, Any]:
     return {
+        "build": build or "not reported (firmware older than version reporting)",
         "ota": ota.to_dict(),
         "state": {
             "mode": state.mode,
@@ -475,6 +542,19 @@ def format_status_dict(ota: proto.OtaCtrlStatus, state: proto.StateFrame) -> dic
             "state_seq": state.state_seq,
         },
     }
+
+
+def check_running_build(build: dict[str, str] | None, image: Image, progress: Callable[[str], None]) -> None:
+    """Fail unless the board is running exactly the image that was sent."""
+    if build is None:
+        progress("the board does not report its build, so which image is running was not checked")
+        return
+    if build["elf"] != image.build:
+        raise DeployError(
+            f"the board is running build {build['elf'][:16]} (commit {build['commit']}), "
+            f"not the image just sent ({image.build[:16]})"
+        )
+    progress(f"board is running commit {build['commit']} (build {image.build[:16]})")
 
 
 async def ble_deploy(
@@ -595,21 +675,37 @@ async def ble_deploy(
 
     deadline = time.monotonic() + reboot_timeout
     last_ota: proto.OtaCtrlStatus | None = None
+    last_error: Exception | None = None
     while time.monotonic() < deadline:
         try:
-            ota_after, _ = await read_status(transport)
-            last_ota = ota_after
-        except DeployError:
+            last_ota, _ = await read_status(transport)
+            up = last_ota.confirmed == 1 and last_ota.state == proto.OTA_STATE_IDLE
+            # The board writes to the slot it is not running from, so coming back
+            # on the same one means the bootloader rolled the update back.
+            rolled_back = up and last_ota.slot == ota_before.slot
+            build = await read_build(transport) if up and not rolled_back and last_ota.refusal == 0 else None
+        except Exception as exc:  # the link is still coming back: read again until the deadline
+            last_error = exc
             await asyncio.sleep(0.25)
             continue
-        if ota_after.refusal != 0:
-            raise DeployError(f"device refused OTA after commit (refusal={ota_after.refusal})")
-        if ota_after.confirmed == 1 and ota_after.state == proto.OTA_STATE_IDLE:
-            progress(f"confirmed on slot ota_{ota_after.slot}")
-            return ota_after
+        if last_ota.refusal != 0:
+            raise DeployError(f"device refused OTA after commit (refusal={last_ota.refusal})")
+        if rolled_back:
+            raise DeployError(f"the update was rolled back: the board is still on slot ota_{last_ota.slot}")
+        if up:
+            check_running_build(build, image, progress)
+            progress(f"confirmed on slot ota_{last_ota.slot}")
+            return last_ota
         await asyncio.sleep(0.25)
 
-    raise DeployError(f"device did not confirm OTA within {reboot_timeout:.0f}s (last={last_ota})")
+    if last_ota is not None and last_ota.confirmed == 1 and last_ota.slot != ota_before.slot:
+        raise DeployError(
+            f"the board confirmed the update on slot ota_{last_ota.slot}, but which build it runs "
+            f"could not be read ({last_error}); run `status` to check"
+        )
+    raise DeployError(
+        f"device did not confirm OTA within {reboot_timeout:.0f}s (last={last_ota}, last error: {last_error})"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -624,7 +720,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--name", default=DEFAULT_DEVICE_NAME, help=f"Direct BLE scan name (default: {DEFAULT_DEVICE_NAME})")
     p.add_argument("--token-file", type=Path, default=DEFAULT_TOKEN_FILE, help="Path to 64-hex OTA token file")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("status", help="Read OTA_CTRL (24 B) + STATE_NOTIFY (44 B)")
+    sub.add_parser("status", help="Read the running build, OTA_CTRL and STATE_NOTIFY")
     d = sub.add_parser("deploy", help="Upload and confirm a firmware .bin image")
     d.add_argument("image", type=Path, help="Path to app .bin image")
     d.add_argument("--allow-test-image", action="store_true", help=argparse.SUPPRESS)
@@ -643,7 +739,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
     try:
         if args.cmd == "status":
             ota, state = await read_status(transport)
-            print(json.dumps(format_status_dict(ota, state), indent=2))
+            print(json.dumps(format_status_dict(ota, state, await read_build(transport)), indent=2))
             return 0
         if args.cmd == "deploy":
             token_hex = load_token(args.token_file)

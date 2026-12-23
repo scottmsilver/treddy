@@ -57,6 +57,7 @@ from blec import (  # noqa: E402
     gatt_write,
     heartbeat_until,
     hold_guest,
+    ota_state,
     read_last_run,
     read_log_json,
     set_incline,
@@ -395,7 +396,10 @@ def test_log_json_is_seeded_with_reset_reason_and_build_id_and_bounded(qemu):
     assert isinstance(lines, list) and all(isinstance(x, str) for x in lines), doc
     text = "\n".join(lines)
     assert "reset reason:" in text, f"the ring was not seeded with the reset reason:\n{text}"
-    assert "build id: esp32tap" in text, f"the ring was not seeded with a build id:\n{text}"
+    build = doc["build"]
+    assert re.fullmatch(r"[0-9a-f]{10}(-dirty)?", build["commit"]), build
+    assert build["elf"] == ota_state(s)["build"], build
+    assert f"build id: esp32tap {build['commit']}" in text, f"the ring was not seeded with the build id:\n{text}"
     assert any(x.startswith("ble: ") for x in lines), f"the device's own lines are missing:\n{text}"
     assert len(lines) <= 200, len(lines)
     assert sum(len(x) + 1 for x in lines) <= LOG_RING_BYTES, "LogJson returned more than the ring holds"

@@ -83,7 +83,9 @@ PRODUCTION_UNSAFE = {
     "hal/uart.rs": 49,
     "hal/wdt.rs": 7,
     # 8 -> 9: one `esp_reset_reason()` read that seeds the /api/log ring (WP-D).
-    "log.rs": 9,
+    # 9 -> 10: one `esp_app_get_description()` read, so the board can report which
+    # image it runs.
+    "log.rs": 10,
 }
 # Test-image-only (feature = "qemu-test"), never flashed to a treadmill.
 QEMU_UNSAFE = {
@@ -155,7 +157,7 @@ ALLOW_SITES = {
 # 2026-11-12: 69 -> 76 for hal/pulse.rs, the RELAY_PULSE liveness toggler
 # (one esp_timer callback, which the counting rule attributes whole, plus the
 # esp_timer_create/esp_timer_start_periodic block).
-PRODUCTION_UNSAFE_LINES = sum(PRODUCTION_UNSAFE.values())  # 76
+PRODUCTION_UNSAFE_LINES = sum(PRODUCTION_UNSAFE.values())
 # 22 shim + 25 net (eth) + 49 net (http: banner + ws handler). The ws
 # handler is one `unsafe extern "C"` fn, so the counting rule attributes its
 # whole body; the FFI surface inside it is 4 calls. The net delta is Slice 1's esp_netif/esp_eth bring-up:

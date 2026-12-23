@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -483,6 +484,7 @@ class FakeBoardGattPort(
                 TreddyBleProtocol.BulkKind.PROG_JSON -> programJson()
                 TreddyBleProtocol.BulkKind.HRM_JSON -> """{"heart_rate":0,"connected":false,"device":"","available_devices":[]}"""
                 TreddyBleProtocol.BulkKind.LOG_JSON -> buildJsonObject {
+                    putJsonObject("build") { put("commit", kotlinx.serialization.json.JsonPrimitive("fake board")) }
                     putJsonArray("lines") { add(kotlinx.serialization.json.JsonPrimitive("fake board (uiTest build)")) }
                 }.toString()
                 TreddyBleProtocol.BulkKind.LAST_RUN_JSON -> pendingRun ?: "{}"

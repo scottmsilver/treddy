@@ -63,6 +63,7 @@ internal data class ProfileData(
     val workouts: List<SavedWorkout> = emptyList(),
     val history: List<HistoryEntry> = emptyList(),
     val runs: List<RunRecord> = emptyList(),
+    val prefs: PersonPrefs = PersonPrefs(),
 )
 
 /** Where everything lives under the app's files directory. */
@@ -78,5 +79,6 @@ internal class StorePaths(filesDir: File) {
     fun workouts(ownerId: String) = File(dir(ownerId), "workouts.json")
     fun history(ownerId: String) = File(dir(ownerId), "history.json")
     fun runs(ownerId: String) = File(dir(ownerId), "runs.json")
+    fun prefs(ownerId: String) = File(dir(ownerId), "prefs.json")
     fun avatar(ownerId: String) = File(dir(ownerId), "avatar.jpg")
 }

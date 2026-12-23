@@ -203,6 +203,7 @@ struct Runs {
     me: bool,
     lines: Vec<Line>,
     newest: String,
+    hide_short: String,
     older: Option<String>,
     first_page: bool,
     with_short: bool,
@@ -244,7 +245,12 @@ pub async fn list(
         Runs {
             owner: account.owner,
             lines: runs.iter().map(|r| line(r, &who)).collect(),
-            newest: address("/runs", &who, &[]),
+            newest: address(
+                "/runs",
+                &who,
+                if with_short { &[("short", "1")] } else { &[] },
+            ),
+            hide_short: address("/runs", &who, &[]),
             older,
             first_page,
             with_short,

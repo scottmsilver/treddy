@@ -56,6 +56,7 @@ pub enum ApiError {
     PersonRemoved,
     AlreadyLinked,
     Invalid,
+    TooBig,
     /// Seconds to wait.
     SlowDown(i64),
     Ours,
@@ -78,6 +79,7 @@ impl IntoResponse for ApiError {
             ApiError::Unknown => (StatusCode::NOT_FOUND, "unknown"),
             ApiError::AlreadyLinked => (StatusCode::CONFLICT, "already_linked"),
             ApiError::Invalid => (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
+            ApiError::TooBig => (StatusCode::PAYLOAD_TOO_LARGE, "too_big"),
             ApiError::SlowDown(_) => (StatusCode::TOO_MANY_REQUESTS, "slow_down"),
             ApiError::Ours => (StatusCode::INTERNAL_SERVER_ERROR, "server"),
         };
@@ -87,6 +89,15 @@ impl IntoResponse for ApiError {
                 .headers_mut()
                 .insert(header::RETRY_AFTER, seconds.into());
         }
+        response
+    }
+}
+
+/// What reads the bodies also serves the pages, so it answers in plain text.
+pub async fn in_json(response: Response) -> Response {
+    if response.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        ApiError::TooBig.into_response()
+    } else {
         response
     }
 }

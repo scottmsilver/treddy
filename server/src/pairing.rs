@@ -14,6 +14,8 @@ pub const LIFE_S: i64 = 600;
 const MAX_WAITING: i64 = 100;
 /// How long a tablet can still learn that its code ran out.
 const KEEP_EXPIRED_S: i64 = 86_400;
+/// And one that lost its connection, that it was added.
+const KEEP_DONE_S: i64 = 30 * 86_400;
 /// Crockford's base 32: no I, L, O or U to misread.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const CODE_CHARS: usize = 8;
@@ -65,8 +67,8 @@ pub struct Started {
 /// `None` while too many others are waiting.
 pub fn start(t: &Transaction, key: &str, ask: &Ask, now: i64) -> Result<Option<Started>> {
     t.execute(
-        "DELETE FROM pairings WHERE done_at IS NULL AND expires_at <= ?1",
-        [now - KEEP_EXPIRED_S],
+        "DELETE FROM pairings WHERE expires_at <= iif(done_at IS NULL, ?1, ?2)",
+        [now - KEEP_EXPIRED_S, now - KEEP_DONE_S],
     )?;
     let waiting: i64 = t.query_row(
         "SELECT count(*) FROM pairings WHERE done_at IS NULL AND expires_at > ?1",
@@ -142,8 +144,6 @@ pub struct NewTreadmill {
 }
 
 pub struct PhoneLink {
-    treadmill_id: String,
-    local_id: String,
     household_id: String,
     profile_id: String,
     pub treadmill: String,
@@ -284,8 +284,6 @@ pub fn scan(c: &Connection, code: &str, me: &str, now: i64) -> Result<Scan> {
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     Ok(Scan::Phone(PhoneLink {
-        treadmill_id: treadmill.id,
-        local_id,
         household_id: treadmill.household_id,
         profile_id: id,
         treadmill: treadmill.name,
@@ -393,15 +391,15 @@ pub fn add_treadmill(
 
 /// The tablet's person was the one holding the phone all along.
 pub fn link_phone(t: &Transaction, ask: &PhoneLink, me: &str, now: i64) -> Result<()> {
-    households::merge_into(t, &ask.profile_id, me)?;
-    households::join(t, &ask.household_id, me, now)?;
-    // Any other code the tablet showed for them has nothing left to do.
+    // This code, and any other one waiting for the same person, on whichever treadmill.
     t.execute(
-        "UPDATE pairings SET done_at = ?3
-         WHERE treadmill_id = ?1 AND local_id = ?2 AND done_at IS NULL",
-        params![ask.treadmill_id, ask.local_id, now],
+        "UPDATE pairings SET done_at = ?2 WHERE done_at IS NULL AND expires_at > ?2
+         AND (treadmill_id, local_id) IN (
+           SELECT treadmill_id, local_id FROM treadmill_people WHERE profile_id = ?1)",
+        params![ask.profile_id, now],
     )?;
-    Ok(())
+    households::merge_into(t, &ask.profile_id, me)?;
+    households::join(t, &ask.household_id, me, now)
 }
 
 #[cfg(test)]

@@ -56,7 +56,7 @@
 
 `Run` = `{"id": <uuid>, "started_at", "ended_at", "utc_offset_min", "elapsed", "distance", "vert_feet", "calories", "end_reason", "program_name", "program_completed", "is_manual"}`. Seconds, miles, UTC times.
 
-Errors are `{"error": "<word>"}`: 401 `removed` (key unknown or taken back), 403 `person_removed`, 404 `unknown`, 409 `already_linked`, 422 `invalid`, 429 `slow_down` with `Retry-After`. The tablet treats a 401 without the word `removed` as a passing fault.
+Errors are `{"error": "<word>"}`: 401 `removed` (key unknown or taken back), 403 `person_removed`, 404 `unknown`, 409 `already_linked`, 413 `too_big`, 422 `invalid`, 429 `slow_down` with `Retry-After`. The tablet treats a 401 without the word `removed` as a passing fault.
 
 ## File Structure
 

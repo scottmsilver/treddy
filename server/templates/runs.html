@@ -7,7 +7,7 @@
 {% if lines.is_empty() %}<p>{% if with_short %}None yet.{% else %}None longer than a minute yet.{% endif %}</p>{% endif %}
 {% include "runs_list.html" %}
 {% if with_short %}
-<p><a class="more" href="{{ newest }}">Hide short runs</a></p>
+<p><a class="more" href="{{ hide_short }}">Hide short runs</a></p>
 {% else if let Some(short) = short %}
 <p><a class="more" href="{{ short.href }}">Show {{ short.count }} short run{{ short.count|pluralize }}</a></p>
 {% endif %}

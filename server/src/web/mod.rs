@@ -14,7 +14,7 @@ use askama::Template;
 use axum::Router;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
-use axum::middleware::{from_fn, from_fn_with_state};
+use axum::middleware::{from_fn, from_fn_with_state, map_response};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use tower_http::timeout::TimeoutLayer;
@@ -96,7 +96,9 @@ pub fn router(state: AppState) -> Router {
         .layer(from_fn_with_state(state.clone(), guard::same_origin_posts))
         .layer(from_fn_with_state(MAX_FORM_BYTES, guard::whole_body));
     // Tablets have a key instead of a cookie, so another site has nothing to misuse there.
-    let device = device::router().layer(from_fn_with_state(MAX_UPLOAD_BYTES, guard::whole_body));
+    let device = device::router()
+        .layer(from_fn_with_state(MAX_UPLOAD_BYTES, guard::whole_body))
+        .layer(map_response(device::in_json));
     Router::new()
         .merge(pages)
         .nest("/v1", device)

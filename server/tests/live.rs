@@ -1177,7 +1177,7 @@ fn polling_after_done_still_says_done() {
     let pairing = start(&s, "T", &[]);
     approve(&mut b, &link(&pairing), &[("household", "Home")]);
     s.db()
-        .execute("UPDATE pairings SET expires_at = 1", [])
+        .execute("UPDATE pairings SET expires_at = unixepoch() - 864000", [])
         .unwrap();
     start(&s, "Another", &[]); // which clears out old ones
     for _ in 0..2 {
@@ -1490,6 +1490,9 @@ fn an_oversized_upload_is_refused_and_the_next_call_works() {
             .status()
             .as_u16()
     };
+    let body = "x".repeat(300 * 1024);
+    let refused = call(&s, "192.0.2.1", Some(&key), "PUT /v1/people", &body);
+    assert_eq!((refused.status, refused.text("error")), (413, "too_big"));
     for _ in 0..20 {
         assert_eq!(send(5_000_000), 413);
         assert_eq!(send(200 * 1024), 200);
@@ -1644,6 +1647,62 @@ fn linking_twice_with_the_same_phone_is_harmless() {
     );
     // Still the one who runs it.
     assert_eq!(scott.get(&link(&start(&s, "Garage", &[]))).status, 200);
+}
+
+#[test]
+fn linking_settles_every_code_still_open_for_that_person() {
+    let s = Server::start();
+    let mut scott = s.owner();
+    let kitchen = treadmill(&s, &mut scott, &["Joy"]);
+    let garage = start(&s, "Garage", &["Joy"]);
+    let joy = s
+        .db()
+        .query_row("SELECT id FROM profiles WHERE name = 'Joy'", [], |r| {
+            r.get::<_, String>(0)
+        });
+    let form = [("person0", joy.as_deref().unwrap())];
+    assert_eq!(approve(&mut scott, &link(&garage), &form).status, 303);
+    let garage = garage.text("key");
+
+    let expired = ask_to_link(&s, &kitchen, "joy");
+    s.db()
+        .execute(
+            "UPDATE pairings SET expires_at = unixepoch() WHERE done_at IS NULL",
+            [],
+        )
+        .unwrap();
+    let (one, two) = (
+        ask_to_link(&s, &kitchen, "joy"),
+        ask_to_link(&s, garage, "joy"),
+    );
+    assert_eq!(approve(&mut s.member(), &link(&one), &[]).status, 303);
+    let state = |key: &str, pairing: &Answer| {
+        let path = format!("GET /v1/pairings/{}", pairing.text("id"));
+        api(&s, key, &path, json!(null)).text("state").to_owned()
+    };
+    assert_eq!(state(&kitchen, &one), "done");
+    assert_eq!(state(garage, &two), "done");
+    assert_eq!(state(&kitchen, &expired), "expired");
+}
+
+#[test]
+fn old_pairings_are_cleared_away() {
+    let s = Server::start();
+    let mut b = s.owner();
+    treadmill(&s, &mut b, &[]);
+    let age = |days: i64| {
+        s.db()
+            .execute(
+                "UPDATE pairings SET expires_at = unixepoch() - ?1 * 86400",
+                [days],
+            )
+            .unwrap();
+        start(&s, "Garage", &[]);
+        s.count("pairings")
+    };
+    // A tablet that was offline for a while can still learn that it was added.
+    assert_eq!(age(20), 2);
+    assert_eq!(age(40), 1);
 }
 
 #[test]
@@ -1968,6 +2027,14 @@ fn short_runs_are_folded_but_counted() {
         assert_eq!(seen.len(), want, "{query}");
     }
     assert!(b.get("/runs?short=1").body.contains("Hide short runs"));
+    let older = b
+        .get("/runs?short=1&before=9999999999_z")
+        .body
+        .replace("&#38;", "&");
+    assert!(
+        older.contains("href=\"/runs?short=1\">Newest runs"),
+        "{older}"
+    );
     assert_eq!(b.get("/runs?before=nonsense").status, 200);
 }
 
@@ -2134,10 +2201,7 @@ fn every_contract_example_is_accepted() {
         let what = example["call"].as_str().unwrap().replace("{id}", path_id);
         let a = call(&s, "192.0.2.1", key, &what, &example["send"].to_string());
         assert_eq!(json!(a.status), example["status"], "{name}: {}", a.json);
-        // An empty list has no example inside it to compare.
-        if name != "runs" {
-            assert_eq!(shape(&a.json), shape(&example["get"]), "{name}");
-        }
+        assert_eq!(shape(&a.json), shape(&example["get"]), "{name}");
         a
     };
     let pairing = ask("start_treadmill", None, "");
@@ -2149,9 +2213,7 @@ fn every_contract_example_is_accepted() {
     let form = [("household", "Home"), ("person0", "me"), ("person1", "new")];
     approve(&mut b, &link(&pairing), &form);
     ask("people", key, "");
-    let runs = ask("runs", key, "");
-    assert_eq!(runs.json["saved"].as_array().unwrap().len(), 2);
-    assert_eq!(runs.json["refused"], json!([]));
+    assert_eq!(ask("runs", key, "").json, contract["runs"]["get"]);
     ask("start_phone", key, "");
     ask("leave", key, "");
 }

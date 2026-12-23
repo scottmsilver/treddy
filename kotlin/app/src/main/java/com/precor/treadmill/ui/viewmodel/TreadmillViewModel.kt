@@ -566,6 +566,7 @@ class TreadmillViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), computeDerivedProgram(ProgramState()))
 
     private val peopleRefresh = Mutex()
+    private var shownWalker = api.walker.value
 
     init {
         viewModelScope.launch { api.revision.collect { refreshPeople() } }
@@ -1036,6 +1037,11 @@ class TreadmillViewModel(
 
     /** One at a time, so a slow earlier read can't put the last person's name back. */
     private suspend fun refreshPeople() = peopleRefresh.withLock {
+        val walker = api.walker.value
+        if (walker != shownWalker) {
+            forgetLastPerson() // before the next person's name shows
+            shownWalker = walker
+        }
         runCatching { api.getProfiles() }
             .onSuccess { _profiles.value = it }
             .onFailure { Log.e(TAG, "Failed to load profiles", it) }
@@ -1074,12 +1080,9 @@ class TreadmillViewModel(
 
     fun selectProfile(id: String, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         viewModelScope.launch {
-            // Picking yourself again mid-workout must not lose your own notes.
-            val same = runCatching { api.getActiveProfile().profile?.id == id }.getOrDefault(false)
             runCatching { api.selectProfile(SelectProfileRequest(id)) }
                 .onSuccess {
                     if (it.ok) {
-                        if (!same) forgetLastPerson()
                         refreshPeople() // before the lobby opens
                         onSuccess()
                     } else {
@@ -1095,11 +1098,9 @@ class TreadmillViewModel(
 
     fun startGuest(onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         viewModelScope.launch {
-            val same = runCatching { api.getActiveProfile().guestMode }.getOrDefault(false)
             runCatching { api.startGuest() }
                 .onSuccess {
                     if (it.ok) {
-                        if (!same) forgetLastPerson()
                         refreshPeople()
                         onSuccess()
                     } else {
@@ -1148,11 +1149,10 @@ class TreadmillViewModel(
 
     fun deleteProfile(id: String, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         viewModelScope.launch {
-            val wasActive = runCatching { api.getActiveProfile().profile?.id == id }.getOrDefault(true)
             runCatching { api.deleteProfile(id) }
                 .onSuccess {
                     if (it.ok) {
-                        if (wasActive) forgetLastPerson()
+                        refreshPeople()
                         onSuccess()
                     } else {
                         onError(it.error ?: "Cannot delete profile")

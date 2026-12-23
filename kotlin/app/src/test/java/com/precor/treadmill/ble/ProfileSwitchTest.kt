@@ -7,6 +7,7 @@ import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.WorkoutSessionNotes
 import com.precor.treadmill.data.remote.models.*
+import com.precor.treadmill.ui.components.ProgramBrowserCache
 import com.precor.treadmill.ui.components.loadLists
 import com.precor.treadmill.ui.screens.profiles.endingWorkoutAllows
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
@@ -43,6 +44,7 @@ class ProfileSwitchTest {
         override val transportLabel = "switch_test"
         /** Weight and vest, as the board got them. */
         val metrics = CopyOnWriteArrayList<Pair<Int, Int>>()
+        @Volatile var beforeMetrics: suspend () -> Unit = {}
         override fun connect() {}
         override fun disconnect() {}
         override suspend fun read(charId: Int, priority: GattPriority) = ByteArray(0)
@@ -52,6 +54,7 @@ class ProfileSwitchTest {
             if (charId == TreddyBleProtocol.CHAR_ID_CMD_CONTROL &&
                 (payload[1].toInt() and 0xFF) == TreddyBleProtocol.ControlOp.SET_USER_METRICS.code
             ) {
+                beforeMetrics()
                 val b = ByteBuffer.wrap(payload, 2, 4).order(ByteOrder.LITTLE_ENDIAN)
                 metrics += b.short.toInt() to b.short.toInt()
             }
@@ -138,6 +141,35 @@ class ProfileSwitchTest {
         }
         assertEquals(null, loadLists(switching, sam))
         assertEquals(null, loadLists(api, sam))
+    }
+
+    @Test fun nothingOfTheLastPersonsIsLeftWhenTheNextOneAppears() = test {
+        val sam = add("Sam")
+        store.selectProfile(sam)
+        withTimeout(5_000) { viewModel.activeProfile.first { it?.id == sam } }
+        // Still sending the new weight to the treadmill when the screens already show the guest.
+        val sending = CompletableDeferred<Unit>()
+        board.beforeMetrics = { sending.await() }
+        ProgramBrowserCache.put("guest", ProgramBrowserCache.Snapshot(workouts = listOf(SavedWorkout(id = "w", name = "Last guest's"))))
+        notes.recordUserNote("my left knee hurts today")
+        viewModel.startGuest()
+        withTimeout(5_000) { viewModel.guestMode.first { it } }
+        val seen = ProgramBrowserCache.get("guest").workouts to notes.formattedContextBlock().orEmpty()
+        sending.complete(Unit)
+        assertEquals(emptyList<SavedWorkout>() to "", seen)
+    }
+
+    @Test fun listsReadAcrossTwoSwitchesAreDropped() = test {
+        val sam = add("Sam")
+        val alex = add("Alex")
+        store.selectProfile(sam)
+        val thereAndBack = object : TreadmillApi by api {
+            override suspend fun getHistory(): List<HistoryEntry> {
+                store.selectProfile(alex)
+                return api.getHistory().also { store.selectProfile(sam) }
+            }
+        }
+        assertEquals(null, loadLists(thereAndBack, sam))
     }
 
     @Test fun switchingSendsTheNewWeight_andGuestSendsGuestDefaults() = test {

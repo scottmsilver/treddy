@@ -95,7 +95,7 @@ fun rememberProgramLibrary(
         if (!isVisible) return@LaunchedEffect
         runCatching { withContext(Dispatchers.IO) { loadLists(api, owner) } }
             .onSuccess { fresh ->
-                if (fresh == null) return@onSuccess
+                if (fresh == null || api.revision.value != revision) return@onSuccess // another load follows
                 lists = fresh
                 ProgramBrowserCache.put(owner, fresh)
             }
@@ -191,10 +191,11 @@ fun rememberProgramLibrary(
     }
 }
 
-/** [owner]'s lists, or null if someone else became active meanwhile: they'd be under the wrong name. */
+/** [owner]'s lists, or null if anything changed meanwhile: they could be someone else's, or a mix. */
 internal suspend fun loadLists(api: TreadmillApi, owner: String): ProgramBrowserCache.Snapshot? {
+    val revision = api.revision.value
     val lists = ProgramBrowserCache.Snapshot(api.getWorkouts(), api.getHistory())
-    return lists.takeIf { libraryOwner(api.getActiveProfile().profile) == owner }
+    return lists.takeIf { libraryOwner(api.getActiveProfile().profile) == owner && api.revision.value == revision }
 }
 
 /** My Workouts then Recent, in one scrolling column (portrait). */

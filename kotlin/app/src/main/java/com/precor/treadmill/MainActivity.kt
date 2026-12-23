@@ -50,6 +50,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -221,6 +222,20 @@ class MainActivity : ComponentActivity() {
 
     private fun observeVoiceInputPreference() {
         lifecycleScope.launch {
+            store.walker.drop(1).collect {
+                // A conversation, or a "Hey Treddy" still being checked, belongs to the last person.
+                wakeWordHandoffJob?.cancel()
+                wakeWordHandoffJob = null
+                wakeWordStage2Job?.cancel()
+                wakeWordStage2Job = null
+                wakeWordStage2InFlight = false
+                wakeWordHandoffInProgress = false
+                wakeWordActivationPolicy.invalidatePendingHandoffs()
+                voiceViewModel.dismissVoiceSession()
+                if (voiceInputEnabled && wakeWordForeground) startWakeWordPrototype()
+            }
+        }
+        lifecycleScope.launch {
             store.prefs.map { it.voiceInputEnabled }.distinctUntilChanged().collect { enabled ->
                 voiceInputEnabled = enabled
                 voiceViewModel.setVoiceInputEnabled(enabled)
@@ -315,7 +330,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private val needsAudioTap: Boolean
-        get() = wakeWordSensitivity.isEnabled || handsFreeWorkoutCommands || voiceViewModel.liveWorkoutContext.value.beltMoving
+        // Straight from the store: on a switch, one setting's collector may run before the others'.
+        get() = store.prefs.value.let {
+            WakeWordSensitivity.fromKey(it.wakeWordSensitivity).isEnabled || it.handsFreeWorkoutCommands
+        } || voiceViewModel.liveWorkoutContext.value.beltMoving
 
     private fun syncSystem1RuntimeContext() {
         val ctx = voiceViewModel.liveWorkoutContext.value

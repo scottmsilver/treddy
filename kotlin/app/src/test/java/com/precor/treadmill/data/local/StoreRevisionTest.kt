@@ -58,4 +58,19 @@ class StoreRevisionTest {
         store.noteSessionStarted()
         keeps("mid-workout") { store.startGuest() }
     }
+
+    @Test fun theWalkerMovesOnlyWhenSomeoneElseStepsUp() {
+        fun walker(change: () -> Unit) = store.walker.value.let { before -> change(); store.walker.value - before }
+        val sam = store.createProfile(CreateProfileRequest(name = "Sam")).id
+        val alex = store.createProfile(CreateProfileRequest(name = "Alex")).id
+        store.selectProfile(sam)
+        assertEquals(0, walker { store.selectProfile(sam); store.updatePrefs { it.copy(smartassMode = true) } })
+        assertEquals(1, walker { store.selectProfile(alex) })
+        assertEquals(1, walker { store.startGuest() })
+        assertEquals("the same person, now with a name", 0, walker { store.convertGuest(ConvertGuestRequest(name = "Gale")) })
+        assertEquals("another guest", 1, walker { store.startGuest() })
+        assertEquals(0, walker { store.convertGuest(ConvertGuestRequest(intoProfileId = sam)) })
+        assertEquals("deleted while active", 1, walker { store.deleteProfile(sam) })
+        assertEquals("deleted while not", 0, walker { store.getProfiles().last().id.let(store::deleteProfile) })
+    }
 }

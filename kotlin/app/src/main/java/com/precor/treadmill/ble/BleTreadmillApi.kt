@@ -28,6 +28,7 @@ class BleTreadmillApi(
     }
 
     override val revision = store.revision
+    override val walker = store.walker
 
     // --- Bucket C: Status & Control ---
 

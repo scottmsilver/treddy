@@ -224,7 +224,7 @@ def preference_entry(key: str, value: str | bool) -> bytes:
 
 
 def preferences_bytes() -> bytes:
-    values = (("voice_input_enabled", False), ("microphone_permission_requested", True))
+    values = (("microphone_permission_requested", True),)
     return b"".join(field(10, preference_entry(key, value)) for key, value in values)
 
 

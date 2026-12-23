@@ -35,6 +35,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1418,6 +1419,8 @@ class VoiceViewModel(
                 ?: runCatching { prefs?.geminiApiKey?.first().orEmpty() }.getOrDefault("")
             val localLiveModel = localLiveModelOverrideForTest ?: runCatching { prefs?.geminiLiveModel?.first().orEmpty() }.getOrDefault("")
             val localChatModel = runCatching { prefs?.geminiChatModel?.first().orEmpty() }.getOrDefault("")
+            // runCatching above swallows a cancellation; a cancelled connection must not touch the mic.
+            ensureActive()
             val smartass = personPrefs.value.smartassMode
 
             val resolved = resolveGeminiVoiceConfig(

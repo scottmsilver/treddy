@@ -3,11 +3,14 @@ package com.precor.treadmill.ui.components
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.media.ExifInterface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -17,6 +20,8 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class AvatarImageTest {
+    private fun shrinkAvatar(bytes: ByteArray) = shrinkAvatar(ImageDecoder.createSource(ByteBuffer.wrap(bytes)))
+
     /** Left half red, right half blue. */
     private fun photo(w: Int, h: Int, edit: ExifInterface.() -> Unit = {}): ByteArray {
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
@@ -64,5 +69,20 @@ class AvatarImageTest {
     @Test fun aTextFileIsRefused() {
         assertThrows(IOException::class.java) { shrinkAvatar("not a photo".toByteArray()) }
         assertThrows(IOException::class.java) { shrinkAvatar(ByteArray(0)) }
+    }
+
+    private fun png(config: Bitmap.Config, color: Int): ByteArray = ByteArrayOutputStream().also {
+        Bitmap.createBitmap(80, 80, config).apply { eraseColor(color) }.compress(Bitmap.CompressFormat.PNG, 100, it)
+    }.toByteArray()
+
+    @Test fun seeThroughPartsAreWhiteNotBlack() {
+        val out = decode(shrinkAvatar(png(Bitmap.Config.ARGB_8888, Color.TRANSPARENT)))
+        assertEquals(Color.WHITE, out.getPixel(40, 40))
+    }
+
+    /** A JPEG can't be made straight from every kind of bitmap; it must never come out empty. */
+    @Test fun aBitmapJpegCannotHoldIsConverted() {
+        val mask = Bitmap.createBitmap(80, 80, Bitmap.Config.ALPHA_8)
+        assertEquals(80, decode(mask.toAvatarJpeg()).width)
     }
 }

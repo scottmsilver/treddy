@@ -116,4 +116,21 @@ class PersonPrefsTest {
         store.updatePrefs { it.copy(smartassMode = true) }
         assertEquals(PersonPrefs(voiceInputEnabled = false, smartassMode = true), open().prefs.value)
     }
+
+    @Test fun oneOddSettingDoesNotTurnVoiceBackOn() {
+        val sam = open().run { add("Sam").also(::selectProfile) }
+        prefsFile(sam).writeText("""{"voice_input_enabled":false,"smartass_mode":[],"background_image":"lake"}""")
+        assertEquals(PersonPrefs(voiceInputEnabled = false, backgroundImage = "lake"), open().prefs.value)
+    }
+
+    @Test fun aGuestWithOnlySettingsBringsNothingToMerge() {
+        val store = open()
+        val sam = store.add("Sam")
+        store.selectProfile(sam)
+        store.startGuest()
+        store.updatePrefs { it.copy(backgroundImage = "lake") }
+        File(StorePaths(dir).workouts(sam), "x").mkdirs() // nothing can be saved here
+        store.convertGuest(ConvertGuestRequest(intoProfileId = sam))
+        assertEquals("Sam", store.getActiveProfile().profile?.name)
+    }
 }

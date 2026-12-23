@@ -5,6 +5,7 @@ import com.precor.treadmill.di.AppJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -92,6 +93,12 @@ class LocalTreadmillStore(
     val revision: StateFlow<Int> = _revision.asStateFlow()
     private var published: List<Any?> = emptyList()
 
+    private val _walker = MutableStateFlow(0)
+
+    /** Moves when someone else steps up, but not when a guest becomes a person. Moves before [revision]. */
+    val walker: StateFlow<Int> = _walker.asStateFlow()
+    private var walkerId: String? = null
+
     init {
         change {
             val plan = migration.plan()
@@ -113,6 +120,10 @@ class LocalTreadmillStore(
         try {
             block()
         } finally {
+            if (currentId() != walkerId) {
+                if (walkerId != null) _walker.value++
+                walkerId = currentId()
+            }
             _prefs.value = current().prefs
             val now = listOf(currentId(), device.guestMode, people.toMap(), guest, guestUser)
             if (now != published) {
@@ -151,7 +162,7 @@ class LocalTreadmillStore(
         workouts = read(paths.workouts(id), WorkoutsDoc()).workouts,
         history = read(paths.history(id), HistoryDoc()).history,
         runs = read(paths.runs(id), RunsDoc()).runs,
-        prefs = read(paths.prefs(id), PersonPrefs()),
+        prefs = PersonPrefs.from(read(paths.prefs(id), JsonObject(emptyMap()))),
     )
 
     private inline fun <reified T> read(file: File, default: T): T = when (val r = files.read<T>(file)) {
@@ -770,7 +781,7 @@ class LocalTreadmillStore(
         try {
             if (into == null) {
                 addPerson(merged)
-            } else if (moved != ProfileData(profile = null)) {
+            } else if (moved.copy(prefs = PersonPrefs()) != ProfileData(profile = null)) {
                 writeRuns(profile.id, merged.runs)
                 writeHistory(profile.id, merged.history)
                 writeWorkouts(profile.id, merged.workouts)
@@ -784,6 +795,7 @@ class LocalTreadmillStore(
                     runOwnerProfileId = newOwner(device.runOwnerProfileId),
                 ),
             )
+            if (fromGuest) walkerId = profile.id
         } catch (e: IOException) {
             // The guest still has everything; don't leave a second copy with someone else.
             if (into == null) {

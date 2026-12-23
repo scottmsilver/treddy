@@ -47,6 +47,10 @@ import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.haptic
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import kotlinx.coroutines.ensureActive
+import android.graphics.ImageDecoder
+import android.widget.Toast
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +59,6 @@ import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.koin.compose.koinInject
 import org.koin.androidx.compose.koinViewModel
-import java.io.IOException
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1164,10 +1167,16 @@ private fun ProfileSection(
     val activeProfile by viewModel.activeProfile.collectAsState()
     val guestMode by viewModel.guestMode.collectAsState()
 
-    var editingName by remember { mutableStateOf(false) }
+    // Belongs to the person shown: a second tap on Delete must not delete whoever comes next.
+    var editingName by remember(activeProfile?.id) { mutableStateOf(false) }
     var nameText by remember { mutableStateOf("") }
-    var confirmingDelete by remember { mutableStateOf(false) }
+    var confirmingDelete by remember(activeProfile?.id) { mutableStateOf(false) }
     var keepingGuestRuns by remember { mutableStateOf(false) }
+
+    // The latest choice of photo wins over one still loading, perhaps from the cloud.
+    var photoLoad by remember { mutableStateOf<Job?>(null) }
+    // The banner is behind this sheet, so a photo that failed says so in a system toast.
+    val photoFailed: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
 
     // Photo picker launcher
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -1175,12 +1184,11 @@ private fun ProfileSection(
     ) { uri: Uri? ->
         val profile = activeProfile ?: return@rememberLauncherForActivityResult
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
+        photoLoad?.cancel()
+        photoLoad = scope.launch {
             runCatching {
                 val bytes = withContext(Dispatchers.IO) {
-                    val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IOException("nothing there")
-                    shrinkAvatar(raw)
+                    shrinkAvatar(ImageDecoder.createSource(context.contentResolver, uri))
                 }
                 viewModel.uploadAvatar(
                     id = profile.id,
@@ -1189,10 +1197,11 @@ private fun ProfileSection(
                         onToast("Avatar updated")
                         haptic(context, 25)
                     },
-                    onError = { err -> onToast("Upload failed: $err") },
+                    onError = { err -> photoFailed("Upload failed: $err") },
                 )
             }.onFailure { e ->
-                onToast("Failed to read image: ${e.message}")
+                if (e is CancellationException) throw e
+                photoFailed("Couldn't read that photo")
             }
         }
     }
@@ -1203,7 +1212,8 @@ private fun ProfileSection(
     ) { bitmap: Bitmap? ->
         val profile = activeProfile ?: return@rememberLauncherForActivityResult
         if (bitmap == null) return@rememberLauncherForActivityResult
-        scope.launch {
+        photoLoad?.cancel()
+        photoLoad = scope.launch {
             runCatching {
                 val bytes = bitmap.toAvatarJpeg()
                 viewModel.uploadAvatar(
@@ -1213,10 +1223,11 @@ private fun ProfileSection(
                         onToast("Avatar updated")
                         haptic(context, 25)
                     },
-                    onError = { err -> onToast("Upload failed: $err") },
+                    onError = { err -> photoFailed("Upload failed: $err") },
                 )
             }.onFailure { e ->
-                onToast("Failed to capture photo: ${e.message}")
+                if (e is CancellationException) throw e
+                photoFailed("Couldn't save that photo")
             }
         }
     }
@@ -1444,6 +1455,7 @@ private fun ProfileSection(
                     .height(48.dp)
                     .clickable {
                         haptic(context, 15)
+                        photoLoad?.cancel()
                         viewModel.deleteAvatar(
                             id = profile.id,
                             onSuccess = {

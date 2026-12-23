@@ -17,6 +17,9 @@ interface TreadmillApi {
     /** Moves whenever profiles, history or workouts change, or someone else becomes active. */
     val revision: StateFlow<Int> get() = UNCHANGING
 
+    /** Moves when someone else steps up, before [revision] does. */
+    val walker: StateFlow<Int> get() = UNCHANGING
+
     // --- Status & Control ---
 
     suspend fun getStatus(): StatusMessage

@@ -372,7 +372,6 @@ class AndroidLocalTests(unittest.TestCase):
     def test_preferences_are_independently_decodable(self):
         encoded = runner.preferences_bytes()
         self.assertEqual(decode_preferences(encoded), {
-            "voice_input_enabled": False,
             "microphone_permission_requested": True,
         })
 

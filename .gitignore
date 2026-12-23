@@ -76,6 +76,8 @@ node_modules/
 kotlin/.gradle/
 kotlin/.cxx/
 kotlin/local.properties
+# The sync server's address (see kotlin/sync.properties.example)
+kotlin/sync.properties
 *.apk
 *.aab
 

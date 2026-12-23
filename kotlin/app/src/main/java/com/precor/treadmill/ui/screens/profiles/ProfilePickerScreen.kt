@@ -69,6 +69,7 @@ import com.precor.treadmill.data.local.LocalTreadmillStore
 import com.precor.treadmill.data.remote.models.Profile
 import com.precor.treadmill.ui.components.AddProfileDialog
 import com.precor.treadmill.ui.components.ProfileAvatarCircle
+import com.precor.treadmill.ui.screens.household.householdNote
 import com.precor.treadmill.ui.screens.running.PhotoBackdrop
 import com.precor.treadmill.ui.theme.LegibleFreeText
 import com.precor.treadmill.ui.theme.LegibleGlassPanel
@@ -337,6 +338,7 @@ fun ProfilePickerScreen(
 
     if (showAddDialog) {
         AddProfileDialog(
+            note = householdNote(),
             onDismiss = { showAddDialog = false },
             onCreateProfile = { name, color ->
                 showAddDialog = false

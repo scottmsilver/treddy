@@ -14,6 +14,11 @@ import com.precor.treadmill.data.remote.PauseCommandGate
 import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.WorkoutSessionNotes
+import com.precor.treadmill.data.sync.KeystoreKeyBox
+import com.precor.treadmill.data.sync.SyncEngine
+import com.precor.treadmill.data.sync.networkReturns
+import com.precor.treadmill.BuildConfig
+import kotlinx.coroutines.CoroutineExceptionHandler
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import com.precor.treadmill.ui.viewmodel.VoiceViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +63,25 @@ val appModule = module {
     single { GeminiDirectClient(get(named("gemini")), get()) }
 
     single { LocalTreadmillStore(androidContext().filesDir, get()) }
+
+    // Lives as long as the app. Whatever goes wrong in it, the treadmill carries on.
+    single {
+        SyncEngine(
+            store = get(),
+            filesDir = androidContext().filesDir,
+            keyBox = KeystoreKeyBox(),
+            baseUrl = BuildConfig.SYNC_BASE_URL,
+            client = OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .build(),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e ->
+                android.util.Log.w("SyncEngine", e.javaClass.simpleName)
+            }),
+            network = androidContext().networkReturns(),
+        )
+    }
 
     // GattPort (and the real BLE and bridge ports behind it) is bound per build type in gattPortModule.
 

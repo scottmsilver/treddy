@@ -188,13 +188,8 @@ fn tread_ok_loss_releases_outputs_immediately() {
 // --- emulate task harness -------------------------------------------------
 
 /// Replicates the emulate-cycle task's per-iteration body against the
-/// authoritative controller, routing arm / force-proxy / mirror / send through
-/// the SAME `EmulateTaskPolicy` the firmware task uses (first-burst-zero gate
-/// included).
-///
-/// `mirror_first` selects the real task ordering (mirror under the lock, tick
-/// after); `false` simulates a future reorder — the safety outcome must not
-/// depend on it.
+/// authoritative controller, driving `EmulationCycle::tick` + `on_burst_sent`
+/// directly (first-burst-zero gate and 3-hour timeout included).
 struct EmuTaskHarness {
     b: Bridge,
     cycle: EmulationCycle,

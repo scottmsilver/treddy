@@ -45,16 +45,20 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             EmulationCycle::write_zero_frame(&mut burst);
             // TX with the SAFETY LOCK RELEASED (as the burst path does): the
             // writer waits for tx-done, which is what "and FINISH" means.
-            {
+            let tx_ok = {
                 let mut w = lock(&ctx.writer);
-                burst.replay(&mut *w);
+                burst.replay(&mut *w)
+            };
+            // ONLY NOW is step 1 complete. Discharging before tx-done (or on a
+            // failed TX) would let the serial engine qualify the exit gap
+            // without a finished zero frame at the motor. On failure, requeue
+            // so the next tick retries while the 1 s exit-gap deadline stays
+            // authoritative.
+            if tx_ok {
+                lock(&ctx.guarded).controller.discharge_exit_zero_frame(proof);
+            } else {
+                lock(&ctx.guarded).controller.requeue_exit_zero_frame(proof);
             }
-            // ONLY NOW is step 1 complete. Discharging before tx-done let the
-            // serial engine qualify the exit gap during the ~25-50 ms the
-            // burst spends on the wire at 9600 baud, so K1 could open with a
-            // truncated frame at the motor — the handover this whole sequence
-            // exists to make clean.
-            lock(&ctx.guarded).controller.discharge_exit_zero_frame(proof);
         }
 
         // (a) Run the cycle under the safety lock, but RECORD the burst
@@ -73,14 +77,16 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         };
 
         // (b) Transmit with the SAFETY LOCK RELEASED, holding only the
-        // writer lock. Only once the burst has actually been transmitted is
-        // the entry-zero gate lifted.
+        // writer lock. Only once every frame of the burst has actually been
+        // transmitted is the entry-zero gate lifted.
         if sent {
-            {
+            let tx_ok = {
                 let mut w = lock(&ctx.writer);
-                burst.replay(&mut *w);
+                burst.replay(&mut *w)
+            };
+            if tx_ok {
+                cycle.on_burst_sent();
             }
-            cycle.on_burst_sent();
         }
         delay_ms(EMULATE_BURST_GAP_MS);
     }

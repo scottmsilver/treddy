@@ -184,14 +184,14 @@ impl Default for MotorWriter {
 impl KvSink for MotorWriter {
     /// `MAX_WRITE_BYTES = 50`: KV commands are short, and an oversized write
     /// is REJECTED rather than truncated.
-    fn write_kv(&mut self, key: &str, value: &str) {
+    fn write_kv(&mut self, key: &str, value: &str) -> bool {
         let Some(frame) = kv_build(key, value) else {
-            return;
+            return false;
         };
         if frame.len() > MAX_WRITE_BYTES {
-            return;
+            return false;
         }
-        self.uart.write(frame.as_bytes());
+        self.uart.write(frame.as_bytes())
     }
 }
 

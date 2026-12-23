@@ -1260,9 +1260,8 @@ impl SafetyController {
     /// token EXACTLY ONCE per exit request; the holder must actually transmit
     /// and finish a complete zero frame.
     ///
-    /// Same unforgeable-token pattern as [`SafetyTimeoutFired`]: the caller
-    /// cannot manufacture one, so "the frame was owed" and "the frame was
-    /// claimed" cannot drift apart.
+    /// Unforgeable-token pattern: the caller cannot manufacture one, so "the
+    /// frame was owed" and "the frame was claimed" cannot drift apart.
     pub fn take_exit_zero_frame(&mut self) -> Option<ExitZeroFrameOwed> {
         if !self.exit_zero_frame_owed {
             return None;
@@ -1286,9 +1285,21 @@ impl SafetyController {
         self.exit_zero_frame_in_flight = false;
     }
 
+    /// Return an unconfirmed exit-zero-frame token when UART TX failed so the
+    /// emulate task retries on its next tick instead of letting the serial
+    /// engine open K1 before a zero frame finished on the wire. If the exit
+    /// already ended (emergency stop or 1 s exit-gap deadline), this is a
+    /// no-op and never leaks into a later session.
+    pub fn requeue_exit_zero_frame(&mut self, _proof: ExitZeroFrameOwed) {
+        if self.phase.mode() == SafeMode::ExitWaitGap && self.exit_zero_frame_in_flight {
+            self.exit_zero_frame_in_flight = false;
+            self.exit_zero_frame_owed = true;
+        }
+    }
+
     /// A console button press: the console's own `hmph`/`inc` value CHANGED
     /// (sweep M5, PLAN "Hand-back hold"). Detecting the change is the task
-    /// layer's job (`mode::console_value_changed`); this is what it means.
+    /// layer's job (`kv::console_value_changed`); this is what it means.
     ///
     /// Whenever the device is driving, or entering or leaving control of, the
     /// belt (any mode but Proxy, or RELAY_CMD/TX_ENABLE still asserted), the

@@ -16,8 +16,9 @@
 //! `EmulationCycle` tracks `Option<EmulateSessionId>` (not a bare `bool`, which
 //! aliases an exit + re-entry that fit inside one 100 ms period). Whenever the
 //! session id changes to a new `Some(id)`, the cycle resets to burst 0 and
-//! holds `entry_zero_pending = true`, encoding `hmph=0`/`inc=0` until the
-//! caller confirms the burst actually transmitted via [`Self::on_burst_sent`].
+//! holds `entry_zero_pending = true`, staying on burst 0 (`hmph=0`/`inc=0`)
+//! until the caller confirms the burst actually transmitted via
+//! [`EmulationCycle::on_burst_sent`].
 
 use crate::kv::{encode_incline_hex, encode_speed_hex, HexStr};
 use crate::safety::controller::SafetyController;
@@ -63,9 +64,9 @@ pub const BURSTS: [[i32; 4]; 5] = [
     [12, 13, -1, -1],// diag, loop
 ];
 
-/// Where the cycle writes.
+/// Where the cycle writes. Returns `true` if the frame was accepted/transmitted.
 pub trait KvSink {
-    fn write_kv(&mut self, key: &str, value: &str);
+    fn write_kv(&mut self, key: &str, value: &str) -> bool;
 }
 
 pub struct EmulationCycle {
@@ -108,14 +109,15 @@ impl EmulationCycle {
     }
 
     /// Call ONLY after the caller has actually transmitted the burst that
-    /// [`Self::tick`] recorded (`tick` returned `true`). Until then the
-    /// entry-zero gate stays closed so burst 0 cannot leak nonzero motion.
+    /// [`Self::tick`] recorded (`tick` returned `true` and every frame on the
+    /// wire succeeded). Until then the entry-zero gate stays closed and the
+    /// cycle remains on burst 0 so a failed UART write cannot leak nonzero
+    /// motion as the first frame on the wire.
     pub fn on_burst_sent(&mut self) {
-        self.entry_zero_pending = false;
-    }
-
-    pub fn entry_zero_pending(&self) -> bool {
-        self.entry_zero_pending
+        if self.entry_zero_pending {
+            self.entry_zero_pending = false;
+            self.burst = (self.burst + 1) % 5;
+        }
     }
 
     /// Send one burst if `controller` is currently in `Emulating`. The CALLER
@@ -159,7 +161,10 @@ impl EmulationCycle {
 
             // Timeout: zero motion after 3 hours with no changes. Fires only
             // when motion is actually nonzero, and zeroes the authoritative
-            // controller directly in the same lock hold.
+            // controller directly in the same lock hold. Resetting `prev_*`
+            // and `last_activity_us` to zero ensures a subsequent command from
+            // the owner (even re-sending the same speed within 100 ms) gets a
+            // fresh 3-hour window rather than depending on tick phase.
             if now - self.last_activity_us >= EMU_TIMEOUT_US
                 && (!speed.is_zero() || !incline.is_zero())
             {
@@ -183,12 +188,16 @@ impl EmulationCycle {
             let entry = KV_CYCLE[idx];
             if entry.has_value {
                 let v = Self::value_for(idx, speed, incline);
-                sink.write_kv(entry.key, v.as_str());
+                let _ = sink.write_kv(entry.key, v.as_str());
             } else {
-                sink.write_kv(entry.key, "");
+                let _ = sink.write_kv(entry.key, "");
             }
         }
-        self.burst = (self.burst + 1) % 5;
+        // While the entry-zero gate is pending, stay on burst 0 until
+        // `on_burst_sent()` confirms the zero frame actually reached the wire.
+        if !self.entry_zero_pending {
+            self.burst = (self.burst + 1) % 5;
+        }
         true
     }
 
@@ -202,7 +211,8 @@ impl EmulationCycle {
     /// Deliberately an ASSOCIATED function, not a method: it must be callable
     /// during exit, when the controller is no longer `Emulating` and `tick`
     /// would (correctly) refuse to send anything.
-    pub fn write_zero_frame<S: KvSink>(sink: &mut S) {
+    pub fn write_zero_frame<S: KvSink>(sink: &mut S) -> bool {
+        let mut all_ok = true;
         for slot in 0..4 {
             let idx = BURSTS[0][slot];
             if idx < 0 {
@@ -211,8 +221,11 @@ impl EmulationCycle {
             let entry = KV_CYCLE[idx as usize];
             // Both keys in burst 0 are the motion keys and both carry values.
             debug_assert!(entry.has_value);
-            sink.write_kv(entry.key, "0");
+            if !sink.write_kv(entry.key, "0") {
+                all_ok = false;
+            }
         }
+        all_ok
     }
 
     fn value_for(idx: usize, speed: SpeedTenths, incline: InclineHalfPct) -> DynValue {

@@ -40,6 +40,7 @@ Rev I uses `JLC04161H-7628` (`1.6 mm`, `35.0 um` outer Cu, `15.2 um` inner Cu):
 
 ## Key Files & Reproduction Gates
 
+- Parts and circuit: [`tools/design.py`](tools/design.py), on top of [`tools/compact_parts.py`](tools/compact_parts.py) (Rev E's circuit in smaller packages, from the unbuilt Rev F)
 - PCB & fab generator: [`tools/gen_pcb.py`](tools/gen_pcb.py), [`tools/layout.py`](tools/layout.py), [`tools/export_fab.py`](tools/export_fab.py)
 - Simulations & thermal check: [`tools/sim_buck.py`](tools/sim_buck.py), [`tools/sim_hotplug.py`](tools/sim_hotplug.py), [`tools/pass_through.py`](tools/pass_through.py)
 - Enclosure & offline 3D viewer: [`enclosure/treddy_case.scad`](enclosure/treddy_case.scad), [`enclosure/DIMENSIONS.md`](enclosure/DIMENSIONS.md), [`fab/Treddy-3d-viewer.html`](fab/Treddy-3d-viewer.html)
@@ -52,5 +53,5 @@ python3 tools/pass_through.py                  # B.Cu +8V_RAW & In1.Cu GND ampac
 python3 tools/export_fab.py --check            # verify fab/ matches board & BOM
 /usr/bin/python3 enclosure/sync_scad.py --check
 /usr/bin/python3 enclosure/validate_enclosure.py
-pytest tests                                   # 126 tests
+pytest tests
 ```

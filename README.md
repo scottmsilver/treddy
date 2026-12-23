@@ -40,7 +40,7 @@ A relay passes the console straight through until the board takes over. Belt saf
 | [`firmware/`](firmware/README.md) | Its firmware (Rust, Bluetooth-only) |
 | [`kotlin/`](kotlin/) | The Android app |
 | [`tools/`](tools/) | Training and evaluation for the on-device voice models |
-| [`hardware/rev-i/`](hardware/rev-i/README.md), [`rev-f/`](hardware/rev-f/README.md), [`cost-study/`](hardware/cost-study/PARETO.md) | In progress: a much smaller next board |
+| [`hardware/rev-i/`](hardware/rev-i/README.md), [`cost-study/`](hardware/cost-study/PARETO.md) | In progress: a much smaller next board |
 | [`ARCHIVE.md`](ARCHIVE.md) | Where the older Raspberry Pi version, iOS app and hat went |
 
 The serial protocol turned out to be plain text with its polarity flipped. [How it was decoded](firmware/captures/RS485_DISCOVERY.md).

@@ -19,7 +19,7 @@ The earlier Raspberry Pi controller stack (not the BLE bridge, which is current)
 | `firmware/captures/` | Recorded bus traffic replayed by tests, and [how the bus was decoded](firmware/captures/RS485_DISCOVERY.md) |
 | `hardware/rev-e/tools/` | Board generators and bring-up |
 | `firmware/tools/` | Firmware build and QEMU gates, the BLE bridge, BLE firmware update |
-| `hardware/{rev-i,rev-f,cost-study}/` | **In progress:** the smaller next-generation coupler board: Rev I, the Rev F design it builds on, and the size/cost study. No firmware port yet |
+| `hardware/{rev-i,cost-study}/` | **In progress:** the smaller next-generation coupler board, Rev I, and the size/cost study. No firmware port yet |
 | `kotlin/` | The Android app |
 | `tools/` | Training and evaluation for the on-device voice models |
 

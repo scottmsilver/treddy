@@ -56,7 +56,7 @@ USB_NAME = "USB_C_Receptacle_HRO_TYPE-C-31-M-22"
 # land patterns.  They are shortened by this much at the hole end so the
 # board's 0.20 mm copper-to-hole rule holds (0.225 mm).
 USB_GND_PAD_TRIM = 0.05
-MJ_SOURCE = DESIGN.REV_E_ROOT / "study" / "coupler" / "footprints" / "RJ45_SMD.pretty" / "RJ45-SMD_MJ56881-B011-HXRN1-C.kicad_mod"
+MJ_SOURCE = HERE / "footprint_sources" / "RJ45-SMD_MJ56881-B011-HXRN1-C.kicad_mod"
 MJ_SOURCE_SHA256 = "78ef84422cea97e0413e2679cbc1b370d401663de06ab9f3984f05f66c98bf05"
 MJ_NAME = "RJ45-SMD_MJ56881-B011"
 MJ_BODY = (-7.6, -3.53, 7.6, 9.42)  # the source courtyard: 15.2 x 12.95 mm body, mouth at +Y

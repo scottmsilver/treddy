@@ -1,15 +1,10 @@
-"""CouplerTap design must be Rev E's circuit in smaller packages.
-
-Runs offline: catalog facts come from the dated bom/JLC-STOCK-SNAPSHOT.json
-that tools/jlc_snapshot.py writes.
-"""
+"""compact_parts.py must be Rev E's circuit in smaller packages."""
 
 from __future__ import annotations
 
 import importlib.util
 import re
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -26,8 +21,7 @@ def _load(name: str, path: Path):
     return sys.modules[name]
 
 
-design = _load("couplertap_design", TOOLS / "design.py")
-gen_footprints = _load("couplertap_gen_footprints", TOOLS / "gen_footprints.py")
+design = _load("treddy_compact_parts", TOOLS / "compact_parts.py")
 REV_E = design.REV_E
 PINS_RS = ROOT.parents[1] / "firmware" / "treddy" / "src" / "pins.rs"
 
@@ -49,7 +43,7 @@ def signal(module, ref: str, pad: str) -> str:
 
 
 # --- Net parity -------------------------------------------------------------
-def test_rev_e_and_coupler_both_validate() -> None:
+def test_rev_e_and_the_compact_parts_both_validate() -> None:
     assert REV_E.validate()
     assert design.validate()
 
@@ -94,8 +88,8 @@ def test_every_u1_gnd_pad_is_on_gnd() -> None:
 
 def test_no_connects_are_rev_e_no_connects_plus_mini_only_gpios() -> None:
     rev_e = {signal(REV_E, r, p) for r, p in REV_E.NC if r == "U1"}
-    coupler = {signal(design, r, p) for r, p in design.NC if r == "U1"}
-    assert coupler == rev_e | {"IO26", "IO33", "IO34"}
+    compact = {signal(design, r, p) for r, p in design.NC if r == "U1"}
+    assert compact == rev_e | {"IO26", "IO33", "IO34"}
     assert [m for m in design.NC if m[0] != "U1"] == [m for m in REV_E.NC if m[0] != "U1"]
 
 
@@ -147,7 +141,7 @@ def test_usb_power_and_boot_pins_land_on_datasheet_pads(net: str, name: str) -> 
 def test_dnp_set_preserved() -> None:
     assert design.DNP == REV_E.DNP == {"C13", "C14"}
     for ref in design.DNP:
-        assert design.COMPONENTS[ref][3] == "" and ref not in {r for l in design.bom_lines().values() for r in l["refs"]}
+        assert design.COMPONENTS[ref][3] == ""
 
 
 def test_pinouts_of_every_carried_over_part_are_unchanged() -> None:
@@ -181,8 +175,8 @@ def _cap(value: str) -> tuple[str, int | None]:
     return cap, int(volts.rstrip("V")) if volts else None
 
 
-# The buck output caps trade rating for value on purpose: tools/sim_buck.py
-# and tests/test_power.py prove the derated capacitance instead.
+# The buck output caps trade rating for value on purpose.  Rev I keeps only C6,
+# and tests/test_power.py proves its derated capacitance.
 BUCK_OUTPUT_CAPS = {"C6", "C7"}
 
 
@@ -205,125 +199,11 @@ def test_buck_output_caps_only_grow_and_keep_3x_rating_margin() -> None:
         assert new_v >= 3 * 3.3, ref
 
 
-# --- Catalog snapshot -------------------------------------------------------------
-@pytest.fixture(scope="module")
-def snapshot() -> dict:
-    data = design.load_snapshot()
-    assert data, f"missing {design.SNAPSHOT}; run tools/jlc_snapshot.py"
-    datetime.strptime(data["checked_at_utc"], "%Y-%m-%dT%H:%M:%SZ")
-    assert data["build_boards"] == design.BUILD_BOARDS
-    return data
-
-
-def _ohms_label(value: str) -> str:
-    return (value[:-1] if value.endswith("R") else value) + "Ω"
-
-
-def test_snapshot_covers_exactly_the_bom(snapshot: dict) -> None:
-    assert set(snapshot["parts"]) == set(design.bom_lines())
-
-
-def test_every_bom_part_is_in_jlc_stock_for_the_build(snapshot: dict) -> None:
-    for lcsc, line in design.bom_lines().items():
-        record = snapshot["parts"][lcsc]
-        need = line["qty_per_board"] * design.BUILD_BOARDS
-        assert record["stock"] >= need, f"{lcsc} {record['model']}: stock {record['stock']} < {need}"
-        assert record["jlc_class"] == line["jlc_class"], lcsc
-        assert record["source_url"].endswith("/" + lcsc)
-
-
-def test_catalog_identity_matches_the_design(snapshot: dict) -> None:
-    for lcsc, line in design.bom_lines().items():
-        record = snapshot["parts"][lcsc]
-        value = line["value"]
-        lib, name = line["footprint"].split(":")
-        if lib == "Resistor_SMD":
-            assert _ohms_label(value) in record["description"], (lcsc, value)
-            assert "±1%" in record["description"], lcsc
-        elif lib == "Capacitor_SMD":
-            cap, volts = _cap(value)
-            assert cap in record["description"], (lcsc, value)
-            rated = int(re.search(r"(\d+)V", record["description"]).group(1))
-            assert volts is None or rated >= volts, (lcsc, value)
-            assert record["package"] == name.split("_")[1], (lcsc, name)
-        else:
-            assert record["model"] in value, (lcsc, value, record["model"])
-
-
-def test_bom_unit_costs_come_from_the_snapshot(snapshot: dict) -> None:
-    for lcsc, line in design.bom_lines().items():
-        for ref in line["refs"]:
-            assert design.COMPONENTS[ref][5] > 0, ref
-
-
-# --- Footprints -------------------------------------------------------------------
-PAD_RE = re.compile(r'\(pad "([^"]*)" (\w+) (\w+)\s*\(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)\s*\(size ([\d.]+) ([\d.]+)\)')
-
-
-def pads(path: Path) -> list[tuple]:
-    text = path.read_text(encoding="utf-8")
-    found = [
-        (m[1], m[2], float(m[4]), float(m[5]), float(m[6] or 0), float(m[7]), float(m[8]))
-        for m in PAD_RE.finditer(text)
-    ]
-    assert len(found) == text.count("(pad "), f"{path.name}: pad syntax not understood"
-    return found
-
-
-def test_every_footprint_comes_from_an_allowed_library_and_covers_its_pins() -> None:
-    for ref, part in design.COMPONENTS.items():
-        path = design.footprint_file(part[1], part[2])
-        assert path, f"{ref}: no footprint {part[1]}:{part[2]}"
-        assert any(path.is_relative_to(root) for root in design.FOOTPRINT_ROOTS), path
-        numbers = {p[0] for p in pads(path) if p[0]}
-        assert set(part[7]) == numbers, f"{ref} {path.name}: pins {sorted(set(part[7]) ^ numbers)}"
-
-
-def test_every_netted_pad_exists_in_its_footprint() -> None:
-    for net, members in design.NETS.items():
-        for ref, pad in members:
-            part = design.COMPONENTS[ref]
-            assert pad in {p[0] for p in pads(design.footprint_file(part[1], part[2]))}, (net, ref, pad)
-
-
-def test_project_footprints_are_generated_and_current() -> None:
-    rendered = gen_footprints.render()
-    assert {p.parent.name for p in rendered} == {"RF_Module.pretty", "RJ45_SMD.pretty"}
-    for path, content in rendered.items():
-        assert path.read_text(encoding="utf-8") == content, f"{path} is stale; run tools/gen_footprints.py"
-
-
-def test_mini_footprint_matches_the_datasheet_land_pattern() -> None:
-    """Datasheet v1.7 Fig. 11-2: 60 x 0.4 x 0.8 mm pads at 0.85 mm pitch
-    (11.9 mm per side), rows 14 mm apart, 4 x 0.8 x 0.8 mm corner pads, and a
-    4.5 mm thermal pad of 3 x 3 1.2 mm squares.  Numbering per Fig. 3-1:
-    1-15 down the left, 16-30 along the bottom, 31-45 up the right, 46-60
-    along the top, 61 centre, 62-65 corners TL/BL/BR/TR (top view)."""
-    path = design.footprint_file("RF_Module", "ESP32-S3-MINI-1U")
-    assert path.parent.parent == design.PROJECT_FP_DIR
-    found: dict[str, list[tuple]] = {}
-    for number, kind, x, y, rot, w, h in pads(path):
-        assert kind == "smd"
-        if rot in (90.0, 270.0):
-            w, h = h, w
-        found.setdefault(number, []).append((round(x, 3), round(y, 3), w, h))
-
-    def side(n: int) -> tuple[float, float, float, float]:
-        k = (n - 1) % 15
-        offset = round(-5.95 + 0.85 * k, 3)
-        if n <= 15:
-            return (-7.0, offset, 0.8, 0.4)
-        if n <= 30:
-            return (offset, 7.0, 0.4, 0.8)
-        if n <= 45:
-            return (7.0, -offset, 0.8, 0.4)
-        return (-offset, -7.0, 0.4, 0.8)
-
-    for n in range(1, 61):
-        assert found[str(n)] == [side(n)], n
-    grid = sorted((x, y, 1.2, 1.2) for x in (-1.65, 0.0, 1.65) for y in (-1.65, 0.0, 1.65))
-    assert sorted(found["61"]) == grid
-    corners = {"62": (-7.0, -7.0), "63": (-7.0, 7.0), "64": (7.0, 7.0), "65": (7.0, -7.0)}
-    for number, (x, y) in corners.items():
-        assert found[number] == [(x, y, 0.8, 0.8)], number
-    assert set(found) == {str(n) for n in range(1, 66)}
+def test_rotation_corrections_match_what_jlc_showed() -> None:
+    """Read off JLC's placement preview of 2026-11-29, not derived from the code."""
+    assert dict(design.REV_F_ROTATION_OFFSET_DEG) == {
+        "C78606": 180,  # D8
+        "C88039": 180,  # U7
+        "C15999": 180,  # U3
+        "C456135": 270,  # U6
+    }

@@ -547,10 +547,10 @@ def test_rotation_corrections_are_measured_or_derived_from_lcsc_footprints() -> 
     """Unchanged parts keep Rev E's and Rev F's preview-measured corrections.  For each
     part new in Rev G/I the correction is the angle from pad 1 in LCSC's own footprint
     (design.LCSC_FOOTPRINT_PAD1) to pad 1 in the KiCad footprint the board uses."""
-    rev_f = design.REV_F.JLC_ROTATION_OFFSET_DEG
+    carried = design.COMPACT.JLC_ROTATION_OFFSET_DEG
     for lcsc, offset in design.JLC_ROTATION_OFFSET_DEG.items():
         if lcsc not in design.REV_G_ROTATION_OFFSET_DEG and lcsc not in design.REV_I_ROTATION_OFFSET_DEG:
-            assert rev_f[lcsc] == offset, lcsc
+            assert carried[lcsc] == offset, lcsc
     assert set(design.LCSC_FOOTPRINT_PAD1) == {
         "C501473", "C530612", "C3200405", "C231329", "C7423318",
         "C20526", "C8678", "C2290", "C2286",
@@ -608,9 +608,7 @@ def test_preview_checklist_and_what_is_still_unseen() -> None:
         elif ref in design.REV_H_F_VERIFIED and layout.PLACE[ref][3] == "F":
             assert seen == design.REV_H_F_VERIFIED[ref], ref
         else:
-            assert design.COMPONENTS[ref][3] == design.REV_F.COMPONENTS[ref][3], ref
-            assert layout.PLACE[ref][3] == design.REV_F._layout().PLACE[ref][3], ref
-            assert seen == design.REV_F.JLC_PREVIEW_VERIFIED[ref], ref
+            pytest.fail(f"{ref}: no preview of this board or Rev H shows it")
     assert design.JLC_PREVIEW_PENDING == checklist - set(design.JLC_PREVIEW_VERIFIED)
     assert not design.JLC_PREVIEW_PENDING
 

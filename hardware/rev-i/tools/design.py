@@ -32,8 +32,6 @@ from types import MappingProxyType
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-REV_F_ROOT = ROOT.parent / "rev-f"
-REV_F_DESIGN = REV_F_ROOT / "tools" / "design.py"
 
 
 def _load(name: str, path: Path):
@@ -46,14 +44,14 @@ def _load(name: str, path: Path):
     return module
 
 
-REV_F = _load("couplertap_rev_f_design", REV_F_DESIGN)
-REV_E = REV_F.REV_E
-REV_E_ROOT = REV_F.REV_E_ROOT
+COMPACT = _load("treddy_compact_parts", HERE / "compact_parts.py")
+REV_E = COMPACT.REV_E
+REV_E_ROOT = COMPACT.REV_E_ROOT
 
 # Footprint search order: Rev G project libraries (tools/gen_footprints.py),
 # Rev E's pinned copies of the KiCad stock library, the installed KiCad library.
 PROJECT_FP_DIR = ROOT / "kicad"
-REV_E_STOCK_FP_DIR = REV_F.REV_E_STOCK_FP_DIR
+REV_E_STOCK_FP_DIR = REV_E_ROOT / "tools" / "footprint_sources" / "stock"
 KICAD_STOCK_FP_DIR = Path(os.environ.get("KICAD10_FOOTPRINT_DIR", "/usr/share/kicad/footprints"))
 FOOTPRINT_ROOTS = (PROJECT_FP_DIR, REV_E_STOCK_FP_DIR, KICAD_STOCK_FP_DIR)
 
@@ -70,8 +68,8 @@ def footprint_file(lib: str, name: str) -> Path | None:
     return None
 
 
-MINI1U_PINS = REV_F.MINI1U_PINS
-U1_PINS = REV_F.U1_PINS
+MINI1U_PINS = COMPACT.MINI1U_PINS
+U1_PINS = COMPACT.U1_PINS
 
 # --- What Rev G removes, replaces and adds -----------------------------------
 # Removed with the TPS54202 stage (see README "Power"): the EN divider (the
@@ -152,7 +150,7 @@ ADDED = MappingProxyType(
                 {"1": "1", "2": "2"}),
     }
 )
-# Net changes against Rev F (everything not listed is Rev F's net).
+# Net changes against compact_parts.py (everything not listed is its net).
 ADDED_NET_MEMBERS = MappingProxyType(
     {
         "GND": [("U2", "1"), ("C24", "2"), ("SW1", "2"), ("SW2", "2")],  # RT to GND = 1.2 MHz
@@ -167,7 +165,7 @@ NEW_NC = (("U2", "2"),)  # EN floats: enabled by its internal pull-up
 
 def _build_components() -> dict:
     components = {}
-    for ref, part in REV_F.COMPONENTS.items():
+    for ref, part in COMPACT.COMPONENTS.items():
         if ref in REMOVED:
             continue
         if ref in CHANGES:
@@ -198,7 +196,7 @@ def _remap(ref: str, pad: str) -> list[tuple[str, str]]:
 
 def _build_nets() -> dict:
     nets = {}
-    for net, members in REV_F.NETS.items():
+    for net, members in COMPACT.NETS.items():
         if net in REMOVED_NETS:
             continue
         out: list[tuple[str, str]] = []
@@ -215,8 +213,8 @@ def _build_nets() -> dict:
 
 NETS = _build_nets()
 _NETTED = {member for members in NETS.values() for member in members}
-NC = [m for m in REV_F.NC if m[0] in COMPONENTS and m not in _NETTED] + list(NEW_NC)
-DNP = set(REV_F.DNP)
+NC = [m for m in COMPACT.NC if m[0] in COMPONENTS and m not in _NETTED] + list(NEW_NC)
+DNP = set(COMPACT.DNP)
 
 PIN_TYPES = {}
 for _ref, _part in COMPONENTS.items():
@@ -228,12 +226,12 @@ for _ref, _part in COMPONENTS.items():
             PIN_TYPES[(_ref, _pad)] = REV_E.PIN_TYPES[("U2", _old[0])] if _old else "passive"
         elif _ref == "J3":
             _old_pad = next((old for old, new in J3_PAD.items() if new == _pad), _pad)
-            PIN_TYPES[(_ref, _pad)] = REV_F.PIN_TYPES[(_ref, _old_pad)]
+            PIN_TYPES[(_ref, _pad)] = COMPACT.PIN_TYPES[(_ref, _old_pad)]
         else:
-            PIN_TYPES[(_ref, _pad)] = REV_F.PIN_TYPES.get((_ref, _pad), "passive")
+            PIN_TYPES[(_ref, _pad)] = COMPACT.PIN_TYPES.get((_ref, _pad), "passive")
 
 # --- JLC placement corrections ---------------------------------------------
-# Rev E's and Rev F's preview-measured corrections carry over for the parts
+# Rev E's and Rev F's (compact_parts.py) preview-measured corrections carry over for the parts
 # Rev G keeps.  The parts new in Rev G have NOT been seen on a JLC preview:
 # their corrections are derived from LCSC's footprints (below) and every one
 # of them is on JLC_PREVIEW_PENDING until a capture shows it.
@@ -263,7 +261,7 @@ JLC_ROTATION_OFFSET_DEG = MappingProxyType(
     {
         **{
             lcsc: offset
-            for lcsc, offset in REV_F.JLC_ROTATION_OFFSET_DEG.items()
+            for lcsc, offset in COMPACT.JLC_ROTATION_OFFSET_DEG.items()
             if any(part[3] == lcsc for part in COMPONENTS.values())
         },
         **REV_G_ROTATION_OFFSET_DEG,
@@ -297,10 +295,9 @@ def _preview_checklist() -> frozenset[str]:
 
 JLC_PREVIEW_CHECKLIST = _preview_checklist()
 # What a JLC preview has shown correct: ref -> (rotation offset, centroid offset).
-# Rev F/Rev H verdicts carry over only where both the LCSC part and board side
+# Rev H verdicts carry over only where both the LCSC part and board side
 # are unchanged on Rev I; everything moved to F.Cu or swapped in Rev I starts
 # on JLC_PREVIEW_PENDING until captured and verified on Rev I's own preview.
-_REV_F_SIDE = {ref: place[3] for ref, place in REV_F._layout().PLACE.items()}
 REV_H_F_VERIFIED = MappingProxyType(
     {
         "D8": (JLC_ROTATION_OFFSET_DEG.get("C78606", 0), (0.0, 0.0)),
@@ -318,14 +315,6 @@ REV_I_PREVIEW_VERIFIED = MappingProxyType(
 )
 JLC_PREVIEW_VERIFIED = MappingProxyType(
     {
-        **{
-            ref: seen
-            for ref, seen in REV_F.JLC_PREVIEW_VERIFIED.items()
-            if ref in COMPONENTS
-            and COMPONENTS[ref][3] == REV_F.COMPONENTS[ref][3]
-            and ref in _layout().PLACE
-            and _layout().PLACE[ref][3] == _REV_F_SIDE[ref]
-        },
         **{
             ref: seen
             for ref, seen in REV_H_F_VERIFIED.items()
@@ -378,7 +367,7 @@ def load_snapshot() -> dict | None:
         return None
 
 
-tier_price = REV_F.tier_price
+tier_price = COMPACT.tier_price
 
 
 def _apply_snapshot_costs() -> None:
@@ -404,7 +393,7 @@ def require(condition: bool, message: str) -> None:
 
 
 def validate() -> bool:
-    REV_F.validate()
+    COMPACT.validate()
     seen: dict[tuple[str, str], str] = {}
     for net, members in NETS.items():
         for ref, pad in members:

@@ -48,6 +48,14 @@ These came out in the second pass, on 2026-12-22. They are at `archive-pre-deadc
 | Pi hat files, the Rev C spec and the Rev C release checker | `hardware/Esp32Tap/evidence/{predecessor/,schemas.py}`, `hardware/Esp32Tap/tests/test_evidence.py` |
 | Voice speed experiments and their reports | `tools/voice_latency/` |
 
+Rev F, the first coupler-sized board, was never built. Its parts list is now part of Rev I
+(`hardware/rev-i/tools/compact_parts.py`). The rest is at `archive-rev-f`:
+
+| What | Where, at `archive-rev-f` |
+|---|---|
+| Rev F board, panel, enclosure and JLCPCB quotes (`hardware/CouplerTap/` in older tags) | `hardware/rev-f/` |
+| The size study that led to it | `hardware/rev-e/study/coupler/` |
+
 The older web UI is at the tag `last-web-ui`.
 
 ## Moved, not removed
@@ -64,7 +72,6 @@ At the tags, and in dated notes, look for the old ones:
 | Was | Now |
 |---|---|
 | `hardware/Esp32Tap/` | `hardware/rev-e/` |
-| `hardware/CouplerTap/` | `hardware/rev-f/` |
 | `hardware/TreddyI/` | `hardware/rev-i/` |
 | `hardware/pareto/` | `hardware/cost-study/` |
 | `hardware/Esp32Tap/firmware/esp32_rs/` | `firmware/` |

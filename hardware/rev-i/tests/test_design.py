@@ -28,7 +28,7 @@ def _load(name: str, path: Path):
 
 design = _load("couplertapg_design", TOOLS / "design.py")
 gen_footprints = _load("couplertapg_gen_footprints", TOOLS / "gen_footprints.py")
-REV_F = design.REV_F
+COMPACT = design.COMPACT
 REV_E = design.REV_E
 PINS_RS = ROOT.parents[1] / "firmware" / "treddy" / "src" / "pins.rs"
 
@@ -57,7 +57,7 @@ def expected_members(net: str) -> set[tuple[str, str]]:
         if ref in REMOVED:
             continue
         if ref == "U1":
-            out |= {("U1", p) for p in design.REV_F.u1_pads(REV_E.COMPONENTS["U1"][7][pad])}
+            out |= {("U1", p) for p in design.COMPACT.u1_pads(REV_E.COMPONENTS["U1"][7][pad])}
         elif ref == "U2":
             name = REV_E.COMPONENTS["U2"][7][pad]
             if name in U2_PAD:
@@ -125,8 +125,8 @@ def test_buck_is_the_tps62933_at_1200_khz_with_a_floating_enable() -> None:
     assert not REMOVED & set(design.COMPONENTS)
 
 
-def test_safety_parts_and_nets_are_rev_f_s() -> None:
-    """The supervisor, gates, relay supply and drive keep Rev F's pinouts and nets
+def test_safety_parts_and_nets_are_unchanged() -> None:
+    """The supervisor, gates, relay supply and drive keep compact_parts.py's pinouts and nets
     (with Rev I's JLC Basic swaps on Q1, R17, D1, C23)."""
     rev_i_basic = {"Q1": "C20526", "R17": "C22807", "D1": "C8678", "C23": "C1523"}
     for ref in ("U4", "U5", "U6", "U7", "K1", "Q1", "Q3", "D4", "D8", "D3", "D1", "F1",
@@ -134,11 +134,11 @@ def test_safety_parts_and_nets_are_rev_f_s() -> None:
         if ref in rev_i_basic:
             assert design.COMPONENTS[ref][3:5] == (rev_i_basic[ref], "Basic"), ref
         else:
-            assert design.COMPONENTS[ref][:5] == REV_F.COMPONENTS[ref][:5], ref
-        assert design.COMPONENTS[ref][7] == REV_F.COMPONENTS[ref][7], ref
+            assert design.COMPONENTS[ref][:5] == COMPACT.COMPONENTS[ref][:5], ref
+        assert design.COMPONENTS[ref][7] == COMPACT.COMPONENTS[ref][7], ref
     for net in ("TREAD_OK", "RELAY_GATE", "RELAY_CMD", "TX_GATE", "TX_ENABLE", "UV_SENSE", "OV_SENSE", "RELAY_SW",
                 "RELAY_RTN", "Q3_G", "PUMP_IN", "PUMP_AC", "CONS6", "MOT6", "TX_DRV", "+5V_RLY", "K1_NC_FB", "K1_NO_FB"):
-        assert design.NETS[net] == REV_F.NETS[net], net
+        assert design.NETS[net] == COMPACT.NETS[net], net
 
 
 def test_pin_6_is_cut_through_the_relay_and_the_rest_pass_straight_through() -> None:
@@ -208,10 +208,10 @@ def test_pinouts_of_every_carried_over_part_are_unchanged() -> None:
         assert design.COMPONENTS[ref][7] == part[7], ref
 
 
-def test_only_listed_parts_differ_from_rev_f() -> None:
-    """Rev F's own tests tie it to Rev E; Rev G may differ from Rev F only in design.CHANGES / ADDED / REMOVED."""
-    assert set(design.COMPONENTS) == (set(REV_F.COMPONENTS) - set(design.REMOVED)) | set(design.ADDED)
-    for ref, part in REV_F.COMPONENTS.items():
+def test_only_listed_parts_differ_from_the_compact_parts() -> None:
+    """test_compact_parts.py ties the base to Rev E; Rev I may differ from it only in design.CHANGES / ADDED / REMOVED."""
+    assert set(design.COMPONENTS) == (set(COMPACT.COMPONENTS) - set(design.REMOVED)) | set(design.ADDED)
+    for ref, part in COMPACT.COMPONENTS.items():
         if ref in design.REMOVED or ref in design.CHANGES:
             continue
         assert design.COMPONENTS[ref][:5] == part[:5] and design.COMPONENTS[ref][6:] == part[6:], ref

@@ -15,7 +15,7 @@ compiled for Java 21-25 (class file 65-69); this machine has only Java 17. The C
 a self-contained native executable. (Jar 2.6.0 sha256 a2929fe3...5729, unused.)
 
 ## Usage
-    hardware/rev-f/tools/route/autoroute.py board.kicad_pcb [-o out.kicad_pcb] [--passes N] [--timeout S] [--keep-partial]
+    python3 hardware/rev-i/tools/route/autoroute.py board.kicad_pcb [-o out.kicad_pcb] [--passes N] [--timeout S] [--keep-partial]
                                                  [--route-layers F.Cu,B.Cu] [--threads N] [--set key=value ...]
 Exports DSN (pcbnew), routes headless, imports SES, saves, then counts unrouted
 connections with `kicad-cli pcb drc`; exit 1 on any failure, timeout, or unrouted connection.

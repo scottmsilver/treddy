@@ -49,7 +49,7 @@ class PauseCommandGate {
 }
 
 /**
- * Toggle-proof, single-flight coordinator for Pause and Resume on top of Esp32Tap's
+ * Toggle-proof, single-flight coordinator for Pause and Resume on top of the board's
  * `POST /api/program/pause` endpoint (sending `?action=pause` / `?action=resume` with an empty
  * body for backward compatibility with older firmware and full idempotency on updated firmware).
  */

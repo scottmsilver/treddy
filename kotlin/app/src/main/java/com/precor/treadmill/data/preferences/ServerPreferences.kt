@@ -80,7 +80,7 @@ class ServerPreferences internal constructor(
         TrailThicknessPreset.fromKey(prefs[KEY_TRAIL_THICKNESS]).key
     }
 
-    /** Optional local Gemini API key for direct Android-to-Gemini calls (Esp32Tap offboard). Never logged. */
+    /** Optional local Gemini API key for direct Android-to-Gemini calls (never through the board). Never logged. */
     val geminiApiKey: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_GEMINI_API_KEY] ?: ""
     }

@@ -1,27 +1,30 @@
 VENV_DIR ?= .venv
 VOICE_VENV ?= $(if $(wildcard /tmp/hey-treddy-venv/bin/python),/tmp/hey-treddy-venv,$(VENV_DIR))
 VOICE_PY ?= $(VOICE_VENV)/bin/python
-FW = hardware/Esp32Tap/firmware
 CRATES = safety_core program_core ble_core
 
-.PHONY: test board-test app-test firmware \
+.PHONY: test board-test tools-test app-test firmware \
         voice-venv voice-datasets voice-lape voice-train-theta \
         voice-rebuild-all voice-eval voice-test
 
 # Firmware host tests: every host-testable Rust crate.
 test:
-	set -e; for c in $(CRATES); do (cd $(FW)/esp32_rs/$$c && cargo test); done
+	set -e; for c in $(CRATES); do (cd firmware/$$c && cargo test); done
 
-# Board design, fabrication, enclosure and tool tests.
+# Board design, fabrication, and enclosure tests.
 board-test:
-	$(MAKE) -C hardware/Esp32Tap test
+	$(MAKE) -C hardware/rev-e test
+
+# Firmware host tools: build and provenance gates, BLE bridge, BLE update.
+tools-test:
+	python3 -m pytest -q firmware/tools --ignore=firmware/tools/qemu_scenarios
 
 app-test:
 	cd kotlin && ./gradlew :app:testDebugUnitTest
 
 # Hardware firmware image, built in the pinned Docker toolchain.
 firmware:
-	cd $(FW)/esp32_rs && ONLY=hw tools/build.sh
+	cd firmware && ONLY=hw tools/build.sh
 
 # ---------------------------------------------------------------------------
 # On-device voice models (Theta-3B reproducible training & verification)

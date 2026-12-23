@@ -16,7 +16,7 @@ import kotlin.math.sqrt
 
 /**
  * Parses a GPX route file into a treadmill [Program] of at most [MAX_INTERVALS] (24) incline
- * intervals, matching Esp32Tap's `program_core::gpx` rules:
+ * intervals, matching the board's `program_core::gpx` rules:
  * - Rejects `<!DOCTYPE` / `<!ENTITY` (XXE-safe)
  * - Extracts `gpx/trk/trkseg/trkpt(lat,lon)/ele`
  * - Computes Haversine horizontal distance + grade

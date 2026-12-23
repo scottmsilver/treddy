@@ -136,7 +136,7 @@ class ModifyWorkoutAndOverrideTest {
 
         assertTrue("Expected success: ${result.message}", result.succeeded)
         assertEquals("Must replace atomically via startProgramWithBody", 1, startBodyCalls.get())
-        assertEquals("Must NOT call loadProgram (which stops belt on Esp32Tap)", 0, loadCalls.get())
+        assertEquals("Must NOT call loadProgram (which stops belt on the board)", 0, loadCalls.get())
         assertEquals("Must NOT call stopProgram", 0, stopCalls.get())
 
         val sentToBoard = startedPrograms.single()
@@ -487,7 +487,7 @@ class ModifyWorkoutAndOverrideTest {
         )
         assertTrue(res.succeeded)
         val sent = started.single()
-        assertEquals("Must preserve manual=true so Esp32Tap keeps AppDeadman lease", true, sent.manual)
+        assertEquals("Must preserve manual=true so the board keeps AppDeadman lease", true, sent.manual)
         assertEquals("Final cool-down should be preserved when merging interior stages", "Cool-down", sent.intervals.last().name)
         val jsonBytes = com.precor.treadmill.di.AppJson
             .encodeToString(Program.serializer(), sent)

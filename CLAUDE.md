@@ -4,7 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Treddy turns a Precor 9.31 treadmill into a smart one. **Esp32Tap**, an ESP32-S3 board, sits
+Treddy turns a Precor 9.31 treadmill into a smart one. The **Treddy board** (ESP32-S3; Rev E is
+printed "Esp32Tap rev E", its old name) sits
 inline between the console and the motor controller. The **Android app** on the console
 tablet drives it over Bluetooth.
 
@@ -13,18 +14,19 @@ The earlier Raspberry Pi controller stack (not the BLE bridge, which is current)
 
 | Path | What |
 |---|---|
-| `hardware/Esp32Tap/` | The current board, **Rev E**: design, fab files, simulation, tests ([README](hardware/Esp32Tap/README.md)) |
-| `hardware/Esp32Tap/firmware/esp32_rs/` | The current firmware, Rust, BLE-only ([README](hardware/Esp32Tap/firmware/esp32_rs/README.md)) |
-| `hardware/Esp32Tap/firmware/captures/` | Recorded bus traffic replayed by tests, and [how the bus was decoded](hardware/Esp32Tap/firmware/captures/RS485_DISCOVERY.md) |
-| `hardware/Esp32Tap/tools/` | Board generators, bring-up, BLE bridge, BLE firmware update |
-| `hardware/{TreddyI,CouplerTap,pareto}/` | **In progress:** the smaller next-generation coupler board: Rev I, the Rev F design it builds on, and the size/cost study. No firmware port yet |
+| `hardware/rev-e/` | The current board, **Rev E**: design, fab files, simulation, tests ([README](hardware/rev-e/README.md)) |
+| `firmware/` | The current firmware, Rust, BLE-only ([README](firmware/README.md)) |
+| `firmware/captures/` | Recorded bus traffic replayed by tests, and [how the bus was decoded](firmware/captures/RS485_DISCOVERY.md) |
+| `hardware/rev-e/tools/` | Board generators and bring-up |
+| `firmware/tools/` | Firmware build and QEMU gates, the BLE bridge, BLE firmware update |
+| `hardware/{rev-i,rev-f,cost-study}/` | **In progress:** the smaller next-generation coupler board: Rev I, the Rev F design it builds on, and the size/cost study. No firmware port yet |
 | `kotlin/` | The Android app |
 | `tools/` | Training and evaluation for the on-device voice models |
 
 ## Architecture
 
 ```
-Console ──> Esp32Tap (ESP32-S3) ──> Motor
+Console ──> Treddy board (ESP32-S3) ──> Motor
                  │ BLE: Treddy GATT, FTMS, heart rate, firmware update
                  ├── Android app (direct)
                  ├── Pi BLE bridge ── Wi-Fi ── Android app
@@ -38,12 +40,12 @@ Console ──> Esp32Tap (ESP32-S3) ──> Motor
 - **App.** Reaches the board over BLE directly, through the bridge, or Auto. Profiles, runs
   and workouts live on the tablet in `LocalTreadmillStore`. It calls Gemini directly for
   chat and voice. It has no server.
-- **Bridge.** `hardware/Esp32Tap/tools/ble_wifi_bridge.py` on a Pi near the treadmill
+- **Bridge.** `firmware/tools/ble_wifi_bridge.py` on a Pi near the treadmill
   forwards BLE frames. It never makes up a heartbeat.
 
 ### RS-485 Inverted Polarity (Critical)
 
-The serial bus uses RS-485 signaling which idles LOW (opposite of standard UART). The board inverts its UARTs. See `hardware/Esp32Tap/firmware/captures/RS485_DISCOVERY.md` for the full investigation. The key takeaway: **both pins carry the same `[key:value]` KV text protocol** — earlier "binary frame" interpretations were caused by polarity confusion.
+The serial bus uses RS-485 signaling which idles LOW (opposite of standard UART). The board inverts its UARTs. See `firmware/captures/RS485_DISCOVERY.md` for the full investigation. The key takeaway: **both pins carry the same `[key:value]` KV text protocol** — earlier "binary frame" interpretations were caused by polarity confusion.
 
 ### Protocol
 
@@ -68,22 +70,24 @@ The running screen draws a full-bleed background photo; all text/widgets over it
 
 ```bash
 make test              # firmware host tests: safety core, programs, BLE
-make board-test        # board design, fab, enclosure and tool tests
+make board-test        # board design, fab and enclosure tests
+make tools-test        # firmware tool, BLE bridge and update tests (no QEMU)
 make app-test          # Android unit tests
 make voice-test        # voice model tooling tests
-make firmware          # hardware image (Docker) -> firmware/esp32_rs/build_hw/
+make firmware          # hardware image (Docker) -> firmware/build_hw/
 ```
 
-`board-test` uses the `python3` on PATH, which needs `pytest`, `pytest-asyncio`,
-`jsonschema`, `websockets` and the mesh packages. Without installing anything:
+`board-test` and `tools-test` use the `python3` on PATH. Without installing anything:
 
 ```bash
+uv run -q --no-project --with pytest --with jsonschema --with trimesh --with manifold3d --with shapely \
+  --with networkx --with rtree make board-test
 uv run -q --no-project --with pytest --with pytest-asyncio --with jsonschema \
-  --with websockets --with trimesh --with manifold3d --with shapely --with networkx --with rtree make board-test
+  --with websockets make tools-test
 ```
 
 The QEMU gates and the full firmware sweep are in the firmware README. Update the board
-over the air with `hardware/Esp32Tap/tools/ble_ota_deploy.py`.
+over the air with `firmware/tools/ble_ota_deploy.py`.
 
 **Fast local Android tests:** Follow [the warm-emulator workflow](docs/local-android-testing.md).
 Builds may run in parallel; emulator jobs must use `scripts/android_local.py`
@@ -140,7 +144,7 @@ In practice:
 - **Bug fix workflow: test first, then fix.** When fixing a bug, write a regression test that reproduces the failure *before* writing the fix. Run it to verify it fails, then apply the fix and confirm the test passes. Never fix a bug without a test that proves it was broken.
 
 ### DRY
-- Constants live in one place. Pins come from `hardware/Esp32Tap/tools/design.py`.
+- Constants live in one place. Pins come from `hardware/rev-e/tools/design.py`.
 - If you see the same 3+ lines in two places, extract it.
 
 ### Clear Layers

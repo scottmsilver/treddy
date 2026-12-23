@@ -54,8 +54,26 @@ The older web UI is at the tag `last-web-ui`.
 
 | Was | Now | Why |
 |---|---|---|
-| `cpp/captures/` | `hardware/Esp32Tap/firmware/captures/` | Firmware tests replay these recordings |
+| `cpp/captures/` | `firmware/captures/` | Firmware tests replay these recordings |
 | `python/tests/voice_audio/` | `tools/voice_audio/` | Voice model evaluation clips |
-| `hardware/TreddyH/{bom/JLC-STOCK-SNAPSHOT.json,fab/BOM.csv}` | `hardware/pareto/treddy_h/` | The cost study is calibrated against Rev H's real quote |
+| `hardware/TreddyH/{bom/JLC-STOCK-SNAPSHOT.json,fab/BOM.csv}` | `hardware/cost-study/treddy_h/` | The cost study is calibrated against Rev H's real quote |
+
+On 2026-12-22 the project's old name for the board, "Esp32Tap", came out of the folder names.
+At the tags, and in dated notes, look for the old ones:
+
+| Was | Now |
+|---|---|
+| `hardware/Esp32Tap/` | `hardware/rev-e/` |
+| `hardware/CouplerTap/` | `hardware/rev-f/` |
+| `hardware/TreddyI/` | `hardware/rev-i/` |
+| `hardware/pareto/` | `hardware/cost-study/` |
+| `hardware/Esp32Tap/firmware/esp32_rs/` | `firmware/` |
+| `hardware/Esp32Tap/firmware/esp32_rs/esp32tap/` | `firmware/treddy/` |
+| `hardware/Esp32Tap/tools/{ble_*,migrate_partitions,treddy_ble_proto}.py` | `firmware/tools/` |
+
+Some "Esp32Tap" names stay on purpose. The Rev E board has it printed on it, so its design and
+factory files keep it. The board's saved update key, the key file `~/.config/esp32tap/ota_token`,
+the `esp32tap-backup` file format and the "esp32tap QEMU-TEST build" marker also keep it, because
+boards and files already in use depend on them.
 
 Code comments that cite `python/...`, `cpp/...` or `rust/...` mean the file at the tag.

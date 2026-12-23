@@ -1,0 +1,246 @@
+# Treddy safety core — the PLAN.md NORMATIVE phase-1 key set. The firmware
+# is BLE-only: Wi-Fi coexistence and TLS are switched off below.
+#
+# Every key here must survive into the esp-idf-sys-generated sdkconfig; the
+# flashed artifact is gated by `grep CONFIG_ESP_TASK_WDT_PANIC=y sdkconfig`
+# (PLAN treadmill-contact checklist item 2).
+
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_IDF_TARGET_ESP32S3=y
+
+# --- FreeRTOS tick: 1000 Hz, NOT the IDF default 100 Hz. Guarded in
+# src/tasks/mod.rs by a const assertion on esp_idf_sys::configTICK_RATE_HZ,
+# so a regression is a COMPILE ERROR rather than a boot loop.
+CONFIG_FREERTOS_HZ=1000
+
+# --- Task WDT: 2 s, panic-on-stall (MANDATORY) ---
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=2
+CONFIG_ESP_TASK_WDT_PANIC=y
+
+# --- Panic action: immediate silent reboot (-> GPIO21 Hi-Z -> R23
+# pull-down -> relay released). There is deliberately no software handler.
+CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT=y
+# Hidden/default key; if the generated sdkconfig emits it, it must be 0
+# (PLAN — nothing may delay the reset that releases the relay).
+CONFIG_ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS=0
+CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y
+CONFIG_APPTRACE_DEST_NONE=y
+CONFIG_APPTRACE_DEST_UART_NONE=y
+
+# --- OCD-aware panic handling is a debug/halt path and is FORBIDDEN in an
+# Emulate-capable build (PLAN; tools/check_sdkconfig.py fail-closes on it).
+# It is not merely cosmetic: with OCDAWARE on, the panic handler consults
+# esp_cpu_dbgr_is_attached() and BREAKS/HALTS instead of resetting when a
+# debugger is present — GPIO21 would stay driven and the relay latched.
+#
+# NOTE the IDF default is =y, so this MUST be stated explicitly: omitting it
+# silently re-enabled the forbidden path and made the image unshippable (the
+# generated sdkconfig had CONFIG_ESP_DEBUG_OCDAWARE=y). tools/build.sh runs
+# check_sdkconfig.py over the generated sdkconfig so the whole
+# FORBIDDEN_ENABLED_SDKCONFIG set is gated, not two hand-picked greps.
+# CONFIG_ESP_DEBUG_OCDAWARE is not set
+
+# --- Brownout detection on (selector left at the IDF default pending the
+# measured min +3V3 of the production artifact).
+CONFIG_ESP_BROWNOUT_DET=y
+
+# --- Main task stack. Above 8192 because Rust std formatting frames are fat
+# and main builds the UART drivers on this stack.
+#
+# Raised again 12288 -> 16384 for the (since deleted) TLS tier.
+# `mbedtls_x509write_crt_pem` parked a 4 KB DER buffer on ITS CALLER'S stack
+# (and `mbedtls_pk_write_key_pem` a smaller one), and the TLS identity was
+# generated from `main`. The value is kept. This was measured
+# headroom, not superstition: without it the keygen overruns the main task and
+# the failure appears as a boot-path stack canary, which looks like anything
+# but "the certificate writer needed 4 KB".
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+
+# --- Flash layout: custom 8 MB N8 table.
+#
+# Every image uses the custom table selected below. The QEMU harness pads its
+# emulated flash to the size the image declares.
+#
+# Sharp edge: a RELATIVE
+# CONFIG_PARTITION_TABLE_CUSTOM_FILENAME does NOT work under esp-idf-sys.
+# idf.py resolves it against the project dir; esp-idf-sys generates its own
+# CMake project under target/.../esp-idf-sys-<HASH>/out/ and resolves against
+# THAT, and <HASH> is not knowable in advance. Use the absolute /project path
+# that tools/build.sh always bind-mounts.)
+
+# --- Rust-specific: IDF defaults to CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y.
+# That peripheral is NOT emulated by esp-QEMU, the VFS write returns 0 bytes,
+# and Rust std turns that into a panic on the FIRST print — a 31k-line boot
+# loop. ESP_LOGx goes straight out UART0 via ets_printf, bypassing the VFS,
+# so we log via ESP_LOG, and set this as belt-and-braces.
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# --- Reproducible build (added 2026-07-28) ---
+#
+# WHY THIS IS A SAFETY KEY, not a nicety: PLAN's "exact production artifact
+# identity" section makes `bundle_sha256` — a hash of the application,
+# bootloader, partition table and sdkconfig — the name every bench log, scope
+# capture and contact-timing record is filed under. If two builds of identical
+# source produce different bytes, that identity is meaningless: evidence can
+# never be re-derived, and "rebuild and confirm the hash" is not a check
+# anyone can run.
+#
+# Measured before this key was set: wiping the cargo target dirs and building
+# the same commit twice produced DIFFERENT application and bootloader images
+# (the partition table was already stable). The cause is IDF's default
+# `CONFIG_APP_COMPILE_TIME_DATE=y`, which stamps __DATE__/__TIME__ into the
+# esp_app_desc, plus absolute build paths in the binaries.
+# CONFIG_APP_REPRODUCIBLE_BUILD=y turns both off.
+CONFIG_APP_REPRODUCIBLE_BUILD=y
+
+# --- 8 MB layout with a data partition (added 2026-07-28) ---
+#
+# The note above said the 8 MB N8 table comes back "if the port ever grows a
+# data partition". It has: the persistence tier needs the `storage` partition
+# at 0x210000, which does not exist under the stock 2 MB table — the image
+# carried only `factory` and `nvs`, and esp_partition_find_first("storage")
+# returned null, so every store probe answered no_partition.
+#
+# The FILENAME MUST BE ABSOLUTE — the sharp edge documented above. idf.py
+# resolves a relative path against the project dir, but esp-idf-sys generates
+# its own CMake project under target/.../esp-idf-sys-<HASH>/out/ and resolves
+# against THAT, and <HASH> is not knowable in advance. tools/build.sh always
+# bind-mounts the worktree at /project, so this path is stable.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="/project/firmware/partitions.csv"
+
+# --- Slice 6: BLE (NimBLE). --------------------------------------------------
+#
+# TWO KEYS ARE THE WHOLE ENABLEMENT, and they were found by READING rather than
+# probing — esp-idf-sys 0.37's own src/include/esp-idf/bindings.h gates the
+# NimBLE headers on exactly `CONFIG_BT_ENABLED` plus `CONFIG_BT_NIMBLE_ENABLED`
+# (and excludes only S2/P4, so the S3 is fine). BUILD-OPTIONS.md does NOT
+# document them; it points at `cargo pio espidf menuconfig`, which applies to
+# the `pio` builder and not the `native` one this port uses.
+#
+# NO `extra_components` AND NO `bindings_header` ARE NEEDED, and that is not an
+# oversight — it is the (retired) mDNS lesson applied in reverse. mDNS needed
+# `extra_components` because it is a MANAGED (remote) component outside base
+# ESP-IDF. `bt` is a BASE component, compiled by the native builder's own CMake
+# tree and gated purely by Kconfig, as `esp_https_server` was:
+# turning the symbol on is sufficient to make `nimble_port_*`, `ble_hs_*`,
+# `ble_gap_*`, `ble_gatts_*` and `ble_gattc_*` appear in the generated bindings.
+CONFIG_BT_ENABLED=y
+# Bluedroid is the DEFAULT stack when BT is enabled and it is the wrong one:
+# it is a Kconfig `choice`, so naming NimBLE selects it, and the explicit
+# negative below makes the intent unmissable to anyone reading this file.
+# CONFIG_BT_BLUEDROID_ENABLED is not set
+CONFIG_BT_NIMBLE_ENABLED=y
+#
+# TWO connections, not the IDF default of 3. This device needs exactly two: one
+# inbound (a fitness app on the FTMS peripheral) and one outbound (a heart-rate
+# strap on the central). Each slot costs controller and host memory whether or
+# not it is used, and "resident memory must not move with connection count"
+# starts with bounding the count.
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=2
+# The FTMS Treadmill Data value is 13 bytes and an HR Measurement is 2-3, so
+# nothing here needs a large MTU. The default (256) buys a bigger msys pool for
+# no benefit; 128 still clears every payload this firmware sends or receives
+# with room to spare.
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=128
+#
+# THE NIMBLE HOST TASK'S STACK, SIZED RATHER THAN DEFAULTED.
+#
+# This key was absent, so the build took the IDF default of 4096 B — and that
+# is the ONE task in this firmware whose stack was never sized, while being the
+# task with the DEEPEST UNTRUSTED CALL CHAIN. Everything a radio peer can reach
+# runs on it: `access_cb` -> `on_control_point` -> `plan` -> `apply` ->
+# `control::command` -> `SafetyController::command_motion` + `request_emulate`
+# + `apply_outputs` (GPIO), plus `stop_the_belt`'s program-lock path, plus
+# `treadmill_data()` and all five `central.rs` discovery callbacks.
+#
+# Every other task in this tree has its arithmetic written down (see the
+# normative matrix in tasks/mod.rs: serial_engine 8192, emulate_cycle 6144,
+# interval_exec 16384, session 12288). That discipline exists BECAUSE the (now
+# deleted) httpd task overflowed its stack on POST /history/{id}/resume and
+# silently rebooted (commit a055117) — and a reboot drops the relay mid-run.
+#
+# THE ARITHMETIC, worst case, one Control Point write:
+#   NimBLE host internals (HCI event dispatch, L2CAP, ATT/GATT,
+#     os_mbuf chain walking) — what the 4096 default exists to cover ~2500 B
+#   access_cb frame + the CP_MAX=20 bounded copy                      ~100 B
+#   on_control_point -> plan -> apply -> stop_the_belt                ~400 B
+#   control::command -> command_motion / request_emulate              ~350 B
+#   apply_outputs (GPIO writes through the HAL)                       ~150 B
+#   logging: log_fmt's FixedStr<192> + write_line's SECOND
+#     FixedStr<192> + [u8;193], all live at once                      ~600 B
+#   esp_log_write -> vsnprintf into the console driver                ~500 B
+#                                                              total ~4600 B
+# That is already OVER the 4096 default before any margin, which is the whole
+# point: the overflow was reachable by an unauthenticated peer in radio range
+# writing 3 bytes. 8192 matches the serial engine and leaves ~44% headroom.
+#
+# THE NUMBER IS NOT LEFT AS ARITHMETIC. `ble::ftms::on_control_point` samples
+# uxTaskGetStackHighWaterMark on this task after every write and logs
+# `ble: host task stack low-water N bytes` whenever a NEW minimum is reached,
+# so the first real board replaces this estimate with a measurement. Bead
+# precor-9_3x-l0h.
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=8192
+
+# --- Over-the-air update with rollback (BLE OTA) ---------------------------
+#
+# THIS IS A BOOTLOADER KEY, which is why an existing board needs one USB flash
+# before its first update (firmware/tools/migrate_partitions.py): the
+# rollback decision is made by the second-stage bootloader, and the bootloader
+# is never written over the air.
+#
+# What it buys: an image written over BLE OTA (`ble::ota_ble`) boots ONCE in
+# the PENDING_VERIFY state, and `ota_worker` marks it valid
+# (`confirm_boot_now`) only once NimBLE has synced and is advertising. An image
+# that resets before that point, for any reason (a panic, a watchdog, a stack
+# overflow, or a radio that never comes up), is marked ABORTED by the
+# bootloader on the next boot and the previous image runs again.
+# Without this key a bad update is a board that needs a USB cable.
+#
+# The partition table (partitions.csv) carries the otadata partition
+# this needs. Anti-rollback (secure_version) is NOT enabled: it needs eFuses
+# burned, which is irreversible and out of scope for this package.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# --- No Wi-Fi coexistence, no TLS (the firmware is BLE-only) ----------------
+# CONFIG_ESP_WIFI_ENABLED cannot be turned off here: it has no prompt
+# (`default y if SOC_WIFI_SUPPORTED`, esp_wifi/Kconfig), so Kconfig ignores
+# any defaults line for it. What it drags in through Kconfig is software
+# Wi-Fi/BT coexistence (`default y` when Wi-Fi and BT are both enabled), which
+# links the coex library and makes the BT controller call coex_init /
+# coex_enable / coex_disable around every radio session (bt/controller/esp32c3/
+# bt.c, `#if CONFIG_SW_COEXIST_ENABLE`). With no Wi-Fi there is nothing to
+# arbitrate, and IDF itself recommends turning it off when only Bluetooth is
+# used. NimBLE does not depend on it: no BT/NimBLE Kconfig symbol requires it
+# (only the optional BT_CTRL_COEX_PHY_CODED_TX_RX_TLIM choice, which is moot
+# without it). The Wi-Fi DRIVER is never linked (the build's no-wifi check).
+# CONFIG_ESP_COEX_SW_COEXIST_ENABLE is not set
+#
+# TLS left with the retired HTTPS server and coach client. No crypto the
+# firmware uses depends on it:
+#  * BLE OTA's own crypto (K_ota derivation, the begin HMAC, the whole-image
+#    digest) is pure Rust in ble_core::treddy (`Sha256`, `HmacSha256`), not
+#    mbedTLS.
+#  * mbedTLS SHA-256 is still linked, for ESP-IDF itself: `esp_ota_end`
+#    (called by ble::ota_ble) verifies the image via `esp_image_verify`, which
+#    hashes it through bootloader_sha256 -> mbedtls_sha256, on the SHA engine
+#    (CONFIG_MBEDTLS_HARDWARE_SHA, IDF default, unchanged).
+#    `esp_image_get_metadata` does not hash the image (ESP-IDF 5.5.4 passes
+#    null SHA handles there).
+#  * NimBLE's SMP crypto is TinyCrypt (CONFIG_BT_SMP_CRYPTO_STACK_TINYCRYPT;
+#    CONFIG_BT_NIMBLE_CRYPTO_STACK_MBEDTLS is not set).
+# `tools/check_sdkconfig.py --ble-only` keeps TLS and Wi-Fi coexistence off in
+# the generated sdkconfig of every image.
+CONFIG_MBEDTLS_TLS_DISABLED=y
+# Choosing TLS_DISABLED is not enough on its own: the Wi-Fi Enterprise
+# (WPA2-EAP) TLS client, CONFIG_ESP_WIFI_MBEDTLS_TLS_CLIENT, `select`s
+# MBEDTLS_TLS_ENABLED back on (esp_wifi/Kconfig) and depends on this. There is
+# no Wi-Fi driver in the image, so Enterprise support has nothing to serve.
+# CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT is not set
+#
+# The ~65 KB Mozilla root CA bundle has no user (no outbound TLS).
+# CONFIG_MBEDTLS_CERTIFICATE_BUNDLE is not set
+

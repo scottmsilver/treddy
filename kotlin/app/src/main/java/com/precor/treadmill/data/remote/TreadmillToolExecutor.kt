@@ -785,7 +785,7 @@ class TreadmillToolExecutor(
         }
         val finalSplit = ActiveRunTimelineState.splitAtNow(freshCurrent)
         val progName = activeProg.name.trim().ifEmpty { "Workout" }.take(40)
-        // Preserve manual=true on Quick Start / manual runs so Esp32Tap keeps LeaseKind::AppDeadman.
+        // Preserve manual=true on Quick Start / manual runs so the board keeps LeaseKind::AppDeadman.
         val preserveManual = activeProg.manual == true
         val futureProgram = fitWithinBoardJsonBudget(
             Program(

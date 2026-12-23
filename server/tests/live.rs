@@ -1407,6 +1407,36 @@ fn a_person_the_phone_did_not_know_about_is_added_on_the_next_send() {
 }
 
 #[test]
+fn a_new_name_on_the_tablet_is_followed_once() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let key = treadmill(&s, &mut b, &["Joy"]);
+    let other = start(&s, "Garage", &["Joyce"]);
+    let joy = s
+        .db()
+        .query_row("SELECT id FROM profiles WHERE name = 'Joy'", [], |r| {
+            r.get::<_, String>(0)
+        });
+    let form = [("person0", joy.as_deref().unwrap())];
+    assert_eq!(approve(&mut b, &link(&other), &form).status, 303);
+    let names = |b: &mut Browser| {
+        let page = b.get("/household").body;
+        ["Joy<", "Joyce<", "Joanna<"].map(|name| page.contains(name))
+    };
+    let send = |key: &str, id: &str, name: &str| {
+        let people = json!({"people": [{"local_id": id, "name": name}]});
+        assert_eq!(api(&s, key, "PUT /v1/people", people).status, 200);
+    };
+    // The other tablet always called her Joyce, so that isn't news.
+    send(other.text("key"), "joyce", "Joyce");
+    assert_eq!(names(&mut b), [true, false, false]);
+    send(&key, "joy", "Joanna");
+    assert_eq!(names(&mut b), [false, false, true]);
+    send(other.text("key"), "joyce", "Joyce");
+    assert_eq!(names(&mut b), [false, false, true]);
+}
+
+#[test]
 fn a_bad_message_from_a_tablet_is_refused_in_json() {
     let s = Server::start();
     let key = treadmill(&s, &mut s.owner(), &["Joy"]);

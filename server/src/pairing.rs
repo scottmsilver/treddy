@@ -382,7 +382,7 @@ pub fn add_treadmill(
             }
             id => Some(id),
         };
-        households::put_on_tablet(t, &treadmill_id, &person.local_id, profile)?;
+        households::put_on_tablet(t, &treadmill_id, &person.local_id, profile, &person.name)?;
     }
     t.execute(
         "UPDATE pairings SET done_at = ?2, name = NULL, people_json = NULL WHERE id = ?1",

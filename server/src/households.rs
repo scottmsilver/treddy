@@ -127,11 +127,36 @@ pub fn put_on_tablet(
     treadmill_id: &str,
     local_id: &str,
     profile_id: Option<&str>,
+    name: &str,
 ) -> Result<()> {
     t.execute(
-        "INSERT INTO treadmill_people (treadmill_id, local_id, profile_id) VALUES (?1, ?2, ?3)",
-        params![treadmill_id, local_id, profile_id],
+        "INSERT INTO treadmill_people (treadmill_id, local_id, profile_id, name)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![treadmill_id, local_id, profile_id, name],
     )?;
+    Ok(())
+}
+
+/// Follows a new name on the tablet, for someone without a phone. Only a change counts, so two
+/// tablets that call them different things don't take turns.
+pub fn rename_from_tablet(
+    t: &Transaction,
+    treadmill_id: &str,
+    local_id: &str,
+    name: &str,
+) -> Result<()> {
+    let changed = t.execute(
+        "UPDATE treadmill_people SET name = ?3
+         WHERE treadmill_id = ?1 AND local_id = ?2 AND name <> ?3",
+        [treadmill_id, local_id, name],
+    )?;
+    if changed == 1 {
+        t.execute(
+            "UPDATE profiles SET name = ?3 WHERE account_id IS NULL AND id =
+               (SELECT profile_id FROM treadmill_people WHERE treadmill_id = ?1 AND local_id = ?2)",
+            [treadmill_id, local_id, name],
+        )?;
+    }
     Ok(())
 }
 
@@ -285,7 +310,7 @@ mod tests {
         .unwrap();
         for (local, profile) in people {
             t.execute(
-                "INSERT INTO treadmill_people VALUES (?1, ?2, ?3)",
+                "INSERT INTO treadmill_people VALUES (?1, ?2, ?3, '')",
                 [id, local, profile],
             )
             .unwrap();

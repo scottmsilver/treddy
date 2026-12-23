@@ -353,6 +353,7 @@ fn person_state(
     person: TabletPerson,
 ) -> DbResult<PersonState> {
     let TabletPerson { local_id, name } = person;
+    households::rename_from_tablet(t, &treadmill.id, &local_id, &name)?;
     let (state, id) = match households::on_tablet(t, &treadmill.id, &local_id)? {
         OnTablet::Person { id, phone: true } => ("linked", id),
         OnTablet::Person { id, .. } => ("member", id),
@@ -362,7 +363,7 @@ fn person_state(
                 ("full", String::new())
             } else {
                 let id = households::add_person(t, &treadmill.household_id, &name, now())?;
-                households::put_on_tablet(t, &treadmill.id, &local_id, Some(&id))?;
+                households::put_on_tablet(t, &treadmill.id, &local_id, Some(&id), &name)?;
                 ("member", id)
             }
         }

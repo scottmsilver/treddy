@@ -47,6 +47,7 @@ CREATE TABLE treadmill_people (
   treadmill_id TEXT NOT NULL REFERENCES treadmills (id) ON DELETE CASCADE,
   local_id TEXT NOT NULL,
   profile_id TEXT REFERENCES profiles (id) ON DELETE SET NULL,
+  name TEXT NOT NULL, -- as this tablet last sent it, to notice a new one
   PRIMARY KEY (treadmill_id, local_id)
 ) STRICT;
 CREATE INDEX treadmill_people_by_profile ON treadmill_people (profile_id);

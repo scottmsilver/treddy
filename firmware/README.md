@@ -3,6 +3,9 @@
 The firmware the board runs: an ESP32-S3 safety core plus the Bluetooth
 application tier. It is the only implementation. (Its C++ and Python
 predecessors are in git at the tags listed in [`ARCHIVE.md`](../ARCHIVE.md).)
+For a system-level walkthrough of how the crates, tasks, safety state machine,
+lease arbitration, BLE stack, and OTA pipeline fit together, see
+[`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 A latched fault is cleared only by `clear_fault`, reached from one place: a
 Treddy Stop/Pause `ResetFault` write (`ble/treddy.rs`, which calls

@@ -102,12 +102,11 @@ def _qemu(*args: str) -> tuple[str, ...]:
 
 _PROGRAM_HOST = _cargo("program_core")
 _SAFETY_HOST = _cargo("safety_core")
-_DIFFTEST_HOST = _cargo("difftest")
 _POLICIES = {
     "program-host": Policy("program-host", (_PROGRAM_HOST,), (), (), 0),
     "program-control": Policy(
         "program-control",
-        (_PROGRAM_HOST, _SAFETY_HOST, _DIFFTEST_HOST),
+        (_PROGRAM_HOST, _SAFETY_HOST),
         (
             _qemu("test_ble_program.py", "-q", "-n", "4"),
             _qemu(
@@ -124,7 +123,7 @@ _POLICIES = {
     ),
     "safety": Policy(
         "safety",
-        (_SAFETY_HOST, _DIFFTEST_HOST),
+        (_SAFETY_HOST,),
         (
             _qemu("test_normal_exit.py", "-q"),
             _qemu("test_ble_attacks.py", "-q", "-n", "3"),

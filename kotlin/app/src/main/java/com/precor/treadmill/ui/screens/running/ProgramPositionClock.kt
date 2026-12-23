@@ -6,11 +6,11 @@ import kotlin.math.max
 /**
  * Pure monotonic clock for the Ridgeline HUD marker and `COUNT_DOWN` timer.
  *
- * Instead of springing `animatedMd` toward a static `serverMd` between `/ws`
- * frames (which cancelled `+1.0 * dt` at `serverMd + 1.11s` and snapped
+ * Instead of springing `animatedMd` toward a static `serverMd` between board
+ * updates (which cancelled `+1.0 * dt` at `serverMd + 1.11s` and snapped
  * backward at `3.0s`), this anchors `expectedPosition` to the arrival timestamp
- * of each server update and extrapolates forward at `1.0 s/s` while advancing.
- * Small clock drift (and delayed forward ticks after a `/ws` stall) blends
+ * of each board update and extrapolates forward at `1.0 s/s` while advancing.
+ * Small clock drift (and delayed forward ticks after a stalled link) blends
  * smoothly without pulling backward across integer seconds; genuine seeks
  * (forward skip `> 3.0s`, backward seek, unexpected interval jump) and
  * pause / stop / complete transitions snap immediately.
@@ -68,7 +68,7 @@ internal class ProgramPositionClock(
         val clampedServer = serverPosition.coerceIn(0.0, maxPosition)
         val effectiveAdvancing = advancing && !completed
 
-        // Ignore duplicate live snapshots carrying the exact same server tick so
+        // Ignore duplicate live snapshots carrying the exact same board tick so
         // repeated integer-second pushes or live extend/shorten edits never pull
         // the moving anchor backward.
         if (
@@ -93,7 +93,7 @@ internal class ProgramPositionClock(
             return
         }
 
-        // Start or resume: anchor cleanly at the authoritative server position.
+        // Start or resume: anchor cleanly at the authoritative board position.
         if (!this.advancing) {
             this.advancing = true
             this.completed = false
@@ -110,7 +110,7 @@ internal class ProgramPositionClock(
         val delta = clampedServer - expected
         val intervalJumped = currentInterval < lastServerInterval || currentInterval > lastServerInterval + 1
         val movedBackward = clampedServer < lastServerPosition - BACKWARD_SEEK_EPSILON
-        // Only snap on forward jumps (> 3s); a delayed forward tick after a >3s /ws
+        // Only snap on forward jumps (> 3s); a delayed forward tick after a >3s link
         // stall has delta < -3s with clampedServer >= lastServerPosition and must
         // blend gently rather than rewinding the countdown.
         val largeForwardJump = delta > SNAP_THRESHOLD_SEC

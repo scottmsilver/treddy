@@ -1,14 +1,14 @@
-"""Stop means stop in every mode, and /ws renews only the lease the app took.
+"""Stop means stop in every mode, and the app renews only the lease it took.
 
-Safety sweep (merge of feat/esp32tap-devkit-bringup), roots R1 and R4:
+Safety sweep roots R1 and R4:
 
   R1  `control::stop_belt` zeroed commanded motion only in EMULATING, and
       `control::release` was refused in the transfer phases. The merge made
       `release` abort an in-flight ENTRY (H3, L4); the stop below pins that,
       and pins the remainder: a motion accepted DURING a normal exit survived a
       second Stop, which answered as if it had worked.
-  R4  `control::keep_http_lease` renewed whatever the HTTP identity held while
-      any /ws client was open: a lease a BLE peer took (M4), and a lease held
+  R4  The lease renewal renewed whatever the manual identity held
+      while any app was connected: a lease a BLE peer took (M4), and a lease held
       in PROXY after a refused entry (L3), which then blocked every program
       start with NotOwner for as long as the app stayed open.
   M1  The FTMS Stop fallback commanded zero through `control::command`, which
@@ -21,27 +21,16 @@ never assumed from wall time.
 repro: env -C tools/qemu_scenarios python3 -m pytest test_ble_stop_and_lease.py -q -s
 """
 
-# BLE twin of `test_stop_and_lease.py`. The app is a Treddy GATT peer on
-# CONN; "a BLE peer" is an FTMS Control Point peer on its own connection,
-# FTMS (a second device: Zwift, a watch). No NIC, no HTTP: `blec.boot(qemu)`.
+# The app is a Treddy GATT peer on CONN; "a BLE peer" is an FTMS Control Point
+# peer on its own connection, FTMS (a second device: Zwift, a watch).
+# `QT ble_stop_race` pins a Stop through the Treddy paths (`entry_treddy` /
+# `exit_treddy` command the shared manual lease as Treddy conn 1,
+# `command_treddy`, and the program entry is the Treddy Start's AppDeadman
+# entry).
 #
-# Mapping: POST /api/speed and /api/incline are SetSpeed / SetIncline,
-# /api/program/load is a staged program committed LOAD_ONLY,
-# /api/program/start is one committed with Start, /api/program/stop is the
-# Stop op. GET /api/status is STATE_NOTIFY plus QTSTATE; HTTP 409 is the
-# specific ATT code. `QT stop_race` (net-only) is `QT ble_stop_race`, the
-# same pinned Stop through the Treddy paths (`entry_treddy` / `exit_treddy`
-# command the shared manual lease as Treddy conn 1, `command_treddy`, and the
-# program entry is the Treddy Start's AppDeadman entry).
-#
-# The app's open /ws is the Treddy peer's HEARTBEAT, about once a guest
-# second. Where the original has no /ws client the port sends no heartbeat
-# once the setup is done, so the 4 s app deadman runs as it did there.
-#
-# Merged: test_ws_still_renews_the_apps_own_manual_lease is
-# test_ble_attacks.py::test_a_manual_speed_survives_ten_seconds_while_the_treddy_is_connected
-# (a Treddy SetSpeed 3.0, 10 guest seconds of heartbeats, no lease_expired,
-# still emulating at 3.0 mph).
+# The app's presence is the Treddy peer's HEARTBEAT, about once a guest second.
+# Where a test has no app connected it sends no heartbeat once the setup is
+# done, so the 4 s app deadman runs.
 
 from __future__ import annotations
 
@@ -162,12 +151,11 @@ def assert_no_motion_reaches_the_motor(s, tx0: int, idx0: int, guest_us: int = 1
 
 
 def test_stop_during_treddy_entry_gap_aborts_the_transfer(qemu):
-    """H3. `POST /api/speed 3.0` then Stop before the entry gap qualifies."""
-    # BLE: like the original's `entry_http` (`control::command`), the shim's
-    # `entry_treddy` commands 3.0 mph on the shared manual lease, as Treddy
-    # conn 1 (`control::command_treddy`), from Proxy; the Stop is the one the
-    # Treddy Stop op runs (`stop_program_and_belt`). `http_owns` is that
-    # shared manual (`Surface::Http`) slot.
+    """H3. A 3.0 speed command then Stop before the entry gap qualifies."""
+    # The shim's `entry_treddy` commands 3.0 mph on the shared manual lease, as
+    # Treddy conn 1 (`control::command_treddy`), from Proxy; the Stop is the
+    # one the Treddy Stop op runs (`stop_program_and_belt`). `manual_owns` is
+    # that shared manual (`Surface::Manual`) slot.
     s = armed(qemu)
     tx0, idx0 = len(s.tx_bytes()), next_audit(s)
     r = stop_race(s, "entry_treddy")
@@ -175,7 +163,7 @@ def test_stop_during_treddy_entry_gap_aborts_the_transfer(qemu):
     assert r["before"] == "ENTRY_WAIT_GAP", r
     assert r["stopped"] == "1" and r["speed"] == "0", r
     assert r["after"] == "PROXY" and r["relay"] == "0" and r["tx"] == "0", r
-    assert r["http_owns"] == "0", r
+    assert r["manual_owns"] == "0", r
     assert_no_motion_reaches_the_motor(s, tx0, idx0)
     assert "relay_cmd_on" not in texts_since(s, idx0)
     s.stop_pacer()
@@ -201,7 +189,7 @@ def test_stop_during_program_entry_gap_releases_the_executor(qemu):
 
 def test_a_stop_during_a_normal_exit_zeroes_motion_accepted_mid_exit(qemu):
     """R1 remainder: Stop -> exit begins -> a queued speed arrives while the
-    HTTP identity still owns the lease. It must be refused, and a second Stop
+    manual identity still owns the lease. It must be refused, and a second Stop
     must zero whatever motion is recorded, in the exit phase, and say so."""
     s = armed(qemu)
     # The Treddy (app manual) lease: an incline with nothing running. A speed
@@ -241,7 +229,7 @@ def test_stop_after_a_lost_executor_lease_mints_nothing(qemu):
     print("audit:", events[:30])
     assert r["stopped"] == "1" and r["running"] == "0", r
     assert r["after"] == "PROXY" and r["tx"] == "0" and r["relay"] == "0", r
-    assert r["exec_owns"] == "0" and r["http_owns"] == "0", r
+    assert r["exec_owns"] == "0" and r["manual_owns"] == "0", r
     assert not [e for e in events if e.startswith("lease_acquired:")], events
     for bad in ("tx_enable_on", "wait_entry_gap", "relay_cmd_on"):
         assert bad not in events, f"Stop started an emulate entry: {events}"
@@ -339,11 +327,10 @@ def test_program_exit_race_never_restarts_a_program_whose_lease_was_lost(qemu):
 
 
 def test_treddy_does_not_renew_a_lease_a_ble_peer_took(qemu):
-    """M4(a). An idle treddy on /ws must not keep a BLE-commanded belt alive."""
+    """M4(a). An idle connected treddy must not keep a BLE-commanded belt alive."""
     s = armed(qemu)
-    # BLE: the /ws hello is the Treddy's first accepted heartbeat; the BLE
-    # peer is an FTMS peer on its own connection with no `QT ble_link` (the
-    # original's conn 1, unlinked), so nothing but the Treddy could renew it.
+    # The BLE peer is an FTMS peer on its own connection with no `QT ble_link`
+    # (unlinked), so nothing but the Treddy could renew it.
     beat(s, CONN)
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH_3)
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
@@ -362,17 +349,17 @@ def test_treddy_does_not_renew_a_lease_a_ble_peer_took(qemu):
 
 
 def test_treddy_does_not_renew_a_treddy_lease_held_in_proxy(qemu):
-    """L3. A refused entry leaves the HTTP lease in PROXY; with the treddy open it
+    """L3. A refused entry leaves the manual lease in PROXY; with the treddy open it
     must still lapse, so the next program start is not refused NotOwner.
 
-    A treddy SPEED is a program entry now (WP-A `ensure_manual`), and a refused
+    A treddy SPEED is a program entry now, and a refused
     entry is rolled back on the spot, so it leaves no lease at all. The
     incline, which still takes the treddy's manual lease, is the L3 case."""
     s = armed(qemu)
     beat(s, CONN)
     s.cmd_ok("QT tread 0")  # entry refuses tread_not_ok; Proxy is unaffected
     tx0 = len(s.tx_bytes())
-    # HTTP 409: the controller refused the entry (`Reject::Refused`).
+    # The controller refused the entry (`Reject::Refused`).
     assert set_speed(s, CONN, 30) == ATT_ERR_REFUSED
     assert "owns=0" in s.cmd_ok("QT program_owner"), "a refused ensure_manual kept a lease"
     assert set_incline(s, CONN, 4) == ATT_ERR_REFUSED  # 2.0 %
@@ -396,7 +383,7 @@ def test_treddy_does_not_renew_a_treddy_lease_held_in_proxy(qemu):
 
 # ---------------------------------------------------------------------------
 # R4/M4 integration: ONE record of who commanded the shared lease last
-# (`control::Owner::via`). The Treddy and FTMS share the manual (HTTP)
+# (`control::Owner::via`). The Treddy and FTMS share the manual
 # identity; only the last ACCEPTED commander's liveness keeps it. No
 # `QT ble_link up` / `QT ble_tick` here, so nothing but the Treddy's heartbeat
 # could renew an FTMS-commanded lease.
@@ -411,17 +398,17 @@ def _lease_over_8s(s) -> tuple[list[str], dict]:
 
 def test_a_refused_ble_write_does_not_cost_the_treddy_its_renewal(qemu):
     """Treddy run, then an out-of-clamp BLE SPEED: refused (INVALID_PARAM; only
-    FTMS incline clamps, WP-G), and the run is still the treddy's, which /ws keeps
-    renewing. Since WP-A the treddy speed is a 60-Min Manual program and an FTMS
+    FTMS incline clamps), and the run is still the treddy's, which its heartbeats keep
+    renewing. The treddy speed is a 60-Min Manual program and an FTMS
     write during it goes through the program; a refused one changes nothing."""
     s = armed(qemu)
     beat(s, CONN)
     assert set_speed(s, CONN, 30) == 0
     wire_wait(s, CONN, WIRE_3, timeout=60)
-    # BLE: with the app's FTMS override off (the boot default, owner decision
+    # With the app's FTMS override off (the boot default, owner decision
     # #3) an FTMS write during a Treddy-owned run never reaches the program:
     # refused FAILED. That refusal must cost nothing either. With it on, the
-    # write goes through the program as over HTTP and the clamp refuses it.
+    # write goes through the program and the clamp refuses it.
     tx0 = len(s.tx_bytes())
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, 0x25, 0x19)  # 64.37 km/h = 40 mph
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_FAILED)
@@ -441,17 +428,16 @@ def test_a_refused_ble_write_does_not_cost_the_treddy_its_renewal(qemu):
 
 
 def test_a_ble_write_goes_through_a_treddy_started_run_without_taking_it(qemu):
-    """WP-A: a treddy speed starts a 60-Min Manual PROGRAM. An FTMS write while
-    it runs goes through the program like a treddy change (Pi parity: the
-    daemon's write holds until the next interval; here it splits the manual
+    """A treddy speed starts a 60-Min Manual PROGRAM. An FTMS write while
+    it runs goes through the program like a treddy change (it holds until the
+    next interval; here it splits the manual
     run) and answers SUCCESS. The run stays the treddy's: the executor keeps the
-    lease, the HTTP/BLE slot never takes one, and /ws keeps the deadman
+    lease, the manual slot never takes one, and the heartbeat keeps the deadman
     renewed."""
     s = armed(qemu)
-    # BLE: "goes through the program" is the app's FTMS override (owner
-    # decision #3); with it off the write is refused FAILED, which
+    # "Goes through the program" is the app's FTMS override (owner decision
+    # #3); with it off the write is refused FAILED, which
     # test_a_refused_ble_write_does_not_cost_the_treddy_its_renewal pins.
-    # Turning it on here is the original's precondition (Task 4 ruling).
     assert set_user_metrics(s, CONN, ftms_override_allowed=True) == 0
     beat(s, CONN)
     assert set_speed(s, CONN, 30) == 0
@@ -471,13 +457,13 @@ def test_a_ble_write_goes_through_a_treddy_started_run_without_taking_it(qemu):
     s.stop_pacer()
 
 
-#: The three Treddy commands that start a run (`ensure_manual`'s BLE twins):
+#: The three Treddy commands that start a run:
 #: each must take the belt from an FTMS-held manual lease.
 TAKEOVERS = {
     # SetSpeed with nothing running: a 60-Min Manual program.
     "set_speed": lambda s: set_speed(s, CONN, 40),
     "quick_start": lambda s: quick_start(s, CONN, 40, 0, 30),
-    # ProgCommit(Start): the original's /api/program/start.
+    # ProgCommit(Start).
     "start": lambda s: stage_program(s, CONN, b"QEMU Takeover", [(1800, 40, 0, b"Steady")]),
 }
 
@@ -514,15 +500,14 @@ def _ftms_drives_at_3(s) -> None:
 @pytest.mark.parametrize("command", sorted(TAKEOVERS))
 def test_an_accepted_treddy_command_puts_a_ble_lease_back_on_treddy_renewal(qemu, command):
     """BLE lease, then an accepted treddy speed: the treddy commanded last, so
-    /ws renews it again. Since WP-A the treddy speed hands the BLE lease to
-    a 60-Min Manual program (`ensure_manual`), whose deadman /ws renews."""
+    the heartbeat renews it again. The treddy speed hands the BLE lease to
+    a 60-Min Manual program, whose deadman the heartbeat renews."""
     # Owner decision bd precor-9_3x-6qs4 (2026-12-20): "tablet should be able
     # to take over." It supersedes ruling R12 (Treddy refused 0x81 while an
-    # FTMS peer held the manual lease) and restores the original's contract
-    # over BLE: a Treddy SetSpeed, Quick Start or Start releases the FTMS
-    # peer's manual lease (`take_manual_lease`'s hand-back hold) and starts
-    # the run through the normal entry path. Quick Start and Start are the
-    # same claim for the other two `take_manual_lease` callers.
+    # FTMS peer held the manual lease): a Treddy SetSpeed, Quick Start or Start
+    # releases the FTMS peer's manual lease (`take_manual_lease`'s hand-back
+    # hold) and starts the run through the normal entry path. Quick Start and
+    # Start are the same claim for the other two `take_manual_lease` callers.
     s = armed(qemu)
     _ftms_drives_at_3(s)
 
@@ -570,7 +555,7 @@ def test_an_accepted_treddy_command_puts_a_ble_lease_back_on_treddy_renewal(qemu
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_FAILED), (op, result)
     assert_driving_now(s, CONN, 40, "straight after the refused FTMS write")
 
-    # The original's 8 s window: the Treddy heartbeat (its /ws) renews the run.
+    # An 8 s window: the Treddy heartbeat renews the run.
     events, after = _lease_over_8s(s)
     assert not [e for e in events if "lease_expired" in e], events[:30]
     assert "owner_heartbeat" in events, f"the Treddy did not renew its run: {events[:30]}"
@@ -686,7 +671,7 @@ def test_a_treddy_speed_during_a_normal_exit_of_an_ftms_lease_is_refused(qemu, k
     FTMS-held belt is refused ATT_ERR_EXITING (`take_manual_lease`'s
     `ExitInProgress`) before it changes anything, takes no lease, and the exit
     runs on to zero and Proxy."""
-    # New (no HTTP original). Releasing mid-exit would turn the gap-safe exit
+    # Releasing mid-exit would turn the gap-safe exit
     # into an emergency stop, and an entry would strand the new run after the
     # exit drops the relay. `QT ble_takeover_mid_exit <kind>` pins the window:
     # the Treddy ProxyHandback starts the exit, then the real body of the
@@ -715,7 +700,7 @@ def test_a_treddy_speed_during_a_normal_exit_of_an_ftms_lease_is_refused(qemu, k
     assert r["speed"] == "0" and r["incline"] == "0", f"motion survived the refusal: {r}"
     # Nothing was taken or released: the exiting lease is still the one
     # holding the belt, and no run started.
-    assert r["http_owns"] == "1" and r["exec_owns"] == "0" and r["running"] == "0", r
+    assert r["manual_owns"] == "1" and r["exec_owns"] == "0" and r["running"] == "0", r
     # Nothing else changed either: the executor inhibit is as it was, and the
     # loaded workout is still the Treddy's (no 60-Min Manual / Quick Start /
     # staged program replaced it).
@@ -833,27 +818,9 @@ def test_ble_stop_of_a_manual_run_holds_at_zero_and_frees_the_lease(qemu):
 
 
 # ---------------------------------------------------------------------------
-# Belt claims of the deleted HTTP scenarios (Task 7). The HTTP routes went
-# with the network tier; these are the same claims on the Treddy ops that
-# replaced them.
-#
-#   test_mem_review.py::test_a_history_load_hands_the_belt_back,
-#   ::test_a_workout_load_hands_the_belt_back and
-#   test_gpx.py::test_loading_over_a_running_program_stops_it_like_any_load
-#     -> test_a_load_over_a_running_program_hands_the_belt_back
-#        (the app's history, workout and GPX loads are all a staged program
-#        committed LOAD_ONLY)
-#   test_gpx.py::test_an_upload_does_not_touch_a_belt_moving_by_hand
-#     -> test_a_load_does_not_touch_a_belt_moving_by_hand
-#   test_debug_surface.py::test_emulate_true_enters_emulate_at_zero
-#     -> test_set_emulate_on_enters_emulate_at_zero
-#   test_debug_surface.py::test_emulate_is_refused_while_a_program_owns_the_belt
-#     -> test_set_emulate_on_is_refused_while_a_program_owns_the_belt
-#   test_debug_surface.py::test_proxy_true_stops_a_running_program and
-#   ::test_proxy_false_and_emulate_false_follow_the_one_stop_path
-#     -> test_set_emulate_off_stops_a_running_program_and_hands_the_belt_back
-#   test_debug_surface.py::test_mode_toggles_reject_a_missing_or_malformed_body
-#     -> test_set_emulate_rejects_a_malformed_body_and_changes_nothing
+# Loads over a running program or a hand-driven belt, and the emulate toggle
+# (every history, workout and GPX load is a staged program committed
+# LOAD_ONLY).
 # ---------------------------------------------------------------------------
 
 #: A second program for the loads: different name, different speed.
@@ -882,8 +849,8 @@ def test_a_load_over_a_running_program_hands_the_belt_back(qemu):
     assert stage_program(s, CONN, *OTHER, action=PROG_COMMIT_LOAD_ONLY) == 0
     f = frame(s, CONN)
     owner = s.cmd_ok("QT program_owner")
-    # The load must have installed the replacement (deleted test_gpx.py read
-    # its name back): a load that only stopped the old program would pass
+    # The load must have installed the replacement (read its name back): a
+    # load that only stopped the old program would pass
     # every belt check below, and the next Start would run the wrong workout.
     loaded = read_prog(s, CONN, 31)
     # Let the device drive the motor for two guest seconds, heartbeating,

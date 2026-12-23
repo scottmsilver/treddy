@@ -3,8 +3,7 @@
 # are present in the built images, and that the test-only surface is absent
 # from production.
 #
-# The C++ side has no equivalent gate. It exists because this port's whole
-# safety argument rests on the harness being able to key on these strings: a
+# The safety argument rests on the harness being able to key on these strings: a
 # silently reworded log line would turn a behavioural assertion into a
 # vacuous one, and `qemu_smoke.sh` would fail with a confusing timeout rather
 # than "you renamed a string".

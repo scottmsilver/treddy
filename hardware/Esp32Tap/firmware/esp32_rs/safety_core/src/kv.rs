@@ -1,24 +1,17 @@
 //! KV wire protocol — parser, builder and the speed/incline hex codecs.
 //!
-//! Rust port of `components/portable_core/protocol/kv_protocol.{h,cpp}`.
+//! Two deliberate departures from idiomatic Rust:
 //!
-//! Two deliberate departures from idiomatic Rust, both in service of the
-//! equivalence mandate:
-//!
-//!  * `KvPair` is OWNED (`KvField([u8; 64], u8)`), not a `&'a str` view into
+//!  * `KvPair` is owned (`KvField([u8; 64], u8)`), not a `&'a str` view into
 //!    the input. A borrowed view would be more idiomatic and cheaper, but it
 //!    changes the `< KV_FIELD_SIZE` truncate-and-drop semantics that cases
-//!    1.1/1..9 depend on. Owned + `Copy` reproduces the C++ byte-for-byte.
-//!  * `kv_build` returns a fixed `KvFrame` instead of a `String`. The C++
-//!    returns `std::string` and therefore ALLOCATES on every one of the 14 KV
-//!    writes per emulate cycle; here the crate cannot name `String` at all.
+//!    1.1/1..9 depend on.
+//!  * `kv_build` returns a fixed `KvFrame` instead of a `String`, so the 14 KV
+//!    writes per emulate cycle do not allocate; the crate cannot name `String`.
 
 /// `KV_FIELD_SIZE` — key and value are each NUL-terminated in a 64-byte array,
 /// i.e. at most 63 content bytes.
 pub const KV_FIELD_SIZE: usize = 64;
-/// `MAX_KV_CONTENT_LEN` — carried over verbatim; unused by the parser in both
-/// implementations (`raw_len < KV_FIELD_SIZE` is the operative bound).
-pub const MAX_KV_CONTENT_LEN: usize = 127;
 
 /// One owned KV field. `Copy`, no lifetime, so it can never dangle.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,7 +29,7 @@ impl KvField {
     }
 
     /// Copy up to `KV_FIELD_SIZE - 1` bytes. Returns `None` if `src` does not
-    /// fit — the C++ drops the whole pair in that case rather than truncating.
+    /// fit; the whole pair is then dropped rather than truncated.
     pub fn from_bytes(src: &[u8]) -> Option<Self> {
         if src.len() >= KV_FIELD_SIZE {
             return None;
@@ -125,8 +118,7 @@ pub struct ParseResult {
 
 /// Parse `[key:value]` pairs out of a raw byte buffer.
 ///
-/// Byte-for-byte equivalent to the C++ `kv_parse`, including the parts that
-/// look like bugs and are load-bearing:
+/// Some behaviour here looks like bugs and is load-bearing:
 ///  * an incomplete frame (`[` with no `]`) BREAKS, leaving `consumed` at the
 ///    `[` so the bytes stay buffered (case 1.1/5);
 ///  * a frame whose key or value is too long is silently DROPPED but `i` still
@@ -244,24 +236,16 @@ impl core::fmt::Debug for KvFrame {
 
 /// `[key:value]\xff`, or `[key]\xff` when `value` is empty.
 ///
-/// Allocation-free replacement for the C++ `std::string kv_build(...)`, which
-/// heap-allocates on every one of the 14 KV writes per emulate cycle.
+/// Allocation-free: this runs on every one of the 14 KV writes per emulate
+/// cycle.
 ///
-/// Returns `None` when the frame would exceed [`KV_FRAME_CAPACITY`].
-///
-/// DIVERGENCE FROM C++, and a deliberate improvement — found by the D2
-/// differential fuzzer, which built a 31-byte key with a 102-byte value and
-/// caught this implementation SILENTLY TRUNCATING the trailing `0xFF`
-/// delimiter. A truncated frame is the worst possible output: it is still a
-/// plausible-looking frame, and the delimiter that separates it from the next
-/// one is exactly what goes missing. `std::string` grows instead, so the C++
-/// builds a 137-byte "frame" that `SerialWriter::write_bytes` then silently
-/// drops for exceeding `MAX_WRITE_BYTES` (50).
-///
-/// Both behaviours are unreachable from the firmware — every real call site
-/// passes a cycle key (<= 4 bytes) and a hex value (<= 4 bytes) — but silent
-/// truncation is not something to leave latent in a safety core. `None` makes
-/// the failure impossible to ignore.
+/// Returns `None` when the frame would exceed [`KV_FRAME_CAPACITY`]. It must
+/// never truncate: a truncated frame still looks plausible, and the trailing
+/// `0xFF` delimiter that separates it from the next one is exactly what goes
+/// missing. A fuzzer caught that with a 31-byte key and a 102-byte value.
+/// Unreachable from the firmware, where every call site passes a cycle key
+/// (<= 4 bytes) and a hex value (<= 4 bytes), but `None` makes the failure
+/// impossible to ignore.
 pub fn kv_build(key: &str, value: &str) -> Option<KvFrame> {
     let needed = 1 + key.len() + if value.is_empty() { 0 } else { 1 + value.len() } + 2;
     if needed > KV_FRAME_CAPACITY {
@@ -280,11 +264,6 @@ pub fn kv_build(key: &str, value: &str) -> Option<KvFrame> {
     f.push(b']');
     f.push(0xFF);
     Some(f)
-}
-
-/// Bare-key form: `[key]\xff`.
-pub fn kv_build_bare(key: &str) -> Option<KvFrame> {
-    kv_build(key, "")
 }
 
 // --- hex codecs -----------------------------------------------------------
@@ -401,10 +380,9 @@ pub fn encode_speed_hex(tenths: crate::units::SpeedTenths) -> HexStr {
     to_hex_upper(tenths.to_hundredths().get())
 }
 
-/// Decode the wire `hmph` value to tenths of mph. `None` on parse error
-/// (the C++ returns -1).
+/// Decode the wire `hmph` value to tenths of mph. `None` on parse error.
 ///
-/// Guards carried over verbatim: reject `len > 10` before parsing, and reject
+/// Guards: reject `len > 10` before parsing, and reject
 /// `val > 5000`. Rounds with `(val + 5) / 10`.
 pub fn decode_speed_hex(hex: &str) -> Option<crate::units::SpeedTenths> {
     if hex.is_empty() || hex.len() > 10 {

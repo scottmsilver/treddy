@@ -25,9 +25,8 @@ use safety_core::units::{Micros, NcHigh, NoHigh, TreadOk};
 
 /// The feedback window's single IO handle.
 ///
-/// The C++ passes five lambdas that all capture the same `ctx`, so the apply
-/// path MUTATES the same `safety_io` the nc/no paths READ. Rust rejects that
-/// aliasing outright, which is why the window takes one `&mut` handle.
+/// The apply path MUTATES the same `safety_io` the nc/no paths READ, which is
+/// why the window takes one `&mut` handle.
 struct WindowIo<'a> {
     io: &'a mut crate::context::SafetyIoImpl,
     clock: &'a crate::hal::Esp32Clock,
@@ -98,10 +97,7 @@ fn drain_console(g: &mut Guarded, now: Micros) -> Option<(FixedStr<16>, FixedStr
         let key = pair.key.as_str();
         let value = pair.value.as_str();
         // `prev` is OWNED (`PrevValue`), so it stays valid across the
-        // auto_proxy call by construction. The C++ needs a caller-supplied
-        // buffer plus a lifetime contract enforced by a test to get here.
-        // Debug feed only (`bus`): read-only, never feeds a mode decision.
-        crate::bus::note_pair(safety_core::observe::Source::Console, key, value, now);
+        // auto_proxy call by construction.
         let prev = key_cache.exchange(key, value);
         // Keeps the cycle engine's own mode consistent; NOT the takeover gate.
         let _ = mode.auto_proxy_on_console_change(key, prev.as_str(), value);
@@ -146,14 +142,13 @@ fn drain_console(g: &mut Guarded, now: Micros) -> Option<(FixedStr<16>, FixedStr
 }
 
 /// Drain the motor tap: byte counter plus KV parse. Each pair goes to
-/// `bus::note_pair`, which decodes `hmph`/`inc` into the lock-free observation
-/// cell and records the pair for the `kv` frames and status `motor` map.
+/// `bus::note_motor_pair`, which decodes `hmph`/`inc` into the lock-free
+/// observation cell.
 ///
 /// PASSIVE: the controller is not even destructured here, and `bus` is never
 /// handed it, so a motor reading cannot reach a mode decision (WP-C rule;
 /// `safety_core/tests/observe.rs` holds the line). No allocation: the pairs
-/// are the `Guarded` scratch array and `note_pair` is fixed-size all the way
-/// down.
+/// are the `Guarded` scratch array and the cell is fixed-size.
 fn drain_motor(g: &mut Guarded, now: Micros) {
     let Guarded {
         motor_tap,
@@ -171,12 +166,7 @@ fn drain_motor(g: &mut Guarded, now: Micros) {
     motor_parse.append(&scratch_raw[..n]);
     let r = kv_parse(motor_parse.as_slice(), scratch_pairs);
     for pair in &scratch_pairs[..r.n] {
-        crate::bus::note_pair(
-            safety_core::observe::Source::Motor,
-            pair.key.as_str(),
-            pair.value.as_str(),
-            now,
-        );
+        crate::bus::note_motor_pair(pair.key.as_str(), pair.value.as_str(), now);
     }
     motor_parse.consume(r.consumed);
     // Same wedge, same fix. The observation path now reads this tap, and a
@@ -192,8 +182,6 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         wdt::abort(c"serial_engine: task WDT subscribe failed");
     }
     logi!("serial_engine task started (WDT-supervised)");
-    // Create the observation ring's mutex here, not lazily inside the loop.
-    crate::bus::init();
 
     // VBUS_PRESENT_N edge detector. `set_vbus_present_n` logs an audit event
     // per call; calling it every 5 ms would push 200 events/s and wrap the

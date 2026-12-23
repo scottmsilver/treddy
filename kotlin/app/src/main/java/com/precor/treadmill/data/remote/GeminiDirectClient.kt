@@ -10,7 +10,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -45,8 +44,7 @@ data class GeminiCandidateResult(
 /**
  * Direct OkHttp client for Google Gemini REST API (`generateContent`).
  *
- * Used when the connected treadmill server (Esp32Tap) has offboarded AI coaching
- * to the Android companion app. The API key is sent strictly via the
+ * The API key is sent strictly via the
  * `x-goog-api-key` HTTP header (never in query parameters, never logged).
  */
 class GeminiDirectClient(

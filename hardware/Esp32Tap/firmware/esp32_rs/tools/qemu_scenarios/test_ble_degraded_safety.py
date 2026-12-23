@@ -22,8 +22,7 @@ BLE-enabled image:
 It `assert()`s inside the closed-source BT blob, which is a panic, which under
 this firmware's PLAN-normative `CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT` is an
 immediate reset — **and a reset drops the relay mid-run**. The device
-reboot-looped forever: every 1.8 seconds it booted, served HTTPS for a moment,
-and died. So "the radio failing is survivable" could not be written as a
+reboot-looped forever: every 1.8 seconds it booted, served for a moment,
 `match` on a return code; it had to become a guard in FRONT of the call
 (`ble::identity_address`, which refuses to hand the controller a part whose
 eFuse identity address is not a factory unicast MAC).
@@ -41,46 +40,15 @@ together. This file states the property explicitly and pins the
 things that would otherwise only be implied.
 """
 
-# BLE-only twin of the safety half of `test_ble_degraded.py`, plus
-# `test_http_entry.py::test_positive_speed_reports_rejected_recovery_truthfully`
-# through FTMS. No NIC, no HTTP: `blec.boot(qemu)`; `armed=False` where the
-# original booted a bare served device (`served`: no console, no tread).
-#
 # QEMU has no radio, so a "BLE" command here is the radio-free half of the
 # radio path (`QT ble_gatt_w`/`ble_gatt_r`, `QT ble_cp`), the same dispatch a
 # GATT write reaches. That is what lets these scenarios say "the belt still
 # moves" with the radio refused: the GATT stack never came up, but its
-# dispatch, and the belt behind it, did.
+# dispatch, and the belt behind it, did. `armed=False` boots a bare device (no
+# console, no tread).
 #
-# Mapping: /api/speed is a Treddy SetSpeed (CONN); GET /api/status is
-# STATE_NOTIFY plus QTSTATE (its `emu_speed` is STATE_NOTIFY
-# `emu_speed_tenths`; `mode` "entering"/"emulate" is STATE_NOTIFY
-# MODE_EMULATE, which covers the entry phases, and QTSTATE not PROXY).
-#
-# Ported: the radio refused with no reboot, the belt still moves, failed FTMS
-# advertising retried with backoff, and the parked BLE task not leaking (a
-# leak reboots the device, which drops the relay; its HTTP request load is
-# replaced by the BLE reads the app makes).
-#
-# Not ported (HTTP routes, the /ws push and the HRM picker; not a belt-safety
-# property):
-#   * test_the_https_tier_is_untouched: the HTTPS banner and /api/status shape.
-#   * test_the_ws_push_is_untouched: /ws `status`/`session`/`hr` frames.
-#
-# Ported to test_ble_hrm.py (ruling R17: HRM ships over BLE), through the BLE
-# HRM ops and HrmJson:
-#   * test_hrm_routes_answer_rather_than_404 (HrmJson, Forget/Scan accepted,
-#     an unseen address refused 0x83)
-#   * test_a_malformed_address_is_rejected_and_nothing_wedges (each malformed
-#     address refused 0x80; the JSON envelope errors are the empty address)
-#   * test_scan_result_frame_is_pushed_once_with_names_merged_across_packets
-#   * test_a_scan_that_finishes_with_nobody_listening_is_delivered_to_the_next_client
-#   * test_an_uncollected_result_is_superseded_by_the_next_scan_not_replayed_partial
-#   * test_the_chosen_strap_survives_a_reboot_and_forget_is_remembered_too
-#
-# From test_http_entry.py, not ported: test_http_speed_causes_a_real_relay_transfer
-# (the HTTP entry path and the app's status JSON shape). The BLE twin of its
-# claim is test_ble_program.py::test_starting_a_program_drives_a_real_relay_transfer_and_enters_at_zero.
+# STATE_NOTIFY MODE_EMULATE covers the entry phases.
+# The relay transfer itself is covered by test_ble_program.py::test_starting_a_program_drives_a_real_relay_transfer_and_enters_at_zero.
 
 from __future__ import annotations
 
@@ -150,12 +118,12 @@ def armed(qemu):
 def test_the_radio_is_refused_and_the_device_does_not_reboot(qemu):
     s = served(qemu)
     # The refusal is reported. Waiting on it also proves `ble::run` ran at all:
-    # the task is spawned last, after the HTTPS banner, on purpose.
+    # the task is spawned last, on purpose.
     s.wait_log(UNAVAILABLE.pattern, timeout=60)
 
     # Give it well past the point where a reboot loop would show itself. The
     # measured loop period was ~1.8 s, so 12 s is ~6 iterations of it.
-    # BLE: 12 s of GUEST time (the loop period is the guest's).
+    # 12 s of GUEST time (the loop period is the guest's).
     wait_guest_time_delta(s, 12_000_000, timeout=120)
     log = "\n".join(s.lines())
 
@@ -189,14 +157,13 @@ def test_the_belt_still_moves(qemu):
 
     # THE MODE IS ASSERTED AS "NOT PROXY", NOT AS "emulate". `emulate` is
     # `mode == Emulating`, and the entry choreography passes through
-    # EntryWaitGap/EntryWaitFeedback first — so whether the reply to the POST
-    # already says `emulate` depends on where in the emulate cycle the request
+    # EntryWaitGap/EntryWaitFeedback first — so whether the device already
+    # says `emulate` depends on where in the emulate cycle the command
     # landed. This test caught itself on that: it passed standalone and failed
     # inside the sweep, which is the shape of an intermittent, and the fix is
     # the mechanism rather than a sleep. What this file is entitled to assert
-    # is that the command REACHED THE BELT with the radio dead; the timing of
-    # the transfer is `test_http_entry.py`'s subject and is asserted there.
-    # BLE: STATE_NOTIFY MODE_EMULATE covers the entry phases; QTSTATE names
+    # is that the command REACHED THE BELT with the radio dead.
+    # STATE_NOTIFY MODE_EMULATE covers the entry phases; QTSTATE names
     # the phase, so it is asserted only as not PROXY.
     assert f["mode"] == MODE_EMULATE, f
     assert s.state()["mode"] != "PROXY"
@@ -225,8 +192,7 @@ def test_heap_is_reported_and_does_not_drift_while_the_ble_task_runs(qemu):
     with it, do not leak. The absolute figures are PRINTED so the README's
     numbers come off a running image rather than an estimate.
     """
-    # BLE: the request load is the app's BLE reads, not HTTP: GET /api/hrm is
-    # the HrmJson bulk read and GET /api/status the STATE_NOTIFY read.
+    # The request load is the app's BLE reads: HrmJson and STATE_NOTIFY.
     s = served(qemu)
     s.wait_log(UNAVAILABLE.pattern, timeout=60)
 
@@ -241,7 +207,7 @@ def test_heap_is_reported_and_does_not_drift_while_the_ble_task_runs(qemu):
     for _ in range(30):
         read_hrm_json(s, CONN, next(_req) & 0xFF)
         frame(s, CONN)
-    # several BLE task ticks (BLE: 6 s of guest time)
+    # several BLE task ticks (6 s of guest time)
     wait_guest_time_delta(s, 6_000_000, timeout=120)
     second = heap()
 
@@ -335,7 +301,7 @@ def test_failed_ftms_advertising_is_retried_with_backoff_and_recovers(qemu):
 
 
 # ---------------------------------------------------------------------------
-# From test_http_entry.py, through FTMS.
+# Entry recovery, through FTMS.
 # ---------------------------------------------------------------------------
 
 
@@ -346,10 +312,9 @@ def test_positive_speed_reports_rejected_recovery_truthfully(qemu):
     accepted motion value cannot be advertised as reachable while the relay
     remains in Proxy.
     """
-    # BLE: the command is an FTMS SetTargetSpeed 2.0 mph from its own peer.
-    # HTTP 409 is the FTMS mapping of `Reject::Refused`, RESULT_INVALID_PARAM
-    # (as test_ble_control_point's twin of this claim asserts). The original's
-    # hardware script is kept exactly: tread 1 and the console, no `k1 auto`.
+    # The command is an FTMS SetTargetSpeed 2.0 mph from its own peer. A
+    # controller refusal is RESULT_INVALID_PARAM. The hardware script is tread
+    # 1 and the console, no `k1 auto`.
     s = boot(qemu, armed=False)
     s.cmd_ok("QT tread 1")
     s.start_pacer(synth.console_cycle_bytes(0, 0), PACER_INTERVAL)
@@ -373,7 +338,7 @@ def test_positive_speed_reports_rejected_recovery_truthfully(qemu):
     assert not after["flags"] & FLAG_RELAY and hw["relay"] == 0, (after, hw)
     # In Proxy `speed` is the MOTOR's report (null: nothing decoded), not the
     # commanded number; the refused 2.0 left nothing commanded.
-    # BLE: the motor's report is STATE_NOTIFY `bus_speed_tenths` (-1: nothing
+    # The motor's report is STATE_NOTIFY `bus_speed_tenths` (-1: nothing
     # decoded); the commanded number is `emu_speed_tenths` and QTSTATE `speed`.
     assert after["bus_speed_tenths"] == -1 and after["emu_speed_tenths"] == 0, after
     assert hw["speed"] == 0, hw

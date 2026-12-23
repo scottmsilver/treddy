@@ -3,9 +3,6 @@ package com.precor.treadmill.ui.screens.debug
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -24,13 +21,12 @@ import com.precor.treadmill.ble.SafetySuiteStatus
 import com.precor.treadmill.ble.SafetySuiteUiState
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.ui.theme.LocalPrecorColors
-import com.precor.treadmill.ui.viewmodel.KVEntry
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.androidx.compose.koinViewModel
 
-private enum class DebugTab { STREAM, LOG, SAFETY, TORTURE }
+private enum class DebugTab { LOG, SAFETY, TORTURE }
 
 @Composable
 fun DebugScreen(
@@ -41,9 +37,8 @@ fun DebugScreen(
 ) {
     val colors = LocalPrecorColors.current
     val status by viewModel.status.collectAsState()
-    val kvLog by viewModel.kvLog.collectAsState()
 
-    var tab by remember { mutableStateOf(DebugTab.STREAM) }
+    var tab by remember { mutableStateOf(DebugTab.LOG) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val debuggable = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
     val tabs = DebugTab.entries.filter { it != DebugTab.TORTURE || debuggable }
@@ -101,7 +96,6 @@ fun DebugScreen(
 
         // Tab content
         when (tab) {
-            DebugTab.STREAM -> KVStream(kvLog = kvLog)
             DebugTab.LOG -> LogViewer(api = api)
             DebugTab.SAFETY -> SafetyCheckPanel(safetyRunner = safetyRunner, tortureBusy = tortureState.running)
             DebugTab.TORTURE -> TorturePanel(runner = tortureRunner, safetyBusy = safetyState.status == SafetySuiteStatus.RUNNING)
@@ -166,72 +160,6 @@ private fun MotorCache(motor: Map<String, String>) {
     }
 
     HorizontalDivider(color = colors.fill2, thickness = 2.dp)
-}
-
-@Composable
-private fun KVStream(kvLog: List<KVEntry>) {
-    val colors = LocalPrecorColors.current
-    val listState = rememberLazyListState()
-
-    // Auto-scroll to bottom when near bottom
-    LaunchedEffect(kvLog.size) {
-        val info = listState.layoutInfo
-        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-        val totalItems = info.totalItemsCount
-        if (totalItems == 0 || totalItems - lastVisible < 5) {
-            listState.animateScrollToItem(maxOf(0, kvLog.size - 1))
-        }
-    }
-
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        items(kvLog, key = { "${it.ts}-${it.src}-${it.key}-${it.value}" }) { entry ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 0.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Timestamp
-                Text(
-                    text = entry.ts,
-                    color = colors.text4,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    modifier = Modifier.width(68.dp),
-                )
-                // Direction arrow
-                Text(
-                    text = if (entry.src == "motor") "\u25C2" else "\u25B8",
-                    color = if (entry.src == "motor") colors.orange else colors.teal,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    modifier = Modifier.width(12.dp),
-                )
-                // Key
-                Text(
-                    text = entry.key,
-                    color = colors.text3,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    modifier = Modifier.width(42.dp),
-                )
-                // Value
-                Text(
-                    text = entry.value,
-                    color = if (entry.src == "motor") colors.orange else colors.teal,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -474,7 +402,7 @@ private fun SafetyCheckPanel(safetyRunner: BleSafetyDiagnosticRunner, tortureBus
             }
         }
 
-        // Server safety + FlightRing tail
+        // Board safety + FlightRing tail
         if (uiState.serverSafety.isNotEmpty() || uiState.flightRingTail.isNotEmpty()) {
             ServerDiagnosticsCard(uiState = uiState)
         }
@@ -611,7 +539,7 @@ private fun ServerDiagnosticsCard(uiState: SafetySuiteUiState) {
     ) {
         if (uiState.serverSafety.isNotEmpty()) {
             Text(
-                text = "SERVER SAFETY STATE",
+                text = "BOARD SAFETY STATE",
                 color = colors.text3,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -634,7 +562,7 @@ private fun ServerDiagnosticsCard(uiState: SafetySuiteUiState) {
         }
         if (uiState.flightRingTail.isNotEmpty()) {
             Text(
-                text = "SERVER FLIGHT RING TAIL",
+                text = "BOARD FLIGHT RING TAIL",
                 color = colors.text3,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,

@@ -1,12 +1,9 @@
-//! Port of `host/tests/test_key_cache.cpp` — 8 cases, 1:1 by name,
-//! PLUS one extra property test (the 149th case) replacing the single
-//! deliberately non-ported ASSERTION. See `key_cache_prev_value_survives_...`.
+//! `KeyCache` tests.
 
 use safety_core::key_cache::KeyCache;
 use safety_core::kv::KV_FIELD_SIZE;
 use safety_core::mode::{ModeStateMachine, TransitionResult};
 
-// cpp: "first sighting of a tracked key returns empty and stores it"
 #[test]
 fn first_sighting_of_a_tracked_key_returns_empty_and_stores_it() {
     let mut cache = KeyCache::new();
@@ -18,17 +15,6 @@ fn first_sighting_of_a_tracked_key_returns_empty_and_stores_it() {
     assert_eq!(prev, *"78");
 }
 
-// cpp: "exchange returns the previous value in the caller's buffer"
-//
-// The BEHAVIORAL half ports unchanged and keeps its name.
-//
-// NOT PORTED: the C++-only aliasing assertion `prev.data() == buf.data()`.
-// That assertion exists to prove the returned `string_view` aliases the
-// CALLER's buffer rather than internal storage or a destroyed local — the
-// regression guard for a real [high] dangling-view finding. `PrevValue` is
-// owned and `Copy`, so there is no view, no caller buffer, and the hazard is
-// structurally impossible. This is the ONE assertion in the 148 whose subject
-// is a C++-only hazard. The replacement property is the extra test below.
 #[test]
 fn exchange_returns_the_previous_value_in_the_caller_s_buffer() {
     let mut cache = KeyCache::new();
@@ -41,7 +27,6 @@ fn exchange_returns_the_previous_value_in_the_caller_s_buffer() {
     assert_eq!(prev, *"A0");
 }
 
-// cpp: "hmph and inc are tracked independently"
 #[test]
 fn hmph_and_inc_are_tracked_independently() {
     let mut cache = KeyCache::new();
@@ -54,7 +39,6 @@ fn hmph_and_inc_are_tracked_independently() {
     assert_eq!(cache.exchange("inc", "1E"), *"1E");
 }
 
-// cpp: "untracked keys return empty and do not disturb the cache"
 #[test]
 fn untracked_keys_return_empty_and_do_not_disturb_the_cache() {
     let mut cache = KeyCache::new();
@@ -67,7 +51,6 @@ fn untracked_keys_return_empty_and_do_not_disturb_the_cache() {
     assert_eq!(cache.exchange("hmph", "79"), *"78");
 }
 
-// cpp: "oversized values are truncated to KV_FIELD_SIZE - 1"
 #[test]
 fn oversized_values_are_truncated_to_kv_field_size_1() {
     let mut cache = KeyCache::new();
@@ -102,7 +85,6 @@ impl TakeoverHarness {
     }
 }
 
-// cpp: "console takeover: hmph change while emulating stops emulation"
 #[test]
 fn console_takeover_hmph_change_while_emulating_stops_emulation() {
     let mut h = TakeoverHarness::new();
@@ -125,7 +107,6 @@ fn console_takeover_hmph_change_while_emulating_stops_emulation() {
     assert!(!h.mode.is_emulating());
 }
 
-// cpp: "console takeover: inc change while emulating stops emulation"
 #[test]
 fn console_takeover_inc_change_while_emulating_stops_emulation() {
     let mut h = TakeoverHarness::new();
@@ -138,7 +119,6 @@ fn console_takeover_inc_change_while_emulating_stops_emulation() {
     assert!(!h.mode.is_emulating());
 }
 
-// cpp: "console takeover: first-ever value while emulating does not trigger"
 #[test]
 fn console_takeover_first_ever_value_while_emulating_does_not_trigger() {
     let mut h = TakeoverHarness::new();
@@ -156,11 +136,9 @@ fn console_takeover_first_ever_value_while_emulating_does_not_trigger() {
     assert!(h.mode.is_emulating());
 }
 
-// EXTRA (not in the C++ 148) — the replacement for the non-ported aliasing
-// assertion above. Takes a `PrevValue`, mutates the cache twice more, and
-// only THEN uses it in the safety-relevant `auto_proxy_on_console_change`
-// call. Under the C++ contract this is exactly the sequence a dangling view
-// would corrupt; here it is a compile-time-guaranteed non-event.
+// `PrevValue` must stay valid after the cache is mutated: take one, mutate the
+// cache twice more, and only then use it in the safety-relevant
+// `auto_proxy_on_console_change` call.
 #[test]
 fn key_cache_prev_value_survives_auto_proxy() {
     let mut cache = KeyCache::new();

@@ -89,13 +89,6 @@ pub const CHAR_OTA_CTRL_UUID_LE: [u8; 16] = treddy_uuid128_le(CHAR_OTA_CTRL_SHOR
 pub const CHAR_OTA_DATA_UUID_BE: [u8; 16] = treddy_uuid128_be(CHAR_OTA_DATA_SHORT);
 pub const CHAR_OTA_DATA_UUID_LE: [u8; 16] = treddy_uuid128_le(CHAR_OTA_DATA_SHORT);
 
-pub const SERVICE_UUID_STR: &str = "74726564-6479-4001-8000-00805f9b34fb";
-pub const CHAR_CMD_STOP_PAUSE_UUID_STR: &str = "74726564-6479-4002-8000-00805f9b34fb";
-pub const CHAR_CMD_CONTROL_UUID_STR: &str = "74726564-6479-4003-8000-00805f9b34fb";
-pub const CHAR_STATE_NOTIFY_UUID_STR: &str = "74726564-6479-4004-8000-00805f9b34fb";
-pub const CHAR_BULK_STREAM_UUID_STR: &str = "74726564-6479-4005-8000-00805f9b34fb";
-pub const CHAR_OTA_CTRL_UUID_STR: &str = "74726564-6479-4006-8000-00805f9b34fb";
-pub const CHAR_OTA_DATA_UUID_STR: &str = "74726564-6479-4007-8000-00805f9b34fb";
 
 /// Map a `char_id` (`1..=6`) to its NimBLE little-endian 128-bit UUID.
 pub const fn char_id_to_uuid_le(char_id: u8) -> Option<[u8; 16]> {

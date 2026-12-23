@@ -53,8 +53,7 @@ OP_PROG_COMMIT = 0x09
 OP_INTERVAL_OP = 0x0A
 OP_HRM_OP = 0x0B
 
-# OP_HRM_OP sub-ops (`ble_core::treddy::HRM_OP_*`): the BLE twins of
-# POST /api/hrm/scan, /api/hrm/forget and /api/hrm/select.
+# OP_HRM_OP sub-ops (`ble_core::treddy::HRM_OP_*`): scan, forget and select.
 HRM_OP_SCAN = 1
 HRM_OP_FORGET = 2
 HRM_OP_SELECT = 3
@@ -137,7 +136,7 @@ BLE_UNAVAILABLE = (
     r"ble: unavailable \(err -?\d+\) — the belt and the console are unaffected"
 )
 
-#: The guest fact that boot finished (`app_main` returned), on a NIC-less image.
+#: The guest fact that boot finished (`app_main` returned).
 BOOT_DONE = r"Returned from app_main\(\)"
 #: Printed once per boot, before any task that can reach the belt starts.
 BOOT_BANNER = r"esp32tap phase-1 safety core started"
@@ -149,10 +148,10 @@ def boot(qemu, console_tenths: int = 0, armed: bool = True):
     the console's own speed setpoint), and one complete console frame seen.
 
     `armed=False` returns as soon as boot finished, with none of the hardware
-    preconditions scripted and NO console pacer: for a scenario whose original
-    booted a bare device (`served`/`booted`), and for one that reboots the
-    guest (console bytes share UART0 with the bootloader under `qemu-test`,
-    and rebooting into that stream hangs the guest before the banner)."""
+    preconditions scripted and NO console pacer: for a scenario that wants a
+    bare device, and for one that reboots the guest (console bytes share UART0
+    with the bootloader under `qemu-test`, and rebooting into that stream hangs
+    the guest before the banner)."""
     s = qemu()
     # Boot is guest-CPU-bound. A test that starts commanding the belt while the
     # guest is still starving for cycles trips the 1.5 s console-staleness and
@@ -461,8 +460,8 @@ def wait_driving(
     beating: bool = True,
 ) -> tuple[dict, dict]:
     """Wait until the device is DRIVING the belt at `speed_tenths` (and
-    `incline_half`, if given): the BLE twin of an HTTP status `speed` check,
-    which reports the commanded value only once the controller is emulating.
+    `incline_half`, if given). The commanded value only counts once the
+    controller is emulating:
     STATE_NOTIFY's `emu_*` exists before entry completes and its MODE_EMULATE
     covers the entry phases, so QTSTATE must say EMULATING with the same
     values too. Heartbeats `conn` while it waits when `beating` (the app is
@@ -491,8 +490,8 @@ def wait_driving(
 def assert_driving_now(
     s, conn: int, speed_tenths: int, what: str, incline_half: int | None = None
 ) -> tuple[dict, dict]:
-    """ONE reading, no polling: the BLE twin of asserting on an HTTP
-    response's `speed` (and `incline`). Read straight after the command's
+    """ONE reading, no polling, of the driven speed (and incline). Read
+    straight after the command's
     answer; the device must already be driving at that value (zero for a
     stop), on STATE_NOTIFY and QTSTATE EMULATING alike."""
     f = frame(s, conn)
@@ -643,7 +642,7 @@ def _read_bulk(s, conn: int, req_id: int, kind: int, arg: int) -> dict:
 
 
 def read_log_json(s, conn: int, req_id: int, max_lines: int = 20) -> dict:
-    """BULK_STREAM LogJson (kind 1), the BLE twin of GET /api/log."""
+    """BULK_STREAM LogJson (kind 1)."""
     return _read_bulk(s, conn, req_id, 1, max_lines)
 
 
@@ -653,7 +652,7 @@ def read_last_run(s, conn: int, req_id: int) -> dict:
 
 
 def read_hrm_json(s, conn: int, req_id: int) -> dict:
-    """BULK_STREAM HrmJson (kind 3), the BLE twin of GET /api/hrm."""
+    """BULK_STREAM HrmJson (kind 3)."""
     return _read_bulk(s, conn, req_id, 3, 0)
 
 
@@ -678,7 +677,7 @@ def wait_last_run(
 def wait_beating(s, conn: int, check, what: str, timeout: float = 60.0):
     """Poll `check()` until it returns something truthy, heartbeating `conn`
     about every 0.4 s meanwhile (the app is there). For a wait on a log line
-    or an audit event that the original made with its /ws open: a plain
+    or an audit event during which the app stays connected: a plain
     `wait_log`/`wait_audit` would let the 4 s app deadman run out under it.
     Returns `check()`'s value."""
     deadline = time.monotonic() + timeout
@@ -705,8 +704,7 @@ def boots(s) -> int:
 
 
 def read_prog(s, conn: int, req_id: int) -> dict:
-    """BULK_STREAM ProgJson (kind 2): the loaded program, in the Pi's
-    `ProgramState.to_dict()` shape."""
+    """BULK_STREAM ProgJson (kind 2): the loaded program."""
     return _read_bulk(s, conn, req_id, 2, 0)
 
 

@@ -22,7 +22,6 @@ import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.precor.treadmill.data.remote.FlightRecorder
-import com.precor.treadmill.discovery.BleTreadmillDiscovery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -46,7 +45,7 @@ import java.util.concurrent.atomic.AtomicReference
  * Direct Android `BluetoothGatt` implementation of [GattPort].
  *
  * Implements all v2 reliability invariants:
- * - Stops any active BLE scan (`BleTreadmillDiscovery` + local scanner) BEFORE `connectGatt(autoConnect=false, TRANSPORT_LE)`
+ * - Stops any active BLE scan (the local scanner) BEFORE `connectGatt(autoConnect=false, TRANSPORT_LE)`
  * - Single-actor serialized GATT operations via [SerializedGattActor] with P0 Stop/Pause preemption
  * - MTU 247 + `CONNECTION_PRIORITY_HIGH` + CCCD subscriptions (`STATE_NOTIFY`, `BULK_STREAM`, `OTA_CTRL`, `0x2A05`)
  * - Android 13+ `onCharacteristicWrite()` pacing even for `WRITE_TYPE_NO_RESPONSE`
@@ -56,7 +55,6 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class AndroidBleGattPort(
     private val context: Context,
-    private val bleDiscovery: BleTreadmillDiscovery? = null,
     private val flightRecorder: FlightRecorder? = null,
     private val targetDeviceNamePrefix: String = "Treddy",
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -207,14 +205,6 @@ class AndroidBleGattPort(
         return adapter.isEnabled && hasConnectPermission()
     }
 
-    /**
-     * Quick bounded scan (default `1500 ms`) used by [SmartGattPort] to test whether `"Treddy"` is
-     * in direct BLE radio range before deciding between Direct BLE and Pi Bridge.
-     */
-    @SuppressLint("MissingPermission")
-    suspend fun scanForTreddyDevice(timeoutMs: Long = SCAN_TIMEOUT_MS): BluetoothDevice? =
-        scanForTreddy(timeoutMs)?.first
-
     /** Signal strength (dBm) of the board if it is heard within [timeoutMs], else null. */
     suspend fun scanForTreddyRssi(timeoutMs: Long): Int? = scanForTreddy(timeoutMs)?.second
 
@@ -244,7 +234,6 @@ class AndroidBleGattPort(
         val scanner = adapter.bluetoothLeScanner ?: return null
 
         // Stop any competing discovery scan first
-        bleDiscovery?.stop(clearResults = false)
 
         val found = CompletableDeferred<Pair<BluetoothDevice, Int>?>()
         val callback = object : ScanCallback() {
@@ -363,7 +352,6 @@ class AndroidBleGattPort(
     private suspend fun connectTo(device: BluetoothDevice): Boolean {
 
         // Ensure all active BLE scans are stopped before connectGatt (GATT 133 mitigation)
-        bleDiscovery?.stop(clearResults = false)
         delay(50L)
 
         val connectWaiter = CompletableDeferred<Int>()

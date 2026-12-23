@@ -1,11 +1,8 @@
 //! Shared firmware state.
 //!
-//! ONE structural improvement over the C++ `FirmwareContext`: `SafetyIoImpl`
-//! lives INSIDE the mutex. In C++ `safety_io` is a plain member reachable
-//! without `controller_mu`, so "you may only touch the relay while holding the
-//! controller lock" is a convention nothing enforces. Here it is a
-//! compile-time fact, and it costs nothing — every `io` access already
-//! happened under the lock.
+//! `SafetyIoImpl` lives INSIDE the mutex, so "you may only touch the relay
+//! while holding the controller lock" is a compile-time fact, and it costs
+//! nothing: every `io` access already happens under the lock.
 //!
 //! The writer gets its OWN mutex: `uart_wait_tx_done` can block ~50 ms at
 //! 9600 baud, and holding the controller lock across that would starve the
@@ -65,8 +62,7 @@ pub struct Guarded {
     /// `[KvPair; 32]` is 4160 bytes; as a stack local it inflated
     /// `serial_engine::run`'s frame to 4880 bytes (measured with objdump
     /// `entry a1, 0x1310`) against an 8192-byte task stack, versus 144 bytes
-    /// for the C++ task, which keeps `rawbuf_`/`pairs_` as members of
-    /// `SerialReader` with a comment saying why. Level-1 ISRs run on the
+    /// with the buffers as members. Level-1 ISRs run on the
     /// interrupted task's stack, so the headroom is not notional.
     ///
     /// ONE shared pair of buffers, not one per tap: the console and motor
@@ -81,7 +77,7 @@ pub struct Guarded {
     /// interleave between `acquire` and `command_motion` and the belt ends up
     /// owned by one and commanded by the other. `crate::control` is the only
     /// module that writes them.
-    pub http_owner: crate::control::Owner,
+    pub manual_owner: crate::control::Owner,
     pub executor_owner: crate::control::Owner,
     /// Sticky ownership-loss interlock for the background program executor.
     ///
@@ -97,28 +93,14 @@ pub struct Guarded {
     /// for the executor to read on its next tick. It is kept, and cleared
     /// only with `executor_inhibited` by an accepted Start/Resume, because it
     /// is also the program's PAUSE CAUSE: while it is set the console has the
-    /// belt, and no app, coach or BLE motion may resume the run.
+    /// belt, and no app or BLE motion may resume the run.
     pub executor_inhibited_at: Option<Micros>,
-    /// Stops, resets and belt hand-backs since boot: one half of the STOP
-    /// EPOCH a deferred command is checked against (`control::stop_epoch`).
-    /// Written only by `control::stop_belt`, `control::release` and
-    /// `control::note_user_pause`.
-    pub stop_events: u64,
     /// App deadmans that ran out since boot (`control::expire_app_deadman`).
     /// The controller records that hold as `hold_zero:owner_disconnect`, the
     /// same text an owner's own Stop records, so a session recorder reads
     /// THIS to know the app went away (end reason `disconnect`). Only
     /// `control` writes it.
     pub app_deadman_expiries: u32,
-    /// The epoch the NEXT program entry must still be in, checked inside the
-    /// entry's own guarded hold (`control::command_program_entry_via`). Its
-    /// only arming caller (the on-device coach's deferred Start/Resume) left
-    /// with the `net` tier, so it is never armed today. Only `control`
-    /// writes it.
-    pub program_entry_fence: Option<crate::control::StopEpoch>,
-    /// Set when that fence refused the entry. Its reader left with the `net`
-    /// tier.
-    pub program_entry_fence_tripped: bool,
 }
 
 pub const SCRATCH_RAW_BYTES: usize = 512;
@@ -139,14 +121,11 @@ impl Guarded {
             motor_parse: ParseBuf::new(),
             scratch_raw: [0u8; SCRATCH_RAW_BYTES],
             scratch_pairs: [KvPair::empty(); SCRATCH_PAIRS],
-            http_owner: crate::control::Owner::new(),
+            manual_owner: crate::control::Owner::new(),
             executor_owner: crate::control::Owner::new(),
             executor_inhibited: false,
             executor_inhibited_at: None,
-            stop_events: 0,
             app_deadman_expiries: 0,
-            program_entry_fence: None,
-            program_entry_fence_tripped: false,
         }
     }
 
@@ -205,7 +184,7 @@ impl Default for MotorWriter {
 
 impl KvSink for MotorWriter {
     /// `MAX_WRITE_BYTES = 50`: KV commands are short, and an oversized write
-    /// is REJECTED rather than truncated — same as the C++ `SerialWriter`.
+    /// is REJECTED rather than truncated.
     fn write_kv(&mut self, key: &str, value: &str) {
         let Some(frame) = kv_build(key, value) else {
             return;

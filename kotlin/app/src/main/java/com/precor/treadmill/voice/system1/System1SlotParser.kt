@@ -35,7 +35,6 @@ object System1SlotParser {
     const val MAX_INCLINE_PCT = 15.0
     const val DEFAULT_SPEED_STEP_MPH = 0.5
     const val DEFAULT_INCLINE_STEP_PCT = 1.0
-    const val DEFAULT_EXTEND_SECONDS = 60
     const val MAX_EXTEND_SECONDS = 3600
 
     private val LEADING_DECIMAL_REGEX = Regex("(?<!\\d)\\.(\\d)")
@@ -359,7 +358,6 @@ object System1SlotParser {
     }
 
     private fun parseFractionAfterPoint(tokens: List<String>, pointIdx: Int): Pair<Double, Int>? {
-        val fracTok = tokens.getOrNull(pointIdx + 1) ?: return null
         val fracDigits = StringBuilder()
         var scan = pointIdx + 1
         while (scan < tokens.size && fracDigits.length < 2) {

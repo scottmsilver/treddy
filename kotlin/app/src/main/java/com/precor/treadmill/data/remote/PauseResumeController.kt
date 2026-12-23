@@ -12,7 +12,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import retrofit2.HttpException
 import java.lang.reflect.UndeclaredThrowableException
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -262,8 +261,8 @@ class PauseResumeController(
                 } catch (t: Throwable) {
                     val unwrapped = unwrapProxyThrowable(t)
                     if (unwrapped is CancellationException) throw unwrapped
-                    if (unwrapped is HttpException && unwrapped.code() == 409) {
-                        val errText = extractJsonError(readErrorBody(unwrapped))
+                    if (unwrapped is BoardRefusalException && unwrapped.code == 409) {
+                        val errText = extractJsonError(unwrapped.body)
                         errorLog("Resume returned 409: $errText", unwrapped)
                         flightRecorder?.recordPauseCtrl("resume_rejected", mapOf("code" to 409, "err" to errText))
                         conflictTrigger = "resume_409:$errText"
@@ -357,8 +356,8 @@ class PauseResumeController(
             val unwrapped = unwrapProxyThrowable(t)
             if (unwrapped is CancellationException) throw unwrapped
 
-            if (unwrapped is HttpException && unwrapped.code() == 409) {
-                val errBody = readErrorBody(unwrapped)
+            if (unwrapped is BoardRefusalException && unwrapped.code == 409) {
+                val errBody = unwrapped.body
                 flightRecorder?.recordPauseCtrl("pause_409", mapOf("body" to errBody))
                 if (errBody.contains("safety-paused", ignoreCase = true)) {
                     val freshPgm = withTimeoutOrNull(SAFETY_CHECK_TIMEOUT_MS) {
@@ -526,9 +525,6 @@ class PauseResumeController(
             } else {
                 t
             }
-
-        internal fun readErrorBody(e: HttpException): String =
-            runCatching { e.response()?.errorBody()?.string().orEmpty() }.getOrDefault("")
 
         internal fun extractJsonError(raw: String): String {
             if (raw.isBlank()) return ""

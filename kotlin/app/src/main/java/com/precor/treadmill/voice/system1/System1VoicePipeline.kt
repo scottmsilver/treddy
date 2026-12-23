@@ -67,12 +67,6 @@ internal class System1UtteranceEngine(
          * buffering PCM into utterancePcm for System 2 escalation.
          */
         const val POST_WAKE_EARCON_BLANK_MS = 260L
-        /** Speech elapsed threshold (ms) after which non-direct post-wake speech prewarms System 2. */
-        const val PREWARM_SPEECH_DURATION_MS = 1_200L
-        /** Moving-belt blank-STT post-wake speech threshold (ms) to prewarm System 2 early. */
-        const val MOVING_BELT_BLANK_PREWARM_MS = 380L
-        /** Quiet-room blank-STT post-wake speech threshold (ms) to prewarm System 2 early. */
-        const val QUIET_BLANK_PREWARM_MS = 900L
         /** Universal dual-track prewarm onset (ms of active post-wake speech). */
         const val DUAL_TRACK_PREWARM_SPEECH_MS = 256L
         /** Minimum active post-wake speech elapsed (ms) before token-count mid-utterance promotion. */

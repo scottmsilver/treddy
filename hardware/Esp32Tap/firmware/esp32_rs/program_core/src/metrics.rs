@@ -1,19 +1,35 @@
-//! Session metrics: distance, calories and the lifecycle rules around them
-//! (Pi-parity plan v2, WP-B).
+//! Session metrics: distance, calories and the lifecycle rules around them.
 //!
-//! The arithmetic of `python/workout_session.py::WorkoutSession.tick`, ported
-//! to integers so it is reproducible and float-free, and kept HERE rather than
-//! in the firmware crate so it can be host-tested against the Pi's own numbers
-//! (`tests` below carry values computed by running `WorkoutSession`).
+//! Integer arithmetic, so it is reproducible and float-free, and kept HERE
+//! rather than in the firmware crate so it can be host-tested against pinned
+//! values (`tests` below).
 //! `no_std` and forbid-unsafe like the rest of this crate.
 //!
 //! Every accumulator is an integer in a fine unit and the division happens
-//! once, at write time. Time comes in as a MEASURED `dt_ms`, as it does on the
-//! Pi (`now - last_tick`), not as "one tick happened": the recorder task is a
-//! 1 s loop with a flash write inside it, and a loop iteration is not a
+//! once, at write time. Time comes in as a MEASURED `dt_ms`, not as "one tick
+//! happened": the recorder task is a 1 s loop, and a loop iteration is not a
 //! second.
 
-use crate::record::{EndReason, Run};
+/// Why a session ended. `in_progress` is the state a checkpointed run is left
+/// in until it is finalised, so it is a variant here rather than an absence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    InProgress,
+    UserStop,
+    ProgramComplete,
+    Disconnect,
+}
+
+impl EndReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            EndReason::InProgress => "in_progress",
+            EndReason::UserStop => "user_stop",
+            EndReason::ProgramComplete => "program_complete",
+            EndReason::Disconnect => "disconnect",
+        }
+    }
+}
 
 /// The four numbers a run carries, accumulated in integer units.
 #[derive(Default, Clone, Copy, Debug)]
@@ -42,11 +58,10 @@ impl Metrics {
         (self.elapsed_ms / 1000).min(u32::MAX as u64) as u32
     }
 
-    /// Accumulate `dt_ms` of wall time, porting `WorkoutSession.tick`.
+    /// Accumulate `dt_ms` of wall time.
     ///
-    /// A PAUSED session accumulates nothing (the Pi returns before touching
-    /// anything). Elapsed otherwise runs whether or not the belt moves, so a
-    /// run held at zero is still one running session.
+    /// A PAUSED session accumulates nothing. Elapsed otherwise runs whether
+    /// or not the belt moves, so a run held at zero is still one running session.
     ///
     /// ACSM metabolic equations, in milli-units so nothing is a float:
     ///   walking (< 4.5 mph): VO2 = 3.5 + 0.1*S + 1.8*S*G
@@ -120,20 +135,13 @@ impl Metrics {
     pub fn calories_tenths(&self) -> u32 {
         (self.cal_acc / 1_200_000_000_000_000).min(u32::MAX as u128) as u32
     }
-
-    pub fn write_into(&self, r: &mut Run) {
-        r.elapsed_s = self.elapsed_s();
-        r.distance_milli = self.distance_milli();
-        r.vert_feet_tenths = self.vert_feet_tenths();
-        r.calories_tenths = self.calories_tenths();
-    }
 }
 
 /// Is there a session right now?
 ///
 /// A belt that is moving, or a program that is running. `running` stays true
 /// across a user pause and across a hold at zero (a lost owner), so both are
-/// ONE session, as the Pi's `WorkoutSession` has it: the session ends when the
+/// ONE session: the session ends when the
 /// program is stopped or finishes, not when the belt happens to be at zero.
 pub const fn session_live(moving: bool, running: bool) -> bool {
     moving || running
@@ -152,8 +160,8 @@ pub fn is_owner_release(critical_text: &str) -> bool {
 
 /// Did the SAFETY side, rather than the user, cut the belt this tick?
 ///
-/// The Pi ends a session `disconnect` when its client goes away. This device's
-/// equivalent is the owner going away under a moving belt: a latched fault,
+/// A session ends `disconnect` when the owner goes away under a moving belt:
+/// a latched fault,
 /// stale console, emergency stop or lease loss. `safety_recorded` is whether
 /// the controller recorded a critical event this tick that is NOT an
 /// [`is_owner_release`]; with the belt dropping to zero, that is a cut.
@@ -199,14 +207,13 @@ mod tests {
         let g = got as f64 / scale;
         assert!(
             (g - want).abs() <= tol,
-            "{what}: firmware {g} vs workout_session.py {want} (tol {tol})"
+            "{what}: firmware {g} vs {want} (tol {tol})"
         );
     }
 
-    /// Values from running `python/workout_session.py::WorkoutSession` with a
-    /// stepped monotonic clock: (speed_tenths, incline_half, grams, secs,
-    /// elapsed, miles, vert_feet, kcal). Firmware floors where Python rounds,
-    /// so distance is within 0.001, vert 0.1 and kcal 0.1.
+    /// Pinned values from a stepped monotonic clock: (speed_tenths,
+    /// incline_half, grams, secs, elapsed, miles, vert_feet, kcal). The
+    /// firmware floors, so distance is within 0.001, vert 0.1 and kcal 0.1.
     const PI: &[(i32, i32, u64, u32, f64, f64, f64, f64)] = &[
         (30, 0, 70_000, 600, 600.0, 0.5, 0.0, 40.414),
         (30, 10, 70_000, 600, 600.0, 0.5, 132.0, 65.761),
@@ -218,7 +225,7 @@ mod tests {
     ];
 
     #[test]
-    fn matches_the_pi_workout_session_values() {
+    fn matches_the_reference_values() {
         for &(st, ih, g, secs, el, mi, vf, kc) in PI {
             let m = run(st, ih, g, secs);
             let tag = format!("({st},{ih},{g},{secs})");

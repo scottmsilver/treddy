@@ -6,7 +6,6 @@ import com.precor.treadmill.data.remote.SteadyStateWorkoutParser
 import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
-import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.data.remote.models.Interval
 import com.precor.treadmill.data.remote.models.Program
 import com.precor.treadmill.data.remote.models.ProgramMessage
@@ -907,7 +906,6 @@ class Sys2LatencyOptimizationTest {
         }
         val bottomBarSrc = File("src/main/java/com/precor/treadmill/ui/screens/running/BottomBar.kt").readText()
         val navRailSrc = File("src/main/java/com/precor/treadmill/ui/components/NavRail.kt").readText()
-        val voiceOverlaySrc = File("src/main/java/com/precor/treadmill/ui/components/VoiceOverlay.kt").readText()
         assertFalse("BottomBar must replace Icons.Default.Mic with VoiceWaveformGlyph", bottomBarSrc.contains("Icons.Default.Mic"))
         assertFalse("NavRail must replace Icons.Default.Mic with VoiceWaveformGlyph", navRailSrc.contains("Icons.Default.Mic"))
         assertTrue(bottomBarSrc.contains("VoiceWaveformGlyph("))
@@ -922,7 +920,6 @@ class Sys2LatencyOptimizationTest {
             assertFalse("NavRail VoiceTabItem must not switch tab label to $forbidden", navRailSrc.contains(forbidden))
         }
         assertTrue("NavRail VoiceTabItem must keep fixed \"Voice\" label", navRailSrc.contains("text = \"Voice\""))
-        assertFalse("VoiceOverlay must not use multi-color VoiceThinkingAmber palette", voiceOverlaySrc.contains("VoiceThinkingAmber"))
 
         // 9. Silent turn after deferred-mic text prompt MUST start deferred mic capture!
         var deferredMicStarts = 0
@@ -981,7 +978,7 @@ class Sys2LatencyOptimizationTest {
         val activitySrc = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
         assertTrue("MainActivity must never drop Live safety STOP/PAUSE", activitySrc.contains("val allowLiveSafetyStop = isSafetyStopOrPause && hasActiveLiveSession"))
         assertTrue("MainActivity must wait for !isGeminiAudioPlaying before echo tail", activitySrc.contains("while (voiceViewModel.isGeminiAudioPlaying)"))
-        assertTrue("MainActivity wakeWordRearmJob must guard !localTtsSpeaking", activitySrc.contains("!localTtsSpeaking &&\n                                    voiceViewModel.voiceState.value == VoiceState.IDLE"))
+        assertTrue("MainActivity wakeWordRearmJob must re-check IDLE after the echo tail", activitySrc.substringAfter("delay(WakeWordActivationPolicy.POST_TTS_COOLDOWN_MS)").substringBefore("startWakeWordListening(detector)").contains("voiceViewModel.voiceState.value == VoiceState.IDLE &&"))
         val voiceVmSrc = File("src/main/java/com/precor/treadmill/ui/viewmodel/VoiceViewModel.kt").readText()
         assertTrue(
             "Bare wake and mid-utterance handoffs must not falsely enter PROCESSING",
@@ -1030,18 +1027,6 @@ class Sys2LatencyOptimizationTest {
             }
         } as TreadmillApi
 
-        val legacyServerTools = kotlinx.serialization.json.buildJsonArray {
-            add(
-                kotlinx.serialization.json.buildJsonObject {
-                    put("name", JsonPrimitive("set_speed"))
-                    put("description", JsonPrimitive("Set speed"))
-                    put("parameters", kotlinx.serialization.json.buildJsonObject {
-                        put("type", JsonPrimitive("OBJECT"))
-                        put("properties", kotlinx.serialization.json.buildJsonObject {})
-                    })
-                },
-            )
-        }
         val connectedLatch = CountDownLatch(1)
         val client = GeminiLiveClient(
             apiKey = "AIzaSyTestKey1234567890",
@@ -1062,8 +1047,6 @@ class Sys2LatencyOptimizationTest {
                 executor = TreadmillToolExecutor(api = fakeApi),
             ),
             stateContext = "Speed: 0.0 mph\nIncline: 0.0%",
-            serverTools = legacyServerTools,
-            serverPrompt = "Legacy prompt without extra tools",
             authMode = GeminiLiveAuthMode.DIRECT_API_KEY,
             webSocketFactory = { _, _, listener ->
                 capturedListener = listener
@@ -1081,11 +1064,11 @@ class Sys2LatencyOptimizationTest {
         capturedListener.onMessage(fakeWs, """{"setupComplete":{}}""")
         assertTrue(connectedLatch.await(3, TimeUnit.SECONDS))
 
-        // Setup must merge close_mic, get_workout, AND get_status even when legacy serverTools omitted them
+        // Setup must declare close_mic, get_workout, AND get_status
         val setupFrame = synchronized(sentFrames) { sentFrames.first() }
-        assertTrue("Setup must merge close_mic", setupFrame.contains("\"close_mic\""))
-        assertTrue("Setup must merge get_workout", setupFrame.contains("\"get_workout\""))
-        assertTrue("Setup must merge get_status", setupFrame.contains("\"get_status\""))
+        assertTrue("Setup must declare close_mic", setupFrame.contains("\"close_mic\""))
+        assertTrue("Setup must declare get_workout", setupFrame.contains("\"get_workout\""))
+        assertTrue("Setup must declare get_status", setupFrame.contains("\"get_status\""))
 
         // 1. Model emits toolCall + Turn 1 turnComplete (simulating the 14:52:46.150 timeline!)
         capturedListener.onMessage(fakeWs, """{"toolCall":{"functionCalls":[{"id":"c1","name":"start_workout","args":{}}]}}""")

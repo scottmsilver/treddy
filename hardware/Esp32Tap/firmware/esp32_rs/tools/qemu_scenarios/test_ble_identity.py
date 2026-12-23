@@ -13,8 +13,8 @@ docstring names.
     run it zeroed and never released the lease.
   * M6: an FTMS Start resumed whatever non-zero speed any earlier BLE session
     had last set.
-  * M4: BLE had no liveness of its own. The /ws renewal kept a BLE-commanded
-    belt alive after the BLE peer left, and with no /ws an FTMS-only run was
+  * M4: BLE had no liveness of its own. The app's renewal kept a BLE-commanded
+    belt alive after the BLE peer left, and with no app an FTMS-only run was
     stopped by the 4 s deadman after every Control Point write.
 
 `QT ble_link up <handle>` / `QT ble_link down` call the same functions as the
@@ -23,26 +23,16 @@ BLE task's 1 Hz housekeeping tick. Nothing here proves anything about the
 radio; bead precor-9_3x-l0h still owns that.
 """
 
-# BLE-only since the Wi-Fi removal: no NIC, no HTTP, `blec.boot(qemu)` (via
-# test_ble_control_point's `armed`).
-#
 # The app is a Treddy GATT peer on CONN; the Control Point peer is a
 # different device on its own connection, FTMS, and `QT ble_link up/down`
 # links that connection. `QT ble_link down` drops only linked handles, so the
 # Treddy (never linked here) is not touched by it.
 #
-# Mapping: POST /api/speed is Treddy SetSpeed (with nothing running it starts
-# the 60-Min Manual program), /api/program/start is a staged program
-# committed with Start. GET /api/status is STATE_NOTIFY plus QTSTATE. The
-# app's open /ws (`with wsc.WsClient(s)`) is the Treddy HEARTBEAT about once a
-# guest second (`settle(beating=True)`, `wait_for(beating=True)`); a test
-# whose original opens no explicit /ws ("Zwift alone, no app") sends none.
-#
-# A status `speed` check (the device driving at that speed) is
+# The app's presence is the Treddy HEARTBEAT about once a guest second
+# (`settle(beating=True)`, `wait_for(beating=True)`). A driving speed check is
 # `wait_driving`: STATE_NOTIFY's commanded speed AND QTSTATE EMULATING.
 #
-# Ruling R15: the three app-lease tests are PORTED, not deleted. With the /ws
-# gone they still guard BLE invariants (`control::ftms_link_lost` promises
+# The app-lease tests guard BLE invariants (`control::ftms_link_lost` promises
 # two of them): a linked FTMS peer that stops ticking loses its lease however
 # the Treddy heartbeats, and an FTMS drop leaves a Treddy-commanded belt, or
 # a Treddy run it overrode, alone. The Treddy and the FTMS peer are separate
@@ -214,19 +204,18 @@ def test_start_while_the_console_drives_does_not_take_the_belt(qemu):
 def test_start_never_jumps_to_an_earlier_ble_speed(qemu):
     """The device drives the belt at zero; a Start must not bring back 5 mph.
 
-    HTTP 3 mph, BLE 5 mph, HTTP 0 (the device keeps the belt, at zero), then
-    an FTMS Start. Before the fix the Start resumed the BLE's 5 mph.
+    Treddy 3 mph, BLE 5 mph, Treddy 0 (the device keeps the belt, at zero),
+    then an FTMS Start. Before the fix the Start resumed the BLE's 5 mph.
 
     The 3 mph is the app's manual run (WP-A), so the BLE 5 mph goes through
     that program like the app's own change: SUCCESS, the executor keeps the
-    lease. HTTP 0 is the Stop that ends the run.
+    lease. The app's speed 0 is the Stop that ends the run.
     """
-    # BLE: HTTP 3 mph / HTTP 0 are Treddy SetSpeed 30 / 0; the open /ws is the
-    # Treddy heartbeating.
+    # The app's speeds are Treddy SetSpeed 30 / 0, with the Treddy
+    # heartbeating.
     s = armed(qemu)
-    # BLE: "goes through that program" is the app's FTMS override (owner
-    # decision #3); with it off the write is refused FAILED. Turning it on is
-    # the original's precondition (Task 4 ruling).
+    # "Goes through that program" is the app's FTMS override (owner
+    # decision #3); with it off the write is refused FAILED.
     assert set_user_metrics(s, CONN, ftms_override_allowed=True) == 0
     beat(s, CONN)
     assert set_speed(s, CONN, 30) == 0
@@ -275,10 +264,10 @@ def test_a_stop_on_a_manual_run_hands_the_belt_back(qemu):
     """App-started manual run with the app connected, then an FTMS Stop.
 
     Before the fix the belt was zeroed but the lease never released, and the
-    /ws renewal held it in emulate forever: a program Start answered 409.
+    the app's renewal held it in emulate forever: a program Start was refused.
     """
-    # BLE: the app is the Treddy, its /ws its heartbeat; the program Start's
-    # 409 would be a refused staged commit (it must answer 0).
+    # The app is the Treddy heartbeating; a refused program Start would be a
+    # refused staged commit (it must answer 0).
     s = armed(qemu)
     beat(s, CONN)
     assert set_speed(s, CONN, 30) == 0
@@ -313,7 +302,7 @@ def test_a_stop_on_a_manual_run_hands_the_belt_back(qemu):
 def test_an_ftms_only_run_keeps_its_belt_while_the_link_is_up(qemu):
     """Zwift alone, no app: writes only on change. The connected link is the
     liveness, so the belt must not be stopped 4 s after the write."""
-    # BLE: no app means no Treddy heartbeat at all.
+    # No app means no Treddy heartbeat at all.
     s = armed(qemu)
     s.cmd_ok(f"QT ble_link up {FTMS}")
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH[3.0])
@@ -337,9 +326,9 @@ def test_an_ftms_only_run_keeps_its_belt_while_the_link_is_up(qemu):
 
 
 def test_a_ble_drop_stops_a_ble_commanded_belt_even_with_the_treddy_open(qemu):
-    """PLAN: BLE manual, BLE drop -> zero + hold. An idle tablet on /ws must
+    """PLAN: BLE manual, BLE drop -> zero + hold. An idle connected tablet must
     not keep a belt alive that a phone on Bluetooth commanded and then left."""
-    # BLE: the idle tablet is the Treddy (CONN) heartbeating; the phone is
+    # The idle tablet is the Treddy (CONN) heartbeating; the phone is
     # the FTMS peer on its own handle.
     s = armed(qemu)
     beat(s, CONN)
@@ -371,11 +360,11 @@ def test_a_ble_drop_stops_a_ble_commanded_belt_even_with_the_treddy_open(qemu):
 
 
 def test_the_treddy_does_not_renew_a_ble_commanded_lease(qemu):
-    """The link is up but the BLE task has stopped ticking (stalled). The /ws
+    """The link is up but the BLE task has stopped ticking (stalled). The app's
     renewal belongs to the app's commands only, so the deadman still fires."""
-    # Ruling R15. BLE: the app's /ws is the Treddy (CONN) heartbeating; the
-    # BLE peer is FTMS on its own linked handle, and no `QT ble_tick` runs
-    # (the stalled task). test_ble_stop_and_lease covers an UNLINKED peer.
+    # The app is the Treddy (CONN) heartbeating; the BLE peer is FTMS on its
+    # own linked handle, and no `QT ble_tick` runs (the stalled task).
+    # test_ble_stop_and_lease covers an UNLINKED peer.
     s = armed(qemu)
     beat(s, CONN)
     s.cmd_ok(f"QT ble_link up {FTMS}")
@@ -398,7 +387,7 @@ def test_the_treddy_does_not_renew_a_ble_commanded_lease(qemu):
 def test_a_ble_drop_leaves_a_treddy_commanded_belt_alone(qemu):
     """The other half: the app commanded last, so a phone leaving Bluetooth
     range is not this belt's business."""
-    # Ruling R15. BLE: the app is the Treddy (CONN), heartbeating; its 3 mph
+    # Ruling R15. The app is the Treddy (CONN), heartbeating; its 3 mph
     # is the 60-Min Manual run. The phone is FTMS on its own linked handle.
     s = armed(qemu)
     beat(s, CONN)
@@ -424,10 +413,9 @@ def test_a_ble_drop_leaves_a_treddy_run_it_overrode_alone(qemu):
     """An FTMS write on the app's manual run goes through the program, so the
     belt is still the APP's: the write does not hand it to BLE, and the phone
     leaving Bluetooth range afterwards neither stops it nor pauses the run."""
-    # Ruling R15. BLE: the app is the Treddy (CONN), heartbeating; the phone
-    # is FTMS on its own linked handle. "Goes through the program" is the
-    # app's FTMS override (owner decision #3), the original's precondition
-    # (Task 4 ruling).
+    # The app is the Treddy (CONN), heartbeating; the phone is FTMS on its own
+    # linked handle. "Goes through the program" is the app's FTMS override
+    # (owner decision #3).
     s = armed(qemu)
     assert set_user_metrics(s, CONN, ftms_override_allowed=True) == 0
     beat(s, CONN)
@@ -458,11 +446,11 @@ def test_a_ble_drop_leaves_a_treddy_run_it_overrode_alone(qemu):
 def test_a_refused_ble_write_does_not_leave_a_lease_the_treddy_keeps_alive(qemu):
     """Codex review: a BLE write mints a fresh lease, the entry is refused
     (tread not OK), and the lease stays at zero in Proxy. It was tagged with
-    the PREVIOUS lease's transport (the app), so an open /ws renewed it
-    forever and every program Start answered 409. A BLE-minted lease answers
+    the PREVIOUS lease's transport (the app), so the app's heartbeat renewed it
+    forever and every program Start was refused. A BLE-minted lease answers
     to BLE, and BLE does not renew a lease that is not driving the belt."""
-    # BLE: the open /ws is the Treddy heartbeating throughout; the program
-    # Start's 409 would be a refused staged commit (it must answer 0).
+    # The Treddy heartbeats throughout; a refused program Start would be a
+    # refused staged commit (it must answer 0).
     s = armed(qemu)
     beat(s, CONN)
     s.cmd_ok(f"QT ble_link up {FTMS}")

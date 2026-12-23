@@ -449,8 +449,7 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
         StopPauseOp::Pause => {
             let ProgramGuarded { mut p, mut g, program_now, now } = lock_program_guarded_at();
             if !p.running() {
-                // No program: Pause stops the belt exactly as Stop does (Pi
-                // parity: `_apply_pause_toggle` always zeroes speed). A peer's
+                // No program: Pause stops the belt exactly as Stop does. A peer's
                 // FTMS-commanded belt has no program to pause.
                 let plan = p.stop();
                 if stop_program_and_belt(&mut g, plan, now) {
@@ -462,7 +461,6 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
                 let plan = p.prepare_pause();
                 match apply_plan(&mut g, plan, false, now) {
                     Ok(_) => {
-                        control::note_user_pause(&mut g);
                         p.commit_pause(program_now);
                         ATT_OK
                     }
@@ -479,7 +477,6 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
                                 let _ = p.tick(pause_at);
                             }
                             let _ = p.pause_due_to_safety(pause_at);
-                            control::note_user_pause(&mut g);
                             let mode_code = crate::log::safe_mode_code(g.controller.mode());
                             let iv = p.current_interval().min(u8::MAX as usize) as u8;
                             drop(g);
@@ -519,7 +516,6 @@ fn handle_stop_pause(conn_handle: u16, payload: &[u8]) -> u8 {
                     g.executor_inhibited = false;
                     g.executor_inhibited_at = None;
                     p.commit_resume(prepared);
-                    p.set_lease_kind(LeaseKind::AppDeadman);
                     ATT_OK
                 }
                 Err(reject) => {
@@ -743,7 +739,6 @@ pub(crate) fn start_loaded_treddy(
             g.executor_inhibited = false;
             g.executor_inhibited_at = None;
             p.commit_start(prepared);
-            p.set_lease_kind(LeaseKind::AppDeadman);
             ATT_OK
         }
         Err(reject) => {
@@ -844,8 +839,8 @@ fn commit_in(
             // old speed until the executor's next tick sees the ended edge,
             // and a tick that never saw the program run sees no edge at all;
             // the Treddy heartbeat then renews that lease indefinitely. A
-            // stop that leaves motion commanded refuses the load, as the retired HTTP
-            // load did; `commit_staged_in` refuses that case before anything
+            // stop that leaves motion commanded refuses the load;
+            // `commit_staged_in` refuses that case before anything
             // changes, so this check is the backstop. With nothing running
             // the belt is not touched, so an FTMS peer's manual run keeps
             // going.
@@ -991,7 +986,6 @@ pub(crate) fn set_motion_in(
                 g.executor_inhibited = false;
                 g.executor_inhibited_at = None;
                 p.commit_resume(prepared);
-                p.set_lease_kind(LeaseKind::AppDeadman);
             }
             if !p.split_for_manual(program_now, target_s, target_i) {
                 let _ = p.set_override(target_s, target_i);
@@ -1035,7 +1029,6 @@ pub(crate) fn set_motion_in(
                 g.executor_inhibited = false;
                 g.executor_inhibited_at = None;
                 p.commit_start(prepared);
-                p.set_lease_kind(LeaseKind::AppDeadman);
                 ATT_OK
             }
             Err(r) => {
@@ -1475,7 +1468,7 @@ fn render_prog_json() -> Vec<u8> {
     let mut s = String::with_capacity(512);
     let p = lock(&crate::CTX.program);
     let now = crate::CTX.clock.now();
-    let _ = program_core::json::write_state_at_with_lead(&mut s, &p, now, "");
+    let _ = program_core::json::write_state(&mut s, &p, now);
     s.into_bytes()
 }
 

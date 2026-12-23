@@ -1,5 +1,5 @@
-# Esp32Tap Rust toolchain — extends the SAME pinned ESP-IDF image the C++
-# core and tools/qemu_smoke.sh already use, so that:
+# Esp32Tap Rust toolchain — extends the pinned ESP-IDF image
+# tools/qemu_smoke.sh also uses, so that:
 #   * esp-idf-sys builds against the container's IDF (v5.5.5-260-gdd8d7946bb4)
 #     instead of vendoring a second, different IDF checkout;
 #   * the esp-QEMU fork that runs the QEMU gates is present in the very
@@ -75,8 +75,7 @@ RUN cd /opt/esp/idf \
     && git describe --tags
 
 #    Reuse that pinned IDF rather than letting esp-idf-sys clone its own.
-#    This is what keeps the Rust image, the C++ image, and the QEMU gate
-#    on ONE known IDF revision.
+#    This keeps the image and the QEMU gate on ONE known IDF revision.
 ENV ESP_IDF_TOOLS_INSTALL_DIR=fromenv \
     IDF_PATH=/opt/esp/idf \
     LIBCLANG_PATH=/opt/rust/rustup/toolchains/esp/xtensa-esp32-elf-clang/esp-19.1.2_20250225/esp-clang/lib

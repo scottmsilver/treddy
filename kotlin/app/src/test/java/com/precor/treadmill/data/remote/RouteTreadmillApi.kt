@@ -6,13 +6,9 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
-import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okio.Buffer
-import retrofit2.HttpException
-import retrofit2.Response
 
 /** One call to the treadmill, shaped like the request a route answers. */
 class TreadmillRequest(val method: String, val path: String, bodyText: String) {
@@ -29,7 +25,7 @@ abstract class TreadmillRoutes {
  * A [TreadmillApi] whose treadmill is a table of routes, for tests of the code above the API
  * ([TreadmillToolExecutor], [DirectGeminiCoach], the voice bridge). Each call becomes a
  * [TreadmillRequest] named after the endpoint it stands for; a non-2xx answer throws the same
- * [HttpException] the board's ATT errors map to.
+ * [BoardRefusalException] the board's ATT errors map to.
  */
 class RouteTreadmillApi : TreadmillApi {
     @Volatile
@@ -42,7 +38,7 @@ class RouteTreadmillApi : TreadmillApi {
         val code = response.status.split(' ')[1].toInt()
         val text = response.getBody()?.readUtf8().orEmpty()
         if (code !in 200..299) {
-            throw HttpException(Response.error<Any>(code, text.toResponseBody("application/json".toMediaType())))
+            throw BoardRefusalException(code, text)
         }
         return AppJson.decodeFromString(text)
     }
@@ -78,7 +74,6 @@ class RouteTreadmillApi : TreadmillApi {
     override suspend fun deleteWorkout(id: String): GenericOkResponse = call("DELETE", "/api/workouts/$id")
     override suspend fun loadWorkout(id: String): LoadHistoryResponse = call("POST", "/api/workouts/$id/load")
     override suspend fun uploadGpx(file: MultipartBody.Part): GpxUploadResponse = call("POST", "/api/gpx/upload", part(file))
-    override suspend fun getHrmStatus(): HrmStatusResponse = call("GET", "/api/hrm")
     override suspend fun selectHrmDevice(request: HrmSelectRequest): GenericOkResponse = call("POST", "/api/hrm/select", json(request))
     override suspend fun forgetHrmDevice(): GenericOkResponse = call("POST", "/api/hrm/forget")
     override suspend fun scanHrmDevices(): GenericOkResponse = call("POST", "/api/hrm/scan")

@@ -1,5 +1,6 @@
 package com.precor.treadmill.ble
 
+import com.precor.treadmill.data.remote.BoardRefusalException
 import com.precor.treadmill.data.local.LocalTreadmillStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +19,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import retrofit2.HttpException
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -115,7 +115,7 @@ class BleResetTest {
     @Test
     fun reset_withAFaultThatWontClear_stillStopsButFails() = withBoard(Board(faultLatched = true, faultClears = false)) { board, engine, api ->
         val err = runCatching { api.reset() }.exceptionOrNull()
-        assertEquals(409, (err as HttpException).code())
+        assertEquals(409, (err as BoardRefusalException).code)
         assertEquals(listOf(stop, resetFault), board.stopPauseOps)
     }
 

@@ -10,5 +10,3 @@ val PrecorShapes = Shapes(
     large = RoundedCornerShape(16.dp),
     extraLarge = RoundedCornerShape(20.dp),
 )
-
-val PillShape = RoundedCornerShape(percent = 50)

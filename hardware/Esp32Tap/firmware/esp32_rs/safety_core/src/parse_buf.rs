@@ -11,7 +11,7 @@
 //! A single `[` that is never closed (line noise on the console tap, a
 //! truncated burst, a corrupted byte that happens to be `0x5B`) pins
 //! `consumed` at that offset forever. The buffer then fills to capacity, and
-//! the C++/original Rust `append` silently drops everything that no longer
+//! a plain `append` silently drops everything that no longer
 //! fits. From that moment the KV parse path is DEAD: it yields zero pairs for
 //! the rest of the power cycle.
 //!
@@ -24,11 +24,7 @@
 //! no externally visible symptom until someone presses the button and nothing
 //! happens.
 //!
-//! The C++ `main/serial_engine_task.cpp` — retired with the C++ application,
-//! preserved at the tag `legacy-2026-12-22` — had the same wedge;
-//! it is reported, not silently forked. This buffer is task-layer plumbing —
-//! it is NOT part of the 148-case ported corpus and changes no model
-//! semantics, so it does not affect the differential.
+//! This buffer is task-layer plumbing and changes no controller semantics.
 //!
 //! # The fix
 //!

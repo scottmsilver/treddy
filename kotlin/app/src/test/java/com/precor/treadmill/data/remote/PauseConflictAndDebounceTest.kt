@@ -22,14 +22,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import retrofit2.HttpException
-import retrofit2.Response
 import java.io.File
 import java.io.IOException
 import java.lang.reflect.Proxy
@@ -80,10 +76,9 @@ class PauseConflictAndDebounceTest {
         treadmillConnected = true,
     )
 
-    private fun http409(errorText: String): HttpException {
+    private fun http409(errorText: String): BoardRefusalException {
         val body = """{"ok":false,"error":"$errorText"}"""
-            .toResponseBody("application/json".toMediaType())
-        return HttpException(Response.error<Any>(409, body))
+        return BoardRefusalException(409, body)
     }
 
     /**

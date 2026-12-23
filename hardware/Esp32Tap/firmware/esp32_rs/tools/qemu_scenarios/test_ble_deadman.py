@@ -1,14 +1,14 @@
-"""The app deadman of an app-started manual run (Pi-parity plan v2, WP-A).
+"""The app deadman of an app-started manual run.
 
-Since WP-A a positive `POST /api/speed` with nothing running starts a
-"60-Min Manual" PROGRAM (the Pi's `ensure_manual`), and so does Quick Start.
+A positive SetSpeed with nothing running starts a "60-Min Manual" PROGRAM,
+and so does Quick Start.
 Those runs used to be the app's 4 s manual lease; becoming programs must not
 make them outlive the app (owner decision: keep the deadman). They run under
 `LeaseKind::AppDeadman`: the controller's `Manual(now + 4 s)` lease, plus the
-app deadman in `control` that only the APP renews (its commands and `/ws`),
-never the executor's own commands, never a BLE peer.
+app deadman in `control` that only the APP renews (its commands and
+heartbeats), never the executor's own commands, never a BLE peer.
 
-THE BOUND. The lease is 4 s from the last renewal, and `/ws` renews once a
+THE BOUND. The lease is 4 s from the last renewal, and the heartbeat renews once a
 second, so the run stops within 4 s of the app going away; when an executor
 command pushed the controller's own deadline later, the executor's 1 s tick
 enforces the app deadman, so the worst case is 4 s + one tick. The scenarios
@@ -18,23 +18,12 @@ the polling granularity of this harness. Guest time is read from QTSTATE.
 repro: env -C tools/qemu_scenarios python3 -m pytest test_ble_deadman.py -q -s
 """
 
-# BLE twin of `test_deadman.py`. The app is a Treddy GATT peer on CONN; "a BLE
-# peer" is an FTMS peer on its own connection, FTMS. No NIC, no HTTP:
-# `blec.boot(qemu)`.
+# The app is a Treddy GATT peer on CONN; "a BLE peer" is an FTMS peer on its
+# own connection, FTMS.
 #
-# Mapping: POST /api/speed is SetSpeed (with nothing running it starts the
-# 60-Min Manual program under the AppDeadman, bound to the Treddy conn),
-# /api/program/quick-start is QuickStart, /api/program/start is a staged
-# program committed with Start (PROG_FLAG_MANUAL for `"manual": true`),
-# /api/program/stop is the Stop op, the Resume half of /api/program/pause is
-# the Resume op. GET /api/status is STATE_NOTIFY plus QTSTATE, GET /api/program
-# is the ProgJson bulk read, and GET /api/runs' newest record is the
-# LastRunJson bulk read (latched when the session ends).
-#
-# The app's open /ws is the Treddy peer's HEARTBEAT, about once a guest
-# second; where the original has no /ws client the port sends none once the
-# setup is done. The app leaving (its /ws closing) is two things over BLE, and
-# the tests whose claim is "the run stops when the app leaves" run both:
+# The app's presence is the Treddy peer's HEARTBEAT, about once a guest second.
+# The app leaving is two things, and the tests whose claim is "the run stops
+# when the app leaves" run both:
 #   * `beats_stop`: the Treddy stops heartbeating. Only the 4 s app deadman
 #     can end the run; this is the deadman claim itself.
 #   * `link_drop`: the Treddy link drops (`QT ble_gatt_disc`). The run ends at
@@ -279,12 +268,11 @@ def test_an_ftms_write_neither_takes_nor_renews_a_treddy_run(qemu):
     TREDDY: BLE writes do not renew its deadman, so with the treddy gone it holds
     within the bound however often the peer writes. Once held, a BLE write
     does not resume it either (only an explicit Resume or the treddy does), and
-    the HTTP/BLE slot never takes the belt."""
+    the manual slot never takes the belt."""
     s = armed(qemu)
     s.cmd_ok(f"QT ble_link up {FTMS}")
-    # BLE: "goes through the program" is the app's FTMS override (owner
-    # decision #3); with it off the write is refused FAILED. Turning it on
-    # here is the original's precondition (Task 4 ruling).
+    # "Goes through the program" is the app's FTMS override (owner decision
+    # #3); with it off the write is refused FAILED.
     assert set_user_metrics(s, CONN, ftms_override_allowed=True) == 0
     beat(s, CONN)
     idx0, _ = start_manual_run(s, beating=True)
@@ -327,8 +315,7 @@ def test_quick_start_has_the_deadman_and_resume_restores_it(qemu):
     assert quick_start(s, CONN, 30, 0, 30) == 0
     body = prog(s)
     assert body["running"] is True, body
-    # Ruling R13: the BLE Quick Start program is named "Quick Start" (HTTP
-    # named it "30-Min Manual"); the deadman and Resume claims are unchanged.
+    # The Quick Start program is named "Quick Start" (ruling R13).
     assert body["program"]["name"] == "Quick Start", body
     s.wait_tx_contains(WIRE_3, timeout=60)
     hold, dt = wait_hold(s, idx0, guest_us(s))
@@ -349,8 +336,8 @@ def test_quick_start_has_the_deadman_and_resume_restores_it(qemu):
 
 def test_a_manual_program_posted_to_start_keeps_the_deadman(qemu):
     """codex H1: a MANUAL program answers to the treddy however it is entered.
-    Re-posting a manual run (a saved Quick Start, say) through
-    `/api/program/start` must not turn it into one that outlives the treddy."""
+    Re-loading a manual run (a saved Quick Start, say) through
+    a Start must not turn it into one that outlives the treddy."""
     s = armed(qemu)
     idx0 = next_audit(s)
     assert stage_program(s, CONN, b"Saved Manual", [(1800, 30, 0, b"Seg 1")], manual=True) == 0
@@ -365,10 +352,10 @@ def test_a_manual_program_posted_to_start_keeps_the_deadman(qemu):
 
 @pytest.mark.parametrize("how", LEAVE)
 def test_a_structured_workout_also_stops_on_the_deadman_when_treddy_drops(qemu, how):
-    """Owner rule: ALL workouts (structured AND manual) require a live `/ws`
-    tablet connection so the user can always stop from both treadmill and tablet.
-    - While `/ws` stays connected, a structured workout runs past 10 s cleanly.
-    - Once `/ws` drops, the belt holds at 0 mph and the workout safety-pauses
+    """Owner rule: ALL workouts (structured AND manual) require a live tablet
+    connection so the user can always stop from both treadmill and tablet.
+    - While the app stays connected, a structured workout runs past 10 s cleanly.
+    - Once it drops, the belt holds at 0 mph and the workout safety-pauses
       within `DEADMAN_BOUND_US` (<= 6 s)."""
     s = armed(qemu)
     beat(s, CONN)
@@ -397,10 +384,10 @@ def test_a_structured_workout_also_stops_on_the_deadman_when_treddy_drops(qemu, 
 
 
 # ---------------------------------------------------------------------------
-# What the run record says (WP-A x WP-B, integration). The session recorder
-# (WP-B) ends a session `disconnect` when the SAFETY side cut the belt and
-# `user_stop` when the user did. A deadman is the app going away -- the Pi's
-# own `disconnect` (its WebSocket dropped) -- whichever of the two hold texts
+# What the run record says. The session recorder
+# ends a session `disconnect` when the SAFETY side cut the belt and
+# `user_stop` when the user did. A deadman is the app going away, a
+# `disconnect`, whichever of the two hold texts
 # (`HOLDS`) it lands as, and a Stop pressed afterwards does not make it the
 # user's. A speed of 0 is a Stop (WP-A) and is the user's.
 # ---------------------------------------------------------------------------
@@ -422,7 +409,7 @@ def final_run(s, timeout: float = 120.0, beating: bool = False) -> dict:
 
 def run_past_the_record_floor(s) -> None:
     """A manual run the treddy keeps alive until its record exists (5 s)."""
-    # BLE: the record is latched when the session ends; the floor is the
+    # The record is latched when the session ends; the floor is the
     # session's own elapsed time on STATE_NOTIFY.
     start_manual_run(s, beating=True)
     heartbeat_until(s, CONN, lambda st: st["session_elapsed_s"] >= 5, timeout=120)
@@ -463,7 +450,7 @@ def test_a_deadman_after_an_executor_boundary_is_still_a_disconnect(qemu):
     `control::expire_app_deadman` drops the lease through `disconnect`:
     `hold_zero:owner_disconnect`, the same text a user Stop records. The run
     still ended because the treddy went away."""
-    # BLE: "leaves" is the heartbeats stopping. A link drop would end the run
+    # "Leaves" is the heartbeats stopping. A link drop would end the run
     # through `treddy_link_lost`, not through the app deadman this pins.
     s = armed(qemu)
     beat(s, CONN)
@@ -484,7 +471,7 @@ def test_a_deadman_after_an_executor_boundary_is_still_a_disconnect(qemu):
     hold, _ = wait_hold(s, idx0, t0)
     assert hold == "hold_zero:owner_disconnect", f"did not exercise the app-deadman path: {hold}"
     assert_held_and_paused(s)
-    # GET /api/runs non-empty: the session is past the record floor.
+    # A run record exists: the session is past the record floor.
     assert frame(s, CONN)["session_elapsed_s"] >= 5, "no run record would be created"
     assert stop_op(s, CONN, OP_STOP) == 0
     rec = final_run(s)

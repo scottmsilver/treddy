@@ -71,7 +71,7 @@ impl K1Mode {
     }
 }
 
-/// Atomics, like the C++: the scripting commands run on the qemu_test task
+/// Atomics: the scripting commands run on the qemu_test task
 /// while the serial engine reads the poles.
 pub struct QemuTestSafetyIo {
     real: Esp32SafetyIo,
@@ -176,9 +176,7 @@ impl QemuTestSafetyIo {
     /// `apply()` pushed through `SafetyIo` — one layer BELOW the controller,
     /// so a scenario asserting `io_relay=1` is not taking the controller's
     /// word for it, which is the property S3/S7 rely on. They are NOT a
-    /// GPIO read-back and NOT a measurement at the pads: the real HAL's
-    /// pad-reading `observed_relay()` (`hal/gpio.rs`) is shadowed by this
-    /// method in the test image and is never consulted by the harness.
+    /// GPIO read-back and NOT a measurement at the pads.
     /// Under QEMU there is no relay, no coil and no contact — the K1 model
     /// below is a MODEL — so "at the pads" evidence for the relay does not
     /// exist in this gate at all. It is a bench measurement (PLAN TC1/TC2,

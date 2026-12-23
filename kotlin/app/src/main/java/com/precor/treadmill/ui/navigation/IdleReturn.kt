@@ -86,7 +86,7 @@ fun IdleReturnEffect(eligible: Boolean, clock: ActivityClock, onIdle: () -> Unit
 fun rememberActivityClock(): ActivityClock = remember { ActivityClock() }
 
 /**
- * Where the app opens: always "Who's walking?" (no server URL to set up). The server always
+ * Where the app opens: always "Who's walking?" The store always
  * remembers the last profile, so skipping the picker on that meant nobody else was ever asked,
  * and the lobby's auto-jump to Run fired on the first state the app received.
  */

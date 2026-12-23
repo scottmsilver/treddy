@@ -12,7 +12,6 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -44,10 +43,7 @@ def test_rejects_unknown_kind_before_docker() -> None:
         check=False,
     )
     assert completed.returncode == 2
-    assert (
-        "ONLY must be prod, qemu, hw, hwproxy, devkit, both, or all"
-        in completed.stderr
-    )
+    assert "ONLY must be prod, qemu, hw, hwproxy, both, or all" in completed.stderr
 
 
 def test_real_repo_ignores_each_exact_publication_alias_and_store() -> None:
@@ -62,10 +58,9 @@ def test_real_repo_ignores_each_exact_publication_alias_and_store() -> None:
     paths = (
         "hardware/Esp32Tap/firmware/esp32_rs/build",
         "hardware/Esp32Tap/firmware/esp32_rs/build_qemu_test",
-        "hardware/Esp32Tap/firmware/esp32_rs/build_devkit_bringup",
         "hardware/Esp32Tap/firmware/esp32_rs/build_hw",
         "hardware/Esp32Tap/firmware/esp32_rs/build_hw_proxy",
-        "hardware/Esp32Tap/firmware/esp32_rs/.artifacts/devkit/generation",
+        "hardware/Esp32Tap/firmware/esp32_rs/.artifacts/hw/generation",
     )
 
     for relative in paths:
@@ -75,7 +70,7 @@ def test_real_repo_ignores_each_exact_publication_alias_and_store() -> None:
         )
         assert completed.returncode == 0, f"publication path is not ignored: {relative}"
 
-    unrelated = "hardware/Esp32Tap/firmware/esp32_rs/build_devkit_bringup_notes"
+    unrelated = "hardware/Esp32Tap/firmware/esp32_rs/build_hw_notes"
     assert (
         subprocess.run(
             ["git", "-C", str(repo_root), "check-ignore", "-q", unrelated],
@@ -118,49 +113,36 @@ def test_release_kinds_and_exact_members_are_fixed() -> None:
     assert "ONLY=both" in text
 
 
-def test_devkit_build_uses_isolated_crate_config_and_final_linked_elf() -> None:
+def test_every_kind_links_checks_and_converts_the_same_final_elf() -> None:
     text = source()
-    assert '("devkit-bringup", "devkit")' in text
-    assert 'cp -a "$RS_DIR/devkit_bringup" "$DEVKIT_BUILD_ROOT/devkit_bringup"' in text
-    assert 'CRATE="$DEVKIT_BUILD_ROOT/devkit_bringup"' in text
-    assert 'SDK="$RS_DIR/sdkconfig.defaults.devkit"' in text
-    assert "ESP32TAP_RECIPE_ID" in text
-    assert "ESP32TAP_GIT_COMMIT" in text
-    assert "APP_NAME=devkit_bringup" in text
-    assert '"$T/$APP_NAME"' in text
+    assert "APP_NAME=esp32tap\n" in text
+    assert text.count("APP_NAME=") == 1
+    assert text.count("CRATE=") == 1
     assert "libespidf.bin" not in text
-    assert "/project/.esp32tap-snapshot-v1" in text
-    assert "CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y" in text
-    assert "CONFIG_SPIRAM_MODE_OCT=y" in text
-    assert "CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y" in text
-    assert "CONFIG_ESP_CONSOLE_UART_DEFAULT=y" in text
-    assert "esp_wifi_init" in text
-    assert "nimble_port_init" in text
     assert "image > factory" in text
-    assert "DEVKIT_BUILD_ROOT=/tmp/esp32tap-devkit-source" in text
-    assert 'cp -f "$RS_DIR/esp32tap/Cargo.lock" "$CRATE/Cargo.lock"' in text
-    assert 'chmod u+w "$CRATE/Cargo.lock"' in text
     assert (
         'cargo +esp metadata --manifest-path "$CRATE/Cargo.toml" '
-        '--format-version=1 >"$metadata"' in text
+        "--format-version=1 --locked" in text
     )
-    assert "derived DevKit Cargo lock contains an unpinned external package" in text
-    assert 'cargo +esp build --manifest-path "$CRATE/Cargo.toml" --release' in text
     assert '--message-format=json-render-diagnostics "${args[@]}"' in text
+    build = text.index('cargo +esp build --manifest-path "$CRATE/Cargo.toml" --release')
+    pace = text.index('python3 "$RS_DIR/tools/check_flash_pace.py" "$T/$APP_NAME"')
+    convert = text.index("python -m esptool --chip esp32s3 elf2image")
+    assert build < pace < convert < text.index('-o /output/esp32tap.bin "$T/$APP_NAME"')
 
 
-def test_devkit_generated_contract_precedes_app_conversion_with_exact_inputs() -> None:
-    text = source()
-    contract = 'python3 "$RS_DIR/tools/test_devkit_source_contract.py" generated'
-    assert (
-        text.index('cargo +esp build --manifest-path "$CRATE/Cargo.toml"')
-        < (text.index(contract))
-        < text.index("python -m esptool --chip esp32s3 elf2image")
-    )
-    assert '--sdkconfig "$sdk"' in text
-    assert '--elf "$T/$APP_NAME"' in text
-    assert '--recipe-id "$ESP32TAP_RECIPE_ID"' in text
-    assert '--git-commit "$ESP32TAP_GIT_COMMIT"' in text
+def test_every_kind_runs_the_image_and_sdkconfig_checks() -> None:
+    lines = source().splitlines()
+    # Unindented in the container script: no artifact kind can skip them.
+    for check in (
+        'python3 "$RS_DIR/tools/check_flash_pace.py" "$T/$APP_NAME"',
+        "if grep -qE ' (esp_wifi_init|esp_wifi_start|esp_netif_init)$' "
+        '<<<"$image_symbols"; then',
+        'grep -q "CONFIG_ESP_TASK_WDT_PANIC=y" "$sdk"',
+        'grep -q "CONFIG_FREERTOS_HZ=1000" "$sdk"',
+        'python3 "$RS_DIR/tools/check_sdkconfig.py" "$sdk" \\',
+    ):
+        assert lines.count(check) == 1, check
 
 
 def test_physical_worktree_keys_lock_targets_and_cache() -> None:
@@ -260,7 +242,6 @@ def publish_generation_atomic(*args, **kwargs):
     gate_failure = tmp_path / "gate-failure"
     for gate in (
         "check_unsafe_budget.py",
-        "check_case_parity.py",
         "check_pins.py",
         "check_wdt_chain.py",
     ):
@@ -277,22 +258,6 @@ def publish_generation_atomic(*args, **kwargs):
                 "    raise SystemExit(19)\n"
             ),
         )
-    _write(
-        tools / "test_devkit_source_contract.py",
-        (
-            "import json, sys\n"
-            "from pathlib import Path\n"
-            f"log = Path({str(event_log)!r})\n"
-            "if sys.argv[1:] != ['prebuild']:\n"
-            "    raise SystemExit('fake contract accepts only prebuild')\n"
-            "with log.open('a', encoding='utf-8') as stream:\n"
-            "    stream.write(json.dumps({'event':'gate','name':"
-            "'test_devkit_source_contract.py','path':__file__}) + '\\n')\n"
-            "source = Path(__file__).parent.parent / 'devkit_bringup/src/main.rs'\n"
-            "if 'gpio_set_level' in source.read_text(encoding='utf-8').lower():\n"
-            "    raise SystemExit('forbidden DevKit source contract token: gpio_set_level')\n"
-        ),
-    )
     toolchain_common = {
         "image_id": "sha256:" + "a" * 64,
         "recipe_sha256": "b" * 64,
@@ -317,8 +282,7 @@ def publish_generation_atomic(*args, **kwargs):
             "    stream.write(json.dumps({'event':'check','kind':kind,"
             "'path':__file__}) + '\\n')\n"
             f"value = {toolchain_common!r}\n"
-            "value['features'] = {'production': [], 'devkit-bringup': [], "
-            "'hardware': ['ble'], "
+            "value['features'] = {'production': [], 'hardware': ['ble'], "
             "'hardware-proxy': ['ble','proxy-only']}.get("
             "kind, ['ble','qemu-test'])\n"
             "print(json.dumps(value, sort_keys=True, separators=(',',':')))\n"
@@ -332,20 +296,10 @@ def publish_generation_atomic(*args, **kwargs):
         "hardware/Esp32Tap/firmware/esp32_rs/.artifacts/\n"
         "hardware/Esp32Tap/firmware/esp32_rs/build\n"
         "hardware/Esp32Tap/firmware/esp32_rs/build_qemu_test\n"
-        "hardware/Esp32Tap/firmware/esp32_rs/build_devkit_bringup\n"
         "hardware/Esp32Tap/firmware/esp32_rs/build_hw\n"
         "hardware/Esp32Tap/firmware/esp32_rs/build_hw_proxy\n",
     )
     _write(rs / "esp32tap" / "components_esp32s3.lock", "lock\n")
-    _write(rs / "bringup_core" / "src" / "lib.rs", "pub const SAFE: bool = true;\n")
-    _write(rs / "devkit_bringup" / "Cargo.toml", "[package]\nname='devkit_bringup'\n")
-    _write(rs / "devkit_bringup" / "src" / "main.rs", "fn main() {}\n")
-    _write(
-        rs / "sdkconfig.defaults.devkit",
-        'CONFIG_IDF_TARGET="esp32s3"\n'
-        "CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y\n"
-        "CONFIG_SPIRAM_MODE_OCT=y\n",
-    )
     source_file = rs / "esp32tap" / "src" / "lib.rs"
     _write(source_file, "A\n")
 
@@ -470,7 +424,7 @@ shutil.rmtree = seam_rmtree
     _write(
         fake_bin / "docker",
         """#!/usr/bin/env python3
-import json, os, signal, struct, sys, time
+import json, os, signal, sys, time
 from pathlib import Path
 argv = sys.argv[1:]
 with Path(os.environ["FAKE_DOCKER_LOG"]).open("a", encoding="utf-8") as stream:
@@ -495,70 +449,12 @@ if os.environ.get("FAKE_DOCKER_MUTATE"):
     path.write_text(("B" if current[0] != "B" else "A") + current[1:], encoding="utf-8")
 if os.environ.get("FAKE_DOCKER_FAIL"):
     raise SystemExit(17)
-command = argv[-1] if argv else ""
-if (
-    os.environ.get("FAKE_DEVKIT_GENERATED_CONTRACT_FAIL")
-    and "test_devkit_source_contract.py" in command
-    and " generated " in command
-):
-    print("generated DevKit contract rejected linked ELF", file=sys.stderr)
-    raise SystemExit(23)
 mounts = [argv[index + 1] for index, value in enumerate(argv) if value == "-v"]
 output = Path(next(value.split(":", 1)[0] for value in mounts if value.endswith(":/output")))
-settings = {}
-for index, value in enumerate(argv):
-    if value == "-e" and index + 1 < len(argv) and "=" in argv[index + 1]:
-        key, setting = argv[index + 1].split("=", 1)
-        settings[key] = setting
-kind = settings.get("ARTIFACT_KIND")
-image = b"esp32tap.bin\\n"
-sdkconfig = b"sdkconfig\\n"
-partition = b"partition-table.bin\\n"
-if kind == "devkit-bringup":
-    image = (
-        b"\\xe9\\x00\\x02\\x00"
-        + settings["ESP32TAP_RECIPE_ID"].encode()
-        + settings["ESP32TAP_GIT_COMMIT"].encode()
-        + "ESP32TAP DEVKIT BRINGUP — NO CONTROL OUTPUTS".encode()
-    )
-    sdkconfig = (
-        b'CONFIG_IDF_TARGET="esp32s3"\\n'
-        b'CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y\\n'
-        b'CONFIG_ESPTOOLPY_FLASHMODE_DIO=y\\n'
-        b'# CONFIG_ESPTOOLPY_FLASHMODE_QIO is not set\\n'
-        b'CONFIG_ESPTOOLPY_FLASHMODE="dio"\\n'
-        b'CONFIG_SPIRAM=y\\nCONFIG_SPIRAM_MODE_OCT=y\\n'
-        b'CONFIG_ESP_CONSOLE_UART_DEFAULT=y\\n'
-        b'CONFIG_ESP_CONSOLE_UART=y\\n'
-        b'CONFIG_ESP_CONSOLE_SECONDARY_NONE=y\\n'
-        b'# CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG is not set\\n'
-        b'# CONFIG_BT_ENABLED is not set\\n'
-    )
-    entry = struct.pack("<HBBII16sI", 0x50AA, 0, 0, 0x10000, 0x200000, b"factory", 0)
-    partition = entry + b"\\xff" * (32 - len(entry)) + b"\\xff" * 32
-    corruption = os.environ.get("FAKE_DEVKIT_CORRUPTION", "")
-    if corruption == "embedded-recipe":
-        image = image.replace(settings["ESP32TAP_RECIPE_ID"].encode(), b"0" * 64, 1)
-    elif corruption == "flash-size":
-        sdkconfig = sdkconfig.replace(b"FLASHSIZE_8MB", b"FLASHSIZE_4MB")
-    elif corruption == "octal-psram":
-        sdkconfig = sdkconfig.replace(b"CONFIG_SPIRAM_MODE_OCT=y\\n", b"")
-    elif corruption == "usb-jtag":
-        sdkconfig += b"CONFIG_USJ_ENABLE_USB_SERIAL_JTAG=y\\n"
-    elif corruption == "uart-default":
-        sdkconfig = sdkconfig.replace(b"CONFIG_ESP_CONSOLE_UART_DEFAULT=y\\n", b"")
-    elif corruption == "qemu-identity":
-        image += b"esp32tap QEMU-TEST build"
-    elif corruption == "partition-overflow":
-        entry = struct.pack("<HBBII16sI", 0x50AA, 0, 0, 0x10000, 1, b"factory", 0)
-        partition = entry + b"\\xff" * (32 - len(entry)) + b"\\xff" * 32
-    elif corruption == "production-copy":
-        image = b"esp32tap production image"
-        sdkconfig = b"sdkconfig production\\n"
-output.joinpath("esp32tap.bin").write_bytes(image)
+output.joinpath("esp32tap.bin").write_bytes(b"esp32tap.bin\\n")
 output.joinpath("bootloader.bin").write_bytes(b"\\xe9\\x00\\x02\\x00bootloader.bin\\n")
-output.joinpath("partition-table.bin").write_bytes(partition)
-output.joinpath("sdkconfig").write_bytes(sdkconfig)
+output.joinpath("partition-table.bin").write_bytes(b"partition-table.bin\\n")
+output.joinpath("sdkconfig").write_bytes(b"sdkconfig\\n")
 output.joinpath("flash_args").write_text(
     "--flash_mode dio --flash_freq 80m --flash_size 8MB\\n"
     "0x0 bootloader.bin\\n0x8000 partition-table.bin\\n0x10000 esp32tap.bin\\n",
@@ -627,7 +523,7 @@ def test_fake_build_uses_snapshot_order_mounts_uid_and_manifest(
     completed = _run(fake_worktree)
     assert completed.returncode == 0, completed.stderr
     events = _events(event_log)
-    assert [event["event"] for event in events] == ["check"] + ["gate"] * 4
+    assert [event["event"] for event in events] == ["check"] + ["gate"] * 3
     assert all("/tmp/esp32tap-snapshot-build." in event["path"] for event in events)
     docker = _events(docker_log)[0]
     assert docker[:2] == ["run", "--rm"]
@@ -669,61 +565,20 @@ def test_fake_build_uses_snapshot_order_mounts_uid_and_manifest(
     assert not list(rs.glob(".snapshot-build-*"))
 
 
-def test_fake_devkit_build_publishes_independent_identity_bound_manifest(
+def test_hardware_build_publishes_only_its_own_link(
     fake_worktree: tuple[Path, Path, Path, Path],
 ) -> None:
-    root, event_log, docker_log, _ = fake_worktree
-    completed = _run(fake_worktree, only="devkit")
+    root, _, docker_log, _ = fake_worktree
+    completed = _run(fake_worktree, only="hw")
     assert completed.returncode == 0, completed.stderr
-    events = _events(event_log)
-    assert events[0] == {
-        "event": "check",
-        "kind": "devkit-bringup",
-        "path": events[0]["path"],
-    }
-    docker = _events(docker_log)[0]
-    settings = {
-        docker[index + 1].split("=", 1)[0]: docker[index + 1].split("=", 1)[1]
-        for index, value in enumerate(docker)
-        if value == "-e" and "=" in docker[index + 1]
-    }
-    assert settings["ARTIFACT_KIND"] == "devkit-bringup"
-    assert len(settings["ESP32TAP_RECIPE_ID"]) == 64
-    assert len(settings["ESP32TAP_GIT_COMMIT"]) == 40
+    assert len(_events(docker_log)) == 1
     rs = root / "hardware/Esp32Tap/firmware/esp32_rs"
-    public = rs / "build_devkit_bringup"
-    assert public.is_symlink()
-    assert os.readlink(public).startswith(".artifacts/devkit/")
-    assert not (rs / "build").exists()
-    assert not (rs / "build_qemu_test").exists()
-    manifest = json.loads((public / "artifact-manifest.json").read_text())
-    assert manifest["kind"] == "devkit-bringup"
-    assert manifest["input_digest"] != manifest["recipe_id"]
-    assert manifest["recipe_id"] == settings["ESP32TAP_RECIPE_ID"]
-    assert manifest["git_commit"] == settings["ESP32TAP_GIT_COMMIT"]
-    assert manifest["dirty_state"] == "clean"
-    assert manifest["profile"] == "release"
-    assert manifest["flash_geometry"] == {
-        "chip": "esp32s3",
-        "size": 8_388_608,
-        "offsets": [0, 32_768, 65_536],
-    }
-    assert (
-        (public / "flash_args")
-        .read_text(encoding="utf-8")
-        .startswith("--flash_mode dio --flash_freq 80m --flash_size 8MB\n")
-    )
-    generated_config = (public / "sdkconfig").read_text(encoding="utf-8")
-    assert "CONFIG_ESPTOOLPY_FLASHMODE_DIO=y\n" in generated_config
-    assert "# CONFIG_ESPTOOLPY_FLASHMODE_QIO is not set\n" in generated_config
-    assert 'CONFIG_ESPTOOLPY_FLASHMODE="dio"\n' in generated_config
-    for member in ("bootloader.bin", "esp32tap.bin"):
-        header = (public / member).read_bytes()[:3]
-        assert header[0] == 0xE9
-        assert header[2] == 2
+    assert os.readlink(rs / "build_hw").startswith(".artifacts/hw/")
+    for other in ("build", "build_qemu_test", "build_hw_proxy"):
+        assert not os.path.lexists(rs / other), other
 
 
-def test_repeated_devkit_publish_stays_clean_current_and_executable(
+def test_repeated_hardware_publish_stays_clean_current_and_executable(
     fake_worktree: tuple[Path, Path, Path, Path],
 ) -> None:
     root, _, docker_log, _ = fake_worktree
@@ -732,7 +587,6 @@ def test_repeated_devkit_publish_stays_clean_current_and_executable(
         "hardware/Esp32Tap/firmware/esp32_rs/.artifacts/",
         "hardware/Esp32Tap/firmware/esp32_rs/build",
         "hardware/Esp32Tap/firmware/esp32_rs/build_qemu_test",
-        "hardware/Esp32Tap/firmware/esp32_rs/build_devkit_bringup",
         "hardware/Esp32Tap/firmware/esp32_rs/build_hw",
         "hardware/Esp32Tap/firmware/esp32_rs/build_hw_proxy",
     }
@@ -746,7 +600,7 @@ def test_repeated_devkit_publish_stays_clean_current_and_executable(
     }
 
     for iteration in range(2):
-        built = _run(fake_worktree, only="devkit")
+        built = _run(fake_worktree, only="hw")
         assert built.returncode == 0, built.stderr
         status = subprocess.run(
             [
@@ -771,8 +625,8 @@ def test_repeated_devkit_publish_stays_clean_current_and_executable(
                 str(root),
                 "verify",
                 "--kind",
-                "devkit-bringup",
-                str(rs / "build_devkit_bringup"),
+                "hardware",
+                str(rs / "build_hw"),
             ],
             cwd=root,
             env=provenance_env,
@@ -791,11 +645,11 @@ def test_repeated_devkit_publish_stays_clean_current_and_executable(
                 str(root),
                 "exec",
                 "--kind",
-                "devkit-bringup",
+                "hardware",
                 "--",
                 sys.executable,
                 "-c",
-                f"print('current-devkit-{iteration}')",
+                f"print('current-hw-{iteration}')",
             ],
             cwd=root,
             env=provenance_env,
@@ -805,122 +659,47 @@ def test_repeated_devkit_publish_stays_clean_current_and_executable(
             check=False,
         )
         assert executed.returncode == 0, executed.stderr
-        assert executed.stdout.strip() == f"current-devkit-{iteration}"
+        assert executed.stdout.strip() == f"current-hw-{iteration}"
 
     assert len(_events(docker_log)) == 2
 
 
-def test_devkit_refuses_dirty_live_tree_before_docker(
-    fake_worktree: tuple[Path, Path, Path, Path],
-) -> None:
-    root, _, docker_log, _ = fake_worktree
-    live = root / "hardware/Esp32Tap/firmware/esp32_rs/devkit_bringup/src/main.rs"
-    live.write_text("fn main() { panic!(); }\n", encoding="utf-8")
-    completed = _run(fake_worktree, only="devkit")
-    assert completed.returncode != 0
-    assert "clean Git worktree" in completed.stderr
-    assert not docker_log.exists()
-
-
-def test_devkit_rejects_mutate_capture_revert_snapshot_race_before_docker(
-    fake_worktree: tuple[Path, Path, Path, Path],
-) -> None:
-    root, _, docker_log, _ = fake_worktree
-    source_path = (
-        root / "hardware/Esp32Tap/firmware/esp32_rs/devkit_bringup/src/main.rs"
-    )
-    original = source_path.read_bytes()
-
-    completed = _run(
-        fake_worktree,
-        only="devkit",
-        extra_env={"FAKE_SNAPSHOT_MUTATE_REVERT": str(source_path)},
-    )
-
-    assert completed.returncode != 0
-    assert "claimed Git commit" in completed.stderr
-    assert source_path.read_bytes() == original
-    assert not docker_log.exists()
-    assert not (
-        root / "hardware/Esp32Tap/firmware/esp32_rs/build_devkit_bringup"
-    ).exists()
-
-
-def test_devkit_clean_forbidden_source_contract_stops_before_docker(
-    fake_worktree: tuple[Path, Path, Path, Path],
-) -> None:
-    root, _, docker_log, _ = fake_worktree
-    source_path = (
-        root / "hardware/Esp32Tap/firmware/esp32_rs/devkit_bringup/src/main.rs"
-    )
-    source_path.write_text(
-        source_path.read_text(encoding="utf-8")
-        + "\nfn forbidden() { gpio_set_level(4, 1); }\n",
-        encoding="utf-8",
-    )
-    subprocess.run(["git", "-C", str(root), "add", str(source_path)], check=True)
-    subprocess.run(
-        ["git", "-C", str(root), "commit", "-qm", "forbidden clean source"],
-        check=True,
-    )
-
-    completed = _run(fake_worktree, only="devkit")
-
-    assert completed.returncode != 0
-    assert "forbidden DevKit source contract token" in completed.stderr
-    assert not docker_log.exists()
-    assert not (
-        root / "hardware/Esp32Tap/firmware/esp32_rs/build_devkit_bringup"
-    ).exists()
-
-
-def test_devkit_generated_contract_failure_preserves_public_generation(
+def test_mutate_capture_revert_snapshot_race_publishes_nothing(
     fake_worktree: tuple[Path, Path, Path, Path],
 ) -> None:
     root, _, docker_log, _ = fake_worktree
     rs = root / "hardware/Esp32Tap/firmware/esp32_rs"
-    first = _run(fake_worktree, only="devkit")
-    assert first.returncode == 0, first.stderr
-    original = os.readlink(rs / "build_devkit_bringup")
+    source_path = rs / "esp32tap/src/lib.rs"
+    original = source_path.read_bytes()
 
-    rejected = _run(
-        fake_worktree,
-        only="devkit",
-        extra_env={"FAKE_DEVKIT_GENERATED_CONTRACT_FAIL": "1"},
-    )
-
-    assert rejected.returncode != 0
-    assert "generated DevKit contract rejected linked ELF" in rejected.stderr
-    assert os.readlink(rs / "build_devkit_bringup") == original
-    assert len(_events(docker_log)) == 2
-
-
-@pytest.mark.parametrize(
-    "corruption",
-    [
-        "embedded-recipe",
-        "flash-size",
-        "octal-psram",
-        "usb-jtag",
-        "uart-default",
-        "qemu-identity",
-        "partition-overflow",
-        "production-copy",
-    ],
-)
-def test_devkit_rejects_wrong_identity_geometry_and_partition_fit(
-    fake_worktree: tuple[Path, Path, Path, Path], corruption: str
-) -> None:
-    root, _, _, _ = fake_worktree
     completed = _run(
         fake_worktree,
-        only="devkit",
-        extra_env={"FAKE_DEVKIT_CORRUPTION": corruption},
+        only="hw",
+        extra_env={"FAKE_SNAPSHOT_MUTATE_REVERT": str(source_path)},
     )
+
     assert completed.returncode != 0
-    assert not (
-        root / "hardware/Esp32Tap/firmware/esp32_rs/build_devkit_bringup"
-    ).exists()
+    assert "source inputs changed" in completed.stderr
+    assert "-dirty ==" in completed.stdout
+    assert source_path.read_bytes() == original
+    assert len(_events(docker_log)) == 1
+    assert not os.path.lexists(rs / "build_hw")
+
+
+def test_gate_failure_stops_before_docker(
+    fake_worktree: tuple[Path, Path, Path, Path],
+) -> None:
+    root, _, docker_log, gate_failure = fake_worktree
+    gate_failure.touch()
+
+    completed = _run(fake_worktree, only="hw")
+
+    assert completed.returncode != 0
+    assert "check_unsafe_budget.py exited 19" in completed.stderr
+    assert not docker_log.exists()
+    assert not os.path.lexists(
+        root / "hardware/Esp32Tap/firmware/esp32_rs/build_hw"
+    )
 
 
 def test_same_size_edit_rebuilds_and_live_mutation_preserves_old(
@@ -1629,222 +1408,3 @@ def test_sdkconfig_selector_fails_closed_without_one_safe_current_result(
 
     assert completed.returncode != 0
     assert completed.stdout == ""
-
-
-def _plan_cleanup_helper() -> str:
-    plan = (
-        TOOLS.parents[4]
-        / "docs"
-        / "superpowers"
-        / "plans"
-        / "2026-07-30-esp32tap-fast-inner-loop.md"
-    ).read_text(encoding="utf-8")
-    marker = "<<'PYCLEAN'\n"
-    assert marker in plan
-    body = plan.split(marker, 1)[1]
-    assert "\nPYCLEAN\n" in body
-    return body.split("\nPYCLEAN\n", 1)[0]
-
-
-def _plan_cleanup_shell_functions() -> str:
-    plan = (
-        TOOLS.parents[4]
-        / "docs"
-        / "superpowers"
-        / "plans"
-        / "2026-07-30-esp32tap-fast-inner-loop.md"
-    ).read_text(encoding="utf-8")
-    start = plan.index("make_disposable_artifacts_owner_writable() {")
-    end = plan.index("\ntrap cleanup_proof EXIT", start)
-    return plan[start:end]
-
-
-def test_plan_cleanup_helper_makes_only_owned_sealed_artifacts_removable() -> None:
-    root = Path(tempfile.mkdtemp(prefix="esp32tap-publish-proof.", dir="/tmp"))
-    artifacts = root / "hardware" / "Esp32Tap" / "firmware" / "esp32_rs" / ".artifacts"
-    generation = artifacts / "prod" / ("a" * 64)
-    generation.mkdir(parents=True)
-    member = generation / "esp32tap.bin"
-    member.write_bytes(b"image")
-    member.chmod(0o444)
-    generation.chmod(0o555)
-    (artifacts / "prod").chmod(0o555)
-    artifacts.chmod(0o555)
-    try:
-        completed = subprocess.run(
-            ["python3", "-c", _plan_cleanup_helper(), str(root)],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        assert completed.returncode == 0, completed.stderr
-        assert stat.S_IMODE(member.stat().st_mode) & stat.S_IWUSR
-        assert stat.S_IMODE(generation.stat().st_mode) & stat.S_IWUSR
-    finally:
-        shutil.rmtree(root)
-
-
-def test_plan_cleanup_helper_rejects_artifact_symlink_without_following() -> None:
-    root = Path(tempfile.mkdtemp(prefix="esp32tap-publish-proof.", dir="/tmp"))
-    artifacts = root / "hardware" / "Esp32Tap" / "firmware" / "esp32_rs" / ".artifacts"
-    artifacts.mkdir(parents=True)
-    victim = root.parent / f"{root.name}.victim"
-    victim.write_text("protected", encoding="utf-8")
-    (artifacts / "escape").symlink_to(victim)
-    try:
-        completed = subprocess.run(
-            ["python3", "-c", _plan_cleanup_helper(), str(root)],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        assert completed.returncode != 0
-        assert victim.read_text(encoding="utf-8") == "protected"
-    finally:
-        (artifacts / "escape").unlink(missing_ok=True)
-        shutil.rmtree(root)
-        victim.unlink(missing_ok=True)
-
-
-def test_plan_cleanup_helper_fails_closed_on_unsearchable_directory() -> None:
-    root = Path(tempfile.mkdtemp(prefix="esp32tap-publish-proof.", dir="/tmp"))
-    artifacts = root / "hardware" / "Esp32Tap" / "firmware" / "esp32_rs" / ".artifacts"
-    hidden = artifacts / "hidden"
-    hidden.mkdir(parents=True)
-    victim = root.parent / f"{root.name}.victim"
-    victim.write_text("protected", encoding="utf-8")
-    (hidden / "escape").symlink_to(victim)
-    hidden.chmod(0)
-    try:
-        completed = subprocess.run(
-            ["python3", "-c", _plan_cleanup_helper(), str(root)],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        assert completed.returncode != 0
-        assert victim.read_text(encoding="utf-8") == "protected"
-    finally:
-        hidden.chmod(0o700)
-        (hidden / "escape").unlink(missing_ok=True)
-        shutil.rmtree(root)
-        victim.unlink(missing_ok=True)
-
-
-def test_plan_cleanup_helper_pins_nodes_across_validate_mutate_boundary() -> None:
-    root = Path(tempfile.mkdtemp(prefix="esp32tap-publish-proof.", dir="/tmp"))
-    artifacts = root / "hardware" / "Esp32Tap" / "firmware" / "esp32_rs" / ".artifacts"
-    artifacts.mkdir(parents=True)
-    member = artifacts / "esp32tap.bin"
-    member.write_bytes(b"original")
-    member.chmod(0o444)
-    victim = root.parent / f"{root.name}.victim"
-    victim.write_bytes(b"victim")
-    victim.chmod(0o400)
-    barrier = root.parent / f"{root.name}.race"
-    boundary = "# Validation complete; retained descriptors pin exact nodes."
-    helper = _plan_cleanup_helper()
-    assert boundary in helper
-    instrumented = helper.replace(
-        boundary,
-        boundary
-        + """
-    barrier = Path(sys.argv[2])
-    barrier.with_suffix(".ready").write_text("ready", encoding="utf-8")
-    while not barrier.with_suffix(".release").exists():
-        import time
-        time.sleep(0.01)
-""",
-        1,
-    )
-    process = subprocess.Popen(
-        ["python3", "-c", instrumented, str(root), str(barrier)],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    ready = barrier.with_suffix(".ready")
-    deadline = time.monotonic() + 10
-    while not ready.exists() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert ready.exists()
-    member.unlink()
-    os.link(victim, member)
-    barrier.with_suffix(".release").touch()
-    stdout, stderr = process.communicate(timeout=10)
-    try:
-        assert process.returncode != 0, (stdout, stderr)
-        assert stat.S_IMODE(victim.stat().st_mode) == 0o400
-    finally:
-        member.unlink(missing_ok=True)
-        shutil.rmtree(root)
-        victim.chmod(0o600)
-        victim.unlink(missing_ok=True)
-        ready.unlink(missing_ok=True)
-        barrier.with_suffix(".release").unlink(missing_ok=True)
-
-
-def test_plan_cleanup_does_not_remove_worktree_after_validation_failure(
-    tmp_path: Path,
-) -> None:
-    root = Path(tempfile.mkdtemp(prefix="esp32tap-publish-proof.", dir="/tmp"))
-    artifacts = root / "hardware" / "Esp32Tap" / "firmware" / "esp32_rs" / ".artifacts"
-    artifacts.mkdir(parents=True)
-    victim = root.parent / f"{root.name}.victim"
-    victim.write_text("protected", encoding="utf-8")
-    (artifacts / "escape").symlink_to(victim)
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    git_called = tmp_path / "git-called"
-    _write(
-        fake_bin / "git",
-        '#!/bin/sh\n: > "$FAKE_GIT_CALLED"\nexit 0\n',
-        executable=True,
-    )
-    env = os.environ.copy()
-    env.update(
-        PATH=f"{fake_bin}:{env['PATH']}",
-        FAKE_GIT_CALLED=str(git_called),
-    )
-    try:
-        completed = subprocess.run(
-            [
-                "bash",
-                "-c",
-                _plan_cleanup_shell_functions() + '\nPROOF_WT="$1"\ncleanup_proof',
-                "bash",
-                str(root),
-            ],
-            env=env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        assert completed.returncode != 0
-        assert not git_called.exists()
-        assert victim.read_text(encoding="utf-8") == "protected"
-    finally:
-        (artifacts / "escape").unlink(missing_ok=True)
-        shutil.rmtree(root)
-        victim.unlink(missing_ok=True)
-
-
-def test_plan_verifies_disposable_bundles_against_disposable_repo() -> None:
-    plan = (
-        TOOLS.parents[4]
-        / "docs"
-        / "superpowers"
-        / "plans"
-        / "2026-07-30-esp32tap-fast-inner-loop.md"
-    ).read_text(encoding="utf-8")
-
-    assert (
-        plan.count(
-            'artifact_provenance.py" \\\n  --repo-root "$PROOF_WT" verify --kind '
-        )
-        == 2
-    )

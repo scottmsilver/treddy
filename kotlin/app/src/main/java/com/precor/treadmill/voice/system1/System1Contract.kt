@@ -12,22 +12,22 @@ import java.util.Locale
 /**
  * Exact 15 ordered labels matching `system1_router.onnx` (`#248` / `#257` contract).
  */
-enum class System1Intent(val wireName: String) {
-    IGNORE("IGNORE"),
-    SET_SPEED("SET_SPEED"),
-    SPEED_UP("SPEED_UP"),
-    SPEED_DOWN("SPEED_DOWN"),
-    SET_INCLINE("SET_INCLINE"),
-    INCLINE_UP("INCLINE_UP"),
-    INCLINE_DOWN("INCLINE_DOWN"),
-    PAUSE("PAUSE"),
-    RESUME("RESUME"),
-    STOP("STOP"),
-    SKIP_INTERVAL("SKIP_INTERVAL"),
-    PREV_INTERVAL("PREV_INTERVAL"),
-    EXTEND_INTERVAL("EXTEND_INTERVAL"),
-    STATUS_QUERY("STATUS_QUERY"),
-    ESCALATE_SYS2("ESCALATE_SYS2");
+enum class System1Intent {
+    IGNORE,
+    SET_SPEED,
+    SPEED_UP,
+    SPEED_DOWN,
+    SET_INCLINE,
+    INCLINE_UP,
+    INCLINE_DOWN,
+    PAUSE,
+    RESUME,
+    STOP,
+    SKIP_INTERVAL,
+    PREV_INTERVAL,
+    EXTEND_INTERVAL,
+    STATUS_QUERY,
+    ESCALATE_SYS2;
 
     companion object {
         val ORDERED: List<System1Intent> = entries.toList()

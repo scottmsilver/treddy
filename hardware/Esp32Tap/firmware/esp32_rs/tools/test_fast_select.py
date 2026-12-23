@@ -26,13 +26,6 @@ SAFETY_HOST = (
     f"{RS}/safety_core/Cargo.toml",
     "-q",
 )
-DIFFTEST_HOST = (
-    "cargo",
-    "test",
-    "--manifest-path",
-    f"{RS}/difftest/Cargo.toml",
-    "-q",
-)
 BLE_HOST = (
     "cargo",
     "test",
@@ -323,7 +316,7 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
         (
             f"{RS}/esp32tap/src/control.rs",
             "program-control",
-            (PROGRAM_HOST, SAFETY_HOST, DIFFTEST_HOST),
+            (PROGRAM_HOST, SAFETY_HOST),
             (
                 QEMU + ("test_ble_program.py", "-q", "-n", "4"),
                 QEMU
@@ -342,7 +335,7 @@ def test_explicit_paths_must_be_normalized_and_non_escaping(
         (
             f"{RS}/safety_core/src/lib.rs",
             "safety",
-            (SAFETY_HOST, DIFFTEST_HOST),
+            (SAFETY_HOST,),
             (
                 QEMU + ("test_normal_exit.py", "-q"),
                 QEMU + ("test_ble_attacks.py", "-q", "-n", "3"),
@@ -416,7 +409,7 @@ def test_multiple_focused_policies_union_and_deduplicate_gates(repo: Path) -> No
     selected = fast_select.select(repo)
 
     assert selected.policies == ("program-host", "safety")
-    assert selected.host_argv == (PROGRAM_HOST, SAFETY_HOST, DIFFTEST_HOST)
+    assert selected.host_argv == (PROGRAM_HOST, SAFETY_HOST)
     assert selected.artifact_kinds == ("qemu",)
 
 

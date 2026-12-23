@@ -1,8 +1,8 @@
 //! `ProgramState` — the 1 s tick loop, interval advance, pause/resume, skip,
 //! prev, extend, adjust-duration and completion.
 //!
-//! THE WALL-CLOCK ALGORITHM IS LOAD-BEARING AND IS COPIED EXACTLY. Python's
-//! `_tick_loop` does NOT count ticks; it recomputes elapsed time from a
+//! THE WALL-CLOCK ALGORITHM IS LOAD-BEARING. The tick does NOT count ticks; it
+//! recomputes elapsed time from a
 //! monotonic clock on every tick:
 //!
 //! ```text
@@ -11,31 +11,22 @@
 //! interval_elapsed = total_elapsed - interval_start_elapsed
 //! ```
 //!
-//! That is the fix for the "59:18" bug (`TestWallClockTiming`): a 1 s sleep
+//! Counting ticks was the "59:18" bug (`TestWallClockTiming`): a 1 s sleep
 //! that actually takes 1.007 s makes a tick-counting engine finish a 60-minute
-//! program 25 seconds late. On this device the same risk is larger, not
-//! smaller — `vTaskDelay(1000)` on a loaded core-0 overshoots, and a
+//! program 25 seconds late. On this device the risk is large:
+//! `vTaskDelay(1000)` on a loaded core-0 overshoots, and a
 //! WDT-supervised task may be preempted by the 5 ms serial loop for a long
 //! time. `Micros` comes from `esp_timer`, which does not drift with task
 //! scheduling.
 //!
-//! ONE STRUCTURAL IMPROVEMENT over the Python. `_pause_start` is a `float`
-//! with `0.0` as the "not paused" sentinel, and every reader has to remember
-//! the `> 0` guard (`_effective_pause` does; a future reader might not). Here
-//! it is an `Option<Micros>`, so "paused but no pause start" is
-//! unrepresentable rather than merely unlikely.
+//! The pause start is an `Option<Micros>` rather than a zero sentinel, so
+//! "paused but no pause start" is unrepresentable.
 
 use crate::model::{Interval, Program, MAX_INTERVALS, MAX_NAME, MIN_DURATION_S};
 use safety_core::units::{InclineHalfPct, Micros, SpeedTenths};
 use safety_core::FixedStr;
 
-/// What kind of lease a running program holds the belt under (Pi-parity plan
-/// v2, WP-A, section 4).
-///
-/// It lives on the PROGRAM, not on the controller, because it must survive a
-/// pause and come back on Resume: a resumed app-started manual run is still an
-/// app-started manual run. It is not part of [`Program`], so neither
-/// `record::fingerprint` nor anything stored changes with it.
+/// What kind of lease a running program holds the belt under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum LeaseKind {
     /// A loaded or structured workout: the executor's own lease, held until
@@ -49,14 +40,14 @@ pub enum LeaseKind {
     AppDeadman,
 }
 
-/// The Pi's `MILESTONE_MESSAGES`, in order (25, 50, 75 %).
+/// Milestone messages, in order (25, 50, 75 %).
 pub const MILESTONE_MESSAGES: [(u8, &str); 3] = [
     (25, "Quarter of the way done — strong start!"),
     (50, "Halfway there! You're killing it!"),
     (75, "Three quarters done — the finish line is in sight!"),
 ];
 
-/// The Pi's `ENCOURAGEMENT_MESSAGES`, in order.
+/// Cheer messages, in order.
 pub const CHEER_MESSAGES: [&str; 8] = [
     "Keep it up! You're doing great!",
     "Strong effort! Stay with it!",
@@ -91,9 +82,9 @@ pub enum Encouragement {
 /// The motion the caller must command, in order, through `SafetyController`.
 ///
 /// AT MOST TWO, and that is not an arbitrary cap: the only operation that
-/// produces two is `start()` over an already-running program, which is
-/// Python's `await self.stop()` (→ `on_change(0, 0)`) followed by the new
-/// program's first interval. Everything else produces zero or one. A fixed
+/// produces two is
+/// `start()` over an already-running program, which is a stop followed by the
+/// new program's first interval. Everything else produces zero or one. A fixed
 /// array makes the "no allocation in the tick loop" guarantee structural.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Plan {
@@ -114,7 +105,7 @@ impl Plan {
             cmds: [(speed, incline), (SpeedTenths::ZERO, InclineHalfPct::ZERO)],
         }
     }
-    /// Stop-then-start. The zero is Python's `stop()` firing `on_change(0, 0)`.
+    /// Stop-then-start.
     pub const fn zero_then(speed: SpeedTenths, incline: InclineHalfPct) -> Self {
         Plan {
             n: 2,
@@ -136,8 +127,8 @@ impl Plan {
 ///
 /// This deliberately contains only the proposed motion and lifecycle
 /// metadata. In particular it does not contain [`Program`], so preparing a
-/// Start/Resume on the HTTP task cannot put a program-sized clone on that
-/// task's stack. The caller may attempt the plan through the safety controller
+/// Start/Resume cannot put a program-sized clone on the caller's task stack.
+/// The caller may attempt the plan through the safety controller
 /// and commit this token only after every command was accepted.
 #[derive(Clone, Copy, Debug)]
 pub struct PreparedStart {
@@ -173,7 +164,7 @@ impl PreparedStart {
     }
 }
 
-/// Port of `program_engine.ProgramState`.
+/// The loaded program and its run state.
 #[derive(Clone, Copy, Debug)]
 pub struct ProgramState {
     program: Option<Program>,
@@ -183,18 +174,15 @@ pub struct ProgramState {
     current_interval: usize,
     interval_elapsed: i64,
     total_elapsed: i64,
-    // --- wall-clock timing fields, 1:1 with the Python ---
+    // --- wall-clock timing fields -----------------------------------------
     loop_start: Micros,
     pause_accumulated: Micros,
-    /// `Option`, not Python's `0.0` sentinel — see the module header.
+    /// `None` when not paused.
     pause_start: Option<Micros>,
     interval_start_elapsed: i64,
-    // --- Pi-parity (plan v2, WP-A) ---
-    /// See [`LeaseKind`]. Set by the caller when a Start commits.
-    lease_kind: LeaseKind,
+    // --- overrides and encouragement -----------------------------------
     /// A STRUCTURED program's per-interval override: the motion an app or
-    /// coach command asked for, held until the next interval boundary (the
-    /// Pi just sets the hardware speed and the next boundary replaces it).
+    /// coach command asked for, held until the next interval boundary.
     /// Stored rather than only commanded so that Resume and the executor's
     /// re-assertion command what the user asked for, not the plan.
     override_motion: Option<(SpeedTenths, InclineHalfPct)>,
@@ -202,11 +190,11 @@ pub struct ProgramState {
     milestones: u8,
     /// `_last_encouragement_interval`.
     last_cheer_interval: i64,
-    /// Which cheer comes next. Divergence: the Pi picks one at random; the
-    /// tick has no random source, so they rotate in order.
+    /// Which cheer comes next: the tick has no random source, so they rotate in
+    /// order.
     cheer_count: u8,
-    /// `_pending_encouragement`, alive for ONE tick. The Pi drains it after a
-    /// broadcast; here it is cleared by the next tick instead. It is not in the
+    /// `_pending_encouragement`, alive for ONE tick: it is cleared by the next
+    /// tick. It is not in the
     /// 44-byte Treddy state frame: a requested program (ProgJson) rendering
     /// includes it only while it is pending, and a repeat is harmless to a
     /// reader that ignores an equal value.
@@ -235,7 +223,6 @@ impl ProgramState {
             pause_accumulated: Micros::ZERO,
             pause_start: None,
             interval_start_elapsed: 0,
-            lease_kind: LeaseKind::NoDeadline,
             override_motion: None,
             milestones: 0,
             last_cheer_interval: -3,
@@ -273,7 +260,7 @@ impl ProgramState {
     ///
     /// Stopped, paused, and completed programs stay frozen at their stored
     /// counters. While running and unpaused, reads `elapsed_at(now)` so a
-    /// state report (formerly a `/ws` push or `GET /api/program`) never emits a stale duplicate second
+    /// state report never emits a stale duplicate second
     /// if it lands slightly before `interval_executor`'s tick, clamping
     /// `interval_elapsed` to `[self.interval_elapsed, current_duration]` so
     /// the rendered fields stay monotonic and self-consistent right up to an
@@ -330,59 +317,32 @@ impl ProgramState {
         Some(self.override_motion.unwrap_or((iv.speed, iv.incline)))
     }
 
-    /// See [`LeaseKind`].
-    pub fn lease_kind(&self) -> LeaseKind {
-        self.lease_kind
-    }
-
-    /// Record the lease a Start committed under. [`Self::load`] resets it.
-    pub fn set_lease_kind(&mut self, kind: LeaseKind) {
-        self.lease_kind = kind;
-    }
-
-    /// The lease an entry (Start, Resume, history resume) must take, given
-    /// what the caller asked for: the STRICTEST of the request, the kind this
-    /// program already ran under, and [`LeaseKind::AppDeadman`] for any
-    /// MANUAL program. A manual run answers to the app however it was
-    /// entered (posted to `/api/program/start`, resumed from history), and an
-    /// entry can never weaken a deadman the program already had.
-    pub fn entry_lease_kind(&self, requested: LeaseKind) -> LeaseKind {
-        if requested == LeaseKind::AppDeadman
-            || self.lease_kind == LeaseKind::AppDeadman
-            || self.is_manual()
-        {
-            LeaseKind::AppDeadman
-        } else {
-            LeaseKind::NoDeadline
-        }
-    }
-
     /// The encouragement produced by the latest tick, if any.
     pub fn encouragement(&self) -> Option<Encouragement> {
         self.encouragement
     }
 
     /// Which milestones have been announced or skipped past (bit 0 = 25 %).
-    pub fn milestones_passed(&self) -> u8 {
+    #[cfg(test)]
+    fn milestones_passed(&self) -> u8 {
         self.milestones
     }
 
     // --- lifecycle --------------------------------------------------------
 
-    /// `ProgramState.load` — replaces the program and resets every counter.
+    /// Replaces the program and resets every counter.
     ///
-    /// Note it does NOT zero the belt: Python's `load` calls `_cancel_task`,
-    /// not `stop`. A load while a program runs leaves the belt where it is
+    /// Note it does NOT zero the belt. A load while a program runs leaves the belt where it is
     /// until `start` (whose first act is `stop`) or an explicit `stop`.
     pub fn load(&mut self, program: Program) {
         *self = ProgramState::new();
         self.program = Some(program);
     }
 
-    /// `ProgramState.start`. `resume_interval`/`resume_elapsed` default to 0.
+    /// Start the program. `resume_interval`/`resume_elapsed` default to 0.
     ///
     /// Returns the zero-then-first-interval plan when a program was already
-    /// running (Python's internal `await self.stop()`), otherwise just the
+    /// running, otherwise just the
     /// first interval.
     pub fn start(&mut self, now: Micros, resume_interval: usize, resume_elapsed: i64) -> Plan {
         let prepared = self.prepare_start(now, resume_interval, resume_elapsed);
@@ -400,9 +360,7 @@ impl ProgramState {
     ) -> PreparedStart {
         let was_running = self.running;
         let Some(program) = self.program.as_ref() else {
-            // `stop()` still ran inside Python's `start()` before the
-            // `if not self.program: return`, so a running-but-cleared state
-            // still zeroes the belt.
+            // A running-but-cleared state still zeroes the belt.
             let mut next = self.lifecycle();
             next.running = false;
             next.paused = false;
@@ -439,7 +397,7 @@ impl ProgramState {
             Some((s, i)) if was_running => Plan::zero_then(s, i),
             Some((s, i)) => Plan::one(s, i),
             // Resuming past the end: the belt still has to be zeroed if it was
-            // moving. Python emits nothing here, because `stop()` already did.
+            // moving.
             None if was_running => Plan::zero(),
             None => Plan::none(),
         };
@@ -511,24 +469,12 @@ impl ProgramState {
         Plan::none()
     }
 
-    /// `ProgramState.toggle_pause`, PLUS `server.py::_apply_pause_toggle`.
+    /// Pause or resume.
     ///
-    /// DELIBERATE MERGE, and the only place two Python files become one here.
-    /// `ProgramState.toggle_pause` emits no motion on the way IN, because on
-    /// the Pi the belt is zeroed a layer up:
-    ///
-    /// ```python
-    /// if sess.prog.paused:
-    ///     state["_paused_speed"] = state["emu_speed"]
-    ///     state["emu_speed"] = 0
-    ///     await _hw_set_speed(0)          # incline is NOT touched
-    /// ```
-    ///
-    /// There is no layer up on this device. Splitting "pause" across two
-    /// components so that one of them can forget to stop the belt is exactly
-    /// the failure this port should not inherit, so pausing returns
-    /// `(0, current incline)` — speed to zero, incline held, matching the Pi
-    /// byte for byte in effect.
+    /// Pausing zeroes the belt here rather than a layer up: splitting "pause"
+    /// across two components lets one of them forget to stop the belt. It
+    /// returns `(0, current incline)`: speed to zero, incline held.
+    #[cfg(test)]
     pub fn toggle_pause(&mut self, now: Micros) -> Plan {
         if !self.paused {
             return self.commit_pause(now);
@@ -656,9 +602,7 @@ impl ProgramState {
     /// arrives with the explicit Resume (`prepare_resume` re-commands the
     /// current interval). Returning the motion here is what let Next on a
     /// paused workout start the belt at the next interval's speed while the
-    /// program, and the app, still said paused (sweep H2). This is a
-    /// deliberate departure from Python, whose `skip`/`prev` call
-    /// `on_change` regardless of `paused`.
+    /// program, and the app, still said paused (sweep H2).
     fn reposition_plan(&self) -> Plan {
         match self.motion_of_current() {
             Some((s, i)) if !self.paused => Plan::one(s, i),
@@ -690,15 +634,15 @@ impl ProgramState {
         self.current_interval += 1;
         if self.motion_of_current().is_none() {
             // Skipping the last interval FINISHES the program, paused or not:
-            // the finish plan is zero, never motion. Python leaves
-            // `current_interval == len` here; so do we.
+            // the finish plan is zero, never motion. `current_interval` is left
+            // at `len`.
             return self.finish();
         }
         // Anchored where the interval left actually STARTED plus what it now
         // lasts, not at `cumulative_at`: after a late boundary (a starved
         // tick anchors the next interval at the real elapsed time) the two
         // differ, and the cumulative seek rewound the clock by the overrun.
-        // On a punctual run they are equal, which is Python's arithmetic.
+        // On a punctual run they are equal.
         let target = start + kept;
         self.seek(now, target);
         // `total_duration` just shrank, so the same clock is a larger share of
@@ -744,7 +688,7 @@ impl ProgramState {
     }
 
     /// `ProgramState.adjust_duration` — add or remove time from a MANUAL
-    /// program's LAST interval. Manual-only, exactly as in Python.
+    /// program's LAST interval. Manual-only.
     pub fn adjust_duration(&mut self, delta_seconds: i64) -> bool {
         if !self.running || !self.is_manual() {
             return false;
@@ -769,13 +713,12 @@ impl ProgramState {
     /// is about to end anyway) tells the caller to fall back to an override,
     /// so a command is never dropped silently.
     ///
-    /// Divergences from the Pi, all in the direction of a truthful record:
-    ///  * The new segment is anchored where the old one stopped. The Pi leaves
-    ///    `_interval_start_elapsed` behind, so its new segment ends early by
-    ///    the time the old one had already run.
-    ///  * A change inside the segment's first second edits it IN PLACE. The
-    ///    Pi trims to `max(1, elapsed)`, so rapid chevron presses each spent
-    ///    an interval slot on a 1 s segment.
+    /// To keep the record truthful:
+    ///  * The new segment is anchored where the old one stopped, so it does not
+    ///    end early by the time the old one had already run.
+    ///  * A change inside the segment's first second edits it IN PLACE, so
+    ///    rapid chevron presses do not each spend an interval slot on a 1 s
+    ///    segment.
     ///  * Bounded: when the program is full, the two OLDEST completed segments
     ///    are merged ([`Program::merge_with_next`]) rather than refusing or
     ///    growing (plan v2 section 4.7). Total time and the clock are kept.
@@ -860,24 +803,6 @@ impl ProgramState {
         }
         let want = Interval::new("", MIN_DURATION_S, speed, incline);
         self.override_motion = Some((want.speed, want.incline));
-        true
-    }
-
-    /// `ProgramState.add_intervals` — append to the loaded program (the
-    /// coach's `add_time`). ALL OR NOTHING: `false`, and nothing added, when
-    /// there is no program or the intervals would not fit [`MAX_INTERVALS`].
-    /// The Pi has no bound; a partial append would run a different workout
-    /// than the one asked for.
-    pub fn add_intervals(&mut self, intervals: &[Interval]) -> bool {
-        let Some(program) = self.program.as_mut() else {
-            return false;
-        };
-        if program.len() + intervals.len() > MAX_INTERVALS {
-            return false;
-        }
-        for iv in intervals {
-            program.push(*iv);
-        }
         true
     }
 
@@ -969,7 +894,7 @@ impl ProgramState {
     /// One 1 s tick. Call it once per second; it does not care how punctual
     /// the caller is, because it reads the clock rather than counting.
     ///
-    /// This is the body of Python's `_tick_loop` AFTER `await asyncio.sleep(1)`.
+    /// Called once the second has elapsed.
     pub fn tick(&mut self, now: Micros) -> Plan {
         // An encouragement lives for exactly one tick (see the field).
         self.encouragement = None;
@@ -977,12 +902,12 @@ impl ProgramState {
             return Plan::none();
         }
         if self.paused {
-            // Python broadcasts and `continue`s: time passes, elapsed does not.
+            // Time passes, elapsed does not.
             return Plan::none();
         }
 
         let real_elapsed = now.get() - self.loop_start.get() - self.pause_accumulated.get();
-        // Python's `int(real_elapsed)` truncates toward zero; so does this.
+        // Integer division truncates toward zero.
         self.total_elapsed = real_elapsed / SEC;
         self.interval_elapsed = self.total_elapsed - self.interval_start_elapsed;
 
@@ -993,17 +918,17 @@ impl ProgramState {
 
         if self.interval_elapsed >= duration {
             self.current_interval += 1;
-            // NOT `cumulative_at(current_interval)`: Python anchors the next
-            // interval at the ACTUAL elapsed time, so a late tick shortens the
+            // NOT `cumulative_at(current_interval)`: the next interval is
+            // anchored at the ACTUAL elapsed time, so a late tick shortens the
             // interval that ran long instead of pushing every later interval
-            // out. Copying `cumulative_at` here would reintroduce drift.
+            // out. Using `cumulative_at` here would reintroduce drift.
             self.interval_start_elapsed = self.total_elapsed;
             self.interval_elapsed = 0;
             // The boundary ends a structured program's override.
             self.override_motion = None;
             let plan = match self.motion_of_current() {
                 Some((s, i)) => Plan::one(s, i),
-                // Python `break`s after `_finish`: no encouragement check.
+                // No encouragement check after finishing.
                 None => return self.finish(),
             };
             self.check_encouragement();
@@ -1039,7 +964,7 @@ mod tests {
     }
 
     /// Drive `tick` once per second from `from` to `to`, inclusive of `to`,
-    /// collecting every plan. Mirrors the Python tests' `mock_sleep` loop.
+    /// collecting every plan.
     fn run_secs(s: &mut ProgramState, from: i64, to: i64) -> Vec<(i64, Plan)> {
         let mut out = Vec::new();
         for t in from..=to {
@@ -1086,7 +1011,7 @@ mod tests {
     #[test]
     fn test_start_begins_execution() {
         let mut s = loaded();
-        // Python: on_change.call_args_list[0].args == (2.0, 0)
+        // The first command is (2.0, 0).
         assert_eq!(cmds(s.start(at(0), 0, 0)), vec![(20, 0)]);
         assert!(s.running());
     }
@@ -1112,7 +1037,7 @@ mod tests {
         assert_copy::<PreparedStart>();
         assert!(
             core::mem::size_of::<PreparedStart>() < core::mem::size_of::<Program>(),
-            "the transaction token must not copy the ~1.5 KB Program onto the HTTP stack"
+            "the transaction token must not copy the ~1.5 KB Program onto the BLE host stack"
         );
 
         let mut s = loaded();
@@ -1213,7 +1138,7 @@ mod tests {
         let mut s = loaded();
         s.start(at(0), 0, 0);
         s.skip(at(1)); // Run: 6.0 mph, 3% incline
-                       // `server.py::_apply_pause_toggle` zeroes speed and leaves incline.
+                       // Pause zeroes speed and leaves incline.
         assert_eq!(cmds(s.toggle_pause(at(5))), vec![(0, 6)]);
         assert_eq!(cmds(s.toggle_pause(at(15))), vec![(60, 6)]);
     }
@@ -1694,7 +1619,7 @@ mod tests {
 
     #[test]
     fn test_drift_resilience() {
-        // 1.007 s per tick — the realistic overshoot from the Python test.
+        // 1.007 s per tick — a realistic overshoot.
         let mut p = Program::new("t", false);
         p.push(Interval::new(
             "Test",
@@ -1726,7 +1651,7 @@ mod tests {
         // A WDT-supervised task CAN be starved for seconds by the 5 ms serial
         // loop, so ONE tick may cover several intervals' worth of wall time.
         //
-        // Python advances exactly ONE interval per tick and anchors the new
+        // The tick advances exactly ONE interval and anchors the new
         // one at the ACTUAL elapsed time (`_interval_start_elapsed =
         // self.total_elapsed`), so the interval that was starved through gets
         // its full duration starting now rather than being skipped. That is
@@ -1807,12 +1732,10 @@ mod tests {
     }
 }
 
-/// Pi-parity plan v2, WP-A: skip truncation, `split_for_manual`, the
-/// structured per-interval override, `add_intervals`, the lease kind and the
-/// encouragement field. Ported from `python/tests/test_program_engine.py`
-/// where the Pi has a test; the rest pin this port's stated divergences.
+/// Skip truncation, `split_for_manual`, the structured per-interval override
+/// and the encouragement field.
 #[cfg(test)]
-mod parity_tests {
+mod timing_tests {
     use super::*;
     use crate::model::{Interval, Program, MAX_INTERVALS};
 
@@ -1940,7 +1863,7 @@ mod parity_tests {
         );
     }
 
-    // --- split_for_manual (`server.py::_apply_speed` on a manual run) -----
+    // --- split_for_manual -------------------------------------------------
 
     #[test]
     fn split_trims_the_current_segment_and_runs_the_rest_at_the_new_setting() {
@@ -1958,9 +1881,7 @@ mod parity_tests {
         assert_eq!(s.total_duration(), 3600, "a split never changes the total");
         assert_eq!(s.motion_of_current(), Some((SpeedTenths::new(45), InclineHalfPct::new(4))));
         // The NEW segment is anchored where the old one stopped, so it runs
-        // its full remainder: no seam in the clock, no early boundary (the
-        // Pi's split leaves `_interval_start_elapsed` behind and ends the new
-        // segment early by the time already run; this port does not).
+        // its full remainder: no seam in the clock, no early boundary.
         s.tick(at(121));
         assert_eq!(s.total_elapsed(), 121);
         assert_eq!(s.interval_elapsed(), 1);
@@ -1978,9 +1899,8 @@ mod parity_tests {
 
     #[test]
     fn split_in_the_first_second_of_a_segment_edits_it_in_place() {
-        // Divergence from the Pi, whose split trims to max(1, elapsed) and so
-        // spends one of MAX_INTERVALS slots on a 1 s segment per chevron press
-        // inside the same second.
+        // Trimming to max(1, elapsed) here would spend one of MAX_INTERVALS
+        // slots on a 1 s segment per chevron press inside the same second.
         let mut s = manual(60, 30, 0);
         tick_to(&mut s, 1, 30);
         assert!(s.split_for_manual(at(30), SpeedTenths::new(35), InclineHalfPct::ZERO));
@@ -2077,67 +1997,6 @@ mod parity_tests {
         let mut done = two_min();
         done.stop();
         assert!(!done.set_override(SpeedTenths::new(55), InclineHalfPct::ZERO));
-    }
-
-    // --- add_intervals (`TestAddIntervals`) -------------------------------
-
-    #[test]
-    fn add_intervals_appends() {
-        let mut s = two_min();
-        assert!(s.add_intervals(&[iv("Extra", 120, 999, 99)]));
-        let p = s.program().unwrap();
-        assert_eq!(p.len(), 4);
-        assert_eq!(p.intervals()[3].speed.get(), 120, "clamped, as validate_interval does");
-        assert_eq!(p.intervals()[3].incline.get(), 30);
-        assert_eq!(s.total_duration(), 240);
-    }
-
-    #[test]
-    fn add_intervals_without_program() {
-        let mut s = ProgramState::new();
-        assert!(!s.add_intervals(&[iv("X", 60, 30, 0)]));
-    }
-
-    #[test]
-    fn add_intervals_that_do_not_fit_add_none() {
-        let mut s = two_min();
-        let many = [iv("X", 60, 30, 0); MAX_INTERVALS];
-        assert!(!s.add_intervals(&many), "all or nothing, never a silent partial");
-        assert_eq!(s.program().unwrap().len(), 3);
-    }
-
-    // --- lease kind -------------------------------------------------------
-
-    #[test]
-    fn the_lease_kind_belongs_to_the_program_and_load_resets_it() {
-        let mut s = manual(60, 30, 0);
-        assert_eq!(s.lease_kind(), LeaseKind::NoDeadline);
-        s.set_lease_kind(LeaseKind::AppDeadman);
-        s.toggle_pause(at(3));
-        s.toggle_pause(at(4));
-        assert_eq!(s.lease_kind(), LeaseKind::AppDeadman, "pause/resume keep it");
-        s.load(Program::new("next", false));
-        assert_eq!(s.lease_kind(), LeaseKind::NoDeadline);
-    }
-
-    #[test]
-    fn a_manual_program_always_enters_under_the_app_deadman() {
-        // codex H1: a manual program posted to /api/program/start, or resumed
-        // from history, must not outlive the app just because its entry path
-        // asked for NoDeadline.
-        let mut m = ProgramState::new();
-        m.load(manual(60, 30, 0).program().copied().unwrap());
-        assert_eq!(m.entry_lease_kind(LeaseKind::NoDeadline), LeaseKind::AppDeadman);
-        let s = two_min();
-        assert_eq!(s.entry_lease_kind(LeaseKind::NoDeadline), LeaseKind::NoDeadline);
-        assert_eq!(s.entry_lease_kind(LeaseKind::AppDeadman), LeaseKind::AppDeadman);
-        let mut kept = two_min();
-        kept.set_lease_kind(LeaseKind::AppDeadman);
-        assert_eq!(
-            kept.entry_lease_kind(LeaseKind::NoDeadline),
-            LeaseKind::AppDeadman,
-            "a resume or restart can never weaken the kind"
-        );
     }
 
     #[test]
@@ -2239,7 +2098,7 @@ mod parity_tests {
                 }
             }
         }
-        // t=90 is the 50 % milestone, which outranks a countdown (as on the Pi).
+        // t=90 is the 50 % milestone, which outranks a countdown.
         assert!(texts.contains(&(91, "<<29>>s til 2mph and 0%".to_string())), "{texts:?}");
         assert!(texts.contains(&(119, "<<1>>s til 2mph and 0%".to_string())), "{texts:?}");
         assert!(texts.contains(&(50, "<<1>> minute til 2mph and 0%".to_string())), "{texts:?}");
@@ -2284,8 +2143,8 @@ mod parity_tests {
                 at_boundary.push(s.current_interval());
             }
         }
-        // `_last_encouragement_interval` starts at -3, so the Pi's first
-        // cheer is at interval 1, then every third.
+        // `_last_encouragement_interval` starts at -3, so the first cheer is
+        // at interval 1, then every third.
         assert_eq!(at_boundary, vec![1, 4, 7, 10]);
     }
 
@@ -2308,16 +2167,15 @@ mod parity_tests {
         s.start(at(0), 0, 0);
         tick_to(&mut s, 1, 20); // 40 s left of Warmup: no countdown, no milestone
         let mut quiet = String::new();
-        crate::json::write_state(&mut quiet, &s).unwrap();
+        crate::json::write_state(&mut quiet, &s, at(20)).unwrap();
         assert!(!quiet.contains("encouragement"), "{quiet}");
         tick_to(&mut s, 21, 60);
         let mut loud = String::new();
-        crate::json::write_state(&mut loud, &s).unwrap();
+        crate::json::write_state(&mut loud, &s, at(60)).unwrap();
         assert!(
             loud.ends_with(r#","encouragement":"Quarter of the way done — strong start!"}"#),
             "{loud}"
         );
-        assert!(loud.len() <= crate::model::max_program_json_bytes() + crate::json::STATE_ENVELOPE_BYTES);
     }
 
     #[test]

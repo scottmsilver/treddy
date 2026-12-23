@@ -6,8 +6,7 @@
 //! because a non-Espressif crate in the safety-core event path is exactly what
 //! the owner's dependency preference argues against, and this is small.
 //!
-//! Truncation is SILENT and saturating, matching the C++ `append_bounded`
-//! helper in `safety_controller.cpp` (events are capped at `EVENT_MAX_LEN`).
+//! Truncation is silent and saturating (events are capped at `EVENT_MAX_LEN`).
 
 use core::fmt;
 

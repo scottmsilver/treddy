@@ -30,7 +30,7 @@ val gattPortModule = module {
             .build()
     }
 
-    single { AndroidBleGattPort(androidContext(), bleDiscovery = get(), flightRecorder = get()) }
+    single { AndroidBleGattPort(androidContext(), flightRecorder = get()) }
 
     single {
         val prefs: ServerPreferences = get()

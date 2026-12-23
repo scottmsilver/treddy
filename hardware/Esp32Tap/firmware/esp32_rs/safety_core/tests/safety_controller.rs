@@ -1,11 +1,4 @@
-//! Port of `host/tests/test_safety_controller.cpp` — 68 cases, 1:1 by name.
-//!
-//! Each case also names its counterpart in
-//! `hardware/Esp32Tap/tests/test_firmware_safety_model.py`; the numeric
-//! vectors are the same, expressed in integer microseconds (PLAN D4).
-//!
-//! `tools/check_case_parity.py` asserts the three-way name chain
-//! (C++ <-> Rust <-> Python) and fails the build on any drift.
+//! `SafetyController` tests. Time is in integer microseconds (PLAN D4).
 
 mod common;
 
@@ -22,7 +15,6 @@ fn fb(c: &mut SafetyController, nc: bool, no: bool, now: Micros) -> Feedback {
 
 // ── Lease identity, generation, supersession ────────────────────────
 
-// py: test_lease_uses_transport_handle_and_generation
 #[test]
 fn lease_uses_transport_handle_and_generation() {
     for t in [Transport::Wss, Transport::Ble] {
@@ -36,7 +28,6 @@ fn lease_uses_transport_handle_and_generation() {
     }
 }
 
-// py: test_only_owner_mutates_or_renews_the_single_four_second_lease
 #[test]
 fn only_owner_mutates_or_renews_the_single_4_s_lease() {
     let owner = default_identity();
@@ -62,7 +53,6 @@ fn only_owner_mutates_or_renews_the_single_4_s_lease() {
     assert!(!c.relay_cmd().get());
 }
 
-// py: test_manual_lease_cannot_be_renewed_at_or_after_its_deadline
 #[test]
 fn manual_lease_cannot_be_renewed_at_or_after_its_deadline() {
     let owner = default_identity();
@@ -75,9 +65,8 @@ fn manual_lease_cannot_be_renewed_at_or_after_its_deadline() {
     assert_eq!(last_event(&c), "emergency:lease_expired");
 }
 
-// py: test_unrelated_transport_drop_still_enforces_exact_lease_deadline
 #[test]
-fn unrelated_transport_drop_still_enforces_exact_lease_deadline() {
+fn an_unrelated_disconnect_still_enforces_exact_lease_deadline() {
     let owner = identity(Transport::Ble, 23, 1);
     let mut c = connected_controller(&owner);
     enter_emulate(&mut c, &owner, Micros::ZERO);
@@ -85,7 +74,7 @@ fn unrelated_transport_drop_still_enforces_exact_lease_deadline() {
         c.observe_console_bytes(b"[loop:5550]", now);
     }
 
-    assert!(!c.disconnect_transport(Transport::Wss, us(4 * S)));
+    assert!(!c.disconnect(&identity(Transport::Wss, 9, 1), us(4 * S)));
     // H4: the expiry fires at the exact deadline but HOLDS the belt at zero.
     assert_eq!(c.mode(), SafeMode::Emulating);
     assert!(c.owner().is_none());
@@ -94,7 +83,6 @@ fn unrelated_transport_drop_still_enforces_exact_lease_deadline() {
     assert!(has_event(&c, "hold_zero:lease_expired", 0));
 }
 
-// py: test_owner_disconnect_is_immediate_but_non_owner_disconnect_is_ignored
 #[test]
 fn owner_disconnect_immediate_non_owner_disconnect_ignored() {
     let owner = default_identity();
@@ -120,7 +108,6 @@ fn owner_disconnect_immediate_non_owner_disconnect_ignored() {
     assert_eq!(last_event(&c), "hold_zero:owner_disconnect");
 }
 
-// py: test_reconnect_and_handle_reuse_cannot_inherit_an_old_lease
 #[test]
 fn reconnect_and_handle_reuse_cannot_inherit_an_old_lease() {
     let old = identity(Transport::Ble, 23, 10);
@@ -137,7 +124,6 @@ fn reconnect_and_handle_reuse_cannot_inherit_an_old_lease() {
     assert!(!c.heartbeat(&old, ms(400)));
 }
 
-// py: test_new_generation_invalidates_and_safely_stops_superseded_owner
 #[test]
 fn new_generation_invalidates_and_safely_stops_superseded_owner() {
     let old = identity(Transport::Ble, 23, 10);
@@ -156,7 +142,6 @@ fn new_generation_invalidates_and_safely_stops_superseded_owner() {
     assert!(c.acquire(&fresh, ms(200)));
 }
 
-// py: test_executor_owns_locally_and_network_loss_does_not_renew_or_end_it
 #[test]
 fn executor_owns_locally_network_loss_does_not_renew_or_end_it() {
     let executor = identity(Transport::Executor, 17, 3);
@@ -174,19 +159,17 @@ fn executor_owns_locally_network_loss_does_not_renew_or_end_it() {
     assert_eq!(c.mode(), SafeMode::Emulating);
 }
 
-// py: test_network_failure_matrix
 #[test]
 fn network_failure_matrix() {
     let rows: &[(Transport, &str, bool)] = &[
         (Transport::Wss, "silence", true),
-        (Transport::Wss, "wss_drop", true),
-        (Transport::Wss, "ble_drop", false),
+        (Transport::Wss, "own_drop", true),
+        (Transport::Wss, "other_drop", false),
         (Transport::Ble, "silence", true),
-        (Transport::Ble, "wss_drop", false),
-        (Transport::Ble, "ble_drop", true),
+        (Transport::Ble, "own_drop", true),
+        (Transport::Ble, "other_drop", false),
         (Transport::Executor, "silence", false),
-        (Transport::Executor, "wss_drop", false),
-        (Transport::Executor, "ble_drop", false),
+        (Transport::Executor, "other_drop", false),
     ];
     for &(source, failure, owner_lost) in rows {
         let owner = identity(source, 17, 1);
@@ -200,11 +183,11 @@ fn network_failure_matrix() {
                 }
                 c.tick(us(4 * S));
             }
-            "wss_drop" => {
-                c.disconnect_transport(Transport::Wss, us(S));
-            }
+            "own_drop" => assert!(c.disconnect(&owner, us(S))),
             _ => {
-                c.disconnect_transport(Transport::Ble, us(S));
+                let other = identity(Transport::Ble, 99, 1);
+                assert!(c.connect(&other));
+                assert!(!c.disconnect(&other, us(S)));
             }
         }
 
@@ -219,7 +202,6 @@ fn network_failure_matrix() {
     }
 }
 
-// py: test_reset_and_watchdog_matrix_always_returns_hardware_to_proxy
 #[test]
 fn reset_and_watchdog_matrix_always_returns_hardware_to_proxy() {
     for source in [Transport::Wss, Transport::Ble, Transport::Executor] {
@@ -230,7 +212,7 @@ fn reset_and_watchdog_matrix_always_returns_hardware_to_proxy() {
             assert!(c.command_motion(&owner, tenths(30), half(4), ms(500)));
 
             if watchdog {
-                c.watchdog_stall(us(S));
+                c.reset(us(S), "watchdog");
             } else {
                 c.reset(us(S), "brownout");
             }
@@ -245,14 +227,13 @@ fn reset_and_watchdog_matrix_always_returns_hardware_to_proxy() {
     }
 }
 
-// py: test_reset_class_failures_invalidate_pre_reset_connections
 #[test]
 fn reset_class_failures_invalidate_pre_reset_connections() {
     for watchdog in [false, true] {
         let old = identity(Transport::Wss, 7, 1);
         let mut c = connected_controller(&old);
         if watchdog {
-            c.watchdog_stall(us(S));
+            c.reset(us(S), "watchdog");
         } else {
             c.reset(us(S), "reset");
         }
@@ -266,12 +247,14 @@ fn reset_class_failures_invalidate_pre_reset_connections() {
     }
 }
 
-// py: test_console_source_is_hardware_bridge_and_network_failures_do_nothing
 #[test]
 fn console_bridge_network_failures_do_nothing() {
     let mut c = SafetyController::new();
-    c.disconnect_transport(Transport::Wss, us(S));
-    c.disconnect_transport(Transport::Ble, us(2 * S));
+    for (t, at) in [(Transport::Wss, us(S)), (Transport::Ble, us(2 * S))] {
+        let peer = identity(t, 9, 1);
+        assert!(c.connect(&peer));
+        c.disconnect(&peer, at);
+    }
     c.tick(us(100 * S));
     assert_eq!(c.mode(), SafeMode::Proxy);
     assert_eq!(c.feedback(), Feedback::Unknown);
@@ -280,7 +263,7 @@ fn console_bridge_network_failures_do_nothing() {
 
 // ── Motion clamps ───────────────────────────────────────────────────
 
-// py: (clamps per PLAN; accept 0/120/0/30, reject 121/-1/31)
+// Clamps per PLAN: accept 0/120/0/30, reject 121/-1/31.
 #[test]
 fn motion_clamps_accept_boundary_values_and_reject_outside() {
     let owner = default_identity();
@@ -304,7 +287,6 @@ fn motion_clamps_accept_boundary_values_and_reject_outside() {
 
 // ── Console freshness ───────────────────────────────────────────────
 
-// py: test_console_freshness_requires_a_complete_valid_frame
 #[test]
 fn console_freshness_requires_a_complete_valid_frame() {
     let mut c = SafetyController::new();
@@ -319,7 +301,7 @@ fn console_freshness_requires_a_complete_valid_frame() {
     assert_eq!(c.last_complete_console_frame_at(), Some(us(S)));
 }
 
-// py: (partial/corrupt/oversized never refresh)
+// Partial, corrupt and oversized frames never refresh.
 #[test]
 fn partial_corrupt_and_oversized_frames_never_refresh() {
     let mut c = SafetyController::new();
@@ -342,7 +324,6 @@ fn partial_corrupt_and_oversized_frames_never_refresh() {
     assert_eq!(c.last_complete_console_frame_at(), Some(ms(10)));
 }
 
-// py: test_late_console_frame_cannot_overwrite_missed_freshness_deadline
 #[test]
 fn late_console_frame_cannot_overwrite_missed_freshness_deadline() {
     let owner = default_identity();
@@ -357,7 +338,6 @@ fn late_console_frame_cannot_overwrite_missed_freshness_deadline() {
     assert_eq!(last_event(&c), "emergency:console_stale");
 }
 
-// py: test_stale_console_forces_immediate_zero_and_bypass
 #[test]
 fn stale_console_forces_immediate_zero_and_bypass() {
     for age in [us(1_500_001), us(20 * S)] {
@@ -376,7 +356,6 @@ fn stale_console_forces_immediate_zero_and_bypass() {
     }
 }
 
-// py: test_exactly_one_point_five_seconds_is_stale
 #[test]
 fn exactly_1_5_s_is_stale() {
     let owner = default_identity();
@@ -389,7 +368,6 @@ fn exactly_1_5_s_is_stale() {
     assert_eq!(c.mode(), SafeMode::Proxy);
 }
 
-// py: test_motion_command_at_console_deadline_cannot_refresh_or_mutate
 #[test]
 fn motion_command_at_console_deadline_cannot_refresh_or_mutate() {
     let owner = default_identity();
@@ -406,7 +384,6 @@ fn motion_command_at_console_deadline_cannot_refresh_or_mutate() {
 
 // ── Emulate entry ───────────────────────────────────────────────────
 
-// py: test_entry_order_and_first_zero_frame_follow_settled_transfer
 #[test]
 fn entry_order_and_first_zero_frame_follow_settled_transfer() {
     let owner = default_identity();
@@ -438,7 +415,7 @@ fn entry_order_and_first_zero_frame_follow_settled_transfer() {
     );
 }
 
-// py: test_entry_preconditions (adapted: state reached through the public API)
+// Entry preconditions.
 #[test]
 fn entry_rejected_when_not_owner() {
     let owner = default_identity();
@@ -525,7 +502,6 @@ fn entry_rejected_when_uart_not_idle_low() {
     assert!(!c.tx_enable().get());
 }
 
-// py: test_entry_gap_timeout_aborts_without_moving_relay
 #[test]
 fn entry_gap_timeout_aborts_without_moving_relay() {
     let owner = default_identity();
@@ -540,7 +516,6 @@ fn entry_gap_timeout_aborts_without_moving_relay() {
     assert_eq!(last_event(&c), "entry_abort:no_gap");
 }
 
-// py: test_gap_event_at_entry_deadline_cannot_leave_tx_enabled
 #[test]
 fn gap_event_at_entry_deadline_cannot_leave_tx_enabled() {
     let owner = default_identity();
@@ -556,7 +531,6 @@ fn gap_event_at_entry_deadline_cannot_leave_tx_enabled() {
     assert!(!c.tx_enable().get());
 }
 
-// py: test_reentrant_entry_request_cannot_rewind_an_active_transfer
 #[test]
 fn reentrant_entry_request_cannot_rewind_an_active_transfer() {
     let owner = default_identity();
@@ -576,7 +550,6 @@ fn reentrant_entry_request_cannot_rewind_an_active_transfer() {
     assert!(!c.tx_enable().get());
 }
 
-// py: test_reentrant_entry_request_enforces_feedback_deadline_first
 #[test]
 fn reentrant_entry_request_enforces_feedback_deadline_first() {
     let owner = default_identity();
@@ -594,7 +567,6 @@ fn reentrant_entry_request_enforces_feedback_deadline_first() {
     assert_eq!(last_event(&c), "emergency:entry_feedback_timeout");
 }
 
-// py: test_entry_feedback_timeout_releases_and_latches_fault
 #[test]
 fn entry_feedback_timeout_releases_and_latches_fault() {
     let owner = default_identity();
@@ -610,7 +582,6 @@ fn entry_feedback_timeout_releases_and_latches_fault() {
     assert_eq!(last_event(&c), "emergency:entry_feedback_timeout");
 }
 
-// py: test_entry_feedback_mismatch_releases_and_latches_fault
 #[test]
 fn entry_feedback_mismatch_releases_and_latches_fault() {
     for (nc, no) in [(false, true), (true, true)] {
@@ -631,7 +602,6 @@ fn entry_feedback_mismatch_releases_and_latches_fault() {
 
 // ── Normal exit ─────────────────────────────────────────────────────
 
-// py: test_complete_normal_exit_order
 #[test]
 fn complete_normal_exit_order() {
     let owner = default_identity();
@@ -659,7 +629,6 @@ fn complete_normal_exit_order() {
     assert!(c.owner().is_none());
 }
 
-// py: test_normal_exit_gap_timeout_bypasses_immediately_then_checks_feedback
 #[test]
 fn normal_exit_gap_timeout_bypasses_immediately_then_checks_feedback() {
     let owner = default_identity();
@@ -674,7 +643,6 @@ fn normal_exit_gap_timeout_bypasses_immediately_then_checks_feedback() {
     assert_eq!(last_events(&c, 2), vec!["exit_gap_timeout", "relay_cmd_off"]);
 }
 
-// py: test_gap_event_at_exit_deadline_cannot_leave_relay_energized
 #[test]
 fn gap_event_at_exit_deadline_cannot_leave_relay_energized() {
     let owner = default_identity();
@@ -689,7 +657,6 @@ fn gap_event_at_exit_deadline_cannot_leave_relay_energized() {
     assert!(c.tx_enable().get());
 }
 
-// py: test_exit_feedback_mismatch_releases_and_latches_fault
 #[test]
 fn exit_feedback_mismatch_releases_and_latches_fault() {
     for (nc, no) in [(true, false), (true, true)] {
@@ -708,7 +675,6 @@ fn exit_feedback_mismatch_releases_and_latches_fault() {
     }
 }
 
-// py: test_exit_feedback_timeout_latches_fault
 #[test]
 fn exit_feedback_timeout_latches_fault() {
     let owner = default_identity();
@@ -723,7 +689,6 @@ fn exit_feedback_timeout_latches_fault() {
     assert_eq!(last_event(&c), "emergency:exit_feedback_timeout");
 }
 
-// py: test_stale_console_cannot_be_raced_by_a_gap_observation
 #[test]
 fn stale_console_cannot_be_raced_by_a_gap_observation() {
     let owner = default_identity();
@@ -740,7 +705,6 @@ fn stale_console_cannot_be_raced_by_a_gap_observation() {
 
 // ── Feedback qualification ──────────────────────────────────────────
 
-// py: test_matching_feedback_requires_temporal_stability
 #[test]
 fn matching_feedback_requires_temporal_stability() {
     let owner = default_identity();
@@ -764,7 +728,6 @@ fn matching_feedback_requires_temporal_stability() {
     );
 }
 
-// py: test_transition_feedback_may_pass_through_both_open_before_settling
 #[test]
 fn transition_feedback_may_pass_through_both_open_before_settling() {
     let owner = default_identity();
@@ -782,7 +745,6 @@ fn transition_feedback_may_pass_through_both_open_before_settling() {
     assert!(!c.fault_latched());
 }
 
-// py: test_both_closed_feedback_faults_immediately_during_transfer
 #[test]
 fn both_closed_feedback_faults_immediately_during_transfer() {
     let owner = default_identity();
@@ -801,7 +763,7 @@ fn both_closed_feedback_faults_immediately_during_transfer() {
     assert_eq!(last_event(&c), "emergency:relay_feedback_both_closed");
 }
 
-// py: (BOTH_CLOSED is a latched fault in every mode)
+// BOTH_CLOSED is a latched fault in every mode.
 #[test]
 fn both_closed_latches_a_fault_and_releases_in_every_mode() {
     // PROXY
@@ -825,7 +787,6 @@ fn both_closed_latches_a_fault_and_releases_in_every_mode() {
     }
 }
 
-// py: test_feedback_qualification_requires_a_sample_at_stability_time
 #[test]
 fn feedback_qualification_requires_a_sample_at_stability_time() {
     let owner = default_identity();
@@ -841,7 +802,6 @@ fn feedback_qualification_requires_a_sample_at_stability_time() {
     assert_eq!(c.mode(), SafeMode::Emulating);
 }
 
-// py: test_feedback_at_exact_deadline_always_fails_closed
 #[test]
 fn feedback_at_exact_10_ms_deadline_always_fails_closed() {
     for via_tick in [true, false] {
@@ -866,7 +826,6 @@ fn feedback_at_exact_10_ms_deadline_always_fails_closed() {
     }
 }
 
-// py: test_console_staleness_never_waits_for_a_transition_deadline
 #[test]
 fn console_staleness_never_waits_for_a_transition_deadline() {
     for target in [
@@ -907,13 +866,12 @@ fn console_staleness_never_waits_for_a_transition_deadline() {
 
 // ── Emergency / feedback decode / tread_ok / USB / boot ─────────────
 
-// py: test_console_bridge_failure_matrix_remains_hardware_proxy
 #[test]
 fn console_bridge_failure_matrix_remains_hardware_proxy() {
     for watchdog in [false, true] {
         let mut c = SafetyController::new();
         if watchdog {
-            c.watchdog_stall(us(S));
+            c.reset(us(S), "watchdog");
         } else {
             c.reset(us(S), "brownout");
         }
@@ -924,7 +882,6 @@ fn console_bridge_failure_matrix_remains_hardware_proxy() {
     }
 }
 
-// py: test_emergency_paths_never_wait_for_a_gap
 #[test]
 fn emergency_paths_never_wait_for_a_gap() {
     let reasons = [
@@ -960,7 +917,6 @@ fn emergency_paths_never_wait_for_a_gap() {
     }
 }
 
-// py: test_all_four_relay_feedback_states_are_decoded
 #[test]
 fn all_four_relay_feedback_states_are_decoded() {
     assert_eq!(
@@ -981,7 +937,6 @@ fn all_four_relay_feedback_states_are_decoded() {
     );
 }
 
-// py: test_any_non_emulate_feedback_while_emulating_is_a_fault
 #[test]
 fn any_non_emulate_feedback_while_emulating_is_a_fault() {
     for (nc, no) in [(false, true), (false, false), (true, true)] {
@@ -995,7 +950,6 @@ fn any_non_emulate_feedback_while_emulating_is_a_fault() {
     }
 }
 
-// py: test_tread_ok_loss_is_hardware_permission_loss_and_immediate
 #[test]
 fn tread_ok_loss_is_hardware_permission_loss_and_immediate() {
     let owner = default_identity();
@@ -1008,7 +962,6 @@ fn tread_ok_loss_is_hardware_permission_loss_and_immediate() {
     assert_eq!(last_event(&c), "emergency:tread_not_ok");
 }
 
-// py: test_native_usb_attach_is_active_low_and_defaults_detached
 #[test]
 fn native_usb_attach_is_active_low_and_defaults_detached() {
     let mut c = SafetyController::new();
@@ -1022,7 +975,6 @@ fn native_usb_attach_is_active_low_and_defaults_detached() {
     assert!(!c.usb_pullup_enabled());
 }
 
-// py: test_reset_requires_an_actual_bypass_feedback_sample_before_entry
 #[test]
 fn reset_requires_an_actual_bypass_feedback_sample_before_entry() {
     let old = default_identity();
@@ -1048,7 +1000,6 @@ fn reset_requires_an_actual_bypass_feedback_sample_before_entry() {
 // the contacts take ~1 ms to release, so the next feedback sample still reads
 // EMULATE. Before the settle window that sample latched
 // `proxy_feedback_invalid`, permanently disabling emulate.
-// py: test_relay_release_settle_does_not_latch_a_lingering_contact
 #[test]
 fn relay_release_settle_does_not_latch_a_lingering_contact() {
     let owner = default_identity();
@@ -1078,7 +1029,6 @@ fn relay_release_settle_does_not_latch_a_lingering_contact() {
     assert!(c.request_emulate(&owner, ms(4_200), true));
 }
 
-// py: test_relay_release_settle_deadline_latches_a_welded_contact
 #[test]
 fn relay_release_settle_deadline_latches_a_welded_contact() {
     let owner = default_identity();
@@ -1104,7 +1054,6 @@ fn relay_release_settle_deadline_latches_a_welded_contact() {
     assert_eq!(last_event(&c2), "proxy_feedback_invalid");
 }
 
-// py: test_clear_fault_refuses_until_proxy_bypass_and_settled
 #[test]
 fn clear_fault_refuses_until_proxy_bypass_and_settled() {
     let owner = default_identity();
@@ -1150,7 +1099,6 @@ fn clear_fault_refuses_until_proxy_bypass_and_settled() {
     assert!(c2.fault_latched());
 }
 
-// py: test_clear_fault_after_settled_bypass_restores_emulate_entry
 #[test]
 fn clear_fault_after_settled_bypass_restores_emulate_entry() {
     let owner = default_identity();
@@ -1181,7 +1129,6 @@ fn clear_fault_after_settled_bypass_restores_emulate_entry() {
 // run must be begun after the last release and SEEN by a later sample to hold
 // for the stable interval, and the machine must pass emulate entry's own
 // health checks. Clearing never enters emulate.
-// py: test_clear_fault_needs_a_qualified_bypass_run_and_a_healthy_machine
 #[test]
 fn clear_fault_needs_a_qualified_bypass_run_and_a_healthy_machine() {
     let owner = default_identity();
@@ -1342,10 +1289,6 @@ fn hold_by(
             assert!(c.disconnect(owner, ms(400)));
             ("owner_disconnect", ms(400))
         }
-        "transport_drop" => {
-            assert!(c.disconnect_transport(owner.transport, ms(400)));
-            ("ble_disconnect", ms(400))
-        }
         _ => {
             assert!(c.connect(&identity(
                 owner.transport,
@@ -1357,10 +1300,9 @@ fn hold_by(
     }
 }
 
-// py: test_owner_loss_while_emulating_holds_the_belt_at_zero
 #[test]
 fn owner_loss_while_emulating_holds_the_belt_at_zero() {
-    for how in ["silence", "disconnect", "transport_drop", "superseded"] {
+    for how in ["silence", "disconnect", "superseded"] {
         let owner = identity(Transport::Ble, 23, 1);
         let mut c = connected_controller(&owner);
         enter_emulate(&mut c, &owner, Micros::ZERO);
@@ -1391,7 +1333,6 @@ fn owner_loss_while_emulating_holds_the_belt_at_zero() {
     }
 }
 
-// py: test_held_belt_returns_to_the_console_only_on_a_console_takeover
 #[test]
 fn held_belt_returns_to_the_console_only_on_a_console_takeover() {
     let owner = default_identity();
@@ -1410,7 +1351,6 @@ fn held_belt_returns_to_the_console_only_on_a_console_takeover() {
     assert_eq!(last_event(&c), "emergency:console_takeover");
 }
 
-// py: test_a_held_belt_still_fails_closed
 #[test]
 fn a_held_belt_still_fails_closed() {
     let owner = default_identity();
@@ -1431,7 +1371,6 @@ fn a_held_belt_still_fails_closed() {
     assert_eq!(last_event(&tread), "emergency:tread_not_ok");
 }
 
-// py: test_a_new_owner_drives_a_held_belt_without_a_relay_transfer
 #[test]
 fn a_new_owner_drives_a_held_belt_without_a_relay_transfer() {
     let owner = default_identity();
@@ -1454,7 +1393,6 @@ fn a_new_owner_drives_a_held_belt_without_a_relay_transfer() {
     }
 }
 
-// py: test_console_takeover_aborts_any_relay_transfer_in_flight
 #[test]
 fn console_takeover_aborts_any_relay_transfer_in_flight() {
     for phase in ["entry_gap", "entry_feedback", "emulating", "exit_gap"] {
@@ -1492,7 +1430,6 @@ fn console_takeover_aborts_any_relay_transfer_in_flight() {
     }
 }
 
-// py: test_console_takeover_in_proxy_changes_nothing
 #[test]
 fn console_takeover_in_proxy_changes_nothing() {
     let owner = default_identity();
@@ -1511,7 +1448,6 @@ fn console_takeover_in_proxy_changes_nothing() {
     assert_eq!(last_event(&c), "emergency:lease_expired");
 }
 
-// py: test_model_constants_are_the_normative_deadlines
 #[test]
 fn model_constants_are_the_normative_deadlines() {
     assert_eq!(MANUAL_LEASE_US.get(), 4_000_000);
@@ -1520,23 +1456,12 @@ fn model_constants_are_the_normative_deadlines() {
     assert_eq!(TRANSFER_GAP_DEADLINE_US.get(), 1_000_000);
     assert_eq!(RELAY_FEEDBACK_DEADLINE_US.get(), 10_000);
     assert_eq!(RELAY_FEEDBACK_STABLE_US.get(), 1_000);
-    assert_eq!(WDT_US.get(), 2_000_000);
-    assert_eq!(TREAD_OK_TO_NC_MAX_US.get(), 10_000);
-    assert_eq!(SOFTWARE_TO_NC_MAX_US.get(), 250_000);
-    assert_eq!(WDT_TO_NC_MAX_US.get(), 2_250_000);
-    assert_eq!(NORMAL_TRANSITION_ACCEPTANCE_CYCLES, 1_000);
     assert_eq!(SPEED_MAX_TENTHS.get(), 120);
     assert_eq!(INCLINE_APP_MAX_HALF.get(), 30);
     assert_eq!(INCLINE_ABS_MAX_HALF.get(), 198);
 }
 
 // Boot state (PLAN: boot = proxy, feedback unknown, no bypass assumption)
-// py: (no model twin — safety_model.py has no boot-state vector; the closest,
-// test_reset_requires_an_actual_bypass_feedback_sample_before_entry, asserts
-// post-RESET state, not construction). This parenthesised marker is
-// LOAD-BEARING: check_case_parity.py maps a test to its model twin by
-// NEAREST-PRECEDING `// py:` comment, so without it this case would silently
-// inherit the previous case's `test_model_constants_are_the_normative_deadlines`.
 #[test]
 fn boot_state_is_proxy_with_unknown_feedback_and_no_outputs() {
     let c = SafetyController::new();
@@ -1553,55 +1478,18 @@ fn boot_state_is_proxy_with_unknown_feedback_and_no_outputs() {
     assert!(c.tread_ok().get());
 }
 
-// py: (watchdog_stall clears console timestamp and feedback)
+// A watchdog reset clears console timestamp and feedback.
 #[test]
-fn watchdog_stall_clears_connections_console_and_feedback_state() {
+fn a_watchdog_reset_clears_connections_console_and_feedback_state() {
     let owner = default_identity();
     let mut c = connected_controller(&owner);
     enter_emulate(&mut c, &owner, Micros::ZERO);
 
-    c.watchdog_stall(ms(500));
+    c.reset(ms(500), "watchdog");
     assert_eq!(c.mode(), SafeMode::Proxy);
     assert_eq!(c.feedback(), Feedback::Unknown);
     assert!(c.last_complete_console_frame_at().is_none());
     assert!(!c.usb_pullup_enabled());
-    // The pre-stall connection is gone: acquire requires a reconnect.
+    // The earlier connection is gone: acquire requires a reconnect.
     assert!(!c.acquire(&owner, ms(600)));
-}
-
-// ── Rust-only extra: the untrusted-boundary identity form ───────────
-
-// RUST-ONLY EXTRA (listed in tools/check_case_parity.py RUST_ONLY_EXTRA).
-//
-// The C++ validates `generation < 0` INSIDE `connect()`
-// (safety_controller.cpp), i.e. on the only path, so the rejection is live in
-// the shipped image and needs no separate case. This port makes an invalid
-// identity UNREPRESENTABLE (`Generation::new` returns None), which moves the
-// rejection to the boundary form `connect_raw`. That is an improvement, but
-// an untested boundary check is not a check: without this vector the C++
-// event string `connection_rejected:invalid_identity` would be unreachable
-// AND unexercised in the Rust firmware. `connect_raw` is reserved for the
-// M5 network tier, where identities arrive from the wire.
-// py: (no model twin — see RUST_ONLY_EXTRA in tools/check_case_parity.py).
-// Same nearest-preceding rule as the boot-state case above: without this
-// marker the annotation from the previous case would leak into this one.
-#[test]
-fn connect_raw_rejects_a_negative_generation() {
-    let mut c = SafetyController::new();
-
-    // Negative generation: refused at the boundary, with the C++ event text.
-    assert!(!c.connect_raw(Transport::Wss, 100, -1));
-    assert_eq!(last_event(&c), "connection_rejected:invalid_identity");
-    // Nothing was registered: the identity cannot go on to take a lease.
-    assert!(!c.acquire(&default_identity(), Micros::ZERO));
-
-    // Same boundary, valid generation: behaves exactly like `connect`.
-    assert!(c.connect_raw(Transport::Wss, 100, 1));
-    assert_eq!(last_event(&c), "connected:WSS:100:1");
-    assert!(c.acquire(&identity(Transport::Wss, 100, 1), Micros::ZERO));
-    assert_eq!(c.owner(), Some(identity(Transport::Wss, 100, 1)));
-
-    // And the stale-generation rule still applies through it.
-    assert!(!c.connect_raw(Transport::Wss, 100, 0));
-    assert_eq!(last_event(&c), "connection_rejected:stale_generation");
 }

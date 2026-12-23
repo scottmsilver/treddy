@@ -2,8 +2,7 @@
  * The FTMS peripheral — the treadmill as a Fitness Machine (service 0x1826).
  *
  * TRANSPORT ONLY. Every byte on the wire is produced or consumed by
- * `ble_core::ftms`, which is the host-tested, byte-for-byte port of the
- * working Pi daemon. This file registers the GATT table, advertises, and moves
+ * `ble_core::ftms`, which is host-tested. This file registers the GATT table, advertises, and moves
  * those bytes; it contains no encoding and no opinion about safety.
  *
  * # The Control Point reaches the belt through `control.rs` and nowhere else
@@ -29,12 +28,10 @@
  *
  * There is deliberately NO clamp on SPEED here (the two small exceptions are
  * above: a positive speed under 0.5 mph is raised to 0.5 during a program, and
- * `control::ftms_incline` clamps INCLINE to 15%). The Pi daemon clamps in
- * `handle_control_command` because on that side each caller reaches
- * `treadmill_io` through its own socket write and there is no shared choke
- * point. Here there is, so a peer that asks for 40 mph is REFUSED and told
- * `RESULT_INVALID_PARAM` — where the Pi silently substituted 12 mph and moved
- * the belt at a speed nobody asked for.
+ * `control::ftms_incline` clamps INCLINE to 15%). `control` is the shared
+ * choke point, so a peer that asks for 40 mph is REFUSED and told
+ * `RESULT_INVALID_PARAM` rather than having the belt moved at a substituted
+ * speed nobody asked for.
  *
  * # A BLE peer is untrusted
  *
@@ -62,7 +59,6 @@
 use crate::control;
 use crate::{logi, logw};
 use ble_core::backoff::{AdvFailure, AdvRetry};
-use ble_core::beacon::{self, MFG_DATA_LEN};
 use ble_core::ftms as proto;
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use esp_idf_sys as sys;
@@ -215,7 +211,7 @@ pub fn register() -> Result<(), sys::esp_err_t> {
     chr(as_uuid(&uuids[3]), f_read, core::ptr::null_mut());
     chr(as_uuid(&uuids[4]), f_read, core::ptr::null_mut());
     // Control Point: write + indicate is what the spec requires. NOTIFY is
-    // advertised as well, and that is the daemon's choice carried across —
+    // advertised as well:
     // "FTMS spec requires indicate, but many apps (Kinomap, etc.) only
     // subscribe to notifications. We advertise both so either works."
     chr(
@@ -334,12 +330,8 @@ unsafe extern "C" fn access_cb(
             Some(proto::CHAR_SPEED_RANGE) => append(ctxt, &proto::encode_speed_range()),
             Some(proto::CHAR_INCLINE_RANGE) => append(ctxt, &proto::encode_incline_range()),
             Some(proto::CHAR_TREADMILL_DATA) => append(ctxt, &treadmill_data()),
-            // Machine Status and Training Status answer with the DAEMON'S
-            // values. They used to answer with nothing, justified as "what the
-            // daemon's snapshot read does for a machine with nothing to say" —
-            // which is not what the daemon does: `ftms_service.rs` has an
-            // unconditional read handler for each, returning [0x02,0x01] and
-            // [0x00,0x01]. Both characteristics have MANDATORY fixed leading
+            // Machine Status and Training Status have fixed read values,
+            // [0x02,0x01] and [0x00,0x01]. Both characteristics have MANDATORY fixed leading
             // fields (Training Status is Flags + Status, minimum 2 octets), so
             // a zero-length read response is a malformed characteristic value.
             // Training Status is mandatory precisely BECAUSE the Control Point
@@ -453,8 +445,8 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<proto::ControlCommand, CpRefusal> {
     match proto::parse_control_point(bytes) {
         Some(cmd) => Ok(cmd),
         // Unknown opcode, or a parameter shorter than the opcode requires.
-        // The daemon answers with the byte it saw and NOT_SUPPORTED; do the
-        // same, so a client's error message names the opcode it sent.
+        // Answer with the byte we saw and NOT_SUPPORTED, so a client's error
+        // message names the opcode it sent.
         None => Err(CpRefusal {
             echo_opcode: opcode,
             result: proto::RESULT_NOT_SUPPORTED,
@@ -466,15 +458,6 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<proto::ControlCommand, CpRefusal> {
 /// Smallest free stack ever seen on the NimBLE host task, in bytes.
 /// `u32::MAX` until the first sample.
 static HOST_STACK_LOW: AtomicU32 = AtomicU32::new(u32::MAX);
-
-/// The measured free stack on the NimBLE host task, or `None` before the first
-/// Control Point write.
-pub fn host_stack_low_water() -> Option<u32> {
-    match HOST_STACK_LOW.load(Ordering::Relaxed) {
-        u32::MAX => None,
-        n => Some(n),
-    }
-}
 
 /// Replace `CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE`'s arithmetic with a
 /// measurement, taken where the deepest untrusted call chain has just unwound.
@@ -551,10 +534,10 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
     sample_host_stack();
     let completion = proto::complete_control_point(cmd, result);
 
-    // Preserve the daemon's successful wire order: Fitness Machine Status,
-    // Training Status, then the Control Point indication. Unlike the daemon,
-    // emit the request echo only after this device's safety controller
-    // accepted it; a refusal must not announce motion that never happened.
+    // Wire order on success: Fitness Machine Status, Training Status, then the
+    // Control Point indication. Emit the request echo only after the safety
+    // controller accepted it; a refusal must not announce motion that never
+    // happened.
     if let Some(note) = completion.machine_status {
         notify(
             conn_handle,
@@ -593,7 +576,7 @@ unsafe fn on_control_point(conn_handle: u16, cp_handle: u16, bytes: &[u8]) {
 /// belt before the ownership and pause checks. Stop is attempted regardless of
 /// ownership but answers SUCCESS only if no motion remains commanded.
 ///
-/// # Why the BLE surface is `Surface::Http`, and why that is not a shortcut
+/// # Why the BLE surface is `Surface::Manual`, and why that is not a shortcut
 ///
 /// `Surface` selects an owner slot in `Guarded` and a `Transport`/handle pair
 /// for the lease. A THIRD surface would be a third lease holder, and
@@ -933,7 +916,7 @@ fn indicate(conn_handle: u16, attr_handle: u16, data: &[u8]) {
 /// 1 Hz: keep a BLE-commanded lease alive, and push Treadmill Data to the
 /// connected peer.
 ///
-/// The rate is the daemon's and every client expects it. Nothing is sent when
+/// Every FTMS client expects the 1 Hz rate. Nothing is sent when
 /// no peer is connected, so an unattended treadmill costs no radio time.
 ///
 /// THE LINK IS BLE'S LIVENESS. While a peer is connected and BLE commanded the
@@ -942,7 +925,7 @@ fn indicate(conn_handle: u16, attr_handle: u16, data: &[u8]) {
 /// the belt ([`peer_disconnected`]); a stalled BLE task stops renewing and the
 /// lease stops it.
 pub fn tick() {
-    if ENDPOINT_DIRTY.load(Ordering::Acquire) && adv_synced() && !slots_full() {
+    if SCAN_RSP_PENDING.load(Ordering::Acquire) && adv_synced() && !slots_full() {
         apply_scan_response();
     }
     if !slots_full() && adv_retry_tick() {
@@ -969,46 +952,18 @@ pub fn tick() {
 }
 
 // ---------------------------------------------------------------------------
-// Passive BLE endpoint discovery beacon (Scan Response Manufacturer Data)
+// Advertising payloads
 // ---------------------------------------------------------------------------
 
-/// Current LAN endpoint advertised in the BLE Scan Response (`0xFF` mfg data).
-///
-/// VESTIGIAL: the LAN endpoint belonged to the deleted network tier. Nothing
-/// stores to `ENDPOINT_IP` any more, so [`current_endpoint_mfg_data`] is always
-/// `None` and the scan response carries only the Treddy service UUID
-/// ([`scan_rsp_fields`] ignores `mfg`). The statics are kept for the QEMU
-/// `QT` verb that reads them.
-///
-/// `ENDPOINT_IP` holds `u32::from_be_bytes(ipv4)` or `0` when unjoined/cleared
-/// (so the scan response omits Manufacturer Specific Data and apps never see a
-/// bogus `0.0.0.0` URL). `ENDPOINT_PORT_FLAGS` holds
-/// `(port as u32) | ((https as u32) << 16)`. `ENDPOINT_SEQ` increments on every
-/// mutation and `APPLY_IN_FLIGHT` serializes `ble_gap_adv_rsp_set_fields` across
-/// `tick()` and NimBLE GAP callbacks so a slower caller can never overwrite a
-/// newer lease (14 B static RAM, 0 heap, 0 unsafe).
-static ENDPOINT_IP: AtomicU32 = AtomicU32::new(0);
-static ENDPOINT_PORT_FLAGS: AtomicU32 = AtomicU32::new(0);
-static ENDPOINT_SEQ: AtomicU32 = AtomicU32::new(0);
-static ENDPOINT_DIRTY: AtomicBool = AtomicBool::new(false);
+/// The last scan response did not take; the 1 Hz tick applies it again.
+static SCAN_RSP_PENDING: AtomicBool = AtomicBool::new(false);
+/// Serializes `ble_gap_adv_rsp_set_fields` across `tick()` and NimBLE's GAP
+/// callbacks.
 static APPLY_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
-/// Encode the currently stored endpoint into the 14-byte `"TRDY"` Manufacturer
-/// Specific Data payload, or `None` when no valid unicast IPv4 is bound.
-pub fn current_endpoint_mfg_data() -> Option<[u8; MFG_DATA_LEN]> {
-    let ip = ENDPOINT_IP.load(Ordering::Acquire);
-    if ip == 0 {
-        return None;
-    }
-    let pf = ENDPOINT_PORT_FLAGS.load(Ordering::Acquire);
-    let port = (pf & 0xFFFF) as u16;
-    let https = ((pf >> 16) & 1) != 0;
-    beacon::encode_endpoint_mfg_data(ip.to_be_bytes(), port, https)
-}
-
 #[cfg(feature = "qemu-test")]
-pub(crate) fn is_endpoint_dirty() -> bool {
-    ENDPOINT_DIRTY.load(Ordering::Acquire)
+pub(crate) fn scan_rsp_pending() -> bool {
+    SCAN_RSP_PENDING.load(Ordering::Acquire)
 }
 
 static TREDDY_SVC_UUID: sys::ble_uuid128_t = sys::ble_uuid128_t {
@@ -1019,12 +974,10 @@ static TREDDY_SVC_UUID: sys::ble_uuid128_t = sys::ble_uuid128_t {
 };
 
 /// The scan response: the complete 128-bit Treddy Service UUID (a
-/// `'static`), so a scanner finds the app's service with no IP endpoint.
-/// `mfg` is ignored. `Default` is bindgen's all-zero value, "field absent"
-/// for every field.
-fn scan_rsp_fields(mfg: Option<&[u8; MFG_DATA_LEN]>) -> sys::ble_hs_adv_fields {
+/// `'static`), so a scanner finds the app's service. `Default` is bindgen's
+/// all-zero value, "field absent" for every field.
+fn scan_rsp_fields() -> sys::ble_hs_adv_fields {
     let mut rsp = sys::ble_hs_adv_fields::default();
-    let _ = mfg;
     rsp.uuids128 = core::ptr::addr_of!(TREDDY_SVC_UUID);
     rsp.num_uuids128 = 1;
     rsp.set_uuids128_is_complete(1);
@@ -1055,56 +1008,46 @@ fn adv_fields() -> sys::ble_hs_adv_fields {
 /// Each entry is `(rc, bytes, len)`: advertisement first, then scan response.
 #[cfg(feature = "qemu-test")]
 pub(crate) fn test_adv_payloads() -> [(core::ffi::c_int, [u8; 31], u8); 2] {
-    let mfg = current_endpoint_mfg_data();
     let encode = |f: &sys::ble_hs_adv_fields| {
         let mut buf = [0u8; 31];
         let mut len = 0u8;
-        // SAFETY: `f` holds only `'static` pointers or pointers into `mfg`,
-        // which outlives this call; `buf` is 31 writable bytes and `max_len`
+        // SAFETY: `f` holds only `'static` pointers; `buf` is 31 writable bytes and `max_len`
         // says so; `len` is a valid out-parameter. The encoder is pure: it
         // writes AD structures into `buf` and touches no host state.
         let rc = unsafe { sys::ble_hs_adv_set_fields(f, buf.as_mut_ptr(), &mut len, 31) };
         (rc, buf, len)
     };
-    [encode(&adv_fields()), encode(&scan_rsp_fields(mfg.as_ref()))]
+    [encode(&adv_fields()), encode(&scan_rsp_fields())]
 }
 
-fn set_scan_response_raw(mfg: Option<&[u8; MFG_DATA_LEN]>) -> core::ffi::c_int {
+fn set_scan_response_raw() -> core::ffi::c_int {
     #[cfg(feature = "qemu-test")]
     if test_adv_sim_active() {
         return 0;
     }
-    let rsp = scan_rsp_fields(mfg);
-    // SAFETY: `rsp` holds only `'static` pointers or pointers into `mfg`,
-    // which outlives this call. NimBLE copies the bytes into the controller
-    // before returning.
+    let rsp = scan_rsp_fields();
+    // SAFETY: `rsp` holds only `'static` pointers. NimBLE copies the bytes into
+    // the controller before returning.
     unsafe { sys::ble_gap_adv_rsp_set_fields(&rsp) }
 }
 
-fn apply_scan_response() -> bool {
+fn apply_scan_response() {
     if APPLY_IN_FLIGHT
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        ENDPOINT_DIRTY.store(true, Ordering::Release);
-        return false;
+        SCAN_RSP_PENDING.store(true, Ordering::Release);
+        return;
     }
-    // Snapshot generation BEFORE clearing dirty and reading payload so any
-    // concurrent update during the HCI call is detected and re-applied on the
-    // next 1 Hz tick, and APPLY_IN_FLIGHT prevents stale overwrites.
-    let seq = ENDPOINT_SEQ.load(Ordering::Acquire);
-    ENDPOINT_DIRTY.swap(false, Ordering::AcqRel);
-    let mfg = current_endpoint_mfg_data();
-    let rc = set_scan_response_raw(mfg.as_ref());
-    let changed = ENDPOINT_SEQ.load(Ordering::Acquire) != seq;
-    if rc != 0 || changed {
-        ENDPOINT_DIRTY.store(true, Ordering::Release);
-    }
-    APPLY_IN_FLIGHT.store(false, Ordering::Release);
+    // Cleared BEFORE the call, so a caller refused above while it runs leaves
+    // the flag set for the next tick.
+    SCAN_RSP_PENDING.store(false, Ordering::Release);
+    let rc = set_scan_response_raw();
     if rc != 0 {
+        SCAN_RSP_PENDING.store(true, Ordering::Release);
         logw!("ble: scan response update failed ({}); retrying", rc);
     }
-    rc == 0 && !changed
+    APPLY_IN_FLIGHT.store(false, Ordering::Release);
 }
 
 // ---------------------------------------------------------------------------
@@ -1304,7 +1247,7 @@ pub fn start_advertising() -> bool {
     }
     publish_handles();
     super::treddy::publish_handles();
-    let _ = apply_scan_response();
+    apply_scan_response();
     match start_advertising_once() {
         AdvOutcome::Started => {
             let prior = adv_retry_clear_if(before);

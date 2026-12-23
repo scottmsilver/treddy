@@ -1,8 +1,8 @@
 """Canonical synthetic Precor console/motor KV stream generator.
 
-Encodings are Python ports of cpp/protocol/kv_protocol.cpp (proven against
-real hardware); test_encoders.py asserts them against a golden table
-transcribed from the cpp doctest vectors — do NOT re-derive hex math here.
+Encodings match the firmware's `safety_core::kv` (proven against real
+hardware); test_encoders.py asserts them against a golden table — do NOT
+re-derive hex math here.
 
 Wire truth (root CLAUDE.md + RS485_DISCOVERY.md):
   - console -> motor (pin 6): ``[key:value]\\xff`` or ``[key]\\xff``,
@@ -16,7 +16,7 @@ line inversion — see tools/qemu_harness/README.md).
 
 from __future__ import annotations
 
-# 14-key console cycle (engine/emulation_cycle.h KV_CYCLE order).
+# 14-key console cycle (safety_core/src/cycle.rs KV_CYCLE order).
 KEY_CYCLE = [
     "inc",
     "hmph",
@@ -34,7 +34,7 @@ KEY_CYCLE = [
     "loop",
 ]
 
-# engine/emulation_cycle.h BURSTS: which cycle indices form each of the 5
+# safety_core/src/cycle.rs BURSTS: which cycle indices form each of the 5
 # bursts the firmware transmits while emulating.
 BURSTS = [
     [0, 1],
@@ -46,12 +46,12 @@ BURSTS = [
 
 
 def encode_speed_hex(tenths_mph: int) -> str:
-    """Port of kv_protocol.cpp encode_speed_hex: mph*100, uppercase hex."""
+    """Speed: mph*100, uppercase hex."""
     return format(tenths_mph * 10, "X")
 
 
 def encode_incline_hex(half_pct: int) -> str:
-    """Port of kv_protocol.cpp encode_incline_hex: half-pct, uppercase hex."""
+    """Incline: half-percent, uppercase hex."""
     return format(half_pct, "X")
 
 

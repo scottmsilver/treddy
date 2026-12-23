@@ -1,6 +1,5 @@
 package com.precor.treadmill.ui.theme
 
-import android.app.Activity
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme

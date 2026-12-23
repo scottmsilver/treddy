@@ -1,11 +1,7 @@
-//! FTMS wire vectors, ported BYTE FOR BYTE from `rust/ftms/src/protocol.rs`
-//! and the encoder tests in `rust/ftms/src/ftms_service.rs` — the daemon that
-//! is in production on the Pi against real phones.
+//! FTMS wire vectors.
 //!
-//! THE RULE FOR THIS FILE: if a vector here and the daemon disagree, the
-//! DAEMON is right and this crate is wrong. A phone that has been paired with
-//! the Pi must see the same bytes from the ESP32, including the two places
-//! where the daemon is lossy (the truncating mph->km/h divide, the uint24
+//! These bytes are what already-paired phones expect, including the two places
+//! where the encoding is lossy (the truncating mph->km/h divide, the uint24
 //! distance). Those are pinned deliberately, with the reasoning at each site.
 //!
 //! Everything below runs on the host in well under a second. NOTHING here
@@ -59,7 +55,7 @@ fn treadmill_data_is_always_thirteen_bytes_at_the_extremes() {
 #[test]
 fn treadmill_data_carries_a_negative_incline() {
     // Not reachable on this treadmill (the controller clamps at 0), but the
-    // field is signed and the daemon encodes it signed.
+    // field is signed and is encoded signed.
     let data = encode_treadmill_data(0, -150, 0, 0);
     assert_eq!(i16::from_le_bytes([data[7], data[8]]), -150);
 }
@@ -120,7 +116,7 @@ fn speed_range_characteristic() {
 
 #[test]
 fn speed_range_max_is_one_above_the_encoded_max() {
-    // 12.0 mph advertises as 1931 but ENCODES as 1930 — the daemon's
+    // 12.0 mph advertises as 1931 but ENCODES as 1930 — the
     // truncating divide. Pinned so nobody "fixes" one side alone: a client
     // that clamps writes to the advertised max would then be told a speed it
     // was never allowed to request.
@@ -148,10 +144,9 @@ fn incline_range_max_is_the_application_clamp() {
 }
 
 #[test]
-fn sig_uuid128_matches_the_pi_daemon_expansion() {
-    // The daemon's `ble_uuid(short)` is
-    //   Uuid::from_u128((short << 96) | 0x0000_0000_0000_1000_8000_00805f9b34fb)
-    // whose big-endian bytes are what BlueZ puts on the wire.
+fn sig_uuid128_expansion() {
+    // `(short << 96) | 0x0000_0000_0000_1000_8000_00805f9b34fb`; its
+    // big-endian bytes are what goes on the wire.
     for short in [
         SERVICE_FTMS,
         CHAR_FEATURE,
@@ -178,7 +173,6 @@ fn sig_uuid128_matches_the_pi_daemon_expansion() {
 
 #[test]
 fn uuids_match_the_documented_gatt_surface() {
-    // CLAUDE.md, "FTMS Bluetooth — ftms-daemon".
     assert_eq!(SERVICE_FTMS, 0x1826);
     assert_eq!(CHAR_FEATURE, 0x2ACC);
     assert_eq!(CHAR_TREADMILL_DATA, 0x2ACD);
@@ -335,7 +329,7 @@ fn parse_never_panics_on_any_two_byte_input() {
 
 #[test]
 fn parse_never_panics_on_any_three_byte_input() {
-    // Beyond the daemon's fuzz: 3 bytes is the first length at which BOTH
+    // 3 bytes is the first length at which BOTH
     // multi-byte opcodes read their parameter, so it is where an off-by-one in
     // the length guard would actually index out of bounds.
     for b0 in 0u8..=255 {
@@ -398,7 +392,7 @@ fn control_response_is_three_bytes_for_every_combination() {
 // --- Unit conversion ------------------------------------------------------
 
 #[test]
-fn conversion_matches_daemon_vectors() {
+fn conversion_matches_vectors() {
     // 1.0 mph -> 160, NOT 161: 1609 * 10 / 100 truncates 160.9.
     assert_eq!(mph_tenths_to_kmh_hundredths(10), 160);
     // 12.0 mph -> 1930, NOT 1931: truncates 1930.8.
@@ -421,7 +415,7 @@ fn roundtrip_is_within_one_tenth_mph() {
 
 #[test]
 fn roundtrip_is_within_one_tenth_over_the_whole_belt_range() {
-    // Beyond the daemon's 8 samples: EVERY speed the belt can be commanded.
+    // Beyond the samples: EVERY speed the belt can be commanded.
     // A one-off in the divisor would show up here and not in the sample set.
     for mph_tenths in 0u16..=120 {
         let back = kmh_hundredths_to_mph_tenths(mph_tenths_to_kmh_hundredths(mph_tenths));
@@ -431,10 +425,9 @@ fn roundtrip_is_within_one_tenth_over_the_whole_belt_range() {
 }
 
 #[test]
-fn conversion_extremes_match_the_daemon() {
-    // The daemon's `as u16` cast TRUNCATES here (65535*1609/100 = 1_054_464,
-    // which does not fit). Inherited verbatim so the two agree at every input,
-    // and unreachable through the newtyped path below, which saturates.
+fn conversion_extremes() {
+    // The `as u16` cast TRUNCATES here (65535*1609/100 = 1_054_464,
+    // which does not fit), and it is unreachable through the newtyped path below, which saturates.
     assert_eq!(
         mph_tenths_to_kmh_hundredths(u16::MAX),
         ((65535u32 * 1609) / 100) as u16
@@ -455,7 +448,7 @@ fn newtyped_speed_conversion_saturates_rather_than_wrapping() {
         0
     );
 
-    // A huge speed must NEVER become a small km/h. The raw daemon function
+    // A huge speed must NEVER become a small km/h. The raw function
     // TRUNCATES here — 6553.5 mph reports as 58.88 km/h — which is why the
     // newtyped path deliberately diverges above ~407 mph and clamps at the top
     // of the range instead. A first version of it saturated only its INPUT and
@@ -463,7 +456,7 @@ fn newtyped_speed_conversion_saturates_rather_than_wrapping() {
     assert_eq!(
         mph_tenths_to_kmh_hundredths(u16::MAX),
         5882,
-        "the raw daemon function truncates — this is why the newtyped one does \
+        "the raw function truncates — this is why the newtyped one does \
          not simply call it"
     );
     assert_eq!(
@@ -503,7 +496,7 @@ fn newtyped_speed_conversion_is_monotonic_over_the_whole_i32_domain() {
 #[test]
 fn incline_conversion_matches_the_half_percent_scale() {
     assert_eq!(incline_half_pct_to_ftms_tenths(InclineHalfPct::ZERO), 0);
-    // 10 half-percent = 5.0% = 50 tenths (the daemon's Kinomap vector).
+    // 10 half-percent = 5.0% = 50 tenths (a Kinomap vector).
     assert_eq!(incline_half_pct_to_ftms_tenths(InclineHalfPct::new(10)), 50);
     assert_eq!(incline_half_pct_to_ftms_tenths(InclineHalfPct::new(1)), 5);
     assert_eq!(
@@ -523,8 +516,7 @@ fn incline_conversion_matches_the_half_percent_scale() {
 
 #[test]
 fn incline_tenths_round_to_the_nearest_half_percent() {
-    // The daemon does `(pct * 2.0).round() / 2.0` in floating point. These are
-    // the same values in integers.
+    // Float rounding `(pct * 2.0).round() / 2.0`, done in integers.
     for (tenths, expect_half) in [
         (0i16, 0i32),
         (5, 1),   // 0.5%
@@ -542,8 +534,8 @@ fn incline_tenths_round_to_the_nearest_half_percent() {
             "{tenths} tenths"
         );
     }
-    // BELOW the range the daemon clamped to 0.0% and answered SUCCESS, and so
-    // does this. It used to round away from zero symmetrically and hand the
+    // BELOW the range clamps to 0.0% and answers SUCCESS. It used to round
+    // away from zero symmetrically and hand the
     // negative to the controller, which refuses `incline < 0` — so a descent
     // in a route-simulating app left the belt on the previous UPHILL grade for
     // the whole downhill and error-indicated at the client the entire way.
@@ -581,8 +573,8 @@ fn a_descent_flattens_the_belt_rather_than_leaving_it_on_the_last_hill() {
 
 #[test]
 fn above_the_range_converts_faithfully_and_the_controller_path_clamps_it() {
-    // OWNER DECISION (Pi parity): FTMS incline above 15% CLAMPS to 15% and
-    // answers SUCCESS, like the daemon. The clamp is NOT here — this crate
+    // OWNER DECISION: FTMS incline above 15% CLAMPS to 15% and answers
+    // SUCCESS. The clamp is NOT here — this crate
     // converts faithfully (40.0% stays 40.0%) and `control::command_ble`
     // clamps it to `InclineHalfPct::APP_MAX`; pinned so a clamp never lands in
     // this crate as a second opinion about what is safe.
@@ -595,13 +587,12 @@ fn above_the_range_converts_faithfully_and_the_controller_path_clamps_it() {
 }
 
 #[test]
-fn incline_rounding_agrees_with_the_daemons_float_maths_over_its_whole_domain() {
-    // Every i16 the Control Point can carry, compared against the daemon's
-    // expression evaluated in f64. This is the vector set the daemon never
-    // had: a rounding rule stated in integers has to be PROVEN equal to the
-    // float one, not asserted to be.
+fn incline_rounding_agrees_with_float_maths_over_its_whole_domain() {
+    // Every i16 the Control Point can carry, compared against the float
+    // expression evaluated in f64: a rounding rule stated in integers has to
+    // be PROVEN equal to the float one, not asserted to be.
     //
-    // The daemon's expression is `(tenths / 10.0).clamp(0.0, 15.0)` and then
+    // The expression is `(tenths / 10.0).clamp(0.0, 15.0)` and then
     // `(pct * 2.0).round()`. Only the LOW end of that clamp is reproduced here
     // — deliberately, see `ftms_tenths_to_incline_half_pct` — so the float
     // reference carries `.max(0.0)` and not `.min(15.0)`.
@@ -706,7 +697,7 @@ fn successful_completion_preserves_machine_then_training_payloads() {
 
 #[test]
 fn every_notification_fits_the_fixed_buffer() {
-    // The whole reason `Notification` replaces the daemon's `Vec<u8>`: the
+    // The whole reason for `Notification` rather than a `Vec<u8>`: the
     // notify path must be allocation-free, which is only sound if 3 bytes is
     // genuinely the maximum. Checked over every parseable Control Point write.
     for b0 in 0u8..=255 {
@@ -856,8 +847,7 @@ fn start_while_driving_recommands_the_current_motion_and_nothing_remembered() {
     // Safety sweep M6: a process-wide "last non-zero BLE speed" made an FTMS
     // Start jump a belt at zero to an earlier session's speed. A Start now
     // asks for exactly what the belt is commanded to do already, which is
-    // also what the Pi did (its `send_start` is `emulate:true`, entered at
-    // zero). There is no remembered speed left to carry.
+    // zero. There is no remembered speed left to carry.
     for (speed, incline) in [(0, 4), (30, 0), (45, 12)] {
         let now = BeltNow {
             speed: SpeedTenths::new(speed),
@@ -994,8 +984,8 @@ fn stop_zeroes_both_axes_whatever_the_parameter() {
 
 #[test]
 fn an_out_of_range_write_converts_faithfully_and_is_left_for_the_controller() {
-    // 40 mph as km/h*100. The daemon silently substituted 12.0 mph HERE and
-    // moved the belt at a speed nobody asked for; this crate hands the honest
+    // 40 mph as km/h*100. Substituting 12.0 mph here would move the belt at a
+    // speed nobody asked for; this crate hands the honest
     // value to `control::command`, whose clamp refuses it, and the peer is
     // told INVALID_PARAM. No clamp in this crate — one opinion about safety.
     let effect = effect_of(ControlCommand::SetTargetSpeed(6437));
@@ -1074,10 +1064,8 @@ fn every_parseable_write_has_an_effect_and_bounded_motion() {
 // Distance units — thousandths of a mile in, metres out
 // ---------------------------------------------------------------------------
 //
-// The daemon has no counterpart: on the Pi, `TreadmillState.distance` is
-// already metres by the time `ftms_service` sees it. This device measures in
-// thousandths of a MILE (`program_core::record::distance_milli`, rendered as
-// `x.xx mi` in the run history and carried that way in the app's session
+// This device measures in thousandths of a MILE (rendered as `x.xx mi` in the
+// run history and carried that way in the app's session
 // frame), so the conversion happens at this edge — and a missing conversion
 // would report 1.6x the real distance to Zwift for a whole run, which looks
 // entirely plausible while being wrong.
@@ -1094,7 +1082,7 @@ fn distance_conversion_vectors() {
         (1, 1),          // 0.001 mi -> 1.609 m, truncated
         (500, 804),      // half a mile
         (1000, 1609),
-        (2075, 3338),    // the 2.075 mi vector record.rs itself uses
+        (2075, 3338),    // 2.075 mi
         (5000, 8045),
         (26_200, 42_155), // a marathon
     ] {
@@ -1133,22 +1121,21 @@ fn the_mile_constant_is_the_same_one_the_speed_conversion_uses() {
     // km/h*100 -> metres per hour is *10.
     assert_eq!(kmh_hundredths * 10, 1600);
     // Both paths use 1609 as the metres-per-mile constant; the speed path
-    // additionally truncates at km/h*100 resolution, which is the daemon's
-    // documented loss and is pinned by `conversion_matches_daemon_vectors`.
+    // additionally truncates at km/h*100 resolution, a
+    // documented loss pinned by `conversion_matches_vectors`.
     assert_eq!(ble_core::ftms::miles_milli_to_meters(1000), 1609);
 }
 
 #[test]
-fn the_default_status_reads_are_the_daemons_and_are_never_zero_length() {
+fn the_default_status_reads_are_never_zero_length() {
     // Both characteristics have MANDATORY fixed leading fields, so 2 octets is
     // the minimum legal value. The device answered READ_CHR on both with a
-    // ZERO-length value and justified it as "what the daemon's snapshot read
-    // does" — the daemon does no such thing; these are its literal vectors.
+    // ZERO-length value; these are the literal vectors.
     assert_eq!(encode_training_status_idle(), [0x00, 0x01]);
     assert_eq!(encode_machine_status_stopped(), [0x02, 0x01]);
 
-    // The on-subscribe initial value and the read value are the SAME bytes in
-    // the daemon, which is why one constant serves both call sites.
+    // The on-subscribe initial value and the read value are the SAME bytes,
+    // which is why one constant serves both call sites.
     assert_eq!(
         encode_training_status(ControlCommand::StopOrPause(1)),
         Some(encode_training_status_idle()),

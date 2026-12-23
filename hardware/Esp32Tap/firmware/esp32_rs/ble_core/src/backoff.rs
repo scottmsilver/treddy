@@ -1,4 +1,4 @@
-//! The HRM central's attempt backoff (Pi-parity gap #31).
+//! The HRM central's attempt backoff.
 //!
 //! The central used to start an 8 s ACTIVE scan every second tick whenever no
 //! strap was connected, for as long as the treadmill was on: radio time spent

@@ -3,7 +3,7 @@
 //! Everything in this module handles bytes that came off the air from a device
 //! nobody in this project controls: a chest strap's advertised name, a scan
 //! result's address, the address string an app sends back in
-//! an HRM select command (the Pi's `POST /api/hrm/select`). That is untrusted input in the strict sense, and it
+//! an HRM select command. That is untrusted input in the strict sense, and it
 //! ends up inside a JSON string reported to the app.
 //!
 //! It lives HERE rather than in the firmware crate for one reason: it is pure,
@@ -11,10 +11,9 @@
 //! tested on a host. The firmware's copy would be reachable only through a
 //! radio that QEMU does not have.
 //!
-//! The Pi daemon has no equivalent to sanitise, because `bluer` hands it a
-//! `String` and `serde_json` escapes on the way out. This device builds JSON
-//! by hand into fixed buffers — every renderer in the firmware does — so the
-//! escaping has to happen once, at INGEST, or every renderer has to remember.
+//! This device builds JSON by hand into fixed buffers — every renderer in the
+//! firmware does — so the escaping has to happen once, at INGEST, or every
+//! renderer has to remember.
 
 /// Longest peer name retained. Bounded because it is rendered into
 /// a report to the app, whose buffer is a fixed-size stack array.

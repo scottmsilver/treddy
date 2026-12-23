@@ -12,40 +12,32 @@ use safety_core::FixedStr;
 
 /// Intervals a program may hold.
 ///
-/// NOT A ROUND NUMBER — it is derived. A submitted program must fit in one
-/// `reqbudget` slot (2048 bytes), because admission refuses a body larger than
-/// a slot BEFORE parsing, and the worst case is every interval present with a
-/// maximum-length name and every number at its widest. See
-/// [`max_program_json_bytes`], which computes that worst case and is asserted
-/// against the slot size by a test in this file and by a `const` assertion in
-/// the firmware. Raising this without re-deriving it makes the largest
-/// legitimate program un-submittable, which is a silent 413 rather than a
-/// crash — hence the test.
+/// Sized so that a whole program stays small and `Copy`. The value was
+/// originally derived from a 2048-byte limit on a submitted program.
 pub const MAX_INTERVALS: usize = 24;
 
 /// Bytes in an interval's name.
 pub const MAX_NAME: usize = 20;
 
-/// Bytes in the program's name. Python's prompt caps it at 40 characters.
+/// Bytes in the program's name.
 pub const MAX_PROGRAM_NAME: usize = 48;
 
-/// `program_engine.MIN_DURATION`.
+/// Shortest planned interval.
 pub const MIN_DURATION_S: u32 = 10;
 
-/// Seconds in one interval. Python has NO upper bound: `duration` is
-/// `max(10, int(d))`, so a client can store `2**31 - 1` seconds (68 years) and
-/// the UI renders a workout that never advances. 24 hours is longer than any
-/// real interval and keeps `total_duration` well inside `i64` for the whole
-/// program.
+/// Seconds in one interval. The upper bound stops a client storing a duration
+/// of years that the UI renders as a workout that never advances. 24 hours is
+/// longer than any real interval and keeps `total_duration` well inside `i64`
+/// for the whole program.
 pub const MAX_DURATION_S: u32 = 24 * 60 * 60;
 
-/// `program_engine.MIN_SPEED` = 0.5 mph, in tenths.
+/// 0.5 mph, in tenths.
 pub const MIN_SPEED_TENTHS: i32 = 5;
-/// `program_engine.MAX_SPEED` = 12.0 mph, in tenths. Equal to
+/// 12.0 mph, in tenths. Equal to
 /// `SpeedTenths::MAX`, and the test below pins that equality — if the
 /// hardware limit ever moves, this must be re-derived, not silently outrun.
 pub const MAX_SPEED_TENTHS: i32 = 120;
-/// `program_engine.MAX_INCLINE` = 15%, in half-percent units. Equal to
+/// 15% incline, in half-percent units. Equal to
 /// `InclineHalfPct::APP_MAX`.
 pub const MAX_INCLINE_HALF: i32 = 30;
 
@@ -62,8 +54,7 @@ pub struct Interval {
 }
 
 impl Interval {
-    /// Build an interval with every field clamped, exactly as
-    /// `program_engine.validate_interval` does.
+    /// Build an interval with every field clamped.
     ///
     /// Takes ALREADY-DECODED integers (tenths, half-percent, seconds) rather
     /// than floats: the float boundary lives in [`crate::json`], so this
@@ -92,8 +83,7 @@ impl Interval {
     /// below 1 and never longer than it already is.
     ///
     /// The one way below [`MIN_DURATION_S`], and deliberately so: a skipped or
-    /// split interval is a record of what happened, not a plan (Python's
-    /// `skip` says the same), and rounding a 3 s stub up to 10 would make the
+    /// split interval is a record of what happened, not a plan, and rounding a 3 s stub up to 10 would make the
     /// workout clock jump. The floor of 1 keeps the tick from spinning through
     /// a zero-length interval; never lengthening keeps a late tick from
     /// stretching one.
@@ -107,7 +97,7 @@ impl Interval {
 pub struct Program {
     pub name: FixedStr<MAX_PROGRAM_NAME>,
     /// `program["manual"]` — a free-run session rather than a designed
-    /// workout. `adjust-duration` is manual-only, exactly as in Python.
+    /// workout. `adjust-duration` is manual-only.
     pub manual: bool,
     intervals: [Interval; MAX_INTERVALS],
     len: usize,
@@ -221,41 +211,9 @@ impl Program {
     }
 }
 
-/// Worst-case serialised size of a program, in bytes.
-///
-/// Computed rather than measured so it stays true when a bound moves. The
-/// shape is exactly what [`crate::json::write_program`] emits:
-///
-/// ```text
-/// {"name":"<48>","manual":false,"intervals":[ <iv>,<iv>,... ]}
-/// {"name":"<20>","duration":86400,"speed":12.0,"incline":15.0},
-/// ```
-pub const fn max_program_json_bytes() -> usize {
-    // {"name":"  +  name  +  ","manual":false,"intervals":[   ...   ]}
-    let wrapper = 9 + MAX_PROGRAM_NAME + 31 + 2;
-    // {"name":" + name + ","duration":  + 5 digits + ,"speed": + `120.0`.max
-    //   -> "12.0" is 4 chars + ,"incline": + "15.0" is 4 chars + },
-    let per_interval = 9 + MAX_NAME + 13 + 5 + 9 + 4 + 11 + 4 + 2;
-    wrapper + per_interval * MAX_INTERVALS
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    #[test]
-    fn a_maximal_program_fits_one_request_slot() {
-        // THE DERIVATION. If this fails, the largest legitimate program can no
-        // longer be submitted: `reqbudget::admit` refuses a body over
-        // SLOT_BYTES before parsing, so the user would see a 413 on a workout
-        // the device claims to support. Shrink MAX_INTERVALS or MAX_NAME.
-        assert!(
-            max_program_json_bytes() <= crate::MAX_PROGRAM_JSON_BYTES,
-            "worst-case program is {} bytes, one request slot is {}",
-            max_program_json_bytes(),
-            crate::MAX_PROGRAM_JSON_BYTES
-        );
-    }
 
     #[test]
     fn application_limits_agree_with_the_safety_core_units() {
@@ -265,18 +223,18 @@ pub(crate) mod tests {
 
     #[test]
     fn interval_clamps_like_validate_interval() {
-        // speed above MAX -> 12.0, below MIN -> 0.5 (program_engine.MIN_SPEED)
+        // speed above MAX -> 12.0, below MIN -> 0.5
         let hot = Interval::new("x", 60, SpeedTenths::new(999), InclineHalfPct::new(99));
         assert_eq!(hot.speed.get(), 120);
         assert_eq!(hot.incline.get(), 30);
         let cold = Interval::new("x", 1, SpeedTenths::new(0), InclineHalfPct::new(-4));
-        assert_eq!(cold.speed.get(), 5, "MIN_SPEED = 0.5 mph, as in Python");
+        assert_eq!(cold.speed.get(), 5, "MIN_SPEED = 0.5 mph");
         assert_eq!(cold.incline.get(), 0);
         assert_eq!(cold.duration_s(), MIN_DURATION_S);
     }
 
     #[test]
-    fn duration_is_bounded_above_unlike_python() {
+    fn duration_is_bounded_above() {
         let iv = Interval::new("x", u32::MAX, SpeedTenths::new(30), InclineHalfPct::ZERO);
         assert_eq!(iv.duration_s(), MAX_DURATION_S);
     }
@@ -313,8 +271,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cumulative_and_total_match_the_python_properties() {
-        // The canonical fixture from python/tests/helpers.py make_program().
+    fn cumulative_and_total_are_running_sums() {
+        // The canonical fixture.
         let p = fixture();
         assert_eq!(p.total_duration_s(), 240);
         assert_eq!(p.cumulative_at(0), 0);
@@ -325,8 +283,7 @@ pub(crate) mod tests {
         assert_eq!(p.cumulative_at(99), 240);
     }
 
-    /// `python/tests/helpers.py::make_program()` — Warmup(60s, 2.0, 0),
-    /// Run(120s, 6.0, 3), Cooldown(60s, 2.0, 0).
+    /// Warmup(60s, 2.0, 0), Run(120s, 6.0, 3), Cooldown(60s, 2.0, 0).
     pub fn fixture() -> Program {
         let mut p = Program::new("Test Workout", false);
         p.push(Interval::new(

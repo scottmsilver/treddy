@@ -76,7 +76,6 @@ def test_generated_bundle_directories_have_no_tracked_files() -> None:
         text=True,
     ).stdout.splitlines()
     expected_build_sources = {
-        f"{firmware}/difftest/build.rs",
         f"{firmware}/esp32tap/build.rs",
         f"{firmware}/tools/build.sh",
         f"{firmware}/tools/build_image.sh",
@@ -91,7 +90,6 @@ def test_generated_bundle_links_and_private_generations_are_ignored() -> None:
         f"{firmware}/build",
         f"{firmware}/build_qemu_test",
         f"{firmware}/.artifacts/example-generation/artifact-manifest.json",
-        f"{firmware}/.bench/example-run.json",
     )
 
     ignored = subprocess.run(

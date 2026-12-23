@@ -1,9 +1,7 @@
-"""The program owns HTTP motion (Pi-parity plan v2, WP-A).
+"""The program owns app motion.
 
-`server.py::_apply_speed` / `_apply_incline`, on the device:
-
-  * a positive speed with nothing running starts a "60-Min Manual" program
-    (`ensure_manual`): every workout has a program;
+  * a positive speed with nothing running starts a "60-Min Manual" program:
+    every workout has a program;
   * a speed or incline during a MANUAL run splits it (`split_for_manual`), so
     the run records the course actually walked;
   * during a STRUCTURED program it overrides the current interval until the
@@ -12,31 +10,20 @@
     session as `user_stop`;
   * none of it takes a lease from the executor or cycles the relay.
 
-The commands run under the app's /ws, as the app does, so the manual runs'
-4 s deadman (test_deadman.py) is renewed throughout.
+The commands run with the app heartbeating, as the app does, so the manual
+runs' 4 s deadman (test_ble_deadman.py) is renewed throughout.
 
 repro: env -C tools/qemu_scenarios python3 -m pytest test_ble_program_motion.py -q -s
 """
 
-# BLE twin of `test_program_motion.py`. No NIC, no HTTP: `blec.boot(qemu)`.
-# The app is a Treddy GATT peer on CONN.
+# The app is a Treddy GATT peer on CONN. The session's `end_reason` is read
+# from the run latched when it ends (LastRunJson). A refusal is a specific ATT
+# code: 0x83 for a controller/range refusal, 0x87 when the console has the
+# belt. `assert_driving_now` is ONE reading of STATE_NOTIFY's commanded speed
+# AND QTSTATE EMULATING, straight after the command.
 #
-# Mapping: POST /api/speed and /api/incline are Treddy SetSpeed / SetIncline,
-# /api/program/start is a staged program committed with Start,
-# /api/program/stop is the Stop op, /api/program/pause is the Pause op and its
-# resume half the Resume op. GET /api/status is STATE_NOTIFY (the commanded
-# `emu_*`, mode, FLAG_RELAY) plus QTSTATE; GET /api/program is the ProgJson
-# bulk read; the /ws `session` frame's `end_reason` is the run latched when
-# the session ends (LastRunJson). A 409 refusal is the specific ATT code:
-# 0x83 for a controller/range refusal, 0x87 when the console has the belt.
-# A response's or status's `speed` (the device driving at that speed) is
-# `assert_driving_now`: ONE reading of STATE_NOTIFY's commanded speed AND
-# QTSTATE EMULATING, straight after the command, as the original asserted it
-# on the response. Only where the original waited does the port poll.
-#
-# The app's /ws (open in every original test: `armed` opened one) is the
-# Treddy HEARTBEAT about once a guest second (`wire_wait`, `hold_guest`,
-# `heartbeat_until`); a `ws.collect(n)` of n seconds is `hold_guest(n)`.
+# The app's presence is the Treddy HEARTBEAT about once a guest second
+# (`wire_wait`, `hold_guest`, `heartbeat_until`).
 
 from __future__ import annotations
 
@@ -95,7 +82,7 @@ def wire(mph: float) -> bytes:
 
 def armed(qemu):
     s = boot(qemu)
-    # The app's /ws hello: its first heartbeat.
+    # The app's first heartbeat.
     beat(s, CONN)
     return s
 
@@ -161,7 +148,7 @@ def test_a_treddy_speed_starts_a_manual_program_and_changes_split_it(qemu):
     assert p["running"] is True and p["program"]["manual"] is True, p
     assert p["program"]["name"] == "60-Min Manual", p
     # Ruling R14: the Treddy manual program's first interval is named
-    # "Manual" (HTTP and the Pi call it "Seg 1"); a split still adds "Seg 2".
+    # "Manual"; a split still adds "Seg 2".
     assert p["program"]["intervals"] == [
         {"name": "Manual", "duration": 3600, "speed": 3.0, "incline": 0.0}
     ], p
@@ -233,8 +220,7 @@ def test_speed_zero_ends_the_program_and_the_session_as_user_stop(qemu):
     assert p["running"] is False and p["completed"] is False, p
     assert len(p["program"]["intervals"]) == 1, f"speed 0 split the run: {p}"
     assert "owns=0" in s.cmd_ok("QT program_owner")
-    # The original's `ws.collect(6)`: the session end must show within 6 s
-    # of GUEST time of the stop.
+    # The session end must show within 6 s of GUEST time of the stop.
     rec = final_run(s, since_us=t_stop, guest_s=6.0)
     assert rec["end_reason"] == "user_stop", rec
     ended = st(s)
@@ -264,8 +250,8 @@ def test_speed_out_of_the_program_range_changes_nothing(qemu):
 
 def test_while_paused_an_incline_is_recorded_and_a_speed_resumes(qemu):
     """Paused means held at zero. An incline is recorded into the run and
-    moves nothing; a positive speed is "go" (the Pi's `_apply_speed` drives a
-    paused belt): it resumes the run at that speed, with the recorded
+    moves nothing; a positive speed is "go": it resumes the run at that speed,
+    with the recorded
     incline, through the ordinary entry."""
     s = armed(qemu)
     assert set_speed(s, CONN, 30) == 0
@@ -295,10 +281,10 @@ def test_while_paused_an_incline_is_recorded_and_a_speed_resumes(qemu):
 def test_after_a_console_takeover_a_speed_does_not_resume_the_run(qemu):
     """Owner decision: a console press that pauses a program gives the belt to
     the person on the treadmill. An app speed must not resume the run or take
-    the belt back; it is refused with a 409 that says the console has it. Only
-    an explicit Resume (the pause toggle, or the coach's resume) restarts the
+    the belt back; it is refused with a code that says the console has it. Only
+    an explicit Resume (the pause toggle) restarts the
     run. A USER pause is different: a speed there still resumes (above)."""
-    # BLE: the app's speed is Treddy SetSpeed; its 409 "the console has it" is
+    # The app's speed is Treddy SetSpeed; "the console has it" is
     # ATT_ERR_CONSOLE_HAS_BELT (0x87); the pause toggle's resume is Resume.
     s = armed(qemu)
     assert set_speed(s, CONN, 30) == 0

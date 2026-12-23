@@ -2,15 +2,14 @@ VENV_DIR ?= .venv
 VOICE_VENV ?= $(if $(wildcard /tmp/hey-treddy-venv/bin/python),/tmp/hey-treddy-venv,$(VENV_DIR))
 VOICE_PY ?= $(VOICE_VENV)/bin/python
 FW = hardware/Esp32Tap/firmware
-CRATES = safety_core difftest program_core ble_core bringup_core
+CRATES = safety_core program_core ble_core
 
-.PHONY: test board-test app-test firmware esp32tap-qemu-behavior \
+.PHONY: test board-test app-test firmware \
         voice-venv voice-datasets voice-lape voice-train-theta \
         voice-rebuild-all voice-eval voice-test
 
-# Firmware host tests: the C++ reference core, then every host-testable Rust crate.
+# Firmware host tests: every host-testable Rust crate.
 test:
-	$(MAKE) -C $(FW)/esp32/host test
 	set -e; for c in $(CRATES); do (cd $(FW)/esp32_rs/$$c && cargo test); done
 
 # Board design, fabrication, enclosure and tool tests.
@@ -23,10 +22,6 @@ app-test:
 # Hardware firmware image, built in the pinned Docker toolchain.
 firmware:
 	cd $(FW)/esp32_rs && ONLY=hw tools/build.sh
-
-# QEMU behavioral harness for the C++ reference firmware (docker + pytest; ~10 min).
-esp32tap-qemu-behavior:
-	bash $(FW)/esp32/tools/qemu_harness/run.sh
 
 # ---------------------------------------------------------------------------
 # On-device voice models (Theta-3B reproducible training & verification)

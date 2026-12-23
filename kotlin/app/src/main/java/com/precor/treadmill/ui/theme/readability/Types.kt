@@ -3,7 +3,7 @@ package com.precor.treadmill.ui.theme.readability
 enum class Role { HERO, BODY, MUTED }
 
 data class RegionStats(val id: String, val role: Role, val avg: Rgb, val dominant: Rgb, val luma: Double)
-data class TintCandidate(val color: Rgb, val paletteDistance: Double)
+data class TintCandidate(val color: Rgb)
 data class Theme(val tint: Rgb, val text: Rgb, val blurDp: Double, val baseScrimAlpha: Double)
 data class AdvicePrior(
     val paletteHue: Double? = null,

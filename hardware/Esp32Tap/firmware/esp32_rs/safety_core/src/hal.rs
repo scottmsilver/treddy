@@ -1,20 +1,16 @@
 //! The portable hardware abstraction the safety core consumes.
 //!
-//! Port of `components/portable_core/hal/hal.h`. Implemented by
-//! `esp32tap/src/hal/` (ESP-IDF target) and `safety_core/tests/common/fake_hal.rs`
-//! (host tests).
+//! Implemented by `esp32tap/src/hal/` (ESP-IDF target) and
+//! `safety_core/tests/common/fake_hal.rs` (host tests).
 //!
-//! THE ONE STRUCTURAL CHANGE vs the C++ interface: [`SafetyIo`] exposes
-//! [`SafetyIo::apply`] taking a whole [`OutputIntent`], and deliberately does
-//! NOT expose `set_relay_cmd`/`set_tx_enable`. In C++ the tx-before-relay
-//! order lives in `apply_outputs_locked()`, a convention any caller can bypass
-//! by reaching for the setters (the QEMU shim does exactly that on its
-//! wrapper). Here there is no such API, so the order exists at exactly one
-//! site per implementation.
+//! [`SafetyIo`] exposes [`SafetyIo::apply`] taking a whole [`OutputIntent`],
+//! and deliberately does not expose `set_relay_cmd`/`set_tx_enable`. With
+//! setters, the tx-before-relay order is a convention any caller can bypass;
+//! without them the order exists at exactly one site per implementation.
 //!
-//! HONEST LIMIT: single-sourced is not the same as correct. tx-before-relay
-//! remains a semantic invariant carried by boot-envelope case 2 and the S3
-//! audit subsequence.
+//! Single-sourced is not the same as correct: tx-before-relay remains a
+//! semantic invariant carried by boot-envelope case 2 and the S3 audit
+//! subsequence.
 
 use crate::safety::controller::OutputIntent;
 use crate::units::{Micros, NcHigh, NoHigh, TreadOk, VbusPresent};

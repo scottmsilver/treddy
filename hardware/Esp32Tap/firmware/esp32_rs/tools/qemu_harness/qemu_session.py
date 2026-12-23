@@ -291,7 +291,7 @@ class QemuSession:
             # Leases are held (flock) until close(), so QEMU's own bind on these
             # ports cannot race any other harness process.
             p0, p1 = self._lease(), self._lease()
-            # Retain the legacy build lock too while C++ builders still share it.
+            # Also take the older build lock path.
             self._leases.append(_lease_build_shared())
             assert self._bundle_path is not None
             # The repository is mounted at /project in the container, so the
@@ -309,8 +309,7 @@ class QemuSession:
             # $REPO_ROOT:/project), so /tmp here is the CONTAINER's own writable
             # layer — not the host's — and `docker run --rm` destroys it on exit.
             # That is also what bounds the residency of anything the guest
-            # commits to NVS during a session, including the operator's real API
-            # key in the opt-in test_coach_live.py run.
+            # commits to NVS during a session.
             #
             # The name is made unique anyway. It costs one f-string, and it means
             # the isolation survives somebody adding `-v /tmp:/tmp` or running

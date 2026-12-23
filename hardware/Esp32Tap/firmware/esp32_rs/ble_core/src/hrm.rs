@@ -1,7 +1,6 @@
 //! Heart Rate Service (0x180D) client-side parsing — a `no_std`,
-//! allocation-free port of `parse_hr_measurement` from
-//! `rust/hrm/src/scanner.rs`, plus the sentinel the whole stack above it
-//! already agrees on.
+//! allocation-free parsing of the measurement, plus the sentinel the whole
+//! stack above it already agrees on.
 //!
 //! This is the CLIENT half of BLE: the device connects OUT to a chest strap
 //! and subscribes to its notifications. Nothing here scans, connects or
@@ -28,9 +27,8 @@ pub const CHAR_HR_MEASUREMENT: u16 = 0x2A37;
 ///
 /// Sensor Contact Status (bits 1-2), Energy Expended Present (bit 3) and
 /// RR-Interval Present (bit 4), along with the optional fields those bits
-/// introduce. The Pi daemon ignores them too, and the whole consuming stack —
-/// `hrm_client.py`, the Pi's `/api/hrm`, the `hr` WebSocket frame, and all three Kotlin
-/// call sites — carries exactly `heart_rate`, `connected` and `device`. Adding
+/// introduce. The whole consuming stack, including all three Kotlin
+/// call sites, carries exactly `heart_rate`, `connected` and `device`. Adding
 /// fields nothing displays would be state to keep correct for no observable
 /// gain.
 ///

@@ -69,7 +69,6 @@ class MainActivity : ComponentActivity() {
 
         /** Started copies of this screen (main thread). A new copy starts before the old one stops. */
         private var startedCopies = 0
-        private const val LOCAL_TTS_ECHO_TAIL_MS = 650L
         /** Speaker echo-tail delay on Gemini SPEAKING -> LISTENING before re-arming fast local commands. */
         private const val LIVE_SPEAKING_ECHO_TAIL_MS = 400L
     }
@@ -109,7 +108,6 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var liveFastCommandArmed = false
     private var lastObservedPostWake = false
-    private var localTtsRearmJob: Job? = null
     private var wakeWordForeground = false
     // "Hey Treddy" answers only once someone has picked a profile (Home and Run), never on
     // "Who's walking?" or setup; set from AppNavigation as the screen changes.
@@ -118,8 +116,6 @@ class MainActivity : ComponentActivity() {
     private var wakeWordHandoffInProgress = false
     @Volatile
     private var wakeWordStage2InFlight = false
-    private var localTtsSpeaking = false
-    private var pendingPostWakeLocalTts = false
     private var voiceInputEnabled = false
     private var voiceInputPreferenceLoaded = false
     @Volatile
@@ -239,8 +235,6 @@ class MainActivity : ComponentActivity() {
                     wakeWordStage2InFlight = false
                     wakeWordRearmJob?.cancel()
                     wakeWordRearmJob = null
-                    localTtsRearmJob?.cancel()
-                    localTtsRearmJob = null
                     wakeWordHandoffInProgress = false
                     wakeWordListening = false
                     wakeWordActivationPolicy.invalidatePendingHandoffs()
@@ -277,8 +271,6 @@ class MainActivity : ComponentActivity() {
                         system1Pipeline?.reset()
                     }
                     if (!needsAudioTap) {
-                        localTtsRearmJob?.cancel()
-                        localTtsRearmJob = null
                         wakeWordListening = false
                         stopWakeWordCapture(releaseMicIfIdle = true)
                     } else if (voiceInputEnabled && wakeWordForeground) {
@@ -302,8 +294,6 @@ class MainActivity : ComponentActivity() {
                 handsFreeWorkoutCommands = enabled
                 syncSystem1RuntimeContext()
                 if (!needsAudioTap) {
-                    localTtsRearmJob?.cancel()
-                    localTtsRearmJob = null
                     wakeWordListening = false
                     stopWakeWordCapture(releaseMicIfIdle = true)
                 } else if (enabled && voiceInputEnabled && wakeWordForeground) {
@@ -321,8 +311,6 @@ class MainActivity : ComponentActivity() {
                     ) {
                         startWakeWordPrototype()
                     } else if (!needsAudioTap && wakeWordListening && voiceViewModel.voiceState.value == VoiceState.IDLE) {
-                        localTtsRearmJob?.cancel()
-                        localTtsRearmJob = null
                         wakeWordListening = false
                         stopWakeWordCapture(releaseMicIfIdle = true)
                     }
@@ -338,7 +326,7 @@ class MainActivity : ComponentActivity() {
         val ctx = voiceViewModel.liveWorkoutContext.value
         val activeLive = liveFastCommandArmed &&
             voiceViewModel.isLiveListeningForFastCommands &&
-            voiceInputEnabled && wakeWordForeground && !localTtsSpeaking
+            voiceInputEnabled && wakeWordForeground
         system1Pipeline?.updateRuntimeContext(
             System1VoicePipeline.RuntimeContext(
                 workoutActive = ctx.workoutActive,
@@ -362,7 +350,7 @@ class MainActivity : ComponentActivity() {
     private fun scheduleLiveFastCommandTap(fromSpeaking: Boolean) {
         val sys1 = system1Pipeline
         if (sys1 == null || !sys1.isRouterAvailable) return
-        if (!voiceInputEnabled || !wakeWordForeground || localTtsSpeaking) return
+        if (!voiceInputEnabled || !wakeWordForeground) return
         if (!voiceViewModel.isLiveListeningForFastCommands) return
         if (liveFastCommandArmed && !fromSpeaking && !voiceViewModel.isGeminiAudioPlaying) {
             syncSystem1RuntimeContext()
@@ -374,7 +362,7 @@ class MainActivity : ComponentActivity() {
             while (voiceViewModel.isGeminiAudioPlaying) {
                 waitedForAudio = true
                 delay(50L)
-                if (!voiceInputEnabled || !wakeWordForeground || localTtsSpeaking ||
+                if (!voiceInputEnabled || !wakeWordForeground ||
                     !voiceViewModel.isLiveListeningForFastCommands
                 ) {
                     return@launch
@@ -383,14 +371,14 @@ class MainActivity : ComponentActivity() {
             if (waitedForAudio) {
                 delay(LIVE_SPEAKING_ECHO_TAIL_MS)
             }
-            if (!voiceInputEnabled || !wakeWordForeground || localTtsSpeaking) return@launch
+            if (!voiceInputEnabled || !wakeWordForeground) return@launch
             if (!voiceViewModel.isLiveListeningForFastCommands || voiceViewModel.isGeminiAudioPlaying) return@launch
             var attached = voiceViewModel.attachLiveFastCommandTap { pcmBytes, len ->
                 system1Pipeline?.submitPcm16(pcmBytes, len)
             }
             if (!attached) {
                 delay(150L)
-                if (voiceInputEnabled && wakeWordForeground && !localTtsSpeaking &&
+                if (voiceInputEnabled && wakeWordForeground &&
                     voiceViewModel.isLiveListeningForFastCommands && !voiceViewModel.isGeminiAudioPlaying
                 ) {
                     attached = voiceViewModel.attachLiveFastCommandTap { pcmBytes, len ->
@@ -433,8 +421,6 @@ class MainActivity : ComponentActivity() {
         wakeWordStage2InFlight = false
         wakeWordRearmJob?.cancel()
         wakeWordRearmJob = null
-        localTtsRearmJob?.cancel()
-        localTtsRearmJob = null
         disableLiveFastCommandTap()
         wakeWordHandoffInProgress = false
         wakeWordListening = false
@@ -451,57 +437,6 @@ class MainActivity : ComponentActivity() {
         system1Pipeline?.reset()
         preRollBuffer.clear()
         voiceViewModel.detachWakeWordTap(releaseIfIdle = releaseMicIfIdle)
-    }
-
-    private fun onLocalSpeechPlaybackChanged(speaking: Boolean) {
-        lifecycleScope.launch {
-            // Guard against stale Binder onStart(true) delivered after stopSpeaking() already cleared active ID.
-            if (speaking && localVoiceFeedback?.isSpeakingNow != true) {
-                return@launch
-            }
-            localTtsSpeaking = speaking
-            if (speaking) {
-                stopPostWakePrewarmFeed()
-                localTtsRearmJob?.cancel()
-                localTtsRearmJob = null
-                wakeWordStage2Job?.cancel()
-                wakeWordStage2Job = null
-                wakeWordStage2InFlight = false
-                voiceViewModel.exitPostWakeListening()
-                wakeWordDetector?.setActive(false)
-                wakeWordDetector?.reset()
-                system1Pipeline?.setActive(false)
-                system1Pipeline?.reset()
-            } else {
-                localTtsRearmJob?.cancel()
-                localTtsRearmJob = lifecycleScope.launch {
-                    delay(LOCAL_TTS_ECHO_TAIL_MS)
-                    if (
-                        !localTtsSpeaking &&
-                        voiceViewModel.voiceState.value == VoiceState.IDLE &&
-                        wakeWordForeground && voiceInputEnabled && needsAudioTap
-                    ) {
-                        val wasPostWakeTts = pendingPostWakeLocalTts
-                        pendingPostWakeLocalTts = false
-                        if (wasPostWakeTts) {
-                            wakeWordActivationPolicy.onVoiceSessionEnded(
-                                nowMs = SystemClock.elapsedRealtime(),
-                                playedTts = true,
-                            )
-                        }
-                        val detector = wakeWordDetector ?: return@launch
-                        detector.reset()
-                        detector.setActive(wakeWordSensitivity.isEnabled)
-                        system1Pipeline?.reset()
-                        system1Pipeline?.setActive(true)
-                        syncSystem1RuntimeContext()
-                        if (!wakeWordListening && !wakeWordHandoffInProgress) {
-                            startWakeWordListening(detector)
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private fun handleVoiceTestIntent(intent: Intent) {
@@ -645,11 +580,7 @@ class MainActivity : ComponentActivity() {
             }
             wakeWordDetector = detector
             if (localVoiceFeedback == null) {
-                localVoiceFeedback = LocalVoiceFeedback(
-                    context = applicationContext,
-                    onSpeechPlaybackChanged = ::onLocalSpeechPlaybackChanged,
-                    enableTts = false,
-                )
+                localVoiceFeedback = LocalVoiceFeedback()
             }
 
             // Load heavy System 1 (Silero VAD + Sherpa-ONNX STT + System 1 Router) asynchronously
@@ -712,14 +643,12 @@ class MainActivity : ComponentActivity() {
                         if (
                             !isActive || !wakeWordForeground || !voiceInputEnabled ||
                             !wakeWordSensitivity.isEnabled || !wakeWordScreenAllowed ||
-                            localTtsSpeaking ||
                             !wakeWordActivationPolicy.isHandoffCurrent(handoffGeneration) ||
                             voiceViewModel.voiceState.value != VoiceState.IDLE ||
                             stopFence.isStale(wakeStopGen)
                         ) {
                             if (
                                 isActive && wakeWordForeground && voiceInputEnabled &&
-                                !localTtsSpeaking &&
                                 needsAudioTap && voiceViewModel.voiceState.value == VoiceState.IDLE
                             ) {
                                 wakeWordActivationPolicy.onStage2Rejected(SystemClock.elapsedRealtime())
@@ -790,12 +719,10 @@ class MainActivity : ComponentActivity() {
                     } else if (endedPostWakeSession) {
                         // Cancel any in-flight local post-wake VAD window immediately (e.g. user tapped orb).
                         system1Pipeline?.reset()
-                        if (!localTtsSpeaking) {
-                            wakeWordActivationPolicy.onVoiceSessionEnded(
-                                nowMs = SystemClock.elapsedRealtime(),
-                                playedTts = false,
-                            )
-                        }
+                        wakeWordActivationPolicy.onVoiceSessionEnded(
+                            nowMs = SystemClock.elapsedRealtime(),
+                            playedTts = false,
+                        )
                     }
                     if (state == VoiceState.IDLE && wakeWordForeground && voiceInputEnabled && needsAudioTap) {
                         stopPostWakePrewarmFeed()
@@ -807,7 +734,6 @@ class MainActivity : ComponentActivity() {
                             wakeWordRearmJob = lifecycleScope.launch {
                                 delay(WakeWordActivationPolicy.POST_TTS_COOLDOWN_MS)
                                 if (
-                                    !localTtsSpeaking &&
                                     voiceViewModel.voiceState.value == VoiceState.IDLE &&
                                     wakeWordForeground && voiceInputEnabled && needsAudioTap
                                 ) {
@@ -829,14 +755,8 @@ class MainActivity : ComponentActivity() {
                         wakeWordStage2InFlight = false
                         wakeWordRearmJob?.cancel()
                         wakeWordRearmJob = null
-                        localTtsRearmJob?.cancel()
-                        localTtsRearmJob = null
                         system1CommandJob?.cancel()
                         system1CommandJob = null
-                        // Cancel any playing local confirmation TTS immediately when user taps Live mic.
-                        localVoiceFeedback?.stopSpeaking()
-                        localTtsSpeaking = false
-                        pendingPostWakeLocalTts = false
                         wakeWordHandoffInProgress = false
                         wakeWordListening = false
                         wakeWordActivationPolicy.invalidatePendingHandoffs()
@@ -870,7 +790,7 @@ class MainActivity : ComponentActivity() {
      * or workout command in flight is never wiped.
      */
     private fun rearmWakeDetectorOnlyAfterStage2(detector: OnnxWakeWordDetector) {
-        if (wakeWordListening || wakeWordHandoffInProgress || wakeWordStage2InFlight || localTtsSpeaking) return
+        if (wakeWordListening || wakeWordHandoffInProgress || wakeWordStage2InFlight) return
         if (!voiceInputEnabled || !wakeWordForeground || !needsAudioTap) return
         if (voiceViewModel.voiceState.value != VoiceState.IDLE) return
         detector.reset()
@@ -986,10 +906,10 @@ class MainActivity : ComponentActivity() {
             }
             system1Pipeline = sys1
             syncSystem1RuntimeContext()
-            if (wakeWordListening && !localTtsSpeaking && voiceViewModel.voiceState.value == VoiceState.IDLE) {
+            if (wakeWordListening && voiceViewModel.voiceState.value == VoiceState.IDLE) {
                 sys1.reset()
                 sys1.setActive(true)
-            } else if (!localTtsSpeaking && voiceViewModel.isLiveListeningForFastCommands) {
+            } else if (voiceViewModel.isLiveListeningForFastCommands) {
                 scheduleLiveFastCommandTap(fromSpeaking = false)
             }
 
@@ -1102,8 +1022,8 @@ class MainActivity : ComponentActivity() {
                             if (decision.intent == System1Intent.STOP || decision.intent == System1Intent.PAUSE) {
                                 // Safety priority: trip StopFence + cancel any in-flight non-stop command
                                 // and dispatch STOP/PAUSE immediately without head-of-line blocking.
-                                // Keep the HTTP call NonCancellable while keeping confirmation TTS cancellable
-                                // on pause/Live transition.
+                                // The command itself is NonCancellable; pause/Live transitions may cancel
+                                // only what follows it.
                                 stopFence.trip()
                                 system1CommandJob?.cancel()
                                 system1CommandJob = lifecycleScope.launch {
@@ -1273,7 +1193,6 @@ class MainActivity : ComponentActivity() {
 
     private fun rearmAfterLocalSystem1(detector: OnnxWakeWordDetector) {
         if (
-            !localTtsSpeaking &&
             voiceViewModel.voiceState.value == VoiceState.IDLE &&
             wakeWordForeground && voiceInputEnabled && needsAudioTap
         ) {
@@ -1286,7 +1205,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startWakeWordListening(detector: OnnxWakeWordDetector) {
-        if (wakeWordListening || wakeWordHandoffInProgress || wakeWordStage2InFlight || localTtsSpeaking) return
+        if (wakeWordListening || wakeWordHandoffInProgress || wakeWordStage2InFlight) return
         if (!voiceInputEnabled || !wakeWordForeground || !needsAudioTap) return
         if (voiceViewModel.voiceState.value != VoiceState.IDLE) return
         try {
@@ -1370,15 +1289,9 @@ class MainActivity : ComponentActivity() {
         wakeWordStage2InFlight = false
         wakeWordRearmJob?.cancel()
         wakeWordRearmJob = null
-        localTtsRearmJob?.cancel()
-        localTtsRearmJob = null
         system1CommandJob?.cancel()
         system1CommandJob = null
         disableLiveFastCommandTap()
-        // P0 #1: stop local TTS and clear localTtsSpeaking so resume can never stay stuck muted.
-        localVoiceFeedback?.stopSpeaking()
-        localTtsSpeaking = false
-        pendingPostWakeLocalTts = false
         wakeWordHandoffInProgress = false
         wakeWordListening = false
         wakeWordActivationPolicy.invalidatePendingHandoffs()
@@ -1400,7 +1313,6 @@ class MainActivity : ComponentActivity() {
         wakeWordStage2Job?.cancel()
         wakeWordStage2InFlight = false
         wakeWordRearmJob?.cancel()
-        localTtsRearmJob?.cancel()
         wakeWordDetectionJob?.cancel()
         wakeWordStateJob?.cancel()
         system1PrewarmJob?.cancel()
@@ -1411,8 +1323,6 @@ class MainActivity : ComponentActivity() {
         toolCallObserverJob?.cancel()
         liveFastCommandArmed = false
         wakeWordListening = false
-        localTtsSpeaking = false
-        pendingPostWakeLocalTts = false
         wakeWordActivationPolicy.onListeningStopped()
         stopWakeWordCapture(releaseMicIfIdle = true)
         pendingSystem1Pipeline.getAndSet(null)?.close()

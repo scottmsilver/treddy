@@ -15,7 +15,6 @@ import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.WorkoutSessionNotes
-import com.precor.treadmill.data.remote.replaceRunningProgramAtomically
 import com.precor.treadmill.data.remote.CoachOutcome
 import com.precor.treadmill.data.remote.toastText
 import com.precor.treadmill.data.remote.models.*
@@ -30,7 +29,6 @@ import com.precor.treadmill.ui.util.paceDisplay
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -72,13 +70,6 @@ data class ProgramState(
     val intervalElapsed: Double = 0.0,
     val totalElapsed: Double = 0.0,
     val totalDuration: Double = 0.0,
-)
-
-data class KVEntry(
-    val ts: String,
-    val src: String,
-    val key: String,
-    val value: String,
 )
 
 data class ConnectionUiStatus(
@@ -200,7 +191,6 @@ data class DerivedProgram(
 private const val ELEV_W = 400f
 private const val ELEV_H = 140f
 private const val ELEV_PAD = 10f
-private const val MAX_KV_LOG = 500
 private const val DIRTY_GRACE_MS = 500L
 private const val TAG = "TreadmillVM"
 private const val TIMER_BLEND = 0.15       // 15% correction per server update (~1Hz)
@@ -228,8 +218,6 @@ class TreadmillViewModel(
     private val _program = MutableStateFlow(ProgramState())
     val program: StateFlow<ProgramState> = _program.asStateFlow()
 
-    private val _kvLog = MutableStateFlow<List<KVEntry>>(emptyList())
-    val kvLog: StateFlow<List<KVEntry>> = _kvLog.asStateFlow()
 
     private val _transportMode = MutableStateFlow(ServerPreferences.DEFAULT_TRANSPORT_MODE)
     val transportMode: StateFlow<String> = _transportMode.asStateFlow()
@@ -263,14 +251,6 @@ class TreadmillViewModel(
     private val foregroundOwnersLock = Any()
     private val activeForegroundOwners = mutableSetOf<Int>()
 
-    /** Pauses background WS reconnects & BLE recovery scans while Activity is STOPPED (screen off). */
-    fun setForegroundActive(active: Boolean) {
-        synchronized(foregroundOwnersLock) {
-            if (!active) activeForegroundOwners.clear()
-        }
-        _foregroundActive.value = active
-    }
-
     /** Owner-safe foreground tracking so overlapping Activity recreation `old.onStop()` never drops `new.onStart()`. */
     fun onActivityStarted(ownerId: Int) {
         synchronized(foregroundOwnersLock) {
@@ -300,9 +280,6 @@ class TreadmillViewModel(
     private val _profiles = MutableStateFlow<List<Profile>>(emptyList())
     val profiles: StateFlow<List<Profile>> = _profiles.asStateFlow()
 
-    /** Emits Unit each time the profile changes (for VoiceViewModel to invalidate config). */
-    private val _profileChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
-    val profileChanged: SharedFlow<Unit> = _profileChanged.asSharedFlow()
 
     // --- Toast ---
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -624,11 +601,8 @@ class TreadmillViewModel(
             is SessionMessage -> handleSessionUpdate(msg)
             is ProgramMessage -> handleProgramUpdate(msg)
             is ConnectionMessage -> handleConnectionUpdate(msg)
-            is KVMessage -> handleKVUpdate(msg)
             is HRMessage -> handleHRUpdate(msg)
             is ScanResultMessage -> handleScanResult(msg)
-            is ProfileChangedMessage -> handleProfileChanged(msg)
-            is CoachMessage, is UnknownMessage -> {} // coach frames came only on the retired /ws
         }
     }
 
@@ -785,25 +759,6 @@ class TreadmillViewModel(
         _status.update { it.copy(treadmillConnected = msg.connected) }
     }
 
-    private fun handleKVUpdate(msg: KVMessage) {
-        val entry = KVEntry(
-            ts = msg.ts?.let { "%.2f".format(it) } ?: "",
-            src = msg.source,
-            key = msg.key,
-            value = msg.value,
-        )
-        _kvLog.update { log ->
-            val newLog = log + entry
-            if (newLog.size > MAX_KV_LOG) newLog.drop(100) else newLog
-        }
-        if (msg.source == "motor") {
-            _status.update {
-                val updated = it.motor + (msg.key to msg.value)
-                it.copy(motor = if (updated.size > 20) updated.toList().takeLast(20).toMap() else updated)
-            }
-        }
-    }
-
     private fun handleHRUpdate(msg: HRMessage) {
         _status.update { it.copy(
             heartRate = msg.bpm,
@@ -814,15 +769,6 @@ class TreadmillViewModel(
 
     private fun handleScanResult(msg: ScanResultMessage) {
         _hrmDevices.value = msg.devices
-    }
-
-    private fun handleProfileChanged(msg: ProfileChangedMessage) {
-        _activeProfile.value = msg.profile
-        _guestMode.value = msg.guestMode
-        directGeminiCoach?.clearHistory()
-        workoutSessionNotes.clear()
-        timelineState.clear()
-        _profileChanged.tryEmit(Unit)
     }
 
     // --- Actions ---
@@ -1364,9 +1310,6 @@ class TreadmillViewModel(
     }
 
     companion object {
-        const val ELEV_WIDTH = ELEV_W
-        const val ELEV_HEIGHT = ELEV_H
-        const val ELEV_PADDING = ELEV_PAD
 
         /** Ramp width in chart units — represents incline transition time.
          *  The ramp starts at the interval boundary and slopes into the next interval. */

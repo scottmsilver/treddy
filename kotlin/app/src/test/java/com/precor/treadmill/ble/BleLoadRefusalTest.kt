@@ -1,5 +1,6 @@
 package com.precor.treadmill.ble
 
+import com.precor.treadmill.data.remote.BoardRefusalException
 import com.precor.treadmill.data.local.LocalTreadmillStore
 import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.models.Interval
@@ -28,7 +29,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import retrofit2.HttpException
 import java.io.File
 
 /**
@@ -88,8 +88,8 @@ class BleLoadRefusalTest {
 
     private suspend fun assertRefused(block: suspend () -> Unit) {
         val err = runCatching { block() }.exceptionOrNull()
-        assertTrue("expected HttpException, got $err", err is HttpException)
-        assertEquals(409, (err as HttpException).code())
+        assertTrue("expected BoardRefusalException, got $err", err is BoardRefusalException)
+        assertEquals(409, (err as BoardRefusalException).code)
     }
 
     @Test

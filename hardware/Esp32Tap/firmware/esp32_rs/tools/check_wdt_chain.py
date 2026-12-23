@@ -50,8 +50,7 @@ actually resetting the SoC promptly):
   4. The generated sdkconfig enables the WDT, initialises it, sets the 2 s
      timeout and PANIC action, and cannot delay the reset (no core dump, no
      apptrace, no panic print/halt/GDB stub). Delegated to
-     `check_sdkconfig.py`, which imports `build_safety_manifest.py`'s rules
-     rather than duplicating them.
+     `check_sdkconfig.py`.
   5. The FINAL hardware link exists in the netlist: RELAY_CMD (GPIO21) has a
      pull-down resistor to GND, so a Hi-Z pin releases rather than floats.
      Read out of `hardware/Esp32Tap/tools/design.py`, the netlist source of

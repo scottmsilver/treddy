@@ -4,7 +4,7 @@ import kotlin.math.abs
 import kotlin.math.min
 
 data class RegionFit(val scrimAlpha: Double, val lc: Double, val met: Boolean)
-data class ThemeChoice(val theme: Theme, val cost: Double, val runnersUp: List<Pair<Theme, Double>>)
+data class ThemeChoice(val theme: Theme, val cost: Double)
 
 private fun clamp255(x: Double) = maxOf(0.0, minOf(255.0, x))
 
@@ -18,9 +18,9 @@ fun harmonizePalette(globalDominant: Rgb, prior: AdvicePrior): List<TintCandidat
     val out = hues.map {
         val raw = oklchToRgb(Oklch(0.26, 0.05, it))
         val color = Rgb(clamp255(raw.r), clamp255(raw.g), clamp255(raw.b))
-        TintCandidate(color, oklabDeltaE(rgbToOklab(color), rgbToOklab(globalDominant)))
+        TintCandidate(color)
     }.toMutableList()
-    out.add(TintCandidate(Rgb(26.0,26.0,26.0), 0.0))
+    out.add(TintCandidate(Rgb(26.0,26.0,26.0)))
     return out
 }
 
@@ -156,7 +156,7 @@ fun fitRegion(theme: Theme, region: RegionStats): RegionFit {
 }
 
 fun chooseTheme(regions: List<RegionStats>, prior: AdvicePrior, weights: BeautyWeights = BeautyWeights()): ThemeChoice {
-    if (regions.isEmpty()) return ThemeChoice(NEUTRAL_FALLBACK, Double.POSITIVE_INFINITY, emptyList())
+    if (regions.isEmpty()) return ThemeChoice(NEUTRAL_FALLBACK, Double.POSITIVE_INFINITY)
     val globalDominant = regions.first().dominant
     val palette = harmonizePalette(globalDominant, prior)
     val avgLuma = regions.map { it.luma }.average()
@@ -169,8 +169,8 @@ fun chooseTheme(regions: List<RegionStats>, prior: AdvicePrior, weights: BeautyW
         if (regions.all { fitRegion(theme, it).met }) scored.add(theme to beautyCost(theme, palette, weights, mood))
     }
     if (scored.isEmpty()) {
-        return ThemeChoice(NEUTRAL_FALLBACK, Double.POSITIVE_INFINITY, emptyList())
+        return ThemeChoice(NEUTRAL_FALLBACK, Double.POSITIVE_INFINITY)
     }
     scored.sortBy { it.second }
-    return ThemeChoice(scored[0].first, scored[0].second, scored.drop(1).take(3))
+    return ThemeChoice(scored[0].first, scored[0].second)
 }

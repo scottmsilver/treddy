@@ -12,10 +12,8 @@ import com.precor.treadmill.R
 import kotlin.math.max
 import kotlin.math.min
 
-// PROTOTYPE: Peloton-style neutral UI type — swap the HUD's characterful pair
-// (Space Grotesk + Azeret Mono) for Inter everywhere (Peloton's app/web face,
-// already vendored for the portrait timer). Numbers rely on tnum, not a mono.
-private const val PELOTON_TYPE = true
+// Peloton-style neutral UI type: Inter everywhere (already vendored for the portrait timer).
+// Numbers rely on tnum, not a mono.
 
 private val InterUiFamily = FontFamily(
     Font(
@@ -40,58 +38,8 @@ private val InterUiFamily = FontFamily(
     ),
 )
 
-/**
- * Space Grotesk — UI/labels/eyebrows. Variable font (weight axis), vendored OFL
- * at res/font/space_grotesk.ttf (Google Fonts).
- */
-private val SpaceGroteskFamily = FontFamily(
-    Font(
-        R.font.space_grotesk,
-        weight = FontWeight.Bold,
-        variationSettings = FontVariation.Settings(FontVariation.Setting("wght", 700f)),
-    ),
-    Font(
-        R.font.space_grotesk,
-        weight = FontWeight.SemiBold,
-        variationSettings = FontVariation.Settings(FontVariation.Setting("wght", 600f)),
-    ),
-    Font(
-        R.font.space_grotesk,
-        weight = FontWeight.Medium,
-        variationSettings = FontVariation.Settings(FontVariation.Setting("wght", 500f)),
-    ),
-    Font(
-        R.font.space_grotesk,
-        weight = FontWeight.Normal,
-        variationSettings = FontVariation.Settings(FontVariation.Setting("wght", 400f)),
-    ),
-)
-
-/**
- * Azeret Mono — every numeric value (metrics, NEXT, steppers, strip labels). Variable
- * font (weight axis), vendored OFL at res/font/azeret_mono.ttf (Google Fonts). Use with
- * `fontFeatureSettings = "tnum"` for tabular alignment.
- */
-private val AzeretMonoFamily = FontFamily(
-    Font(
-        R.font.azeret_mono,
-        weight = FontWeight.SemiBold,
-        variationSettings = FontVariation.Settings(FontVariation.Setting("wght", 600f)),
-    ),
-    Font(
-        R.font.azeret_mono,
-        weight = FontWeight.Medium,
-        variationSettings = FontVariation.Settings(FontVariation.Setting("wght", 500f)),
-    ),
-    Font(
-        R.font.azeret_mono,
-        weight = FontWeight.Normal,
-        variationSettings = FontVariation.Settings(FontVariation.Setting("wght", 400f)),
-    ),
-)
-
-val RidgelineLabelFamily = if (PELOTON_TYPE) InterUiFamily else SpaceGroteskFamily
-val RidgelineMonoFamily = if (PELOTON_TYPE) InterUiFamily else AzeretMonoFamily
+val RidgelineLabelFamily = InterUiFamily
+val RidgelineMonoFamily = InterUiFamily
 
 /**
  * Ridgeline HUD "Trail" theme tokens + steepness color ramp.
@@ -103,21 +51,13 @@ val RidgelineMonoFamily = if (PELOTON_TYPE) InterUiFamily else AzeretMonoFamily
  */
 object RidgelineTheme {
     val bg = Color(0xFF070B0E)
-    val glow = Color(0xFF10201A)
     val fg = Color(0xFFEEF4F1)
     val dim = Color(0xFF71837F)
-    val dim2 = Color(0xFF4A5A5B)
     val line = Color(0xFFFFFFFF).copy(alpha = 0.085f)
-    val line2 = Color(0xFFFFFFFF).copy(alpha = 0.16f)
     // README pill uses 0.5 for legibility; sim uses 0.22. Use 0.5.
     val pillBg = Color(0xFF090F12).copy(alpha = 0.5f)
-    val trailDim = Color(0xFF3C4D4A)
     val accent = Color(0xFF54FFAB)      // live / now (green)
-    val accentDim = Color(0xFF1F6E4D)
     val elev = Color(0xFFFFB35C)        // elevation / summit (amber)
-    val elevDim = Color(0xFF7A5526)
-    // contour "major" line color from DirectionD.jsx (#2f7053) and minor uses greenDim/accentDim
-    val contourMajor = Color(0xFF2F7053)
 
     // Steepness ramp (earth): [gradePct, r, g, b]
     private val rampStops = arrayOf(

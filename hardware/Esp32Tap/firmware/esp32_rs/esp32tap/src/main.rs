@@ -21,7 +21,7 @@
 #[cfg(feature = "ble")]
 #[allow(unsafe_code)] // NimBLE FFI only — see ble/mod.rs.
 mod ble;
-// WP0 contract stub (Pi-parity plan v2, H4): bus observation, WP-C.
+// Bus observation.
 mod bus;
 mod context;
 mod control;
@@ -166,7 +166,7 @@ fn main() {
     spawn_pinned(c"emulate_cycle", 6144, 9, tasks::emulate_cycle::run);
     spawn_pinned(c"interval_exec", 16384, 5, tasks::interval_executor::run);
 
-    // (5) Network/application tier — out of scope for this port; absent.
+    // (5) There is no network tier.
 
     // (6) Behavioral-harness shim. The banner makes a test image
     // unmistakable: scripted safety IO, motor tap on UART0.

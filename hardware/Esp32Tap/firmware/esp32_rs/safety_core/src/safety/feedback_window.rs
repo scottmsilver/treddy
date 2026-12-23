@@ -1,7 +1,5 @@
 //! The dedicated sub-millisecond relay-feedback sampling window.
 //!
-//! Port of `components/portable_core/safety/feedback_window.h`.
-//!
 //! PLAN gap-safe transition steps (entry 5 / exit 3) require the feedback pole
 //! to report the expected contact state continuously for >= 1 ms, PROVEN BY AN
 //! ACTUAL GPIO SAMPLE, all strictly before the 10 ms deadline. The serial
@@ -10,7 +8,7 @@
 //! ~+10 ms — the second one AT the fail-closed deadline, so every gap-safe
 //! entry/exit would latch a feedback-timeout fault.
 //!
-//! Fix (task layer only; model semantics untouched): while the controller is
+//! Fix (task layer only; controller semantics untouched): while the controller is
 //! in `EntryWaitFeedback` or `ExitWaitFeedback`, poll at `FEEDBACK_POLL_US`
 //! instead of returning to the 5 ms cadence. Every iteration FIRST applies the
 //! controller's outputs (RELAY_CMD must be physically driven before its
@@ -62,13 +60,9 @@ pub fn in_feedback_wait(controller: &SafetyController) -> bool {
 
 /// Everything the window needs, behind ONE handle.
 ///
-/// The C++ version takes five independent lambdas, and in the host cadence
-/// simulator all five capture the same `Bridge&` — so `apply_fn` MUTATES the
-/// same `FakeSafetyIo` that `nc_fn`/`no_fn` READ, concurrently and unchecked.
-/// Rust rejects that outright (E0500), which is why the seam is a single
-/// `&mut impl FeedbackWindowIo` here: the aliasing is resolved by construction
-/// instead of by convention. Found while porting; a genuine (if benign here)
-/// structural improvement.
+/// One `&mut impl FeedbackWindowIo` rather than separate closures: `apply`
+/// mutates the same IO that the feedback reads come from, and a single handle
+/// keeps that aliasing checked.
 pub trait FeedbackWindowIo {
     /// Monotonic microseconds.
     fn now(&self) -> Micros;
@@ -78,15 +72,13 @@ pub trait FeedbackWindowIo {
     fn no(&self) -> NoHigh;
     /// Real GPIO read of the TREAD_OK hardware-permission input.
     ///
-    /// DIVERGENCE FROM THE C++ WINDOW (deliberate, an improvement): the C++
-    /// window samples ONLY the two feedback poles, and
-    /// `enforce_due_safety` tests the CACHED `tread_ok_`. A TREAD_OK drop
-    /// during a relay transfer was therefore invisible to firmware for up
+    /// Sampled here as well as the feedback poles because
+    /// `enforce_due_safety` tests the cached `tread_ok_`: without this read a
+    /// TREAD_OK drop during a relay transfer is invisible to firmware for up
     /// to the whole ~10 ms window plus the next 5 ms coarse iteration,
     /// against a PLAN bench gate of "TREAD_OK fault to stable NC at most
-    /// 10 ms" — i.e. the gate was carried entirely by the U6 hardware AND
-    /// gate, with no software margin at all. One GPIO read per 200 us
-    /// buys that margin back.
+    /// 10 ms", leaving the gate to the U6 hardware AND gate with no software
+    /// margin. One GPIO read per 200 us buys that margin back.
     fn tread_ok(&self) -> TreadOk;
     /// Push the controller's relay/tx outputs to hardware.
     fn apply(&mut self, intent: OutputIntent);
@@ -113,9 +105,8 @@ pub fn run_feedback_window<I: FeedbackWindowIo>(controller: &mut SafetyControlle
             // here instead: this releases RELAY_CMD and TX_ENABLE, zeroes
             // motion and returns to Proxy.
             //
-            // Rust-only task-layer guard: `safety_model.py` models no task
-            // cadence and the C++ window has no equivalent, so this reason
-            // string has no model twin and is not differentially compared.
+            // This is a task-layer guard; the controller itself models no
+            // task cadence.
             controller.emergency_stop("feedback_window_stalled", io.now());
             break;
         }

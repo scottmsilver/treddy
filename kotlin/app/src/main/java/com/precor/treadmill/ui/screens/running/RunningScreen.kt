@@ -12,7 +12,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -31,7 +30,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -66,15 +64,9 @@ import com.precor.treadmill.ui.theme.readability.chooseTheme
 import com.precor.treadmill.ui.theme.readability.composite
 import com.precor.treadmill.ui.theme.readability.cropMapRect
 import com.precor.treadmill.ui.theme.readability.fitRegion
-import com.precor.treadmill.ui.theme.readability.Rgb
-import com.precor.treadmill.ui.theme.readability.legibleTreatment
 import com.precor.treadmill.ui.theme.readability.solveFreeText
-import com.precor.treadmill.ui.theme.readability.apcaLc
-import com.precor.treadmill.ui.theme.readability.CHARCOAL
-import com.precor.treadmill.ui.theme.readability.IVORY
 import com.precor.treadmill.ui.theme.readability.rgb
 import com.precor.treadmill.ui.theme.readability.ensureLegible
-import com.precor.treadmill.ui.theme.readability.sampleRegion
 import com.precor.treadmill.ui.theme.readability.sampleRegionPixels
 import com.precor.treadmill.ui.util.glowText
 import com.precor.treadmill.ui.util.timerText
@@ -121,7 +113,6 @@ private fun timerGlyphBounds(fontSize: TextUnit): Pair<Int, Int> {
  */
 internal data class RunReadability(
     val theme: ReadTheme,
-    val scrims: Map<String, Double>,
     val glass: GlassParams,
     val sampler: PhotoSampler?,
     // Free-floating hero text (timer) solved against ITS measured background: its own polarity
@@ -219,7 +210,7 @@ internal object RunBackgroundCache {
         val integral = entry.integral
         if (px == null || integral == null) {
             val neutral = chooseTheme(emptyList(), AdvicePrior()).theme
-            return RunReadability(neutral, emptyMap(), GlassParams.Default, null, Color(0xFFE8E4DF), 0.0, Color(0xFF6BC89B))
+            return RunReadability(neutral, GlassParams.Default, null, Color(0xFFE8E4DF), 0.0, Color(0xFF6BC89B))
         }
         val pxW = entry.pxW
         val pxH = entry.pxH
@@ -266,7 +257,7 @@ internal object RunBackgroundCache {
             encRgb.g.toInt().coerceIn(0, 255),
             encRgb.b.toInt().coerceIn(0, 255),
         )
-        return RunReadability(choice.theme, perRegion, glass, sampler, freeColor, freeScrim, encouragementColor)
+        return RunReadability(choice.theme, glass, sampler, freeColor, freeScrim, encouragementColor)
     }
 }
 
@@ -657,16 +648,10 @@ private fun RunningScreenLandscape(
         val h = maxHeight.value
         val w = maxWidth.value
         val timerFontSize = (h * 0.14f).coerceIn(48f, 140f).sp
-        val encourageFontSize = (h * 0.05f).coerceIn(18f, 42f).sp
-        val metricsScale = (h / 380f).coerceIn(1f, 2f)
-        val controlsWidth = (w * 0.28f).coerceIn(240f, 400f).dp
 
         val edgePad = 16.dp
         val edgePadPx = with(LocalDensity.current) { edgePad.roundToPx() }
         val (lsGlyphAbove, lsGlyphBelow) = timerGlyphBounds(timerFontSize)
-        val lsTimerTrimmedHeight = with(LocalDensity.current) {
-            (lsGlyphAbove + lsGlyphBelow + 2 * edgePadPx).toDp()
-        }
 
         // 3-row layout: top (timer+metrics), middle (HUD+controls), bottom (buttons)
         CompositionLocalProvider(

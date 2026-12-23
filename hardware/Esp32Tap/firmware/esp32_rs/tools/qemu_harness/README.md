@@ -136,7 +136,7 @@ of the proven `decode_inverted.py` / `analyze_logic.py` decoders — ch5 =
 console pin 6, ch2 = motor pin 3, stop_ok bytes only, 3 ms burst
 grouping) into timed-burst JSONL cached under
 `/tmp/esp32tap_qemu_harness_cache/` keyed by CSV mtime. Synthetic streams
-(`synth.py`, encoder parity pinned to the cpp doctest golden vectors by
+(`synth.py`, encoders pinned to golden vectors by
 `test_encoders.py`) are the default fixtures; the capture replay is the
 fidelity cross-check inside S1.
 

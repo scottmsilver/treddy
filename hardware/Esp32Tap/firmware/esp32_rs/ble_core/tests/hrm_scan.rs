@@ -1,6 +1,6 @@
 //! The HRM central's pure decisions: the scan list (name merging across the
 //! advertisement and the scan response), the reconnect backoff ladder, and the
-//! on-flash record of the chosen strap. Pi-parity gaps #30, #31, #45.
+//! on-flash record of the chosen strap.
 
 use ble_core::backoff::{Backoff, LADDER, MAX_WAIT_SECS};
 use ble_core::peer::{Addr, STRAP_RECORD_LEN};

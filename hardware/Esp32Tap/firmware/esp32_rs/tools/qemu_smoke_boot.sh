@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# qemu_smoke.sh — ESP-IDF QEMU boot smoke gate for the Esp32Tap firmware.
+# ESP-IDF QEMU boot smoke gate. Run it through qemu_smoke.sh, which verifies the
+# image and gives this script a private copy.
 #
 # Boots the built esp32s3 image headless under the espressif QEMU fork
 # (shipped inside the PINNED espressif/idf:release-v5.5 image), captures
@@ -19,7 +20,7 @@
 # engine polls zero bytes forever; console-silence safety semantics are
 # untouched (freshness only gates Emulate entry, and boot is Proxy).
 #
-# Usage: tools/qemu_smoke.sh            (from firmware/esp32/, or anywhere)
+# Usage: tools/qemu_smoke.sh
 # Env:   IDF_IMAGE (default espressif/idf:release-v5.5 — keep pinned)
 #        SMOKE_UPTIME_S (default 15), SMOKE_WALL_TIMEOUT_S (default 20)
 #
@@ -45,7 +46,7 @@ fail() { echo "qemu_smoke: FAIL — $*" >&2; exit 1; }
 [ -f "$ESP32_DIR/build/esp32tap.bin" ] || fail \
     "build/esp32tap.bin missing — run the docker idf.py build first"
 
-# The repo root is 5 levels up from firmware/esp32 (docker mounts the
+# The repo root is 4 levels up from the private copy (docker mounts the
 # whole worktree so relative symlinks/paths keep working).
 REPO_ROOT="$(cd "$ESP32_DIR/../../../.." && pwd)"
 REL="${ESP32_DIR#"$REPO_ROOT"/}"

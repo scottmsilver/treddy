@@ -1,15 +1,13 @@
-"""Python-vs-C++ encoding parity.
+"""Encoding checks for synth.py.
 
-Golden vectors transcribed from the repo's doctest suites
-(cpp/tests/test_kv_protocol.cpp, mirrored by host/tests/) — the C++
-implementations are the hardware-proven truth; these tests pin the Python
-ports in synth.py to them. Runs without docker (not marked qemu)."""
+The golden vectors are the hardware-proven wire encodings, the same ones the
+firmware's KV tests assert. Runs without docker (not marked qemu)."""
 
 import synth
 
 
 def test_encode_speed_hex_golden():
-    # cpp/tests/test_kv_protocol.cpp encode_speed_hex vectors
+    # encode_speed_hex vectors
     assert synth.encode_speed_hex(12) == "78"  # 1.2 mph
     assert synth.encode_speed_hex(120) == "4B0"  # 12.0 mph
     assert synth.encode_speed_hex(0) == "0"
@@ -18,7 +16,7 @@ def test_encode_speed_hex_golden():
 
 
 def test_encode_incline_hex_golden():
-    # cpp/tests/test_kv_protocol.cpp encode_incline_hex vectors
+    # encode_incline_hex vectors
     assert synth.encode_incline_hex(0) == "0"
     assert synth.encode_incline_hex(10) == "A"  # 5%
     assert synth.encode_incline_hex(30) == "1E"  # 15%
@@ -28,7 +26,7 @@ def test_encode_incline_hex_golden():
 
 
 def test_frame_building_golden():
-    # cpp kv_build: "[inc:5]" + 0xFF; bare key "[amps]" + 0xFF
+    # kv_build: "[inc:5]" + 0xFF; bare key "[amps]" + 0xFF
     assert synth.build_console_frame("inc", "5") == b"[inc:5]\xff"
     assert synth.build_console_frame("amps") == b"[amps]\xff"
     # motor replies carry NO 0xFF terminator (RS485_DISCOVERY.md)

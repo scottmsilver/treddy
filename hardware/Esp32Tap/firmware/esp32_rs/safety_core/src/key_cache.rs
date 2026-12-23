@@ -1,28 +1,15 @@
 //! `KeyCache` — last-seen console `hmph`/`inc` values, feeding the
 //! console-takeover (auto-proxy) path.
 //!
-//! Port of `components/portable_core/engine/key_cache.h`.
-//!
-//! THE DANGLING-VIEW DEFECT IS ELIMINATED, NOT CAUGHT.
-//!
-//! The C++ header documents a real [high] finding: an earlier version returned
-//! a `std::string_view` over a function-local `std::array` — a dangling view in
-//! the normative console-takeover safety path. The current C++ fix is a
-//! LIFETIME CONTRACT ENFORCED BY A TEST: `exchange()` writes the previous value
-//! into a caller-owned buffer and returns a view over it, and
-//! `test_key_cache.cpp` case 2 asserts `prev.data() == buf.data()` to prove the
-//! view aliases the caller's buffer and not internal storage.
-//!
-//! Here `exchange` returns `PrevValue`, which is OWNED and `Copy`. There is no
-//! borrow, so there is nothing to dangle, no caller buffer to thread through,
-//! and no contract to enforce. This is the ONE defect of the four found in the
-//! C++ core that Rust removes as a class rather than merely catching.
+//! `exchange` returns `PrevValue`, which is owned and `Copy`. The console
+//! takeover path is safety-critical, and a borrowed view of the previous value
+//! could dangle once the cache is mutated; with an owned value there is no
+//! borrow, no caller buffer and no lifetime contract to enforce.
 
 use crate::kv::KV_FIELD_SIZE;
 
 /// The previous value for a tracked key. Owned + `Copy` — it stays valid
-/// across any subsequent mutation of the cache, which is precisely the
-/// property the C++ aliasing assertion existed to protect.
+/// across any subsequent mutation of the cache.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PrevValue {
     bytes: [u8; KV_FIELD_SIZE],
@@ -149,9 +136,8 @@ impl KeyCache {
 mod peek_tests {
     use super::*;
 
-    // Rust-only, and deliberately not in tests/key_cache.rs (the C++-parity
-    // set): the supervisor's read of the console's last `hmph` must not
-    // disturb the takeover baseline `exchange` keeps.
+    // The supervisor's read of the console's last `hmph` must not disturb the
+    // takeover baseline `exchange` keeps.
     #[test]
     fn peek_reads_the_last_value_without_changing_it() {
         let mut cache = KeyCache::new();

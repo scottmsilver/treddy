@@ -635,23 +635,16 @@ async def test_ble_ota_deploy_refuses_active_belt_program_or_relay(state_kwargs,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "marker, field, expected_substr",
-    [
-        (ble_ota.TEST_IMAGE_MARK, "test_image", "QEMU test image"),
-        (ble_ota.DEVKIT_MARK, "devkit_image", "DevKit bring-up image"),
-    ],
-)
-async def test_ble_ota_deploy_refuses_images_not_built_for_the_treadmill(marker, field, expected_substr):
+async def test_ble_ota_deploy_refuses_the_qemu_test_image():
     """Refused before the board is touched: any use of this transport fails the test."""
 
     class UntouchableTransport:
         def __getattr__(self, name):
             pytest.fail(f"transport.{name} used for an image that must be refused")
 
-    image = ble_ota.parse_image(make_valid_app_image(extra=marker + b"\0" * 5000))
-    assert getattr(image, field)
-    with pytest.raises(ble_ota.DeployError, match=expected_substr):
+    image = ble_ota.parse_image(make_valid_app_image(extra=ble_ota.TEST_IMAGE_MARK + b"\0" * 5000))
+    assert image.test_image
+    with pytest.raises(ble_ota.DeployError, match="QEMU test image"):
         await ble_ota.ble_deploy(UntouchableTransport(), image, "ab" * 32, progress=lambda _: None)
 
 

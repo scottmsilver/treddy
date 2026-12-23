@@ -31,7 +31,7 @@ fun DisconnectBanner(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "Disconnected from server",
+                text = "Disconnected from treadmill",
                 color = Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,

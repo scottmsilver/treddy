@@ -553,7 +553,8 @@ def test_exec_many_holds_two_inheritable_lock_descriptors(monkeypatch):
         )
 
 
-def test_devkit_cli_kind_dispatches_only_through_provenance_exec() -> None:
+@pytest.mark.parametrize("kind", ["hardware", "hardware-proxy"])
+def test_cli_kind_dispatches_only_through_provenance_exec(kind: str) -> None:
     calls: list[tuple[Path, str, list[str]]] = []
 
     def intercept(root: Path, kind: str, argv: list[str]) -> None:
@@ -567,54 +568,13 @@ def test_devkit_cli_kind_dispatches_only_through_provenance_exec() -> None:
                 str(REPO_ROOT),
                 "exec",
                 "--kind",
-                "devkit-bringup",
+                kind,
                 "--",
                 "true",
             ],
             exec_one=intercept,
         )
-    assert calls == [(REPO_ROOT, "devkit-bringup", ["true"])]
-
-
-def test_devkit_direct_verification_refuses_dirty_tree_before_toolchain_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "repo"
-    rs = root / "hardware/Esp32Tap/firmware/esp32_rs"
-    rs.mkdir(parents=True)
-    source = rs / "devkit_bringup.rs"
-    source.write_text("clean\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
-    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "-qm",
-            "fixture",
-        ],
-        check=True,
-    )
-    source.write_text("dirty\n", encoding="utf-8")
-    monkeypatch.setattr(
-        provenance,
-        "_current_toolchain",
-        lambda *_args, **_kwargs: pytest.fail(
-            "Docker-backed toolchain check ran before dirty refusal"
-        ),
-    )
-
-    result = provenance._verify_current(
-        root, "devkit-bringup", rs / "build_devkit_bringup"
-    )
-    assert result.code == provenance.EXIT_INVALID
-    assert "clean Git worktree" in result.message
+    assert calls == [(REPO_ROOT, kind, ["true"])]
 
 
 @pytest.mark.parametrize(
@@ -690,9 +650,7 @@ def _smoke_fixture(tmp_path: Path):
     rust_tools = (
         fixture_root / "hardware" / "Esp32Tap" / "firmware" / "esp32_rs" / "tools"
     )
-    cpp_tools = rust_tools.parent.parent / "esp32" / "tools"
     rust_tools.mkdir(parents=True)
-    cpp_tools.mkdir(parents=True)
     wrapper = rust_tools / "qemu_smoke.sh"
     shutil.copy2(TOOLS / "qemu_smoke.sh", wrapper)
     wrapper.chmod(0o755)
@@ -707,8 +665,8 @@ def _smoke_fixture(tmp_path: Path):
         artifact = rust_build / member
         artifact.write_bytes(f"{member}:{index}\n".encode())
         artifact.chmod(0o444)
-    cpp_smoke = cpp_tools / "qemu_smoke.sh"
-    cpp_smoke.write_text(
+    boot_smoke = rust_tools / "qemu_smoke_boot.sh"
+    boot_smoke.write_text(
         "#!/usr/bin/env bash\n"
         'ESP32_DIR="$(cd "$(dirname "$0")/.." && pwd)"\n'
         'printf "temporary qemu flash\\n" >"$ESP32_DIR/build/qemu_flash.bin"\n'
@@ -718,7 +676,7 @@ def _smoke_fixture(tmp_path: Path):
         'exit "${SMOKE_FAKE_EXIT}"\n',
         encoding="utf-8",
     )
-    cpp_smoke.chmod(0o755)
+    boot_smoke.chmod(0o755)
 
     fake_bin = tmp_path / "fake bin"
     fake_bin.mkdir()
@@ -739,7 +697,7 @@ def _smoke_fixture(tmp_path: Path):
     return wrapper, rust_build, rust_tools.parent.parent, env
 
 
-def test_smoke_sources_head_anchored_gate_in_private_build_context(
+def test_smoke_boots_the_image_in_private_build_context(
     tmp_path: Path,
 ):
     wrapper, rust_build, firmware_dir, env = _smoke_fixture(tmp_path)
@@ -840,146 +798,6 @@ def test_interrupted_smoke_cleans_private_build(tmp_path: Path):
     assert not private_root.exists()
     assert _directory_snapshot(rust_build) == before
     assert not list(firmware_dir.glob(".esp32tap-smoke.*"))
-
-
-def test_strengthened_harness_and_smoke_are_exactly_sha_pinned():
-    verifier = _load("task7_verify_harness", TOOLS / "verify_harness_copy.py")
-    for name in ("conftest.py", "qemu_session.py", "run.sh"):
-        pinned, reason = verifier.ALLOWED_STRENGTHENING[name]
-        assert (
-            pinned
-            == hashlib.sha256((TOOLS / "qemu_harness" / name).read_bytes()).hexdigest()
-        )
-        assert "provenance" in reason.lower()
-    pinned, reason = verifier.SMOKE_STRENGTHENING
-    assert pinned == hashlib.sha256((TOOLS / "qemu_smoke.sh").read_bytes()).hexdigest()
-    assert "provenance" in reason.lower()
-
-
-@pytest.fixture
-def isolated_harness_verifier(tmp_path: Path, monkeypatch):
-    """Copy every verifier input so adversarial mutations never touch the tree."""
-    verifier = _load(
-        "task7_verify_harness_isolated",
-        TOOLS / "verify_harness_copy.py",
-    )
-    fixture_root = tmp_path / "fixture"
-    copy_dir = fixture_root / "rust-tools" / "qemu_harness"
-    live_dir = fixture_root / "cpp-tools" / "qemu_harness"
-    copy_dir.parent.mkdir(parents=True)
-    live_dir.parent.mkdir(parents=True)
-    shutil.copytree(TOOLS / "qemu_harness", copy_dir)
-    source_live = REPO_ROOT / "hardware/Esp32Tap/firmware/esp32/tools/qemu_harness"
-    shutil.copytree(source_live, live_dir)
-
-    rows = subprocess.run(
-        [
-            "git",
-            "ls-tree",
-            "-r",
-            "HEAD",
-            "hardware/Esp32Tap/firmware/esp32/tools/qemu_harness",
-        ],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.splitlines()
-    modes = {}
-    for row in rows:
-        metadata, path = row.split("\t", 1)
-        mode = metadata.split()[0]
-        name = Path(path).name
-        modes[name] = mode
-        physical_mode = int(mode[-3:], 8)
-        (copy_dir / name).chmod(physical_mode)
-        (live_dir / name).chmod(physical_mode)
-    names = sorted(modes)
-    head_blobs = {name: (source_live / name).read_bytes() for name in names}
-
-    rust_smoke = copy_dir.parent / "qemu_smoke.sh"
-    shutil.copy2(TOOLS / "qemu_smoke.sh", rust_smoke)
-    rust_smoke.chmod(0o755)
-    smoke_rel = Path(verifier.SMOKE_REL)
-    cpp_smoke = fixture_root / smoke_rel
-    cpp_smoke.parent.mkdir(parents=True, exist_ok=True)
-    source_cpp_smoke = REPO_ROOT / smoke_rel
-    shutil.copy2(source_cpp_smoke, cpp_smoke)
-    cpp_smoke.chmod(0o755)
-    smoke_blob = source_cpp_smoke.read_bytes()
-
-    monkeypatch.setattr(verifier, "HERE", copy_dir.parent)
-    monkeypatch.setattr(verifier, "REPO_ROOT", fixture_root)
-    monkeypatch.setattr(verifier, "COPY_DIR", copy_dir)
-    monkeypatch.setattr(verifier, "LIVE_DIR", live_dir)
-    monkeypatch.setattr(verifier, "head_files", lambda: names)
-    monkeypatch.setattr(verifier, "head_blob", lambda name: head_blobs[name])
-    monkeypatch.setattr(verifier, "head_blob_at", lambda _rel: smoke_blob)
-    monkeypatch.setattr(verifier, "head_modes", lambda: modes, raising=False)
-    monkeypatch.setattr(verifier, "head_mode_at", lambda _rel: "100755", raising=False)
-    return verifier, {
-        "copy_python": copy_dir / "conftest.py",
-        "copy_shell": copy_dir / "run.sh",
-        "live_python": live_dir / "conftest.py",
-        "live_shell": live_dir / "run.sh",
-        "rust_smoke": rust_smoke,
-        "cpp_smoke": cpp_smoke,
-    }
-
-
-@pytest.mark.parametrize(
-    "target_name",
-    (
-        "copy_python",
-        "copy_shell",
-        "live_python",
-        "live_shell",
-        "rust_smoke",
-        "cpp_smoke",
-    ),
-)
-@pytest.mark.parametrize("attack", ("symlink", "wrong_mode"))
-def test_harness_verifier_rejects_type_and_mode_before_hashing(
-    isolated_harness_verifier,
-    tmp_path: Path,
-    capsys,
-    monkeypatch,
-    target_name: str,
-    attack: str,
-):
-    verifier, targets = isolated_harness_verifier
-    target = targets[target_name]
-    original = target.read_bytes()
-    original_mode = stat.S_IMODE(target.lstat().st_mode)
-
-    if attack == "symlink":
-        relocated = tmp_path / f"relocated-{target_name}"
-        relocated.write_bytes(original)
-        relocated.chmod(original_mode)
-        target.unlink()
-        target.symlink_to(relocated)
-    else:
-        target.chmod(0o755 if original_mode == 0o644 else 0o644)
-
-    real_sha = verifier._sha
-
-    def forbid_target_hash(data: bytes) -> str:
-        assert (
-            data != original
-        ), f"{target_name} bytes were hashed before type/mode rejection"
-        return real_sha(data)
-
-    monkeypatch.setattr(verifier, "_sha", forbid_target_hash)
-    assert verifier.main() == 1
-    failure = capsys.readouterr().err
-    assert "TYPE/MODE" in failure
-
-    monkeypatch.setattr(verifier, "_sha", real_sha)
-    if target.is_symlink():
-        target.unlink()
-        target.write_bytes(original)
-    target.chmod(original_mode)
-    assert verifier.main() == 0
 
 
 def test_git_records_both_wrappers_as_executable_regular_files():

@@ -1,6 +1,5 @@
 package com.precor.treadmill.data.remote
 
-import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.di.AppJson
 import com.precor.treadmill.voice.FunctionBridge
 import kotlinx.coroutines.launch

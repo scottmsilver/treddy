@@ -23,7 +23,7 @@
 //! of those facts — FreeRTOS enforces the ladder it is GIVEN, and cannot know
 //! the ladder was written down differently.
 //!
-//! (The AI coach runs on the companion app, not on-chip; there is no network tier.)
+//! (There is no network tier.)
 //!
 //! THE BLE TIER IS EXEMPT TOO, AND THAT IS A DECISION RATHER THAN A
 //! HOLE. `ble::run` (prio 3; only `ota_worker`, 2, is lower) deliberately does NOT
@@ -84,7 +84,7 @@ pub mod burst_buffer;
 pub mod emulate_cycle;
 pub mod interval_executor;
 pub mod serial_engine;
-// WP0 contract stub (Pi-parity plan v2, H10): liveness stamps, WP-I2.
+// Liveness stamps.
 pub mod supervisor;
 
 /// FreeRTOS tick guard.
@@ -94,10 +94,8 @@ pub mod supervisor;
 /// would starve `app_main` (the other supervised tasks never get created) and
 /// the core-0 idle task — a 2 s task-WDT panic, silent reboot, forever.
 ///
-/// PARITY, NOT IMPROVEMENT: this is exactly the guarantee the C++
-/// `static_assert` already gives. Rust adds nothing here, and the FreeRTOS
-/// tick misconfiguration remains one of the three C++ defects Rust does NOT
-/// catch on its own.
+/// Rust adds nothing over a static assertion here: a FreeRTOS tick
+/// misconfiguration is not something the type system catches.
 pub const _: () = assert!(esp_idf_sys::configTICK_RATE_HZ == 1000);
 
 /// Milliseconds -> ticks. Valid only because of the assertion above.

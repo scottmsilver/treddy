@@ -67,8 +67,8 @@ and physical evidence. A passing model is not an assembled-treadmill result.
   Emulating and ExitWaitGap, off in Proxy and ExitWaitFeedback, and
   `Guarded::apply_outputs` cancels them at once, so in Proxy a stuck
   `RELAY_GATE` still cannot energize K1. Entry gap qualification waits for 60
-  uninterrupted emitted edges (30 ms); the 1 s transfer deadline and the
-  differential-tested controller are unchanged. Board 1 releases 88.5 ms after
+  uninterrupted emitted edges (30 ms); the 1 s transfer deadline is
+  unchanged. Board 1 releases 88.5 ms after
   steady pulsing stops. QEMU cannot see the charge pump (its relay model follows
   `RELAY_CMD` alone); edge timing under flash and BLE load still needs a scope; the
   `esp_timer` task (priority 22, IDF-owned) is a new dependency outside the
@@ -134,8 +134,8 @@ installed voltage drop, temperature, vendor acceptance, or treadmill safety.
 
 ## Firmware contract
 
-`firmware/safety_model.py` is an executable **host reference**, not production
-firmware. Production behavior must preserve:
+The firmware is `firmware/esp32_rs/`; its rules are in `firmware/PLAN.md`. Any
+change must preserve:
 
 - one owner tuple `(transport, concrete handle, generation)`;
 - only that owner may mutate motion or renew liveness;
@@ -163,7 +163,7 @@ liveness toggle described above, or K1 cannot energize.
 Every Emulate-capable ESP-IDF build needs the exact ESP32-S3 target, a 2 s
 panic WDT subscribed to every task that can leave K1 energized, immediate
 silent reboot, no debug halt/delay path, and an enabled brownout threshold
-below the measured minimum +3V3. Archive the resulting `bundle_sha256`.
+below the measured minimum +3V3. Archive the resulting `manifest_sha256`.
 
 ## Reproduce before advice
 

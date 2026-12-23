@@ -20,23 +20,17 @@ from pathlib import Path, PurePosixPath
 
 _ESP32_RS = PurePosixPath("hardware/Esp32Tap/firmware/esp32_rs")
 _SNAPSHOT_MARKER = ".esp32tap-snapshot-v1"
-_ESP32_REFERENCE = PurePosixPath("hardware/Esp32Tap/firmware/esp32")
 _CAPTURE_FIXTURES = PurePosixPath("hardware/Esp32Tap/firmware/captures")
-_TRACKED_INPUT_PREFIXES = (_ESP32_RS, _ESP32_REFERENCE, _CAPTURE_FIXTURES)
+_TRACKED_INPUT_PREFIXES = (_ESP32_RS, _CAPTURE_FIXTURES)
 _TRACKED_INPUT_FILES = frozenset(
     {
         PurePosixPath("hardware/Esp32Tap/tools/design.py"),
-        PurePosixPath("hardware/Esp32Tap/tests/test_firmware_safety_model.py"),
         PurePosixPath("hardware/Esp32Tap/firmware/PLAN.md"),
-        PurePosixPath("hardware/Esp32Tap/firmware/safety_model.py"),
-        PurePosixPath("hardware/Esp32Tap/firmware/safety_manifest.schema.json"),
-        PurePosixPath("hardware/Esp32Tap/firmware/build_safety_manifest.py"),
     }
 )
 _GENERATED_PREFIXES = (
     _ESP32_RS / "build",
     _ESP32_RS / "build_qemu_test",
-    _ESP32_RS / "build_devkit_bringup",
     _ESP32_RS / "build_hw",
     _ESP32_RS / "build_hw_proxy",
     _ESP32_RS / ".artifacts",
@@ -90,11 +84,9 @@ _UNTRACKED_INPUT_SUFFIXES = frozenset(
 )
 _UNTRACKED_INPUT_NAMES = frozenset({"Dockerfile", "Makefile"})
 _GATES = (
-    ("check_unsafe_budget.py", False),
-    ("check_case_parity.py", False),
-    ("check_pins.py", False),
-    ("check_wdt_chain.py", False),
-    ("test_devkit_source_contract.py", True),
+    "check_unsafe_budget.py",
+    "check_pins.py",
+    "check_wdt_chain.py",
 )
 
 
@@ -344,7 +336,7 @@ def _generated_legacy_provenance_marker(relative: str) -> bool:
     return (
         path.parent == _ESP32_RS
         and re.fullmatch(
-            r"\.artifact-provenance-legacy-(?:build|build_qemu_test|build_devkit_bringup|build_hw|build_hw_proxy)-"
+            r"\.artifact-provenance-legacy-(?:build|build_qemu_test|build_hw|build_hw_proxy)-"
             r"[0-9a-f]{64}\.json",
             path.name,
         )
@@ -361,7 +353,7 @@ def _generated_legacy_provenance_swap(relative: str) -> bool:
     return (
         bool(below_root.parts)
         and re.fullmatch(
-            r"\.artifact-provenance-legacy-(?:build|build_qemu_test|build_devkit_bringup|build_hw|build_hw_proxy)-"
+            r"\.artifact-provenance-legacy-(?:build|build_qemu_test|build_hw|build_hw_proxy)-"
             r"[0-9a-f]{64}\.swap",
             below_root.parts[0],
         )
@@ -578,10 +570,10 @@ def _worktree_key(root: Path) -> str:
 def target_cache(repo_root: Path, kind: str) -> Path:
     """Return the physical-worktree-specific Cargo target cache."""
 
-    if kind not in ("prod", "qemu", "devkit", "hw", "hwproxy"):
+    if kind not in ("prod", "qemu", "hw", "hwproxy"):
         raise ValueError(
             f"unknown target cache kind {kind!r}; expected 'prod', 'qemu', "
-            "'devkit', 'hw', or 'hwproxy'"
+            "'hw', or 'hwproxy'"
         )
     root = _validated_repo_root(repo_root)
     return Path("/tmp") / f"esp32tap-target-{_worktree_key(root)}" / kind
@@ -920,9 +912,7 @@ def create_snapshot(repo_root: Path, destination: Path, target_cache: Path) -> S
     )
 
 
-def verify_gate_input_completeness(
-    snapshot_root: Path, *, include_devkit: bool = False
-) -> None:
+def verify_gate_input_completeness(snapshot_root: Path) -> None:
     """Run every current host gate using only snapshot-local repository paths."""
 
     root = Path(snapshot_root).resolve(strict=True)
@@ -942,26 +932,20 @@ def verify_gate_input_completeness(
         "sys.path.insert(0, sys.argv[1]); "
         "runpy.run_path(sys.argv[2], run_name='__main__')"
     )
-    for gate, devkit_only in _GATES:
-        if devkit_only and not include_devkit:
-            continue
+    for gate in _GATES:
         script = tools / gate
         if not script.is_file():
             raise RuntimeError(
                 f"gate input completeness failed: missing gate {script.relative_to(root)}"
             )
-        argv = (
-            [sys.executable, "-I", "-S", str(script), "prebuild"]
-            if devkit_only
-            else [
-                sys.executable,
-                "-I",
-                "-c",
-                bootstrap,
-                str(script.parent),
-                str(script),
-            ]
-        )
+        argv = [
+            sys.executable,
+            "-I",
+            "-c",
+            bootstrap,
+            str(script.parent),
+            str(script),
+        ]
         result = subprocess.run(
             argv,
             cwd=root,

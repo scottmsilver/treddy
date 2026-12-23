@@ -308,8 +308,6 @@ class System1RouterTest {
         val sttLicense = File("src/main/assets/stt/SHERPA-ONNX-LICENSE").readText()
         assertTrue("Sherpa-ONNX license must include full Apache 2.0 text", "Apache License" in sttLicense && "Version 2.0" in sttLicense)
         assertTrue("Sherpa-ONNX license must include Microsoft ONNX Runtime MIT notice", "Microsoft Corporation" in sttLicense && "MIT License" in sttLicense)
-        val manifest = File("src/main/AndroidManifest.xml").readText()
-        assertTrue("AndroidManifest must declare TTS_SERVICE query for Android 11+", "android.intent.action.TTS_SERVICE" in manifest)
 
         // 4. PreRollAudioBuffer supports ~8.2 s capacity (64 chunks), PendingAudioBuffer 96 chunks, and drainSince()
         val preRoll = PreRollAudioBuffer()
@@ -329,13 +327,11 @@ class System1RouterTest {
         assertEquals(4.toByte(), recent3[2][0])
         assertEquals(0, preRoll.size())
 
-        // 5. Worker-owned close in System1VoicePipeline and activeUtteranceId + onStop in LocalVoiceFeedback
+        // 5. Worker-owned close in System1VoicePipeline 
         val pipeSrc = File("src/main/java/com/precor/treadmill/voice/system1/System1VoicePipeline.kt").readText()
         val closeMethod = pipeSrc.substringAfter("override fun close()")
         assertFalse("System1VoicePipeline.close() must not close native engines on caller thread", closeMethod.contains("vad.close()") || closeMethod.contains("stt.close()"))
         assertTrue("System1VoicePipeline must close VAD/STT/router in processLoop finally", pipeSrc.contains("} finally {") && pipeSrc.contains("vad.close()") && pipeSrc.contains("stt.close()"))
-        val feedbackSrc = File("src/main/java/com/precor/treadmill/voice/system1/LocalVoiceFeedback.kt").readText()
-        assertTrue("LocalVoiceFeedback must track activeUtteranceId and implement onStop", "activeUtteranceId" in feedbackSrc && "override fun onStop(" in feedbackSrc)
     }
 
     @Test
@@ -471,27 +467,6 @@ class System1RouterTest {
         )
         assertEquals(null, noRouterEngine.onPcmChunk(chunkBytes, chunkBytes.size, 2_000L, true, false, false, true))
         assertEquals("Hands-free mode must not run VAD/STT when System 1 router is unavailable", 0, vadCallsWithoutRouter)
-    }
-
-    @Test
-    fun utteranceIdTrackerMatchesBinderStringCopiesByValueNotReference() {
-        val tracker = UtteranceIdTracker()
-        val original = "sys1-42"
-        val binderCopy = String(original.toCharArray())
-        assertTrue("Distinct String instances must not share reference identity", original !== binderCopy)
-
-        tracker.setActive(original)
-        assertTrue("Binder String copy must match isCurrent()", tracker.isCurrent(binderCopy))
-        assertFalse("Wrong ID must not clear active utterance", tracker.clearIfMatches("sys1-41"))
-        assertTrue("Binder String copy must clear active utterance by value equality", tracker.clearIfMatches(binderCopy))
-        assertFalse("Already-cleared ID must return false on duplicate callback", tracker.clearIfMatches(binderCopy))
-
-        // QUEUE_FLUSH preemption: older utterance callback must not clear newer active utterance
-        tracker.setActive("sys1-1")
-        tracker.setActive("sys1-2")
-        assertFalse(tracker.clearIfMatches(String("sys1-1".toCharArray())))
-        assertTrue(tracker.isCurrent(String("sys1-2".toCharArray())))
-        assertTrue(tracker.clearIfMatches(String("sys1-2".toCharArray())))
     }
 
     @Test

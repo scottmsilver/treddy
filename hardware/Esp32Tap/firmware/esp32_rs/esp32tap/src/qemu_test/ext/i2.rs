@@ -1,11 +1,8 @@
 //! Field-resilience verbs (WP-I2): the supervisor and heap probes.
 //!
-//! * `QT sup_wedge <ble|ble_hs|httpd>`: the tier stops counting as alive, as
+//! * `QT sup_wedge <ble|ble_hs>`: the tier stops counting as alive, as
 //!   if it had stopped stamping `tasks::supervisor::STALE` ago
 //!   (`supervisor::wedge`). The supervisor's decision is then the real one.
-//!   `httpd` (the retired `/ws` push tier) is never started, so it is refused
-//!   (`QTERR sup_wedge tier_absent`) rather than wedge a task that does not
-//!   exist and restart an idle device for it.
 //! * `QT heap_leave <bytes>` / `QT heap_release`: hold heap as ballast until
 //!   only <bytes> are free, so QEMU's ~130 KB can stand in for the ~30 KB
 //!   board 1 has after BLE. `QT heap_block <bytes>` holds one contiguous
@@ -19,9 +16,6 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
     match verb {
         "sup_wedge" => {
             match crate::tasks::supervisor::tier_named(args.trim()) {
-                Some(crate::tasks::supervisor::Tier::WsPush) => {
-                    qt!("QTERR sup_wedge tier_absent tier={}", args.trim());
-                }
                 Some(t) => {
                     crate::tasks::supervisor::wedge(t);
                     qt!("QTOK sup_wedge tier={}", args.trim());
@@ -67,8 +61,7 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             true
         }
         // `QT heap_block <bytes>`: ONE contiguous block, held with the ballast
-        // (bead rjlb). It stood in for what the retired coach's HTTPS call held
-        // while a reply streamed in (a 16 KB record buffer); the coach is gone.
+        // (bead rjlb). It stands in for a large transient buffer (16 KB).
         "heap_block" => {
             let want: usize = args.trim().parse().unwrap_or(0);
             let mut held = crate::context::lock(&BALLAST);

@@ -9,9 +9,8 @@ import kotlinx.coroutines.launch
  * Trailing debounce: coalesces rapid calls and fires after [delayMs] of quiet.
  *
  * Unlike a naive `job?.cancel(); job = scope.launch { ... }`, an already-executing [action]
- * is NOT cancelled when a newer value arrives during network I/O. Cancelling an in-flight
- * HTTP/1.1 Retrofit call closes/RSTs the pooled TLS socket to the ESP32 (`tls rc -80`),
- * forcing a multi-second cold TLS handshake on the next tap. Instead, newer values are
+ * is NOT cancelled when a newer value arrives while it is talking
+ * to the board. Instead, newer values are
  * coalesced while [action] runs and sent after [delayMs] once [action] completes cleanly.
  *
  * Explicit [cancel] (used by Stop/Pause) still clears any pending value and cancels
@@ -38,8 +37,7 @@ class TrailingDebounce<T>(
             pendingValue = value
             hasPending = true
             if (inAction) {
-                // Let the in-flight HTTP/1.1 call finish cleanly so OkHttp keeps the warm TLS
-                // socket in ConnectionPool; the loop below will pick up pendingValue immediately.
+                // Let the in-flight call finish; the loop below picks up pendingValue immediately.
                 jobToCancel = null
                 shouldLaunch = false
                 myEpoch = epoch
@@ -125,16 +123,6 @@ class LeadingGuard(
     private val lock = Any()
     private var blockedUntil = Long.MIN_VALUE
     private var inFlight = false
-
-    fun tryExecute(action: () -> Unit): Boolean {
-        synchronized(lock) {
-            val now = clockMs()
-            if (inFlight || now < blockedUntil) return false
-            blockedUntil = now + delayMs
-        }
-        action()
-        return true
-    }
 
     suspend fun tryExecuteSuspend(action: suspend () -> Unit): Boolean {
         synchronized(lock) {

@@ -4,8 +4,7 @@ H4. The console keeps transmitting its own last setpoint while K1 cuts it off
 from the motor. Every exit that returned K1 to the copper bridge (Stop, the end
 of a program, the 4 s manual-lease deadman) therefore handed the motor that
 stale, typically NONZERO, speed: the belt restarted by itself after a Stop.
-Owner decision: HOLD the belt at zero in emulate until a console button press
-hands control back (Pi parity). These scenarios start the console at a nonzero
+hands control back. These scenarios start the console at a nonzero
 setpoint, let the app take the belt, then end the app's ownership each way and
 require that K1 stays closed, the wire carries zero, and only a console press
 releases K1.
@@ -21,12 +20,8 @@ Every wait is on a guest-observed fact (audit line, wire bytes, state); no
 wall-clock sleep decides an outcome.
 """
 
-# BLE twin of `test_handback_hold.py`. The app is a Treddy GATT peer: a program
-# is staged and committed with Start, Stop is CMD_STOP_PAUSE Stop, a speed is
-# SetSpeed, and GET /api/status is STATE_NOTIFY plus QTSTATE. No NIC, no HTTP:
-# `blec.boot(qemu)`. Where the original has no /ws client the port sends no
-# heartbeat once the setup is done, so the 4 s app deadman runs as it did
-# there.
+# The app is a Treddy GATT peer. Where a test has no app connected it sends no
+# heartbeat once the setup is done, so the 4 s app deadman runs.
 
 from __future__ import annotations
 
@@ -157,9 +152,8 @@ def test_m5_console_press_during_the_entry_window_aborts_the_entry(qemu):
     ABSORBED the press complete and drive the app's speed against the
     console's STOP, which is the defect.
     """
-    # BLE: the original never used HTTP. It drives the controller through the
-    # non-net shim verbs (`QT lease`, `QT emulate`, `QT motion`), so it moves
-    # over unchanged onto the NIC-less image.
+    # Drives the controller through the shim verbs (`QT lease`, `QT emulate`,
+    # `QT motion`).
     s = qemu()
     assert_boot_proxy(s)
     s.start_pacer(synth.console_cycle_bytes(50, 0), PACER_INTERVAL)  # console at 5.0 mph

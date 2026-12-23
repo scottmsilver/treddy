@@ -14,7 +14,6 @@ import com.precor.treadmill.data.remote.PauseCommandGate
 import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.WorkoutSessionNotes
-import com.precor.treadmill.discovery.BleTreadmillDiscovery
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import com.precor.treadmill.ui.viewmodel.VoiceViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -87,8 +86,6 @@ val appModule = module {
     single { BleTreadmillApi(engine = get(), store = get(), timelineState = get()) }
 
     single<TreadmillApi> { get<BleTreadmillApi>() }
-
-    single { BleTreadmillDiscovery(androidContext()) }
 
     single { StopFence() }
 

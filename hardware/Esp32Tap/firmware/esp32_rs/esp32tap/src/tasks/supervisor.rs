@@ -1,38 +1,25 @@
 //! The field supervisor: restart a device whose radio has wedged, but ONLY
-//! while the belt is idle. (It was written for the coach, radio and httpd
-//! tiers; the coach and httpd tiers were deleted, so only the radio is
-//! supervised today. The text below keeps their reasoning as history.)
+//! while the belt is idle.
 //!
 //! # Why it exists
 //!
-//! The coach and BLE tiers are exempt from the task watchdog (see the matrix
-//! in `tasks/mod.rs`): the watchdog's remedy is a reboot, a reboot drops the
-//! relay, and neither tier is worth that mid-run. The cost the matrix states
-//! plainly was "a wedged coach is NOT detected or recovered" (`POST /api/chat`
-//! answers 429 forever) and "a wedged NimBLE host is NOT detected or
-//! recovered" (Bluetooth goes quiet until a power cycle). The httpd worker is
-//! the same: nothing restarts it. On a treadmill nobody power-cycles, that is
-//! a device that degrades for good. This task recovers all three, by the one
-//! remedy there is, at the one time it is harmless.
+//! The BLE tier is exempt from the task watchdog (see the matrix in
+//! `tasks/mod.rs`): the watchdog's remedy is a reboot, a reboot drops the
+//! relay, and the radio is not worth that mid-run. The cost the matrix states
+//! plainly is that the watchdog does not recover a wedged NimBLE host
+//! (Bluetooth goes quiet until a power cycle). On a treadmill nobody
+//! power-cycles, that is a device that degrades for good. This task recovers
+//! it, by the one remedy there is, at the one time it is harmless.
 //!
 //! # The stamps
 //!
-//! Each tier calls [`stamp`] from its own loop: the coach once per mailbox
-//! poll (100 ms idle, and before each turn), the radio once per 1 s tick, and
-//! httpd from the retired `net` tier's `/ws` push (that tier and the on-device
-//! coach are gone; only the radio stamps today). A tier that has never stamped is NOT supervised, so a radio
+//! Each tier calls [`stamp`] from its own loop: the radio once per 1 s tick.
+//! A tier that has never stamped is NOT supervised, so a radio
 //! that never came up (QEMU, a dead controller: `ble::run` parks without
-//! stamping) or a server that never started costs nothing.
+//! stamping) costs nothing.
 //!
-//! A tier is STALE after [`STALE`] without a stamp. The bound is set by the
-//! slowest legitimate gap: a coach turn is bounded by its 45 s `TURN_BUDGET`,
-//! checked at every socket step that is itself bounded by a 15 s timeout
-//! (in the retired coach), so a healthy coach could go ~60 s without polling.
-//! Every httpd phase was bounded at 3 s, and the radio ticks every second. 180 s is three times the worst healthy gap. One gap is NOT bounded
-//! by the coach: `esp_http_client_fetch_headers` applies its 15 s timeout per
-//! read, so a server dribbling header bytes can hold a turn past 180 s. The
-//! supervisor treats that as wedged, which from the user's side it is (every
-//! message answers 429), and restarts only under the rule below.
+//! A tier is STALE after [`STALE`] without a stamp. The radio ticks every
+//! second, so 180 s is far beyond any healthy gap.
 //!
 //! # NEVER WHILE THE BELT CAN MOVE
 //!
@@ -71,7 +58,7 @@
 //! a reboot with the belt moving". Subscribing it to the watchdog would add a
 //! reboot path that skips that check (a starved supervisor would panic the
 //! device mid-run). A stalled supervisor costs supervision and nothing else.
-//! Its priority (4) is above the coach and the radio (3), so a tier spinning
+//! Its priority (4) is above the radio's (3), so a tier spinning
 //! at its own priority cannot starve the task that watches it.
 
 // The tiers that stamp are behind `ble`; the safety-only image has none of
@@ -91,24 +78,19 @@ use std::sync::Mutex;
 pub enum Tier {
     /// `ble::run`, once per 1 s tick.
     Ble,
-    /// The retired `net` tier's `/ws` push (httpd). Nothing stamps it now, so
-    /// it is never supervised; `QT sup_wedge httpd` answers `tier_absent`.
-    WsPush,
     /// NimBLE host task (`ble_hs`, prio 21), via its 1 s `ble_npl_callout`
     /// calling [`note_ble_host_alive`]. Tracked via an atomic uptime stamp
     /// rather than `STAMPS` so `ble_hs` never blocks on a mutex.
     BleHost,
 }
 
-const MUTEX_TIERS: [Tier; 2] = [Tier::Ble, Tier::WsPush];
 #[cfg(feature = "qemu-test")]
-const ALL_TIERS: [Tier; 3] = [Tier::Ble, Tier::WsPush, Tier::BleHost];
+const ALL_TIERS: [Tier; 2] = [Tier::Ble, Tier::BleHost];
 
 impl Tier {
     const fn name(self) -> &'static str {
         match self {
             Tier::Ble => "ble",
-            Tier::WsPush => "httpd",
             Tier::BleHost => "ble_hs",
         }
     }
@@ -129,17 +111,17 @@ pub const STACK_BYTES: usize = 4096;
 pub const PRIORITY: u8 = 4;
 
 struct Stamps {
-    /// Last stamp per mutex-tracked tier (`Ble`, `WsPush`); `None` = never stamped.
-    last: [Option<Micros>; 2],
-    /// Test image only: tiers `QT sup_wedge` froze. Their stamps are ignored.
+    /// Last stamp of `Tier::Ble`; `None` = never stamped.
+    last: Option<Micros>,
+    /// Test image only: `QT sup_wedge ble` froze it. Its stamps are ignored.
     #[cfg(feature = "qemu-test")]
-    wedged: [bool; 2],
+    wedged: bool,
 }
 
 static STAMPS: Mutex<Stamps> = Mutex::new(Stamps {
-    last: [None; 2],
+    last: None,
     #[cfg(feature = "qemu-test")]
-    wedged: [false; 2],
+    wedged: false,
 });
 
 /// Uptime seconds of the latest `ble_hs` 1 s callout heartbeat (`0` = never stamped).
@@ -168,10 +150,10 @@ pub fn stamp(tier: Tier) {
     let now = crate::CTX.clock.now();
     let mut s = lock(&STAMPS);
     #[cfg(feature = "qemu-test")]
-    if s.wedged[tier as usize] {
+    if s.wedged {
         return;
     }
-    s.last[tier as usize] = Some(now);
+    s.last = Some(now);
 }
 
 /// TEST IMAGE ONLY: make `tier` look wedged, as if it stopped stamping
@@ -185,8 +167,8 @@ pub fn wedge(tier: Tier) {
     }
     let now = crate::CTX.clock.now();
     let mut s = lock(&STAMPS);
-    s.wedged[tier as usize] = true;
-    s.last[tier as usize] = Some(now - STALE - Micros::from_secs(1));
+    s.wedged = true;
+    s.last = Some(now - STALE - Micros::from_secs(1));
 }
 
 /// Parse a tier name as the log and `QT sup_wedge` spell it.
@@ -199,11 +181,9 @@ pub fn tier_named(name: &str) -> Option<Tier> {
 fn stale(now: Micros) -> Option<(Tier, Micros)> {
     let mut best = {
         let s = lock(&STAMPS);
-        MUTEX_TIERS
-            .into_iter()
-            .filter_map(|t| s.last[t as usize].map(|at| (t, now - at)))
+        s.last
+            .map(|at| (Tier::Ble, now - at))
             .filter(|&(_, quiet)| quiet > STALE)
-            .max_by_key(|&(_, quiet)| quiet)
     };
 
     let ble_host_quiet = {

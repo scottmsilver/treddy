@@ -1,8 +1,8 @@
-//! The chosen heart-rate strap, kept across power cycles (Pi-parity gap #30).
+//! The chosen heart-rate strap, kept across power cycles.
 //!
-//! The Pi persists the user's pick to `hrm_config.json` and reconnects to it
-//! on boot. This is the same, in the shared `esp32tap` NVS namespace, under
-//! the key `hrm_strap` (registered in the `hal::nvs` key table, plan H15).
+//! The device reconnects to the user's pick on boot. It is stored in the shared
+//! `esp32tap` NVS namespace, under the key `hrm_strap` (registered in the
+//! `hal::nvs` key table, plan H15).
 //!
 //! WRITTEN ONLY WHEN THE USER CHOOSES. [`persist`] is called from
 //! `central::note_command` for `select` and `forget` and from nowhere else: a

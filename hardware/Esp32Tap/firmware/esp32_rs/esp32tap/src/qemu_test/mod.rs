@@ -178,8 +178,7 @@ pub fn program_epoch(
     Some(hi - k * SEC)
 }
 
-/// Raw console print with NO `ESP_LOG` decoration — the exact equivalent of
-/// the C++ shim's `std::printf`.
+/// Raw console print with NO `ESP_LOG` decoration.
 ///
 /// THROUGH NEWLIB'S `printf`, THE SAME LOCKED `stdout` EVERY LOG LINE TAKES
 /// (`esp_log_write` -> `vprintf`), so a shim line and a log line from another

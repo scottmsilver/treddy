@@ -5,7 +5,6 @@ import com.precor.treadmill.data.remote.models.Program
 import com.precor.treadmill.data.remote.models.ProgramMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 

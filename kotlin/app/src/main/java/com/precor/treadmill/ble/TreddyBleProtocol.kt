@@ -1,9 +1,6 @@
 package com.precor.treadmill.ble
 
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.ResponseBody.Companion.toResponseBody
-import retrofit2.HttpException
-import retrofit2.Response
+import com.precor.treadmill.data.remote.BoardRefusalException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -82,10 +79,10 @@ object TreddyBleProtocol {
         NO_PAUSED_PROG(0x8A, 409, "no paused program to resume"),
         FAULT_LATCHED(0x8B, 409, "relay fault; press a console button or Reset");
 
-        fun toHttpException(): HttpException {
+        fun toRefusal(): BoardRefusalException {
             val escaped = message.replace("\\", "\\\\").replace("\"", "\\\"")
-            val body = """{"error":"$escaped"}""".toResponseBody("application/json".toMediaType())
-            return HttpException(Response.error<Any>(httpStatus, body))
+            val body = """{"error":"$escaped"}"""
+            return BoardRefusalException(httpStatus, body)
         }
 
         companion object {
@@ -329,15 +326,6 @@ object TreddyBleProtocol {
         buf.put(ControlOp.ACK_RUN.code.toByte())
         buf.putInt((runSeq and 0xFFFFFFFFL).toInt())
         return buf.array()
-    }
-
-    fun encodeAuthSession(seq: Int, hmac32: ByteArray): ByteArray {
-        require(hmac32.size == 32) { "AuthSession HMAC must be 32 bytes" }
-        val out = ByteArray(34)
-        out[0] = (seq and 0xFF).toByte()
-        out[1] = ControlOp.AUTH_SESSION.code.toByte()
-        System.arraycopy(hmac32, 0, out, 2, 32)
-        return out
     }
 
     /** Computes canonical IEEE CRC-32 matching `ble_core::treddy::compute_program_crc32`. */

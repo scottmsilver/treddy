@@ -113,7 +113,7 @@ fun ProfilePickerScreen(
     val configuration = LocalConfiguration.current
     val tablet = configuration.screenWidthDp >= 600
 
-    // A switch the server refuses mid-workout asks first, then ends the workout and retries.
+    // A switch the store refuses mid-workout asks first, then ends the workout and retries.
     val onSwitchError: (String, () -> Unit) -> Unit = { err, retry ->
         loading = false
         if (err.contains("active session", ignoreCase = true) || err.contains("409", ignoreCase = true)) {
@@ -182,7 +182,7 @@ fun ProfilePickerScreen(
     }
 
     val items = buildList {
-        // Blank or repeated ids from the server would crash the keyed row; skip them.
+        // Blank or repeated ids in stored data would crash the keyed row; skip them.
         profiles.filter { it.id.isNotBlank() }.distinctBy { it.id }.forEach { add(PickerItem.UserProfile(it)) }
         add(PickerItem.Guest)
         add(PickerItem.AddProfile)

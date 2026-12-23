@@ -5,7 +5,6 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 internal const val AUTO_RECENTER_TIMEOUT_MS = 10_000L
 internal const val MINIMAP_TOUCH_SLOP_DP = 16f
@@ -34,15 +33,6 @@ enum class TrailThicknessPreset(
         }
     }
 }
-
-/**
- * Placed bounding-box top-left for the center-trail live head callout pill.
- */
-internal data class TrailHeadCalloutPlacement(
-    val left: Float,
-    val top: Float,
-    val placedRight: Boolean,
-)
 
 /**
  * Stationary bottom-left layout + visual tether geometry connecting the anchored
@@ -85,34 +75,6 @@ internal data class RidgelineScrollState(
 ) {
     val isInspecting: Boolean
         get() = manualCamLo != null || inspectPosSec != null
-}
-
-/**
- * Summary of the interval under the user's current inspection point, plus overall
- * route stats for the Trail Inspector overlay pill.
- */
-internal data class TrailInspectionInfo(
-    val programName: String,
-    val intervalIndex: Int,
-    val intervalCount: Int,
-    val intervalName: String,
-    val startSec: Double,
-    val endSec: Double,
-    val durationSec: Double,
-    val speedMph: Double,
-    val inclinePct: Double,
-    val totalDurationSec: Double,
-    val totalMiles: Double,
-    val totalVertFeet: Double,
-) {
-    fun primaryLine(): String =
-        "$intervalName · ${ridgelineFmtTime(startSec)}–${ridgelineFmtTime(endSec)} " +
-            "(${ridgelineFmtTime(durationSec)}) · ${"%.1f".format(speedMph)} mph · ${"%.1f".format(inclinePct)}%"
-
-    fun summaryLine(): String =
-        "$programName · $intervalCount ${if (intervalCount == 1) "interval" else "intervals"} · " +
-            "${ridgelineFmtTime(totalDurationSec)} · ${"%.2f".format(totalMiles)} mi · " +
-            "${"%,d".format(totalVertFeet.roundToInt())} ft"
 }
 
 /** True when the entire route fits in one screen without viewport windowing. */
@@ -199,115 +161,12 @@ internal fun scrubMinimapToY(
     return RidgelineScrollState(manualCamLo = camLo, inspectPosSec = targetPos)
 }
 
-/** Computes interval + overall route metadata for the Trail Inspector pill at [inspectPosSec]. */
-internal fun inspectTrailAt(
-    route: RidgelineRoute,
-    programName: String?,
-    intervalNames: List<String>,
-    inspectPosSec: Double,
-): TrailInspectionInfo? {
-    if (route.count <= 0 || route.total <= 0.0 || !inspectPosSec.isFinite()) return null
-    val clampedPos = inspectPosSec.coerceIn(0.0, route.total)
-    val idx = route.idxAt(clampedPos).coerceIn(0, route.count - 1)
-    val startSec = route.startOf(idx)
-    val endSec = route.endOf(idx)
-    val ivName = intervalNames.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: "Interval ${idx + 1}"
-    val progName = programName?.takeIf { it.isNotBlank() } ?: "Workout"
-    return TrailInspectionInfo(
-        programName = progName,
-        intervalIndex = idx,
-        intervalCount = route.count,
-        intervalName = ivName,
-        startSec = startSec,
-        endSec = endSec,
-        durationSec = (endSec - startSec).coerceAtLeast(0.0),
-        speedMph = route.speedIdx(idx),
-        inclinePct = route.gradeIdx(idx),
-        totalDurationSec = route.total,
-        totalMiles = route.totalMi,
-        totalVertFeet = route.vertAt(route.total),
-    )
-}
-
 /** Auto-recenter after inactivity ONLY while the workout is actively advancing and no drag is active. */
 internal fun shouldAutoRecenter(
     isInspecting: Boolean,
     advancing: Boolean,
     isActivelyDragging: Boolean,
 ): Boolean = isInspecting && advancing && !isActivelyDragging
-
-/**
- * Pure placement for the live center-trail head callout pill.
- * Picks the freer horizontal side relative to [centerX], flips if the preferred side clips
- * `[8f, mapW - 6f]` or overlaps [metricsGuard], clamps cleanly inside the drawable area, and
- * nudges vertically below [metricsGuard] if both horizontal sides still collide with it.
- */
-internal fun placeTrailHeadCallout(
-    anchorX: Float,
-    anchorY: Float,
-    pillW: Float,
-    pillH: Float,
-    centerX: Float,
-    mapW: Float,
-    topY: Float,
-    botY: Float,
-    metricsGuard: Rect? = null,
-    gapPx: Float = 18f,
-): TrailHeadCalloutPlacement {
-    val safeW = if (pillW.isFinite() && pillW > 0f) pillW else 0f
-    val safeH = if (pillH.isFinite() && pillH > 0f) pillH else 0f
-    val safeAnchorX = if (anchorX.isFinite()) anchorX else centerX
-    val safeAnchorY = if (anchorY.isFinite()) anchorY else (topY + botY) * 0.5f
-    val minLeft = 8f
-    val maxLeft = max(minLeft, mapW - 6f - safeW)
-    val minTop = topY
-    val maxTop = max(minTop, botY - safeH)
-    var top = (safeAnchorY - safeH * 0.5f).coerceIn(minTop, maxTop)
-
-    val preferRight = safeAnchorX <= centerX
-    val rightRawLeft = safeAnchorX + gapPx
-    val leftRawLeft = safeAnchorX - gapPx - safeW
-
-    fun fitsBounds(rawLeft: Float): Boolean =
-        rawLeft >= minLeft && rawLeft + safeW <= mapW - 6f
-
-    fun overlapsGuard(left: Float, t: Float): Boolean {
-        val guard = metricsGuard ?: return false
-        return Rect(left, t, left + safeW, t + safeH).overlaps(guard)
-    }
-
-    fun evaluate(isRight: Boolean): Triple<Float, Boolean, Boolean> {
-        val raw = if (isRight) rightRawLeft else leftRawLeft
-        val clamped = raw.coerceIn(minLeft, maxLeft)
-        return Triple(clamped, fitsBounds(raw), overlapsGuard(clamped, top))
-    }
-
-    val (prefLeft, prefFits, prefOverlap) = evaluate(preferRight)
-    val (altLeft, altFits, altOverlap) = evaluate(!preferRight)
-
-    val chooseAlt = when {
-        !prefOverlap && prefFits -> false
-        !altOverlap && altFits -> true
-        prefOverlap && !altOverlap -> true
-        !prefFits && altFits && !altOverlap -> true
-        else -> false
-    }
-
-    val placedRight = if (chooseAlt) !preferRight else preferRight
-    val chosenLeft = if (chooseAlt) altLeft else prefLeft
-    if (overlapsGuard(chosenLeft, top) && metricsGuard != null) {
-        val belowGuard = (metricsGuard.bottom + 8f).coerceIn(minTop, maxTop)
-        if (!overlapsGuard(chosenLeft, belowGuard)) {
-            top = belowGuard
-        }
-    }
-
-    return TrailHeadCalloutPlacement(
-        left = chosenLeft.coerceIn(minLeft, maxLeft),
-        top = top.coerceIn(minTop, maxTop),
-        placedRight = placedRight,
-    )
-}
 
 /**
  * Anchors the trail inspection readout card in ONE stationary bottom-left position on the map

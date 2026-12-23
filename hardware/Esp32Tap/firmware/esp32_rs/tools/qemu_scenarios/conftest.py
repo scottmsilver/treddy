@@ -30,11 +30,9 @@ HERE = Path(__file__).resolve().parent
 ESP32_RS = HERE.parents[1]
 REPO_ROOT = ESP32_RS.parents[3]
 sys.path.insert(0, str(HERE.parent))
-# The VERIFIED COPY of the committed harness (tools/qemu_harness/), whose ten
-# files are asserted byte-identical to `git show HEAD:` on every run by
-# tools/verify_harness_copy.py. Importing it from here rather than from the
-# C++ tree is what lets `Path(__file__).parents[1]` inside the harness resolve
-# to esp32_rs/ with NO environment variable and NO edit to a committed file.
+# The shared harness lives in tools/qemu_harness/. Importing it from there lets
+# `Path(__file__).parents[1]` inside the harness resolve to esp32_rs/ with no
+# environment variable.
 HARNESS = ESP32_RS / "tools" / "qemu_harness"
 sys.path.insert(0, str(HARNESS))
 
@@ -96,10 +94,9 @@ def qemu(request, _verified_test_bundle):
                 except Exception:  # noqa: BLE001
                     pass
             s.close()
-    # A CRASH IS NAMED, NOT INFERRED. A stack overflow in the httpd task once
-    # reached a test as `RemoteDisconnected: Remote end closed connection
-    # without response` — which reads like a flaky socket and is in fact the
-    # device REBOOTING, which drops the relay mid-run. Every session is checked
+    # A CRASH IS NAMED, NOT INFERRED. A crashed guest otherwise reads like a
+    # flaky link when it is in fact the device REBOOTING, which drops the relay
+    # mid-run. Every session is checked
     # for the guest's own crash banners so the failure says what happened, and
     # so a crash during a test that otherwise PASSED cannot go unnoticed.
     #
@@ -123,8 +120,7 @@ def qemu(request, _verified_test_bundle):
 
 # Substrings the guest only ever prints when something went badly wrong. Kept
 # narrow on purpose: `qemu_smoke.sh` owns the exhaustive forbidden-string list,
-# and a broad match here would fire on ordinary ESP_LOGE lines (the emulated
-# NIC logs a benign multicast-filter error on every boot).
+# and a broad match here would fire on ordinary ESP_LOGE lines.
 _CRASH_MARKERS = (
     "A stack overflow in task",
     "Guru Meditation Error",
@@ -248,8 +244,7 @@ def _redact_report(item, rep) -> None:
 
 # --- secrets ---------------------------------------------------------------
 #
-# Kept here, not in qemu_harness/qemu_session.py: that file is a pinned copy
-# of the C++ harness (tools/verify_harness_copy.py) and may not grow.
+# Kept here, not in qemu_harness/qemu_session.py.
 #
 # The rule: no run of SECRET_RUN or more consecutive bytes of a registered
 # secret survives, in any form, in any diagnostic. Over-blanking is fine.

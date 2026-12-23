@@ -1,59 +1,29 @@
-"""Session and /ws lifecycle (Pi-parity plan v2, WP-B).
+"""Session lifecycle.
 
-What the Pi's `WorkoutSession` + `/ws` do that this device did not, one test
-each:
+* a user PAUSE is not the end of the session (gap #2): the session stays
+  active across a pause and the elapsed clock freezes, then continues, instead
+  of closing the run and starting a second one on Resume;
+* the app sees the treadmill's real connection state (A5): it goes false when
+  the console goes quiet, and true when it returns;
+* the safety side cutting the belt ends the session `disconnect` (gap #14).
 
-* a user PAUSE is not the end of the session (gap #2): `session.active` stays
-  true across a pause and the elapsed clock freezes, then continues, instead of
-  closing the run and starting a second one on Resume;
-* a state change is PUSHED, not left for the next 1 s tick (gap #13): the app
-  discards every program-endpoint response body, so the push is the only way
-  its screen follows a button;
-* a new `/ws` client gets status, session and program at once, not up to a
-  second later, and learns the treadmill's real connection state (A5);
-* `connection:false` is sent when the console goes quiet, and `true` when it
-  returns (A5);
-* the safety side cutting the belt ends the session `disconnect` (gap #14);
-* `GET /api/session` exists (A4) and has the `session` frame's shape.
-
-Every wait is on a frame or a guest-observed fact. The one timing bound, the
-push cadence, is a count over several samples against the recorder's 1 s
-tick; see that test.
+Every wait is on a frame or a guest-observed fact.
 """
 
-# BLE twin of the safety half of `test_session_lifecycle.py`. The app is a
-# Treddy GATT peer on CONN. No NIC, no HTTP: `blec.boot(qemu)`.
-#
-# Mapping: /api/program/start is a staged program committed with Start,
-# /api/program/pause is the Pause op (its resume half the Resume op),
-# /api/program/stop is the Stop op. A `/ws` `session` frame is two reads:
+# The app is a Treddy GATT peer on CONN. The session is read in two parts:
 #   * the live half (active, elapsed, distance) is STATE_NOTIFY:
 #     `session_elapsed_s`, `distance_mm`; the session is active while no run
 #     has been latched for it;
-#   * the end (`active: false`, `end_reason`) is the run the session recorder
-#     latches when the session ends (LastRunJson; `FLAG_LAST_RUN_PENDING` and
-#     the `session_runtime: ended` log line say it happened).
-# The `connection` frame is what the BLE app shows as `treadmill_connected`:
-# STATE_NOTIFY `FLAG_TREAD_OK && FLAG_CONSOLE_FRESH` (owner decision bd
-# precor-9_3x-2bxg, superseding ruling R16; the app half is on
-# feat/ble-only-app). FLAG_CONSOLE_FRESH is the safety controller's own
+#   * the end (`end_reason`) is the run the session recorder latches when the
+#     session ends (LastRunJson; `FLAG_LAST_RUN_PENDING` and the
+#     `session_runtime: ended` log line say it happened).
+# "Treadmill connected" in the app is STATE_NOTIFY
+# `FLAG_TREAD_OK && FLAG_CONSOLE_FRESH` (owner decision bd precor-9_3x-2bxg,
+# superseding ruling R16). FLAG_CONSOLE_FRESH is the safety controller's own
 # console-freshness rule; see
 # test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns.
 #
-# The app's open /ws is the Treddy peer's HEARTBEAT, about once a guest
-# second, wherever the original holds a WsClient open.
-#
-# Not ported (the /ws transport and the HTTP route, not a belt-safety claim;
-# BLE notifications need a radio QEMU does not have):
-#   * test_a_state_change_is_pushed_at_once_not_on_the_next_tick: the /ws push
-#     cadence. STATE_NOTIFY is read on demand here; there is no notify to time.
-#   * test_a_new_socket_gets_status_session_and_program_at_once: the /ws
-#     handshake. A Treddy peer reads STATE_NOTIFY when it connects.
-#   * test_get_api_session_has_the_session_frame_shape: the GET /api/session
-#     route and its JSON field types. The session's clock and its user_stop
-#     end are test_pause_and_resume_are_one_session's.
-#
-# New (Review focus 2): test_a_ble_link_loss_ends_the_session_as_disconnect.
+# The app's presence is the Treddy peer's HEARTBEAT, about once a guest second.
 
 from __future__ import annotations
 
@@ -136,8 +106,7 @@ def guest_us(s) -> int:
 
 def sample(s, guest_s: float, timeout: float = 120.0) -> list[dict]:
     """STATE_NOTIFY about every 0.8 s for `guest_s` of GUEST time, the Treddy
-    heartbeating throughout: the BLE twin of `ws.collect(guest_s)` (the /ws
-    `session` frame comes once a second)."""
+    heartbeating throughout."""
     start = guest_us(s)
     deadline = time.monotonic() + timeout
     out = []
@@ -176,7 +145,7 @@ def test_pause_and_resume_are_one_session(qemu):
     # The clock freezes while paused (allow the one frame already in
     # flight when the pause landed).
     settled = [f["session_elapsed_s"] for f in sess[2:]]
-    # BLE: `session_elapsed_s` is whole seconds, so "< 0.5 s apart" is "equal".
+    # `session_elapsed_s` is whole seconds, so "< 0.5 s apart" is "equal".
     assert len(settled) >= 2 and max(settled) - min(settled) < 0.5, settled
 
     assert stop_op(s, CONN, OP_RESUME) == 0  # resume
@@ -202,9 +171,7 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     # app's "treadmill connected" is STATE_NOTIFY
     # `FLAG_TREAD_OK && FLAG_CONSOLE_FRESH` (feat/ble-only-app), and
     # FLAG_CONSOLE_FRESH is the safety controller's own freshness rule, the one
-    # that refuses emulate entry `console_not_fresh`. So this port keeps the
-    # original's meaning (`connection` false when the console goes quiet, true
-    # when it returns) and its safety meaning: with the console quiet,
+    # that refuses emulate entry `console_not_fresh`. With the console quiet,
     #   (a) FLAG_CONSOLE_FRESH is clear (the app shows disconnected), while
     #       FLAG_TREAD_OK still reports the tread GPIO (closed: set);
     #   (b) a Treddy SetSpeed and an FTMS speed write are each refused with
@@ -214,7 +181,6 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     #       though the refused FTMS write minted a manual lease (bd
     #       precor-9_3x-6qs4 supersedes ruling R18's wait for its lapse), and
     #       FLAG_CONSOLE_FRESH is set again (the app shows connected).
-    # The name is kept so the mapping to the original stays one-to-one.
     s = armed(qemu)
     beat(s, CONN)  # hello
     f = frame(s, CONN)
@@ -230,8 +196,8 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
 
     # (a) `connection` false: the console is stale by the controller's own
     # rule, so the app shows disconnected. The tread GPIO is still closed.
-    # The original waited up to 60 s for the frame; three guest seconds of
-    # silence are already twice the bound, so this asserts at once.
+    # Three guest seconds of silence are already twice the bound, so this
+    # asserts at once.
     f = frame(s, CONN)
     assert not f["flags"] & FLAG_CONSOLE_FRESH, f"connected with the console quiet: {f}"
     assert f["flags"] & FLAG_TREAD_OK, f
@@ -296,7 +262,7 @@ def test_connection_false_when_the_console_goes_quiet_and_true_when_it_returns(q
     ftms_still_holds("six guest seconds later, nothing renewed from the host")
 
     # (c) The console returns: motion is accepted again.
-    # `connection` true again within the original's ONE 60 s wait, which
+    # `connection` true again within ONE 60 s wait, which
     # starts when the pacer restarts: a single deadline bounds both waits
     # below, and the successful frame's read must return before it.
     fresh = next_audit(s)
@@ -385,8 +351,7 @@ def test_a_safety_cut_ends_the_session_as_disconnect(qemu):
 
 # ---------------------------------------------------------------------------
 # Review focus 2 (new): the BLE link IS the app's connection. Losing it ends
-# the session `disconnect`, as the Pi does when its WebSocket drops; the same
-# run ended by the person's own Stop is `user_stop`.
+# the session `disconnect`; the same
 # ---------------------------------------------------------------------------
 
 
@@ -457,17 +422,14 @@ def test_a_ble_link_loss_ends_the_session_as_disconnect(qemu):
 
 
 # ---------------------------------------------------------------------------
-# Task 7 fix round 1: the surviving halves of deleted HTTP/ws tests.
+# Latched-run content, weight and elapsed time.
 # ---------------------------------------------------------------------------
 
 
 def test_a_user_stop_latches_user_stop_with_its_elapsed_time_and_metrics(qemu):
-    """test_records.py::test_a_run_is_created_checkpointed_in_place_and_finalised
-    and test_ws.py::test_the_last_session_frame_carries_the_end_reason, the
-    part that survives the record store: a run the user stops is latched with
-    the REAL reason, `user_stop`, and with the elapsed time, distance and
-    calories it actually ran (LastRunJson). The persisted checkpoints and the
-    reboot went with the store."""
+    """A run the user stops is latched with the REAL reason, `user_stop`, and
+    with the elapsed time, distance and calories it actually ran
+    (LastRunJson)."""
     s = armed(qemu)
     assert set_user_metrics(s, CONN, 180, 0) == 0  # calories need a weight
     stage_and_start_program(s, CONN, PROGRAM_NAME, PROGRAM)
@@ -522,9 +484,8 @@ DEFAULT_LBS = 154
 
 
 def test_the_users_weight_and_vest_feed_the_calorie_burn(qemu):
-    """test_profiles.py::test_the_settings_sheet_can_read_and_write_the_weight,
-    the part that survives the profile store: the weight AND the vest the app
-    sends are the mass the session's ACSM accumulator burns calories for, by
+    """The weight AND the vest the app sends are the mass the session's ACSM
+    accumulator burns calories for, by
     both routes the app has. Two flat 3.0 mph runs of 30 s in one boot, body
 and vest UNEQUAL in each so no field can stand in for the other:
 
@@ -585,8 +546,7 @@ and vest UNEQUAL in each so no field can stand in for the other:
 
 
 def test_program_elapsed_advances_once_per_guest_second(qemu):
-    """test_ws.py::test_ws_program_elapsed_advances_monotonically_without_duplicate_seconds.
-    Read once per GUEST second (the /ws push cadence), a running program's
+    """Read once per GUEST second, a running program's
     `iv_elapsed_s` and `total_elapsed_s` never go back, never repeat (the
     old drift between the session and executor loops showed as a repeated
     second then a +2 s jump), never jump more than 2 s, and keep pace with

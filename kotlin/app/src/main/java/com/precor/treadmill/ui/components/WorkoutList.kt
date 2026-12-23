@@ -1,25 +1,18 @@
 package com.precor.treadmill.ui.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.widget.Toast
-import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.models.SavedWorkout
 import com.precor.treadmill.ui.theme.LegibleGlassPanel
 import com.precor.treadmill.ui.theme.LegibleText
@@ -27,88 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.fmtDur
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.koin.compose.koinInject
-
-@Composable
-fun WorkoutList(
-    variant: String,
-    onAfterLoad: () -> Unit = {},
-    onWorkoutDeleted: () -> Unit = {},
-    refreshKey: Int = 0,
-    modifier: Modifier = Modifier,
-    api: TreadmillApi = koinInject(),
-) {
-    val colors = LocalPrecorColors.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var workouts by remember { mutableStateOf<List<SavedWorkout>>(emptyList()) }
-
-    LaunchedEffect(refreshKey) {
-        runCatching { withContext(Dispatchers.IO) { api.getWorkouts() } }
-            .onSuccess { workouts = it }
-            .onFailure {
-                Toast.makeText(context, "Failed to load workouts", Toast.LENGTH_SHORT).show()
-            }
-    }
-
-    val timelineState: com.precor.treadmill.data.remote.ActiveRunTimelineState = org.koin.compose.koinInject()
-    val handleLoad: (String) -> Unit = { id ->
-        scope.launch {
-            runCatching {
-                val res = api.loadWorkout(id)
-                if (res.ok) {
-                    timelineState.clear()
-                    onAfterLoad()
-                }
-            }.onFailure { e ->
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                Toast.makeText(context, "Failed to load workout", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    val handleDelete: (String) -> Unit = { id ->
-        scope.launch {
-            runCatching {
-                val res = api.deleteWorkout(id)
-                if (res.ok) {
-                    workouts = workouts.filter { it.id != id }
-                    onWorkoutDeleted()
-                }
-            }.onFailure {
-                Toast.makeText(context, "Failed to delete workout", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    if (workouts.isEmpty()) {
-        LegibleText(
-            text = "No saved workouts yet",
-            color = colors.text3,
-            style = TextStyle(fontSize = 13.sp),
-            modifier = modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-        return
-    }
-
-    Column(
-        modifier = modifier.padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        workouts.forEach { workout ->
-            key(workout.id) {
-                WorkoutCard(
-                    workout = workout,
-                    onLoad = { handleLoad(workout.id) },
-                    onDelete = { handleDelete(workout.id) },
-                )
-            }
-        }
-    }
-}
 
 @Composable
 internal fun WorkoutCard(

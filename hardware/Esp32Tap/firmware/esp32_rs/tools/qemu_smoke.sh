@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Provenance-checked production smoke wrapper around the read-only C++ gate.
+# Boot smoke test of the production image: verifies the bundle, then runs
+# qemu_smoke_boot.sh on a private copy of it.
 set -euo pipefail
 
 SOURCE="${BASH_SOURCE[0]}"
@@ -14,7 +15,7 @@ done
 HERE="$(CDPATH= cd -P -- "$(dirname -- "$SOURCE")" && pwd)"
 ESP32_RS="$(CDPATH= cd -P -- "$HERE/.." && pwd)"
 REPO_ROOT="$(CDPATH= cd -P -- "$ESP32_RS/../../../.." && pwd)"
-CPP_SMOKE="$(CDPATH= cd -P -- "$ESP32_RS/../esp32/tools" && pwd)/qemu_smoke.sh"
+BOOT_SMOKE="$HERE/qemu_smoke_boot.sh"
 
 exec python3 "$HERE/artifact_provenance.py" \
     --repo-root "$REPO_ROOT" \
@@ -23,7 +24,7 @@ exec python3 "$HERE/artifact_provenance.py" \
         set -euo pipefail
         esp32_rs=$1
         repo_root=$2
-        cpp_smoke=$3
+        boot_smoke=$3
         shift 3
 
         firmware_dir="$(CDPATH= cd -P -- "$esp32_rs/.." && pwd)"
@@ -85,8 +86,8 @@ exec python3 "$HERE/artifact_provenance.py" \
             exit 1
         }
 
-        # The separately HEAD-anchored C++ gate derives ESP32_DIR from $0.
-        # Give it a synthetic private tools path while sourcing its exact bytes.
+        # qemu_smoke_boot.sh derives ESP32_DIR from $0, so source it under a
+        # tools path inside the private copy.
         bash -c "source \"\$1\" \"\${@:2}\"" \
-            "$smoke_root/tools/qemu_smoke.sh" "$cpp_smoke" "$@"
-    ' "$SOURCE" "$ESP32_RS" "$REPO_ROOT" "$CPP_SMOKE" "$@"
+            "$smoke_root/tools/qemu_smoke.sh" "$boot_smoke" "$@"
+    ' "$SOURCE" "$ESP32_RS" "$REPO_ROOT" "$BOOT_SMOKE" "$@"

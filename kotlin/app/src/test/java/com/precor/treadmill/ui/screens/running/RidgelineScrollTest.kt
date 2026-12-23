@@ -153,39 +153,6 @@ class RidgelineScrollTest {
     }
 
     @Test
-    fun `inspectTrailAt formats interval details and total route summary cleanly`() {
-        val (route, names) = sample60MinRoute()
-        // 2800s sits inside interval 5 ("Fast Finish", 2400..3300s, 9.0 mph, 2.0%)
-        val info = inspectTrailAt(
-            route = route,
-            programName = "1000 Calorie Burn",
-            intervalNames = names,
-            inspectPosSec = 2800.0,
-        )
-        assertNotNull(info)
-        info!!
-        assertEquals("Fast Finish", info.intervalName)
-        assertEquals(5, info.intervalIndex)
-        assertEquals(7, info.intervalCount)
-        assertEquals(2400.0, info.startSec, 1e-6)
-        assertEquals(3300.0, info.endSec, 1e-6)
-        assertEquals(900.0, info.durationSec, 1e-6)
-        assertEquals(9.0, info.speedMph, 1e-6)
-        assertEquals(2.0, info.inclinePct, 1e-6)
-
-        val primary = info.primaryLine()
-        assertTrue("Primary line must show interval name, range, speed, incline: $primary", "Fast Finish" in primary && "9.0 mph" in primary && "2.0%" in primary)
-        val summary = info.summaryLine()
-        assertTrue("Summary line must show program name, interval count, total duration, miles, vert: $summary", "1000 Calorie Burn" in summary && "7 intervals" in summary && "1:00:00" in summary && "mi" in summary && "ft" in summary)
-
-        // Non-finite position returns null cleanly; blank/missing names fall back cleanly
-        assertNull(inspectTrailAt(route, "1000 Calorie Burn", names, Double.NaN))
-        val fallback = inspectTrailAt(route, null, emptyList(), 10.0)!!
-        assertEquals("Workout", fallback.programName)
-        assertEquals("Interval 1", fallback.intervalName)
-    }
-
-    @Test
     fun `auto recenter runs only while advancing and not dragging, and scroll adds zero infinite idle loops`() {
         assertTrue(shouldAutoRecenter(isInspecting = true, advancing = true, isActivelyDragging = false))
         assertFalse("Must stay put while paused/stopped", shouldAutoRecenter(isInspecting = true, advancing = false, isActivelyDragging = false))
@@ -217,56 +184,6 @@ class RidgelineScrollTest {
             "Old bottom TrailInspectorPill must be removed in favor of live head callouts",
             hudSource.contains("TrailInspectorPill"),
         )
-    }
-
-    @Test
-    fun `placeTrailHeadCallout picks freer side, flips on edge or metricsGuard collision, and clamps cleanly`() {
-        val mapW = 700f
-        val centerX = 350f
-        val topY = 74f
-        val botY = 700f
-        val pillW = 240f
-        val pillH = 52f
-
-        // Anchor left of center -> prefers right side
-        val rightSide = placeTrailHeadCallout(
-            anchorX = 250f, anchorY = 400f, pillW = pillW, pillH = pillH,
-            centerX = centerX, mapW = mapW, topY = topY, botY = botY,
-        )
-        assertTrue("Anchor left of center should place callout on right", rightSide.placedRight)
-        assertEquals(268f, rightSide.left, 1e-3f)
-
-        // Anchor right of center -> prefers left side
-        val leftSide = placeTrailHeadCallout(
-            anchorX = 480f, anchorY = 400f, pillW = pillW, pillH = pillH,
-            centerX = centerX, mapW = mapW, topY = topY, botY = botY,
-        )
-        assertFalse("Anchor right of center should place callout on left", leftSide.placedRight)
-        assertEquals(480f - 18f - pillW, leftSide.left, 1e-3f)
-
-        // Anchor near left edge where left would clip -> flips to right and stays in [8f, mapW - 6f - pillW]
-        val flippedRight = placeTrailHeadCallout(
-            anchorX = 120f, anchorY = 400f, pillW = pillW, pillH = pillH,
-            centerX = 80f, mapW = mapW, topY = topY, botY = botY,
-        )
-        assertTrue("Clipped left preference must flip to right", flippedRight.placedRight)
-        assertTrue(flippedRight.left >= 8f && flippedRight.left + pillW <= mapW - 6f)
-
-        // Collision with top-left metricsGuard -> flips right (or nudges below) so final rect never overlaps guard
-        val metricsGuard = Rect(left = 16f, top = 16f, right = 260f, bottom = 220f)
-        val dodged = placeTrailHeadCallout(
-            anchorX = 360f, anchorY = 120f, pillW = pillW, pillH = pillH,
-            centerX = 300f, mapW = mapW, topY = topY, botY = botY,
-            metricsGuard = metricsGuard,
-        )
-        val dodgedRect = Rect(dodged.left, dodged.top, dodged.left + pillW, dodged.top + pillH)
-        assertFalse("Callout must never overlap metricsGuard: $dodgedRect vs $metricsGuard", dodgedRect.overlaps(metricsGuard))
-
-        // Vertical bounds clamping at top and bottom extremes
-        val atTop = placeTrailHeadCallout(250f, topY - 40f, pillW, pillH, centerX, mapW, topY, botY)
-        assertEquals(topY, atTop.top, 1e-3f)
-        val atBot = placeTrailHeadCallout(250f, botY + 40f, pillW, pillH, centerX, mapW, topY, botY)
-        assertEquals(botY - pillH, atBot.top, 1e-3f)
     }
 
     @Test

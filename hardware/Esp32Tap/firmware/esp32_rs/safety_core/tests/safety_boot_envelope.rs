@@ -1,4 +1,4 @@
-//! Port of `host/tests/test_safety_boot_envelope.cpp` — 11 cases, 1:1 by name.
+//! Safety boot-envelope tests.
 //!
 //! Integration-style safety-envelope tests through the fake HAL: output edge
 //! ORDER on emulate entry (tx_enable before relay_cmd; first TX bytes only
@@ -14,7 +14,7 @@ mod common;
 use common::*;
 use safety_core::cycle::{EmulationCycle, KvSink};
 use safety_core::emulate_policy::EmulateTaskPolicy;
-use safety_core::kv::{encode_incline_hex, encode_speed_hex, kv_build};
+use safety_core::kv::{encode_incline_hex, encode_speed_hex};
 use safety_core::mode::ModeStateMachine;
 use safety_core::safety::constants::{EMULATE_TIMEOUT_US, FEEDBACK_POLL_US, GAP_QUALIFY_US};
 use safety_core::safety::controller::{
@@ -64,7 +64,6 @@ impl Bridge {
     }
 }
 
-// cpp: "boot: outputs low, proxy, unknown feedback, no TX"
 #[test]
 fn boot_outputs_low_proxy_unknown_feedback_no_tx() {
     let mut b = Bridge::new();
@@ -76,7 +75,6 @@ fn boot_outputs_low_proxy_unknown_feedback_no_tx() {
     assert!(b.port.writes.is_empty());
 }
 
-// cpp: "entry edge order: tx_enable on before relay_cmd on, TX only after qualification"
 #[test]
 fn entry_edge_order_tx_enable_on_before_relay_cmd_on_tx_only_after_qualification() {
     let mut b = Bridge::new();
@@ -122,7 +120,6 @@ fn entry_edge_order_tx_enable_on_before_relay_cmd_on_tx_only_after_qualification
     assert!(b.port.writes[0].at_us >= b.io.edges[1].at_us);
 }
 
-// cpp: "entry zero frame content uses the forked codecs"
 #[test]
 fn entry_zero_frame_content_uses_the_forked_codecs() {
     let mut b = Bridge::new();
@@ -133,9 +130,8 @@ fn entry_zero_frame_content_uses_the_forked_codecs() {
     assert_eq!(encode_incline_hex(half(0)), *"0");
 }
 
-// cpp: "watchdog stall path releases outputs through the HAL"
 #[test]
-fn watchdog_stall_path_releases_outputs_through_the_hal() {
+fn a_watchdog_reset_releases_outputs_through_the_hal() {
     let mut b = Bridge::new();
     let owner = identity(Transport::Wss, 1, 1);
     b.io.set_feedback_bypass();
@@ -157,10 +153,10 @@ fn watchdog_stall_path_releases_outputs_through_the_hal() {
     assert_eq!(b.controller.mode(), SafeMode::Emulating);
     assert!(b.io.relay_cmd);
 
-    // Supervisor detects a stall: the model's watchdog action. (On hardware
+    // Supervisor detects a stall: the watchdog action. (On hardware
     // the panic reset itself releases GPIO21 via the pull-down; this asserts
     // the controller-side contract for the same event.)
-    b.controller.watchdog_stall(b.clock.now());
+    b.controller.reset(b.clock.now(), "watchdog");
     b.apply_outputs();
     assert!(!b.io.relay_cmd);
     assert!(!b.io.tx_en);
@@ -168,7 +164,6 @@ fn watchdog_stall_path_releases_outputs_through_the_hal() {
     assert_eq!(b.controller.feedback(), Feedback::Unknown);
 }
 
-// cpp: "tread_ok loss releases outputs immediately"
 #[test]
 fn tread_ok_loss_releases_outputs_immediately() {
     let mut b = Bridge::new();
@@ -306,7 +301,6 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
-// cpp: "3-hour timeout zeroes the authoritative controller too (task iteration order)"
 #[test]
 fn three_hour_timeout_zeroes_the_authoritative_controller_too_task_iteration_order() {
     let mut h = EmuTaskHarness::new();
@@ -357,7 +351,6 @@ fn three_hour_timeout_zeroes_the_authoritative_controller_too_task_iteration_ord
     assert!(!contains(&wire, b"[hmph:1F4]"));
 }
 
-// cpp: "3-hour timeout: a reordered mirror cannot resurrect stale motion"
 #[test]
 fn three_hour_timeout_a_reordered_mirror_cannot_resurrect_stale_motion() {
     let mut h = EmuTaskHarness::new();
@@ -385,15 +378,12 @@ fn three_hour_timeout_a_reordered_mirror_cannot_resurrect_stale_motion() {
     assert!(!contains(&wire, b"[hmph:1F4]"));
 }
 
-// cpp: "PLAN entry step 6: first transmitted burst is zero despite motion
-//       commanded during the entry window"
 #[test]
 fn plan_entry_step_6_first_transmitted_burst_is_zero_despite_motion_commanded_during_the_entry_window(
 ) {
-    // The controller accepts owner command_motion during ENTRY_WAIT_*
-    // (faithful to safety_model.py), so it can reach EMULATING already
-    // holding nonzero motion. The task layer must still transmit the first
-    // post-entry burst as the zero frame.
+    // The controller accepts owner command_motion during ENTRY_WAIT_*, so it
+    // can reach EMULATING already holding nonzero motion. The task layer must
+    // still transmit the first post-entry burst as the zero frame.
     let mut h = EmuTaskHarness::new();
     let owner = identity(Transport::Wss, 7, 1);
     h.b.io.set_feedback_bypass();
@@ -450,17 +440,15 @@ fn plan_entry_step_6_first_transmitted_burst_is_zero_despite_motion_commanded_du
     assert!(wire.starts_with(b"[inc:0]\xff[hmph:0]\xff"));
 }
 
-// RUST-ONLY EXTRA (no C++ twin — the C++ policy has this defect).
-//
 // PLAN entry step 6 must hold for the SECOND emulate session too. A gap-safe
 // normal exit + re-acquire + second entry fits inside ONE 100 ms emulate-task
 // period (20 ms exit gap, ~1.2 ms exit feedback, the entry gap is then already
 // satisfied because `now - last_console_rx` is still >= GAP_QUALIFY_US, ~1.2 ms
 // entry feedback), and the console's own ~100 ms inter-burst gaps make that
-// silence normal. The C++ `EmulateTaskPolicy` samples a BOOL, reads
-// `true, true` across the whole exit+re-entry, never arms, never calls
-// `cycle.reset()`, and mirrors the owner's motion into the FIRST burst of the
-// second session. This asserts the Rust policy's `EmulateSessionId` closes it.
+// silence normal. A policy that samples a bool reads `true, true` across the
+// whole exit+re-entry, never arms, never calls `cycle.reset()`, and mirrors the
+// owner's motion into the FIRST burst of the second session.
+// `EmulateSessionId` closes it.
 #[test]
 fn plan_entry_step_6_holds_for_a_re_entry_inside_one_emulate_task_period() {
     let mut h = EmuTaskHarness::new();
@@ -555,7 +543,7 @@ fn plan_entry_step_6_holds_for_a_re_entry_inside_one_emulate_task_period() {
 
 // --- serial cadence simulator ---------------------------------------------
 
-/// Drives the controller exactly like `main/serial_engine_task.cpp`: 5 ms
+/// Drives the controller exactly like the serial engine task: 5 ms
 /// coarse iterations (top-of-loop tread_ok + feedback samples, console gap
 /// qualification after `GAP_QUALIFY_US` of RX silence, tick, apply), then the
 /// dedicated sub-ms feedback window while a relay transfer is in flight.
@@ -564,9 +552,8 @@ fn plan_entry_step_6_holds_for_a_re_entry_inside_one_emulate_task_period() {
 /// PURELY the software cadence under test.
 /// The window's single IO handle for the cadence simulator.
 ///
-/// In C++ this is five lambdas all capturing the same `Bridge&`; Rust requires
-/// the read and write paths to live behind one `&mut`, which this type
-/// provides. The fake relay follows RELAY_CMD instantly.
+/// The read and write paths live behind one `&mut`. The fake relay follows
+/// RELAY_CMD instantly.
 struct CadenceWindowIo<'a> {
     clock: &'a FakeClock,
     io: &'a mut FakeSafetyIo,
@@ -657,7 +644,6 @@ fn drive_entry_at_task_cadence(
     }
 }
 
-// cpp: "gap-safe ENTRY completes at the real task cadence (5 ms loop + sub-ms feedback window)"
 #[test]
 fn gap_safe_entry_completes_at_the_real_task_cadence_5_ms_loop_sub_ms_feedback_window() {
     // Regression for the unsatisfiable-10ms-qualification bug: at a pure 5 ms
@@ -677,7 +663,6 @@ fn gap_safe_entry_completes_at_the_real_task_cadence_5_ms_loop_sub_ms_feedback_w
     assert!(b.controller.owner().is_some());
 }
 
-// cpp: "gap-safe EXIT completes at the real task cadence (5 ms loop + sub-ms feedback window)"
 #[test]
 fn gap_safe_exit_completes_at_the_real_task_cadence_5_ms_loop_sub_ms_feedback_window() {
     let mut b = Bridge::new();
@@ -703,7 +688,6 @@ fn gap_safe_exit_completes_at_the_real_task_cadence_5_ms_loop_sub_ms_feedback_wi
     assert!(b.controller.owner().is_none());
 }
 
-// cpp: "3-hour timeout zeros motion via the emulate cycle"
 #[test]
 fn three_hour_timeout_zeros_motion_via_the_emulate_cycle() {
     let clock = FakeClock::new();
@@ -726,13 +710,4 @@ fn three_hour_timeout_zeros_motion_via_the_emulate_cycle() {
     cycle.tick(clock.now(), &mut mode, &mut sink);
     assert_eq!(mode.speed_tenths(), tenths(0));
     assert_eq!(mode.incline(), half(0));
-}
-
-// Keep `kv_build` referenced from this file the way the C++ test uses the
-// codecs directly, so the zero-frame byte sequence is asserted against the
-// builder rather than a literal alone.
-#[test]
-#[ignore = "documentation helper, not one of the 153 cases"]
-fn _zero_frame_builder_shape() {
-    assert_eq!(kv_build("inc", "0").expect("fits").as_bytes(), b"[inc:0]\xff");
 }

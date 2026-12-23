@@ -69,8 +69,6 @@ internal class WakeWordActivationPolicy(
     initialSensitivity: WakeWordSensitivity = WakeWordSensitivity.DEFAULT,
 ) {
     companion object {
-        val MINIMUM_SCORE: Float = WakeWordSensitivity.DEFAULT.threshold
-
         /**
          * With our native ONNX runner calling instant reset() on all mel/embedding buffers
          * before re-arming, zero stale audio carries across sessions. Requiring 2 frames
@@ -89,12 +87,6 @@ internal class WakeWordActivationPolicy(
 
         /** Backoff if wake activation could not leave IDLE (e.g. server disconnected). */
         const val FAILED_ACTIVATION_REARM_MS = 3_000L
-
-        /** Backward-compatible alias for post-TTS cooldown. */
-        const val POST_VOICE_COOLDOWN_MS = POST_TTS_COOLDOWN_MS
-
-        /** Backward-compatible alias for failed-activation backoff. */
-        const val REARM_INTERVAL_MS = FAILED_ACTIVATION_REARM_MS
 
         /** Max gap between adjacent 80 ms frames before resetting an in-progress streak. */
         const val MAX_STREAK_GAP_MS = 300L
@@ -132,9 +124,6 @@ internal class WakeWordActivationPolicy(
             lastAcceptedFrameMs = Long.MIN_VALUE
         }
     }
-
-    @Synchronized
-    fun currentSensitivity(): WakeWordSensitivity = sensitivity
 
     /** Peak score observed across the streak that triggered the most recent activation. */
     @Synchronized

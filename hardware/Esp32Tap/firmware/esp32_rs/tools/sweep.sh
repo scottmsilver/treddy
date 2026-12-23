@@ -14,13 +14,6 @@ run() { local n="$1"; shift
 # accepted and refused writes, 80 maximal program loads) is cheap enough to
 # run in test_ble_adversarial.py on every sweep.
 S=$(date +%s)
-# A gate nothing runs is not a gate. verify_harness_copy.py and
-# check_log_contract.sh were both committed, both passing-or-failing on their
-# own, and NEITHER was invoked by this script or by build.sh — so the harness
-# byte-lock silently diverged (the parallel-safety fix landed in one of the two
-# copies) and nothing noticed. They run here now, first, because they are fast
-# and because a diverged harness invalidates every gate below them.
-run harnesslock python3 tools/verify_harness_copy.py
 run build      bash tools/build.sh
 run logcontr   bash tools/check_log_contract.sh
 run safety     cargo test --manifest-path safety_core/Cargo.toml -q
@@ -35,7 +28,6 @@ run blecore    cargo test --manifest-path ble_core/Cargo.toml -q
 # lines, the tail line limit, JSON escaping. A pure module inside the
 # firmware crate, so it is compiled alone by rustc (~1 s).
 run logring    bash tools/logring_host_test.sh
-run difftest   cargo test --manifest-path difftest/Cargo.toml -q
 # THE QEMU TIER. The test image is BLE-only (qemu-test,ble): every scenario
 # drives the board through the radio-free half of the Treddy GATT and FTMS
 # paths (`QT ble_gatt_w`/`ble_gatt_r`/`ble_cp`) or the shim, and observes it

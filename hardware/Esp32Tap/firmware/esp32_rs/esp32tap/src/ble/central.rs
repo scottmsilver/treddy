@@ -1,10 +1,7 @@
 /*!
  * The HRM central — this device connects OUT to a heart-rate strap.
  *
- * Port of what `rust/hrm/src/scanner.rs` DOES, not of how it does it: that
- * side is `bluer` over BlueZ D-Bus and none of it is portable. The one piece
- * that did come across unchanged is the measurement parsing, which lives in
- * `ble_core::hrm` with the daemon's vectors.
+ * The measurement parsing lives in `ble_core::hrm`, where it is host-tested.
  *
  * The sequence, which is the whole of this file:
  *
@@ -71,7 +68,7 @@ const SCAN_MS: i32 = 8_000;
 const SCAN_ITVL_SLOTS: u16 = 192; // 120 ms (192 * 0.625 ms)
 const SCAN_WINDOW_SLOTS: u16 = 48; // 30 ms (48 * 0.625 ms)
 
-/// Attempt backoff for the idle reconnect/scan path (Pi-parity gap #31). Reset
+/// Attempt backoff for the idle reconnect/scan path. Reset
 /// by anything the user asked for and by a strap actually subscribing, so a
 /// strap that walks out of range is retried at once and then ever less often.
 static BACKOFF: Mutex<Backoff> = Mutex::new(Backoff::new());
@@ -510,11 +507,10 @@ fn drop_link() {
 /// After a scan: connect to the remembered strap, or — when nothing is
 /// remembered and the room contains exactly ONE heart-rate device — to that.
 ///
-/// The "exactly one" rule is the Pi daemon's behaviour: it auto-connects to a
-/// saved device and otherwise hands the list to the client to choose from.
-/// With one candidate there is nothing to choose, and making the user tap
-/// through a single-item picker on every boot would be worse than the Pi.
-/// With two or more, the list is published and this does nothing.
+/// The "exactly one" rule: with one candidate there is nothing to choose, and
+/// making the user tap through a single-item picker on every boot would be
+/// worse. Otherwise the list is handed to the client to choose from: with two
+/// or more, the list is published and this does nothing.
 fn maybe_auto_connect() {
     if conn().is_some() {
         return;
@@ -549,8 +545,8 @@ fn maybe_auto_connect() {
 /// The radio-free half of acting on a command: remember what the user chose,
 /// persist it, and make the next idle tick act at once.
 ///
-/// PERSISTED HERE AND ONLY HERE (gap #30): `select` and `forget` are the user
-/// choosing, and the Pi writes `hrm_config.json` on exactly those. Not on a
+/// PERSISTED HERE AND ONLY HERE: `select` and `forget` are the user
+/// choosing. Not on a
 /// connect the central made itself, not on a scan. Split out of [`tick`] so
 /// the QEMU shim (`QT hrm_cmd`) runs the same code with no radio.
 pub(crate) fn note_command(cmd: &hr::Command) {
@@ -611,7 +607,7 @@ pub fn tick() {
     // `ble_gap_connect` is itself bounded (30 s) and holds `CONNECTING` for
     // its duration.
     //
-    // BACKOFF (gap #31): attempts are spaced by `ble_core::backoff`'s ladder,
+    // BACKOFF: attempts are spaced by `ble_core::backoff`'s ladder,
     // 1, 2, 4, 8, 16, then 30 idle seconds, counted only on ticks like this
     // one so a waiting attempt never overlaps a running one. The ladder resets
     // on a user request and on a successful subscribe, so a strap that walks
@@ -620,9 +616,8 @@ pub fn tick() {
     // seconds.
     //
     // Consequence, stated because it is a behaviour and not an accident: once
-    // a strap is remembered this device stops looking for others. That is the
-    // Pi daemon's behaviour too, and a Treddy HRM scan command is how the user asks
-    // for a fresh list.
+    // a strap is remembered this device stops looking for others; a Treddy HRM
+    // scan command is how the user asks for a fresh list.
     if conn().is_none()
         && !SCANNING.load(Ordering::Relaxed)
         && !CONNECTING.load(Ordering::Relaxed)

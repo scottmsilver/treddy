@@ -5,30 +5,16 @@
 # production semantics for testability").
 #
 # ---------------------------------------------------------------------------
-# WHY THIS IS A REAL FILE AND NOT THE SYMLINK IT WAS
+# WHY THIS IS A REAL FILE AND NOT A SYMLINK
 # ---------------------------------------------------------------------------
-# It used to be `sdkconfig.defaults.qemu -> ../esp32/sdkconfig.defaults.qemu`,
-# and that target DOES NOT EXIST on this branch — the C++ file lives only on
-# the archived `abandoned C++ native server tier` commit. The symlink was
-# dangling, ESP-IDF skipped the missing fragment without a word, and the
-# QEMU-test image was therefore configured with NO OpenCores NIC at all.
+# It was once a symlink whose target did not exist. ESP-IDF skipped the missing
+# fragment without a word, and a stale generated `sdkconfig` in the cargo target
+# dir hid it through every rebuild and sweep (ESP-IDF only applies
+# SDKCONFIG_DEFAULTS when there is no generated `sdkconfig` yet). The first
+# fresh sdkconfig then silently lost these overrides, taking the harness panic
+# dumps with them. A checked-in file cannot resolve to nothing.
 #
-# That went unnoticed for slices because ESP-IDF only applies SDKCONFIG_DEFAULTS
-# when there is no generated `sdkconfig` yet: a stale one in the cargo target
-# dir, produced back when the symlink still resolved, kept being reused. It
-# survived every rebuild and every sweep. The first change to
-# `esp32tap/Cargo.toml` moved the esp-idf-sys OUT_DIR hash, a FRESH sdkconfig
-# was generated, and the whole network tier stopped compiling
-# (`esp_eth_mac_new_openeth` not found) — with `mbedtls` interrupt MPI and
-# silent-reboot panics silently restored at the same time, which would have
-# taken the harness dumps with them.
-#
-# A dangling symlink that changes the build without failing it is exactly the
-# silent failure mode CLAUDE.md calls the worst one. It is a checked-in file
-# now, so it cannot resolve to nothing.
-#
-# (The OpenCores ethernet NIC, `CONFIG_ETH_USE_OPENETH`, left with the retired
-# `net` tier: nothing in the test image uses a network interface.)
+# (Nothing in the test image uses a network interface.)
 #
 # 1. Interrupt-driven hardware MPI Guru-Meditates under this QEMU
 #    (esp_mpi_isr_initialise). Polled hardware MPI works. QEMU-only override;

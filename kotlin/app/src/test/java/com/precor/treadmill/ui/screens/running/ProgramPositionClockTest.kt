@@ -430,14 +430,6 @@ class ProgramPositionClockTest {
                 1 until voiceGlyphSource.indexOf("rememberInfiniteTransition(label = \"voiceGlyph\")"),
         )
 
-        val voiceOverlaySource = File(
-            "src/main/java/com/precor/treadmill/ui/components/VoiceOverlay.kt",
-        ).readText()
-        assertTrue(
-            "VoiceOverlay must only run voicePulse infinite transition inside if (isListening || isProcessing)",
-            voiceOverlaySource.contains("if (isListening || isProcessing) {\n                    val infiniteTransition = rememberInfiniteTransition(label = \"voicePulse\")"),
-        )
-
         val metricsRowSource = File(
             "src/main/java/com/precor/treadmill/ui/screens/running/MetricsRow.kt",
         ).readText()

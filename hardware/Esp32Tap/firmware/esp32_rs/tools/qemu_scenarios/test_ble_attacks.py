@@ -5,25 +5,13 @@ claim about the device, reproducible with the command in the docstring.
 Nothing here retries, sleeps for a guest fact, or loosens a bound.
 """
 
-# BLE twin of `test_reviewer_attacks.py`. Same attacks, driven by a Treddy
-# GATT peer (`CMD_CONTROL` / `CMD_STOP_PAUSE`) and observed through the 44 B
-# STATE_NOTIFY frame, QTSTATE, the audit ring and the motor wire. No NIC, no
-# HTTP: `blec.boot(qemu)`.
+# The app is a Treddy GATT peer driving `CMD_CONTROL` / `CMD_STOP_PAUSE`,
+# observed through the 44 B STATE_NOTIFY frame, QTSTATE, the audit ring and the
+# motor wire.
 #
-# Mapping: POST /api/speed and /api/incline are SetSpeed / SetIncline,
-# POST /api/program/start is a staged program committed with Start,
-# /api/program/stop is Stop, the Resume half of /api/program/pause is Resume,
-# POST /api/reset is ResetFault (op 6). GET /api/status is STATE_NOTIFY plus
-# QTSTATE; GET /api/program is STATE_NOTIFY's program fields.
-#
-# The app's open /ws is the Treddy peer's once-a-second HEARTBEAT. Where the
-# original has no /ws client the port sends no heartbeat once the setup is
-# done, so the 4 s app deadman runs exactly as it did there.
-#
-# Not ported (HTTP transport only, no BLE counterpart):
-#   test_http_route_body_policy_is_complete  - the HTTP route inventory.
-#   test_c_an_unread_declared_body_cannot_park_the_worker - the sole HTTP
-#       worker parked by a dribbled body. A GATT write is one bounded ATT PDU.
+# The app's presence is the Treddy peer's once-a-second HEARTBEAT. Where a test
+# has no app connected it sends no heartbeat once the setup is done, so the 4 s
+# app deadman runs.
 
 from __future__ import annotations
 
@@ -103,8 +91,8 @@ def nonzero_speed_frames(wire: bytes) -> list[bytes]:
 
 def assert_proxy_fault_stop(s):
     belt = st(s)
-    # GET /api/status said `mode: proxy` with `fault: true`. STATE_NOTIFY folds
-    # a latched fault into MODE_FAULT; QTSTATE below is the controller's PROXY.
+    # STATE_NOTIFY folds a latched fault into MODE_FAULT; QTSTATE below is the
+    # controller's PROXY.
     assert belt["mode"] == MODE_FAULT, belt
     assert not belt["flags"] & FLAG_RELAY, belt
     # The COMMANDED motion.
@@ -122,8 +110,8 @@ def assert_proxy_fault_stop(s):
 
 def inject_relay_feedback_fault(s, take_belt=None):
     """Pin K1 to Bypass while Emulating and observe the fail-closed result."""
-    # BLE: `take_belt` puts 3.0 mph on the belt; by default the Treddy app's
-    # SetSpeed (which, like POST /api/speed, starts a manual run).
+    # `take_belt` puts 3.0 mph on the belt; by default the Treddy app's
+    # SetSpeed (which starts a manual run).
     if take_belt is None:
         assert set_speed(s, CONN, 30) == 0
     else:
@@ -164,7 +152,7 @@ def wait_for_qualified_bypass(s):
 
 def test_a_manual_speed_survives_ten_seconds_while_the_treddy_is_connected(qemu):
     s = boot(qemu)
-    # BLE: "connected" is the peer's heartbeat being accepted (the /ws hello).
+    # "Connected" is the peer's heartbeat being accepted.
     beat(s, CONN)
     assert set_speed(s, CONN, 30) == 0
     wire_wait(s, CONN, WIRE_3, timeout=60)
@@ -172,7 +160,7 @@ def test_a_manual_speed_survives_ten_seconds_while_the_treddy_is_connected(qemu)
     n0 = next_audit(s)
 
     # Do NOTHING for ten seconds but stay connected, exactly as the app
-    # does while a user walks: no further request. BLE: ten GUEST seconds of
+    # does while a user walks: no further request. Ten GUEST seconds of
     # heartbeats only (the clock the lease runs on, not wall time).
     t0 = time.monotonic()
     hold_guest(s, CONN, 10, timeout=120)
@@ -189,8 +177,7 @@ def test_a_manual_speed_survives_ten_seconds_while_the_treddy_is_connected(qemu)
     assert after["mode"] == MODE_EMULATE, after
     assert after["emu_speed_tenths"] == 30, after
     assert after["flags"] & FLAG_RELAY, after
-    # The device Stop still succeeds after the sustained renewal (the merged
-    # test_stop_and_lease.py positive control ends with POST /api/program/stop).
+    # The device Stop still succeeds after the sustained renewal.
     assert stop_op(s, CONN, OP_STOP) == 0
     s.stop_pacer()
 
@@ -321,7 +308,7 @@ def test_d_console_takeover_is_not_undone_by_the_running_program(qemu):
     # Observe 25 s of GUEST time — more than two complete 10 s intervals,
     # even though QEMU wall time is elastic. Poll throughout so a forbidden
     # audit event cannot roll out of the fixed-size ring under console traffic.
-    # BLE: the tablet stays connected and heartbeats once a guest second; a
+    # The tablet stays connected and heartbeats once a guest second; a
     # heartbeat renews only a lease its peer still owns, so it must not be the
     # way back in either. ANY `lease_acquired:` is forbidden (the Treddy
     # program's AppDeadman lease is minted on WSS, not EXECUTOR).
@@ -392,14 +379,14 @@ def test_d_console_takeover_is_not_undone_by_the_running_program(qemu):
     assert not nonzero_motor, f"nonzero motor frames after takeover: {nonzero_motor}"
 
     # Restoring healthy console intent is still insufficient by itself. The
-    # one user action below is the explicit Resume (BLE: the Resume op), and
+    # one user action below is the explicit Resume (the Resume op), and
     # it must continue from the exact safety-paused position.
     s.set_pacer_payload(synth.console_cycle_bytes(0, 0))
     frame_from = s.audit_events()[-1][0] + 1
     s.wait_audit("complete_console_frame", since=frame_from, timeout=15)
     entry_from = s.audit_events()[-1][0] + 1
     tx1 = len(s.tx_bytes())
-    # BLE: Resume answers with a status, not the program, and the clock runs
+    # Resume answers with a status, not the program, and the clock runs
     # again the moment it commits, so a STATE_NOTIFY read after it is not the
     # position Resume continued from. The race hook's program-lock reading IS
     # the Resume instant, and `QT prog_epoch` the resumed clock's zero: their
@@ -558,7 +545,7 @@ def test_e_b_a_welded_relay_stays_latched_until_it_releases_then_reset_clears_it
     assert s.state()["fault"] == 0, s.state()
     assert "fault_cleared" in [t for _, t in s.audit_events()]
 
-    # BLE contract (ruling R11): POST /api/reset also cleared the program;
+    # BLE contract (ruling R11):
     # ResetFault clears only the latch. The console press that exposed the
     # weld paused the app's manual run as a console takeover, and that claim
     # outlives the reset, so a speed is refused as the console's until an
@@ -608,7 +595,7 @@ def test_e_c_a_motion_command_never_acknowledges_a_latched_fault(qemu):
     tx0 = len(s.tx_bytes())
     rc = set_speed(s, CONN, 20)
     print(f"\nATTACK E-C: speed against a latch -> {rc:#x}")
-    # BLE: the HTTP 409 for a controller refusal is ATT_ERR_REFUSED.
+    # A controller refusal is ATT_ERR_REFUSED.
     assert rc == ATT_ERR_REFUSED, f"{rc:#x}"
     s.wait_audit("entry_rejected:fault_latched", since=request_from, timeout=15)
     assert_proxy_fault_stop(s)
@@ -656,7 +643,7 @@ def test_e_c_a_motion_command_never_acknowledges_a_latched_fault(qemu):
 #
 # A reset is an attempt, not a reset button. With the contacts proven at rest
 # but TREAD_OK held low, every ResetFault must answer ATT_ERR_FAULT_LATCHED,
-# keep the bridge in Proxy at zero with relay/TX off, and leave the original
+# keep the bridge in Proxy at zero with relay/TX off, and leave the first
 # relay-feedback fault latched. Once TREAD_OK is restored the same request
 # clears it.
 # ---------------------------------------------------------------------------
@@ -703,7 +690,7 @@ def test_f_unhealthy_resets_keep_the_fault_latched(qemu):
 # rejected extreme value must be atomic: refused, unchanged status, and no
 # wire frame carrying any newly derived incline.
 #
-# BLE: SetIncline carries half-percent units as an i16, so there is no text
+# SetIncline carries half-percent units as an i16, so there is no text
 # conversion to wrap; the most extreme value the wire can carry is i16::MIN.
 #
 # repro: ...::test_g_incline_conversion_does_not_wrap -q -s

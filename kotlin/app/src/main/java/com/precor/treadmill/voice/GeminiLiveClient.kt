@@ -83,12 +83,6 @@ class GeminiLiveClient(
     private var stateContext: String = "",
     private val smartass: Boolean = false,
     private val okHttpClient: OkHttpClient? = null,
-    /** Server-provided tool declarations as raw JSON array (preferred over hardcoded) */
-    private val serverTools: kotlinx.serialization.json.JsonArray? = null,
-    /** Server-provided system prompt (preferred over hardcoded) */
-    private val serverPrompt: String? = null,
-    /** Server-provided smartass addendum */
-    private val serverSmartass: String? = null,
     private val authMode: GeminiLiveAuthMode = GeminiLiveAuthMode.EPHEMERAL_TOKEN,
     private val webSocketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket =
         { client, request, listener -> client.newWebSocket(request, listener) },
@@ -600,29 +594,7 @@ class GeminiLiveClient(
     }
 
     private fun sendSetup() {
-        val rawPrompt = serverPrompt ?: VOICE_SYSTEM_PROMPT
-        val promptWithCloseMic = if ("close_mic" in rawPrompt) {
-            rawPrompt
-        } else {
-            "$rawPrompt\n- close_mic: end the active voice session and close the microphone when the user says \"close the mic\", \"turn off the mic\", \"stop listening\", \"mute\", \"that's all\", \"go to sleep\", or \"we're done\"."
-        }
-        val promptWithGetWorkout = if ("get_workout" in promptWithCloseMic) {
-            promptWithCloseMic
-        } else {
-            "$promptWithCloseMic\n- get_workout: inspect the currently running or loaded workout program (intervals, speeds, inclines, top speed, max incline, distance, climb, progress). Always use state context or get_workout — never guess."
-        }
-        val promptWithGetStatus = if ("get_status" in promptWithGetWorkout) {
-            promptWithGetWorkout
-        } else {
-            "$promptWithGetWorkout\n- get_status: read live speed, incline, mode, running/paused program & interval, elapsed/remaining time, distance, climb, calories, heart rate, and session notes when asked about live status."
-        }
-        val prompt = if ("stay completely silent" in promptWithGetStatus) {
-            promptWithGetStatus
-        } else {
-            "$promptWithGetStatus\n- If incoming audio is just treadmill belt/footstep noise, unintelligible mumbling, distant TV/podcast dialogue, or side conversation between other people not addressed to you as a treadmill coach, stay completely silent and do not reply."
-        }
-        val smartassText = serverSmartass ?: VOICE_SMARTASS_ADDENDUM
-        val basePrompt = if (smartass) prompt + smartassText else prompt
+        val basePrompt = if (smartass) VOICE_SYSTEM_PROMPT + VOICE_SMARTASS_ADDENDUM else VOICE_SYSTEM_PROMPT
         val setupState = snapshotCurrentStateAndMarkSynced()
         val systemText = if (setupState.isNotEmpty()) {
             "$basePrompt\n\nCurrent treadmill state:\n$setupState"
@@ -630,34 +602,9 @@ class GeminiLiveClient(
             basePrompt
         }
 
-        // Use server-provided tools (Pi mode) or Android's up-to-date TOOL_DECLARATIONS.
-        // Always ensure Android's `close_mic`, `get_workout`, and `get_status` tools are merged in
-        // even when legacy/Pi serverTools omits them.
-        val rawToolDecls = if (serverTools != null && serverTools.isNotEmpty()) {
-            // Server sends [{functionDeclarations: [...]}] — extract the inner array
-            val first = serverTools[0] as? kotlinx.serialization.json.JsonObject
-            first?.get("functionDeclarations") as? kotlinx.serialization.json.JsonArray
-                ?: serverTools  // fallback: treat as flat array
-        } else {
-            buildJsonArray {
-                for (decl in TOOL_DECLARATIONS) {
-                    add(decl.toJsonObject())
-                }
-            }
-        }
-        val existingToolNames = rawToolDecls.mapNotNull { el ->
-            (el as? kotlinx.serialization.json.JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
-        }.toSet()
-        val missingRequiredDecls = listOf("close_mic", "get_workout", "get_status").mapNotNull { reqName ->
-            if (reqName in existingToolNames) null
-            else TOOL_DECLARATIONS.firstOrNull { it.name == reqName }
-        }
-        val toolDecls = if (missingRequiredDecls.isEmpty()) {
-            rawToolDecls
-        } else {
-            buildJsonArray {
-                for (el in rawToolDecls) add(el)
-                for (decl in missingRequiredDecls) add(decl.toJsonObject())
+        val toolDecls = buildJsonArray {
+            for (decl in TOOL_DECLARATIONS) {
+                add(decl.toJsonObject())
             }
         }
 

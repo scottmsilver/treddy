@@ -85,12 +85,12 @@ class ServerPreferences internal constructor(
         prefs[KEY_GEMINI_API_KEY] ?: ""
     }
 
-    /** Optional local override for the Gemini Live model ID (blank = server config / default). */
+    /** Optional local override for the Gemini Live model ID (blank = default). */
     val geminiLiveModel: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_GEMINI_LIVE_MODEL] ?: ""
     }
 
-    /** Optional local override for the Gemini chat/coach model ID (blank = server config / default). */
+    /** Optional local override for the Gemini chat/coach model ID (blank = default). */
     val geminiChatModel: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_GEMINI_CHAT_MODEL] ?: ""
     }

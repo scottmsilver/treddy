@@ -1,33 +1,21 @@
-//! `ModeStateMachine` — the cycle-parameter engine (Pi-parity).
+//! `ModeStateMachine` — the cycle-parameter engine.
 //!
-//! Port of `components/portable_core/engine/mode_state.{h,cpp}`.
+//! It has no internal lock: every mutator takes `&mut self`, so the type lives
+//! inside the firmware's single outer `Mutex<Guarded>` and the borrow checker
+//! enforces exclusion. The QT shim reads `console_bytes()`/`motor_bytes()`
+//! under a lock it already holds.
 //!
-//! TWO DELIBERATE DIVERGENCES, both reported:
+//! Emulate start/stop is reported in the returned `TransitionResult` rather
+//! than through a callback, so nothing here allocates.
+//! `watchdog_reset_to_proxy` returns a result with both emulate flags clear.
 //!
-//! 1. **No internal mutex, no `alignas(64) AtomicSnap`.** The C++ class locks
-//!    internally and publishes a lock-free atomic snapshot for the data plane.
-//!    Here every mutator takes `&mut self`, so the type lives inside the
-//!    firmware's single outer `Mutex<Guarded>` and the borrow checker enforces
-//!    exclusion. The "lock-free snapshot" property is GONE; nothing asserts it,
-//!    and the QT shim reads `console_bytes()`/`motor_bytes()` under a lock it
-//!    already holds.
-//!
-//! 2. **The `std::function` emulate callback becomes the return value.** The
-//!    callback is set only by host tests — `grep set_emulate_callback main/`
-//!    is empty in the C++ firmware — and `TransitionResult` already carries
-//!    exactly `start`/`stop` at exactly the same call site. Dropping it
-//!    removes a heap-allocating `std::function` from the safety core and
-//!    preserves every assertion, including the two that assert the callback
-//!    does NOT fire (`watchdog_reset_to_proxy` returns a `TransitionResult`
-//!    with both emulate flags clear, by construction).
-//!
-//! LOAD-BEARING QUIRK: `request_proxy(true)` reports `changed == true` even
-//! when already in Proxy (case 1.2/2). Pi-parity behaviour, not a considered
-//! invariant — do not "fix" it.
+//! Load-bearing quirk: `request_proxy(true)` reports `changed == true` even
+//! when already in Proxy (case 1.2/2). Inherited behaviour, not a considered
+//! invariant; do not "fix" it.
 
-use crate::units::{InclineHalfPct, Mph, SpeedHundredths, SpeedTenths};
+use crate::units::{InclineHalfPct, SpeedHundredths, SpeedTenths};
 
-/// `MAX_SPEED_TENTHS` — mirrored in `python/treadmill_client.py`.
+/// `MAX_SPEED_TENTHS`, the belt speed ceiling.
 ///
 /// SINGLE SOURCE OF TRUTH (corrected 2026-07-28): these two were independent
 /// literals duplicating `units::SpeedTenths::MAX` / `InclineHalfPct::ABS_MAX`,
@@ -73,8 +61,7 @@ pub struct StateSnapshot {
     pub emulate_enabled: bool,
 }
 
-/// What a transition did. Replaces both the C++ struct AND its
-/// `std::function` emulate callback.
+/// What a transition did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct TransitionResult {
     pub changed: bool,
@@ -149,7 +136,7 @@ impl ModeStateMachine {
 
     /// Set speed, auto-enabling emulate. Clamped to `0..=MAX_SPEED_TENTHS`.
     /// The clamp happens BEFORE the entry-zeroing, and the write happens
-    /// AFTER, exactly as in C++ (case 1.2/8 asserts speed survives entry).
+    /// AFTER (case 1.2/8 asserts speed survives entry).
     pub fn set_speed(&mut self, tenths: SpeedTenths) -> TransitionResult {
         let tenths = tenths.clamped();
         let mut r = TransitionResult::default();
@@ -161,10 +148,6 @@ impl ModeStateMachine {
         }
         self.speed_tenths = tenths;
         r
-    }
-
-    pub fn set_speed_mph(&mut self, mph: Mph) -> TransitionResult {
-        self.set_speed(mph.to_tenths())
     }
 
     /// Set incline in half-pct, auto-enabling emulate. Clamped to the
@@ -213,8 +196,8 @@ impl ModeStateMachine {
     }
 
     /// Watchdog reset: zero motion AND return to proxy. Never reports an
-    /// emulate transition (the C++ deliberately skips the callback so the
-    /// emulate thread exits on its own).
+    /// emulate transition (deliberately, so the emulate thread exits on its
+    /// own).
     pub fn watchdog_reset_to_proxy(&mut self) -> TransitionResult {
         self.speed_tenths = SpeedTenths::ZERO;
         self.incline = InclineHalfPct::ZERO;

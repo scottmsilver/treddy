@@ -8,13 +8,9 @@
  *
  * # Why this is compiled in EVERY build, radio or no radio
  *
- * The Pi answers its `/api/hrm` whether or not `hrm-daemon` is running —
- * "graceful degradation: if hrm-daemon isn't running, server.py continues
- * without HR" (CLAUDE.md). The same holds here: a missing HR state is not the
- * same as "no heart rate", so the Treddy service must always have something to
- * report (the `/api/hrm` route this once served went with the network tier). So the state lives here, outside the `ble`
- * feature, and reads as disconnected when nothing is filling it.
- *
+ * A missing HR state is not the same as "no heart rate", so the Treddy service
+ * must always have something to report. So the state lives here, outside the
+ * `ble` feature, and reads as disconnected when nothing is filling it.
  * # Memory
  *
  * Every field is a fixed-size array and the scan list is [`MAX_DEVICES`]
@@ -52,17 +48,10 @@ pub struct State {
     /// The bounded scan list (and the names parked for devices that have not
     /// yet offered Heart Rate). `scan.found` entries of `scan.devices` are live.
     pub scan: ScanList,
-    /// LEGACY: a scan finished and nobody has collected it. It fed the
-    /// retired `/ws` `scan_result` frame and has no BLE consumer today (no
-    /// `take_scan_pending` exists). A Treddy app instead polls `HrmJson` and
-    /// reads `scanning`: `false` means the list is a finished scan, `true` a
-    /// partial one (`test_ble_hrm.py`).
-    pub scan_pending: bool,
     /// The strap the user picked, remembered across disconnects so the central
     /// re-connects without asking again. Cleared by `forget`.
     ///
-    /// PERSISTED ONLY ON AN EXPLICIT select/forget (`ble::strap`), exactly as
-    /// the Pi's `hrm_config.json` is written: a strap the central auto-picked
+    /// PERSISTED ONLY ON AN EXPLICIT select/forget (`ble::strap`): a strap the central auto-picked
     /// (the one-device rule) lives in RAM until the user chooses one, so a
     /// neighbour's strap is never written to flash on the user's behalf and an
     /// ordinary connect costs no flash erase.
@@ -81,7 +70,6 @@ impl State {
             device_addr: Addr::NONE,
             scanning: false,
             scan: ScanList::new(),
-            scan_pending: false,
             saved: Addr::NONE,
             persisted: None,
         }
@@ -101,16 +89,14 @@ pub fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 
 /// A measurement notification arrived. `payload` is the raw ATT value.
 ///
-/// Parsing is `ble_core`'s, byte for byte the Pi daemon's, so a strap that
-/// worked against the Pi reads the same here.
+/// Parsing is `ble_core`'s.
 pub fn on_measurement(payload: &[u8]) {
     with(|s| s.reading = s.reading.updated(payload));
 }
 
 /// The link dropped. Zeroes the bpm — the sentinel every UI in this project
 /// already treats as "no reading" (`heartRate > 0` gates all three Kotlin call
-/// sites) — and forgets the connected device, exactly as the Pi daemon's
-/// `mark_disconnected` does. `saved` is deliberately kept: a strap that walks
+/// sites) — and forgets the connected device. `saved` is deliberately kept: a strap that walks
 /// out of range should be re-connected to, not re-chosen.
 pub fn on_disconnected() {
     with(|s| {
@@ -140,18 +126,12 @@ pub fn on_scan_result(addr: Addr, name: &[u8], rssi: i8, offers_hr: bool) {
     with(|s| s.scan.observe(addr, name, rssi, offers_hr));
 }
 
-/// A scan started (clearing the previous results) or finished. A finish sets
-/// the legacy `scan_pending` flag; the app learns the scan is done by polling
-/// `HrmJson` for `scanning == false`.
+/// A scan started (clearing the previous results) or finished. The app
+/// learns the scan is done by polling `HrmJson` for `scanning == false`.
 pub fn set_scanning(on: bool) {
     with(|s| {
         if on {
             s.scan.clear();
-            // The previous result nobody collected is SUPERSEDED: leaving it
-            // owed would render it from this scan's partial list.
-            s.scan_pending = false;
-        } else if s.scanning {
-            s.scan_pending = true;
         }
         s.scanning = on;
     });

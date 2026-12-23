@@ -50,7 +50,7 @@ def make_image(elf_sha: bytes = b"\x11" * 32, extra: bytes = b"") -> bytes:
 def test_a_valid_image_parses_and_reports_its_elf_sha():
     img = od.parse_image(make_image(b"\xab" * 32))
     assert img.build == "ab" * 32
-    assert not img.test_image and not img.devkit_image
+    assert not img.test_image
 
 
 @pytest.mark.parametrize("where", ["checksum", "digest", "magic", "desc"])

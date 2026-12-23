@@ -53,7 +53,6 @@ pub fn dispatch(verb: &str, args: &str) -> bool {
             "ble_adv_sim" => ble_adv_sim(args),
             "ble_adv_start" => ble_adv_start(),
             "ble_adv_state" => ble_adv_state(),
-            "ble_beacon" => ble_beacon(),
             "ble_adv_payload" => ble_adv_payload(),
             "ble_takeover_mid_exit" => ble_takeover_mid_exit(args),
             "ble_pin_manual_lease" => ble_pin_manual_lease(args),
@@ -213,29 +212,8 @@ fn ble_adv_state() {
     );
 }
 
-/// `QT ble_beacon` — report the encoded 14-byte Scan Response Manufacturer
-/// Specific Data hex (or `none`) and whether a NimBLE update is pending.
-#[cfg(feature = "ble")]
-#[inline(never)]
-fn ble_beacon() {
-    let dirty = u8::from(crate::ble::ftms::is_endpoint_dirty());
-    match crate::ble::ftms::current_endpoint_mfg_data() {
-        Some(raw) => {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            let mut out = [0u8; ble_core::beacon::MFG_DATA_LEN * 2];
-            for (i, b) in raw.iter().enumerate() {
-                out[2 * i] = HEX[(b >> 4) as usize];
-                out[2 * i + 1] = HEX[(b & 0x0F) as usize];
-            }
-            let s = core::str::from_utf8(&out).unwrap_or("");
-            qt!("QTOK ble_beacon mfg={} dirty={}", s, dirty);
-        }
-        None => qt!("QTOK ble_beacon mfg=none dirty={}", dirty),
-    }
-}
-
 /// `QT ble_adv_payload` -> `QTOK ble_adv_payload adv_rc=<rc> adv=<hex>
-/// rsp_rc=<rc> rsp=<hex>`: the advertisement and scan response AD structures
+/// rsp_rc=<rc> rsp=<hex> rsp_pending=<0|1>`: the advertisement and scan response AD structures
 /// from `ble::ftms::test_adv_payloads` (the production field builders, through
 /// NimBLE's own encoder). An empty payload prints `-`.
 #[cfg(feature = "ble")]
@@ -244,11 +222,12 @@ fn ble_adv_payload() {
     let [(adv_rc, adv, adv_len), (rsp_rc, rsp, rsp_len)] = crate::ble::ftms::test_adv_payloads();
     let (mut a, mut r) = ([0u8; 62], [0u8; 62]);
     qt!(
-        "QTOK ble_adv_payload adv_rc={} adv={} rsp_rc={} rsp={}",
+        "QTOK ble_adv_payload adv_rc={} adv={} rsp_rc={} rsp={} rsp_pending={}",
         adv_rc,
         hex_or_dash(&adv[..usize::from(adv_len).min(31)], &mut a),
         rsp_rc,
-        hex_or_dash(&rsp[..usize::from(rsp_len).min(31)], &mut r)
+        hex_or_dash(&rsp[..usize::from(rsp_len).min(31)], &mut r),
+        u8::from(crate::ble::ftms::scan_rsp_pending())
     );
 }
 
@@ -321,11 +300,11 @@ fn ble_takeover_mid_exit(args: &str) {
     let mut g = lock(&ctx.guarded);
     let now = ctx.clock.now();
 
-    let http_owns = |g: &crate::context::Guarded| {
-        let id = control::owner(g, Surface::Http).identity();
+    let manual_owns = |g: &crate::context::Guarded| {
+        let id = control::owner(g, Surface::Manual).identity();
         id.is_some() && g.controller.owner() == id
     };
-    let ready = http_owns(&g) && !p.running() && g.controller.mode() == SafeMode::Emulating;
+    let ready = manual_owns(&g) && !p.running() && g.controller.mode() == SafeMode::Emulating;
     let exiting = ready && {
         let _ = p.stop();
         control::proxy_handback(&mut g, now)
@@ -382,14 +361,14 @@ fn ble_takeover_mid_exit(args: &str) {
     let owner = g.controller.owner();
     qt!(
         "QTOK ble_takeover_mid_exit kind={} before={} status={} after={} speed={} incline={} \
-http_owns={} exec_owns={} running={} inhibited_before={} inhibited_after={}",
+manual_owns={} exec_owns={} running={} inhibited_before={} inhibited_after={}",
         kind,
         before.as_str(),
         status,
         g.controller.mode().as_str(),
         g.controller.speed_tenths().get(),
         g.controller.incline_half_percent().get(),
-        http_owns(&g) as u32,
+        manual_owns(&g) as u32,
         (exec.is_some() && owner == exec) as u32,
         p.running() as u32,
         inhibited_before as u32,
@@ -477,7 +456,7 @@ pub fn service_lease_pin() {
         g.controller.lease_expires_at(),
         Some(deadline) if (deadline - now).get() < LEASE_PIN_RENEW_BELOW_US
     );
-    if let (true, Some(id)) = (due, control::owner(&g, Surface::Http).identity()) {
+    if let (true, Some(id)) = (due, control::owner(&g, Surface::Manual).identity()) {
         let _ = g.controller.heartbeat(&id, now);
         g.apply_outputs();
     }

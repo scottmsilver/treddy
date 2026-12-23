@@ -19,9 +19,6 @@ data class EmulateRequest(val enabled: Boolean)
 data class ProxyRequest(val enabled: Boolean)
 
 @Serializable
-data class GenerateRequest(val prompt: String)
-
-@Serializable
 data class QuickStartRequest(
     val speed: Double = 3.0,
     val incline: Double = 0.0,
@@ -37,45 +34,6 @@ data class AdjustDurationRequest(
 data class ExtendRequest(val seconds: Int)
 
 @Serializable
-data class ChatRequest(
-    val message: String,
-    val smartass: Boolean = false,
-)
-
-@Serializable
-data class VoiceChatRequest(
-    val audio: String,
-    @SerialName("mime_type") val mimeType: String,
-    val smartass: Boolean = false,
-)
-
-@Serializable
-data class ExtractIntentRequest(
-    val text: String,
-    @SerialName("already_executed") val alreadyExecuted: List<String> = emptyList(),
-)
-
-@Serializable
-data class TtsRequest(
-    val text: String,
-    val voice: String = "Kore",
-)
-
-@Serializable
-data class ToolCallRequest(
-    val name: String,
-    val args: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
-    val context: String? = null,
-)
-
-@Serializable
-data class ToolCallResponse(
-    @Serializable(with = LenientBoolSerializer::class) val ok: Boolean,
-    val result: String? = null,
-    val error: String? = null,
-)
-
-@Serializable
 data class HrmSelectRequest(val address: String)
 
 @Serializable
@@ -89,20 +47,8 @@ data class HrmStatusResponse(
 // --- Response models ---
 
 @Serializable
-data class BannerResponse(
-    val service: String = "",
-)
-
-@Serializable
 data class GenericOkResponse(
     @Serializable(with = LenientBoolSerializer::class) val ok: Boolean,
-    val error: String? = null,
-)
-
-@Serializable
-data class GenerateResponse(
-    @Serializable(with = LenientBoolSerializer::class) val ok: Boolean,
-    val program: Program? = null,
     val error: String? = null,
 )
 
@@ -125,22 +71,6 @@ data class ChatAction(
     val name: String = "",
     val args: Map<String, JsonElement> = emptyMap(),
     val result: String = "",
-)
-
-@Serializable
-data class ChatResponse(
-    val text: String = "",
-    val actions: List<ChatAction> = emptyList(),
-    val transcription: String? = null,
-    // ESP32 only: its 202 says pending=true and names the turn its /ws coach frame will carry.
-    @Serializable(with = LenientNullableBoolSerializer::class) val pending: Boolean? = null,
-    val turn: Long? = null,
-)
-
-@Serializable
-data class ExtractIntentResponse(
-    val actions: List<ChatAction> = emptyList(),
-    val text: String = "",
 )
 
 @Serializable
@@ -216,29 +146,9 @@ data class SaveWorkoutResponse(
 @Serializable
 data class RenameWorkoutRequest(val name: String)
 
-@Serializable
-data class AppConfig(
-    @SerialName("gemini_api_key") val geminiApiKey: String = "",
-    @SerialName("ephemeral_token") val ephemeralToken: String = "",
-    @SerialName("auth_token") val authToken: String = "",
-    @SerialName("gemini_model") val geminiModel: String = "",
-    @SerialName("gemini_live_model") val geminiLiveModel: String = "",
-    @SerialName("live_model") val liveModel: String = "",
-    @SerialName("gemini_voice") val geminiVoice: String = "",
-    @Serializable(with = LenientBoolSerializer::class)
-    @SerialName("coach_offboarded") val coachOffboarded: Boolean = false,
-    @Serializable(with = LenientNullableBoolSerializer::class)
-    @SerialName("has_token") val hasToken: Boolean? = null,
-    @Serializable(with = LenientNullableBoolSerializer::class)
-    @SerialName("token_pending") val tokenPending: Boolean? = null,
-    @SerialName("tools") val tools: kotlinx.serialization.json.JsonArray? = null,
-    @SerialName("system_prompt") val systemPrompt: String? = null,
-    @SerialName("smartass_addendum") val smartassAddendum: String? = null,
-)
-
 /** Which firmware the board runs. Absent from boards older than version reporting. */
 @Serializable
-data class BoardBuild(val commit: String = "", val elf: String = "")
+data class BoardBuild(val commit: String = "")
 
 @Serializable
 data class LogResponse(
@@ -248,12 +158,8 @@ data class LogResponse(
     val safety: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
     @SerialName("critical_events") val criticalEvents: List<String> = emptyList(),
     @SerialName("recent_events") val recentEvents: List<String> = emptyList(),
-    @SerialName("flight_dropped") @Serializable(with = LenientIntSerializer::class) val flightDropped: Int = 0,
     val flight: List<String> = emptyList(),
 )
-
-@Serializable
-data class VoicePromptResponse(val prompt: String)
 
 @Serializable
 data class UserProfile(
@@ -266,14 +172,6 @@ data class UserProfile(
 data class UpdateUserRequest(
     @SerialName("weight_lbs") val weightLbs: Int? = null,
     @SerialName("vest_lbs") val vestLbs: Int? = null,
-)
-
-@Serializable
-data class TtsResponse(
-    @Serializable(with = LenientBoolSerializer::class) val ok: Boolean,
-    val audio: String? = null,
-    @SerialName("sample_rate") val sampleRate: Int? = null,
-    val error: String? = null,
 )
 
 // --- Profile models ---

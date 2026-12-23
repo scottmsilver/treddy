@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
-"""Dump the real logic-analyzer capture streams into difftest/fixtures/.
+"""Decode the logic-analyzer captures into safety_core/tests/fixtures/captures/.
 
-READ-ONLY reuse of the committed harness helper
-`esp32/tools/qemu_harness/capture_streams.py` (which itself read-only-reuses
-the decoders in `firmware/captures/`). Nothing under `captures/` or `esp32/` is written.
-
-The fixtures are raw decoded byte streams — exactly what came off pin 6
-(console) and pin 3 (motor) of a real treadmill — so the D1 differential runs
-the two KV parsers over genuine wire data rather than synthetic frames.
+The fixtures are raw byte streams exactly as they came off pin 6 (console) and
+pin 3 (motor) of a real treadmill, so safety_core/tests/captures.rs parses real
+traffic rather than synthetic frames.
 """
 
 from __future__ import annotations
@@ -17,8 +13,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ESP32_RS = HERE.parent
-HARNESS = ESP32_RS.parent / "esp32" / "tools" / "qemu_harness"
-FIXTURES = ESP32_RS / "difftest" / "fixtures"
+HARNESS = HERE / "qemu_harness"
+FIXTURES = ESP32_RS / "safety_core" / "tests" / "fixtures" / "captures"
 
 sys.path.insert(0, str(HARNESS))
 from capture_streams import capture_streams  # noqa: E402

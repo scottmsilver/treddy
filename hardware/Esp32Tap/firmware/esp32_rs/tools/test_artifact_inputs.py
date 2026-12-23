@@ -25,7 +25,6 @@ RS = Path("hardware/Esp32Tap/firmware/esp32_rs")
 SNAPSHOT_MARKER = ".esp32tap-snapshot-v1"
 GATES = (
     "check_unsafe_budget.py",
-    "check_case_parity.py",
     "check_pins.py",
     "check_wdt_chain.py",
 )
@@ -136,7 +135,7 @@ def test_snapshot_is_immutable_against_later_live_edit(
 def test_snapshot_commit_binding_rejects_every_tracked_input_difference(
     repo: Path, tmp_path: Path, mutation: str
 ) -> None:
-    source = write(repo, RS / "devkit_bringup/src/main.rs", "fn main() {}\n")
+    source = write(repo, RS / "esp32tap/src/main.rs", "fn main() {}\n")
     source.chmod(0o644)
     commit_all(repo)
     commit = subprocess.run(
@@ -153,7 +152,7 @@ def test_snapshot_commit_binding_rejects_every_tracked_input_difference(
     elif mutation == "deletion":
         source.unlink()
     else:
-        write(repo, RS / "devkit_bringup/src/untracked.rs", "pub const NEW: u8 = 1;\n")
+        write(repo, RS / "esp32tap/src/untracked.rs", "pub const NEW: u8 = 1;\n")
 
     snapshot = create_snapshot(
         repo, tmp_path / f"snapshot-{mutation}", tmp_path / "target"
@@ -209,8 +208,8 @@ def test_build_id_names_the_last_firmware_commit_and_flags_uncommitted_inputs(
 def test_snapshot_commit_binding_accepts_exact_commit_and_excludes_ignored_generated(
     repo: Path, tmp_path: Path
 ) -> None:
-    source = write(repo, RS / "devkit_bringup/src/main.rs", "fn main() {}\n")
-    write(repo, ".gitignore", f"/{RS}/devkit_bringup/src/local.rs\n")
+    source = write(repo, RS / "esp32tap/src/main.rs", "fn main() {}\n")
+    write(repo, ".gitignore", f"/{RS}/esp32tap/src/local.rs\n")
     commit_all(repo)
     commit = subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "HEAD"],
@@ -218,8 +217,8 @@ def test_snapshot_commit_binding_accepts_exact_commit_and_excludes_ignored_gener
         stdout=subprocess.PIPE,
         text=True,
     ).stdout.strip()
-    ignored = write(repo, RS / "devkit_bringup/src/local.rs", "ignored\n")
-    generated = write(repo, RS / "build_devkit_bringup/esp32tap.bin", "generated\n")
+    ignored = write(repo, RS / "esp32tap/src/local.rs", "ignored\n")
+    generated = write(repo, RS / "build_hw/esp32tap.bin", "generated\n")
 
     snapshot = create_snapshot(repo, tmp_path / "snapshot", tmp_path / "target")
 
@@ -389,7 +388,8 @@ def test_generated_outputs_are_excluded_by_exact_directory_name(repo: Path) -> N
     excluded = (
         RS / "build/output.bin",
         RS / "build_qemu_test/output.bin",
-        RS / "build_devkit_bringup/output.bin",
+        RS / "build_hw/output.bin",
+        RS / "build_hw_proxy/output.bin",
         RS / ".artifacts/report.json",
         RS / "esp32tap/target/debug/app",
         RS / "esp32tap/__pycache__/cache.pyc",
@@ -401,7 +401,7 @@ def test_generated_outputs_are_excluded_by_exact_directory_name(repo: Path) -> N
         RS / "rebuild/source.rs",
         RS / "tools/build.sh",
         RS / "tools/build_image.sh",
-        Path("hardware/Esp32Tap/firmware/build_safety_manifest.py"),
+        Path("hardware/Esp32Tap/firmware/PLAN.md"),
     )
     for path in excluded + included:
         write(repo, path)
@@ -563,13 +563,9 @@ def test_unrelated_untracked_files_caches_and_secrets_are_excluded(repo: Path) -
 def test_tracked_inputs_are_limited_to_explicit_build_scope(repo: Path) -> None:
     included = (
         RS / "esp32tap/src/main.rs",
-        Path("hardware/Esp32Tap/firmware/esp32/components/esp_hal/pins.hpp"),
         Path("hardware/Esp32Tap/tools/design.py"),
-        Path("hardware/Esp32Tap/tests/test_firmware_safety_model.py"),
         Path("hardware/Esp32Tap/firmware/PLAN.md"),
-        Path("hardware/Esp32Tap/firmware/safety_model.py"),
-        Path("hardware/Esp32Tap/firmware/safety_manifest.schema.json"),
-        Path("hardware/Esp32Tap/firmware/build_safety_manifest.py"),
+        Path("hardware/Esp32Tap/firmware/PLAN.md"),
         Path("hardware/Esp32Tap/firmware/captures/try3.csv"),
     )
     unrelated = (
@@ -627,28 +623,6 @@ def test_target_cache_uses_physical_worktree_and_separates_kinds(
         target_cache(repo, "debug")
 
 
-def test_devkit_target_cache_is_separate_and_generated_bytes_are_ignored(
-    repo: Path,
-) -> None:
-    source = write(repo, RS / "devkit_bringup/src/main.rs", "fn main() {}\n")
-    write(repo, RS / "bringup_core/src/lib.rs", "pub const SAFE: bool = true;\n")
-    write(repo, RS / "sdkconfig.defaults.devkit", 'CONFIG_IDF_TARGET="esp32s3"\n')
-    commit_all(repo)
-    original = working_digest(repo)
-
-    generated = write(repo, RS / "build_devkit_bringup/esp32tap.bin", "generated\n")
-    target = write(repo, RS / "devkit_bringup/target/release/devkit_bringup", "elf\n")
-
-    assert source.relative_to(repo).as_posix() in declared_inputs(repo)
-    assert generated.relative_to(repo).as_posix() not in declared_inputs(repo)
-    assert target.relative_to(repo).as_posix() not in declared_inputs(repo)
-    assert working_digest(repo) == original
-    assert target_cache(repo, "devkit") not in {
-        target_cache(repo, "prod"),
-        target_cache(repo, "qemu"),
-    }
-
-
 def test_hardware_target_caches_are_separate_and_their_outputs_ignored(
     repo: Path,
 ) -> None:
@@ -656,6 +630,8 @@ def test_hardware_target_caches_are_separate_and_their_outputs_ignored(
     write(repo, RS / "sdkconfig.defaults.hw", "CONFIG_ESP_WIFI_RX_BA_WIN=4\n")
     write(repo, RS / "components/flash_pace/flash_pace.c", "int x;\n")
     write(repo, RS / "tools/check_flash_pace.py", "print()\n")
+    write(repo, RS / "tools/build.sh", "#!/bin/sh\n")
+    write(repo, RS / "tools/build_image.sh", "#!/bin/sh\n")
     commit_all(repo)
     original = working_digest(repo)
     declared = declared_inputs(repo)
@@ -663,41 +639,22 @@ def test_hardware_target_caches_are_separate_and_their_outputs_ignored(
         RS / "sdkconfig.defaults.hw",
         RS / "components/flash_pace/flash_pace.c",
         RS / "tools/check_flash_pace.py",
+        RS / "tools/build.sh",
+        RS / "tools/build_image.sh",
     ):
         assert required.as_posix() in declared
 
     # Untracked bytes inside the public names are outputs, never inputs, even
     # when the name (sdkconfig) would otherwise select them.
-    for public in ("build_hw", "build_hw_proxy"):
-        generated = write(repo, RS / public / "sdkconfig", "generated\n")
+    for public in ("build_hw/sdkconfig", "build_hw_proxy/sdkconfig", "esp32tap/target/release/build.rs"):
+        generated = write(repo, RS / public, "generated\n")
         assert generated.relative_to(repo).as_posix() not in declared_inputs(repo)
     assert working_digest(repo) == original
 
     caches = {
-        target_cache(repo, kind) for kind in ("prod", "qemu", "devkit", "hw", "hwproxy")
+        target_cache(repo, kind) for kind in ("prod", "qemu", "hw", "hwproxy")
     }
-    assert len(caches) == 5
-
-
-def test_devkit_sources_config_builders_and_planned_bench_gates_are_inputs(
-    repo: Path,
-) -> None:
-    required = (
-        RS / "bringup_core/src/lib.rs",
-        RS / "devkit_bringup/src/main.rs",
-        RS / "sdkconfig.defaults.devkit",
-        RS / "tools/build.sh",
-        RS / "tools/build_image.sh",
-        RS / "tools/devkit_bench.py",
-        RS / "tools/test_devkit_bench.py",
-        RS / "tools/test_devkit_source_contract.py",
-    )
-    for path in required:
-        write(repo, path, f"input {path.name}\n")
-    commit_all(repo)
-
-    paths = set(declared_inputs(repo))
-    assert paths.issuperset(path.as_posix() for path in required)
+    assert len(caches) == 4
 
 
 def test_snapshot_mtimes_are_newer_than_newest_prior_target_output(
@@ -744,7 +701,7 @@ def make_gate_fixture(repo: Path) -> None:
     assert helper.exists()
 
 
-def test_completeness_runs_all_four_gates_from_snapshot(
+def test_completeness_runs_every_gate_from_snapshot(
     repo: Path, tmp_path: Path
 ) -> None:
     make_gate_fixture(repo)
@@ -1128,27 +1085,20 @@ def test_destination_race_does_not_replace_empty_directory(
     assert not staging_path[0].exists()
 
 
-def test_real_repository_declares_build_inputs_and_safe_pin_symlink(
+def test_real_repository_declares_build_inputs(
     tmp_path: Path,
 ) -> None:
     repo_root = Path(__file__).resolve().parents[5]
     paths = set(declared_inputs(repo_root))
     required = {
         str(RS / "esp32tap/build.rs"),
-        str(RS / "difftest/build.rs"),
         str(RS / "tools/build.sh"),
-        "hardware/Esp32Tap/firmware/build_safety_manifest.py",
         str(RS / "tools/check_pins.py"),
-        "hardware/Esp32Tap/firmware/esp32/tools/check_pins.py",
     }
 
     assert paths.issuperset(required)
     assert "README.md" not in paths
     assert "hardware/Esp32Tap/REPORT.md" not in paths
-    snapshot = create_snapshot(repo_root, tmp_path / "snapshot", tmp_path / "target")
-    copied = snapshot.root / RS / "tools/check_pins.py"
-    assert copied.is_symlink()
-    assert copied.resolve().is_relative_to(snapshot.root.resolve())
 
 
 @pytest.mark.slow

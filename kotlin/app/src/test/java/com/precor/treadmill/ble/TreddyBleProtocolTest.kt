@@ -199,17 +199,17 @@ class TreddyBleProtocolTest {
     @Test
     fun attErrors_0x81To0x8B_mapToHttp409WithExactStrings() {
         val safetyPaused = TreddyBleProtocol.AttError.fromCode(0x82)!!
-        val ex82 = safetyPaused.toHttpException()
-        assertEquals(409, ex82.code())
-        val body82 = PauseResumeController.readErrorBody(ex82)
+        val ex82 = safetyPaused.toRefusal()
+        assertEquals(409, ex82.code)
+        val body82 = ex82.body
         assertTrue(body82.contains("program executor is safety-paused"))
 
         val consoleBelt = TreddyBleProtocol.AttError.fromCode(0x87)!!
-        val ex87 = consoleBelt.toHttpException()
-        assertEquals(409, ex87.code())
+        val ex87 = consoleBelt.toRefusal()
+        assertEquals(409, ex87.code)
         assertEquals(
             "the console has the belt; resume the program to take it back",
-            PauseResumeController.extractJsonError(PauseResumeController.readErrorBody(ex87)),
+            PauseResumeController.extractJsonError(ex87.body),
         )
 
         for (code in 0x81..0x8B) {

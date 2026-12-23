@@ -42,7 +42,7 @@ class BleTreadmillApi(
      * Reset over Bluetooth: end the program, paused or not, and stop the belt, then clear a latched
      * relay fault. The board's RESET_FAULT only clears a fault and refuses when none is latched, so it
      * is sent only when a fresh read of the board shows one, and a fault that won't clear fails the reset.
-     * Unlike the server's /api/reset, the program stays loaded: the protocol has no unload.
+     * The program stays loaded: the protocol has no unload.
      */
     override suspend fun reset(): GenericOkResponse {
         engine.stopProgram()
@@ -218,8 +218,6 @@ class BleTreadmillApi(
     }
 
     // --- Bucket C: HRM ---
-
-    override suspend fun getHrmStatus(): HrmStatusResponse = engine.fetchHrmStatus()
 
     override suspend fun selectHrmDevice(request: HrmSelectRequest): GenericOkResponse =
         engine.hrmOp(TreddyBleProtocol.HrmSubOp.SELECT, request.address)

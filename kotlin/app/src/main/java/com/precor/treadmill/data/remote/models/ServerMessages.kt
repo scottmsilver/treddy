@@ -1,45 +1,9 @@
 package com.precor.treadmill.data.remote.models
 
-import android.util.Log
-import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonContentPolymorphicSerializer
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
-@Serializable(with = ServerMessageSerializer::class)
 sealed interface ServerMessage
-
-object ServerMessageSerializer : JsonContentPolymorphicSerializer<ServerMessage>(ServerMessage::class) {
-    override fun selectDeserializer(element: JsonElement): DeserializationStrategy<ServerMessage> {
-        return when (element.jsonObject["type"]?.jsonPrimitive?.content) {
-            "kv" -> KVMessage.serializer()
-            "status" -> StatusMessage.serializer()
-            "session" -> SessionMessage.serializer()
-            "program" -> ProgramMessage.serializer()
-            "connection" -> ConnectionMessage.serializer()
-            "hr" -> HRMessage.serializer()
-            "scan_result" -> ScanResultMessage.serializer()
-            "profile_changed" -> ProfileChangedMessage.serializer()
-            "coach" -> CoachMessage.serializer()
-            else -> {
-                Log.w("ServerMsg", "Unknown message type: ${element.jsonObject["type"]}")
-                UnknownMessage.serializer()
-            }
-        }
-    }
-}
-
-@Serializable
-data class KVMessage(
-    val type: String = "kv",
-    val source: String,
-    val key: String,
-    val value: String,
-    val ts: Double? = null,
-) : ServerMessage
 
 @Serializable
 data class StatusMessage(
@@ -127,23 +91,3 @@ data class ScanResultMessage(
     val type: String = "scan_result",
     val devices: List<HrmDevice>,
 ) : ServerMessage
-
-@Serializable
-data class ProfileChangedMessage(
-    val type: String = "profile_changed",
-    val profile: Profile? = null,
-    @Serializable(with = LenientBoolSerializer::class) @SerialName("guest_mode") val guestMode: Boolean = false,
-) : ServerMessage
-
-/** ESP32 only: the coach's answer to a 202-accepted POST /api/chat, pushed once per turn. */
-@Serializable
-data class CoachMessage(
-    val type: String = "coach",
-    val text: String = "",
-    val actions: List<ChatAction> = emptyList(),
-    val turn: Long? = null,
-    @Serializable(with = LenientNullableBoolSerializer::class) val pending: Boolean? = null,
-) : ServerMessage
-
-@Serializable
-data class UnknownMessage(val type: String? = null) : ServerMessage

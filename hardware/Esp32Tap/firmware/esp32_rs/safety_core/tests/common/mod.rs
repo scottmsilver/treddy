@@ -1,7 +1,5 @@
 //! Shared host-test fakes and helpers.
 //!
-//! Port of `host/fakes/fake_hal.h` plus the helper functions at the top of
-//! `test_safety_controller.cpp` and `test_safety_boot_envelope.cpp`.
 
 #![allow(dead_code)]
 
@@ -75,7 +73,7 @@ pub struct Edge {
     pub at_us: Micros,
 }
 
-/// Mirrors `fake_hal.h::FakeSafetyIo`, including the ORDERED EDGE LOG that
+/// A safety IO with an ORDERED EDGE LOG, which
 /// boot-envelope case 2 asserts on.
 ///
 /// Because `SafetyIo::apply` is the only mutator, the edge log cannot miss an
@@ -167,7 +165,7 @@ pub struct Write {
     pub bytes: Vec<u8>,
 }
 
-/// Mirrors `fake_hal.h::FakePort`: scripted RX plus a TIMESTAMPED write log.
+/// A serial port: scripted RX plus a TIMESTAMPED write log.
 pub struct FakePort {
     pub rx: std::collections::VecDeque<Vec<u8>>,
     pub writes: Vec<Write>,
@@ -224,10 +222,9 @@ impl FakePort {
     }
 }
 
-/// `KvSink` over a `FakePort`, replacing `SerialWriter<FakePort>`.
+/// `KvSink` over a `FakePort`.
 ///
-/// `MAX_WRITE_BYTES = 50`: oversized writes are REJECTED, not truncated —
-/// same as the C++ `SerialWriter::write_bytes`.
+/// `MAX_WRITE_BYTES = 50`: oversized writes are REJECTED, not truncated.
 pub struct PortWriter<'a> {
     pub port: &'a mut FakePort,
     pub kv_log: Vec<(String, String)>,
@@ -248,7 +245,7 @@ impl KvSink for PortWriter<'_> {
     fn write_kv(&mut self, key: &str, value: &str) {
         self.kv_log.push((key.to_string(), value.to_string()));
         // `None` (over KV_FRAME_CAPACITY) and "over MAX_WRITE_BYTES" are both
-        // dropped writes, exactly as the C++ SerialWriter drops oversized ones.
+        // dropped writes.
         let Some(frame) = kv_build(key, value) else {
             return;
         };

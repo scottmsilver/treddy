@@ -2,8 +2,7 @@
 //!
 //!  * `QT log_mark <n>` — log `qt-mark <n>` through the firmware logger, so
 //!    it lands on UART0 and in the LogJson ring like any firmware line (the
-//!    BLE-only image's stand-in for the marker `/api/device-log` once put
-//!    there).
+//!    BLE-only image's way to place a marker).
 //!  * `QT spam <ms>` — for `ms` of guest time (at most 7 s) the shim prints
 //!    `QTSPAM` lines without pause, so that another task's log line (the
 //!    executor's 5 s `heartbeat uptime=` line) lands while it prints (bd

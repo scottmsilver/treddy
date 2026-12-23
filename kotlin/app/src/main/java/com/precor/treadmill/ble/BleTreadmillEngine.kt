@@ -44,7 +44,7 @@ import kotlin.math.roundToInt
  * - Auto-fetches `BULK_STREAM(LAST_RUN_JSON)` when `FLAG_LAST_RUN_PENDING` is set, persists into
  *   [LocalTreadmillStore], and sends `CMD_CONTROL(ACK_RUN)`
  * - Auto-fetches `BULK_STREAM(HRM_JSON)` on `hrmConnected` edges
- * - Maps ATT `0x80..0x8B` errors to Retrofit `HttpException(409/400)` with exact error strings
+ * - Maps ATT `0x80..0x8B` errors to `BoardRefusalException(409/400)` with exact error strings
  */
 class BleTreadmillEngine(
     private val port: GattPort,
@@ -797,7 +797,7 @@ class BleTreadmillEngine(
         } catch (e: GattException) {
             val att = e.attError
             if (att != null) {
-                throw att.toHttpException()
+                throw att.toRefusal()
             }
             throw e
         }

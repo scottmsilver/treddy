@@ -156,7 +156,6 @@ fn program_exit_race(ctx: &'static FirmwareContext, args: &str) {
             g.executor_inhibited = false;
             g.executor_inhibited_at = None;
             p.commit_start(prepared);
-            p.set_lease_kind(crate::control::LeaseKind::AppDeadman);
             true
         }
         Err(_) => {
@@ -539,9 +538,8 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         generation: 0,
     };
 
-    // Batch buffer allocated ONCE, off the task stack. The C++ uses `static`
-    // arrays here with the comment "Static (not task stack): batch buffers are
-    // multi-KB" — and it is not advisory: a 32-entry stack array of
+    // Batch buffer allocated ONCE, off the task stack: batch buffers are
+    // multi-KB, and that is not advisory: a 32-entry stack array of
     // (u64, FixedStr<96>) is ~3.6 KB against a 6144-byte stack, and the first
     // version of this task overflowed it into a LoadProhibited panic loop
     // (EXCVADDR=0x5) the moment the first audit event arrived.
@@ -922,7 +920,7 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
                 && (args == "entry_treddy" || p.total_duration() > 0)
         }
         "exit_treddy" => {
-            let id = control::owner(&g, Surface::Http).identity();
+            let id = control::owner(&g, Surface::Manual).identity();
             id.is_some() && g.controller.owner() == id && g.controller.mode() == SafeMode::Emulating
         }
         "lost_program" => p.running() && g.controller.mode() == SafeMode::Emulating,
@@ -959,12 +957,11 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
                 g.executor_inhibited = false;
                 g.executor_inhibited_at = None;
                 p.commit_start(prepared);
-                p.set_lease_kind(control::LeaseKind::AppDeadman);
             }
             ok && p.running() && g.controller.mode() == SafeMode::EntryWaitGap
         }
         "exit_treddy" => {
-            let id = control::owner(&g, Surface::Http).identity();
+            let id = control::owner(&g, Surface::Manual).identity();
             let owns = id.is_some() && g.controller.owner() == id;
             let exiting = owns
                 && g.controller.mode() == SafeMode::Emulating
@@ -1028,12 +1025,12 @@ fn stop_race(ctx: &'static FirmwareContext, args: &str) {
     let plan = p.stop();
     let stopped = crate::tasks::interval_executor::stop_program_and_belt(&mut g, plan, now);
 
-    let http = control::owner(&g, Surface::Http).identity();
+    let http = control::owner(&g, Surface::Manual).identity();
     let exec = control::owner(&g, Surface::Executor).identity();
     let owner = g.controller.owner();
     qt!(
         "QTOK {} kind={} before={} after={} stopped={} speed={} incline={} \
-relay={} tx={} http_owns={} exec_owns={} running={} mid_exit_refused={} \
+relay={} tx={} manual_owns={} exec_owns={} running={} mid_exit_refused={} \
 mid_exit_entry_refused={}",
         verb,
         args,

@@ -5,8 +5,8 @@
 //! `esp_idf_hal::gpio::PinDriver::output()` calls only `gpio_set_direction` —
 //! it never drives the level first, so the pad emits whatever the output
 //! register happened to hold. For `RELAY_CMD` and `TX_ENABLE` that ordering IS
-//! the safety property: the C++ `configure_output_low` sets the LEVEL, then
-//! the DIRECTION, then re-asserts the level, so the pad goes push-pull already
+//! the safety property: set the LEVEL, then the DIRECTION, then re-assert the
+//! level, so the pad goes push-pull already
 //! low. Board-level R23/R27 pull-downs and the TREAD_OK AND-gate still fail
 //! safe, but there is no reason to give up the firmware layer as well.
 //!
@@ -53,7 +53,7 @@ fn configure_output_low(io: u32) -> bool {
     // Zero-init then assign (not a struct literal): IDF adds
     // `gpio_config_t` fields across versions, and an exhaustive Rust struct
     // literal would stop compiling on any such addition. This is the same
-    // hazard the C++ comment in esp32_uart_port.cpp calls out, and the reason
+    // hazard as in `hal::uart`, and the reason
     // the IDF revision is PINNED (Report 1 sharp edge 1).
     let mut cfg: esp_idf_sys::gpio_config_t = Default::default();
     cfg.pin_bit_mask = 1u64 << io;
@@ -88,13 +88,11 @@ pub(crate) fn drive_relay_pulse(level: bool) {
 }
 
 #[derive(Default)]
-pub struct Esp32SafetyIo {
-    ready: bool,
-}
+pub struct Esp32SafetyIo;
 
 impl Esp32SafetyIo {
     pub const fn new() -> Self {
-        Esp32SafetyIo { ready: false }
+        Esp32SafetyIo
     }
 
     /// Outputs LOW before anything else (boot = Proxy, relay released).
@@ -107,30 +105,7 @@ impl Esp32SafetyIo {
         ok = configure_input(pins::K_K1_NC_FB) && ok;
         ok = configure_input(pins::K_K1_NO_FB) && ok;
         ok = configure_input(pins::K_VBUS_PRESENT_N) && ok;
-        self.ready = ok;
         ok
-    }
-
-    pub fn is_ready(&self) -> bool {
-        self.ready
-    }
-
-    /// The levels read back FROM THE PADS (`gpio_get_level`), not
-    /// self-reported.
-    ///
-    /// CORRECTED 2026-07-28. This used to say it was what the QEMU shim's
-    /// `io_relay`/`io_tx` report. It is not: in the test image
-    /// `QemuTestSafetyIo` shadows `observed_relay`/`observed_tx` with its own
-    /// atomic mirror of the last `apply()`, so the values the harness asserts
-    /// on are IO-BOUNDARY MIRRORS — one layer below the controller's
-    /// self-report, and genuinely independent of it, but NOT pad reads. These
-    /// methods are the production path; nothing in the QEMU gate calls them.
-    /// See `qemu_test/safety_io.rs`.
-    pub fn observed_relay(&self) -> bool {
-        get_level(pins::K_RELAY_CMD) != 0
-    }
-    pub fn observed_tx(&self) -> bool {
-        get_level(pins::K_TX_ENABLE) != 0
     }
 }
 

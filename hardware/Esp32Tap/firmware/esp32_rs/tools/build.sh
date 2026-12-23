@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Build production, QEMU, hardware, or DevKit flash bundles from one immutable
-# snapshot.
+# Build production, QEMU, or hardware flash bundles from one immutable snapshot.
 #
 # ONLY selects what is built (each is published as its own link):
 #   prod     build/            safety controller only (no net, no ble)
@@ -9,7 +8,6 @@
 #                              (Treddy GATT + FTMS + HRM central, Wi-Fi/TLS off)
 #   hwproxy  build_hw_proxy/   ble,proxy-only — first treadmill contact: relay
 #                              energisation compiled out, it can never take the belt
-#   devkit   build_devkit_bringup/  the isolated DevKit bring-up crate
 #   both     prod + qemu (the safety image and the image the gates run against)
 #   all      prod + qemu + hw + hwproxy (the default: every treadmill image)
 #
@@ -19,9 +17,9 @@
 set -euo pipefail
 
 case "${ONLY:-all}" in
-    prod|qemu|hw|hwproxy|devkit|both|all) ;;
+    prod|qemu|hw|hwproxy|both|all) ;;
     *)
-        echo "build.sh: ONLY must be prod, qemu, hw, hwproxy, devkit, both, or all" >&2
+        echo "build.sh: ONLY must be prod, qemu, hw, hwproxy, both, or all" >&2
         exit 2
         ;;
 esac
@@ -47,7 +45,6 @@ import re
 import shutil
 import signal
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -76,18 +73,15 @@ from artifact_inputs import (  # noqa: E402
     firmware_build_id,
     remove_snapshot,
     target_cache,
-    verify_snapshot_matches_commit,
     verify_gate_input_completeness,
     working_digest,
 )
 from artifact_provenance import (  # noqa: E402
     BUNDLE_MEMBERS,
-    DEVKIT_REQUIRED_SERIAL_DEVICE,
     Toolchain,
     _current_toolchain,
     lock_path,
     make_manifest,
-    make_recipe_id,
     publish_generation_atomic,
 )
 
@@ -214,8 +208,6 @@ _SELECTIONS = {
 
 
 def requested_kinds() -> tuple[tuple[str, str], ...]:
-    if only == "devkit":
-        return (("devkit-bringup", "devkit"),)
     return tuple(_TREADMILL_KINDS[name][:2] for name in _SELECTIONS[only])
 
 
@@ -223,47 +215,14 @@ def kind_features(kind: str) -> tuple[str, ...]:
     for artifact_kind, _, _, features in _TREADMILL_KINDS.values():
         if artifact_kind == kind:
             return features
-    return ()
+    raise BuildError(f"no Cargo features for artifact kind {kind!r}")
 
 
 def public_link_name(kind: str) -> str:
-    if kind == "devkit-bringup":
-        return "build_devkit_bringup"
     for artifact_kind, _, public_name, _ in _TREADMILL_KINDS.values():
         if artifact_kind == kind:
             return public_name
     raise BuildError(f"no public link for artifact kind {kind!r}")
-
-
-def clean_git_commit() -> str:
-    """Return one canonical commit only when the live worktree is pristine."""
-
-    status = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(repo_root),
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-        ],
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ).stdout
-    if status:
-        raise BuildError("devkit-bringup requires a clean Git worktree")
-    commit = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", "--verify", "HEAD"],
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ).stdout.strip()
-    if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
-        raise BuildError("devkit-bringup requires a canonical 40-hex Git commit")
-    return commit
 
 
 def validate_snapshot_identity(snapshot: object) -> None:
@@ -422,26 +381,6 @@ def live_digest_without_staging_sdkconfigs(
                 os.rename(destination, source)
 
 
-def clean_commit_without_stagings(stagings: list[Path], task_root: Path) -> str:
-    """Hide owned build outputs while checking the complete live worktree."""
-
-    held: list[tuple[Path, Path]] = []
-    try:
-        for index, source in enumerate(stagings):
-            destination = task_root / f"status-staging-{index}"
-            held.append((source, destination))
-            try:
-                os.rename(source, destination)
-            except BaseException:
-                held.pop()
-                raise
-        return clean_git_commit()
-    finally:
-        for source, destination in reversed(held):
-            if os.path.lexists(destination):
-                os.rename(destination, source)
-
-
 def run_docker(
     snapshot_root: Path,
     staging: Path,
@@ -450,9 +389,6 @@ def run_docker(
     kind: str,
     cache_kind: str,
     toolchain: Toolchain,
-    source_digest: str,
-    recipe_id: str | None,
-    git_commit: str | None,
     build_id: str,
 ) -> None:
     global cancellation_deferred
@@ -477,26 +413,6 @@ fi
 if [ "$ARTIFACT_KIND" = hardware ] || [ "$ARTIFACT_KIND" = hardware-proxy ]; then
     SDK="$SDK;$RS_DIR/sdkconfig.defaults.hw"
 fi
-if [ "$ARTIFACT_KIND" = devkit-bringup ]; then
-    [ -f /project/.esp32tap-snapshot-v1 ] || {
-        echo "FATAL: direct DevKit build requires a valid immutable snapshot" >&2
-        exit 1
-    }
-    grep -qx "digest=$SOURCE_INPUT_DIGEST" /project/.esp32tap-snapshot-v1 || {
-        echo "FATAL: immutable snapshot digest mismatch" >&2
-        exit 1
-    }
-    DEVKIT_BUILD_ROOT=/tmp/esp32tap-devkit-source
-    mkdir "$DEVKIT_BUILD_ROOT"
-    cp -a "$RS_DIR/devkit_bringup" "$DEVKIT_BUILD_ROOT/devkit_bringup"
-    cp -a "$RS_DIR/bringup_core" "$DEVKIT_BUILD_ROOT/bringup_core"
-    chmod -R u+w "$DEVKIT_BUILD_ROOT"
-    CRATE="$DEVKIT_BUILD_ROOT/devkit_bringup"
-    cp -f "$RS_DIR/esp32tap/Cargo.lock" "$CRATE/Cargo.lock"
-    chmod u+w "$CRATE/Cargo.lock"
-    SDK="$RS_DIR/sdkconfig.defaults.devkit"
-    APP_NAME=devkit_bringup
-fi
 
 args=()
 if [ -n "$BUILD_FEATURES" ]; then
@@ -505,53 +421,8 @@ fi
 echo "== cargo release build: $ARTIFACT_KIND =="
 metadata="$(mktemp /tmp/esp32tap-cargo-metadata.XXXXXX)"
 messages="$(mktemp /tmp/esp32tap-cargo-messages.XXXXXX)"
-if [ "$ARTIFACT_KIND" = devkit-bringup ]; then
-    cargo +esp metadata --manifest-path "$CRATE/Cargo.toml" --format-version=1 >"$metadata"
-    python3 - "$RS_DIR/esp32tap/Cargo.lock" "$CRATE/Cargo.lock" <<'PYLOCK'
-import sys
-import tomllib
-from pathlib import Path
-
-seed = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-derived = tomllib.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
-
-def external_identity(package):
-    source = package.get("source")
-    if source is None:
-        return None
-    return (
-        package.get("name"),
-        package.get("version"),
-        source,
-        package.get("checksum"),
-    )
-
-seed_external = {
-    identity
-    for package in seed.get("package", [])
-    if (identity := external_identity(package)) is not None
-}
-derived_packages = derived.get("package", [])
-if not isinstance(derived_packages, list):
-    raise SystemExit("FATAL: derived DevKit Cargo lock has invalid package schema")
-local_names = {
-    package.get("name")
-    for package in derived_packages
-    if external_identity(package) is None
-}
-if local_names != {"bringup_core", "devkit_bringup"}:
-    raise SystemExit("FATAL: derived DevKit Cargo lock has unexpected local packages")
-for package in derived_packages:
-    identity = external_identity(package)
-    if identity is not None and identity not in seed_external:
-        raise SystemExit(
-            "FATAL: derived DevKit Cargo lock contains an unpinned external package"
-        )
-PYLOCK
-else
-    cargo +esp metadata --manifest-path "$CRATE/Cargo.toml" --format-version=1 --locked \
-        --filter-platform xtensa-esp32s3-espidf >"$metadata"
-fi
+cargo +esp metadata --manifest-path "$CRATE/Cargo.toml" --format-version=1 --locked \
+    --filter-platform xtensa-esp32s3-espidf >"$metadata"
 esp_idf_sys_package="$(
 python3 - "$metadata" <<'PYMETA'
 import json
@@ -618,8 +489,6 @@ PYSTAMP
 )"
 set +e
 ESP_IDF_SDKCONFIG_DEFAULTS="$SDK" \
-    ESP32TAP_RECIPE_ID="$ESP32TAP_RECIPE_ID" \
-    ESP32TAP_GIT_COMMIT="$ESP32TAP_GIT_COMMIT" \
     cargo +esp build --manifest-path "$CRATE/Cargo.toml" --release \
     --message-format=json-render-diagnostics "${args[@]}" >"$messages"
 cargo_status=$?
@@ -730,30 +599,21 @@ PYSDK
 # Cargo succeeded (the validator above exits otherwise): the stamp may now
 # record the defaults this generated sdkconfig was made from.
 echo "$stamp_digest" >"$stamp"
-if [ "$ARTIFACT_KIND" != devkit-bringup ]; then
-    # Every flash erase must go through components/flash_pace, or a burst of
-    # them drops the relay (bd precor-9_3x-dh2). The wrap is a link option, so
-    # check the linked image, not the build files, and before any output is
-    # written: a failed check must not leave a fresh image behind.
-    python3 "$RS_DIR/tools/check_flash_pace.py" "$T/$APP_NAME"
-    # mDNS is completely removed in favor of passive BLE Scan Response beacon
-    # discovery: fail if espressif/mdns symbols ever sneak back into any image.
-    mdns_symbols="$(xtensa-esp32s3-elf-nm "$T/$APP_NAME")"
-    if grep -qE ' (mdns_init|_mdns_send_rx_action)$' <<<"$mdns_symbols"; then
-        echo "FATAL: espressif/mdns symbols found in $ARTIFACT_KIND image (mDNS must remain removed)" >&2
-        exit 1
-    fi
-    echo "no-mdns: zero espressif/mdns symbols in image"
-    # The firmware is BLE-only. CONFIG_ESP_WIFI_ENABLED has no prompt and
-    # stays y on an S3, so the sdkconfig cannot prove the Wi-Fi driver is
-    # gone: check the linked image. (The PHY power-domain helpers named
-    # esp_wifi_bt_* / wifi_bt_common_* are shared with BT and stay.)
-    if grep -qE ' (esp_wifi_init|esp_wifi_start|esp_netif_init)$' <<<"$mdns_symbols"; then
-        echo "FATAL: Wi-Fi driver / netif symbols found in $ARTIFACT_KIND image (the firmware is BLE-only)" >&2
-        exit 1
-    fi
-    echo "no-wifi: no Wi-Fi driver or netif symbols in image"
+# Every flash erase must go through components/flash_pace, or a burst of
+# them drops the relay (bd precor-9_3x-dh2). The wrap is a link option, so
+# check the linked image, not the build files, and before any output is
+# written: a failed check must not leave a fresh image behind.
+python3 "$RS_DIR/tools/check_flash_pace.py" "$T/$APP_NAME"
+image_symbols="$(xtensa-esp32s3-elf-nm "$T/$APP_NAME")"
+# The firmware is BLE-only. CONFIG_ESP_WIFI_ENABLED has no prompt and
+# stays y on an S3, so the sdkconfig cannot prove the Wi-Fi driver is
+# gone: check the linked image. (The PHY power-domain helpers named
+# esp_wifi_bt_* / wifi_bt_common_* are shared with BT and stay.)
+if grep -qE ' (esp_wifi_init|esp_wifi_start|esp_netif_init)$' <<<"$image_symbols"; then
+    echo "FATAL: Wi-Fi driver / netif symbols found in $ARTIFACT_KIND image (the firmware is BLE-only)" >&2
+    exit 1
 fi
+echo "no-wifi: no Wi-Fi driver or netif symbols in image"
 if [ "$ARTIFACT_KIND" = hardware ] || [ "$ARTIFACT_KIND" = hardware-proxy ]; then
     # No PSRAM on the N8 module: a static is heap the radio and TLS never get.
     # b210129 grew them ~15 KB and the BLE controller refused to advertise
@@ -774,13 +634,6 @@ if [ "$ARTIFACT_KIND" = hardware-proxy ]; then
     fi
     echo "proxy-only: no RELAY_PULSE tick in the image"
 fi
-if [ "$ARTIFACT_KIND" = devkit-bringup ]; then
-    python3 "$RS_DIR/tools/test_devkit_source_contract.py" generated \
-        --sdkconfig "$sdk" \
-        --elf "$T/$APP_NAME" \
-        --recipe-id "$ESP32TAP_RECIPE_ID" \
-        --git-commit "$ESP32TAP_GIT_COMMIT"
-fi
 FLASH_SIZE="$(grep -E '^CONFIG_ESPTOOLPY_FLASHSIZE=' "$sdk" | head -1 | cut -d\" -f2)"
 [ -n "$FLASH_SIZE" ] || { echo "FATAL: flash size missing from sdkconfig" >&2; exit 1; }
 
@@ -800,16 +653,14 @@ python -m esptool --chip esp32s3 image_info --version 2 /output/esp32tap.bin 2>/
     | grep -qi "^Flash size: *$FLASH_SIZE$" \
     || { echo "FATAL: image header flash size mismatch" >&2; exit 1; }
 
-if [ "$ARTIFACT_KIND" != devkit-bringup ]; then
-    grep -q "CONFIG_ESP_TASK_WDT_PANIC=y" "$sdk"
-    grep -q "CONFIG_FREERTOS_HZ=1000" "$sdk"
-    qemu_flag=()
-    if [ "$ARTIFACT_KIND" = qemu-test ]; then qemu_flag=(--allow-qemu); fi
-    # --ble-only: Wi-Fi coexistence, TLS and httpd must be off in the
-    # GENERATED config, not merely requested by a defaults file.
-    python3 "$RS_DIR/tools/check_sdkconfig.py" "$sdk" \
-        --label "$ARTIFACT_KIND" --ble-only "${qemu_flag[@]}"
-fi
+grep -q "CONFIG_ESP_TASK_WDT_PANIC=y" "$sdk"
+grep -q "CONFIG_FREERTOS_HZ=1000" "$sdk"
+qemu_flag=()
+if [ "$ARTIFACT_KIND" = qemu-test ]; then qemu_flag=(--allow-qemu); fi
+# --ble-only: Wi-Fi coexistence, TLS and httpd must be off in the
+# GENERATED config, not merely requested by a defaults file.
+python3 "$RS_DIR/tools/check_sdkconfig.py" "$sdk" \
+    --label "$ARTIFACT_KIND" --ble-only "${qemu_flag[@]}"
 cp -f "$sdk" /output/sdkconfig
 
 python3 - /output <<'PYFIT'
@@ -845,23 +696,14 @@ PYFIT
         "-e", f"CARGO_TARGET_DIR=/target/{cache_kind}",
         "-e",
         (
-            "CARGO_WORKSPACE_DIR=/tmp/esp32tap-devkit-source/devkit_bringup"
-            if kind == "devkit-bringup"
-            else "CARGO_WORKSPACE_DIR=/project/hardware/Esp32Tap/firmware/"
+            "CARGO_WORKSPACE_DIR=/project/hardware/Esp32Tap/firmware/"
             "esp32_rs/esp32tap"
         ),
         "-e", "PROFILE=release",
         "-e", f"ARTIFACT_KIND={kind}",
         "-e", f"BUILD_FEATURES={feature_text}",
-        "-e", f"SOURCE_INPUT_DIGEST={source_digest}",
-        "-e", f"ESP32TAP_RECIPE_ID={recipe_id or ''}",
-        "-e", f"ESP32TAP_GIT_COMMIT={git_commit or ''}",
         "-e", f"ESP32TAP_BUILD_ID={build_id}",
-        "-w", (
-            "/project/hardware/Esp32Tap/firmware/esp32_rs/devkit_bringup"
-            if kind == "devkit-bringup"
-            else "/project/hardware/Esp32Tap/firmware/esp32_rs/esp32tap"
-        ),
+        "-w", "/project/hardware/Esp32Tap/firmware/esp32_rs/esp32tap",
         "--entrypoint", "bash",
         toolchain.image_id,
         "-lc", command,
@@ -899,109 +741,6 @@ PYFIT
         raise BuildError(f"Docker {kind} build failed with status {returncode}")
 
 
-def validate_devkit_outputs(
-    staging: Path, recipe_id: str, git_commit: str
-) -> dict[str, object]:
-    """Validate final flash bytes and return post-build geometry."""
-
-    flash_args = (staging / "flash_args").read_text(encoding="ascii")
-    lines = flash_args.splitlines()
-    if (
-        lines != [
-            "--flash_mode dio --flash_freq 80m --flash_size 8MB",
-            "0x0 bootloader.bin",
-            "0x8000 partition-table.bin",
-            "0x10000 esp32tap.bin",
-        ]
-    ):
-        raise BuildError("DevKit flash arguments do not match exact 8 MB geometry")
-
-    sdkconfig = (staging / "sdkconfig").read_bytes()
-    for required in (
-        b"CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y\n",
-        b"CONFIG_ESPTOOLPY_FLASHMODE_DIO=y\n",
-        b'CONFIG_ESPTOOLPY_FLASHMODE="dio"\n',
-        b"CONFIG_SPIRAM=y\n",
-        b"CONFIG_SPIRAM_MODE_OCT=y\n",
-        b"CONFIG_ESP_CONSOLE_UART_DEFAULT=y\n",
-        b"CONFIG_ESP_CONSOLE_UART=y\n",
-        b"CONFIG_ESP_CONSOLE_SECONDARY_NONE=y\n",
-    ):
-        if required not in sdkconfig:
-            raise BuildError(f"DevKit sdkconfig is missing {required.strip()!r}")
-    for forbidden in (
-        b"CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y\n",
-        b"CONFIG_ESP_CONSOLE_USB_CDC=y\n",
-        b"CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y\n",
-        b"CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED=y\n",
-        b"CONFIG_USJ_ENABLE_USB_SERIAL_JTAG=y\n",
-        b"CONFIG_BT_ENABLED=y\n",
-        b"CONFIG_ETH_USE_OPENETH=y\n",
-        b"CONFIG_ESPTOOLPY_FLASHMODE_QIO=y\n",
-    ):
-        if forbidden in sdkconfig:
-            raise BuildError(f"DevKit sdkconfig enables forbidden identity {forbidden.strip()!r}")
-
-    images: dict[str, bytes] = {}
-    for name in ("bootloader.bin", "esp32tap.bin"):
-        image_bytes = (staging / name).read_bytes()
-        if (
-            len(image_bytes) < 3
-            or image_bytes[0] != 0xE9
-            or image_bytes[2] != 2
-        ):
-            raise BuildError(f"DevKit {name} image header is not DIO")
-        images[name] = image_bytes
-
-    image = images["esp32tap.bin"]
-    identity = (
-        recipe_id.encode()
-        + git_commit.encode()
-        + "ESP32TAP DEVKIT BRINGUP — NO CONTROL OUTPUTS".encode()
-    )
-    if image.count(identity) != 1:
-        raise BuildError("final DevKit app image has embedded recipe mismatch")
-    for forbidden in (
-        b"esp32tap QEMU-TEST build",
-        b"qemu-test",
-        b"esp_wifi_init",
-        b"esp_wifi_start",
-        b"esp_wifi_connect",
-        b"nimble_port_init",
-        b"esp_eth_driver_install",
-    ):
-        if forbidden in image:
-            raise BuildError(
-                f"final DevKit app image contains forbidden identity {forbidden!r}"
-            )
-
-    table = (staging / "partition-table.bin").read_bytes()
-    factory: tuple[int, int] | None = None
-    for index in range(0, len(table) - 31, 32):
-        entry = table[index : index + 32]
-        if entry[:2] != b"\xaa\x50":
-            continue
-        _, partition_type, subtype, offset, size = struct.unpack("<HBBII", entry[:12])
-        # Only the FACTORY slot (subtype 0) is the DevKit's: the shared table
-        # also carries the OTA slots (ota_0/ota_1, subtypes 0x10/0x11), which
-        # a DevKit image never boots from.
-        if partition_type == 0 and subtype == 0:
-            if factory is not None:
-                raise BuildError("DevKit partition table has multiple factory partitions")
-            factory = (offset, size)
-    if factory is None or factory[0] != 65_536:
-        raise BuildError("DevKit partition table lacks the exact factory app offset")
-    if len(image) > factory[1]:
-        raise BuildError(
-            f"DevKit app image exceeds factory partition ({len(image)} > {factory[1]})"
-        )
-    return {
-        "chip": "esp32s3",
-        "size": 8_388_608,
-        "offsets": [0, 32_768, 65_536],
-    }
-
-
 import contextlib  # kept after the embedded container script for readability
 
 
@@ -1009,11 +748,6 @@ def main() -> None:
     global cancellation_deferred, cleanup_in_progress
     acquire_worktree_lock()
     kinds = requested_kinds()
-    devkit_commit = (
-        clean_git_commit()
-        if any(kind == "devkit-bringup" for kind, _ in kinds)
-        else None
-    )
     cache_root = target_cache(repo_root, "prod").parent
     secure_cache_dir(cache_root)
     task_root: Path | None = None
@@ -1041,15 +775,6 @@ def main() -> None:
         validate_snapshot_identity(snapshot)
         build_id = firmware_build_id(snapshot, repo_root)
         print(f"== build id {build_id} ==")
-        if devkit_commit is not None:
-            try:
-                verify_snapshot_matches_commit(snapshot, repo_root, devkit_commit)
-            except (ValueError, RuntimeError) as exc:
-                raise BuildError(
-                    f"immutable snapshot does not match claimed Git commit: {exc}"
-                ) from exc
-            if clean_git_commit() != devkit_commit:
-                raise BuildError("Git commit changed while snapshot was captured")
         sealed_baseline = sealed_snapshot_digest(snapshot.root, snapshot.paths)
 
         # Recipe/toolchain validation deliberately precedes every host gate.
@@ -1057,23 +782,7 @@ def main() -> None:
             kind: _current_toolchain(snapshot.root, kind)
             for kind, _ in kinds
         }
-        recipes = {
-            kind: (
-                make_recipe_id(
-                    git_commit=devkit_commit,
-                    kind=kind,
-                    profile="release",
-                    input_digest=snapshot.digest,
-                    toolchain=toolchains[kind],
-                )
-                if kind == "devkit-bringup" and devkit_commit is not None
-                else None
-            )
-            for kind, _ in kinds
-        }
-        verify_gate_input_completeness(
-            snapshot.root, include_devkit=devkit_commit is not None
-        )
+        verify_gate_input_completeness(snapshot.root)
         if sealed_snapshot_digest(snapshot.root, snapshot.paths) != sealed_baseline:
             raise BuildError("sealed source snapshot changed while gates were running")
 
@@ -1103,9 +812,6 @@ def main() -> None:
                 kind,
                 cache_kind,
                 toolchains[kind],
-                snapshot.digest,
-                recipes[kind],
-                devkit_commit if kind == "devkit-bringup" else None,
                 build_id,
             )
             names = {entry.name for entry in os.scandir(staging)}
@@ -1114,28 +820,9 @@ def main() -> None:
                     f"{kind} build emitted {sorted(names)}, expected "
                     f"{list(BUNDLE_MEMBERS)}"
                 )
-            if kind == "devkit-bringup":
-                if recipes[kind] is None or devkit_commit is None:
-                    raise BuildError("DevKit pre-build identity is incomplete")
-                geometry = validate_devkit_outputs(
-                    staging, recipes[kind], devkit_commit
-                )
-                manifests[kind] = make_manifest(
-                    staging,
-                    kind,
-                    snapshot.digest,
-                    toolchains[kind],
-                    git_commit=devkit_commit,
-                    dirty_state="clean",
-                    profile="release",
-                    required_serial_device=DEVKIT_REQUIRED_SERIAL_DEVICE,
-                    flash_geometry=geometry,
-                    recipe_id=recipes[kind],
-                )
-            else:
-                manifests[kind] = make_manifest(
-                    staging, kind, snapshot.digest, toolchains[kind]
-                )
+            manifests[kind] = make_manifest(
+                staging, kind, snapshot.digest, toolchains[kind]
+            )
 
         if sealed_snapshot_digest(snapshot.root, snapshot.paths) != sealed_baseline:
             raise BuildError("sealed source snapshot changed while builds were running")
@@ -1146,9 +833,6 @@ def main() -> None:
                 "source inputs changed while the snapshot build was running; "
                 "nothing was published"
             )
-        if devkit_commit is not None:
-            if clean_commit_without_stagings(stagings, task_root) != devkit_commit:
-                raise BuildError("Git commit changed while DevKit build was running")
 
         # Each public link is an independent atomic commit. If the process
         # crashes between kinds, readers can see a valid old/new mix; neither

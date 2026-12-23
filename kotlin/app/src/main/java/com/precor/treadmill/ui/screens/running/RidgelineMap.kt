@@ -46,14 +46,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
-import com.precor.treadmill.ui.theme.LocalOverlayBackground
 import com.precor.treadmill.ui.theme.legibleOn
-import kotlin.math.cos
-import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -193,21 +189,6 @@ class RidgelineRoute(intervals: List<RouteInterval>) {
             if (values[mid] <= target) low = mid + 1 else high = mid
         }
         return low
-    }
-
-    /** Invert vertAt: route position (seconds) at a given elevation (feet climbed). */
-    fun posAtElev(e: Double): Double {
-        var v = 0.0
-        for (i in 0 until count) {
-            val segMi = cumMi[i + 1] - cumMi[i]
-            val segV = segMi * gradeIdx(i) / 100.0 * 5280.0
-            if (v + segV >= e || i == count - 1) {
-                val frac = if (segV > 1e-9) ((e - v) / segV).coerceIn(0.0, 1.0) else 0.0
-                return cum[i] + frac * (cum[i + 1] - cum[i])
-            }
-            v += segV
-        }
-        return total
     }
 
     companion object {
@@ -597,11 +578,11 @@ fun RidgelineMap(
 
     // Effective background behind the Canvas for free-text contrast solving. With the
     // full panel scrim (classic mode) that's the composited panel background from the
-    // running screen. In SEE_THROUGH mode there is no panel — every piece of canvas
+    // running screen. There is no panel — every piece of canvas
     // text sits on its own dark island (chip pills, the trail scrim, the strip
     // backing), so solve against that island tone (codex review: the ambient local
     // was a speed-region estimate, wrong for the map area).
-    val overlayBg = if (SEE_THROUGH_MAP) Color(0xFF11171B) else LocalOverlayBackground.current
+    val overlayBg = Color(0xFF11171B)
 
     BoxWithConstraints(modifier = modifier) {
         val density = LocalDensity.current
@@ -794,7 +775,6 @@ private fun DrawScope.drawRidgeline(
     val topY = ridgelineDrawableTopY(H)
     val botY = ridgelineDrawableBotY(H, dp)
 
-    val totalVert = route.vertAt(route.total)
     val hasMini = route.total > POS_WINDOW * 1.12
     val fitsWhole = !hasMini
     // centerX/amplitude derived from the ACTUAL drawable width, not a fixed design canvas.
@@ -820,81 +800,6 @@ private fun DrawScope.drawRidgeline(
     fun screenY(pos: Double): Float = geom.screenY(pos)
     fun worldX(pos: Double): Float = geom.worldX(pos)
 
-    // --- background radial gradient (glow -> bg at 64%, centered 60%/8% top) ---
-    // Design: radial-gradient(82% 78% at 60% 8%, glow 0%, bg 64%). Compose radial
-    // gradients are circular, so use 82% of W as the radius (the dominant axis).
-    // OPAQUE themed canvas — matches the design previews (no photo bleed-through). The map panel
-    // IS the theme: solid bg with a soft glow toward the top, the route/contours read crisp on it.
-    if (!SEE_THROUGH_MAP) {
-        drawRect(color = RidgelineTheme.bg, size = Size(W, H)) // solid base — no photo shows through
-        drawRect(
-            brush = Brush.radialGradient(
-                colorStops = arrayOf(
-                    0f to RidgelineTheme.glow,
-                    0.64f to RidgelineTheme.bg,
-                    1f to RidgelineTheme.bg,
-                ),
-                center = Offset(W * 0.60f, H * 0.08f),
-                radius = W * 0.82f,
-            ),
-            size = Size(W, H),
-        )
-
-        // --- amber summit radial (dPeak): warm glow top-right, behind the route ---
-        // Design: <radialGradient cx=0.59 cy=0.10 r=0.6> rgba(255,179,92,0.16)->transparent,
-        // painted over the top 360px of the map.
-        run {
-            val peakTop = min(H, 360f * dp)
-            drawRect(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0f to RidgelineTheme.elev.copy(alpha = 0.16f),
-                        1f to RidgelineTheme.elev.copy(alpha = 0f),
-                    ),
-                    center = Offset(W * 0.59f, H * 0.10f),
-                    radius = W * 0.6f,
-                ),
-                size = Size(W, peakTop),
-            )
-        }
-    }
-
-    // --- contours (constant-elevation bands, mapped through the route's climb) ---
-    // Contours live at real elevations; posAtElev places each at the route position
-    // where that elevation is first reached. Flat routes simply have few/none.
-    val CFT = 38.0
-    val vertLo = route.vertAt(camLo)
-    val vertHi = route.vertAt(min(camHi, route.total))
-    fun contourWavePath(ceV: Double): Path {
-        val y = screenY(route.posAtElev(ceV))
-        val path = Path()
-        var first = true
-        var x = -30f
-        while (x <= W + 30f) {
-            val xd = x.toDouble()
-            val gx = ((x - centerX) / (mapW * 0.336f)).toDouble()
-            val yy = (y - 46f * exp(-gx * gx).toFloat() +
-                7f * sin(xd * 0.006 + ceV * 0.02).toFloat() +
-                3f * sin(xd * 0.018 + ceV * 0.05).toFloat())
-            if (first) { path.moveTo(x, yy); first = false } else path.lineTo(x, yy)
-            x += 26f
-        }
-        return path
-    }
-    if (SHOW_CONTOURS) {
-        var ce = kotlin.math.ceil(max(CFT, vertLo) / CFT) * CFT
-        while (ce <= vertHi + 1) {
-            val major = kotlin.math.abs(ce % 190.0) < CFT / 2
-            drawPath(
-                contourWavePath(ce),
-                color = if (major) RidgelineTheme.contourMajor else RidgelineTheme.accentDim,
-                alpha = if (major) 0.46f else 0.24f,
-                style = Stroke(width = if (major) 1.4f else 1f),
-            )
-            ce += CFT
-        }
-    }
-
     // --- route: sample uniformly along the route POSITION visible in the window ---
     // (Elevation-indexed sampling skipped flat segments entirely — a 0% interval
     // contributed zero path. Position sampling gives every second of the program
@@ -916,177 +821,122 @@ private fun DrawScope.drawRidgeline(
     // boundary, compared against the chip anchors afterwards (logged once per route/size).
     val boundarySet = visibleBoundaries.toHashSet()
     val boundaryPathPts = HashMap<Double, Offset>()
-    data class Seg(val key: String, val trav: Boolean, val g: Double, val pts: MutableList<Offset>)
-    val segs = ArrayList<Seg>()
-    var curS: Seg? = null
-    // Legacy color-ramp segments: only built when that renderer is active (they're
-    // per-frame allocations otherwise — codex review).
     for (d in samplePos) {
         if (d in boundarySet) boundaryPathPts[d] = Offset(worldX(d), screenY(d))
     }
-    if (!MONO_THREAD_ROUTE) for (d in samplePos) {
-        val p = Offset(worldX(d), screenY(d))
-        val trav = d <= md
-        val g = route.gradeAt(d)
-        val key = if (trav) "T" else "G" + Math.round(g)
-        val s = curS
-        if (s == null || s.key != key) {
-            s?.pts?.add(p)
-            val ns = Seg(key, trav, g, mutableListOf(p))
-            segs.add(ns); curS = ns
-        } else s.pts.add(p)
-    }
-    if (MONO_THREAD_ROUTE) {
-        // S1: the route is ONE elegant ivory thread — the terrain (hillshade +
-        // emphasized contours) says what's steep, the line just says where you go.
-        run {
-            val split = samplePos.indexOfFirst { it > md }
-            fun thread(from: Int, to: Int): Path {
-                val p = Path()
-                for (i in from..to) {
-                    val x = worldX(samplePos[i]); val y = screenY(samplePos[i])
-                    if (i == from) p.moveTo(x, y) else p.lineTo(x, y)
-                }
-                return p
+    // S1: the route is ONE elegant ivory thread — the muted grade chips
+    // say what's steep, the line just says where you go.
+    run {
+        val split = samplePos.indexOfFirst { it > md }
+        fun thread(from: Int, to: Int): Path {
+            val p = Path()
+            for (i in from..to) {
+                val x = worldX(samplePos[i]); val y = screenY(samplePos[i])
+                if (i == from) p.moveTo(x, y) else p.lineTo(x, y)
             }
-            val last = samplePos.size - 1
-            val sp = if (split < 0) last else split.coerceAtLeast(1)
-            // Organic top edge: when the window cuts the route, the thread (and its
-            // scrim) dissolves over a short ~44dp run-out right at the cut instead of
-            // stopping at a straight line. When the whole route fits, the real
-            // endpoint stays crisp.
-            val cutTop = camHi < route.total - 0.5
-            val fade = 44f * dp
-            fun fadeBrush(c: Color): Brush = if (!cutTop) SolidColor(c) else Brush.verticalGradient(
-                0f to c.copy(alpha = 0f), 1f to c,
-                startY = topY, endY = topY + fade,
-            )
-            val isSpeedWave = trailThickness == TrailThicknessPreset.SPEED_WAVE
-            val baseStrokeDp = trailThickness.baseStrokeDp
-            val scrimWidthPx = if (isSpeedWave) 36f * dp else max(26f, baseStrokeDp * 3.2f) * dp
-            val glowWidthPx = if (isSpeedWave) 16f * dp else (baseStrokeDp + 6.6f) * dp
-            if (SEE_THROUGH_MAP) {
-                // localized scrim: a soft blurred dark band under the trail is the
-                // ONLY thing dimming the photo along the route (Paint cached — the
-                // pulse animation redraws every frame; codex review)
-                drawIntoCanvas { c ->
-                    val paint = if (cutTop) trailScrimSlot.get(dp, topY, topY + fade, 165, scrimWidthPx)
-                    else trailScrimSlot.get(dp, Float.NaN, Float.NaN, 165, scrimWidthPx)
-                    c.nativeCanvas.drawPath(thread(0, last).asAndroidPath(), paint)
-                }
-            }
-            // Ahead trail warms from ivory toward elevation amber with grade. The
-            // matching high-grade halo adds weight without lowering photo contrast.
-            steepnessPaint.update(route, camLo, EW, W, H, topY, botY, cutTop, fade, dp, glowWidthPx)
-            val threadBrush = steepnessPaint.brush
-            val glowPaint = steepnessPaint.glowPaint
-            if (isSpeedWave) {
-                val ribbon = speedWaveRibbon.get(
-                    route = route,
-                    camLo = camLo,
-                    ew = EW,
-                    canvasWidth = W,
-                    canvasHeight = H,
-                    topY = topY,
-                    botY = botY,
-                    density = dp,
-                    samplePos = samplePos,
-                    xAt = ::worldX,
-                    yAt = ::screenY,
-                )
-                if (ribbon.size >= 2) {
-                    val rLast = ribbon.lastIndex
-                    val rSp = if (split < 0) rLast else split.coerceIn(0, rLast)
-                    // Soft shadow under the full variable-width speed ribbon (zero per-frame Path alloc)
-                    drawPath(
-                        speedWaveRibbon.fillPolygon(speedWaveRibbon.shadowPath, ribbon, 0, rLast, inflatePx = 1.4f * dp),
-                        fadeBrush(Color.Black),
-                        alpha = 0.36f,
-                    )
-                    if (rSp < rLast && glowPaint != null) drawIntoCanvas { canvas ->
-                        canvas.nativeCanvas.drawPath(thread(rSp, last).asAndroidPath(), glowPaint)
-                    }
-                    // Travelled portion dim, ahead full strength
-                    if (rSp >= 1) {
-                        drawPath(
-                            speedWaveRibbon.fillPolygon(speedWaveRibbon.traversedPath, ribbon, 0, rSp),
-                            threadBrush,
-                            alpha = 0.38f,
-                        )
-                    }
-                    if (rSp < rLast) {
-                        drawPath(
-                            speedWaveRibbon.fillPolygon(speedWaveRibbon.aheadPath, ribbon, rSp, rLast),
-                            threadBrush,
-                            alpha = 0.95f,
-                        )
-                    }
-                    // Smooth round caps at route start and finish
-                    val startPt = ribbon.first()
-                    drawCircle(
-                        brush = threadBrush,
-                        radius = startPt.halfWidthPx,
-                        center = Offset((startPt.leftX + startPt.rightX) * 0.5f, (startPt.leftY + startPt.rightY) * 0.5f),
-                        alpha = if (rSp > 0) 0.38f else 0.95f,
-                    )
-                    val endPt = ribbon.last()
-                    drawCircle(
-                        brush = threadBrush,
-                        radius = endPt.halfWidthPx,
-                        center = Offset((endPt.leftX + endPt.rightX) * 0.5f, (endPt.leftY + endPt.rightY) * 0.5f),
-                        alpha = if (rSp < rLast) 0.95f else 0.38f,
-                    )
-                }
-            } else {
-                val trailStrokePx = baseStrokeDp * dp
-                val shadowStrokePx = (baseStrokeDp + 2.8f) * dp
-                // soft shadow under the whole thread
-                drawPath(thread(0, last), fadeBrush(Color.Black), alpha = 0.40f,
-                    style = Stroke(width = shadowStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                if (sp < last && glowPaint != null) drawIntoCanvas { canvas ->
-                    canvas.nativeCanvas.drawPath(thread(sp, last).asAndroidPath(), glowPaint)
-                }
-                // Travelled trail remains deliberately dim; ahead retains full strength.
-                drawPath(thread(0, sp), threadBrush, alpha = 0.38f,
-                    style = Stroke(width = trailStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                if (sp < last) drawPath(thread(sp, last), threadBrush, alpha = 0.95f,
-                    style = Stroke(width = trailStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
+            return p
         }
-    } else for (sg in segs) {
-        if (sg.pts.size < 2) continue
-        val path = Path()
-        path.moveTo(sg.pts[0].x, sg.pts[0].y)
-        for (i in 1 until sg.pts.size) path.lineTo(sg.pts[i].x, sg.pts[i].y)
-        if (!sg.trav) {
-            // soft Gaussian glow underlay for ahead segments — design uses
-            // feGaussianBlur stdDeviation=3.4 on a 7.5-wide stroke at opacity 0.26.
-            // Rendered via a native Paint with a BlurMaskFilter so it reads as a soft
-            // band, not a hard double-stroke.
-            drawIntoCanvas { canvas ->
-                val glow = android.graphics.Paint().apply {
-                    isAntiAlias = true
-                    style = android.graphics.Paint.Style.STROKE
-                    strokeWidth = 7.5f * dp
-                    strokeCap = android.graphics.Paint.Cap.ROUND
-                    strokeJoin = android.graphics.Paint.Join.ROUND
-                    color = RidgelineTheme.gradeColor(sg.g).copy(alpha = 0.26f).toArgb()
-                    maskFilter = android.graphics.BlurMaskFilter(
-                        3.4f * dp, android.graphics.BlurMaskFilter.Blur.NORMAL,
-                    )
-                }
-                canvas.nativeCanvas.drawPath(path.asAndroidPath(), glow)
-            }
-        }
-        drawPath(
-            path,
-            color = if (sg.trav) RidgelineTheme.trailDim else RidgelineTheme.gradeColor(sg.g),
-            alpha = if (sg.trav) 0.62f else 1f,
-            style = Stroke(
-                width = if (sg.trav) 5f * dp else 4.6f * dp,
-                cap = StrokeCap.Round, join = StrokeJoin.Round,
-            ),
+        val last = samplePos.size - 1
+        val sp = if (split < 0) last else split.coerceAtLeast(1)
+        // Organic top edge: when the window cuts the route, the thread (and its
+        // scrim) dissolves over a short ~44dp run-out right at the cut instead of
+        // stopping at a straight line. When the whole route fits, the real
+        // endpoint stays crisp.
+        val cutTop = camHi < route.total - 0.5
+        val fade = 44f * dp
+        fun fadeBrush(c: Color): Brush = if (!cutTop) SolidColor(c) else Brush.verticalGradient(
+            0f to c.copy(alpha = 0f), 1f to c,
+            startY = topY, endY = topY + fade,
         )
+        val isSpeedWave = trailThickness == TrailThicknessPreset.SPEED_WAVE
+        val baseStrokeDp = trailThickness.baseStrokeDp
+        val scrimWidthPx = if (isSpeedWave) 36f * dp else max(26f, baseStrokeDp * 3.2f) * dp
+        val glowWidthPx = if (isSpeedWave) 16f * dp else (baseStrokeDp + 6.6f) * dp
+        // localized scrim: a soft blurred dark band under the trail is the
+        // ONLY thing dimming the photo along the route (Paint cached — the
+        // pulse animation redraws every frame; codex review)
+        drawIntoCanvas { c ->
+            val paint = if (cutTop) trailScrimSlot.get(dp, topY, topY + fade, 165, scrimWidthPx)
+            else trailScrimSlot.get(dp, Float.NaN, Float.NaN, 165, scrimWidthPx)
+            c.nativeCanvas.drawPath(thread(0, last).asAndroidPath(), paint)
+        }
+        // Ahead trail warms from ivory toward elevation amber with grade. The
+        // matching high-grade halo adds weight without lowering photo contrast.
+        steepnessPaint.update(route, camLo, EW, W, H, topY, botY, cutTop, fade, dp, glowWidthPx)
+        val threadBrush = steepnessPaint.brush
+        val glowPaint = steepnessPaint.glowPaint
+        if (isSpeedWave) {
+            val ribbon = speedWaveRibbon.get(
+                route = route,
+                camLo = camLo,
+                ew = EW,
+                canvasWidth = W,
+                canvasHeight = H,
+                topY = topY,
+                botY = botY,
+                density = dp,
+                samplePos = samplePos,
+                xAt = ::worldX,
+                yAt = ::screenY,
+            )
+            if (ribbon.size >= 2) {
+                val rLast = ribbon.lastIndex
+                val rSp = if (split < 0) rLast else split.coerceIn(0, rLast)
+                // Soft shadow under the full variable-width speed ribbon (zero per-frame Path alloc)
+                drawPath(
+                    speedWaveRibbon.fillPolygon(speedWaveRibbon.shadowPath, ribbon, 0, rLast, inflatePx = 1.4f * dp),
+                    fadeBrush(Color.Black),
+                    alpha = 0.36f,
+                )
+                if (rSp < rLast && glowPaint != null) drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawPath(thread(rSp, last).asAndroidPath(), glowPaint)
+                }
+                // Travelled portion dim, ahead full strength
+                if (rSp >= 1) {
+                    drawPath(
+                        speedWaveRibbon.fillPolygon(speedWaveRibbon.traversedPath, ribbon, 0, rSp),
+                        threadBrush,
+                        alpha = 0.38f,
+                    )
+                }
+                if (rSp < rLast) {
+                    drawPath(
+                        speedWaveRibbon.fillPolygon(speedWaveRibbon.aheadPath, ribbon, rSp, rLast),
+                        threadBrush,
+                        alpha = 0.95f,
+                    )
+                }
+                // Smooth round caps at route start and finish
+                val startPt = ribbon.first()
+                drawCircle(
+                    brush = threadBrush,
+                    radius = startPt.halfWidthPx,
+                    center = Offset((startPt.leftX + startPt.rightX) * 0.5f, (startPt.leftY + startPt.rightY) * 0.5f),
+                    alpha = if (rSp > 0) 0.38f else 0.95f,
+                )
+                val endPt = ribbon.last()
+                drawCircle(
+                    brush = threadBrush,
+                    radius = endPt.halfWidthPx,
+                    center = Offset((endPt.leftX + endPt.rightX) * 0.5f, (endPt.leftY + endPt.rightY) * 0.5f),
+                    alpha = if (rSp < rLast) 0.95f else 0.38f,
+                )
+            }
+        } else {
+            val trailStrokePx = baseStrokeDp * dp
+            val shadowStrokePx = (baseStrokeDp + 2.8f) * dp
+            // soft shadow under the whole thread
+            drawPath(thread(0, last), fadeBrush(Color.Black), alpha = 0.40f,
+                style = Stroke(width = shadowStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            if (sp < last && glowPaint != null) drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawPath(thread(sp, last).asAndroidPath(), glowPaint)
+            }
+            // Travelled trail remains deliberately dim; ahead retains full strength.
+            drawPath(thread(0, sp), threadBrush, alpha = 0.38f,
+                style = Stroke(width = trailStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            if (sp < last) drawPath(thread(sp, last), threadBrush, alpha = 0.95f,
+                style = Stroke(width = trailStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
     }
 
     // --- auto-extend dashed ghost line: cue that the route continues above the window ---
@@ -1102,17 +952,15 @@ private fun DrawScope.drawRidgeline(
         }
         // The dashes (and their scrim) dissolve toward the tip — a hard dash-end
         // with a dark backing read as a squared-off object floating in the sky.
-        if (SEE_THROUGH_MAP) {
-            // same localized scrim as the trail — without it the dashes vanished
-            // into bright sky and the "path continues" cue was unreadable
-            drawIntoCanvas { c ->
-                c.nativeCanvas.drawPath(
-                    ghost.asAndroidPath(),
-                    ghostScrimSlot.get(dp, tipY - 10f * dp, topY + 14f * dp, 120),
-                )
-            }
+        // same localized scrim as the trail — without it the dashes vanished
+        // into bright sky and the "path continues" cue was unreadable
+        drawIntoCanvas { c ->
+            c.nativeCanvas.drawPath(
+                ghost.asAndroidPath(),
+                ghostScrimSlot.get(dp, tipY - 10f * dp, topY + 14f * dp, 120),
+            )
         }
-        val ghostColor = if (SEE_THROUGH_MAP) RidgelineTheme.fg.copy(alpha = 0.55f) else RidgelineTheme.dim2
+        val ghostColor = RidgelineTheme.fg.copy(alpha = 0.55f)
         drawPath(
             ghost,
             brush = Brush.verticalGradient(
@@ -1447,17 +1295,15 @@ private fun DrawScope.drawRidgeline(
         fun yOf(pos: Double): Float = (mBot - ((pos - mStart) / span) * (mBot - mTop)).toFloat()
 
         val trackRadius = min(mW / 2f, 11f * dp)
-        if (SEE_THROUGH_MAP) {
-            // localized scrim behind the whole strip (its own dark island on the photo)
-            val scrimPadX = 8f * dp
-            val scrimPadY = 10f * dp
-            drawRoundRectCompat(
-                mx - mW / 2f - scrimPadX, mTop - scrimPadY,
-                mW + scrimPadX * 2f, (mBot - mTop) + scrimPadY * 2f,
-                min(mW / 2f + 4f * dp, 12f * dp),
-                Color(0xC9070B0E),
-            )
-        }
+        // localized scrim behind the whole strip (its own dark island on the photo)
+        val scrimPadX = 8f * dp
+        val scrimPadY = 10f * dp
+        drawRoundRectCompat(
+            mx - mW / 2f - scrimPadX, mTop - scrimPadY,
+            mW + scrimPadX * 2f, (mBot - mTop) + scrimPadY * 2f,
+            min(mW / 2f + 4f * dp, 12f * dp),
+            Color(0xC9070B0E),
+        )
         // track background (rounded pill)
         drawRoundRectCompat(
             mx - mW / 2f - 1f, mTop - 1f, mW + 2f, mBot - mTop + 2f, trackRadius,
@@ -1679,10 +1525,8 @@ private fun DrawScope.drawRidgeline(
                     alpha = if (isNext) 1f else 0.7f,
                 )
                 // With the NEXT pill gone these labels are the only transition info on
-                // screen — sized to be glanceable mid-run (next > last). Space Grotesk,
-                // not the mono: these times are STATIC labels (a boundary's timestamp,
-                // not a counting clock), so the mono's fixed-advance colon just reads
-                // as "5 : 00".
+                // screen — sized to be glanceable mid-run (next > last). The label face, not the
+                // numeral one: these times are STATIC labels, not a counting clock.
                 val timeTl = if (isNext) labels.nextTime else labels.lastTime
                 if (!isNext) {
                     val tlY = clampY(
@@ -1691,7 +1535,7 @@ private fun DrawScope.drawRidgeline(
                     )
                     // Its own little island — the label sits on bare photo left of the
                     // strip and washed out over bright water/sky without one.
-                    if (SEE_THROUGH_MAP) drawRoundRectCompat(
+                    drawRoundRectCompat(
                         labelRight - timeTl.size.width - 5f, tlY - 2f,
                         timeTl.size.width + 10f, timeTl.size.height + 4f,
                         6f, Color(0xC9070B0E),
@@ -1711,15 +1555,13 @@ private fun DrawScope.drawRidgeline(
                 val timeY = clampY(y - timeTl.size.height - 1f, timeTl.size.height)
                 val rowY = clampY(y + 2f, gradeTl.size.height)
                 // One island behind the whole two-line block (same washout fix as above).
-                if (SEE_THROUGH_MAP) {
-                    val rowW = spdTl.size.width + 6f + gradeTl.size.width
-                    val blockW = max(timeTl.size.width.toFloat(), rowW)
-                    drawRoundRectCompat(
-                        labelRight - blockW - 6f, timeY - 3f,
-                        blockW + 11f, (rowY + gradeTl.size.height + 3f) - (timeY - 3f),
-                        7f, Color(0xC9070B0E),
-                    )
-                }
+                val rowW = spdTl.size.width + 6f + gradeTl.size.width
+                val blockW = max(timeTl.size.width.toFloat(), rowW)
+                drawRoundRectCompat(
+                    labelRight - blockW - 6f, timeY - 3f,
+                    blockW + 11f, (rowY + gradeTl.size.height + 3f) - (timeY - 3f),
+                    7f, Color(0xC9070B0E),
+                )
                 drawText( // legible-exempt: solved via legibleOn over the photo
                     timeTl,
                     topLeft = Offset(labelRight - timeTl.size.width, timeY),
@@ -2317,16 +2159,6 @@ private fun DrawScope.drawRoundRectCompat(
         cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
     )
 }
-
-// --- Route rendering mode flags -------------------------------------------
-// MONO_THREAD_ROUTE: the route is a single ivory thread (mono, themed); grade
-// information lives in the muted chips/strip markers. Flip false to restore the
-// classic grade-color-ramp route segments.
-private const val MONO_THREAD_ROUTE = true
-
-// Background contour texture: dropped from the mono look (the quiet thread +
-// muted markers carry the map alone); flip to bring the topo texture back.
-private const val SHOW_CONTOURS = false
 
 /**
  * Cached grade paint for the mono trail. Its inputs exclude marker position and pulse,

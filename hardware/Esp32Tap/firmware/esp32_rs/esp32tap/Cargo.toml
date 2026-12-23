@@ -24,9 +24,8 @@ debug = true
 safety_core = { path = "../safety_core" }
 # The interval executor's decisions: portable, allocation-free, host-tested.
 program_core = { path = "../program_core" }
-# The BLE wire bytes: FTMS encoding + HR Measurement parsing, ported from the
-# working Pi daemons and host-tested against their vectors. Taken
-# UNCONDITIONALLY, not behind `feature = "ble"`, because `src/hr.rs` uses its
+# The BLE wire bytes: Treddy, FTMS and heart-rate encoding. Taken
+# unconditionally, not behind `feature = "ble"`, because `src/hr.rs` uses its
 # `HrReading`/`peer` types on a build with no radio.
 ble_core = { path = "../ble_core" }
 
@@ -40,43 +39,13 @@ esp-idf-sys = "0.37.2"
 [build-dependencies]
 embuild = "0.33"
 
-# --- LittleFS: a MANAGED component that ALSO needs a bindings header -------
-#
-# A managed component needs a `bindings_header` ONLY when esp-idf-sys's own
-# src/include/esp-idf/bindings.h does not already include its header (the
-# retired espressif/mdns entry did not need one: the stock header carried an
-# `#include "mdns.h"` behind `ESP_IDF_COMP_ESPRESSIF__MDNS_ENABLED`).
-# That one field is the whole difference between "the component builds" and
-# "the component is callable". joltwallet/littlefs is not in that
-# file at all, so without a header of our own the component compiles into the
-# image and bindgen emits nothing — a build that succeeds and a crate that
-# cannot name a single symbol.
-#
-# READ bindings/littlefs.h BEFORE MOVING THIS. The recorded blocker
-# ("declaring a bindings_header in [package.metadata.esp-idf-sys] did not take
-# effect — the metadata parsed but the key was absent at build time") was a
-# MISPLACED KEY, not a missing capability: `bindings_header` is a field on
-# each `[[…extra_components]]` ENTRY and does not exist on the table itself,
-# so setting it there parses and is never read.
-#
-# `bindings_module` puts them in their own module (`esp_idf_sys::littlefs`)
-# rather than merging them into the crate root. That costs duplicate esp-idf
-# types inside that module — we only cross the boundary with a nul-terminated
-# path, a null partition pointer and an esp_err_t, so nothing is affected —
-# and buys a blast radius: a bindgen change here cannot perturb the root
-# bindings every other module in this firmware compiles against.
-[[package.metadata.esp-idf-sys.extra_components]]
-remote_component = { name = "joltwallet/littlefs", version = "^1.14" }
-bindings_header = "bindings/littlefs.h"
-bindings_module = "littlefs"
-
 # --- Flash-erase pacer: a LOCAL component, linked by --wrap ---------------
 #
 # Every flash erase freezes the RELAY_PULSE toggler (hal/pulse.rs) for
 # 20-26 ms, and a burst of them drops the relay (bd precor-9_3x-dh2, measured
 # on Rev E board 1). components/flash_pace/flash_pace.c erases one sector at a
 # time and pauses after each. Its CMakeLists adds
-# -Wl,--wrap=esp_partition_erase_range, so LittleFS, NVS and OTA are paced
+# -Wl,--wrap=esp_partition_erase_range, so NVS and OTA are paced
 # without a line of Rust; no bindings are needed. tools/check_flash_pace.py
 # fails the build if the wrap did not reach the final link.
 [[package.metadata.esp-idf-sys.extra_components]]

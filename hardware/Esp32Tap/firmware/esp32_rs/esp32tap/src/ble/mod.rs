@@ -20,7 +20,7 @@
  *    [`crate::hr`], which the Treddy service (`ble/treddy.rs`) reports to the app.
  *
  * The wire bytes are NOT here. They are in `ble_core` — pure, host-tested,
- * `forbid(unsafe_code)`, and a byte-for-byte port of the working Pi daemons.
+ * `forbid(unsafe_code)`.
  * This module is transport and nothing else: it moves those bytes across a
  * radio and hands a Control Point write to `control.rs`.
  *
@@ -99,14 +99,6 @@ const NOT_STARTED: i32 = i32::MIN;
 /// other value is the `esp_err_t` that stopped it.
 static STATUS: AtomicI32 = AtomicI32::new(NOT_STARTED);
 
-/// Heap consumed by the NimBLE stack at init, in bytes. 0 until measured.
-static HEAP_COST: AtomicI32 = AtomicI32::new(0);
-
-/// Bytes of heap the BLE stack cost at init, as measured on this boot.
-pub fn heap_cost_bytes() -> i32 {
-    HEAP_COST.load(Ordering::Relaxed)
-}
-
 /// Free internal heap, right now.
 fn free_heap() -> u32 {
     // SAFETY: an argument-free IDF accessor that returns an integer by value
@@ -116,11 +108,8 @@ fn free_heap() -> u32 {
 
 /// Internal heap that must still be FREE once the radio is advertising.
 ///
-/// The figure was sized for the retired network tier: the app's two TLS
-/// sessions (REST and `/ws`) and one more handshake on top, plus the radio's own
-/// re-advertise and GATT traffic (2 x 3 + 12 + 6 of slack for fragmentation =
-/// 24 KB). TLS has been removed from the firmware, so this is now a
-/// conservative floor for the radio alone.
+/// The figure (24 KB) is a conservative floor for the radio alone: it was
+/// sized when TLS sessions, since removed, also had to fit.
 ///
 /// ESTIMATED from that configuration, NOT MEASURED: the lowest figure
 /// [`report_heap`] logs on board 1 under the app is
@@ -270,7 +259,6 @@ fn bring_up() -> Result<(), sys::esp_err_t> {
 
     let after = free_heap();
     let cost = before.saturating_sub(after);
-    HEAP_COST.store(cost as i32, Ordering::Relaxed);
     // THE INSTRUMENT FOR THE ONE NUMBER NOBODY HAS. NimBLE's runtime heap cost
     // is UNMEASURED and no figure is quoted for
     // it anywhere in this tree — the controller aborts before this call returns
@@ -443,7 +431,7 @@ pub const STACK_BYTES: usize = 4096;
 pub const PRIORITY: u8 = 3;
 
 /// Housekeeping cadence. The FTMS Treadmill Data characteristic notifies at
-/// 1 Hz — the rate the Pi daemon uses and the rate every client expects.
+/// 1 Hz — the rate every client expects.
 const TICK_MS: u32 = 1000;
 
 /// Bring the radio up, then keep it fed. Never returns.

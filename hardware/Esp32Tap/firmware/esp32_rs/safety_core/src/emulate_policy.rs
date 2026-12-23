@@ -2,37 +2,29 @@
 //! task, extracted so the host suite can test it and the FreeRTOS task can
 //! execute it unchanged.
 //!
-//! Port of `components/portable_core/engine/emulate_task_policy.h`.
-//!
 //! PLAN entry step 6 (NORMATIVE): after gap-safe emulate entry, "only then
 //! transmit the first complete zero frame". The `SafetyController` accepts
-//! owner `command_motion` during `ENTRY_WAIT_*` (faithful to
-//! `safety_model.py`), so by the time it reports EMULATING it may already hold
-//! NONZERO owner motion. If the task mirrored that into the cycle engine in
-//! the same iteration that arms the cycle, the FIRST transmitted burst
-//! (burst 0 = inc,hmph) would carry nonzero motion — violating step 6.
+//! owner `command_motion` during `ENTRY_WAIT_*`, so by the time it reports
+//! EMULATING it may already hold nonzero owner motion. If the task mirrored
+//! that into the cycle engine in the same iteration that arms the cycle, the
+//! first transmitted burst (burst 0 = inc,hmph) would carry nonzero motion,
+//! violating step 6.
 //!
 //! This policy defers the controller -> mode motion mirror until after the
-//! first post-entry burst has ACTUALLY been transmitted; `enter_emulate`
+//! first post-entry burst has actually been transmitted; `enter_emulate`
 //! zeroes the cycle engine, so that first burst encodes hmph=0/inc=0 by
-//! construction. The model itself is not weakened.
+//! construction.
 //!
-//! HONEST LIMIT: this is one of the three C++ defects Rust does NOT catch.
-//! The first-frame-nonzero ordering bug is narrowed by the `&SafetyController`
-//! mirror signature, the `SafetyTimeoutFired` token and (since the re-entry
-//! fix below) the `EmulateSessionId` argument, but the actual property lives
-//! here plus boot-envelope case 8 plus S3's `first14[0] == b"[inc:0]"`.
+//! The type system does not catch a violation of this ordering. It is narrowed
+//! by the `&SafetyController` mirror signature, the `SafetyTimeoutFired` token
+//! and the `EmulateSessionId` argument, but the property itself lives here plus
+//! boot-envelope case 8 plus S3's `first14[0] == b"[inc:0]"`.
 //!
-//! DIVERGENCE FROM THE C++ FORK (deliberate, reported): the C++
-//! `EmulateTaskPolicy` edge-detects on a bare `controller_emulating` BOOL.
-//! That bool aliases two different emulate sessions, and a gap-safe normal
-//! exit + re-acquire + second entry fits inside one 100 ms sample period, so
-//! the arm edge is missed and the SECOND session's first transmitted burst
-//! carries the owner's motion. Reproduced against the unmodified core; see
-//! `EmulateSessionId`. This port takes an `Option<EmulateSessionId>` instead,
-//! which cannot alias. The C++ core has the same hole and it is NOT fixed
-//! there (that tree is reference/fallback and is not modified by this port) —
-//! it is filed as a defect against the C++ firmware.
+//! The arm edge is detected on `Option<EmulateSessionId>`, not on a bare
+//! "emulating" bool. A bool aliases two different emulate sessions, and a
+//! gap-safe normal exit + re-acquire + second entry fits inside one 100 ms
+//! sample period, so the edge is missed and the second session's first
+//! transmitted burst carries the owner's motion.
 
 use crate::units::EmulateSessionId;
 

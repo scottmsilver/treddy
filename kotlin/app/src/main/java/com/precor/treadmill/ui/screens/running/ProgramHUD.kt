@@ -10,7 +10,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,7 +29,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.TextStyle
@@ -38,7 +36,6 @@ import androidx.compose.ui.unit.sp
 import com.precor.treadmill.ui.theme.LegibleGlassPanel
 import com.precor.treadmill.ui.theme.LegibleText
 import com.precor.treadmill.ui.theme.LocalGlassParams
-import com.precor.treadmill.ui.theme.glassPanel
 import com.precor.treadmill.ui.util.fmtDur
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import kotlinx.coroutines.Job
@@ -115,10 +112,8 @@ fun ProgramHUD(
     val cardHDp = with(density) { cardSize.height.toDp() }
     val cardWDp = with(density) { cardSize.width.toDp() }
     val skipSize = (cardHDp.value * 0.16f).coerceIn(48f, 72f).dp
-    val skipFontSize = (cardHDp.value * 0.07f).coerceIn(18f, 30f).sp
     val btnGap = (cardWDp.value * 0.06f).coerceIn(16f, 36f).dp
     val pauseSize = (cardHDp.value * 0.25f).coerceIn(64f, 100f).dp
-    val pauseFontSize = (cardHDp.value * 0.10f).coerceIn(24f, 42f).sp
     val playIconSize = pauseSize * 0.5f
     val skipIconSize = skipSize * 0.45f
 

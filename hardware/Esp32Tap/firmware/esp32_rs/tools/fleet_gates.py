@@ -62,7 +62,7 @@ BASE_TAG = "espressif/idf:release-v5.5"
 # deliberately, together with a local rebuild.
 BASE_IMAGE = "espressif/idf@sha256:6b04d3fcc57c342f485bb07286f78d23ec5f2373993b135ca719af8b39296d6b"
 ATTEST = ESP / "tools" / "build_image.sh"  # present on refs with toolchain provenance
-# jsonschema: firmware/build_safety_manifest.py, imported by the boardtests safety-model tests.
+# jsonschema: the "boardall" evidence tests.
 PYTEST_PINS = ["pytest==8.4.2", "pytest-xdist==3.8.0", "jsonschema==4.26.0"]
 LABEL_DOCKERFILE = "org.precor.esp32tap.dockerfile-sha256"
 LABEL_BASE = "org.precor.esp32tap.base-image"
@@ -82,7 +82,7 @@ class Gate:
     needs: tuple[str, ...] = ()  # firmware images (keys of BUILD_DIRS)
     weight: int = 60  # rough seconds on an 8-core worker, for shard balancing
     env: dict[str, str] = field(default_factory=dict)
-    # Docker gate that runs the BASE image's own QEMU (the read-only C++ smoke
+    # Docker gate that runs the BASE image's own QEMU (the boot smoke
     # gate). Every other docker gate runs the Rust toolchain image, whose QEMU
     # is pinned: the base image's floating QEMU crashes the host (l012).
     base_qemu: bool = False
@@ -104,17 +104,14 @@ def _scenario(name: str, file: str, n: int = 1, k: str | None = None, weight: in
 
 # Same commands, -n and -k as tools/sweep.sh (keep the two in step).
 GATES: dict[str, Gate] = {g.name: g for g in [
-    Gate("harnesslock", "host", ESP, [sys.executable, "tools/verify_harness_copy.py"], weight=2),
     _cargo("safety", "safety_core", 40),
     _cargo("progcore", "program_core", 30),
     _cargo("blecore", "ble_core", 30),
     Gate("logring", "host", ESP, ["bash", "tools/logring_host_test.sh"], weight=5),
-    _cargo("difftest", "difftest", 60),
-    Gate("cpphost", "host", ESP.parent / "esp32" / "host", ["make", "test"], weight=40),
     # The firmware-facing part of hardware/Esp32Tap/tests. The rest of that
     # directory is the PCB/enclosure suite (KiCad pcbnew, trimesh): "boardall".
     Gate("boardtests", "host", BOARD, ["{py}", "-m", "pytest", "-q", "tests/test_firmware_pins.py",
-         "tests/test_firmware_safety_model.py", "tests/test_flash_pace.py", "tests/test_ble_beacon_contract.py",
+         "tests/test_flash_pace.py",
          "tests/test_bringup.py", "tests/test_ota_tools.py"], pytest=True,
          weight=15, env={"PYTHONPATH": str(REPO)}),
     Gate("boardall", "host", BOARD, ["{py}", "-m", "pytest", "-q", "tests"], pytest=True, weight=120,
@@ -143,7 +140,7 @@ GATES: dict[str, Gate] = {g.name: g for g in [
     _scenario("bleota", "test_ble_ota.py", 4, weight=300),
 ]}
 
-HOST = ["harnesslock", "safety", "progcore", "blecore", "logring", "difftest", "cpphost", "boardtests"]
+HOST = ["safety", "progcore", "blecore", "logring", "boardtests"]
 QEMU = ["logcontr", "normalexit", "teardown", "bleprogram", "blemotion", "bledeadman", "bleattacks", "blestop",
         "blehandbk", "blesession", "blebus", "bleident", "blesuper", "bleadvers", "blehrm", "bletreddy", "blebeacon",
         "bledegrade", "blecp", "bleota", "smoke", "harness"]
@@ -153,7 +150,7 @@ GROUPS = {
     "host": HOST,
     "qemu": QEMU,
     # Exactly tools/sweep.sh's per-commit set (it has no cpphost/boardtests).
-    "sweep": ["harnesslock", "safety", "progcore", "blecore", "logring", "difftest"] + QEMU,
+    "sweep": ["safety", "progcore", "blecore", "logring"] + QEMU,
     "deep": DEEP,
     "all": HOST + QEMU + DEEP,
     "none": [],  # build only (with --images)

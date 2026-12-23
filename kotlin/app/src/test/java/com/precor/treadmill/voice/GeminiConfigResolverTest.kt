@@ -6,8 +6,6 @@ import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.preferences.isValidApiKeyFormat
 import com.precor.treadmill.data.preferences.maskApiKey
 import com.precor.treadmill.data.remote.TreadmillApi
-import com.precor.treadmill.data.remote.models.AppConfig
-import com.precor.treadmill.di.AppJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,98 +71,23 @@ class GeminiConfigResolverTest {
     }
 
     @Test
-    fun `esp32 offboarded config with empty key falls back to local android api key`() {
-        val espConfig = AppJson.decodeFromString(
-            AppConfig.serializer(),
-            """{"gemini_api_key":"","has_token":false,"token_pending":false,"coach_offboarded":true}""",
+    fun `key and model overrides from settings resolve, and blank ones fall back to defaults`() {
+        val defaults = resolveGeminiVoiceConfig(localApiKey = "  AIzaSyLocalAndroidKey ")!!
+        assertEquals("AIzaSyLocalAndroidKey", defaults.credential)
+        assertEquals(GeminiLiveAuthMode.DIRECT_API_KEY, defaults.authMode)
+        assertEquals(GeminiDefaults.LIVE_MODEL, defaults.liveModel)
+        assertEquals(GeminiDefaults.CHAT_MODEL, defaults.chatModel)
+        assertEquals(GeminiDefaults.VOICE, defaults.voice)
+
+        val overridden = resolveGeminiVoiceConfig("AIzaSyKey", "override-live", "override-chat")!!
+        assertEquals("override-live", overridden.liveModel)
+        assertEquals("override-chat", overridden.chatModel)
+
+        assertEquals(
+            GeminiLiveAuthMode.EPHEMERAL_TOKEN,
+            resolveGeminiVoiceConfig(localApiKey = "auth_tokens/abc")!!.authMode,
         )
-        assertTrue(espConfig.coachOffboarded)
-        assertEquals("", espConfig.geminiApiKey)
-
-        val resolved = resolveGeminiVoiceConfig(
-            serverConfig = espConfig,
-            localApiKey = "AIzaSyLocalAndroidKey",
-        )
-
-        assertNotNull(resolved)
-        resolved!!
-        assertEquals("AIzaSyLocalAndroidKey", resolved.credential)
-        assertEquals(GeminiLiveAuthMode.DIRECT_API_KEY, resolved.authMode)
-        assertTrue("esp32 fallback must run in offboarded mode", resolved.offboarded)
-        assertEquals(GeminiDefaults.LIVE_MODEL, resolved.liveModel)
-        assertEquals(GeminiDefaults.CHAT_MODEL, resolved.chatModel)
-        assertEquals(GeminiDefaults.VOICE, resolved.voice)
-    }
-
-    @Test
-    fun `null server config when api config fails or 501s still falls back to local android key`() {
-        val resolved = resolveGeminiVoiceConfig(
-            serverConfig = null,
-            localApiKey = "AIzaSyLocalAndroidKey",
-            localLiveModel = "override-live",
-            localChatModel = "override-chat",
-        )
-
-        assertNotNull(resolved)
-        resolved!!
-        assertEquals("AIzaSyLocalAndroidKey", resolved.credential)
-        assertEquals(GeminiLiveAuthMode.DIRECT_API_KEY, resolved.authMode)
-        assertTrue(resolved.offboarded)
-        assertEquals("override-live", resolved.liveModel)
-        assertEquals("override-chat", resolved.chatModel)
-    }
-
-    @Test
-    fun `pi server ephemeral token takes precedence over local android key`() {
-        val piConfig = AppJson.decodeFromString(
-            AppConfig.serializer(),
-            """{
-                "gemini_api_key":"auth_tokens/pi-ephemeral-123",
-                "gemini_model":"gemini-3.5-flash-lite",
-                "gemini_live_model":"gemini-3.1-flash-live-preview",
-                "gemini_voice":"Kore"
-            }""",
-        )
-
-        val resolved = resolveGeminiVoiceConfig(
-            serverConfig = piConfig,
-            localApiKey = "AIzaSyLocalAndroidKey",
-        )
-
-        assertNotNull(resolved)
-        resolved!!
-        assertEquals("auth_tokens/pi-ephemeral-123", resolved.credential)
-        assertEquals(GeminiLiveAuthMode.EPHEMERAL_TOKEN, resolved.authMode)
-        assertFalse("Pi mode must not be marked offboarded", resolved.offboarded)
-        assertEquals("gemini-3.1-flash-live-preview", resolved.liveModel)
-        assertEquals("gemini-3.5-flash-lite", resolved.chatModel)
-    }
-
-    @Test
-    fun `server config ephemeral_token and live_model aliases are accepted leniently`() {
-        val config = AppJson.decodeFromString(
-            AppConfig.serializer(),
-            """{"ephemeral_token":"auth_tokens/alt-token","live_model":"alt-live-model"}""",
-        )
-
-        val resolved = resolveGeminiVoiceConfig(
-            serverConfig = config,
-            localApiKey = "AIzaSyUnused",
-        )
-
-        assertNotNull(resolved)
-        resolved!!
-        assertEquals("auth_tokens/alt-token", resolved.credential)
-        assertEquals(GeminiLiveAuthMode.EPHEMERAL_TOKEN, resolved.authMode)
-        assertEquals("alt-live-model", resolved.liveModel)
-        assertFalse(resolved.offboarded)
-    }
-
-    @Test
-    fun `returns null when neither server nor local key is present`() {
-        val espConfig = AppConfig(geminiApiKey = "", coachOffboarded = true)
-        assertNull(resolveGeminiVoiceConfig(espConfig, localApiKey = ""))
-        assertNull(resolveGeminiVoiceConfig(null, localApiKey = "   "))
+        assertNull(resolveGeminiVoiceConfig(localApiKey = "   "))
     }
 
     @Test
@@ -244,13 +167,7 @@ class GeminiConfigResolverTest {
         assertTrue("Debug provisioning must check FLAG_DEBUGGABLE", activitySource.contains("FLAG_DEBUGGABLE"))
         assertTrue("AppModule must provide dedicated standard-TLS Gemini OkHttpClient", moduleSource.contains("single(named(\"gemini\"))"))
         assertFalse("Gemini HTTP client must not use trustAllTls", moduleSource.substringAfter("single(named(\"gemini\"))").substringBefore("single { GeminiDirectClient").contains("trustAllTls"))
-        // Finding #7: skip 20-min token refresh timer for direct API keys
-        assertTrue(
-            "VoiceViewModel must only start token refresh for ephemeral tokens",
-            voiceVmSource.contains("if (resolved.authMode == GeminiLiveAuthMode.EPHEMERAL_TOKEN)"),
-        )
         // Finding #6: clear direct coach history across profile switches & guest flows
-        assertTrue("handleProfileChanged must clear direct coach history", treadmillVmSource.substringAfter("private fun handleProfileChanged").substringBefore("private fun ").contains("directGeminiCoach?.clearHistory()"))
         assertTrue("selectProfile must clear direct coach history", treadmillVmSource.substringAfter("fun selectProfile(").substringBefore("fun startGuest(").contains("directGeminiCoach?.clearHistory()"))
         assertTrue("startGuest must clear direct coach history", treadmillVmSource.substringAfter("fun startGuest(").substringBefore("fun createProfile(").contains("directGeminiCoach?.clearHistory()"))
         assertTrue("convertGuest must clear direct coach history", treadmillVmSource.substringAfter("fun convertGuest(").substringBefore("override fun onCleared()").contains("directGeminiCoach?.clearHistory()"))
@@ -258,18 +175,8 @@ class GeminiConfigResolverTest {
 
     @Test
     fun `AQ and non-auth_tokens keys classify as DIRECT_API_KEY and malformed keys are rejected`() = runBlocking {
-        // Finding #7: Google AQ.* keys from server or local prefs must be DIRECT_API_KEY
-        val serverAq = resolveGeminiVoiceConfig(
-            serverConfig = AppConfig(geminiApiKey = "AQ.Ab8RN6DummyKey99"),
-            localApiKey = "",
-        )
-        assertNotNull(serverAq)
-        assertEquals(GeminiLiveAuthMode.DIRECT_API_KEY, serverAq!!.authMode)
-
-        val localAq = resolveGeminiVoiceConfig(
-            serverConfig = AppConfig(coachOffboarded = true),
-            localApiKey = "AQ.Ab8RN6LocalKey99",
-        )
+        // Finding #7: Google AQ.* keys must be DIRECT_API_KEY
+        val localAq = resolveGeminiVoiceConfig(localApiKey = "AQ.Ab8RN6LocalKey99")
         assertNotNull(localAq)
         assertEquals(GeminiLiveAuthMode.DIRECT_API_KEY, localAq!!.authMode)
 
@@ -297,69 +204,5 @@ class GeminiConfigResolverTest {
         } finally {
             scope.cancel()
         }
-    }
-
-    @Test
-    fun `isReusableVoiceConfig caches static Esp32Tap config and rejects single-use ephemeral tokens`() {
-        assertFalse("null config is not reusable", isReusableVoiceConfig(null))
-        assertFalse(
-            "Transient empty Pi response (coachOffboarded=false, empty key) must never be cached",
-            isReusableVoiceConfig(AppConfig(coachOffboarded = false, geminiApiKey = "", ephemeralToken = "")),
-        )
-        assertFalse(
-            "Pi tokenPending response must never be cached",
-            isReusableVoiceConfig(AppConfig(coachOffboarded = true, tokenPending = true)),
-        )
-        assertFalse(
-            "Pi ephemeralToken must never be cached",
-            isReusableVoiceConfig(AppConfig(ephemeralToken = "auth_tokens/single-use-1")),
-        )
-        assertFalse(
-            "Pi authToken must never be cached",
-            isReusableVoiceConfig(AppConfig(authToken = "auth_tokens/single-use-auth")),
-        )
-        assertFalse(
-            "Pi auth_tokens/ geminiApiKey must never be cached",
-            isReusableVoiceConfig(AppConfig(geminiApiKey = "auth_tokens/single-use-2")),
-        )
-        assertTrue(
-            "Esp32Tap offboarded static prompt/tools config is reusable",
-            isReusableVoiceConfig(AppConfig(coachOffboarded = true, systemPrompt = "Treddy coach")),
-        )
-        assertTrue(
-            "Direct API key config without ephemeral token is reusable",
-            isReusableVoiceConfig(AppConfig(geminiApiKey = "AIzaSyDirectKey123")),
-        )
-    }
-
-    @Test
-    fun `offboarded Board 1 config uses Android Arch C chat model, prompt, and tools instead of stale firmware strings`() {
-        val board1Config = AppJson.decodeFromString(
-            AppConfig.serializer(),
-            """{
-                "gemini_api_key":"",
-                "has_token":false,
-                "token_pending":false,
-                "coach_offboarded":true,
-                "gemini_model":"gemini-2.5-flash",
-                "gemini_live_model":"gemini-3.1-flash-live-preview",
-                "gemini_voice":"Kore",
-                "system_prompt":"Stale firmware prompt without close_mic",
-                "tools":[{"functionDeclarations":[{"name":"set_speed","description":"Set speed","parameters":{"type":"OBJECT","properties":{}}}]}]
-            }""",
-        )
-
-        val resolved = resolveGeminiVoiceConfig(
-            serverConfig = board1Config,
-            localApiKey = "AIzaSyLocalAndroidKey",
-        )
-
-        assertNotNull(resolved)
-        resolved!!
-        assertTrue(resolved.offboarded)
-        assertEquals("gemini-3-flash-preview", resolved.chatModel)
-        assertNull("Offboarded mode must use Android up-to-date tools instead of stale firmware tools", resolved.tools)
-        assertNull("Offboarded mode must use Android up-to-date prompt instead of stale firmware prompt", resolved.systemPrompt)
-        assertNull("Offboarded mode must use Android smartass addendum", resolved.smartassAddendum)
     }
 }

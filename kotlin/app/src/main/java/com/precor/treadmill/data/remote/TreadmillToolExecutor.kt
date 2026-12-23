@@ -18,7 +18,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import retrofit2.HttpException
 import java.io.IOException
 import kotlin.math.roundToInt
 
@@ -170,11 +169,11 @@ class TreadmillToolExecutor(
     private val onOwnerStop: () -> Unit = {},
     private val onCloseMic: () -> Unit = {},
     private val onWorkoutGenerated: (source: String, elapsedMs: Long) -> Unit = { _, _ -> },
-    /** Live `/ws` state supplier so emergency stop never awaits REST_BASE_URL `getProgram()`. */
+    /** Live board state supplier so emergency stop never awaits `getProgram()`. */
     private val isProgramRunningUnpaused: (() -> Boolean)? = null,
-    /** Live `/ws` state supplier returning true when program is already paused at rest (`speed <= 0.05`). */
+    /** Live state supplier returning true when program is already paused at rest (`speed <= 0.05`). */
     private val isProgramPausedAtRest: (() -> Boolean)? = null,
-    /** Live `/ws` program supplier for instant read-only `get_workout` inspection (falls back to `api.getProgram()`). */
+    /** Live program supplier for instant read-only `get_workout` inspection (falls back to `api.getProgram()`). */
     private val liveProgramProvider: (() -> ProgramMessage?)? = null,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val timelineState: ActiveRunTimelineState? = null,
@@ -275,7 +274,7 @@ class TreadmillToolExecutor(
         if (raw.isNaN() || raw.isInfinite() || raw < 0.0 || raw > 15.0) {
             return ToolExecutionResult("Incline out of safe range (0.0-15.0%)", succeeded = false)
         }
-        // Safety: enforce 0..15% in 0.5% steps (mirrors server.py / TreadmillViewModel).
+        // Safety: enforce 0..15% in 0.5% steps (mirrors TreadmillViewModel).
         val snapped = (raw * 2.0).roundToInt() / 2.0
         api.setIncline(InclineRequest(snapped))
         val hint = upcomingStageOverrideHint()
@@ -402,8 +401,8 @@ class TreadmillToolExecutor(
             } catch (t: Throwable) {
                 val unwrapped = PauseResumeController.unwrapProxyThrowable(t)
                 if (unwrapped is CancellationException) throw unwrapped
-                if (unwrapped is HttpException && unwrapped.code() == 409) {
-                    val errBody = PauseResumeController.readErrorBody(unwrapped)
+                if (unwrapped is BoardRefusalException && unwrapped.code == 409) {
+                    val errBody = unwrapped.body
                     flightRecorder?.recordPauseCtrl("voice_pause_409", mapOf("body" to errBody))
                     if (errBody.contains("safety-paused", ignoreCase = true)) {
                         val freshStatus = withTimeoutOrNull(PauseResumeController.SAFETY_CHECK_TIMEOUT_MS) {
@@ -914,7 +913,7 @@ class TreadmillToolExecutor(
     } catch (t: Throwable) {
         val unwrapped = PauseResumeController.unwrapProxyThrowable(t)
         if (unwrapped is CancellationException) throw unwrapped
-        if (unwrapped is HttpException && unwrapped.code() == 404) null else throw unwrapped
+        if (unwrapped is BoardRefusalException && unwrapped.code == 404) null else throw unwrapped
     }
 
     /** `ok=false` is not-found unless the response names another reason ("Workout has no program"). */
@@ -983,9 +982,9 @@ class TreadmillToolExecutor(
             loadByIdOrName(idOrName)
         } catch (e: LoadRejected) {
             return ToolExecutionResult("Failed to load workout: ${e.reason}", succeeded = false)
-        } catch (e: HttpException) {
-            val reason = PauseResumeController.extractJsonError(PauseResumeController.readErrorBody(e))
-                .ifBlank { "HTTP ${e.code()}" }
+        } catch (e: BoardRefusalException) {
+            val reason = PauseResumeController.extractJsonError(e.body)
+                .ifBlank { "HTTP ${e.code}" }
             return ToolExecutionResult("Failed to load workout: $reason", succeeded = false)
         }
         if (loaded == null) return ToolExecutionResult("Workout '$idOrName' not found", succeeded = false)
@@ -996,8 +995,8 @@ class TreadmillToolExecutor(
             if (isStale()) return ToolExecutionResult(STALE_STOP_REFUSAL, succeeded = false)
             val state = try {
                 api.startProgram()
-            } catch (e: HttpException) {
-                val reason = PauseResumeController.extractJsonError(PauseResumeController.readErrorBody(e))
+            } catch (e: BoardRefusalException) {
+                val reason = PauseResumeController.extractJsonError(e.body)
                     .ifBlank { "treadmill refused start" }
                 return ToolExecutionResult("Loaded '$loadedName', but failed to start: $reason", succeeded = false)
             }

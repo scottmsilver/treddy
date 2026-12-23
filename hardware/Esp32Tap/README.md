@@ -78,8 +78,8 @@ a certified functional-safety controller.
 | `kicad/Esp32Tap-gerbers.zip` | Deterministic 13-member fabrication archive |
 | `kicad/models/` | Committed RJ45 jack 3D model (STEP + WRL, LCSC C585890) |
 | `sim/` | Twelve ngspice decks (one retired) and dual-engine assertion runner |
-| `firmware/PLAN.md` | Production firmware and bench contract |
-| `firmware/safety_model.py` | Host reference, not flashable firmware |
+| `firmware/esp32_rs/` | The firmware |
+| `firmware/PLAN.md` | Firmware safety rules and first-contact checklist |
 | `ORDERING.md` | How to review and order more boards |
 | `AI-HANDOFF.md` | Concise continuation brief |
 
@@ -141,8 +141,6 @@ recorded bring-up. Measured on Board 1 (bd `precor-9_3x-51t`, `-1r5`, `-dh2`,
 This is one board, not proof of the design. Still open: a console takeover
 during a program, a real power-rail dropout, the watchdog-to-relay time
 (`-8bw`), the Q1 scope check (`-4uv`) and a live heart-rate strap (`-l0h`).
-The dated gate-by-gate record is
-[`docs/ACCEPTANCE_CLOSEOUT.md`](docs/ACCEPTANCE_CLOSEOUT.md).
 
 ## Bring-up sequence for a new board
 
@@ -153,7 +151,7 @@ The dated gate-by-gate record is
    VBUS presence, ROM/reset attach, enumeration, and unplug.
 4. Use isolated serial fixtures for line loading, inverted idle, gap capture,
    relay transfer, feedback, and zero-frame ordering.
-5. Complete the production firmware manifest and all `firmware/PLAN.md` gates.
+5. Complete all `firmware/PLAN.md` gates.
 6. Make first treadmill contact Proxy-only with relay energization compiled
    out. Emulate is a later, separately authorized test.
 
@@ -191,7 +189,7 @@ The exact unsupported harness claims are `RJ45_SINGLE_OPEN_2A`,
 - The buck input capacitor C3 was not moved closer to U2 (low-severity review
   note).
 - `firmware/esp32_rs/partitions_esp32tap.csv` (nvs 24K, phy_init 4K, factory
-  2 MB, storage LittleFS 1 MB, then otadata, otatok and the two 2 MB OTA
+  2 MB, an unused 1 MB storage area, then otadata, otatok and the two 2 MB OTA
   slots) is in use on Board 1, which has booted from `ota_0`. A board flashed
   before the OTA slots needs the one-time USB step in
   `tools/migrate_partitions.py`; there is no record here of that script being

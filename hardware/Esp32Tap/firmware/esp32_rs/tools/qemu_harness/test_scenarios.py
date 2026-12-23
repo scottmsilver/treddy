@@ -30,7 +30,7 @@ pytestmark = pytest.mark.qemu
 PACER_INTERVAL = 0.15  # wall s between console cycles: > GAP_QUALIFY 20 ms
 # guest, << CONSOLE_FRESH 1.5 s guest
 
-# Exact model event strings (safety_controller.cpp, proven by host suite),
+# Exact controller event strings,
 # in the normative gap-safe entry order. Evidentiary honesty: the first
 # five labels (command_zero .. wait_entry_gap) are batch-emitted by
 # request_emulate as INTENT markers — e.g. "configure_inverted_uart" does
@@ -281,7 +281,7 @@ def test_s3_emulate_entry_happy_path(qemu):
     first14 = frames[:14]
     keys = [synth.frame_key(f) for f in first14]
     # One full cycle covers all 14 keys exactly once, in the 5-burst
-    # order of emulation_cycle.h BURSTS (flattened == KV_CYCLE order).
+    # order of safety_core's BURSTS (flattened == KV_CYCLE order).
     expected = [synth.KEY_CYCLE[i] for burst in synth.BURSTS for i in burst]
     assert keys == expected, keys
     # First burst is the entry zero frame (PLAN entry step 6).

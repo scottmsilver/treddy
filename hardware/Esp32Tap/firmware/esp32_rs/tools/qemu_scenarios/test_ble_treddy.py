@@ -10,7 +10,7 @@ Drives the exact `ble::treddy::dispatch_write`, `dispatch_read`, and
   4. `CMD_STOP_PAUSE` fast lane: `Pause`, `Resume`, and atomic `EmergencyStop`.
   5. `QT ble_gatt_disc <conn>` immediate deadman drop & safety-pause.
   6. Concurrent FTMS read-only refusal during Treddy programs + FTMS `STOP` honored.
-  7. `BULK_STREAM` `LogJson` chunked readback matching `/api/log` JSON shape.
+  7. `BULK_STREAM` `LogJson` chunked readback.
 """
 
 from __future__ import annotations
@@ -167,7 +167,7 @@ def test_treddy_gatt_lifecycle_heartbeat_pause_resume_estop_and_bulk_log(qemu):
     assert not (st["flags"] & FLAG_RUNNING)
     assert st["flags"] & FLAG_CONSOLE_FRESH, st
 
-    # 5. BULK_STREAM LogJson chunked readback matches GET /api/log JSON shape
+    # 5. BULK_STREAM LogJson chunked readback
     doc = read_log_json(s, conn, req_id=7)
     for key in (
         "lines",
@@ -300,7 +300,7 @@ def _start_two_interval_treddy_program(s, conn: int) -> None:
 
 def test_treddy_heartbeats_keep_a_program_alive_past_an_interval_change(qemu):
     """precor-9_3x-o1u7: the interval change must not hand the program's lease
-    to the app's /ws. Before the fix the board recorded the executor's own
+    to the app's lease. Before the fix the board recorded the executor's own
     interval command as an APP command, so the Treddy peer's heartbeats stopped
     renewing it and the 4 s deadman safety-paused the belt."""
     s = boot(qemu)
@@ -342,9 +342,7 @@ def test_treddy_disconnect_after_an_interval_change_stops_the_belt_at_once(qemu)
 
 
 def test_log_json_keeps_the_console_takeover_and_filters_heartbeat_chatter(qemu):
-    """test_debug_surface.py::
-    test_log_exposes_safety_and_critical_events_and_filters_heartbeat_chatter,
-    on the BLE twin of GET /api/log (BULK_STREAM LogJson). After a console
+    """BULK_STREAM LogJson. After a console
     takeover of an app-driven belt:
       * `critical_events` still holds `emergency:console_takeover`;
       * `safety.mode` is proxy, the console has the belt;
@@ -382,14 +380,12 @@ LOG_RING_BYTES = 3584
 
 
 def test_log_json_is_seeded_with_reset_reason_and_build_id_and_bounded(qemu):
-    """test_debug_surface.py::test_log_is_the_pi_shape_and_seeded_with_reset_reason_and_build_id
-    and the BLE-observable half of ::test_log_is_bounded_and_keeps_the_newest_lines.
+    """The log is bounded and keeps the newest lines.
     LogJson's `lines` are strings, seeded at boot with the reset reason and
     the build id, fed by the device's own log, and never more than the ring
     holds however many lines are asked for. Eviction of the oldest whole
     lines is logring.rs's own host test
-    (`the_ring_is_bounded_and_evicts_the_oldest_whole_lines`); BLE has no
-    path that injects a flood, which is what the HTTP test used."""
+    (`the_ring_is_bounded_and_evicts_the_oldest_whole_lines`)."""
     s = boot(qemu, armed=False)
     doc = read_log_json(s, CONN, req_id=11, max_lines=200)
     lines = doc["lines"]
@@ -406,13 +402,10 @@ def test_log_json_is_seeded_with_reset_reason_and_build_id_and_bounded(qemu):
 
 
 def test_log_json_lines_parameter_returns_only_the_tail(qemu):
-    """test_debug_surface.py::test_log_lines_parameter_returns_only_the_tail,
-    on LogJson's own line limit (`max_lines`, the BLE twin of `?lines=`):
-    six markers are logged (`QT log_mark`, the stand-in for the
-    /api/device-log POSTs), and asking for 3 lines returns exactly the newest
-    three, in order, the last being the newest marker. (LogJson maps 0 to its
-    50-line default, where /api/log returned none; that difference is the
-    protocol's, not this test's.)"""
+    """LogJson's own line limit (`max_lines`):
+    six markers are logged (`QT log_mark`), and asking for 3 lines returns
+    exactly the newest three, in order, the last being the newest marker.
+    (LogJson maps 0 to its 50-line default.)"""
     s = boot(qemu, armed=False)
     for i in range(6):
         assert f"n={i}" in s.cmd_ok(f"QT log_mark {i}")
@@ -425,8 +418,7 @@ def test_log_json_lines_parameter_returns_only_the_tail(qemu):
 
 
 def test_an_accepted_motion_command_requests_an_immediate_state_push(qemu):
-    """test_debug_surface.py::test_speed_and_incline_posts_push_status_without_waiting_for_the_tick,
-    the half QEMU can reach: every accepted Treddy command, a speed or an
+    """Every accepted Treddy command, a speed or an
     incline among them, raises the "push the state now" request that the BLE
     task takes on its next 50 ms slice instead of waiting for the 1 s tick.
     A refused (malformed, exactly ATT 0x80) command raises none, and an
@@ -459,12 +451,10 @@ _HEARTBEAT = re.compile(r"^heartbeat uptime=(\d+)s$")
 
 
 def test_shim_lines_and_log_lines_never_land_inside_each_other(qemu):
-    """test_socket_budget.py::test_shim_lines_and_log_lines_never_land_inside_each_other
-    (bd dwbn). The console carries the shim's lines and the firmware's log
+    """(bd dwbn). The console carries the shim's lines and the firmware's log
     lines; a line must never land inside another. The second writer here is
     the interval executor's `heartbeat uptime=` line, logged every 5 s
-    through the firmware logger by its own task (the retired test used the
-    httpd's refusal line). The shim prints `QTSPAM` lines without pause for
+    through the firmware logger by its own task. The shim prints `QTSPAM` lines without pause for
     6 s of guest time (`QT spam 6000`), so at least one heartbeat must land
     between two shim lines, and every line of both writers must arrive
     whole."""

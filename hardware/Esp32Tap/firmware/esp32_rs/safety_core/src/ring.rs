@@ -1,20 +1,15 @@
 //! `RingBuffer<SIZE, MSG>` — fixed-capacity circular message log.
 //!
-//! Port of `components/portable_core/util/ring_buffer.h`.
-//!
-//! DIVERGENCE (deliberate, reported): the C++ class owns a `std::mutex`; this
-//! one does not. Interior locking in a `no_std` core would mean pulling a
-//! `critical-section` implementation into the safety core, and Rust does not
-//! need it: `push` takes `&mut self`, `snapshot`/`at` take `&self`, so the
-//! borrow checker already forbids a concurrent read during a write. Callers
-//! that genuinely share a ring across threads wrap it in a `Mutex` — which is
-//! exactly what the ported threaded case (`concurrent_push_and_snapshot`)
-//! does, so the case still proves the same property.
+//! It has no internal lock: that would mean pulling a `critical-section`
+//! implementation into the safety core. `push` takes `&mut self` and
+//! `snapshot`/`at` take `&self`, so the borrow checker already forbids a
+//! concurrent read during a write. Callers that share a ring across threads
+//! wrap it in a `Mutex`, which the `concurrent_push_and_snapshot` test does.
 //!
 //! LOAD-BEARING QUIRK: `count` is a MONOTONIC TOTAL, not a fill level. Case
 //! 1.3/4 pushes 5 messages into a 4-slot ring and expects `count == 5`. The
 //! field is named `total_pushed` here so the trap is self-documenting; the
-//! `count()` accessor keeps the vector 1:1.
+//! `count()` accessor returns it.
 
 use crate::fixed_str::FixedStr;
 
@@ -43,8 +38,8 @@ impl<const SIZE: usize, const MSG: usize> RingBuffer<SIZE, MSG> {
         }
     }
 
-    /// Push a message, truncated to `MSG - 1` bytes (the C++ reserves the last
-    /// byte for the NUL terminator; case 1.3/5 asserts the resulting length).
+    /// Push a message, truncated to `MSG - 1` bytes (the last byte is reserved
+    /// for a NUL terminator; case 1.3/5 asserts the resulting length).
     pub fn push(&mut self, msg: &str) {
         let bytes = msg.as_bytes();
         let copy_len = core::cmp::min(bytes.len(), MSG - 1);
@@ -61,8 +56,7 @@ impl<const SIZE: usize, const MSG: usize> RingBuffer<SIZE, MSG> {
         }
     }
 
-    /// Message at a ring index. Negative indices wrap, matching the C++
-    /// `idx % Size; if (mod < 0) mod += Size`.
+    /// Message at a ring index. Negative indices wrap.
     pub fn at(&self, idx: i32) -> FixedStr<MSG> {
         let size = SIZE as i32;
         let mut m = idx % size;

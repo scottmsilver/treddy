@@ -16,7 +16,7 @@ order or payment.
 | Exact deterministic fabrication package | PASS | 13-member export and reproduction gate |
 | Dual-engine behavioral simulations | PASS within declared models | twelve decks, three repeats, two ngspice majors; one deck (`harness_supply_drop`) is a retired historical model |
 | Enclosure source/mesh/fit checks | PASS geometrically | pinned render and functional probes |
-| Host firmware safety contract | PASS as reference only | safety model and manifest-builder tests; does not implement `RELAY_PULSE` |
+| Firmware safety contract | PASS on the host | `safety_core` host tests and the build gates; not bench evidence |
 | Recent exact-page part identity/stock | PASS at snapshot time | BOM-bound sanitized snapshot, refreshed 2026-11-12: all 46 distinct parts listed in stock; C585890 (the RJ45 jack, 2 per board) is the thinnest at 64 units |
 
 These rows mean the repository artifacts are mutually consistent. They do not
@@ -47,7 +47,6 @@ further order.
 
 ## Open firmware gates
 
-- Production ESP-IDF application implementing `firmware/PLAN.md`.
 - `RELAY_PULSE` (IO8) liveness toggle, bd issue `precor-9_3x-4uv`: implemented
   in `firmware/esp32_rs` and working on Board 1 (500 us `esp_timer` toggle, permission renewed by the
   WDT-supervised serial engine, expiry 20 ms, not LEDC/RMT/PWM). The
@@ -56,13 +55,11 @@ further order.
   dependency outside the supervised-task matrix.
 - Active-low VBUS attach strategy reviewed against ROM/reset behavior.
 - Exact sdkconfig, application, bootloader, partition table
-  (`firmware/esp32_rs/partitions_esp32tap.csv`, in use on Board 1), and `bundle_sha256`.
+  (`firmware/esp32_rs/partitions_esp32tap.csv`, in use on Board 1), and `manifest_sha256`.
 - 2 s task watchdog with immediate silent reset and no debug/halt path.
 - Brownout threshold selected below the measured production minimum +3V3.
 - BLE/executor ownership, deadlines, and security
   implemented on the target.
-
-The host model is a contract, not a firmware deliverable.
 
 ## Open physical gates
 

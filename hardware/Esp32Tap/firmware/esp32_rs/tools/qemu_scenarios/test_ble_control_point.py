@@ -25,16 +25,15 @@ Two REAL defects in this tier were, until this file, establishable only by
 READING the source — which is the weakest form of knowing anything:
 
   1. FTMS Stop was DENIED by the lease exactly when it mattered most. Every
-     effect, Stop included, went to `control::command(Surface::Http, ..)`.
+     effect, Stop included, went to `control::command(Surface::Manual, ..)`.
      While the interval executor owned the belt that returns
      `Reject::NotOwner`, so a user running a 30-minute program at 6 mph who
      pressed stop in Zwift was answered `80 08 04` (FAILED) and the belt kept
-     running. On the Pi, `treadmill::send_stop` wrote straight to
-     `treadmill_io` and the zero always landed.
+     running.
 
   2. A SetTargetSpeed carried a STALE incline. The surface read the belt under
      one lock hold and commanded under a second, and `motion_for` carries the
-     other axis through unchanged — so an incline committed by the httpd task
+     other axis through unchanged — so an incline committed by another task
      in between was silently reverted.
 
 HOW MUCH OF THAT THIS FILE ACTUALLY PROVES, stated precisely because the whole
@@ -56,25 +55,15 @@ asserted against the real safety controller and the real relay.
 """
 
 
-# BLE-only since the Wi-Fi removal: no NIC, no HTTP, `blec.boot(qemu)`.
-#
 # The app is a Treddy GATT peer on CONN; the Control Point peer (Zwift, a
-# watch) is a different device on its own connection, FTMS.
-#
-# Mapping: POST /api/speed and /api/incline are Treddy SetSpeed / SetIncline,
-# /api/program/start is a staged program committed with Start,
-# /api/program/stop is the Treddy Stop op. GET /api/status is STATE_NOTIFY
-# (the commanded `emu_*`, the mode, FLAG_RELAY) plus QTSTATE (the
-# controller's own mode, speed, incline, relay); GET /api/program is the
-# ProgJson bulk read. The original's `armed` kept the app's /ws open for the
-# whole test (`app_present` too): here that is the Treddy HEARTBEAT, about
-# once a guest second, in every wait (`wire_wait`, `heartbeat_until`).
+# watch) is a different device on its own connection, FTMS. The app's presence
+# is the Treddy HEARTBEAT, about once a guest second, in every wait
+# (`wire_wait`, `heartbeat_until`).
 #
 # FTMS override (owner decision #3): an FTMS motion write during a
 # Treddy-owned run is refused RESULT_FAILED unless the app turned its FTMS
-# override on (OP_SET_USER_METRICS). Where the original's FTMS write goes
-# THROUGH the app's run, the port turns the override on first: that is the
-# original's precondition (Task 4 ruling), not a corrective step.
+# override on (OP_SET_USER_METRICS), so tests that write through the app's run
+# turn it on first.
 # test_an_ftms_speed_write_during_a_treddy_program_is_routed_into_it pins
 # both settings.
 
@@ -137,9 +126,8 @@ FTMS = 2
 
 # Set-Target-Speed parameters (km/h x 100, LE) that decode to an exact mph.
 #
-# THE ROUND TRIP IS LOSSY AND THE LOSS IS THE DAEMON'S, pinned deliberately in
-# `ble_core` so a phone paired with the Pi sees the same numbers. Encoding is
-# `mph_tenths * 1609 / 100` and decoding is `kmh_hundredths * 100 / 1609`, BOTH
+# THE ROUND TRIP IS LOSSY AND THE LOSS IS PINNED deliberately in `ble_core` so
+# already-paired phones see the same numbers. Encoding is
 # truncating, so encoding 4.0 mph gives 643 and decoding 643 gives 3.9 — a
 # round trip loses a tenth. These are the SMALLEST parameters that decode to
 # each target, which is what a real client sending "4.0 mph" as its own rounded
@@ -162,7 +150,7 @@ _req = [0]
 
 
 def prog(s) -> dict:
-    """GET /api/program: the ProgJson bulk read."""
+    """The ProgJson bulk read."""
     _req[0] = (_req[0] % 250) + 1
     return read_prog(s, CONN, _req[0])
 
@@ -177,7 +165,7 @@ def wait_frame(s, predicate, what: str, timeout: float = 60.0) -> dict:
 
 
 def driving(s, speed_tenths: int, what: str, incline_half: int | None = None, timeout: float = 60.0):
-    """The BLE twin of waiting on HTTP status `speed` (and `incline`): the
+    """Wait until the
     device is DRIVING the belt at that value, on STATE_NOTIFY and QTSTATE
     EMULATING alike. Heartbeats as the app does."""
     return wait_driving(s, CONN, speed_tenths, what, incline_half=incline_half, timeout=timeout)
@@ -195,7 +183,7 @@ def override_off(s) -> None:
 
 
 def start_program(s, name: bytes, intervals) -> None:
-    """POST /api/program/start: a staged program committed with Start."""
+    """A staged program committed with Start."""
     stage_and_start_program(s, CONN, name, intervals)
     assert frame(s, CONN)["flags"] & FLAG_RUNNING
 
@@ -220,8 +208,7 @@ def test_stop_zeroes_the_belt_while_a_program_owns_the_lease(qemu):
     """A BLE Stop must land even when the interval executor holds the belt.
 
     This is the one Control Point opcode whose failure mode is safety-shaped
-    and the only stop control a BLE-only peer has. `POST /api/program/stop` is
-    not something a phone on Bluetooth can call.
+    and the only stop control a BLE-only peer has.
     """
     s = armed(qemu)
     override_on(s)
@@ -234,7 +221,7 @@ def test_stop_zeroes_the_belt_while_a_program_owns_the_lease(qemu):
     assert_driving(s, 60)
 
     # An FTMS speed while the program runs is an OVERRIDE through the program
-    # (WP-A follow-up, Pi parity: the daemon's write holds until the next
+    # (it holds until the next
     # interval), answered SUCCESS, and the EXECUTOR still owns the belt. That
     # ownership is exactly what used to swallow the BLE stop.
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH[5.0])
@@ -255,7 +242,7 @@ def test_stop_zeroes_the_belt_while_a_program_owns_the_lease(qemu):
 
     # The belt is ACTUALLY stopped, not merely answered SUCCESS: the device
     # reports zero, and the MOTOR WIRE carries fresh zero frames with nothing
-    # moving after them (the deleted HTTP twin read the wire too)...
+    # moving after them...
     driving(s, 0, "the belt at zero after a BLE stop")
     assert s.state()["speed"] == 0
     assert_wire_zeroed_since(s, tx_stop, "an FTMS Stop of a Treddy program", fresh_from=tx_answered)
@@ -313,18 +300,17 @@ def test_each_axis_survives_a_write_to_the_other(qemu):
 
     It does NOT reproduce the interleaving RACE that motivated the fix. That
     defect was a window between two lock acquisitions: the surface read the
-    belt under one hold and commanded under a second, and the httpd task shares
-    `Surface::Http` by design, so only the mutex serialised them. Hitting a
+    belt under one hold and commanded under a second, and another task shares
+    `Surface::Manual` by design, so only the mutex serialised them. Hitting a
     window that narrow from the harness would need a test that is
     timing-dependent by construction, and a test that only sometimes catches a
     bug is worse than one that never does — it costs an investigation every
-    time it fires. The window was closed the way the retired HTTP motion
-    handler had it closed, by building `BeltNow` inside the same `lock()` hold
-    that commands: there is no window left to race. Verified by reading
+    time it fires. The window was closed by building `BeltNow` inside the same
+    `lock()` hold
     `ble::ftms::apply`, and stated here rather than implied by a green test
     that would pass either way.
     """
-    # BLE: the two alternating surfaces are the Treddy (CONN) and the FTMS
+    # The two alternating surfaces are the Treddy (CONN) and the FTMS
     # Control Point (FTMS). Both reach `ble::ftms::apply_for` /
     # `treddy::handle_set_motion` under one program -> guarded hold.
     s = armed(qemu)
@@ -391,8 +377,7 @@ def test_each_axis_survives_a_write_to_the_other(qemu):
 
 
 def test_an_ftms_speed_overrides_a_structured_interval_until_its_boundary(qemu):
-    """Pi parity: `rust/ftms` writes the speed straight to `treadmill_io`, and
-    the program's next interval replaces it. Here the write is routed through
+    """The speed write is routed through
     `program::route_motion` like an app override: SUCCESS, the belt takes it,
     the plan is unchanged, the EXECUTOR keeps the lease (no lease is taken,
     no relay cycles), and the next boundary ends it."""
@@ -429,7 +414,7 @@ def test_an_ftms_write_during_a_console_takeover_hold_is_refused(qemu):
     belt. A BLE write must not take it back (no lease, no transfer, nothing on
     the wire); only an explicit Resume restarts the program."""
     s = armed(qemu)
-    # BLE: with the override off a Treddy-owned run refuses FTMS writes
+    # With the override off a Treddy-owned run refuses FTMS writes
     # anyway (owner decision #3). On, so the console's hold is the only
     # reason left to refuse them.
     override_on(s)
@@ -474,8 +459,8 @@ def test_an_ftms_write_during_a_console_takeover_hold_is_refused(qemu):
 
 
 def test_the_advertised_minimum_speed_is_accepted_during_a_program(qemu):
-    """Speed Range advertises 0.80 km/h, which decodes (truncating, as the
-    daemon does) to 0.4 mph, below the 0.5 mph a program interval holds. It
+    """Speed Range advertises 0.80 km/h, which decodes (truncating)
+    to 0.4 mph, below the 0.5 mph a program interval holds. It
     is accepted with no program running, so during one it must not become
     INVALID_PARAM (codex): it runs at the program's minimum, 0.5 mph."""
     s = armed(qemu)
@@ -584,8 +569,8 @@ def test_an_ftms_speed_write_during_a_treddy_program_is_routed_into_it(qemu):
 def test_a_descent_flattens_the_belt_instead_of_being_refused(qemu):
     """A route-simulating app on a downhill must not leave the belt uphill.
 
-    `03 9C FF` is SetTargetInclination(-10.0%). The daemon clamped it to 0.0%
-    and answered SUCCESS; this device used to pass the negative through to the
+    `03 9C FF` is SetTargetInclination(-10.0%). It is clamped to 0.0% and
+    answered SUCCESS; this device used to pass the negative through to the
     controller, which refuses `incline < 0`, so the belt STAYED on the previous
     uphill grade for the whole descent while the app collected error
     indications.
@@ -615,7 +600,7 @@ def test_a_descent_flattens_the_belt_instead_of_being_refused(qemu):
 
 
 def test_incline_above_the_range_clamps_to_15_and_answers_success(qemu):
-    """The Pi's behaviour, by owner decision: 40.0% is clamped to 15.0% and the
+    """By owner decision, 40.0% is clamped to 15.0% and the
     write is answered SUCCESS (Zwift/Kinomap grades above 15% are ordinary
     terrain). The clamp is in the controller command path, not `ble_core`.
     Since WP-A the app speed below is a 60-Min Manual PROGRAM, so the write
@@ -670,7 +655,7 @@ def test_treadmill_data_follows_the_commanded_belt_while_emulating(qemu):
     assert set_incline(s, CONN, 10) == 0  # 5.0 %
     driving(s, 30, "the incline", incline_half=10)
     speed, incline = ble_data(s)
-    assert speed == 482, speed  # 30 tenths mph -> 482 km/h x100 (the daemon's truncation)
+    assert speed == 482, speed  # 30 tenths mph -> 482 km/h x100 (truncating)
     assert incline == 50, incline
     s.stop_pacer()
 
@@ -680,10 +665,10 @@ def test_kmh_to_mph_conversion_happens_at_the_edge(qemu):
 
     `ble_core` pins the arithmetic over the whole u16 domain in a host test;
     this asserts the conversion is actually WIRED — that the number the peer
-    wrote comes back out of `/api/status` as the mph it means, rather than as
+    wrote comes back out of the device's status as the mph it means, rather than as
     a km/h value the belt would run 60% too fast at.
     """
-    # BLE: `/api/status` is STATE_NOTIFY's commanded speed plus QTSTATE.
+    # Status is STATE_NOTIFY's commanded speed plus QTSTATE.
     s = armed(qemu)
     op, result = ble_cp(s, FTMS, OP_SET_TARGET_SPEED, *KMH[4.0])
     assert (op, result) == (OP_SET_TARGET_SPEED, RESULT_SUCCESS)
@@ -706,7 +691,7 @@ def test_positive_speed_reports_failed_recovery_while_feedback_is_invalid(qemu):
     # the write was accepted syntactically, but the controller rejected it.
     assert result == RESULT_INVALID_PARAM, result
 
-    # BLE: `/api/status` mode "proxy" is QTSTATE's PROXY. The BOTH_CLOSED
+    # "Proxy" here is QTSTATE's PROXY. The BOTH_CLOSED
     # sample latched a fault, so STATE_NOTIFY reads MODE_FAULT with FLAG_FAULT
     # (lesson 13: the BLE flag and the controller's own state).
     after = frame(s, CONN)
@@ -792,7 +777,7 @@ def test_garbage_and_truncated_writes_never_reach_the_belt(qemu):
 def test_repeated_writes_do_not_cycle_the_relay(qemu):
     """A peer can write at ATT rate. That must not be a relay cycle each time.
 
-    Same property `test_program.py` pins for the HTTP surface: the lease is
+    The lease is
     REUSED while it is still ours, so a stream of Control Point writes commands
     motion without re-minting a generation and superseding itself — which would
     emergency-stop the treadmill mid-stride, once per write.

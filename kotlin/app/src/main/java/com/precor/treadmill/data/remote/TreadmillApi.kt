@@ -74,8 +74,6 @@ interface TreadmillApi {
 
     // --- Heart Rate Monitor ---
 
-    suspend fun getHrmStatus(): HrmStatusResponse
-
     suspend fun selectHrmDevice(request: HrmSelectRequest): GenericOkResponse
 
     suspend fun forgetHrmDevice(): GenericOkResponse

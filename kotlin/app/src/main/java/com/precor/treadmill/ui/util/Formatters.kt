@@ -72,18 +72,3 @@ fun glowText(text: String): AnnotatedString = buildAnnotatedString {
     }
     if (cursor < text.length) append(text.substring(cursor))
 }
-
-/** Compute interval color based on name and intensity. */
-fun ivColor(name: String?, speed: Double, incline: Int): Color {
-    if (name == null) return Color(0x4D6BC89B) // rgba(107,200,155,0.3)
-    val n = name.lowercase()
-    if ("warm" in n || "cool" in n) return Color(0x666BC89B) // rgba(107,200,155,0.4)
-    val t = (speed / 12.0 + incline / 15.0) / 2.0
-    val alpha = (0.3 + t * 0.7).coerceIn(0.0, 1.0)
-    return Color(
-        red = 107 / 255f,
-        green = 200 / 255f,
-        blue = 155 / 255f,
-        alpha = alpha.toFloat()
-    )
-}

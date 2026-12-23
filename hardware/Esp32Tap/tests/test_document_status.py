@@ -214,7 +214,6 @@ def test_rev_e_handoff_states_power_firmware_and_release_boundaries(
         "Status: built and in use",
         "current-limited +8 V bench power",
         "USB alone cannot power or program Rev E",
-        "executable **host reference**, not production",
         "one 4 s manual total-silence lease",
         "complete valid parsed frame",
         "1.5 s",
@@ -246,7 +245,7 @@ def test_firmware_plan_preserves_exact_safety_gates(
         "at most 1 s",
         "before the 10 ms deadline",
         "at most 2.25 s",
-        "`bundle_sha256`",
+        "`manifest_sha256`",
         "USB alone cannot power or program Rev E",
     )
     missing = [phrase for phrase in required if phrase not in plan]

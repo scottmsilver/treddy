@@ -322,9 +322,7 @@ dependencies {
     implementation(composeBom)
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
-    implementation(libs.compose.ui.tooling.preview)
     implementation(libs.compose.material3)
-    implementation(libs.compose.material3.window)
     implementation(libs.compose.animation)
     implementation(libs.compose.material.icons.extended)
     debugImplementation(libs.compose.ui.tooling)
@@ -334,7 +332,6 @@ dependencies {
 
     // Lifecycle
     implementation(libs.lifecycle.runtime.compose)
-    implementation(libs.lifecycle.viewmodel.compose)
 
     // Activity
     implementation(libs.activity.compose)
@@ -344,7 +341,6 @@ dependencies {
 
     // Networking
     implementation(libs.okhttp)
-    implementation(libs.retrofit)
 
     // Serialization
     implementation(libs.kotlinx.serialization.json)
@@ -366,7 +362,6 @@ dependencies {
     // Testing
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)
-    testImplementation(libs.okhttp.tls)
     testImplementation("org.json:json:20240303")
     androidTestImplementation(composeBom)
     androidTestImplementation(libs.compose.ui.test)

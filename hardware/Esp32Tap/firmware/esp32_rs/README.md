@@ -1,23 +1,16 @@
 # Esp32Tap — Rust firmware
 
-Rust port of the Esp32Tap ESP32-S3 safety core plus the Bluetooth application
-tier. This is the firmware the board runs.
+The firmware the board runs: an ESP32-S3 safety core plus the Bluetooth
+application tier. It is the only implementation. (Its C++ and Python
+predecessors are in git at the tags listed in [`ARCHIVE.md`](../../../../ARCHIVE.md).)
 
-Paths under `python/`, `rust/` and `cpp/`, and mentions of "the Pi", mean the
-archived Raspberry Pi version at the tag `legacy-2026-12-22`.
-
-One deliberate, owner-approved exception (bead `precor-9_3x-3yk`): the relay
-release settle window and `clear_fault` were added to the C++ core, the Rust
-port and `safety_model.py` in lockstep, because they change the compared
-contract. `clear_fault` is the safety controller's fault-recovery step. The
-firmware reaches it from one place: a Treddy Stop/Pause `ResetFault` write
-(`ble/treddy.rs`, which calls `control::clear_fault`; a refusal comes back as
-`ATT_ERR_FAULT_LATCHED`). The HTTP reset endpoint went with the network tier.
-`clear_fault` needs Proxy, a bypass sample taken after the 50 ms settle
-deadline, an unbroken bypass run begun after the release and seen by a later
-sample to hold for the 1 ms stable interval, and emulate entry's own health
-(TREAD_OK, a fresh console, an idle-low TX line). It never enters emulate. The
-4 s manual lease is unchanged; a BLE peer renews its own lease
+A latched fault is cleared only by `clear_fault`, reached from one place: a
+Treddy Stop/Pause `ResetFault` write (`ble/treddy.rs`, which calls
+`control::clear_fault`; a refusal comes back as `ATT_ERR_FAULT_LATCHED`). It
+needs Proxy, contacts seen at rest in bypass after the 50 ms release settle
+window, and the same health emulate entry needs (TREAD_OK, a fresh console, an
+idle-low TX line). It never enters emulate. The exact conditions are in
+[`../PLAN.md`](../PLAN.md). The manual lease is 4 s; a BLE peer renews its own
 (`control::keep_treddy_leases`, `control::keep_ftms_lease`).
 
 The firmware is **BLE-only**. The Wi-Fi/HTTP/TLS/mDNS network tier (`net/`,
@@ -42,10 +35,7 @@ There are several build products, and they must not be confused:
   first treadmill contact; the build fails if its ELF still contains the
   RELAY_PULSE tick.
 
-Neither hardware image is signed off for unattended treadmill use; see
-[`2026-07-30-independent-firmware-audit.md`](2026-07-30-independent-firmware-audit.md)
-for the independent build, source, API-contract, and QEMU evidence (it
-predates the hardware images).
+Neither hardware image is signed off for unattended treadmill use.
 
 ---
 
@@ -60,34 +50,24 @@ esp32_rs/
 ├── partitions_esp32tap.csv       tracked partition-table source
 ├── build/  build_qemu_test/      untracked links to immutable generations
 │
-├── safety_core/    CRATE 1 — portable, no_std, ZERO dependencies, host-tested
-├── esp32tap/       CRATE 2 — the ESP32-S3 binary (esp-idf-hal + esp-idf-sys)
-├── difftest/       CRATE 3 — host-only differential harness vs the C++ core
-├── bringup_core/   host-tested logic for the devkit bring-up image
-├── devkit_bringup/ bring-up image for a bare ESP32-S3 devkit
-├── program_core/   CRATE 5 — the interval executor (port of ProgramState) and
-│                             the stored-record codec, no_std, forbid(unsafe),
-│                             depends only on safety_core
-├── ble_core/       CRATE 6 — FTMS encoding + HR parsing, no_std,
-│                             forbid(unsafe), depends only on safety_core.
-│                             Port of rust/ftms + rust/hrm PROTOCOL logic;
-│                             their bluer transport is Linux-only and stayed
-│                             behind. NO RADIO CODE — see "BLE" below
+├── safety_core/    portable, no_std, zero dependencies, host-tested
+├── esp32tap/       the ESP32-S3 binary (esp-idf-hal + esp-idf-sys)
+├── program_core/   the interval executor and session metrics, no_std,
+│                   forbid(unsafe), depends only on safety_core
+├── ble_core/       Treddy, FTMS and heart-rate protocol bytes, no_std,
+│                   forbid(unsafe), depends only on safety_core. No radio
+│                   code; see "BLE" below
 │
 ├── experiments/board_bringup/     bench instrument firmware for a new board
-├── experiments/pulse_bench/       relay-pulse timing under radio load
-├── experiments/wdt_qemu_control/  plain-C control proving the task-WDT panic
-│                                  path is unreachable under esp-QEMU
 └── tools/
     ├── build.sh                  containerized build -> build/, build_qemu_test/
-    ├── qemu_smoke.sh             regular provenance-checking wrapper around
-    │                             ../../esp32/tools/qemu_smoke.sh
-    ├── check_pins.py          -> ../../esp32/tools/check_pins.py    (symlink)
-    ├── run_harness.sh            runs the COMMITTED harness against this image
-    ├── check_case_parity.py      GATE: 159 cases, 1:1 names, 3-way chain
+    ├── qemu_smoke.sh             boot smoke test of the production image
+    │                             (checks provenance, runs qemu_smoke_boot.sh)
+    ├── run_harness.sh            QEMU scenarios and harness
+    ├── check_pins.py             GATE: pins.rs vs the board design
     ├── check_log_contract.sh     GATE: exact harness log strings
-    ├── check_sdkconfig.py        GATE: build_safety_manifest.py's own rules
-    └── dump_capture_fixtures.py  real capture data -> difftest/fixtures/
+    ├── check_sdkconfig.py        GATE: watchdog, panic, debug and BLE-only settings
+    └── dump_capture_fixtures.py  real capture data -> safety_core/tests/fixtures/
 ```
 
 `build/` and `build_qemu_test/` are generated, untracked symlinks into
@@ -96,8 +76,6 @@ manifest identity. A directory that merely has the expected filenames is not a
 current image: every consumer verifies the complete member set, source digest,
 toolchain identity, and symlink generation while holding the physical-worktree
 artifact lock.
-
-
 
 **Independent crates, no virtual workspace.** A workspace containing both
 a `build-std` xtensa member and host members forces a default target on every
@@ -114,7 +92,7 @@ Split, each crate gets its own `.cargo/config.toml` and its own `Cargo.lock`.
 | IO5 | `K1_NO_FB` | input | K1 feedback pole, normally open |
 | IO6 | `TREAD_OK_MCU` | input only | via R32; never drive |
 | IO7 | `VBUS_PRESENT_N` | input | LOW = VBUS present |
-| IO8 | `RELAY_PULSE` | output | liveness toggle, 1 kHz square wave: a 500 us `esp_timer` callback, enabled only while the supervised serial engine renews its permission (`K_RELAY_PULSE = 8` in `pins.rs`, `esp32tap/src/hal/pulse.rs`, policy in `safety_core/src/liveness.rs`); works on Board 1 (see `../PLAN.md`). `tests/test_firmware_pins.py` checks `pins.rs` against `design.py`; `tools/check_pins.py` only reads the legacy C++ `pins.hpp` |
+| IO8 | `RELAY_PULSE` | output | liveness toggle, 1 kHz square wave: a 500 us `esp_timer` callback, enabled only while the supervised serial engine renews its permission (`K_RELAY_PULSE = 8` in `pins.rs`, `esp32tap/src/hal/pulse.rs`, policy in `safety_core/src/liveness.rs`); works on Board 1 (see `../PLAN.md`). |
 | IO15 | `TX_ENABLE` | output | |
 | IO16 | `PIN3_RX` | input | |
 | IO17 | `ESP_TX` | output | |
@@ -128,25 +106,21 @@ Split, each crate gets its own `.cargo/config.toml` and its own `Cargo.lock`.
 ## Commands
 
 ```bash
-# Host — no Docker, no espup, plain stable rustc. The ported safety cases.
+# Host — no Docker, no espup, plain stable rustc. The safety core, including real
+# treadmill recordings (safety_core/tests/captures.rs).
 cargo test --manifest-path safety_core/Cargo.toml
 
 # Host — the interval executor. Sub-second; this is the fast inner
 # loop when working on program logic.
 cargo test --manifest-path program_core/Cargo.toml
 
-# Host — the BLE protocol tier (~1 s). Every vector is the Pi
-# daemon's, ported byte for byte. This is where nearly all the real BLE
+# Host — the BLE protocol tier (~1 s). This is where nearly all the real BLE
 # behaviour is verifiable; the radio is not (see "BLE" below).
 cargo test --manifest-path ble_core/Cargo.toml
 
-# Host — differential against the COMMITTED, UNMODIFIED C++ core.
-cargo test --manifest-path difftest/Cargo.toml
-
-# Language-agnostic gates. All four are REQUIRED and run automatically at the
-# top of tools/build.sh, before the container starts.
+# Source gates. All three are required and run automatically at the top of
+# tools/build.sh, before the container starts.
 python3 tools/check_pins.py            # GPIO map vs design.py
-python3 tools/check_case_parity.py     # 159/159 + the 3-way model chain
 python3 tools/check_unsafe_budget.py   # the REAL unsafe containment (see below)
 python3 tools/check_wdt_chain.py       # every checkable link of the WDT chain
 
@@ -162,7 +136,7 @@ tools/build_image.sh              # build and label the pinned image
 tools/build_image.sh --check --kind production
 tools/build_image.sh --check --kind qemu-test
 tools/build.sh                 # -> build/, build_qemu_test/, build_hw/, build_hw_proxy/
-ONLY=hw tools/build.sh         # one image: prod, qemu, hw, hwproxy, devkit, both or all
+ONLY=hw tools/build.sh         # one image: prod, qemu, hw, hwproxy, both or all
 # Reproducible: three from-scratch builds (cargo target dirs wiped between
 # each) are byte-identical. This is a PLAN requirement, not hygiene —
 # `bundle_sha256` is how a bench log names the artifact it measured, so
@@ -184,20 +158,16 @@ tools/fast.sh --range main..HEAD
 # pytest-timeout; `uv run` supplies them without touching the system Python:
 uv run -q --no-project --with pytest --with pytest-xdist --with pytest-timeout bash tools/sweep.sh
 
-# The UNMODIFIED equivalence gates, against the RUST image.
+# Boot smoke test, then every QEMU scenario.
 IDF_IMAGE=esp32tap-rust:build tools/qemu_smoke.sh
-tools/run_harness.sh            # tools/qemu_scenarios (BLE tier) + the committed harness (-m "not net")
+tools/run_harness.sh            # tools/qemu_scenarios (BLE tier) + tools/qemu_harness (-m "not net")
 
 # One gate on its own, e.g. the mandatory adversarial gate (sweep gate
 # `bleattacks`, attacks A-G over Treddy and FTMS). `env -C` keeps the
-# directory change to that one command. The scenarios live OUTSIDE the
-# committed harness (which stays byte-identical to HEAD) and import it as a
-# library; tools/sweep.sh runs them file by file as separate gates.
+# directory change to that one command. tools/sweep.sh runs the scenarios file by
+# file as separate gates.
 uv run -q --no-project --with pytest --with pytest-xdist --with pytest-timeout \
   env -C tools/qemu_scenarios python3 -m pytest test_ble_attacks.py -q -n 3
-
-# The C++ reference tests must still pass.
-make -C ../esp32/host test
 ```
 
 `tools/build_image.sh --recipe` fingerprints the exact build recipe: the
@@ -240,50 +210,6 @@ problem as staleness. To repair an ordinary source or recipe change explicitly,
 rebuild the image when the image check asks for it, then run `tools/build.sh`.
 Do not delete shared Cargo caches or hand-edit `.artifacts/`.
 
-### Fast-loop benchmark contract
-
-Timing acceptance is evaluated only from a canonical JSON record set:
-
-```bash
-python3 tools/benchmark_fast.py evaluate .bench/acceptance.json
-```
-
-The file contains `version`, the exact Task 0 `baseline_command`, an explicit
-`candidate_command`, and `samples`. The baseline is the exact Task 0 reviewer
-argv; the candidate is exactly `tools/fast.sh --base HEAD~1` from `esp32_rs/`;
-the host samples use the full repository-relative `program_core` Cargo argv.
-Every sample records its dataset, role, explicit argv array, commit SHA, start
-load averages, wall time, exit status, retry count, pair index, physical
-worktree, and artifact identity when one exists. Missing-provenance and host
-identity fields are explicitly null. A stale-provenance record names the
-retained bundle's canonical `manifest_sha256`: exactly 64 lowercase hexadecimal
-characters with no `sha256:` alias. It must remain stable within each
-production or QEMU-test cohort. Firmware artifact identities use the same
-single representation. JSON keys and types are exact, duplicate keys,
-non-finite numbers, numeric overflow, invalid Unicode, and non-canonical
-serialization are rejected, and the input is bounded to 4 MiB. The executable
-never interprets a shell command and never clears `/tmp/rustcargo`.
-
-Collect five direct missing-manifest rejections (exit 20) and five direct stale
-input-digest rejections (exit 21), ten host-only samples, then ten alternating
-warm baseline/candidate pairs. Collect three more cold pairs in six distinct
-detached worktrees. Each cold QEMU cache record must be exactly
-`/tmp/esp32tap-target-${sha256(real-worktree)[:12]}/qemu`, matching
-`tools/build.sh`, so all six caches are new and distinct; remove those
-worktrees only after recording their paths and results. The missing samples
-invoke the direct verifier against an absent expected public bundle link; the
-stale samples invoke it against the matching `production`/`build` or
-`qemu-test`/`build_qemu_test` public link. Each pair's starting one-minute loads
-must be within 20%. The evaluator uses the exact nearest-rank p95 and ordinary
-median and fails on an unexpected exit, any retry, a missing sample, or a
-reused cold path. Acceptance requires
-provenance-rejection p95 below 1 second, host p95 below 5 seconds, warm
-candidate firmware p95 below 30 seconds, and candidate median no more than half
-the broad baseline median, with all ten candidate runs passing without retry.
-The schema and a synthetic valid record set are executable documentation in
-`tools/test_benchmark_fast.py`. No timing claim is made here until the
-controlled Task 11 measurements pass this evaluator.
-
 ### Gates on the compute fleet (and Hetzner overflow)
 
 `tools/fleet_gates.py` runs any selection of the gates above on any Linux
@@ -304,7 +230,7 @@ tools/fleet_gates_dispatch.py --ref HEAD --gates sweep --lanes fleet,here   # 2 
 ```
 
 Selections accept gate names (`blecp`), scenario files (`test_ble_ota.py`) and
-groups: `host` (cargo crates, C++ host tests, the firmware part of
+groups: `host` (cargo crates, the firmware part of
 `hardware/Esp32Tap/tests`), `qemu`, `sweep` (exactly `tools/sweep.sh`), `deep`,
 `all`. `--shard K/N` gives the same duration-balanced split on every worker.
 
@@ -324,9 +250,7 @@ its cargo and firmware builds are incremental.
 `IDF_REF=v5.5.4` is a **hard requirement**, not hygiene: the
 `espressif/idf:release-v5.5` tag tracks a branch, and IDF commit `b70607c08b7`
 added a `sdmmc_host_t` field that esp-idf-hal 0.46.2 builds with an exhaustive
-Rust struct literal — the crate stops compiling. Rust's exhaustive struct
-literals give up the version tolerance the C++ deliberately keeps with
-zero-init-then-assign.
+Rust struct literal — the crate stops compiling.
 
 ---
 
@@ -356,19 +280,17 @@ zero-init-then-assign.
     the default image does not contain). Its counting rule is stated in the
     script, so the number is reproducible rather than asserted.
 * **`no_std` + never naming `alloc`** in `safety_core`, so a heap allocation in
-  the serial read path or the emulate cycle is a compile error. The C++ relies
-  on review for this and in fact allocates (`kv_build` and
-  `EmulationCycle::value_for` both return `std::string` on the cycle path).
+  the serial read path or the emulate cycle is a compile error.
 * **Newtyped units.** `SpeedHundredths` is reachable only through
   `SpeedTenths::to_hundredths()`, so the ×10 to the wire unit cannot be skipped
   or doubled. `Feedback::from_gpio(NcHigh, NoHigh)` cannot take its arguments
   swapped.
 * **`Phase`/`TransferPhase` own the transfer deadline and feedback candidate**,
-  so `self.phase = Phase::Proxy` destroys both. In C++ they are three
-  independent fields every emergency path must remember to clear.
+  so `self.phase = Phase::Proxy` destroys both and no emergency path has to
+  remember to clear them.
 * **`Option<Lease>` + `LeaseExpiry`** replaces a four-field invariant.
-* **`PrevValue` is owned and `Copy`**, so the dangling-`string_view` finding the
-  C++ `key_cache.h` documents is impossible rather than test-guarded.
+* **`PrevValue` is owned and `Copy`**, so a cached key can never point into a
+  frame that has been overwritten.
 * **`SafetyTimeoutFired`** is an unforgeable token: the mode→controller
   back-mirror cannot be invoked without having observed the timeout.
 * **`SafetyIo::apply(OutputIntent)`** is the only output write site, so
@@ -376,42 +298,37 @@ zero-init-then-assign.
 
 ## What it does NOT carry — honest limits
 
-Of the four defects found in the C++ core, Rust addresses **one**:
+Three kinds of bug that have happened here compile cleanly. Only a test or an
+assertion catches them:
 
-| Defect | Status |
+| Defect | What catches it |
 |---|---|
-| Dangling `string_view` into a destroyed frame | **Eliminated as a class** (`PrevValue` is owned) |
-| FreeRTOS tick misconfiguration | Still possible. `const _: () = assert!(configTICK_RATE_HZ == 1000)` — **parity** with the C++ `static_assert`, not an improvement |
-| 10 ms feedback-qualification cadence bug | Still possible. Carried ONLY by boot-envelope cases 9/10 and S3/S7a timing |
-| First-frame-nonzero ordering bug | Still possible. Narrowed by the mirror signature, the timeout token and (since the re-entry fix) the `EmulateSessionId` argument; the property lives in `EmulateTaskPolicy` + boot-envelope cases 8 and the re-entry case + S3's `first14[0] == b"[inc:0]"`. **One concrete instance of this class was found and fixed here and NOT in the C++** — see the re-entry note below |
+| FreeRTOS tick misconfiguration | `const _: () = assert!(configTICK_RATE_HZ == 1000)` and `check_sdkconfig.py` |
+| Relay-feedback sampling too slow for the 10 ms deadline | boot-envelope cases 9/10 and S3/S7a timing |
+| A nonzero first frame after entry | `EmulateTaskPolicy`, the boot-envelope cases, and S3's `first14[0] == b"[inc:0]"` |
 
-**The re-entry instance (found by verification, fixed in Rust only).** The C++
-`EmulateTaskPolicy` edge-detects emulate entry on a BOOL. A gap-safe normal
-exit + re-acquire + second entry fits inside one 100 ms emulate-task period, so
-the bool reads `true, true`, the arm edge is missed, `cycle.reset()` never
-runs, and the second session's first transmitted burst carries the owner's
-motion. Reproduced, then fixed here by passing `Option<EmulateSessionId>`,
-which cannot alias two sessions. The C++ core still has it (that tree is
-reference/fallback and is not modified by this port); filed as a defect against
-it. Note what this says about the honest-limits table: Rust did not PREVENT
-this class — a test and a newtype did.
+One case of the last kind was found and fixed: a normal exit, re-acquire and
+second entry can all fit inside one 100 ms emulate-task period, so an
+edge-detector on a bool sees `true, true`, never resets the cycle, and the
+second session's first burst carries the old motion. `EmulateTaskPolicy` takes
+`Option<EmulateSessionId>` instead, which cannot confuse two sessions.
 
-Uncheckable by any compiler and carried entirely by the model, the 159 cases and
+Uncheckable by any compiler and carried entirely by the tests and
 the harness: relay entry/exit ordering, fail-closed on unknown feedback,
 `BOTH_CLOSED` as a latched fault in every mode, `BOTH_OPEN` as transit-only, the
 50 ms relay release settle window and the `clear_fault` preconditions, the
 exact-deadline-loses rule, the 1.5 s console freshness, the 4 s lease, the
 0–120 / 0–30 / 0–198 clamps, and the 3-hour timeout.
 
-Two verification gaps that are **not Rust's fault** and must not be papered over:
+Verification gaps that must not be papered over:
 
-* **The task-WDT panic path has never been validated in either language.** A
-  plain-C control on the same emulator (`experiments/wdt_qemu_control/`) stalls
+* **The task-WDT panic path has never been validated.** A
+  small plain-C program on the same emulator stalled
   identically with no panic, so `qemu_smoke.sh`'s
   `forbid "Task watchdog got triggered"` currently forbids an unreachable
   condition — so 11 of `qemu_smoke.sh`'s 12 assertions are load bearing and one
   is not, and "all 12 green" must not be read as covering the WDT chain.
-  Pre-existing gap in the C++ firmware's own verification; needs bench hardware,
+  It needs bench hardware,
   and belongs on the treadmill-contact checklist as a bench gate.
   **What IS automated now (2026-07-28):** `tools/check_wdt_chain.py`, a required
   build gate, verifies every link of that chain that is checkable from the
@@ -432,9 +349,7 @@ Two verification gaps that are **not Rust's fault** and must not be papered over
   own — worst case ~40 ms of relay-closed time on a defective clock instead of
   2 s and a reboot — and that path is now host-tested against a frozen clock
   (`fork_extensions.rs`) instead of being an unvalidated claim. It now
-  re-samples TREAD_OK every 200 µs (the C++ window does not, and tests the
-  cached value — up to ~15 ms of software blindness against a 10 ms bench
-  gate), but the real TREAD_OK-to-NC latency is still a bench measurement, not
+  re-samples TREAD_OK every 200 µs, but the real TREAD_OK-to-NC latency is still a bench measurement, not
   a software guarantee.
 * **QEMU timing is not faithful** (`Ets::delay_us(500)` measured 2041 µs). The
   200 µs `FEEDBACK_POLL_US` window and the 2 ms `K1_TRANSIT_US` model are
@@ -443,17 +358,12 @@ Two verification gaps that are **not Rust's fault** and must not be papered over
 
 ### The interval executor — what is proven, and what is not
 
-`program_core/` is a port of `python/program_engine.py`'s `ProgramState`,
-written against `python/tests/test_program_engine.py` as its specification: the
-1 s tick loop, interval advance, pause/resume, skip, prev, extend,
-adjust-duration and completion. It is host-tested (`cargo test --manifest-path
-program_core/Cargo.toml`). Every deliberate divergence is enumerated in that
-crate's `lib.rs` header; the load-bearing ones are **bounded storage** (24
-intervals, 20-byte names, durations capped at 24 h), **the
-encouragement text is a rotating cheer** (the Pi picks one at random; the
-on-device tick has no random source), and **pause
-zeroing the belt**, which merges `server.py::_apply_pause_toggle` into
-`toggle_pause`, because there is no layer above this one to forget to do it.
+`program_core/` runs a loaded workout: the 1 s tick loop, interval advance,
+pause/resume, skip, prev, extend, adjust-duration and completion. It is
+host-tested (`cargo test --manifest-path program_core/Cargo.toml`). Storage is
+bounded (24 intervals, 20-byte names, durations capped at 24 h), the
+encouragement text rotates through a fixed list, and a pause itself commands
+zero speed, because there is no layer above this one to do it.
 
 Programs reach the device over the Treddy GATT service, and
 `tools/qemu_scenarios/test_ble_program.py` (sweep gate `bleprogram`) and
@@ -471,11 +381,8 @@ Not proven, and not claimed:
   decision, not an omission: a reboot drops the relay and ends the run, so
   silently resuming a workout on the next boot would be wrong without an
   explicit human gesture. The executor writes no flash.
-* **`_check_encouragement` is ported** (`ProgramState::check_encouragement`,
-  called from the tick) as program logic, with the cheer rotating instead of
-  random. What is gone is the AI coach that once consumed it on the device. It is
-  not part of the 44-byte state frame; a requested program (ProgJson) rendering
-  includes it only while it is pending (one tick).
+* **Encouragement is not in the 44-byte state frame.** A requested program
+  (ProgJson) rendering includes it only while it is pending (one tick).
 * **Real hardware.** Everything above is QEMU. On Board 1 the executor has run
   a program on the treadmill at 1.0 mph; a console takeover in the middle of a
   program is not yet proven there (bd `precor-9_3x-d03`).
@@ -487,9 +394,8 @@ Not proven, and not claimed:
 The record store (program history, saved workouts, run records, the profile)
 went with the network tier, and nothing on the device replaces it. Live session
 metrics and the last completed run are RAM only (`session_runtime.rs`); a
-reboot loses them. The `storage` partition and the `joltwallet/littlefs`
-component declaration in `esp32tap/Cargo.toml` are still present, but no
-firmware code mounts it. At runtime the firmware writes flash only for OTA
+reboot loses them. The 1 MB `storage` partition is unused; it stays in the table because changing
+the layout needs a USB flash. At runtime the firmware writes flash only for OTA
 (the slots and `otadata`) and for the chosen heart-rate strap, which
 `ble/strap.rs` keeps in NVS under `hrm_strap` and writes only when the user
 selects or forgets one. The OTA token (`otatok`) is provisioned from the host.
@@ -608,13 +514,11 @@ itself.
 ### BLE (`ble_core`) — what is proven, and what is not
 
 `ble_core` is the FTMS and Heart Rate **protocol** tier: characteristic
-encoding, Control Point parsing, and the km/h <-> mph conversion. It is a port
-of `rust/ftms/src/protocol.rs` and `rust/hrm/src/scanner.rs` — the working Pi
-daemons — and it keeps their test vectors byte for byte, including the two
-places they are lossy (the truncating mph->km/h divide that makes 12.0 mph
-encode as 1930 while Speed Range advertises 1931; the uint24 distance field).
-If this crate and a daemon disagree, this crate is wrong: a phone that has been
-talking to the Pi must see the same bytes from the ESP32.
+encoding, Control Point parsing, and the km/h <-> mph conversion. Its test
+vectors pin the exact bytes phones and watches already receive, including two
+lossy ones (the truncating mph->km/h divide that makes 12.0 mph encode as 1930
+while Speed Range advertises 1931; the uint24 distance field). Changing one
+changes what an already-paired device sees.
 
 Proven, on the host, in about a second (92 cases):
 
@@ -624,10 +528,10 @@ Proven, on the host, in about a second (92 cases):
 * Control Point parsing is TOTAL over untrusted input — every 1- and 2-byte
   input, and 3-byte inputs across the whole opcode/parameter space, return
   rather than panic; short payloads and unknown opcodes are refused.
-* The unit conversion in both directions, including the daemon's truncation at
+* The unit conversion in both directions, including truncation at
   the extremes, a round-trip within 0.1 mph across **every** speed the belt can
-  be commanded (not the daemon's 8 samples), and the integer half-percent
-  rounding proven equal to the daemon's floating-point rule over all 65 536
+  be commanded, and the integer half-percent
+  rounding proven equal to the floating-point rule over all 65 536
   values an `i16` Control Point write can carry.
 * The belt edge: a Control Point write becomes a `CpEffect` in `safety_core`
   newtypes — never a raw integer — and a speed write cannot disturb the incline
@@ -635,10 +539,10 @@ Proven, on the host, in about a second (92 cases):
   the lease, the clamps and the auto-emulate policy.
 * **Clamping here is asymmetric, and the asymmetry is the point.** ABOVE the
   range nothing is clamped: a peer asking for 40 mph converts faithfully, is
-  refused by the controller, and is told `INVALID_PARAM` — where the Pi
-  silently substituted 12 mph and moved the belt at a speed nobody asked for. A
+  refused by the controller, and is told `INVALID_PARAM`, rather than moving the
+  belt at a speed nobody asked for. A
   clamp in front of the controller would be a second opinion about what is
-  safe. BELOW the range the daemon's clamp is kept: `SetTargetInclination(-10%)`
+  safe. BELOW the range it is clamped: `SetTargetInclination(-10%)`
   becomes 0.0% and succeeds, because "go under your minimum" has exactly one
   safe reading, Supported Inclination Range already publishes the floor to the
   client, and refusing it left a route-simulating app's belt stuck on the last
@@ -846,11 +750,7 @@ Build-dep `embuild` 0.33.
 (only one crate may link `esp_idf_hal`). Verified absent from the target graph.
 NVS is called directly through `esp-idf-sys`.
 
-**One managed (remote) ESP-IDF component:** `joltwallet/littlefs` ^1.14,
-declared as an `[[package.metadata.esp-idf-sys.extra_components]]
-remote_component` in `esp32tap/Cargo.toml` (the generated
-`components_esp32s3.lock` pins it). Nothing in the firmware mounts it any
-more (see "Persistence"). `espressif/mdns` is gone.
+No managed (remote) ESP-IDF components.
 
 ### How the bindings decide what exists (read this before "the symbol is missing")
 
@@ -861,19 +761,17 @@ esp-idf-sys's stock `src/include/esp-idf/bindings.h` was unset, so bindgen saw
 no declarations (`httpd_ssl_*` was the case; that server is gone).
 
 Components that the stock header does not name need a `bindings_header` on their
-`[[…extra_components]]` entry (see the LittleFS entry and `bindings/littlefs.h`).
+`[[…extra_components]]` entry (see the `flash_pace` entry in `esp32tap/Cargo.toml`).
 `[package.metadata.esp-idf-sys] esp_idf_components` is the WRONG lever to add a
 component: it is an exclusive whitelist that *trims* the build, so naming a few
 components drops all the others and CMake fails. All of this is documented in
 `BUILD-OPTIONS.md` inside the `esp-idf-sys` crate source.
 
-`safety_core` and `difftest` have **zero dependencies**, dev or otherwise.
+`safety_core` has **zero dependencies**, dev or otherwise.
 
 The ~50-crate transitive tail is pulled in **by Espressif's crates, not chosen
 by us**, and is inherent to the std/ESP-IDF path.
 
 **Written ourselves rather than taking a crate** — `FixedStr<N>` (instead of
-`heapless::String`, which is already in the graph), the QT command queue
-(instead of `heapless::spsc`), the structure-aware fuzz generator (instead of
-`arbitrary`/`proptest`), and the `g++` invocation in `difftest/build.rs`
-(instead of `cc`).
+`heapless::String`, which is already in the graph) and the QT command queue
+(instead of `heapless::spsc`).

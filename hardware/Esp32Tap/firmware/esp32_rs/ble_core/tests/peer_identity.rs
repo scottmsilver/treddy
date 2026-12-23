@@ -1,8 +1,6 @@
 //! A BLE peer's identity: bounded, JSON-safe, and total over garbage.
 //!
-//! These vectors have no counterpart in the Pi daemon and are not meant to:
-//! `bluer` hands that side a `String` and `serde_json` escapes it on the way
-//! out. This device builds JSON by hand into fixed stack buffers, so a strap's
+//! This device builds JSON by hand into fixed stack buffers, so a strap's
 //! advertised name is raw attacker-controlled bytes on their way into a JSON
 //! string — and the escaping has to happen ONCE, at ingest, or every renderer
 //! has to remember it.

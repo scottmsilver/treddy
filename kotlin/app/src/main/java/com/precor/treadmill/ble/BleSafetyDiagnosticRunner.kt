@@ -1,5 +1,6 @@
 package com.precor.treadmill.ble
 
+import com.precor.treadmill.data.remote.BoardRefusalException
 import com.precor.treadmill.data.remote.FlightRecorder
 import com.precor.treadmill.data.remote.models.Interval
 import com.precor.treadmill.data.remote.models.LogResponse
@@ -21,7 +22,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
-import retrofit2.HttpException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
@@ -169,14 +169,14 @@ class BleSafetyDiagnosticRunner(
                 )
             }
 
-            // 1. Server baseline via BULK_STREAM(LogJson)
-            updateStep("Reading server baseline...")
+            // 1. Board baseline via BULK_STREAM(LogJson)
+            updateStep("Reading board baseline...")
             val baselineStart = clockMs()
             val baselineResult = runCatching { engine.fetchLog(40) }
             val baselineDur = elapsedSince(baselineStart)
             if (baselineResult.isFailure) {
                 val msg = baselineResult.exceptionOrNull()?.message ?: "LogJson fetch failed"
-                checks += SafetyCheckResult("baseline", "Server Baseline", false, msg, baselineDur)
+                checks += SafetyCheckResult("baseline", "Board Baseline", false, msg, baselineDur)
                 return finishSuite(
                     suiteKind = SafetySuiteKind.NO_BELT,
                     checks = checks,
@@ -199,7 +199,7 @@ class BleSafetyDiagnosticRunner(
             val baselineOk = treadOk && !fault && emuSpd == 0
             checks += SafetyCheckResult(
                 id = "baseline",
-                name = "Server Baseline",
+                name = "Board Baseline",
                 passed = baselineOk,
                 detail = "tread_ok=$treadOk, fault=$fault, emu_spd=$emuSpd",
                 durationMs = baselineDur,
@@ -321,7 +321,7 @@ class BleSafetyDiagnosticRunner(
             publishProgress(checks, latency, serverSafety, flightTail)
 
             // 5. Post-check server fault == false & emu_spd == 0
-            updateStep("Verifying server fault state...")
+            updateStep("Verifying board fault state...")
             val postStart = clockMs()
             val postLogRes = runCatching { engine.fetchLog(40) }
             val postDur = elapsedSince(postStart)
@@ -335,7 +335,7 @@ class BleSafetyDiagnosticRunner(
                     ?: engine.currentStatus().emuSpeed
                 checks += SafetyCheckResult(
                     id = "post_fault_check",
-                    name = "Server Clean After Checks",
+                    name = "Board Clean After Checks",
                     passed = !postFault && postEmuSpd == 0,
                     detail = "fault=$postFault, emu_spd=$postEmuSpd",
                     durationMs = postDur,
@@ -343,7 +343,7 @@ class BleSafetyDiagnosticRunner(
             } else {
                 checks += SafetyCheckResult(
                     id = "post_fault_check",
-                    name = "Server Clean After Checks",
+                    name = "Board Clean After Checks",
                     passed = false,
                     detail = postLogRes.exceptionOrNull()?.message ?: "LogJson failed",
                     durationMs = postDur,
@@ -682,8 +682,8 @@ class BleSafetyDiagnosticRunner(
             )
             publishProgress(checks, buildBeltLatency(startToEmulateMs, pauseAttMs, pauseNotifyMs, estopUnderBulkMs), serverSafety, flightTail)
 
-            // 4. Server BULK_STREAM(LogJson) cross-check (FlightRing mode transitions & fault == false)
-            updateStep("Cross-checking server FlightRing...")
+            // 4. Board BULK_STREAM(LogJson) cross-check (FlightRing mode transitions & fault == false)
+            updateStep("Cross-checking board FlightRing...")
             val crossStart = clockMs()
             val postLog = engine.fetchLog(80)
             val crossDur = elapsedSince(crossStart)
@@ -693,7 +693,7 @@ class BleSafetyDiagnosticRunner(
             val hasModeTransitions = flightShowsModeChange(postLog.flight)
             checks += SafetyCheckResult(
                 id = "flight_ring_crosscheck",
-                name = "Server FlightRing & Fault Check",
+                name = "Board FlightRing & Fault Check",
                 passed = !postFault && hasModeTransitions,
                 detail = "fault=$postFault, flight_entries=${postLog.flight.size}, mode_transitions=$hasModeTransitions",
                 durationMs = crossDur,
@@ -851,13 +851,13 @@ class BleSafetyDiagnosticRunner(
     }
 
     private fun isTypedSafetyRejection(err: Throwable?): Boolean = when (err) {
-        is HttpException -> err.code() == 400 || err.code() == 409
+        is BoardRefusalException -> err.code == 400 || err.code == 409
         is GattException -> err.attError != null
         else -> false
     }
 
     private fun describeRejection(err: Throwable?): String = when (err) {
-        is HttpException -> "Rejected HTTP ${err.code()}"
+        is BoardRefusalException -> "Rejected HTTP ${err.code}"
         is GattException -> {
             val att = err.attError
             if (att != null) {

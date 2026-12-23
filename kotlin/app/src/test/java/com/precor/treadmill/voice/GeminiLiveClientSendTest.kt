@@ -22,7 +22,6 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 
 class GeminiLiveClientSendTest {
 
@@ -695,8 +694,6 @@ class GeminiLiveClientSendTest {
         functionBridge: FunctionBridge = FunctionBridge(TreadmillToolExecutor(api = fakeApi())),
         stopFence: StopFence = StopFence(),
         onEmergencyStop: () -> Unit = {},
-        serverTools: kotlinx.serialization.json.JsonArray? = null,
-        serverPrompt: String? = null,
     ) {
         val callbacks = RecordingCallbacks()
         val debugLogs = CopyOnWriteArrayList<String>()
@@ -710,8 +707,6 @@ class GeminiLiveClientSendTest {
             callbacks = callbacks,
             functionBridge = functionBridge,
             okHttpClient = OkHttpClient(),
-            serverTools = serverTools,
-            serverPrompt = serverPrompt,
             webSocketFactory = { _, request, listener ->
                 FakeWebSocket(request).also { socket ->
                     connections += FakeConnection(socket, listener)
@@ -1031,23 +1026,14 @@ class GeminiLiveClientSendTest {
     }
 
     @Test
-    fun sendSetup_alwaysMergesCloseMicWhenServerToolsOmitsIt_andAndroidPromptHasCalorieMathAndDirectStart() {
-        val serverToolsWithoutCloseMic = kotlinx.serialization.json.Json.parseToJsonElement(
-            """[{"functionDeclarations":[{"name":"set_speed","description":"Set speed","parameters":{"type":"OBJECT","properties":{}}}]}]""",
-        ) as kotlinx.serialization.json.JsonArray
-        val harness = Harness(
-            model = "gemini-4-live",
-            serverTools = serverToolsWithoutCloseMic,
-            serverPrompt = "Pi server prompt without mic tool",
-        )
+    fun sendSetup_declaresCloseMicAndGetStatus_andAndroidPromptHasCalorieMathAndDirectStart() {
+        val harness = Harness(model = "gemini-4-live")
         val conn = harness.connectAndReady(sendOnOpen = true)
         val setup = conn.socket.sentTexts.first()
 
-        assertTrue("Setup must preserve server tool set_speed: $setup", "\"name\":\"set_speed\"" in setup)
-        assertTrue("Setup must merge client-side close_mic even when serverTools omits it: $setup", "\"name\":\"close_mic\"" in setup)
-        assertTrue("Setup must merge client-side get_status even when serverTools omits it: $setup", "\"name\":\"get_status\"" in setup)
-        assertTrue("Setup prompt must include close_mic guidance when serverPrompt omits it", "close_mic" in setup)
-        assertTrue("Setup prompt must include get_status guidance when serverPrompt omits it", "get_status" in setup)
+        assertTrue("Setup must declare set_speed: $setup", "\"name\":\"set_speed\"" in setup)
+        assertTrue("Setup must declare close_mic: $setup", "\"name\":\"close_mic\"" in setup)
+        assertTrue("Setup must declare get_status: $setup", "\"name\":\"get_status\"" in setup)
 
         // Verify Android's built-in TOOL_DECLARATIONS & VOICE_SYSTEM_PROMPT
         val startWorkoutDecl = TOOL_DECLARATIONS.firstOrNull { it.name == "start_workout" }

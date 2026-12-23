@@ -21,10 +21,6 @@
 -keep class org.koin.** { *; }
 -dontwarn org.koin.**
 
-# Retrofit
--keepattributes Signature, InnerClasses, EnclosingMethod
--keep,allowshrinking,allowoptimization class retrofit2.** { *; }
--dontwarn retrofit2.**
 
 # App data models (used by serialization)
 -keep class com.precor.treadmill.data.remote.models.** { *; }

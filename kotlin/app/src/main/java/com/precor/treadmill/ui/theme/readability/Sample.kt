@@ -1,6 +1,5 @@
 package com.precor.treadmill.ui.theme.readability
 
-import android.graphics.Bitmap
 import kotlin.math.ceil
 
 data class NormRect(val x: Double, val y: Double, val w: Double, val h: Double)
@@ -93,12 +92,6 @@ internal class IntegralRgb(pixels: IntArray, val width: Int, val height: Int) {
         val sb = sumB[i11] - sumB[i10] - sumB[i01] + sumB[i00]
         return Rgb(sr.toDouble() / count, sg.toDouble() / count, sb.toDouble() / count)
     }
-}
-
-fun sampleRegion(bitmap: Bitmap, rect: NormRect, id: String, role: Role): RegionStats {
-    val pixels = IntArray(bitmap.width * bitmap.height)
-    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-    return sampleRegionPixels(pixels, bitmap.width, bitmap.height, rect, id, role)
 }
 
 /**

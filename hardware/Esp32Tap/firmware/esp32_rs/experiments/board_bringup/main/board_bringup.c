@@ -9,7 +9,7 @@
 // relay command, the pulses and the transmitter off by itself.
 //
 // The pulse permission is a C port of safety_core::liveness::PulseBudget with
-// the same constants, as in ../pulse_bench; the Rust original is the one that
+// the same constants; the Rust original is the one that
 // ships and the one that is tested.
 //
 // Reply grammar: "OK k=v k=v ..." or "ERR reason". `watch` also prints

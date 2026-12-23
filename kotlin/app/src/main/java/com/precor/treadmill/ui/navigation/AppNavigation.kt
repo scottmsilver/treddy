@@ -167,7 +167,7 @@ fun AppNavigation(
     // Voice state from ViewModel
     val voiceStateEnum by voiceViewModel.voiceState.collectAsState()
 
-    // Drive always-on Gemini connection lifecycle from server WS state
+    // Drive always-on Gemini connection lifecycle from the board link state
     LaunchedEffect(wsConnected) {
         if (wsConnected) voiceViewModel.ensureConnected()
         else voiceViewModel.onServerDisconnected()
@@ -215,13 +215,6 @@ fun AppNavigation(
             userWeightLbs = activeProfile?.weightLbs,
             vestWeightLbs = activeProfile?.vestLbs ?: 0.0,
         )
-    }
-
-    // Wire profileChanged to VoiceViewModel so config is invalidated on profile switch
-    LaunchedEffect(Unit) {
-        viewModel.profileChanged.collect {
-            voiceViewModel.onProfileChanged()
-        }
     }
 
     // Wait for DataStore to load before deciding start destination
@@ -366,11 +359,6 @@ fun AppNavigation(
         }
     }
 
-    // See-through running HUD: no rail at all — the HUD is full-bleed and exits
-    // via the top-left home chip (Peloton-style).
-    val hideRail = isLandscape && currentRoute == Routes.RUNNING &&
-        com.precor.treadmill.ui.screens.running.SEE_THROUGH_MAP
-
     val navRail = @Composable {
         NavRail(
             currentRoute = currentRoute,
@@ -490,9 +478,8 @@ fun AppNavigation(
                     if (!showChrome) {
                         navHostContent()
                     } else {
-                        val fullBleedRun = com.precor.treadmill.ui.screens.running.SEE_THROUGH_MAP
                         KeepAliveLayer(
-                            visible = !(fullBleedRun && currentRoute == Routes.RUNNING),
+                            visible = currentRoute != Routes.RUNNING,
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             Row(modifier = Modifier.fillMaxSize()) {
@@ -508,18 +495,10 @@ fun AppNavigation(
                                             persistentLobby()
                                         }
                                     }
-                                    if (!fullBleedRun && runningVisited) {
-                                        KeepAliveLayer(
-                                            visible = currentRoute == Routes.RUNNING,
-                                            modifier = Modifier.fillMaxSize(),
-                                        ) {
-                                            persistentRunning()
-                                        }
-                                    }
                                 }
                             }
                         }
-                        if (fullBleedRun && runningVisited) {
+                        if (runningVisited) {
                             KeepAliveLayer(
                                 visible = currentRoute == Routes.RUNNING,
                                 modifier = Modifier.fillMaxSize(),

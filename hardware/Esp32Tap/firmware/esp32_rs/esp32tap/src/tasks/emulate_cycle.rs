@@ -98,14 +98,12 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
             // 100 ms per write and a burst is up to 4 writes, so transmitting
             // here would exclude the serial engine from the safety lock for
             // ~400 ms — delaying TREAD_OK, relay feedback, console freshness
-            // and every deadline. The C++ keeps TX outside `controller_mu`
+            // and every deadline. TX stays outside the safety lock
             // for exactly this reason.
             let (sent, timeout, burst) = {
                 let mut g = lock(&ctx.guarded);
                 let mut burst = crate::tasks::burst_buffer::BurstBuffer::new();
-                // Destructure so `cycle` and `mode` are disjoint borrows —
-                // the C++ holds a reference to the mode machine inside the
-                // cycle object, which Rust will not allow.
+                // Destructure so `cycle` and `mode` are disjoint borrows.
                 let crate::context::Guarded { cycle, mode, .. } = &mut *g;
                 let sent = cycle.tick(now, mode, &mut burst);
                 let timeout = cycle.consume_safety_timeout();
@@ -129,8 +127,8 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
                 // re-instate it.
                 //
                 // `proof` is a `SafetyTimeoutFired` token that only
-                // `consume_safety_timeout` can mint — the C++ equivalent is a
-                // bool any caller could pass `true`.
+                // `consume_safety_timeout` can mint (a plain bool could be
+                // passed `true` by any caller).
                 let mut g = lock(&ctx.guarded);
                 g.controller.safety_timeout_zero_motion(proof, now);
             }

@@ -1,9 +1,7 @@
 //! Normative safety deadlines and clamps, in exact integer units.
 //!
-//! Port of `components/portable_core/safety/safety_constants.h`. Each constant
-//! names its twin in `firmware/safety_model.py` and
-//! `firmware/safety_manifest.schema.json`. Time is monotonic MICROSECONDS
-//! (PLAN D4): the model's float-epsilon comparisons become exact integer ones.
+//! Time is monotonic MICROSECONDS (PLAN D4), so deadline comparisons are exact
+//! integer ones.
 //!
 //! NEVER reintroduce floats here. The translation is only sound because every
 //! timestamp in the corpus is an exact microsecond multiple.
@@ -30,29 +28,6 @@ pub const RELAY_FEEDBACK_STABLE_US: Micros = Micros::new(1_000);
 /// Rev E); a non-bypass sample in PROXY inside this window is the contacts
 /// still moving, not a fault. At or after it the contact is welded (N24).
 pub const RELAY_RELEASE_SETTLE_US: Micros = Micros::new(50_000);
-
-// --- Bench-gate constants -------------------------------------------------
-//
-// These five are ASSERTED BY THE TESTS AND USED NOWHERE in the controller —
-// they are bench measurement gates, not runtime logic. Kept so vector 54
-// (`model_constants_are_the_normative_deadlines`) ports 1:1. Do not invent
-// uses for them.
-
-/// `watchdog_seconds = 2.0`; also `CONFIG_ESP_TASK_WDT_TIMEOUT_S=2`.
-#[allow(dead_code)]
-pub const WDT_US: Micros = Micros::new(2_000_000);
-/// `tread_ok_to_nc_max_seconds = 0.01` (bench gate).
-#[allow(dead_code)]
-pub const TREAD_OK_TO_NC_MAX_US: Micros = Micros::new(10_000);
-/// `software_to_nc_max_seconds = 0.25` (bench gate).
-#[allow(dead_code)]
-pub const SOFTWARE_TO_NC_MAX_US: Micros = Micros::new(250_000);
-/// `watchdog_to_nc_max_seconds = 2.25` (bench gate).
-#[allow(dead_code)]
-pub const WDT_TO_NC_MAX_US: Micros = Micros::new(2_250_000);
-/// `normal_transition_acceptance_cycles = 1000` (bench gate).
-#[allow(dead_code)]
-pub const NORMAL_TRANSITION_ACCEPTANCE_CYCLES: i32 = 1_000;
 
 // --- Motion clamps (PLAN "Clamps on-MCU") ---------------------------------
 
@@ -105,6 +80,6 @@ pub const FEEDBACK_POLL_US: Micros = Micros::new(200);
 /// Console inter-frame gap qualification threshold.
 ///
 /// TODO(M2): 20 ms is an explicit PLACEHOLDER consistent with the 100 ms burst
-/// gap, not a bench measurement — carried over verbatim because S1–S7 and the
+/// gap, not a bench measurement. It stays because S1–S7 and the
 /// harness's 0.15 s pacer are tuned around it.
 pub const GAP_QUALIFY_US: Micros = Micros::new(20_000);

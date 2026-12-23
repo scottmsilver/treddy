@@ -34,7 +34,7 @@ internal fun voiceStateTint(
     activeColor: Color = Color.White,
 ): Color = if (voiceState == VoiceState.IDLE) idleColor else activeColor
 
-/** Maps string voice states from NavRail / VoiceOverlay back to [VoiceState]. */
+/** Maps string voice states from NavRail back to [VoiceState]. */
 internal fun voiceStateFromKey(key: String): VoiceState = when (key.lowercase()) {
     "connecting" -> VoiceState.CONNECTING
     "listening" -> VoiceState.LISTENING

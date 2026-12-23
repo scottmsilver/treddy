@@ -1,4 +1,4 @@
-//! The HRM scan list (Pi-parity gap #45).
+//! The HRM scan list.
 //!
 //! A strap's Heart Rate UUID and its NAME frequently live in different
 //! packets: the advertisement carries the 0x180D service list and the scan

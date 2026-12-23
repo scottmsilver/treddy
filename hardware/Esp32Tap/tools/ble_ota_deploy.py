@@ -48,7 +48,6 @@ RELAY_HINT = (
 # The QEMU test build's banner (esp32tap/src/main.rs). An image carrying it
 # drives scripted safety IO and must never be sent to a treadmill.
 TEST_IMAGE_MARK = b"esp32tap QEMU-TEST build"
-DEVKIT_MARK = "ESP32TAP DEVKIT BRINGUP".encode()
 
 APP_DESC_OFFSET = 0x20  # esp_app_desc_t follows the 24-byte image and 8-byte segment headers
 APP_DESC_MAGIC = 0xABCD5432
@@ -76,7 +75,6 @@ class Image:
     data: bytes
     build: str  # the ELF SHA-256 IDF embeds in esp_app_desc_t, as the device reports it
     test_image: bool
-    devkit_image: bool
 
 
 def checksum_offset(data: bytes) -> int:
@@ -123,7 +121,6 @@ def parse_image(data: bytes) -> Image:
         data=data,
         build=data[ELF_SHA_OFFSET : ELF_SHA_OFFSET + 32].hex(),
         test_image=TEST_IMAGE_MARK in data,
-        devkit_image=DEVKIT_MARK in data,
     )
 
 
@@ -573,8 +570,6 @@ async def ble_deploy(
 
     if image.test_image and not allow_test_image:
         raise DeployError("this is a QEMU test image; it must never be sent to a treadmill")
-    if image.devkit_image:
-        raise DeployError("this is a DevKit bring-up image, not the treadmill firmware")
 
     raw_token = bytes.fromhex(token_hex)
     k_ota = proto.derive_ota_key(raw_token)

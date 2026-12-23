@@ -3,7 +3,6 @@ package com.precor.treadmill.data.remote
 import com.precor.treadmill.data.remote.models.Interval
 import com.precor.treadmill.data.remote.models.Program
 import com.precor.treadmill.data.remote.models.ProgramMessage
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -17,7 +16,6 @@ import kotlin.math.roundToInt
 data class ProgramSplitPoint(
     val walkedPrefix: List<Interval>,
     val prefixDurationSec: Double,
-    val rawRemainingSec: Int,
     val remainingProgramSec: Int,
     val hadUpcomingStages: Boolean,
 )
@@ -26,10 +24,10 @@ data class ProgramSplitPoint(
  * Thread-safe, per-run timeline splicer.
  *
  * When a running workout is modified or flattened mid-run, the tablet sends ONLY
- * the future intervals from "now" onward to `POST /api/program/start` (so Esp32Tap keeps the
+ * the future intervals from "now" onward to the board (so it keeps the
  * belt moving continuously under one run record without hitting `MAX_INTERVALS` or restarting
  * at interval 0), while this holder seamlessly prepends the already-walked intervals onto
- * incoming `/ws` `ProgramMessage` snapshots for the Ridgeline trail, minimap, timer, and coach.
+ * incoming `ProgramMessage` snapshots for the Ridgeline trail, minimap, timer, and coach.
  */
 class ActiveRunTimelineState {
     companion object {
@@ -55,7 +53,6 @@ class ActiveRunTimelineState {
                 return ProgramSplitPoint(
                     walkedPrefix = emptyList(),
                     prefixDurationSec = 0.0,
-                    rawRemainingSec = 0,
                     remainingProgramSec = MIN_FUTURE_INTERVAL_SEC,
                     hadUpcomingStages = false,
                 )
@@ -88,7 +85,6 @@ class ActiveRunTimelineState {
             return ProgramSplitPoint(
                 walkedPrefix = prefix.toList(),
                 prefixDurationSec = prefix.sumOf { it.duration },
-                rawRemainingSec = rawRemaining,
                 remainingProgramSec = totalRemainingSec,
                 hadUpcomingStages = curIdx < intervals.lastIndex,
             )
@@ -345,13 +341,11 @@ class ActiveRunTimelineState {
 }
 
 /**
- * Replaces and starts a running workout atomically via `POST /api/program/start` with body
- * (zero belt stop or session split on Esp32Tap & updated Python server).
+ * Replaces and starts a running workout atomically, with no belt
+ * stop or session split.
  *
- * Fail-closed on transport errors, HTTP rejections, timeouts, and CancellationException so a
+ * Fail-closed on transport errors, board refusals, timeouts, and CancellationException so a
  * concurrent STOP/Pause is never overridden by an unfenced `loadProgram` + `startProgram` retry.
- * Only falls back when `startProgramWithBody` returns null (legacy unit-test `Proxy` double)
- * and `isStale()` is still false before every call.
  */
 suspend fun replaceRunningProgramAtomically(
     api: TreadmillApi,
@@ -359,17 +353,5 @@ suspend fun replaceRunningProgramAtomically(
     isStale: () -> Boolean = { false },
 ): ProgramMessage? {
     if (isStale()) return null
-    val direct: ProgramMessage? = try {
-        api.startProgramWithBody(futureProgram)
-    } catch (e: CancellationException) {
-        throw e
-    }
-    if (direct != null) {
-        return direct
-    }
-    // Legacy JVM Proxy mock that did not implement `startProgramWithBody`: fence every step.
-    if (isStale()) return null
-    api.loadProgram(futureProgram)
-    if (isStale()) return null
-    return api.startProgram()
+    return api.startProgramWithBody(futureProgram)
 }

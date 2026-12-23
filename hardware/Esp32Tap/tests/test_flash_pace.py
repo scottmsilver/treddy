@@ -180,8 +180,6 @@ def test_the_wrap_is_wired_into_both_firmwares_and_gated_in_the_product_build() 
     bringup = (RS / "experiments" / "board_bringup" / "CMakeLists.txt").read_text(encoding="utf-8")
     assert "components/flash_pace" in bringup
     build = (RS / "tools" / "build.sh").read_text(encoding="utf-8")
-    # The snapshot builder names the ELF by $APP_NAME (esp32tap for every
-    # firmware image; only the DevKit bundle differs and is not paced).
     assert 'check_flash_pace.py" "$T/$APP_NAME"' in build
     assert "APP_NAME=esp32tap" in build
 

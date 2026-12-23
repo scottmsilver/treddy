@@ -176,13 +176,9 @@ class BargeInAndSingleVoiceTest {
     @Test
     fun mainActivity_disablesAndroidSystemTtsAndEnforcesActiveLiveAndHandsFreeGuards() {
         val mainActivitySrc = File("src/main/java/com/precor/treadmill/MainActivity.kt").readText()
-        assertTrue(
-            "MainActivity must construct LocalVoiceFeedback with enableTts = false so Android TTS never speaks",
-            "enableTts = false" in mainActivitySrc,
-        )
         assertFalse(
-            "MainActivity must not invoke speakConfirmation directly",
-            "speakConfirmation(" in mainActivitySrc,
+            "Android system TTS must never speak; local confirmation is the earcon",
+            File("src/main/java").walk().filter { it.extension == "kt" }.any { "android.speech.tts" in it.readText() },
         )
         assertTrue(
             "MainActivity must check outcome.succeeded before playing success ack earcon",

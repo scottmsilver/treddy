@@ -1,10 +1,4 @@
-//! Host coverage for the Rust-only HARDENING extensions.
-//!
-//! Deliberately a SEPARATE file from the seven 1:1 ported suites: nothing here
-//! has a C++ or `safety_model.py` twin, so putting these cases in
-//! `safety_controller.rs` would make `check_case_parity.py` count extras it
-//! has to be told to ignore. Keeping them out means the 153/153 parity number
-//! keeps meaning exactly what it says.
+//! Host coverage for the hardening extensions.
 //!
 //! Covered:
 //!   1. the eviction-resistant critical-event log (a routine-traffic flood

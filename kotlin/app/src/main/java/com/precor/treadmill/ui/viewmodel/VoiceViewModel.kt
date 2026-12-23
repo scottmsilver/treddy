@@ -15,7 +15,6 @@ import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
 import com.precor.treadmill.data.remote.WorkoutSessionNotes
-import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.data.remote.models.ProgramMessage
 import com.precor.treadmill.data.remote.models.StatusMessage
 import com.precor.treadmill.voice.*
@@ -68,7 +67,6 @@ data class LiveWorkoutContext(
     val hasUpcomingStructuredStages: Boolean = false,
     val speedMph: Double = 0.0,
     val inclinePct: Double = 0.0,
-    val remainingSeconds: Double = 0.0,
     val emulate: Boolean = false,
     val emuSpeed: Int = 0,
     val physicalSpeedMph: Double = 0.0,
@@ -94,7 +92,6 @@ class VoiceViewModel(
     companion object {
         private const val TAG = "VoiceVM"
         private const val LATENCY_TAG = "VOICE_LATENCY"
-        private const val TOKEN_REFRESH_MS = 20 * 60 * 1000L  // 20 minutes
         private const val WATCHDOG_POLL_MS = 250L
         /** Hard idle ceiling for a speculative prewarmed Gemini Live WS that is never promoted. */
         internal const val PREWARM_IDLE_TIMEOUT_MS = 8_000L
@@ -151,10 +148,6 @@ class VoiceViewModel(
     }
 
     // Connection state
-    private var config: AppConfig? = null
-    @Volatile
-    private var cachedReusableConfig: AppConfig? = null
-    private val configCacheEpoch = AtomicLong(0L)
     private var resolvedConfig: ResolvedGeminiVoiceConfig? = null
     private var activeDirectExecutor: TreadmillToolExecutor? = null
     @Volatile
@@ -169,10 +162,8 @@ class VoiceViewModel(
     @Volatile
     private var cleared = false
     private var audioPlayer: AudioPlayer? = null      // persistent
-    private var tokenRefreshJob: Job? = null
     private var reconnectJob: Job? = null
     private var connectJob: Job? = null
-    private var configPrefetchJob: Job? = null
     private var fallbackJob: Job? = null
     private var watchdogJob: Job? = null
     @Volatile
@@ -207,15 +198,9 @@ class VoiceViewModel(
 
     internal fun currentSpeakingTurnEpochForTest(): Long = speakingTurnEpoch.get()
 
-    internal fun recordIdleSpeechSampleForTest(nowMs: Long, speechProb: Float, postFilterRms: Int) {
-        backgroundMediaDetector.recordIdleSample(nowMs, speechProb, postFilterRms)
-    }
-
     internal fun setActiveSessionBackgroundMediaForTest(active: Boolean) {
         activeSessionBackgroundMedia = active
     }
-
-    internal fun isActiveSessionBackgroundMediaForTest(): Boolean = activeSessionBackgroundMedia
 
     internal fun didAssistantAskDirectQuestion(spokenText: String): Boolean {
         val trimmed = spokenText.trimEnd { ch ->
@@ -500,7 +485,6 @@ class VoiceViewModel(
             hasUpcomingStructuredStages = hasUpcomingStructuredStages,
             speedMph = speedMph,
             inclinePct = incline,
-            remainingSeconds = remainingSec,
             emulate = status.emulate,
             emuSpeed = status.emuSpeed,
             physicalSpeedMph = physicalSpeedMph,
@@ -897,8 +881,8 @@ class VoiceViewModel(
 
     fun prewarmSystem2() {
         if (!voiceInputEnabled || !postWakeListening || userActivated) return
-        // Only prewarm from an already-cached reusable static config (LOCAL_VOICE_CONFIG).
-        val cfg = cachedReusableConfig?.takeIf(::isReusableVoiceConfig) ?: return
+        // Only prewarm while the board link is up.
+        if (!serverConnected) return
         synchronized(prewarmLock) {
             if (prewarmSlot != null || prewarmConnectJob?.isActive == true) return
             prewarmConnectJob = vmScope.launch {
@@ -907,18 +891,17 @@ class VoiceViewModel(
 
                 val localApiKey = localApiKeyOverrideForTest
                     ?: readPrefOrDefault("") { prefs?.geminiApiKey?.first().orEmpty() }
-                val localLiveModel = readPrefOrDefault("") { prefs?.geminiLiveModel?.first().orEmpty() }
+                val localLiveModel = localLiveModelOverrideForTest ?: readPrefOrDefault("") { prefs?.geminiLiveModel?.first().orEmpty() }
                 val localChatModel = readPrefOrDefault("") { prefs?.geminiChatModel?.first().orEmpty() }
                 val smartass = readPrefOrDefault(false) { prefs?.smartassMode?.first() ?: false }
 
                 val resolved = resolveGeminiVoiceConfig(
-                    serverConfig = cfg,
                     localApiKey = localApiKey,
                     localLiveModel = localLiveModel,
                     localChatModel = localChatModel,
                 ) ?: return@launch
 
-                // Never consume a single-use server ephemeral token speculatively.
+                // Never consume a single-use ephemeral token speculatively.
                 if (resolved.authMode == GeminiLiveAuthMode.EPHEMERAL_TOKEN) return@launch
                 if (!isActive || !voiceInputEnabled || !postWakeListening || userActivated) return@launch
 
@@ -1059,9 +1042,6 @@ class VoiceViewModel(
                     stateContext = snapshotStateContext,
                     smartass = smartass,
                     okHttpClient = okHttpClient,
-                    serverTools = resolved.tools,
-                    serverPrompt = resolved.systemPrompt,
-                    serverSmartass = resolved.smartassAddendum,
                     authMode = resolved.authMode,
                     webSocketFactory = wsFactory ?: { c, req, l -> c.newWebSocket(req, l) },
                     debugLog = if (wsFactory != null) ({}) else ({ m -> Log.d("GeminiLive", m) }),
@@ -1354,65 +1334,19 @@ class VoiceViewModel(
         }
     }
 
-    /** Builds a concise local spoken status summary without opening Gemini. */
-    fun buildLocalStatusReply(): String {
-        val ctx = _liveWorkoutContext.value
-        lastTreddyTurnMs = clockMs()
-        val speedStr = formatSpokenNumber(ctx.speedMph)
-        val incStr = formatSpokenNumber(ctx.inclinePct)
-        return if (ctx.programRunning && ctx.remainingSeconds > 0.0) {
-            val mins = (ctx.remainingSeconds / 60.0).toInt()
-            val secs = (ctx.remainingSeconds % 60.0).toInt()
-            val timePart = if (mins > 0) "$mins minutes left" else "$secs seconds left"
-            "Speed $speedStr, incline $incStr, $timePart"
-        } else {
-            "Speed $speedStr, incline $incStr"
-        }
-    }
-
     private fun formatSpokenNumber(value: Double): String {
         val roundedInt = value.roundToInt()
         return if (abs(value - roundedInt) < 0.05) roundedInt.toString() else "%.1f".format(value)
     }
 
-    private fun invalidateConfigCache() {
-        cancelPrewarm()
-        configCacheEpoch.incrementAndGet()
-        config = null
-        cachedReusableConfig = null
-        configPrefetchJob?.cancel()
-        configPrefetchJob = null
-    }
-
-    /** Called when the active profile changes — invalidates cached config so the
-     *  next Gemini connection picks up any profile-specific system prompt changes. */
-    fun onProfileChanged() {
-        Log.d(TAG, "Profile changed — invalidating cached config")
-        invalidateConfigCache()
-        if (serverConnected) prefetchStaticConfig()
-    }
-
     // ── On-demand connection lifecycle ──────────────────────────────────
 
-    /** Called when server WebSocket connects. Prefetches reusable static config without opening an idle Gemini WS. */
+    /** Called when the board link connects. No Gemini WS is opened until it is wanted. */
     fun ensureConnected() {
         serverConnected = true
-        prefetchStaticConfig()
     }
 
-    private fun prefetchStaticConfig() {
-        if (cachedReusableConfig != null) return
-        if (configPrefetchJob?.isActive == true) return
-        val epoch = configCacheEpoch.get()
-        configPrefetchJob = vmScope.launch {
-            if (serverConnected && configCacheEpoch.get() == epoch) {
-                cachedReusableConfig = LOCAL_VOICE_CONFIG
-                Log.d(TAG, "Cached reusable static voice config for instant on-demand wake")
-            }
-        }
-    }
-
-    /** Called when server WebSocket disconnects. Tears down any active Gemini connection and clears stale telemetry. */
+    /** Called when the board link drops. Tears down any active Gemini connection and clears stale telemetry. */
     fun onServerDisconnected() {
         serverConnected = false
         cancelPrewarm()
@@ -1426,10 +1360,8 @@ class VoiceViewModel(
         lastWeightKey = null
         latestProgramMessage = null
         currentStateContext = ""
-        invalidateConfigCache()
         keepRunningMicForNextConnect = false
         wakeTriggeredConnecting = false
-        tokenRefreshJob?.cancel()
         reconnectJob?.cancel()
         connectJob?.cancel()
         fallbackJob?.cancel()
@@ -1474,28 +1406,19 @@ class VoiceViewModel(
             }
         }
         connectJob?.cancel()
-        val fetchEpoch = configCacheEpoch.get()
         connectJob = vmScope.launch {
-            // Close any connection attempt being superseded. The key comes from Settings
-            // (LOCAL_VOICE_CONFIG carries none), resolved below.
+            // Close any connection attempt being superseded.
             geminiClient?.disconnect()
             geminiClient = null
-            val reusable = cachedReusableConfig?.takeIf(::isReusableVoiceConfig)
-            config = reusable ?: LOCAL_VOICE_CONFIG.also { local ->
-                if (serverConnected && configCacheEpoch.get() == fetchEpoch) {
-                    cachedReusableConfig = local
-                }
-            }
             if (!gate.isActive(generation)) return@launch
 
             val localApiKey = localApiKeyOverrideForTest
                 ?: runCatching { prefs?.geminiApiKey?.first().orEmpty() }.getOrDefault("")
-            val localLiveModel = runCatching { prefs?.geminiLiveModel?.first().orEmpty() }.getOrDefault("")
+            val localLiveModel = localLiveModelOverrideForTest ?: runCatching { prefs?.geminiLiveModel?.first().orEmpty() }.getOrDefault("")
             val localChatModel = runCatching { prefs?.geminiChatModel?.first().orEmpty() }.getOrDefault("")
             val smartass = runCatching { prefs?.smartassMode?.first() ?: false }.getOrDefault(false)
 
             val resolved = resolveGeminiVoiceConfig(
-                serverConfig = config,
                 localApiKey = localApiKey,
                 localLiveModel = localLiveModel,
                 localChatModel = localChatModel,
@@ -1553,9 +1476,6 @@ class VoiceViewModel(
                 stateContext = currentStateContext,
                 smartass = smartass,
                 okHttpClient = okHttpClient,
-                serverTools = resolved.tools,
-                serverPrompt = resolved.systemPrompt,
-                serverSmartass = resolved.smartassAddendum,
                 authMode = resolved.authMode,
                 webSocketFactory = wsFactory ?: { c, req, l -> c.newWebSocket(req, l) },
                 debugLog = if (wsFactory != null) ({}) else ({ m -> Log.d("GeminiLive", m) }),
@@ -1575,14 +1495,8 @@ class VoiceViewModel(
                 client.speechEndTimestampProvider = { audioCapture?.silenceStartMs ?: 0L }
                 client.stateContextProvider = { currentStateContext }
                 client.localUserSpeakingProvider = { audioCapture?.isSpeaking == true }
-                runCatching { Log.d(TAG, "Opening on-demand Gemini Live connection (model=${resolved.liveModel}, offboarded=${resolved.offboarded})") }
+                runCatching { Log.d(TAG, "Opening on-demand Gemini Live connection (model=${resolved.liveModel})") }
                 client.connect()
-                if (resolved.authMode == GeminiLiveAuthMode.EPHEMERAL_TOKEN) {
-                    startTokenRefresh()
-                } else {
-                    tokenRefreshJob?.cancel()
-                    tokenRefreshJob = null
-                }
             }
         }
     }
@@ -2015,7 +1929,7 @@ class VoiceViewModel(
                 val resolved = resolvedConfig
                 val directClient = geminiDirectClient
                 val directExecutor = activeDirectExecutor
-                if (resolved?.offboarded == true && directClient != null && directExecutor != null) {
+                if (resolved != null && directClient != null && directExecutor != null) {
                     val localKey = runCatching { prefs?.geminiApiKey?.first().orEmpty() }.getOrDefault("")
                     if (!com.precor.treadmill.data.preferences.isValidApiKeyFormat(localKey) || localKey.startsWith("auth_tokens/")) {
                         return@launch
@@ -2112,27 +2026,12 @@ class VoiceViewModel(
         }
     }
 
-    private fun startTokenRefresh() {
-        tokenRefreshJob?.cancel()
-        tokenRefreshJob = vmScope.launch {
-            while (true) {
-                delay(TOKEN_REFRESH_MS)
-                if (!userActivated) return@launch
-                Log.d(TAG, "Token refresh during active voice session: fetching new config")
-                // connectBackground owns token acquisition so an unused token is
-                // never cached or consumed by a superseded connection attempt.
-                connectBackground()
-            }
-        }
-    }
-
     // ── Voice toggle (on-demand session lifecycle) ─────────────────────
 
     fun setVoiceInputEnabled(enabled: Boolean) {
         if (!gate.setEnabled(enabled)) return
         if (!enabled) {
             cancelPrewarm()
-            tokenRefreshJob?.cancel()
             reconnectJob?.cancel()
             connectJob?.cancel()
             fallbackJob?.cancel()
@@ -2377,7 +2276,7 @@ class VoiceViewModel(
      * Never stops or reopens [android.media.AudioRecord]: atomically detaches the wake-word tap,
      * drains same-breath trailing pre-roll via [drainPreRollBase64] into [PendingAudioBuffer]
      * between consecutive audio chunks (zero lost or duplicated 128 ms chunks), resets speech
-     * tracking, opens the fresh on-demand Gemini Live WebSocket using cached static config,
+     * tracking, opens the fresh on-demand Gemini Live WebSocket 
      * and attaches the Gemini audio sink on the live stream.
      */
     /**
@@ -2448,8 +2347,7 @@ class VoiceViewModel(
 
         // Launch parallel speculative workout generation ONLY when direct workout generation is
         // active. Local steady-state requests bypass REST in < 1 ms.
-        val canSpeculateDirect = (promoted?.resolved?.offboarded == true) ||
-            (cachedReusableConfig?.takeIf(::isReusableVoiceConfig)?.coachOffboarded == true)
+        val canSpeculateDirect = promoted != null || serverConnected
         if (canSpeculateDirect && cleanText != null && SpeculativeWorkoutCache.isSpeculativeWorkoutCandidate(cleanText)) {
             val directClient = geminiDirectClient
             val prefStore = prefs
@@ -3011,8 +2909,6 @@ class VoiceViewModel(
         watchdogJob?.cancel()
         watchdogJob = null
         watchdog.reset()
-        tokenRefreshJob?.cancel()
-        tokenRefreshJob = null
         pendingAudioBuffer.clear()
         micActive = false
         geminiClient?.disconnect()
@@ -3033,6 +2929,8 @@ class VoiceViewModel(
     @Volatile
     internal var localApiKeyOverrideForTest: String? = null
     @Volatile
+    internal var localLiveModelOverrideForTest: String? = null
+    @Volatile
     internal var micStarterForTest: ((Long) -> Boolean)? = null
     @Volatile
     internal var onEnqueuedAudioChunkForTest: ((String) -> Unit)? = null
@@ -3045,10 +2943,6 @@ class VoiceViewModel(
 
     internal fun setServerConnectedForTest(connected: Boolean) {
         serverConnected = connected
-    }
-
-    internal fun setCachedReusableConfigForTest(cfg: AppConfig?) {
-        cachedReusableConfig = cfg
     }
 
     internal fun prewarmUtteranceBufferSizeForTest(): Int = synchronized(prewarmLock) {
@@ -3139,8 +3033,6 @@ class VoiceViewModel(
         liveSpeechVadLoadJob?.cancel()
         liveSpeechVadLoadJob = null
         cancelPrewarm()
-        configPrefetchJob?.cancel()
-        tokenRefreshJob?.cancel()
         reconnectJob?.cancel()
         connectJob?.cancel()
         fallbackJob?.cancel()

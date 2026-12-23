@@ -4,7 +4,7 @@ import com.precor.treadmill.data.remote.models.ProgramMessage
 import com.precor.treadmill.data.remote.models.SessionMessage
 
 /**
- * Edge-triggered outcome of processing a WebSocket [SessionMessage].
+ * Edge-triggered outcome of processing a [SessionMessage].
  *
  * [sessionEnded] is true ONLY on a live `active: true -> false` transition, so
  * initial idle snapshots and duplicate heartbeats/reconnects never fire stale
@@ -16,7 +16,7 @@ internal data class SessionTransitionEvent(
 )
 
 /**
- * Tracks live session/program state transitions to prevent stale server-side
+ * Tracks live session/program state transitions to prevent stale
  * end reasons or encouragement text from flashing on initial connect or replay.
  */
 internal class SessionTransitionTracker {

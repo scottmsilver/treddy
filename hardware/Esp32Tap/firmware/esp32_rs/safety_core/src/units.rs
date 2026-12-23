@@ -3,9 +3,9 @@
 //! through a named constructor, so a raw integer cannot silently become the
 //! wrong quantity.
 //!
-//! Unit confusion is a live risk in this codebase: the C++ `ModeStateMachine`
-//! carries `speed_tenths_` and `speed_raw_` (= tenths × 10) side by side as two
-//! bare `int`s, and the wire encoder takes the *hundredths* one. Here
+//! Unit confusion is a live risk here: speed exists in tenths and in
+//! hundredths, both plain integers, and the wire encoder takes the
+//! *hundredths* one. Here
 //! `SpeedHundredths` is obtainable ONLY via `SpeedTenths::to_hundredths()`, so
 //! the ×10 can be neither skipped nor applied twice.
 
@@ -31,20 +31,12 @@ impl SpeedTenths {
     }
     /// The ONLY way to reach the wire unit. Cannot be skipped or doubled.
     ///
-    /// DELIBERATE, DOCUMENTED DIVERGENCE from the C++ (`kv_protocol.cpp:92`),
-    /// which computes `tenths * 10` in `int`. For `|tenths| > i32::MAX / 10`
-    /// that is SIGNED OVERFLOW — undefined behaviour, flagged by UBSan, with a
-    /// result that differs between -O0 and -O2. Plain `*` here would be no
-    /// better: it panics in debug and wraps in release.
-    ///
-    /// Saturating is the correct side and is chosen on purpose. It is
-    /// monotonic, total, and cannot produce a NEGATIVE (i.e. small, or
-    /// sign-flipped) wire value from a huge input — wrapping can, which is the
-    /// only outcome here that could ever be dangerous. Unreachable through the
-    /// clamped API (motion is clamped to 0..=120 long before this), so this
-    /// governs only the fuzzed boundary domain the differential explores; it
-    /// is asserted, not merely asserted-about, in
-    /// `r1_reviewer_independent.rs::r1_codec_wide_domain_matches_cpp`.
+    /// Saturating on purpose. Plain `*` panics in debug and wraps in release.
+    /// Saturation is monotonic, total, and cannot produce a negative (i.e.
+    /// small, or sign-flipped) wire value from a huge input; wrapping can,
+    /// which is the only outcome here that could ever be dangerous.
+    /// Unreachable through the clamped API (motion is clamped to 0..=120 long
+    /// before this).
     pub const fn to_hundredths(self) -> SpeedHundredths {
         SpeedHundredths(self.0.saturating_mul(10))
     }
@@ -65,20 +57,6 @@ pub struct SpeedHundredths(i32);
 impl SpeedHundredths {
     pub const fn get(self) -> i32 {
         self.0
-    }
-}
-
-/// mph as the user/API sees it. The only float in the crate; converted at the
-/// boundary by `ModeStateMachine::set_speed_mph`.
-#[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, PartialOrd, Debug, Default)]
-pub struct Mph(pub f64);
-
-impl Mph {
-    /// C++ parity: `static_cast<int>(mph * 10 + 0.5)` (truncating, not
-    /// `round`: negative inputs behave the same as the original).
-    pub fn to_tenths(self) -> SpeedTenths {
-        SpeedTenths((self.0 * 10.0 + 0.5) as i32)
     }
 }
 
@@ -114,8 +92,8 @@ impl InclineHalfPct {
 /// Monotonic microseconds. The ONLY time type in the controller.
 ///
 /// `Sub` yields another `Micros` (a delta) rather than a separate `Duration`
-/// newtype: the C++/model arithmetic is plain int64 µs and the 61 vectors read
-/// far more clearly this way. Deliberate, and it buys no safety to split.
+/// newtype: the arithmetic is plain int64 µs and the tests read far more
+/// clearly this way. Deliberate, and it buys no safety to split.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Hash)]
 pub struct Micros(i64);
@@ -173,20 +151,12 @@ impl Millis {
 // --- lease identity -------------------------------------------------------
 
 /// Connection handle. PLAN D5 phase-1 stand-in for a WSS socket / BLE
-/// conn_handle; stays `i32` for exact parity with the C++ `int32_t`.
+/// conn_handle.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Hash)]
 pub struct Handle(pub i32);
 
-/// Non-reusable connection generation. `new` REJECTS negatives, so the C++
-/// `connection_rejected:invalid_identity` state is unrepresentable in a
-/// well-typed `ConnectionIdentity`.
-///
-/// The rejecting behaviour is still reachable through
-/// `SafetyController::connect_raw`, the untrusted-boundary form, which is
-/// covered by the Rust-only vector `connect_raw_rejects_a_negative_generation`
-/// (the C++ has no separate boundary form — it validates inside `connect`
-/// itself, so there is no C++ case to be 1:1 with).
+/// Non-reusable connection generation. Never negative.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Generation(i64);

@@ -6,11 +6,10 @@
 //! UART0-RX writer, frames commands as `"\nQT ...\n"`, and motor KV bytes
 //! contain no `\n`.
 //!
-//! DIVERGENCE (deliberate, reported): the C++ uses a lock-free SPSC ring with
-//! `AtomicU32` head/tail. Here it is a `Mutex<CmdQueue>`. The SPSC discipline
-//! (exactly one producer, exactly one consumer) is an invariant Rust cannot
-//! check, this is a 100 ms cold path, and the mutex removes an `UnsafeCell`
-//! for zero measurable cost. No harness assertion changes.
+//! The command queue is a `Mutex<CmdQueue>` rather than a lock-free ring: the
+//! single-producer, single-consumer discipline is not something Rust can check,
+//! this is a 100 ms cold path, and the mutex removes an `UnsafeCell` for zero
+//! measurable cost.
 //!
 //! The queue is a FIXED ARRAY plus head/len, NOT a `Vec`. `push_command` is
 //! reached from `read()`, which the serial engine calls every 5 ms, so a

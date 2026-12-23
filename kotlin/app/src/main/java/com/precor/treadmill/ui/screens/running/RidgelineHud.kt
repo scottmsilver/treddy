@@ -4,7 +4,6 @@ import android.util.Log
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import android.view.HapticFeedbackConstants
-import android.view.MotionEvent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,8 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,7 +43,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -55,11 +51,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -72,20 +64,16 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.CompositionLocalProvider
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.ui.theme.LegibleGlassPanel
 import com.precor.treadmill.ui.theme.LegibleText
-import com.precor.treadmill.ui.theme.LocalOpacityGroup
 import com.precor.treadmill.ui.theme.LocalOverlayBackground
-import com.precor.treadmill.ui.theme.OpacityGroup
 import com.precor.treadmill.ui.theme.legibleOn
 import com.precor.treadmill.ui.util.haptic
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
@@ -111,10 +99,6 @@ private const val DOUBLE_TAP_MS = 300L
 
 /** Sync-diagnostics logcat tag: `adb logcat -s RidgelineSync` while a program runs. */
 private const val SYNC_TAG = "RidgelineSync"
-
-// PROTOTYPE: see-through map — no full panel scrim; the photo shows through the map
-// area and scrims live only under the information (trail band, minimap strip).
-const val SEE_THROUGH_MAP = true
 
 internal val HUD_OUTER_START_PAD = 14.dp
 internal val MAP_OVERLAY_INSET = 16.dp
@@ -179,18 +163,16 @@ fun RidgelineHud(
             },
         )
     }
-    // Authoritative marker position from the server: the program clock itself
+    // Authoritative marker position from the board: the program clock itself
     // (interval start + elapsed) — structurally in sync with incline changes.
     val serverMd = if (pgm.completed) route.total
         else route.posAtProgram(pgm.currentInterval, pgm.intervalElapsed)
 
     // The program advances the marker only while it is visible, running, and not paused.
     val advancing = isVisible && pgm.running && !pgm.paused
-    // Live belt speed (mph) — still shown in the metrics pill's power estimate.
-    val curSpdMph = status.emuSpeed / 10.0
 
-    // Smooth, frame-driven marker & COUNT_DOWN position. Anchors expected server
-    // progress to each incoming server update's monotonic timestamp so brief /ws
+    // Smooth, frame-driven marker & COUNT_DOWN position. Anchors expected board
+    // progress to each incoming update's monotonic timestamp so brief link
     // delays never stall the countdown or snap backward, and updates totalDuration
     // in place so live extend/shorten edits never tear down or rewind the clock.
     var animatedMd by remember { mutableStateOf(serverMd) }
@@ -269,9 +251,9 @@ fun RidgelineHud(
             ),
         )
     }
-    // Position once per server tick: where the server says the user is vs where the
+    // Position once per board tick: where the board says the user is vs where the
     // marker is drawn. drawnIv is the segment the dot visually sits in — if it differs
-    // from the server's interval, the dot is off the bend and this line shows by how far.
+    // from the board's interval, the dot is off the bend and this line shows by how far.
     LaunchedEffect(pgm.currentInterval, pgm.intervalElapsed.toInt(), pgm.running, pgm.paused) {
         Log.d(
             SYNC_TAG,
@@ -579,7 +561,7 @@ fun RidgelineHud(
                         cal = sess.caloriesDisplay,
                         // Countdown to the next transition (the finish, on the last
                         // interval) — only meaningful while the program runs. The interval
-                        // index comes from the server, so bounds-check it (Postel) and drop
+                        // index comes from the board, so bounds-check it (Postel) and drop
                         // the row once completed (running can linger true with 0:00 left).
                         next = if (pgm.running && !pgm.completed &&
                             pgm.currentInterval in 0 until route.count
@@ -653,16 +635,8 @@ fun RidgelineHud(
                 )
             }
             } // map content
-            if (SEE_THROUGH_MAP) {
-                Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(16.dp))) {
-                    mapContent()
-                }
-            } else {
-                LegibleGlassPanel(
-                    accents = listOf(RidgelineTheme.accent),
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                    shape = RoundedCornerShape(16.dp),
-                ) { mapContent() }
+            Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(16.dp))) {
+                mapContent()
             }
 
             // --- RAIL (fixed ~298dp): the ORIGINAL speed/incline controls (no count-up). ---
@@ -1151,118 +1125,6 @@ private fun TimerPanel(
                     fontWeight = FontWeight.SemiBold,
                     fontFeatureSettings = "tnum",
                 ),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ActionBar(
-    viewModel: TreadmillViewModel,
-    status: com.precor.treadmill.ui.viewmodel.TreadmillStatus,
-    pgm: com.precor.treadmill.ui.viewmodel.DerivedProgram,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val isRunning = status.emulate && (status.emuSpeed > 0 || (pgm.running && !pgm.paused))
-    val physicalBeltMoving = !status.emulate && (status.speed ?: 0.0) > 0.0
-    val paused = pgm.paused
-
-    // Group the two buttons so they share one uniform opacity (consistent glass across the row).
-    CompositionLocalProvider(LocalOpacityGroup provides remember { OpacityGroup() }) {
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (!isRunning && !paused) {
-                val hasLoadedProgram = pgm.program?.intervals?.isNotEmpty() == true
-                val canStart = !physicalBeltMoving
-                val label = when {
-                    hasLoadedProgram && pgm.totalElapsed > 0.0 -> "START OVER"
-                    hasLoadedProgram -> "START"
-                    else -> "QUICK START"
-                }
-                HudActionButton(
-                    text = label,
-                    brand = RidgelineTheme.accent,
-                    onClick = {
-                        if (canStart) {
-                            if (hasLoadedProgram) viewModel.startProgram() else viewModel.quickStart()
-                            haptic(context, 25)
-                        }
-                    },
-                    enabled = canStart,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
-            } else {
-                // Pause/Resume — primary, brand green as scrim; the white label is solved over the
-                // photo (the green surface dims as much as APCA needs), flex 1.
-                HudActionButton(
-                    text = (if (paused) "RESUME" else "PAUSE").uppercase(),
-                    brand = RidgelineTheme.accent,
-                    onClick = {
-                        if (paused) viewModel.requestResumeProgram() else viewModel.requestPauseProgram()
-                        haptic(context, 25)
-                    },
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
-                // Stop — danger, ~32% width, brand red as scrim (DirectionD/README:96-100).
-                HudActionButton(
-                    text = "STOP",
-                    brand = Color(0xFFC9544A), // rgb(201,84,74) — solved to an opaque red surface
-                    onClick = {
-                        if (isRunning) { viewModel.requestStopOrPauseFromRedButton(); haptic(context, longArrayOf(50, 30, 50)) }
-                        else viewModel.resetAll()
-                    },
-                    enabled = true,
-                    modifier = Modifier.weight(0.32f).fillMaxHeight(),
-                )
-            }
-        }
-    }
-}
-
-/**
- * Action button whose brand color IS its scrim: [LegibleGlassPanel] raises the brand color's
- * opacity (the same APCA scrim math) until the white label clears over the photo behind it, so
- * the button reads as a solid green/red surface — adaptive over the photo (mirrors BottomBar).
- */
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-private fun HudActionButton(
-    text: String,
-    brand: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-) {
-    LegibleGlassPanel(
-        accents = listOf(Color.White),
-        scrimColor = brand,
-        modifier = modifier.alpha(if (enabled) 1f else 0.4f),
-        shape = RoundedCornerShape(16.dp),
-        targetLc = 60.0,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .let { m ->
-                    if (enabled) m.pointerInteropFilter { event ->
-                        if (event.action == MotionEvent.ACTION_UP) { onClick(); true } else event.action == MotionEvent.ACTION_DOWN
-                    } else m
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text( // legible-exempt: inside LegibleGlassPanel (white label solved over the photo)
-                text = text,
-                color = Color.White,
-                fontFamily = RidgelineLabelFamily,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.18.em, // README:100 uppercase 0.18em, 700
             )
         }
     }

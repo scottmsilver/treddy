@@ -7,10 +7,8 @@
 //! `uart_wait_tx_done` waits up to 100 ms per write and a burst is up to four
 //! writes, so transmitting under the safety lock could exclude the serial
 //! engine from it for ~400 ms — delaying TREAD_OK sampling, relay feedback,
-//! console freshness and every deadline in `enforce_due_safety`. The C++ task
-//! avoids this by keeping TX outside `controller_mu` entirely; this type is
-//! how the Rust task gets the same property while `mode` lives inside the
-//! lock.
+//! console freshness and every deadline in `enforce_due_safety`. This type
+//! keeps TX outside that lock while `mode` lives inside it.
 //!
 //! Found by the session's `codex` security review.
 
@@ -39,10 +37,6 @@ impl BurstBuffer {
             items: [(FixedStr::new(), FixedStr::new()); BURST_SLOTS],
             len: 0,
         }
-    }
-
-    pub fn clear(&mut self) {
-        self.len = 0;
     }
 
     /// Replay the recorded burst into the real sink, in order.

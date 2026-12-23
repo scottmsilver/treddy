@@ -1,4 +1,4 @@
-//! Port of `host/tests/test_emulation.cpp` — 5 cases, 1:1 by name.
+//! Emulation cycle tests.
 
 mod common;
 
@@ -23,7 +23,6 @@ fn run_bursts<S: safety_core::cycle::KvSink>(
     t
 }
 
-// cpp: "emulation cycle sends 14-key cycle"
 #[test]
 fn emulation_cycle_sends_14_key_cycle() {
     let mut mode = ModeStateMachine::new();
@@ -46,7 +45,6 @@ fn emulation_cycle_sends_14_key_cycle() {
     );
 }
 
-// cpp: "emulation cycle applies speed and incline"
 #[test]
 fn emulation_cycle_applies_speed_and_incline() {
     let mut mode = ModeStateMachine::new();
@@ -76,7 +74,6 @@ fn emulation_cycle_applies_speed_and_incline() {
     assert!(found_hmph);
 }
 
-// cpp: "emulation cycle stops when mode changes"
 #[test]
 fn emulation_cycle_stops_when_mode_changes() {
     let mut mode = ModeStateMachine::new();
@@ -94,7 +91,6 @@ fn emulation_cycle_stops_when_mode_changes() {
     assert!(!cycle.tick(Micros::new(200_000), &mut mode, &mut sink));
 }
 
-// cpp: "emulation cycle stops after watchdog_reset_to_proxy"
 #[test]
 fn emulation_cycle_stops_after_watchdog_reset_to_proxy() {
     let mut mode = ModeStateMachine::new();
@@ -119,7 +115,6 @@ fn emulation_cycle_stops_after_watchdog_reset_to_proxy() {
     assert!(mode.is_proxy());
 }
 
-// cpp: "emulation cycle 3-hour safety timeout zeros motion"
 #[test]
 fn emulation_cycle_3_hour_safety_timeout_zeros_motion() {
     let mut mode = ModeStateMachine::new();

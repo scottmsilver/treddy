@@ -52,21 +52,11 @@ treadmill.db
 treadmill.db-shm
 treadmill.db-wal
 
-# C++ build artifacts
-*.o
-*.d
-*.gcda
-*.gcno
-*.gcov
-
 # Build staging directory (matches build/ at any depth, incl. kotlin/app/build)
 build/
-hardware/Esp32Tap/firmware/esp32/build_qemu_test/
 hardware/Esp32Tap/firmware/esp32_rs/build
 hardware/Esp32Tap/firmware/esp32_rs/build_qemu_test
-hardware/Esp32Tap/firmware/esp32_rs/build_devkit_bringup
 hardware/Esp32Tap/firmware/esp32_rs/.artifacts/
-hardware/Esp32Tap/firmware/esp32_rs/.bench/
 
 # Rust build artifacts
 **/target/
@@ -138,3 +128,4 @@ hardware/Esp32Tap/firmware/esp32_rs/build_hw_proxy
 
 # Provenance records the branch build system writes beside legacy build dirs.
 hardware/Esp32Tap/firmware/esp32_rs/.artifact-provenance-legacy-*.json
+kotlin/.kotlin/

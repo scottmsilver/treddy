@@ -1,22 +1,11 @@
 //! `EmulationCycle` — the 14-key synthesized console cycle and the 3-hour
 //! no-change safety timeout.
 //!
-//! Port of `components/portable_core/engine/emulation_cycle.h`.
-//!
-//! DIVERGENCES, both reported:
-//!
-//! 1. **No `std::string` on the cycle path.** The C++ `value_for()` returns
-//!    `std::string` and `SerialWriter::write_kv` calls `kv_build`, which
-//!    returns another — TWO heap allocations per keyed slot, on a 100 ms
-//!    cadence, forever. Here `value_for` returns a `HexStr` and the sink takes
-//!    `&str`; the crate cannot name `String`.
-//! 2. **The `on_kv_event` `std::function` is gone.** The [`KvSink`] the cycle
-//!    writes through IS the observation point, so tests record from the sink
-//!    instead of from a second callback.
-//!
-//! Borrow structure also differs: the C++ object holds references to the
-//! writer and the mode machine for its whole life. Here `tick` takes both as
-//! parameters, so the cycle never co-borrows state the caller also needs.
+//! Heap-free on the cycle path, which runs every 100 ms: `value_for` returns a
+//! `HexStr`, the sink takes `&str`, and the crate cannot name `String`. The
+//! [`KvSink`] the cycle writes through is also the observation point, so tests
+//! record from it. `tick` takes the writer and the mode machine as parameters,
+//! so the cycle never co-borrows state the caller also needs.
 
 use crate::kv::{encode_incline_hex, encode_speed_hex, HexStr};
 use crate::mode::{ModeStateMachine, StateSnapshot};
@@ -72,8 +61,8 @@ pub trait KvSink {
 pub struct EmulationCycle {
     burst: usize,
     last_activity_us: Micros,
-    /// `-1` sentinel on first tick, exactly as C++ (`prev_speed_ = -1`), so
-    /// the very first observation always re-arms the timer.
+    /// `-1` sentinel on first tick, so the very first observation always
+    /// re-arms the timer.
     prev_speed: i32,
     prev_incline: i32,
     timeout_fired: bool,

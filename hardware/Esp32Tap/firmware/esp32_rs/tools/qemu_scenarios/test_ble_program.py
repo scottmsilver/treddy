@@ -1,9 +1,9 @@
 """Belt-safety proof over BLE: a program put on the board by a Treddy peer RUNS.
 
-The BLE twin of `test_program.py` (HTTP). Same claims, driven through the
+The scenarios are driven through the
 Treddy GATT service (`CMD_CONTROL` / `CMD_STOP_PAUSE`) and the FTMS Control
 Point, and observed through the 44 B STATE_NOTIFY frame, QTSTATE, the audit
-ring, the motor wire and BULK_STREAM. No NIC, no HTTP: `blec.boot(qemu)`.
+ring, the motor wire and BULK_STREAM.
 
 The board's app deadman lease needs a Treddy HEARTBEAT about every second
 while a program runs, or the belt safety-pauses after 4 s of GUEST time. Every
@@ -400,7 +400,7 @@ def test_skip_advances_immediately_and_the_belt_follows(qemu):
     f = st(s)
     assert f["cur_iv"] == 1, f
     assert f["iv_elapsed_s"] == 0, f
-    # PROGRAM TIME IS REAL TIME (Pi parity): skip truncates Warmup to the time
+    # PROGRAM TIME IS REAL TIME: skip truncates Warmup to the time
     # it actually ran rather than jumping the clock to its planned 10 s.
     ran = prog(s)["program"]["intervals"][0]["duration"]
     assert 1 <= ran <= 10, ran
@@ -434,7 +434,7 @@ def test_skip_and_prev_while_paused_only_reposition_and_keep_the_belt_at_zero(qe
     assert interval_op(s, CONN, INTERVAL_OP_SKIP) == 0
     f = st(s)
     assert f["cur_iv"] == 1 and f["flags"] & FLAG_PAUSED, f
-    # Truncated to the Warmup actually run before the pause (Pi parity).
+    # Truncated to the Warmup actually run before the pause.
     ran = prog(s)["program"]["intervals"][0]["duration"]
     assert f["flags"] & FLAG_RUNNING and 1 <= ran <= 10 and f["total_elapsed_s"] == ran, (f, ran)
     assert s.state()["speed"] == 0, f"skip while paused moved the belt: {s.state()}"
@@ -464,15 +464,14 @@ def test_skip_and_prev_while_paused_only_reposition_and_keep_the_belt_at_zero(qe
 
 
 def test_pause_of_a_treddy_manual_run_holds_zero_while_the_app_is_connected(qemu):
-    """Sweep H1, after WP-A: the app's Stop button sends `/api/program/pause`.
+    """Sweep H1: the app's Stop button pauses.
 
-    An app speed with nothing running is a 60-Min Manual PROGRAM now (the Pi's
-    `ensure_manual`), so the app's Stop pauses it. The connected /ws client
-    renews the run's deadman every second; that must keep the PAUSED run
+    An app speed with nothing running is a 60-Min Manual PROGRAM, so the app's
+    Stop pauses it. The connected app renews the run's deadman every second;
+    that must keep the PAUSED run
     paused, never bring the belt back.
     """
-    # BLE: the app's Stop is a CMD_STOP_PAUSE Pause; the peer's Treddy
-    # heartbeats stand in for the /ws client that renewed the deadman.
+    # The app's Stop is a CMD_STOP_PAUSE Pause; the peer keeps heartbeating.
     s = boot(qemu)
     assert set_speed(s, CONN, 30) == 0
     wire_wait(s, b"[hmph:12C]", timeout=60)
@@ -498,8 +497,8 @@ def test_pause_of_a_treddy_manual_run_holds_zero_while_the_app_is_connected(qemu
 
 
 def test_pause_with_no_program_stops_a_ble_belt(qemu):
-    """Sweep H1: with NO program, pause stops the belt exactly as Stop does
-    (Pi parity: `_apply_pause_toggle` always sends `_hw_set_speed(0)`). The
+    """Sweep H1: with NO program, pause stops the belt exactly as Stop does.
+    The
     one manual belt with no program left is a BLE peer's (an FTMS write never
     creates a program)."""
     s = boot(qemu)
@@ -521,9 +520,8 @@ def test_stop_ends_the_program_zeroes_the_belt_and_returns_the_lease(qemu):
     wire_wait(s, WIRE[1.0], timeout=60)
 
     # While a program owns the belt, an app speed OVERRIDES the interval under
-    # the executor's own lease (Pi parity: `_apply_speed` sets the hardware
-    # speed and the next boundary replaces it). It neither fights for the
-    # lease nor cycles the relay.
+    # the executor's own lease (the next boundary replaces it). It neither
+    # fights for the lease nor cycles the relay.
     n_override = len(s.audit_events())
     assert set_speed(s, CONN, 70) == 0
     wire_wait(s, b"[hmph:2BC]", timeout=60)
@@ -562,7 +560,7 @@ def _end_then_start_in_one_hold(qemu, kind):
     exit in flight to wait for and nothing to race: the Start takes the held
     belt directly, without a relay transfer, under a fresh executor lease.
     """
-    # BLE: `QT ble_program_exit_race` does the end and the restart in ONE
+    # `QT ble_program_exit_race` does the end and the restart in ONE
     # program->guarded hold, the restart through the Treddy entry path.
     s = boot(qemu)
     start_program(s, ONE_INTERVAL, ONE_INTERVAL_NAME)
@@ -689,11 +687,10 @@ def test_repeated_manual_commands_do_not_cycle_the_relay(qemu):
 
     `SafetyController::connect` emergency-stops when a NEW generation arrives
     for a connection that already owns the lease (`owner_superseded`). The old
-    handler minted one per request, so the SECOND `POST /api/speed` dropped the
-    relay and re-entered emulate — mid-stride, on a moving treadmill. Only one
+    handler minted one per request, so the SECOND speed command dropped the
     scenario covered the endpoint and it issued one request.
     """
-    # BLE: each "POST /api/speed" is a CMD_CONTROL SetSpeed from the same peer.
+    # Each speed command is a CMD_CONTROL SetSpeed from the same peer.
     s = boot(qemu)
 
     entry_from = len(s.audit_events())
@@ -736,7 +733,7 @@ def test_quick_start_runs_a_manual_program(qemu):
 
     wire_wait(s, WIRE[2.0], timeout=60)
 
-    # adjust-duration is MANUAL-only on the Pi, and is here too.
+    # adjust-duration is MANUAL-only.
     assert interval_op(s, CONN, INTERVAL_OP_ADJUST_DURATION, 300) == 0
     assert st(s)["total_duration_s"] == 2100
     s.stop_pacer()
@@ -760,8 +757,8 @@ def test_extend_changes_the_running_interval(qemu):
 
 
 def test_program_storage_is_bounded_and_refusal_is_clean(qemu):
-    """The C++ tier died of unbounded client-supplied storage. Prove it cannot
-    happen here — and that a refusal leaves the loaded program untouched."""
+    """Prove client-supplied programs cannot grow storage without bound, and
+    that a refusal leaves the loaded program untouched."""
     import struct
 
     s = boot(qemu)
@@ -850,17 +847,15 @@ def test_stale_console_start_rolls_back_until_a_fresh_explicit_start(qemu):
 
 
 def test_pause_query_action_is_idempotent_and_syncs_after_safety_takeover(qemu):
-    """POST /api/program/pause?action=pause|resume contract:
-    - `?action=pause` pauses and stays paused on repeat (never resumes).
-    - `?action=resume` resumes and stays running on repeat (never pauses).
-    - `?action=bogus` returns 400 (never silently toggles).
-    - After a real console takeover zeroes controller motion, `?action=pause`
-      returns 200 (`paused: true`) instead of 409 even before the 1 Hz tick.
+    """Pause/resume contract:
+    - Pause pauses and stays paused on repeat (never resumes).
+    - Resume resumes and stays running on repeat (never pauses).
+    - After a real console takeover zeroes controller motion, Pause
+      is accepted instead of refused even before the 1 Hz tick.
     """
-    # BLE: `?action=pause|resume` are the distinct CMD_STOP_PAUSE ops Pause and
-    # Resume. Resume is not a toggle: a second Resume on a running program is
+    # Pause and Resume are distinct CMD_STOP_PAUSE ops. Resume is not a toggle: a second Resume on a running program is
     # refused with ATT_ERR_NO_PAUSED_PROG (never pauses), and an unknown op is
-    # ATT_ERR_BAD_FORMAT (the 400). A takeover-synced Pause is accepted (200).
+    # ATT_ERR_BAD_FORMAT. A takeover-synced Pause is accepted.
     s = boot(qemu)
     start_program(s)
     f = st(s)
@@ -902,12 +897,9 @@ def test_a_completed_ble_program_latches_its_run(qemu):
     """A 2-interval program runs to the end: the board latches the run, flags it
     pending in STATE_NOTIFY and serves it over BULK_STREAM until acknowledged.
 
-    Also the surviving half of test_records.py::
-    test_a_completed_program_is_recorded_as_program_complete (Task 7 fix
-    round 1): the end reason is the REAL one, `program_complete`, never a
-    default, and the latched run is this program's (its CRC) with its own
-    elapsed time and distance. The history row the HTTP test also checked
-    went with the record store."""
+    The end reason is the REAL one, `program_complete`, never a default, and
+    the latched run is this program's (its CRC) with its own elapsed time and
+    distance."""
     s = boot(qemu)
     start_program(s, [(3, 20, 0, b"One"), (3, 30, 2, b"Two")], b"Short Run")
     running_crc = st(s)["program_crc16"]
@@ -931,8 +923,7 @@ def test_a_completed_ble_program_latches_its_run(qemu):
 
 
 def test_an_idle_load_only_loads(qemu):
-    """test_gpx.py::test_an_upload_loads_the_pis_program_and_only_loads, on
-    the load every app path makes now (history, workout, GPX: a staged program
+    """The load every app path makes (history, workout, GPX: a staged program
     committed LOAD_ONLY). With nothing running a load is THE loaded program,
     not running, and nothing reaches the relay, TX enable or the motor."""
     s = boot(qemu)
@@ -961,14 +952,11 @@ def test_an_idle_load_only_loads(qemu):
 
 
 def test_a_refused_start_of_the_loaded_program_strands_no_lease_and_can_be_retried(qemu):
-    """The surviving half of test_records.py::
-    test_history_resume_rolls_back_on_safety_refusal_and_can_be_retried: a
-    resume is a Start of the loaded program (INTERVAL_OP_START_LOADED). One
-    refused for safety (tread poles open) is a failed transaction: no
+    """A resume is a Start of the loaded program (INTERVAL_OP_START_LOADED).
+    One refused for safety (tread poles open) is a failed transaction: no
     executor identity is left behind, an INCLINE (which takes the manual
     lease, not a program) is accepted at once, and after Stop a fresh Start
-    of the same loaded program commits. The history lookup went with the
-    record store."""
+    of the same loaded program commits."""
     s = boot(qemu)
     assert stage_program(s, CONN, PROGRAM_NAME, PROGRAM, PROG_COMMIT_LOAD_ONLY) == 0
     s.cmd_ok("QT tread 0")
@@ -1197,9 +1185,7 @@ def test_a_race_window_that_never_sees_a_console_frame_ends_within_its_bound(qem
     assert s.state()["mode"] == "PROXY", s.state()
 
 
-# Moved verbatim from test_program.py when the HTTP scenarios were deleted
-# (Task 7): both are source checks on the shipped interval executor, not
-# HTTP tests, so they stay.
+# Source checks on the shipped interval executor.
 INTERVAL_EXECUTOR_RS = (
     HERE.parents[1] / "esp32tap" / "src" / "tasks" / "interval_executor.rs"
 )

@@ -1,37 +1,20 @@
 #!/usr/bin/env python3
-"""Gate a GENERATED sdkconfig with build_safety_manifest.py's own rules.
+"""Gate a GENERATED sdkconfig against the firmware's safety rules.
 
-Why this exists
----------------
-tools/build.sh used to gate the generated sdkconfig with two hand-picked
-greps (CONFIG_ESP_TASK_WDT_PANIC=y, CONFIG_FREERTOS_HZ=1000). That is not
-the mandated gate — it is a subset of it, and the subset has a hole:
-CONFIG_ESP_DEBUG_OCDAWARE defaults to =y in ESP-IDF, PLAN.md forbids it in
-an Emulate-capable build (with OCDAWARE on, the panic handler consults
-esp_cpu_dbgr_is_attached() and breaks/halts instead of resetting, so GPIO21
-stays driven and the relay stays energized), and build_safety_manifest.py
-fail-closes on it. The Rust sdkconfig.defaults omitted the
-`# CONFIG_ESP_DEBUG_OCDAWARE is not set` line the C++ core carries, and the
-two greps passed anyway. This script closes that.
+Checks the file ESP-IDF generated, not sdkconfig.defaults: a defaults line
+Kconfig ignores, or a symbol that defaults on, is exactly what goes wrong. The
+case that prompted it is CONFIG_ESP_DEBUG_OCDAWARE, which defaults to =y: with it
+on, the panic handler can halt for a debugger instead of resetting, so GPIO21
+stays driven and the relay stays energized.
 
-It deliberately does NOT restate the rules: every key set is read out of
-build_safety_manifest.py, which stays the single source of truth. The read
-is done with `ast.literal_eval` over the parsed source rather than by
-importing the module, because build_safety_manifest.py imports `jsonschema`
-and this gate has to run inside the ESP-IDF build container, whose Python
-has no third-party packages. A renamed or deleted constant is a HARD ERROR
-here, so the indirection can never silently disable the gate.
+Runs inside the ESP-IDF build container, so standard library only.
 
-Scope: everything in the manifest's sdkconfig validation that does not
-require a physical measurement. The brownout SELECTOR check is the one
-deferred rule — it needs the measured minimum +3V3 of the exact production
-artifact, which does not exist yet (PLAN "Exact production artifact
-identity", project status HOLD). That gate is not weakened here, it is
-still owned by build_safety_manifest.py at manifest time; this script
-reports it as OUTSTANDING so it cannot be forgotten.
+Not checked: whether the brownout threshold suits this board. That needs the
+measured minimum +3V3 of the production build (PLAN "Exact production artifact
+identity"), which has not been measured, so the script prints it as OUTSTANDING.
 
 Usage:
-    check_sdkconfig.py <generated-sdkconfig> [--label NAME] [--allow-qemu]
+    check_sdkconfig.py <generated-sdkconfig> [--label NAME] [--allow-qemu] [--ble-only]
 
 --allow-qemu relaxes exactly the keys sdkconfig.defaults.qemu deliberately
 flips for the TEST image (panic print-reboot, so a harness dump shows why a
@@ -42,21 +25,61 @@ image is checked with no relaxations at all.
 from __future__ import annotations
 
 import argparse
-import ast
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-FIRMWARE_DIR = HERE.parents[1]  # hardware/Esp32Tap/firmware
-MANIFEST_SRC = FIRMWARE_DIR / "build_safety_manifest.py"
-
-WANTED = (
-    "REQUIRED_SDKCONFIG",
-    "FORBIDDEN_ENABLED_SDKCONFIG",
-    "OPTIONAL_ZERO_SDKCONFIG",
-    "PANIC_SELECTORS",
-    "COREDUMP_SELECTORS",
-    "APPTRACE_PRIMARY_SELECTORS",
-    "APPTRACE_UART_SELECTORS",
+REQUIRED_SDKCONFIG = {
+    "CONFIG_IDF_TARGET": '"esp32s3"',
+    "CONFIG_IDF_TARGET_ARCH_XTENSA": "y",
+    "CONFIG_IDF_TARGET_ESP32S3": "y",
+    "CONFIG_ESP_TASK_WDT_EN": "y",
+    "CONFIG_ESP_TASK_WDT_INIT": "y",
+    "CONFIG_ESP_TASK_WDT_TIMEOUT_S": "2",
+    "CONFIG_ESP_TASK_WDT_PANIC": "y",
+    "CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT": "y",
+    "CONFIG_ESP_BROWNOUT_DET": "y",
+    "CONFIG_ESP_COREDUMP_ENABLE_TO_NONE": "y",
+    "CONFIG_APPTRACE_DEST_NONE": "y",
+    "CONFIG_APPTRACE_DEST_UART_NONE": "y",
+    # INFO. Debug logging inside ESP-IDF components is compiled out.
+    "CONFIG_LOG_MAXIMUM_LEVEL": "3",
+}
+FORBIDDEN_ENABLED_SDKCONFIG = (
+    "CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT",
+    "CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT",
+    "CONFIG_ESP_SYSTEM_PANIC_GDBSTUB",
+    "CONFIG_ESP_SYSTEM_GDBSTUB_RUNTIME",
+    "CONFIG_ESP_DEBUG_OCDAWARE",
+    "CONFIG_ESP_DEBUG_STUBS_ENABLE",
+    "CONFIG_ESP_COREDUMP_ENABLE",
+    "CONFIG_APPTRACE_SV_ENABLE",
+    "CONFIG_APPTRACE_GCOV_ENABLE",
+)
+PANIC_SELECTORS = (
+    "CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT",
+    "CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT",
+    "CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT",
+    "CONFIG_ESP_SYSTEM_PANIC_GDBSTUB",
+)
+COREDUMP_SELECTORS = (
+    "CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH",
+    "CONFIG_ESP_COREDUMP_ENABLE_TO_UART",
+    "CONFIG_ESP_COREDUMP_ENABLE_TO_NONE",
+)
+APPTRACE_PRIMARY_SELECTORS = (
+    "CONFIG_APPTRACE_DEST_JTAG",
+    "CONFIG_APPTRACE_DEST_NONE",
+)
+APPTRACE_UART_SELECTORS = (
+    "CONFIG_APPTRACE_DEST_UART0",
+    "CONFIG_APPTRACE_DEST_UART1",
+    "CONFIG_APPTRACE_DEST_UART2",
+    "CONFIG_APPTRACE_DEST_USB_CDC",
+    "CONFIG_APPTRACE_DEST_UART_NONE",
+)
+OPTIONAL_ZERO_SDKCONFIG = (
+    "CONFIG_ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS",
+    "CONFIG_ESP_COREDUMP_UART_DELAY",
+    "CONFIG_APPTRACE_ONPANIC_HOST_FLUSH_TMO",
 )
 
 # The network stack this firmware no longer has (it is BLE-only). Checked with
@@ -87,68 +110,38 @@ QEMU_RELAXED_REQUIRED = ("CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT",)
 QEMU_RELAXED_FORBIDDEN = ("CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT",)
 
 
-def load_rules() -> dict:
-    """Read the manifest's own key sets without importing it."""
-    tree = ast.parse(MANIFEST_SRC.read_text(encoding="utf-8"))
-    out: dict = {}
-    for node in tree.body:
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
-            continue
-        target = node.targets[0]
-        if not isinstance(target, ast.Name) or target.id not in WANTED:
-            continue
-        out[target.id] = ast.literal_eval(node.value)
-    missing = [name for name in WANTED if name not in out]
-    if missing:
-        raise SystemExit(
-            f"check_sdkconfig: FATAL — {MANIFEST_SRC.name} no longer defines "
-            f"{missing}. The gate cannot be derived from the source of truth; "
-            "fix the names rather than skipping the check."
-        )
-    return out
-
-
 def parse_sdkconfig(path: Path) -> dict[str, str]:
-    """KEY=VALUE lines; `# ... is not set` comments mean 'absent'.
-
-    Mirrors build_safety_manifest._parse_sdkconfig. Eight lines of trivial
-    parsing is the price of not importing a jsonschema-dependent module into
-    the build container.
-    """
+    """KEY=VALUE lines; `# ... is not set` comments mean 'absent'."""
     values: dict[str, str] = {}
     for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        # Duplicates are REJECTED, not last-wins, exactly as the manifest
-        # parser does. Last-wins would let `CONFIG_ESP_DEBUG_OCDAWARE=y`
-        # followed by a later `=n` pass this gate while the manifest builder
-        # refuses the same file — i.e. a way to slip a forbidden key past the
-        # build without the artifact ever being shippable.
+        # Rejected, not last-wins: `X=y` then `X=n` must not hide a forbidden key.
         if key in values:
             raise SystemExit(f"check_sdkconfig: FAIL ({path}) — duplicate sdkconfig key " f"{key} at line {number}")
         values[key] = value
     return values
 
 
-def check(path: Path, rules: dict, *, allow_qemu: bool, ble_only: bool = False) -> list[str]:
+def check(path: Path, *, allow_qemu: bool, ble_only: bool = False) -> list[str]:
     values = parse_sdkconfig(path)
     problems: list[str] = []
 
-    for key, expected in rules["REQUIRED_SDKCONFIG"].items():
+    for key, expected in REQUIRED_SDKCONFIG.items():
         if allow_qemu and key in QEMU_RELAXED_REQUIRED:
             continue
         if values.get(key) != expected:
             problems.append(f"require {key}={expected} (got {values.get(key)!r})")
 
-    for key in rules["FORBIDDEN_ENABLED_SDKCONFIG"]:
+    for key in FORBIDDEN_ENABLED_SDKCONFIG:
         if allow_qemu and key in QEMU_RELAXED_FORBIDDEN:
             continue
         if values.get(key) == "y":
             problems.append(f"{key}=y is forbidden")
 
-    for key in rules["OPTIONAL_ZERO_SDKCONFIG"]:
+    for key in OPTIONAL_ZERO_SDKCONFIG:
         if key in values and values[key] != "0":
             problems.append(f"{key} must be absent or zero (got {values[key]!r})")
 
@@ -174,28 +167,25 @@ def check(path: Path, rules: dict, *, allow_qemu: bool, ble_only: bool = False) 
     panic_allowed = ["CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT"]
     if allow_qemu:
         panic_allowed.append("CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT")
-    panic_on = sorted(k for k in rules["PANIC_SELECTORS"] if values.get(k) == "y")
+    panic_on = sorted(k for k in PANIC_SELECTORS if values.get(k) == "y")
     if len(panic_on) != 1 or panic_on[0] not in panic_allowed:
         problems.append(f"panic behavior must select exactly one of {panic_allowed} " f"(got {panic_on})")
     exact(
-        rules["COREDUMP_SELECTORS"],
+        COREDUMP_SELECTORS,
         "CONFIG_ESP_COREDUMP_ENABLE_TO_NONE",
         "core dump destination",
     )
     exact(
-        rules["APPTRACE_PRIMARY_SELECTORS"],
+        APPTRACE_PRIMARY_SELECTORS,
         "CONFIG_APPTRACE_DEST_NONE",
         "apptrace destination",
     )
     exact(
-        rules["APPTRACE_UART_SELECTORS"],
+        APPTRACE_UART_SELECTORS,
         "CONFIG_APPTRACE_DEST_UART_NONE",
         "apptrace UART destination",
     )
 
-    # Not a manifest rule, but PLAN-normative for this firmware and cheap to
-    # assert on the same pass (it is also the second of the two greps this
-    # script replaces).
     if values.get("CONFIG_FREERTOS_HZ") != "1000":
         problems.append(f"require CONFIG_FREERTOS_HZ=1000 (got {values.get('CONFIG_FREERTOS_HZ')!r})")
     if ble_only:
@@ -218,7 +208,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     label = args.label or str(args.sdkconfig)
-    problems = check(args.sdkconfig, load_rules(), allow_qemu=args.allow_qemu, ble_only=args.ble_only)
+    problems = check(args.sdkconfig, allow_qemu=args.allow_qemu, ble_only=args.ble_only)
     if problems:
         print(f"check_sdkconfig: FAIL ({label})")
         for p in problems:
@@ -230,9 +220,8 @@ def main(argv=None) -> int:
     print(f"check_sdkconfig: OK ({label}, {kind} rules)")
     if not args.allow_qemu:
         print(
-            "check_sdkconfig: OUTSTANDING — the brownout SELECTOR gate still "
-            "requires the measured minimum +3V3 of the production artifact "
-            "and is enforced by build_safety_manifest.py at manifest time."
+            "check_sdkconfig: OUTSTANDING — the brownout threshold is not checked: it "
+            "needs the measured minimum +3V3 of the production build."
         )
     return 0
 

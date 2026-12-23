@@ -13,15 +13,12 @@
 //!    `grep CONFIG_ESP_TASK_WDT_PANIC=y sdkconfig` gate still passes.
 //!
 //! Two lines of our own FFI have none of those failure modes and match
-//! `esp_hal/wdt.cpp` exactly.
+//! raw IDF exactly.
 //!
-//! HONEST LIMIT: Report 1 established that the task-WDT PANIC PATH cannot be
-//! validated under esp-QEMU in EITHER language — a plain-C control on the same
-//! emulator stalls identically with no panic. `qemu_smoke.sh`'s
-//! `forbid "Task watchdog got triggered"` therefore currently forbids an
-//! unreachable condition. That is a pre-existing gap in the C++ firmware's own
-//! verification, not something this port introduces, and it needs bench
-//! hardware to close.
+//! HONEST LIMIT: the task-WDT PANIC PATH cannot be validated under esp-QEMU —
+//! a plain-C control on the same emulator stalls identically with no panic.
+//! `qemu_smoke.sh`'s `forbid "Task watchdog got triggered"` therefore currently
+//! forbids an unreachable condition. Closing that gap needs bench hardware.
 
 /// Subscribe the CALLING task. Returns false if the subscribe failed; every
 /// caller must then `esp_system_abort` — running unsupervised is not an option

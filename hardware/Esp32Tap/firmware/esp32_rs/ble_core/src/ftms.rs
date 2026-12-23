@@ -1,6 +1,5 @@
 //! FTMS (Fitness Machine Service, 0x1826) wire encoding and Control Point
-//! parsing — a `no_std`, allocation-free port of `rust/ftms/src/protocol.rs`
-//! and the encoders in `rust/ftms/src/ftms_service.rs`.
+//! parsing, `no_std` and allocation-free.
 //!
 //! All multi-byte values are LITTLE-endian, per the GATT specification. FTMS
 //! is metric: speed is km/h x 100, inclination is percent x 10. The belt is
@@ -13,10 +12,8 @@ use safety_core::units::{InclineHalfPct, SpeedTenths};
 // --- UUIDs ----------------------------------------------------------------
 //
 // 16-bit SIG shorts, because NimBLE registers those directly
-// (`BLE_UUID16_DECLARE`). The Pi daemon carries 128-bit `Uuid`s only because
-// `bluer` demands them; `sig_uuid128` reproduces that expansion exactly and is
-// pinned to the daemon's value in a test, so the two can be compared without
-// taking the `uuid` crate.
+// (`BLE_UUID16_DECLARE`). `sig_uuid128` gives the 128-bit expansion, pinned in
+// a test without taking the `uuid` crate.
 
 /// Fitness Machine Service.
 pub const SERVICE_FTMS: u16 = 0x1826;
@@ -38,8 +35,8 @@ pub const CHAR_MACHINE_STATUS: u16 = 0x2ADA;
 /// Expand a 16-bit SIG UUID into its 128-bit form, big-endian bytes:
 /// `0000XXXX-0000-1000-8000-00805f9b34fb`.
 ///
-/// Byte-identical to the daemon's `Uuid::from_u128(((short as u128) << 96) |
-/// 0x0000_0000_0000_1000_8000_00805f9b34fb)`, which is what
+/// This is `((short as u128) << 96) |
+/// 0x0000_0000_0000_1000_8000_00805f9b34fb`, which
 /// `sig_uuid128_matches_the_pi_daemon_expansion` asserts.
 pub const fn sig_uuid128(short: u16) -> [u8; 16] {
     [
@@ -117,8 +114,7 @@ impl ControlCommand {
 /// short for its opcode; it cannot panic on any byte string of any length —
 /// `parse_never_panics_on_any_one_byte_input` and
 /// `parse_never_panics_on_any_two_byte_input` walk all 256 and all 65 536.
-/// Trailing bytes beyond what an opcode needs are IGNORED, matching the
-/// daemon (some clients pad).
+/// Trailing bytes beyond what an opcode needs are IGNORED (some clients pad).
 pub fn parse_control_point(bytes: &[u8]) -> Option<ControlCommand> {
     let opcode = *bytes.first()?;
     match opcode {
@@ -152,7 +148,7 @@ pub fn parse_control_point(bytes: &[u8]) -> Option<ControlCommand> {
 
 /// A Control Point response indication: `[0x80, request_opcode, result]`.
 ///
-/// Fixed `[u8; 3]`, where the daemon returns a `Vec`. Same three bytes.
+/// Fixed `[u8; 3]`.
 pub const fn encode_control_response(request_opcode: u8, result: u8) -> [u8; 3] {
     [RESPONSE_CODE, request_opcode, result]
 }
@@ -174,8 +170,8 @@ pub const TREADMILL_DATA_FLAGS: u16 = 0x040C;
 /// Layout: flags(2) speed(2) distance(3) inclination(2) ramp_angle(2)
 /// elapsed(2).
 ///
-/// TWO LOSSY FIELDS, both inherited deliberately so the bytes match the
-/// daemon a phone may already have been paired with:
+/// TWO LOSSY FIELDS, both kept deliberately so the bytes match what
+/// already-paired phones expect:
 ///  * Total Distance is a **uint24** — the top byte of `distance_meters` is
 ///    DROPPED. Wraps at 16 777 216 m (~10 400 miles), which one run cannot
 ///    reach; a lifetime odometer fed in here would.
@@ -211,7 +207,7 @@ pub const IDLE_MIN_SPEED_KMH_HUNDREDTHS: u16 = 50;
 
 /// What the device currently is, in BELT units, for the notify path.
 ///
-/// Newtyped speed/incline rather than the daemon's bare `u16`/`i32`: this
+/// Newtyped speed/incline rather than bare integers: this
 /// struct is filled from the safety controller's state, and the ONE thing that
 /// could go wrong silently is filling `incline` from a percent instead of a
 /// half-percent.
@@ -224,8 +220,7 @@ pub struct TreadmillSnapshot {
     pub elapsed_secs: u16,
 }
 
-/// Encode Treadmill Data with the idle alive-signal substitutions, port of
-/// `ftms_service::encode_ftms_data_with_alive`.
+/// Encode Treadmill Data with the idle alive-signal substitutions.
 ///
 ///  * speed 0 -> [`IDLE_MIN_SPEED_KMH_HUNDREDTHS`]
 ///  * workout elapsed 0 -> `session_elapsed_secs` (the connection's uptime)
@@ -274,10 +269,10 @@ pub const fn encode_feature() -> [u8; 8] {
 /// Supported Speed Range (0x2AD4): min, max, step as 3x u16 LE, km/h x 100.
 ///
 /// 80 = 0.5 mph, 1931 = 12.0 mph, 16 = 0.1 mph. NOTE the advertised max is
-/// 1931 while `mph_tenths_to_kmh_hundredths(120)` reports 1930 — the daemon's
-/// truncating divide. Kept, because changing it would move every speed the
-/// phone sees by up to 0.01 km/h relative to a device the user may already
-/// have ridden. Pinned by `speed_range_max_is_one_above_the_encoded_max`.
+/// 1931 while `mph_tenths_to_kmh_hundredths(120)` reports 1930, from the
+/// truncating divide. Kept, because changing it would move every speed an
+/// already-paired phone sees by up to 0.01 km/h. Pinned by
+/// `speed_range_max_is_one_above_the_encoded_max`.
 pub const SPEED_RANGE_MIN_KMH_HUNDREDTHS: u16 = 80;
 pub const SPEED_RANGE_MAX_KMH_HUNDREDTHS: u16 = 1931;
 pub const SPEED_RANGE_STEP_KMH_HUNDREDTHS: u16 = 16;
@@ -308,7 +303,7 @@ pub const fn encode_incline_range() -> [u8; 6] {
 
 /// A notification payload of at most [`Notification::MAX`] bytes.
 ///
-/// Replaces the daemon's `Option<Vec<u8>>`. Fitness Machine Status is 1..=3
+/// Fitness Machine Status is 1..=3
 /// bytes and Training Status is exactly 2; a fixed buffer with a length is the
 /// whole of what is needed, and it keeps the notify path allocation-free.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -337,8 +332,7 @@ impl Notification {
     }
 }
 
-/// Training Status (0x2AD3) for a start/stop, port of
-/// `ftms_service::encode_training_status`: `[flags=0x00, status]` where status
+/// Training Status (0x2AD3) for a start/stop: `[flags=0x00, status]` where status
 /// is 0x0D Manual Mode (Quick Start) or 0x01 Idle. `None` for commands that do
 /// not change training state.
 pub fn encode_training_status(cmd: ControlCommand) -> Option<[u8; 2]> {
@@ -376,14 +370,13 @@ pub const fn encode_machine_status_stopped() -> [u8; 2] {
     [0x02, 0x01]
 }
 
-/// Fitness Machine Status (0x2ADA), port of
-/// `ftms_service::encode_status_notification`. Opcodes per FTMS Table 4.16:
+/// Fitness Machine Status (0x2ADA). Opcodes per FTMS Table 4.16:
 /// 0x02 stopped/paused by user (param 1=stop, 2=pause), 0x04 started/resumed
 /// by user, 0x05 target speed changed (u16 LE km/h x 100), 0x06 target incline
 /// changed (i16 LE percent x 10).
 ///
 /// The parameter echoes what the PEER ASKED FOR, not what the belt did — that
-/// is the daemon's behaviour and it is what a client's own UI mirrors. What
+/// is what a client's own UI mirrors. What
 /// the belt actually did shows up in the next Treadmill Data notification.
 pub fn encode_status_notification(cmd: ControlCommand) -> Option<Notification> {
     match cmd {
@@ -437,13 +430,12 @@ pub fn complete_control_point(cmd: ControlCommand, result: u8) -> ControlPointCo
 ///
 /// LOSSY, AND THE LOSS IS PINNED. 1.0 mph encodes as 160, not 161 (160.9
 /// truncated); 12.0 mph encodes as 1930, not the 1931 the Speed Range
-/// characteristic advertises. That is what the Pi daemon has shipped, so it is
-/// what a phone paired with the Pi has seen, and matching it is the point of
-/// this crate. `conversion_matches_daemon_vectors` and
+/// characteristic advertises. That is what already-paired phones have seen.
+/// `conversion_matches_daemon_vectors` and
 /// `roundtrip_is_within_one_tenth_mph` hold it in place.
 ///
 /// OVERFLOW: the intermediate is u32 (65535 * 1609 = 105 445 815, fits), and
-/// the result is TRUNCATED into u16 by the cast — inherited verbatim, and
+/// the result is TRUNCATED into u16 by the cast, which is
 /// unreachable through [`speed_tenths_to_kmh_hundredths`], which saturates
 /// first. Exercised at the boundary by `conversion_extremes_match_the_daemon`.
 pub fn mph_tenths_to_kmh_hundredths(mph_tenths: u16) -> u16 {
@@ -470,7 +462,7 @@ pub fn kmh_hundredths_to_mph_tenths(kmh_hundredths: u16) -> u16 {
 /// agreeing with each other.
 ///
 /// SATURATES rather than wrapping. The uint24 field the result goes into is
-/// itself truncating (inherited from the daemon), but arriving there through a
+/// itself truncating, but arriving there through a
 /// u32 wrap would put a SMALL distance on the wire for a huge input, which
 /// reads as the run resetting. u64 intermediate: `u32::MAX * 1609` overflows
 /// u32 by four orders of magnitude.
@@ -485,19 +477,16 @@ pub fn miles_milli_to_meters(miles_milli: u32) -> u32 {
 
 /// [`SpeedTenths`] -> km/h x 100 for the notify path.
 ///
-/// SATURATES THE RESULT, and that is a DELIBERATE, DOCUMENTED DIVERGENCE from
-/// [`mph_tenths_to_kmh_hundredths`] above ~407 mph — the same divergence, for
-/// the same reason, that `SpeedTenths::to_hundredths` already makes against
-/// the C++ `kv_protocol.cpp`. The raw function inherits the daemon's `as u16`
-/// cast, which TRUNCATES: feed it 6553.5 mph and it reports 58.82 km/h. A huge
-/// speed becoming a small one is the only failure here a client could act on,
-/// so this path clamps at the top of the range instead. A first version of
-/// this function saturated only its INPUT and had exactly that bug, with a
-/// doc comment claiming otherwise.
+/// SATURATES THE RESULT, unlike [`mph_tenths_to_kmh_hundredths`] above
+/// ~407 mph. The raw function's `as u16` cast TRUNCATES: feed it 6553.5 mph
+/// and it reports 58.82 km/h. A huge speed becoming a small one is the only
+/// failure here a client could act on, so this path clamps at the top of the
+/// range instead. A first version of this function saturated only its INPUT
+/// and had exactly that bug, with a doc comment claiming otherwise.
 ///
-/// Both directions of the divergence are unreachable through the controller
-/// (motion is clamped to 0..=120 tenths long before this) and total anyway,
-/// because unreachable is not the same as cannot-happen under
+/// The range above ~407 mph is unreachable through the controller (motion is
+/// clamped to 0..=120 tenths long before this), but the function is total
+/// anyway, because unreachable is not the same as cannot-happen under
 /// `panic = "abort"`. Zero and below map to 0.
 pub fn speed_tenths_to_kmh_hundredths(speed: SpeedTenths) -> u16 {
     let t = speed.get();
@@ -529,18 +518,16 @@ pub fn incline_half_pct_to_ftms_tenths(incline: InclineHalfPct) -> i16 {
 
 /// percent x 10 -> [`InclineHalfPct`], rounded to the nearest half-percent.
 ///
-/// The daemon does this in floating point — `(pct * 2.0).round() / 2.0` after
-/// a clamp — which is `round(tenths / 5)`. Done here in integers, exactly:
-/// `tenths / 5` is never a half-integer (it would need `tenths = 5k + 2.5`),
-/// so there is no tie to break and no rounding mode to pick.
-///
+/// This is `round(tenths / 5)`, done in integers, exactly: `tenths / 5` is
+/// never a half-integer (it would need `tenths = 5k + 2.5`), so there is no tie
+/// to break and no rounding mode to pick.
 /// ## The LOW side clamps to zero HERE; the HIGH side clamps in `control.rs`
 ///
 /// ABOVE the range this function does NOT clamp: it converts faithfully and
 /// `control::command_ble` clamps the incline to the application maximum (15%)
-/// and the peer is answered SUCCESS — the daemon's behaviour, and the owner's
-/// decision for Pi parity (a route client's grade above 15% is a normal
-/// terrain value, and "as steep as you allow" is the Pi's reading). The clamp
+/// and the peer is answered SUCCESS, by the owner's decision (a route client's
+/// grade above 15% is a normal terrain value, and it means "as steep as you
+/// allow"). The clamp
 /// lives in the one command path so there is one opinion about the range.
 /// SPEED is different and stays refused (see [`CpEffect`]).
 ///
@@ -548,9 +535,8 @@ pub fn incline_half_pct_to_ftms_tenths(incline: InclineHalfPct) -> i16 {
 /// Kinomap) writes the terrain's real grade, and terrain goes downhill: `03 9C
 /// FF` is SetTargetInclination(-10.0%) on a descent. "Go below your minimum"
 /// has exactly one safe reading, the machine's floor is already published to
-/// the client in Supported Inclination Range (0x2AD5, min = 0), and the daemon
-/// shipped that reading — `(*incline_tenths as f64 / 10.0).clamp(0.0, 15.0)`
-/// in `ftms_service.rs`, which flattened the belt and answered SUCCESS.
+/// the client in Supported Inclination Range (0x2AD5, min = 0), so it flattens
+/// the belt and answers SUCCESS.
 ///
 /// Without this clamp the negative survived into `SafetyController`, which
 /// refuses `incline < 0` outright: the write failed, the incline was NOT
@@ -586,25 +572,20 @@ pub fn kmh_hundredths_to_speed_tenths(kmh_hundredths: u16) -> SpeedTenths {
 /// controller's clamps and the auto-emulate policy all apply. There is
 /// deliberately no second set of clamps.
 ///
-/// ## Why this does not clamp, when the Pi daemon does
+/// ## Why this does not clamp
 ///
-/// `ftms_service::handle_control_command` clamps to 0..=12.0 mph and
-/// 0..=15.0% before sending, because on the Pi the FTMS daemon, the web server
-/// and the AI tier each reach `treadmill_io` through their own socket write —
-/// there is no shared choke point to put the clamp behind, so every caller
-/// carries a copy. Here `control::command` IS that choke point. A clamp
+/// `control::command` is the one choke point to the belt. A clamp
 /// repeated in front of it would be a second opinion about what is safe, and a
 /// second opinion that agrees today is exactly what `control.rs`'s header
 /// warns about.
 ///
-/// The observable consequence is BETTER, not merely equivalent: a peer that
-/// writes 40 mph gets `RESULT_INVALID_PARAM` and the belt does not move,
-/// where the Pi silently substituted 12 mph and moved the belt at a speed
-/// nobody asked for. [`result_for_reject`] does that mapping.
+/// So a peer that writes 40 mph gets `RESULT_INVALID_PARAM` and the belt does
+/// not move, rather than moving at a substituted 12 mph that nobody asked for.
+/// [`result_for_reject`] does that mapping.
 ///
 /// INCLINE ABOVE 15% IS THE EXCEPTION, by owner decision: `control::command_ble`
-/// clamps it to the application maximum and answers SUCCESS, as the daemon
-/// does. Still not here: this crate describes the request, the one command
+/// clamps it to the application maximum and answers SUCCESS. Still not here:
+/// this crate describes the request, the one command
 /// path decides what is allowed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CpEffect {
@@ -620,25 +601,20 @@ pub enum CpEffect {
     /// Start/Resume: keep the motion the belt is commanded to now. There is
     /// no remembered target. A process-wide "last non-zero speed" made a Start
     /// jump a belt at zero to an earlier session's speed (safety sweep M6),
-    /// and the Pi never resumed one either: its `send_start` is
-    /// `emulate:true`, entered at zero. Refused while the console drives the
-    /// belt; see [`motion_for`].
+    /// and a Start at zero enters emulate at zero. Refused while the console
+    /// drives the belt; see [`motion_for`].
     Start,
     /// Zero the belt. Speed AND incline. `param` is 1 = stop, 2 = pause; the
     /// belt treats both identically — there is no paused state below the
     /// application tier, and a "pause" that left the belt running would be the
     /// dangerous reading of the word.
     ///
-    /// WHERE THIS DIFFERS FROM THE DAEMON, STATED RATHER THAN IMPLIED. This
-    /// used to claim it matched `treadmill::send_stop`, which it did not:
-    /// `send_stop` sends THREE commands on one connection — `speed 0.0`,
-    /// `incline 0.0` and `emulate:false` — the third so the physical console
-    /// buttons work again. This variant is the motion pair only. The firmware
-    /// surface makes up the rest: `ble::ftms::stop_the_belt` ends the program
+    /// This variant is the motion pair only. The firmware surface does the
+    /// rest: `ble::ftms::stop_the_belt` ends the program
     /// and then runs `control::stop_belt`, which zeroes whichever surface owns
     /// the belt and RELEASES the lease (which is what returns the bridge to
     /// copper). With nothing owning the belt it touches nothing: a lease is a
-    /// concept the Pi does not have and `ble_core` must not know about.
+    /// concept `ble_core` must not know about.
     ///
     /// STOP IS NOT DENIABLE. It is the one opcode whose failure mode is
     /// safety-shaped and the only stop control a BLE-only peer has, so the
@@ -692,14 +668,14 @@ pub enum Driver {
     Exiting,
 }
 
-/// The motion Treadmill Data (0x2ACD) reports (Pi-parity gap #17).
+/// The motion Treadmill Data (0x2ACD) reports.
 ///
 /// While the DEVICE drives the belt (emulating, an entry in flight, an exit)
 /// the commanded values are what the belt is doing, so those are reported.
 /// While the CONSOLE drives (Proxy) the device's commanded values are zero
-/// after any exit and say nothing about the belt; the daemon reports the
-/// motor's own decoded `hmph`/`inc` (`bus_speed`/`bus_incline`) there, and so
-/// does this: `observed` is the motor's last report. With nothing observed it
+/// after any exit and say nothing about the belt; the motor's own decoded
+/// `hmph`/`inc` is reported there: `observed` is the motor's last report. With
+/// nothing observed it
 /// reports zero rather than a stale commanded value.
 pub fn display_motion(
     driver: Driver,
@@ -735,7 +711,7 @@ pub fn display_motion(
 /// SetTargetSpeed is NOT refused: its own axis is the one that matters, and it
 /// is the only way an FTMS client takes the belt. Its carried incline is just
 /// as unknown, so it enters at zero, the controller's own entry value (PLAN
-/// "enter at zero", and what the Pi's speed-only command did), never at a
+/// "enter at zero"), never at a
 /// stale device value. Stop and RequestControl need nothing carried.
 ///
 /// # During an exit ([`Driver::Exiting`]) no motion is accepted

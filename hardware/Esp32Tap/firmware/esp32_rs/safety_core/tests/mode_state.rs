@@ -1,15 +1,9 @@
-//! Port of `host/tests/test_mode_state.cpp` — 27 cases, 1:1 by name.
-//!
-//! The C++ `set_emulate_callback(std::function<void(bool)>)` has no Rust
-//! counterpart: it is set only by host tests (the firmware never calls it),
-//! and `TransitionResult` already reports `emulate_started`/`emulate_stopped`
-//! at exactly the same call site. `CallbackLog` below folds the returned
-//! results into the same counters the C++ lambdas maintained, so every
-//! callback assertion — including the two that assert the callback does NOT
-//! fire — is preserved verbatim.
+//! `ModeStateMachine` tests. `CallbackLog` below counts the emulate
+//! start/stop flags from every returned `TransitionResult`, including the
+//! cases that assert none is reported.
 
 use safety_core::mode::{Mode, ModeStateMachine, TransitionResult, MAX_INCLINE, MAX_SPEED_TENTHS};
-use safety_core::units::{InclineHalfPct, Mph, SpeedTenths};
+use safety_core::units::{InclineHalfPct, SpeedTenths};
 
 fn tenths(v: i32) -> SpeedTenths {
     SpeedTenths::new(v)
@@ -18,9 +12,7 @@ fn half(v: i32) -> InclineHalfPct {
     InclineHalfPct::new(v)
 }
 
-/// Stands in for the C++ `std::function` emulate callback: every
-/// `TransitionResult` the machine returns is folded in, exactly where the C++
-/// callback would have fired.
+/// Every `TransitionResult` the machine returns is folded in here.
 #[derive(Default)]
 struct CallbackLog {
     count: i32,
@@ -45,7 +37,6 @@ impl CallbackLog {
     }
 }
 
-// cpp: "initial state is proxy mode"
 #[test]
 fn initial_state_is_proxy_mode() {
     let mode = ModeStateMachine::new();
@@ -59,7 +50,6 @@ fn initial_state_is_proxy_mode() {
 
 // ── Proxy transitions ───────────────────────────────────────────────
 
-// cpp: "request proxy on (already on)"
 #[test]
 fn request_proxy_on_already_on() {
     let mut mode = ModeStateMachine::new();
@@ -69,7 +59,6 @@ fn request_proxy_on_already_on() {
     assert!(mode.is_proxy());
 }
 
-// cpp: "request proxy off"
 #[test]
 fn request_proxy_off() {
     let mut mode = ModeStateMachine::new();
@@ -82,7 +71,6 @@ fn request_proxy_off() {
 
 // ── Emulate transitions ─────────────────────────────────────────────
 
-// cpp: "enable emulate stops proxy"
 #[test]
 fn enable_emulate_stops_proxy() {
     let mut mode = ModeStateMachine::new();
@@ -101,7 +89,6 @@ fn enable_emulate_stops_proxy() {
     assert_eq!(snap.incline, half(0));
 }
 
-// cpp: "disable emulate"
 #[test]
 fn disable_emulate() {
     let mut mode = ModeStateMachine::new();
@@ -115,7 +102,6 @@ fn disable_emulate() {
     assert!(!mode.snapshot().emulate_enabled);
 }
 
-// cpp: "enable emulate while already emulating is no-op"
 #[test]
 fn enable_emulate_while_already_emulating_is_no_op() {
     let mut mode = ModeStateMachine::new();
@@ -131,7 +117,6 @@ fn enable_emulate_while_already_emulating_is_no_op() {
 
 // ── Mutual exclusion ────────────────────────────────────────────────
 
-// cpp: "proxy and emulate are mutually exclusive"
 #[test]
 fn proxy_and_emulate_are_mutually_exclusive() {
     let mut mode = ModeStateMachine::new();
@@ -149,7 +134,6 @@ fn proxy_and_emulate_are_mutually_exclusive() {
 
 // ── Speed/incline auto-emulate ──────────────────────────────────────
 
-// cpp: "set_speed auto-enables emulate"
 #[test]
 fn set_speed_auto_enables_emulate() {
     let mut mode = ModeStateMachine::new();
@@ -166,19 +150,6 @@ fn set_speed_auto_enables_emulate() {
     assert_eq!(snap.speed_tenths, tenths(50));
 }
 
-// cpp: "set_speed_mph auto-enables emulate"
-#[test]
-fn set_speed_mph_auto_enables_emulate() {
-    let mut mode = ModeStateMachine::new();
-
-    mode.set_speed_mph(Mph(1.2));
-    let snap = mode.snapshot();
-    assert!(snap.emulate_enabled);
-    assert_eq!(snap.speed_tenths, tenths(12));
-    assert_eq!(snap.speed_raw.get(), 120);
-}
-
-// cpp: "set_incline auto-enables emulate"
 #[test]
 fn set_incline_auto_enables_emulate() {
     let mut mode = ModeStateMachine::new();
@@ -191,7 +162,6 @@ fn set_incline_auto_enables_emulate() {
 
 // ── Clamping ────────────────────────────────────────────────────────
 
-// cpp: "speed clamped to MAX_SPEED_TENTHS"
 #[test]
 fn speed_clamped_to_max_speed_tenths() {
     let mut mode = ModeStateMachine::new();
@@ -199,7 +169,6 @@ fn speed_clamped_to_max_speed_tenths() {
     assert_eq!(mode.speed_tenths().get(), MAX_SPEED_TENTHS);
 }
 
-// cpp: "speed clamped to 0"
 #[test]
 fn speed_clamped_to_0() {
     let mut mode = ModeStateMachine::new();
@@ -207,7 +176,6 @@ fn speed_clamped_to_0() {
     assert_eq!(mode.speed_tenths(), tenths(0));
 }
 
-// cpp: "incline clamped to MAX_INCLINE (198 half-pct)"
 #[test]
 fn incline_clamped_to_max_incline_198_half_pct() {
     let mut mode = ModeStateMachine::new();
@@ -215,7 +183,6 @@ fn incline_clamped_to_max_incline_198_half_pct() {
     assert_eq!(mode.incline().get(), MAX_INCLINE); // 198 half-pct
 }
 
-// cpp: "incline clamped to 0"
 #[test]
 fn incline_clamped_to_0() {
     let mut mode = ModeStateMachine::new();
@@ -225,7 +192,6 @@ fn incline_clamped_to_0() {
 
 // ── Auto-proxy on console change ────────────────────────────────────
 
-// cpp: "auto_proxy triggers on hmph change while emulating"
 #[test]
 fn auto_proxy_triggers_on_hmph_change_while_emulating() {
     let mut mode = ModeStateMachine::new();
@@ -243,7 +209,6 @@ fn auto_proxy_triggers_on_hmph_change_while_emulating() {
     assert!(!snap.emulate_enabled);
 }
 
-// cpp: "auto_proxy triggers on inc change while emulating"
 #[test]
 fn auto_proxy_triggers_on_inc_change_while_emulating() {
     let mut mode = ModeStateMachine::new();
@@ -253,7 +218,6 @@ fn auto_proxy_triggers_on_inc_change_while_emulating() {
     assert!(mode.is_proxy());
 }
 
-// cpp: "auto_proxy does nothing if not emulating"
 #[test]
 fn auto_proxy_does_nothing_if_not_emulating() {
     let mut mode = ModeStateMachine::new();
@@ -261,7 +225,6 @@ fn auto_proxy_does_nothing_if_not_emulating() {
     assert!(!result.changed);
 }
 
-// cpp: "auto_proxy does nothing if same value"
 #[test]
 fn auto_proxy_does_nothing_if_same_value() {
     let mut mode = ModeStateMachine::new();
@@ -270,7 +233,6 @@ fn auto_proxy_does_nothing_if_same_value() {
     assert!(!result.changed);
 }
 
-// cpp: "auto_proxy does nothing if first value (empty old)"
 #[test]
 fn auto_proxy_does_nothing_if_first_value_empty_old() {
     let mut mode = ModeStateMachine::new();
@@ -279,7 +241,6 @@ fn auto_proxy_does_nothing_if_first_value_empty_old() {
     assert!(!result.changed);
 }
 
-// cpp: "auto_proxy ignores non-hmph/inc keys"
 #[test]
 fn auto_proxy_ignores_non_hmph_inc_keys() {
     let mut mode = ModeStateMachine::new();
@@ -290,7 +251,6 @@ fn auto_proxy_ignores_non_hmph_inc_keys() {
 
 // ── Safety timeout ──────────────────────────────────────────────────
 
-// cpp: "safety_timeout_reset zeros speed and incline"
 #[test]
 fn safety_timeout_reset_zeros_speed_and_incline() {
     let mut mode = ModeStateMachine::new();
@@ -308,7 +268,6 @@ fn safety_timeout_reset_zeros_speed_and_incline() {
 
 // ── Watchdog reset to proxy ─────────────────────────────────────────
 
-// cpp: "watchdog_reset_to_proxy zeros speed/incline and returns to proxy"
 #[test]
 fn watchdog_reset_to_proxy_zeros_speed_incline_and_returns_to_proxy() {
     let mut mode = ModeStateMachine::new();
@@ -335,7 +294,6 @@ fn watchdog_reset_to_proxy_zeros_speed_incline_and_returns_to_proxy() {
     assert_eq!(snap.incline, half(0));
 }
 
-// cpp: "watchdog_reset_to_proxy does NOT fire emulate callback"
 #[test]
 fn watchdog_reset_to_proxy_does_not_fire_emulate_callback() {
     let mut mode = ModeStateMachine::new();
@@ -354,7 +312,6 @@ fn watchdog_reset_to_proxy_does_not_fire_emulate_callback() {
     assert!(!mode.is_emulating());
 }
 
-// cpp: "watchdog_reset_to_proxy is safe when already in proxy"
 #[test]
 fn watchdog_reset_to_proxy_is_safe_when_already_in_proxy() {
     let mut mode = ModeStateMachine::new();
@@ -368,7 +325,6 @@ fn watchdog_reset_to_proxy_is_safe_when_already_in_proxy() {
     assert_eq!(mode.speed_tenths(), tenths(0));
 }
 
-// cpp: "watchdog_reset_to_proxy is safe when in idle mode"
 #[test]
 fn watchdog_reset_to_proxy_is_safe_when_in_idle_mode() {
     let mut mode = ModeStateMachine::new();
@@ -382,7 +338,6 @@ fn watchdog_reset_to_proxy_is_safe_when_in_idle_mode() {
     assert!(mode.is_proxy());
 }
 
-// cpp: "emulate can be re-enabled after watchdog reset"
 #[test]
 fn emulate_can_be_re_enabled_after_watchdog_reset() {
     let mut mode = ModeStateMachine::new();
@@ -402,7 +357,6 @@ fn emulate_can_be_re_enabled_after_watchdog_reset() {
 
 // ── Byte counters ───────────────────────────────────────────────────
 
-// cpp: "byte counters"
 #[test]
 fn byte_counters() {
     let mut mode = ModeStateMachine::new();

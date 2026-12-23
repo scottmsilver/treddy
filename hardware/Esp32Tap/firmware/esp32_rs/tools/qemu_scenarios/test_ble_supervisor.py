@@ -13,26 +13,18 @@ own. The two halves are the contract:
 Waits are on the guest (log lines, its 5 s heartbeat), never on host time.
 """
 
-# BLE twin of `test_supervisor.py`, all three, plus Review focus 3. The app is
-# a Treddy GATT peer on CONN. No NIC, no HTTP: `blec.boot(qemu)`; `QT
-# sup_wedge` is not net-gated.
+# The app is a Treddy GATT peer on CONN. The moving-belt wedge test heartbeats
+# through every wait, so the app deadman cannot end the run under the
+# supervisor.
 #
-# Mapping: /api/program/start is a staged program committed with Start. GET
-# /api/program is the ProgJson bulk read, GET /api/status is STATE_NOTIFY plus
-# QTSTATE. "Server up" after a restart is the NIC-less boot's own fact
-# (`app_main` returned) and the controller back in Proxy. The original held a
-# /ws open across the moving-belt wedge (so the app deadman could not end the
-# run under the supervisor); here that is a Treddy HEARTBEAT about once a
-# second, kept up through every wait of that test.
-#
-# Guest time: where the original waits `wait_guest_uptime_delta` (the guest's
-# own 5 s heartbeat log) with nothing else to do, the port does the same;
-# where it must also heartbeat, it waits on QTSTATE `t_us` (`hold_guest`).
+# Guest time: with nothing else to do a test waits `wait_guest_uptime_delta`
+# (the guest's own 5 s heartbeat log); where it must also heartbeat, it waits
+# on QTSTATE `t_us` (`hold_guest`).
 #
 # A guest that reboots must not be fed console bytes across the reset (they
-# share UART0 with the bootloader under `qemu-test`; see the original's third
-# test), so every scenario that expects a restart either never starts the
-# console (`armed=False`) or stops it, in Proxy, before the restart.
+# share UART0 with the bootloader under `qemu-test`; see the third test), so
+# every scenario that expects a restart either never starts the console
+# (`armed=False`) or stops it, in Proxy, before the restart.
 
 from __future__ import annotations
 
@@ -110,24 +102,9 @@ def test_a_wedged_ble_with_the_belt_idle_restarts_the_device(qemu):
     assert s.state()["mode"] == "PROXY"
 
 
-def test_the_absent_httpd_tier_cannot_be_wedged_on_a_ble_only_image(qemu):
-    """The `/ws` push tier (`httpd`) is never started without the network
-    tier. `QT sup_wedge httpd` must be refused, not mark a task that does not
-    exist as stale and restart an idle device for it (Task 7 review #9)."""
-    s = boot(qemu, armed=False)
-    assert boots(s) == 1
-    mark = s.line_count()
-    s.cmd("QT sup_wedge httpd")
-    line = s.wait_log(r"QT(?:OK|ERR) sup_wedge", timeout=30, since_line=mark)
-    assert line.startswith("QTERR sup_wedge tier_absent"), line
-    wait_guest_time_delta(s, NO_RESTART_WINDOW_S * 1_000_000, timeout=180)
-    assert log_line_since(s, r"supervisor: .*restarting", mark) is None
-    assert boots(s) == 1
-
-
 def test_a_wedged_ble_with_the_belt_moving_does_not_restart(qemu):
     s = boot(qemu)
-    beat(s, CONN)  # the app's /ws hello
+    beat(s, CONN)  # the app's first heartbeat
     # The hello's `connected: True` (ruling R16: FLAG_TREAD_OK).
     assert frame(s, CONN)["flags"] & FLAG_TREAD_OK, "not connected at the start"
     stage_and_start_program(s, CONN, PROGRAM_NAME, PROGRAM)
@@ -156,8 +133,7 @@ def test_a_wedged_ble_with_the_belt_moving_does_not_restart(qemu):
 def test_a_wedged_ble_while_the_console_drives_the_belt_does_not_restart(qemu):
     """Proxy, firmware speed 0, no program: everything the firmware commands
     says idle, but the console is running the belt (3.0 mph on its wire)."""
-    # BLE: the original arms tread only (no `k1 auto`), with the console at
-    # 3.0 mph from the start.
+    # Tread only (no `k1 auto`), with the console at 3.0 mph from the start.
     s = boot(qemu, armed=False)
     s.cmd_ok("QT tread 1")
     s.start_pacer(synth.console_cycle_bytes(30, 0), PACER_INTERVAL)
@@ -177,8 +153,8 @@ def test_a_wedged_ble_while_the_console_drives_the_belt_does_not_restart(qemu):
     # The pacer is stopped once a zero frame has landed (the cache keeps the
     # last `hmph`, 0), well inside SETTLE: under `qemu-test` the console bytes
     # share UART0 with the bootloader and the log, and rebooting into that
-    # stream hangs the guest before the banner (test_records.py documents the
-    # same collision; production wiring keeps the console on UART1).
+    # stream hangs the guest before the banner (production wiring keeps the
+    # console on UART1).
     s.set_pacer_payload(synth.console_cycle_bytes(0, 0))
     # Two whole 14-key cycles after the switch, so a zero `hmph` has been parsed.
     want = len(s.audit_events()) + 2 * 14 + 1

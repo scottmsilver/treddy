@@ -1,9 +1,8 @@
-//! Port of `host/tests/test_ring_buffer.cpp` — 7 cases, 1:1 by name.
+//! Ring buffer tests.
 
 use safety_core::ring::RingBuffer;
 use std::sync::{Arc, Mutex};
 
-// cpp: "empty ring buffer"
 #[test]
 fn empty_ring_buffer() {
     let ring = RingBuffer::<2048, 256>::new();
@@ -12,7 +11,6 @@ fn empty_ring_buffer() {
     assert_eq!(snap.count, 0);
 }
 
-// cpp: "push and snapshot"
 #[test]
 fn push_and_snapshot() {
     let mut ring = RingBuffer::<2048, 256>::new();
@@ -23,7 +21,6 @@ fn push_and_snapshot() {
     assert_eq!(ring.at(0), *"hello\n");
 }
 
-// cpp: "multiple pushes"
 #[test]
 fn multiple_pushes() {
     let mut ring = RingBuffer::<2048, 256>::new();
@@ -38,7 +35,6 @@ fn multiple_pushes() {
     assert_eq!(ring.at(2), *"msg3\n");
 }
 
-// cpp: "wrap-around"
 #[test]
 fn wrap_around() {
     let mut ring = RingBuffer::<4, 64>::new(); // tiny ring for wrap testing
@@ -56,7 +52,6 @@ fn wrap_around() {
     assert_eq!(ring.at(1), *"b\n");
 }
 
-// cpp: "message truncation"
 #[test]
 fn message_truncation() {
     let mut ring = RingBuffer::<4, 8>::new();
@@ -65,7 +60,6 @@ fn message_truncation() {
     assert!(ring.at(0).len() <= 7);
 }
 
-// cpp: "negative index wraps safely"
 #[test]
 fn negative_index_wraps_safely() {
     let mut ring = RingBuffer::<4, 64>::new();
@@ -79,13 +73,9 @@ fn negative_index_wraps_safely() {
     assert_eq!(ring.at(-5), ring.at(3)); // -5 % 4 -> 3
 }
 
-// cpp: "concurrent push and snapshot"
-//
-// The C++ ring locks internally; the Rust one takes `&mut self` for `push`
-// and `&self` for reads, so sharing across threads is expressed by an
-// EXPLICIT `Mutex`. Same property under test: a writer thread pushing N
-// messages while another thread takes snapshots and reads `at(0)` must not
-// tear or crash, and the final count must be exactly N.
+// A writer thread pushes N messages while another takes snapshots and reads
+// `at(0)`; nothing may tear or crash, and the final count must be exactly N.
+// Sharing across threads is through an explicit `Mutex`.
 #[test]
 fn concurrent_push_and_snapshot() {
     const N: u32 = 1000;

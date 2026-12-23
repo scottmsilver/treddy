@@ -1,7 +1,6 @@
 package com.precor.treadmill.ui.components
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,18 +44,15 @@ import com.precor.treadmill.ui.screens.running.TrailThicknessPreset
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.haptic
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.koin.compose.koinInject
 import org.koin.androidx.compose.koinViewModel
 import java.io.ByteArrayOutputStream
-import java.net.URL
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -118,9 +114,9 @@ fun SettingsSheet(
                 }
             }.onFailure { e ->
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                val refusal = (e as? retrofit2.HttpException)?.let {
+                val refusal = (e as? com.precor.treadmill.data.remote.BoardRefusalException)?.let {
                     com.precor.treadmill.data.remote.PauseResumeController.extractJsonError(
-                        com.precor.treadmill.data.remote.PauseResumeController.readErrorBody(it),
+                        it.body,
                     )
                 }
                 onToast("GPX upload failed: ${refusal?.takeIf { it.isNotBlank() } ?: e.message ?: "unknown error"}")
@@ -363,7 +359,7 @@ fun SettingsSheet(
                 }
             }
 
-            // Local AI Coach API key (masked; used when server offboards AI coach)
+            // Local AI Coach API key (masked)
             val savedApiKey by serverPreferences.geminiApiKey.collectAsState(initial = "")
             var editingApiKey by remember { mutableStateOf(false) }
             var apiKeyDraft by remember { mutableStateOf("") }
@@ -700,7 +696,7 @@ fun SettingsSheet(
 
             HorizontalDivider(color = colors.separator, thickness = 0.5.dp, modifier = Modifier.padding(top = 16.dp))
 
-            // Transport Mode (BLE Auto / Direct BLE / Pi Bridge / Wi-Fi Legacy)
+            // Transport Mode (BLE Auto / Direct BLE / Pi Bridge)
             val savedTransportMode by serverPreferences.transportMode.collectAsState(
                 initial = ServerPreferences.DEFAULT_TRANSPORT_MODE,
             )

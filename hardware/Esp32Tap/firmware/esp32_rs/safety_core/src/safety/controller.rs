@@ -1,33 +1,22 @@
-//! `SafetyController` — Rust port of `safety/safety_controller.{h,cpp}`, which
-//! is itself a line-faithful port of `firmware/safety_model.py` (the normative
-//! executable contract).
+//! `SafetyController` — the relay, lease, fault and motion state machine.
 //!
-//! Every method mirrors its Python namesake and every event string is
-//! byte-identical, so the controller vectors assert the same sequences in all three
-//! implementations.
+//! # What the type system does here
 //!
-//! # What the type system does here that C++ could not
-//!
-//! **`Phase` destroys stale transfer state by construction.** In C++ the
-//! transfer is three independent fields — `mode_`,
-//! `std::optional<int64_t> phase_deadline_`, and
-//! `std::optional<int64_t> feedback_candidate_since_` — that EVERY emergency
-//! path has to remember to clear. "A new emergency path forgot to clear the
-//! deadline" is a whole live bug class. Here `self.phase = Phase::Proxy;`
-//! destroys the deadline and the candidate together; they cannot outlive the
-//! phase that owns them. `mode()` is a pure projection, so the vectors that
-//! interrogate `mode()` are unchanged.
+//! **`Phase` destroys stale transfer state by construction.** With the transfer
+//! held as separate mode, deadline and candidate fields, every emergency path
+//! has to remember to clear them, and a path that forgets is a live bug. Here
+//! `self.phase = Phase::Proxy;` destroys the deadline and the candidate
+//! together; they cannot outlive the phase that owns them. `mode()` is a pure
+//! projection.
 //!
 //! Full typestate on the controller was considered and REJECTED: transitions
-//! are driven by runtime deadlines, the vectors interrogate `mode()` directly,
+//! are driven by runtime deadlines, the tests interrogate `mode()` directly,
 //! and typestate would force type erasure at every call site for no verified
 //! property.
 //!
-//! **`Option<Lease>` replaces a four-field invariant.** The C++ carries
-//! `lease_valid_ / lease_owner_ / lease_expires_valid_ / lease_expires_at_`,
-//! maintained by convention. `lease_expires_at()` returning `None` for an
-//! EXECUTOR owner falls out of `LeaseExpiry::NoDeadline` rather than being
-//! remembered.
+//! **`Option<Lease>` replaces a four-field invariant** (valid, owner, expiry
+//! valid, expiry time). `lease_expires_at()` returning `None` for an EXECUTOR
+//! owner falls out of `LeaseExpiry::NoDeadline` rather than being remembered.
 //!
 //! # What the type system does NOT do here — carried by the tests and harness
 //!
@@ -57,14 +46,6 @@ impl Transport {
             Transport::Wss => "WSS",
             Transport::Ble => "BLE",
             Transport::Executor => "EXECUTOR",
-        }
-    }
-    /// Lowercase form used in `ignored_<t>_drop` / `<t>_disconnect`.
-    pub const fn lower(self) -> &'static str {
-        match self {
-            Transport::Wss => "wss",
-            Transport::Ble => "ble",
-            Transport::Executor => "executor",
         }
     }
 }
@@ -108,8 +89,7 @@ pub enum Feedback {
     BothOpen,
 }
 
-/// `safety_model.py Feedback.from_gpio`. NC/NO are pulled up (R25/R26), so a
-/// HIGH line means the contact is OPEN.
+/// NC/NO are pulled up (R25/R26), so a HIGH line means the contact is OPEN.
 ///
 /// Takes `NcHigh`/`NoHigh` newtypes rather than two bare `bool`s: swapping the
 /// arguments is exactly the silent inversion that would fail closed in the
@@ -127,12 +107,7 @@ pub fn feedback_from_gpio(nc_high: NcHigh, no_high: NoHigh) -> Feedback {
 
 /// A connection handle plus a non-reusable generation.
 ///
-/// PLAN D5 phase-1: integer handles stand in for WSS socket objects / BLE
-/// conn_handles. `Generation` cannot hold a negative, so the C++
-/// `connection_rejected:invalid_identity` state is unrepresentable HERE — the
-/// rejection moves to the untrusted-boundary form
-/// [`SafetyController::connect_raw`], covered by the Rust-only vector
-/// `connect_raw_rejects_a_negative_generation`.
+/// PLAN D5 phase-1: integer handles stand in for BLE conn_handles.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ConnectionIdentity {
     pub transport: Transport,
@@ -252,9 +227,7 @@ impl Phase {
 ///
 /// The `SafetyIo` trait deliberately exposes `apply(OutputIntent)` and NOT
 /// `set_relay_cmd`/`set_tx_enable`, so the tx-before-relay write order exists
-/// at exactly one site instead of being a convention any caller can bypass
-/// (in C++, `apply_outputs_locked()` is bypassable — the QEMU shim does
-/// exactly that on its wrapper).
+/// at exactly one site instead of being a convention any caller can bypass.
 ///
 /// HONEST LIMIT: this makes the ordering single-sourced, NOT correct.
 /// tx-before-relay is a semantic invariant no compiler checks; it stays
@@ -277,8 +250,7 @@ pub const MAX_TRACKED_GENERATIONS: usize = 16;
 /// route serves it. Its readers are the QEMU shim, which drains it to UART
 /// every 100 ms (64 slots are ~6 s of console-frame traffic at the harness
 /// pacer's 10 Hz), and the host tests. What must survive eviction is in the
-/// critical log below, which this does not touch. Mirrored in the C++ core
-/// (`safety_controller.h`), so difftest compares the same window.
+/// critical log below, which this does not touch.
 pub const EVENT_CAPACITY: usize = 64;
 pub const EVENT_MAX_LEN: usize = 95;
 
@@ -299,7 +271,7 @@ pub const CRITICAL_CAPACITY: usize = 16;
 /// the critical log becomes just a second rolling window. These are the only
 /// events the controller emits that record a SAFETY OUTCOME rather than a step:
 ///  * `emergency:<reason>` — every stop, from every path (this is the "why";
-///    `watchdog_stall` and `reset` funnel through `emergency_stop` too);
+///    `reset` funnels through `emergency_stop` too);
 ///  * `hold_zero:<reason>` — the owner was lost while emulating and the belt
 ///    is now held at zero (the hand-back hold): the "why" of that stop;
 ///  * `entry_abort:no_gap` — the one fail-closed abort that is not an
@@ -387,10 +359,8 @@ pub struct SafetyController {
     /// PLAN normal-exit STEP 1 ("transmit and finish a complete zero frame")
     /// is owed and has not been transmitted yet.
     ///
-    /// NOT part of the model's observable state and NOT compared by the
-    /// differential: `safety_model.py` records step 1 as the audit event
-    /// `send_and_finish_complete_zero_frame` and models no wire, so adding a
-    /// wire obligation to the controller's compared state would be a fork.
+    /// Not part of the controller's observable state: step 1 is only recorded
+    /// as the audit event `send_and_finish_complete_zero_frame`.
     /// The obligation is DISCHARGED by the task layer (`emulate_cycle`), which
     /// is the only place that owns the motor writer.
     exit_zero_frame_owed: bool,
@@ -403,8 +373,7 @@ pub struct SafetyController {
     /// which the writer calls AFTER tx-done.
     exit_zero_frame_in_flight: bool,
 
-    /// Bumped on every Proxy -> Emulating transition. NOT part of the model's
-    /// observable state and NOT compared by the differential — it exists so a
+    /// Bumped on every Proxy -> Emulating transition. It exists so a
     /// 100 ms sampler can tell "still session N" from "exited and re-entered
     /// since the last sample". See [`EmulateSessionId`].
     emulate_session: EmulateSessionId,
@@ -453,7 +422,7 @@ impl SafetyController {
         }
     }
 
-    // --- observable state (mirrors safety_model.py attributes) ------------
+    // --- observable state -------------------------------------------------
 
     pub fn mode(&self) -> SafeMode {
         self.phase.mode()
@@ -675,10 +644,10 @@ impl SafetyController {
         self.active_count = w;
     }
 
-    // --- public operations (same names as safety_model.py) ----------------
+    // --- public operations ------------------------------------------------
 
-    /// Register a connection. Returns false if the generation is stale, the
-    /// tables are full, or (via [`Self::connect_raw`]) the identity is invalid.
+    /// Register a connection. Returns false if the generation is stale or the
+    /// tables are full.
     ///
     /// A HIGHER generation for the same concrete handle first removes every
     /// lower-generation active identity, and if a lower generation OWNED the
@@ -695,7 +664,7 @@ impl SafetyController {
             if l.owner.same_connection(connection)
                 && l.owner.generation.get() < connection.generation.get()
             {
-                // Model quirk carried for parity: `connect` takes no clock, so
+                // Known quirk: `connect` takes no clock, so
                 // the supersession path passes a HARDCODED zero timestamp.
                 // Since `emergency_stop` timestamps the relay release, this
                 // records a release at t=0, i.e. NO settle window at any real
@@ -705,8 +674,7 @@ impl SafetyController {
             }
         }
         if self.active_count >= MAX_ACTIVE_CONNECTIONS || !self.set_highest_generation(connection) {
-            // Fixed-capacity deviation from the unbounded Python model
-            // (PROVENANCE deviation 1). Fail-safe: a refused connection can
+            // The connection table has a fixed capacity. Fail-safe: a refused connection can
             // never take a lease or energize the relay.
             self.push_event("connection_rejected:capacity");
             return false;
@@ -715,30 +683,6 @@ impl SafetyController {
         self.active_count += 1;
         self.push_connection_event("connected", connection);
         true
-    }
-
-    /// Boundary form of [`Self::connect`] that accepts a RAW generation and
-    /// rejects a negative one with `connection_rejected:invalid_identity`.
-    ///
-    /// `Generation` makes an invalid identity unrepresentable inside the
-    /// controller (an improvement over both C++, which returns false, and
-    /// Python, which raises `ValueError`), but the REJECTING behaviour is
-    /// still required at the untrusted boundary — so it lives here.
-    ///
-    /// RESERVED FOR M5. Nothing in the phase-1 firmware calls this: the only
-    /// identity-construction site (the QEMU shim) builds a firmware-internal
-    /// identity through `ConnectionIdentity::new` and handles `None`. It has
-    /// no C++ twin to be 1:1 with — the C++ validates inside `connect()` — so
-    /// it is covered by the Rust-only vector
-    /// `connect_raw_rejects_a_negative_generation`, NOT by a ported case.
-    pub fn connect_raw(&mut self, transport: Transport, handle: i32, generation: i64) -> bool {
-        match ConnectionIdentity::new(transport, handle, generation) {
-            Some(c) => self.connect(&c),
-            None => {
-                self.push_event("connection_rejected:invalid_identity");
-                false
-            }
-        }
     }
 
     pub fn acquire(&mut self, connection: &ConnectionIdentity, now: Micros) -> bool {
@@ -857,27 +801,6 @@ impl SafetyController {
         true
     }
 
-    /// A transport-wide drop kills the lease only if the OWNER is on that
-    /// transport; otherwise `ignored_<transport>_drop` (N6).
-    pub fn disconnect_transport(&mut self, transport: Transport, now: Micros) -> bool {
-        self.enforce_due_safety(now);
-        self.retain_active(|a| a.transport != transport);
-        let owner_on_transport = matches!(self.lease, Some(l) if l.owner.transport == transport);
-        if !owner_on_transport {
-            let mut buf = EventText::new();
-            buf.push_str("ignored_");
-            buf.push_str(transport.lower());
-            buf.push_str("_drop");
-            self.push_event_owned(buf);
-            return false;
-        }
-        let mut reason = EventText::new();
-        reason.push_str(transport.lower());
-        reason.push_str("_disconnect");
-        self.lose_owner(reason.as_str(), now);
-        true
-    }
-
     /// Consume console bytes, timestamping ONLY syntactically complete frames.
     ///
     /// Returns 0 AND CONSUMES NOTHING when `enforce_due_safety` fires — the
@@ -941,8 +864,7 @@ impl SafetyController {
             if value.len() > 64 {
                 continue;
             }
-            // Value bytes are printable by construction; the model's
-            // [\x20-\x7e] class adds no further constraint.
+            // Value bytes are printable ([\x20-\x7e]) by construction.
 
             self.last_frame_at = Some(now);
             complete += 1;
@@ -1008,8 +930,7 @@ impl SafetyController {
         // all pushed here in one go, so "configure_inverted_uart" does not
         // attest that a UART was reconfigured. The real actuation evidence is
         // relay_cmd_on -> feedback_candidate -> feedback_emulate_stable plus
-        // the io_relay/io_tx boundary levels. Emitted at the same point as C++
-        // because S3 keys on them; do not reorder.
+        // the io_relay/io_tx boundary levels. S3 keys on them; do not reorder.
         self.push_event("command_zero");
         self.push_event("configure_inverted_uart");
         self.push_event("verify_physical_idle_low");
@@ -1306,7 +1227,7 @@ impl SafetyController {
         self.push_event("wait_exit_gap");
         // PLAN normal exit is ordered 1) transmit and finish a complete zero
         // frame, 2) wait for a capture-qualified gap, 3) deassert RELAY_CMD.
-        // The model records step 1 as the event above and stops there; the
+        // The event above only records step 1; the
         // firmware owes an actual frame on the wire, and it must FINISH before
         // the gap may be qualified, or the relay would open while the motor
         // was still being commanded the old speed.
@@ -1389,7 +1310,7 @@ impl SafetyController {
         true
     }
 
-    /// FORK EXTENSION (no `safety_model.py` counterpart). Record that the
+    /// Record that the
     /// task-layer console KV buffer had to resynchronise past an unterminated
     /// frame (see `crate::parse_buf`). Observable ONLY as an audit line: it
     /// changes no motion, mode, relay, lease or fault state, so it cannot make
@@ -1399,7 +1320,7 @@ impl SafetyController {
         self.push_event("console_parse_resync");
     }
 
-    /// FORK EXTENSION (no `safety_model.py` counterpart). A DELIBERATE
+    /// A DELIBERATE
     /// hand-over of the lease by its owner, so another surface can take the
     /// belt (bd precor-9_3x-6qs4: the tablet takes over from an FTMS app).
     /// [`disconnect`](Self::disconnect) records every release as an owner
@@ -1455,7 +1376,7 @@ impl SafetyController {
         }
     }
 
-    /// FORK EXTENSION (no `safety_model.py` counterpart). Record a takeover
+    /// Record a takeover
     /// and its outcome as `takeover:<what>:<outcome>` (bd precor-9_3x-6qs4).
     /// Observable ONLY as an audit line: it changes no motion, mode, relay,
     /// lease or fault state, and the `takeover:` prefix is never critical.
@@ -1485,8 +1406,7 @@ impl SafetyController {
     /// GPIO7 is ACTIVE-LOW: the native-USB D+ pull-up is enabled only when the
     /// level is LOW. Defaults detached (N27).
     ///
-    /// Takes the raw LEVEL (`level_high`), matching the C++ `set_vbus_present_n`
-    /// — the sole inversion site.
+    /// Takes the raw LEVEL (`level_high`); this is the sole inversion site.
     pub fn set_vbus_present_n(&mut self, level_high: bool) {
         self.usb_pullup_enabled = !level_high;
         if self.usb_pullup_enabled {
@@ -1567,8 +1487,7 @@ impl SafetyController {
         }
     }
 
-    /// FORK EXTENSION — no counterpart in `safety_model.py` (PROVENANCE
-    /// deviation 4). Zeroes commanded motion WITHOUT touching mode, lease,
+    /// Zeroes commanded motion WITHOUT touching mode, lease,
     /// relay or feedback. Called when the emulate cycle's 3-hour inactivity
     /// timeout fires, so the authoritative state can never keep reporting
     /// stale nonzero motion after the wire has been zeroed.
@@ -1576,8 +1495,8 @@ impl SafetyController {
     /// Strictly monotonic toward safe: it only ever lowers motion to zero.
     ///
     /// Requires a [`SafetyTimeoutFired`] token, so it cannot be called without
-    /// having actually observed the timeout — the C++ equivalent takes a plain
-    /// `bool` that any caller can pass `true`.
+    /// having actually observed the timeout (a plain `bool` could be passed
+    /// `true` by any caller).
     pub fn safety_timeout_zero_motion(&mut self, _proof: SafetyTimeoutFired, _now: Micros) {
         if self.speed_tenths.is_zero() && self.incline_half_percent.is_zero() {
             return;
@@ -1637,10 +1556,6 @@ impl SafetyController {
         self.push_event2("emergency:", reason);
     }
 
-    pub fn watchdog_stall(&mut self, now: Micros) {
-        self.reset_class_stop("watchdog", now);
-    }
-
     pub fn reset(&mut self, now: Micros, reason: &str) {
         self.reset_class_stop(reason, now);
     }
@@ -1666,25 +1581,12 @@ impl SafetyController {
 ///
 /// Private constructor, not `Copy`, not `Default` — the ONLY way to obtain one
 /// is [`crate::cycle::EmulationCycle::consume_safety_timeout`], so the
-/// mode -> controller back-mirror cannot be invoked speculatively. The C++
-/// equivalent is a `bool` any caller can pass `true`.
+/// mode -> controller back-mirror cannot be invoked speculatively.
 #[derive(Debug)]
 pub struct SafetyTimeoutFired(());
 
 impl SafetyTimeoutFired {
     pub(crate) fn new() -> Self {
-        SafetyTimeoutFired(())
-    }
-
-    /// TEST-HARNESS ONLY. `safety_timeout_zero_motion` is the one
-    /// fork-extension with no `safety_model.py` counterpart, and the token
-    /// (rightly) made it the one controller method the C++ differential could
-    /// not drive. This mint is gated behind the `test-mint` cargo feature,
-    /// which ONLY `difftest` enables — the firmware crate does not, so the
-    /// token stays unforgeable in the shipped image and the differential still
-    /// covers the method.
-    #[cfg(feature = "test-mint")]
-    pub fn mint_for_differential_test() -> Self {
         SafetyTimeoutFired(())
     }
 }
@@ -1697,7 +1599,7 @@ impl SafetyTimeoutFired {
 #[derive(Debug)]
 pub struct ExitZeroFrameOwed(());
 
-/// FORK EXTENSION regression (bd precor-9_3x-6qs4; codex 6b re-review,
+/// Regression (bd precor-9_3x-6qs4; codex 6b re-review,
 /// check A). [`SafetyController::hand_over_lease`] must leave the controller
 /// EXACTLY where the owner-loss path it stands in for (`disconnect` of the
 /// owner) leaves it, audit trail aside: the hand-over is a different RECORD
@@ -1707,8 +1609,7 @@ pub struct ExitZeroFrameOwed(());
 /// state. Compared field by field over the whole struct, from identical
 /// starting states, for both takeover outcomes.
 ///
-/// In-crate because the comparison must reach private fields; neither method
-/// has a C++ twin for `difftest` to diff against.
+/// In-crate because the comparison must reach private fields.
 #[cfg(test)]
 mod hand_over_equivalence {
     use super::*;

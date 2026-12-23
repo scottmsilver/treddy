@@ -21,14 +21,13 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use program_core::cadence;
 #[cfg(feature = "ble")]
 use program_core::metrics;
-use program_core::metrics::Metrics;
-use program_core::record::EndReason;
+use program_core::metrics::{EndReason, Metrics};
 use program_core::Program;
 #[cfg(feature = "ble")]
 use safety_core::units::Micros;
 use std::sync::Mutex;
 
-/// Default body weight in pounds (the Pi server's default profile weight).
+/// Default body weight in pounds.
 pub const DEFAULT_WEIGHT_LBS: u16 = 154;
 /// Default weighted-vest mass in pounds.
 pub const DEFAULT_VEST_LBS: u16 = 0;

@@ -14,11 +14,8 @@
 //! # It never blocks on the network or on flash
 //!
 //! Not by care, by construction: the tick touches only the program mutex, the
-//! safety mutex and `esp_timer`. After releasing both locks, a network build
-//! may queue a non-blocking WebSocket push when safety pauses a program; it
-//! never renders or writes a frame here. A wedged socket, an unreachable
-//! tablet, a full flash — none of them can stall the tick, so none of them can
-//! stall the WDT and reboot the device mid-run.
+//! safety mutex and `esp_timer`. An unreachable tablet or a full flash cannot
+//! stall the tick, so neither can stall the WDT and reboot the device mid-run.
 //!
 //! # It has no private route to the belt
 //!
@@ -35,8 +32,8 @@
 //! after the program has stopped. See `context.rs` for why the order is
 //! sufficient.
 //!
-//! The 16384-byte stack is unchanged from the stub: it matches the C++ task
-//! and the smoke gate was tuned against the current memory envelope.
+//! The 16384-byte stack: the smoke gate was tuned against the current memory
+//! envelope.
 
 use crate::context::{lock, FirmwareContext, Guarded};
 use crate::control::{self, Surface};
@@ -219,8 +216,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
         // `tick` reads the clock rather than counting ticks, so a late wake-up
         // (a starved task, a long serial burst, a slow BLE operation on the
         // other core) costs nothing: the program still finishes on time. That
-        // is the 59:18 fix from the Python, and it matters more here than it
-        // did there.
+        // is the 59:18 fix, and it matters here.
         //
         // TWO READINGS, each taken under the lock that governs it, exactly as
         // `context::ProgramGuarded`: the program clock advances on the one

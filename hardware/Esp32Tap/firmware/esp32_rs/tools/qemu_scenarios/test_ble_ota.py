@@ -37,7 +37,7 @@ BLE-specific (QEMU has no radio; qemu_test/ext/ota.rs):
 * Production confirms a boot when advertising starts (`ble::on_sync`). QEMU
   never advertises, so a reconnect is `QT ota_confirm_request` (the same
   `request_confirm_boot`), and the rollback case is a boot that never gets
-  it: the stand-in for the HTTP image's `QT ota_noconfirm`. Everything else
+  it. Everything else
   (otadata, PENDING_VERIFY, the bootloader's ABORTED decision, the fall back
   to `factory`) is the real IDF path.
 * The token is provisioned with `QT ota_token` into the `otatok` partition,
@@ -315,8 +315,7 @@ def assert_belt_held(s, what: str, speed_tenths: int, mode: str = "EMULATING", r
 
 
 def test_belt_refusals(qemu, _verified_test_bundle):
-    """The OTA half of test_belt_refusals_then_backup_restore_round_trip.
-    Backup and restore went with the network tier (no BLE twin)."""
+    """The OTA half of test_belt_refusals_then_backup_restore_round_trip."""
     s, key, _ = provisioned(qemu)
     blec.arm(s)
     image = running_image(_verified_test_bundle)
@@ -474,7 +473,7 @@ def test_an_image_applies_and_the_build_id_changes(qemu, _verified_test_bundle):
     assert image.build != old
     boots = blec.boots(s)
 
-    # Verified before anything boots it (BLE: the windowing is the tool's,
+    # Verified before anything boots it (the windowing is the tool's,
     # the digest is BEGIN's). A window whose bytes do not match its CRC is
     # refused and not counted; an image whose bytes do not match the digest
     # BEGIN carried is refused at COMMIT, with nothing selected.

@@ -1,15 +1,10 @@
-//! Heart Rate Measurement vectors, ported BYTE FOR BYTE from
-//! `rust/hrm/src/scanner.rs` — the daemon that has been reading real chest
-//! straps on the Pi.
-//!
-//! Same rule as the FTMS file: if a vector here and the daemon disagree, the
-//! daemon is right. Nothing here proves a radio works — see precor-9_3x-l0h.
+//! Heart Rate Measurement vectors: what real chest straps send. Nothing here
+//! proves a radio works — see precor-9_3x-l0h.
 
 use ble_core::hrm::*;
 
 #[test]
 fn uuids_match_the_documented_gatt_surface() {
-    // CLAUDE.md, "HRM Bluetooth — hrm-daemon".
     assert_eq!(SERVICE_HEART_RATE, 0x180D);
     assert_eq!(CHAR_HR_MEASUREMENT, 0x2A37);
 }

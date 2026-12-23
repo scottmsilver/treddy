@@ -1,6 +1,5 @@
-# Esp32Tap Rust safety core — the PLAN.md NORMATIVE phase-1 key set, carried
-# over from firmware/esp32/sdkconfig.defaults. The firmware is BLE-only: Wi-Fi
-# coexistence and TLS are switched off below.
+# Esp32Tap safety core — the PLAN.md NORMATIVE phase-1 key set. The firmware
+# is BLE-only: Wi-Fi coexistence and TLS are switched off below.
 #
 # Every key here must survive into the esp-idf-sys-generated sdkconfig; the
 # flashed artifact is gated by `grep CONFIG_ESP_TASK_WDT_PANIC=y sdkconfig`
@@ -11,8 +10,7 @@ CONFIG_IDF_TARGET_ESP32S3=y
 
 # --- FreeRTOS tick: 1000 Hz, NOT the IDF default 100 Hz. Guarded in
 # src/tasks/mod.rs by a const assertion on esp_idf_sys::configTICK_RATE_HZ,
-# so a regression is a COMPILE ERROR rather than a boot loop. (Parity with
-# the C++ static_assert — Rust gives nothing extra here.)
+# so a regression is a COMPILE ERROR rather than a boot loop.
 CONFIG_FREERTOS_HZ=1000
 
 # --- Task WDT: 2 s, panic-on-stall (MANDATORY) ---
@@ -32,16 +30,15 @@ CONFIG_APPTRACE_DEST_NONE=y
 CONFIG_APPTRACE_DEST_UART_NONE=y
 
 # --- OCD-aware panic handling is a debug/halt path and is FORBIDDEN in an
-# Emulate-capable build (PLAN; build_safety_manifest.py fail-closes on it).
+# Emulate-capable build (PLAN; tools/check_sdkconfig.py fail-closes on it).
 # It is not merely cosmetic: with OCDAWARE on, the panic handler consults
 # esp_cpu_dbgr_is_attached() and BREAKS/HALTS instead of resetting when a
 # debugger is present — GPIO21 would stay driven and the relay latched.
 #
-# NOTE the IDF default is =y, so this MUST be stated explicitly. The C++
-# core carries the identical line; omitting it here silently re-enabled the
-# forbidden path in the Rust image and made it unshippable (the generated
-# sdkconfig had CONFIG_ESP_DEBUG_OCDAWARE=y). tools/build.sh now runs
-# build_safety_manifest.py over the generated sdkconfig so the whole
+# NOTE the IDF default is =y, so this MUST be stated explicitly: omitting it
+# silently re-enabled the forbidden path and made the image unshippable (the
+# generated sdkconfig had CONFIG_ESP_DEBUG_OCDAWARE=y). tools/build.sh runs
+# check_sdkconfig.py over the generated sdkconfig so the whole
 # FORBIDDEN_ENABLED_SDKCONFIG set is gated, not two hand-picked greps.
 # CONFIG_ESP_DEBUG_OCDAWARE is not set
 
@@ -49,8 +46,8 @@ CONFIG_APPTRACE_DEST_UART_NONE=y
 # measured min +3V3 of the production artifact).
 CONFIG_ESP_BROWNOUT_DET=y
 
-# --- Main task stack. Raised from the C++ core's 8192: Rust std formatting
-# frames are fatter and main builds the UART drivers on this stack.
+# --- Main task stack. Above 8192 because Rust std formatting frames are fat
+# and main builds the UART drivers on this stack.
 #
 # Raised again 12288 -> 16384 for the (since deleted) TLS tier.
 # `mbedtls_x509write_crt_pem` parked a 4 KB DER buffer on ITS CALLER'S stack
@@ -63,11 +60,8 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
 
 # --- Flash layout: custom 8 MB N8 table.
 #
-# The application tier now owns a LittleFS storage partition, so both build
-# variants use the custom table selected below: a 2 MiB factory partition plus
-# 1 MiB of storage on an 8 MB part. The QEMU harness reads the generated
-# `flash_args` and pads its emulated flash to the size declared by the image;
-# it no longer assumes 2 MB.
+# Every image uses the custom table selected below. The QEMU harness pads its
+# emulated flash to the size the image declares.
 #
 # Sharp edge: a RELATIVE
 # CONFIG_PARTITION_TABLE_CUSTOM_FILENAME does NOT work under esp-idf-sys.
@@ -79,9 +73,8 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
 # --- Rust-specific: IDF defaults to CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y.
 # That peripheral is NOT emulated by esp-QEMU, the VFS write returns 0 bytes,
 # and Rust std turns that into a panic on the FIRST print — a 31k-line boot
-# loop. The C++ core never hit it because ESP_LOGx goes straight out UART0
-# via ets_printf, bypassing the VFS. We log via ESP_LOG for the same reason,
-# and set this as belt-and-braces.
+# loop. ESP_LOGx goes straight out UART0 via ets_printf, bypassing the VFS,
+# so we log via ESP_LOG, and set this as belt-and-braces.
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 
 # --- Reproducible build (added 2026-07-28) ---
@@ -192,98 +185,7 @@ CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=128
 # precor-9_3x-l0h.
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=8192
 
-# --- Persistence: LittleFS over the `storage` partition ---------------------
-#
-# ITS ONLY USER, the `net` tier's store (`net/store.rs`, `net/session.rs`), WAS
-# DELETED with Wi-Fi. Nothing mounts the partition today; these keys and the
-# joltwallet/littlefs component stay until that component is removed. The
-# rationale below describes the retired store.
-#
-# THE SIZES ARE STATED HERE BECAUSE THEY ARE RESIDENT MEMORY, not tuning. Every
-# one of these is a buffer littlefs holds for the life of the mount, and the
-# tier this replaced (`recstore`) held 200 bytes total — so the cost of using a
-# real filesystem is exactly what these lines add. See net/store.rs, which
-# MEASURES the total at mount and reports it through `QT store_stat`, rather
-# than leaving this arithmetic as the claim.
-#
-# The buffers, per mount: one read cache (CACHE_SIZE), one program cache
-# (CACHE_SIZE) and one lookahead bitmap (LOOKAHEAD_SIZE), plus `lfs_t` and the
-# esp_littlefs wrapper. Each OPEN FILE additionally costs CACHE_SIZE, and this
-# firmware opens exactly one at a time and closes it before it returns.
-#
-# CACHE_SIZE=128 rather than the component's 512: littlefs requires
-# `cache_size % read_size == 0` and `block_size % cache_size == 0`, so 128 is
-# the smallest legal value at READ/WRITE_SIZE=128 and it saves 384 bytes on
-# each of the two mount caches AND on every open file. A record here is under
-# 1 KB, so the extra block reads a small cache costs are invisible next to a
-# 4 KB sector erase.
-CONFIG_LITTLEFS_READ_SIZE=128
-CONFIG_LITTLEFS_WRITE_SIZE=128
-CONFIG_LITTLEFS_CACHE_SIZE=128
-#
-# LOOKAHEAD=32 IS SIZED TO THE PARTITION, not defaulted. The lookahead buffer
-# is a bitmap of free blocks at 8 blocks per byte; the `storage` partition is
-# 1 MB of 4 KB blocks = 256 blocks = exactly 32 bytes. The component's default
-# of 128 would reserve 96 bytes to describe blocks that do not exist.
-CONFIG_LITTLEFS_LOOKAHEAD_SIZE=32
-#
-# One partition is mounted, so do not reserve slots for three.
-CONFIG_LITTLEFS_MAX_PARTITIONS=1
-#
-# BLOCK_CYCLES IS THE WEAR KNOB, so it is stated rather than inherited. It is
-# how many erase cycles littlefs allows a metadata block to take before it
-# RELOCATES that block's contents elsewhere — i.e. it is dynamic wear
-# levelling, and it is the single most wear-relevant setting in this component.
-# 512 happens to be the component's default; it is written here because the
-# block above claims to state the costs, and a defaulted wear setting inside a
-# block that states everything else reads as an oversight.
-#
-# THE ERASE BUDGET THIS TIER ACTUALLY SPENDS, since the cadence is ours:
-# net/session.rs checkpoints the in-progress run every 30 s into the SAME slot,
-# so a 3-hour session is ~360 rewrites — the dominant write load on the device
-# by an order of magnitude (history and workouts are user actions, a handful per
-# session). Each rewrite is a copy-on-write data block plus one metadata commit
-# in the mount root's pair, so ~400 erases per session against a 1 MB / 256-block
-# partition. With relocation at 512 cycles those erases spread across the whole
-# partition rather than pounding two blocks: ~1.6 erases per block per session,
-# and a 100k-cycle NOR sector then survives tens of thousands of sessions —
-# decades of daily use, with the assumption stated so a future cadence change
-# (a 5 s checkpoint would be 6x this) has something to be checked against.
-# net/store.rs::slot_equals is the other half of this bound and belongs in the
-# same budget: a checkpoint whose numbers did not change (a paused session, a
-# belt at zero) writes NOTHING, so an idle hour costs zero erases rather than
-# 120 of them.
-CONFIG_LITTLEFS_BLOCK_CYCLES=512
-#
-# NO MTIME. It costs 4 bytes per file on flash plus an attribute write on every
-# commit, and it would be a LIE on this device: there is no RTC and no
-# guarantee of NTP, so `time(NULL)` at the moment a run record is checkpointed
-# is whatever the epoch says. Record ordering comes from an explicit sequence
-# number in the record itself (net/store.rs) precisely so it does not depend on
-# a clock this hardware does not have.
-# CONFIG_LITTLEFS_USE_MTIME is not set
-#
-# NO SPIFFS COMPATIBILITY SHIM. It auto-creates parent directories on open and
-# deletes them when they empty; this tier uses flat, fixed filenames at the
-# mount root and wants an open of a name that is not there to FAIL rather than
-# to conjure a path.
-# CONFIG_LITTLEFS_SPIFFS_COMPAT is not set
-#
-# NO MMAP. Mapping 1 MB of flash into the address space to speed up a store
-# that is read a few times per request is a poor trade on a part where the
-# address space is the scarce thing.
-# CONFIG_LITTLEFS_MMAP_PARTITION is not set
-#
-# NO WDT PETTING INSIDE FLASH OPERATIONS, and that is a safety decision rather
-# than an oversight. CONFIG_LITTLEFS_WDT_RESET makes littlefs call
-# esp_task_wdt_reset() during read/write/erase — i.e. it makes a stalled flash
-# operation invisible to the watchdog. The task WDT here is 2 s with PANIC, and
-# panic means reset means the relay is released; a store operation that cannot
-# finish in 2 s is precisely the condition that must reach it. The longest
-# thing this tier does on purpose is one 4 KB sector erase (~30 ms).
-# CONFIG_LITTLEFS_WDT_RESET is not set
-
-# --- Over-the-air update with rollback (Pi-parity WP-I1; now BLE OTA) -------
+# --- Over-the-air update with rollback (BLE OTA) ---------------------------
 #
 # THIS IS A BOOTLOADER KEY, which is why an existing board needs one USB flash
 # before its first update (hardware/Esp32Tap/tools/migrate_partitions.py): the

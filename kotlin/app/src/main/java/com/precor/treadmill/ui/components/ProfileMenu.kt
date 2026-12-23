@@ -53,7 +53,7 @@ import com.precor.treadmill.ui.theme.LocalPrecorColors
  * add one), then the heart-rate monitor and Settings — the things the old side rail held.
  * A glass panel over the photo; the caller positions it and dismisses it on an outside tap.
  *
- * Profile switching is rejected by the server mid-session, so [switchingLocked] greys the
+ * Profile switching is rejected mid-session, so [switchingLocked] greys the
  * profile rows instead of letting a tap fail. "Log out" ends everything (the belt, the
  * workout, any voice conversation) and goes back to the start screen; [workoutOpen] only
  * changes its wording, since stopping is always safe.

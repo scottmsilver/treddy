@@ -27,20 +27,13 @@
         android:name="android.permission.ACCESS_FINE_LOCATION"
         android:maxSdkVersion="30" />
 
-    <!-- BLE is optional so non-BLE devices remain installable via mDNS / manual URL -->
+    <!-- BLE is optional so non-BLE devices remain installable (they can use the Pi bridge) -->
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="false" />
     <uses-feature
         android:name="android.hardware.bluetooth"
         android:required="false" />
-
-    <!-- Android 11+ package visibility for local TextToSpeech confirmation engine -->
-    <queries>
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
-    </queries>
 
     <application
         android:name=".TreadmillApp"

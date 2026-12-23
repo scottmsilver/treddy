@@ -11,9 +11,8 @@
 //! commanded.
 //!
 //! WHY IT IS NOT IN `SafetyController`. The controller is what the
-//! differential compares op-for-op against the C++ core and `safety_model.py`.
-//! Lease bookkeeping and the auto-emulate policy have no counterpart there, so
-//! putting them in would fork the compared behaviour.
+//! the mode, relay, lease, fault and motion state machine; lease bookkeeping
+//! and the auto-emulate policy are surface concerns and live here.
 //!
 //! # The lease, and why the identity is REUSED
 //!
@@ -24,7 +23,7 @@
 //! generation per command, because then every command tears the relay down and
 //! builds it back up.
 //!
-//! That is precisely what the first version of the HTTP handler did. It went
+//! That is precisely what an early handler did. It went
 //! unnoticed because the only scenario covering it issues ONE request; the
 //! second request would have relay-cycled the treadmill mid-stride. The
 //! executor makes it unmissable — it commands on every interval boundary.
@@ -45,9 +44,9 @@ use safety_core::safety::controller::{ConnectionIdentity, SafeMode, Transport};
 use safety_core::safety::MANUAL_LEASE_US;
 use safety_core::units::{InclineHalfPct, Micros, SpeedTenths};
 
-/// Identifies the shared manual-lease slot as an owner. Named for the deleted
-/// HTTP tier; the Treddy and FTMS surfaces now share this slot.
-pub const HTTP_HANDLE: i32 = 0x48_54_54_50; // "HTTP"
+/// Identifies the shared manual-lease slot as an owner. The name is historical;
+/// the Treddy and FTMS surfaces share this slot.
+pub const MANUAL_HANDLE: i32 = 0x48_54_54_50; // "HTTP"
 
 /// Identifies the interval executor as an owner.
 ///
@@ -62,15 +61,15 @@ pub const EXECUTOR_HANDLE: i32 = 2;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Surface {
     /// The manual-lease slot shared by the app (Treddy) and FTMS peers. The
-    /// name predates the deleted HTTP tier.
-    Http,
+    /// name is historical.
+    Manual,
     Executor,
 }
 
 impl Surface {
     const fn base(self) -> (Transport, i32) {
         match self {
-            Surface::Http => (Transport::Wss, HTTP_HANDLE),
+            Surface::Manual => (Transport::Wss, MANUAL_HANDLE),
             Surface::Executor => (Transport::Executor, EXECUTOR_HANDLE),
         }
     }
@@ -99,13 +98,12 @@ pub struct Owner {
     /// boundaries and re-assertions are accepted motions. Its deadline
     /// therefore measures "the program commanded something recently", which
     /// a running program always has. This one moves only on evidence of the
-    /// APP: the entry, an app or coach motion command ([`command_program_motion`])
+    /// APP: the entry, an app motion command ([`command_program_motion`])
     /// and the peer's heartbeat ([`keep_treddy_leases`]). Both deadlines start equal
     /// and are renewed together by those three, so in the common case the
     /// controller's own expiry fires first; this one catches the case where a
     /// boundary pushed the controller's later ([`expire_app_deadman`]).
-    /// Kept here, not in `safety_core`, so the differentially compared core
-    /// is unchanged.
+    /// Kept here, not in `safety_core`, because it is a program-surface policy.
     deadman_until: Option<Micros>,
 }
 
@@ -113,8 +111,7 @@ pub struct Owner {
 /// latest accepted command.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Via {
-    /// No command has been accepted on the slot yet (its initial value); the
-    /// HTTP/`/ws` app and the on-device coach that once set it are gone.
+    /// No command has been accepted on the slot yet (its initial value).
     App,
     /// The companion app over the Treddy GATT service, keyed by `conn_handle`.
     Treddy(u16),
@@ -186,84 +183,16 @@ pub enum Reject {
     ProxyOnly,
 }
 
-/// The STOP EPOCH: what a DEFERRED command is checked against before it may
-/// move the belt (safety sweep M2/L2).
-///
-/// (The coach that needed this is gone; the epoch still guards any deferred
-/// command.) A coach turn was accepted by `POST /api/chat` and applied seconds
-/// later, up to its 45 s budget, on another task. Whatever the user did in between — a
-/// Stop, a reset, a console takeover — is more recent and more authoritative
-/// than the request. Without this the reply's `set_speed` minted a fresh HTTP
-/// lease and auto-entered emulate after the Stop, and its `resume_program`
-/// cleared the sticky executor inhibit a takeover had set.
-///
-/// Two counters, both read under the safety lock:
-///  * `stop_events` — every [`stop_belt`] (`POST /api/program/stop`,
-///    `POST /api/reset`, the coach's own `stop_treadmill`, an FTMS Stop, a
-///    BLE drop of a BLE-commanded belt), every user pause
-///    ([`note_user_pause`]: the app's Stop on a running program), and every
-///    [`release`] that hands an owned belt back (a program stopped, completed
-///    or replaced, including the BLE Control Point's program Stop). A
-///    normal-exit Stop records no emergency, so it needs its own count.
-///  * `safety_records` — `SafetyController::critical_event_count()`: every
-///    `emergency:<reason>` from every path (console takeover, TREAD_OK loss,
-///    stale console, lease expiry, transfer faults, reset-class stops), plus
-///    `entry_abort:no_gap`, `proxy_feedback_invalid` and `fault_cleared`.
-///    Reading the controller's existing count keeps this out of the
-///    differentially compared core and needs no hook in the serial engine.
-///
-/// It only ever moves forward, and "moved" is all anyone asks: equality.
-/// A latched fault can re-log its record on every 5 ms sample, which moves
-/// the epoch continually — harmless, because the controller then refuses all
-/// motion anyway; callers that phrase the refusal check `fault_latched()`
-/// first so the user hears the controller's answer, not "stale".
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct StopEpoch {
-    stop_events: u64,
-    safety_records: u64,
-}
-
-/// A user-initiated program pause (the app's Stop button on a running
-/// program) is a stop for every deferred command accepted before it. Called
-/// under the hold that zeroed the belt. The executor's own safety pause needs no call: the ownership loss
-/// behind it is already a `safety_records` event.
-pub fn note_user_pause(g: &mut Guarded) {
-    g.stop_events = g.stop_events.wrapping_add(1);
-}
-
-/// The device's stop epoch right now.
-pub fn stop_epoch(g: &Guarded) -> StopEpoch {
-    StopEpoch {
-        stop_events: g.stop_events,
-        safety_records: g.controller.critical_event_count(),
-    }
-}
-
-/// The stop epoch after every DUE safety deadline has been advanced.
-///
-/// `acquire` and `command_motion` advance due deadlines themselves before
-/// they act (N7), so an epoch read without this could be compared, pass, and
-/// then move inside the very call it was meant to guard — a lease expiry or an
-/// entry-gap timeout fired by the acquisition, immediately followed by a new
-/// grant. Advancing first puts that emergency on the right side of the check.
-pub fn stop_epoch_after_due(g: &mut Guarded, now: Micros) -> StopEpoch {
-    g.controller.tick(now);
-    // A deadline that fired may have stopped the belt: the outputs follow the
-    // controller here exactly as they do after every command.
-    g.apply_outputs();
-    stop_epoch(g)
-}
-
 fn owner_mut(g: &mut Guarded, surface: Surface) -> &mut Owner {
     match surface {
-        Surface::Http => &mut g.http_owner,
+        Surface::Manual => &mut g.manual_owner,
         Surface::Executor => &mut g.executor_owner,
     }
 }
 
 pub fn owner(g: &Guarded, surface: Surface) -> &Owner {
     match surface {
-        Surface::Http => &g.http_owner,
+        Surface::Manual => &g.manual_owner,
         Surface::Executor => &g.executor_owner,
     }
 }
@@ -337,7 +266,7 @@ fn hold_lease(
     let (base_transport, handle) = surface.base();
     let transport = match surface {
         Surface::Executor => executor_transport(kind),
-        Surface::Http => base_transport,
+        Surface::Manual => base_transport,
     };
     let next = owner(g, surface)
         .generation
@@ -375,7 +304,7 @@ fn hold_lease(
 /// ([`command_program_entry_treddy`]) and moved
 /// only by a peer's own accepted override ([`command_program_motion_treddy`]);
 /// the program's own steps never move it. Recording them as app commands
-/// moved a Treddy-started run onto `/ws` at its first interval change, so the
+/// moved a Treddy-started run onto another surface at its first interval change, so the
 /// tablet's heartbeats stopped counting and the 4 s deadman safety-paused the
 /// belt (precor-9_3x-o1u7). This never mints: a lost executor lease is
 /// refused by `hold_lease` (`ExecutorInhibited`).
@@ -391,7 +320,7 @@ pub fn command_executor(
 
 /// [`command_via`] for a Treddy GATT peer identified by `conn_handle`.
 ///
-/// Shares the manual lease (`Surface::Http`) but records
+/// Shares the manual lease (`Surface::Manual`) but records
 /// [`Via::Treddy(conn_handle)`] so only that peer's heartbeats renew it
 /// ([`keep_treddy_leases`]) and disconnecting that handle stops the belt
 /// ([`treddy_link_lost`]), while an unrelated FTMS disconnect leaves it alone.
@@ -403,7 +332,7 @@ pub fn command_treddy(
     incline: InclineHalfPct,
     now: Micros,
 ) -> Result<(), Reject> {
-    command_via(g, Surface::Http, Via::Treddy(conn_handle), speed, incline, now)
+    command_via(g, Surface::Manual, Via::Treddy(conn_handle), speed, incline, now)
 }
 
 /// [`command_via`] for an FTMS Control Point write from a specific BLE `conn_handle`.
@@ -415,15 +344,15 @@ pub fn command_ftms(
     now: Micros,
 ) -> Result<(), Reject> {
     let incline = ftms_incline(incline);
-    command_via(g, Surface::Http, Via::Ftms(conn_handle), speed, incline, now)
+    command_via(g, Surface::Manual, Via::Ftms(conn_handle), speed, incline, now)
 }
 
-/// FTMS INCLINE ABOVE THE APPLICATION RANGE CLAMPS TO IT (owner decision, Pi
-/// parity): the daemon clamps an out-of-range SetTargetInclination to 15% and
-/// answers SUCCESS, and a Zwift/Kinomap grade above 15% is a normal terrain
+/// FTMS INCLINE ABOVE THE APPLICATION RANGE CLAMPS TO IT (owner decision): an
+/// out-of-range SetTargetInclination is clamped to 15% and
+/// answered SUCCESS, since a Zwift/Kinomap grade above 15% is a normal terrain
 /// value. The clamp lives HERE, in the command path, and not in `ble_core`
 /// (which converts faithfully and stays clamp-free), so it is the same
-/// `INCLINE_APP_MAX` the retired HTTP surface was refused at. SPEED is NOT clamped: an
+/// `INCLINE_APP_MAX` the app is held to. SPEED is NOT clamped: an
 /// out-of-range speed stays refused (INVALID_PARAM).
 ///
 /// The ONE clamp for both FTMS motion paths: a BLE-owned belt
@@ -449,7 +378,7 @@ fn command_via(
     // holds the lease, so `command_motion` would accept, and the emulate cycle
     // would put that motion on the wire until K1 opens; the exit then
     // completes into Proxy with the motion still recorded. That is a queued
-    // `POST /api/speed` or Control Point write undoing the Stop that began the
+    // queued speed command or Control Point write undoing the Stop that began the
     // exit. Refused before `hold_lease`, so no owner state changes (the same
     // rule `command_program_entry_via` already applies to Start/Resume).
     if matches!(
@@ -461,10 +390,10 @@ fn command_via(
     let minted_before = owner(g, surface).generation;
     let id = hold_lease(g, surface, now, false, LeaseKind::NoDeadline)?;
     // ONE RECORD of who commanded the shared manual lease last (`via`): an
-    // app command after a BLE one makes it renewable by /ws again, and vice
+    // app command after a BLE one makes it renewable by the app again, and vice
     // versa. A FRESH lease answers to the transport that minted it, even when
     // the command is then refused: the lease outlives the refusal (at zero, in
-    // Proxy), and inheriting the previous lease's `via` let an open /ws renew
+    // Proxy), and inheriting the previous lease's `via` let an open app link renew
     // a BLE-minted one forever (codex review). On a lease that was already
     // ours, only an ACCEPTED command moves the liveness: an out-of-range BLE
     // write must not cost an app run its renewal, nor an out-of-range app
@@ -477,10 +406,10 @@ fn command_via(
     Ok(())
 }
 
-/// The HTTP-slot identity and the transport that last commanded it, when that
+/// The shared manual-slot identity and the transport that last commanded it, when that
 /// slot owns the belt RIGHT NOW; `None` otherwise.
 fn manual_lease(g: &Guarded) -> Option<(ConnectionIdentity, Via)> {
-    let o = owner(g, Surface::Http);
+    let o = owner(g, Surface::Manual);
     let id = o.identity()?;
     (g.controller.owner() == Some(id)).then_some((id, o.via))
 }
@@ -504,7 +433,7 @@ pub fn exit_in_progress(g: &Guarded) -> bool {
 }
 
 /// THE TABLET TAKES OVER A BELT AN FTMS APP HOLDS (owner decision, bd
-/// precor-9_3x-6qs4): the Treddy twin of HTTP `take_manual_lease`. A Treddy
+/// precor-9_3x-6qs4). A Treddy
 /// SetSpeed with nothing running, Quick Start and Start run their program
 /// `entry` through this, in their guarded hold.
 ///
@@ -544,9 +473,6 @@ pub fn treddy_takeover<T>(
     }
     let from = match manual_lease(g) {
         Some((id, Via::Ftms(ftms))) => {
-            // Handing an owned belt over is a stop for every deferred command
-            // accepted before it ([`StopEpoch`]), as [`release`] counts it.
-            g.stop_events = g.stop_events.wrapping_add(1);
             // Due safety runs first inside `hand_over_lease`. When a deadline
             // wins (the FTMS lease's own expiry, say) the controller has
             // already released it and recorded why; this takeover released
@@ -603,8 +529,7 @@ const fn reject_name(r: Reject) -> &'static str {
     }
 }
 
-/// What kind of lease a program entry asks for (Pi-parity plan v2, WP-A,
-/// section 4). Owned by `program_core` because the PROGRAM carries it across
+/// What kind of lease a program entry asks for. Owned by `program_core` because the PROGRAM carries it across
 /// a pause; re-exported here because every entry path names it.
 ///
 /// * [`LeaseKind::NoDeadline`]: the executor's own lease
@@ -666,23 +591,11 @@ fn command_program_entry_via(
     ) {
         return Err(Reject::ExitInProgress);
     }
-    // An app deadman that ran out is a stop that happened before this entry:
-    // record it first, so the fence below sees it.
+    // An app deadman that ran out is a stop that happened before this entry.
     expire_app_deadman(g, now);
-    // A DEFERRED entry (the coach) must still be in the epoch it was asked
-    // for. Consumed by the first entry command; checked before `hold_lease`,
-    // so a stale entry takes no lease and never touches the relay. With a
-    // fault latched the entry is refused below by the controller itself, for
-    // its own reason (see `StopEpoch` on why the epoch moves then).
-    if let Some(accepted) = g.program_entry_fence.take() {
-        if stop_epoch_after_due(g, now) != accepted && !g.controller.fault_latched() {
-            g.program_entry_fence_tripped = true;
-            return Err(Reject::Refused);
-        }
-    }
     let id = hold_lease(g, Surface::Executor, now, true, kind)?;
     command_as(g, Surface::Executor, &id, speed, incline, now)?;
-    // An entry is the app (or the coach, for it) acting: it arms the deadman
+    // An entry is the app acting: it arms the deadman
     // afresh, at the same instant the controller's lease was renewed.
     let o = owner_mut(g, Surface::Executor);
     o.via = via;
@@ -699,7 +612,7 @@ pub fn executor_is_treddy(g: &Guarded) -> bool {
     matches!(o.via, Via::Treddy(_)) && o.identity().is_some_and(|id| g.controller.owner() == Some(id))
 }
 
-/// An APP or COACH motion command for the program that owns the belt (the
+/// An APP motion command for the program that owns the belt (the
 /// split of a manual run, or a structured program's override).
 ///
 /// The executor's own lease, through the ordinary executor path: it never
@@ -707,7 +620,7 @@ pub fn executor_is_treddy(g: &Guarded) -> bool {
 /// explicit-resume answer), so an app command can never take a belt back from
 /// a safety stop. Unlike an interval boundary, an APP command is evidence the
 /// app is there, so with `renew` an accepted command renews an app deadman
-/// (a deferred coach reply passes `false`).
+/// (a deferred command passes `false`).
 pub fn command_program_motion(
     g: &mut Guarded,
     speed: SpeedTenths,
@@ -780,7 +693,6 @@ pub fn expire_app_deadman(g: &mut Guarded, now: Micros) -> bool {
         return false;
     }
     crate::logw!("control: app deadman expired; holding the run at zero");
-    g.stop_events = g.stop_events.wrapping_add(1);
     g.app_deadman_expiries = g.app_deadman_expiries.wrapping_add(1);
     owner_mut(g, Surface::Executor).deadman_until = None;
     let _ = g.controller.disconnect(&id, now);
@@ -861,8 +773,7 @@ fn command_as(
         return Err(Reject::Refused);
     }
 
-    // AUTO-EMULATE, mirroring the Pi. CLAUDE.md: "Speed/incline command
-    // received -> auto-enables emulate mode", and that logic lives below the
+    // AUTO-EMULATE. A speed or incline command auto-enables emulate mode, and that logic lives below the
     // application tier precisely so a mode transition does not depend on the
     // application tier being alive.
     //
@@ -876,16 +787,16 @@ fn command_as(
             // RE-ASSERT THE INTENT. `request_emulate` sets commanded motion to
             // ZERO — PLAN "enter at zero", correct and non-negotiable — which
             // discards the motion accepted three lines above. Nothing else
-            // re-sends it, so before this line a single `POST /api/speed 3.0`
+            // re-sends it, so before this line a single speed command of 3.0
             // from PROXY entered emulate and then left the belt at ZERO: the
             // user's command was silently swallowed and only a SECOND request
             // moved the belt.
             //
             // The interval executor made it undeniable — a program whose first
             // interval is ten minutes long would have stood still for ten
-            // minutes — but the defect was already there on the HTTP path.
-            // `test_http_entry.py` did not catch it because it asserts only
-            // that the first frames are zeros, which is true either way.
+            // minutes — but the defect was there for single commands too.
+            // A test that asserts only that the first frames are zeros does not
+            // catch it: that is true either way.
             //
             // PLAN STEP 6 IS NOT WEAKENED BY THIS. The zero-frame guarantee is
             // enforced by the emulate CYCLE's entry gate, which arms on the
@@ -917,7 +828,7 @@ fn command_as(
 /// explicit `HEARTBEAT` writes from that peer.
 ///
 /// Renews only leases owned by [`Via::Treddy(conn_handle)`]: never renews an
-/// HTTP/WS lease, another Treddy handle's lease, or an FTMS peer's lease.
+/// another surface's lease, another Treddy handle's lease, or an FTMS peer's lease.
 #[allow(dead_code)]
 pub fn keep_treddy_leases(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
     let via = Via::Treddy(conn_handle);
@@ -973,7 +884,7 @@ fn keep_manual_lease(g: &mut Guarded, via: Via, now: Micros) -> bool {
 ///
 /// Called when a program ends (completed, stopped or reset) and by Stop.
 /// Without it the executor's `NoDeadline` lease would be held forever and no
-/// HTTP request could ever command the belt again.
+/// later request could ever command the belt again.
 ///
 /// * EMULATING: the HAND-BACK HOLD (safety sweep H4, owner decision). The
 ///   belt is held at zero in emulate, K1 stays closed and the lease is
@@ -1004,9 +915,6 @@ pub fn release(g: &mut Guarded, surface: Surface, now: Micros) -> bool {
     if g.controller.owner() != Some(id) {
         return false;
     }
-    // Handing an owned belt back is a stop for every deferred command accepted
-    // before it ([`StopEpoch`]).
-    g.stop_events = g.stop_events.wrapping_add(1);
     let released = g.controller.disconnect(&id, now);
     g.apply_outputs();
     released
@@ -1022,7 +930,7 @@ pub fn release(g: &mut Guarded, surface: Surface, now: Micros) -> bool {
 /// them, and a 1.5 s gap in a stimulus is not exotic. The interval executor
 /// commands only at interval BOUNDARIES, so a single refusal used to leave the
 /// belt motionless for the whole interval — up to `MAX_DURATION_S` — while
-/// `GET /api/program` reported `running: true` and nothing anywhere said why.
+/// the program reported `running: true` and nothing anywhere said why.
 ///
 /// MEASURED, not argued. Under load a start produced exactly:
 /// `connected:EXECUTOR:2:1` -> `lease_acquired:EXECUTOR:2:1` -> `owner_motion`
@@ -1065,12 +973,11 @@ pub fn reassert(
 /// `ProgramState::stop()` describes what the PROGRAM wants, and when no program
 /// is running that description is EMPTY. An empty plan through `apply_plan`
 /// releases the EXECUTOR's lease and touches nothing else, so a belt commanded
-/// manually — `POST /api/speed`, a BLE Control Point write, the coach's
-/// `stop_treadmill` — kept its speed and its relay through a Stop the user was
-/// told had succeeded. `python/server.py::_apply_stop` has always done
-/// `_hw_set_speed(0)` unconditionally; this is that half, and it is HERE rather
-/// than in a handler because the HTTP endpoint and the coach must not be able
-/// to mean two different things by "stop".
+/// manually — a speed command or a BLE Control Point write — kept its speed and
+/// its relay through a Stop the user was told had succeeded. So Stop zeroes the
+/// speed unconditionally, and it does that HERE rather than
+/// in a handler so that two surfaces cannot
+/// mean two different things by "stop".
 ///
 /// Zeroing goes through [`command_via`] like everything else — same clamps, same
 /// lease, same `apply_outputs` — and then the lease is released ([`release`]:
@@ -1082,20 +989,17 @@ pub fn reassert(
 /// there. Entry phases are aborted by `release` (disconnect: K1 has not
 /// closed). An exit already in flight is left to finish, but a motion the
 /// still-owning surface had accepted DURING it is zeroed first: before this,
-/// a queued `POST /api/speed` landing mid-exit survived a second Stop, which
+/// a queued speed command landing mid-exit survived a second Stop, which
 /// then answered as if it had worked.
 ///
 /// Returns whether the device is now commanding no motion (zero speed, or
 /// Proxy, where the console drives the motor), so a caller can tell the user
 /// what actually happened instead of what was asked for.
 pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
-    // A Stop makes every deferred command accepted before it stale
-    // ([`StopEpoch`]), whether or not anything was moving.
-    g.stop_events = g.stop_events.wrapping_add(1);
     // Only a surface that OWNS the belt right now is touched. Commanding as a
     // surface that does not own it would mint a fresh generation against a
     // lease somebody else holds — churn, an audit line, and no effect.
-    for surface in [Surface::Executor, Surface::Http] {
+    for surface in [Surface::Executor, Surface::Manual] {
         let Some(id) = owner(g, surface).identity() else {
             continue;
         };
@@ -1131,7 +1035,7 @@ pub fn stop_belt(g: &mut Guarded, now: Micros) -> bool {
 /// Would [`stop_belt`] leave motion commanded? Read only, for a caller that
 /// must refuse BEFORE it changes anything (porting lesson 25: a refusal
 /// changes nothing). `stop_belt` zeroes only a belt that the executor or the
-/// shared manual-lease slot (`Surface::Http`) owns, so the motion it leaves is motion outside Proxy that
+/// shared manual-lease slot (`Surface::Manual`) owns, so the motion it leaves is motion outside Proxy that
 /// nobody owns or that someone else owns. Mirrors `stop_belt`'s return value.
 /// Its one caller is the Treddy load, so it exists only where `ble` does.
 #[cfg(feature = "ble")]
@@ -1142,7 +1046,7 @@ pub fn stop_belt_would_leave_motion(g: &Guarded) -> bool {
     let Some(current) = g.controller.owner() else {
         return true;
     };
-    ![Surface::Executor, Surface::Http]
+    ![Surface::Executor, Surface::Manual]
         .into_iter()
         .any(|surface| owner(g, surface).identity() == Some(current))
 }
@@ -1151,8 +1055,7 @@ pub fn stop_belt_would_leave_motion(g: &Guarded) -> bool {
 /// holds the belt, then release the lease.
 #[allow(dead_code)]
 pub fn emergency_stop_belt(g: &mut Guarded, now: Micros) -> bool {
-    g.stop_events = g.stop_events.wrapping_add(1);
-    for surface in [Surface::Executor, Surface::Http] {
+    for surface in [Surface::Executor, Surface::Manual] {
         let Some(id) = owner(g, surface).identity() else {
             continue;
         };
@@ -1185,11 +1088,10 @@ pub fn emergency_stop_belt(g: &mut Guarded, now: Micros) -> bool {
 /// in Proxy.
 #[allow(dead_code)]
 pub fn proxy_handback(g: &mut Guarded, now: Micros) -> bool {
-    g.stop_events = g.stop_events.wrapping_add(1);
     if g.controller.mode() == SafeMode::Proxy {
         return true;
     }
-    for surface in [Surface::Executor, Surface::Http] {
+    for surface in [Surface::Executor, Surface::Manual] {
         let Some(id) = owner(g, surface).identity() else {
             continue;
         };
@@ -1227,7 +1129,7 @@ pub fn clear_fault(g: &mut Guarded, now: Micros) -> bool {
 /// If `conn_handle` owned the active executor lease (`AppDeadman`), immediately
 /// expires the deadman and disconnects the executor identity (holding the belt
 /// at zero in emulate until a console press, and causing `interval_executor` to
-/// safety-pause on its next tick). Leaves leases owned by HTTP or another handle
+/// safety-pause on its next tick). Leaves leases owned by another surface or handle
 /// untouched. Returns whether a lease was ended.
 #[allow(dead_code)]
 pub fn treddy_link_lost(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
@@ -1255,7 +1157,6 @@ pub fn treddy_link_lost(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool 
                 "control: Treddy BLE peer (handle {}) gone; expiring app deadman and holding belt at zero",
                 conn_handle
             );
-            g.stop_events = g.stop_events.wrapping_add(1);
             if owner(g, Surface::Executor).deadman_until.is_some() {
                 g.app_deadman_expiries = g.app_deadman_expiries.wrapping_add(1);
             }
@@ -1272,7 +1173,7 @@ pub fn treddy_link_lost(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool 
 /// An FTMS peer's link is gone (`BLE_GAP_EVENT_DISCONNECT` or host reset).
 ///
 /// Stops the belt ONLY if `Via::Ftms(conn_handle)` owned the manual lease.
-/// Never drops a Treddy-owned manual or program lease, an HTTP-owned lease, or
+/// Never drops a Treddy-owned manual or program lease, another surface's lease, or
 /// another FTMS handle's lease (so Zwift disconnecting never interrupts an
 /// active Treddy workout). Returns whether the belt was stopped.
 pub fn ftms_link_lost(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
@@ -1290,7 +1191,7 @@ pub fn ftms_link_lost(g: &mut Guarded, conn_handle: u16, now: Micros) -> bool {
 
 const fn surface_name(s: Surface) -> &'static str {
     match s {
-        Surface::Http => "http",
+        Surface::Manual => "manual",
         Surface::Executor => "executor",
     }
 }

@@ -2,8 +2,8 @@
 //!
 //! Two reasons, both load-bearing:
 //!
-//! 1. It is what the C++ producer sites do (`ESP_LOGI` -> `ets_printf` ->
-//!    UART0, bypassing the VFS), and the QEMU harness greps those exact lines.
+//! 1. The QEMU harness greps the exact `ESP_LOGI` lines (`ets_printf` ->
+//!    UART0, bypassing the VFS).
 //! 2. Rust `println!` PANICS on the first print under esp-QEMU: IDF defaults
 //!    to `CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y`, that peripheral is
 //!    unemulated, the VFS write returns 0 bytes, and std turns that into
@@ -185,7 +185,7 @@ pub fn read_chunk(c: &mut LogCursor, out: &mut [u8]) -> usize {
     r.render_json(c, out)
 }
 
-/// TAG for every line — matches all six C++ producer sites.
+/// TAG for every line.
 pub const TAG: &core::ffi::CStr = c"esp32tap";
 
 pub const LEVEL_ERROR: u32 = esp_idf_sys::esp_log_level_t_ESP_LOG_ERROR;

@@ -276,8 +276,6 @@ class LiveSpeechGate {
         const val SPEAKER_ONSET_SETTLE_MS = 400L
 
         const val BARGE_IN_PASS_PROB = 0.48f
-        const val BARGE_IN_ONSET_PROB = 0.55f
-        const val BARGE_IN_CONSECUTIVE_CHUNKS = 2 // 2 x 128 ms = 256 ms
         const val BARGE_IN_MIN_RMS = 450
         const val BARGE_IN_DUCK_PROB = 0.55f
         const val BARGE_IN_DUCK_MIN_RMS = 900

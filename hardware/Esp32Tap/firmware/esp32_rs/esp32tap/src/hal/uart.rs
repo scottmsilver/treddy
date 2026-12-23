@@ -11,7 +11,7 @@
 //!
 //! The UART driver install / param config / pin assignment are done through
 //! raw IDF calls too, so the whole port lifecycle is visible in one file with
-//! the same zero-init-then-assign discipline the C++ uses (IDF adds
+//! zero-init-then-assign discipline (IDF adds
 //! `uart_config_t` fields across versions; an exhaustive Rust struct literal
 //! would stop compiling — this is Report 1 sharp edge 1, and why the IDF
 //! revision is pinned).
@@ -136,9 +136,8 @@ impl ConsoleMotorUart {
     /// The UART driver is global per port, so a second `uart_driver_install`
     /// on the same port is both wrong and, under the QEMU test image, FATAL —
     /// it silently panicked the guest into a reboot loop, which is how this
-    /// was found. The C++ avoids the question by keeping ONE
-    /// `ConsoleMotorUart` in `FirmwareContext` and handing the writer a
-    /// reference to it; splitting the safety lock from the writer lock here
+    /// was found. There is one
+    /// `ConsoleMotorUart` per port; splitting the safety lock from the writer lock here
     /// means two handles, so this is the explicit "adopt, do not re-install"
     /// constructor.
     pub const fn adopt_initialised() -> Self {

@@ -1,14 +1,12 @@
-//! `QT` verbs added by the Pi-parity packages, outside `shim_task.rs`.
+//! `QT` verbs added outside `shim_task.rs`.
 //!
-//! WP0 CONTRACT HOOK (Pi-parity plan v2, H13). `shim_task::dispatch` hands
+//! `shim_task::dispatch` hands
 //! every verb it does not know to [`dispatch`] before answering
-//! `QTERR unknown_verb`, so a package adds its verbs to its own file here
-//! (motor injection: `bus.rs`, WP-C; BLE strap/peer: `ble.rs`, WP-G; the debug
-//! surface: `debug.rs`, WP-D) and never edits the shared dispatcher.
+//! `QTERR unknown_verb`, so verbs live in their own files here
+//! (motor injection: `bus.rs`; BLE strap/peer: `ble.rs`; the debug
+//! surface: `debug.rs`) without editing the shared dispatcher.
 //!
-//! Test image only, like the rest of `qemu_test`. The test image is BLE-only:
-//! the network-tier verbs (records, the OTA token, the handshake and socket
-//! hooks, the DHCP lease events) went with the HTTP scenarios that used them.
+//! Test image only, like the rest of `qemu_test`. The test image is BLE-only.
 
 pub(crate) mod ble;
 mod bus;

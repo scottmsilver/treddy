@@ -696,20 +696,27 @@ def test_check_emits_kind_specific_qemu_toolchain(
     assert docker_calls(fake_docker[1]) == [["image", "inspect", IMAGE_TAG]]
 
 
-def test_check_emits_devkit_toolchain_without_production_or_qemu_features(
-    context: Path, fake_docker: tuple[Path, Path]
+@pytest.mark.parametrize(
+    ("kind", "features"),
+    [("hardware", ["ble"]), ("hardware-proxy", ["ble", "proxy-only"])],
+)
+def test_check_emits_hardware_toolchains_without_the_qemu_feature(
+    context: Path,
+    fake_docker: tuple[Path, Path],
+    kind: str,
+    features: list[str],
 ) -> None:
     completed = run(
         context,
         fake_docker,
         "--check",
         "--kind",
-        "devkit-bringup",
+        kind,
     )
     assert completed.returncode == 0, completed.stderr
     value = json.loads(completed.stdout)
     assert value["profile"] == "release"
-    assert value["features"] == []
+    assert value["features"] == features
     assert value["target"] == "xtensa-esp32s3-espidf"
     assert docker_calls(fake_docker[1]) == [["image", "inspect", IMAGE_TAG]]
 

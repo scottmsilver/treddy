@@ -3,10 +3,8 @@ package com.precor.treadmill.voice
 import com.precor.treadmill.data.remote.StopFence
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.TreadmillToolExecutor
-import com.precor.treadmill.data.remote.models.AppConfig
 import com.precor.treadmill.data.remote.models.ProgramMessage
 import com.precor.treadmill.data.remote.models.StatusMessage
-import com.precor.treadmill.data.remote.models.ToolCallResponse
 import com.precor.treadmill.ui.viewmodel.VoiceState
 import com.precor.treadmill.ui.viewmodel.VoiceViewModel
 import com.precor.treadmill.voice.system1.StreamingSttEngine
@@ -122,12 +120,6 @@ class PrewarmLiveAudioStreamTest {
         return bytes
     }
 
-    private fun reusableOffboardConfig(): AppConfig = AppConfig(
-        liveModel = "gemini-4-live",
-        geminiVoice = "Kore",
-        coachOffboarded = true,
-    )
-
     private fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -162,7 +154,8 @@ class PrewarmLiveAudioStreamTest {
                 micStarterForTest = { true }
                 onEnqueuedAudioChunkForTest = { playedAudio.add(it) }
                 onVoiceLatencyLoggedForTest = { latencyLogs.add(it) }
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 
@@ -274,7 +267,8 @@ class PrewarmLiveAudioStreamTest {
                 micStarterForTest = { true }
                 onEnqueuedAudioChunkForTest = { playedAudio.add(it) }
                 onVoiceLatencyLoggedForTest = { latencyLogs.add(it) }
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 
@@ -366,7 +360,8 @@ class PrewarmLiveAudioStreamTest {
                 localApiKeyOverrideForTest = "AIzaSyTestPrewarmCancel1234567"
                 micStarterForTest = { true }
                 onEnqueuedAudioChunkForTest = { playedAudio.add(it) }
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 
@@ -520,7 +515,8 @@ class PrewarmLiveAudioStreamTest {
                 webSocketFactoryForTest = harness.factory
                 localApiKeyOverrideForTest = "AIzaSyTestColdConnectKey123456"
                 micStarterForTest = { true }
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 
@@ -585,7 +581,8 @@ class PrewarmLiveAudioStreamTest {
                 localApiKeyOverrideForTest = "AIzaSyTestOptionCLocalWin12345"
                 micStarterForTest = { true }
                 onEnqueuedAudioChunkForTest = { playedAudio.add(it) }
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 
@@ -750,7 +747,8 @@ class PrewarmLiveAudioStreamTest {
                 micStarterForTest = { true }
                 onEnqueuedAudioChunkForTest = { playedAudio.add(it) }
                 onVoiceLatencyLoggedForTest = { latencyLogs.add(it) }
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 
@@ -955,7 +953,8 @@ class PrewarmLiveAudioStreamTest {
                 localApiKeyOverrideForTest = "AIzaSyTestMidTurnGuard1234567"
                 micStarterForTest = { true }
                 onEnqueuedAudioChunkForTest = {}
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 
@@ -1047,7 +1046,8 @@ class PrewarmLiveAudioStreamTest {
                 localApiKeyOverrideForTest = "AIzaSyTestCancelToolId1234567"
                 micStarterForTest = { true }
                 onEnqueuedAudioChunkForTest = {}
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 
@@ -1147,7 +1147,8 @@ class PrewarmLiveAudioStreamTest {
                 micStarterForTest = { true }
                 onEnqueuedAudioChunkForTest = {}
                 onTextFallbackForTest = { text, _ -> replayedFallbacks.add(text) }
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 
@@ -1277,7 +1278,8 @@ class PrewarmLiveAudioStreamTest {
                 micStarterForTest = { true }
                 onEnqueuedAudioChunkForTest = {}
                 prewarmToolPromotionTimeoutMsForTest = 100L
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 
@@ -1340,7 +1342,8 @@ class PrewarmLiveAudioStreamTest {
                 micStarterForTest = { true }
                 onEnqueuedAudioChunkForTest = {}
                 onTextFallbackForTest = { text, _ -> fallbacks.add(text) }
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 
@@ -1424,7 +1427,8 @@ class PrewarmLiveAudioStreamTest {
                 localApiKeyOverrideForTest = "AIzaSyTestWatchdogAndOverflow1"
                 micStarterForTest = { true }
                 onEnqueuedAudioChunkForTest = { playedAudio.add(it) }
-                setCachedReusableConfigForTest(reusableOffboardConfig())
+                localLiveModelOverrideForTest = "gemini-4-live"
+                setServerConnectedForTest(true)
                 setVoiceInputEnabled(true)
             }
 

@@ -103,6 +103,7 @@ val appModule = module {
             workoutSessionNotes = get(),
             pauseCommandGate = get(),
             flightRecorder = get(),
+            personPrefs = get<LocalTreadmillStore>().prefs,
             bleEngine = get(),
         )
     }
@@ -117,6 +118,7 @@ val appModule = module {
             workoutSessionNotes = get(),
             pauseCommandGate = get(),
             flightRecorder = get(),
+            personPrefs = get<LocalTreadmillStore>().prefs,
         )
     }
 }

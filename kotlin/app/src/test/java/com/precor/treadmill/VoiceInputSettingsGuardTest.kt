@@ -1,5 +1,7 @@
 package com.precor.treadmill
 
+import com.precor.treadmill.data.local.PersonPrefs
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -23,11 +25,18 @@ class VoiceInputSettingsGuardTest {
     ).readText()
     @Test
     fun voiceInputPreferenceIsPersistentAndDefaultsOn() {
-        assertTrue(preferencesSource.contains("booleanPreferencesKey(\"voice_input_enabled\")"))
-        assertTrue(preferencesSource.contains("prefs[KEY_VOICE_INPUT_ENABLED] ?: true"))
-        assertTrue(preferencesSource.contains("suspend fun setVoiceInputEnabled(enabled: Boolean)"))
+        assertTrue(PersonPrefs().voiceInputEnabled) // PersonPrefsTest covers keeping it
+        assertTrue(navigationSource.contains("store.updatePrefs { it.copy(voiceInputEnabled = enabled) }"))
         assertTrue(preferencesSource.contains("booleanPreferencesKey(\"microphone_permission_requested\")"))
         assertTrue(preferencesSource.contains("suspend fun setMicrophonePermissionRequested(requested: Boolean)"))
+    }
+
+    /** The next person must not inherit these, so none may live with the tablet's settings. */
+    @Test
+    fun theTabletsSettingsHoldNothingPersonal() {
+        for (name in listOf("smartass", "voice_input", "wake_word", "hands_free", "background", "trail")) {
+            assertFalse(name, preferencesSource.contains(name, ignoreCase = true))
+        }
     }
 
     @Test
@@ -57,7 +66,7 @@ class VoiceInputSettingsGuardTest {
 
     @Test
     fun disabledPreferenceStopsAndGuardsWakeWordCapture() {
-        assertTrue(activitySource.contains("serverPreferences.voiceInputEnabled.collect"))
+        assertTrue(activitySource.contains("store.prefs.map { it.voiceInputEnabled }.distinctUntilChanged().collect"))
         val disabledPreferenceBranch = activitySource
             .substringAfter("if (!enabled) {")
             .substringBefore("} else {")
@@ -65,15 +74,7 @@ class VoiceInputSettingsGuardTest {
         assertTrue(disabledPreferenceBranch.contains("stopWakeWordCapture(releaseMicIfIdle = true)"))
         assertTrue(activitySource.contains("state == VoiceState.IDLE && wakeWordForeground && voiceInputEnabled"))
         assertTrue(activitySource.contains("if (voiceInputEnabled) startWakeWordPrototype()"))
-        assertTrue(activitySource.contains("pendingVoiceToggleIntent"))
         assertTrue(activitySource.contains("onVoiceInputDisabled = ::disableVoiceInputImmediately"))
-        val preferenceObserver = activitySource
-            .substringAfter("serverPreferences.voiceInputEnabled.collect")
-            .substringBefore("private fun handleVoiceTestIntent")
-        assertTrue(
-            preferenceObserver.indexOf("pendingVoiceToggleIntent = false") in
-                0 until preferenceObserver.indexOf("if (!enabled)"),
-        )
     }
 
     @Test

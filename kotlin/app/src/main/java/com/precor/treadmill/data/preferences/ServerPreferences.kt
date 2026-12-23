@@ -7,28 +7,20 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.precor.treadmill.WakeWordSensitivity
-import com.precor.treadmill.ui.screens.running.TrailThicknessPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "server_prefs")
 
+/** Settings that belong to the tablet. A person's own are in [com.precor.treadmill.data.local.PersonPrefs]. */
 class ServerPreferences internal constructor(
     private val dataStore: DataStore<Preferences>,
 ) {
     constructor(context: Context) : this(context.dataStore)
 
     companion object {
-        private val KEY_SMARTASS_MODE = booleanPreferencesKey("smartass_mode")
-        private val KEY_VOICE_INPUT_ENABLED = booleanPreferencesKey("voice_input_enabled")
-        private val KEY_WAKE_WORD_SENSITIVITY = stringPreferencesKey("wake_word_sensitivity")
-        private val KEY_HANDS_FREE_WORKOUT_COMMANDS =
-            booleanPreferencesKey("hands_free_workout_commands_v2")
         private val KEY_MICROPHONE_PERMISSION_REQUESTED =
             booleanPreferencesKey("microphone_permission_requested")
-        private val KEY_BACKGROUND = stringPreferencesKey("background_image")
-        private val KEY_TRAIL_THICKNESS = stringPreferencesKey("trail_thickness_v2")
         private val KEY_GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         private val KEY_GEMINI_LIVE_MODEL = stringPreferencesKey("gemini_live_model")
         private val KEY_GEMINI_CHAT_MODEL = stringPreferencesKey("gemini_chat_model")
@@ -49,35 +41,8 @@ class ServerPreferences internal constructor(
             mode?.trim()?.lowercase()?.takeIf { it in TRANSPORT_MODES } ?: DEFAULT_TRANSPORT_MODE
     }
 
-    val smartassMode: Flow<Boolean> = dataStore.data.map { prefs ->
-        prefs[KEY_SMARTASS_MODE] ?: false
-    }
-
-    val voiceInputEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
-        prefs[KEY_VOICE_INPUT_ENABLED] ?: true
-    }
-
-    val wakeWordSensitivity: Flow<String> = dataStore.data.map { prefs ->
-        WakeWordSensitivity.fromKey(prefs[KEY_WAKE_WORD_SENSITIVITY]).key
-    }
-
-    /** Wake-word-free direct commands strictly while a workout/belt is moving (off by default). */
-    val handsFreeWorkoutCommands: Flow<Boolean> = dataStore.data.map { prefs ->
-        prefs[KEY_HANDS_FREE_WORKOUT_COMMANDS] ?: false
-    }
-
     val microphonePermissionRequested: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_MICROPHONE_PERMISSION_REQUESTED] ?: false
-    }
-
-    /** Running-screen background photo key (see Backgrounds registry). */
-    val backgroundImage: Flow<String> = dataStore.data.map { prefs ->
-        prefs[KEY_BACKGROUND] ?: "ridge"
-    }
-
-    /** Center switchback trail thickness preset key (see [TrailThicknessPreset]). */
-    val trailThickness: Flow<String> = dataStore.data.map { prefs ->
-        TrailThicknessPreset.fromKey(prefs[KEY_TRAIL_THICKNESS]).key
     }
 
     /** Optional local Gemini API key for direct Android-to-Gemini calls (never through the board). Never logged. */
@@ -103,44 +68,6 @@ class ServerPreferences internal constructor(
     /** Raspberry Pi Wi-Fi-to-BLE bridge host:port (default `192.168.1.155:8765`). */
     val bleBridgeUrl: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_BLE_BRIDGE_URL] ?: DEFAULT_BLE_BRIDGE_URL
-    }
-
-    suspend fun setBackgroundImage(key: String) {
-        dataStore.edit { prefs ->
-            prefs[KEY_BACKGROUND] = key
-        }
-    }
-
-    suspend fun setTrailThickness(key: String) {
-        val normalized = TrailThicknessPreset.fromKey(key).key
-        dataStore.edit { prefs ->
-            prefs[KEY_TRAIL_THICKNESS] = normalized
-        }
-    }
-
-    suspend fun setSmartassMode(enabled: Boolean) {
-        dataStore.edit { prefs ->
-            prefs[KEY_SMARTASS_MODE] = enabled
-        }
-    }
-
-    suspend fun setVoiceInputEnabled(enabled: Boolean) {
-        dataStore.edit { prefs ->
-            prefs[KEY_VOICE_INPUT_ENABLED] = enabled
-        }
-    }
-
-    suspend fun setWakeWordSensitivity(sensitivity: String) {
-        val normalized = WakeWordSensitivity.fromKey(sensitivity).key
-        dataStore.edit { prefs ->
-            prefs[KEY_WAKE_WORD_SENSITIVITY] = normalized
-        }
-    }
-
-    suspend fun setHandsFreeWorkoutCommands(enabled: Boolean) {
-        dataStore.edit { prefs ->
-            prefs[KEY_HANDS_FREE_WORKOUT_COMMANDS] = enabled
-        }
     }
 
     suspend fun setMicrophonePermissionRequested(requested: Boolean) {

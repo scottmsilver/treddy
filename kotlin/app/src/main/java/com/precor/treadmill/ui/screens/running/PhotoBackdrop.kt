@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.local.LocalTreadmillStore
 import com.precor.treadmill.ui.theme.Backgrounds
 import com.precor.treadmill.ui.theme.LocalGlassParams
 import com.precor.treadmill.ui.theme.LocalOverlayBackground
@@ -36,9 +36,9 @@ fun PhotoBackdrop(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val context = LocalContext.current
-    val bgPrefs: ServerPreferences = koinInject()
-    val bgKey by bgPrefs.backgroundImage.collectAsState(initial = "ridge")
-    val bgRes = Backgrounds.resFor(bgKey)
+    val store: LocalTreadmillStore = koinInject()
+    val prefs by store.prefs.collectAsState()
+    val bgRes = Backgrounds.resFor(prefs.backgroundImage)
     val readability = rememberRunReadability(bgRes)
     Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
         val bgBitmap = remember(bgRes) { RunBackgroundCache.displayBitmap(context.resources, bgRes) }

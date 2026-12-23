@@ -7,6 +7,7 @@ import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.WorkoutSessionNotes
 import com.precor.treadmill.data.remote.models.*
+import com.precor.treadmill.ui.components.loadLists
 import com.precor.treadmill.ui.screens.profiles.endingWorkoutAllows
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
 import java.io.File
@@ -22,6 +23,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -106,6 +108,36 @@ class ProfileSwitchTest {
         notes.recordUserNote("my left knee hurts today")
         done { ok, err -> viewModel.selectProfile(sam, ok, err) }
         assertTrue("knee" in notes.formattedContextBlock().orEmpty())
+    }
+
+    @Test fun theNewPersonIsShownBeforeTheLobbyOpens() = test {
+        val sam = add("Sam")
+        var shown: String? = null
+        done { ok, err -> viewModel.selectProfile(sam, { shown = viewModel.activeProfile.value?.name; ok() }, err) }
+        assertEquals("Sam", shown)
+        var guest = false
+        done { ok, err -> viewModel.startGuest({ guest = viewModel.guestMode.value; ok() }, err) }
+        assertTrue(guest)
+    }
+
+    @Test fun peopleOnScreenFollowTheStore() = test {
+        val sam = add("Sam")
+        withTimeout(5_000) { viewModel.profiles.first { it.map { p -> p.name } == listOf("Sam") } }
+        store.selectProfile(sam)
+        store.updateProfile(sam, UpdateProfileRequest(name = "Samantha"))
+        withTimeout(5_000) { viewModel.activeProfile.first { it?.name == "Samantha" } }
+    }
+
+    @Test fun listsLoadedWhileThePersonChangedAreDropped() = test {
+        val sam = add("Sam")
+        val alex = add("Alex")
+        store.selectProfile(sam)
+        assertEquals(emptyList<HistoryEntry>(), loadLists(api, sam)?.history)
+        val switching = object : TreadmillApi by api {
+            override suspend fun getHistory() = api.getHistory().also { store.selectProfile(alex) }
+        }
+        assertEquals(null, loadLists(switching, sam))
+        assertEquals(null, loadLists(api, sam))
     }
 
     @Test fun switchingSendsTheNewWeight_andGuestSendsGuestDefaults() = test {

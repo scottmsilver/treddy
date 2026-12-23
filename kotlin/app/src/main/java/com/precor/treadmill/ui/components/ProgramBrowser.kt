@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.sp
 import com.precor.treadmill.data.remote.ActiveRunTimelineState
 import com.precor.treadmill.data.remote.TreadmillApi
 import com.precor.treadmill.data.remote.models.HistoryEntry
+import com.precor.treadmill.data.remote.models.Profile
 import com.precor.treadmill.data.remote.models.SaveWorkoutRequest
 import com.precor.treadmill.data.remote.models.SavedWorkout
 import com.precor.treadmill.ui.theme.LegibleText
@@ -26,7 +27,7 @@ import org.koin.compose.koinInject
 
 /**
  * Lightweight, profile-keyed in-memory snapshot of Lobby's saved workouts and history.
- * Seeds [ProgramBrowser] on Frame 1 when returning from Running so there is no empty->populated
+ * Seeds the lists on Frame 1 when returning from Running so there is no empty->populated
  * layout jump, while [LaunchedEffect] still refreshes off the main thread in the background.
  */
 internal object ProgramBrowserCache {
@@ -50,15 +51,8 @@ internal object ProgramBrowserCache {
     fun get(key: String): Snapshot = entries[key] ?: Snapshot()
 
     @Synchronized
-    fun updateWorkouts(key: String, workouts: List<SavedWorkout>) {
-        val prev = entries[key] ?: Snapshot()
-        entries[key] = prev.copy(workouts = workouts)
-    }
-
-    @Synchronized
-    fun updateHistory(key: String, history: List<HistoryEntry>) {
-        val prev = entries[key] ?: Snapshot()
-        entries[key] = prev.copy(history = history)
+    fun put(key: String, snapshot: Snapshot) {
+        entries[key] = snapshot
     }
 }
 
@@ -78,10 +72,13 @@ class ProgramLibrary internal constructor(
     val toggleSaveHistory: (HistoryEntry) -> Unit,
 )
 
+/** Whose lists these are, as [rememberProgramLibrary] names them. */
+fun libraryOwner(active: Profile?): String = active?.id ?: "guest"
+
 @Composable
 fun rememberProgramLibrary(
     onAfterLoad: () -> Unit,
-    cacheKey: String = "default",
+    owner: String,
     isVisible: Boolean = true,
     api: TreadmillApi = koinInject(),
 ): ProgramLibrary {
@@ -91,35 +88,21 @@ fun rememberProgramLibrary(
     // The handlers below are remembered with the library, so they call the latest callback.
     val currentOnAfterLoad by rememberUpdatedState(onAfterLoad)
 
-    var workoutListKey by remember { mutableIntStateOf(0) }
-    var historyListKey by remember { mutableIntStateOf(0) }
+    var lists by remember(owner) { mutableStateOf(ProgramBrowserCache.get(owner)) }
+    val revision by api.revision.collectAsState()
 
-    val initialSnapshot = remember(cacheKey) { ProgramBrowserCache.get(cacheKey) }
-    var workouts by remember(cacheKey) { mutableStateOf(initialSnapshot.workouts) }
-    var history by remember(cacheKey) { mutableStateOf(initialSnapshot.history) }
-
-    LaunchedEffect(isVisible, cacheKey, workoutListKey) {
+    LaunchedEffect(isVisible, owner, revision) {
         if (!isVisible) return@LaunchedEffect
-        runCatching { withContext(Dispatchers.IO) { api.getWorkouts() } }
+        runCatching { withContext(Dispatchers.IO) { loadLists(api, owner) } }
             .onSuccess { fresh ->
-                if (fresh != workouts) workouts = fresh
-                ProgramBrowserCache.updateWorkouts(cacheKey, fresh)
-            }
-            .onFailure {
-                Toast.makeText(context, "Failed to load workouts", Toast.LENGTH_SHORT).show()
-            }
-    }
-
-    LaunchedEffect(isVisible, cacheKey, historyListKey) {
-        if (!isVisible) return@LaunchedEffect
-        runCatching { withContext(Dispatchers.IO) { api.getHistory() } }
-            .onSuccess { fresh ->
-                if (fresh != history) history = fresh
-                ProgramBrowserCache.updateHistory(cacheKey, fresh)
+                if (fresh == null) return@onSuccess
+                lists = fresh
+                ProgramBrowserCache.put(owner, fresh)
             }
             .onFailure { e ->
-                android.util.Log.e("ProgramBrowser", "Failed to load history", e)
-                Toast.makeText(context, "Failed to load history", Toast.LENGTH_SHORT).show()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.e("ProgramBrowser", "Failed to load workouts", e)
+                Toast.makeText(context, "Failed to load workouts", Toast.LENGTH_SHORT).show()
             }
     }
 
@@ -141,13 +124,7 @@ fun rememberProgramLibrary(
     val handleDeleteWorkout: (String) -> Unit = { id ->
         scope.launch {
             runCatching {
-                val res = api.deleteWorkout(id)
-                if (res.ok) {
-                    val updated = workouts.filter { it.id != id }
-                    workouts = updated
-                    ProgramBrowserCache.updateWorkouts(cacheKey, updated)
-                    historyListKey++
-                }
+                api.deleteWorkout(id)
             }.onFailure {
                 Toast.makeText(context, "Failed to delete workout", Toast.LENGTH_SHORT).show()
             }
@@ -193,10 +170,6 @@ fun rememberProgramLibrary(
                         return@launch
                     }
                 }
-                val freshHistory = withContext(Dispatchers.IO) { api.getHistory() }
-                history = freshHistory
-                ProgramBrowserCache.updateHistory(cacheKey, freshHistory)
-                workoutListKey++
             }.onFailure {
                 Toast.makeText(context, "Failed to save workout", Toast.LENGTH_SHORT).show()
             }
@@ -205,10 +178,10 @@ fun rememberProgramLibrary(
 
     // A new library only when the lists (or the profile) change, so the lobby's once-a-second
     // status ticks don't recompose both columns.
-    return remember(workouts, history, cacheKey) {
+    return remember(lists, owner) {
         ProgramLibrary(
-            workouts = workouts,
-            history = history,
+            workouts = lists.workouts,
+            history = lists.history,
             loadWorkout = handleLoadWorkout,
             deleteWorkout = handleDeleteWorkout,
             loadHistory = handleLoadHistory,
@@ -218,31 +191,10 @@ fun rememberProgramLibrary(
     }
 }
 
-/**
- * Shared component that shows both My Workouts and Recent (history).
- * Use everywhere program lists are shown for consistent behavior.
- *
- * - lobby variant: lazy vertical list with headers, bidirectional refresh
- * - compact variant: delegates to HistoryList compact (lazy horizontal row)
- */
-@Composable
-fun ProgramBrowser(
-    variant: String,
-    onAfterLoad: () -> Unit = {},
-    modifier: Modifier = Modifier,
-    cacheKey: String = "default",
-    isVisible: Boolean = true,
-    api: TreadmillApi = koinInject(),
-) {
-    if (variant == "compact") {
-        HistoryList(
-            variant = "compact",
-            onAfterLoad = onAfterLoad,
-            modifier = modifier,
-        )
-        return
-    }
-    ProgramLibraryList(rememberProgramLibrary(onAfterLoad, cacheKey, isVisible, api), modifier)
+/** [owner]'s lists, or null if someone else became active meanwhile: they'd be under the wrong name. */
+internal suspend fun loadLists(api: TreadmillApi, owner: String): ProgramBrowserCache.Snapshot? {
+    val lists = ProgramBrowserCache.Snapshot(api.getWorkouts(), api.getHistory())
+    return lists.takeIf { libraryOwner(api.getActiveProfile().profile) == owner }
 }
 
 /** My Workouts then Recent, in one scrolling column (portrait). */

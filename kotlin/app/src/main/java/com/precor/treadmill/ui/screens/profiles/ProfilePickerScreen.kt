@@ -106,11 +106,6 @@ fun ProfilePickerScreen(
     // Confirmation dialog for switching during active session
     var pendingSwitch by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    LaunchedEffect(Unit) {
-        viewModel.fetchProfiles()
-        viewModel.fetchActiveProfile()
-    }
-
     val configuration = LocalConfiguration.current
     val tablet = configuration.screenWidthDp >= 600
 

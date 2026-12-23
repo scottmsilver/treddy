@@ -70,7 +70,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.precor.treadmill.data.preferences.ServerPreferences
+import com.precor.treadmill.data.local.LocalTreadmillStore
 import com.precor.treadmill.ui.theme.LegibleGlassPanel
 import com.precor.treadmill.ui.theme.LegibleText
 import com.precor.treadmill.ui.theme.LocalOverlayBackground
@@ -290,13 +290,9 @@ fun RidgelineHud(
     val latestOverlayVisible by rememberUpdatedState(overlayVisible)
     val intervalNames = remember(intervals) { intervals.map { it.name } }
     val hasRealIntervals = intervals.isNotEmpty()
-    val serverPreferences: ServerPreferences = koinInject()
-    val trailThicknessKey by serverPreferences.trailThickness.collectAsState(
-        initial = TrailThicknessPreset.DEFAULT.key,
-    )
-    val trailThickness = remember(trailThicknessKey) {
-        TrailThicknessPreset.fromKey(trailThicknessKey)
-    }
+    val store: LocalTreadmillStore = koinInject()
+    val prefs by store.prefs.collectAsState()
+    val trailThickness = TrailThicknessPreset.fromKey(prefs.trailThickness)
     LaunchedEffect(route) {
         scrollState = RidgelineScrollState()
         isActivelyDragging = false

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.precor.treadmill.WakeWordSensitivity
 import com.precor.treadmill.ble.SmartGattPort
+import com.precor.treadmill.data.local.LocalTreadmillStore
 import com.precor.treadmill.data.preferences.ServerPreferences
 import com.precor.treadmill.data.preferences.isValidApiKeyFormat
 import com.precor.treadmill.data.preferences.maskApiKey
@@ -45,15 +46,16 @@ import com.precor.treadmill.ui.screens.running.TrailThicknessPreset
 import com.precor.treadmill.ui.theme.LocalPrecorColors
 import com.precor.treadmill.ui.util.haptic
 import com.precor.treadmill.ui.viewmodel.TreadmillViewModel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.koin.compose.koinInject
 import org.koin.androidx.compose.koinViewModel
-import java.io.ByteArrayOutputStream
+import java.io.IOException
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,6 +70,7 @@ fun SettingsSheet(
     onRequestMicrophonePermission: () -> Unit,
     viewModel: TreadmillViewModel = koinViewModel(),
     serverPreferences: ServerPreferences = koinInject(),
+    store: LocalTreadmillStore = koinInject(),
     api: TreadmillApi = koinInject(),
 ) {
     val colors = LocalPrecorColors.current
@@ -75,15 +78,11 @@ fun SettingsSheet(
     val scope = rememberCoroutineScope()
     val status by viewModel.status.collectAsState()
 
-    var smartass by remember { mutableStateOf(false) }
+    val personPrefs by store.prefs.collectAsState()
     var weightText by remember { mutableStateOf("") }
     var vestText by remember { mutableStateOf("") }
     var debugUnlocked by remember { mutableStateOf(false) }
     var debugTaps by remember { mutableStateOf(listOf<Long>()) }
-
-    LaunchedEffect(Unit) {
-        smartass = serverPreferences.smartassMode.first()
-    }
 
     // Follows the person: keeping a guest's runs changes who this is while the sheet is open.
     val person by viewModel.activeProfile.collectAsState()
@@ -184,9 +183,8 @@ fun SettingsSheet(
                     .fillMaxWidth()
                     .height(48.dp)
                     .clickable {
-                        val next = !smartass
-                        smartass = next
-                        scope.launch { serverPreferences.setSmartassMode(next) }
+                        val next = !personPrefs.smartassMode
+                        store.updatePrefs { it.copy(smartassMode = next) }
                         haptic(context, 25)
                         onToast(if (next) "Smart-ass mode ON. Brace yourself." else "Smart-ass mode off.")
                     }
@@ -200,7 +198,7 @@ fun SettingsSheet(
                     fontSize = 15.sp,
                 )
                 Switch(
-                    checked = smartass,
+                    checked = personPrefs.smartassMode,
                     onCheckedChange = null,
                     colors = SwitchDefaults.colors(
                         checkedTrackColor = colors.purple,
@@ -242,12 +240,7 @@ fun SettingsSheet(
             }
 
             if (voiceInputEnabled) {
-                val savedSensitivityKey by serverPreferences.wakeWordSensitivity.collectAsState(
-                    initial = WakeWordSensitivity.DEFAULT.key,
-                )
-                val selectedSensitivity = remember(savedSensitivityKey) {
-                    WakeWordSensitivity.fromKey(savedSensitivityKey)
-                }
+                val selectedSensitivity = WakeWordSensitivity.fromKey(personPrefs.wakeWordSensitivity)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -275,9 +268,7 @@ fun SettingsSheet(
                                         selected = selected,
                                         role = Role.RadioButton,
                                         onClick = {
-                                            scope.launch {
-                                                serverPreferences.setWakeWordSensitivity(preset.key)
-                                            }
+                                            store.updatePrefs { it.copy(wakeWordSensitivity = preset.key) }
                                             haptic(context, 25)
                                         },
                                     ),
@@ -294,19 +285,14 @@ fun SettingsSheet(
                     }
                 }
 
-                val handsFreeWorkout by serverPreferences.handsFreeWorkoutCommands.collectAsState(
-                    initial = false,
-                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .toggleable(
-                            value = handsFreeWorkout,
+                            value = personPrefs.handsFreeWorkoutCommands,
                             role = Role.Switch,
                             onValueChange = { enabled ->
-                                scope.launch {
-                                    serverPreferences.setHandsFreeWorkoutCommands(enabled)
-                                }
+                                store.updatePrefs { it.copy(handsFreeWorkoutCommands = enabled) }
                                 haptic(context, 25)
                             },
                         )
@@ -327,7 +313,7 @@ fun SettingsSheet(
                         )
                     }
                     Switch(
-                        checked = handsFreeWorkout,
+                        checked = personPrefs.handsFreeWorkoutCommands,
                         onCheckedChange = null,
                         colors = SwitchDefaults.colors(
                             checkedTrackColor = colors.purple,
@@ -477,7 +463,6 @@ fun SettingsSheet(
             }
 
             // Running-screen background photo
-            val bgKey by serverPreferences.backgroundImage.collectAsState(initial = "ridge")
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)) {
                 Text(
                     text = "Background",
@@ -489,7 +474,7 @@ fun SettingsSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Backgrounds.all.forEach { bg ->
-                        val selected = bg.key == bgKey
+                        val selected = bg.key == personPrefs.backgroundImage
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Image(
                                 painter = painterResource(bg.res),
@@ -503,7 +488,7 @@ fun SettingsSheet(
                                         else Modifier.border(1.dp, colors.fill, RoundedCornerShape(8.dp))
                                     )
                                     .clickable {
-                                        scope.launch { serverPreferences.setBackgroundImage(bg.key) }
+                                        store.updatePrefs { it.copy(backgroundImage = bg.key) }
                                         haptic(context, 25)
                                     },
                             )
@@ -519,12 +504,7 @@ fun SettingsSheet(
             }
 
             // Trail Thickness preset selector
-            val savedTrailThicknessKey by serverPreferences.trailThickness.collectAsState(
-                initial = TrailThicknessPreset.DEFAULT.key,
-            )
-            val selectedTrailThickness = remember(savedTrailThicknessKey) {
-                TrailThicknessPreset.fromKey(savedTrailThicknessKey)
-            }
+            val selectedTrailThickness = TrailThicknessPreset.fromKey(personPrefs.trailThickness)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -552,9 +532,7 @@ fun SettingsSheet(
                                     selected = selected,
                                     role = Role.RadioButton,
                                     onClick = {
-                                        scope.launch {
-                                            serverPreferences.setTrailThickness(preset.key)
-                                        }
+                                        store.updatePrefs { it.copy(trailThickness = preset.key) }
                                         haptic(context, 25)
                                     },
                                 ),
@@ -1191,11 +1169,6 @@ private fun ProfileSection(
     var confirmingDelete by remember { mutableStateOf(false) }
     var keepingGuestRuns by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        viewModel.fetchActiveProfile()
-        viewModel.fetchProfiles()
-    }
-
     // Photo picker launcher
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -1204,8 +1177,11 @@ private fun ProfileSection(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
-                val bytes = context.contentResolver.openInputStream(uri)?.readBytes()
-                    ?: return@launch
+                val bytes = withContext(Dispatchers.IO) {
+                    val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IOException("nothing there")
+                    shrinkAvatar(raw)
+                }
                 viewModel.uploadAvatar(
                     id = profile.id,
                     imageBytes = bytes,
@@ -1229,9 +1205,7 @@ private fun ProfileSection(
         if (bitmap == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
-                val stream = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
-                val bytes = stream.toByteArray()
+                val bytes = bitmap.toAvatarJpeg()
                 viewModel.uploadAvatar(
                     id = profile.id,
                     imageBytes = bytes,

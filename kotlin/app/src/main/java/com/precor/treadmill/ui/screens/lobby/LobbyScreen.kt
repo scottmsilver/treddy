@@ -41,6 +41,7 @@ import com.precor.treadmill.ui.components.ProgramLibraryColumns
 import com.precor.treadmill.ui.components.ProgramLibraryList
 import com.precor.treadmill.ui.components.VoiceWaveformGlyph
 import com.precor.treadmill.ui.components.WorkoutSpine
+import com.precor.treadmill.ui.components.libraryOwner
 import com.precor.treadmill.ui.components.rememberProgramLibrary
 import com.precor.treadmill.ui.screens.running.BottomBar
 import com.precor.treadmill.ui.screens.running.PhotoBackdrop
@@ -141,7 +142,6 @@ fun LobbyScreen(
 
     val workoutActive = session.active || program.running
     var menuOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(menuOpen) { if (menuOpen) viewModel.fetchProfiles() }
     LaunchedEffect(isVisible) { if (!isVisible) menuOpen = false }
     BackHandler(enabled = menuOpen && isVisible) { menuOpen = false }
 
@@ -158,7 +158,7 @@ fun LobbyScreen(
     }
     val library = rememberProgramLibrary(
         onAfterLoad = startAndRun,
-        cacheKey = activeProfile?.id ?: "guest",
+        owner = libraryOwner(activeProfile),
         isVisible = isVisible,
     )
     val tile = chooseFeatureTile(

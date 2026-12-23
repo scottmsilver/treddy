@@ -2,14 +2,7 @@ package com.precor.treadmill.ui.screens.running
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.dp
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import com.precor.treadmill.data.preferences.ServerPreferences
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -17,7 +10,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import java.nio.file.Files
 
 class RidgelineScrollTest {
 
@@ -187,7 +179,7 @@ class RidgelineScrollTest {
     }
 
     @Test
-    fun `trail thickness presets parse, persist in ServerPreferences, and speed wave ribbon extrudes safely`() = runBlocking {
+    fun `trail thickness presets parse, and speed wave ribbon extrudes safely`() {
         assertEquals(TrailThicknessPreset.SPEED_WAVE, TrailThicknessPreset.DEFAULT)
         assertEquals(TrailThicknessPreset.SPEED_WAVE, TrailThicknessPreset.fromKey(null))
         assertEquals(TrailThicknessPreset.SPEED_WAVE, TrailThicknessPreset.fromKey("unknown"))
@@ -196,26 +188,6 @@ class RidgelineScrollTest {
         assertEquals(TrailThicknessPreset.BOLD, TrailThicknessPreset.fromKey("BOLD"))
         assertEquals(TrailThicknessPreset.EXTRA_BOLD, TrailThicknessPreset.fromKey("xl"))
         assertEquals(TrailThicknessPreset.SPEED_WAVE, TrailThicknessPreset.fromKey("speed"))
-
-        val tempDir = Files.createTempDirectory("trail-thickness-prefs-test").toFile()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val store = PreferenceDataStoreFactory.create(scope = scope) {
-                File(tempDir, "prefs.preferences_pb")
-            }
-            val prefs = ServerPreferences(store)
-            assertEquals(TrailThicknessPreset.SPEED_WAVE.key, prefs.trailThickness.first())
-            prefs.setTrailThickness(TrailThicknessPreset.THIN.key)
-            assertEquals(TrailThicknessPreset.THIN.key, prefs.trailThickness.first())
-            prefs.setTrailThickness("invalid-key")
-            assertEquals(TrailThicknessPreset.SPEED_WAVE.key, prefs.trailThickness.first())
-        } finally {
-            scope.cancel()
-            tempDir.deleteRecursively()
-        }
-
-        val prefsSrc = File("src/main/java/com/precor/treadmill/data/preferences/ServerPreferences.kt").readText()
-        assertTrue("ServerPreferences must migrate key to trail_thickness_v2", prefsSrc.contains("\"trail_thickness_v2\""))
 
         // Absolute speed wave width mapping: 3.0 dp at <= 2 mph -> 13.0 dp at >= 9.5 mph
         assertEquals(3.0f, trailSpeedWaveWidthDp(1.0), 1e-3f)

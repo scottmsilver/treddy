@@ -185,7 +185,7 @@ class PostWakeListeningUxTest {
         )
         assertTrue(
             "MainActivity must deduplicate wakeWordSensitivity emissions to avoid resetting hands-free System 1",
-            activity.contains("serverPreferences.wakeWordSensitivity.distinctUntilChanged().collect"),
+            activity.contains("store.prefs.map { it.wakeWordSensitivity }.distinctUntilChanged().collect"),
         )
         assertTrue(
             "MainActivity must exit post-wake LISTENING on dead AudioRecord",

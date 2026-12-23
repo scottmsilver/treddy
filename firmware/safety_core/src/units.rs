@@ -68,7 +68,7 @@ pub struct InclineHalfPct(i32);
 impl InclineHalfPct {
     /// Application clamp, enforced on-MCU (`INCLINE_APP_MAX_HALF`) = 30 (15%).
     pub const APP_MAX: InclineHalfPct = InclineHalfPct(30);
-    /// Absolute hardware guard (`INCLINE_ABS_MAX_HALF` / `MAX_INCLINE`) = 198.
+    /// Absolute hardware guard (`INCLINE_ABS_MAX_HALF`) = 198.
     pub const ABS_MAX: InclineHalfPct = InclineHalfPct(198);
     pub const ZERO: InclineHalfPct = InclineHalfPct(0);
 
@@ -78,7 +78,7 @@ impl InclineHalfPct {
     pub const fn get(self) -> i32 {
         self.0
     }
-    /// Clamp to the ABSOLUTE guard (the cycle-engine clamp — `MAX_INCLINE`).
+    /// Clamp to the ABSOLUTE guard (`INCLINE_ABS_MAX_HALF`).
     pub fn clamped_abs(self) -> Self {
         InclineHalfPct(self.0.clamp(0, Self::ABS_MAX.0))
     }
@@ -192,9 +192,9 @@ impl Default for Generation {
 /// feedback, after which the entry gap is ALREADY satisfied, + ~1.2 ms entry
 /// feedback) — comfortably inside one sample period, and the console's own
 /// ~100 ms inter-burst gaps make that silence normal. A bool sampled at both
-/// ends reads `true, true`, so the rising edge that arms the cycle engine is
-/// never observed: `cycle.reset()` does not run, the entry-zero gate is not
-/// re-closed, and the first frames on the wire after the SECOND relay
+/// ends reads `true, true`, so the rising edge that re-arms `EmulationCycle`
+/// is never observed: the cycle does not reset to burst 0, the entry-zero gate
+/// is not re-closed, and the first frames on the wire after the SECOND relay
 /// transfer carry the owner's motion — violating PLAN entry step 6 ("only
 /// then transmit the first complete zero frame").
 ///

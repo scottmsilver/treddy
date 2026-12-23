@@ -272,7 +272,7 @@ the emergency stop it always was: zero + Proxy.
 
 `console_takeover` is the controller's response to a console button press,
 which is a CHANGED console `hmph`/`inc` value against a known previous one
-(detected by the task layer, one predicate, `mode::console_value_changed`).
+(detected by the task layer, one predicate, `kv::console_value_changed`).
 Outside Proxy, or with RELAY_CMD or TX_ENABLE still asserted, it records
 `emergency:console_takeover` (no latched fault) and releases K1 at once. That
 covers an emulate entry still in flight: a press during the entry window used

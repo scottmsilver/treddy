@@ -294,8 +294,9 @@ Rust struct literal — the crate stops compiling.
 * **`Option<Lease>` + `LeaseExpiry`** replaces a four-field invariant.
 * **`PrevValue` is owned and `Copy`**, so a cached key can never point into a
   frame that has been overwritten.
-* **`SafetyTimeoutFired`** is an unforgeable token: the mode→controller
-  back-mirror cannot be invoked without having observed the timeout.
+* **`ExitZeroFrameOwed`** is an unforgeable token: PLAN normal-exit step 1
+  cannot be discharged without first claiming and transmitting the exit zero
+  frame.
 * **`SafetyIo::apply(OutputIntent)`** is the only output write site, so
   tx-before-relay is single-sourced instead of a bypassable convention.
 
@@ -308,12 +309,12 @@ assertion catches them:
 |---|---|
 | FreeRTOS tick misconfiguration | `const _: () = assert!(configTICK_RATE_HZ == 1000)` and `check_sdkconfig.py` |
 | Relay-feedback sampling too slow for the 10 ms deadline | boot-envelope cases 9/10 and S3/S7a timing |
-| A nonzero first frame after entry | `EmulateTaskPolicy`, the boot-envelope cases, and S3's `first14[0] == b"[inc:0]"` |
+| A nonzero first frame after entry | `EmulationCycle` (`EmulateSessionId`), the boot-envelope cases, and S3's `first14[0] == b"[inc:0]"` |
 
 One case of the last kind was found and fixed: a normal exit, re-acquire and
 second entry can all fit inside one 100 ms emulate-task period, so an
 edge-detector on a bool sees `true, true`, never resets the cycle, and the
-second session's first burst carries the old motion. `EmulateTaskPolicy` takes
+second session's first burst carries the old motion. `EmulationCycle` tracks
 `Option<EmulateSessionId>` instead, which cannot confuse two sessions.
 
 Uncheckable by any compiler and carried entirely by the tests and

@@ -1,14 +1,14 @@
 //! A `KvSink` that RECORDS a burst instead of transmitting it.
 //!
-//! Exists so the emulate task can run `EmulationCycle::tick` (which needs the
-//! mode machine, and therefore the safety lock) WITHOUT holding the safety
-//! lock across the blocking UART writes.
+//! Exists so the emulate task can run `EmulationCycle::tick` (which reads and
+//! updates `SafetyController`, and therefore needs the safety lock) WITHOUT
+//! holding the safety lock across the blocking UART writes.
 //!
 //! `uart_wait_tx_done` waits up to 100 ms per write and a burst is up to four
 //! writes, so transmitting under the safety lock could exclude the serial
 //! engine from it for ~400 ms — delaying TREAD_OK sampling, relay feedback,
 //! console freshness and every deadline in `enforce_due_safety`. This type
-//! keeps TX outside that lock while `mode` lives inside it.
+//! keeps TX outside that lock while `SafetyController` lives inside it.
 //!
 //! Found by the session's `codex` security review.
 
@@ -39,23 +39,29 @@ impl BurstBuffer {
         }
     }
 
-    /// Replay the recorded burst into the real sink, in order.
-    pub fn replay<S: KvSink>(&self, sink: &mut S) {
+    /// Replay the recorded burst into the real sink, in order. Returns `true`
+    /// only if every recorded slot was transmitted successfully.
+    pub fn replay<S: KvSink>(&self, sink: &mut S) -> bool {
+        let mut all_ok = true;
         for (k, v) in &self.items[..self.len] {
-            sink.write_kv(k.as_str(), v.as_str());
+            if !sink.write_kv(k.as_str(), v.as_str()) {
+                all_ok = false;
+            }
         }
+        all_ok
     }
 }
 
 impl KvSink for BurstBuffer {
-    fn write_kv(&mut self, key: &str, value: &str) {
+    fn write_kv(&mut self, key: &str, value: &str) -> bool {
         if self.len >= BURST_SLOTS {
-            return;
+            return false;
         }
         self.items[self.len] = (
             FixedStr::from_str_truncating(key),
             FixedStr::from_str_truncating(value),
         );
         self.len += 1;
+        true
     }
 }

@@ -18,11 +18,11 @@
 //! That is safety-relevant, and quietly so. `SafetyController::
 //! observe_console_bytes` has its OWN scanner, so console FRESHNESS keeps
 //! being refreshed and the machine happily stays in Emulate — but
-//! `ModeStateMachine::auto_proxy_on_console_change` is fed from THIS path, so
-//! the **console-takeover interlock** (a physical console button press
-//! reclaiming control from Emulate) stops working with no error, no event and
-//! no externally visible symptom until someone presses the button and nothing
-//! happens.
+//! `kv::console_value_changed` -> `SafetyController::console_takeover` is fed
+//! from THIS path, so the **console-takeover interlock** (a physical console
+//! button press reclaiming control from Emulate) stops working with no error,
+//! no event and no externally visible symptom until someone presses the button
+//! and nothing happens.
 //!
 //! This buffer is task-layer plumbing and changes no controller semantics.
 //!

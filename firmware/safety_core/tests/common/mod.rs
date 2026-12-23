@@ -242,17 +242,18 @@ impl<'a> PortWriter<'a> {
 }
 
 impl KvSink for PortWriter<'_> {
-    fn write_kv(&mut self, key: &str, value: &str) {
+    fn write_kv(&mut self, key: &str, value: &str) -> bool {
         self.kv_log.push((key.to_string(), value.to_string()));
         // `None` (over KV_FRAME_CAPACITY) and "over MAX_WRITE_BYTES" are both
         // dropped writes.
         let Some(frame) = kv_build(key, value) else {
-            return;
+            return false;
         };
         if frame.len() > MAX_WRITE_BYTES {
-            return;
+            return false;
         }
         self.port.write(frame.as_bytes());
+        true
     }
 }
 
@@ -263,8 +264,9 @@ pub struct RecordingSink {
 }
 
 impl KvSink for RecordingSink {
-    fn write_kv(&mut self, key: &str, value: &str) {
+    fn write_kv(&mut self, key: &str, value: &str) -> bool {
         self.kv_log.push((key.to_string(), value.to_string()));
+        true
     }
 }
 

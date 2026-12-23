@@ -75,9 +75,9 @@ fn drain_console(g: &mut Guarded, now: Micros) -> Option<(FixedStr<16>, FixedStr
         scratch_pairs,
         console_parse,
         controller,
-        mode,
         key_cache,
         last_console_rx,
+        console_bytes,
         executor_inhibited,
         executor_inhibited_at,
         ..
@@ -88,7 +88,7 @@ fn drain_console(g: &mut Guarded, now: Micros) -> Option<(FixedStr<16>, FixedStr
     }
     *last_console_rx = now;
     controller.observe_console_bytes(&scratch_raw[..n], now);
-    mode.add_console_bytes(n as u32);
+    *console_bytes = console_bytes.wrapping_add(n as u32);
 
     let mut takeover: Option<(FixedStr<16>, FixedStr<16>)> = None;
     console_parse.append(&scratch_raw[..n]);
@@ -97,21 +97,15 @@ fn drain_console(g: &mut Guarded, now: Micros) -> Option<(FixedStr<16>, FixedStr
         let key = pair.key.as_str();
         let value = pair.value.as_str();
         // `prev` is OWNED (`PrevValue`), so it stays valid across the
-        // auto_proxy call by construction.
+        // takeover call by construction.
         let prev = key_cache.exchange(key, value);
-        // Keeps the cycle engine's own mode consistent; NOT the takeover gate.
-        let _ = mode.auto_proxy_on_console_change(key, prev.as_str(), value);
         // Console button pressed: the user takes over. Keyed to the
-        // CONTROLLER (`console_takeover` acts in every mode but Proxy), not to
-        // the cycle engine above, which only becomes Emulating once the
-        // emulate task arms it after the entry has completed. Keyed to the
-        // cycle engine, a press during the entry window became the new
-        // baseline silently and the entry went on to drive the belt against
-        // the console (safety sweep M5). It is also the only voluntary way out
-        // of the hand-back hold. Immediate stop is never less safe than
-        // staying in Emulate; `emergency:console_takeover` latches no fault
-        // (S4 asserts both).
-        if safety_core::mode::console_value_changed(key, prev.as_str(), value)
+        // authoritative `SafetyController` (`console_takeover` acts in every
+        // mode but Proxy, including an emulate entry in flight and the
+        // hand-back hold). Immediate stop is never less safe than staying in
+        // Emulate; `emergency:console_takeover` latches no fault (S4 asserts
+        // both).
+        if safety_core::kv::console_value_changed(key, prev.as_str(), value)
             && controller.console_takeover(now)
         {
             *executor_inhibited = true;
@@ -155,14 +149,14 @@ fn drain_motor(g: &mut Guarded, now: Micros) {
         scratch_raw,
         scratch_pairs,
         motor_parse,
-        mode,
+        motor_bytes,
         ..
     } = g;
     let n = motor_tap.read(scratch_raw);
     if n == 0 {
         return;
     }
-    mode.add_motor_bytes(n as u32);
+    *motor_bytes = motor_bytes.wrapping_add(n as u32);
     motor_parse.append(&scratch_raw[..n]);
     let r = kv_parse(motor_parse.as_slice(), scratch_pairs);
     for pair in &scratch_pairs[..r.n] {
@@ -279,12 +273,7 @@ pub fn run(ctx: &'static FirmwareContext) -> ! {
                 run_feedback_window(controller, &mut wio);
             }
 
-            // Keep the cycle parameter engine consistent with the
-            // authoritative safety controller.
             let final_mode = g.controller.mode();
-            if final_mode != SafeMode::Emulating && g.mode.is_emulating() {
-                g.mode.watchdog_reset_to_proxy();
-            }
             let mode_edge = if final_mode != last_mode {
                 let edge = (last_mode, final_mode, g.controller.speed_tenths().get().clamp(0, 255) as u8);
                 last_mode = final_mode;

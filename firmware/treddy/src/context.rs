@@ -32,11 +32,10 @@ pub type SafetyIoImpl = crate::qemu_test::QemuTestSafetyIo;
 pub type MotorTapImpl = MotorTapUart;
 #[cfg(feature = "qemu-test")]
 pub type MotorTapImpl = crate::qemu_test::QemuTestMotorTap;
-use safety_core::cycle::{EmulationCycle, KvSink};
+use safety_core::cycle::KvSink;
 use safety_core::hal::{SafetyIo, SerialOut};
 use safety_core::key_cache::KeyCache;
 use safety_core::kv::{kv_build, KvPair};
-use safety_core::mode::ModeStateMachine;
 use safety_core::safety::controller::SafetyController;
 use safety_core::units::Micros;
 use std::sync::Mutex;
@@ -44,14 +43,14 @@ use std::sync::Mutex;
 /// Everything the safety lock protects.
 pub struct Guarded {
     pub controller: SafetyController,
-    pub mode: ModeStateMachine,
     /// Inside the lock BY CONSTRUCTION — see the module note.
     pub io: SafetyIoImpl,
     pub key_cache: KeyCache,
     pub last_console_rx: Micros,
+    pub console_bytes: u32,
+    pub motor_bytes: u32,
     pub console_uart: ConsoleMotorUart,
     pub motor_tap: MotorTapImpl,
-    pub cycle: EmulationCycle,
     /// Streaming parse buffers. Members, not stack locals: PLAN's
     /// QEMU-validated stack constraint forbids multi-KB parser buffers on the
     /// serial engine task's stack.
@@ -110,13 +109,13 @@ impl Guarded {
     pub const fn new() -> Self {
         Guarded {
             controller: SafetyController::new(),
-            mode: ModeStateMachine::new(),
             io: SafetyIoImpl::new(),
             key_cache: KeyCache::new(),
             last_console_rx: Micros::ZERO,
+            console_bytes: 0,
+            motor_bytes: 0,
             console_uart: ConsoleMotorUart::new(),
             motor_tap: MotorTapImpl::new(),
-            cycle: EmulationCycle::new(),
             console_parse: ParseBuf::new(),
             motor_parse: ParseBuf::new(),
             scratch_raw: [0u8; SCRATCH_RAW_BYTES],
@@ -185,14 +184,14 @@ impl Default for MotorWriter {
 impl KvSink for MotorWriter {
     /// `MAX_WRITE_BYTES = 50`: KV commands are short, and an oversized write
     /// is REJECTED rather than truncated.
-    fn write_kv(&mut self, key: &str, value: &str) {
+    fn write_kv(&mut self, key: &str, value: &str) -> bool {
         let Some(frame) = kv_build(key, value) else {
-            return;
+            return false;
         };
         if frame.len() > MAX_WRITE_BYTES {
-            return;
+            return false;
         }
-        self.uart.write(frame.as_bytes());
+        self.uart.write(frame.as_bytes())
     }
 }
 

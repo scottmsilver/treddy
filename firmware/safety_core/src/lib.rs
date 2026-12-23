@@ -23,13 +23,11 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod cycle;
-pub mod emulate_policy;
 pub mod fixed_str;
 pub mod hal;
 pub mod key_cache;
 pub mod kv;
 pub mod liveness;
-pub mod mode;
 pub mod observe;
 pub mod parse_buf;
 pub mod ring;

@@ -105,7 +105,7 @@ class SyncEngine(
             }
         }
         scope.launch { store.revision.drop(1).collectLatest { wait(SETTLE_MS); poke.trySend(Unit) } }
-        scope.launch { store.sessionLive.drop(1).collect { live -> if (!live) poke.trySend(Unit) else mutex.withLock { publish() } } }
+        scope.launch { store.sessionLive.drop(1).collect { live -> if (!live) poke.trySend(Unit) else mutex.withLock { if (loaded) publish() } } }
         scope.launch {
             network.collect {
                 mutex.withLock { failures = 0 }
@@ -162,10 +162,14 @@ class SyncEngine(
     }
 
     /** Something the walker asked for: a failure is reported, not retried. */
-    private fun act(block: suspend (SyncApi) -> Unit): Job = scope.launch {
+    private fun act(block: suspend (SyncApi) -> Unit): Job {
+        _event.value = null // at once: the screen that asked mustn't see the last answer
+        return scope.launch { run(block) }
+    }
+
+    private suspend fun run(block: suspend (SyncApi) -> Unit) {
         mutex.withLock {
             val api = api ?: return@withLock
-            _event.value = null
             try {
                 load()
                 block(api)
@@ -183,8 +187,8 @@ class SyncEngine(
         if (loaded) return
         state.load()
         loaded = true
-        // A lost Keystore entry: the key is gone for good, so the treadmill is added again.
-        if (state.doc.key.isNotEmpty() && state.key() == null) state.save(SyncDoc())
+        // Without its key the treadmill is just not added; adding it again replaces the file.
+        if (state.doc.key.isNotEmpty() && state.key() == null) state.forget()
     }
 
     private fun work(api: SyncApi): Pause {

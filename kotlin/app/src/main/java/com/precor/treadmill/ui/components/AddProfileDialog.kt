@@ -41,6 +41,8 @@ private fun parseHexColor(hex: String): Color {
 fun AddProfileDialog(
     onDismiss: () -> Unit,
     onCreateProfile: (name: String, color: String) -> Unit,
+    /** Something to know before adding a person, under the name. */
+    note: String? = null,
 ) {
     val colors = LocalPrecorColors.current
     var name by remember { mutableStateOf("") }
@@ -83,6 +85,8 @@ fun AddProfileDialog(
                         unfocusedTextColor = colors.text,
                     ),
                 )
+
+                note?.let { Text(it, fontSize = 13.sp, color = colors.text2) }
 
                 // Color picker
                 Text(

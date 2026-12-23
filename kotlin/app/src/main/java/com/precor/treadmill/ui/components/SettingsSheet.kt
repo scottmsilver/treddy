@@ -1,5 +1,7 @@
 package com.precor.treadmill.ui.components
 
+import com.precor.treadmill.ui.screens.household.HouseholdSection
+import com.precor.treadmill.ui.screens.household.householdNote
 import com.precor.treadmill.ui.screens.profiles.switchErrorText
 import android.graphics.Bitmap
 import android.net.Uri
@@ -89,6 +91,7 @@ fun SettingsSheet(
 
     // Follows the person: keeping a guest's runs changes who this is while the sheet is open.
     val person by viewModel.activeProfile.collectAsState()
+    val guest by viewModel.guestMode.collectAsState()
     LaunchedEffect(person?.id) {
         runCatching {
             val user = api.getUser()
@@ -678,6 +681,8 @@ fun SettingsSheet(
 
             HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
 
+            HouseholdSection(person = person.takeUnless { guest })
+
             // Heart Rate Monitor section
             HrmSection(viewModel = viewModel, onToast = onToast)
 
@@ -929,8 +934,9 @@ internal fun boardVersionLabel(log: Result<LogResponse>): String =
     )
 
 @Composable
-private fun SettingsRow(
+internal fun SettingsRow(
     label: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = LocalPrecorColors.current
@@ -938,14 +944,14 @@ private fun SettingsRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
-            color = colors.text,
+            color = if (enabled) colors.text else colors.text3,
             fontSize = 15.sp,
         )
         Text(
@@ -1594,6 +1600,7 @@ private fun KeepGuestRunsDialog(viewModel: TreadmillViewModel, onToast: (String)
 
     if (addingPerson) {
         AddProfileDialog(
+            note = householdNote(),
             onDismiss = onDismiss,
             onCreateProfile = { name, color ->
                 onDismiss()

@@ -100,6 +100,11 @@ class SyncState(filesDir: File, private val box: KeyBox) {
         files.write(file, next)
     }
 
+    /** Starts over in memory only: a key the Keystore can't read today may be readable tomorrow. */
+    fun forget() {
+        doc = SyncDoc()
+    }
+
     fun seal(key: String): String = Base64.getEncoder().encodeToString(box.seal(key.toByteArray()))
 
     /** Null if there is no key, or it can't be read any more. */

@@ -82,6 +82,7 @@ pub fn router(state: AppState) -> Router {
             StatusCode::SERVICE_UNAVAILABLE,
             REQUEST_TIMEOUT,
         ))
+        .layer(from_fn_with_state(state.clone(), guard::https_only))
         .layer(from_fn(guard::headers))
         .layer(from_fn(guard::log))
         .with_state(state)

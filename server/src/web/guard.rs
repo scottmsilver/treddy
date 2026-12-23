@@ -11,7 +11,7 @@ use axum::extract::{
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -168,6 +168,16 @@ pub async fn same_origin_posts(
     } else {
         AppError::Forged.into_response()
     }
+}
+
+/// The tunnel serves plain http too, where our cookies don't work. It says which one was used.
+pub async fn https_only(State(app): State<AppState>, request: Request, next: Next) -> Response {
+    let proto = request.headers().get("x-forwarded-proto");
+    if proto.is_none_or(|p| p != "http") {
+        return next.run(request).await;
+    }
+    let asked = request.uri().path_and_query().map_or("/", |p| p.as_str());
+    Redirect::permanent(&format!("{}{asked}", app.config.public_base_url)).into_response()
 }
 
 pub async fn headers(request: Request, next: Next) -> Response {

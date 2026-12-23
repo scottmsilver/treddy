@@ -21,7 +21,7 @@ The earlier Raspberry Pi controller stack (not the BLE bridge, which is current)
 | `firmware/tools/` | Firmware build and QEMU gates, the BLE bridge, BLE firmware update |
 | `hardware/{rev-i,cost-study}/` | **In progress:** the smaller next-generation coupler board, Rev I, and the size/cost study. No firmware port yet |
 | `kotlin/` | The Android app |
-| `server/` | **In progress:** the sync server (Rust, SQLite), sign-in and invites only so far. The app does not talk to it yet ([README](server/README.md)) |
+| `server/` | **In progress:** the sync server (Rust, SQLite), live with sign-in and invites only so far; its deployment files are in a private repo. The app does not talk to it yet ([README](server/README.md)) |
 | `tools/` | Training and evaluation for the on-device voice models |
 
 ## Architecture

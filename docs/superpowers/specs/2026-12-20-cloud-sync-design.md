@@ -1,6 +1,6 @@
 # Cloud Sync: Design
 
-Status: approved by the owner 2026-12-22. Builds on the requirements doc
+Status: approved by the owner 2026-12-22. Phase 0 shipped and phase 2 went live on 2026-12-23. Builds on the requirements doc
 (`2026-12-20-cloud-sync-requirements.md`). Where they disagree, the owner decisions recorded on
 2026-12-20 and repeated in section 3 take precedence.
 

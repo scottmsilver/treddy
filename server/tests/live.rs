@@ -726,6 +726,28 @@ fn names_are_checked_and_escaped() {
 }
 
 #[test]
+fn plain_http_visitors_are_sent_to_the_real_address() {
+    let s = Server::start();
+    let ask = |proto: &str| {
+        let r = s
+            .browser()
+            .agent
+            .get(format!("{}/healthz?a=b", s.base))
+            .header("x-forwarded-proto", proto)
+            .call()
+            .unwrap();
+        let to = r
+            .headers()
+            .get("location")
+            .map(|v| v.to_str().unwrap().to_owned());
+        (r.status().as_u16(), to)
+    };
+    let real = format!("{SITE}/healthz?a=b");
+    assert_eq!(ask("http"), (308, Some(real)));
+    assert_eq!(ask("https"), (200, None));
+}
+
+#[test]
 fn every_page_has_the_security_headers() {
     let s = Server::start();
     let mut b = s.owner();

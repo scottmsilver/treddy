@@ -1,8 +1,7 @@
 """Contract tests for passive BLE discovery beacon, Treddy branding & mDNS removal.
 
 Pins the shared wire format (`0xFFFF` + `"TRDY"` + v1 + flags + IPv4 + port)
-between `ble_core/src/beacon.rs` and `tools/ble_beacon.py` (used by
-`tools/ship_check.py`), pins the BLE GAP advertised name (`"Treddy"`), and
+between `ble_core/src/beacon.rs` and `tools/ble_beacon.py`, pins the BLE GAP advertised name (`"Treddy"`), and
 verifies `espressif/mdns`, `components/mdns_filter`, and `CONFIG_MDNS_*` stay
 completely removed from Esp32Tap firmware and build configuration.
 """
@@ -67,12 +66,6 @@ def test_match_treddy_beacon_requires_same_ftms_peripheral() -> None:
     )
     assert match2 == ("AA:BB:CC:DD:EE:01", "Treddy", (True, "192.168.1.194", 8000))
     assert decoded2 == [match2]
-
-
-def test_ship_check_matches_beacon_only_on_treddy_hits() -> None:
-    ship = (ROOT / "tools" / "ship_check.py").read_text(encoding="utf-8")
-    assert "match_treddy_beacon(" in ship
-    assert "for addr, name, a in treddy_hits" in ship
 
 
 def test_ble_device_name_is_treddy() -> None:

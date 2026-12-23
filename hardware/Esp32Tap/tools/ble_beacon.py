@@ -1,8 +1,7 @@
 """Pure-stdlib decoder for Esp32Tap's passive BLE `"TRDY"` discovery beacon.
 
 Matches `ble_core/src/beacon.rs` and Android `BleTreadmillBeacon.kt` byte-for-byte.
-Kept free of third-party imports so `ship_check.py`, `boardtests`, and QEMU
-scenarios all share one parser without requiring `websocket-client` or `bleak`.
+Kept free of third-party imports so the board tests need no `bleak`.
 """
 
 from __future__ import annotations

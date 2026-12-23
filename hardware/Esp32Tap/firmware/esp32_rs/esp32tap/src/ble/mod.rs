@@ -123,7 +123,7 @@ fn free_heap() -> u32 {
 /// conservative floor for the radio alone.
 ///
 /// ESTIMATED from that configuration, NOT MEASURED: the lowest figure
-/// [`report_heap`] logs on board 1 under the app and `ship_check --nobelt` is
+/// [`report_heap`] logs on board 1 under the app is
 /// the number that should replace it. The point of logging it as a warning is
 /// that the failure this exists for (b210129: the controller refused the
 /// advertisement with HCI 0x07, Memory Capacity Exceeded) was otherwise one

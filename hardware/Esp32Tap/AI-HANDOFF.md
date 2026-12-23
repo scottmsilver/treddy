@@ -236,7 +236,6 @@ energization compiled out.
 - `vendor/JLC-DFM-REVIEW.json` is bound to a superseded archive.
 - The `rev_b_values` key in `sim/assertions.json` is a legacy name for the
   shared component-value block (pinned by tests).
-- `PREFAB-ADVICE-FOR-CLAUDE.md` is an archived early audit.
 
 Advice in one sentence: preserve HOLD, reproduce the current artifacts, state
 model limits exactly, and obtain owner approval before any action that spends

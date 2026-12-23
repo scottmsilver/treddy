@@ -33,7 +33,6 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import ble_ota_deploy as ble_ota  # noqa: E402
 import ble_wifi_bridge as bridge_mod  # noqa: E402
-import ota_deploy as od  # noqa: E402
 import treddy_ble_proto as proto  # noqa: E402
 
 
@@ -45,7 +44,7 @@ import treddy_ble_proto as proto  # noqa: E402
 def make_valid_app_image(elf_sha: bytes = b"\x22" * 32, extra_len: int = 9000, extra: bytes = b"") -> bytes:
     """Build a valid ESP32 app image (> 4 KB by default so multiple OTA windows are exercised)."""
     desc = (
-        struct.pack("<IIII", od.APP_DESC_MAGIC, 0, 0, 0)
+        struct.pack("<IIII", ble_ota.APP_DESC_MAGIC, 0, 0, 0)
         + b"2.0".ljust(32, b"\0")
         + b"esp32tap".ljust(32, b"\0")
         + b"\0" * 16
@@ -588,6 +587,26 @@ async def test_ble_ota_deploy_refuses_active_belt_program_or_relay(state_kwargs,
     finally:
         await bridge.stop()
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "marker, field, expected_substr",
+    [
+        (ble_ota.TEST_IMAGE_MARK, "test_image", "QEMU test image"),
+        (ble_ota.DEVKIT_MARK, "devkit_image", "DevKit bring-up image"),
+    ],
+)
+async def test_ble_ota_deploy_refuses_images_not_built_for_the_treadmill(marker, field, expected_substr):
+    """Refused before the board is touched: any use of this transport fails the test."""
+
+    class UntouchableTransport:
+        def __getattr__(self, name):
+            pytest.fail(f"transport.{name} used for an image that must be refused")
+
+    image = ble_ota.parse_image(make_valid_app_image(extra=marker + b"\0" * 5000))
+    assert getattr(image, field)
+    with pytest.raises(ble_ota.DeployError, match=expected_substr):
+        await ble_ota.ble_deploy(UntouchableTransport(), image, "ab" * 32, progress=lambda _: None)
 
 
 @pytest.mark.asyncio

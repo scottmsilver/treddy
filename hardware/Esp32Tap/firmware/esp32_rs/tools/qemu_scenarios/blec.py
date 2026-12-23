@@ -755,7 +755,6 @@ def assert_emulate_entry_completed(s, since: int, timeout: float = 30.0) -> None
 
 sys.path.insert(0, str(HERE.parents[3] / "tools"))  # hardware/Esp32Tap/tools
 import ble_ota_deploy  # noqa: E402
-import ota_deploy  # noqa: E402
 import treddy_ble_proto as proto  # noqa: E402
 
 CHAR_OTA_CTRL = proto.CHAR_OTA_CTRL
@@ -1024,14 +1023,14 @@ class QemuOtaTransport:
 def with_new_build_id(image: bytes) -> bytes:
     """The same image under a different build id, still a valid image."""
     d = bytearray(image)
-    at = ota_deploy.checksum_offset(bytes(d))
-    assert ota_deploy.image_checksum(bytes(d)) == d[at], "checksum walk disagrees with the image"
-    i = ota_deploy.ELF_SHA_OFFSET
+    at = ble_ota_deploy.checksum_offset(bytes(d))
+    assert ble_ota_deploy.image_checksum(bytes(d)) == d[at], "checksum walk disagrees with the image"
+    i = ble_ota_deploy.ELF_SHA_OFFSET
     old = d[i]
     d[i] ^= 0x5A
     d[at] ^= old ^ d[i]
     if d[23] == 1:
         d[at + 1 : at + 33] = hashlib.sha256(bytes(d[: at + 1])).digest()
     out = bytes(d)
-    ota_deploy.parse_image(out)  # verifies checksum and digest as the tool does
+    ble_ota_deploy.parse_image(out)  # verifies checksum and digest as the tool does
     return out

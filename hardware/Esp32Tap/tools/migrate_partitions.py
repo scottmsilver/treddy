@@ -11,7 +11,7 @@ board flashed before them does not have: the `otadata`, `ota_0`/`ota_1` and
 `otatok` partitions (partitions_esp32tap.csv), a second-stage bootloader built
 with CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE (the bootloader is never updated
 over the air), and an update token in `otatok`. All three are written here,
-once, over USB. Every later update goes through ota_deploy.py.
+once, over USB. Every later update goes through ble_ota_deploy.py.
 
 WHAT IT NEVER TOUCHES. The new table keeps nvs (0x9000), phy_init (0xf000),
 factory (0x10000) and storage (0x210000) exactly where they were, and this
@@ -235,7 +235,7 @@ def migrate(port: str, bundle: Path, work: Path, backup_dir: Path, token_file: P
     b = check_bundle(bundle)
     now = board_table(port, work)
     if tuple(now) == tuple(b["table"]):
-        raise MigrateError("already migrated; use `token` to provision the token, ota_deploy.py to update")
+        raise MigrateError("already migrated; use `token` to provision the token, ble_ota_deploy.py to update")
     if tuple(now) != OLD_TABLE:
         raise MigrateError(f"the board's table is not the pre-OTA table this tool migrates: {now}")
 

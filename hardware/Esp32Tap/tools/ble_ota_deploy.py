@@ -5,8 +5,8 @@
 # ///
 """Deploy firmware to Esp32Tap over BLE (`TRDY-GATT v1`) or the Pi bridge (`TRDY-BRIDGE v1`).
 
-Reuses `parse_image` and `load_token` conventions from `ota_deploy.py`
-(default token file `~/.config/esp32tap/ota_token`, NEVER prints the token).
+The update token comes from $ESP32TAP_OTA_TOKEN or the token file (default
+`~/.config/esp32tap/ota_token`, owner-only), and is NEVER printed.
 
 Commands:
   status        Read OTA_CTRL (24 B) and STATE_NOTIFY (44 B)
@@ -23,8 +23,10 @@ import hashlib
 import itertools
 import json
 import os
+import struct
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -33,15 +35,22 @@ _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
-import ota_deploy as od  # noqa: E402
 import treddy_ble_proto as proto  # noqa: E402
 
-DeployError = od.DeployError
-Image = od.Image
-parse_image = od.parse_image
-load_token = od.load_token
-DEFAULT_TOKEN_FILE = od.DEFAULT_TOKEN_FILE
-RELAY_HINT = od.RELAY_HINT
+DEFAULT_TOKEN_FILE = Path.home() / ".config" / "esp32tap" / "ota_token"
+RELAY_HINT = (
+    " (hold-at-0 keeps the relay closed; press a console button to release "
+    "to proxy or reset the board, then retry)"
+)
+
+# The QEMU test build's banner (esp32tap/src/main.rs). An image carrying it
+# drives scripted safety IO and must never be sent to a treadmill.
+TEST_IMAGE_MARK = b"esp32tap QEMU-TEST build"
+DEVKIT_MARK = "ESP32TAP DEVKIT BRINGUP".encode()
+
+APP_DESC_OFFSET = 0x20  # esp_app_desc_t follows the 24-byte image and 8-byte segment headers
+APP_DESC_MAGIC = 0xABCD5432
+ELF_SHA_OFFSET = APP_DESC_OFFSET + 144  # magic, secure_version, reserv1[2], version, project, time, date, idf_ver
 
 DEFAULT_DEVICE_NAME = "Treddy"
 DEFAULT_BRIDGE_URL = "ws://192.168.1.155:8765/treddy-ble-bridge"
@@ -49,6 +58,88 @@ SYNC_ACK_TIMEOUT_S = 15.0
 REQUEST_TIMEOUT_S = 15.0
 REBOOT_TIMEOUT_S = 120.0
 MAX_WINDOW_RETRIES = 3
+
+
+class DeployError(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# The image.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Image:
+    data: bytes
+    build: str  # the ELF SHA-256 IDF embeds in esp_app_desc_t, as the device reports it
+    test_image: bool
+    devkit_image: bool
+
+
+def checksum_offset(data: bytes) -> int:
+    """Offset of the image's XOR checksum byte, after walking its segments."""
+    if len(data) < 24 or data[0] != 0xE9:
+        raise DeployError("not an ESP application image (bad magic)")
+    count = data[1]
+    pos = 24
+    for _ in range(count):
+        if pos + 8 > len(data):
+            raise DeployError("truncated image (segment header)")
+        _, length = struct.unpack_from("<II", data, pos)
+        pos += 8 + length
+        if pos > len(data):
+            raise DeployError("truncated image (segment data)")
+    return pos + (15 - pos % 16)
+
+
+def image_checksum(data: bytes) -> int:
+    count = data[1]
+    pos = 24
+    c = 0xEF
+    for _ in range(count):
+        _, length = struct.unpack_from("<II", data, pos)
+        for b in data[pos + 8 : pos + 8 + length]:
+            c ^= b
+        pos += 8 + length
+    return c
+
+
+def parse_image(data: bytes) -> Image:
+    at = checksum_offset(data)
+    if at >= len(data):
+        raise DeployError("truncated image (checksum)")
+    if image_checksum(data) != data[at]:
+        raise DeployError("image checksum does not match its contents")
+    if data[23] == 1:
+        if len(data) < at + 1 + 32 or hashlib.sha256(data[: at + 1]).digest() != data[at + 1 : at + 33]:
+            raise DeployError("image SHA-256 does not match its contents")
+    (magic,) = struct.unpack_from("<I", data, APP_DESC_OFFSET)
+    if magic != APP_DESC_MAGIC:
+        raise DeployError("no application descriptor; is this the app .bin (not a merged flash image)?")
+    return Image(
+        data=data,
+        build=data[ELF_SHA_OFFSET : ELF_SHA_OFFSET + 32].hex(),
+        test_image=TEST_IMAGE_MARK in data,
+        devkit_image=DEVKIT_MARK in data,
+    )
+
+
+def load_token(token_file: Path) -> str:
+    env = os.environ.get("ESP32TAP_OTA_TOKEN")
+    if env:
+        token = env.strip()
+    else:
+        try:
+            st = token_file.stat()
+        except FileNotFoundError:
+            raise DeployError(f"no update token: set $ESP32TAP_OTA_TOKEN or write {token_file}") from None
+        if st.st_mode & 0o077:
+            raise DeployError(f"{token_file} is readable by others; chmod 600 it")
+        token = token_file.read_text().strip()
+    if len(token) != 64 or any(c not in "0123456789abcdefABCDEF" for c in token):
+        raise DeployError("the update token must be 64 hex digits")
+    return token
 
 
 class BleAttStatusError(DeployError):

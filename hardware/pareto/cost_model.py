@@ -36,9 +36,9 @@ import variants  # noqa: E402
 CATALOG_PATH = PARETO_DIR / "catalog.json"
 PROBE_RESULT_PATH = PARETO_DIR / "econ_probe_result.json"
 TREDDY_I_SNAP_PATH = REPO_ROOT / "hardware" / "TreddyI" / "bom" / "JLC-STOCK-SNAPSHOT.json"
-TREDDY_H_SNAP_PATH = REPO_ROOT / "hardware" / "TreddyH" / "bom" / "JLC-STOCK-SNAPSHOT.json"
+TREDDY_H_SNAP_PATH = PARETO_DIR / "treddy_h" / "JLC-STOCK-SNAPSHOT.json"
 TREDDY_I_BOM_PATH = REPO_ROOT / "hardware" / "TreddyI" / "fab" / "BOM.csv"
-TREDDY_H_BOM_PATH = REPO_ROOT / "hardware" / "TreddyH" / "fab" / "BOM.csv"
+TREDDY_H_BOM_PATH = PARETO_DIR / "treddy_h" / "BOM.csv"
 
 # Live-verified Economic-ineligible parts ("Standard Only")
 KNOWN_STANDARD_ONLY = frozenset({

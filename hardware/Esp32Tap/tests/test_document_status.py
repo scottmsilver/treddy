@@ -13,9 +13,7 @@ STATUS_DOCUMENTS = (
     "ORDERING.md",
     "ORDER-READY.md",
     "AI-HANDOFF.md",
-    "PREFAB-ADVICE-FOR-CLAUDE.md",
 )
-FULLY_ARCHIVAL_DOCUMENTS = {"PREFAB-ADVICE-FOR-CLAUDE.md"}
 FORBIDDEN_ACTIVE_CLAIMS = {
     "GO to order": re.compile(r"\bGO\s+to\s+order\b", re.IGNORECASE),
     "order-ready": re.compile(r"\border[- ]ready\b", re.IGNORECASE),
@@ -98,8 +96,6 @@ def _line_hits(
 def _hold_violations(filename: str, text: str) -> list[str]:
     active_lines = _active_lines(text)
     if not active_lines:
-        if filename in FULLY_ARCHIVAL_DOCUMENTS:
-            return []
         return [f"{filename} is a current status document and cannot be " "entirely suppressed"]
 
     active = "\n".join(line for _, line in active_lines)
@@ -140,7 +136,7 @@ GO to order.
     assert "GO to order." in active
 
 
-def test_only_archival_document_may_be_wholly_suppressed() -> None:
+def test_no_status_document_may_be_wholly_suppressed() -> None:
     sample = """\
 # Superseded Rev A history
 The old package said GO to order.
@@ -150,7 +146,6 @@ The old package said GO to order.
     assert _hold_violations("README.md", sample) == [
         "README.md is a current status document and cannot be entirely " "suppressed"
     ]
-    assert not _hold_violations("PREFAB-ADVICE-FOR-CLAUDE.md", sample)
 
 
 def test_filtered_claims_keep_original_source_line_numbers() -> None:
@@ -241,11 +236,3 @@ def test_firmware_plan_preserves_exact_safety_gates(
     )
     missing = [phrase for phrase in required if phrase not in plan]
     assert not missing
-
-
-def test_prefab_advice_is_wholly_archival(
-    esp32tap_dir: Path,
-) -> None:
-    text = (esp32tap_dir / "PREFAB-ADVICE-FOR-CLAUDE.md").read_text(encoding="utf-8")
-    assert text.startswith("# Superseded Rev A")
-    assert _active_lines(text) == []

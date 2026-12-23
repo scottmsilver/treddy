@@ -19,6 +19,7 @@ venv/
 !hardware/Esp32Tap/bom/*.csv
 !hardware/**/fab/**/BOM.csv
 !hardware/**/fab/**/CPL.csv
+!hardware/pareto/treddy_h/BOM.csv
 !hardware/Esp32Tap/firmware/**/partitions*.csv
 
 # Editor backups

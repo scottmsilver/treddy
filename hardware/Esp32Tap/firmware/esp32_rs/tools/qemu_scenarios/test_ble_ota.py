@@ -520,7 +520,7 @@ def test_an_image_applies_and_the_build_id_changes(qemu, _verified_test_bundle):
 
 def ota_deploy_image(factory: bytes):
     """`factory` under a new build id, parsed by the tool."""
-    return blec.ota_deploy.parse_image(blec.with_new_build_id(factory))
+    return blec.ble_ota_deploy.parse_image(blec.with_new_build_id(factory))
 
 
 def test_an_image_that_never_confirms_is_rolled_back(qemu, _verified_test_bundle):

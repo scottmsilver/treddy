@@ -1,6 +1,8 @@
 mod admin;
 mod auth;
+mod device;
 mod guard;
+mod link;
 mod pages;
 
 use std::sync::Arc;
@@ -17,18 +19,20 @@ use tower_http::timeout::TimeoutLayer;
 
 use crate::config::Config;
 use crate::db::{self, Db};
+use guard::Limiter;
 
 pub const VERSION: &str = match option_env!("GIT_COMMIT") {
     Some(commit) => commit,
     None => "dev",
 };
+const MAX_FORM_BYTES: usize = 16 * 1024;
+const MAX_UPLOAD_BYTES: usize = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub struct AppState {
     config: Arc<Config>,
     db: Arc<Db>,
-    limiter: Arc<guard::Limiter>,
 }
 
 impl AppState {
@@ -36,7 +40,6 @@ impl AppState {
         AppState {
             config: Arc::new(config),
             db,
-            limiter: Arc::default(),
         }
     }
 
@@ -58,16 +61,17 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/start", get(auth::start))
         .route("/auth/callback", get(auth::callback))
         .route("/welcome", get(auth::welcome).post(auth::accept))
-        .layer(from_fn_with_state(state.clone(), guard::rate_limit));
+        .layer(from_fn_with_state(Limiter::new(30, 60), guard::rate_limit));
     let admin = Router::new()
         .route("/admin", get(admin::show))
         .route("/admin/invites", post(admin::invite))
         .route("/admin/invites/remove", post(admin::uninvite))
         .layer(from_fn_with_state(state.clone(), guard::owner_only));
-    Router::new()
+    let pages = Router::new()
         .route("/", get(pages::home))
         .route("/account", get(pages::account).post(pages::rename))
         .route("/auth/sign-out", post(auth::sign_out))
+        .route("/link/{code}", get(link::show).post(link::approve))
         .route("/not-invited", get(auth::not_invited))
         .route("/try-again", get(auth::try_again))
         .route("/healthz", get(|| async { "ok" }))
@@ -77,7 +81,12 @@ pub fn router(state: AppState) -> Router {
         .merge(admin)
         .fallback(|| async { AppError::NotFound })
         .layer(from_fn_with_state(state.clone(), guard::same_origin_posts))
-        .layer(from_fn(guard::whole_body))
+        .layer(from_fn_with_state(MAX_FORM_BYTES, guard::whole_body));
+    // Tablets have a key instead of a cookie, so another site has nothing to misuse there.
+    let device = device::router().layer(from_fn_with_state(MAX_UPLOAD_BYTES, guard::whole_body));
+    Router::new()
+        .merge(pages)
+        .nest("/v1", device)
         .layer(TimeoutLayer::with_status_code(
             StatusCode::SERVICE_UNAVAILABLE,
             REQUEST_TIMEOUT,

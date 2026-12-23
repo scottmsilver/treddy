@@ -9,8 +9,7 @@
 <input id="name" name="name" value="{{ name }}" maxlength="40" required autocomplete="given-name"{% if error %} aria-invalid="true" aria-describedby="name-error"{% endif %}>
 {% if error %}<p class="error" id="name-error">Use 1 to 40 characters.</p>{% endif %}
 {% if let Some(run_by) = run_by %}
-<h2>Who can see your data</h2>
-<p>This server is run by {{ run_by }}, who can technically see your treadmill data (runs, weight, workouts). Traffic passes through Cloudflare.</p>
+{% include "who_can_see.html" %}
 <button>Accept and continue</button>
 <p class="quiet">If that's not OK, just close this page. Nothing has been saved.</p>
 {% else %}

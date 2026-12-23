@@ -13,7 +13,7 @@ use super::guard::{self, CsrfForm, SignedIn, set_cookie};
 use super::{AppError, AppState, message, page};
 use crate::accounts::{self, Accepted, SignIn};
 use crate::cookies::{self, Purpose};
-use crate::{handoff, now};
+use crate::{handoff, now, pairing};
 
 const STEP_S: i64 = 600;
 
@@ -21,8 +21,20 @@ fn secret(app: &AppState) -> &[u8] {
     app.config.handoff.secret.as_bytes()
 }
 
-pub async fn start(State(app): State<AppState>) -> Response {
+#[derive(Deserialize)]
+pub struct Start {
+    link: Option<String>,
+}
+
+/// The code of a link they were opening is the only thing that can bring them back somewhere.
+fn landing(link: Option<&str>) -> String {
+    link.and_then(pairing::clean_code)
+        .map_or("/".to_owned(), |code| format!("/link/{code}"))
+}
+
+pub async fn start(State(app): State<AppState>, Query(query): Query<Start>) -> Response {
     let nonce = accounts::random_token();
+    let link = query.link.as_deref().and_then(pairing::clean_code);
     let mut to = Url::parse(&app.config.handoff.issuer).expect("checked at startup");
     to.set_path("/identity/start");
     to.query_pairs_mut()
@@ -34,7 +46,7 @@ pub async fn start(State(app): State<AppState>) -> Response {
         .append_pair("nonce", &nonce);
     let state = cookies::sign(
         Purpose::SignIn,
-        nonce.as_bytes(),
+        format!("{nonce}.{}", link.unwrap_or_default()).as_bytes(),
         now() + STEP_S,
         secret(&app),
     );
@@ -78,13 +90,14 @@ async fn finish_sign_in(
         tracing::warn!(reason, "sign-in refused");
         AppError::Forged
     };
-    let nonce = guard::cookie(headers, guard::STATE)
+    let state = guard::cookie(headers, guard::STATE)
         .and_then(|c| cookies::open(Purpose::SignIn, &c, now(), secret(app)))
         .and_then(|n| String::from_utf8(n).ok())
         .ok_or_else(|| refuse("no matching sign-in in this browser"))?;
+    let (nonce, link) = state.split_once('.').unwrap_or((&state, ""));
     let token = query.silver_oauth.ok_or_else(|| refuse("no token"))?;
     let who =
-        handoff::verify(&token, &app.config.handoff, &nonce, now()).map_err(|e| refuse(e.0))?;
+        handoff::verify(&token, &app.config.handoff, nonce, now()).map_err(|e| refuse(e.0))?;
 
     let old = guard::cookie(headers, guard::SESSION);
     let identity = who.clone();
@@ -108,13 +121,14 @@ async fn finish_sign_in(
 
     let mut response = match outcome {
         SignIn::Replayed => return Err(refuse("token already used")),
-        SignIn::Known(_) => Redirect::to("/").into_response(),
+        SignIn::Known(_) => Redirect::to(&landing(Some(link))).into_response(),
         SignIn::Invited => {
             let person = serde_json::to_vec(&Newcomer {
                 sub: who.sub,
                 email: who.email,
+                link: Some(link.to_owned()),
             })
-            .expect("two strings");
+            .expect("only text");
             let value = cookies::sign(Purpose::Welcome, &person, now() + STEP_S, secret(app));
             let mut response = Redirect::to("/welcome").into_response();
             set_cookie(&mut response, guard::WELCOME, &value, STEP_S);
@@ -165,6 +179,7 @@ pub async fn not_invited() -> Response {
 struct Newcomer {
     sub: String,
     email: String,
+    link: Option<String>,
 }
 
 struct Pending {
@@ -206,8 +221,7 @@ async fn welcome_page(
                 if accounts::is_owner_to_be(c, &pending.who.email, &owner_email)? {
                     return Ok(None);
                 }
-                let name = accounts::owner_name(c)?;
-                Ok(Some(name.unwrap_or_else(|| "its owner".to_owned())))
+                Ok(Some(accounts::run_by(c)?))
             })
         })
         .await?;
@@ -258,11 +272,12 @@ pub async fn accept(
         return welcome_page(&app, pending, form.name, true).await;
     };
     let config = app.config.clone();
+    let landing = landing(pending.who.link.as_deref());
     let old = guard::cookie(&headers, guard::SESSION);
     let (accepted, session) = app
         .with_db(move |db| {
             db.write(|t| {
-                let Newcomer { sub, email } = &pending.who;
+                let Newcomer { sub, email, .. } = &pending.who;
                 let accepted =
                     accounts::accept_invite(t, sub, email, &name, &config.owner_email, now())?;
                 let session = match &accepted {
@@ -279,10 +294,10 @@ pub async fn accept(
         })
         .await?;
     let to = match accepted {
-        Accepted::Joined(_) | Accepted::AlreadyJoined => "/",
-        Accepted::NoInvite => "/not-invited",
+        Accepted::Joined(_) | Accepted::AlreadyJoined => landing,
+        Accepted::NoInvite => "/not-invited".to_owned(),
     };
-    let mut response = Redirect::to(to).into_response();
+    let mut response = Redirect::to(&to).into_response();
     set_cookie(&mut response, guard::WELCOME, "", 0);
     if let Some(session) = session {
         set_cookie(

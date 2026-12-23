@@ -1,10 +1,13 @@
 //! The checks every request passes through.
 
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use axum::body::HttpBody;
 use axum::extract::{
     ConnectInfo, Form, FromRequest, FromRequestParts, MatchedPath, Request, State,
 };
@@ -21,9 +24,6 @@ use crate::now;
 
 const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; \
                    form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
-const MAX_BODY_BYTES: usize = 16 * 1024;
-const RATE_WINDOW_S: i64 = 60;
-const RATE_MAX: u32 = 30;
 const RATE_ENTRIES: usize = 10_000;
 
 // --- Cookies ---
@@ -55,9 +55,12 @@ pub fn set_cookie(response: &mut Response, name: &str, value: &str, max_age: i64
 
 // --- Sessions ---
 
-/// Filled in once a request turns out to be signed in, so its log line can name the account.
+/// Filled in once we know who is asking, so the request's log line can name them by id.
 #[derive(Clone, Default)]
-struct LoggedAccount(Arc<OnceLock<String>>);
+pub struct Logged {
+    account: Arc<OnceLock<String>>,
+    pub treadmill: Arc<OnceLock<String>>,
+}
 
 pub struct SignedIn {
     pub account: Account,
@@ -79,8 +82,8 @@ impl FromRequestParts<AppState> for SignedIn {
             })
             .await?
             .ok_or(AppError::SignedOut)?;
-        if let Some(logged) = parts.extensions.get::<LoggedAccount>() {
-            let _ = logged.0.set(session.account.id.clone());
+        if let Some(logged) = parts.extensions.get::<Logged>() {
+            let _ = logged.account.set(session.account.id.clone());
         }
         Ok(SignedIn {
             account: session.account,
@@ -140,18 +143,28 @@ pub async fn owner_only(
 
 // --- For every request ---
 
-/// Reads the small bodies we accept before anything can answer. Answering early makes the server
-/// drop the connection, and the tunnel may already be sending someone else's request on it.
-pub async fn whole_body(request: Request, next: Next) -> Response {
-    let (parts, body) = request.into_parts();
-    match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
-        Ok(bytes) => next.run(Request::from_parts(parts, bytes.into())).await,
-        Err(_) => (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            [(header::CONNECTION, "close")],
-            "too large",
-        )
-            .into_response(),
+/// Reads every body to its end before anything can answer, though it keeps no more than `max` of it.
+/// Answering early makes the server drop the connection: the sender may miss the answer, and the
+/// tunnel may already be sending someone else's request on it. The request timeout ends a slow one.
+pub async fn whole_body(State(max): State<usize>, request: Request, next: Next) -> Response {
+    let (parts, mut body) = request.into_parts();
+    let mut kept = Vec::new();
+    let mut fits = true;
+    while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let Ok(frame) = frame else {
+            return (StatusCode::BAD_REQUEST, "cut short").into_response();
+        };
+        if let Some(data) = frame.data_ref() {
+            fits &= kept.len() + data.len() <= max;
+            if fits {
+                kept.extend_from_slice(data);
+            }
+        }
+    }
+    if fits {
+        next.run(Request::from_parts(parts, kept.into())).await
+    } else {
+        (StatusCode::PAYLOAD_TOO_LARGE, "too large").into_response()
     }
 }
 
@@ -212,41 +225,63 @@ pub async fn log(mut request: Request, next: Next) -> Response {
         .extensions()
         .get::<MatchedPath>()
         .map_or("(none)".to_owned(), |p| p.as_str().to_owned());
-    let account = LoggedAccount::default();
-    request.extensions_mut().insert(account.clone());
+    let logged = Logged::default();
+    request.extensions_mut().insert(logged.clone());
     let response = next.run(request).await;
     tracing::info!(
         %method,
         route,
         status = response.status().as_u16(),
         ms = started.elapsed().as_millis() as u64,
-        account = account.0.get(),
+        account = logged.account.get(),
+        treadmill = logged.treadmill.get(),
     );
     response
 }
 
 // --- Rate limit ---
 
-/// Requests per address in the current window.
-#[derive(Default)]
-pub struct Limiter(Mutex<HashMap<IpAddr, (i64, u32)>>);
+/// Requests per address in the current window. Each kind of request has its own, so a tablet that
+/// asks a lot can't lock out the phone next to it.
+pub struct Limiter {
+    max: u32,
+    window_s: i64,
+    seen: Mutex<HashMap<IpAddr, (i64, u32)>>,
+}
 
 impl Limiter {
-    fn allow(&self, address: IpAddr, now: i64) -> bool {
-        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn new(max: u32, window_s: i64) -> Arc<Limiter> {
+        Arc::new(Limiter {
+            max,
+            window_s,
+            seen: Mutex::default(),
+        })
+    }
+
+    /// Fails with the seconds to wait.
+    pub fn check(&self, request: &Request) -> Result<(), i64> {
+        self.allow(client_address(request), now())
+    }
+
+    fn allow(&self, address: IpAddr, now: i64) -> Result<(), i64> {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
         if seen.len() >= RATE_ENTRIES && !seen.contains_key(&address) {
-            seen.retain(|_, (start, _)| now - *start < RATE_WINDOW_S);
+            seen.retain(|_, (start, _)| now - *start < self.window_s);
             if seen.len() >= RATE_ENTRIES {
                 // Starting over beats locking out everyone who isn't the flood.
                 seen.clear();
             }
         }
         let (start, count) = seen.entry(address).or_insert((now, 0));
-        if now - *start >= RATE_WINDOW_S {
+        if now - *start >= self.window_s {
             (*start, *count) = (now, 0);
         }
         *count += 1;
-        *count <= RATE_MAX
+        if *count <= self.max {
+            Ok(())
+        } else {
+            Err(*start + self.window_s - now)
+        }
     }
 }
 
@@ -269,8 +304,12 @@ fn client_address(request: &Request) -> IpAddr {
     }
 }
 
-pub async fn rate_limit(State(app): State<AppState>, request: Request, next: Next) -> Response {
-    if app.limiter.allow(client_address(&request), now()) {
+pub async fn rate_limit(
+    State(limiter): State<Arc<Limiter>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if limiter.check(&request).is_ok() {
         next.run(request).await
     } else {
         message(
@@ -289,13 +328,17 @@ mod tests {
 
     #[test]
     fn the_limit_resets_and_the_table_stays_bounded() {
-        let limiter = Limiter::default();
+        let limiter = Limiter::new(30, 60);
         let one = IpAddr::from([1, 1, 1, 1]);
-        assert_eq!((0..40).filter(|_| limiter.allow(one, 0)).count(), 30);
-        assert!(limiter.allow(one, RATE_WINDOW_S));
+        assert_eq!(
+            (0..40).filter(|_| limiter.allow(one, 0).is_ok()).count(),
+            30
+        );
+        assert_eq!(limiter.allow(one, 59), Err(1));
+        assert_eq!(limiter.allow(one, 60), Ok(()));
         for i in 0..25_000u32 {
-            limiter.allow(IpAddr::from(i.to_be_bytes()), 100);
+            let _ = limiter.allow(IpAddr::from(i.to_be_bytes()), 100);
         }
-        assert!(limiter.0.lock().unwrap().len() <= RATE_ENTRIES);
+        assert!(limiter.seen.lock().unwrap().len() <= RATE_ENTRIES);
     }
 }

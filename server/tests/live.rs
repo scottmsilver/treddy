@@ -7,6 +7,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
 #[path = "../examples/fake_broker.rs"]
 mod fake_broker;
 use fake_broker::Mint;
@@ -221,7 +223,11 @@ impl Browser {
 
     /// Everything up to the callback URL the broker would send the browser to.
     fn callback_url(&mut self, sub: &str, email: &str) -> String {
-        let start = self.get("/auth/start");
+        self.callback_url_from("/auth/start", sub, email)
+    }
+
+    fn callback_url_from(&mut self, start: &str, sub: &str, email: &str) -> String {
+        let start = self.get(start);
         assert_eq!(start.status, 303);
         let url = url::Url::parse(&start.location).unwrap();
         assert!(start.location.starts_with(BROKER));
@@ -552,9 +558,20 @@ fn sign_in_pages_are_rate_limited() {
 }
 
 #[test]
-fn logs_never_contain_the_token_or_email() {
+fn logs_never_contain_a_code_key_or_name() {
     let s = Server::start();
-    s.owner().get("/account");
+    let mut b = s.owner();
+    b.get("/account");
+    let pairing = start(&s, "Secret treadmill", &["Hidden"]);
+    let (key, code) = (pairing.text("key"), pairing.text("code"));
+    approve(
+        &mut b,
+        &link(&pairing),
+        &[("household", "Quiet"), ("person0", "new")],
+    );
+    state(&s, key, &pairing);
+    send_people(&s, key, &["Hidden"]);
+    call(&s, "192.0.2.1", Some(key), "PUT /v1/people", "{\"Hidden");
     let mut b = s.browser();
     b.sign_in("g-x", "stranger@example.com");
     b.get("/auth/callback?silver_oauth=made.up.token");
@@ -568,7 +585,20 @@ fn logs_never_contain_the_token_or_email() {
         .query_row("SELECT id FROM accounts", [], |r| r.get(0))
         .unwrap();
     assert!(log.contains(&id), "requests name the account by id");
+    let treadmill: String = s
+        .db()
+        .query_row("SELECT id FROM treadmills", [], |r| r.get(0))
+        .unwrap();
+    assert!(log.contains(&treadmill), "and the treadmill by id");
+    assert!(log.contains("/v1/people") && log.contains("/link/{code}"));
     for private in [
+        key,
+        code,
+        &code.replace('-', ""),
+        "tsd_",
+        "Secret",
+        "Hidden",
+        "Quiet",
         "silver_oauth",
         "made.up",
         "example.com",
@@ -851,4 +881,586 @@ fn css_colors_match_the_app() {
         checked += 1;
     }
     assert!(checked >= 6);
+}
+
+// --- Treadmills ---
+
+struct Answer {
+    status: u16,
+    headers: ureq::http::HeaderMap,
+    json: Value,
+}
+
+impl Answer {
+    fn text(&self, field: &str) -> &str {
+        self.json[field]
+            .as_str()
+            .unwrap_or_else(|| panic!("no {field} in {}", self.json))
+    }
+}
+
+/// The tablets' side: a key, JSON and no cookies.
+fn call(s: &Server, from: &str, key: Option<&str>, call: &str, body: &str) -> Answer {
+    let (method, path) = call.split_once(' ').unwrap();
+    let mut request = ureq::http::Request::builder()
+        .method(method)
+        .uri(format!("{}{path}", s.base))
+        .header("cf-connecting-ip", from);
+    if let Some(key) = key {
+        request = request.header("authorization", format!("Bearer {key}"));
+    }
+    let mut r = s
+        .browser()
+        .agent
+        .run(request.body(body.to_owned()).unwrap())
+        .unwrap();
+    let body = r.body_mut().read_to_string().unwrap();
+    Answer {
+        status: r.status().as_u16(),
+        headers: r.headers().clone(),
+        json: serde_json::from_str(&body).unwrap_or_default(),
+    }
+}
+
+fn api(s: &Server, key: &str, what: &str, body: Value) -> Answer {
+    call(s, "192.0.2.1", Some(key), what, &body.to_string())
+}
+
+/// `people` are the names on the tablet. Their ids there are the names in lowercase.
+fn on_tablet(people: &[&str]) -> Value {
+    people
+        .iter()
+        .map(|name| json!({"local_id": name.to_lowercase(), "name": name}))
+        .collect()
+}
+
+fn start(s: &Server, name: &str, people: &[&str]) -> Answer {
+    let ask = json!({"kind": "treadmill", "name": name, "people": on_tablet(people)});
+    // Another address each time, so only the test about the limit meets it.
+    let from = format!("2001:db8:{:x}::1", rand_u16());
+    let a = call(s, &from, None, "POST /v1/pairings", &ask.to_string());
+    assert_eq!(a.status, 201, "{}", a.json);
+    a
+}
+
+fn rand_u16() -> u16 {
+    uuid::Uuid::new_v4().as_u128() as u16
+}
+
+fn link(pairing: &Answer) -> String {
+    let url = pairing.text("url");
+    let path = url.strip_prefix(SITE).unwrap().to_owned();
+    assert_eq!(
+        path,
+        format!("/link/{}", pairing.text("code").replace('-', ""))
+    );
+    path
+}
+
+fn state(s: &Server, key: &str, pairing: &Answer) -> String {
+    let a = api(
+        s,
+        key,
+        &format!("GET /v1/pairings/{}", pairing.text("id")),
+        json!(null),
+    );
+    assert_eq!(a.status, 200, "{}", a.json);
+    a.text("state").to_owned()
+}
+
+fn approve(b: &mut Browser, path: &str, form: &[(&str, &str)]) -> Page {
+    let csrf = b.get(path).csrf();
+    let form: Vec<_> = form
+        .iter()
+        .copied()
+        .chain([("csrf", csrf.as_str())])
+        .collect();
+    b.post(path, &form)
+}
+
+/// A treadmill in this person's household, with everyone on it added. Returns its key.
+fn treadmill(s: &Server, b: &mut Browser, people: &[&str]) -> String {
+    let pairing = start(s, "Kitchen treadmill", people);
+    let names: Vec<_> = (0..people.len()).map(|i| format!("person{i}")).collect();
+    let mut form = vec![("household", "Home")];
+    form.extend(names.iter().map(|n| (n.as_str(), "new")));
+    assert_eq!(approve(b, &link(&pairing), &form).status, 303);
+    pairing.text("key").to_owned()
+}
+
+fn send_people(s: &Server, key: &str, people: &[&str]) -> Answer {
+    api(
+        s,
+        key,
+        "PUT /v1/people",
+        json!({"people": on_tablet(people)}),
+    )
+}
+
+fn states(a: &Answer) -> Vec<&str> {
+    let people = a.json["people"].as_array().unwrap();
+    people
+        .iter()
+        .map(|p| p["state"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_new_household_and_treadmill_from_one_scan() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let pairing = start(&s, "Kitchen treadmill", &["Scott", "Joy", "Kid"]);
+    let key = pairing.text("key");
+    assert!(key.starts_with("tsd_") && key.len() == 47);
+    assert_eq!(
+        (&pairing.json["expires_in"], &pairing.json["poll_every"]),
+        (&json!(600), &json!(3))
+    );
+    let qr = pairing.json["qr"].as_array().unwrap();
+    assert!(qr.len() >= 21);
+    for row in qr {
+        let row = row.as_str().unwrap();
+        assert_eq!(row.len(), qr.len());
+        assert!(row.bytes().all(|c| c == b'0' || c == b'1'));
+    }
+    assert_eq!(state(&s, key, &pairing), "waiting");
+
+    // Typed by hand, in lowercase and with the dash.
+    let typed = format!("/link/{}", pairing.text("code").to_lowercase());
+    let page = b.get(&typed);
+    assert_eq!(page.status, 200);
+    for shown in [
+        "Kitchen treadmill",
+        pairing.text("code"),
+        "Joy",
+        "technically see",
+    ] {
+        assert!(page.body.contains(shown), "{shown}");
+    }
+    let form = [
+        ("household", "Home"),
+        ("person0", "me"),
+        ("person1", "new"),
+        ("person2", "skip"),
+    ];
+    let path = link(&pairing);
+    assert_eq!(approve(&mut b, &path, &form).location, path);
+    let done = b.get(&path);
+    assert!(done.body.contains("Kitchen treadmill") && done.body.contains("Home"));
+
+    assert_eq!(state(&s, key, &pairing), "done");
+    let sent = send_people(&s, key, &["Scott", "Joy", "Kid"]);
+    assert_eq!(sent.status, 200);
+    assert_eq!(
+        (sent.text("household"), sent.text("treadmill")),
+        ("Home", "Kitchen treadmill")
+    );
+    assert_eq!(states(&sent), ["linked", "member", "removed"]);
+    assert_eq!(sent.json["people"][0]["runs"], 0);
+}
+
+#[test]
+fn scanning_while_signed_out_comes_back_to_the_link() {
+    let s = Server::start();
+    s.owner();
+    let path = link(&start(&s, "T", &[]));
+    let mut b = s.browser();
+    let to = b.get(&path).location;
+    assert_eq!(
+        to,
+        format!("/auth/start?link={}", path.strip_prefix("/link/").unwrap())
+    );
+    let callback = b.callback_url_from(&to, "g-scott", OWNER);
+    assert_eq!(b.get(&callback).location, path);
+}
+
+#[test]
+fn a_first_visit_comes_back_after_welcome() {
+    let s = Server::start();
+    let path = link(&start(&s, "T", &[]));
+    let mut b = s.browser();
+    let to = b.get(&path).location;
+    let callback = b.callback_url_from(&to, "g-scott", OWNER);
+    assert_eq!(b.get(&callback).location, "/welcome");
+    assert_eq!(b.accept("Scott").location, path);
+}
+
+#[test]
+fn signing_in_never_leads_anywhere_but_a_link() {
+    let s = Server::start();
+    s.owner();
+    for bad in [
+        "https://evil.example",
+        "//evil.example",
+        "..%2Faccount",
+        "ABCD-EFG",
+        "ABCDEFGU",
+        "",
+    ] {
+        let mut b = s.browser();
+        let callback = b.callback_url_from(&format!("/auth/start?link={bad}"), "g-scott", OWNER);
+        assert_eq!(b.get(&callback).location, "/", "{bad}");
+    }
+}
+
+#[test]
+fn an_unapproved_key_opens_nothing() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let pairing = start(&s, "T", &["Joy"]);
+    let key = pairing.text("key");
+    for (what, body) in [
+        ("PUT /v1/people", json!({"people": []})),
+        ("DELETE /v1/treadmill", json!(null)),
+        (
+            "POST /v1/pairings",
+            json!({"kind": "phone", "local_id": "joy"}),
+        ),
+    ] {
+        for key in [key, "tsd_made-up", ""] {
+            let a = api(&s, key, what, body.clone());
+            assert_eq!((a.status, a.text("error")), (401, "removed"), "{what}");
+        }
+        // A signed-in browser's cookie is not a key.
+        let cookies = b.cookies();
+        let (method, path) = what.split_once(' ').unwrap();
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", s.base))
+            .header("cookie", cookies)
+            .body(body.to_string())
+            .unwrap();
+        assert_eq!(b.agent.run(request).unwrap().status(), 401, "{what}");
+    }
+    // Nor does a key sign anyone in, or read someone else's pairing.
+    b.jar.clear();
+    let r = b.agent.get(format!("{}/account", s.base));
+    let r = r
+        .header("authorization", format!("Bearer {key}"))
+        .call()
+        .unwrap();
+    assert_eq!(r.headers()["location"], "/");
+    let other = start(&s, "T2", &[]);
+    let poll = format!("GET /v1/pairings/{}", pairing.text("id"));
+    assert_eq!(api(&s, other.text("key"), &poll, json!(null)).status, 404);
+    assert_eq!(call(&s, "192.0.2.1", None, &poll, "").status, 401);
+}
+
+#[test]
+fn approving_twice_adds_one_treadmill() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let pairing = start(&s, "T", &["Joy"]);
+    let path = link(&pairing);
+    let csrf = b.get(&path).csrf();
+    let form = [
+        ("csrf", csrf.as_str()),
+        ("household", "Home"),
+        ("person0", "new"),
+    ];
+    for _ in 0..2 {
+        assert_eq!(b.post(&path, &form).location, path);
+    }
+    assert_eq!((s.count("treadmills"), s.count("households")), (1, 1));
+    assert_eq!(s.count("profiles"), 2);
+    // Somebody else learns nothing from the used code.
+    let gone = s.member().get(&path);
+    assert_eq!(gone.status, 404);
+    assert!(!gone.body.contains("Home"));
+}
+
+#[test]
+fn polling_after_done_still_says_done() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let pairing = start(&s, "T", &[]);
+    approve(&mut b, &link(&pairing), &[("household", "Home")]);
+    s.db()
+        .execute("UPDATE pairings SET expires_at = 1", [])
+        .unwrap();
+    start(&s, "Another", &[]); // which clears out old ones
+    for _ in 0..2 {
+        assert_eq!(state(&s, pairing.text("key"), &pairing), "done");
+    }
+}
+
+#[test]
+fn an_expired_or_unknown_code_says_so() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let pairing = start(&s, "Kitchen treadmill", &["Joy"]);
+    let path = link(&pairing);
+    let csrf = b.get(&path).csrf();
+    s.db()
+        .execute("UPDATE pairings SET expires_at = unixepoch()", [])
+        .unwrap();
+    assert_eq!(state(&s, pairing.text("key"), &pairing), "expired");
+    let expired = b.get(&path);
+    let unknown = b.get("/link/00000000");
+    let nonsense = b.get("/link/nonsense!");
+    assert_eq!(
+        (expired.status, unknown.status, nonsense.status),
+        (404, 404, 404)
+    );
+    assert_eq!(expired.body, unknown.body);
+    assert_eq!(expired.body, nonsense.body);
+    assert!(expired.body.contains("new code"));
+    let form = [
+        ("csrf", csrf.as_str()),
+        ("household", "Home"),
+        ("person0", "new"),
+    ];
+    assert_eq!(b.post(&path, &form).status, 404);
+    assert_eq!((s.count("treadmills"), s.count("households")), (0, 0));
+}
+
+#[test]
+fn two_people_cannot_both_be_me() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let path = link(&start(&s, "T", &["Scott", "Joy"]));
+    let mut refused = |form: &[(&str, &str)], why: &str| {
+        let page = approve(&mut b, &path, form);
+        assert_eq!(page.status, 422, "{form:?}");
+        assert!(page.body.contains(why), "{form:?}: {}", page.body);
+        // What they had chosen is still there.
+        assert_eq!(
+            page.body.contains("value=\"skip\" selected"),
+            form.contains(&("person1", "skip"))
+        );
+    };
+    refused(
+        &[("household", "Home"), ("person0", "me"), ("person1", "me")],
+        "same person",
+    );
+    refused(&[("household", "Home"), ("person0", "me")], "Choose");
+    refused(
+        &[("household", " "), ("person0", "me"), ("person1", "skip")],
+        "1 to 40",
+    );
+    assert_eq!((s.count("treadmills"), s.count("households")), (0, 0));
+    assert_eq!((s.count("profiles"), s.count("treadmill_people")), (1, 0));
+}
+
+#[test]
+fn a_second_treadmill_can_name_people_already_here_but_nobody_elses() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let first = treadmill(&s, &mut b, &["Joy"]);
+    let id = |name: &str| -> String {
+        s.db()
+            .query_row("SELECT id FROM profiles WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    let joy = id("Joy");
+    let mut other = s.member();
+    treadmill(&s, &mut other, &["Stranger"]);
+
+    let pairing = start(&s, "Garage", &["Joyce"]);
+    let path = link(&pairing);
+    let page = b.get(&path);
+    assert!(page.body.contains("Same as Joy") && !page.body.contains("Stranger"));
+    assert!(!page.body.contains("name=\"household\""));
+    let theirs = id("Stranger");
+    let account = s
+        .db()
+        .query_row(
+            "SELECT id FROM profiles WHERE account_id IS NOT NULL LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap();
+    for bad in [&theirs, &account, "nobody"] {
+        assert_eq!(approve(&mut b, &path, &[("person0", bad)]).status, 422);
+    }
+    assert_eq!(approve(&mut b, &path, &[("person0", &joy)]).status, 303);
+    assert_eq!(s.count("households"), 2);
+    let sent = send_people(&s, pairing.text("key"), &["Joyce"]);
+    assert_eq!(
+        (sent.text("household"), states(&sent)),
+        ("Home", vec!["member"])
+    );
+    assert_eq!(states(&send_people(&s, &first, &["Joy"])), ["member"]);
+    assert_eq!(s.count("profiles"), 4);
+}
+
+/// Puts someone with an account into the first household, as linking their phone does.
+fn add_member(s: &Server, email: &str) {
+    s.db()
+        .execute(
+            "INSERT INTO members SELECT h.id, p.id, 'member', 0 FROM households h, profiles p
+             JOIN accounts a ON a.id = p.account_id WHERE a.email = ?1",
+            [email],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_member_who_is_not_a_manager_cannot_add_a_treadmill() {
+    let s = Server::start();
+    treadmill(&s, &mut s.owner(), &[]);
+    let mut joy = s.member();
+    add_member(&s, "joy@example.com");
+    let path = link(&start(&s, "Garage", &["Kid"]));
+    let page = joy.get(&path);
+    assert_eq!(page.status, 403);
+    assert!(page.body.contains("Home") && !page.body.contains("<form"));
+    let csrf = joy.get("/account").csrf();
+    let form = [
+        ("csrf", csrf.as_str()),
+        ("household", "Mine"),
+        ("person0", "new"),
+    ];
+    assert_eq!(joy.post(&path, &form).status, 403);
+    assert_eq!((s.count("treadmills"), s.count("households")), (1, 1));
+}
+
+#[test]
+fn a_tablet_polling_does_not_use_up_the_sign_in_limit() {
+    let s = Server::start();
+    let mut b = s.browser(); // the same address as the tablet below
+    let ask = json!({"kind": "treadmill", "name": "T", "people": []}).to_string();
+    let pairing = call(&s, "127.0.0.1", None, "POST /v1/pairings", &ask);
+    let poll = format!("GET /v1/pairings/{}", pairing.text("id"));
+    let key = Some(pairing.text("key"));
+    let slowed = (0..130)
+        .map(|_| call(&s, "127.0.0.1", key, &poll, ""))
+        .find(|a| a.status != 200)
+        .expect("polling has a limit too");
+    assert_eq!((slowed.status, slowed.text("error")), (429, "slow_down"));
+    assert_eq!(b.get("/auth/start").status, 303);
+    assert_eq!(
+        call(&s, "127.0.0.1", None, "POST /v1/pairings", &ask).status,
+        201
+    );
+}
+
+#[test]
+fn the_eleventh_pairing_in_an_hour_is_slowed_down() {
+    let s = Server::start();
+    let ask = json!({"kind": "treadmill", "name": "T", "people": []}).to_string();
+    let start = |from: &str| call(&s, from, None, "POST /v1/pairings", &ask);
+    for _ in 0..10 {
+        assert_eq!(start("192.0.2.7").status, 201);
+    }
+    let eleventh = start("192.0.2.7");
+    assert_eq!(
+        (eleventh.status, eleventh.text("error")),
+        (429, "slow_down")
+    );
+    let wait: i64 = eleventh.headers["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((3500..=3600).contains(&wait), "{wait}");
+    // Nor may the whole world fill it up.
+    for i in 0..9 {
+        for _ in 0..10 {
+            assert_eq!(start(&format!("192.0.2.1{i}")).status, 201);
+        }
+    }
+    let full = start("192.0.2.99");
+    assert_eq!((full.status, full.text("error")), (429, "slow_down"));
+    assert!(full.headers.contains_key("retry-after"));
+    s.db()
+        .execute("UPDATE pairings SET expires_at = 1", [])
+        .unwrap();
+    assert_eq!(start("192.0.2.98").status, 201);
+    assert_eq!(s.count("pairings"), 1);
+}
+
+#[test]
+fn a_person_the_phone_did_not_know_about_is_added_on_the_next_send() {
+    let s = Server::start();
+    let mut b = s.owner();
+    let key = treadmill(&s, &mut b, &["Joy"]);
+    // No tablet limits its names, and one odd name must not hold up everyone.
+    let long = "x".repeat(60);
+    let sent = send_people(&s, &key, &["Joy", "Kid", &long, " \u{7} "]);
+    assert_eq!(states(&sent), ["member"; 4]);
+    let clipped = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM profiles WHERE length(name) = 40",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    assert_eq!(clipped, 1);
+    // Scott and these four are five. The household holds 20.
+    let many: Vec<_> = (6..=21).map(|i| format!("P{i}")).collect();
+    let many: Vec<_> = many.iter().map(String::as_str).collect();
+    let sent = send_people(&s, &key, &many);
+    let states = states(&sent);
+    assert!(states[..15].iter().all(|s| *s == "member"), "{states:?}");
+    assert_eq!(states[15], "full");
+    assert_eq!(s.count("members"), 20);
+    // The phone can't go past it either.
+    let path = link(&start(&s, "Garage", &["One more"]));
+    let page = approve(&mut b, &path, &[("person0", "new")]);
+    assert!(page.status == 422 && page.body.contains("20 people"));
+    assert_eq!(approve(&mut b, &path, &[("person0", "skip")]).status, 303);
+}
+
+#[test]
+fn a_bad_message_from_a_tablet_is_refused_in_json() {
+    let s = Server::start();
+    let key = treadmill(&s, &mut s.owner(), &["Joy"]);
+    for (what, body) in [
+        ("POST /v1/pairings", "{"),
+        ("POST /v1/pairings", "{}"),
+        ("POST /v1/pairings", r#"{"kind":"toaster"}"#),
+        (
+            "POST /v1/pairings",
+            r#"{"kind":"treadmill","name":" ","people":[]}"#,
+        ),
+        (
+            "POST /v1/pairings",
+            r#"{"kind":"treadmill","name":"T","people":[{"name":"x"}]}"#,
+        ),
+        ("PUT /v1/people", "nope"),
+        (
+            "PUT /v1/people",
+            r#"{"people":[{"local_id":null,"name":"x"}]}"#,
+        ),
+    ] {
+        let a = call(&s, "192.0.2.1", Some(&key), what, body);
+        assert_eq!(
+            (a.status, a.text("error")),
+            (422, "invalid"),
+            "{what} {body}"
+        );
+    }
+    let a = call(&s, "192.0.2.1", Some(&key), "GET /v1/nope", "");
+    assert_eq!((a.status, a.text("error")), (404, "unknown"));
+    // Unknown fields and nulls are fine.
+    let kind = r#"{"kind":"treadmill","name":"T","people":null,"new_thing":{"a":1}}"#;
+    assert_eq!(
+        call(&s, "192.0.2.1", None, "POST /v1/pairings", kind).status,
+        201
+    );
+}
+
+#[test]
+fn an_oversized_upload_is_refused_and_the_next_call_works() {
+    let s = Server::start();
+    let key = treadmill(&s, &mut s.owner(), &["Joy"]);
+    let agent = s.browser().agent;
+    let send = |size: usize| {
+        let body = json!({"people": on_tablet(&["Joy"]), "pad": "x".repeat(size)}).to_string();
+        agent
+            .put(format!("{}/v1/people", s.base))
+            .header("authorization", format!("Bearer {key}"))
+            .send(&body)
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    for _ in 0..20 {
+        assert_eq!(send(5_000_000), 413);
+        assert_eq!(send(200 * 1024), 200);
+    }
 }

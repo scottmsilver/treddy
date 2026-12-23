@@ -5,12 +5,20 @@ use uuid::Uuid;
 
 use crate::db::{Error, Result};
 
+pub const MAX_PEOPLE: usize = 20;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Household {
     pub id: String,
     pub name: String,
     /// The person asked about runs it.
     pub manager: bool,
+}
+
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub phone: bool,
 }
 
 /// The person an account is. Every account has one.
@@ -47,6 +55,65 @@ pub fn household_of(c: &Connection, profile_id: &str) -> Result<Option<Household
     .optional()?)
 }
 
+pub fn people(c: &Connection, household_id: &str) -> Result<Vec<Person>> {
+    let mut q = c.prepare(
+        "SELECT p.id, coalesce(p.name, a.display_name), p.account_id IS NOT NULL
+         FROM members m JOIN profiles p ON p.id = m.profile_id
+         LEFT JOIN accounts a ON a.id = p.account_id
+         WHERE m.household_id = ?1 ORDER BY m.added_at, p.created_at, p.id",
+    )?;
+    let people = q.query_map([household_id], |r| {
+        Ok(Person {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            phone: r.get(2)?,
+        })
+    })?;
+    Ok(people.collect::<rusqlite::Result<_>>()?)
+}
+
+pub enum OnTablet {
+    /// This tablet hasn't told us about them yet.
+    Unknown,
+    Removed,
+    Person {
+        id: String,
+        phone: bool,
+    },
+}
+
+/// Who a tablet's profile is.
+pub fn on_tablet(c: &Connection, treadmill_id: &str, local_id: &str) -> Result<OnTablet> {
+    let found = c
+        .query_row(
+            "SELECT p.id, p.account_id IS NOT NULL FROM treadmill_people tp
+             LEFT JOIN profiles p ON p.id = tp.profile_id
+             WHERE tp.treadmill_id = ?1 AND tp.local_id = ?2",
+            [treadmill_id, local_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match found {
+        None => OnTablet::Unknown,
+        Some((None, _)) => OnTablet::Removed,
+        Some((Some(id), phone)) => OnTablet::Person { id, phone },
+    })
+}
+
+/// `None` means: don't send this one's runs.
+pub fn put_on_tablet(
+    t: &Transaction,
+    treadmill_id: &str,
+    local_id: &str,
+    profile_id: Option<&str>,
+) -> Result<()> {
+    t.execute(
+        "INSERT INTO treadmill_people (treadmill_id, local_id, profile_id) VALUES (?1, ?2, ?3)",
+        params![treadmill_id, local_id, profile_id],
+    )?;
+    Ok(())
+}
+
 pub fn create(t: &Transaction, name: &str, manager: &str, now: i64) -> Result<Household> {
     if household_of(t, manager)?.is_some() {
         return Err(Error::Other("already in a household".into()));
@@ -68,6 +135,16 @@ pub fn create(t: &Transaction, name: &str, manager: &str, now: i64) -> Result<Ho
     Ok(household)
 }
 
+/// Harmless if they're already in it.
+pub fn join(t: &Transaction, household_id: &str, profile_id: &str, now: i64) -> Result<()> {
+    t.execute(
+        "INSERT INTO members (household_id, profile_id, role, added_at)
+         VALUES (?1, ?2, 'member', ?3) ON CONFLICT DO NOTHING",
+        params![household_id, profile_id, now],
+    )?;
+    Ok(())
+}
+
 /// Someone without a phone. Returns their id.
 pub fn add_person(t: &Transaction, household_id: &str, name: &str, now: i64) -> Result<String> {
     let id = Uuid::new_v4().to_string();
@@ -75,11 +152,7 @@ pub fn add_person(t: &Transaction, household_id: &str, name: &str, now: i64) -> 
         "INSERT INTO profiles (id, managed_by, name, created_at) VALUES (?1, ?2, ?3, ?4)",
         params![id, household_id, name, now],
     )?;
-    t.execute(
-        "INSERT INTO members (household_id, profile_id, role, added_at)
-         VALUES (?1, ?2, 'member', ?3)",
-        params![household_id, id, now],
-    )?;
+    join(t, household_id, &id, now)?;
     Ok(id)
 }
 
@@ -112,6 +185,7 @@ pub fn merge_into(t: &Transaction, from: &str, to: &str) -> Result<()> {
 
 /// Without a phone, their runs are deleted too: nobody else could reach them. False if they aren't
 /// in this household or are the only one running it.
+#[allow(dead_code)] // until the household page
 pub fn remove_person(t: &Transaction, household_id: &str, profile_id: &str) -> Result<bool> {
     let member = t
         .query_row(

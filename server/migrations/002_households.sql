@@ -55,7 +55,7 @@ CREATE TABLE pairings (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL CHECK (kind IN ('treadmill', 'phone')),
   code_hash BLOB NOT NULL UNIQUE,
-  key_hash BLOB NOT NULL, -- for a treadmill, becomes its key once approved
+  key_hash BLOB NOT NULL, -- who may ask about it; for a treadmill, becomes its key once approved
   name TEXT, -- the treadmill's name
   people_json TEXT, -- who is on the tablet
   treadmill_id TEXT REFERENCES treadmills (id) ON DELETE CASCADE, -- which one asks to link a phone

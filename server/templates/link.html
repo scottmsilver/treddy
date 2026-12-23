@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Add a treadmill · Treddy{% endblock %}
+{% block nav %}{% include "nav.html" %}{% endblock %}
+{% block main %}
+<section class="panel">
+<h1>Add <b>{{ treadmill }}</b> to {% if let Some(name) = household %}{{ name }}{% else %}your household{% endif %}?</h1>
+<p>The tablet shows <b class="code">{{ code }}</b></p>
+{% if !error.is_empty() %}<p class="error" id="error" role="alert">{{ error }}</p>{% endif %}
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+{% if household.is_none() %}
+<label for="household">Name your household</label>
+<input id="household" name="household" value="{{ typed }}" maxlength="40" required autocomplete="off"{% if !error.is_empty() %} aria-describedby="error"{% endif %}>
+{% endif %}
+{% if !people.is_empty() %}
+<h2>Who is on this tablet?</h2>
+{% for p in people %}
+<label for="{{ p.field }}">{{ p.name }}</label>
+<select id="{{ p.field }}" name="{{ p.field }}">
+{% for c in p.choices %}
+<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>
+{% endfor %}
+</select>
+{% endfor %}
+{% endif %}
+{% include "who_can_see.html" %}
+<button>Add treadmill</button>
+</form>
+</section>
+{% endblock %}

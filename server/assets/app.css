@@ -113,7 +113,12 @@ label {
   margin-top: 16px;
   font-weight: 700;
 }
-input:not([type="hidden"]) {
+.code {
+  white-space: nowrap;
+  letter-spacing: 0.06em;
+}
+input:not([type="hidden"]),
+select {
   display: block;
   width: 100%;
   min-height: 48px;

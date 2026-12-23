@@ -40,11 +40,23 @@ pub fn normalize_email(raw: &str) -> Option<String> {
     ok.then_some(email)
 }
 
+/// 1 to 40 characters, or `None`.
 pub fn valid_name(raw: &str) -> Option<String> {
     let name = raw.trim();
     let ok =
         (1..=MAX_NAME_CHARS).contains(&name.chars().count()) && !name.chars().any(char::is_control);
     ok.then(|| name.to_owned())
+}
+
+/// For a name nobody here can correct, such as one typed on a tablet, which has no limit.
+pub fn shortened_name(raw: &str) -> String {
+    let short: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect();
+    valid_name(&short).unwrap_or_else(|| "No name".to_owned())
 }
 
 /// 256 random bits, safe in a cookie, URL or form.
@@ -54,7 +66,7 @@ pub fn random_token() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn hash(secret: &str) -> Vec<u8> {
+pub fn hash(secret: &str) -> Vec<u8> {
     Sha256::digest(secret).to_vec()
 }
 
@@ -83,8 +95,9 @@ fn owner(c: &Connection) -> Result<Option<Account>> {
     )
 }
 
-pub fn owner_name(c: &Connection) -> Result<Option<String>> {
-    Ok(owner(c)?.map(|o| o.display_name))
+/// The name to give in "who can see your data".
+pub fn run_by(c: &Connection) -> Result<String> {
+    Ok(owner(c)?.map_or("its owner".to_owned(), |o| o.display_name))
 }
 
 pub fn accounts(c: &Connection) -> Result<Vec<Account>> {

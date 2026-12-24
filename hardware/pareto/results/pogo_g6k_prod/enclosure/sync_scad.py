@@ -16,7 +16,8 @@ SCAD = HERE / "treddy_case.scad"
 MIN_SPAN = 1.5
 MAX_SPAN = 13.0
 END_CLEAR = 0.6
-SNAP_FRACTIONS = (12.0 / 52.0, 40.0 / 52.0)
+# Asymmetric poka-yoke snap positions (prevents 180-deg reversed lid assembly, Claude #2)
+SNAP_FRACTIONS = (11.5 / 52.0, 36.5 / 52.0)
 
 
 def free_spans(boxes, edge: str, length: float, bw: float, bl: float, depth: float) -> list[tuple[str, float, float]]:

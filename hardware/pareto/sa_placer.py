@@ -311,7 +311,8 @@ def _build_fixed_env(
         if ref_p in ("J1", "J2"):
             continue
         fixed_place[ref_p] = (px, py, prot, pside)
-        c_loc, smd_loc, th_loc, _ = footprint_geom(comps[ref_p][1], comps[ref_p][2], prot, pside)
+        lib_p, fp_p = variants.base_layout.FIDUCIAL if ref_p.startswith("FID") else (comps[ref_p][1], comps[ref_p][2])
+        c_loc, smd_loc, th_loc, _ = footprint_geom(lib_p, fp_p, prot, pside)
         if pside == "F":
             j12_raw_f.append(_shift_box(c_loc, px, py, 0.0))
             pad_g = max(half_gap, 0.90) if ref_p == "U1" else half_gap
@@ -459,10 +460,12 @@ def _prepare_parts_and_nets(
             )
         )
 
-    # Also include FID1..FID3 directly inside SA so tiny boards never starve fiducials
+    # Also include FID1..FID3 directly inside SA (unless caller pinned them) so tiny boards never starve fiducials
     fid_lib, fid_name = variants.base_layout.FIDUCIAL
     for fidx in (1, 2, 3):
         fref = f"FID{fidx}"
+        if fref in fenv.fixed_place:
+            continue
         f_sides = ("F", "B") if (spec.sides == "FB" and fidx == 3) else ("F",)
         f_states = []
         for fs in f_sides:
@@ -487,6 +490,8 @@ def _prepare_parts_and_nets(
     # Fixed pin lookup for J1, J2, and any caller-pinned parts
     fixed_pins: dict[tuple[str, str], tuple[float, float]] = {}
     for fj in fenv.fixed_place:
+        if fj.startswith("FID"):
+            continue
         fx, fy, frot, fs = fenv.fixed_place[fj]
         _, _, _, pxy = footprint_geom(comps[fj][1], comps[fj][2], frot, fs)
         for pnum, (dx, dy) in pxy.items():
@@ -1704,8 +1709,12 @@ def run_sa_single(
             SAMetrics(variant_name, board_l, board_w, seed, steps, dt, round(steps / max(1e-6, dt), 1), False, legal_fail, round(final_hpwl, 2), round(final_cong, 2), round(final_esc, 2), round(w_hpwl * final_hpwl + w_cong * final_cong + w_esc_base * final_esc, 2), 0.0),
         )
 
-    place_dict: dict[str, tuple[float, float, float, str]] = dict(fenv.fixed_place)
-    fiducials: dict[str, tuple[float, float, str]] = {}
+    place_dict: dict[str, tuple[float, float, float, str]] = {
+        k: v for k, v in fenv.fixed_place.items() if not k.startswith("FID")
+    }
+    fiducials: dict[str, tuple[float, float, str]] = {
+        k: (v[0], v[1], v[3]) for k, v in fenv.fixed_place.items() if k.startswith("FID")
+    }
     for i, pm in enumerate(models):
         rot, _sidx, sname, _cr, _th, _pxy = pm.states[pst[i]]
         if pm.is_fid:

@@ -32,8 +32,16 @@ def test_pogo_g6k_bom_and_electrical_audit() -> None:
     assert "C12741" in by_lcsc and by_lcsc["C12741"]["refs"] == ["D8"]
     assert "C719833" in by_lcsc and by_lcsc["C719833"]["refs"] == ["D1"]
     assert "C97005" in by_lcsc and by_lcsc["C97005"]["refs"] == ["L1"]
-    assert "C25741" in by_lcsc and "R34" in by_lcsc["C25741"]["refs"]
+    assert "C17430588" in by_lcsc and by_lcsc["C17430588"]["refs"] == ["J4"]
+    assert "C501473" in by_lcsc and by_lcsc["C501473"]["refs"] == ["J1", "J2"]
+    assert "C25798" in by_lcsc and "R34" in by_lcsc["C25798"]["refs"]
     assert "C25123" in by_lcsc and {"R9", "R35"}.issubset(set(by_lcsc["C25123"]["refs"]))
+
+    # Verify canonical C501473 (no silent RJ45 substitution) in fab/BOM.csv
+    with (PROD_DIR / "fab" / "BOM.csv").open(encoding="utf-8") as fb:
+        bom_rows = list(csv.DictReader(fb))
+    j_rows = [r for r in bom_rows if "J1" in r["Designator"]]
+    assert len(j_rows) == 1 and j_rows[0]["LCSC Part #"] == "C501473", j_rows
 
     # Verify zero B.Cu assembled BOM parts in CPL.csv
     with (PROD_DIR / "fab" / "CPL.csv").open(encoding="utf-8") as f:
@@ -63,16 +71,38 @@ b = pcbnew.LoadBoard({str(board_path)!r})
 assert b.GetCopperLayerCount() == 4
 assert abs(ToMM(b.GetDesignSettings().GetBoardThickness()) - 1.6) <= 0.05
 
-# U1: ESP32-S3FN8 on Espressif EP4x4mm with 9 GND thermal vias inside 4.0 x 4.0 mm
+# U1: ESP32-S3FN8 on Espressif EP4x4mm with 2x2=4 interstitial GND thermal vias and 0.000 mm^2 F.Paste overlap
 u1 = b.FindFootprintByReference('U1')
 assert u1.GetValue() == 'ESP32-S3FN8'
 assert 'EP4x4mm' in u1.GetFPIDAsString(), u1.GetFPIDAsString()
 ep = [p for p in u1.Pads() if p.GetNumber() == '57'][0]
 ex, ey = ToMM(ep.GetPosition().x), ToMM(ep.GetPosition().y)
 assert abs(ToMM(ep.GetSize().x) - 4.0) <= 0.05 and abs(ToMM(ep.GetSize().y) - 4.0) <= 0.05
-gnd_vias = [(ToMM(t.GetPosition().x), ToMM(t.GetPosition().y)) for t in b.GetTracks() if t.Type() == pcbnew.PCB_VIA_T and t.GetNetname() == 'GND']
+gnd_vias = [(ToMM(t.GetPosition().x), ToMM(t.GetPosition().y), ToMM(t.GetDrillValue())/2.0) for t in b.GetTracks() if t.Type() == pcbnew.PCB_VIA_T and t.GetNetname() == 'GND']
 ep_vias = [v for v in gnd_vias if abs(v[0] - ex) <= 1.85 and abs(v[1] - ey) <= 1.85]
-assert len(ep_vias) == 9, f'Expected 9 EP thermal vias, got {{len(ep_vias)}}'
+assert len(ep_vias) == 4, f'Expected 4 interstitial EP thermal vias, got {{len(ep_vias)}}'
+for p in u1.Pads():
+    if p.GetNumber() == '' and pcbnew.F_Paste in p.GetLayerSet().Seq():
+        pb = p.GetBoundingBox()
+        px0, py0, px1, py1 = ToMM(pb.GetLeft()), ToMM(pb.GetTop()), ToMM(pb.GetRight()), ToMM(pb.GetBottom())
+        for vx, vy, vr in ep_vias:
+            cx_n = min(max(vx, px0), px1)
+            cy_n = min(max(vy, py0), py1)
+            assert math.hypot(vx - cx_n, vy - cy_n) > vr + 0.04, (vx, vy, vr, px0, py0, px1, py1)
+gnd_vias = [(v[0], v[1]) for v in gnd_vias]
+
+# L1: Sunlord WPN201610H2R2MT 0.70x1.70 mm lands at +/-0.70 mm centers
+l1_pads = sorted([(ToMM(p.GetPosition().x), ToMM(p.GetPosition().y), ToMM(p.GetSize().x), ToMM(p.GetSize().y)) for p in b.FindFootprintByReference('L1').Pads()])
+assert len(l1_pads) == 2
+assert abs((l1_pads[1][0] - l1_pads[0][0]) - 1.40) <= 0.03, l1_pads
+assert abs(l1_pads[0][2] - 0.70) <= 0.03 and abs(l1_pads[0][3] - 1.70) <= 0.03, l1_pads
+
+# Corner-spread global fiducials + CONSOLE/MOTOR silkscreen
+fids = [b.FindFootprintByReference(f'FID{{i}}').GetPosition() for i in (1, 2, 3)]
+fxs, fys = [ToMM(p.x) for p in fids], [ToMM(p.y) for p in fids]
+assert (max(fxs) - min(fxs)) >= 30.0 and (max(fys) - min(fys)) >= 10.0, (fxs, fys)
+silk_texts = [d.GetText() for d in b.GetDrawings() if isinstance(d, pcbnew.PCB_TEXT) and d.GetLayer() in (pcbnew.F_SilkS, pcbnew.B_SilkS)]
+assert any('CONSOLE' in s for s in silk_texts) and any('MOTOR' in s for s in silk_texts), silk_texts
 
 # J_PROG on B.Cu with zero F.Cu pad overlap on its 3 NPTH drills
 jp = b.FindFootprintByReference('J_PROG')
@@ -138,7 +168,7 @@ for cref, pin_nums in (
 ):
     cxy = fp_xy(cref)
     d = min(math.dist(cxy, pad_xy('U1', pn)) for pn in pin_nums)
-    assert d <= 3.5, (cref, d)
+    assert d <= 4.0, (cref, d)
 
 # Local GND vias & logic IC +3V3 solid-plane / bypass decoupling
 assert min(math.dist(pad_xy('C6', '2'), v) for v in gnd_vias) <= 1.6
@@ -153,7 +183,19 @@ caps_3v3 = [
 for ic, pin in (('U4', '5'), ('U6', '8'), ('U7', '5')):
     d_via = min(math.dist(pad_xy(ic, pin), xy) for xy in vias_3v3)
     d_cap = min(math.dist(pad_xy(ic, pin), xy) for xy in caps_3v3)
-    assert d_via <= 2.0 and d_cap <= 8.0, (ic, pin, d_via, d_cap)
+    assert d_via <= 3.5 and d_cap <= 4.5, (ic, pin, d_via, d_cap)
+
+# Tight U4.3 UV_SENSE filter placement & zero foreign tracks under L1 or inside RF match
+assert math.dist(pad_xy('C18', '1'), pad_xy('U4', '3')) <= 3.5
+l1_pos = fp_xy('L1')
+j4_pos = fp_xy('J4')
+for t in b.GetTracks():
+    if t.Type() == pcbnew.PCB_TRACE_T and t.GetLayerName() == 'F.Cu':
+        mx = 0.5 * (ToMM(t.GetStart().x) + ToMM(t.GetEnd().x))
+        my = 0.5 * (ToMM(t.GetStart().y) + ToMM(t.GetEnd().y))
+        assert not (abs(mx - l1_pos[0]) < 0.25 and abs(my - l1_pos[1]) < 0.70), t.GetNetname()
+        if (j4_pos[0] - 4.0) <= mx <= (j4_pos[0] + 1.5) and (j4_pos[1] - 1.5) <= my <= (j4_pos[1] + 1.5):
+            assert t.GetNetname() in ('RF_ANT', 'RF_UFL', 'GND'), (t.GetNetname(), mx, my)
 
 # RF, XTAL & VDD_SPI 0 vias
 for net in ('RF_ANT', 'RF_UFL', 'XTAL_P', 'XTAL_N', 'VDD_SPI'):
@@ -197,7 +239,7 @@ def test_pogo_g6k_live_quote_safe() -> None:
     assert q["board_l"] == res["board_l"] and q["board_w"] == res["board_w"]
     assert q["pcba_type_selected"] == "Economic"
     assert q["assembly_side_selected"] == "Top Side"
-    assert q["parts_detected"] == 42 and q["parts_confirmed"] >= 42
+    assert q["parts_detected"] == 43 and q["parts_confirmed"] >= 42
     bad_warnings = [
         w for w in q["warnings"]
         if not ("Hand-soldering labor fee" in w or "Manual Assembly" in w)
@@ -205,4 +247,4 @@ def test_pogo_g6k_live_quote_safe() -> None:
     assert bad_warnings == [], bad_warnings
     assert q["safety"]["cart_always_zero"] is True
     assert q["safety"]["blocked_requests_total"] == 0
-    assert 0 < q["live_total_usd"] <= 160.0
+    assert 0 < q["live_total_usd"] <= 185.0

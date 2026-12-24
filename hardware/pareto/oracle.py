@@ -484,6 +484,25 @@ class OracleBoard:
                         pos = pad.GetPosition()
                         pad.SetPosition(VECTOR2I(pos.x, MM(-3.735)))
                         pad.SetSize(VECTOR2I(pad.GetSize().x, MM(1.21)))
+            elif lcsc == "C97005" and fp_name == "L_0805_2012Metric":
+                # Sunlord WPN201610H (2.0 x 1.6 mm) datasheet land pattern (Codex H3 / Claude #15a):
+                # 0.70 mm inner gap, 0.70 mm land length (±0.70 mm centers), 1.70 mm land width.
+                for pad in fp.Pads():
+                    px_mm = ToMM(pad.GetPosition().x)
+                    if pad.GetAttribute() == pcbnew.PAD_ATTRIB_SMD and abs(px_mm) > 0.1:
+                        sgn = -1.0 if px_mm < 0 else 1.0
+                        pad.SetPosition(VECTOR2I(MM(sgn * 0.70), 0))
+                        pad.SetSize(VECTOR2I(MM(0.70), MM(1.70)))
+            elif fp_name == "QFN-56-1EP_7x7mm_P0.4mm_EP4x4mm" and not self.pofv:
+                # Reshape 3x3 F.Paste apertures on EP4x4 to 0.92x0.92 mm at {-1.38, 0, +1.38} (47.6% area)
+                # so the 2x2 0.30 mm thermal vias at (±0.69, ±0.69) have 0.000 mm^2 paste overlap (Codex H2 / Claude #5)!
+                for pad in fp.Pads():
+                    if pad.GetNumber() == "" and pcbnew.F_Paste in pad.GetLayerSet().Seq():
+                        px_m, py_m = ToMM(pad.GetPosition().x), ToMM(pad.GetPosition().y)
+                        nx = 0.0 if abs(px_m) < 0.2 else (-1.38 if px_m < 0 else 1.38)
+                        ny = 0.0 if abs(py_m) < 0.2 else (-1.38 if py_m < 0 else 1.38)
+                        pad.SetPosition(VECTOR2I(MM(nx), MM(ny)))
+                        pad.SetSize(VECTOR2I(MM(0.92), MM(0.92)))
             fp.SetReference(ref)
             fp.SetValue(val)
             fp.SetDNP(ref in self.design.dnp)
@@ -1054,9 +1073,13 @@ class OracleBoard:
         if area >= 4.0:
             if self.ep_via_array and p["ref"] == "U1":
                 emitted = 0
-                ep_step = min(1.40, round(min(x1 - x0, y1 - y0) * 0.5 - 0.70, 2))
-                for dx in (-ep_step, 0.0, ep_step):
-                    for dy in (-ep_step, 0.0, ep_step):
+                if not self.pofv and min(x1 - x0, y1 - y0) <= 4.15:
+                    coords = (-0.69, 0.69)
+                else:
+                    ep_step = min(1.40, round(min(x1 - x0, y1 - y0) * 0.5 - 0.70, 2))
+                    coords = (-ep_step, 0.0, ep_step)
+                for dx in coords:
+                    for dy in coords:
                         vx, vy = round(cx + dx, 3), round(cy + dy, 3)
                         if self.via_ok(net, vx, vy, dia, drill, clearance=clearance, dam=0.0, allow_in_pad=True, check_raw_band=check_raw_band):
                             self.vias.append((net, vx, vy, dia, drill))
@@ -1547,14 +1570,20 @@ class OracleBoard:
             j4_1 = self.pad("J4", "1")["center"]
             rf_x = round(u1_1[0] + 0.80, 3)
             self.tracks.append(("RF_ANT", F, 0.22, u1_1, (rf_x, u1_1[1])))
-            _f_chain("RF_ANT", 0.36, [(rf_x, u1_1[1]), (rf_x, crf1_1[1]), crf1_1, (crf1_1[0], l2_1[1]), l2_1])
-            _f_chain("RF_UFL", 0.36, [l2_2, (crf2_1[0], l2_2[1]), crf2_1, (crf2_1[0], j4_1[1]), j4_1])
+            _f_chain("RF_ANT", 0.36, [(rf_x, u1_1[1]), (rf_x, crf1_1[1]), crf1_1, (l2_1[0], crf1_1[1]), l2_1])
+            if abs(l2_1[1] - l2_2[1]) > abs(l2_1[0] - l2_2[0]):
+                # Folded vertical L2 -> South pad of C_RF2 (rot=90) -> North entry into J4.1 (outside J4 radiator gap)
+                _f_chain("RF_UFL", 0.36, [l2_2, (crf2_1[0], l2_2[1]), crf2_1, (j4_1[0], crf2_1[1]), j4_1])
+            else:
+                _f_chain("RF_UFL", 0.36, [l2_2, (crf2_1[0], l2_2[1]), crf2_1, (crf2_1[0], j4_1[1]), j4_1])
             self.locked_preroute_nets.update({"RF_ANT", "RF_UFL"})
 
-            # Shunt RF cap local GND vias (North side away from SE RF keepout)
+            # Shunt RF cap local GND vias (away from signal pad!)
             for cref in ("C_RF1", "C_RF2"):
+                p1 = self.pad(cref, "1")["center"]
                 p2 = self.pad(cref, "2")["center"]
-                for dx, dy in ((0.0, -0.95), (-0.90, 0.0), (0.90, 0.0), (0.0, 0.95)):
+                dy_away = 0.95 if p2[1] >= p1[1] else -0.95
+                for dx, dy in ((0.0, dy_away), (-0.90, 0.0), (0.90, 0.0), (0.0, -dy_away)):
                     vx, vy = round(p2[0] + dx, 3), round(p2[1] + dy, 3)
                     if self.via_ok("GND", vx, vy, dia, drill, clearance=0.12) and self.track_ok("GND", F, 0.35, p2, (vx, vy), clearance=0.11):
                         self.vias.append(("GND", vx, vy, dia, drill))
@@ -1562,7 +1591,7 @@ class OracleBoard:
                         self.plane_connected.add((cref, "2"))
                         break
 
-        # 4. RF GND fence around SE/South-edge keepout + local GND vias on buck/TVS/gate caps (via_ok guarded for SA)
+        # 4. RF GND fence around SE/South-edge keepout + local GND vias on buck/XTAL/TVS/gate caps (via_ok guarded for SA)
         for rx0, ry0, rx1, ry1 in self.rf_keepout_rects:
             fence_pts = [
                 (round(rx0 - 0.55, 3), round(ry0 + 0.50, 3)),
@@ -1570,7 +1599,7 @@ class OracleBoard:
                 (round(rx0 + 0.80, 3), round(ry0 - 0.55, 3)),
                 (round(rx0 + 2.80, 3), round(ry0 - 0.55, 3)),
             ]
-            if rx1 < self.L - 1.0:
+            if rx1 < self.L - 11.0:
                 fence_pts.extend([
                     (round(rx1 + 0.55, 3), round(ry0 + 0.50, 3)),
                     (round(rx1 + 0.55, 3), round(ry1 - 0.70, 3)),
@@ -1579,19 +1608,24 @@ class OracleBoard:
                 if self.via_ok("GND", fx, fy, dia, drill, clearance=0.14):
                     self.vias.append(("GND", fx, fy, dia, drill))
 
-        for ref, w_t, offsets in (
-            ("C6", 0.35, ((0.0, -1.40), (0.0, 1.40), (1.40, 0.0), (-1.40, 0.0), (0.95, -1.05))),
-            ("D3", 0.35, ((0.0, 1.15), (0.0, -1.15), (1.15, 0.0), (-1.15, 0.0))),
-            ("C20", 0.25, ((0.85, 0.0), (-0.85, 0.0), (0.0, 0.85), (0.0, -0.85))),
+        for ref, pnum, w_t, offsets in (
+            ("C6", "2", 0.35, ((0.0, -1.40), (0.0, 1.40), (1.40, 0.0), (-1.40, 0.0), (0.95, -1.05))),
+            ("C15", "2", 0.30, ((0.0, -0.95), (0.0, 0.95), (0.90, 0.0), (-0.90, 0.0))),
+            ("C17", "2", 0.30, ((0.0, -0.95), (0.0, 0.95), (-0.90, 0.0), (0.90, 0.0))),
+            ("X1", "2", 0.25, ((-0.85, -0.55), (0.0, -0.90), (-0.95, 0.0), (0.0, 0.95))),
+            ("C30", "2", 0.25, ((0.0, 0.92), (0.85, 0.0), (-0.85, 0.0), (0.0, -0.92))),
+            ("C31", "2", 0.25, ((0.0, -0.92), (-0.85, 0.0), (0.85, 0.0), (0.0, 0.92))),
+            ("D3", "2", 0.35, ((0.0, 1.15), (0.0, -1.15), (1.15, 0.0), (-1.15, 0.0))),
+            ("C20", "2", 0.25, ((0.85, 0.0), (-0.85, 0.0), (0.0, 0.85), (0.0, -0.85))),
         ):
-            if any(p["ref"] == ref for p in self.pads) and (ref, "2") not in self.plane_connected:
-                p2 = self.pad(ref, "2")["center"]
+            if any(p["ref"] == ref for p in self.pads) and (ref, pnum) not in self.plane_connected:
+                p2 = self.pad(ref, pnum)["center"]
                 for dx, dy in offsets:
                     vx, vy = round(p2[0] + dx, 3), round(p2[1] + dy, 3)
                     if self.via_ok("GND", vx, vy, dia, drill, clearance=0.12) and self.track_ok("GND", F, w_t, p2, (vx, vy), clearance=0.11):
                         self.vias.append(("GND", vx, vy, dia, drill))
                         self.tracks.append(("GND", F, w_t, p2, (vx, vy)))
-                        self.plane_connected.add((ref, "2"))
+                        self.plane_connected.add((ref, pnum))
                         break
 
     def add_bcu_rf_xtal_preroutes(self) -> None:
@@ -1841,6 +1875,12 @@ class OracleBoard:
                     ko = self._keepout([(x0 - d, y0 - d), (x1 + d, y0 - d), (x1 + d, y1 + d), (x0 - d, y1 + d)], lays, tracks=False)
                     if ko is not None:
                         temp_keepouts.append(ko)
+            elif p["ref"] == "J_PROG" and p["npth"]:
+                x0, y0, x1, y1 = p["rect"]
+                m = EDGE_CLEARANCE + 0.05
+                ko_t = self._keepout([(x0 - m, y0 - m), (x1 + m, y0 - m), (x1 + m, y1 + m), (x0 - m, y1 + m)], (B,), tracks=True)
+                if ko_t is not None:
+                    temp_keepouts.append(ko_t)
             elif p["ref"] == "J3" and p["npth"]:
                 x0, y0, x1, y1 = p["rect"]
                 m = EDGE_CLEARANCE + 0.04
@@ -2055,6 +2095,7 @@ class OracleBoard:
             self._add_zone("GND", F, full, priority=0, clearance=POUR_CLEARANCE, min_width=POUR_MIN_WIDTH, solid=False)
         self._add_zone("GND", B, full, priority=0, clearance=POUR_CLEARANCE, min_width=POUR_MIN_WIDTH, solid=False)
         self._emit_rf_keepouts(permanent=True)
+        self._add_orientation_silkscreen()
 
         # Add GND stitching vias across board
         pitch = 2.4
@@ -2206,6 +2247,80 @@ class OracleBoard:
             o.Append(MM(px), MM(py))
         self.board.Add(z)
         return z
+
+    def _add_orientation_silkscreen(self) -> None:
+        """Add CONSOLE (J1) / MOTOR (J2) / pin-1 / J_PROG silkscreen markings in pad-free regions."""
+        if self.W > 18.5:
+            return
+
+        def _pad_clear(lay: int, bx0: float, by0: float, bx1: float, by1: float, margin: float = 0.25) -> bool:
+            if bx0 < 0.35 or by0 < 0.35 or bx1 > self.L - 0.35 or by1 > self.W - 0.35:
+                return False
+            for p in self.pads:
+                if lay in p["layers"] or p["drill"] > 0 or p["npth"]:
+                    px0, py0, px1, py1 = p["rect"]
+                    if (bx0 - margin) < px1 and (bx1 + margin) > px0 and (by0 - margin) < py1 and (by1 + margin) > py0:
+                        return False
+            return True
+
+        def _emit_text(txt_s: str, lay_silk: int, lay_cu: int, x: float, y: float, rot_deg: float, h_mm: float = 0.80, th_mm: float = 0.15) -> None:
+            half_len = 0.5 * len(txt_s) * h_mm * 0.82
+            half_h = 0.65 * h_mm
+            if abs(rot_deg % 180.0 - 90.0) < 1.0:
+                bx0, by0, bx1, by1 = x - half_h, y - half_len, x + half_h, y + half_len
+            else:
+                bx0, by0, bx1, by1 = x - half_len, y - half_h, x + half_len, y + half_h
+            if not _pad_clear(lay_cu, bx0, by0, bx1, by1, margin=0.22):
+                return
+            t = pcbnew.PCB_TEXT(self.board)
+            t.SetText(txt_s)
+            t.SetLayer(lay_silk)
+            t.SetPosition(VECTOR2I(MM(x), MM(y)))
+            t.SetTextSize(VECTOR2I(MM(h_mm), MM(h_mm)))
+            t.SetTextThickness(MM(th_mm))
+            t.SetHorizJustify(pcbnew.GR_TEXT_H_ALIGN_CENTER)
+            t.SetVertJustify(pcbnew.GR_TEXT_V_ALIGN_CENTER)
+            if lay_silk == pcbnew.B_SilkS:
+                t.SetMirrored(True)
+            t.SetTextAngleDegrees(rot_deg)
+            self.board.Add(t)
+
+        def _emit_dot(lay_silk: int, lay_cu: int, x: float, y: float, r_mm: float = 0.22) -> None:
+            if not _pad_clear(lay_cu, x - r_mm, y - r_mm, x + r_mm, y + r_mm, margin=0.20):
+                return
+            sh = pcbnew.PCB_SHAPE(self.board)
+            sh.SetShape(pcbnew.SHAPE_T_CIRCLE)
+            sh.SetLayer(lay_silk)
+            sh.SetFilled(True)
+            sh.SetWidth(MM(0.12))
+            sh.SetCenter(VECTOR2I(MM(x), MM(y)))
+            sh.SetEnd(VECTOR2I(MM(x + r_mm), MM(y)))
+            self.board.Add(sh)
+
+        yc = round(self.W * 0.5, 3)
+        _emit_text("CONSOLE J1", pcbnew.F_SilkS, F, 1.95, yc, 90.0, 0.80, 0.15)
+        _emit_text("MOTOR J2", pcbnew.F_SilkS, F, round(self.L - 1.95, 3), yc, 270.0, 0.80, 0.15)
+        _emit_text("CONSOLE J1", pcbnew.B_SilkS, B, 2.20, yc, 90.0, 0.80, 0.15)
+        _emit_text("MOTOR J2", pcbnew.B_SilkS, B, round(self.L - 2.20, 3), yc, 270.0, 0.80, 0.15)
+        _emit_text("TREDDY 4L REV A", pcbnew.B_SilkS, B, round(self.L * 0.5, 3), 1.25, 0.0, 0.80, 0.15)
+
+        if any(p["ref"] == "K1" and p["number"] == "1" for p in self.pads):
+            kp1 = self.pad("K1", "1")["center"]
+            for dx, dy in ((-1.30, 0.0), (0.0, -0.95), (-1.15, -0.65)):
+                if _pad_clear(F, kp1[0] + dx - 0.22, kp1[1] + dy - 0.22, kp1[0] + dx + 0.22, kp1[1] + dy + 0.22, 0.20):
+                    _emit_dot(pcbnew.F_SilkS, F, round(kp1[0] + dx, 3), round(kp1[1] + dy, 3), 0.22)
+                    break
+        if "U1" in self.footprints:
+            u1p = self.footprints["U1"].GetPosition()
+            ux, uy = ToMM(u1p.x), ToMM(u1p.y)
+            for dx, dy in ((3.95, 3.65), (4.05, 3.25), (3.65, 3.95)):
+                if _pad_clear(F, ux + dx - 0.22, uy + dy - 0.22, ux + dx + 0.22, uy + dy + 0.22, 0.20):
+                    _emit_dot(pcbnew.F_SilkS, F, round(ux + dx, 3), round(uy + dy, 3), 0.22)
+                    break
+        if any(p["ref"] == "J_PROG" and p["number"] == "1" for p in self.pads):
+            jp1 = self.pad("J_PROG", "1")["center"]
+            _emit_dot(pcbnew.B_SilkS, B, round(jp1[0], 3), round(jp1[1] - 0.85, 3), 0.20)
+            _emit_text("J_PROG", pcbnew.B_SilkS, B, round(jp1[0] - 2.65, 3), round(jp1[1] + 0.63, 3), 90.0, 0.72, 0.14)
 
     def _save_board(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)

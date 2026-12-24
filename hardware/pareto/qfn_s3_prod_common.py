@@ -115,11 +115,23 @@ def parse_kicad_esp32s3_pins(sym_path: Path = KICAD_MCU_SYM) -> dict[str, str]:
 
 
 def parse_firmware_pins_rs(pins_rs_path: Path = PINS_RS_PATH) -> dict[str, int]:
-    """Parse ``pub const K_<NET>: u32 = <gpio>;`` from Esp32Tap Rust firmware."""
+    """Parse ``pub const K_<NET>: u32 = <gpio>;`` from Esp32Tap + origin/main Rust firmware."""
+    import subprocess
     txt = pins_rs_path.read_text(encoding="utf-8")
     out: dict[str, int] = {}
     for m in re.finditer(r"pub const K_([A-Z0-9_]+):\s*u32\s*=\s*(\d+)\s*;", txt):
         out[m.group(1)] = int(m.group(2))
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "show", "origin/main:firmware/treddy/src/pins.rs"],
+        capture_output=True, text=True, check=False,
+    )
+    if proc.returncode == 0 and proc.stdout:
+        main_out = {
+            m.group(1): int(m.group(2))
+            for m in re.finditer(r"pub const K_([A-Z0-9_]+):\s*(?:u32|i32|u8)\s*=\s*(\d+)\s*;", proc.stdout)
+        }
+        if main_out:
+            assert main_out == out, f"origin/main pins.rs drifted from Esp32Tap pins.rs: {main_out} vs {out}"
     return out
 
 
@@ -272,7 +284,10 @@ def apply_qfn_s3_electrical_fixes(
     comps["C22"] = ("100nF", "Capacitor_SMD", "C_0402_1005Metric", "C307331", "Basic", 0.002, "Relay liveness pump coupling", pins_c0402)
     comps["D8"] = ("BAT54S,215", "Package_TO_SOT_SMD", "SOT-23", "C47546", "Extended", 0.02, "Liveness charge-pump rectifier", pins_sot23)
     comps["C23"] = ("1uF", "Capacitor_SMD", "C_0402_1005Metric", "C52923", "Basic", 0.004, "Q3 gate hold capacitor", pins_c0402)
-    comps["R34"] = ("100k", "Resistor_SMD", "R_0402_1005Metric", "C25741", "Basic", 0.002, "Q3 gate bleed resistor", pins_r0402)
+    if relay_mode == "g6k":
+        comps["R34"] = ("75k", "Resistor_SMD", "R_0402_1005Metric", "C25798", "Preferred", 0.001, "Q3 gate bleed resistor (<=200ms stuck-high/low release + -20C 10ms gap)", pins_r0402)
+    else:
+        comps["R34"] = ("100k", "Resistor_SMD", "R_0402_1005Metric", "C25741", "Basic", 0.002, "Q3 gate bleed resistor", pins_r0402)
     comps["Q3"] = ("AO3400A", "Package_TO_SOT_SMD", "SOT-23", "C20917", "Basic", 0.03, "Relay liveness NFET switch", pins_sot23)
 
     nets["RELAY_PULSE"] = [("U1", "13"), ("R35", "1")]
@@ -418,7 +433,7 @@ def verify_qfn_s3_electrical_audit(
         assert comps["U7"][3] == "C88039" and comps["R6"][3] == "C25076"
         assert ("U4", "5") in nets["+3V3"] and ("U4", "5") not in nets["VIN"]
         assert ("U5", "1") in nets["VIN"] and ("U5", "3") in nets["RELAY_GATE"] and ("U5", "5") in nets["+5V_RLY"]
-        assert ("U6", "7") in nets["RELAY_GATE"] and ("U6", "6") in nets["RELAY_GATE"]
+        assert ("U6", "7") in nets["RELAY_GATE"] and ("U6", "6") in nets["TREAD_OK"]
         assert ("U6", "3") in nets["TX_GATE"] and ("U7", "1") in nets["TX_GATE"]
         assert set(nets["+5V_RLY"]) >= {("U5", "5"), ("C16", "1"), ("K1", "1"), ("D4", "1")}
         assert set(nets["RELAY_SW"]) >= {("K1", "8"), ("Q1", "3"), ("D4", "2")}

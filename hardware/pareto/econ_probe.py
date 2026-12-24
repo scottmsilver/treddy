@@ -416,19 +416,24 @@ async def go_to_bom_upload_and_process(page, result: dict, bom_up: jq.Upload, cp
 
 
 async def handle_dialogs_stay_economic(page, result: dict, stage: str, *, allow_switch_to_standard: bool = False) -> list[dict]:
-    dialogs = page.locator(".el-dialog__wrapper:visible, .el-message-box__wrapper:visible")
-    count = await dialogs.count()
+    dialogs = page.locator(".el-dialog:visible, .el-message-box:visible")
     recorded = []
-    for i in range(count):
-        dlg = dialogs.nth(i)
-        txt = (await dlg.inner_text()).strip()
+    for _ in range(6):
+        if await dialogs.count() == 0:
+            break
+        dlg = dialogs.first
+        try:
+            txt = (await dlg.inner_text(timeout=3000)).strip()
+        except Exception:
+            break
         if not txt:
-            continue
+            break
         entry = {"stage": stage, "text": txt}
         if allow_switch_to_standard:
-            prefs = ("Switch to Standard", "Confirm", "OK", "I Know", "Continue")
+            prefs = ("Switch to Standard", "Do not place", "Confirm", "OK", "I Know", "Continue")
         else:
-            prefs = ("Do not place this part", "Confirm", "OK", "I Know", "Continue", "Cancel")
+            prefs = ("Do not place", "Confirm", "OK", "I Know", "Continue", "Cancel")
+        clicked_any = False
         for btn_text in prefs:
             btn = dlg.locator(f'button:visible:has-text("{btn_text}")')
             if await btn.count() > 0:
@@ -436,10 +441,13 @@ async def handle_dialogs_stay_economic(page, result: dict, stage: str, *, allow_
                 if not jq.FORBIDDEN.search(btxt):
                     entry["clicked"] = btxt
                     await btn.first.click()
+                    clicked_any = True
                     await page.wait_for_timeout(2000)
                     break
         result.setdefault("dialogs", []).append(entry)
         recorded.append(entry)
+        if not clicked_any:
+            break
     return recorded
 
 

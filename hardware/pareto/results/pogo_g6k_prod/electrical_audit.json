@@ -209,7 +209,7 @@
     }
   },
   "vdd_spi_isolated": true,
-  "u6_2b_bbm_net": "RELAY_GATE",
+  "u6_2b_bbm_net": "TREAD_OK",
   "ssr_single_pole_unpopulated_fw_keys": [],
   "rf_pi_match": [
     "C_RF1(1.5pF/C1552)",
@@ -225,7 +225,7 @@
     "C22(100nF/C307331)",
     "D8(LBAT54SWT1G/C12741)",
     "C23(1uF/C52923)",
-    "R34(100k/C25741)",
+    "R34(75k/C25798)",
     "Q3(AO3400A/C20917)"
   ],
   "buck_mlcc_bias": {

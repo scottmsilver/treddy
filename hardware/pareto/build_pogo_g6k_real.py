@@ -64,10 +64,9 @@ CPL_HEADER = ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Lay
 
 BOARD_W = 16.2
 SWEEP_CANDIDATES: tuple[tuple[float, float], ...] = (
-    (74.0, 16.2),
-    (76.0, 16.2),
-    (72.0, 16.8),
-    (72.0, 17.2),
+    (72.5, 16.2),
+    (73.0, 16.2),
+    (73.5, 16.2),
 )
 VARIANT_ID = "qfn_s3_g6k_pogo_4l_prod"
 
@@ -93,7 +92,8 @@ PROD_ROTATION_OFFSET_DEG: dict[str, float] = {
     "C2286": 0.0,        # LED2 KT-0603R
     "C7420784": 0.0,     # X1 S201640M9PF10PPM 2016-4P ±10 ppm 9 pF
     "C1547": 0.0,        # C30/C31 12pF 0402 C0G Basic
-    "C127629": 0.0,      # J4 RFANT3216120A5T 1206
+    "C17430588": 0.0,    # J4 Johanson 2450AT18A0100001E (FEED=-X, NC=+X verified on EasyEDA)
+    "C127629": 0.0,      # J4 RFANT3216120A5T 1206 (fallback)
 }
 PROD_POSITION_OFFSET_MM: dict[str, tuple[float, float]] = {}
 
@@ -102,6 +102,13 @@ PAIR_ATTRACTIONS: list[tuple[str, str, str, str, float]] = [
     ("U1", "20", "C8", "1", 6.0),
     ("D1", "1", "D3", "1", 12.0),
     ("U4", "5", "C_U4", "1", 26.0),
+    ("U4", "3", "C18", "1", 28.0),
+    ("U4", "3", "R17", "2", 18.0),
+    ("U4", "3", "R18", "1", 18.0),
+    ("U4", "3", "R33", "1", 14.0),
+    ("U4", "4", "C19", "1", 26.0),
+    ("U4", "4", "R19", "2", 18.0),
+    ("U4", "4", "R20", "1", 18.0),
     ("U5", "1", "C_U5", "1", 14.0),
     ("U5", "5", "C16", "1", 14.0),
     ("U6", "8", "C20", "1", 26.0),
@@ -113,17 +120,17 @@ PAIR_ATTRACTIONS: list[tuple[str, str, str, str, float]] = [
     ("K1", "8", "Q1", "3", 10.0),
     ("Q1", "1", "R9", "2", 8.0),
     ("Q1", "1", "R10", "1", 8.0),
-    ("Q1", "2", "Q3", "3", 10.0),
+    ("Q1", "2", "Q3", "3", 12.0),
     ("U6", "7", "U5", "3", 8.0),
     ("U6", "7", "R9", "1", 8.0),
-    ("U6", "6", "U6", "7", 4.0),
+    ("U6", "6", "U4", "1", 8.0),
     ("U6", "3", "U7", "1", 8.0),
     ("U7", "4", "R6", "1", 8.0),
-    ("R35", "2", "C22", "1", 8.0),
-    ("C22", "2", "D8", "3", 8.0),
-    ("D8", "2", "C23", "1", 8.0),
-    ("C23", "1", "Q3", "1", 8.0),
-    ("R34", "1", "Q3", "1", 8.0),
+    ("R35", "2", "C22", "1", 16.0),
+    ("C22", "2", "D8", "3", 18.0),
+    ("D8", "2", "C23", "1", 20.0),
+    ("C23", "1", "Q3", "1", 22.0),
+    ("R34", "1", "Q3", "1", 22.0),
 ]
 
 
@@ -142,15 +149,15 @@ def layout_for_dims(board_l: float, board_w: float) -> tuple[
         yc = round(board_w * 0.5, 3)
         dy_extra = round((board_w - 16.2) * 0.5, 3)
         k1_x = 18.75
-        j4_x = round(board_l - 14.20, 3)
+        j4_x = round(board_l - 14.08, 3)
         j4_y = round(board_w - 1.50, 3)
-        rf_step = 1.60
+        rf_step = 1.28
         crf2_x = round(j4_x - 3.05, 3)
         l2_x = round(crf2_x - rf_step, 3)
         crf1_x = round(l2_x - rf_step, 3)
         crf_y = round(board_w - 2.45, 3)
-        l2_y = round(board_w - 1.50, 3)
-        u1_x = round(crf1_x - 4.85, 3)
+        l2_y = round(board_w - 1.485, 3)
+        u1_x = round(crf1_x - 4.42, 3)
         u1_y = round(7.60 + dy_extra * 0.4, 3)
         bx = round(u1_x - 10.85, 3)
         jprog_x = k1_x
@@ -161,9 +168,13 @@ def layout_for_dims(board_l: float, board_w: float) -> tuple[
             "J1": (8.02, yc, 270.0, "F"),
             "J2": (round(board_l - 8.02, 3), yc, 90.0, "F"),
             "K1": (k1_x, 5.75, 0.0, "F"),
-            # Horizontally aligned North-edge LEDs in NE corner (clearing J2 courtyard L - 11.60)
-            "LED1": (round(board_l - 16.80, 3), 2.20, 90.0, "F"),
-            "LED2": (round(board_l - 13.00, 3), 2.20, 90.0, "F"),
+            # Horizontally aligned North-edge LEDs in NE corner (clearing J2 courtyard L - 11.60 + chimney gap)
+            "LED1": (round(board_l - 16.85, 3), 2.20, 90.0, "F"),
+            "LED2": (round(board_l - 13.45, 3), 2.20, 90.0, "F"),
+            # Corner-spread global top-side fiducials (SW, NW, NE near 0.4mm-pitch U1)
+            "FID1": (13.85, round(board_w - 1.40, 3), 0.0, "F"),
+            "FID2": (25.10, 1.45, 0.0, "F"),
+            "FID3": (round(board_l - 19.20, 3), 1.45, 0.0, "F"),
             # ESP32-S3FN8 (EP4x4) + West C_VDDSPI1/2 + tight U1 decoupling + 40 MHz XTAL on F.Cu
             "U1": (u1_x, u1_y, 180.0, "F"),
             "C_VDD_RTC": (round(u1_x + 0.60, 3), round(u1_y - 4.75, 3), 0.0, "F"),
@@ -186,29 +197,36 @@ def layout_for_dims(board_l: float, board_w: float) -> tuple[
             "C6": (round(bx + 3.10, 3), round(board_w - 1.75, 3), 180.0, "F"),
             "R2": (round(bx + 0.80, 3), round(board_w - 6.45, 3), 180.0, "F"),
             "R1": (round(bx + 3.10, 3), round(board_w - 6.45, 3), 180.0, "F"),
-            # Straight F.Cu 50-ohm RF Pi-match -> South-edge J4
-            "C_RF1": (crf1_x, crf_y, 90.0, "F"),
-            "L2": (l2_x, l2_y, 0.0, "F"),
+            # South-edge Folded-L2 F.Cu 50-ohm RF Pi-match -> J4 (C_RF1 rot=270 North-entry, L2 rot=270, C_RF2 rot=90 South-entry!)
+            "C_RF1": (crf1_x, crf_y, 270.0, "F"),
+            "L2": (l2_x, l2_y, 270.0, "F"),
             "C_RF2": (crf2_x, crf_y, 90.0, "F"),
             "J4": (j4_x, j4_y, 0.0, "F"),
             # Tag-Connect TC2030-IDC-NL bare pads on B.Cu South of K1
             "J_PROG": (jprog_x, jprog_y, 0.0, "B"),
         }
 
-        rf_keepout_rects = [(round(j4_x - 2.40, 3), round(board_w - 3.20, 3), round(j4_x + 2.40, 3), board_w)]
+        # Extend all-layer copper-free antenna window East under J2 (>= 6.5 mm wide per Johanson datasheet!)
+        rf_keepout_rects = [(round(j4_x - 2.30, 3), round(board_w - 3.10, 3), round(board_l - 9.85, 3), board_w)]
         foot_keepouts = [
             # Open 8-track F.Cu North expressway above U1 + opposing North/South lid-foot spans
             (round(u1_x - 3.80, 3), 0.0, round(u1_x + 3.80, 3), 2.15),
             (round(u1_x - 0.40, 3), round(board_w - 0.92, 3), round(u1_x + 2.40, 3), board_w),
         ]
         sa_extra_keepouts = rf_keepout_rects + foot_keepouts + [
-            (round(crf1_x - 0.65, 3), round(crf_y - 0.45, 3), round(crf2_x + 0.65, 3), board_w),
-            # Protect F.Cu vertical RF_ANT drop (U1.1 -> C_RF1.1) and West VDD_SPI escape (U1.29 -> C_VDDSPI1/2.1)
-            (round(u1_x + 3.65, 3), round(u1_y + 2.15, 3), round(u1_x + 4.70, 3), round(crf_y + 0.50, 3)),
+            (round(crf1_x - 0.65, 3), round(crf_y - 0.55, 3), round(crf2_x + 0.65, 3), board_w),
+            # Protect F.Cu vertical RF_ANT drop (U1.1 -> C_RF1.1) and West VDD_SPI escape
+            (round(u1_x + 3.65, 3), round(u1_y + 2.15, 3), round(u1_x + 4.65, 3), round(crf_y + 0.50, 3)),
             (round(u1_x - 5.30, 3), round(u1_y - 3.15, 3), round(u1_x - 3.40, 3), round(u1_y - 0.80, 3)),
         ]
-        rf_fcu_notrack_rects = [(round(j4_x - 0.65, 3), round(board_w - 3.20, 3), round(j4_x + 2.40, 3), board_w)]
-        rf_match_fcu_ko: list[tuple[float, float, float, float]] = []
+        rf_fcu_notrack_rects = [(round(j4_x - 0.65, 3), round(board_w - 3.10, 3), round(board_l - 9.85, 3), board_w)]
+        # Autoroute-only F.Cu fences blocking foreign signal routing under L1 (0.70mm gap) and between RF Pi-match pads
+        l1_cx, l1_cy = round(bx + 4.55, 3), round(board_w - 4.35, 3)
+        rf_match_fcu_ko: list[tuple[float, float, float, float]] = [
+            (round(l1_cx - 0.15, 3), round(l1_cy - 0.80, 3), round(l1_cx + 0.15, 3), round(l1_cy + 0.80, 3)),
+            (round(l2_x + 0.54, 3), round(crf_y - 0.35, 3), round(crf2_x - 0.54, 3), round(crf_y + 1.05, 3)),
+            (round(crf2_x + 0.54, 3), round(crf_y + 0.90, 3), round(j4_x - 1.85, 3), board_w),
+        ]
         tp_keepouts = foot_keepouts + [
             (round(u1_x - 4.40, 3), round(u1_y - 4.40, 3), round(u1_x + 4.40, 3), round(u1_y + 4.40, 3)),
             (round(jprog_x - 3.80, 3), round(jprog_y - 2.30, 3), round(jprog_x + 3.80, 3), board_w),
@@ -388,8 +406,11 @@ def build_pogo_g6k_prod_design(
     nets["+5V_RLY"] = [("U5", "5"), ("C16", "1"), ("K1", "1"), ("D4", "1")]
     nets["RELAY_SW"] = [("K1", "8"), ("Q1", "3"), ("D4", "2")]
     nets["Q1_B"] = [("Q1", "1"), ("R9", "2"), ("R10", "1")]
-    nets["RELAY_GATE"] = [("U6", "7"), ("U6", "6"), ("U5", "3"), ("R9", "1"), ("R24", "1"), ("TP8", "1")]
-    nets["TREAD_OK"] = [m for m in nets["TREAD_OK"] if m != ("U6", "6")]
+    # Rev E / TreddyI hardware interlock matching origin/main firmware transfer sequence:
+    # RELAY_GATE = RELAY_CMD AND TREAD_OK ; TX_GATE = TX_ENABLE AND TREAD_OK
+    nets["RELAY_GATE"] = [("U6", "7"), ("U5", "3"), ("R9", "1"), ("R24", "1"), ("TP8", "1")]
+    if ("U6", "6") not in nets["TREAD_OK"]:
+        nets["TREAD_OK"].append(("U6", "6"))
 
     # 2. U1 ESP32-S3FN8 (8 MB Flash, 0 MB PSRAM) with Espressif 4.0 x 4.0 mm exposed pad (closes H1!)
     _swap("U1", "ESP32-S3FN8", "Package_DFN_QFN", "QFN-56-1EP_7x7mm_P0.4mm_EP4x4mm", "C2913196", "Extended", "ESP32-S3FN8 8MB QFN-56 EP4x4")
@@ -415,9 +436,9 @@ def build_pogo_g6k_prod_design(
         _swap("J1", "ZJLQ-RJ45-SMD5635-8P8C-04", "RJ45_SMD", "RJ45-SMD_MJ56881-B011", rj45_lcsc, "Extended", "Console RJ45 SMD 8P8C")
         _swap("J2", "ZJLQ-RJ45-SMD5635-8P8C-04", "RJ45_SMD", "RJ45-SMD_MJ56881-B011", rj45_lcsc, "Extended", "Motor RJ45 SMD 8P8C")
 
-    # 5. Crystal, RF (floating J4.2 per Johanson 2450AT18A100 datasheet!), bypass, LEDs, supervisor divider
+    # 5. Crystal, RF (genuine Johanson 2450AT18A0100001E w/ floating J4.2 per datasheet!), bypass, LEDs, supervisor divider
     _swap("X1", "S201640M9PF10PPM", "Crystal", "Crystal_SMD_2016-4Pin_2.0x1.6mm", "C7420784", "Extended", "40MHz 9pF +/-10ppm 2016 XTAL")
-    _swap("J4", "RFANT3216120A5T", "RF_Antenna", "Johanson_2450AT18x100", "C127629", "Extended", "2.4GHz ceramic chip antenna")
+    _swap("J4", "2450AT18A0100001E", "RF_Antenna", "Johanson_2450AT18x100", "C17430588", "Extended", "2.4GHz Johanson ceramic chip antenna")
     nets["GND"] = [m for m in nets["GND"] if m != ("J4", "2")]
     if ("J4", "2") not in nc:
         nc.append(("J4", "2"))
@@ -454,7 +475,7 @@ def build_pogo_g6k_prod_design(
         if tp not in keep_tps:
             _remove(tp)
 
-    # Preserve exact 4L 1-side Economic HASL 1.6mm spec metadata
+    # Preserve exact 4L 1-side Economic ENIG 1.6mm spec metadata (ENIG for flat 0.4mm-pitch QFN-56 pads)
     from dataclasses import replace
     spec = replace(
         base.spec,
@@ -463,7 +484,7 @@ def build_pogo_g6k_prod_design(
         copper_layers=4,
         sides="F",
         pofv=False,
-        finish="HASL lead free",
+        finish="ENIG",
         thickness_mm=1.6,
         inner_cu_um=15.2,
     )
@@ -664,6 +685,10 @@ def build_at_length(
                 pair[1]["drc"] if pair[1]["drc"] is not None else 999,
             ))
             for ci, _sr in screen_outs[: min(2, len(screen_outs))]:
+                if any(str(u).startswith("autorouter_no_output") for u in (_sr.get("unr") or [])):
+                    continue
+                if (_sr["unconn"] if _sr["unconn"] is not None else 999) > 5 and _sr["status"] != "FAIL_DRC":
+                    continue
                 pl, _m = diverse[ci]
                 pol_dir = tdp / f"pol_{ci}"
                 out = _run_oracle_worker((board_l, board_w, ci, pl, 25, 260, 2, 3, use_compact, str(pol_dir)))
@@ -1025,7 +1050,7 @@ async def _run_live_quote_async(chrome_router_profile: str | None = None) -> dic
 
             await ep.option(page, "PCB Thickness", "1.6mm")
             await ep.option(page, "PCB Color", "Green")
-            await ep.option(page, "Surface Finish", "LeadFree HASL")
+            await ep.option(page, "Surface Finish", "ENIG")
             result["bare_board_charges"] = ep.charges_block(await jq.body_text(page))
 
             await jq.guarded_click(page, "div.switch-box")

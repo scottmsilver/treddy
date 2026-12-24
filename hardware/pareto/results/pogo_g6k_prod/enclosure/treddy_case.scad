@@ -14,26 +14,27 @@ part = "both";   // "base" | "lid" | "lid_print" | "both" | "none"
 labels = true;
 
 /* ----------------------------- board (from the PCB) ------------------- */
-board_l = 74.0;
+board_l = 73.0;
 board_w = 16.2;
 board_t = 1.60;
 j1_yc   = 8.10;
 j2_yc   = 8.10;
 jack_front = -1.40;
 jack_h  = 12.5;
-led1    = [57.20, 2.20];
-led2    = [61.00, 2.20];
+led1    = [56.15, 2.20];
+led2    = [59.55, 2.20];
 
 /* ----------------------------- enclosure ------------------------------ */
 gap      = 0.35;             // 0.35 mm/side clears +/-0.20 mm routed PCB outline (closes Fable M7)
-wall_x   = 1.35;             // 1.35 mm symmetric perimeter walls -> half_wall = 0.50 mm lap
+lap_gap  = 0.15;             // separate plastic-to-plastic lap clearance -> 0.60 mm lap walls & 0.42 mm snap overlap (Claude #3)
+wall_x   = 1.35;             // 1.35 mm symmetric perimeter walls -> half_wall = 0.60 mm lap
 wall_y0  = 1.35;
 wall_y1  = 1.35;
 floor_t  = 1.2;
 ceil_t   = 1.2;
-half_x   = (wall_x  - gap) / 2;  // 0.50 mm
-half_y0  = (wall_y0 - gap) / 2;  // 0.50 mm
-half_y1  = (wall_y1 - gap) / 2;  // 0.50 mm
+half_x   = (wall_x  - lap_gap) / 2;  // 0.60 mm
+half_y0  = (wall_y0 - lap_gap) / 2;  // 0.60 mm
+half_y1  = (wall_y1 - lap_gap) / 2;  // 0.60 mm
 edge_ch  = 0.8;
 seam_ch  = 0.3;
 
@@ -45,23 +46,23 @@ yi1 = board_w + gap;
 under   = 0.40;             // air space below bare B.Cu + Tag-Connect pads (1-sided top assembly)
 zb0     = floor_t + under;
 zbt     = zb0 + board_t;
-head    = 12.7;             // F.Cu -> inner ceiling (+0.20 mm over J1/J2 12.5 mm)
+head    = 13.05;            // F.Cu -> inner ceiling (+0.55 mm nominal, +0.39 mm at +10% 1.76 mm thick PCB; Codex H8 / Claude #3)
 zc      = zbt + head;
 z_top   = zc + ceil_t;
-z1      = zbt + 0.1;
+z1      = zbt + 0.24;       // +0.24 mm nominal (+0.08 mm clearance even on +10% 1.76 mm thick PCB; Codex H8)
 lap     = 4.0;
 zl      = z1 + lap;
 
 corner_r = 2.0;
 
-rj_w  = 15.6;
+rj_w  = 15.90;              // +/-0.35 mm/side around 15.20 mm jack matching PCB cavity gap (Codex H8)
 rj_z0 = zbt - 0.05;
 rj_h  = head + 0.05;
 
 // Board retention (re-derived from board.kicad_pcb by sync_scad.py)
 ledge_in = 0.7;
-ledges = [["y0", 0.6, 12.6], ["y0", 31.0, 43.0], ["y0", 61.4, 73.4], ["y1", 1.2, 14.2], ["y1", 22.6, 34.6], ["y1", 42.0, 54.0], ["y1", 61.4, 73.4], ["x0", 1.6, 14.6], ["x1", 1.6, 14.6]];
-feet   = [["y0", 31.3, 32.9], ["y0", 44.6, 53.5], ["y0", 58.3, 59.9], ["y1", 11.8, 19.1], ["y1", 43.9, 56.9]];
+ledges = [["y0", 0.6, 12.6], ["y0", 30.5, 42.5], ["y0", 60.4, 72.4], ["y1", 1.2, 14.2], ["y1", 22.6, 34.6], ["y1", 41.5, 53.5], ["y1", 60.4, 72.4], ["x0", 1.6, 14.6], ["x1", 1.6, 14.6]];
+feet   = [["y0", 11.8, 13.8], ["y0", 23.7, 26.2], ["y0", 41.5, 43.5], ["y0", 45.1, 55.1], ["y1", 11.8, 22.0], ["y1", 43.8, 45.9], ["y1", 48.3, 53.8]];
 foot_in = 0.7;
 
 lab_depth = 0.4;            // 0.80 mm solid plastic behind every glyph
@@ -69,10 +70,10 @@ lp_od     = 2.4;
 lp_id     = 1.4;
 lp_bottom = zbt + 2.80;     // 6.00 mm
 
-snap_x = [17.1, 56.9];
+snap_x = [16.1, 51.2];
 snap_w = 5.0;
 snap_z = z1 + 2.2;
-bump   = 0.5;
+bump   = 0.57;
 
 $fn = 40;
 
@@ -119,7 +120,7 @@ module base_kicad() {
       difference() {
         outer_ch(zl, ch_bot = edge_ch, ch_top = seam_ch);
         translate([0, 0, floor_t]) cavity(0, zl);
-        translate([0, 0, z1]) cavity_asym(half_x + gap, half_y0 + gap, half_y1 + gap, zl);
+        translate([0, 0, z1]) cavity_asym(half_x + lap_gap, half_y0 + lap_gap, half_y1 + lap_gap, zl);
       }
       for (l = ledges) intersection() {
         edge_block(l[0], l[1], l[2], ledge_in, floor_t - 0.01, zb0 - floor_t + 0.01);
@@ -128,8 +129,8 @@ module base_kicad() {
     }
     rj_openings();
     for (x = snap_x) {
-      translate([x - snap_w/2 - 0.2, yi0 - wall_y0 - 0.5, snap_z - 0.7]) cube([snap_w + 0.4, half_y0 + 0.52, 1.4]);
-      translate([x - snap_w/2 - 0.2, yi1 + wall_y1 - half_y1 - 0.02, snap_z - 0.7]) cube([snap_w + 0.4, half_y1 + 0.52, 1.4]);
+      translate([x - snap_w/2 - 0.2, yi0 - wall_y0 - 0.5, snap_z - 0.55]) cube([snap_w + 0.4, half_y0 + 0.52, 1.10]);
+      translate([x - snap_w/2 - 0.2, yi1 + wall_y1 - half_y1 - 0.02, snap_z - 0.55]) cube([snap_w + 0.4, half_y1 + 0.52, 1.10]);
     }
   }
 }

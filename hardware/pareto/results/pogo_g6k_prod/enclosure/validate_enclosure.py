@@ -40,7 +40,7 @@ TOP_H = {
     "D4": 1.35,  # SD05C-01FTG SOD-323
     "Q1": 1.1,   # MMBT3904WT1G SOT-323
     "D8": 1.1,   # LBAT54SWT1G SOT-323
-    "J4": 1.2,   # RFANT3216120A5T
+    "J4": 1.2,   # Johanson 2450AT18A0100001E (1.0 mm nominal; 1.2 mm envelope)
     "L1": 1.0,   # WPN201610H2R2MT 0806
     "U1": 1.0,   # ESP32-S3FN8 QFN-56
 }
@@ -214,12 +214,25 @@ def main() -> int:
     zc, ceil_t = zbt + n("head"), n("ceil_t")
     z_top = zc + ceil_t
     gap = n("gap")
+    lap_gap = n("lap_gap")
     wall_x, wall_y0, wall_y1 = n("wall_x"), n("wall_y0"), n("wall_y1")
     out_l = L + 2 * gap + 2 * wall_x
     out_w = W + 2 * gap + wall_y0 + wall_y1
     check(gap >= 0.35 - 1e-9, f"PCB-to-wall clearance {gap:.2f} mm/side (>= 0.35 mm clears +/-0.20 mm outline)")
-    check(min((wall_x - gap) / 2, (wall_y0 - gap) / 2, (wall_y1 - gap) / 2) >= 0.5 - 1e-9,
-          f"lap joint half-wall thickness >= 0.50 mm ({min((wall_x-gap)/2, (wall_y0-gap)/2, (wall_y1-gap)/2):.2f})")
+    half_min = min((wall_x - lap_gap) / 2, (wall_y0 - lap_gap) / 2, (wall_y1 - lap_gap) / 2)
+    check(half_min >= 0.55 - 1e-9, f"lap joint half-wall thickness >= 0.55 mm ({half_min:.2f})")
+    snap_ovl = n("bump") - lap_gap
+    check(snap_ovl >= 0.38 - 1e-9, f"snap engagement per side >= 0.38 mm ({snap_ovl:.2f} mm)")
+    snaps = scad_vec(src, "snap_x")
+    asym = abs((L - snaps[1]) - snaps[0])
+    check(asym >= 3.0, f"asymmetric anti-reversal snap poka-yoke >= 3.0 mm ({asym:.1f} mm)")
+    z1_off = float(re.search(r"z1\s*=\s*zbt\s*\+\s*([\d.]+)", src).group(1))
+    thick_foot_clr = z1_off - 0.10 * board_t
+    thick_jack_clr = n("head") - 12.50 - 0.10 * board_t
+    check(thick_foot_clr >= 0.05 and thick_jack_clr >= 0.25,
+          f"+10% thick-PCB (1.76 mm) tolerance clears lid feet (+{thick_foot_clr:.2f} mm) and RJ45 roof (+{thick_jack_clr:.2f} mm)")
+    check((n("rj_w") - 15.20) * 0.5 >= gap - 1e-9,
+          f"RJ45 mouth radial clearance ({(n('rj_w')-15.20)*0.5:.2f} mm) >= PCB cavity gap ({gap:.2f} mm)")
     check(ceil_t - n("lab_depth") >= 0.8 - 1e-9 and floor_t >= 0.8 - 1e-9,
           f"solid plastic behind engraved labels >= 0.8 mm (ceil {ceil_t - n('lab_depth'):.2f}, floor {floor_t:.2f})")
     check("rotate([180, 0, 0]) lid()" in src and "mirror([0, 0, 1])" not in src,

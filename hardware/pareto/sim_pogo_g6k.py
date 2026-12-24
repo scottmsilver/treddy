@@ -52,14 +52,14 @@ def run_g6k_liveness_pump_sim() -> dict[str, Any]:
 * MMBT3904 NPN
 .model Q_MMBT3904 NPN(IS=1e-14 BF=200 VAF=100 IKF=0.2 ISE=0 NE=1.5 BR=3 RC=0.5 RE=0.1 RB=10 CJC=4p CJE=8p TF=0.35n)
 
-* AO3400A smooth conductance model (Ron ~ 35 mOhm saturated; VT = 0.65..1.45 V @ 25C, ~1.52 V cold / 0.55 V hot)
+* Datasheet-calibrated AO3400A NMOS model (Vgs(th)=0.65..1.45V @ 250uA, Rds(on)~35mOhm @ 4.5V; switches 21mA G6K coil)
 .subckt AO3400 d g params: VT=1.05
-BQ d 0 I={v(d)*28*min(max((v(g)-VT)/0.35,0),1)}
-CG g 0 650p
-RG g 0 26meg
+M1 d g 0 0 M_AO
+.model M_AO NMOS(LEVEL=1 VTO={VT} KP=12 RD=0.028 RS=0.008 CBD=120p CBS=120p CGSO=600p CGDO=80p)
+RG g 0 50meg
 .ends AO3400
 
-.subckt PUMP_SUB pin gate params: R35=510 R34=100k C22=100n C23=1u IL=0.07u DMOD=1
+.subckt PUMP_SUB pin gate params: R35=510 R34=75k C22=100n C23=1u IL=0.07u DMOD=1
 R35 pin pi {R35}
 C22 pi pa {C22}
 D8A 0 pa D8_ROOM
@@ -71,7 +71,7 @@ R34 gate 0 {R34}
 .ends PUMP_SUB
 
 * Cold pump subckt (BAT54S cold forward drop)
-.subckt PUMP_COLD pin gate params: R35=510 R34=100k C22=85n C23=1u IL=0.003u
+.subckt PUMP_COLD pin gate params: R35=510 R34=75k C22=85n C23=1u IL=0.003u
 R35 pin pi {R35}
 C22 pi pa {C22}
 D8A 0 pa D8_COLD
@@ -83,7 +83,7 @@ R34 gate 0 {R34}
 .ends PUMP_COLD
 
 * Hot-leak pump subckt (70C, BAT54S 15 uA reverse leak)
-.subckt PUMP_HOTX pin gate params: R35=510 R34=100k C22=85n C23=0.557u IL=15u
+.subckt PUMP_HOTX pin gate params: R35=510 R34=75k C22=85n C23=0.557u IL=15u
 R35 pin pi {R35}
 C22 pi pa {C22}
 D8A 0 pa D8_HOTX
@@ -94,19 +94,18 @@ C23 gate 0 {C23}
 R34 gate 0 {R34}
 .ends PUMP_HOTX
 
-* Nominal 1 kHz pump running 0..100 ms, then MCU hangs LOW (100..400 ms)
+* Nominal 1 kHz pump running 0..100 ms, then MCU hangs (100..350 ms) while RELAY_CMD remains STUCK HIGH!
 VENV env 0 PULSE(3.3 0 100m 1u 1u 1 2)
 VENVN envn 0 PULSE(0 3.3 100m 1u 1u 1 2)
 VSQ_NOM sq_nom 0 PULSE(0 3.3 0 1u 1u 0.5m 1.0m)
 SRUN_NL p_nom 0 envn 0 SW_IDEAL
 SRUN_NP sq_nom p_nom env 0 SW_IDEAL
 
-* Corner 1: Nominal (25C, 3.3V, 1 kHz, Q3 VT=1.05V, U5=5.0V, G6K 237R / 150mH)
-XP_NOM p_nom g_nom PUMP_SUB R35=510 R34=100k C22=100n C23=1u IL=0.07u
+* Corner 1: Nominal (25C, 3.3V, 1 kHz, Q3 VT=1.05V, U5=5.0V, G6K 237R / 150mH, RELAY_CMD held continuously HIGH!)
+XP_NOM p_nom g_nom PUMP_SUB R35=510 R34=75k C22=100n C23=1u IL=0.07u
 XQ3_NOM rtn_nom g_nom AO3400 VT=1.05
 V5V_NOM p5_nom 0 5.0
-* Coil commanded ON from t=30m (end of precharge) to t=100m (hang release) via Q1+Q3; also test fast Q1-off @ 80m separately
-VCMD_N cmd_nom 0 PULSE(0 3.3 30m 1u 1u 200m 500m)
+VCMD_N cmd_nom 0 PULSE(0 3.3 30m 1u 1u 1 2)
 R9_N cmd_nom qb_nom 510
 R10_N qb_nom 0 10k
 Q1_N sw_nom qb_nom rtn_nom Q_MMBT3904
@@ -115,12 +114,12 @@ RCOIL_N mc_nom sw_nom 237
 D4A_N p5_nom d4m_nom D4_TVS
 D4B_N sw_nom d4m_nom D4_TVS
 
-* Corner 2: Slowest release bound (70C, 3.6V 60% duty 1kHz, C23=1.265u, C22=110n, R34=101k, AO3400A VT=0.55V)
+* Corner 2A: Slowest release STUCK HIGH (70C, 3.6V 60% duty 1kHz -> stuck 3.6V, C23=1.265u, C22=110n, R34=75.75k, VT=0.55V, D4 included!)
 V36 v36 0 3.6
 VSQ_STR sq_str 0 PULSE(0 3.6 0 1u 1u 0.60m 1.0m)
 SRUN_S1 p_slow v36 envn 0 SW_IDEAL
 SRUN_S2 sq_str p_slow env 0 SW_IDEAL
-XP_SLOW p_slow g_slow PUMP_SUB R35=504.9 R34=101k C22=110n C23=1.265u IL=0.07u
+XP_SLOW p_slow g_slow PUMP_SUB R35=504.9 R34=75.75k C22=110n C23=1.265u IL=0.07u
 XQ3_SLOW rtn_slow g_slow AO3400 VT=0.55
 V5V_S p5_slow 0 5.15
 R9_S cmd_nom qb_slow 504.9
@@ -128,8 +127,24 @@ R10_S qb_slow 0 10.1k
 Q1_S sw_slow qb_slow rtn_slow Q_MMBT3904
 LCOIL_S p5_slow mc_slow 150m
 RCOIL_S mc_slow sw_slow 237
+D4A_S p5_slow d4m_slow D4_TVS
+D4B_S sw_slow d4m_slow D4_TVS
 
-* Corner 3: Cold (-20C) realistic ESP32-S3 swing (0.1V..2.9V, 950Hz, C22=85n, C23=0.742u, AO3400A VT=1.52V)
+* Corner 2B: Slowest release STUCK LOW (70C, 3.6V 60% duty 1kHz -> stuck 0V, C23=1.265u, C22=110n, R34=75.75k, VT=0.55V, D4 included!)
+SRUN_SL1 p_sl 0 envn 0 SW_IDEAL
+SRUN_SL2 sq_str p_sl env 0 SW_IDEAL
+XP_SL p_sl g_sl PUMP_SUB R35=504.9 R34=75.75k C22=110n C23=1.265u IL=0.07u
+XQ3_SL rtn_sl g_sl AO3400 VT=0.55
+V5V_SL p5_sl 0 5.15
+R9_SL cmd_nom qb_sl 504.9
+R10_SL qb_sl 0 10.1k
+Q1_SL sw_sl qb_sl rtn_sl Q_MMBT3904
+LCOIL_SL p5_sl mc_sl 150m
+RCOIL_SL mc_sl sw_sl 237
+D4A_SL p5_sl d4m_sl D4_TVS
+D4B_SL sw_sl d4m_sl D4_TVS
+
+* Corner 3: Cold (-20C) realistic ESP32-S3 swing (0.1V..2.9V, 950Hz, C22=85n, C23=0.742u, R34=74.25k, AO3400A VT=1.52V, D4 included)
 * PLUS 10 ms MAX_TICK_GAP_US pause at t=60..70 ms!
 VLO_C lo_c 0 0.1
 VPAU pau 0 PULSE(0 3.3 60m 1u 1u 10m 500m)
@@ -137,7 +152,7 @@ VPAUN paun 0 PULSE(3.3 0 60m 1u 1u 10m 500m)
 VSQ_C sq_c 0 PULSE(0.1 2.9 0 1u 1u 0.50m 1.0526m)
 SRUN_C1 p_c sq_c paun 0 SW_IDEAL
 SRUN_C2 p_c lo_c pau 0 SW_IDEAL
-XP_C p_c g_c PUMP_COLD R35=515.1 R34=99k C22=85n C23=0.742u IL=0.003u
+XP_C p_c g_c PUMP_COLD R35=515.1 R34=74.25k C22=85n C23=0.742u IL=0.003u
 XQ3_C rtn_c g_c AO3400 VT=1.52
 V5V_C p5_c 0 4.85
 VCMD_C cmd_c 0 3.0
@@ -146,11 +161,13 @@ R10_C qb_c 0 9.9k
 Q1_C sw_c qb_c rtn_c Q_MMBT3904
 LCOIL_C p5_c mc_c 150m
 RCOIL_C mc_c sw_c 237
+D4A_C p5_c d4m_c D4_TVS
+D4B_C sw_c d4m_c D4_TVS
 
-* Corner 4: Hot leakage (70C, 2.6V/0.4V swing, BAT54S 15uA leak, C23=0.557u, VT=0.85V)
+* Corner 4: Hot leakage (70C, 2.6V/0.4V swing, BAT54S 15uA leak, C23=0.557u, R34=74.25k, VT=0.85V, D4 included)
 VLO_H lo_h 0 0.4
 VSQ_H sq_h 0 PULSE(0.4 2.6 0 1u 1u 0.47m 1.0526m)
-XP_HX sq_h g_hx PUMP_HOTX R35=515.1 R34=99k C22=85n C23=0.557u IL=15u
+XP_HX sq_h g_hx PUMP_HOTX R35=515.1 R34=74.25k C22=85n C23=0.557u IL=15u
 XQ3_HX rtn_hx g_hx AO3400 VT=0.85
 V5V_H p5_h 0 4.95
 R9_H cmd_c qb_h 515.1
@@ -158,6 +175,8 @@ R10_H qb_h 0 9.9k
 Q1_H sw_h qb_h rtn_hx Q_MMBT3904
 LCOIL_H p5_h mc_h 150m
 RCOIL_H mc_h sw_h 237
+D4A_H p5_h d4m_h D4_TVS
+D4B_H sw_h d4m_h D4_TVS
 
 * Corner 5: Fast Q1 turn-off flyback stress test (D4 SD05C-01FTG across coil, Q1 turns off at t=20ms)
 V5V_F p5_f 0 5.15
@@ -170,16 +189,17 @@ RCOIL_F mc_f sw_f 237
 D4A_F p5_f d4m_f D4_TVS
 D4B_F sw_f d4m_f D4_TVS
 
-* Corner 6: Single stray pulse stuck HIGH (3.6V driver, C23=0.742u @ 0V bias, C22=110n, AO3400A VT_min=0.55V @ 70C)
+* Corner 6: Single stray pulse stuck HIGH (3.6V driver, C23=0.742u @ 0V bias, C22=110n, R34=75.75k, AO3400A VT_min=0.55V @ 70C)
 V_STRAY p_stray 0 PULSE(0 3.6 1m 1u 1u 1 2)
-XP_STRAY p_stray g_stray PUMP_SUB R35=504.9 R34=101k C22=110n C23=0.742u IL=0.07u
+XP_STRAY p_stray g_stray PUMP_SUB R35=504.9 R34=75.75k C22=110n C23=0.742u IL=0.07u
 
 .tran 20u 350m
 .meas tran nom_vg_30m FIND v(g_nom) AT=30m
 .meas tran nom_vg_99m FIND v(g_nom) AT=99m
 .meas tran nom_vcoil_on FIND par('v(p5_nom)-v(sw_nom)') AT=55m
-.meas tran nom_hang_drop_s TRIG v(env) VAL=1.65 FALL=1 TARG par('v(p5_nom)-v(sw_nom)') VAL=0.5 FALL=1
-.meas tran slow_hang_drop_s TRIG v(env) VAL=1.65 FALL=1 TARG par('v(p5_slow)-v(sw_slow)') VAL=0.5 FALL=1
+.meas tran nom_hang_drop_s TRIG v(env) VAL=1.65 FALL=1 TARG par('(v(mc_nom)-v(sw_nom))/237') VAL=2m FALL=1
+.meas tran slow_hang_drop_s TRIG v(env) VAL=1.65 FALL=1 TARG par('(v(mc_slow)-v(sw_slow))/237') VAL=2m FALL=1
+.meas tran slow_low_drop_s TRIG v(env) VAL=1.65 FALL=1 TARG par('(v(mc_sl)-v(sw_sl))/237') VAL=2m FALL=1
 .meas tran cold_vg_30m FIND v(g_c) AT=30m
 .meas tran cold_vg_gap_min MIN v(g_c) FROM=60m TO=70.2m
 .meas tran cold_vcoil_gap_min MIN par('v(p5_c)-v(sw_c)') FROM=60m TO=70.2m
@@ -192,7 +212,7 @@ XP_STRAY p_stray g_stray PUMP_SUB R35=504.9 R34=101k C22=110n C23=0.742u IL=0.07
 """
     mnames = [
         "nom_vg_30m", "nom_vg_99m", "nom_vcoil_on",
-        "nom_hang_drop_s", "slow_hang_drop_s",
+        "nom_hang_drop_s", "slow_hang_drop_s", "slow_low_drop_s",
         "cold_vg_30m", "cold_vg_gap_min", "cold_vcoil_gap_min",
         "hotx_vg_99m", "hotx_vcoil_on",
         "flyback_q1_vce_peak", "flyback_decay_s", "stray_vg_peak_v",
@@ -200,23 +220,25 @@ XP_STRAY p_stray g_stray PUMP_SUB R35=504.9 R34=101k C22=110n C23=0.742u IL=0.07
     _, meas = _run_ngspice_deck(deck, mnames, timeout=300)
     permit_ms = 20.0
     total_slow_hang_ms = meas["slow_hang_drop_s"] * 1e3 + permit_ms
+    total_slow_low_ms = meas["slow_low_drop_s"] * 1e3 + permit_ms
     # TPS70950DBVR dropout at 21 mA coil current is ~100 mV (max 245 mV @ 50 mA), UV min = 6.22 V -> Vout=5.0 V regulated
     u5_headroom_v = 6.22 - 5.0 - 0.245
     checks = [
         _rec("Nominal Q3_G @ 30 ms precharge end (1 kHz)", meas["nom_vg_30m"], "V", ">= 1.45 V (AO3400A VT_max)", meas["nom_vg_30m"] >= 1.45),
-        _rec("Nominal G6K coil voltage (237R, U5=5.0V)", meas["nom_vcoil_on"], "V", ">= 4.0 V (>= 3.5 V max pickup)", meas["nom_vcoil_on"] >= 4.0),
+        _rec("Nominal G6K coil voltage (237R, U5=5.0V)", meas["nom_vcoil_on"], "V", ">= 4.0 V (80% of 5V Omron pickup)", meas["nom_vcoil_on"] >= 4.0),
         _rec("Cold (-20C) Q3_G @ 30 ms precharge end", meas["cold_vg_30m"], "V", ">= 1.52 V (cold AO3400A VT)", meas["cold_vg_30m"] >= 1.52),
-        _rec("Cold (-20C) Q3_G min during 10 ms MAX_TICK_GAP_US", meas["cold_vg_gap_min"], "V", ">= 1.45 V (stays conducting)", meas["cold_vg_gap_min"] >= 1.45),
-        _rec("Cold (-20C) coil voltage min during 10 ms tick gap", meas["cold_vcoil_gap_min"], "V", ">= 3.5 V (no relay dropout)", meas["cold_vcoil_gap_min"] >= 3.5),
-        _rec("Hot-leakage (70C, 15uA BAT54S) coil voltage", meas["hotx_vcoil_on"], "V", ">= 3.5 V (G6K max pickup)", meas["hotx_vcoil_on"] >= 3.5),
-        _rec("Nominal MCU hang coil release (to 0.5V min drop)", meas["nom_hang_drop_s"] * 1e3, "ms", "<= 150 ms", meas["nom_hang_drop_s"] <= 0.150),
-        _rec("Worst slow-corner hang release incl. 20ms PERMIT_US", total_slow_hang_ms, "ms", "<= 200 ms (hard gate)", total_slow_hang_ms <= 200.0),
+        _rec("Cold (-20C) Q3_G min during 10 ms MAX_TICK_GAP_US", meas["cold_vg_gap_min"], "V", ">= 1.52 V (stays conducting)", meas["cold_vg_gap_min"] >= 1.52),
+        _rec("Cold (-20C) coil voltage min during 10 ms tick gap", meas["cold_vcoil_gap_min"], "V", ">= 4.0 V (80% Omron pickup, no dropout)", meas["cold_vcoil_gap_min"] >= 4.0),
+        _rec("Hot-leakage (70C, 15uA BAT54S) coil voltage", meas["hotx_vcoil_on"], "V", ">= 4.0 V (80% Omron G6K pickup)", meas["hotx_vcoil_on"] >= 4.0),
+        _rec("Nominal MCU hang coil release (RELAY_CMD held HIGH, <=2mA)", meas["nom_hang_drop_s"] * 1e3, "ms", "<= 150 ms", meas["nom_hang_drop_s"] <= 0.150),
+        _rec("Worst slow stuck-HIGH hang release incl. 20ms PERMIT_US", total_slow_hang_ms, "ms", "<= 200 ms (hard gate, CMD held HIGH)", total_slow_hang_ms <= 200.0),
+        _rec("Worst slow stuck-LOW hang release incl. 20ms PERMIT_US", total_slow_low_ms, "ms", "<= 200 ms (hard gate, CMD held HIGH)", total_slow_low_ms <= 200.0),
         _rec("D4 SD05C-01FTG flyback Q1 Vce peak", meas["flyback_q1_vce_peak"], "V", "< 25.0 V (<< 40 V MMBT3904 Vceo)", meas["flyback_q1_vce_peak"] < 25.0),
         _rec("D4 SD05C-01FTG coil current decay (to 2 mA)", meas["flyback_decay_s"] * 1e3, "ms", "<= 10.0 ms (fast release)", meas["flyback_decay_s"] <= 0.010),
         _rec("Single stray pulse Q3_G peak (zero-bias C23=0.742u)", meas["stray_vg_peak_v"], "V", "< 0.55 V (AO3400A VT_min @ 70C)", meas["stray_vg_peak_v"] < 0.55),
         _rec("TPS70950DBVR headroom at UV min (6.22 V)", u5_headroom_v, "V", ">= 0.5 V (5.0V rail regulated)", u5_headroom_v >= 0.5),
     ]
-    return {"measures": {**{k: round(v, 7) for k, v in meas.items()}, "total_slow_hang_ms": round(total_slow_hang_ms, 4)}, "checks": checks}
+    return {"measures": {**{k: round(v, 7) for k, v in meas.items()}, "total_slow_hang_ms": round(total_slow_hang_ms, 4), "total_slow_low_ms": round(total_slow_low_ms, 4)}, "checks": checks}
 
 
 def run_g6k_bus_signal_sim(design) -> dict[str, Any]:
@@ -261,7 +283,7 @@ B_CONT cont_i 0 V = abs(i(VCONTEND))
 
     interlock_ok = (
         ("U6", "7") in design.nets["RELAY_GATE"]
-        and ("U6", "6") in design.nets["RELAY_GATE"]
+        and ("U6", "6") in design.nets["TREAD_OK"]
         and ("U5", "3") in design.nets["RELAY_GATE"]
         and ("U7", "1") in design.nets["TX_GATE"]
         and ("U6", "3") in design.nets["TX_GATE"]

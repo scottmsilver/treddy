@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-24T10:45:12Z",
+  "generated_at_utc": "2026-12-24T20:49:12Z",
   "board_id": "pogo_g6k_prod",
   "mcu": {
     "ref": "U1",
@@ -40,8 +40,8 @@
     "footprint": "SOT-323_SC-70"
   },
   "summary": {
-    "total_checks": 54,
-    "passed": 54,
+    "total_checks": 55,
+    "passed": 55,
     "warnings": 0,
     "failed": 0,
     "overall_status": "PASS"
@@ -309,95 +309,104 @@
     },
     "3_g6k_liveness_pump": {
       "measures": {
-        "nom_vg_30m": 2.561434,
-        "nom_vg_99m": 2.687121,
-        "nom_vcoil_on": 4.955865,
-        "nom_hang_drop_s": 0.0923023,
-        "slow_hang_drop_s": 0.1300012,
-        "cold_vg_30m": 1.95677,
-        "cold_vg_gap_min": 1.741832,
-        "cold_vcoil_gap_min": 4.804434,
-        "hotx_vg_99m": 1.692774,
-        "hotx_vcoil_on": 4.904316,
-        "flyback_q1_vce_peak": 15.02358,
-        "flyback_decay_s": 0.0002359,
-        "stray_vg_peak_v": 0.4397855,
-        "total_slow_hang_ms": 150.0012
+        "nom_vg_30m": 2.490608,
+        "nom_vg_99m": 2.599108,
+        "nom_vcoil_on": 4.954467,
+        "nom_hang_drop_s": 0.0658524,
+        "slow_hang_drop_s": 0.168116,
+        "slow_low_drop_s": 0.1531696,
+        "cold_vg_30m": 1.892383,
+        "cold_vg_gap_min": 1.598326,
+        "cold_vcoil_gap_min": 4.772069,
+        "hotx_vg_99m": 1.630013,
+        "hotx_vcoil_on": 4.901646,
+        "flyback_q1_vce_peak": 15.02402,
+        "flyback_decay_s": 0.000236,
+        "stray_vg_peak_v": 0.4384948,
+        "total_slow_hang_ms": 188.116,
+        "total_slow_low_ms": 173.1696
       },
       "checks": [
         {
           "name": "Nominal Q3_G @ 30 ms precharge end (1 kHz)",
-          "value": 2.561434,
+          "value": 2.490608,
           "unit": "V",
           "limit": ">= 1.45 V (AO3400A VT_max)",
           "status": "PASS"
         },
         {
           "name": "Nominal G6K coil voltage (237R, U5=5.0V)",
-          "value": 4.955865,
+          "value": 4.954467,
           "unit": "V",
-          "limit": ">= 4.0 V (>= 3.5 V max pickup)",
+          "limit": ">= 4.0 V (80% of 5V Omron pickup)",
           "status": "PASS"
         },
         {
           "name": "Cold (-20C) Q3_G @ 30 ms precharge end",
-          "value": 1.95677,
+          "value": 1.892383,
           "unit": "V",
           "limit": ">= 1.52 V (cold AO3400A VT)",
           "status": "PASS"
         },
         {
           "name": "Cold (-20C) Q3_G min during 10 ms MAX_TICK_GAP_US",
-          "value": 1.741832,
+          "value": 1.598326,
           "unit": "V",
-          "limit": ">= 1.45 V (stays conducting)",
+          "limit": ">= 1.52 V (stays conducting)",
           "status": "PASS"
         },
         {
           "name": "Cold (-20C) coil voltage min during 10 ms tick gap",
-          "value": 4.804434,
+          "value": 4.772069,
           "unit": "V",
-          "limit": ">= 3.5 V (no relay dropout)",
+          "limit": ">= 4.0 V (80% Omron pickup, no dropout)",
           "status": "PASS"
         },
         {
           "name": "Hot-leakage (70C, 15uA BAT54S) coil voltage",
-          "value": 4.904316,
+          "value": 4.901646,
           "unit": "V",
-          "limit": ">= 3.5 V (G6K max pickup)",
+          "limit": ">= 4.0 V (80% Omron G6K pickup)",
           "status": "PASS"
         },
         {
-          "name": "Nominal MCU hang coil release (to 0.5V min drop)",
-          "value": 92.30231,
+          "name": "Nominal MCU hang coil release (RELAY_CMD held HIGH, <=2mA)",
+          "value": 65.85236,
           "unit": "ms",
           "limit": "<= 150 ms",
           "status": "PASS"
         },
         {
-          "name": "Worst slow-corner hang release incl. 20ms PERMIT_US",
-          "value": 150.0012,
+          "name": "Worst slow stuck-HIGH hang release incl. 20ms PERMIT_US",
+          "value": 188.116,
           "unit": "ms",
-          "limit": "<= 200 ms (hard gate)",
+          "limit": "<= 200 ms (hard gate, CMD held HIGH)",
+          "status": "PASS"
+        },
+        {
+          "name": "Worst slow stuck-LOW hang release incl. 20ms PERMIT_US",
+          "value": 173.1696,
+          "unit": "ms",
+          "limit": "<= 200 ms (hard gate, CMD held HIGH)",
           "status": "PASS"
         },
         {
           "name": "D4 SD05C-01FTG flyback Q1 Vce peak",
-          "value": 15.02358,
+          "value": 15.02402,
           "unit": "V",
           "limit": "< 25.0 V (<< 40 V MMBT3904 Vceo)",
           "status": "PASS"
         },
         {
           "name": "D4 SD05C-01FTG coil current decay (to 2 mA)",
-          "value": 0.235929,
+          "value": 0.235961,
           "unit": "ms",
           "limit": "<= 10.0 ms (fast release)",
           "status": "PASS"
         },
         {
           "name": "Single stray pulse Q3_G peak (zero-bias C23=0.742u)",
-          "value": 0.439785,
+          "value": 0.438495,
           "unit": "V",
           "limit": "< 0.55 V (AO3400A VT_min @ 70C)",
           "status": "PASS"

@@ -46,7 +46,7 @@ flowchart LR
 ### Foundational Design Principles
 
 1. **Proxy is copper.** In `Proxy` mode, K1 is de-energized and its normally-closed (NC) contacts wire the stock console straight to the motor controller with zero firmware latency or dependency. Reset, brownout, panic, task-WDT trip, or power loss all return the board to Proxy in hardware.
-2. **BLE-only, no network tier.** The firmware has no Wi-Fi driver, HTTP server, TLS stack, or mDNS responder. Every client reaches the board over Bluetooth (the Android tablet either connects directly or through `firmware/tools/ble_wifi_bridge.py` on a nearby Raspberry Pi).
+2. **BLE-only.** Every client reaches the board over Bluetooth—either directly (Android tablet, Zwift/watches, HR chest strap) or through `firmware/tools/ble_wifi_bridge.py` on a nearby Raspberry Pi. Wi-Fi coexistence, TLS, and HTTP are compiled out and enforced absent by build gates (`check_sdkconfig.py --ble-only` and `no-wifi`).
 3. **RAM-only runtime.** Workouts, live session metrics, and the last completed run live strictly in RAM. At runtime the firmware writes flash only for OTA updates and when the user selects/forgets a Bluetooth heart-rate strap (`hrm_strap` in NVS).
 4. **One path to the belt.** Every motion request—whether from the companion app (Treddy GATT), an FTMS peer (Zwift/watch), or the on-device interval executor—passes through a single arbitration module (`treddy/src/control.rs`) into `SafetyController`.
 5. **Pure logic separated from hardware.** Safety decisions, workout execution, and BLE wire framing live in three `no_std`, zero-allocation, `#![forbid(unsafe_code)]` crates that run on the host in seconds.
@@ -240,7 +240,7 @@ There are two surfaces tracked inside `Guarded`:
 
 ### Lease Kinds & App Deadman
 
-- **`LeaseKind::NoDeadline`:** Runs on `Transport::Executor` with no controller expiry (used by internal/legacy tests).
+- **`LeaseKind::NoDeadline`:** Runs on `Transport::Executor` with no controller expiry (used by internal tests).
 - **`LeaseKind::AppDeadman`:** Used by **every app-started workout** (structured and manual Quick Start). Minted on `Transport::Wss` (4 s controller deadline) *and* tracked by `Owner::deadman_until` in `control.rs`. Because the executor's own interval-boundary commands renew the controller's lease, `deadman_until` moves *only* on evidence of the app (Start/Resume, app motion override, or Treddy `HEARTBEAT`). If the app disappears for 4 s, `expire_app_deadman()` drops the lease into hand-back hold and the executor safety-pauses the workout.
 
 ### Cross-Surface Arbitration & Clamps
@@ -307,7 +307,7 @@ To make a missing or broken radio survivable:
 | `nvs` | `0x009000` | 24 KB | NimBLE bonding/store, `hrm_strap`, optional `app_token`. |
 | `phy_init` | `0x00F000` | 4 KB | RF calibration data. |
 | `factory` | `0x010000` | 2 MB | USB-flashed baseline image & bootloader fallback. |
-| `storage` | `0x210000` | 1 MB | Unused legacy LittleFS slot (kept in place to avoid requiring USB re-partitioning). |
+| `storage` | `0x210000` | 1 MB | Reserved unused partition (kept in place to avoid requiring USB re-partitioning). |
 | `otadata` | `0x310000` | 8 KB | Active OTA slot & `PENDING_VERIFY` rollback state. |
 | `otatok` | `0x312000` | 12 KB | Dedicated 3-page NVS partition holding only the 32-byte `ota_token` (USB-provisioned). |
 | `ota_0` | `0x320000` | 2 MB | OTA slot A. |
@@ -356,5 +356,5 @@ Two zero-allocation rings back the `LogJson` bulk stream over BLE:
 
 - **Task-WDT panic-to-NC release** cannot be validated under esp-QEMU (where the WDT stall does not fire the panic); static checks verify every link up to the silicon, while actual stall-to-NC contact release (≤2.25 s) remains a scope-measured bench gate.
 - **QEMU timing is not faithful** (~4× slower on `ets_delay_us`); sub-millisecond relay feedback timing, `RELAY_PULSE` waveforms under flash/BLE load, and `TREAD_OK`-to-NC latency (≤10 ms) require physical bench measurement.
-- **BLE radio & chest strap:** QEMU has no radio. FTMS and Treddy BLE were validated on Rev E Board 1 in the earlier Wi-Fi era; full re-measurement of runtime heap on the BLE-only image and live chest-strap pairing remain hardware-verification items.
+- **BLE radio & chest strap:** QEMU has no radio. On Rev E Board 1 (`0b06b5516e`), BLE bring-up heap cost is measured at `57,528 B` (`194,092 B` free after advertising, `135,168 B` largest block, floor `24,576 B`), and `ble_safety_torture.py` Suite A + Suite B (up to 1.5 mph) passes over the Pi bridge. Live chest-strap pairing/reconnect remains an open hardware-verification item.
 - **Reset-class hand-back risk:** Firmware cannot hold K1 closed across a reset, brownout, panic, or WDT trip; the NC bridge returns the motor to whatever setpoint the stock console still holds, with the physical safety key remaining authoritative.

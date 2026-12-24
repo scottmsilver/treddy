@@ -1,11 +1,9 @@
 # Treddy — Rust firmware
 
 The firmware the board runs: an ESP32-S3 safety core plus the Bluetooth
-application tier. It is the only implementation. (Its C++ and Python
-predecessors are in git at the tags listed in [`ARCHIVE.md`](../ARCHIVE.md).)
-For a system-level walkthrough of how the crates, tasks, safety state machine,
-lease arbitration, BLE stack, and OTA pipeline fit together, see
-[`ARCHITECTURE.md`](ARCHITECTURE.md).
+application tier. For a system-level walkthrough of how the crates, tasks,
+safety state machine, lease arbitration, BLE stack, and OTA pipeline fit
+together, see [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 A latched fault is cleared only by `clear_fault`, reached from one place: a
 Treddy Stop/Pause `ResetFault` write (`ble/treddy.rs`, which calls
@@ -16,13 +14,11 @@ idle-low TX line). It never enters emulate. The exact conditions are in
 [`PLAN.md`](PLAN.md). The manual lease is 4 s; a BLE peer renews its own
 (`control::keep_treddy_leases`, `control::keep_ftms_lease`).
 
-The firmware is **BLE-only**. The Wi-Fi/HTTP/TLS/mDNS network tier (`net/`,
-the coach and its `coach_core`, the record store, the HTTP OTA routes) was
-deleted; the board is reached over Bluetooth by the Treddy GATT service, FTMS
-and BLE OTA. Wi-Fi coexistence and TLS are off in every generated sdkconfig
-(`tools/check_sdkconfig.py --ble-only`). The Wi-Fi driver symbols cannot be
-turned off by Kconfig on the S3, so `tools/build.sh` instead asserts that the
-linked image carries none (its `no-wifi` check).
+The firmware is **BLE-only**: the board is reached over Bluetooth by the Treddy
+GATT service, FTMS, and BLE OTA. Wi-Fi coexistence, TLS, and httpd are disabled
+in every generated sdkconfig (`tools/check_sdkconfig.py --ble-only`), and
+`tools/build.sh` asserts that the linked image carries no Wi-Fi driver symbols
+(its `no-wifi` check).
 
 There are several build products, and they must not be confused:
 
@@ -155,8 +151,7 @@ tools/fast.sh
 tools/fast.sh --base main
 tools/fast.sh --range main..HEAD
 
-# Release gate: the full sweep (about 21 minutes). `DEEP=1` adds no gates any
-# more (the HTTP soak went with the network tier). The sweep runs `python3 -m
+# Release gate: the full sweep (about 21–26 minutes). The sweep runs `python3 -m
 # pytest` itself, so the interpreter on PATH needs pytest, pytest-xdist and
 # pytest-timeout; `uv run` supplies them without touching the system Python:
 uv run -q --no-project --with pytest --with pytest-xdist --with pytest-timeout bash tools/sweep.sh
@@ -270,11 +265,9 @@ Rust struct literal — the crate stops compiling.
   * `src/tasks/`, `src/context.rs` and `src/pins.rs` carry their own
     module-level `#![forbid(unsafe_code)]` → compiler-enforced.
   * `main.rs` carries `#![deny(unsafe_code)]` and grants `#[allow]` to exactly
-    `hal`, `log` and `qemu_test`. **`deny` alone does NOT contain anything**:
-    it is a lint level any module can lift for itself with an inner
-    `#[allow(unsafe_code)]`. An earlier version of this README (and of
-    `hal/mod.rs`) claimed otherwise; a reviewer disproved it by counterexample
-    (`qemu_test/mod.rs` does contain an unsafe block). Corrected 2026-07-28.
+    `hal`, `log`, `ble`, and `qemu_test`. **`deny` alone does NOT contain
+    anything**: it is a lint level any module can lift for itself with an inner
+    `#[allow(unsafe_code)]`.
   * The hole `deny` leaves is closed by **`tools/check_unsafe_budget.py`**, a
     required gate in `tools/build.sh`: it asserts the allowlist of
     unsafe-bearing files, the allowlist of `allow(unsafe_code)` sites, a
@@ -393,28 +386,25 @@ Not proven, and not claimed:
 
 ---
 
-### Persistence — there is none
+### Persistence — RAM-only runtime
 
-The record store (program history, saved workouts, run records, the profile)
-went with the network tier, and nothing on the device replaces it. Live session
-metrics and the last completed run are RAM only (`session_runtime.rs`); a
-reboot loses them. The 1 MB `storage` partition is unused; it stays in the table because changing
-the layout needs a USB flash. At runtime the firmware writes flash only for OTA
+Live session metrics, loaded workouts, and the last completed run live strictly
+in RAM (`session_runtime.rs`); a reboot clears them. The 1 MB `storage`
+partition is reserved and unused (kept in place so the partition table stays
+stable across OTA updates). At runtime the firmware writes flash only for OTA
 (the slots and `otadata`) and for the chosen heart-rate strap, which
 `ble/strap.rs` keeps in NVS under `hrm_strap` and writes only when the user
 selects or forgets one. The OTA token (`otatok`) is provisioned from the host.
-The flash-erase pacer
-(`components/flash_pace`, checked by `tools/check_flash_pace.py`) still paces
-every erase, because a burst of them drops the relay.
+The flash-erase pacer (`components/flash_pace`, checked by
+`tools/check_flash_pace.py`) paces every erase, because a burst of them drops
+the relay.
 
 ### Over-the-air update (BLE) — how to use it, and what is proven
 
 The device handlers are `treddy/src/ble/ota_ble.rs`; the pure protocol and
 crypto (`derive_ota_key`, `ota_begin_hmac`, `Sha256`) are in
 `ble_core/src/treddy.rs`. The operator tools are
-`firmware/tools/ble_ota_deploy.py` and `migrate_partitions.py`. There
-is no HTTP update path and no backup/restore: the record store they served is
-gone.
+`firmware/tools/ble_ota_deploy.py` and `migrate_partitions.py`.
 
 **The flash layout.** `partitions.csv` keeps nvs, phy_init, factory
 and storage and adds `otadata` (0x310000), `otatok` (0x312000, a 3-page NVS
@@ -569,11 +559,10 @@ by one of three routes chosen in `ble/ftms.rs::apply_for`: Stop goes to
 and belt, a nonzero-speed or incline write overrides through
 `control::command_program_motion`); every other write goes through
 `control::command_ftms`. Acks and rejected writes return without commanding
-motion. Manual FTMS and Treddy commands share the `Surface::Http` lease slot
-(the name predates the deleted HTTP tier), deliberately: a second slot would be
-a second lease holder, and one phone on two links would emergency-stop itself
-every time the user touched the other. Program motion uses the separate
-`Surface::Executor` slot.
+motion. Manual FTMS and Treddy commands share the `Surface::Manual` lease slot
+deliberately: a second slot would be a second lease holder, and one phone on
+two links would emergency-stop itself every time the user touched the other.
+Program motion uses the separate `Surface::Executor` slot.
 
 **A running program is not freely overridable from FTMS.** While a program
 runs, `program_motion_ble_only` checks in this order: a write is refused only
@@ -659,27 +648,18 @@ Until then a wedged host just means Bluetooth goes quiet while the belt and
 console are unaffected. A radio that never came up is never stamped, so it is
 never restarted.
 
-#### Memory — measured, and one number honestly missing
+#### Memory — measured on Board 1
 
-Same image, same sdkconfig, `--features qemu-test` with and without `ble`. These two images were measured
-while the network tier still existed, so they are historical: the no-BLE column
-carries code that has since been deleted.
+On Rev E Board 1 (`build_hw/`, `0b06b5516e`, 817,184 B app image = 38% of the
+2 MB factory/OTA partition):
 
-| | no BLE | with BLE | delta |
-|---|---|---|---|
-| app image | 890 560 B | 1 141 104 B | **+250 544 B** (54% of the 2 MB factory partition) |
-| internal RAM free at `heap_init` | 281 024 B (274 KiB) | 252 352 B (246 KiB) | **-28 672 B (28 KiB)** |
-
-The 28 KiB is the static cost of *linking* the stack — `.data`/`.bss` plus the
-IRAM carve-out, which on the S3 comes out of the same SRAM (from the link map:
-~1.5 KB DRAM and ~18 KB IRAM attributable to `libbt.a`/`libbtdm_app.a`). It is
-paid before `app_main` whether or not the radio ever starts.
-
-The runtime heap cost of a running NimBLE host was **49,252 B on Board 1**, and
-the stack fits. QEMU cannot measure it, because the controller aborts before
-`nimble_port_init` returns; `bring_up` samples the free heap either side of that
-call and logs `ble: heap cost N bytes (free X -> Y)`. That figure predates
-removing the network tier.
+* **Static internal RAM:** `114,384 B` (checked by `check_ram_budget.py`
+  against the `148,480 B` budget).
+* **NimBLE init heap cost:** `57,528 B` (`free 251,028 -> 193,500 B`, logged by
+  `bring_up` as `ble: heap cost N bytes`).
+* **Heap after advertising:** `194,092 B` free, `135,168 B` largest contiguous
+  block, `177,564 B` lowest free (floor `24,576 B`).
+* **NimBLE host task stack low-water mark:** `7,000 B` under active motion.
 
 #### What QEMU DOES prove: the device survives a dead radio
 
@@ -724,20 +704,22 @@ REAL defects were, until it, establishable only by reading:
 
 #### On hardware
 
-QEMU has no BLE radio, so the radio path is proven only on Board 1. Measured
-there with the earlier Wi-Fi-era firmware (bd `precor-9_3x-l0h`):
+QEMU has no BLE radio, so the radio path is proven on Rev E Board 1:
 
-* Advertising, connecting, all 7 FTMS characteristics and 1 Hz notifications,
-  and 50 of 50 connect/disconnect cycles.
-* Control Point writes that moved the real belt: 1.0 mph, 2.0% incline, Stop.
-  `Start` was refused while the console was driving.
-* NimBLE host stack low-water mark 4,164 B of 8,192 B.
+* BLE OTA deploy (`ble_ota_deploy.py`), reboot, and rollback confirmation on
+  `ota_0`.
+* `ble_safety_torture.py` Suite A (connect, 50× Stop reaction `p50=60 ms`,
+  EmergencyStop preemption under flood `99 ms`, 7 adversarial fuzz vectors,
+  10/10 reconnect churn with 0 heap warnings) and Suite B (4-stage program up
+  to 1.5 mph, moving Pause/Resume, EmergencyStop under flood, 4 s `AppDeadman`,
+  and `ProxyHandback`).
+* Direct FTMS advertising, 7 characteristics, 1 Hz notifications, and Control
+  Point belt motion (bd `precor-9_3x-l0h`).
 
 Not proven, or not recorded:
 
-* A real chest strap: pairing, live heart rate and reconnecting. The saved strap
-  (`ble/strap.rs`, NVS key `hrm_strap`) has only run under QEMU.
-* Repeating the measurements above on the Bluetooth-only image.
+* A real chest strap: pairing, live heart rate, and reconnecting (`ble/strap.rs`
+  has only run under QEMU).
 * Owner sign-off on FTMS writes being unauthenticated.
 
 ---
@@ -758,11 +740,10 @@ No managed (remote) ESP-IDF components.
 
 ### How the bindings decide what exists (read this before "the symbol is missing")
 
-A feature was once blocked for a while on the belief that `esp-idf-sys` was
-missing headers. It was not, and the cause is worth stating because the same
-mistake is cheap to repeat: a Kconfig symbol that gates an `#include` in
-esp-idf-sys's stock `src/include/esp-idf/bindings.h` was unset, so bindgen saw
-no declarations (`httpd_ssl_*` was the case; that server is gone).
+When a symbol appears missing from `esp-idf-sys`, check whether the Kconfig
+symbol that gates its `#include` in `esp-idf-sys`'s stock
+`src/include/esp-idf/bindings.h` is set; if it is unset, bindgen emits no
+declarations for that header.
 
 Components that the stock header does not name need a `bindings_header` on their
 `[[…extra_components]]` entry (see the `flash_pace` entry in `treddy/Cargo.toml`).

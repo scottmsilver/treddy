@@ -3,8 +3,7 @@
 **Not cleared for unattended treadmill use.** The rules here are normative for
 the Rust firmware in this directory: relay ordering, leases, watchdog, deadlines
 and the bench evidence they need. How the firmware is laid out, built and tested
-is in [`README.md`](README.md). The original milestone plan
-(C++, Wi-Fi, the Raspberry Pi server) is in git at the tag `legacy-2026-12-22`.
+is in [`README.md`](README.md) and [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 No repository test substitutes for contact-measured bench evidence.
 
@@ -154,9 +153,10 @@ There is exactly one owner:
 (transport, concrete_connection_handle, monotonically_increasing_generation)
 ```
 
-`transport` is a manual transport or the local EXECUTOR. (The code still calls
-one manual transport `Wss`. It is the name of the shared app/FTMS lease; there is
-no WebSocket.) Generation prevents a recycled handle from inheriting an old lease. Only the exact owner may mutate speed/incline or renew liveness.
+`transport` is a manual transport (`Transport::Wss`, the shared app/FTMS manual
+lease) or the local `Transport::Executor`. Generation prevents a recycled handle
+from inheriting an old lease. Only the exact owner may mutate speed/incline or
+renew liveness.
 Non-owner commands, heartbeats, and disconnects are ignored by the motion
 engine. Accepting a higher generation for the same concrete handle first
 invalidates every lower-generation active identity. If a lower generation

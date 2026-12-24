@@ -176,14 +176,13 @@ for each edit/test cycle.
 
 During runner validation on sukkot, the dedicated fast AVD booted in 29.628s
 after its initial setup. The focused two-test class passed in 4.664s and 4.687s;
-the latter job took **16.70s end to end**, including installs and mock setup.
-(This measurement predates the BLE-only app: the UI then reached the lobby through an owned local mock server; it now uses the fake board.) A simultaneous test request timed out on the job lock, as intended.
-SIGTERM of the view job reaped its server and force-stopped the app. The Android
+the latter job took **16.70s end to end**, including installs. A simultaneous test request timed out on the job lock, as intended.
+SIGTERM of the view job force-stopped the app. The Android
 build and all 163 JVM tests also passed. These timings vary with host load.
 
 The full profile subsequently booted in 25.811s and passed both layout tests in
 7.687s. A job submitted during startup correctly waited for configuration to
 finish (35.00s total, including the startup wait). A deliberately nonexistent
 test class returned runner exit status 2 despite Android reporting completion
-code -1, and its mock backend (since replaced by the fake board) was cleaned up. That is a runner failure-path
+code -1. That is a runner failure-path
 check, not a failing reproduction of an application bug.

@@ -4,9 +4,9 @@ Injects Precor console/motor KV byte streams into the firmware's UARTs
 under QEMU, captures what the firmware transmits, and asserts
 protocol/safety behavior (proxy passivity, console-freshness semantics,
 gap-safe emulate entry ordering, console takeover, on-MCU clamps). This is
-the verification vehicle for the upcoming native-server / Gemini / BLE
-workflows: they will call the exact same `SafetyController` entry points
-the `QT` shim commands exercise.
+the verification vehicle for the safety core and BLE workflows: they call
+the exact same `SafetyController` entry points the `QT` shim commands
+exercise.
 
 ## One command
 
@@ -62,7 +62,8 @@ serial1 <-> UART1   -> console-sim bytes ([key:value]\xff 14-key cycle)
                     <- firmware motor-TX capture (emulate bursts)
 ```
 
-Shim command surface (full list in `main/qemu_test/qemu_test_shim.h`):
+Shim command surface (full list in `treddy/src/qemu_test/shim_task.rs` and
+`treddy/src/qemu_test/ext/`):
 `QT lease`, `QT emulate`, `QT motion <tenths> <half_pct>`, `QT exit`,
 `QT tread <0|1>`, `QT vbus <0|1>`,
 `QT k1 <auto|stuck|bypass|emulate|open|closed>` (script the K1 feedback
@@ -73,7 +74,7 @@ Observability is the SafetyController audit ring drained to `QTAUDIT
 <abs_index> <event_text>` lines — the exact model event strings the host
 suite already asserts (no parallel logging to drift). `QTSTATE` reports
 controller intent (`relay=`/`tx=`) AND the shim-observed IO-boundary
-levels (`io_relay=`/`io_tx=`, what `set_relay_cmd`/`set_tx_enable` last
+levels (`io_relay=`/`io_tx=`, what `SafetyIo::apply(OutputIntent)` last
 drove — so relay/TX assertions are not controller self-reports) plus
 `t_us=`, the guest monotonic clock at snapshot time, which the scenarios
 use for hard guest-time deadline/cadence bounds. Note the entry audit

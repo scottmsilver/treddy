@@ -14,15 +14,15 @@ part = "both";   // "base" | "lid" | "lid_print" | "both" | "none"
 labels = true;
 
 /* ----------------------------- board (from the PCB) ------------------- */
-board_l = 52.0;
-board_w = 23.0;
+board_l = 74.0;
+board_w = 16.2;
 board_t = 1.60;
 j1_yc   = 8.10;
 j2_yc   = 8.10;
 jack_front = -1.40;
 jack_h  = 12.5;
-led1    = [30.00, 2.20];
-led2    = [34.00, 2.20];
+led1    = [57.20, 2.20];
+led2    = [61.00, 2.20];
 
 /* ----------------------------- enclosure ------------------------------ */
 gap      = 0.35;             // 0.35 mm/side clears +/-0.20 mm routed PCB outline (closes Fable M7)
@@ -60,8 +60,8 @@ rj_h  = head + 0.05;
 
 // Board retention (re-derived from board.kicad_pcb by sync_scad.py)
 ledge_in = 0.7;
-ledges = [["y0", 0.6, 12.6], ["y0", 20.0, 32.0], ["y0", 39.4, 51.4], ["y1", 8.8, 20.8], ["y1", 24.1, 36.1], ["y1", 39.4, 51.4], ["x0", 5.0, 18.0], ["x1", 5.0, 18.0]];
-feet   = [["y0", 25.8, 28.9], ["y0", 31.1, 32.9], ["y0", 35.1, 40.2], ["y1", 1.6, 3.3], ["y1", 6.8, 9.3], ["y1", 31.8, 34.9], ["y1", 36.5, 46.0]];
+ledges = [["y0", 0.6, 12.6], ["y0", 31.0, 43.0], ["y0", 61.4, 73.4], ["y1", 1.2, 14.2], ["y1", 22.6, 34.6], ["y1", 42.0, 54.0], ["y1", 61.4, 73.4], ["x0", 1.6, 14.6], ["x1", 1.6, 14.6]];
+feet   = [["y0", 31.3, 32.9], ["y0", 44.6, 53.5], ["y0", 58.3, 59.9], ["y1", 11.8, 19.1], ["y1", 43.9, 56.9]];
 foot_in = 0.7;
 
 lab_depth = 0.4;            // 0.80 mm solid plastic behind every glyph
@@ -69,7 +69,7 @@ lp_od     = 2.4;
 lp_id     = 1.4;
 lp_bottom = zbt + 2.80;     // 6.00 mm
 
-snap_x = [12.0, 40.0];
+snap_x = [17.1, 56.9];
 snap_w = 5.0;
 snap_z = z1 + 2.2;
 bump   = 0.5;
@@ -160,7 +160,7 @@ module lid_kicad() {
     for (p = [led1, led2])
       translate([p[0], p[1], lp_bottom - 0.5]) cylinder(h = z_top - lp_bottom + 1.0, d = lp_id);
     if (labels) {
-      translate([board_l / 2, board_w * 0.56, z_top - lab_depth]) linear_extrude(1)
+      translate([board_l / 2, board_w * 0.50, z_top - lab_depth]) linear_extrude(1)
         mirror([0, 1, 0]) text("Treddy", size = 4.2, halign = "center", valign = "center", font = txt_font);
       translate([0.55, j1_yc, z_top - lab_depth]) linear_extrude(1)
         mirror([0, 1, 0]) rotate([0, 0, -90]) text("CONSOLE", size = 1.8, halign = "center", valign = "bottom", font = txt_font);

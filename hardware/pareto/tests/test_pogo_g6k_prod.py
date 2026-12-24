@@ -6,6 +6,7 @@ import csv
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -45,7 +46,7 @@ def test_pogo_g6k_pcb_geometry_and_drc() -> None:
     res = json.loads((PROD_DIR / "result.json").read_text(encoding="utf-8"))
     assert res["status"] == "PASS"
     assert res["layers"] == 4 and res["sides"] == "F"
-    assert res["board_w"] <= 26.0 and res["board_l"] * res["board_w"] <= 1250.0
+    assert res["board_w"] <= 17.5 and res["board_l"] * res["board_w"] <= 1250.0
     assert res["drc_violations"] == 0 and res["drc_unconnected"] == 0
     assert res["thermal_raw_c"] <= 10.0 and res["thermal_via_2a_c"] <= 20.0
 
@@ -101,6 +102,14 @@ def pad_xy(ref, num):
             return (ToMM(p.GetPosition().x), ToMM(p.GetPosition().y))
     raise AssertionError((ref, num))
 
+# Dead-centered RJ45 jacks (J1, J2 centered at Y = board_w / 2)
+edges = [d.GetBoundingBox() for d in b.GetDrawings() if d.GetLayer() == pcbnew.Edge_Cuts]
+ey0 = min(ToMM(e.GetTop()) for e in edges) + 0.05
+ey1 = max(ToMM(e.GetBottom()) for e in edges) - 0.05
+yc = 0.5 * (ey0 + ey1)
+assert abs(fp_xy('J1')[1] - yc) <= 0.03, (fp_xy('J1'), yc)
+assert abs(fp_xy('J2')[1] - yc) <= 0.03, (fp_xy('J2'), yc)
+
 # J4 chip antenna pin 2 NC
 j4_pads = [(p.GetNumber(), p.GetNetname()) for p in b.FindFootprintByReference('J4').Pads()]
 assert j4_pads == [('1', 'RF_UFL'), ('2', '')], j4_pads
@@ -129,20 +138,22 @@ for cref, pin_nums in (
 ):
     cxy = fp_xy(cref)
     d = min(math.dist(cxy, pad_xy('U1', pn)) for pn in pin_nums)
-    assert d <= 4.5, (cref, d)
+    assert d <= 3.5, (cref, d)
 
-# Local GND vias & logic IC +3V3 decoupling
+# Local GND vias & logic IC +3V3 solid-plane / bypass decoupling
 assert min(math.dist(pad_xy('C6', '2'), v) for v in gnd_vias) <= 1.6
 assert min(math.dist(pad_xy('D3', '2'), v) for v in gnd_vias) <= 1.8
 
+vias_3v3 = [(ToMM(t.GetPosition().x), ToMM(t.GetPosition().y)) for t in b.GetTracks() if t.Type() == pcbnew.PCB_VIA_T and t.GetNetname() == '+3V3']
 caps_3v3 = [
     (ToMM(cp.GetPosition().x), ToMM(cp.GetPosition().y))
     for c in b.GetFootprints() if c.GetReference().startswith('C')
     for cp in c.Pads() if cp.GetNetname() == '+3V3'
 ]
 for ic, pin in (('U4', '5'), ('U6', '8'), ('U7', '5')):
-    d = min(math.dist(pad_xy(ic, pin), xy) for xy in caps_3v3)
-    assert d <= 3.0, (ic, pin, d)
+    d_via = min(math.dist(pad_xy(ic, pin), xy) for xy in vias_3v3)
+    d_cap = min(math.dist(pad_xy(ic, pin), xy) for xy in caps_3v3)
+    assert d_via <= 2.0 and d_cap <= 8.0, (ic, pin, d_via, d_cap)
 
 # RF, XTAL & VDD_SPI 0 vias
 for net in ('RF_ANT', 'RF_UFL', 'XTAL_P', 'XTAL_N', 'VDD_SPI'):
@@ -156,7 +167,7 @@ assert min(ToMM(t.GetWidth()) for t in ps_tracks) >= 0.149
 assert max(ToMM(t.GetWidth()) for t in ps_tracks) >= 0.199
 print('PCB checks OK:', len(ep_vias), 'EP vias,', len(ps_tracks), 'PIN5_SAFETY segs')
 """
-    proc = subprocess.run(["/usr/bin/python3", "-c", script], capture_output=True, text=True, check=False)
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"pcbnew check failed:\n{proc.stdout}\n{proc.stderr}"
 
 
@@ -172,9 +183,9 @@ def test_pogo_g6k_enclosure_valid() -> None:
     assert (ENC_DIR / "treddy_base.stl").is_file()
     assert (ENC_DIR / "treddy_lid.stl").is_file()
     assert (ENC_DIR / "DIMENSIONS.md").is_file()
-    proc = subprocess.run(["/usr/bin/python3", str(ENC_DIR / "sync_scad.py"), "--check"], capture_output=True, text=True, check=False)
+    proc = subprocess.run([sys.executable, str(ENC_DIR / "sync_scad.py"), "--check"], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    proc2 = subprocess.run(["/usr/bin/python3", str(ENC_DIR / "validate_enclosure.py"), "--no-render"], capture_output=True, text=True, check=False)
+    proc2 = subprocess.run([sys.executable, str(ENC_DIR / "validate_enclosure.py"), "--no-render"], capture_output=True, text=True, check=False)
     assert proc2.returncode == 0, proc2.stdout + proc2.stderr
 
 

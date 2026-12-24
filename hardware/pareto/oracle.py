@@ -1562,14 +1562,20 @@ class OracleBoard:
                         self.plane_connected.add((cref, "2"))
                         break
 
-        # 4. RF GND fence around SE keepout + local GND vias on buck/TVS/gate caps (via_ok guarded for SA)
-        for rx0, ry0, _rx1, ry1 in self.rf_keepout_rects:
-            for fx, fy in (
+        # 4. RF GND fence around SE/South-edge keepout + local GND vias on buck/TVS/gate caps (via_ok guarded for SA)
+        for rx0, ry0, rx1, ry1 in self.rf_keepout_rects:
+            fence_pts = [
                 (round(rx0 - 0.55, 3), round(ry0 + 0.50, 3)),
                 (round(rx0 - 0.55, 3), round(ry1 - 0.70, 3)),
                 (round(rx0 + 0.80, 3), round(ry0 - 0.55, 3)),
                 (round(rx0 + 2.80, 3), round(ry0 - 0.55, 3)),
-            ):
+            ]
+            if rx1 < self.L - 1.0:
+                fence_pts.extend([
+                    (round(rx1 + 0.55, 3), round(ry0 + 0.50, 3)),
+                    (round(rx1 + 0.55, 3), round(ry1 - 0.70, 3)),
+                ])
+            for fx, fy in fence_pts:
                 if self.via_ok("GND", fx, fy, dia, drill, clearance=0.14):
                     self.vias.append(("GND", fx, fy, dia, drill))
 

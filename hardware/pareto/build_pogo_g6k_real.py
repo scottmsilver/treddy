@@ -3,8 +3,8 @@
 and 3D renders for Option A (``hardware/pareto/results/pogo_g6k_prod/``):
 
 - Stackup: 4-layer 1-side Economic PCBA (``1.6 mm``, ``JLC04161H-7628``, LeadFree HASL,
-  Top-only BOM assembly; off-center ``J1/J2`` at ``Y = 8.10 mm`` opens a full-length
-  South corridor for ``RF`` + ``XTAL`` + power + bare ``B.Cu`` ``TC2030-IDC-NL``).
+  Top-only BOM assembly; ultra-narrow ``W = 16.2 mm`` inline stick with dead-centered
+  ``J1/J2`` RJ45 jacks at ``Y = 8.10 mm = W / 2`` -> ``19.60 mm`` outer enclosure width).
 - MCU: ``ESP32-S3FN8`` (``C2913196``, 8 MB Flash, 0 MB PSRAM) on Espressif
   ``QFN-56-1EP_7x7mm_P0.4mm_EP4x4mm`` (closing Fable 5.2 ``H1``) with ``3x3`` GND thermal vias.
 - Relay: ``G6K-2F-Y-TR DC5`` (``C47190``) DPDT mechanical relay with ``TPS70950DBVR``
@@ -62,12 +62,12 @@ ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 BOM_HEADER = ["Comment", "Designator", "Footprint", "LCSC Part #", "JLC class", "Qty"]
 CPL_HEADER = ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"]
 
-BOARD_W = 23.0
+BOARD_W = 16.2
 SWEEP_CANDIDATES: tuple[tuple[float, float], ...] = (
-    (52.0, 23.0),
-    (50.0, 24.0),
-    (48.0, 25.0),
-    (46.0, 26.0),
+    (74.0, 16.2),
+    (76.0, 16.2),
+    (72.0, 16.8),
+    (72.0, 17.2),
 )
 VARIANT_ID = "qfn_s3_g6k_pogo_4l_prod"
 
@@ -101,16 +101,13 @@ PAIR_ATTRACTIONS: list[tuple[str, str, str, str, float]] = [
     ("U1", "4", "R13", "2", 8.0),
     ("U1", "20", "C8", "1", 6.0),
     ("D1", "1", "D3", "1", 12.0),
-    ("U4", "5", "C_U4", "1", 14.0),
+    ("U4", "5", "C_U4", "1", 26.0),
     ("U5", "1", "C_U5", "1", 14.0),
     ("U5", "5", "C16", "1", 14.0),
-    ("U6", "8", "C20", "1", 20.0),
-    ("U7", "5", "C21", "1", 12.0),
-    ("U2", "3", "C17", "1", 16.0),
-    ("U2", "7", "C7", "1", 12.0),
-    ("D1", "1", "C1", "1", 10.0),
-    ("D3", "1", "C1", "1", 10.0),
-    ("U1", "4", "C10", "1", 14.0),
+    ("U6", "8", "C20", "1", 26.0),
+    ("U7", "5", "C21", "1", 26.0),
+    ("U2", "7", "C7", "1", 10.0),
+    ("U1", "4", "C10", "1", 12.0),
     ("K1", "1", "D4", "1", 12.0),
     ("K1", "8", "D4", "2", 12.0),
     ("K1", "8", "Q1", "3", 10.0),
@@ -138,7 +135,87 @@ def layout_for_dims(board_l: float, board_w: float) -> tuple[
     list[tuple[float, float, float, float]],
     list[tuple[float, float, float, float]],
 ]:
-    """Return pinned parts, RF keepouts, SA keepouts, notrack, match KO, and TP keepouts for 4L off-center ``board_l x board_w``."""
+    """Return pinned parts, RF keepouts, SA keepouts, notrack, match KO, and TP keepouts for ``board_l x board_w``."""
+    if board_w <= 18.5:
+        # Option 2: Ultra-narrow centered-jack inline stick (dead-centered RJ45s at Y = W/2)
+        # Layout: [J1] [K1 (N) + B.Cu J_PROG (S)] [Open Center Bay] [Buck Column] [U1+XTAL] [LED1/2 (N) + Open U1 Bay (Mid) + RF/J4 (S)] [J2]
+        yc = round(board_w * 0.5, 3)
+        dy_extra = round((board_w - 16.2) * 0.5, 3)
+        k1_x = 18.75
+        j4_x = round(board_l - 14.20, 3)
+        j4_y = round(board_w - 1.50, 3)
+        rf_step = 1.60
+        crf2_x = round(j4_x - 3.05, 3)
+        l2_x = round(crf2_x - rf_step, 3)
+        crf1_x = round(l2_x - rf_step, 3)
+        crf_y = round(board_w - 2.45, 3)
+        l2_y = round(board_w - 1.50, 3)
+        u1_x = round(crf1_x - 4.85, 3)
+        u1_y = round(7.60 + dy_extra * 0.4, 3)
+        bx = round(u1_x - 10.85, 3)
+        jprog_x = k1_x
+        jprog_y = round(board_w - 2.55, 3)
+
+        pinned_parts: dict[str, tuple[float, float, float, str]] = {
+            # Dead-centered RJ45 jacks (Y = board_w / 2)
+            "J1": (8.02, yc, 270.0, "F"),
+            "J2": (round(board_l - 8.02, 3), yc, 90.0, "F"),
+            "K1": (k1_x, 5.75, 0.0, "F"),
+            # Horizontally aligned North-edge LEDs in NE corner (clearing J2 courtyard L - 11.60)
+            "LED1": (round(board_l - 16.80, 3), 2.20, 90.0, "F"),
+            "LED2": (round(board_l - 13.00, 3), 2.20, 90.0, "F"),
+            # ESP32-S3FN8 (EP4x4) + West C_VDDSPI1/2 + tight U1 decoupling + 40 MHz XTAL on F.Cu
+            "U1": (u1_x, u1_y, 180.0, "F"),
+            "C_VDD_RTC": (round(u1_x + 0.60, 3), round(u1_y - 4.75, 3), 0.0, "F"),
+            "C_VDD_CPU": (round(u1_x - 3.10, 3), round(u1_y + 4.80, 3), 0.0, "F"),
+            "C_VDD_RF": (round(u1_x + 5.25, 3), round(u1_y + 1.15, 3), 90.0, "F"),
+            "C_VDDA": (round(u1_x + 5.25, 3), round(u1_y + 3.20, 3), 90.0, "F"),
+            "X1": (round(u1_x + 1.00, 3), round(u1_y + 5.85, 3), 180.0, "F"),
+            "C30": (round(u1_x + 3.25, 3), round(u1_y + 5.85, 3), 270.0, "F"),
+            "C31": (round(u1_x - 1.25, 3), round(u1_y + 5.85, 3), 90.0, "F"),
+            "C_VDDSPI1": (round(u1_x - 5.20, 3), round(u1_y - 2.60, 3), 180.0, "F"),
+            "C_VDDSPI2": (round(u1_x - 5.20, 3), round(u1_y - 1.35, 3), 180.0, "F"),
+            # Horizontal South-Half Buck Strip (leaves entire North half y < 9.2 mm open for routing!)
+            "U2": (bx, round(board_w - 4.45, 3), 0.0, "F"),
+            "C15": (round(bx - 2.10, 3), round(board_w - 4.45, 3), 90.0, "F"),
+            "C17": (round(bx - 3.35, 3), round(board_w - 4.45, 3), 90.0, "F"),
+            "C2": (round(bx - 5.15, 3), round(board_w - 5.05, 3), 90.0, "F"),
+            "C1": (round(bx - 3.10, 3), round(board_w - 1.75, 3), 0.0, "F"),
+            "C5": (round(bx + 2.10, 3), round(board_w - 4.10, 3), 270.0, "F"),
+            "L1": (round(bx + 4.55, 3), round(board_w - 4.35, 3), 0.0, "F"),
+            "C6": (round(bx + 3.10, 3), round(board_w - 1.75, 3), 180.0, "F"),
+            "R2": (round(bx + 0.80, 3), round(board_w - 6.45, 3), 180.0, "F"),
+            "R1": (round(bx + 3.10, 3), round(board_w - 6.45, 3), 180.0, "F"),
+            # Straight F.Cu 50-ohm RF Pi-match -> South-edge J4
+            "C_RF1": (crf1_x, crf_y, 90.0, "F"),
+            "L2": (l2_x, l2_y, 0.0, "F"),
+            "C_RF2": (crf2_x, crf_y, 90.0, "F"),
+            "J4": (j4_x, j4_y, 0.0, "F"),
+            # Tag-Connect TC2030-IDC-NL bare pads on B.Cu South of K1
+            "J_PROG": (jprog_x, jprog_y, 0.0, "B"),
+        }
+
+        rf_keepout_rects = [(round(j4_x - 2.40, 3), round(board_w - 3.20, 3), round(j4_x + 2.40, 3), board_w)]
+        foot_keepouts = [
+            # Open 8-track F.Cu North expressway above U1 + opposing North/South lid-foot spans
+            (round(u1_x - 3.80, 3), 0.0, round(u1_x + 3.80, 3), 2.15),
+            (round(u1_x - 0.40, 3), round(board_w - 0.92, 3), round(u1_x + 2.40, 3), board_w),
+        ]
+        sa_extra_keepouts = rf_keepout_rects + foot_keepouts + [
+            (round(crf1_x - 0.65, 3), round(crf_y - 0.45, 3), round(crf2_x + 0.65, 3), board_w),
+            # Protect F.Cu vertical RF_ANT drop (U1.1 -> C_RF1.1) and West VDD_SPI escape (U1.29 -> C_VDDSPI1/2.1)
+            (round(u1_x + 3.65, 3), round(u1_y + 2.15, 3), round(u1_x + 4.70, 3), round(crf_y + 0.50, 3)),
+            (round(u1_x - 5.30, 3), round(u1_y - 3.15, 3), round(u1_x - 3.40, 3), round(u1_y - 0.80, 3)),
+        ]
+        rf_fcu_notrack_rects = [(round(j4_x - 0.65, 3), round(board_w - 3.20, 3), round(j4_x + 2.40, 3), board_w)]
+        rf_match_fcu_ko: list[tuple[float, float, float, float]] = []
+        tp_keepouts = foot_keepouts + [
+            (round(u1_x - 4.40, 3), round(u1_y - 4.40, 3), round(u1_x + 4.40, 3), round(u1_y + 4.40, 3)),
+            (round(jprog_x - 3.80, 3), round(jprog_y - 2.30, 3), round(jprog_x + 3.80, 3), board_w),
+            (round(j4_x - 2.55, 3), round(board_w - 3.40, 3), round(j4_x + 2.55, 3), board_w),
+        ]
+        return pinned_parts, rf_keepout_rects, sa_extra_keepouts, rf_fcu_notrack_rects, rf_match_fcu_ko, tp_keepouts
+
     u1_x = round(board_l - 19.20, 3) if board_l <= 48.0 else round(board_l - 20.00, 3)
     u1_y = 11.40 if board_w <= 22.0 else 12.10
     j4_x = round(board_l - 3.30, 3)
@@ -533,8 +610,8 @@ def build_at_length(
     *,
     use_compact: bool = True,
     n_sa: int = 16,
-    sa_steps: int = 20000,
-    halo_scale: float = 0.80,
+    sa_steps: int = 22000,
+    halo_scale: float = 0.85,
 ) -> dict | None:
     """2-stage SA screen + Stage-2 Freerouting polish at ``board_l x board_w``."""
     sys.path.insert(0, str(PARETO_DIR))
@@ -810,7 +887,7 @@ def render_scale_comparison() -> Path:
 
     px_per_mm = 13.0
     margin_l, margin_t = 40, 82
-    w_px, h_px = 1620, 1280
+    w_px, h_px = 1960, 1280
     canvas = Image.new("RGB", (w_px, h_px), (15, 23, 42))
     draw = ImageDraw.Draw(canvas)
     f_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 28)
@@ -852,12 +929,18 @@ def render_scale_comparison() -> Path:
     crop_resized = crop.resize((int(round(full_l * px_per_mm)), int(round(bw * px_per_mm))), Image.Resampling.LANCZOS)
     canvas.paste(crop_resized, px(pg_x0 - 1.4, pg_y0), mask=crop_resized)
     draw.rectangle([px(pg_x0, pg_y0), px(pg_x0 + bl, pg_y0 + bw)], outline=(52, 211, 153), width=3)
+    dl_ti = 75.0 - bl
+    dw_ti = 22.0 - bw
+    ti_cmp = f"{dl_ti:.1f} mm shorter & {dw_ti:.1f} mm narrower" if dl_ti >= 0 else f"{abs(dl_ti):.1f} mm longer & {dw_ti:.1f} mm narrower"
+    dl_uh = 60.0 - bl
+    dw_uh = 26.0 - bw
+    uh_cmp = f"{dl_uh:.1f}x{dw_uh:.1f} mm smaller" if dl_uh >= 0 else f"{dw_uh:.1f} mm narrower ({abs(dl_uh):.1f} mm longer)"
     draw.multiline_text(
         px(pg_x0 + full_l + 3.0, pg_y0 + bw * 0.48),
         f"pogo_g6k_prod (Option A, 4L Economic Top-Only)\n"
-        f"PCB: {bl:.1f} × {bw:.1f} mm ({bl * bw:.0f} mm²)\n"
-        f"{75.0 - bl:.1f} mm shorter vs TreddyI ({100.0 * (1.0 - bl * bw / 1650.0):.1f}% smaller area)\n"
-        f"{60.0 - bl:.1f}x{26.0 - bw:.1f} mm smaller vs PhotoMOS+USB-C (-{100.0 * (1.0 - bl * bw / 1560.0):.1f}% area)\n"
+        f"PCB: {bl:.1f} × {bw:.1f} mm ({bl * bw:.0f} mm², centered RJ45s)\n"
+        f"{ti_cmp} vs TreddyI (-{100.0 * (1.0 - bl * bw / 1650.0):.1f}% area)\n"
+        f"{uh_cmp} vs PhotoMOS+USB-C (-{100.0 * (1.0 - bl * bw / 1560.0):.1f}% area)\n"
         f"ESP32-S3FN8 (8MB, EP4×4) + G6K + B.Cu Tag-Connect",
         fill=(209, 250, 229), font=f_bold, anchor="lm", spacing=6,
     )
@@ -1116,7 +1199,7 @@ def main() -> int:
     ap.add_argument("--verify-bom", action="store_true")
     ap.add_argument("--sweep", action="store_true")
     ap.add_argument("--build", action="store_true")
-    ap.add_argument("--length", type=float, default=48.0)
+    ap.add_argument("--length", type=float, default=70.0)
     ap.add_argument("--width", type=float, default=BOARD_W)
     ap.add_argument("--render", action="store_true")
     ap.add_argument("--scale-only", action="store_true")

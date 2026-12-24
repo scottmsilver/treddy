@@ -227,6 +227,9 @@ class _FixedEnv:
     j12_gap_f: list[tuple[float, float, float, float]]
     # J1/J2 raw courtyards for area/TP accounting
     j12_raw_f: list[tuple[float, float, float, float]]
+    # B-side pinned courtyards (pre-expanded by half_gap / escape pad) and raw courtyards
+    j12_gap_b: list[tuple[float, float, float, float]]
+    j12_raw_b: list[tuple[float, float, float, float]]
     # F-side J1/J2 SMD pad keepouts (already pre-padded +0.08)
     j12_pad_f: list[tuple[float, float, float, float]]
     # Both-side TH / pass-through via keepouts (+0.35 / +-0.70)
@@ -252,7 +255,7 @@ def _build_fixed_env(
 ) -> _FixedEnv:
     spec = design.spec
     comps = design.components
-    yc = board_w * 0.5
+    yc = float(pinned_parts["J1"][1]) if (pinned_parts and "J1" in pinned_parts) else (board_w * 0.5)
     base_gap = 0.02 if spec.pofv else 0.06
     half_gap = base_gap * 0.5
     jack_x = round(9.42 - spec.jack_overhang, 3)
@@ -267,6 +270,8 @@ def _build_fixed_env(
 
     j12_gap_f: list[tuple[float, float, float, float]] = []
     j12_raw_f: list[tuple[float, float, float, float]] = []
+    j12_gap_b: list[tuple[float, float, float, float]] = []
+    j12_raw_b: list[tuple[float, float, float, float]] = []
     j12_pad_f: list[tuple[float, float, float, float]] = []
     thru_both: list[tuple[float, float, float, float]] = []
 
@@ -319,6 +324,10 @@ def _build_fixed_env(
                     max(b[3] for b in smd_loc) + 0.30,
                 )
                 j12_pad_f.append(_shift_box(smd_j3, px, py, 0.0))
+        else:
+            j12_raw_b.append(_shift_box(c_loc, px, py, 0.0))
+            pad_g = max(half_gap, 0.35) if ref_p == "U1" else half_gap
+            j12_gap_b.append(_shift_box(c_loc, px, py, pad_g))
         for tb in th_loc:
             thru_both.append(_shift_box(tb, px, py, 0.35))
 
@@ -332,6 +341,8 @@ def _build_fixed_env(
         fixed_place=fixed_place,
         j12_gap_f=j12_gap_f,
         j12_raw_f=j12_raw_f,
+        j12_gap_b=j12_gap_b,
+        j12_raw_b=j12_raw_b,
         j12_pad_f=j12_pad_f,
         thru_both=thru_both,
         b_keepouts_4l=b_keepouts_4l,
@@ -603,7 +614,7 @@ def verify_placement_legal(
                 or raw_box[3] > board_w - EDGE_CLEARANCE + 1e-4
             ):
                 violations.append(f"{ref} out of bounds: {raw_box}")
-            if side == "B" and len(comps[ref][7]) >= 4:
+            if side == "B" and len(comps[ref][7]) >= 4 and ref not in pinned_set:
                 for cb in fenv.b_ic_corners:
                     if _boxes_overlap(raw_box, cb):
                         violations.append(f"{ref} B-side IC overlaps shield corner {cb}")
@@ -792,6 +803,8 @@ def run_sa_single(
     # Pre-expanded fixed gap / raw boxes for O(1) slice lookups
     j12_gap_f = fenv.j12_gap_f
     j12_raw_f = fenv.j12_raw_f
+    j12_gap_b = fenv.j12_gap_b
+    j12_raw_b = fenv.j12_raw_b
     j12_pad_f = fenv.j12_pad_f
     thru_both = fenv.thru_both
     b_keep4l = fenv.b_keepouts_4l
@@ -1005,6 +1018,8 @@ def run_sa_single(
             for pb in j12_pad_f:
                 ovl += _rect_ovl_area(raw_b, pb) * 2.0
         else:
+            for jb in j12_gap_b:
+                ovl += _rect_ovl_area(gap_b, jb)
             if four_layer:
                 for bk in b_keep4l:
                     ovl += _rect_ovl_area(raw_b, bk) * 2.0
@@ -1034,7 +1049,7 @@ def run_sa_single(
             w_bus = 20.0 if pm.is_u1 else (6.0 if pm.is_multi_ic else 1.0)
             esc += _rect_ovl_area(raw_b, raw_bus_box) * w_bus
             if pm.escape_halo > 0.0:
-                for jb in j12_raw_f if sidx == 0 else ():
+                for jb in j12_raw_f if sidx == 0 else j12_raw_b:
                     esc += _rect_ovl_area(esc_b, jb) * 0.35
                 for kb in thru_both:
                     esc += _rect_ovl_area(esc_b, kb) * 0.35
@@ -1544,6 +1559,9 @@ def run_sa_single(
                 if _boxes_overlap(raw_b, pb):
                     return True
         else:
+            for jb in j12_gap_b:
+                if _boxes_overlap(chk_gap_b, jb):
+                    return True
             if four_layer:
                 for bk in b_keep4l:
                     if _boxes_overlap(raw_b, bk):

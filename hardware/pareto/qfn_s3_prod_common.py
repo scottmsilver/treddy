@@ -181,6 +181,7 @@ def apply_qfn_s3_electrical_fixes(
     clusters: dict[str, list[str]],
     *,
     has_usbc: bool,
+    relay_mode: str = "ssr",
 ) -> None:
     """Mutate ``comps``, ``nets``, ``nc``, ``dnp``, ``clusters`` in-place with all QFN-S3 fixes."""
     import variants
@@ -209,11 +210,17 @@ def apply_qfn_s3_electrical_fixes(
     used_u1_pins: set[str] = set()
     for net_name, plist in S3_QFN56_PROD_MAP.items():
         if not has_usbc and net_name in usbc_only_nets:
-            continue
+            if not (relay_mode == "g6k" and net_name == "VBUS_PRESENT_N"):
+                continue
         nets.setdefault(net_name, [])
         for p in plist:
             _dedup_append(nets[net_name], ("U1", p))
             used_u1_pins.add(p)
+    if relay_mode == "g6k":
+        for fb_net, fb_pin in (("K1_NC_FB", "9"), ("K1_NO_FB", "10")):
+            nets.setdefault(fb_net, [])
+            _dedup_append(nets[fb_net], ("U1", fb_pin))
+            used_u1_pins.add(fb_pin)
 
     all_u1_pins = set(comps["U1"][7])
     for p in sorted(all_u1_pins - used_u1_pins, key=lambda x: int(x)):
@@ -260,8 +267,7 @@ def apply_qfn_s3_electrical_fixes(
     _swap("C2", "10uF/25V X5R 0603", "Capacitor_SMD", "C_0603_1608Metric", "C96446", "Basic", "VIN bulk cap 0603 Basic")
     _swap("C6", "47uF/10V X5R 1206", "Capacitor_SMD", "C_1206_3216Metric", "C96123", "Basic", "3V3 buck output cap 1206 Basic")
 
-    # 7. Restore Rev E/I RELAY_PULSE hardware liveness charge pump gating both K1 & K2 cathodes (SSR_RTN)
-    nets["GND"] = [m for m in nets["GND"] if m not in {("K1", "2"), ("K2", "2")}]
+    # 7. Restore Rev E/I RELAY_PULSE hardware liveness charge pump
     comps["R35"] = ("510R", "Resistor_SMD", "R_0402_1005Metric", "C25123", "Basic", 0.002, "Relay liveness charge-pump limit", pins_r0402)
     comps["C22"] = ("100nF", "Capacitor_SMD", "C_0402_1005Metric", "C307331", "Basic", 0.002, "Relay liveness pump coupling", pins_c0402)
     comps["D8"] = ("BAT54S,215", "Package_TO_SOT_SMD", "SOT-23", "C47546", "Extended", 0.02, "Liveness charge-pump rectifier", pins_sot23)
@@ -273,7 +279,11 @@ def apply_qfn_s3_electrical_fixes(
     nets["PUMP_IN"] = [("R35", "2"), ("C22", "1")]
     nets["PUMP_AC"] = [("C22", "2"), ("D8", "3")]
     nets["Q3_G"] = [("D8", "2"), ("C23", "1"), ("R34", "1"), ("Q3", "1")]
-    nets["SSR_RTN"] = [("Q3", "3"), ("K1", "2"), ("K2", "2")]
+    if relay_mode == "g6k":
+        nets["RELAY_RTN"] = [("Q1", "2"), ("Q3", "3")]
+    else:
+        nets["GND"] = [m for m in nets["GND"] if m not in {("K1", "2"), ("K2", "2")}]
+        nets["SSR_RTN"] = [("Q3", "3"), ("K1", "2"), ("K2", "2")]
     for gnd_m in (("D8", "1"), ("C23", "2"), ("R34", "2"), ("Q3", "2")):
         _dedup_append(nets["GND"], gnd_m)
 
@@ -293,7 +303,8 @@ def apply_qfn_s3_electrical_fixes(
         if ref not in clusters["U1-S"]:
             clusters["U1-S"].append(ref)
     clusters.setdefault("W-RLY", [])
-    for ref in ("R_K1", "R_K2", "Q3", "D8", "C22", "C23", "R34", "R35"):
+    rly_refs = ("Q3", "D8", "C22", "C23", "R34", "R35") if relay_mode == "g6k" else ("R_K1", "R_K2", "Q3", "D8", "C22", "C23", "R34", "R35")
+    for ref in rly_refs:
         if ref not in clusters["W-RLY"]:
             clusters["W-RLY"].append(ref)
     if has_usbc:
@@ -307,6 +318,7 @@ def verify_qfn_s3_electrical_audit(
     *,
     has_usbc: bool,
     strict_all_fw_keys: bool = False,
+    relay_mode: str = "ssr",
 ) -> dict[str, Any]:
     """Audit ``DesignData`` against official KiCad ESP32-S3 symbol, firmware ``pins.rs``,
     RF/power decoupling rules, liveness charge-pump topology, and ``TreddyI`` buck MLCC bias curves.
@@ -325,10 +337,13 @@ def verify_qfn_s3_electrical_audit(
             u1_connections[net_name] = [(p, sym_pins[p]) for p in sorted(pads, key=int)]
 
     has_dual_pole_fb = "K1B" in comps and "K2B" in comps
+    is_g6k = relay_mode == "g6k"
     expected_nets = set(S3_QFN56_PROD_MAP.keys())
     if not has_usbc:
-        expected_nets -= {"VBUS_PRESENT_N", "USB_DN_MCU", "USB_DP_MCU"}
-    if has_dual_pole_fb:
+        expected_nets -= {"USB_DN_MCU", "USB_DP_MCU"}
+        if not is_g6k:
+            expected_nets.discard("VBUS_PRESENT_N")
+    if has_dual_pole_fb or is_g6k:
         expected_nets |= {"K1_NC_FB", "K1_NO_FB"}
     assert set(u1_connections.keys()) == expected_nets, (
         f"U1 net mismatch: actual={sorted(u1_connections.keys())} expected={sorted(expected_nets)}"
@@ -372,7 +387,7 @@ def verify_qfn_s3_electrical_audit(
     unpop_fw = sorted({"K1_NC_FB", "K1_NO_FB"} - set(gpio_checks.keys()))
     if strict_all_fw_keys:
         missing_fw = set(fw_gpios.keys()) - set(gpio_checks.keys())
-        if has_dual_pole_fb:
+        if has_dual_pole_fb or is_g6k:
             assert not missing_fw, f"Dual-pole board must match all pins.rs K_* keys; missing: {sorted(missing_fw)}"
         else:
             assert missing_fw <= {"K1_NC_FB", "K1_NO_FB"}, f"Unmatched pins.rs K_* keys on board: {sorted(missing_fw)}"
@@ -394,45 +409,71 @@ def verify_qfn_s3_electrical_audit(
     assert comps["C_RF1"][3] == "C1552" and comps["C_RF2"][3] == "C1552"
     assert comps["C30"][3] in ("C1549", "C1547") and comps["C31"][3] == comps["C30"][3]
 
-    # Check U6 interlock & RELAY_PULSE charge pump -> SSR_RTN
-    assert ("U6", "7") in nets["RELAY_GATE"] and ("R_K1", "1") in nets["RELAY_GATE"]
-    assert set(nets["K1_LED_A"]) == {("R_K1", "2"), ("K1", "1")}
-    if has_dual_pole_fb:
-        assert ("R_K1B", "1") in nets["RELAY_GATE"]
-        assert set(nets["K1B_LED_A"]) == {("R_K1B", "2"), ("K1B", "1")}
-        assert set(nets["K1_NC_FB"]) == {("U1", "9"), ("R25", "2"), ("K1B", "3")}
-        assert set(nets["K1_NO_FB"]) == {("U1", "10"), ("R26", "2"), ("K2B", "3")}
+    # Check U6 interlock & RELAY_PULSE charge pump -> SSR_RTN (or RELAY_RTN for G6K)
+    if is_g6k:
+        assert comps["U1"][3] == "C2913196" and comps["U1"][2] == "QFN-56-1EP_7x7mm_P0.4mm_EP4x4mm"
+        assert comps["K1"][3] == "C47190" and comps["U5"][3] == "C96028"
+        assert comps["Q1"][3] in ("C20526", "C58011") and comps["D4"][3] == "C118264"
+        assert comps["Q3"][3] == "C20917" and comps["D8"][3] in ("C47546", "C12741", "C77325")
+        assert comps["U7"][3] == "C88039" and comps["R6"][3] == "C25076"
+        assert ("U4", "5") in nets["+3V3"] and ("U4", "5") not in nets["VIN"]
+        assert ("U5", "1") in nets["VIN"] and ("U5", "3") in nets["RELAY_GATE"] and ("U5", "5") in nets["+5V_RLY"]
+        assert ("U6", "7") in nets["RELAY_GATE"] and ("U6", "6") in nets["RELAY_GATE"]
+        assert ("U6", "3") in nets["TX_GATE"] and ("U7", "1") in nets["TX_GATE"]
+        assert set(nets["+5V_RLY"]) >= {("U5", "5"), ("C16", "1"), ("K1", "1"), ("D4", "1")}
+        assert set(nets["RELAY_SW"]) >= {("K1", "8"), ("Q1", "3"), ("D4", "2")}
+        assert set(nets["RELAY_RTN"]) == {("Q1", "2"), ("Q3", "3")}
+        assert set(nets["K1_NC_FB"]) >= {("K1", "7"), ("R25", "2"), ("U1", "9")}
+        assert set(nets["K1_NO_FB"]) >= {("K1", "5"), ("R26", "2"), ("U1", "10")}
         assert ("R25", "1") in nets["+3V3"] and ("R26", "1") in nets["+3V3"]
-        assert ("K1B", "4") in nets["GND"] and ("K2B", "4") in nets["GND"]
-    if strict_all_fw_keys:
-        if "U_BBM" in comps:
-            assert set(nets.get("BBM_READY", [])) == {("U_BBM", "4"), ("U6", "6")}
-            assert ("R_BBM", "1") in nets["RELAY_GATE"] and (("R_BBM_DIS", "1") in nets["RELAY_GATE"] or ("D_BBM", "3") in nets["RELAY_GATE"])
-            assert ("U4", "5") in nets["+3V3"] and ("U4", "5") not in nets["VIN"]
-        else:
-            assert ("U6", "6") in nets["RELAY_GATE"], "U6.6 must gate TX_GATE on RELAY_GATE for BBM interlock"
-    assert ("U6", "3") in nets["TX_GATE"] and ("R_K2", "1") in nets["TX_GATE"]
-    assert set(nets["K2_LED_A"]) == {("R_K2", "2"), ("K2", "1")}
-    if has_dual_pole_fb:
-        assert ("R_K2B", "1") in nets["TX_GATE"]
-        assert set(nets["K2B_LED_A"]) == {("R_K2B", "2"), ("K2B", "1")}
+        assert ("K1", "6") in nets["GND"]
+        assert set(nets["VBUS_PRESENT_N"]) == {("U1", "12"), ("R30", "2")} and ("R30", "1") in nets["+3V3"]
+        assert set(nets["RELAY_PULSE"]) == {("U1", "13"), ("R35", "1")}
+        assert set(nets["PUMP_IN"]) == {("R35", "2"), ("C22", "1")}
+        assert set(nets["PUMP_AC"]) == {("C22", "2"), ("D8", "3")}
+        assert set(nets["Q3_G"]) == {("D8", "2"), ("C23", "1"), ("R34", "1"), ("Q3", "1")}
+        assert {("D8", "1"), ("C23", "2"), ("R34", "2"), ("Q3", "2")} <= set(nets["GND"])
+        for pnum, exp_net in (("1", "+3V3"), ("2", "U0TXD"), ("3", "U0RXD"), ("4", "EN"), ("5", "IO0"), ("6", "GND")):
+            assert ("J_PROG", pnum) in nets[exp_net], f"J_PROG.{pnum} missing on {exp_net}"
+    else:
+        assert ("U6", "7") in nets["RELAY_GATE"] and ("R_K1", "1") in nets["RELAY_GATE"]
+        assert set(nets["K1_LED_A"]) == {("R_K1", "2"), ("K1", "1")}
+        if has_dual_pole_fb:
+            assert ("R_K1B", "1") in nets["RELAY_GATE"]
+            assert set(nets["K1B_LED_A"]) == {("R_K1B", "2"), ("K1B", "1")}
+            assert set(nets["K1_NC_FB"]) == {("U1", "9"), ("R25", "2"), ("K1B", "3")}
+            assert set(nets["K1_NO_FB"]) == {("U1", "10"), ("R26", "2"), ("K2B", "3")}
+            assert ("R25", "1") in nets["+3V3"] and ("R26", "1") in nets["+3V3"]
+            assert ("K1B", "4") in nets["GND"] and ("K2B", "4") in nets["GND"]
+        if strict_all_fw_keys:
+            if "U_BBM" in comps:
+                assert set(nets.get("BBM_READY", [])) == {("U_BBM", "4"), ("U6", "6")}
+                assert ("R_BBM", "1") in nets["RELAY_GATE"] and (("R_BBM_DIS", "1") in nets["RELAY_GATE"] or ("D_BBM", "3") in nets["RELAY_GATE"])
+                assert ("U4", "5") in nets["+3V3"] and ("U4", "5") not in nets["VIN"]
+            else:
+                assert ("U6", "6") in nets["RELAY_GATE"], "U6.6 must gate TX_GATE on RELAY_GATE for BBM interlock"
+        assert ("U6", "3") in nets["TX_GATE"] and ("R_K2", "1") in nets["TX_GATE"]
+        assert set(nets["K2_LED_A"]) == {("R_K2", "2"), ("K2", "1")}
+        if has_dual_pole_fb:
+            assert ("R_K2B", "1") in nets["TX_GATE"]
+            assert set(nets["K2B_LED_A"]) == {("R_K2B", "2"), ("K2B", "1")}
 
-    assert set(nets["RELAY_PULSE"]) == {("U1", "13"), ("R35", "1")}
-    expected_pump_in = {("R35", "2"), ("C22", "1")} | ({("C22B", "1")} if "C22B" in comps else set())
-    expected_pump_ac = {("C22", "2"), ("D8", "3")} | ({("C22B", "2")} if "C22B" in comps else set())
-    assert set(nets["PUMP_IN"]) == expected_pump_in
-    assert set(nets["PUMP_AC"]) == expected_pump_ac
-    assert set(nets["Q3_G"]) == {("D8", "2"), ("C23", "1"), ("R34", "1"), ("Q3", "1")}
-    expected_ssr_rtn = {("Q3", "3"), ("K1", "2"), ("K2", "2")}
-    if has_dual_pole_fb:
-        expected_ssr_rtn |= {("K1B", "2"), ("K2B", "2")}
-    if "Q_BBM" in comps:
-        expected_ssr_rtn.add(("Q_BBM", "1"))
-    assert set(nets["SSR_RTN"]) == expected_ssr_rtn
-    assert ("K1", "2") not in nets["GND"] and ("K2", "2") not in nets["GND"]
-    if has_dual_pole_fb:
-        assert ("K1B", "2") not in nets["GND"] and ("K2B", "2") not in nets["GND"]
-    assert {("D8", "1"), ("C23", "2"), ("R34", "2"), ("Q3", "2")} <= set(nets["GND"])
+        assert set(nets["RELAY_PULSE"]) == {("U1", "13"), ("R35", "1")}
+        expected_pump_in = {("R35", "2"), ("C22", "1")} | ({("C22B", "1")} if "C22B" in comps else set())
+        expected_pump_ac = {("C22", "2"), ("D8", "3")} | ({("C22B", "2")} if "C22B" in comps else set())
+        assert set(nets["PUMP_IN"]) == expected_pump_in
+        assert set(nets["PUMP_AC"]) == expected_pump_ac
+        assert set(nets["Q3_G"]) == {("D8", "2"), ("C23", "1"), ("R34", "1"), ("Q3", "1")}
+        expected_ssr_rtn = {("Q3", "3"), ("K1", "2"), ("K2", "2")}
+        if has_dual_pole_fb:
+            expected_ssr_rtn |= {("K1B", "2"), ("K2B", "2")}
+        if "Q_BBM" in comps:
+            expected_ssr_rtn.add(("Q_BBM", "1"))
+        assert set(nets["SSR_RTN"]) == expected_ssr_rtn
+        assert ("K1", "2") not in nets["GND"] and ("K2", "2") not in nets["GND"]
+        if has_dual_pole_fb:
+            assert ("K1B", "2") not in nets["GND"] and ("K2B", "2") not in nets["GND"]
+        assert {("D8", "1"), ("C23", "2"), ("R34", "2"), ("Q3", "2")} <= set(nets["GND"])
 
     if has_usbc:
         assert comps["Q2"][3] == "C20917"

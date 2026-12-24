@@ -1,3 +1,5 @@
+//! Signed-in user pages: home dashboard (`/`) and account rename (`/account`).
+
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;

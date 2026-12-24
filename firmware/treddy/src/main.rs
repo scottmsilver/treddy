@@ -15,6 +15,26 @@
 //! A stall in any supervised task panics -> silent reboot -> GPIO21 Hi-Z ->
 //! R23 pull-down -> relay released. The hardware completes the guarantee;
 //! there is deliberately no software "WDT handler".
+//!
+//! ## Module map
+//!
+//! - `context`: static `FirmwareContext`, `Guarded` state, `MotorWriter`, and
+//!   lock-order / two-clock helpers (`program` -> `guarded`).
+//! - `control`: the single path to the belt (lease reuse, `AppDeadman`,
+//!   Treddy/FTMS arbitration, `treddy_takeover`, and unified Stop).
+//! - `tasks`: core-0 FreeRTOS tasks (`serial_engine`, `emulate_cycle`,
+//!   `interval_executor`, `supervisor`, `burst_buffer`) and normative WDT matrix.
+//! - `session_runtime`: RAM-only 1 Hz session metrics and `LastCompletedRun` latch.
+//! - `bus` & `hr`: passive lock-free motor telemetry (`ObsCell`) and HR state.
+//! - `ble` *(feature `ble`)*: NimBLE host lifecycle, Treddy GATT, FTMS
+//!   peripheral, HRM central + NVS strap persistence, and `ota_worker`.
+//! - `hal` & `pins`: reviewed ESP-IDF FFI (level-before-direction GPIO,
+//!   inverted UART1/UART2, 1 kHz `RELAY_PULSE` timer, WDT, clock, NVS) and
+//!   checked Rev E pin map.
+//! - `log` & `logring`: `ESP_LOG` wrapper plus 3.5 KB text ring & 2 KB binary
+//!   flight recorder.
+//! - `qemu_test` *(feature `qemu-test`, never flashed)*: scripted safety IO
+//!   and UART0 `QT` behavioral-harness shim.
 
 #![deny(unsafe_code)]
 

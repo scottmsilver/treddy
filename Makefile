@@ -3,13 +3,18 @@ VOICE_VENV ?= $(if $(wildcard /tmp/hey-treddy-venv/bin/python),/tmp/hey-treddy-v
 VOICE_PY ?= $(VOICE_VENV)/bin/python
 CRATES = safety_core program_core ble_core
 
-.PHONY: test board-test tools-test app-test server-test sync-live-test firmware \
+.PHONY: test doc board-test tools-test app-test server-test sync-live-test firmware \
         voice-venv voice-datasets voice-lape voice-train-theta \
         voice-rebuild-all voice-eval voice-test
 
 # Firmware host tests: every host-testable Rust crate.
 test:
 	set -e; for c in $(CRATES); do (cd firmware/$$c && cargo test); done
+
+# Browsable rustdoc for every host-buildable Rust crate (zero warnings).
+doc:
+	set -e; for c in $(CRATES); do (cd firmware/$$c && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps); done
+	cd server && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
 
 # Board design, fabrication, and enclosure tests.
 board-test:

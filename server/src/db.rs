@@ -1,3 +1,6 @@
+//! SQLite persistence layer: WAL mode, schema migrations, and separate
+//! single-writer / reader connections so commit order matches sync order.
+
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 

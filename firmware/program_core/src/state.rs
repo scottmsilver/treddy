@@ -456,10 +456,10 @@ impl ProgramState {
 
     /// Pause after the safety layer has already taken the belt away.
     ///
-    /// Unlike [`Self::toggle_pause`], this is idempotent and emits no motion:
-    /// the event that calls it has already released the relay and ownership.
-    /// Keeping the current interval and elapsed counters intact lets a later,
-    /// explicit resume continue from the point where control was lost.
+    /// Unlike an explicit pause/resume toggle, this is idempotent and emits no
+    /// motion: the event that calls it has already released the relay and
+    /// ownership. Keeping the current interval and elapsed counters intact lets
+    /// a later, explicit resume continue from the point where control was lost.
     pub fn pause_due_to_safety(&mut self, now: Micros) -> Plan {
         if self.running && !self.paused {
             self.paused = true;
@@ -610,8 +610,8 @@ impl ProgramState {
         }
     }
 
-    /// `ProgramState.skip`. While paused it repositions only; see
-    /// [`Self::reposition_plan`].
+    /// `ProgramState.skip`. While paused it repositions only and emits no
+    /// motion.
     ///
     /// PROGRAM TIME IS REAL TIME. The interval being left is first cut down to
     /// the time actually spent in it ([`Interval::truncate_to`]: at least 1 s,
@@ -653,7 +653,7 @@ impl ProgramState {
 
     /// `ProgramState.prev`. At the first interval it RESTARTS it rather than
     /// doing nothing — `test_prev_at_first_stays` pins that. While paused it
-    /// repositions only; see [`Self::reposition_plan`].
+    /// repositions only and emits no motion.
     pub fn prev(&mut self, now: Micros) -> Plan {
         if !self.running {
             return Plan::none();

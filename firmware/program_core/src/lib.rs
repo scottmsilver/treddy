@@ -56,6 +56,16 @@
  * `SafetyController` clamps again, holds the lease, and owns the entry/exit
  * choreography. If the two ever disagree, the controller wins — by
  * construction, because it is downstream.
+ *
+ * ## Module map
+ *
+ * - [`model`]: bounded [`Program`] and [`Interval`] types and validation.
+ * - [`state`]: side-effect-free [`ProgramState`] tick/control engine returning
+ *   [`Plan`] motion intents.
+ * - [`metrics`]: integer-arithmetic distance, vertical gain, ACSM calories,
+ *   and run end-reason classification.
+ * - [`cadence`]: drift-free 1 Hz monotonic grid and WDT-safe sleep slicing.
+ * - [`json`]: allocation-free `ProgJson` serializer for BLE bulk readback.
  */
 
 #![cfg_attr(not(test), no_std)]

@@ -50,6 +50,17 @@
  * verifiable without a radio, and QEMU has none. Bead precor-9_3x-l0h names
  * every item that stays unproven until a board exists — including whether
  * NimBLE's runtime heap cost fits, which is unmeasured.
+ *
+ * ## Module map
+ *
+ * - [`treddy`]: `TRDY-GATT v1` binary protocol (state frame, control/stop
+ *   commands, bulk stream, staged program CRC-16, and pure-Rust SHA-256 /
+ *   HMAC / CRC-32 for BLE OTA).
+ * - [`ftms`]: Fitness Machine Service (`0x1826`) characteristic encoders and
+ *   total Control Point parser yielding [`ftms::CpEffect`].
+ * - [`hrm`]: Heart Rate Service (`0x180D`) measurement parser.
+ * - [`peer`], [`scan`], [`backoff`]: bounded BLE peer identity/NVS codec,
+ *   HRM scan list, and reconnect backoff ladder.
  */
 
 #![cfg_attr(not(test), no_std)]

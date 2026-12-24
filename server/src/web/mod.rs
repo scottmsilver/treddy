@@ -1,3 +1,6 @@
+//! HTTP layer: Axum [`router`], shared [`AppState`], error rendering, and
+//! middleware wiring across [`auth`], [`pages`], [`admin`], and [`guard`].
+
 mod admin;
 mod auth;
 mod device;

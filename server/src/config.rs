@@ -1,3 +1,5 @@
+//! Environment-variable configuration and validation for `treddy-sync`.
+
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;

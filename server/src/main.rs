@@ -1,3 +1,18 @@
+//! `treddy-sync` — the Treddy sync server CLI and HTTP daemon.
+//!
+//! Runs the Axum web server (`serve`) plus operator subcommands for invites,
+//! forced sign-out, SQLite backups, and restore verification.
+//!
+//! ## Module map
+//!
+//! - [`config`]: environment-variable parsing and validation ([`config::Config`]).
+//! - [`db`]: WAL-mode SQLite wrapper with dedicated writer/reader connections and migrations.
+//! - [`accounts`]: invites, accounts, and browser sessions.
+//! - [`handoff`]: identity-broker one-minute sign-in token verification.
+//! - [`cookies`]: short-lived signed cookies for pre-session auth flows.
+//! - [`backup`]: daily SQLite backup creation, retention, and restore check.
+//! - [`web`]: Axum router, request guards, auth endpoints, pages, and owner admin UI.
+
 mod accounts;
 mod backup;
 mod config;

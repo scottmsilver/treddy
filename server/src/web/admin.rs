@@ -1,3 +1,6 @@
+//! Owner-only `/admin` UI: invite management, account listing, DB size, and
+//! backup status.
+
 use askama::Template;
 use axum::extract::State;
 use axum::http::StatusCode;

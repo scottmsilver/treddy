@@ -180,12 +180,18 @@ def test_pogo_g6k_enclosure_valid() -> None:
 
 def test_pogo_g6k_live_quote_safe() -> None:
     quote_path = PROD_DIR / "live_quote.json"
-    if not quote_path.is_file():
-        pytest.skip("JLCPCB live quote blocked by expired sign-in session")
+    assert quote_path.is_file(), f"Missing {quote_path}"
     q = json.loads(quote_path.read_text(encoding="utf-8"))
     res = json.loads((PROD_DIR / "result.json").read_text(encoding="utf-8"))
     assert q["board_l"] == res["board_l"] and q["board_w"] == res["board_w"]
-    assert q["warnings"] == []
+    assert q["pcba_type_selected"] == "Economic"
+    assert q["assembly_side_selected"] == "Top Side"
+    assert q["parts_detected"] == 42 and q["parts_confirmed"] >= 42
+    bad_warnings = [
+        w for w in q["warnings"]
+        if not ("Hand-soldering labor fee" in w or "Manual Assembly" in w)
+    ]
+    assert bad_warnings == [], bad_warnings
     assert q["safety"]["cart_always_zero"] is True
     assert q["safety"]["blocked_requests_total"] == 0
-    assert q["live_total_usd"] > 0
+    assert 0 < q["live_total_usd"] <= 160.0

@@ -880,7 +880,7 @@ def render_scale_comparison() -> Path:
     return out_art
 
 
-async def _run_live_quote_async() -> dict:
+async def _run_live_quote_async(chrome_router_profile: str | None = None) -> dict:
     sys.path.insert(0, str(PARETO_DIR))
     sys.path.insert(0, str(REPO_ROOT / "hardware" / "Esp32Tap" / "tools"))
     import econ_probe as ep
@@ -909,9 +909,11 @@ async def _run_live_quote_async() -> dict:
     bom_up = jq.load_upload(bom_csv, "bom")
     cpl_up = jq.load_upload(cpl_csv, "cpl")
 
-    async with await jq.open_browser(headed=False) as context:
+    async def _run_on_context(context, *, close_page_on_exit: bool) -> dict:
         await ep.guard_network(context, PROD_DIR / "quote_requests.log", result)
-        page = context.pages[0] if context.pages else await context.new_page()
+        page = await context.new_page() if close_page_on_exit else (context.pages[0] if context.pages else await context.new_page())
+        if close_page_on_exit:
+            await page.set_viewport_size({"width": 1400, "height": 1000})
         page.set_default_timeout(90000)
         try:
             await page.goto(jq.JLC_QUOTE_URL, wait_until="domcontentloaded")
@@ -993,44 +995,120 @@ async def _run_live_quote_async() -> dict:
                 result["parts_detected"], result["parts_confirmed"] = int(m.group(1)), int(m.group(2))
             print(f"[quote] BOM confirmed: {result.get('parts_confirmed')}/{result.get('parts_detected')}", flush=True)
 
-            await ep.next_step(page, result, "bom-review")
+            ep.require_no_blocked(result)
+            await ep.next_step(page, result, "smt")
             await page.wait_for_timeout(6000)
             await ep.check_no_captcha_or_login(page)
-            await ep.handle_dialogs_stay_economic(page, result, "placement-preview", allow_switch_to_standard=False)
+            await ep.handle_dialogs_stay_economic(page, result, "bom-next", allow_switch_to_standard=False)
 
-            # Capture 2D placement preview screenshot
-            preview_local = PROD_DIR / "jlc_placement_preview.png"
-            preview_art = ARTIFACT_DIR / "pogo_g6k_jlc_preview.png"
-            ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
-            canvas_loc = page.locator("canvas:visible")
-            if await canvas_loc.count() > 0:
-                await page.screenshot(path=str(preview_local), full_page=False)
+            # Dismiss any X-only info modal (e.g., footprint/3D model notice for new LCSC part)
+            for dlg_sel in (".el-dialog:visible", ".el-message-box:visible"):
+                dlgs = page.locator(dlg_sel)
+                for di in range(await dlgs.count()):
+                    d = dlgs.nth(di)
+                    d_txt = " ".join((await d.inner_text()).split())
+                    if d_txt:
+                        result.setdefault("info_notices", []).append(d_txt)
+                    for close_sel in (".el-dialog__headerbtn:visible", ".el-message-box__headerbtn:visible", 'button[aria-label="Close"]:visible', "i.el-dialog__close:visible"):
+                        cb_loc = d.locator(close_sel)
+                        if await cb_loc.count() > 0:
+                            await cb_loc.first.click()
+                            await page.wait_for_timeout(1200)
+                            break
+
+            if "offset from the PCB" in await jq.body_text(page):
+                result["warnings"].append("JLC reports placements offset from the PCB")
+                if await page.locator('text="Cancel" >> visible=true').count() > 0:
+                    await jq.guarded_click(page, 'text="Cancel" >> visible=true')
+                    await page.wait_for_timeout(1500)
+            await ep.handle_dialogs_stay_economic(page, result, "preview", allow_switch_to_standard=False)
+
+            # Capture placement preview screenshot when WebGL canvas is visible
+            canvas_visible = False
+            try:
+                await page.wait_for_selector("canvas", state="visible", timeout=20_000)
+                canvas_visible = True
+            except Exception:
+                result["placement_preview_note"] = "Canvas hidden (WebGL unavailable in browser)"
+
+            if canvas_visible:
+                preview_local = PROD_DIR / "jlc_placement_preview.png"
+                preview_art = ARTIFACT_DIR / "pogo_g6k_jlc_preview.png"
+                ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+                try:
+                    await page.wait_for_function(
+                        "() => !document.body.innerText.includes('Rendering 3D models')",
+                        timeout=30_000,
+                    )
+                except Exception:
+                    pass
+                canvas_loc = page.locator("canvas").first
+                await page.evaluate(
+                    "() => { const c = document.querySelector('canvas'); if (c) c.scrollIntoView({block: 'center', inline: 'center'}); }"
+                )
+                await page.wait_for_timeout(1800)
+                await canvas_loc.screenshot(path=str(preview_local))
                 shutil.copy2(preview_local, preview_art)
                 result["placement_preview_png"] = str(preview_art)
                 print(f"[quote] Saved placement preview -> {preview_art}", flush=True)
 
-            await ep.next_step(page, result, "placement")
-            await page.wait_for_timeout(5000)
+            ep.require_no_blocked(result)
+            await ep.next_step(page, result, "smt")
+            await page.wait_for_timeout(2500)
+            await ep.handle_dialogs_stay_economic(page, result, "preview-next", allow_switch_to_standard=False)
+            await page.wait_for_function("document.body.innerText.includes('Total Price')", timeout=180_000)
+            await jq.disable_ordering(page)
+            await page.wait_for_timeout(3500)
+            await jq.disable_ordering(page)
             await ep.check_no_captcha_or_login(page)
-            drawer = ep.charges_block(await jq.body_text(page))
-            charges: dict[str, float] = {}
-            for k, v in drawer.get("pairs", {}).items():
-                m_usd = re.search(r"\$([0-9]+(?:\.[0-9]+)?)", v)
-                if m_usd:
-                    charges[k.rstrip(":")] = float(m_usd.group(1))
-            result["charges"] = charges
-            result["price_drawer"] = drawer
+
+            text = await jq.body_text(page)
+            result["charges"] = jq.parse_charges(text)
+            result["price_drawer"] = ep.charges_block(text)
+            jq.charge_warnings(result)
             await ep.assert_cart_zero(page, "end", result)
-            result["live_total_usd"] = charges.get("Total Price")
+            ep.require_no_blocked(result)
+            result["live_total_usd"] = float(result["charges"].get("Total Price", 0.0))
             result["safety"] = {
                 "cart_always_zero": (result.get("cart_badge_start") == "0" and result.get("cart_badge_end") == "0"),
-                "blocked_requests_total": int(result.get("blocked_requests_total", 0)),
+                "blocked_requests_total": len(result.get("blocked_requests", [])),
             }
-            LIVE_QUOTE_JSON.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-            print(f"[quote] Live JLCPCB Total=${result['live_total_usd']} | Safety={result['safety']}", flush=True)
+            LIVE_QUOTE_JSON.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            print(f"[quote] Live JLCPCB Total=${result['live_total_usd']:.2f} | Safety={result['safety']}", flush=True)
             return result
         finally:
-            await ep.assert_cart_zero(page, "finally", result)
+            try:
+                await ep.assert_cart_zero(page, "finally", result)
+            finally:
+                if close_page_on_exit:
+                    try:
+                        await context.unroute("**/*")
+                    except Exception:
+                        pass
+                    try:
+                        await page.close()
+                    except Exception:
+                        pass
+
+    if chrome_router_profile:
+        from playwright.async_api import async_playwright
+
+        key_path = Path.home() / ".config" / "chrome-router" / "keys" / f"{chrome_router_profile}.key"
+        token = key_path.read_text(encoding="utf-8").strip()
+        cdp_url = f"https://chrome.i.oursilverfamily.com/cdp/{chrome_router_profile}"
+        async with async_playwright() as pw:
+            browser = await pw.chromium.connect_over_cdp(
+                cdp_url,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            try:
+                context = browser.contexts[0] if browser.contexts else await browser.new_context(viewport={"width": 1400, "height": 1000})
+                return await _run_on_context(context, close_page_on_exit=True)
+            finally:
+                await browser.close()
+
+    async with await jq.open_browser(headed=False) as context:
+        return await _run_on_context(context, close_page_on_exit=False)
 
 
 def main() -> int:
@@ -1043,6 +1121,7 @@ def main() -> int:
     ap.add_argument("--render", action="store_true")
     ap.add_argument("--scale-only", action="store_true")
     ap.add_argument("--quote", action="store_true")
+    ap.add_argument("--chrome-router", default=None, help="Attach to persistent chrome-router CDP profile (e.g., jlcpcb)")
     ap.add_argument("--full-inductor", action="store_true", help="Use FTC303020D/SS34 SMA instead of compact WPN201610H2R2MT/SS34FA")
     ap.add_argument("--rj45-lcsc", default=None, help="Override J1/J2 LCSC part code (e.g., C55547808)")
     ap.add_argument("--export-fab", action="store_true", help="Re-export Gerbers, BOM.csv, CPL.csv only")
@@ -1073,7 +1152,7 @@ def main() -> int:
     if args.scale_only:
         render_scale_comparison()
     if args.quote:
-        asyncio.run(_run_live_quote_async())
+        asyncio.run(_run_live_quote_async(chrome_router_profile=args.chrome_router))
     return 0
 
 

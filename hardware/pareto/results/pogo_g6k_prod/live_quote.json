@@ -1,0 +1,107 @@
+{
+  "probed_at_utc": "2026-12-24T08:13:11Z",
+  "id": "pogo_g6k_prod",
+  "board_l": 52.0,
+  "board_w": 23.0,
+  "layers": 4,
+  "pcba_type_requested": "Economic",
+  "side": "Top Side",
+  "qty": 5,
+  "warnings": [
+    "JLC charges Hand-soldering labor fee: $3.61",
+    "JLC charges Manual Assembly: $0.83"
+  ],
+  "cart_badge_start": "0",
+  "bare_board_charges": {
+    "text": "Charge Details\nSpecial Offer\n$2.00\nVia Covering\n$0.00\nSurface Finish\n$5.00\nDeburring/Edge rounding\n$0.10\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n$7.10\n\nAdditional charges may apply for special cases\n\nOrder on JLCONE Desktop: Save $1–$20 Per Order\nSAVE TO CART\nShipping Estimate\nWeight \n0.14kg\nCoupons \nSave $20.00Save $15.00 \nPCB Service\nSupport\nCompany\nElectronics\nMechanical\nOrder on JLCONE Desktop, Save $1–$20 Every Time\nWindows\nMAC\nAndroid\nIOS\nCONNECT WITH US\n© 2026 JLCPCB.COM All Rights Reserved.\nPrivacy Policy\nTerms & Conditions\nCookies Policy\nCookies Settings\nDo Not Sell or Share My Personal Information",
+    "pairs": {
+      "Special Offer": "$2.00",
+      "Via Covering": "$0.00",
+      "Surface Finish": "$5.00",
+      "Deburring/Edge rounding": "$0.10",
+      "3-4 days": "$0.00",
+      "3 days PCBA Only": "$0.00",
+      "2-3 days": "$66.20",
+      "Calculated Price": "$7.10"
+    }
+  },
+  "pcba_type_selected": "Economic",
+  "assembly_side_selected": "Top Side",
+  "assembly_page_charges": {
+    "text": "Charge Details\nSpecial Offer\n$2.00\nVia Covering\n$0.00\nSurface Finish\n$5.00\nDeburring/Edge rounding\n$0.10\nEconomic PCBA Price\nComponents\n-\nExtended components fee \n-\nSMT Assembly \n-\nHand-soldering labor fee\n-\nManual Assembly \n-\nPCB Build Time \n 3-4 days\n$0.00\n 3 days PCBA Only\n$0.00\n 2-3 days\n$66.20\nCalculated Price\n$7.10\n\nAdditional charges may apply for special cases\n\nOrder on JLCONE Desktop: Save $1–$20 Per Order\nNEXT\nShipping Estimate\n$25.68\nUPS Express Saver(DDP)\n2-4 business days\nWeight \n0.14kg\nCoupons \nSave $20.00Save $15.00 \nPCB Service\nSupport\nCompany\nElectronics\nMechanical\nOrder on JLCONE Desktop, Save $1–$20 Every Time\nWindows\nMAC\nAndroid\nIOS\nCONNECT WITH US\n© 2026 JLCPCB.COM All Rights Reserved.\nPrivacy Policy\nTerms & Conditions\nCookies Policy\nCookies Settings\nDo Not Sell or Share My Personal Information",
+    "pairs": {
+      "Special Offer": "$2.00",
+      "Via Covering": "$0.00",
+      "Surface Finish": "$5.00",
+      "Deburring/Edge rounding": "$0.10",
+      "3-4 days": "$0.00",
+      "3 days PCBA Only": "$0.00",
+      "2-3 days": "$66.20",
+      "Calculated Price": "$7.10",
+      "Shipping Estimate": "$25.68"
+    }
+  },
+  "order_url": "https://cart.jlcpcb.com/smt-order/",
+  "selected_by_lcsc": [],
+  "parts_detected": 42,
+  "parts_confirmed": 44,
+  "dialogs": [
+    {
+      "stage": "bom-next",
+      "text": "Footprints and models of C55547808 will be completed after the order paid. Note: The preview shown by the placeholder, for reference only.\n\nNote: The PCBA build time adds one more day to design the footprints and models."
+    }
+  ],
+  "info_notices": [
+    "Footprints and models of C55547808 will be completed after the order paid. Note: The preview shown by the placeholder, for reference only. Note: The PCBA build time adds one more day to design the footprints and models."
+  ],
+  "placement_preview_note": "Canvas hidden (WebGL unavailable in browser)",
+  "charges": {
+    "PCB Price": 7.0,
+    "Via Covering": 0.0,
+    "Special Offer": 2.0,
+    "Surface Finish": 5.0,
+    "Economic PCBA Price": 129.72,
+    "Setup Fee": 8.24,
+    "Stencil": 1.55,
+    "Panel": 0.0,
+    "Large Size": 0.0,
+    "Components(42 items)": 50.21,
+    "Extended components fee": 61.8,
+    "SMT Assembly": 2.57,
+    "Hand-soldering labor fee": 3.61,
+    "Manual Assembly": 0.83,
+    "Nitrogen reflow soldering": 0.91,
+    "3 days": 0.0,
+    "4 - 5 days": 0.0,
+    "Total Price": 136.72
+  },
+  "price_drawer": {
+    "text": "Charge Details\nPCB Price\n$7.00 \nVia Covering:\n$0.00\nSpecial Offer:\n$2.00\nSurface Finish:\n$5.00\nEconomic PCBA Price\n$129.72 \nSetup Fee:\n$8.24\nStencil:\n$1.55\nPanel:\n$0.00\nLarge Size:\n$0.00\nComponents(42 items):\n$50.21\nExtended components fee: \n$61.80\nSMT Assembly \n$2.57\nHand-soldering labor fee:\n$3.61\nManual Assembly \n$0.83\nNitrogen reflow soldering:\n$0.91\nBuild Time: \nPCB:\n3 days\n$0.00\nAssembly:\n 4 - 5 days\n$0.00\nTotal Price:\n$136.72\nWeight \n438.90g\nProduct Description \nRemark\nSAVE TO CART\n\nBy placing your order, you agree to the Terms and Conditions of JLCPCB assembly Service. .\n\nPCB Service\nSupport\nCompany\nElectronics\nMechanical\nOrder on JLCONE Desktop, Save $1–$20 Every Time\nWindows\nMAC\nAndroid\nIOS\nCONNECT WITH US\n© 2026 JLCPCB.COM All Rights Reserved.\nPrivacy Policy\nTerms & Conditions\nCookies Policy\nCookies Settings\nDo Not Sell or Share My Personal Information",
+    "pairs": {
+      "PCB Price": "$7.00",
+      "Via Covering:": "$0.00",
+      "Special Offer:": "$2.00",
+      "Surface Finish:": "$5.00",
+      "Economic PCBA Price": "$129.72",
+      "Setup Fee:": "$8.24",
+      "Stencil:": "$1.55",
+      "Panel:": "$0.00",
+      "Large Size:": "$0.00",
+      "Components(42 items):": "$50.21",
+      "Extended components fee:": "$61.80",
+      "SMT Assembly": "$2.57",
+      "Hand-soldering labor fee:": "$3.61",
+      "Manual Assembly": "$0.83",
+      "Nitrogen reflow soldering:": "$0.91",
+      "3 days": "$0.00",
+      "4 - 5 days": "$0.00",
+      "Total Price:": "$136.72"
+    }
+  },
+  "cart_badge_end": "0",
+  "live_total_usd": 136.72,
+  "safety": {
+    "cart_always_zero": true,
+    "blocked_requests_total": 0
+  }
+}

@@ -213,8 +213,10 @@ A cycle: `PUT /v1/people`, then unsent runs oldest first, 100 at a time. It star
 
 ### Task 8: Go live (each step needs the owner's OK)
 
-- [ ] Back up the live database and the tablet's data. Deploy the server. The owner's account must still sign in.
-- [ ] Install the app on the real tablet, with the tablet's data compared before and after.
-- [ ] The owner approves the pairing on their phone. The link can be sent to them, so they needn't be at the treadmill. They pick "Me" for Scott and "New person, no phone" for Joy.
-- [ ] Check all 59 runs are online with the right totals, take a short walk at 1.5 mph or less, see it appear, then stop the belt and confirm it.
-- [ ] `./deploy.sh --restore-drill`.
+- [x] Back up the live database and the tablet's data. Deploy the server. The owner's account must still sign in.
+- [x] Install the app on the real tablet, with the tablet's data compared before and after.
+- [x] The owner approves the pairing on their phone. The link can be sent to them, so they needn't be at the treadmill. They pick "Me" for Scott and "New person, no phone" for Joy.
+- [x] Check all 59 runs are online with the right totals, take a short walk at 1.5 mph or less, see it appear, then stop the belt and confirm it.
+- [x] `./deploy.sh --restore-drill`.
+
+**Done 2026-12-23.** All 61 runs matched by time, length and distance (59 when this was written, plus two short tests). A 22-second walk at 1.1 mph was online 2 seconds after it ended.

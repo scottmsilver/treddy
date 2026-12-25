@@ -26,15 +26,15 @@ led2    = [59.55, 2.20];
 
 /* ----------------------------- enclosure ------------------------------ */
 gap      = 0.35;             // 0.35 mm/side clears +/-0.20 mm routed PCB outline (closes Fable M7)
-lap_gap  = 0.15;             // separate plastic-to-plastic lap clearance -> 0.60 mm lap walls & 0.42 mm snap overlap (Claude #3)
-wall_x   = 1.35;             // 1.35 mm symmetric perimeter walls -> half_wall = 0.60 mm lap
-wall_y0  = 1.35;
-wall_y1  = 1.35;
-floor_t  = 1.2;
-ceil_t   = 1.2;
-half_x   = (wall_x  - lap_gap) / 2;  // 0.60 mm
-half_y0  = (wall_y0 - lap_gap) / 2;  // 0.60 mm
-half_y1  = (wall_y1 - lap_gap) / 2;  // 0.60 mm
+lap_gap  = 0.20;             // MJF PA12-HP Nylon lap clearance -> 1.00 mm lap walls & 0.45 mm snap overlap
+wall_x   = 2.20;             // 2.20 mm symmetric perimeter walls -> half_wall = 1.00 mm (>= 1.0 mm MJF Nylon min)
+wall_y0  = 2.20;
+wall_y1  = 2.20;
+floor_t  = 1.4;
+ceil_t   = 1.4;
+half_x   = (wall_x  - lap_gap) / 2;  // 1.00 mm
+half_y0  = (wall_y0 - lap_gap) / 2;  // 1.00 mm
+half_y1  = (wall_y1 - lap_gap) / 2;  // 1.00 mm
 edge_ch  = 0.8;
 seam_ch  = 0.3;
 
@@ -53,7 +53,7 @@ z1      = zbt + 0.24;       // +0.24 mm nominal (+0.08 mm clearance even on +10%
 lap     = 4.0;
 zl      = z1 + lap;
 
-corner_r = 2.0;
+corner_r = 2.6;
 
 rj_w  = 15.90;              // +/-0.35 mm/side around 15.20 mm jack matching PCB cavity gap (Codex H8)
 rj_z0 = zbt - 0.05;
@@ -65,15 +65,15 @@ ledges = [["y0", 0.6, 12.6], ["y0", 30.5, 42.5], ["y0", 60.4, 72.4], ["y1", 1.2,
 feet   = [["y0", 11.8, 13.8], ["y0", 23.7, 26.2], ["y0", 41.5, 43.5], ["y0", 45.1, 55.1], ["y1", 11.8, 22.0], ["y1", 43.8, 45.9], ["y1", 48.3, 53.8]];
 foot_in = 0.7;
 
-lab_depth = 0.4;            // 0.80 mm solid plastic behind every glyph
-lp_od     = 2.4;
-lp_id     = 1.4;
-lp_bottom = zbt + 2.80;     // 6.00 mm
+lab_depth = 0.35;           // 1.05 mm solid Nylon behind every glyph (>= 1.0 mm MJF Nylon min)
+lp_od     = 3.2;            // 1.00 mm radial chimney wall ((3.2 - 1.2)/2 >= 1.0 mm MJF Nylon min)
+lp_id     = 1.2;
+lp_bottom = zbt + 2.80;     // 6.20 mm
 
 snap_x = [16.1, 51.2];
 snap_w = 5.0;
 snap_z = z1 + 2.2;
-bump   = 0.57;
+bump   = 0.65;              // 0.45 mm/side snap engagement (bump 0.65 - lap_gap 0.20)
 
 $fn = 40;
 
@@ -129,8 +129,8 @@ module base_kicad() {
     }
     rj_openings();
     for (x = snap_x) {
-      translate([x - snap_w/2 - 0.2, yi0 - wall_y0 - 0.5, snap_z - 0.55]) cube([snap_w + 0.4, half_y0 + 0.52, 1.10]);
-      translate([x - snap_w/2 - 0.2, yi1 + wall_y1 - half_y1 - 0.02, snap_z - 0.55]) cube([snap_w + 0.4, half_y1 + 0.52, 1.10]);
+      translate([x - snap_w/2 - 0.2, yi0 - wall_y0 - 0.5, snap_z - 0.60]) cube([snap_w + 0.4, half_y0 + 0.52, 1.20]);
+      translate([x - snap_w/2 - 0.2, yi1 + wall_y1 - half_y1 - 0.02, snap_z - 0.60]) cube([snap_w + 0.4, half_y1 + 0.52, 1.20]);
     }
   }
 }

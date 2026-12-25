@@ -220,7 +220,7 @@ def main() -> int:
     out_w = W + 2 * gap + wall_y0 + wall_y1
     check(gap >= 0.35 - 1e-9, f"PCB-to-wall clearance {gap:.2f} mm/side (>= 0.35 mm clears +/-0.20 mm outline)")
     half_min = min((wall_x - lap_gap) / 2, (wall_y0 - lap_gap) / 2, (wall_y1 - lap_gap) / 2)
-    check(half_min >= 0.55 - 1e-9, f"lap joint half-wall thickness >= 0.55 mm ({half_min:.2f})")
+    check(half_min >= 1.00 - 1e-9, f"lap joint half-wall thickness >= 1.00 mm ({half_min:.2f})")
     snap_ovl = n("bump") - lap_gap
     check(snap_ovl >= 0.38 - 1e-9, f"snap engagement per side >= 0.38 mm ({snap_ovl:.2f} mm)")
     snaps = scad_vec(src, "snap_x")
@@ -233,8 +233,10 @@ def main() -> int:
           f"+10% thick-PCB (1.76 mm) tolerance clears lid feet (+{thick_foot_clr:.2f} mm) and RJ45 roof (+{thick_jack_clr:.2f} mm)")
     check((n("rj_w") - 15.20) * 0.5 >= gap - 1e-9,
           f"RJ45 mouth radial clearance ({(n('rj_w')-15.20)*0.5:.2f} mm) >= PCB cavity gap ({gap:.2f} mm)")
-    check(ceil_t - n("lab_depth") >= 0.8 - 1e-9 and floor_t >= 0.8 - 1e-9,
-          f"solid plastic behind engraved labels >= 0.8 mm (ceil {ceil_t - n('lab_depth'):.2f}, floor {floor_t:.2f})")
+    check(ceil_t - n("lab_depth") >= 1.0 - 1e-9 and floor_t >= 1.0 - 1e-9,
+          f"solid nylon behind engraved labels >= 1.0 mm (ceil {ceil_t - n('lab_depth'):.2f}, floor {floor_t:.2f})")
+    lp_wall = (n("lp_od") - n("lp_id")) * 0.5
+    check(lp_wall >= 1.0 - 1e-9, f"LED light-pipe radial wall >= 1.0 mm ({lp_wall:.2f} mm)")
     check("rotate([180, 0, 0]) lid()" in src and "mirror([0, 0, 1])" not in src,
           "lid_print uses 180 deg rotation (true chirality)")
 
@@ -294,8 +296,8 @@ def main() -> int:
             lp_bot = zbt + float(re.search(r"lp_bottom\s*=\s*zbt\s*\+\s*([\d.]+)", src).group(1))
             for k in (1, 2):
                 v = scad_vec(src, f"led{k}")
-                probes[f"LED{k} straight beam"] = (f"translate([{v[0]:.4f},{v[1]:.4f},{zbt + 0.9:.4f}]) cylinder(h={z_top + 6.0 - (zbt + 0.9):.4f}, d=1.30, $fn=20);", "empty")
-                probes[f"LED{k} chimney present"] = (f"translate([{v[0]:.4f},{v[1]:.4f},{lp_bot + 0.5:.4f}]) cylinder(h={zc - lp_bot - 1.0:.4f}, d=2.35, $fn=24);", "present")
+                probes[f"LED{k} straight beam"] = (f"translate([{v[0]:.4f},{v[1]:.4f},{zbt + 0.9:.4f}]) cylinder(h={z_top + 6.0 - (zbt + 0.9):.4f}, d=1.10, $fn=20);", "empty")
+                probes[f"LED{k} chimney present"] = (f"translate([{v[0]:.4f},{v[1]:.4f},{lp_bot + 0.5:.4f}]) cylinder(h={zc - lp_bot - 1.0:.4f}, d=3.10, $fn=24);", "present")
 
             probes["@base vs lid do not intersect"] = ("", "empty")
             probes["NEGATIVE CONTROL (floor box must hit)"] = (box_scad(5, 5, 0.2, 10, 10, 1.5), "control")
